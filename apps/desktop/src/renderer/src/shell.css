@@ -26189,18 +26189,13 @@ textarea.lc-tune__skillwhen { height: auto; min-height: 34px; max-height: calc(4
 }
 
 /*
- * Send, solid when there is something to send, as Claude's and ChatGPT's are: the outlined ring read as switched off
- * until pointed at. The metal Colin chose (Settings > Send button) is the ring around the disc and still shines under the
- * pointer; the fill stays. Empty, the button is as it was; Stop and Queue keep their own looks.
+ * Send, ready when there is something to send: the arrow turns the page's ink at full strength and the dark metal disc
+ * stays, so the metal's sheen under the pointer plays on glass rather than on a white blob (Colin, 10 Dec 2026: "What if
+ * we just had the arrow turn white?", replacing the solid fill of 3 Nov). Empty, the button is dimmed as it was; Stop and
+ * Queue keep their own looks.
  */
-/* Its inset glow is the empty disc's depth; over a fill it painted the disc dark again, so it goes while it is solid.
-   The metal library sets the button's own background to transparent inline (it paints the dark disc on a layer under
-   the button), so the fill is marked important -- for this one property, measured by _tools/probe-send-button.mjs. */
 .lc-send:not(:disabled):not(.is-stop):not(.is-queue) {
-  border-color: transparent;
-  background: var(--lc-text-primary) !important;
-  box-shadow: none;
-  color: var(--lc-bg-app);
+  color: var(--lc-text-primary);
 }
 
 /* The gooey +'s words, a little larger and frosted, edged like a menu: over a conversation the reply's lines ran
