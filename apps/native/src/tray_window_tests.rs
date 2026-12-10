@@ -44,6 +44,10 @@ struct Rig {
 
 impl Rig {
     fn new(keep_running: bool, working: bool, start_in_background: bool) -> Self {
+        Self::with_setup(keep_running, working, start_in_background, setup)
+    }
+
+    fn with_setup(keep_running: bool, working: bool, start_in_background: bool, start: fn(&mut State, Waker)) -> Self {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!("{FOLDER}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -79,7 +83,7 @@ impl Rig {
         s.draft.replace_text("Draft remains in this window");
         let mut rt = Runtime::new(s, crate::view, (1400.0, 900.0), Env::new(true, 1.0));
         let (wake, receive) = mpsc::channel();
-        setup(&mut rt.state, std::sync::Arc::new(move || { let _ = wake.send(()); }));
+        start(&mut rt.state, std::sync::Arc::new(move || { let _ = wake.send(()); }));
         Self { rt, seen, wake: receive, root }
     }
 
@@ -193,4 +197,55 @@ fn background_launch_and_dock_reopen_use_one_retained_window() {
     rig.rt.update(|s, tx| assert!(reopen(s, false, tx), "Dock activation reopens the hidden window"));
     assert_eq!(*rig.seen.doors.borrow(), ["hide", "remove icon", "show", "focus"]);
     rig.rt.update(|s, tx| assert!(!reopen(s, true, tx), "an already visible window uses the system default"));
+}
+
+
+// case: apps/desktop/src/main/index.ts:11500–11505 mounts the tray for background launch.
+// The normal app's AppSpec uses crate::setup; only the AppKit host is replaced.
+#[test]
+fn app_setup_mounts_and_hides_the_background_window_and_wakes_on_a_tray_press() {
+    // Real setup registers a process-wide engine wake. Keep it out of other window tests.
+    const CHILD: &str = "LOCUST_TEST_TRAY_APP_SETUP_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "menu_bar::window::tests::app_setup_mounts_and_hides_the_background_window_and_wakes_on_a_tray_press", "--nocapture"])
+            .env(CHILD, "1")
+            .output().unwrap();
+        assert!(run.status.success(), "app setup in isolated window: {}\n{}",
+            String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        return;
+    }
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let mut rig = Rig::with_setup(false, false, true, crate::setup);
+    assert_eq!(rig.seen.mounts.get(), 1, "app startup must mount the background tray");
+    assert_eq!(*rig.seen.doors.borrow(), ["hide"], "setup leaves the window hidden");
+    assert!(!rig.seen.visible.get() && rig.rt.state.quit_guard.kept_in_background);
+    rig.read(0.0);
+    assert_eq!(rig.last_label().as_deref(), Some("Locust: nobody is working. Click to open."));
+    while rig.wake.try_recv().is_ok() {}
+    (rig.seen.pick.borrow().as_ref().unwrap())(OPEN);
+    rig.wake.try_recv().expect("the menu callback wakes the app before the poll");
+    assert!(!rig.seen.visible.get(), "the callback queues rather than opening from the host thread");
+    rig.pulse(0.0);
+    assert_eq!(*rig.seen.doors.borrow(), ["hide", "remove icon", "show", "focus"]);
+}
+
+// case: apps/desktop/src/main/index.ts:11375–11398 updates the tooltip independently of the routines read.
+#[test]
+fn a_failed_routine_read_still_updates_the_tray_tooltip_at_the_next_poll() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let mut rig = Rig::new(true, true, false);
+    rig.close();
+    rig.read(0.0);
+    assert_eq!(rig.last_label().as_deref(), Some("Locust: Wren is working."));
+    let menu = rig.seen.menus.borrow().clone();
+
+    let store = rig.rt.state.data.as_ref().unwrap();
+    std::fs::write(store.root().join("routines.json"), "{").unwrap();
+    assert!(locust_core::routines::list(store).is_err(), "the saved routines are unreadable");
+    rig.rt.state.flight.as_mut().unwrap().teammate_id = rig.rt.state.teammates[1].id.clone();
+    rig.read(5.0);
+    assert_eq!(*rig.seen.tips.borrow(), ["Locust: Wren is working.", "Locust: Sable is working."],
+        "failed routines must not suppress the new owner tooltip");
+    assert_eq!(*rig.seen.menus.borrow(), menu, "a failed routine read leaves the built menu alone");
 }
