@@ -61,8 +61,9 @@ fn the_first_hour_button_changes_this_home_box_to_the_free_model_without_sending
             let picked = rt.state.page_picks.get(&(crate::pages::Page::Home, TARGET.into())).expect("the button sets the Home composer pick");
             assert_eq!((picked.runtime.as_deref(), picked.model.as_str(), picked.effort.as_deref(), &picked.account),
                 (Some("opencode"), MODEL, None, &Some(None)));
-            let chip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("model-chip")).expect("the newly picked model appears in the actual composer");
-            assert!(chip.label.as_deref().is_some_and(|name| name.contains("Example")), "{chip:?}");
+            let chip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("model-chip-name")).expect("the newly picked model appears in the actual composer");
+            assert_eq!(chip.text.as_deref(), Some("Example"));
+            assert!(rt.find("model-chip-free").is_some(), "the model is marked Free on the composer");
             assert_eq!(rt.state.draft.text, "Keep my draft");
             assert!(rt.state.picks.is_empty() && rt.state.flight.is_none() && !rt.state.sending.is_pending());
             assert!(rt.find(FREE).is_none(), "the button is absent once the composer already uses OpenCode");
