@@ -530,19 +530,19 @@ fn at_1209_by_782_two_rows_and_the_folded_home_fit_above_the_real_composer() {
             let unscaled = cover_place(rt.state.home.fit.card_width.unwrap(), rt.state.home.fit.grow.unwrap());
             assert!((f64::from(cover[3]) - 0.86 * unscaled.height).abs() <= 1.0, "the CSS cover fit returns layout height");
             let bottom = |r: [f32; 4]| r[1] + r[3];
-            assert!(bottom(sections) <= bottom(pane) + 0.5, "Home sections fit: {sections:?} in {pane:?}");
+            let head = rect(&rt, "home-starters-head");
+            let list = rect(&rt, "home-starters");
+            assert!((list[1] - bottom(head) - 4.0).abs() <= 0.5, "the starter heading and list share one section's 4px gap");
             let cards: Vec<_> = ids.iter().map(|id| rect(&rt, &format!("home-card-{id}"))).collect();
+            assert!(cards.iter().all(|r| r[3] < 70.0), "short-height cards lose padding, not the role and model: {cards:?}");
+            assert!(bottom(sections) <= bottom(pane) + 0.5, "Home sections fit: {sections:?} in {pane:?}");
             assert!(cards.iter().all(|c| inside(pane, *c)), "all six cards fit: {cards:?} in {pane:?}");
             assert!(cards[0..3].iter().all(|c| (c[1] - cards[0][1]).abs() <= 0.5));
             assert!(cards[3..6].iter().all(|c| (c[1] - cards[3][1]).abs() <= 0.5));
             assert!(cards[3][1] > cards[0][1] && (cards[0][0] - cards[3][0]).abs() <= 0.5);
-            assert!(cards.iter().all(|r| r[3] < 70.0), "short-height cards lose padding, not the role and model: {cards:?}");
             assert!(rt.find("home-card-role-codec").is_some() && rt.find("home-card-model-codec").is_some());
             assert!(rt.find("home-agents-folded").is_some(), "ready accounts fold to one line");
             assert!(rt.find("home-intro").is_none() && rt.find("home-folder-strip").is_none(), "returning Home keeps both absent");
-            let head = rect(&rt, "home-starters-head");
-            let list = rect(&rt, "home-starters");
-            assert!((list[1] - bottom(head) - 4.0).abs() <= 0.5, "the starter heading and list share one section's 4px gap");
             assert!(bottom(list) <= bottom(pane) + 0.5, "every starter fits above the composer");
             assert!(bottom(pane) <= rect(&rt, "composer-box")[1] + 0.5);
             // No scroll can move the already fully visible page.
