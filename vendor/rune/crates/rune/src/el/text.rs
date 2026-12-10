@@ -289,6 +289,21 @@ impl El {
     pub fn truncate(self) -> Self {
         self.elide(Elide::End)
     }
+    /// Plain single-line text that shows the first form fitting its layout box: the authored
+    /// text, then `shorter` in order. If none fits, the last form uses the normal tail ellipsis.
+    /// The chosen form takes its own width, letting fixed siblings come right after it.
+    /// With `whole_title`, the tooltip is shown when the chosen words differ from that title.
+    /// Fitting is opt-in, recalculated on resize, and does not schedule another frame.
+    pub fn first_line_that_fits(self, shorter: Vec<String>, whole_title: Option<String>) -> Self {
+        if self.input.is_some() { return self; }
+        self.truncate().one_line(|t| {
+            t.fit_line = Some(Box::new(super::text_spec::FitLine {
+                primary: t.content.clone(),
+                shorter,
+                whole_title,
+            }));
+        })
+    }
     /// [`El::truncate`] keeping both ends: "…" replaces the middle, as AppKit's
     /// `NSLineBreakByTruncatingMiddle` does for paths and file names. Cuts fall between
     /// graphemes and refit when the element resizes; copying and the accessibility text keep

@@ -11,6 +11,8 @@ use super::*;
 
 #[path = "scrollbar_lane.rs"]
 mod scrollbar_lane;
+#[path = "fit_line.rs"]
+mod fit_line;
 
 /// What tells a resize whether the last commit's tree still holds.
 #[derive(Default)]
@@ -221,6 +223,7 @@ impl<S: 'static> Measurement<'_, S> {
         {
             let _layout_time = crate::frame::profile::Scope::new(crate::frame::profile::Phase::Layout);
             let scrollbar_lanes = scrollbar_lane::clear(&mut taffy, &nodes);
+            fit_line::restore_primary(&mut taffy, &mut nodes);
             compute_layout(&mut taffy, root_id, room, &nodes, &mut self.text, scale);
             // `aspect_fit` elements laid out filling their room; fix each at the largest box
             // at its ratio inside it and lay out again, so siblings and alignment follow.
@@ -247,6 +250,12 @@ impl<S: 'static> Measurement<'_, S> {
 
         self.place(&taffy, &mut nodes);
         if self.fit_anchored(&mut taffy, &nodes) {
+            compute_layout(&mut taffy, root_id, room, &nodes, &mut self.text, scale);
+            self.place(&taffy, &mut nodes);
+        }
+        if fit_line::choose(&mut taffy, &mut nodes, &mut self.text, scale) {
+            // The word box shrinks to its chosen form; the siblings and the row's hit
+            // target follow without exposing a frame with the wrong sentence.
             compute_layout(&mut taffy, root_id, room, &nodes, &mut self.text, scale);
             self.place(&taffy, &mut nodes);
         }
