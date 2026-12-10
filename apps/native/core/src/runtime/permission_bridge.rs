@@ -7,7 +7,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     os::fd::AsRawFd,
     os::unix::net::{UnixListener, UnixStream},
-    path::PathBuf,
+    path::{Component, Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -24,12 +24,19 @@ pub struct Bridge {
     mission: String,
 }
 impl Bridge {
-    pub fn prepare(
+    pub fn prepare(channel: Arc<Channel>, mission: &str, run: &str, cwd: &str, cancel: Arc<AtomicBool>) -> io::Result<Self> {
+        Self::prepare_in(channel, mission, run, cwd, cancel, None)
+    }
+
+    /// The bridge for a run whose mode limits its writes: in Plan, `plans` is Claude Code's plans folder, and a
+    /// file-writing tool is answered here with no card (`plan_write_answer`).
+    pub fn prepare_in(
         channel: Arc<Channel>,
         mission: &str,
         run: &str,
         cwd: &str,
         cancel: Arc<AtomicBool>,
+        plans: Option<PathBuf>,
     ) -> io::Result<Self> {
         // Short enough for the socket path limit even under an app's long TMPDIR (invariants::socket_dir).
         let dir = crate::invariants::socket_dir("lcp")?;
@@ -62,6 +69,7 @@ impl Bridge {
                     let folder = folder.clone();
                     let end = end.clone();
                     let cancel = cancel.clone();
+                    let plans = plans.clone();
                     std::thread::spawn(move || {
                         // macOS hands an accepted connection the listener's non-blocking flag: without this a
                         // request whose line comes a moment late reads as nothing and is denied unasked.
@@ -74,6 +82,10 @@ impl Bridge {
                             if line.len() > 262144 { return None; }
                             let v: Value = serde_json::from_str(&line).ok()?;
                             let name = v["tool_name"].as_str()?;
+                            // Plan: a write goes to the plan file or nowhere, answered here with no card.
+                            if let Some(answer) = plans.as_deref().and_then(|plans| plan_write_answer(plans, &folder, name, &v["input"])) {
+                                return Some(answer);
+                            }
                             let deadline = std::time::Instant::now() + Duration::from_secs(600);
                             let cancelled = || end.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) || std::time::Instant::now() >= deadline || peer_closed(&stream);
                             let answer = ch.ask_claude(&rid, &mid, v["tool_use_id"].as_str().unwrap_or("permission"), name, &v["input"], &folder, &cancelled).ok()?;
@@ -105,6 +117,68 @@ impl Drop for Bridge {
         crate::quiet_listener::wake_unix(&self.dir.join("host"));
         self.channel.release(&self.mission);
         let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// What Claude Code is told when, in Plan, it tries to write anywhere but its plan file.
+pub const PLAN_WRITE_REFUSED: &str = "Plan mode changes nothing but the plan file. That write was refused and nothing was changed: put the change in the plan instead, and the person decides.";
+
+/// The folder Claude Code keeps its plan files in for a run with this environment: its config folder's `plans`.
+pub fn claude_plans_dir(launch_env: &[(&str, String)]) -> Option<PathBuf> {
+    let config = launch_env
+        .iter()
+        .find(|(k, v)| *k == "CLAUDE_CONFIG_DIR" && !v.is_empty())
+        .map(|(_, v)| PathBuf::from(v))
+        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".claude")))?;
+    Some(config.join("plans"))
+}
+
+/// A path made absolute against `cwd` with `.` and `..` taken out by their names, then with every part that exists
+/// resolved through its links, so a link out of a folder is seen for where it leads.
+fn resolved(path: &Path, cwd: &Path) -> PathBuf {
+    let joined = if path.is_absolute() { path.to_path_buf() } else { cwd.join(path) };
+    let mut lexical = PathBuf::new();
+    for part in joined.components() {
+        match part {
+            Component::ParentDir => {
+                lexical.pop();
+            }
+            Component::CurDir => {}
+            other => lexical.push(other),
+        }
+    }
+    // The longest part that exists, resolved; the rest (a file not written yet) kept by name.
+    let mut existing = lexical.clone();
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    while !existing.as_os_str().is_empty() {
+        if let Ok(real) = existing.canonicalize() {
+            return rest.iter().rev().fold(real, |at, name| at.join(name));
+        }
+        match existing.file_name() {
+            Some(name) => rest.push(name.to_owned()),
+            None => break,
+        }
+        existing.pop();
+    }
+    lexical
+}
+
+/// In Plan, Locust's answer to a file-writing tool with no card: allowed inside the plans folder, refused anywhere
+/// else. `None` for every other tool, which is asked as usual.
+pub fn plan_write_answer(plans: &Path, cwd: &str, tool: &str, input: &Value) -> Option<Value> {
+    if !matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit") {
+        return None;
+    }
+    let refused = json!({"behavior": "deny", "message": PLAN_WRITE_REFUSED});
+    let target = input["file_path"].as_str().or_else(|| input["notebook_path"].as_str()).filter(|p| !p.is_empty());
+    let Some(target) = target else { return Some(refused) };
+    let plans = resolved(plans, Path::new("/"));
+    let target = resolved(Path::new(target), Path::new(cwd));
+    if target != plans && target.starts_with(&plans) {
+        Some(json!({"behavior": "allow", "updatedInput": input}))
+    } else {
+        Some(refused)
     }
 }
 
@@ -172,6 +246,10 @@ pub fn serve_from(input: impl BufRead, out: &mut impl Write, socket: &str) -> io
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "claude_plan_write_tests.rs"]
+mod claude_plan_write_tests;
 
 #[cfg(test)]
 mod tests {

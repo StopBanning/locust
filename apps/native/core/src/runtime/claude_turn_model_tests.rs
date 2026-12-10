@@ -147,3 +147,18 @@ fn one_model_in_usage_keeps_electrons_name_for_it() {
         "claude-haiku-4-5":{"canonicalModel":"claude-haiku-4-5","contextWindow":200000}}))]);
     assert_eq!(done.payload["resolvedModel"], "claude-haiku-4-5");
 }
+
+#[test]
+fn an_accounts_own_plans_folder_is_its_plan_file_too() {
+    // An account's run has CLAUDE_CONFIG_DIR=<account home>, so Claude Code writes its plan to <home>/plans.
+    let home = "/Users/test/Library/Application Support/Locust/agent-accounts/account_0123456789abcdef0123456789abcdef";
+    let mut n = ClaudeNormalizer { plans_dir: Some(format!("{home}/plans")), ..Default::default() };
+    call(&mut n, "msg_w", "toolu_w", "Write", json!({"file_path":format!("{home}/plans/p.md"),"content":PLAN_FILE}));
+    let shown = call(&mut n, "msg_x", "toolu_x", "ExitPlanMode", json!({}));
+    assert_eq!(plan_of(&shown).len(), 3);
+    // Another account's folder, or one without a plans folder named, is not this run's plan.
+    let mut other = ClaudeNormalizer { plans_dir: Some(format!("{home}/plans")), ..Default::default() };
+    call(&mut other, "msg_w", "toolu_w", "Write", json!({"file_path":"/Users/test/agent-accounts/account_other/plans/p.md","content":PLAN_FILE}));
+    let shown = call(&mut other, "msg_x", "toolu_x", "ExitPlanMode", json!({}));
+    assert!(!shown.iter().any(|e| e.kind == "plan.updated"));
+}
