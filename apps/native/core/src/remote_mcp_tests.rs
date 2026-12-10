@@ -287,7 +287,7 @@ fn answers_mcp_with_the_same_tools_and_rules_as_an_app_on_this_computer_for_a_go
     assert_eq!(room.rpc(&access, "notifications/initialized", None, None), (202, None));
     let (_, listed) = room.rpc(&access, "tools/list", None, Some(2));
     let names: Vec<String> = listed.unwrap()["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect();
-    assert_eq!(names, ["list_teammates", "start_conversation", "send_message", "read_reply", "stop_turn", "list_conversations", "carry_on", "list_models", "list_background_runs", "list_routines", "run_routine", "routine_status"]);
+    assert_eq!(names, ["list_teammates", "start_conversation", "send_message", "read_reply", "answer_question", "stop_turn", "list_conversations", "carry_on", "read_usage", "set_teammate_model", "list_models", "list_background_runs", "list_routines", "run_routine", "routine_status"]);
     let (_, called) = room.rpc(&access, "tools/call", Some(json!({"name": "list_teammates", "arguments": {}})), Some(3));
     assert!(called.unwrap()["result"]["content"][0]["text"].as_str().unwrap().contains("Wren"));
     assert_eq!(*room.tools.calls.lock().unwrap(), vec![("list_teammates".to_string(), json!({}))]);
@@ -370,6 +370,8 @@ fn tells_the_relay_its_live_keys_so_the_relay_answers_a_hello_only_for_those_and
     assert!(hashes(&last()).is_empty());
 }
 
+// case: never has more apps than the relay takes keys for: a longer list would be refused whole, and a Remove lost
+// an-app-uses-the-team-from-anywhere.test.ts:277
 #[test]
 fn never_tells_the_relay_more_keys_than_it_takes_a_longer_list_would_be_refused_whole_and_a_remove_lost() {
     assert!(MAX_APPS <= RELAY_MAX_KEYS);
@@ -395,8 +397,10 @@ fn lists_no_key_that_ran_out_when_it_next_tells_the_relay_its_keys() {
     assert!(!last.to_string().contains(&sha256_base64url(keys["access_token"].as_str().unwrap())));
 }
 
+// case: are word for word the ones an app on this computer is offered
+// an-app-uses-the-team-from-anywhere.test.ts:327
 #[test]
-fn the_tools_are_the_twelve_word_for_word_that_an_app_on_this_computer_is_offered() {
+fn the_tools_are_the_fifteen_word_for_word_that_an_app_on_this_computer_is_offered() {
     let bridge_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/resources/locust-mcp-bridge.mjs");
     let bridge = std::fs::read_to_string(&bridge_path).unwrap_or_else(|e| panic!("{}: {e}", bridge_path.display()));
     let reads = {
@@ -416,7 +420,7 @@ fn the_tools_are_the_twelve_word_for_word_that_an_app_on_this_computer_is_offere
     let in_bridge: Vec<&str> = listed.lines().filter_map(|l| l.strip_prefix("  { name: '")).filter_map(|l| l.split('\'').next()).collect();
     let ours: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(in_bridge, ours);
-    assert_eq!(ours.len(), 12);
+    assert_eq!(ours.len(), 15);
 }
 
 #[test]
@@ -978,4 +982,92 @@ fn names_a_computer_the_way_its_owner_knows_it() {
     assert_eq!(computer_label("box.lan", "linux"), "box (Linux)");
     assert_eq!(computer_label("", "win32"), "this Windows");
     assert_eq!(computer_label("a<b>\"c", "freebsd"), "abc");
+}
+
+// case: both tool lists take runtime, need only a message, and say so in the same words
+// Electron: an-app-starts-a-conversation-with-no-teammate.test.ts:94; locust-mcp-bridge.mjs:17.
+#[test]
+fn start_advertises_the_ownerless_contract_in_the_remote_and_local_lists() {
+    let remote = remote_mcp_tools();
+    let local = crate::door::tool_list();
+    let start = |list: &Value| {
+        list.as_array().unwrap().iter().find(|tool| tool["name"] == "start_conversation").unwrap().clone()
+    };
+    let remote = start(&remote);
+    let local = start(&local);
+    let expected = json!({
+        "type":"object","additionalProperties":false,"required":["message"],
+        "properties":{
+            "teammate":{"type":"string","minLength":1,"maxLength":200},
+            "runtime":{"type":"string","minLength":1,"maxLength":40},
+            "message":{"type":"string","minLength":1,"maxLength":8000},
+            "model":{"type":"string","minLength":1,"maxLength":200},
+            "effort":{"type":"string","minLength":1,"maxLength":40},
+            "read_only":{"type":"boolean"},
+            "mode":{"type":"string","enum":["ask","plan","accept-edits","approve-each","auto"]},
+            "folder":{"type":"string","minLength":1,"maxLength":1000}
+        }
+    });
+    assert_eq!(remote["inputSchema"], expected);
+    let mut local_schema = local["inputSchema"].clone();
+    assert_eq!(local_schema["properties"].as_object_mut().unwrap().remove("cloud"), Some(json!({"type":"boolean"})));
+    assert_eq!(local_schema, expected);
+    let words = remote["description"].as_str().unwrap();
+    assert!(words.contains("start a conversation with no teammate on an AI agent you name as runtime"));
+    assert!(local["description"].as_str().unwrap().starts_with(words));
+    assert!(remote.get("annotations").is_none());
+}
+
+// case: locust-mcp-bridge.mjs:20,23–25,37 — choice, optional carry text, and read versus change schemas.
+#[test]
+fn the_new_tools_advertise_the_bridge_fields_and_only_usage_can_read_unasked() {
+    let tools = remote_mcp_tools();
+    let get = |name: &str| tools.as_array().unwrap().iter().find(|tool| tool["name"] == name).unwrap();
+    let question = get("answer_question");
+    assert_eq!(question["inputSchema"]["required"], json!(["conversation_id", "choice"]));
+    assert_eq!(question["inputSchema"]["properties"]["choice"], json!({"oneOf":[
+        {"type":"integer","minimum":1,"maximum":4},
+        {"type":"string","minLength":1,"maxLength":90}
+    ]}));
+    assert_eq!(get("carry_on")["inputSchema"]["properties"]["message"], json!({"type":"string","minLength":1,"maxLength":8000}));
+    assert_eq!(get("carry_on")["inputSchema"]["required"], json!(["conversation_id","runtime"]));
+    assert_eq!(get("set_teammate_model")["inputSchema"]["required"], json!(["teammate","model"]));
+    assert_eq!(get("set_teammate_model")["inputSchema"]["properties"]["effort"], json!({"type":"string","minLength":1,"maxLength":200}));
+    assert_eq!(get("read_usage")["annotations"], json!({"readOnlyHint": true}));
+    for name in ["answer_question", "carry_on", "set_teammate_model"] {
+        assert!(get(name).get("annotations").is_none(), "{name} is not a read-only tool");
+    }
+}
+
+// case: remote-mcp.ts:310–313; locust-mcp-bridge.mjs:20,24–25 — the registered tools call the live Native door,
+// and still refuse missing permission or missing conversation before any engine mutation.
+#[test]
+fn the_relay_dispatches_all_three_new_names_through_the_real_door() {
+    let mut room = world("new-doors");
+    let electron = room.folder.join("electron");
+    std::fs::create_dir_all(&electron).unwrap();
+    let store = crate::store::Store::new(room.folder.join("native"), electron).unwrap();
+    Arc::get_mut(&mut room.remote).unwrap().options.tools = Arc::new(crate::door::tools_from_anywhere(store));
+    assert!(room.remote.set_enabled(&json!(true)).enabled);
+    let grant = put_test_grant(&room);
+    let call = |name: &str, args: Value| {
+        let (status, reply) = room.rpc(&grant, "tools/call", Some(json!({"name":name, "arguments":args})), Some(1));
+        assert_eq!(status, 200);
+        let reply = reply.unwrap();
+        assert!(reply.get("error").is_none(), "{name} never reached the real door");
+        let result = reply["result"].clone();
+        let words = result["content"][0]["text"].as_str().unwrap().to_owned();
+        (result["isError"] == true, words)
+    };
+    let (error, words) = call("read_usage", json!({}));
+    assert!(!error);
+    let usage: Value = serde_json::from_str(&words)
+        .expect("read_usage must be dispatched to the usage reader, not another tool");
+    assert_eq!(usage, json!({"usage":{},"at_limit":{}}));
+    let (error, words) = call("answer_question", json!({"conversation_id":"miss_missing","choice":1}));
+    assert!(error);
+    assert_eq!(words, "That conversation could not be read from the local ledger. Use an id returned by this server.");
+    let (error, words) = call("set_teammate_model", json!({"teammate":"tm_not_allowed","model":"model-example"}));
+    assert!(error);
+    assert_eq!(words, "Off: an app sets a teammate's model only while the person has turned on both \"Let apps see your conversations\" and \"Use each teammate's own mode\" in Locust's Settings. Nothing was changed.");
 }

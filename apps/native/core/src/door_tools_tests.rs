@@ -24,6 +24,8 @@ struct Fake {
     /// A roster and a model list of the test's own, in place of the usual ones.
     roster: Option<Vec<(Teammate, Option<String>)>>,
     model_list: Option<Vec<Value>>,
+    /// The titles saved separately from the turns, by their mission ids.
+    titles: serde_json::Map<String, Value>,
     /// Whose conversations are, when not Scout's.
     owner_id: Option<&'static str>,
     /// Each carry-on Locust was asked for: the conversation, the agent, the model, and extras.
@@ -113,6 +115,9 @@ impl Locust for Fake {
     }
     fn conversations(&self) -> Vec<Turn> {
         self.turns.lock().unwrap().values().cloned().collect()
+    }
+    fn conversation_titles(&self) -> serde_json::Map<String, Value> {
+        self.titles.clone()
     }
     fn check_folder(&self, path: &str) -> Result<PathBuf, String> {
         if path.starts_with("/known") { Ok(PathBuf::from(path)) } else { Err(format!("{path} is not a folder Locust knows.")) }
@@ -530,6 +535,8 @@ fn asking(fake: Fake, said: &str, phase: &str) -> Tools<Fake> {
     Tools::new(fake)
 }
 
+// an-app-continues-a-conversation-with-no-teammate.test.ts:81 (Electron main 0.883.1)
+// case: reads back with its numbered options
 #[test]
 fn a_question_a_turn_ends_on_reads_back_with_its_numbered_options() {
     let tools = asking(Fake::default(), QUESTION, "completed");
@@ -559,6 +566,8 @@ fn a_question_is_answered_by_number_with_exactly_what_the_cards_press_sends() {
     assert_eq!(reply(&r)["conversation_id"], "tip");
 }
 
+// an-app-continues-a-conversation-with-no-teammate.test.ts:106 (Electron main 0.883.1)
+// case: is answered by label, whatever its case
 #[test]
 fn a_question_is_answered_by_label_whatever_its_case_in_the_conversations_own_mode_when_allowed() {
     let tools = asking(Fake { own_mode: true, ..Default::default() }, QUESTION, "completed");
@@ -568,6 +577,8 @@ fn a_question_is_answered_by_label_whatever_its_case_in_the_conversations_own_mo
     assert_eq!(started[0].mode, Mode::Auto);
 }
 
+// an-app-continues-a-conversation-with-no-teammate.test.ts:112 (Electron main 0.883.1)
+// case: refuses a choice it does not offer, naming the ones it does, and sends nothing
 #[test]
 fn a_choice_it_does_not_offer_is_refused_naming_the_ones_it_does_and_nothing_is_sent() {
     let tools = asking(Fake::default(), QUESTION, "completed");
@@ -579,6 +590,8 @@ fn a_choice_it_does_not_offer_is_refused_naming_the_ones_it_does_and_nothing_is_
     assert!(tools.locust.started.lock().unwrap().is_empty());
 }
 
+// an-app-continues-a-conversation-with-no-teammate.test.ts:120 (Electron main 0.883.1)
+// case: is not there when the answer asks nothing, or while the turn still works
 #[test]
 fn no_question_is_there_when_the_answer_asks_nothing_or_while_the_turn_still_works() {
     let plain = asking(Fake::default(), "All done.", "completed");
@@ -595,6 +608,8 @@ fn no_question_is_there_when_the_answer_asks_nothing_or_while_the_turn_still_wor
     assert!(working.locust.started.lock().unwrap().is_empty());
 }
 
+// an-app-continues-a-conversation-with-no-teammate.test.ts:131 (Electron main 0.883.1)
+// case: is not offered from a turn that failed or is still working, even if its last words asked one
 #[test]
 fn no_question_is_offered_from_a_turn_that_failed_or_was_stopped_even_if_its_last_words_asked_one() {
     for phase in ["failed", "cancelled", "interrupted"] {
@@ -605,6 +620,8 @@ fn no_question_is_offered_from_a_turn_that_failed_or_was_stopped_even_if_its_las
     }
 }
 
+// an-app-continues-a-conversation-with-no-teammate.test.ts:139 (Electron main 0.883.1)
+// case: is out of reach in the person's own conversation while they do not let apps see it
 #[test]
 fn a_question_in_the_persons_own_conversation_is_out_of_reach_while_they_do_not_let_apps_see_it() {
     let fake = Fake::default();
@@ -632,6 +649,8 @@ fn ownerless(fake: Fake, mode: Option<&str>) -> Tools<Fake> {
     Tools::new(fake)
 }
 
+// an-app-continues-a-conversation-with-no-teammate.test.ts:43 (Electron main 0.883.1)
+// case: is continued on its own agent and model, belonging to nobody, in Ask
 #[test]
 fn a_conversation_with_no_teammate_is_continued_on_its_own_agent_and_model_belonging_to_nobody_in_ask() {
     let tools = ownerless(Fake { no_owner: true, see_all: true, ..Default::default() }, Some("auto"));
@@ -648,6 +667,8 @@ fn a_conversation_with_no_teammate_is_continued_on_its_own_agent_and_model_belon
     assert_eq!((request.teammate.runtime.as_deref(), request.teammate.model.as_deref()), (Some("claude"), Some("opus")));
 }
 
+// an-app-continues-a-conversation-with-no-teammate.test.ts:54 (Electron main 0.883.1)
+// case: keeps the conversation's own mode when the person lets apps use each teammate's own
 #[test]
 fn a_conversation_with_no_teammate_keeps_its_own_mode_when_the_person_lets_apps_use_each_teammates_own() {
     let tools = ownerless(Fake { no_owner: true, see_all: true, own_mode: true, ..Default::default() }, Some("auto"));
@@ -655,6 +676,8 @@ fn a_conversation_with_no_teammate_keeps_its_own_mode_when_the_person_lets_apps_
     assert_eq!(tools.locust.started.lock().unwrap()[0].mode, Mode::Auto);
 }
 
+// an-app-continues-a-conversation-with-no-teammate.test.ts:60 (Electron main 0.883.1)
+// case: runs in Ask when the conversation never recorded a mode, the switch on or not
 #[test]
 fn a_conversation_with_no_teammate_runs_in_ask_when_it_never_recorded_a_mode_the_switch_on_or_not() {
     for own_mode in [true, false] {
@@ -664,6 +687,8 @@ fn a_conversation_with_no_teammate_runs_in_ask_when_it_never_recorded_a_mode_the
     }
 }
 
+// an-app-continues-a-conversation-with-no-teammate.test.ts:66 (Electron main 0.883.1)
+// case: stays out of reach while the person does not let apps see their conversations
 #[test]
 fn a_conversation_with_no_teammate_stays_out_of_reach_while_the_person_does_not_let_apps_see_their_conversations() {
     let tools = ownerless(Fake { no_owner: true, ..Default::default() }, Some("auto"));
@@ -673,6 +698,8 @@ fn a_conversation_with_no_teammate_stays_out_of_reach_while_the_person_does_not_
     assert!(tools.locust.started.lock().unwrap().is_empty());
 }
 
+// an-app-continues-a-conversation-with-no-teammate.test.ts:73 (Electron main 0.883.1)
+// case: still continues one that has a teammate, as that teammate
 #[test]
 fn a_conversation_that_has_a_teammate_is_still_continued_as_that_teammate() {
     let tools = ownerless(Fake { see_all: true, ..Default::default() }, Some("auto"));
@@ -680,6 +707,8 @@ fn a_conversation_that_has_a_teammate_is_still_continued_as_that_teammate() {
     assert_eq!(tools.locust.started.lock().unwrap()[0].teammate.id, "tm_scout");
 }
 
+// an-app-continues-a-conversation-with-no-teammate.test.ts:96 (Electron main 0.883.1)
+// case: is answered by number with exactly what the card's press sends
 #[test]
 fn a_question_in_a_conversation_with_no_teammate_is_answered_by_number_belonging_to_nobody() {
     let tools = ownerless(Fake { no_owner: true, see_all: true, ..Default::default() }, Some("auto"));
@@ -705,6 +734,8 @@ fn an_answer_already_starting_is_not_sent_twice() {
 }
 
 // Electron 0.879, `an-app-starts-a-conversation-with-no-teammate.test.ts`: an app names an agent instead of a teammate.
+// an-app-starts-a-conversation-with-no-teammate.test.ts:38 (Electron main 0.883.1)
+// case: starts it on the agent it names, in Ask, on the account default model, with no teammate
 #[test]
 fn an_app_starts_a_conversation_with_no_teammate_on_the_agent_it_names_in_ask() {
     let tools = Tools::new(Fake::default());
@@ -719,6 +750,8 @@ fn an_app_starts_a_conversation_with_no_teammate_on_the_agent_it_names_in_ask() 
     assert_eq!(reply(&r)["mode"], "ask");
 }
 
+// an-app-starts-a-conversation-with-no-teammate.test.ts:45 (Electron main 0.883.1)
+// case: takes a model by id or name and an effort that model takes, and says them back
 #[test]
 fn a_conversation_with_no_teammate_takes_a_model_and_effort_its_agent_offers() {
     let tools = Tools::new(Fake::default());
@@ -727,8 +760,19 @@ fn a_conversation_with_no_teammate_takes_a_model_and_effort_its_agent_offers() {
     let request = tools.locust.started.lock().unwrap()[0].clone();
     assert_eq!((request.runtime.as_deref(), request.model.as_deref(), request.effort.as_deref()), (Some("codex"), Some("gpt-5.5"), Some("high")));
     assert_eq!((reply(&r)["model"].as_str(), reply(&r)["effort"].as_str()), (Some("gpt-5.5"), Some("high")));
+    let by_id = Tools::new(Fake::default());
+    let r = by_id.call("start_conversation", &json!({"message": "Quick.", "runtime": "codex", "model": "gpt-5.5"}));
+    assert!(!r.is_error, "{}", r.text);
+    let sent = by_id.locust.started.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].prompt, "Quick.");
+    assert_eq!(sent[0].model.as_deref(), Some("gpt-5.5"));
+    assert_eq!(sent[0].effort, None);
+    assert!(crate::native::is_nobody(&sent[0].teammate));
 }
 
+// an-app-starts-a-conversation-with-no-teammate.test.ts:54 (Electron main 0.883.1)
+// case: refuses, in words, an agent this Locust cannot run, a model it does not offer, and an effort it does not take
 #[test]
 fn a_conversation_with_no_teammate_refuses_in_words_an_agent_model_or_effort_not_offered() {
     let tools = Tools::new(Fake::default());
@@ -754,6 +798,8 @@ fn a_conversation_with_no_teammate_refuses_in_words_an_agent_model_or_effort_not
     assert!(tools.locust.started.lock().unwrap().is_empty());
 }
 
+// an-app-starts-a-conversation-with-no-teammate.test.ts:75 (Electron main 0.883.1)
+// case: runs in Ask with the switch on unless the app names a mode, and read_only still steps it down
 #[test]
 fn a_conversation_with_no_teammate_runs_in_ask_with_the_switch_on_unless_a_mode_is_named() {
     let tools = Tools::new(Fake { own_mode: true, ..Default::default() });
@@ -766,6 +812,8 @@ fn a_conversation_with_no_teammate_runs_in_ask_with_the_switch_on_unless_a_mode_
     assert!(off.locust.started.lock().unwrap().is_empty());
 }
 
+// an-app-starts-a-conversation-with-no-teammate.test.ts:88 (Electron main 0.883.1)
+// case: still asks a named teammate when one is given, ignoring a runtime beside it
 #[test]
 fn a_named_teammate_is_still_asked_and_a_runtime_beside_it_is_ignored() {
     let tools = Tools::new(Fake::default());
@@ -870,6 +918,17 @@ fn the_call_scope_is_neither_shared_nor_kept() {
     assert!(tools.call("send_message", &ask("mission_8")).is_error);
     scope.close();
     assert!(tools.call("send_message", &ask("mission_7")).is_error);
+    assert!(tools.locust.started.lock().unwrap().is_empty());
+}
+
+// an-app-starts-a-conversation-with-no-teammate.test.ts:69–73 and locust-mcp-tools.ts:462–465
+// case: needs a teammate on a server that offers no models (a voice call)
+#[test]
+fn a_voice_server_requires_a_teammate_before_considering_the_named_agent() {
+    let (tools, _) = voice_tools_for_test();
+    let r = tools.call("start_conversation", &json!({"message":"Go.", "runtime":"claude"}));
+    assert!(r.is_error);
+    assert_eq!(r.text, "This server starts a conversation only with a teammate. Name one from list_teammates. Nothing was started.");
     assert!(tools.locust.started.lock().unwrap().is_empty());
 }
 

@@ -524,8 +524,23 @@ fn kept_readings(path: &Path) -> Option<HashMap<String, String>> {
 /// Every ledger is read, so the first fill needs no backfill past the newest twenty.
 pub fn usage_windows(store: &Store) -> HashMap<String, String> {
     let own = kept_readings(&store.root().join("usage-readings.json"));
-    let mut merged: HashMap<String, String> = HashMap::new();
-    for kept in [own.clone(), kept_readings(&store.electron().join("usage-readings.json"))].into_iter().flatten() {
+    let merged = merge_usage_windows(store, own.as_ref());
+    if own.as_ref() != Some(&merged) && !(own.is_none() && merged.is_empty()) {
+        // Not kept this time: the reading shown is still right, and the next read tries again.
+        let _ = store.save_json("usage-readings.json", &json!(merged));
+    }
+    merged
+}
+
+/// The door's read_usage uses the window's readings, without filling the window's on-disk cache.
+pub(crate) fn usage_windows_read_only(store: &Store) -> HashMap<String, String> {
+    let own = kept_readings(&store.root().join("usage-readings.json"));
+    merge_usage_windows(store, own.as_ref())
+}
+
+fn merge_usage_windows(store: &Store, own: Option<&HashMap<String, String>>) -> HashMap<String, String> {
+    let mut merged = own.cloned().unwrap_or_default();
+    if let Some(kept) = kept_readings(&store.electron().join("usage-readings.json")) {
         for (key, text) in kept {
             if merged.get(&key).is_none_or(|before| reading_at(&text) >= reading_at(before)) {
                 merged.insert(key, text);
@@ -537,10 +552,6 @@ pub fn usage_windows(store: &Store) -> HashMap<String, String> {
         if merged.get(&key).is_none_or(|before| reading_at(&said) >= reading_at(before)) {
             merged.insert(key, said);
         }
-    }
-    if own.as_ref() != Some(&merged) && !(own.is_none() && merged.is_empty()) {
-        // Not kept this time: the reading shown is still right, and the next read tries again.
-        let _ = store.save_json("usage-readings.json", &json!(merged));
     }
     merged
 }
