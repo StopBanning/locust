@@ -233,6 +233,7 @@ pub(super) struct State {
     pub(super) claude_app: crate::claude_app_card::Card,
     /// The box holds a message a locust:// link brought, not yet sent or cleared.
     pub(super) from_link: bool,
+    pub(super) pending_link: Option<(locust_core::locust_link::LocustLink, std::time::Instant)>,
     /// Claude Code's Remote Control server, as last read while Settings was open.
     pub(super) remote_control: Option<locust_core::remote_control::RemoteControlState>,
     /// Other apps from anywhere (Electron remote-mcp.ts): the switch, the apps with keys, a sign-in waiting on its card.
@@ -692,6 +693,7 @@ impl Default for State {
             github: Default::default(),
             claude_app: Default::default(),
             from_link: false,
+            pending_link: None,
             remote_control: None,
             remote_mcp: None,
             agent_accounts: Default::default(),

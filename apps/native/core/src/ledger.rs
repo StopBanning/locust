@@ -82,6 +82,16 @@ pub enum RunEnd {
 }
 
 impl RunEnd {
+    pub(crate) fn with_host_failure(end: Option<Self>, message: Option<&str>) -> Option<Self> {
+        match (end, message) {
+            (None, Some(message)) => Some(Self::Failed { message: scrub(message), at_limit: false }),
+            (Some(Self::Failed { at_limit, .. }), Some(message)) => {
+                Some(Self::Failed { message: scrub(message), at_limit })
+            }
+            (end, _) => end,
+        }
+    }
+
     pub(crate) fn latest<'a>(events: impl DoubleEndedIterator<Item = &'a Value>) -> Option<Self> {
         for event in events.rev() {
             match event["type"].as_str() {
@@ -770,6 +780,22 @@ fn decode(line: &[u8]) -> Option<Record> {
     decode_value(serde_json::from_slice(line).ok()?)
 }
 
+/// The shape mission-store accepts before projecting the most recently appended host failure.
+pub(crate) fn host_failure(record: &Value) -> Option<(&str, &str)> {
+    if record["recordType"] != "mission.host_failure" {
+        return None;
+    }
+    let failure = &record["failure"];
+    let code = failure["code"].as_str()?;
+    let message = failure["message"].as_str()?;
+    let when = failure["occurredAt"].as_str()?;
+    (matches!(code, "runtime-start-failed" | "runtime-transport-failed")
+        && !message.trim().is_empty() && message.encode_utf16().count() <= 1_024
+        && chrono::DateTime::parse_from_rfc3339(when).is_ok()
+        && record["occurredAt"] == when)
+        .then_some((message, when))
+}
+
 fn decode_value(mut value: Value) -> Option<Record> {
     let version = value.get("schemaVersion")?.as_u64()?;
     if !(1..=28).contains(&version) {
@@ -802,6 +828,9 @@ fn decode_value(mut value: Value) -> Option<Record> {
                 payload.remove("reasoning_content");
                 payload.remove("item");
             }
+        }
+        "mission.host_failure" => {
+            host_failure(&value)?;
         }
         "mission.checkpoint" => {
             let checkpoint = value.get("checkpoint")?;
@@ -851,6 +880,8 @@ fn decode_value(mut value: Value) -> Option<Record> {
 struct Lines {
     pending: Vec<u8>,
     skipping: bool,
+    // The live reader is deliberately tolerant; keep its evidence of a bad line for the inspector.
+    invalid: bool,
 }
 
 impl Lines {
@@ -861,6 +892,12 @@ impl Lines {
                     && let Some(record) = decode(&self.pending)
                 {
                     records.push(record);
+                } else if self.skipping || !serde_json::from_slice::<Value>(&self.pending).is_ok_and(|record| {
+                    // An approval receipt is read elsewhere; the thread omits it on purpose, not because it is torn.
+                    record["recordType"] == "mission.approval"
+                        && record["schemaVersion"].as_u64().is_some_and(|version| (1..=28).contains(&version))
+                }) {
+                    self.invalid = true;
                 }
                 self.pending.clear();
                 self.skipping = false;
@@ -1117,6 +1154,8 @@ pub struct Transcript {
     pub items: Vec<Item>,
     pub running: bool,
     pub failed: bool,
+    // mission-history.ts keeps the last appended failure, not a list of receipts.
+    host_failure: Option<String>,
     pub error: Option<io::ErrorKind>,
     /// What `read_transcript` found wrong with the file (`recover`); a Session's live reading never fills it.
     pub issues: Vec<Issue>,
@@ -1245,7 +1284,9 @@ impl Transcript {
             return;
         }
         for record in records {
-            if record["recordType"] == "mission.checkpoint" {
+            if let Some((message, _)) = host_failure(&record) {
+                self.host_failure = Some(scrub(message));
+            } else if record["recordType"] == "mission.checkpoint" {
                 self.checkpoints.push(record["checkpoint"].clone());
                 self.checkpoints
                     .sort_by_key(|p| p["epoch"].as_u64().unwrap_or(0));
@@ -1662,7 +1703,7 @@ impl Transcript {
                     finished = false;
                     carry |= carry_on_failure(p);
                     let message = string(p, "message");
-                    if !message.trim().is_empty() {
+                    if self.host_failure.is_none() && !message.trim().is_empty() {
                         // The failure card: the host's sentence and the runtime's own last word (failureMessage).
                         let runtime = self.metadata.as_ref().map(|m| m.runtime.as_str()).filter(|r| !r.is_empty());
                         let cwd = self.metadata.as_ref().and_then(|m| m.cwd.as_deref());
@@ -1699,6 +1740,16 @@ impl Transcript {
                     self.failed = false;
                 }
                 _ => {}
+            }
+        }
+        if let Some(message) = &self.host_failure {
+            // mission-store phaseFor: an event's terminal phase takes precedence, otherwise the host failure ends it.
+            if RunEnd::latest(self.events.values()).is_none() {
+                self.running = false;
+                self.failed = true;
+            }
+            if self.failed && !crate::thread_view::error_already_shown(&items, message) {
+                items.push(Item::Note { level: "error".into(), text: message.clone() });
             }
         }
         if carry
@@ -2013,6 +2064,7 @@ pub fn recover(bytes: &[u8]) -> Recovered {
                 && (!numbered || r["ledgerSequence"].as_u64() == Some(expected))
                 && r["recordType"].as_str().is_some_and(|t| BODY_RECORDS.contains(&t))
                 && (r["recordType"] != "mission.peer" || (version_num >= 5 && decode_value(r.clone()).is_some()))
+                && (r["recordType"] != "mission.host_failure" || host_failure(r).is_some())
                 && (r["recordType"] != "mission.checkpoint"
                     || crate::checkpoint_reader::checkpoint_record_fits(r, &mission, checkpoints, last_event))
         });
@@ -2197,9 +2249,16 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
                 _ => {}
             }
         }
+        let host = records.iter().rev().find_map(host_failure);
         let updated = last_activity_at(&m.created_at, events.values().copied());
+        let updated = if let Some((_, when)) = host { updated.max(when.to_owned()) } else { updated };
         let title = mission_title(&m.prompt);
-        let run_end = RunEnd::latest(events.values().copied());
+        let run_end = RunEnd::with_host_failure(RunEnd::latest(events.values().copied()), host.map(|(message, _)| message));
+        if host.is_some() && matches!(run_end, Some(RunEnd::Failed { .. })) {
+            running = false;
+            failed = true;
+            cancelled = false;
+        }
         let ordered_events = events.values().copied().cloned().collect::<Vec<_>>();
         let waiting_question = if run_end == Some(RunEnd::Completed) {
             crate::needs_you::open_question(&ordered_events)
@@ -2529,7 +2588,9 @@ impl Session {
                     signal_rail: t.signal_rail.clone(),
                     checkpoints_count: t.checkpoints.len(),
                     last_checkpoint_epoch,
-                    integrity_issue_count: usize::from(t.error.is_some()),
+                    integrity_issue_count: usize::from(t.error.is_some())
+                        + usize::from(reader.tail.lines.invalid)
+                        + usize::from(!reader.tail.lines.pending.is_empty() || reader.tail.lines.skipping),
                     recovery: t.recovery.clone(),
                 })
             })
@@ -2778,7 +2839,9 @@ impl Session {
             snapshot.live = if snapshot.running { reader.transcript.live.clone() } else { None };
             snapshot.failed = reader.transcript.failed;
             if is_tip {
-                snapshot.run_end = RunEnd::latest(reader.transcript.events.values());
+                snapshot.run_end = RunEnd::with_host_failure(
+                    RunEnd::latest(reader.transcript.events.values()), reader.transcript.host_failure.as_deref(),
+                );
                 snapshot.tip_decision = Some((!snapshot.running
                     && reader.transcript.metadata.as_ref().is_some_and(|m| !m.prompt.trim().is_empty()))
                     .then(|| decision_from_record(&reader.transcript))

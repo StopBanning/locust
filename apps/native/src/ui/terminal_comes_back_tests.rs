@@ -246,6 +246,69 @@ fi
         assert!(!project.join("command-receipt").exists());
     }
 
+    // a-bang-refuses-a-folder-from-the-window.test.ts:23–30 and own-command-ipc.ts:65–77.
+    // case: refuses a folder, a shell, or another window, and runs only command text
+    #[test]
+    fn a_native_bang_takes_only_text_from_its_own_composer_and_uses_the_hosts_folder_and_shell() {
+        let Some(root) = in_own_profile(concat!(module_path!(), "::a_native_bang_takes_only_text_from_its_own_composer_and_uses_the_hosts_folder_and_shell")) else { return; };
+        locust_core::org_policy::use_policy_on_this_thread(None);
+        let store = native::store().unwrap();
+        record(&store);
+        store.save_json("teammates.json", &json!({"schemaVersion": 1, "teammates": [{"teammateId": "tm_wren", "name": "Wren"}],
+            "missionOwners": {MISSION: "tm_wren"}, "settings": {}})).unwrap();
+        let project = root.join("window-folder");
+        let conversation = root.join("conversation-folder");
+        let elsewhere = root.join("elsewhere");
+        for folder in [&project, &conversation, &elsewhere] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        native::set_open_folder(&store, &project).unwrap();
+        locust_core::folders::learn(&store, &[("ws_other".into(), conversation.to_string_lossy().into())]).unwrap();
+
+        let mut state = showing(MISSION, "claude", false);
+        state.data = Some(store);
+        state.nothing_installed = true; // Text that isn't a bang must not start a real agent in this fixture.
+        let mut rt = window(state);
+        let submit = |rt: &mut rune::Runtime<State>, text: &str| {
+            let (x, y) = rt.find("composer").expect("the conversation owns its composer");
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.paste(text);
+            rt.frame(0.016);
+            rt.key(Key::Enter.into());
+            rt.frame(0.016);
+        };
+
+        // Native has no renderer IPC accepting a command object: off-spec fields pasted into the composer are
+        // only draft text, not a privileged request. Likewise there is no foreign window that can call that IPC.
+        let alleged_request = json!({"command": "echo hello", "missionId": MISSION, "folder": elsewhere,
+            "file": "/bin/sh", "sender": "another window"}).to_string();
+        submit(&mut rt, &alleged_request);
+        assert_eq!(rt.state.draft.text, alleged_request, "a pasted command request is only a draft");
+        assert!(rt.state.terminal.commands.is_empty(), "only the typed bang reaches the command host");
+        for folder in [&project, &conversation, &elsewhere] {
+            assert!(!folder.join("command-receipt").exists(), "no shell was started for the pasted object");
+        }
+
+        rt.update(|s, _| s.draft.clear());
+        rt.frame(0.016);
+        let command = format!("echo hello folder={} file=/bin/sh", elsewhere.display());
+        submit(&mut rt, &format!("!{command}"));
+        assert_eq!(rt.state.terminal.commands.len(), 1, "the actual bang crossed the composer-to-host call");
+        assert!(rt.state.draft.text.is_empty());
+        until(|| {
+            poll(&mut rt.state);
+            rt.state.terminal.commands[0].result.is_some()
+        }, "the host's shell did not finish");
+        let result = rt.state.terminal.commands[0].result.as_ref().unwrap();
+        assert_eq!(result.output.trim_end_matches(['\r', '\n']), "hello", "the host uses its login shell");
+        assert_eq!(result.exit, Some(0));
+        assert_eq!(fs::read_to_string(conversation.join("command-receipt")).expect("the host shell used the saved conversation folder"), format!("{command}\n"),
+            "the command contents reached the shell unchanged, without the leading bang");
+        assert!(!project.join("command-receipt").exists());
+        assert!(!elsewhere.join("command-receipt").exists());
+    }
+
     fn terminal_text(path: &Path) {
         // The prompt and final answer from the first terminal exchange in Electron's CLAUDE_SESSION.
         let typed = json!({"sessionId": SESSION, "type": "user", "entrypoint": "cli", "isSidechain": false,

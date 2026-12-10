@@ -55,6 +55,8 @@ webm-iterable = "0.7"
 tooling = ["rune/thread-fonts"]
 
 [dev-dependencies]
+# Reuse Rune's package with a private incoming-inbox fixture, never in a shipped build.
+rune = { git = "https://github.com/anomalyco/rune", rev = "39301f6793266450a057f270da06b048a689be96", features = ["test-open-url"] }
 locust-core = { path = "core", features = ["test-hooks"] }
 
 [profile.release]

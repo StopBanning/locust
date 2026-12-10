@@ -657,8 +657,10 @@ fn main_rs_fn(name: &str) -> &'static str {
 #[test]
 fn the_app_window_and_the_picture_render_take_their_look_from_one_place() {
     // main()'s window and picture_render's both go through main_window_look: glass, smoothing and frame in one place,
-    // so what the picture tests lock is what the app opens with.
-    for name in ["main()", "picture_render"] {
+    // so what the picture tests lock is what the app opens with. main() builds its window through main_window_app
+    // (fix-116 moved the builder there so a test can drive its link hook), exactly once.
+    assert_eq!(main_rs_fn("main()").matches("main_window_app(").count(), 1, "main() builds its window with main_window_app");
+    for name in ["main_window_app", "picture_render"] {
         assert_eq!(
             main_rs_fn(name).matches("main_window_look(App::new(AppSpec {").count(),
             1,

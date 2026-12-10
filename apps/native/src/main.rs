@@ -4645,19 +4645,8 @@ fn main() {
     };
     startup_mark!("placement");
 
-    let app = main_window_look(App::new(AppSpec {
-        min_size: Some((placement.min_width as f32, placement.min_height as f32)),
-        scenes: SCENES,
-        fonts: look::FONTS,
-        families: look::families_for(
-            &locust_core::workspace_settings::startup_code_font(locust_core::native::store().as_ref()),
-        ),
-        ..window_fallback::main_window_spec((placement.width as f32, placement.height as f32))
-    })
-    .maximized(placement.maximized))
-    .on_close(on_close)
-    .on_open_url(link_open::opened)
-    .on_quit(on_quit)
+    let code_font = locust_core::workspace_settings::startup_code_font(locust_core::native::store().as_ref());
+    let app = main_window_app(&placement, &code_font)
     .on_window(move |window| {
         startup_mark!("window");
         let _ = WINDOW_HANDLE.set(window.clone());
@@ -4689,6 +4678,21 @@ fn main() {
         eprintln!("{why}");
         std::process::exit(1);
     }
+}
+
+/// The production main-window builder, including the callback for an incoming deep link.
+fn main_window_app(placement: &locust_core::window_bounds::OpeningPlacement, code_font: &str) -> App<State> {
+    main_window_look(App::new(AppSpec {
+        min_size: Some((placement.min_width as f32, placement.min_height as f32)),
+        scenes: SCENES,
+        fonts: look::FONTS,
+        families: look::families_for(code_font),
+        ..window_fallback::main_window_spec((placement.width as f32, placement.height as f32))
+    })
+    .maximized(placement.maximized))
+    .on_close(on_close)
+    .on_open_url_at(link_open::opened)
+    .on_quit(on_quit)
 }
 
 /// The main window's glass options, glyph smoothing and frame: main() and the picture tests' render both take them here.

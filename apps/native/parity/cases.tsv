@@ -3,7 +3,7 @@ apps/desktop/src/main/a-background-turn-comes-back.test.ts	starts on the convers
 apps/desktop/src/main/a-background-turn-comes-back.test.ts	one that ended while Locust was closed is brought back the next time it opens	yes
 apps/desktop/src/main/a-background-turn-comes-back.test.ts	an untrusted folder is said as such, and nothing is kept	yes
 apps/desktop/src/main/a-background-turn-comes-back.test.ts	stops only an id of its own, and a finished run leaves the list while its turn stays	yes
-apps/desktop/src/main/a-bang-refuses-a-folder-from-the-window.test.ts	refuses a folder, a shell, or another window, and runs only command text	no
+apps/desktop/src/main/a-bang-refuses-a-folder-from-the-window.test.ts	refuses a folder, a shell, or another window, and runs only command text	yes
 apps/desktop/src/main/a-bang-refuses-a-folder-from-the-window.test.ts	is not a way for a routine, a link, or another app to run a command	yes
 apps/desktop/src/main/a-bang-refuses-a-folder-from-the-window.test.ts	opens a commands folder the host names, never one the window names	yes
 apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	runs in the conversation folder, in the terminal panel's default shell, not a path the window sent	yes
@@ -573,7 +573,7 @@ apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts	opens wit
 apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts	opens nothing that is not a new message of a size to read	yes
 apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts	brings only what a person can see	yes
 apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts	is found among a launch's arguments	yes
-apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts	is taken once, and let go after a minute nobody took it	no
+apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts	is taken once, and let go after a minute nobody took it	yes
 apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts	is the installed copy, started by a person	no
 apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts	is never a test's copy, a development build, or another system	no
 apps/desktop/src/main/a-linux-copy-updates-the-way-it-was-installed.test.ts	is an AppImage when the AppImage runtime names its file	yes
@@ -699,7 +699,7 @@ apps/desktop/src/main/a-new-project-is-told-how-to-write-its-first-memory.test.t
 apps/desktop/src/main/a-new-project-is-told-how-to-write-its-first-memory.test.ts	leaves out how to read memories until there is one, and brings it back with the first	yes
 apps/desktop/src/main/a-new-project-is-told-how-to-write-its-first-memory.test.ts	still gives the memory paragraphs up first when a run that belongs to nobody is over the cap (A5.3)	yes
 apps/desktop/src/main/a-part-of-a-page-can-be-pointed-at.test.ts	is a script that parses, and so is its cancel	yes
-apps/desktop/src/main/a-part-of-a-page-can-be-pointed-at.test.ts	finds the viewer's frame showing the page, and no other	no
+apps/desktop/src/main/a-part-of-a-page-can-be-pointed-at.test.ts	finds the viewer's frame showing the page, and no other	yes
 apps/desktop/src/main/a-part-of-a-page-can-be-pointed-at.test.ts	reads a pick, and lets go of one that never comes	yes
 apps/desktop/src/main/a-part-of-a-page-can-be-pointed-at.test.ts	is kept to its shape and its bounds	yes
 apps/desktop/src/main/a-part-of-a-page-can-be-pointed-at.test.ts	names the file and the part, and quotes its code	yes
@@ -2295,12 +2295,12 @@ apps/desktop/src/main/mission-history.test.ts	keeps two messages apart, and in t
 apps/desktop/src/main/mission-history.test.ts	leaves a mission that never streamed exactly as it was	yes
 apps/desktop/src/main/mission-history.test.ts	passes small missions through untruncated with truthful counts	yes
 apps/desktop/src/main/mission-history.test.ts	windows oversized missions to the first and latest events and says so	yes
-apps/desktop/src/main/mission-history.test.ts	surfaces only the latest host failure and the mission-local issue count	no
+apps/desktop/src/main/mission-history.test.ts	surfaces only the latest host failure and the mission-local issue count	yes
 apps/desktop/src/main/mission-history.test.ts	joins a mission's links with the workroom text, keeping direction	yes
 apps/desktop/src/main/mission-history.test.ts	keeps a link whose message the workroom no longer holds, with no text	yes
 apps/desktop/src/main/mission-history.test.ts	reads history even when the workroom itself cannot be read	yes
-apps/desktop/src/main/mission-history.test.ts	returns mapped missions and the store-wide issue count	no
-apps/desktop/src/main/mission-history.test.ts	converts a ledger failure into a generic response without leaking the error	no
+apps/desktop/src/main/mission-history.test.ts	returns mapped missions and the store-wide issue count	yes
+apps/desktop/src/main/mission-history.test.ts	converts a ledger failure into a generic response without leaking the error	yes
 apps/desktop/src/main/mission-history.test.ts	stops adding missions once the response would exceed its budget	yes
 apps/desktop/src/main/mission-history.test.ts	always returns the first mission even when it alone is over budget	yes
 apps/desktop/src/main/mission-history.test.ts	keeps everything when the whole response fits	yes
