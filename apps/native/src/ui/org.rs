@@ -516,21 +516,26 @@ pub(crate) mod tests {
         (dir, store)
     }
 
-    // main/a-conversation-can-be-pinned.test.ts
+    // Electron: apps/desktop/src/main/a-conversation-can-be-pinned.test.ts:24
     // case: is kept, newest pin first, and still there after Locust opens again
     #[test]
     fn a_conversation_can_be_pinned_persists() {
         let (_dir, store) = temp_store();
-        let mut state = OrgState::default();
-        pin_mission(&store, &mut state, "m_1", true).unwrap();
-        pin_mission(&store, &mut state, "m_2", true).unwrap();
-        pin_mission(&store, &mut state, "m_1", true).unwrap();
-        assert_eq!(state.pins, vec!["m_1", "m_2"]);
-        pin_mission(&store, &mut state, "m_2", false).unwrap();
+        let mut window = crate::State::default();
+        window.data = Some(store.clone());
+        crate::sidebar::apply_org_action(&mut window, "m_1", "pin");
+        assert_eq!(window.org.pins, vec!["m_1"], "Sidebar Pin writes the selected conversation");
+        crate::sidebar::apply_org_action(&mut window, "m_2", "pin");
+        assert_eq!(window.org.pins, vec!["m_2", "m_1"], "the newest pin comes first");
+        // A store request can set `true` for an already pinned ID (a window press toggles).
+        pin_mission(&store, &mut window.org, "m_1", true).unwrap();
+        assert_eq!(window.org.pins, vec!["m_1", "m_2"]);
+        crate::sidebar::apply_org_action(&mut window, "m_2", "pin");
         let again = load_org(&store);
         assert_eq!(again.pins, vec!["m_1".to_string()]);
     }
 
+    // Electron: apps/desktop/src/main/a-conversation-can-be-pinned.test.ts:35
     // case: takes no id it would not take for a name, and stops at the cap with a reason
     #[test]
     fn pin_rejects_bad_id_and_caps_at_fifty() {

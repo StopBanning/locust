@@ -10,6 +10,7 @@ impl Drop for Fixture {
 }
 
 #[test]
+// Electron: apps/desktop/src/main/a-conversation-can-be-pinned.test.ts:51
 // case: lets a deleted conversation go: its pin, its put-away mark, owned or not
 fn lets_a_deleted_conversation_go_its_pin_its_put_away_mark_owned_or_not() {
     let path = Fixture(std::env::temp_dir().join(format!(
