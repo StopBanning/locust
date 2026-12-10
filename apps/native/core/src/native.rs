@@ -3772,12 +3772,13 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     // or a command outside Accept edits' reach becomes a card instead of a refusal nobody sees.
     let bridge = if runtime_name == "claude" && mode != Mode::Auto {
         Some(
-            crate::runtime::permission_bridge::Bridge::prepare(
+            crate::runtime::permission_bridge::Bridge::prepare_in(
                 channel.clone(),
                 &id,
                 &format!("run_{id}"),
                 &folder.to_string_lossy(),
                 flag.clone(),
+                (mode == Mode::Plan).then(|| crate::runtime::permission_bridge::claude_plans_dir(&launch_env)).flatten(),
             )
             .map_err(|e| e.to_string())?,
         )

@@ -417,6 +417,8 @@ pub struct ClaudeNormalizer {
     /// the plan there first and calls ExitPlanMode with an empty input (measured 9 Dec 2026), so the plan's steps come
     /// from the file's words when the call carries none. Read off the Write call's input, refused or not: no disk read.
     plan_file: Option<String>,
+    /// The run's own plans folder when its config folder is not `~/.claude` (an account's home), from CLAUDE_CONFIG_DIR.
+    plans_dir: Option<String>,
     limits: HashSet<String>,
     /// Background work by task id, and the call that started it (claude-events.ts backgroundTasks).
     background_tasks: HashMap<String, Option<String>>,
@@ -488,19 +490,27 @@ fn output_tokens_of(usage: &Value) -> Option<f64> {
 }
 
 /// Claude Code's own plan file: a Markdown file directly in a `.claude/plans` folder.
-fn is_claude_plan_file(path: &str) -> bool {
+fn is_claude_plan_file(path: &str, plans_dir: Option<&str>) -> bool {
     let path = path.replace('\\', "/");
-    path.ends_with(".md") && path.rsplit_once('/').is_some_and(|(folder, _)| folder.ends_with("/.claude/plans"))
+    path.ends_with(".md")
+        && path.rsplit_once('/').is_some_and(|(folder, _)| {
+            folder.ends_with("/.claude/plans") || plans_dir.is_some_and(|plans| folder == plans.replace('\\', "/").trim_end_matches('/'))
+        })
 }
 
 impl ClaudeNormalizer {
+    /// A reader for a run whose config folder is not `~/.claude`: its plan file is under `plans_dir`.
+    pub(crate) fn with_plans_dir(plans_dir: Option<String>) -> Self {
+        Self { plans_dir, ..Default::default() }
+    }
+
     /// Claude Code's own plan and to-do calls in a complete message, as `plan.updated` (Codex's `turn/plan/updated`):
     /// ExitPlanMode's plan as its steps, TaskCreate / TaskUpdate as the to-do list they keep. Each call once.
     fn own_steps(&mut self, content: &[Value], evidence: &Value) -> Vec<Event> {
         let mut out = Vec::new();
         for block in content {
             let name = s(block, "name");
-            if s(block, "type") == "tool_use" && name == "Write" && is_claude_plan_file(s(&block["input"], "file_path")) {
+            if s(block, "type") == "tool_use" && name == "Write" && is_claude_plan_file(s(&block["input"], "file_path"), self.plans_dir.as_deref()) {
                 let words = s(&block["input"], "content");
                 if !words.trim().is_empty() {
                     self.plan_file = Some(words.to_owned());
