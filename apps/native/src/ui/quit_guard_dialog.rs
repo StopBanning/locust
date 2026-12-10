@@ -16,6 +16,8 @@ pub(super) struct Panel {
     pub confirmed: bool,
     pub kept_in_background: bool,
     pub quit_requested: bool,
+    #[cfg(any(test, target_os = "macos"))]
+    pub(crate) tray: Option<crate::menu_bar::window::WindowTray>,
 }
 
 /// The turns running now, from the engine itself: a turn the door, Quick Ask or a routine started runs there too,
@@ -50,8 +52,7 @@ pub(super) fn request_close(s: &mut State, tx: &mut Tx) {
         confirmed: s.quit_guard.confirmed,
     };
     if quit_guard::hide_to_tray_on_close(&moment, s.settings_panel.keep_running) {
-        s.quit_guard.kept_in_background = true;
-        tx.close_window();
+        keep_working(s, tx);
         return;
     }
     if quit_guard::should_ask_before_closing(&moment) {
@@ -69,6 +70,11 @@ pub(super) fn request_close(s: &mut State, tx: &mut Tx) {
 /// "Keep working in the background": the window closes to the tray and the run goes on.
 fn keep_working(s: &mut State, tx: &mut Tx) {
     s.quit_guard.open = false;
+    #[cfg(any(test, target_os = "macos"))]
+    if s.quit_guard.tray.is_some() {
+        crate::menu_bar::window::hide(s);
+        return;
+    }
     s.quit_guard.kept_in_background = true;
     tx.close_window();
 }

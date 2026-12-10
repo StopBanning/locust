@@ -1,0 +1,251 @@
+use super::*;
+use chrono::{Local, TimeZone};
+use rune::{Env, Runtime};
+use std::{cell::Cell, path::PathBuf, rc::Rc};
+
+#[derive(Default)]
+struct Seen {
+    visible: Cell<bool>,
+    doors: RefCell<Vec<&'static str>>,
+    mounts: Cell<usize>,
+    tips: RefCell<Vec<String>>,
+    menus: RefCell<Vec<Vec<MenuItem>>>,
+    pick: RefCell<Option<Pick>>,
+}
+
+impl Window for Rc<Seen> {
+    fn hide(&self) { self.visible.set(false); self.doors.borrow_mut().push("hide"); }
+    fn visible(&self) -> bool { self.visible.get() }
+    fn show(&self) { self.visible.set(true); self.doors.borrow_mut().push("show"); }
+    fn focus(&self) { self.doors.borrow_mut().push("focus"); }
+    fn quit(&self) { self.doors.borrow_mut().push("quit"); }
+}
+
+struct FakeTray(Rc<Seen>);
+
+impl TrayHost for FakeTray {
+    fn set_menu(&mut self, items: &[MenuItem]) { self.0.menus.borrow_mut().push(items.to_vec()); }
+    fn set_tooltip(&mut self, line: &str) { self.0.tips.borrow_mut().push(line.to_owned()); }
+}
+
+impl Drop for FakeTray {
+    fn drop(&mut self) { self.0.doors.borrow_mut().push("remove icon"); }
+}
+
+const FOLDER: &str = "locust-job117-tray";
+fn clock() -> chrono::DateTime<Local> { Local.with_ymd_and_hms(2026, 10, 3, 7, 0, 0).single().unwrap() }
+
+struct Rig {
+    rt: Runtime<State>,
+    seen: Rc<Seen>,
+    wake: Receiver<()>,
+    root: PathBuf,
+}
+
+impl Rig {
+    fn new(keep_running: bool, working: bool, start_in_background: bool) -> Self {
+        Self::with_setup(keep_running, working, start_in_background, setup)
+    }
+
+    fn with_setup(keep_running: bool, working: bool, start_in_background: bool, start: fn(&mut State, Waker)) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!("{FOLDER}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        std::fs::create_dir_all(store.root()).unwrap();
+        locust_core::away::write_attention_mark(&store, "2026-10-02T08:00:00.000Z").unwrap();
+        let created = Local.with_ymd_and_hms(2026, 10, 2, 8, 0, 0).single().unwrap().to_rfc3339();
+        let routine = |name, at, paused| serde_json::json!({
+            "name": name, "schedule": {"kind":"daily","at":at}, "createdAt":created, "paused":paused,
+        });
+        let routines = [routine("Later", "10:00", false), routine("Paused", "07:30", true), routine("Morning digest", "08:00", false)];
+        std::fs::write(store.root().join("routines.json"), serde_json::json!({"schemaVersion":1,"routines":routines}).to_string()).unwrap();
+
+        let seen = Rc::new(Seen::default());
+        seen.visible.set(!start_in_background);
+        let door = seen.clone();
+        let mut tray = WindowTray::new(seen.clone(), move |pick| {
+            door.mounts.set(door.mounts.get() + 1);
+            *door.pick.borrow_mut() = Some(pick);
+            Ok(MenuBar::new(Box::new(FakeTray(door.clone()))))
+        }, start_in_background);
+        tray.now_local = clock;
+        let mut s = State::default();
+        crate::team_scene(&mut s);
+        s.teammates[0].name = "Wren".into();
+        s.teammates[1].name = "Sable".into();
+        s.data = Some(store);
+        s.settings_panel.keep_running = keep_running;
+        s.quit_guard.tray = Some(tray);
+        s.flight = working.then(|| crate::Flight {
+            teammate_id: s.teammates[0].id.clone(), conversation_id: None, header: None, after_tip: None, message: None,
+        });
+        s.draft.replace_text("Draft remains in this window");
+        let mut rt = Runtime::new(s, crate::view, (1400.0, 900.0), Env::new(true, 1.0));
+        let (wake, receive) = mpsc::channel();
+        start(&mut rt.state, std::sync::Arc::new(move || { let _ = wake.send(()); }));
+        Self { rt, seen, wake: receive, root }
+    }
+
+    fn close(&mut self) {
+        self.rt.update(|s, tx| assert!(close_requested(s, tx), "the native close request was handled"));
+    }
+
+    fn pick(&mut self, id: &str, now: f64) {
+        (self.seen.pick.borrow().as_ref().unwrap())(id);
+        self.pulse(now);
+    }
+
+    fn pulse(&mut self, now: f64) {
+        self.rt.update_if(|s, tx| crate::poll(s, now, tx));
+    }
+
+    fn read(&mut self, now: f64) {
+        // Discard wakes from the click/hide, then run the real app poll and its off-frame read.
+        while self.wake.try_recv().is_ok() {}
+        self.pulse(now);
+        self.wake.recv_timeout(Duration::from_secs(10)).expect("hidden tray poll did not run the scheduled read");
+        self.pulse(now);
+    }
+
+    fn last_label(&self) -> Option<String> { self.seen.tips.borrow().last().cloned() }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
+}
+
+// Electron: apps/desktop/src/main/quit-guard.test.ts:46.
+// case: a window set to keep running hides to the tray without asking, and the menu names the next routine
+#[test]
+fn a_window_set_to_keep_running_hides_and_the_real_tray_beat_names_the_next_routine() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    for working in [true, false] {
+        let mut rig = Rig::new(true, working, false);
+        rig.close();
+        assert!(!rig.seen.visible.get(), "the accepted close hides the retained window");
+        assert_eq!(rig.seen.mounts.get(), 1, "the main close mounts the tray once");
+        assert!(rig.rt.state.quit_guard.kept_in_background && !rig.rt.state.quit_guard.open, "without the quit question");
+        assert!(!rig.rt.state.quit_guard.quit_requested && rig.rt.state.flight.is_some() == working, "the runtime is not torn down");
+        rig.read(0.0);
+        assert_eq!(*rig.seen.menus.borrow().last().unwrap(), [
+            MenuItem { id: OPEN, label: "Open Locust".into(), enabled: true },
+            MenuItem { id: DUE, label: "Next: Morning digest at 8:00 AM".into(), enabled: false },
+            MenuItem { id: QUIT, label: "Quit".into(), enabled: true },
+        ], "the tray names the soonest scheduled routine, disabled, between Open and Quit");
+        rig.pick(DUE, 0.0);
+        assert!(!rig.seen.visible.get() && !rig.rt.state.quit_guard.quit_requested, "the due line does nothing");
+        rig.pick(OPEN, 0.0);
+        assert_eq!(*rig.seen.doors.borrow(), ["hide", "remove icon", "show", "focus"], "Open removes the icon before showing and focusing");
+        assert!(!rig.rt.state.quit_guard.kept_in_background);
+        assert_eq!(rig.rt.state.draft.text, "Draft remains in this window");
+        rig.close();
+        rig.pick(QUIT, 0.0);
+        assert_eq!(&rig.seen.doors.borrow()[4..], ["hide", "remove icon", "quit"], "Quit removes the icon and quits once");
+        assert!(rig.rt.state.quit_guard.confirmed && rig.rt.state.quit_guard.quit_requested);
+    }
+
+    let mut rig = Rig::new(false, true, false);
+    rig.close();
+    assert!(rig.seen.visible.get() && rig.rt.state.quit_guard.open, "when it is not set to keep running, active work still asks");
+    assert_eq!(rig.seen.mounts.get(), 0);
+    let mut rig = Rig::new(true, true, false);
+    rig.rt.state.quit_guard.quit_requested = true;
+    rig.close();
+    assert!(rig.seen.visible.get() && !rig.rt.state.quit_guard.open, "an app quit bypasses hide and the question");
+    assert_eq!(rig.seen.mounts.get(), 0);
+}
+
+// This is the live-window companion to the existing named quit-guard.test.ts:54 cases in
+// quit_guard_tray_parity_tests.rs (including 2 named owners and anonymous live runs).
+#[test]
+fn the_window_tray_uses_the_live_owner_and_updates_to_nobody_without_rebuilding_the_menu() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let mut rig = Rig::new(true, true, false);
+    rig.close();
+    rig.read(0.0);
+    assert_eq!(rig.last_label().as_deref(), Some("Locust: Wren is working."), "the tray reports the live flight owner");
+    let menus = rig.seen.menus.borrow().len();
+
+    rig.rt.state.flight.as_mut().unwrap().teammate_id = rig.rt.state.teammates[1].id.clone();
+    rig.read(5.0);
+    assert_eq!(rig.last_label().as_deref(), Some("Locust: Sable is working."));
+
+    rig.rt.state.flight = None;
+    rig.pulse(9.999);
+    assert_eq!(rig.last_label().as_deref(), Some("Locust: Sable is working."), "before the five-second beat, the old tooltip still stands");
+    rig.read(10.0);
+    assert_eq!(rig.last_label().as_deref(), Some("Locust: nobody is working. Click to open."));
+    assert_eq!(rig.seen.menus.borrow().len(), menus, "unchanged labels did not replace an open menu");
+
+    // Changing the saved routines is visible on the next beat, without reopening the window.
+    let path = rig.rt.state.data.as_ref().unwrap().root().join("routines.json");
+    std::fs::write(path, r#"{"schemaVersion":1,"routines":[]}"#).unwrap();
+    rig.read(15.0);
+    assert_eq!(rig.seen.menus.borrow().last().unwrap()[1].label, "No routine due");
+}
+
+#[test]
+fn background_launch_and_dock_reopen_use_one_retained_window() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let mut rig = Rig::new(false, false, true);
+    assert_eq!(rig.seen.mounts.get(), 1, "background startup creates the tray without opening a window");
+    assert!(!rig.seen.visible.get());
+    let mark = std::fs::read_to_string(rig.rt.state.data.as_ref().unwrap().root().join(locust_core::away::AWAY_FILE)).unwrap();
+    assert!(mark.contains("2026-10-02T08:00:00.000Z"), "starting without a window did not mark the away receipt as seen");
+    rig.read(0.0);
+    rig.rt.update(|s, tx| assert!(reopen(s, false, tx), "Dock activation reopens the hidden window"));
+    assert_eq!(*rig.seen.doors.borrow(), ["hide", "remove icon", "show", "focus"]);
+    rig.rt.update(|s, tx| assert!(!reopen(s, true, tx), "an already visible window uses the system default"));
+}
+
+
+// case: apps/desktop/src/main/index.ts:11500–11505 mounts the tray for background launch.
+// The normal app's AppSpec uses crate::setup; only the AppKit host is replaced.
+#[test]
+fn app_setup_mounts_and_hides_the_background_window_and_wakes_on_a_tray_press() {
+    // Real setup registers a process-wide engine wake. Keep it out of other window tests.
+    const CHILD: &str = "LOCUST_TEST_TRAY_APP_SETUP_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "menu_bar::window::tests::app_setup_mounts_and_hides_the_background_window_and_wakes_on_a_tray_press", "--nocapture"])
+            .env(CHILD, "1")
+            .output().unwrap();
+        assert!(run.status.success(), "app setup in isolated window: {}\n{}",
+            String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        return;
+    }
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let mut rig = Rig::with_setup(false, false, true, crate::setup);
+    assert_eq!(rig.seen.mounts.get(), 1, "app startup must mount the background tray");
+    assert_eq!(*rig.seen.doors.borrow(), ["hide"], "setup leaves the window hidden");
+    assert!(!rig.seen.visible.get() && rig.rt.state.quit_guard.kept_in_background);
+    rig.read(0.0);
+    assert_eq!(rig.last_label().as_deref(), Some("Locust: nobody is working. Click to open."));
+    while rig.wake.try_recv().is_ok() {}
+    (rig.seen.pick.borrow().as_ref().unwrap())(OPEN);
+    rig.wake.try_recv().expect("the menu callback wakes the app before the poll");
+    assert!(!rig.seen.visible.get(), "the callback queues rather than opening from the host thread");
+    rig.pulse(0.0);
+    assert_eq!(*rig.seen.doors.borrow(), ["hide", "remove icon", "show", "focus"]);
+}
+
+// case: apps/desktop/src/main/index.ts:11375–11398 updates the tooltip independently of the routines read.
+#[test]
+fn a_failed_routine_read_still_updates_the_tray_tooltip_at_the_next_poll() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let mut rig = Rig::new(true, true, false);
+    rig.close();
+    rig.read(0.0);
+    assert_eq!(rig.last_label().as_deref(), Some("Locust: Wren is working."));
+    let menu = rig.seen.menus.borrow().clone();
+
+    let store = rig.rt.state.data.as_ref().unwrap();
+    std::fs::write(store.root().join("routines.json"), "{").unwrap();
+    assert!(locust_core::routines::list(store).is_err(), "the saved routines are unreadable");
+    rig.rt.state.flight.as_mut().unwrap().teammate_id = rig.rt.state.teammates[1].id.clone();
+    rig.read(5.0);
+    assert_eq!(*rig.seen.tips.borrow(), ["Locust: Wren is working.", "Locust: Sable is working."],
+        "failed routines must not suppress the new owner tooltip");
+    assert_eq!(*rig.seen.menus.borrow(), menu, "a failed routine read leaves the built menu alone");
+}

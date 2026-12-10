@@ -73,6 +73,8 @@ fn reload(s: &mut State) {
     fresh.background_runs = std::mem::take(&mut s.background_runs);
     fresh.background_runs.open = false;
     fresh.last_restore = s.last_restore.take();
+    #[cfg(any(test, target_os = "macos"))]
+    { fresh.quit_guard.tray = s.quit_guard.tray.take(); }
     fresh.browser = std::mem::take(&mut s.browser);
     crate::invariants::lock(&fresh.browser.host).open = false;
     fresh.phone_anywhere = s.phone_anywhere.take();

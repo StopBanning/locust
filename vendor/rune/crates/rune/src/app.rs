@@ -53,6 +53,7 @@ pub struct App<S: 'static> {
     pub(crate) standard_menus: bool,
     pub(crate) keep_running: bool,
     pub(crate) on_close: Option<fn(&mut S, &mut Tx)>,
+    pub(crate) on_close_request: Option<fn(&mut S, &mut Tx) -> bool>,
     pub(crate) on_quit: Option<fn(&mut S, &mut Tx)>,
     pub(crate) on_focus: Option<fn(&mut S, bool, &mut Tx)>,
     pub(crate) on_mods: Option<fn(&mut S, crate::Mods, &mut Tx)>,
@@ -107,6 +108,7 @@ impl<S: 'static> App<S> {
             standard_menus: false,
             keep_running: false,
             on_close: None,
+            on_close_request: None,
             on_quit: None,
             on_focus: None,
             on_mods: None,
@@ -382,6 +384,15 @@ impl<S: 'static> App<S> {
     /// asking. No effect on other platforms.
     pub fn standard_menus(mut self) -> Self {
         self.standard_menus = true;
+        self
+    }
+
+    /// Desktop: intercept a request to close this window before hiding it or running
+    /// `on_close`. Return true after handling the request (for example, show a question, or
+    /// hide the window with `AppHandle::hide`); false leaves the default close intact.
+    /// A system or explicit app quit is not a request to close one window.
+    pub fn on_close_request(mut self, f: fn(&mut S, &mut Tx) -> bool) -> Self {
+        self.on_close_request = Some(f);
         self
     }
 

@@ -232,6 +232,19 @@ impl<S: 'static> Host<S> {
     }
 
     pub(super) fn close(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.closes() { return; }
+        if let Some(stale) = handle_close_request(&mut self.rt, self.on_close_request, crate::quitting()) {
+            self.clipboard.flush(&mut self.rt);
+            self.rt.schedule_pending_wakes();
+            if self.rt.shell_request.take() == Some(Shell::Quit) {
+                self.popup.cancel(&mut self.rt);
+                self.file_dialog.cancel(&mut self.rt);
+                event_loop.exit();
+            } else if stale && let Some(w) = self.win.as_ref().filter(|w| w.visible) {
+                w.window.request_redraw();
+            }
+            return;
+        }
         self.rt.minimize_request = false;
         if let Some(w) = &mut self.win {
             w.first_frame.hide();
@@ -239,7 +252,6 @@ impl<S: 'static> Host<S> {
             { w.native.prime = 0; }
         }
         self.secure_input.set(false);
-        if !self.closes() { return; }
         self.close_hook();
         self.rt.set_live_visible(false);
         // While the window still shows its last frames.
@@ -393,4 +405,41 @@ impl<S: 'static> Host<S> {
         }
         *self.shared.window_error.lock().unwrap() = result.err();
     }
+}
+
+
+// A handled close can leave the window open with a fresh view, or ask to quit. Normal
+// closing and the app's actual shutdown bypass the interception.
+fn handle_close_request<S: 'static>(
+    rt: &mut Runtime<S>,
+    hook: Option<fn(&mut S, &mut Tx) -> bool>,
+    quitting: bool,
+) -> Option<bool> {
+    let request = hook.filter(|_| !quitting)?;
+    let mut handled = false;
+    let stale = rt.update_if(|s, tx| {
+        handled = request(s, tx);
+        handled
+    });
+    handled.then_some(stale)
+}
+
+#[cfg(test)]
+#[test]
+fn only_an_opted_in_window_close_is_intercepted_and_its_transaction_lands() {
+    fn view(asking: &bool, _: &mut crate::Cx<bool>) -> crate::El {
+        crate::text(if *asking { "Ask first" } else { "original" })
+    }
+    let mut rt = Runtime::new(false, view, (200.0, 100.0), crate::Env::new(true, 1.0));
+    assert_eq!(handle_close_request(&mut rt, None, false), None);
+    assert!(!rt.state);
+    let ask = |s: &mut bool, _: &mut Tx| { *s = true; true };
+    assert_eq!(handle_close_request(&mut rt, Some(ask), true), None);
+    assert!(!rt.state, "a system quit must not ask");
+    assert_eq!(handle_close_request(&mut rt, Some(|_, _| false), false), None);
+    assert_eq!(handle_close_request(&mut rt, Some(ask), false), Some(true));
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Ask first")));
+    assert_eq!(handle_close_request(&mut rt, Some(|_, tx| { tx.quit(); true }), false), Some(true));
+    assert_eq!(rt.shell_request.take(), Some(Shell::Quit));
 }

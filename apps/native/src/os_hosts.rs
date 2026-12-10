@@ -172,7 +172,7 @@ impl crate::menu_bar::TrayHost for RuneTray {
 
 /// This computer's menu bar icon (`new Tray(trayIcon())`), with no menu until the first `say`. Picks come to
 /// `on_pick` as a menu item's id on whatever thread the system answers on; the app hands them to `menu_bar::act`.
-/// Nothing calls this yet: the window does not stay open in the background while it is closed.
+/// The main window mounts this on macOS only after a close to the tray or a background launch.
 #[allow(dead_code)]
 pub fn menu_bar(
     on_pick: impl Fn(&str) + Send + Sync + 'static,

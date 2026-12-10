@@ -2549,7 +2549,7 @@ apps/desktop/src/main/quit-guard.test.ts	never holds up Windows shutting down or
 apps/desktop/src/main/quit-guard.test.ts	asks once: "Quit anyway" closes	yes
 apps/desktop/src/main/quit-guard.test.ts	names who is working, and says what each answer does	yes
 apps/desktop/src/main/quit-guard.test.ts	keeping the work going is the first button and the default; Cancel leaves the window open (0.397)	yes
-apps/desktop/src/main/quit-guard.test.ts	a window set to keep running hides to the tray without asking, and the menu names the next routine	no
+apps/desktop/src/main/quit-guard.test.ts	a window set to keep running hides to the tray without asking, and the menu names the next routine	yes
 apps/desktop/src/main/quit-guard.test.ts	the tray says who is working while the window is closed, and when nobody is	yes
 apps/desktop/src/main/ready-means-this-version-is-on-disk.test.ts	stops calling a newer version downloaded when an older one was	yes
 apps/desktop/src/main/ready-means-this-version-is-on-disk.test.ts	stays ready when the check finds the version that is on disk	yes

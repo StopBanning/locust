@@ -1074,7 +1074,11 @@ fn setup(s: &mut State, waker: Waker) {
     startup_mark!("state");
     // The shared engine's client wakes the window when a card or a running turn changes (speed-1).
     locust_core::engine_api::on_change(waker.clone());
+    #[cfg(any(test, target_os = "macos"))]
+    let tray_waker = waker.clone();
     setup_presentation(s, waker, true);
+    #[cfg(any(test, target_os = "macos"))]
+    menu_bar::window::setup(s, tray_waker);
     startup_mark!(startup_times::SETUP);
 }
 
@@ -2776,8 +2780,12 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    #[cfg(any(test, target_os = "macos"))]
+    let tray_changed = menu_bar::window::poll(s, now, tx);
+    #[cfg(not(any(test, target_os = "macos")))]
+    let tray_changed = false;
     if s.window_fallback.failed() {
-        return false;
+        return tray_changed;
     }
     // Busy until this returns: work that runs on too long is written down as the window not answering.
     let _answering = locust_core::diagnostic_log::answering();
@@ -2785,7 +2793,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let stood = s.frame_clock;
     s.frame_clock = working_shimmer::on_step(now);
     s.prompt_rail.tick(std::time::Instant::now());
-    let seen = home_panel::mark_seen_if_looking(s) | home_panel::poll_cover(s, tx);
+    let seen = home_panel::mark_seen_if_looking(s) | home_panel::poll_cover(s, tx) | tray_changed;
     // The orb turns behind other windows too, by redrawing its own image (look/orb.rs `tick`); nothing moves at rest.
     if let Some(wake) = look::orb::tick(s, now) { tx.wake_after(wake); }
     // The send button's metal steps its own image the same way, only while it is awake (look/send_metal.rs `tick`).
@@ -3310,6 +3318,13 @@ fn screen_work_areas() -> Vec<locust_core::window_bounds::Rect> {
 }
 
 fn on_quit(s: &mut State, _: &mut Tx) {
+    #[cfg(any(test, target_os = "macos"))]
+    if s.quit_guard.tray.is_some() {
+        // A close handled by the tray never calls on_close. Do that teardown once on
+        // actual app quit, even if the main window is currently hidden.
+        let was_visible = menu_bar::window::dispose(s);
+        clear_closing_window(s, was_visible);
+    }
     save_window_bounds();
     os_hosts::release_awake();
     // Claude Code's Remote Control server ends with Locust, waited for.
@@ -3345,7 +3360,7 @@ fn stop_this_windows_turns(s: &State) {
     }
 }
 
-fn on_close(s: &mut State, _: &mut Tx) {
+fn clear_closing_window(s: &mut State, save_attention: bool) {
     // Fix: cancelled handles never land; clear their flight and visible status too.
     s.team.cancel();
     s.recents.cancel();
@@ -3359,11 +3374,21 @@ fn on_close(s: &mut State, _: &mut Tx) {
     // Electron terminal-host dispose: end every tab and bang command before the window is gone.
     // Drop ends the PTY/own-command trees; do not wait on the UI thread.
     terminal_panel::dispose(s);
-    phone_section::dispose(s);
-    home_panel::save_attention(s);
-    save_window_bounds();
+    if save_attention {
+        home_panel::save_attention(s);
+    }
     #[cfg(target_os = "macos")]
     browser_mac::dispose();
+}
+
+fn on_close(s: &mut State, _: &mut Tx) {
+    #[cfg(any(test, target_os = "macos"))]
+    if s.quit_guard.tray.is_some() && rune::quitting() {
+        return; // on_quit already did the real teardown for this window.
+    }
+    clear_closing_window(s, true);
+    phone_section::dispose(s);
+    save_window_bounds();
     // Native turns live in this process: ask each to stop now and let a background thread watch them write their
     // cancelled records. The UI thread does not wait; `main` waits after the window is gone. Not in a test: the turns
     // of the other tests beside it in this process are not this window's to stop.
@@ -4658,6 +4683,12 @@ fn main() {
         #[cfg(target_os = "macos")]
         browser_mac::attach(window);
     });
+    #[cfg(target_os = "macos")]
+    let app = if headless {
+        app
+    } else {
+        menu_bar::window::application(app, args.iter().any(|arg| arg == "--background"))
+    };
     startup_mark!("app");
     #[cfg(any(test, feature = "tooling"))]
     let app = startup_times_watch(app);

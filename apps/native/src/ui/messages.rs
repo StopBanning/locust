@@ -74,18 +74,33 @@ pub(crate) fn thread_note(words: &str, p: &Palette) -> El {
         .child(text(words.to_owned()).font(l.ty.body).color(l.c("text-muted")).wrap())
 }
 
-/// Electron's `.lc-thread__marker lc-mono` (shell.css): a boundary between turns, centred across the column in
-/// muted mono capitals, tracked (`--lc-text-mono-label`, `--lc-tracking-label`, `text-transform: uppercase`). The
-/// words stay as said in the element's label; only the drawing is in capitals. The row is keyed `key`, its words
-/// `<key>-words`.
-pub(crate) fn thread_marker(words: &str, key: &str, p: &Palette) -> El {
+/// First turn's origin, displayed with the shown run's own mode. Electron
+/// Thread.tsx:876–881,1362,1718–1724 and App.tsx:10608.
+fn other_app_origin(snapshot: &ledger::Snapshot, p: &Palette) -> Option<El> {
+    let first = snapshot.turn_metas.first()?;
+    if first.started_by_kind.as_deref() != Some("mcp") {
+        return None;
+    }
+    let (from, key) = if first.started_by_voice {
+        ("Started from a voice call", "started-from-a-voice-call")
+    } else {
+        ("Started from another app", "started-from-another-app")
+    };
+    let words = match snapshot.turn_metas.last().and_then(|turn| turn.mode.as_deref()) {
+        None => from.to_owned(),
+        Some("ask") => format!("{from} · Ask mode (read only)"),
+        Some(mode) => format!("{from} · {}", locust_core::mode_facts::fact(mode).name),
+    };
+    Some(sentence_case_thread_marker(&words, key, p))
+}
+
+/// The origin and start date share Electron's centered marker. The shell.css
+/// :25928,25961–25966 cascade wins over :940–947 and :54–56's lc-mono.
+fn sentence_case_thread_marker(words: &str, key: &str, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    row()
-        .w_full()
-        .justify_center()
-        .key(key.to_owned())
-        .label(words.to_owned())
-        .child(text(words.to_uppercase()).key(format!("{key}-words")).font(l.ty.label).color(l.c("text-muted")))
+    row().w_full().justify_center().key(key.to_owned()).label(words.to_owned())
+        .child(text(words.to_owned()).key(format!("{key}-words"))
+            .font(type_::FACT_LABEL.lh(12.0 * type_::LEADING)).color(l.c("text-secondary")))
 }
 
 type CloudPlaces = std::sync::Arc<std::collections::BTreeMap<String, locust_core::cloud_turns::CloudPlace>>;
@@ -273,12 +288,8 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     // puts it above the first message. A live turn can have a known timestamp without this marker.
     if s.ledger_restored && let Some(label) = s.ledger.as_ref().and_then(|pane| pane.snapshot.started_label.as_ref()) {
         column_opened = true;
-        let l = crate::look::controls::Look::new(p.dark);
         let words = format!("Started {label}");
-        // The later shell.css:25913–25953 rule wins over the uppercase mono rule at :940–947.
-        messages = messages.child(row().w_full().justify_center().key("mission-started").label(words.clone())
-            .child(text(words).key("mission-started-words").font(type_::FACT_LABEL.lh(12.0 * type_::LEADING))
-                .color(l.c("text-secondary"))));
+        messages = messages.child(sentence_case_thread_marker(&words, "mission-started", p));
     }
     if let Some(pane) = &s.ledger {
         let mut ids: Vec<_> = pane.snapshot.turn_metas.iter().map(|meta| meta.mission_id.clone()).collect();
@@ -293,20 +304,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             ).key("open-thread-comparison").on_press(move |s: &mut State| sidebar::open_comparison(s, &id)));
         }
     }
-    if s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.first()).is_some_and(|turn| turn.started_by_voice) {
+    if let Some(marker) = s.ledger.as_ref().and_then(|pane| other_app_origin(&pane.snapshot, p)) {
         column_opened = true;
-        messages = messages.child(thread_marker("Started from a voice call", "started-from-a-voice-call", p));
-    } else if let Some(start) = s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.first())
-        && start.started_by_kind.as_deref() == Some("mcp")
-    {
-        let from = "Started from another app";
-        let words = match start.mode.as_deref() {
-            None => from.to_owned(),
-            Some("ask") => format!("{from} · Ask mode (read only)"),
-            mode => format!("{from} · {}", locust_core::mode_facts::mode_label(mode)),
-        };
-        column_opened = true;
-        messages = messages.child(thread_marker(&words, "started-from-another-app", p));
+        messages = messages.child(marker);
     }
     use locust_core::call_log::Place;
     let calls = crate::call_words::pieces(s);

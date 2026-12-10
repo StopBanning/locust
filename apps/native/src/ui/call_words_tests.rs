@@ -137,7 +137,7 @@ fn saved_call_folds_and_places_its_words_around_the_turn() {
 #[test]
 fn the_newest_turn_does_not_replace_the_original_origin() {
     for origin in [&[false, true][..], &[false, true, true][..]] {
-        assert!(!words(&thread(state(origin))).contains("STARTED FROM A VOICE CALL"));
+        assert!(!words(&thread(state(origin))).contains("Started from a voice call"));
     }
 }
 
@@ -145,7 +145,7 @@ fn the_newest_turn_does_not_replace_the_original_origin() {
 #[test]
 fn the_first_turn_marks_a_voice_conversation() {
     for origin in [&[true][..], &[true, false][..], &[true, false, true][..]] {
-        assert!(words(&thread(state(origin))).contains("STARTED FROM A VOICE CALL"));
+        assert!(words(&thread(state(origin))).contains("Started from a voice call"));
     }
 }
 
@@ -153,7 +153,7 @@ fn the_first_turn_marks_a_voice_conversation() {
 #[test]
 fn a_conversation_without_voice_has_no_voice_marker() {
     for origin in [&[false][..], &[false, false][..]] {
-        assert!(!words(&thread(state(origin))).contains("STARTED FROM"));
+        assert!(!words(&thread(state(origin))).contains("Started from"));
     }
 }
 

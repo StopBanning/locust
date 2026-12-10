@@ -28,6 +28,7 @@ fn header(path: &Path) -> Value {
     serde_json::from_str(fs::read_to_string(path).unwrap().lines().next().unwrap()).unwrap()
 }
 
+// Electron: apps/desktop/src/main/an-other-app-origin-survives-a-restart.test.ts:12–28.
 // case: records schema 23 or later, recovers the origin, and projects it into history without forgetting Ask mode
 #[test]
 fn sweep_other_app_origin_and_ask_survive_the_actual_ledger() {
@@ -43,6 +44,7 @@ fn sweep_other_app_origin_and_ask_survive_the_actual_ledger() {
     assert!(read_transcript(&path).metadata.is_none(), "v22 never claimed this origin");
 }
 
+// Electron: apps/desktop/src/main/an-other-app-origin-survives-a-restart.test.ts:30–38.
 // case: keeps a voice call’s hand-off as one, across a restart (0.739)
 #[test]
 fn sweep_a_voice_origin_still_reads_as_one_after_reopening_the_ledger() {
@@ -54,6 +56,7 @@ fn sweep_a_voice_origin_still_reads_as_one_after_reopening_the_ledger() {
     assert!(reopened.started_by_voice);
 }
 
+// Electron: apps/desktop/src/main/an-other-app-origin-survives-a-restart.test.ts:47–51.
 // case: classifies the token file and opt-in as excluded from every profile backup
 #[test]
 fn sweep_a_written_backup_excludes_the_local_door_token_and_opt_in() {

@@ -6,6 +6,10 @@
 
 use locust_core::quit_guard::{tray_line, tray_menu_labels};
 
+#[cfg(any(test, target_os = "macos"))]
+#[path = "tray_window.rs"]
+pub(crate) mod window;
+
 /// Electron's `resources/trayTemplate.png`: a 16-point black-and-clear picture that macOS tints for a light or dark
 /// menu bar. Shipped inside the program rather than beside it.
 pub const TEMPLATE_PNG: &[u8] = include_bytes!("../assets/tray/trayTemplate.png");
