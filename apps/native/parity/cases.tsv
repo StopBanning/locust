@@ -220,20 +220,6 @@ apps/desktop/src/main/a-cloud-turn-runs-on-the-cloud-computer.test.ts	sends the 
 apps/desktop/src/main/a-cloud-turn-runs-on-the-cloud-computer.test.ts	sends nothing over for a message with no files of its own	yes
 apps/desktop/src/main/a-cloud-turn-runs-on-the-cloud-computer.test.ts	hands the words back and asks first when the repository has no cloud computer, recording nothing	yes
 apps/desktop/src/main/a-cloud-turn-runs-on-the-cloud-computer.test.ts	is refused for a model of the person's own, which answers from this computer	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	passes what Codex 0.172 takes and fails what Locust used to send	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	is in both v2 schemas, for every answer	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	is decline for Deny, so the turn carries on and a reason can still be steered into it	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	is what a Deny on the card sends, with a reason or without	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	is in the schema of the method that asked, v2 and legacy	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	refuses a legacy request it never puts on a card in the legacy shape	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	releases a card a finished run was still asking with a decision Codex takes	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	is what a run with no one to ask sends on the wire, for every kind of approval	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	releases a pending question with no answers when the run ends	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	answers a question with no answers when given an authorization decision	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	declines an authorization when given answers intended for a question	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	answers an overflowed question without an authorization decision	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	declines elicitation that the approval channel does not put on a card	no
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	reports an unknown request as method not found	yes
 apps/desktop/src/main/a-codex-teammate-is-guarded-too.test.ts	names the guard on Windows the way Codex runs a hook there: in PowerShell, on Locust’s own binary run as node	yes
 apps/desktop/src/main/a-codex-teammate-is-guarded-too.test.ts	names it elsewhere exactly as Claude Code’s is named	yes
 apps/desktop/src/main/a-codex-teammate-is-guarded-too.test.ts	is written only when LOCUST_GUARD_LOG names a file, one per question, with what was decided	yes
@@ -1466,6 +1452,18 @@ apps/desktop/src/main/an-app-carries-on-a-conversation-that-ran-out.test.ts	carr
 apps/desktop/src/main/an-app-carries-on-a-conversation-that-ran-out.test.ts	never carries a turn above Ask unless each teammate’s own mode is on	yes
 apps/desktop/src/main/an-app-carries-on-a-conversation-that-ran-out.test.ts	starts nothing for an agent or model this Locust cannot run, or an own model	yes
 apps/desktop/src/main/an-app-carries-on-a-conversation-that-ran-out.test.ts	is wired to the person’s switch and Locust’s own carry-on	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	is continued on its own agent and model, belonging to nobody, in Ask	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	keeps the conversation's own mode when the person lets apps use each teammate's own	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	runs in Ask when the conversation never recorded a mode, the switch on or not	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	stays out of reach while the person does not let apps see their conversations	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	still continues one that has a teammate, as that teammate	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	reads back with its numbered options	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	is answered by number with exactly what the card's press sends	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	is answered by label, whatever its case	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	refuses a choice it does not offer, naming the ones it does, and sends nothing	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	is not there when the answer asks nothing, or while the turn still works	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	is not offered from a turn that failed or is still working, even if its last words asked one	yes
+apps/desktop/src/main/an-app-continues-a-conversation-with-no-teammate.test.ts	is out of reach in the person's own conversation while they do not let apps see it	yes
 apps/desktop/src/main/an-app-hears-why-a-turn-stopped-short.test.ts	gets the warning Locust recorded after the last words	yes
 apps/desktop/src/main/an-app-hears-why-a-turn-stopped-short.test.ts	gets the answer alone when nothing was refused, and no warning from before the answer	yes
 apps/desktop/src/main/an-app-hears-why-a-turn-stopped-short.test.ts	finds the end of an answer that arrived in pieces	yes
@@ -1519,6 +1517,13 @@ apps/desktop/src/main/an-app-started-opencode-turn-works-where-it-was-sent.test.
 apps/desktop/src/main/an-app-started-opencode-turn-works-where-it-was-sent.test.ts	stays in the folder an app named for the conversation, not the teammate's own	yes
 apps/desktop/src/main/an-app-started-opencode-turn-works-where-it-was-sent.test.ts	reads the folder from an app turn or a carried turn, and from nothing else	yes
 apps/desktop/src/main/an-app-started-opencode-turn-works-where-it-was-sent.test.ts	the door's carry_on names the folder, and the app's next message stays there	yes
+apps/desktop/src/main/an-app-starts-a-conversation-with-no-teammate.test.ts	starts it on the agent it names, in Ask, on the account default model, with no teammate	yes
+apps/desktop/src/main/an-app-starts-a-conversation-with-no-teammate.test.ts	takes a model by id or name and an effort that model takes, and says them back	yes
+apps/desktop/src/main/an-app-starts-a-conversation-with-no-teammate.test.ts	refuses, in words, an agent this Locust cannot run, a model it does not offer, and an effort it does not take	yes
+apps/desktop/src/main/an-app-starts-a-conversation-with-no-teammate.test.ts	needs a teammate on a server that offers no models (a voice call)	yes
+apps/desktop/src/main/an-app-starts-a-conversation-with-no-teammate.test.ts	runs in Ask with the switch on unless the app names a mode, and read_only still steps it down	yes
+apps/desktop/src/main/an-app-starts-a-conversation-with-no-teammate.test.ts	still asks a named teammate when one is given, ignoring a runtime beside it	yes
+apps/desktop/src/main/an-app-starts-a-conversation-with-no-teammate.test.ts	both tool lists take runtime, need only a message, and say so in the same words	yes
 apps/desktop/src/main/an-app-stops-a-turn-it-started.test.ts	stops the running turn by its own run id, and says what is kept	yes
 apps/desktop/src/main/an-app-stops-a-turn-it-started.test.ts	never stops a turn the person started, even in a conversation the app began	yes
 apps/desktop/src/main/an-app-stops-a-turn-it-started.test.ts	says so when nothing is running, or when Locust could not stop it	yes
@@ -4569,6 +4574,11 @@ apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx	ke
 apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx	keeps the record of a comparison, which the heading does not say	no
 apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx	draws a row with nothing extra at least 32px tall	no
 apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx	treats a repeated runtime name as the heading, and a limit or an endpoint as news	yes
+apps/desktop/src/renderer/src/a-rule-can-be-tried-before-it-matters.test.tsx	asks the rules in every place they speak to, and names the rule that decides	yes
+apps/desktop/src/renderer/src/a-rule-can-be-tried-before-it-matters.test.tsx	says a refusal and its rule, and a deny wins over an allow everywhere	yes
+apps/desktop/src/renderer/src/a-rule-can-be-tried-before-it-matters.test.tsx	says why a compound command still asks though one of its parts is allowed	yes
+apps/desktop/src/renderer/src/a-rule-can-be-tried-before-it-matters.test.tsx	tries nothing for an empty box, and only command rules make places	yes
+apps/desktop/src/renderer/src/a-rule-can-be-tried-before-it-matters.test.tsx	draws the box under the rules with each place’s answer, and says nothing runs	yes
 apps/desktop/src/renderer/src/a-run-a-teammate-stopped-does-not-say-you.test.tsx	says "You" for a Stop the person pressed	yes
 apps/desktop/src/renderer/src/a-run-a-teammate-stopped-does-not-say-you.test.tsx	does not, for a run stopped by anything else	yes
 apps/desktop/src/renderer/src/a-runtime-declares-what-it-can-do.test.ts	answers exactly as the if-chain did, except where a claim was corrected on purpose	yes

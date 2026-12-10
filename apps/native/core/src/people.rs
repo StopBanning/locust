@@ -41,6 +41,28 @@ pub fn team(store: &Store) -> Result<Value, String> {
     }
     Ok(file)
 }
+/// The same team record for a read-only consumer. Until a native copy is written, read Electron's seed
+/// without importing it; an unreadable native copy is never treated as permission to fall back to Electron.
+pub(crate) fn team_read_only(store: &Store) -> Result<std::sync::Arc<Value>, String> {
+    let path = store.teammates_json_path().map_err(|e| e.to_string())?;
+    let read = match std::fs::metadata(path) {
+        Ok(_) => native_team_kept(store),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let source = store.electron().join("teammates.json");
+            match std::fs::metadata(&source) {
+                Ok(_) => kept_json(&source),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(std::sync::Arc::new(
+                    json!({"schemaVersion":1,"teammates":[],"missionOwners":{},"settings":{}}),
+                )),
+                Err(_) => None,
+            }
+        }
+        Err(_) => None,
+    };
+    read.filter(|v| v["schemaVersion"] == 1 && v["teammates"].is_array())
+        .ok_or_else(|| "The teammates file could not be read, so nothing was changed.".into())
+}
+
 pub fn memories(store: &Store) -> Result<Value, String> {
     let mut file = store
         .seeded_json("memories.json", json!({"schemaVersion":1,"memories":[]}))

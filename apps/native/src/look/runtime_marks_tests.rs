@@ -120,3 +120,18 @@ fn gemini_greys_with_its_words_no_gradient_when_muted() {
     assert_eq!(crate::look::controls::mark_drawn("codex", true).map(|i| i.name), Some("mark-codex"), "the others keep their drawing");
     assert!(crate::look::controls::mark_drawn("omniroute", true).is_none());
 }
+
+// case: runtimeMarks.ts:85–86; the-runtimes-wear-their-marks.test.tsx:103–116 — use the maker's Apple mark.
+#[test]
+fn apple_draws_the_makers_exact_path_in_both_states() {
+    let electron = include_str!("../../../desktop/src/renderer/src/runtimeMarks.ts");
+    let line = electron.lines().find(|line| line.trim_start().starts_with("apple: { paths:")).expect("Electron's Apple maker mark");
+    let path = line.split_once("paths: ['").unwrap().1.split_once("']").unwrap().0;
+    for muted in [false, true] {
+        let drawn = super::controls::mark_drawn("apple", muted).expect("Apple Intelligence's mark");
+        assert_eq!(drawn.name, "mark-apple");
+        assert_eq!(drawn.view, 24.0);
+        let drawn_path = drawn.body.split_once(r#"d=""#).unwrap().1.split_once('"').unwrap().0;
+        assert_eq!(drawn_path, path, "the runtime draw path must use Apple's glyph");
+    }
+}
