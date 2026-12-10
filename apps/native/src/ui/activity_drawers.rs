@@ -1543,6 +1543,34 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
     Some(card)
 }
 
+// shell.css:2086–2090: the child list hangs from a hairline below its step line.
+const STEP_LIST_LEFT_MARGIN: f32 = 5.0;
+const STEP_LIST_HAIRLINE: f32 = 1.0;
+// shell.css:2044–2047: the keyboard-only step outline.
+const STEP_FOCUS_WIDTH: f32 = 2.0;
+const STEP_FOCUS_OFFSET: f32 = 2.0;
+
+fn step_list(key: &str, l: &crate::look::controls::Look) -> El {
+    col().key(format!("step-list/{key}")).self_stretch()
+        .mt(l.t.px("space-3")).mb(l.t.px("space-2")).ml(STEP_LIST_LEFT_MARGIN)
+        .border_sides([0.0, 0.0, 0.0, STEP_LIST_HAIRLINE], l.c("border-hairline")).border_layout()
+}
+
+// shell.css:2094–2103: pure thought prose is quiet and has its own inset.
+fn step_thought_inset(block: El, l: &crate::look::controls::Look) -> El {
+    block.pl(l.t.px("space-4")).py(l.t.px("space-2"))
+}
+
+fn step_thought_words(words: &str, p: &Palette, l: &crate::look::controls::Look) -> El {
+    // The thought rule changes the size, not .lc-agentline p's 1.7 leading (shell.css:1470–1472).
+    const PARAGRAPH_LEADING: f32 = 1.7;
+    let size = l.t.px("text-control");
+    let style = markdown_style(p).text(l.c("text-muted"))
+        .body_font(l.ty.control.lh(size * PARAGRAPH_LEADING))
+        .list_font(l.ty.control.lh(size * type_::LEADING));
+    Markdown::new(without_headline(words).trim().to_owned()).selectable(true).render(&style).w_full()
+}
+
 #[cfg(test)]
 pub(super) fn activity_group(items: &[ledger::Item], p: &Palette, s: &State, scope: &str) -> El {
     activity_group_for_thread(items, p, s, scope, locust_core::steps_fold::GroupPosition::Ordinary)
@@ -1595,54 +1623,65 @@ pub(super) fn activity_group_for_thread(
             .child(text(label).key(format!("fold-words/{key}")).font(l.ty.control).color(amber.unwrap_or(l.c("text-muted"))).shrink().truncate())
             .children(extras)
     } else {
+        // shell.css:2044–2047, and ActivityCard.tsx:501: a native browser button activates
+        // on Return and Space and uses the same keyboard-only focus outline as other controls.
+        let enter_key = key.clone();
         steps_disclosure(key, label, amber, extras, open, p)
+            .focusable(true)
+            .radius(l.t.px("radius-control"))
+            .focus_ring(STEP_FOCUS_WIDTH, STEP_FOCUS_OFFSET, l.c("focus-ring"))
+            .on_key(move |s: &mut State, ev, tx| {
+                if ev.key != rune::Key::Enter || ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo {
+                    return false;
+                }
+                if !tx.key_repeat() {
+                    s.activity_open.insert(enter_key.clone(), !open);
+                }
+                true
+            })
     };
     // Every name whole on hover whenever the line says less than them: a cut name, a count (ActivityCard `hoverTitle`).
     let heading = if line.title != line.segments[0].text { heading.help(line.title.clone()) } else { heading };
-    let mut group = col().w_full().gap(4.0).key(group_key).child(heading);
+    let mut group = col().w_full().key(group_key).child(heading);
     // The pictures the step read or made, under its line whether or not it is open (ThreadImage, laid out as Claude's
     // app shows a turn's screenshots).
     if let Some(strip) = crate::step_pictures::step_picture_strip(s, items, scope, p) {
-        group = group.child(strip);
+        group = group.child(strip.mt(4.0));
     }
     if listed.is_empty() {
         return opens_inside(&clip_key, group);
     }
     if open {
+        let mut list = step_list(&clip_key, &l);
         if let [ledger::Item::Thought { text: words, .. }] = listed.as_slice() {
-            // A single thought already named its headline on the line (ActivityCard.tsx:535).
-            group = group.child(
-                Markdown::new(without_headline(words).trim().to_owned())
-                    .selectable(true)
-                    .render(&markdown_style(p))
-                    .w_full(),
-            );
+            // The lone thought is both the list and the thought block (ActivityCard.tsx:550–553).
+            list = step_thought_inset(list, &l).child(step_thought_words(words, p, &l));
         } else {
+            list = list.pl(l.t.px("space-4"));
             // A run of plain tool calls folds into one quiet row that names what it covers (foldPlainToolRuns).
             for folded_row in locust_core::tool_fold::fold_plain_tool_runs(items) {
-                group = match folded_row {
-                    locust_core::tool_fold::Row::One(i) if headline_only(&items[i]) => group,
+                list = match folded_row {
+                    locust_core::tool_fold::Row::One(i) if headline_only(&items[i]) => list,
                     // ONE WAY A THOUGHT READS (ActivityCard 0.515, Colin's two frames of 1 Oct: "i think the first is
                     // cleaner"): inside a step line a thought beside other steps is its words, as a lone thought's are,
                     // never a "Thought for 3s · <headline>" row that opens onto the headline again.
                     locust_core::tool_fold::Row::One(i) if matches!(&items[i], ledger::Item::Thought { .. }) => {
                         let ledger::Item::Thought { text: words, .. } = &items[i] else { unreachable!() };
-                        group.child(
-                            col().key(format!("{scope}/steps-thought/{}", activity_id(&items[i]))).w_full().child(
-                                Markdown::new(without_headline(words).trim().to_owned()).selectable(true).render(&markdown_style(p)).w_full(),
-                            ),
+                        list.child(
+                            step_thought_inset(col().key(format!("{scope}/steps-thought/{}", activity_id(&items[i]))).w_full(), &l)
+                                .child(step_thought_words(words, p, &l)),
                         )
                     }
                     locust_core::tool_fold::Row::One(i) => {
                         let paths = locust_core::activity_summary::unreported_paths(&items[i]);
-                        if paths.is_empty() { group.child(activity_item_with_files(&items[i], p, s, scope, entries.iter().filter(|(at,_)| *at==i).map(|(_,f)|f.clone()).collect())) }
+                        if paths.is_empty() { list.child(activity_item_with_files(&items[i], p, s, scope, entries.iter().filter(|(at,_)| *at==i).map(|(_,f)|f.clone()).collect())) }
                         else {
                             let mut rows = col().w_full().gap(4.0);
                             for path in paths { rows = rows.child(file_without_diff(&items[i], &path, false, s, p, scope)); }
-                            group.child(rows)
+                            list.child(rows)
                         }
                     },
-                    locust_core::tool_fold::Row::Folded { items: folded, names, verb } => group.child(
+                    locust_core::tool_fold::Row::Folded { items: folded, names, verb } => list.child(
                         row()
                             .key(format!("{scope}/folded/{}", activity_id(&items[folded[0]])))
                             .w_full()
@@ -1654,6 +1693,7 @@ pub(super) fn activity_group_for_thread(
                 };
             }
         }
+        group = group.child(list);
     }
     opens_inside(&clip_key, group)
 }
@@ -2354,3 +2394,7 @@ mod disclosure_opens_inside_its_rect_tests;
 #[cfg(test)]
 #[path = "files_card_rows_tests.rs"]
 mod files_card_rows_tests;
+
+#[cfg(test)]
+#[path = "step_line_115_tests.rs"]
+mod step_line_115_tests;
