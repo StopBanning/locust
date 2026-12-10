@@ -14,9 +14,13 @@ fn dirty(taffy: &mut LayoutEngine, nodes: &[Node], i: usize) {
 pub(super) fn restore_primary(taffy: &mut LayoutEngine, nodes: &mut [Node]) {
     for i in 0..nodes.len() {
         let Some(t) = nodes[i].text.as_ref() else { continue };
-        let Some(fit) = t.fit_line.as_ref().filter(|f| f.primary != t.content) else { continue };
-        let primary = fit.primary.clone();
-        nodes[i].text.as_mut().unwrap().replace_content(primary);
+        let Some(fit) = t.fit_line.as_ref() else { continue };
+        if fit.primary != t.content {
+            let primary = fit.primary.clone();
+            nodes[i].text.as_mut().unwrap().replace_content(primary);
+        }
+        // A fresh view starts with the authored sentence, but its retained
+        // Taffy slot can still remember the previous commit's shorter form.
         dirty(taffy, nodes, i);
     }
 }
