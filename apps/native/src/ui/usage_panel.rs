@@ -374,8 +374,8 @@ fn stat_row(label: &str, value: &str, p: &Palette) -> El {
 pub(super) fn scene(s: &mut State) {
     team_scene(s);
     s.appearance = Some(true);
-    let turns = demo_turns();
-    let summary = usage_summary(&turns, UsageRange::Days30, chrono::Local::now());
+    let now = chrono::Local::now();
+    let summary = usage_summary(&demo_turns(now), UsageRange::Days30, now);
     s.usage_panel = Panel {
         open: true,
         range: UsageRange::Days30,
@@ -392,11 +392,17 @@ pub(super) fn light_scene(s: &mut State) {
 }
 
 #[cfg(any(test, feature = "tooling"))]
-fn demo_turns() -> Vec<crate::usage::UsageTurn> {
+fn demo_turns(now: chrono::DateTime<chrono::Local>) -> Vec<crate::usage::UsageTurn> {
     use crate::usage::UsageTurn;
+    // Dated from now, so the scene's turns stay inside its 30-day range whatever the day (fixed November dates fell out
+    // of it on 10 Dec 2026 and the scene showed no activity).
+    let days_ago = |days: i64, hour: u32| {
+        let day = (now - chrono::Duration::days(days)).with_timezone(&chrono::Utc).date_naive();
+        format!("{}T{hour:02}:00:00.000Z", day.format("%Y-%m-%d"))
+    };
     vec![
         UsageTurn {
-            at: "2026-11-10T12:00:00.000Z".into(),
+            at: days_ago(1, 12),
             runtime: "codex".into(),
             model: "gpt-5.6-sol".into(),
             conversation: "c1".into(),
@@ -409,7 +415,7 @@ fn demo_turns() -> Vec<crate::usage::UsageTurn> {
             plan: true,
         },
         UsageTurn {
-            at: "2026-11-09T15:00:00.000Z".into(),
+            at: days_ago(2, 15),
             runtime: "claude".into(),
             model: "opus".into(),
             conversation: "c2".into(),
@@ -422,7 +428,7 @@ fn demo_turns() -> Vec<crate::usage::UsageTurn> {
             plan: false,
         },
         UsageTurn {
-            at: "2026-11-08T09:00:00.000Z".into(),
+            at: days_ago(3, 9),
             runtime: "opencode".into(),
             model: "deepseek-v4.1-flash-free".into(),
             conversation: "c3".into(),
