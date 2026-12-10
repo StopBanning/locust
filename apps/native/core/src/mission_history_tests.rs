@@ -436,6 +436,68 @@ fn history_116_surfaces_only_the_latest_host_failure_and_the_mission_local_issue
     assert!(direct[0].failed);
 }
 
+// apps/desktop/src/main/mission-history.test.ts:176–189; packages/mission-store/src/index.ts:1558–1565.
+#[test]
+fn fix_116_a_host_failure_with_two_different_timestamps_is_damage_not_the_latest_failure() {
+    let root = temp();
+    let mut header = created();
+    header["ledgerSequence"] = json!(1);
+    let accepted = host_failure(2, "runtime-start-failed", "first failure", NOW);
+    let mut contradictory = host_failure(
+        3, "runtime-transport-failed", "must not replace the first failure", "2026-08-31T15:02:00.000Z",
+    );
+    // Both values are valid timestamps. Only the envelope/payload mismatch invalidates the line.
+    contradictory["occurredAt"] = json!("2026-08-31T15:01:00.000Z");
+    let path = write(&root.0, "mission_1", &[header, accepted.clone(), contradictory]);
+
+    let recovered = crate::ledger::read_ledger(&path).unwrap();
+    assert!(!recovered.unreadable, "the good prefix is still readable");
+    assert_eq!(recovered.issues, [crate::ledger::Issue::InvalidRecord],
+        "an outer/inner timestamp mismatch counts as one invalid record");
+    assert_eq!(&recovered.records[1..], &[accepted]);
+    let mut pane = crate::ledger::Session::new(root.0.clone(), "mission_1".into());
+    let snapshot = pane.poll().unwrap();
+    assert_eq!(errors(&snapshot), ["first failure"]);
+    assert_eq!(pane.inspector_inputs()[0].integrity_issue_count, 1);
+}
+
+// apps/desktop/src/main/mission-history.test.ts:176–189; mission-history.ts:297,801;
+// packages/mission-store/src/index.ts:1565. A host failure is a new activity timestamp, not a file timestamp.
+#[test]
+fn fix_116_a_later_host_failure_moves_the_cached_history_row_to_its_recorded_time() {
+    use std::io::Write;
+    const OTHER: &str = "2026-08-31T15:01:00.000Z";
+    const FAILED_AT: &str = "2026-08-31T15:02:00.000Z";
+    let root = temp();
+    let store = Store::new(root.0.join("native"), root.0.join("electron")).unwrap();
+    let dir = store.ledger_dir().unwrap();
+    let _engine = crate::native::hooks::install(store, None);
+
+    let mut first = created();
+    first["ledgerSequence"] = json!(1);
+    let mut second = first.clone();
+    second["metadata"]["missionId"] = json!("mission_2");
+    second["metadata"]["runId"] = json!("run_2");
+    second["metadata"]["createdAt"] = json!(OTHER);
+    let path = write(&dir, "mission_1", &[first]);
+    write(&dir, "mission_2", &[second]);
+    let cached = crate::native::list_recent(10, true).unwrap();
+    assert_eq!(cached.summaries[0].mission_id, "mission_2");
+    assert_eq!(cached.summaries[1].updated, NOW);
+
+    let failure = host_failure(2, "runtime-transport-failed", "receipt for the later failure", FAILED_AT);
+    let mut fd = fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(fd, "{failure}").unwrap();
+    drop(fd);
+
+    let updated = crate::native::list_recent(10, true).unwrap();
+    let first = updated.summaries.iter().find(|row| row.mission_id == "mission_1").unwrap();
+    assert_eq!(first.updated, FAILED_AT, "a host failure advances the cached row's activity time");
+    assert!(first.failed);
+    assert_eq!(updated.summaries[0].mission_id, "mission_1");
+    assert_eq!(updated.summaries[1].updated, OTHER);
+}
+
 // case: returns mapped missions and the store-wide issue count
 // apps/desktop/src/main/mission-history.test.ts:292–309; the native list keeps unreadable and incomplete separate.
 #[test]

@@ -424,7 +424,7 @@ struct Host<S: 'static> {
     on_quit: Option<fn(&mut S, &mut Tx)>,
     on_reopen: Option<fn(&mut S, bool, &mut Tx) -> bool>,
     /// Its place among the windows receiving links (`App::on_open_url`).
-    _open_urls: Option<crate::open_url::incoming::Listening>,
+    _open_urls: Option<crate::open_url::incoming::Listening<'static>>,
     /// When it last hid, in `reopen::stamp` order.
     hidden_at: Option<u64>,
     release_gpu: bool,

@@ -216,6 +216,37 @@ fn a_card_answered_sits_between_a_runs_events_without_disturbing_their_numbering
     assert_eq!(mission["issues"], json!([]));
 }
 
+// packages/mission-store/test/a-card-answered-is-kept-with-its-turn.test.ts:84–99.
+#[test]
+fn fix_116_an_incremental_live_read_omits_a_valid_approval_without_reporting_damage() {
+    use std::io::Write;
+    let (_temp, store) = temp("live-approval");
+    let event = |sequence, ledger_sequence, text| json!({
+        "schemaVersion": 27, "recordType": "mission.event", "ledgerSequence": ledger_sequence, "occurredAt": NOW,
+        "event": { "id": format!("run_1:{sequence}"), "runId": "run_1", "missionId": "mission_1",
+            "sequence": sequence, "occurredAt": NOW, "sourceAdapter": "codex", "type": "message.delta",
+            "payload": { "itemId": format!("answer_{sequence}"), "operation": "append", "text": text, "final": false,
+                "evidence": { "redacted": true } } }
+    });
+    let path = older(&store, 27, &[event(1, 2, "first")]);
+    let mut live = crate::ledger::Session::new(path.parent().unwrap().into(), "mission_1".into());
+    live.poll().unwrap();
+    assert_eq!(live.inspector_inputs()[0].event_count, 1);
+    let receipt = approval_record(27, 3, allowed());
+    let next = event(2, 4, " second");
+    let mut fd = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    writeln!(fd, "{receipt}\n{next}").unwrap();
+    drop(fd);
+
+    let stored = recovered(&path);
+    assert_eq!(stored["approvals"], json!([allowed()]), "a real receipt, not a malformed line");
+    live.poll().unwrap();
+    let report = live.inspector_inputs().remove(0);
+    assert_eq!(report.integrity_issue_count, 0, "the live reader intentionally omits a valid approval receipt");
+    assert_eq!(report.event_count, 2);
+    assert_eq!(report.events.iter().map(|event| event["sequence"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 2]);
+}
+
 fn approval_record(schema: u64, sequence: u64, approval: Value) -> Value {
     json!({
         "schemaVersion": schema,

@@ -3840,6 +3840,26 @@ fn newest_link_waits_for_window_poll_and_expires_after_a_minute() {
     assert_eq!(rt.state.draft.text, "at-the-limit");
 }
 
+// Electron: apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts:50–66;
+// apps/desktop/src/main/locust-links.ts:43–53.
+#[test]
+fn fix_116_the_real_app_builder_delivers_a_launch_link_to_the_composer() {
+    let (_dirs, _store, mut rt) = window_without_browser_bridge("ask");
+    let placement = crate::launch_placement(None, &[]);
+    let app = crate::main_window_app(&placement, "geist-mono");
+    rt.update(|s, _| s.draft.replace_text("already here"));
+    app.test_deliver_open_url(
+        &mut rt, "locust://new?prompt=from%20the%20app%20builder", std::time::Instant::now(),
+    );
+    assert_eq!(rt.state.draft.text, "already here", "link delivery stages the next poll, not a send");
+    rt.update(|s, tx| { poll(s, 0.0, tx); });
+    settle(&mut rt);
+
+    assert_eq!(rt.state.draft.text, "from the app builder", "the production app's incoming-link hook stages the draft");
+    assert!(rt.find("from-a-link").is_some());
+    assert!(rt.state.flight.is_none(), "an incoming link never sends");
+}
+
 /// ReplyPage (0.553): a reply's whole page gets Open the page, which writes it to a folder of its own and runs it in
 /// the browser panel; a fragment, and a page still arriving, stay code.
 #[test]

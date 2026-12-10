@@ -88,7 +88,7 @@ impl Inbox {
 
     /// Sends links to `app`'s hook while the returned guard lives, after the links kept so far,
     /// if the app has the hook. Installs the handler if `prepare` didn't.
-    pub(crate) fn listen<S: 'static>(&'static self, app: &App<S>, glue: &dyn Glue) -> Option<Listening> {
+    pub(crate) fn listen<S: 'static>(&self, app: &App<S>, glue: &dyn Glue) -> Option<Listening<'_>> {
         let hook = app.on_open_url.as_ref()?;
         let mut state = self.state.lock().unwrap();
         if !state.installed {
@@ -141,13 +141,34 @@ impl Inbox {
     }
 }
 
+/// A launch URL in a per-test inbox, using exactly the desktop host's listener and transaction dispatch.
+#[cfg(feature = "test-open-url")]
+pub(crate) fn deliver_to_test_runtime<S: 'static>(
+    app: &App<S>, runtime: &mut crate::Runtime<S>, url: &str, at: Instant,
+) {
+    struct TestGlue;
+    impl Glue for TestGlue {
+        fn handled_elsewhere(&self) -> bool { false }
+        fn install(&self) -> bool { true }
+        fn remove(&self) {}
+    }
+    let inbox = Inbox::new();
+    inbox.prepare(&TestGlue);
+    inbox.receive_at(url.to_owned(), at);
+    let _listening = inbox.listen(app, &TestGlue);
+    inbox.settle(&TestGlue);
+    for update in app.shared.take_updates() {
+        runtime.update_if(update);
+    }
+}
+
 /// A window's place among the listeners, held by its host; dropping it stops its links.
-pub(crate) struct Listening {
-    inbox: &'static Inbox,
+pub(crate) struct Listening<'a> {
+    inbox: &'a Inbox,
     id: u64,
 }
 
-impl Drop for Listening {
+impl Drop for Listening<'_> {
     fn drop(&mut self) {
         if let Ok(mut state) = self.inbox.state.lock() { state.listeners.retain(|(id, _)| *id != self.id); }
     }
@@ -175,7 +196,7 @@ pub(crate) fn prepare() {
 pub(crate) fn receive(url: String) { INBOX.receive(url); }
 
 /// For a starting window: its app's links, while the guard lives.
-pub(crate) fn listen<S: 'static>(app: &App<S>) -> Option<Listening> { INBOX.listen(app, &Native) }
+pub(crate) fn listen<S: 'static>(app: &App<S>) -> Option<Listening<'static>> { INBOX.listen(app, &Native) }
 
 /// After every window at launch has started.
 pub(crate) fn settle() { INBOX.settle(&Native); }

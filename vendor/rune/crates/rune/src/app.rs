@@ -453,6 +453,15 @@ impl<S: 'static> App<S> {
         self
     }
 
+    /// Test tooling: deliver one launch URL through Rune's incoming inbox to a headless runtime.
+    /// No OS event handler or process-wide listener is installed.
+    #[cfg(feature = "test-open-url")]
+    pub fn test_deliver_open_url(
+        &self, runtime: &mut crate::Runtime<S>, url: &str, at: std::time::Instant,
+    ) {
+        crate::open_url::incoming::deliver_to_test_runtime(self, runtime, url, at);
+    }
+
     /// On web, routes [`Tx::open_url_same_tab`] links inside a single-page app: `route` gets the
     /// absolute URL of each link on the page's own origin and returns true when it handled it
     /// (`history.pushState` and a render), or false to let the browser load it with
