@@ -2,11 +2,12 @@
 use super::*;
 
 fn dirty(taffy: &mut LayoutEngine, nodes: &[Node], i: usize) {
-    let n = &nodes[i];
-    taffy.mark_dirty_and_ancestors(
-        n.taffy,
-        std::iter::successors(n.parent, |&p| nodes[p].parent).map(|p| nodes[p].taffy),
-    );
+    // A shrink-to-fit row can already have an empty cache while its enclosing
+    // column still retains the earlier intrinsic width. Invalidate the entire
+    // path, rather than stopping at the first empty cache on it.
+    for p in std::iter::successors(Some(i), |&p| nodes[p].parent) {
+        taffy.mark_dirty_and_ancestors(nodes[p].taffy, std::iter::empty());
+    }
 }
 
 /// A resize starts the same measurement as a fresh view, even from a retained shorter form.
