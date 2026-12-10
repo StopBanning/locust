@@ -1503,7 +1503,8 @@ fn home_free_choice(s: &State) -> Option<(String, String)> {
     let runtime = agents::FREE_START_RUNTIME;
     let target = composer_target(s)?;
     if target.page != crate::pages::Page::Home
-        || target.pick(s).and_then(|p| p.runtime.as_deref()).or(target.teammate.runtime.as_deref()) == Some(runtime)
+        || target.pick(s).and_then(|p| p.runtime.as_deref()).or(target.teammate.runtime.as_deref())
+            .unwrap_or_else(|| default_composer_runtime(s)) == runtime
     {
         return None;
     }
@@ -1522,7 +1523,7 @@ fn home_free_choice(s: &State) -> Option<(String, String)> {
 }
 
 fn use_home_free_choice(s: &mut State, drawn: &(String, String)) {
-    if home_free_choice(s).as_ref() == Some(drawn) {
+    if intro_line(s).is_some() && home_free_choice(s).as_ref() == Some(drawn) {
         pick_composer_model(s, &drawn.0, TurnPick {
             model: drawn.1.clone(), effort: None,
             runtime: Some(locust_core::agents::FREE_START_RUNTIME.into()), account: Some(None),
@@ -3785,3 +3786,7 @@ mod away_board_job101_tests;
 #[cfg(test)]
 #[path = "home_team_templates_job111_tests.rs"]
 mod home_team_templates_job111_tests;
+
+#[cfg(test)]
+#[path = "home_first_hour_tests.rs"]
+mod home_first_hour_tests;
