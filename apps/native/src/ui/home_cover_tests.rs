@@ -496,3 +496,59 @@ fn the_cover_bots_stand_on_their_lit_bodies_in_the_plush_when_it_is_on() {
         }
     }
 }
+
+// Existing four pure Electron cases remain in core/src/home_cover_tests.rs.
+// This is the measured outcome named at home-fits-two-rows-of-teammates.test.ts:8–20,28–30,
+// through FirstLaunch.tsx:646–657,868–877,958–987 and shell.css:6503–6524,23992–24011.
+// case: then fits: tight spacing saves enough with the cover at its floor
+#[test]
+fn at_1209_by_782_two_rows_and_the_folded_home_fit_above_the_real_composer() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    for dark in [true, false] {
+        for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            let mut s = crowded();
+            s.browser.initialized = true;
+            s.appearance = Some(dark);
+            s.scene_live_now_ms = Some(1_700_000_000_000);
+            s.home.folder_path = Some("/fixture/Locust".into());
+            s.recent.push(locust_core::engine::ConversationRow {
+                id: "mission_1".into(), teammate: s.teammates[0].id.clone(), title: "Previous conversation".into(),
+                started_by: "the person".into(), state: "completed".into(), updated: "2026-12-01T10:00:00Z".into(),
+            });
+            for mate in &mut s.teammates { mate.busy = false; }
+            crate::pages::show(&mut s, crate::pages::Page::Home);
+            let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+            fonts.set_font_smoothing(smoothing);
+            let ids: Vec<_> = s.teammates.iter().map(|m| m.id.clone()).collect();
+            let mut rt = rune::Runtime::with_text(s, crate::view, (1209.0, 782.0), rune::Env::new(dark, 1.0), fonts);
+            for _ in 0..16 { rt.frame(0.25); }
+
+            assert!(rt.state.home.short_window.get(), "the whole app window meets Electron's 860px query");
+            let pane = rect(&rt, "home-pane");
+            let sections = rect(&rt, "home-sections");
+            let cover = rect(&rt, "home-cover");
+            let unscaled = cover_place(rt.state.home.fit.card_width.unwrap(), rt.state.home.fit.grow.unwrap());
+            assert!((f64::from(cover[3]) - 0.86 * unscaled.height).abs() <= 1.0, "the CSS cover fit returns layout height");
+            let bottom = |r: [f32; 4]| r[1] + r[3];
+            assert!(bottom(sections) <= bottom(pane) + 0.5, "Home sections fit: {sections:?} in {pane:?}");
+            let cards: Vec<_> = ids.iter().map(|id| rect(&rt, &format!("home-card-{id}"))).collect();
+            assert!(cards.iter().all(|c| inside(pane, *c)), "all six cards fit: {cards:?} in {pane:?}");
+            assert!(cards[0..3].iter().all(|c| (c[1] - cards[0][1]).abs() <= 0.5));
+            assert!(cards[3..6].iter().all(|c| (c[1] - cards[3][1]).abs() <= 0.5));
+            assert!(cards[3][1] > cards[0][1] && (cards[0][0] - cards[3][0]).abs() <= 0.5);
+            assert!(cards.iter().all(|r| r[3] < 70.0), "short-height cards lose padding, not the role and model: {cards:?}");
+            assert!(rt.find("home-card-role-codec").is_some() && rt.find("home-card-model-codec").is_some());
+            assert!(rt.find("home-agents-folded").is_some(), "ready accounts fold to one line");
+            assert!(rt.find("home-intro").is_none() && rt.find("home-folder-strip").is_none(), "returning Home keeps both absent");
+            let head = rect(&rt, "home-starters-head");
+            let list = rect(&rt, "home-starters");
+            assert!((list[1] - bottom(head) - 4.0).abs() <= 0.5, "the starter heading and list share one section's 4px gap");
+            assert!(bottom(list) <= bottom(pane) + 0.5, "every starter fits above the composer");
+            assert!(bottom(pane) <= rect(&rt, "composer-box")[1] + 0.5);
+            // No scroll can move the already fully visible page.
+            rt.wheel(pane[0] + pane[2] / 2.0, pane[1] + pane[3] / 2.0, 140.0);
+            for _ in 0..12 { rt.frame(0.25); }
+            assert_eq!(rect(&rt, "home-sections"), sections, "the fitted page has no scroll range");
+        }
+    }
+}

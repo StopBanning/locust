@@ -54,6 +54,8 @@ pub(super) struct Panel {
     pub agents_open: bool,
     /// StarterList shows the brief only in its single-column window mode (shell.css:6554–6561).
     pub(super) starter_single_column: std::cell::Cell<bool>,
+    /// Whole-window short Home rules (shell.css:23992–24026), not measured from the scroll pane itself.
+    pub(super) short_window: std::cell::Cell<bool>,
     hovered_agent_mark: Option<String>,
     focused_agent_mark: Option<String>,
     /// The cover's sleeping Hopper wakefulness (HomeCover.tsx `hopperWakes`).
@@ -936,7 +938,7 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
 /// Puts the sleeper's z's where `lcCoverZzz` has them on the cover's clock, and asks for the next step at the faces' 30
 /// a second while the cover plays. The clock is held while the cover rests, so the z's hold too (`.is-resting`).
 fn step_zzz(s: &mut State, now: f64, tx: &mut Tx) {
-    use locust_core::home_cover::{cover_place, zzz_frame};
+    use locust_core::home_cover::zzz_frame;
     // The z's are drawn only over a ready cover's sleeper (`asleep` in `cover`): while the cover lights, nothing moves.
     if s.home.cover_sleeper.awake || !cover_ready(s) {
         s.home.cover_zzz.since = None;
@@ -944,7 +946,7 @@ fn step_zzz(s: &mut State, now: f64, tx: &mut Tx) {
     }
     let elapsed = s.home.cover_clock.elapsed(now);
     let age = elapsed - *s.home.cover_zzz.since.get_or_insert(elapsed);
-    let k = cover_place(s.home.fit.card_width.unwrap_or(0.0), s.home.fit.grow.unwrap_or(1.0)).drawn;
+    let k = home_cover_place(s).0.drawn;
     let reduced = s.reduced_motion.get();
     for i in 0..3 {
         let z = zzz_frame(i, age, reduced);
@@ -1025,14 +1027,33 @@ fn cover_zzz(s: &State, size: f32, k: f32) -> El {
     zzz
 }
 
+/// Electron's short-window fit is a top-centre scale with the matching layout height returned to the page
+/// (main shell.css:23992–23999). Apply the same transform to every part's box so its pointer target follows it.
+fn home_cover_place(s: &State) -> (locust_core::home_cover::CoverPlace, f64) {
+    let mut at = locust_core::home_cover::cover_place(s.home.fit.card_width.unwrap_or(0.0), s.home.fit.grow.unwrap_or(1.0));
+    let scale = if s.home.short_window.get() { 0.86 } else { 1.0 };
+    if scale != 1.0 {
+        let center = at.scale * locust_core::home_cover::COVER_WIDTH / 2.0;
+        for b in std::iter::once(&mut at.machine).chain(at.faces.iter_mut()) {
+            b.x = center + (b.x - center) * scale;
+            b.y *= scale;
+            b.width *= scale;
+            b.height *= scale;
+        }
+        at.drawn *= scale;
+        at.height *= scale;
+        at.reach *= scale;
+    }
+    (at, scale)
+}
+
 /// HomeCover.tsx, drawn to the column: the boot screen's bezel and glass, the lockup and the claim on the glass under
 /// its scanlines, and the three standing on its top edge, each playing its part. Everything is placed on the cover's
 /// own grid and drawn at the card's width's scale, grown into the room Home measured (`home_cover::cover_place`).
 fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> El {
     use locust_core::cover_script::{self as script, CoverBeat};
-    use locust_core::home_cover::{cover_place, claim_size, CoverPart, COVER_CAST};
-    let card_width = s.home.fit.card_width.unwrap_or(0.0);
-    let at = cover_place(card_width, s.home.fit.grow.unwrap_or(1.0));
+    use locust_core::home_cover::{claim_size, CoverPart, COVER_CAST};
+    let (at, cover_fit) = home_cover_place(s);
     let k = at.drawn as f32;
     let ready = cover_ready(s);
     let playing = cover_playing(s);
@@ -1070,7 +1091,8 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
     // only when even the tightest spacing would not (`home_cover::claim_tracking`). Measured as it will be set, with the
     // window's own fonts, so it never runs into the bezel as Electron's stale measure lets it.
     let glass_w = m.width as f32 - 2.0 * 9.0 * k - 2.0;
-    let claim_px = claim_size(at.drawn) as f32;
+    // The stylesheet scales the whole painted cover, including the claim's own type floor.
+    let claim_px = (claim_size(at.drawn / cover_fit) * cover_fit) as f32;
     let shout = line.to_uppercase();
     let claim_at = |em: f64| rune::TextStyle::new(claim_px, 400.0).mono().tracking(em as f32 * claim_px);
     let room = f64::from(glass_w) - 2.0 * locust_core::home_cover::CLAIM_INSET * at.drawn;
@@ -1807,6 +1829,14 @@ fn home_team_card(
     mate: &Teammate,
     faces: &HashMap<String, locust_core::face_status::StatusView>,
 ) -> El {
+    // main shell.css:7339–7351,23856–23860,24001–24011, in cascade order.
+    let short_window = s.home.short_window.get();
+    let (min_height, pad_y, pad_left) = if short_window { (0.0, 6.0, 12.0) }
+        else if s.home.fit.tight { (66.0, 8.0, 14.0) }
+        else { (76.0, 12.0, 14.0) };
+    let card_line = |style: rune::TextStyle| {
+        if short_window { style.lh(style.size * 1.2) } else { style }
+    };
     let runtime = mate.runtime.as_deref().unwrap_or("codex");
     let oc_models = s
         .models
@@ -1836,7 +1866,7 @@ fn home_team_card(
     }
     let (model_name, free) = locust_core::route_rows::free_tag_of(route.as_ref().map_or("", |r| r.model.as_str()));
     if route.is_some() {
-        agent = agent.child(text(model_name).font(type_::HOME_ROUTE).color(route_ink).truncate().shrink().key(format!("home-card-model-{}", mate.id)));
+        agent = agent.child(text(model_name).font(card_line(type_::HOME_ROUTE)).color(route_ink).truncate().shrink().key(format!("home-card-model-{}", mate.id)));
     }
     if free && route.is_some() {
         // `.lc-hometeam__free` as overridden (25586-25596): no box, muted, `--lc-text-description`, a "·" before it
@@ -1847,8 +1877,8 @@ fn home_team_card(
                 .ml(space - 5.0)
                 .gap(space)
                 .center_y()
-                .child(text("·").font(type_::BODY).color(muted).a11y_hidden().key(format!("home-card-free-dot-{}", mate.id)))
-                .child(text("Free").font(type_::BODY).color(muted).key(format!("home-card-free-{}", mate.id))),
+                .child(text("·").font(card_line(type_::BODY)).color(muted).a11y_hidden().key(format!("home-card-free-dot-{}", mate.id)))
+                .child(text("Free").font(card_line(type_::BODY)).color(muted).key(format!("home-card-free-{}", mate.id))),
         );
     }
     let looked = crate::scout_cards::looked_line_for_teammate(s, &mate.id);
@@ -1867,12 +1897,12 @@ fn home_team_card(
         .gap(7.0)
         .center_y()
         .min_w(0.0)
-        .child(text(mate.name.clone()).font(type_::TEAMMATE_NAME).color(l.c("text-name")).truncate().shrink().key(format!("home-card-name-{}", mate.id)));
+        .child(text(mate.name.clone()).font(card_line(type_::TEAMMATE_NAME)).color(l.c("text-name")).truncate().shrink().key(format!("home-card-name-{}", mate.id)));
     if let Some(st) = &state {
         name_row = name_row.child(state_pill(l, st).key(format!("home-card-state-{}", mate.id)));
     }
     // `.lc-hometeam__role` 13px secondary; `.is-doing` primary.
-    let mut role = text(sub_text).font(type_::BODY).color(if busy_line { l.c("text-primary") } else { l.c("text-secondary") }).truncate().key(format!("home-card-role-{}", mate.id));
+    let mut role = text(sub_text).font(card_line(type_::BODY)).color(if busy_line { l.c("text-primary") } else { l.c("text-secondary") }).truncate().key(format!("home-card-role-{}", mate.id));
     if watch_line {
         // Scout's watch takes its role's place on its own card; the role is still the line's hover.
         role = role.help(mate.role.clone()).key("home-card-watch");
@@ -1912,11 +1942,10 @@ fn home_team_card(
         .center_y()
         // `minmax(0, 1fr)`: a card's own content never widens its column.
         .min_w(0.0)
-        .min_h(76.0)
-        .pt(12.0)
-        .pb(12.0)
+        .min_h(min_height)
+        .py(pad_y)
         .pr(10.0)
-        .pl(14.0)
+        .pl(pad_left)
         .radius(l.t.px("radius-card"))
         .fill(ground)
         .border(1.0, edge)
@@ -2183,7 +2212,8 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
 
     if home_starters_shown(s) {
         let (head, list) = home_starters(s, &l);
-        body = body.child(head).child(list);
+        // StarterList.tsx:112–155 and main shell.css:6503–6507: one measured section, a 4px gap inside.
+        body = body.child(col().w_full().gap(l.t.px("space-2")).key("home-starters-section").child(head).child(list));
     }
 
     // What in the column does not move with the cover: the sections' own height as drawn, less the gaps between them
@@ -2191,7 +2221,7 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
     // given. The column's height kept beside it is the sections and the padding: the page as tall as it is drawn.
     let count = body.count;
     let tight_now = s.home.fit.tight;
-    let place = locust_core::home_cover::cover_place(s.home.fit.card_width.unwrap_or(0.0), s.home.fit.grow.unwrap_or(1.0));
+    let (place, _) = home_cover_place(s);
     let footprint = place.height + place.reach;
     let sections_el = body.el.key("home-sections").on_layout_tx(move |s: &mut State, [_, _, _, h], tx| {
         let h = f64::from(h);
@@ -2257,8 +2287,12 @@ fn home_starters(s: &State, l: &crate::look::controls::Look) -> (El, El) {
             .on_press(compare_own_words),
     );
     let head = section_head(l, START_A_CONVERSATION, None, Some(links)).key("home-starters-head");
-    let mut list = row().key("home-starters").w_full().gap(0.0).flex_wrap();
-    for starter in starters::starters_for_roles(&roles) {
+    let mut list = col().key("home-starters").w_full().equal_columns(if single { 1 } else { 2 });
+    // Horizontal gutter only (shell.css:6518–6524; tokens.css:579). Rune's gaps() takes row then column.
+    list = list.gaps(0.0, l.t.px("space-7"));
+    let starters = starters::starters_for_roles(&roles);
+    let last = starters.len().saturating_sub(1);
+    for (idx, starter) in starters.into_iter().enumerate() {
         let id = starter.id.clone();
         let prompt = starter.prompt;
         let mode = starter.mode;
@@ -2270,15 +2304,20 @@ fn home_starters(s: &State, l: &crate::look::controls::Look) -> (El, El) {
         } else {
             "Two models answer this side by side"
         };
-        let start = row().grow(1.0).gap(12.0).center_y()
-            .child(controls::glyph(l, starter_icon(starter.label), 15.0, Some(l.c("text-muted"))))
+        // shell.css:6563–6598 and :23862–23865: actual press target keeps its 18px icon seat and tight padding.
+        let start = row().grow(1.0).min_w(0.0).gap(12.0).center_y()
+            .px(8.0).py(if s.home.fit.tight { 4.0 } else { 6.0 })
+            .child(row().size(18.0, 18.0).center()
+                .child(controls::glyph(l, starter_icon(starter.label), 16.0, Some(l.c("text-secondary")))))
             .child(text(starter.label).font(rune::TextStyle::new(crate::look::type_::HOME_STARTER_LABEL_PX, 400.0))
                 .color(l.c("text-primary")).grow(1.0))
             .children(single.then(|| text(starter.line).font(type_::LABEL).color(l.c("text-muted")).wrap()))
             .role("button").label(starter.label).focusable(true).help(help)
             .key(format!("home-start-button-{id}"))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| apply_starter(s, &id, prompt, mode, tx));
-        let compare = row().gap(l.t.px("space-2")).center_y()
+        // shell.css:6610–6625. Reserve the mouse/keyboard target even while Compare's ink is hidden.
+        let compare = row().gap(6.0).center_y().px(10.0).py(3.0)
+            .border(1.0, l.c("border-hairline").alpha(0.0)).border_layout()
             .child(controls::glyph(l, &icons::COLUMNS, 13.0, Some(l.c("text-muted"))))
             .child(text(COMPARE).font(l.ty.mono).color(l.c("text-muted")))
             .role("button").label(format!("Compare models on: {}", starter.label))
@@ -2287,12 +2326,13 @@ fn home_starters(s: &State, l: &crate::look::controls::Look) -> (El, El) {
             .on_press(move |s: &mut State| compare_starter(s, prompt, changes));
         // StarterList.tsx:137–152; shell.css:25667–25677 reveals this sibling on hover or focus-within.
         let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
-        list = list.child(row().w_frac(if single { 1.0 } else { 0.5 }).pr(24.0)
-            .key(format!("starter-{}", starter.id))
-            .child(row().w_full().gap(12.0).py(9.0).px(4.0).center_y()
-                .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-                .hover(l.c("hover-surface")).hover_group_focus_within().hover_motion(hover, hover)
-                .child(start).child(compare)));
+        let last_row = if single { idx == last } else { idx / 2 == last / 2 };
+        list = list.child(row().w_full().min_w(0.0).key(format!("starter-{}", starter.id))
+            .gap(l.t.px("space-4")).center_y()
+            .border_sides([0.0, 0.0, if last_row { 0.0 } else { 1.0 }, 0.0], l.c("border-hairline"))
+            .border_layout()
+            .hover(l.c("hover-surface")).hover_group_focus_within().hover_motion(hover, hover)
+            .child(start).child(compare));
     }
     (head, list)
 }
