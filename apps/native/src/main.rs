@@ -3441,6 +3441,8 @@ fn page_shown(s: &State) -> pages::Page {
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     startup_mark!("first_view");
+    // Electron's main.tsx:25 installs the pointer/keyboard modality before any component handles a key.
+    cx.focus_on_activation_keys();
     #[cfg(test)]
     s.window_fallback.throw_if_asked();
     s.reduced_motion.set(cx.is_reduced_motion());

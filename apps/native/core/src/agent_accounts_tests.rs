@@ -557,3 +557,269 @@ fn starts_watches_and_stops_background_work_on_the_same_account() {
     assert_eq!(ran[1]["args"], json!(["agents", "--json", "--all"]));
     assert_eq!(ran[2]["args"], json!(["stop", "abcdef12"]));
 }
+
+// The start/carry cases below use the public Native engine with a real account store and real ledgers.
+// Only the sign-in callback and runtime subprocess stand in for a real CLI and its provider.
+mod new_conversation_sends {
+    use super::*;
+    use crate::native::{Origin, Send, carry_with, send, send_from};
+
+    struct Drive {
+        _engine: crate::native::hooks::Guard,
+        _policy: NoPolicy,
+        _scratch: Scratch,
+        store: crate::store::Store,
+        accounts: Arc<Accounts>,
+        sign: Arc<Sign>,
+        work: PathBuf,
+        log: PathBuf,
+    }
+
+    impl Drive {
+        fn new() -> Self {
+            let scratch = scratch();
+            let work = scratch.0.join("work");
+            let log = scratch.0.join("account-launches.jsonl");
+            std::fs::create_dir_all(&work).unwrap();
+            std::fs::create_dir_all(scratch.0.join("electron/mission-ledger")).unwrap();
+            let store = crate::store::Store::new(scratch.0.join("native"), scratch.0.join("electron")).unwrap();
+            let (accounts, sign) = accounts(store.root());
+            let accounts = register(Arc::new(accounts));
+            let codex = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/m1-app-server.py");
+            let fake = scratch.0.join("agent.py");
+            // Record configuration paths only. No credentials, not even the presence of them.
+            std::fs::write(&fake, format!(r#"
+import json, os, sys
+args = sys.argv[1:]
+claude = '--input-format' in args
+key = 'CLAUDE_CONFIG_DIR' if claude else 'CODEX_HOME'
+with open({:?}, 'a', encoding='utf-8') as log:
+    log.write(json.dumps({{'key': key, 'home': os.environ.get(key)}}) + '\n')
+if not claude:
+    os.execv(sys.executable, [sys.executable, {codex:?}, 'success'] + args)
+sys.stdin.readline()
+print(json.dumps({{'type': 'system', 'subtype': 'init', 'session_id': '33b21513-a4fb-478d-ad84-21cb7ef30571', 'model': 'synthetic-model'}}), flush=True)
+print(json.dumps({{'type': 'assistant', 'message': {{'id': 'msg_account', 'content': [{{'type': 'text', 'text': 'OK'}}]}}}}), flush=True)
+print(json.dumps({{'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'OK'}}), flush=True)
+"#, log.to_string_lossy())).unwrap();
+            let engine = crate::native::hooks::install(store.clone(), Some((PathBuf::from("python3"), vec![fake.to_string_lossy().into_owned()])));
+            let policy = NoPolicy::set();
+            // Auto exercises the ordinary Claude launch without changing its separate permissions-bridge path.
+            store.save_json("teammates.json", &json!({"schemaVersion": 1, "teammates": [
+                {"teammateId": "tm_carry", "name": "Carry", "role": "Custom", "hue": "lime",
+                 "createdAt": "2026-11-12T00:00:00.000Z", "folder": work, "route": {"runtime": "claude", "model": "synthetic-model", "mode": "auto"}}
+            ], "missionOwners": {}, "settings": {"autoMode": true}})).unwrap();
+            Self { _engine: engine, _policy: policy, _scratch: scratch, store, accounts, sign, work, log }
+        }
+
+        fn job(&self, runtime: &str, conversation: Option<&str>) -> Send {
+            Send {
+                teammate: crate::engine::Teammate {
+                    id: "tm_test_account".into(),
+                    name: "Account test".into(),
+                    role: "Code".into(),
+                    runtime: Some(runtime.into()),
+                    model: None,
+                    account: None,
+                    busy: false,
+                    runs_in: if runtime == "claude" { "auto" } else { "ask" }.into(),
+                    folder: Some(self.work.to_string_lossy().into_owned()),
+                },
+                conversation: conversation.map(str::to_owned),
+                prompt: "Read this folder".into(),
+                model: None,
+                effort: None,
+            }
+        }
+
+        fn sign_in(&self, id: &str, ok: bool) {
+            finish_signin(&self.accounts, &self.sign, id, ok);
+        }
+
+        fn observe(&self, runtime: &str, id: &str, account: Option<&str>, expected_launches: usize) -> Value {
+            let deadline = std::time::Instant::now() + crate::load_waits::UNDER_LOAD;
+            while crate::native::owns(id) {
+                assert!(std::time::Instant::now() < deadline, "the fake agent did not settle");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let ledger = std::fs::read_to_string(self.store.write_path(id).unwrap()).unwrap();
+            let metadata = serde_json::from_str::<Value>(ledger.lines().next().unwrap()).unwrap()["metadata"].clone();
+            let route = metadata["resolvedRouteId"].as_str().unwrap();
+            assert!(route.starts_with(runtime), "{route}");
+            assert_eq!(account_from_route(route), account, "{route}");
+            if account.is_none() {
+                assert!(route.ends_with("-account:default"), "{route}");
+            }
+            let launched = logged(&self.log);
+            assert_eq!(launched.len(), expected_launches, "{launched:?}");
+            let key = if runtime == "claude" { "CLAUDE_CONFIG_DIR" } else { "CODEX_HOME" };
+            let expected_home = account.map(|id| self.accounts.home_for(id).to_string_lossy().into_owned())
+                .or_else(|| std::env::var(key).ok());
+            assert_eq!(launched.last().unwrap(), &json!({"key": key, "home": expected_home}));
+            metadata
+        }
+
+        fn start(&self, runtime: &str, conversation: Option<&str>, named: Option<&str>, uses: Option<&str>) -> String {
+            let before = logged(&self.log).len();
+            let job = self.job(runtime, conversation);
+            let start = match named {
+                Some(id) => send_from(job, Origin { account: Some(Some(id.into())), ..Default::default() }),
+                None => send(job),
+            }.unwrap();
+            let id = crate::native::real_tip(&start.conversation_id).unwrap();
+            self.observe(runtime, &id, uses, before + 1);
+            start.conversation_id
+        }
+    }
+
+    // case: moves new conversations to an added account the moment its sign-in finishes
+    // Electron: apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts:41–47.
+    #[test]
+    fn a_fresh_send_moves_when_sign_in_finishes() {
+        let d = Drive::new();
+        let max = d.accounts.add("claude", "max").unwrap().id;
+        assert_eq!(d.accounts.for_new("claude").unwrap(), None);
+        d.start("claude", None, None, None);
+        d.sign_in(&max, true);
+        assert!(d.accounts.list().unwrap().iter().any(|a| a.name == "max" && a.state == AccountState::Ready));
+        d.start("claude", None, None, Some(&max));
+    }
+
+    // case: leaves them where they are when the sign-in fails, or when another added account already has them
+    // Electron: apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts:50–59.
+    #[test]
+    fn a_failed_or_second_sign_in_does_not_move_a_fresh_send() {
+        let d = Drive::new();
+        let work = d.accounts.add("claude", "Work").unwrap().id;
+        d.sign_in(&work, false);
+        d.start("claude", None, None, None);
+        d.sign_in(&work, true);
+        let personal = d.accounts.add("claude", "Personal").unwrap().id;
+        d.sign_in(&personal, true);
+        d.start("claude", None, None, Some(&work));
+    }
+
+    // case: moves them to another signed-in account, or back to This Mac’s sign-in, with one press
+    // Electron: apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts:62–73.
+    #[test]
+    fn a_pick_for_new_moves_the_actual_send_and_can_put_it_back() {
+        let d = Drive::new();
+        let work = d.accounts.add("claude", "Work").unwrap().id;
+        let personal = d.accounts.add("claude", "Personal").unwrap().id;
+        d.sign_in(&work, true);
+        d.sign_in(&personal, true);
+        d.accounts.use_for_new("claude", Some(&personal)).unwrap();
+        let selected: Vec<_> = d.accounts.load_records().unwrap().into_iter().filter(|r| r.for_new).map(|r| r.account.name).collect();
+        assert_eq!(selected, ["Personal"]);
+        d.start("claude", None, None, Some(&personal));
+        d.accounts.use_for_new("claude", None).unwrap();
+        assert!(!d.accounts.load_records().unwrap().into_iter().any(|r| r.for_new));
+        d.start("claude", None, None, None);
+    }
+
+    // case: refuses an account not signed in, or another agent’s, and changes nothing
+    // Electron: apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts:76–86.
+    #[test]
+    fn a_refused_account_pick_leaves_the_fresh_send_where_it_was() {
+        let d = Drive::new();
+        let work = d.accounts.add("claude", "Work").unwrap().id;
+        let fresh = d.accounts.add("claude", "Fresh").unwrap().id;
+        let codex = d.accounts.add("codex", "Codex work").unwrap().id;
+        d.sign_in(&work, true);
+        d.sign_in(&codex, true);
+        assert_eq!(d.accounts.use_for_new("claude", Some(&fresh)).unwrap_err(), "Sign in to Fresh first. New conversations are unchanged.");
+        assert!(d.accounts.use_for_new("claude", Some(&codex)).unwrap_err().contains("another agent"));
+        assert!(d.accounts.use_for_new("cursor", None).unwrap_err().contains("does not support"));
+        d.start("claude", None, None, Some(&work));
+    }
+
+    // case: keeps each agent’s choice its own
+    // Electron: apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts:89–97.
+    #[test]
+    fn changing_the_claude_pick_does_not_move_a_fresh_codex_send() {
+        let d = Drive::new();
+        let claude = d.accounts.add("claude", "Max").unwrap().id;
+        let codex = d.accounts.add("codex", "Plus").unwrap().id;
+        d.sign_in(&claude, true);
+        d.sign_in(&codex, true);
+        d.accounts.use_for_new("claude", None).unwrap();
+        d.start("claude", None, None, None);
+        d.start("codex", None, None, Some(&codex));
+    }
+
+    // case: does not use an account whose sign-in is being redone or failed
+    // Electron: apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts:100–105.
+    #[test]
+    fn redoing_or_failing_sign_in_uses_the_computers_sign_in() {
+        let d = Drive::new();
+        let max = d.accounts.add("claude", "max").unwrap().id;
+        d.sign_in(&max, true);
+        d.accounts.login(&max).unwrap();
+        d.start("claude", None, None, None);
+        (d.sign.dones.lock().unwrap().remove(0))(false);
+        d.start("claude", None, None, None);
+    }
+
+    // case: runs a start that names no account on that account, and its route says so; a named account and a cloud turn are left alone
+    // Electron: apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts:108–130.
+    #[test]
+    fn the_new_default_the_explicit_account_and_this_computer_reach_the_runtime() {
+        let d = Drive::new();
+        let max = d.accounts.add("claude", "max").unwrap().id;
+        let other = d.accounts.add("claude", "Other").unwrap().id;
+        d.sign_in(&max, true);
+        d.sign_in(&other, true);
+        d.start("claude", None, None, Some(&max));
+        d.start("claude", None, Some(&other), Some(&other));
+        d.accounts.use_for_new("claude", None).unwrap();
+        d.start("claude", None, None, None);
+        // The title mentions cloud; the Electron test has no cloud start or assertion.
+    }
+
+    // case: carries a turn on with the same agent only on another account than the one whose plan ran out
+    // Electron: apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts:144–159.
+    #[test]
+    fn a_same_agent_carry_launches_only_on_the_other_account() {
+        let d = Drive::new();
+        let max = d.accounts.add("claude", "max").unwrap().id;
+        let pro = d.accounts.add("claude", "pro").unwrap().id;
+        d.sign_in(&max, true);
+        d.sign_in(&pro, true);
+        let past = |id: &str, spent: &str| {
+            let mut w = crate::ledger_write::LedgerWriter::create_runtime_with(
+                &d.store, id, "Read this folder", "synthetic-model", "claude", "claude", &[], None,
+                &json!({"mode": "auto", "sandbox": "full-access", "resolvedRouteId": format!("claude-account:{spent}")})
+            ).unwrap();
+            w.append("run.failed", json!({"kind": "quota-exhausted", "message": "limit"}), None).unwrap();
+            drop(w);
+            crate::people::record_owner(&d.store, id, "tm_carry").unwrap();
+        };
+        let carry = |id, account: Option<&str>| carry_with(id, "claude", None, &crate::carry_on::CarryOnAlso {
+            account: account.map(str::to_owned), ..Default::default()
+        });
+        past("mission_71a1540cc1", &max);
+        past("mission_71a1540cc2", &pro);
+        assert_eq!(carry("mission_71a1540cc1", Some(&max)).unwrap_err(), "Claude Code is the agent whose plan ran out.");
+        assert_eq!(carry("mission_71a1540cc2", None).unwrap_err(), "Claude Code is the agent whose plan ran out.");
+        assert!(logged(&d.log).is_empty());
+        past("mission_71a1540cc3", "default");
+        assert!(carry("mission_71a1540cc3", Some("../elsewhere")).is_err());
+        let (id, _, _) = carry("mission_71a1540cc3", Some(&max)).unwrap();
+        let metadata = d.observe("claude", &id, Some(&max), 1);
+        assert_eq!(metadata["startedBy"]["from"], "claude");
+        assert_eq!(metadata["continuesFrom"]["missionId"], "mission_71a1540cc3");
+    }
+
+    // case: leaves a reply in a conversation that ran on This Mac’s sign-in on it, rather than moving it to the new account
+    // Electron: apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts:162–178.
+    #[test]
+    fn an_actual_reply_retains_the_recorded_default_after_a_sign_in() {
+        let d = Drive::new();
+        let first = d.start("claude", None, None, None);
+        let max = d.accounts.add("claude", "max").unwrap().id;
+        d.sign_in(&max, true);
+        assert_eq!(d.accounts.for_new("claude").unwrap().as_deref(), Some(max.as_str()));
+        let reply = d.start("claude", Some(&first), None, None);
+        assert_eq!(reply, first, "the fresh default does not turn a reply into a new conversation");
+    }
+}

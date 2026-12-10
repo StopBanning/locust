@@ -25,8 +25,8 @@ fn window(store: &Store) -> rune::Runtime<State> {
     state.settings_panel.page = SettingsPageId::from_str("appearance");
     let code = workspace_settings::startup_code_font(Some(store));
     let (sans, mono) = crate::look::families_for(&code);
-    let mut rt = rune::Runtime::new(state, |s, _| view(s, &Palette::new(true)), (1100.0, 1800.0), rune::Env::new(true, 1.0));
-    rt.set_font_families(sans, mono);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, (sans, mono));
+    let mut rt = rune::Runtime::with_text(state, |s, _| view(s, &Palette::new(true)), (1100.0, 1800.0), rune::Env::new(true, 4.0), fonts);
     rt.frame(0.0);
     rt
 }
@@ -39,6 +39,7 @@ fn press(rt: &mut rune::Runtime<State>, key: &str) {
 }
 
 #[test]
+// case: apps/desktop/src/main/the-code-font-can-be-paper-mono.test.ts:37
 // case: is Geist Mono until Paper Mono is picked, and is kept once it is
 fn geist_is_the_default_and_paper_is_saved() {
     let (root, store) = data();
@@ -51,25 +52,31 @@ fn geist_is_the_default_and_paper_is_saved() {
 }
 
 #[test]
+// case: apps/desktop/src/main/the-code-font-can-be-paper-mono.test.ts:46
 // case: reads anything but paper as Geist Mono
 fn malformed_font_choices_read_as_geist() {
     let (_root, store) = data();
     for value in [json!("Paper"), json!("comic"), json!(""), json!(1), json!(true), json!(null), json!({})] {
+        workspace_settings::write_settings(&store, &json!({"codeFont": "paper"})).unwrap();
         workspace_settings::write_settings(&store, &json!({"codeFont": value})).unwrap();
         assert_eq!(workspace_settings::load(&store).unwrap().code_font, "geist", "{value}");
     }
 }
 
 #[test]
+// case: apps/desktop/src/main/the-code-font-can-be-paper-mono.test.ts:54
 // case: survives a write that leaves it out
 fn changing_reply_size_keeps_my_code_face() {
     let (_root, store) = data();
     workspace_settings::write_settings(&store, &json!({"codeFont": "paper"})).unwrap();
     workspace_settings::write_settings(&store, &json!({"replySize": "large"})).unwrap();
-    assert_eq!(workspace_settings::load(&store).unwrap().code_font, "paper");
+    let saved = workspace_settings::load(&store).unwrap();
+    assert_eq!(saved.code_font, "paper");
+    assert_eq!(saved.reply_size, "large");
 }
 
 #[test]
+// case: apps/desktop/src/main/the-code-font-can-be-paper-mono.test.ts:68
 // case: is bundled: a real TrueType file and its licence on disk, every weight in one file
 fn paper_mono_is_a_bundled_variable_face_with_its_license() {
     let paper = crate::look::FONTS[3];
@@ -86,6 +93,7 @@ fn paper_mono_is_a_bundled_variable_face_with_its_license() {
 }
 
 #[test]
+// case: apps/desktop/src/main/the-code-font-can-be-paper-mono.test.ts:78
 // case: changes only the code token, with Geist Mono behind it
 fn pressing_paper_changes_only_the_live_code_face() {
     let _families = rune::text::with_families("Figtree", "Geist Mono");
@@ -100,6 +108,7 @@ fn pressing_paper_changes_only_the_live_code_face() {
 }
 
 #[test]
+// case: apps/desktop/src/main/the-code-font-can-be-paper-mono.test.ts:90
 // case: writes the choice on the root, read at start and whenever it is looked at again
 fn the_window_reads_the_code_face_again_when_settings_reopens() {
     let _families = rune::text::with_families("Figtree", "Geist Mono");
@@ -117,6 +126,7 @@ fn the_window_reads_the_code_face_again_when_settings_reopens() {
 }
 
 #[test]
+// case: apps/desktop/src/main/the-code-font-can-be-paper-mono.test.ts:95
 // case: sends only the key it changes, and puts the old choice back if the write fails
 fn font_click_keeps_newer_settings_and_a_failed_write_keeps_the_old_face() {
     let _families = rune::text::with_families("Figtree", "Geist Mono");
@@ -137,15 +147,29 @@ fn font_click_keeps_newer_settings_and_a_failed_write_keeps_the_old_face() {
 }
 
 #[test]
+// case: apps/desktop/src/main/the-code-font-can-be-paper-mono.test.ts:100
 // case: offers the two in Settings, Appearance, each set in its own face
 fn settings_offers_both_code_fonts_as_named_radios() {
     let _families = rune::text::with_families("Figtree", "Geist Mono");
     let (_root, store) = data();
-    let rt = window(&store);
+    let mut rt = window(&store);
+    let look = crate::look::controls::Look::new(true);
+    let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+    let width = |fonts: &mut rune::text::TextSystem, label, family| {
+        let style = rune::TextStyle { weight: 500.0, ..look.ty.body }.family(rune::Family::Named(family));
+        fonts.measure(label, style, 4.0).0 + 2.0 * look.t.px("space-5")
+    };
+    assert_eq!(crate::look_picker::tests::checked_in(&rt, "settings-code-font"), ["Geist Mono"]);
     for (key, label) in [("geist", "Geist Mono"), ("paper", "Paper Mono")] {
         let key = format!("settings-code-font-{key}");
         let node = rt.elements().into_iter().find(|n| n.key.as_deref() == Some(key.as_str())).unwrap();
         assert_eq!(node.role, "radio");
         assert_eq!(node.text.as_deref(), Some(label));
+        let expected = width(&mut fonts, label, label);
+        let other = width(&mut fonts, label, if label == "Paper Mono" { "Geist Mono" } else { "Paper Mono" });
+        assert!((expected - other).abs() > 0.25, "fixture distinguishes the two faces");
+        assert!((node.target[2] - expected).abs() < 0.25, "{label}: laid out at {} instead of {expected}", node.target[2]);
     }
+    press(&mut rt, "settings-code-font-paper");
+    assert_eq!(crate::look_picker::tests::checked_in(&rt, "settings-code-font"), ["Paper Mono"]);
 }

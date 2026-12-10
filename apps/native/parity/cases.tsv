@@ -2359,6 +2359,16 @@ apps/desktop/src/main/model-catalog.test.ts	adds nothing for a runtime that list
 apps/desktop/src/main/model-catalog.test.ts	never stacks a second default on a list that already has one	yes
 apps/desktop/src/main/muse-wonder-is-offered.test.ts	are Muse Wonder 1.0 first, then Muse Spark 1.3, each with Muse Code's own eight efforts at its default	yes
 apps/desktop/src/main/muse-wonder-is-offered.test.ts	are offered only when Muse Code is ready here	yes
+apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts	moves new conversations to an added account the moment its sign-in finishes	yes
+apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts	leaves them where they are when the sign-in fails, or when another added account already has them	yes
+apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts	moves them to another signed-in account, or back to This Mac’s sign-in, with one press	yes
+apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts	refuses an account not signed in, or another agent’s, and changes nothing	yes
+apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts	keeps each agent’s choice its own	yes
+apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts	does not use an account whose sign-in is being redone or failed	yes
+apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts	runs a start that names no account on that account, and its route says so; a named account and a cloud turn are left alone	yes
+apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts	offers the card’s carry-on on another signed-in account of the same agent before any other agent	yes
+apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts	carries a turn on with the same agent only on another account than the one whose plan ran out	yes
+apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts	leaves a reply in a conversation that ran on This Mac’s sign-in on it, rather than moving it to the new account	yes
 apps/desktop/src/main/no-teammate-ends-your-browser.test.ts	is stopped as round 4 ran it, and in every spelling of the same thing	yes
 apps/desktop/src/main/no-teammate-ends-your-browser.test.ts	says what it would have ended, to leave it running, and never to go and find its ids	yes
 apps/desktop/src/main/no-teammate-ends-your-browser.test.ts	is stopped when the id is the person’s Chrome, as it was ended on 2026-10-10	yes
@@ -3181,6 +3191,15 @@ apps/desktop/src/main/the-changes-panel-reads-every-change.test.ts	names a path 
 apps/desktop/src/main/the-changes-panel-reads-every-change.test.ts	takes master as the base of a repository with no remote and no main (CH3)	yes
 apps/desktop/src/main/the-changes-panel-reads-every-change.test.ts	lists a new file too big to show whole, and says when there are more new files than it shows (CH1)	yes
 apps/desktop/src/main/the-changes-panel-reads-every-change.test.ts	shows all the changes for a commit no longer on the branch, and says it shows all (CH4)	yes
+apps/desktop/src/main/the-code-font-can-be-paper-mono.test.ts	is Geist Mono until Paper Mono is picked, and is kept once it is	yes
+apps/desktop/src/main/the-code-font-can-be-paper-mono.test.ts	reads anything but paper as Geist Mono	yes
+apps/desktop/src/main/the-code-font-can-be-paper-mono.test.ts	survives a write that leaves it out	yes
+apps/desktop/src/main/the-code-font-can-be-paper-mono.test.ts	may be changed from a browser, like the reply size: it grants nothing	yes
+apps/desktop/src/main/the-code-font-can-be-paper-mono.test.ts	is bundled: a real TrueType file and its licence on disk, every weight in one file	yes
+apps/desktop/src/main/the-code-font-can-be-paper-mono.test.ts	changes only the code token, with Geist Mono behind it	yes
+apps/desktop/src/main/the-code-font-can-be-paper-mono.test.ts	writes the choice on the root, read at start and whenever it is looked at again	yes
+apps/desktop/src/main/the-code-font-can-be-paper-mono.test.ts	sends only the key it changes, and puts the old choice back if the write fails	yes
+apps/desktop/src/main/the-code-font-can-be-paper-mono.test.ts	offers the two in Settings, Appearance, each set in its own face	yes
 apps/desktop/src/main/the-context-menu-reads-claudes-own-estimate.test.ts	is read from its category table, the totals included	yes
 apps/desktop/src/main/the-context-menu-reads-claudes-own-estimate.test.ts	is read on a resumed session, whose reply carries that session's earlier cost	yes
 apps/desktop/src/main/the-context-menu-reads-claudes-own-estimate.test.ts	is refused when it ran a turn or called the model, failed, or has no table	yes
@@ -4677,6 +4696,12 @@ apps/desktop/src/renderer/src/a-step-that-never-ran-is-not-still-to-come.test.ts
 apps/desktop/src/renderer/src/a-step-that-never-ran-is-not-still-to-come.test.ts	says nothing of the sort while the run is still going	yes
 apps/desktop/src/renderer/src/a-step-that-never-ran-is-not-still-to-come.test.ts	says the run stopped short only when it failed or was stopped (0.368)	yes
 apps/desktop/src/renderer/src/a-step-that-never-ran-is-not-still-to-come.test.ts	has nothing to report when the runtime closed its own plan	yes
+apps/desktop/src/renderer/src/a-step-with-nothing-inside-is-a-line.test.tsx	is a line with no chevron and nothing to open	yes
+apps/desktop/src/renderer/src/a-step-with-nothing-inside-is-a-line.test.tsx	beside other steps draws no empty quote, and the step still opens onto them	yes
+apps/desktop/src/renderer/src/a-step-with-nothing-inside-is-a-line.test.tsx	a thought with words under its headline still opens onto them	yes
+apps/desktop/src/renderer/src/a-step-with-nothing-inside-is-a-line.test.tsx	a press is the pointer; a key that moves focus or presses is the keyboard; a letter or a shortcut says nothing	yes
+apps/desktop/src/renderer/src/a-step-with-nothing-inside-is-a-line.test.tsx	keeps the root marked with the hand that moved last, listening in the capture phase	yes
+apps/desktop/src/renderer/src/a-step-with-nothing-inside-is-a-line.test.tsx	hides a button ring after the pointer and keeps a field ring; the window installs it	yes
 apps/desktop/src/renderer/src/a-stop-on-a-finished-run-changes-nothing.test.ts	marks a running run cancelling, clearing its error	yes
 apps/desktop/src/renderer/src/a-stop-on-a-finished-run-changes-nothing.test.ts	leaves a run that has already finished exactly as it was	yes
 apps/desktop/src/renderer/src/a-stopped-card-counts-the-plan-and-says-what-is-unknown.test.tsx	counts plan states even when unrelated tools and disk observations settled	yes

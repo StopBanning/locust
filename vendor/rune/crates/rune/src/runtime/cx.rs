@@ -22,6 +22,8 @@ pub(crate) struct ViewDefaults {
     pub(crate) foreground: Option<Color>,
     /// [`Cx::focus_ring`].
     pub(crate) focus_ring: Option<crate::el::Outline>,
+    /// [`Cx::focus_on_activation_keys`].
+    pub(crate) focus_on_activation_keys: bool,
     /// [`Cx::help_look`].
     pub(crate) help: Option<super::HelpLook>,
 }
@@ -160,6 +162,13 @@ impl<S> Cx<S> {
     /// `:focus-visible` does. Set it on every run of the view.
     pub fn focus_ring(&mut self, width: f32, offset: f32, color: Color) {
         self.defaults.focus_ring = Some(crate::el::Outline { width, offset, color });
+    }
+    /// Treat plain Enter, Space and Escape as keyboard input for focus visibility, in
+    /// addition to the traversal keys. Pointer presses still hide button rings; typing
+    /// letters and modified shortcuts preserve the previous modality. Opt in on every
+    /// run of a view that follows the web convention.
+    pub fn focus_on_activation_keys(&mut self) {
+        self.defaults.focus_on_activation_keys = true;
     }
     /// How [`El::help`](crate::El::help) tooltips look, where they sit and how long they wait,
     /// in place of the system's ([`HelpLook::system`](crate::HelpLook::system)): a design
