@@ -892,7 +892,11 @@ impl Lines {
                     && let Some(record) = decode(&self.pending)
                 {
                     records.push(record);
-                } else {
+                } else if self.skipping || !serde_json::from_slice::<Value>(&self.pending).is_ok_and(|record| {
+                    // An approval receipt is read elsewhere; the thread omits it on purpose, not because it is torn.
+                    record["recordType"] == "mission.approval"
+                        && record["schemaVersion"].as_u64().is_some_and(|version| (1..=28).contains(&version))
+                }) {
                     self.invalid = true;
                 }
                 self.pending.clear();
