@@ -195,7 +195,7 @@ fn compact_refuses_a_press_when_a_message_beats_it_to_the_queue() {
     // Change state after pointer-down, before a frame can disable the old item.
     rt.state.queue_rows.push(composer::QueuedRow {
         id: "q1".into(), key: "m".into(), text: "Already waiting".into(), origin: composer::Origin::Person, attachments: vec![],
-        issue: None, restored: false, held: None, retry_at: None, tries: None,
+        issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None,
     });
     rt.pointer_up(x, y);
     settle(&mut rt);

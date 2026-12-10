@@ -468,6 +468,7 @@ pub(super) struct State {
     pub(super) attached: Vec<String>,
     pub(super) tagged: Vec<String>,
     pub(super) queue_rows: Vec<composer::QueuedRow>,
+    pub(super) queue_io: crate::composer_wiring::QueueIo,
     pub(super) queue_error: Option<String>,
     pub(super) queue_send_now: Option<String>,
     /// A queued message given to the running turn by Send now, and the rows it took off the queue: put back as they
@@ -479,6 +480,7 @@ pub(super) struct State {
     pub(super) app_queue_read: Option<std::time::Instant>,
     /// The queued row the queue just sent, until its send lands: refused as busy, it goes back in line (retried_after_busy).
     pub(super) queue_in_flight: Option<composer::QueuedRow>,
+    pub(super) queue_originals: Vec<composer::QueuedRow>,
     pub(super) composer_note: Option<String>,
     /// A choice sent from a decision card, until its send lands (App.tsx:10700-10705).
     pub(super) decision_press: Option<crate::decision_card::DecisionPress>,
@@ -835,6 +837,7 @@ impl Default for State {
             attached: Vec::new(),
             tagged: Vec::new(),
             queue_rows: Vec::new(),
+            queue_io: Default::default(),
             queue_error: None,
             queue_send_now: None,
             steering: Latest::default(),
@@ -842,6 +845,7 @@ impl Default for State {
             app_queue_job: Latest::default(),
             app_queue_read: None,
             queue_in_flight: None,
+            queue_originals: Vec::new(),
             composer_note: None,
             decision_press: None,
             decision_refusal: None,

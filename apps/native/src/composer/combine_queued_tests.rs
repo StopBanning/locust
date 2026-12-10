@@ -13,7 +13,7 @@ fn row(id: &str) -> QueuedRow {
         restored: false,
         held: None,
         retry_at: None,
-        tries: None,
+        wait_for: None, tries: None,
     }
 }
 fn host(id: &str) -> QueuedRow {

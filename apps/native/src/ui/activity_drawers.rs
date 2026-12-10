@@ -1543,10 +1543,25 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
     Some(card)
 }
 
+#[cfg(test)]
 pub(super) fn activity_group(items: &[ledger::Item], p: &Palette, s: &State, scope: &str) -> El {
+    activity_group_for_thread(items, p, s, scope, locust_core::steps_fold::GroupPosition::Ordinary)
+}
+
+pub(super) fn activity_group_for_thread(
+    items: &[ledger::Item], p: &Palette, s: &State, scope: &str, position: locust_core::steps_fold::GroupPosition,
+) -> El {
+    use locust_core::steps_fold::GroupPosition;
     let key = format!("{scope}/group/{}", activity_id(&items[0]));
     let clip_key = key.clone();
-    let open = s.activity_open.get(&key).copied().unwrap_or(verbose(s));
+    // Thread.tsx:499–505 folds even a live group by default. ActivityCard.tsx:360–369
+    // closes one the run has moved past only if neither the person nor verbose mode opened it.
+    let open = match (s.activity_open.get(&key).copied(), verbose(s), position) {
+        (Some(open), _, _) => open,
+        (None, true, _) => true,
+        (None, false, GroupPosition::Superseded) => false,
+        (None, false, GroupPosition::Live | GroupPosition::Ordinary) => false,
+    };
     let finished = items.iter().filter_map(|i| if let ledger::Item::Tool { detail, .. } = i { Some(detail.finished) } else { None }).all(|f| f);
     let workspace = selected_conversation(s).and_then(|(t,_)| t.folder.as_deref());
     let entries = locust_core::activity_entries::net_entries(items, workspace);

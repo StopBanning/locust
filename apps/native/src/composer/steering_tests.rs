@@ -12,7 +12,7 @@ fn held(note: &str) -> QueuedVerdict {
 }
 
 fn row(key: &str) -> QueuedRow {
-    QueuedRow { id: "q1".into(), key: key.into(), text: "and then deploy it".into(), origin: Origin::Person, attachments: vec![], issue: None, restored: false, held: None, retry_at: None, tries: None }
+    QueuedRow { id: "q1".into(), key: key.into(), text: "and then deploy it".into(), origin: Origin::Person, attachments: vec![], issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None }
 }
 
 // case: waits while the run is still going

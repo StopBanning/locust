@@ -125,24 +125,28 @@ fn after_swarm(runtime: &str, model: &str, chosen: Option<&str>) -> (Option<Stri
 }
 
 // case: uses the chosen effort
+// Electron main af9822642: the-run-gets-the-effort-the-chip-shows.test.ts:20.
 #[test]
 fn the_chip_and_run_keep_the_chosen_effort() {
     assert_eq!(after_swarm("codex", "sol", Some("medium")), (Some("medium".into()), Some("medium".into())));
 }
 
 // case: falls back to the level the chip shows, not to nothing
+// Electron main af9822642: the-run-gets-the-effort-the-chip-shows.test.ts:24.
 #[test]
 fn the_chip_and_run_agree_on_the_default_effort_after_swarm() {
     assert_eq!(after_swarm("codex", "sol", None), (Some("medium".into()), Some("medium".into())));
 }
 
 // case: still sends nothing for a model that reports no levels
+// Electron main af9822642: the-run-gets-the-effort-the-chip-shows.test.ts:33.
 #[test]
 fn no_effort_is_sent_or_named_for_a_model_with_no_levels() {
     assert_eq!(after_swarm("codex", "bare", None), (None, None));
 }
 
 // case: reads a Claude alias's default from the Claude entry, never a Codex one
+// Electron main af9822642: the-run-gets-the-effort-the-chip-shows.test.ts:37.
 #[test]
 fn a_claude_alias_gets_its_own_default_never_a_codex_default() {
     assert_eq!(after_swarm("claude", "fable", None), (Some("high".into()), Some("high".into())));
