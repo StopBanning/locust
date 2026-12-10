@@ -409,6 +409,14 @@ pub struct ClaudeNormalizer {
     synthetic_error: Option<String>,
     completed_usage: Option<Value>,
     resolved_model: Option<String>,
+    /// The model the conversation's own (not a helper's) last complete message names: the per-turn truth. A resumed
+    /// session's `modelUsage` adds up every model the session ever ran (measured 9 Dec 2026 on Claude Code 2.1.336:
+    /// a haiku turn after a sonnet one reports both keys), so after any model change it cannot name this turn's.
+    turn_model: Option<String>,
+    /// The plan Claude Code wrote to its own plan file (`~/.claude/plans/<name>.md`) this turn. Since 2.1.336 it writes
+    /// the plan there first and calls ExitPlanMode with an empty input (measured 9 Dec 2026), so the plan's steps come
+    /// from the file's words when the call carries none. Read off the Write call's input, refused or not: no disk read.
+    plan_file: Option<String>,
     limits: HashSet<String>,
     /// Background work by task id, and the call that started it (claude-events.ts backgroundTasks).
     background_tasks: HashMap<String, Option<String>>,
@@ -479,6 +487,12 @@ fn output_tokens_of(usage: &Value) -> Option<f64> {
     usage["output_tokens"].as_f64().filter(|n| n.is_finite() && *n >= 0.0)
 }
 
+/// Claude Code's own plan file: a Markdown file directly in a `.claude/plans` folder.
+fn is_claude_plan_file(path: &str) -> bool {
+    let path = path.replace('\\', "/");
+    path.ends_with(".md") && path.rsplit_once('/').is_some_and(|(folder, _)| folder.ends_with("/.claude/plans"))
+}
+
 impl ClaudeNormalizer {
     /// Claude Code's own plan and to-do calls in a complete message, as `plan.updated` (Codex's `turn/plan/updated`):
     /// ExitPlanMode's plan as its steps, TaskCreate / TaskUpdate as the to-do list they keep. Each call once.
@@ -486,6 +500,12 @@ impl ClaudeNormalizer {
         let mut out = Vec::new();
         for block in content {
             let name = s(block, "name");
+            if s(block, "type") == "tool_use" && name == "Write" && is_claude_plan_file(s(&block["input"], "file_path")) {
+                let words = s(&block["input"], "content");
+                if !words.trim().is_empty() {
+                    self.plan_file = Some(words.to_owned());
+                }
+            }
             if s(block, "type") != "tool_use" || !is_own_step_tool(name) {
                 continue;
             }
@@ -496,7 +516,7 @@ impl ClaudeNormalizer {
             self.own_step_calls.insert(item_id.clone(), name.to_owned());
             let input = &block["input"];
             let plan: Vec<Value> = match name {
-                "ExitPlanMode" => plan_steps(s(input, "plan")).iter().map(|step| json!({"step": text(step, 16384), "status": "pending"})).collect(),
+                "ExitPlanMode" => plan_steps(Some(s(input, "plan")).filter(|p| !p.trim().is_empty()).or(self.plan_file.as_deref()).unwrap_or("")).iter().map(|step| json!({"step": text(step, 16384), "status": "pending"})).collect(),
                 _ => {
                     if name == "TaskCreate" {
                         let subject = s(input, "subject").trim();
@@ -1109,6 +1129,11 @@ impl ClaudeNormalizer {
                 self.synthetic_error = parsed["error"].as_str().map(str::to_owned);
                 return vec![];
             }
+            if !from_subagent(parsed)
+                && let Some(model) = message["model"].as_str().map(str::trim).filter(|m| !m.is_empty() && *m != "<synthetic>")
+            {
+                self.turn_model = Some(model.to_owned());
+            }
             // The complete message states its call's usage too: the same call as the last `message_start` when the run
             // streams, the only word on it when it does not.
             if !from_subagent(parsed) {
@@ -1483,7 +1508,21 @@ impl ClaudeNormalizer {
                 }
             }
             if let Some(model_usage) = parsed["modelUsage"].as_object() {
-                if model_usage.len() == 1 {
+                // One entry: Electron's rule, unchanged. Several: the turn's own model and its entry, matched by key or
+                // canonicalModel, where a message's dated id ("claude-haiku-4-5-20251001") matches its alias
+                // ("claude-haiku-4-5").
+                let names = |turn: &str, name: &str| {
+                    !name.is_empty() && (turn == name || turn.strip_prefix(name).is_some_and(|rest| rest.starts_with('-')))
+                };
+                let turn_entry = self.turn_model.as_deref().and_then(|turn| {
+                    model_usage.iter().find(|(key, entry)| names(turn, key) || names(turn, entry["canonicalModel"].as_str().unwrap_or("")))
+                });
+                if let Some(turn) = self.turn_model.as_ref().filter(|_| model_usage.len() > 1) {
+                    let named = turn_entry
+                        .map(|(key, entry)| entry["canonicalModel"].as_str().filter(|s| !s.is_empty()).unwrap_or(key))
+                        .unwrap_or(turn);
+                    self.resolved_model = Some(named.into());
+                } else if model_usage.len() == 1 {
                     let (key, only) = model_usage
                         .iter()
                         .next()
@@ -1497,6 +1536,9 @@ impl ClaudeNormalizer {
                         self.resolved_model = Some(named.into());
                     }
                 }
+                let turn_window = turn_entry
+                    .and_then(|(_, entry)| entry["contextWindow"].as_f64())
+                    .filter(|n| n.is_finite() && *n > 0.0);
                 let mut widest: Option<f64> = None;
                 for entry in model_usage.values() {
                     if let Some(w) = entry["contextWindow"]
@@ -1506,7 +1548,7 @@ impl ClaudeNormalizer {
                         widest = Some(widest.map_or(w, |c| c.max(w)));
                     }
                 }
-                if let Some(w) = widest {
+                if let Some(w) = turn_window.or(widest) {
                     usage["contextWindow"] = super::events::num(w);
                 }
             }
@@ -1821,6 +1863,9 @@ mod a_long_command_tests;
 #[cfg(test)]
 #[path = "claude_events_case_tests.rs"]
 mod claude_events_case_tests;
+#[cfg(test)]
+#[path = "claude_turn_model_tests.rs"]
+mod claude_turn_model_tests;
 
 #[cfg(test)]
 #[path = "the_steps_show_tests.rs"]
