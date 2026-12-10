@@ -76,7 +76,9 @@ fn sweep_thread_marks_its_actual_external_start_without_swallowing_the_ask() {
             let ask = elements.iter().find(|e| !e.exiting && e.text.as_deref() == Some("Review this")).expect("keeps the ask as its own bubble");
             assert!(marker.rect[1] + marker.rect[3] <= ask.rect[1], "the origin is above the actual ask");
             // shell.css:940–947,25928,25961–25966: centered 12px/600 UI text, secondary.
-            let (wide, high) = rune::text::measure(label, &[], rune::TextStyle::new(12.0, 600.0).lh(12.0 * 1.55), None);
+            let face = type_::FACT_LABEL;
+            assert_eq!((face.size, face.weight, face.family), (12.0, 600.0, rune::Family::Sans));
+            let (wide, high) = rune::text::measure(label, &[], face.lh(12.0 * 1.55), None);
             assert!((marker.rect[2] - wide).abs() <= 1.0 && (marker.rect[3] - high).abs() <= 1.0, "the origin uses Electron's measured text face");
             let row = elements.iter().find(|e| e.key.as_deref() == Some("started-from-another-app")).unwrap();
             let middle = |r: [f32; 4]| r[0] + r[2] / 2.0;
