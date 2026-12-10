@@ -160,7 +160,7 @@ fn the_actual_steps_row_refits_its_whole_words_after_the_fixed_marks_and_on_resi
         let ty = crate::look::controls::Look::new(dark).ty.control;
         let widths = forms.map(|f| rune::text::measure(f, &[], ty, None).0);
         let mut fitted = 0;
-        for viewport in (175..=710).step_by(9).rev() {
+        for viewport in (175u16..=710).step_by(9).rev() {
             rt.set_viewport((viewport as f32, 740.0), 1.0);
             rt.frame(0.0);
             let words = window_region(&rt, key);
