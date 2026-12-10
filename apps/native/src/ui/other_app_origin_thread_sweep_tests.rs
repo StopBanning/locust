@@ -40,8 +40,8 @@ impl LedgerFolder {
         crate::pages::show(&mut state, crate::pages::Page::Conversation);
         let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
         fonts.set_font_smoothing(smoothing);
-        let mut rt = rune::Runtime::with_text(state, move |s, cx| {
-            crate::thread_view::thread_view_with_layout(s, &Palette::new(dark), Some(cx))
+        let mut rt = rune::Runtime::with_text(state, |s, cx| {
+            crate::thread_view::thread_view_with_layout(s, &Palette::new(cx.env().system_dark), Some(cx))
         }, (1215.0, 1000.0), rune::Env::new(dark, 1.0), fonts);
         rt.frame(0.0);
         rt
