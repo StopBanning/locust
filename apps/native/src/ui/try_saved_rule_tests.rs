@@ -107,3 +107,33 @@ fn typing_below_saved_approvals_shows_each_answer_without_running_anything() {
     shown("Nothing runs here. It asks the saved rules the same question a card would.");
     assert!(rt.find("try-saved-rule-answers").is_some());
 }
+
+
+// case: SavedApprovalRules.tsx:93,174–180 — only nonempty results appear and the answers are announced politely.
+#[test]
+fn saved_rule_answers_are_a_polite_list_only_after_typing() {
+    fn node(tree: &Value) -> Option<&Value> {
+        if tree["key"] == "try-saved-rule-answers" { return Some(tree); }
+        tree["children"].as_array()?.iter().find_map(node)
+    }
+
+    let mut s = State::default();
+    s.people_panel.tab = 2;
+    let mut rt = rune::Runtime::new(s, panel_view, (1080.0, 780.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.find("try-saved-rule-command").is_none(), "no dry-run box without a saved rule");
+    rt.update(|s, _| s.people_panel.rules = rules());
+    rt.frame(0.0);
+    assert!(node(&rt.accessibility_json()).is_none(), "the blank input has no results list");
+    let (x, y) = rt.find("try-saved-rule-command").expect("saved rules offer the dry-run field");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.paste("ls");
+    rt.frame(0.0);
+    let tree = rt.accessibility_json();
+    let answers = node(&tree).expect("typing a command publishes the answers list");
+    assert_eq!(answers["role"], "list", "saved-rule results have list semantics");
+    assert!(answers["states"].as_array().is_some_and(|states| states.iter().any(|s| s == "live-polite")),
+        "saved-rule results must announce changes politely");
+    assert!(rt.state.flight.is_none(), "the field must not execute the command");
+}
