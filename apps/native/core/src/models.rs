@@ -201,15 +201,16 @@ pub fn parse_codex_models(result: &Value) -> Vec<Value> {
 
 /// claude-models.ts: the version each alias means, and the fixed versions offered under them.
 pub const CLAUDE_ALIAS_DEFAULTS: [(&str, &str); 4] =
-    [("fable", "claude-fable-5-1"), ("opus", "claude-opus-5-5"), ("sonnet", "claude-sonnet-5-5"), ("haiku", "claude-haiku-5-5")];
+    [("fable", "claude-fable-5-2"), ("opus", "claude-opus-5-5"), ("sonnet", "claude-sonnet-5-5"), ("haiku", "claude-haiku-5-5")];
 const FIVE: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const FOUR: &[&str] = &["low", "medium", "high", "max"];
-const CLAUDE_OLDER_MODELS: [(&str, &[&str]); 10] = [
+const CLAUDE_OLDER_MODELS: [(&str, &[&str]); 11] = [
     ("claude-opus-5", FIVE),
     ("claude-opus-4-8", FIVE),
     ("claude-opus-4-7", FIVE),
     ("claude-opus-4-6", FOUR),
     ("claude-opus-4-5", &[]),
+    ("claude-fable-5-1", FIVE),
     ("claude-fable-5", FIVE),
     ("claude-sonnet-5", FIVE),
     ("claude-sonnet-4-6", FOUR),

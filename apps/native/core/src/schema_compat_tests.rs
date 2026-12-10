@@ -608,10 +608,13 @@ fn refuses_a_resume_starter_whose_epoch_is_not_an_epoch() {
 #[test]
 fn round_trips_the_command_the_host_ran() {
     let (_t, store) = temp();
-    let path = written(&store, json!({"command":{"executablePath":"/usr/bin/codex","args":["-p","<prompt>","--no-color"]}}));
+    // Electron main packages/mission-store/test/schema-compat.test.ts:839–852 now pins the path as well.
+    let path = written(&store, json!({"command":{"cwd":"/work/conversation","executablePath":"/usr/bin/codex","args":["-p","<prompt>","--no-color"]}}));
     let recovered = recover_mission_from_path(&path).unwrap();
     assert_eq!(recovered["issues"], json!([]));
     assert_eq!(recovered["metadata"]["command"]["args"], json!(["-p","<prompt>","--no-color"]));
+    assert_eq!(recovered["metadata"]["command"]["cwd"], "/work/conversation");
+    assert_eq!(header(&path).cwd.as_deref(), Some("/work/conversation"));
 }
 
 // case: refuses a command carrying an argument it cannot vouch for
