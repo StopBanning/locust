@@ -74,9 +74,11 @@ const FIVE: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 // --- a-model-is-one-line.test.tsx
 
+// case: keeps what the catalogue says, and leaves the effort levels to the hover
+// Electron main: a-model-is-one-line.test.tsx:67–72.
 #[test]
 fn keeps_what_the_catalogue_says_and_leaves_the_effort_levels_to_the_hover() {
-    let mut rt = picker(vec![agent("claude", vec![m("fable", "Fable 5.1", &FIVE)])], Some("fable"));
+    let mut rt = picker(vec![agent("claude", vec![m("fable", "Fable 5.2", &FIVE)])], Some("fable"));
     let line = text_in(&rt, "model-claude-fable");
     assert!(line.iter().any(|t| t == "Always the newest Fable"), "{line:?}");
     assert!(!line.iter().any(|t| t.contains("xhigh")), "the levels are the hover's: {line:?}");
@@ -85,7 +87,7 @@ fn keeps_what_the_catalogue_says_and_leaves_the_effort_levels_to_the_hover() {
     rt.frame(0.1);
     rt.frame(0.6);
     let tip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("model-claude-fable-tip-tooltip")).expect("the row's hover");
-    assert_eq!(tip.label.as_deref(), Some("Fable 5.1 · Always the newest Fable · 5 effort levels · low, medium, high, xhigh, max"));
+    assert_eq!(tip.label.as_deref(), Some("Fable 5.2 · Always the newest Fable · 5 effort levels · low, medium, high, xhigh, max"));
     assert!(tip.visible[2] > 0.0 && tip.visible[3] > 0.0, "the hover is not clipped away: {:?}", tip.visible);
 }
 
@@ -112,20 +114,21 @@ fn keeps_older_versions_out_of_the_list_until_it_is_opened_and_says_how_many_it_
     assert!(!said.iter().any(|t| t == "Opus 4.8" || t == "Sonnet 4.6"), "{said:?}");
     let fold = node(&rt.accessibility_json(), "picker-fold-claude").cloned().expect("the fold");
     assert!(fold["states"].as_array().is_some_and(|s| s.iter().any(|v| v == "collapsed")), "{fold}");
-    // Claude Code's registry holds ten older versions; none is what an alias means now.
-    assert_eq!(text_in(&rt, "picker-fold-count-claude"), ["10"]);
+    // Electron main: older-claude-versions-are-folded.test.tsx:79–96 includes eleven fixed versions.
+    assert_eq!(text_in(&rt, "picker-fold-count-claude"), ["11"]);
     let (x, y) = rt.find("picker-fold-claude").unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.016);
     assert!(texts(&rt).iter().any(|t| t == "Opus 4.8"), "opened, it shows them");
+    assert!(texts(&rt).iter().any(|t| t == "Fable 5.1"), "the old Fable is in the fold");
 }
 
 #[test]
 fn never_folds_away_the_route_in_use() {
     let rt = picker(claude_now(), Some("claude-opus-4-8"));
     assert!(texts(&rt).iter().any(|t| t == "Opus 4.8"));
-    assert_eq!(text_in(&rt, "picker-fold-count-claude"), ["9"], "what is left under the fold is only the others");
+    assert_eq!(text_in(&rt, "picker-fold-count-claude"), ["10"], "what is left under the fold is only the others");
 }
 
 #[test]
