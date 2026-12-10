@@ -277,15 +277,18 @@ fn haiku_the_help_leaves_out_is_offered_once_and_only_beside_advertised_aliases(
 }
 
 // case: names the version each alias runs, from Claude Code's own alias table
+// Electron main: apps/desktop/src/main/model-catalog.test.ts:371-384.
 #[test]
 fn each_claude_alias_is_named_for_the_version_it_runs() {
     let models = claude_models_from(Some(&claude_hints(&["fable", "opus", "sonnet"], &[])));
-    assert_eq!(names(&current(&models)), ["Fable 5.1", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"]);
+    assert_eq!(names(&current(&models)), ["Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"]);
     assert_eq!(models[1]["description"], "Always the newest Opus");
     let unknown = claude_models_from(Some(&claude_hints(&["mythic"], &[])));
     assert_eq!(unknown[0]["displayName"], "Mythic");
 }
 
+// case: offers the older versions after the current ones, marked for the fold
+// Electron main: apps/desktop/src/main/model-catalog.test.ts:387-398; shared/claude-models.ts:81.
 #[test]
 fn claudes_older_versions_follow_the_current_ones_marked_for_the_fold() {
     let models = claude_models_from(Some(&claude_hints(&["fable", "opus", "sonnet"], &["low", "high"])));
@@ -293,8 +296,9 @@ fn claudes_older_versions_follow_the_current_ones_marked_for_the_fold() {
     assert_eq!(models.iter().position(|m| m["older"] == true), Some(4));
     assert_eq!(
         older.iter().map(|m| m["displayName"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["Opus 5", "Opus 4.8", "Opus 4.7", "Opus 4.6", "Opus 4.5", "Fable 5", "Sonnet 5", "Sonnet 4.6", "Sonnet 4.5", "Haiku 4.5"]
+        ["Opus 5", "Opus 4.8", "Opus 4.7", "Opus 4.6", "Opus 4.5", "Fable 5.1", "Fable 5", "Sonnet 5", "Sonnet 4.6", "Sonnet 4.5", "Haiku 4.5"]
     );
+    assert_eq!(older.iter().find(|m| m["id"] == "claude-fable-5-1").unwrap()["supportedEfforts"], json!(["low", "medium", "high", "xhigh", "max"]));
     assert_eq!(older.iter().find(|m| m["id"] == "claude-sonnet-4-5").unwrap()["supportedEfforts"], json!([]));
     assert!(claude_models_from(Some(&claude_hints(&[], &["high"]))).is_empty());
 }

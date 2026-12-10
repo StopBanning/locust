@@ -53,7 +53,8 @@ fn takes_claude_codes_own_name_for_it_over_the_copied_table_and_a_runs_report_ov
 #[test]
 fn names_the_version_on_the_controls_that_pick_a_route_and_nothing_else_changes() {
     use crate::teammate_tooltip::{model_display_name, route_model_name, route_model_name_earned};
-    assert_eq!(route_model_name("claude", "fable"), "Fable 5.1");
+    // Electron main: a-claude-route-names-its-version.test.tsx:61.
+    assert_eq!(route_model_name("claude", "fable"), "Fable 5.2");
     assert_eq!(route_model_name_earned("claude", "opus", Some("claude-opus-5-5-20260901")), "Opus 5.5");
     assert_eq!(route_model_name("cursor", "cursor-grok-4.6"), "Grok 4.6");
     // A past mission's row keeps the alias it ran on: what "opus" meant in August is not today's version.
