@@ -3797,6 +3797,48 @@ fn a_link_opens_a_new_conversation_with_its_message_ready_and_never_sends_it() {
     assert!(!rt.state.from_link && rt.find("from-a-link").is_none());
 }
 
+// case: apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts:50
+#[test]
+fn newest_link_waits_for_window_poll_and_expires_after_a_minute() {
+    let (_dirs, _store, mut rt) = window_without_browser_bridge("ask");
+    rt.update(|s, _| s.draft.replace_text("already here"));
+    // On an empty inbox the real window poll leaves the person's own draft alone.
+    rt.update(|s, tx| { poll(s, 0.0, tx); });
+    assert_eq!(rt.state.draft.text, "already here", "an empty inbox does not alter the draft");
+
+    let at = std::time::Instant::now();
+    rt.update(move |s, tx| {
+        crate::link_open::opened(s, "locust://new?prompt=first", at, tx);
+        crate::link_open::opened(s, "locust://new?prompt=newest", at, tx);
+        crate::link_open::opened(s, "locust://other?prompt=invalid", at, tx);
+    });
+    assert_eq!(rt.state.draft.text, "already here", "the callback waits for the window to take it");
+    rt.update(|s, tx| { poll(s, 0.0, tx); });
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "newest", "the real window poll takes the newest valid link");
+    assert!(rt.find("from-a-link").is_some());
+    assert!(rt.state.flight.is_none(), "taking a link never sends");
+
+    rt.update(|s, tx| {
+        s.draft.replace_text("my edits");
+        poll(s, 0.0, tx);
+    });
+    assert_eq!(rt.state.draft.text, "my edits", "a second poll must not take the link again");
+
+    rt.update(move |s, tx| {
+        crate::link_open::opened(s, "locust://new?prompt=expired", at, tx);
+        assert!(!crate::link_open::poll_at(s, at + Duration::from_secs(61)), "an unread link expires after one minute");
+    });
+    assert_eq!(rt.state.draft.text, "my edits", "an expired link leaves the draft alone");
+    assert!(rt.state.pending_link.is_none(), "expiration also consumes the pending link");
+
+    rt.update(move |s, tx| {
+        crate::link_open::opened(s, "locust://new?prompt=at-the-limit", at, tx);
+        assert!(crate::link_open::poll_at(s, at + Duration::from_secs(60)), "a link exactly one minute old is still eligible");
+    });
+    assert_eq!(rt.state.draft.text, "at-the-limit");
+}
+
 /// ReplyPage (0.553): a reply's whole page gets Open the page, which writes it to a folder of its own and runs it in
 /// the browser panel; a fragment, and a page still arriving, stay code.
 #[test]

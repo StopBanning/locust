@@ -4656,7 +4656,7 @@ fn main() {
     })
     .maximized(placement.maximized))
     .on_close(on_close)
-    .on_open_url(link_open::opened)
+    .on_open_url_at(link_open::opened)
     .on_quit(on_quit)
     .on_window(move |window| {
         startup_mark!("window");
