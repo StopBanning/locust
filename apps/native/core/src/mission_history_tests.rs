@@ -1,9 +1,8 @@
 //! Electron's `main/mission-history.test.ts`, a case to a test, for what the Rust port has: the folder id a mission
 //! carries, a streamed reply read back whole, deleting a mission, and the two readings the record keeps per runtime
 //! (which runtime is at its limit, and its latest usage window), and the counts `publicRecoveredMission` reports, read
-//! where the native window shows them (the inspector's Events line). The rest of that projection, the history's byte
-//! budget, its `HISTORY_UNAVAILABLE` answer and the workroom join are IPC payload shaping the native window, which
-//! reads the ledger in process, does not have (see the row in `parity/tests.tsv`).
+//! where the native window shows them (the inspector's Events line). History damage and unavailable cases go through
+//! the in-process list and its sidebar receipt instead of Electron's IPC envelope.
 
 use crate::agent_accounts::usage_key;
 use crate::ledger::{read_transcript, Item};
@@ -381,4 +380,100 @@ fn reads_a_newer_usage_warning_back_as_the_reading() {
     );
     assert_eq!(reading_of_warning("Your 7-day window is running low"), None);
     assert_eq!(reading_of_warning("You've used 31% of your 5-hour window").as_deref(), Some("5-hour window 31% used"));
+}
+
+fn host_failure(sequence: u64, code: &str, message: &str, when: &str) -> Value {
+    json!({"schemaVersion": 27, "recordType": "mission.host_failure", "ledgerSequence": sequence,
+        "occurredAt": when, "failure": { "code": code, "message": message, "occurredAt": when }})
+}
+
+fn errors(snapshot: &crate::ledger::Snapshot) -> Vec<&str> {
+    snapshot.items.iter().filter_map(|item| match item {
+        Item::Note { level, text } if level == "error" => Some(text.as_str()),
+        _ => None,
+    }).collect()
+}
+
+// case: surfaces only the latest host failure and the mission-local issue count
+// apps/desktop/src/main/mission-history.test.ts:176–189; restoredLiveRun in App.tsx:670–677.
+#[test]
+fn history_116_surfaces_only_the_latest_host_failure_and_the_mission_local_issue_count() {
+    use std::io::Write;
+    let root = temp();
+    let store = Store::new(root.0.join("native"), root.0.join("electron")).unwrap();
+    let dir = store.ledger_dir().unwrap();
+    let _engine = crate::native::hooks::install(store, None);
+    let mut header = created();
+    header["ledgerSequence"] = json!(1);
+    let path = write(&dir, "mission_1", &[
+        header,
+        host_failure(2, "runtime-start-failed", "first failure", NOW),
+    ]);
+    let mut session = crate::native::session(dir.clone(), "mission_1".into());
+    assert_eq!(errors(&session.poll().expect("opens the first persisted failure")), ["first failure"]);
+    let latest = host_failure(3, "runtime-transport-failed", "latest failure", NOW);
+    let mut writer = fs::OpenOptions::new().append(true).open(path).unwrap();
+    write!(writer, "{latest}\n{{\"schemaVersion\":").unwrap();
+    drop(writer);
+    let snapshot = session.poll().expect("reopens through the history reader");
+    assert_eq!(errors(&snapshot), ["latest failure"]);
+    assert!(!snapshot.running);
+    assert!(snapshot.failed);
+    let end = crate::ledger::RunEnd::Failed { message: "latest failure".into(), at_limit: false };
+    assert_eq!(snapshot.run_end, Some(end.clone()));
+    let input = session.inspector_inputs().into_iter().next().unwrap();
+    assert_eq!(input.phase, "failed");
+    assert_eq!(input.integrity_issue_count, 1);
+    let report = crate::inspector::build_conversation_reports(&[input], None).remove(0);
+    assert_eq!(report.integrity_issue_count, 1);
+    let listed = crate::native::list_recent(10, true).unwrap();
+    assert_eq!(listed.summaries[0].mission_id, "mission_1");
+    assert_eq!(listed.summaries[0].run_end, Some(end.clone()));
+    assert!(!listed.summaries[0].running);
+    assert!(listed.summaries[0].failed);
+    let direct = crate::ledger::try_list_recent(&dir, 10).unwrap();
+    assert_eq!(direct[0].run_end, Some(end));
+    assert!(direct[0].failed);
+}
+
+// case: returns mapped missions and the store-wide issue count
+// apps/desktop/src/main/mission-history.test.ts:292–309; the native list keeps unreadable and incomplete separate.
+#[test]
+fn history_116_returns_mapped_missions_and_the_store_wide_issue_count() {
+    let root = temp();
+    let store = Store::new(root.0.join("native"), root.0.join("electron")).unwrap();
+    let dir = store.ledger_dir().unwrap();
+    let _engine = crate::native::hooks::install(store, None);
+    write(&dir, "mission_1", &recovered(vec![]));
+    fs::write(dir.join("mission_unreadable.jsonl"), "not a receipt\n").unwrap();
+    let listed = crate::native::list_recent(1, true).expect("one corrupt file does not lose the list");
+    let row = &listed.summaries[0];
+    assert_eq!(listed.summaries.len(), 1);
+    assert_eq!(row.mission_id, "mission_1");
+    assert_eq!(row.runtime, "codex");
+    assert!(!row.integrity_issues);
+    assert_eq!(listed.damage, crate::native::ListDamage { unreadable: 1, incomplete: 0, folder_unreadable: false });
+    assert_eq!(listed.damage.words().as_deref(), Some("1 file could not be read"));
+}
+
+// case: converts a ledger failure into a generic response without leaking the error
+// apps/desktop/src/main/mission-history.test.ts:311–325; the native sidebar reads the equivalent damage receipt.
+#[test]
+fn history_116_converts_a_ledger_failure_into_a_generic_response_without_leaking_the_error() {
+    let root = temp();
+    let electron = root.0.join("private-ledger-path-sk-test");
+    let store = Store::new(root.0.join("native"), electron.clone()).unwrap();
+    let dir = store.ledger_dir().unwrap();
+    fs::create_dir_all(&electron).unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(electron.join("mission-ledger"), "cannot enumerate the private ledger").unwrap();
+    let _engine = crate::native::hooks::install(store, None);
+    let listed = crate::native::list_recent(10, false).expect("folder failure is not an absent list");
+    assert!(listed.summaries.is_empty());
+    assert_eq!(listed.damage, crate::native::ListDamage { folder_unreadable: true, ..Default::default() });
+    let words = listed.damage.words().expect("the sidebar says it could not read the records");
+    assert_eq!(words, "the records could not be read");
+    assert!(!words.contains("private-ledger-path"));
+    assert!(!words.contains("sk-test"));
+    assert!(dir.is_dir(), "the other source stayed available");
 }

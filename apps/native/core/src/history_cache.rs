@@ -321,6 +321,7 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
         return nothing(Vec::new(), false);
     }
 
+    let host = records.iter().rev().find_map(ledger::host_failure).map(|(message, when)| (message.to_owned(), when.to_owned()));
     let mut events_map: BTreeMap<u64, Value> = BTreeMap::new();
     let mut peer_links: Vec<PeerLink> = Vec::new();
     // The records are taken apart as they are read: each event is moved out, not copied, and all of it is dropped
@@ -383,6 +384,19 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
     let waiting_question = if completed { crate::needs_you::open_question(&ordered_events) } else { None };
 
     let updated = ledger::last_activity_at(&m.created_at, ordered_events.iter());
+    let run_end = ledger::RunEnd::with_host_failure(
+        ledger::RunEnd::latest(ordered_events.iter()), host.as_ref().map(|(message, _)| message.as_str()),
+    );
+    let updated = if let Some((_, when)) = host {
+        if matches!(run_end, Some(ledger::RunEnd::Failed { .. })) {
+            running = false;
+            failed = true;
+            cancelled = false;
+        }
+        updated.max(when)
+    } else {
+        updated
+    };
     let first = m.prompt.lines().next().unwrap_or_default().trim();
     let title: String = crate::path_title::path_only_title(first)
         .as_deref()
@@ -406,7 +420,7 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
         created_at: m.created_at,
         running,
         failed,
-        run_end: ledger::RunEnd::latest(ordered_events.iter()),
+        run_end,
         waiting_question,
         integrity_issues: !issues.is_empty(),
         cancelled,
