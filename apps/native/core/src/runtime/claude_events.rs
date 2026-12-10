@@ -1514,7 +1514,7 @@ impl ClaudeNormalizer {
                 let names = |turn: &str, name: &str| {
                     !name.is_empty() && (turn == name || turn.strip_prefix(name).is_some_and(|rest| rest.starts_with('-')))
                 };
-                let turn_entry = self.turn_model.as_deref().filter(|_| model_usage.len() > 1).and_then(|turn| {
+                let turn_entry = self.turn_model.as_deref().and_then(|turn| {
                     model_usage.iter().find(|(key, entry)| names(turn, key) || names(turn, entry["canonicalModel"].as_str().unwrap_or("")))
                 });
                 if let Some(turn) = self.turn_model.as_ref().filter(|_| model_usage.len() > 1) {
