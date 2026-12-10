@@ -220,20 +220,6 @@ apps/desktop/src/main/a-cloud-turn-runs-on-the-cloud-computer.test.ts	sends the 
 apps/desktop/src/main/a-cloud-turn-runs-on-the-cloud-computer.test.ts	sends nothing over for a message with no files of its own	yes
 apps/desktop/src/main/a-cloud-turn-runs-on-the-cloud-computer.test.ts	hands the words back and asks first when the repository has no cloud computer, recording nothing	yes
 apps/desktop/src/main/a-cloud-turn-runs-on-the-cloud-computer.test.ts	is refused for a model of the person's own, which answers from this computer	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	passes what Codex 0.172 takes and fails what Locust used to send	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	is in both v2 schemas, for every answer	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	is decline for Deny, so the turn carries on and a reason can still be steered into it	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	is what a Deny on the card sends, with a reason or without	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	is in the schema of the method that asked, v2 and legacy	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	refuses a legacy request it never puts on a card in the legacy shape	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	releases a card a finished run was still asking with a decision Codex takes	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	is what a run with no one to ask sends on the wire, for every kind of approval	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	releases a pending question with no answers when the run ends	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	answers a question with no answers when given an authorization decision	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	declines an authorization when given answers intended for a question	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	answers an overflowed question without an authorization decision	yes
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	declines elicitation that the approval channel does not put on a card	no
-apps/desktop/src/main/a-codex-deny-is-in-codexs-schema.test.ts	reports an unknown request as method not found	yes
 apps/desktop/src/main/a-codex-teammate-is-guarded-too.test.ts	names the guard on Windows the way Codex runs a hook there: in PowerShell, on Locust’s own binary run as node	yes
 apps/desktop/src/main/a-codex-teammate-is-guarded-too.test.ts	names it elsewhere exactly as Claude Code’s is named	yes
 apps/desktop/src/main/a-codex-teammate-is-guarded-too.test.ts	is written only when LOCUST_GUARD_LOG names a file, one per question, with what was decided	yes
@@ -4588,6 +4574,11 @@ apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx	ke
 apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx	keeps the record of a comparison, which the heading does not say	no
 apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx	draws a row with nothing extra at least 32px tall	no
 apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx	treats a repeated runtime name as the heading, and a limit or an endpoint as news	yes
+apps/desktop/src/renderer/src/a-rule-can-be-tried-before-it-matters.test.tsx	asks the rules in every place they speak to, and names the rule that decides	yes
+apps/desktop/src/renderer/src/a-rule-can-be-tried-before-it-matters.test.tsx	says a refusal and its rule, and a deny wins over an allow everywhere	yes
+apps/desktop/src/renderer/src/a-rule-can-be-tried-before-it-matters.test.tsx	says why a compound command still asks though one of its parts is allowed	yes
+apps/desktop/src/renderer/src/a-rule-can-be-tried-before-it-matters.test.tsx	tries nothing for an empty box, and only command rules make places	yes
+apps/desktop/src/renderer/src/a-rule-can-be-tried-before-it-matters.test.tsx	draws the box under the rules with each place’s answer, and says nothing runs	yes
 apps/desktop/src/renderer/src/a-run-a-teammate-stopped-does-not-say-you.test.tsx	says "You" for a Stop the person pressed	yes
 apps/desktop/src/renderer/src/a-run-a-teammate-stopped-does-not-say-you.test.tsx	does not, for a run stopped by anything else	yes
 apps/desktop/src/renderer/src/a-runtime-declares-what-it-can-do.test.ts	answers exactly as the if-chain did, except where a claim was corrected on purpose	yes

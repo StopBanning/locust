@@ -41,6 +41,7 @@ struct FakeTools {
     calls: Mutex<Vec<(String, Value)>>,
     fail: AtomicBool,
     huge: AtomicBool,
+    structured: Mutex<Option<Value>>,
 }
 impl McpTools for FakeTools {
     fn call(&self, name: &str, arguments: &Value) -> Result<ToolResult, String> {
@@ -51,7 +52,9 @@ impl McpTools for FakeTools {
         if self.huge.load(Ordering::SeqCst) {
             return Ok(ToolResult::ok("x".repeat(MAX_ANSWER_CHARS)));
         }
-        Ok(ToolResult::ok(json!([{"id": "tm_wren", "name": "Wren"}]).to_string()))
+        let mut out = ToolResult::ok(json!([{"id": "tm_wren", "name": "Wren"}]).to_string());
+        out.structured = self.structured.lock().unwrap().clone();
+        Ok(out)
     }
 }
 
@@ -1070,4 +1073,21 @@ fn the_relay_dispatches_all_three_new_names_through_the_real_door() {
     let (error, words) = call("set_teammate_model", json!({"teammate":"tm_not_allowed","model":"model-example"}));
     assert!(error);
     assert_eq!(words, "Off: an app sets a teammate's model only while the person has turned on both \"Let apps see your conversations\" and \"Use each teammate's own mode\" in Locust's Settings. Nothing was changed.");
+}
+
+// case: an-app-uses-the-team-from-anywhere.test.ts:189–201 — the MCP envelope preserves the structured reply too.
+#[test]
+fn the_relay_reply_keeps_the_door_status_and_the_text() {
+    let room = world("structured-status");
+    assert!(room.remote.set_enabled(&json!(true)).enabled);
+    let access = put_test_grant(&room);
+    let status = json!({"status":"working","runtime":"cursor","model":"grok","folder":"/work/conversation","can_carry_on":false});
+    *room.tools.structured.lock().unwrap() = Some(status.clone());
+    let (http, reply) = room.rpc(&access, "tools/call", Some(json!({"name":"read_reply","arguments":{"conversation_id":"mission_fixture"}})), Some(9));
+    assert_eq!(http, 200);
+    let reply = reply.unwrap();
+    assert_eq!(reply["result"]["structuredContent"], status, "the relay must keep the door’s structured status");
+    assert_eq!(reply["result"]["content"][0]["type"], "text");
+    assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("Wren"));
+    assert_eq!(*room.tools.calls.lock().unwrap(), [("read_reply".to_owned(), json!({"conversation_id":"mission_fixture"}))]);
 }

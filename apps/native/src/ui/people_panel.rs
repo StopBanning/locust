@@ -758,7 +758,7 @@ fn try_saved_rule(panel: &Panel, p: &Palette) -> El {
             .on_edit(|s: &mut State| &mut s.people_panel.tried_rule.0));
     let lines = tried_rule_lines(command, &panel.rules);
     if !lines.is_empty() {
-        let mut answers = col().key("try-saved-rule-answers").w_full().gap(4.0);
+        let mut answers = col().key("try-saved-rule-answers").role("list").live_region(rune::LiveRegion::Polite).w_full().gap(4.0);
         for (place, verdict) in lines {
             let name = place.teammate_id.as_deref().and_then(|id| {
                 panel.team["teammates"].as_array()?.iter()
