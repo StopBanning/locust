@@ -786,6 +786,50 @@ fn while_pointing_a_raised_band_says_how_to_choose_and_stop() {
     assert_eq!(a11y(&rt, "browser-hint")["role"], "status");
 }
 
+// case: finds the viewer's frame showing the page, and no other
+// apps/desktop/src/main/a-part-of-a-page-can-be-pointed-at.test.ts:19–28; main/page-pick.ts:101–115.
+// Native renders preview pages in a separate browser tab, not in the card. The selected tab's own
+// main frame is the viewer here. Drive the real panel press up to the per-view host command queue.
+#[test]
+fn the_point_press_only_queues_a_pick_in_the_selected_preview_view() {
+    const PAGE: &str = "locust-page://bbb/site/index.html";
+    let mut rt = panel(|s| {
+        tab(s, "Other preview", "locust-page://aaa/index.html");
+        tab(s, "Copy of the page", PAGE);
+        tab(s, "Viewer", PAGE);
+        tab(s, "Web", "https://example.com/");
+    });
+    let viewer = host(&rt).tabs[2].id;
+    press(&mut rt, &format!("browser-tab-{viewer}"));
+    press(&mut rt, "browser-point");
+    let reply = {
+        let mut h = host(&rt);
+        let queued: Vec<_> = h.tabs.iter().flat_map(|t| t.commands.iter().map(move |c| (t.id, c))).collect();
+        assert!(
+            matches!(queued.as_slice(), [(id, Command::Point { .. })] if *id == viewer),
+            "Point must queue exactly once on the selected view, not another tab even at the same address: {queued:?}"
+        );
+        match h.tabs[2].commands.pop_front().unwrap() {
+            Command::Point { reply } => reply,
+            _ => unreachable!("checked the point command above"),
+        }
+    };
+    assert_eq!(rt.state.page_points.waiting.as_ref().map(|(_, _, tab)| *tab), Some(viewer));
+    reply.send(locust_core::browser_point::PointAnswer::Nothing).unwrap();
+    assert!(crate::page_points_ui::poll(&mut rt.state));
+    assert!(rt.state.page_points.waiting.is_none());
+    rt.frame(0.3);
+
+    // An old Point press from the frame just drawn must not find a substitute when the selected
+    // view no longer has a document. The identical page in the other tab still exists.
+    host(&rt).tabs[2].url.clear();
+    press(&mut rt, "browser-point");
+    assert!(
+        rt.state.page_points.waiting.is_none() && host(&rt).tabs.iter().all(|t| t.commands.is_empty()),
+        "there is no target when the selected view no longer has a document"
+    );
+}
+
 // `.lc-browser__viewport` (shell.css:24696): `min-height: 240px`, its content centred, on `--lc-bg-chrome`;
 // `.lc-browser__empty` (:24698) `max-width: 360px`, `padding: 20px`, `--lc-text-muted` at 13 on a 1.5 line, 8 between
 // its two paragraphs, which name the schemes and the partition in code (BrowserPanel.tsx:421-433).
