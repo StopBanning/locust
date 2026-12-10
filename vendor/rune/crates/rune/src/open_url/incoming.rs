@@ -23,14 +23,19 @@
 // The web build runs no native window, so nothing here is reached there.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use crate::app::{App, AppHandle};
 use crate::el::Tx;
 
 /// `App::on_open_url`'s hook.
-pub(crate) type OnOpenUrl<S> = fn(&mut S, &str, &mut Tx);
+pub(crate) enum OnOpenUrl<S> {
+    Url(fn(&mut S, &str, &mut Tx)),
+    Timed(fn(&mut S, &str, Instant, &mut Tx)),
+}
 
-type Sink = Arc<dyn Fn(String) + Send + Sync>;
+type Received = (String, Instant);
+type Sink = Arc<dyn Fn(Received) + Send + Sync>;
 
 /// The platform's get-URL handler.
 pub(crate) trait Glue {
@@ -47,7 +52,7 @@ struct State {
     listeners: Vec<(u64, Sink)>,
     next: u64,
     /// Kept from launch until a window listens or `settle`.
-    pending: Option<Vec<String>>,
+    pending: Option<Vec<Received>>,
     installed: bool,
 }
 
@@ -75,20 +80,26 @@ impl Inbox {
     pub(crate) fn launched(&self, urls: Vec<String>) {
         if urls.is_empty() { return; }
         let mut state = self.state.lock().unwrap();
-        if let Some(pending) = &mut state.pending { pending.splice(0..0, urls); }
+        if let Some(pending) = &mut state.pending {
+            let at = Instant::now();
+            pending.splice(0..0, urls.into_iter().map(|url| (url, at)));
+        }
     }
 
     /// Sends links to `app`'s hook while the returned guard lives, after the links kept so far,
     /// if the app has the hook. Installs the handler if `prepare` didn't.
     pub(crate) fn listen<S: 'static>(&'static self, app: &App<S>, glue: &dyn Glue) -> Option<Listening> {
-        let hook = app.on_open_url?;
+        let hook = app.on_open_url.as_ref()?;
         let mut state = self.state.lock().unwrap();
         if !state.installed {
             if !glue.install() { return None; }
             state.installed = true;
         }
         let handle: AppHandle<S> = app.handle();
-        let sink: Sink = Arc::new(move |url: String| handle.update(move |s, tx| hook(s, &url, tx)));
+        let sink: Sink = match *hook {
+            OnOpenUrl::Url(hook) => Arc::new(move |(url, _)| handle.update(move |s, tx| hook(s, &url, tx))),
+            OnOpenUrl::Timed(hook) => Arc::new(move |(url, at)| handle.update(move |s, tx| hook(s, &url, at, tx))),
+        };
         let id = state.next;
         state.next += 1;
         state.listeners.push((id, sink.clone()));
@@ -111,17 +122,22 @@ impl Inbox {
     /// A link arrived: to the first listener, kept before one exists, else dropped.
     #[cfg_attr(not(any(test, target_os = "macos", target_os = "windows")), allow(dead_code))]
     pub(crate) fn receive(&self, url: String) {
+        self.receive_at(url, Instant::now());
+    }
+
+    #[cfg_attr(not(any(test, target_os = "macos", target_os = "windows")), allow(dead_code))]
+    fn receive_at(&self, url: String, at: Instant) {
         let sink = {
             let mut state = self.state.lock().unwrap();
             match state.listeners.first() {
                 Some((_, sink)) => sink.clone(),
                 None => {
-                    if let Some(pending) = &mut state.pending { pending.push(url); }
+                    if let Some(pending) = &mut state.pending { pending.push((url, at)); }
                     return;
                 }
             }
         };
-        sink(url);
+        sink((url, at));
     }
 }
 

@@ -442,7 +442,14 @@ impl<S: 'static> App<S> {
     /// scheme itself (`HKEY_CURRENT_USER\Software\Classes\<scheme>`, usually at install). Never
     /// called on other platforms (Linux passes links to a new process as arguments).
     pub fn on_open_url(mut self, f: fn(&mut S, &str, &mut Tx)) -> Self {
-        self.on_open_url = Some(f);
+        self.on_open_url = Some(crate::open_url::incoming::OnOpenUrl::Url(f));
+        self
+    }
+
+    /// Receives a link together with the monotonic time it arrived, even if the window was not
+    /// ready then. Like [Self::on_open_url], this installs one hook, replacing any previous one.
+    pub fn on_open_url_at(mut self, f: fn(&mut S, &str, std::time::Instant, &mut Tx)) -> Self {
+        self.on_open_url = Some(crate::open_url::incoming::OnOpenUrl::Timed(f));
         self
     }
 
