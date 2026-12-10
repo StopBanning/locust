@@ -968,6 +968,8 @@ pub(super) struct CoverDrawn {
     pub state: &'static str,
     pub beat: &'static str,
     pub eyes: Option<[String; 2]>,
+    pub screen: bool,
+    pub pose: locust_core::bot_rig::BotAvatarPose,
     pub tone: locust_core::bot_spec::Phosphor,
     pub floating: bool,
     pub zzz: bool,
@@ -1210,16 +1212,19 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         .child(machine);
     #[cfg(test)]
     DRAWN_COVER.with(|d| d.borrow_mut().clear());
-    for (mate, place) in COVER_CAST.iter().zip(at.faces) {
+    for (index, (mate, place)) in COVER_CAST.iter().zip(at.faces).enumerate() {
         let beat = beat_of(mate.part);
         let size = place.width as f32;
         let sleeper = mate.part == CoverPart::Sleeper;
         let state = if ready && !(sleeper && s.home.cover_sleeper.awake) { mate.state } else { "default" };
         let pose_state = locust_core::bot_rig::BotAvatarState::from_str(state);
-        let eyes = beat.eyes.map(|e| [e[0].to_owned(), e[1].to_owned()]).unwrap_or_else(|| locust_core::bot_rig::SCREEN_RESTING_EYES.map(str::to_owned));
+        let outline = locust_core::bot_spec::outline_of(mate.bot);
+        // HomeCover asks for screens. Bot.tsx gives that choice to Terminal faces, except on a built-in screen.
+        let screen = outline.screen || s.settings_panel.settings.terminal_faces;
+        let eyes = screen.then(|| beat.eyes.unwrap_or(locust_core::bot_rig::SCREEN_RESTING_EYES).map(str::to_owned));
         let snap = crate::look::bot_stage::BotSnapshot {
-            pose: locust_core::bot_rig::rest_pose(pose_state),
-            eyes: Some(eyes.clone()),
+            pose: locust_core::bot_rig::BotAvatarSim::new(0.2 + index as f64 * 0.3, pose_state).pose,
+            eyes: eyes.clone(),
             tone: beat.phosphor,
             flash: None,
             flash_progress: 1.0,
@@ -1230,12 +1235,12 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
             // Not drawn: the hop. The rig's lift would hold for the whole beat, which reads as a float, not a hop.
             hop: false,
             blinking: false,
-            screen: true,
+            screen,
             plush: s.settings_panel.settings.plush,
             s_seconds: 0.0,
             hovered: false,
         };
-        let face = locust_core::bot_spec::preset_of(mate.bot).map_or(locust_core::bot_spec::BotFace::Eyes, |p| p.face);
+        let face = if screen { locust_core::bot_spec::BotFace::Eyes } else { outline.face };
         // No presence dot and no waiting ring on a character (0.610): who is really working is said on the glass.
         let spec = crate::look::bots::BotDrawSpec {
             shape: mate.bot,
@@ -1259,6 +1264,10 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         let floating = ready && mate.floats;
         let mut bot = crate::look::bots::bot_body::lit_bot(&body, rune::canvas(shape).size(size, size), size)
             .key(format!("home-cover-bot-{}-{beat_name}", mate.key))
+            // A bot is already on the cover when its beat changes. A new ghost may mount on a stopped clock,
+            // where a default fade-in would hold the body and face transparent until Home moved again.
+            .transition(rune::Transition::none()) // The float may already be paused.
+            .instant_changes()
             .a11y_hidden();
         if floating {
             // `.lc-bot.is-floating.is-resting` (shell.css:5505 at 3f8b2e0b2): a resting cover holds the float where it is.
@@ -1292,7 +1301,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         }
         #[cfg(test)]
         DRAWN_COVER.with(|d| d.borrow_mut().push(CoverDrawn {
-            key: mate.key, bot: mate.bot, hue: mate.hue, state: if ready { state } else { "still" }, beat: beat_name, eyes: Some(eyes), tone: beat.phosphor, floating, zzz: asleep,
+            key: mate.key, bot: mate.bot, hue: mate.hue, state: if ready { state } else { "still" }, beat: beat_name, eyes, screen, pose: snap.pose, tone: beat.phosphor, floating, zzz: asleep,
         }));
         card = card.child(slot);
     }
@@ -3785,3 +3794,7 @@ mod away_board_job101_tests;
 #[cfg(test)]
 #[path = "home_team_templates_job111_tests.rs"]
 mod home_team_templates_job111_tests;
+
+#[cfg(test)]
+#[path = "home_look_cast_tests.rs"]
+mod home_look_cast_tests;
