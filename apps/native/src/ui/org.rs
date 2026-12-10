@@ -552,19 +552,16 @@ pub(crate) mod tests {
         assert_eq!(state.pins[0], "m_one_more");
     }
 
+    // Electron: apps/desktop/src/main/a-conversation-can-be-put-away.test.ts:24
     // case: keeps a settle and a snooze, after Locust opens again, until it is brought back
     #[test]
     fn keeps_a_settle_and_a_snooze_after_locust_opens_again_until_it_is_brought_back() {
         let (_dir, store) = temp_store();
-        let mut state = OrgState::default();
-        settle_mission(&store, &mut state, "m_1", Some(None)).unwrap();
-        settle_mission(
-            &store,
-            &mut state,
-            "m_2",
-            Some(Some("2026-10-11T13:00:00.000Z".into())),
-        )
-        .unwrap();
+        let mut window = crate::State::default();
+        window.data = Some(store.clone());
+        crate::sidebar::apply_org_action(&mut window, "m_1", "settle");
+        assert!(window.org.settled.contains_key("m_1"), "Sidebar Settle puts its conversation away");
+        crate::sidebar::apply_org_action(&mut window, "m_2", "snooze:2026-10-11T13:00:00.000Z");
         let again = load_org(&store);
         let mut keys: Vec<_> = again.settled.keys().cloned().collect();
         keys.sort();
@@ -575,13 +572,18 @@ pub(crate) mod tests {
             Some("2026-10-11T13:00:00.000Z")
         );
         assert!(chrono::DateTime::parse_from_rfc3339(&again.settled["m_1"].at).is_ok());
-        settle_mission(&store, &mut state, "m_1", None).unwrap();
+        let mut reopened = crate::State::default();
+        reopened.data = Some(store.clone());
+        reopened.org = again;
+        crate::sidebar::apply_org_action(&mut reopened, "m_1", "settle");
         assert_eq!(
             load_org(&store).settled.keys().collect::<Vec<_>>(),
-            vec!["m_2"]
+            vec!["m_2"],
+            "Bring back clears only the selected mark after reopening"
         );
     }
 
+    // Electron: apps/desktop/src/main/a-conversation-can-be-put-away.test.ts:38
     // case: takes no id it would not take for a name, and no time that is not one
     #[test]
     fn takes_no_id_it_would_not_take_for_a_name_and_no_time_that_is_not_one() {
@@ -593,6 +595,13 @@ pub(crate) mod tests {
             Err("Snooze time is invalid".into())
         );
         assert!(state.settled.is_empty() && load_org(&store).settled.is_empty());
+        let mut window = crate::State::default();
+        window.data = Some(store.clone());
+        crate::sidebar::apply_org_action(&mut window, "../escape", "settle");
+        assert_eq!(window.status, "Mission id is invalid");
+        crate::sidebar::apply_org_action(&mut window, "m_1", "snooze:tomorrow-ish");
+        assert_eq!(window.status, "Snooze time is invalid");
+        assert!(window.org.settled.is_empty() && load_org(&store).settled.is_empty());
     }
 
     #[test]
