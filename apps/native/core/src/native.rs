@@ -3863,7 +3863,6 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     let mut extra = json!({
         "mode": mode.as_str(),
         "sandbox": mode.sandbox(),
-        "cwd": folder.to_string_lossy(),
         "workspaceId": turn_workspace_id,
         "resolvedRouteId": resolved_route_id,
     });
@@ -3902,14 +3901,13 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     if job.conversation.is_none() && let Some(marker) = origin.window_send_id.as_deref().filter(|id| crate::ledger::safe_id(id)) {
         extra["windowSendId"] = json!(marker);
     }
-    let mut writer = LedgerWriter::create_runtime_with(
+    let mut writer = LedgerWriter::create_for_command(
         &store,
         &id,
         &job.prompt,
         model.as_deref().unwrap_or("account-default"),
-        &command.get_program().to_string_lossy(),
         runtime_name,
-        &args,
+        &command,
         continues.as_ref(),
         &extra,
     )
@@ -4453,16 +4451,15 @@ pub fn run_once(teammate: &Teammate, folder: &Path, prompt: &str) -> Result<Stri
         .find(|(k, _)| *k == "CODEX_HOME")
         .map(|(_, v)| PathBuf::from(v));
     let id = new_id();
-    let args: Vec<String> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-    let writer = LedgerWriter::create_runtime(
+    let writer = LedgerWriter::create_for_command(
         &panel,
         &id,
         prompt,
         model.as_deref().unwrap_or("account-default"),
-        &command.get_program().to_string_lossy(),
         runtime_name,
-        &args,
+        &command,
         None,
+        &Value::Null,
     )
     .map_err(|e| e.to_string())?;
     let turn = Turn {

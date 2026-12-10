@@ -534,6 +534,29 @@ impl LedgerWriter {
         Self::create_runtime_with(store, id, prompt, model, executable, runtime, args, continues, &Value::Null)
     }
 
+    /// Record the host's actual command, not the window's folder or a reconstructed argument list.
+    /// Electron's command-record.ts:43–64 keeps cwd alongside the executable and bounded, redacted args.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_for_command(
+        store: &Store,
+        id: &str,
+        prompt: &str,
+        model: &str,
+        runtime: &str,
+        command: &std::process::Command,
+        continues: Option<&Continuation>,
+        extra: &Value,
+    ) -> io::Result<Self> {
+        let cwd = match command.get_current_dir() {
+            Some(folder) => folder.to_owned(),
+            None => std::env::current_dir()?,
+        };
+        let mut metadata = extra.as_object().cloned().unwrap_or_default();
+        metadata.insert("cwd".into(), json!(cwd.to_string_lossy()));
+        let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        Self::create_runtime_with(store, id, prompt, model, &command.get_program().to_string_lossy(), runtime, &args, continues, &Value::Object(metadata))
+    }
+
     /// `create_runtime`, with more of the turn recorded in its `mission.created` metadata: `extra`'s keys (the mode and
     /// sandbox it really runs in, who started it) laid over the defaults, and `cwd` put inside `command`, as Electron's
     /// host records where a turn stood.
