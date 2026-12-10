@@ -2563,7 +2563,8 @@ fn with_send_metal(s: &State, button: El, ready: bool, dark: bool) -> El {
         return button;
     };
     let size = crate::look::controls::SEND_SIZE;
-    let button = if ready { button } else { button.fill(rune::Color::TRANSPARENT).border(0.0, rune::Color::TRANSPARENT) };
+    // The library clears the button's own disc whether or not there is something to send: its ground and ring show.
+    let button = button.fill(rune::Color::TRANSPARENT).border(0.0, rune::Color::TRANSPARENT);
     // metal-fx 2.0.10's circle ground under the transparent button (dist/index.es.js:2392-2405; shell.css:26182-26189):
     // the baked frame covers it pixel for pixel, but it is the layer Electron's tree has there.
     let ground = if dark { rune::color::hex("#272727").expect("metal-fx dark ground") } else { rune::Color::WHITE };
