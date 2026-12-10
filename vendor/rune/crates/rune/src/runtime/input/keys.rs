@@ -10,7 +10,8 @@ impl<S: 'static> Runtime<S> {
         if matches!(ev.key, crate::Key::Modifier { .. }) { return !repeat && self.route_modifier(ev, one); }
         one.key_repeat = repeat;
         let shown = self.keyboard_focus || self.hover_focus;
-        self.keyboard_focus |= focus::navigates(ev);
+        self.keyboard_focus |= focus::navigates(ev)
+            || (self.defaults.focus_on_activation_keys && focus::activates(ev));
         // With no focused element, app-owned navigation (e.g. a toolbar)
         // gets first refusal before Rune starts a new Tab traversal.
         let app_first = self.focused.is_none();

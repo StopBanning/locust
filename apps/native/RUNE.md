@@ -68,6 +68,7 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- `Cx::focus_on_activation_keys` opts a view into the web's keyboard focus visibility also on plain Enter, Space and Escape, without changing Rune's default. Locust's window uses this for Electron's inputModality.ts:12–28; covered in `tests/rune_focus_activation_keys.rs` and through the application window.
 - `El::arrow_list` moves keyboard focus up and down among marked rows without collapsing their individual Tab stops. Covered in `tests/rune_arrow_list.rs`.
 - An inline modal starts on one of its own controls, even when a separate pane has a positive Tab order. Covered in `tests/rune_modal_focus.rs` and by the app’s live-plan Escape check.
 - `ScrollBarStyle::scroll_overlay` paints a transparent track and an inset thumb, shown by scrolling and held by hover over the visible thumb. Settings and the conversation use it; `tests/rune_content_scrollbar.rs` checks the virtual-clock hold and fade.
