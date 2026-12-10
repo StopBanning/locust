@@ -119,19 +119,25 @@ fn saved_rule_answers_are_a_polite_list_only_after_typing() {
 
     let mut s = State::default();
     s.people_panel.tab = 2;
-    let mut rt = rune::Runtime::new(s, panel_view, (1080.0, 780.0), rune::Env::new(true, 1.0));
-    rt.frame(0.0);
-    assert!(rt.find("try-saved-rule-command").is_none(), "no dry-run box without a saved rule");
-    rt.update(|s, _| s.people_panel.rules = rules());
+    let mut empty = rune::Runtime::new(s, panel_view, (1080.0, 1100.0), rune::Env::new(true, 1.0));
+    empty.frame(0.0);
+    assert!(empty.find("try-saved-rule-command").is_none(), "no dry-run box without a saved rule");
+    let mut s = State::default();
+    s.people_panel.tab = 2;
+    s.people_panel.rules = rules();
+    s.people_panel.team = json!({"teammates":[{"teammateId":"tm_wren", "name":"Wren"}]});
+    let mut rt = rune::Runtime::new(s, panel_view, (1080.0, 1100.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     assert!(node(&rt.accessibility_json()).is_none(), "the blank input has no results list");
     let (x, y) = rt.find("try-saved-rule-command").expect("saved rules offer the dry-run field");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.paste("ls");
-    rt.frame(0.0);
+    rt.frame(0.016);
+    assert_eq!(rt.state.people_panel.tried_rule.0.text, "ls", "the real field took the input");
+    assert!(rt.find("try-saved-rule-answers").is_some(), "typing a command draws the answers list");
     let tree = rt.accessibility_json();
-    let answers = node(&tree).expect("typing a command publishes the answers list");
+    let answers = node(&tree).unwrap_or_else(|| panic!("the drawn answers list must be in the accessibility tree: {tree}"));
     assert_eq!(answers["role"], "list", "saved-rule results have list semantics");
     assert!(answers["states"].as_array().is_some_and(|states| states.iter().any(|s| s == "live-polite")),
         "saved-rule results must announce changes politely");
