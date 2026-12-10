@@ -1,5 +1,6 @@
 use super::*;
 
+// Electron: apps/desktop/src/main/an-other-app-origin-survives-a-restart.test.ts:40–45.
 // case: makes the external origin visible in the thread and keeps the actual ask as a message
 #[test]
 fn sweep_thread_marks_its_actual_external_start_without_swallowing_the_ask() {
@@ -17,7 +18,7 @@ fn sweep_thread_marks_its_actual_external_start_without_swallowing_the_ask() {
     rt.frame(0.0);
     let elements = rt.elements();
     assert!(elements.iter().any(|e| e.key.as_deref() == Some("started-from-another-app-words")
-        && e.text.as_deref() == Some("STARTED FROM ANOTHER APP · ASK MODE (READ ONLY)")));
+        && e.text.as_deref() == Some("Started from another app · Ask mode (read only)")));
     assert!(elements.iter().any(|e| e.text.as_deref() == Some("Review this")));
     // An external follow-up does not relabel a conversation begun in Locust.
     rt.update(|s, _| {
