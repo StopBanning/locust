@@ -3797,7 +3797,8 @@ fn a_link_opens_a_new_conversation_with_its_message_ready_and_never_sends_it() {
     assert!(!rt.state.from_link && rt.find("from-a-link").is_none());
 }
 
-// case: apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts:50
+// case: is taken once, and let go after a minute nobody took it
+// apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts:50.
 #[test]
 fn newest_link_waits_for_window_poll_and_expires_after_a_minute() {
     let (_dirs, _store, mut rt) = window_without_browser_bridge("ask");
