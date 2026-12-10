@@ -61,6 +61,9 @@ fn dot_dot_out_of_the_plans_folder_is_refused() {
     // Up into a folder that does not exist yet is still out.
     let nowhere = format!("{}/../nowhere/p.md", plans.to_string_lossy());
     assert!(refused(&plan_write_answer(&plans, &project.to_string_lossy(), "Write", &write(&nowhere))));
+    // Up out of a folder that does not exist: the missing name cannot hide the climb out.
+    let hidden = format!("{}/ghost/../../../project/hello.py", plans.to_string_lossy());
+    assert!(refused(&plan_write_answer(&plans, &project.to_string_lossy(), "Write", &write(&hidden))));
     // Down and back into the folder is still the folder.
     let back = format!("{}/../plans/p.md", plans.to_string_lossy());
     assert!(allowed(&plan_write_answer(&plans, &project.to_string_lossy(), "Write", &write(&back))));

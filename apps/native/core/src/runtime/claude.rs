@@ -1225,3 +1225,7 @@ mod run_skill_lifetime_tests;
 #[cfg(test)]
 #[path = "claude_context_compaction_tests.rs"]
 mod context_compaction_tests;
+
+#[cfg(test)]
+#[path = "claude_account_plan_tests.rs"]
+mod account_plan_tests;
