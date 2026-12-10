@@ -1,0 +1,402 @@
+use super::*;
+use rune::{Env, Runtime};
+use serde_json::json;
+use std::sync::{Arc, Mutex, mpsc, atomic::{AtomicUsize, Ordering}};
+use std::time::Duration;
+const WAIT: Duration = Duration::from_secs(5);
+
+struct Disk(std::path::PathBuf, store::Store);
+impl Disk {
+    fn new(saved: serde_json::Value) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("locust-queue-ack-{}-{id}", std::process::id()));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store = store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        let path = composer::queue_store::queue_path(&store).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, json!({"schemaVersion":1, "rows":saved}).to_string()).unwrap();
+        Self(root, store)
+    }
+    fn state(&self) -> State {
+        let mut s = State::default();
+        s.engine = Some(Kind::Native);
+        s.data = Some(self.1.clone());
+        s.teammates.push(Teammate {
+            id: "tm_wren".into(), name: "Wren".into(), role: "Code".into(),
+            runtime: Some("codex".into()), model: Some("gpt-5.6-luna".into()), account: None,
+            busy: false, runs_in: "ask".into(), folder: Some(self.0.to_string_lossy().into_owned()),
+        });
+        s.conversations.insert("tm_wren".into(), Conversation { conversation_id: Some("run_one".into()), ..Default::default() });
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+        s
+    }
+    fn rows(&self) -> Rows { composer::read_queue(&self.1).unwrap() }
+}
+impl Drop for Disk { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+
+fn window(mut s: State) -> (Runtime<State>, mpsc::Receiver<()>) {
+    let (wake, ready) = mpsc::channel();
+    s.queue_io.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    let store = s.data.clone().unwrap();
+    begin(&mut s, store);
+    let mut rt = Runtime::new(s, |s, _| crate::thread_view(s, &Palette::new(true)), (1000., 900.), Env::new(true, 1.));
+    rt.frame(0.0);
+    (rt, ready)
+}
+
+fn land(rt: &mut Runtime<State>, ready: &mpsc::Receiver<()>) {
+    ready.recv_timeout(WAIT).expect("queue disk job did not finish");
+    rt.update(|s, tx| assert!(poll_queue_io(s, tx)));
+    rt.frame(0.016);
+}
+
+fn busy_elsewhere(s: &mut State) {
+    s.mission_owners.insert("run_other".into(), "tm_wren".into());
+    s.seen_live = vec!["run_other".into()];
+}
+
+fn type_and_queue(rt: &mut Runtime<State>) {
+    let (x, y) = rt.find("composer").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.paste("New words.");
+    rt.frame(0.016);
+    rt.key(Key::Enter.into());
+    rt.frame(0.016);
+}
+
+fn press_send(rt: &mut Runtime<State>) {
+    let [x, y, w, h] = rt.elements().iter().find(|e| !e.exiting
+        && e.text.as_deref() == Some("Send now") && e.path.contains("/queued")).expect("the rendered queue's Send now").rect;
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    rt.frame(0.016);
+}
+
+fn pairs(rows: &[composer::QueuedRow]) -> Vec<(&str, &str)> {
+    rows.iter().map(|r| (r.key.as_str(), r.text.as_str())).collect()
+}
+
+// case: Queue edits wait for the initial read and do not erase saved conversations.
+// Electron: apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts:57 — do not use an empty list while the first read is paused.
+#[test]
+fn pressing_queue_during_first_read_keeps_the_saved_other_conversation() {
+    let disk = Disk::new(json!([{"id":"saved","key":"someone_else","text":"Already saved."}]));
+    let mut s = disk.state();
+    busy_elsewhere(&mut s);
+    let (release, wait) = mpsc::channel();
+    let wait = Mutex::new(wait);
+    s.queue_io.read_hook = Some(Arc::new(move |store| {
+        wait.lock().unwrap().recv_timeout(WAIT).unwrap();
+        composer::read_queue(store)
+    }));
+    let (mut rt, ready) = window(s);
+    type_and_queue(&mut rt);
+    assert_eq!(rt.state.draft.text, "New words.");
+    assert!(rt.state.queue_rows.is_empty(), "the read has not reported yet");
+    assert_eq!(pairs(&disk.rows()), [("someone_else", "Already saved.")]);
+    release.send(()).unwrap();
+    land(&mut rt, &ready);
+    land(&mut rt, &ready);
+    assert_eq!(pairs(&disk.rows()), [("someone_else", "Already saved."), ("run_one", "New words.")]);
+    assert_eq!(rt.state.queue_rows[1].wait_for.as_deref(), Some("run_other"));
+    assert_eq!(disk.rows()[1].wait_for.as_deref(), Some("run_other"));
+    assert!(rt.state.draft.text.is_empty());
+}
+
+fn pause_write(s: &mut State) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
+    let (release, wait) = mpsc::channel();
+    let (started, writing) = mpsc::channel();
+    let wait = Mutex::new(wait);
+    s.queue_io.write_hook = Some(Arc::new(move |store, rows| {
+        started.send(()).unwrap();
+        wait.lock().unwrap().recv_timeout(WAIT).unwrap();
+        composer::write_queue(store, rows).map(|_| ())
+    }));
+    (release, writing)
+}
+
+// case: The UI does not acknowledge a queue change before the write succeeds.
+// Electron: apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts:65 — do not publish or clear the draft before the write succeeds.
+#[test]
+fn a_pressed_queue_edit_is_published_only_after_the_saved_write_lands() {
+    let disk = Disk::new(json!([]));
+    let mut s = disk.state();
+    busy_elsewhere(&mut s);
+    let (release, writing) = pause_write(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    type_and_queue(&mut rt);
+    writing.recv_timeout(WAIT).expect("the real queue press did not start a write");
+    assert!(rt.state.queue_rows.is_empty(), "not yet acknowledged");
+    assert_eq!(rt.state.draft.text, "New words.");
+    assert!(disk.rows().is_empty());
+    release.send(()).unwrap();
+    land(&mut rt, &ready);
+    assert_eq!(pairs(&rt.state.queue_rows), [("run_one", "New words.")]);
+    assert!(rt.state.draft.text.is_empty());
+    assert!(rt.find("queued").is_some());
+}
+
+// case: Another queued Send waits while the first Send is still being acknowledged.
+// Electron: apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts:103 — a second actual Send cannot dispatch before the first acknowledgment.
+#[test]
+fn another_send_during_an_unacknowledged_queued_send_dispatches_nothing() {
+    let disk = Disk::new(json!([
+        {"id":"one","key":"run_one","text":"First words."},
+        {"id":"two","key":"run_two","text":"Other words."}
+    ]));
+    let mut s = disk.state();
+    let (sent, dispatch) = mpsc::channel();
+    let (end, waiting) = mpsc::channel();
+    let waiting = Mutex::new(waiting);
+    s.queue_io.dispatch_hook = Some(Arc::new(move |key, prompt| {
+        sent.send((key.to_owned(), prompt.to_owned())).unwrap();
+        waiting.lock().unwrap().recv_timeout(WAIT).unwrap();
+        "Fixture refusal".into()
+    }));
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    press_send(&mut rt);
+    land(&mut rt, &ready);
+    assert_eq!(dispatch.recv_timeout(WAIT).unwrap(), ("run_one".into(), "First words.".into()));
+    rt.update(|s, _| { s.conversations.get_mut("tm_wren").unwrap().conversation_id = Some("run_two".into()); });
+    rt.frame(0.016);
+    press_send(&mut rt);
+    assert_eq!(pairs(&disk.rows()), [("run_two", "Other words.")]);
+    assert!(rt.state.queue_send_now.is_none(), "the second press must not be armed for later");
+    assert!(!rt.state.queue_io.writing(), "the second press did not remove its row");
+    assert!(dispatch.try_recv().is_err());
+    end.send(()).unwrap();
+}
+
+fn refuse(s: &mut State) -> mpsc::Receiver<(String, String)> {
+    let (sent, dispatch) = mpsc::channel();
+    s.queue_io.dispatch_hook = Some(Arc::new(move |key, prompt| {
+        sent.send((key.to_owned(), prompt.to_owned())).unwrap();
+        "Fixture refusal".into()
+    }));
+    dispatch
+}
+
+// case: A refused folded message restores its original rows without exceeding the saved row limit.
+// Electron: apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts:129 — dispatch the fold, then restore both original rows on refusal.
+#[test]
+fn refusal_of_a_dispatched_fold_puts_back_each_original_saved_row() {
+    let a = "a".repeat(8_000);
+    let b = "b".repeat(8_000);
+    let disk = Disk::new(json!([
+        {"id":"one","key":"run_one","text":a},
+        {"id":"two","key":"run_one","text":b},
+        {"id":"other","key":"run_other","text":"Other words."}
+    ]));
+    let mut s = disk.state();
+    let dispatch = refuse(&mut s);
+    let (refused, refusal) = mpsc::channel();
+    s.sending.set_waker(Arc::new(move || { let _ = refused.send(()); }));
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    press_send(&mut rt);
+    land(&mut rt, &ready);
+    assert_eq!(dispatch.recv_timeout(WAIT).unwrap(), ("run_one".into(), format!("{a}\n\n{b}")));
+    assert_eq!(pairs(&disk.rows()), [("run_other", "Other words.")]);
+    refusal.recv_timeout(WAIT).expect("the refusal did not reach the real send receipt slot");
+    rt.update(|s, tx| { crate::poll(s, 1.0, tx); });
+    rt.frame(0.016);
+    assert_eq!(pairs(&disk.rows()), [("run_one", a.as_str()), ("run_one", b.as_str()), ("run_other", "Other words.")]);
+    assert!(rt.state.queue_rows[..2].iter().all(|row| row.held.as_deref() == Some(QUEUED_SEND_NOT_ACKNOWLEDGED)));
+    assert!(rt.state.flight.is_none());
+}
+
+// case: waits in the conversation it was typed in, for the busy run
+// Electron: apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts:135 — separately persist the shown destination and partner run.
+#[test]
+fn a_message_queued_from_its_own_finished_conversation_waits_for_the_other_run() {
+    let disk = Disk::new(json!([]));
+    let mut s = disk.state();
+    busy_elsewhere(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    type_and_queue(&mut rt);
+    land(&mut rt, &ready);
+    let saved = disk.rows();
+    assert_eq!(saved[0].key, "run_one");
+    assert_eq!(saved[0].wait_for.as_deref(), Some("run_other"));
+    assert!(rt.find("queued").is_some());
+    assert!(rt.state.flight.is_none());
+}
+
+// case: goes to their busy run when the thread on screen is not theirs, or there is none
+// Electron: apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts:139 — no owned conversation falls back to its busy run.
+#[test]
+fn a_queued_message_without_a_shown_conversation_goes_to_the_teammates_busy_run() {
+    let disk = Disk::new(json!([]));
+    let mut s = disk.state();
+    busy_elsewhere(&mut s);
+    crate::pages::show(&mut s, crate::pages::Page::Home);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    rt.update(|s, tx| {
+        s.draft.replace_text("Home words.");
+        submit_composer(s, tx, false);
+    });
+    land(&mut rt, &ready);
+    let saved = disk.rows();
+    assert_eq!(saved[0].key, "run_other");
+    assert_eq!(saved[0].wait_for, None);
+    assert_eq!(composer::queue::queue_home(None, Some("run_other"), Some("foreign"), false),
+        (Some("run_other"), None));
+}
+
+fn fresh_waiting(s: &mut State) {
+    busy_elsewhere(s);
+    s.queue_rows = vec![composer::QueuedRow {
+        id: "queued".into(), key: "run_one".into(), text: "Now add tests.".into(),
+        origin: composer::Origin::Person, attachments: vec![], issue: None,
+        restored: false, held: None, retry_at: None, tries: None, wait_for: Some("run_other".into()),
+    }];
+    composer::write_queue(s.data.as_ref().unwrap(), &s.queue_rows).unwrap();
+}
+
+fn blocker_ended(s: &mut State, result: ledger::RunEnd) {
+    s.seen_live.clear();
+    s.ledger_summaries.insert("run_other".into(), ledger::Summary {
+        mission_id: "run_other".into(), run_end: Some(result), ..Default::default()
+    });
+}
+
+// case: is judged by the run it waits for: held while that runs, sent when it ends
+// Electron: apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts:148 — the blocker, not the destination, releases the real Send.
+#[test]
+fn an_automatic_send_waits_for_the_blocking_run_but_dispatches_to_the_original_owner() {
+    let disk = Disk::new(json!([]));
+    let mut s = disk.state();
+    let dispatch = refuse(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    rt.update(|s, tx| {
+        fresh_waiting(s);
+        drain_queue_after_turn(s, tx);
+    });
+    assert!(!rt.state.queue_io.writing());
+    assert_eq!(pairs(&disk.rows()), [("run_one", "Now add tests.")]);
+    rt.update(|s, tx| {
+        blocker_ended(s, ledger::RunEnd::Completed);
+        drain_queue_after_turn(s, tx);
+    });
+    land(&mut rt, &ready);
+    assert_eq!(dispatch.recv_timeout(WAIT).unwrap(), ("run_one".into(), "Now add tests.".into()));
+    assert!(disk.rows().is_empty());
+}
+
+// case: judges and shows a waiting row by the run it waits for (M32)
+// Electron: apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts:157 — the real strip names the blocker's outcome.
+#[test]
+fn the_real_queue_strip_says_waiting_then_held_using_the_other_runs_outcome() {
+    let disk = Disk::new(json!([]));
+    let mut s = disk.state();
+    fresh_waiting(&mut s);
+    let mut rt = Runtime::new(s, |s, _| crate::thread_view(s, &Palette::new(true)),
+        (1000., 900.), Env::new(true, 1.));
+    rt.frame(0.0);
+    let text = |rt: &Runtime<State>| rt.elements().into_iter().filter(|e| !e.exiting && e.path.contains("/queued"))
+        .filter_map(|e| e.text).collect::<Vec<_>>();
+    let before = text(&rt);
+    assert!(before.iter().any(|word| word == "Sends when Wren finishes"));
+    assert!(!before.iter().any(|word| word == "Send now"));
+    rt.update(|s, _| blocker_ended(s, ledger::RunEnd::Cancelled));
+    rt.frame(0.016);
+    let after = text(&rt);
+    assert!(after.iter().any(|word| word == "Held — the run was stopped"));
+    assert!(after.iter().any(|word| word == "Send now"));
+}
+
+// case: conversationQueue.ts:57–61 — an invalidated send restores the removed rows instead of dispatching on a replacement route.
+#[test]
+fn a_route_change_while_send_writes_restores_the_original_row_without_dispatch() {
+    let disk = Disk::new(json!([{"id":"one","key":"run_one","text":"First words."}]));
+    let mut s = disk.state();
+    let (release, writing) = pause_write(&mut s);
+    let dispatch = refuse(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    press_send(&mut rt);
+    writing.recv_timeout(WAIT).expect("removal was requested");
+    rt.update(|s, _| {
+        s.teammates[0].account = Some("Other account".into());
+        s.attached = vec!["new.txt".into()];
+    });
+    rt.frame(0.016);
+    release.send(()).unwrap();
+    land(&mut rt, &ready);
+    assert!(dispatch.try_recv().is_err(), "the old Send cannot dispatch under the new route");
+    assert!(rt.state.flight.is_none());
+    assert_eq!(pairs(&disk.rows()), [("run_one", "First words.")]);
+    assert_eq!(rt.state.queue_rows[0].held.as_deref(), Some(QUEUED_SEND_NOT_ACKNOWLEDGED));
+    assert_eq!(rt.state.attached, ["new.txt"]);
+}
+
+// case: Composer.tsx:1977–1989; a-restored-queue-waits-for-send.test.ts:32–38,65–73 — Edit waits
+// for durable removal. Native's late acknowledgment may only fill the draft that asked for it.
+#[test]
+fn a_late_edit_removal_leaves_the_replacement_draft_or_route_alone() {
+    for change_route in [false, true] {
+        let disk = Disk::new(json!([
+            {"id":"one","key":"run_one","text":"Old queued words.","attachments":["old.txt"]},
+            {"id":"other","key":"run_other","text":"Keep these."}
+        ]));
+        let mut s = disk.state();
+        s.draft.replace_text("Working draft.");
+        s.attached = vec!["working.txt".into()];
+        let (release, writing) = pause_write(&mut s);
+        let (mut rt, ready) = window(s);
+        land(&mut rt, &ready);
+        let [x, y, w, h] = rt.elements().iter().find(|e| !e.exiting
+            && e.text.as_deref() == Some(composer::EDIT_LABEL) && e.path.contains("/queued"))
+            .expect("the rendered queue's Edit").rect;
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        rt.frame(0.016);
+        writing.recv_timeout(WAIT).expect("the real Edit press did not start a removal");
+        assert_eq!(rt.state.draft.text, "Working draft.", "no draft change before the save");
+        assert_eq!(disk.rows().len(), 2, "the removal is still paused");
+        rt.update(|s, _| {
+            if change_route {
+                s.teammates[0].account = Some("Other account".into());
+            } else {
+                s.draft.replace_text("My newer draft.");
+                s.attached = vec!["new.txt".into()];
+            }
+        });
+        release.send(()).unwrap();
+        land(&mut rt, &ready);
+        assert_eq!(pairs(&disk.rows()), [("run_other", "Keep these.")]);
+        assert_eq!(pairs(&rt.state.queue_rows), [("run_other", "Keep these.")]);
+        let (words, attachment) = if change_route { ("Working draft.", "working.txt") } else { ("My newer draft.", "new.txt") };
+        assert_eq!(rt.state.draft.text, words, "late Edit must not replace a newer draft or route");
+        assert_eq!(rt.state.attached, [attachment]);
+        assert!(!rt.state.off_the_queue, "the replacement draft was never taken off the queue");
+    }
+}
+
+// case: a-restored-queue-waits-for-send.test.ts:82–87; conversationQueue.ts:20–34 — an unreadable
+// store refuses new messages instead of saving over the file or accepting a permanently deferred edit.
+#[test]
+fn an_unreadable_queue_refuses_the_toolbar_follow_up_without_deferring_it() {
+    let disk = Disk::new(json!([]));
+    let path = composer::queue_store::queue_path(&disk.1).unwrap();
+    let saved = b"not a readable queue";
+    std::fs::write(&path, saved).unwrap();
+    let (mut rt, ready) = window(disk.state());
+    land(&mut rt, &ready);
+    assert!(rt.state.queue_error.as_deref().is_some_and(|e| e.contains("the saved file has been kept")));
+    assert_eq!(queue_key_now(&rt.state).as_deref(), Some("run_one"), "there is a valid destination");
+    rt.update(|s, _| {
+        assert!(!enqueue_follow_up(s, "New words.".into(), vec![]), "the unreadable store must refuse, not defer");
+    });
+    assert!(rt.state.queue_io.deferred.is_empty());
+    assert!(!rt.state.queue_io.writing());
+    assert!(rt.state.queue_rows.is_empty());
+    assert_eq!(std::fs::read(path).unwrap(), saved);
+}

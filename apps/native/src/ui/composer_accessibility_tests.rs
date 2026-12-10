@@ -160,7 +160,7 @@ fn a_waiting_message_during_a_turn_disables_the_composer_for_accessibility_too()
         s.queue_rows.push(composer::QueuedRow {
             id: "queued_a11y".into(), key, text: "Send after this".into(),
             origin: composer::Origin::Person, attachments: vec![], issue: None,
-            restored: false, held: None, retry_at: None, tries: None,
+            restored: false, held: None, retry_at: None, wait_for: None, tries: None,
         });
     });
     settle(&mut rt);

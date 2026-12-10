@@ -19,7 +19,7 @@ fn profile() -> Profile {
 }
 
 fn row(id: &str, key: &str, text: &str) -> QueuedRow {
-    QueuedRow { id: id.into(), key: key.into(), text: text.into(), origin: Origin::Person, attachments: vec!["notes/context.md".into()], issue: None, restored: false, held: None, retry_at: None, tries: None }
+    QueuedRow { id: id.into(), key: key.into(), text: text.into(), origin: Origin::Person, attachments: vec!["notes/context.md".into()], issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None }
 }
 
 fn one() -> QueuedRow {

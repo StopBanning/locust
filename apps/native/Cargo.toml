@@ -98,6 +98,20 @@ rune-motion = { path = "../../vendor/rune/crates/rune-motion" }
 rune-staging = { path = "../../vendor/rune/crates/rune-staging" }
 rune-taffy = { path = "../../vendor/rune/crates/rune-taffy" }
 
+# No incremental cache for the vendored Rune crates (9 Dec). They are patched in from ../../vendor, outside this
+# workspace's root, so Cargo hashes their absolute path: every worktree building into a shared CARGO_TARGET_DIR got its
+# own ~1.07 GB incremental copy of them (45 copies in one folder). Our own two crates keep incremental.
+[profile.dev.package.rune]
+incremental = false
+[profile.dev.package.rune-kit]
+incremental = false
+[profile.dev.package.rune-taffy]
+incremental = false
+[profile.dev.package.rune-staging]
+incremental = false
+[profile.dev.package.rune-motion]
+incremental = false
+
 [profile.test.package.locust-native]
 debug = "line-tables-only"
 

@@ -440,7 +440,7 @@ fn the_restored_queue_shows_the_original_words_its_hold_reason_and_edit_discard_
         restored: true,
         held: None,
         retry_at: None,
-        tries: None,
+        wait_for: None, tries: None,
     });
     fn view_q(s: &State, _cx: &mut Cx<State>) -> El {
         crate::thread_view(s, &Palette::new(true))
@@ -651,4 +651,31 @@ fn with_no_agent_able_to_start_the_chip_and_its_tooltip_say_so() {
     rt.frame(1.0);
     assert_eq!(text_in(&rt, "model-chip").join(" "), "No AI agent");
     assert_eq!(chip_tip(&mut rt), "No AI agent on this machine can start yet.");
+}
+
+// case: offers nothing when no mission is running
+// Electron: apps/desktop/src/renderer/src/status.test.ts:359–363.
+#[test]
+fn an_idle_chip_only_opens_models_even_with_a_finished_run_in_the_ledger() {
+    let mut s = State::default();
+    crate::scenes::thread_end_scene(&mut s);
+    s.demo = false;
+    let finished = &s.ledger.as_ref().expect("the recorded turn").snapshot;
+    assert_eq!(finished.tip, "synthetic-ledger");
+    assert!(!finished.running);
+    let mut rt = Runtime::new(s, |s, _| crate::thread_view(s, &Palette::new(true)),
+        (1215.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert_eq!(chip_tip(&mut rt), "Claude Code / sonnet", "no handoff tooltip on a finished run");
+    let (x, y) = rt.find("model-chip").expect("the ordinary model control");
+    let previous = MODEL_REQUEST.with(|r| r.replace(Some(|_, _| {})));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.65);
+    MODEL_REQUEST.with(|r| r.set(previous));
+    assert!(rt.find("model-picker").is_some(), "idle click opens only the ordinary picker");
+    rt.update(|s, _| {
+        assert!(s.flight.is_none(), "no run started");
+        assert!(!s.stopping.is_pending(), "no run stopped");
+    });
 }

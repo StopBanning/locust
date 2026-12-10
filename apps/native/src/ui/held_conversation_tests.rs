@@ -203,7 +203,7 @@ fn gives_the_composer_its_words_back_and_queues_nothing() {
         let key = queue_key_now(s).expect("a conversation on screen");
         s.queue_rows.push(composer::QueuedRow {
             id: "q_held".into(), key, text: "Then run the tests".into(), origin: composer::Origin::Person,
-            attachments: Vec::new(), issue: None, restored: false, held: None, retry_at: None, tries: None,
+            attachments: Vec::new(), issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None,
         });
     });
     rt.update(|s, tx| drain_queue_after_turn(s, tx));

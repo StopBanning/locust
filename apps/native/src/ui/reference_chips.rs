@@ -789,7 +789,7 @@ mod composer_redraw_tests {
         let queued = composer::QueuedRow {
             id: "composer-redraw-current".into(), key, text: "A queued follow-up".into(),
             origin: composer::Origin::Person, attachments: vec![], issue: None,
-            restored: false, held: None, retry_at: None, tries: None,
+            restored: false, held: None, retry_at: None, wait_for: None, tries: None,
         };
         s.queue_rows = vec![queued.clone(), composer::QueuedRow {
             id: "composer-redraw-other".into(), key: "other-conversation".into(), ..queued

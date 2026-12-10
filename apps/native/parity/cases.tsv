@@ -4419,11 +4419,11 @@ apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts
 apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts	the reviewer's case: Gem's line edited, Pip's untouched, each sent to its own	yes
 apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts	sends each its own as each run ends, in either order, the other's staying pending	yes
 apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts	sends nothing -- the words are back in the box, not the queue -- and leaves the other conversation queued	yes
-apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts	waits in the conversation it was typed in, for the busy run	no
-apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts	goes to their busy run when the thread on screen is not theirs, or there is none	no
+apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts	waits in the conversation it was typed in, for the busy run	yes
+apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts	goes to their busy run when the thread on screen is not theirs, or there is none	yes
 apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts	replies into the live run on screen, whoever else is busy	yes
-apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts	is judged by the run it waits for: held while that runs, sent when it ends	no
-apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts	judges and shows a waiting row by the run it waits for (M32)	no
+apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts	is judged by the run it waits for: held while that runs, sent when it ends	yes
+apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts	judges and shows a waiting row by the run it waits for (M32)	yes
 apps/desktop/src/renderer/src/a-quoted-equation-is-drawn.test.tsx	a quote is drawn as a quote, not as a paragraph	yes
 apps/desktop/src/renderer/src/a-quoted-equation-is-drawn.test.tsx	a displayed equation inside a quote is drawn by KaTeX, and none of its TeX is left showing	yes
 apps/desktop/src/renderer/src/a-quoted-equation-is-drawn.test.tsx	a quote inside a quote, and a list inside a quote, keep their shape	yes
@@ -4479,16 +4479,16 @@ apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts	Edit and D
 apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts	An explicit Send takes the restored words and files without releasing another conversation.	yes
 apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts	Rekeyed messages reopen under the acknowledged run instead of a temporary key.	yes
 apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts	A new automatic queue row cannot absorb a restored message.	yes
-apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts	Queue edits wait for the initial read and do not erase saved conversations.	no
-apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts	The UI does not acknowledge a queue change before the write succeeds.	no
+apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts	Queue edits wait for the initial read and do not erase saved conversations.	yes
+apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts	The UI does not acknowledge a queue change before the write succeeds.	yes
 apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts	A failed write keeps the previous queue and reports that nothing changed.	yes
 apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts	An unreadable queue refuses updates instead of silently replacing saved words.	yes
 apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts	Only person-written messages are persisted rather than host scheduling intents.	yes
 apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts	Send durably removes its row before dispatch and leaves every other conversation held.	yes
-apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts	Another queued Send waits while the first Send is still being acknowledged.	no
+apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts	Another queued Send waits while the first Send is still being acknowledged.	yes
 apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts	A refused Send offers the message back held rather than dropping or retrying it.	yes
 apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts	A failed removal write sends nothing and keeps the saved words.	yes
-apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts	A refused folded message restores its original rows without exceeding the saved row limit.	no
+apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts	A refused folded message restores its original rows without exceeding the saved row limit.	yes
 apps/desktop/src/renderer/src/a-resumed-file-card-matches-the-folder.test.tsx	counts the folder's change, not every Write outside it, and does not blame Claude Code for those Writes	yes
 apps/desktop/src/renderer/src/a-resumed-file-card-matches-the-folder.test.tsx	keeps a normal finished turn's card: one Write with a diff is still one edited file	yes
 apps/desktop/src/renderer/src/a-resumed-file-card-matches-the-folder.test.tsx	says a Write the turn stopped before settling was stopped, not that Claude Code failed to report	yes
@@ -5779,9 +5779,9 @@ apps/desktop/src/renderer/src/missionView.test.ts	is empty when nothing was said
 apps/desktop/src/renderer/src/missionView.test.ts	says so when the turn really did only plan	yes
 apps/desktop/src/renderer/src/missionView.test.ts	does not say so when the turn ran tools	yes
 apps/desktop/src/renderer/src/missionView.test.ts	is live	yes
-apps/desktop/src/renderer/src/missionView.test.ts	is not live once the model is talking after it, nor when the turn is over (controls)	no
-apps/desktop/src/renderer/src/missionView.test.ts	is superseded once a later group is live, and the live one is not	no
-apps/desktop/src/renderer/src/missionView.test.ts	is not superseded by the model talking after it (the reply is not a step), nor once the turn is over (controls)	no
+apps/desktop/src/renderer/src/missionView.test.ts	is not live once the model is talking after it, nor when the turn is over (controls)	yes
+apps/desktop/src/renderer/src/missionView.test.ts	is superseded once a later group is live, and the live one is not	yes
+apps/desktop/src/renderer/src/missionView.test.ts	is not superseded by the model talking after it (the reply is not a step), nor once the turn is over (controls)	yes
 apps/desktop/src/renderer/src/missionView.test.ts	previews its words closed, and not open, where the words are underneath	yes
 apps/desktop/src/renderer/src/missionView.test.ts	are named for what they are, not by their UUID	yes
 apps/desktop/src/renderer/src/missionView.test.ts	draws a notice that came before any work when there is no fold to put it under	yes
@@ -5846,7 +5846,7 @@ apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	a completed run whose
 apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	and a clean completed run is not	yes
 apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	says the same thing wherever a cost was not reported	yes
 apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	keeps the one distinction that is real	yes
-apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	still prefers the runtime own unit when there is one	no
+apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	still prefers the runtime own unit when there is one	yes
 apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	the short form claims nothing, rather than claiming zero	yes
 apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	the short form is words, not a bare dash	yes
 apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	a model whose own id says it is free reads free	yes
@@ -6233,7 +6233,7 @@ apps/desktop/src/renderer/src/status.test.ts	shortens a real mission id rather t
 apps/desktop/src/renderer/src/status.test.ts	labels checkpoints from their 1-based epoch	yes
 apps/desktop/src/renderer/src/status.test.ts	treats usability as needing both the flag and the probe	yes
 apps/desktop/src/renderer/src/status.test.ts	offers a handoff only once the mission has a runId to address	no
-apps/desktop/src/renderer/src/status.test.ts	offers nothing when no mission is running	no
+apps/desktop/src/renderer/src/status.test.ts	offers nothing when no mission is running	yes
 apps/desktop/src/renderer/src/status.test.ts	refuses a second switch while one is in flight	no
 apps/desktop/src/renderer/src/status.test.ts	says why whenever the control cannot do its job	no
 apps/desktop/src/renderer/src/status.test.ts	decides the face from the same inputs as the label, so the two agree	yes
@@ -6315,15 +6315,15 @@ apps/desktop/src/renderer/src/status.test.ts	agree on a Cursor family, whose id 
 apps/desktop/src/renderer/src/status.test.ts	start a new route on the level the runtime names as its default, where it names one	yes
 apps/desktop/src/renderer/src/status.test.ts	agree on a model with no levels: both say nothing, and nothing is sent	yes
 apps/desktop/src/renderer/src/status.test.ts	never invents a level for a model the catalogue does not know	yes
-apps/desktop/src/renderer/src/status.test.ts	names the runtime the first-run screen recommends, not one that is absent	no
-apps/desktop/src/renderer/src/status.test.ts	names nothing else when discovery has not reported at all	no
-apps/desktop/src/renderer/src/status.test.ts	still prefers a runtime that can actually run right now	no
-apps/desktop/src/renderer/src/status.test.ts	and among those, Claude Code first, then Codex, then OpenCode	no
-apps/desktop/src/renderer/src/status.test.ts	drops a provider that merely repeats the runtime	no
-apps/desktop/src/renderer/src/status.test.ts	keeps a provider that is real information	no
-apps/desktop/src/renderer/src/status.test.ts	matches case-insensitively, as the ids are written either way	no
-apps/desktop/src/renderer/src/status.test.ts	leaves an id with no provider alone	no
-apps/desktop/src/renderer/src/status.test.ts	leaves a leading slash alone rather than eating the id	no
+apps/desktop/src/renderer/src/status.test.ts	names the runtime the first-run screen recommends, not one that is absent	yes
+apps/desktop/src/renderer/src/status.test.ts	names nothing else when discovery has not reported at all	yes
+apps/desktop/src/renderer/src/status.test.ts	still prefers a runtime that can actually run right now	yes
+apps/desktop/src/renderer/src/status.test.ts	and among those, Claude Code first, then Codex, then OpenCode	yes
+apps/desktop/src/renderer/src/status.test.ts	drops a provider that merely repeats the runtime	yes
+apps/desktop/src/renderer/src/status.test.ts	keeps a provider that is real information	yes
+apps/desktop/src/renderer/src/status.test.ts	matches case-insensitively, as the ids are written either way	yes
+apps/desktop/src/renderer/src/status.test.ts	leaves an id with no provider alone	yes
+apps/desktop/src/renderer/src/status.test.ts	leaves a leading slash alone rather than eating the id	yes
 apps/desktop/src/renderer/src/status.test.ts	is recognised through the family id	yes
 apps/desktop/src/renderer/src/status.test.ts	is recognised through the variant id a run actually resolves to	yes
 apps/desktop/src/renderer/src/status.test.ts	is not claimed for a runtime that takes the effort beside the model	yes
@@ -6656,6 +6656,10 @@ apps/desktop/src/renderer/src/the-ring-reads-what-the-conversation-holds.test.ts
 apps/desktop/src/renderer/src/the-ring-reads-what-the-conversation-holds.test.ts	states no total for runs a subscription covered	yes
 apps/desktop/src/renderer/src/the-ring-reads-what-the-conversation-holds.test.ts	counts as priced only the runs that were	yes
 apps/desktop/src/renderer/src/the-ring-reads-what-the-conversation-holds.test.ts	fills a slice from twelve o’clock, the size of the share used	yes
+apps/desktop/src/renderer/src/the-run-gets-the-effort-the-chip-shows.test.ts	uses the chosen effort	yes
+apps/desktop/src/renderer/src/the-run-gets-the-effort-the-chip-shows.test.ts	falls back to the level the chip shows, not to nothing	yes
+apps/desktop/src/renderer/src/the-run-gets-the-effort-the-chip-shows.test.ts	still sends nothing for a model that reports no levels	yes
+apps/desktop/src/renderer/src/the-run-gets-the-effort-the-chip-shows.test.ts	reads a Claude alias's default from the Claude entry, never a Codex one	yes
 apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx	cover every runtime a teammate can run on	yes
 apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx	are bundled: nothing in the module is a place to fetch one from	yes
 apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx	draw Codex as OpenAI's blossom, as Colin asked (0.385), in the words' colour	yes

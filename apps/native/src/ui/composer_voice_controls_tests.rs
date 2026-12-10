@@ -125,7 +125,7 @@ fn only_the_current_conversations_waiting_reply_disables_an_idle_microphone() {
     s.queue_rows.push(composer::QueuedRow {
         id: "queued_voice".into(), key, text: "Send after this".into(),
         origin: composer::Origin::Person, attachments: vec![], issue: None,
-        restored: false, held: None, retry_at: None, tries: None,
+        restored: false, held: None, retry_at: None, wait_for: None, tries: None,
     });
     let mut rt = thread(s);
     assert!(!item(&rt, "voice-typing").focusable);

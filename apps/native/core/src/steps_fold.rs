@@ -7,6 +7,16 @@ use crate::ledger::{Item, Status};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepsGroup {
     pub items: Vec<usize>,
+    pub position: GroupPosition,
+}
+
+/// In the currently running turn only (missionView.ts:4201–4222).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GroupPosition {
+    #[default]
+    Ordinary,
+    Live,
+    Superseded,
 }
 
 fn says_something(item: &Item) -> bool {
@@ -28,7 +38,7 @@ pub fn fold_steps(items: &[Item], running: bool) -> Vec<StepsGroup> {
             .filter(|&i| !(running && matches!(&items[i], Item::Tool { status: Status::Running, .. })))
             .collect();
         if !shown.is_empty() {
-            out.push(StepsGroup { items: shown });
+            out.push(StepsGroup { items: shown, position: GroupPosition::Ordinary });
         }
         group.clear();
     };
@@ -82,7 +92,7 @@ pub fn thread_pieces(items: &[Item], running: bool) -> Vec<Piece> {
         if let Some(&start) = run.first() {
             let held: Vec<Item> = run.iter().map(|&i| items[i].clone()).collect();
             for group in fold_steps(&held, running) {
-                out.push(Piece::Steps { run: start, group: StepsGroup { items: group.items.iter().map(|&i| run[i]).collect() } });
+                out.push(Piece::Steps { run: start, group: StepsGroup { items: group.items.iter().map(|&i| run[i]).collect(), position: group.position } });
             }
         }
         run.clear();
@@ -99,6 +109,31 @@ pub fn thread_pieces(items: &[Item], running: bool) -> Vec<Piece> {
         out.push(Piece::Item(index));
     }
     flush(&mut run, &mut out);
+    if running {
+        // Ignore preceding turns and the activity foot; only a later spoken reply ends
+        // the newest group's live phase. A file-only reply is not an agent-message.
+        let start = items.iter().rposition(|item| matches!(item, Item::User(_) | Item::CheckFix { .. })).map_or(0, |at| at + 1);
+        let in_current_turn = |piece: &Piece| matches!(piece, Piece::Steps { group, .. } if group.items[0] >= start);
+        if let Some(last) = out.iter().rposition(in_current_turn) {
+            let talking = out[last + 1..].iter().any(|piece| match piece {
+                Piece::Item(i) => matches!(&items[*i], Item::Assistant { text, .. } if !crate::protocol_tags::shown_text(text).is_empty()),
+                _ => false,
+            });
+            for (at, piece) in out.iter_mut().enumerate().take(last + 1) {
+                if let Piece::Steps { group, .. } = piece
+                    && group.items[0] >= start
+                {
+                    group.position = if at < last {
+                        GroupPosition::Superseded
+                    } else if talking {
+                        GroupPosition::Ordinary
+                    } else {
+                        GroupPosition::Live
+                    };
+                }
+            }
+        }
+    }
     out
 }
 
