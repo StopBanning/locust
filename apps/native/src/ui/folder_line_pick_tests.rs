@@ -129,3 +129,16 @@ fn the_windows_poll_opens_the_folder_a_pasted_brief_names() {
     let after = profile.dir("after").canonicalize().unwrap();
     assert_eq!(open_folder(&s).map(|p| PathBuf::from(p).canonicalize().unwrap()), Some(after));
 }
+
+// Seen live on 11 Dec: Choose folder's path sends a conversation page Home, so a brief pasted into Codec's new
+// conversation left that page and would have been sent from Home.
+#[test]
+fn a_brief_pasted_into_a_teammates_new_conversation_stays_on_that_page() {
+    let (profile, mut s) = Profile::create(false);
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    s.draft.replace_text(&brief(&profile.dir("after")));
+    assert!(poll(&mut s, &mut Tx::default()));
+    assert!(crate::page_shown(&s) == crate::pages::Page::Conversation, "the page the brief was pasted into stays");
+    let after = profile.dir("after").canonicalize().unwrap();
+    assert_eq!(open_folder(&s).map(|p| PathBuf::from(p).canonicalize().unwrap()), Some(after));
+}

@@ -47,9 +47,14 @@ fn pick(s: &mut State, named: &Path, tx: &mut Tx) -> bool {
         return true;
     }
     let words = s.draft.text.clone();
+    // Choose folder sends a conversation page Home; a pasted brief stays on the page it was pasted into.
+    let page = crate::page_shown(s);
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     match crate::pages::open_project_folder(s, named, &now, tx) {
         Ok(()) => {
+            if crate::page_shown(s) != page {
+                crate::pages::show(s, page);
+            }
             s.draft.replace_text(&words);
             s.draft.focused = true;
             s.status = format!("Working in {}, as the message's first line says.", locust_core::folders::folder_name(&shown));
