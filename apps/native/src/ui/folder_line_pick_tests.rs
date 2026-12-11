@@ -116,3 +116,16 @@ fn a_message_without_the_line_or_with_it_further_down_moves_nothing() {
         assert!(open_folder(&s).unwrap().ends_with("before"));
     }
 }
+
+// The window's own poll runs the pick: a test that called only `folder_line_pick::poll` would pass with the call in
+// main.rs's `poll` removed (my break run of 11 Dec showed exactly that).
+#[test]
+fn the_windows_poll_opens_the_folder_a_pasted_brief_names() {
+    let (profile, mut s) = Profile::create(false);
+    s.browser.initialized = true; // as desk_code_font_tests: no browser tools installed for the test process
+    s.demo = false; // the window's poll returns before its pollers in demo mode
+    s.draft.replace_text(&brief(&profile.dir("after")));
+    crate::poll(&mut s, 0.0, &mut Tx::default());
+    let after = profile.dir("after").canonicalize().unwrap();
+    assert_eq!(open_folder(&s).map(|p| PathBuf::from(p).canonicalize().unwrap()), Some(after));
+}
