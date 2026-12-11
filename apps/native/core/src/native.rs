@@ -1665,6 +1665,10 @@ pub fn shutdown_failed() -> Option<String> {
 /// write its terminal record (the runtime's own watchdog kills an unresponsive server after five seconds). The UI
 /// thread never waits here; `wait_for_shutdown` runs after the window is gone.
 pub fn shutdown_in_background() {
+    // The sidecar owns probes begun during its own route admission. The window quit also disposes
+    // its separate discovery service. Like the window, don't dispose the other in-process tests.
+    #[cfg(not(test))]
+    crate::agents::dispose_probes();
     shutdown_in_background_for(Duration::from_secs(8));
 }
 
