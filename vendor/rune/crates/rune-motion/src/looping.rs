@@ -8,6 +8,8 @@ pub enum LoopKind {
     OpacityCycle(Cycle),
     /// An eased cycle with its offset measured in points, not fractions of the box.
     ShiftedCycle { opacity: Cycle, y: Cycle, easing: Easing },
+    /// An eased vertical keyframe cycle, in fractions of the node’s height.
+    VerticalCycle { cycle: Cycle, easing: Easing },
     /// Finite opacity/scale choreography; holds its last pose at rest.
     Sequence(Sequence),
     Rotation,
@@ -43,6 +45,10 @@ impl LoopSpec {
             period: f64::from(opacity.period), delay: f64::from(opacity.period) * f64::from(opacity.phase), max_fps: None, while_unfocused: false,
             kind: LoopKind::ShiftedCycle { opacity: Cycle { phase: 0.0, ..opacity }, y: Cycle { phase: 0.0, stops: y, still: 0.0, ..opacity }, easing },
         }
+    }
+    /// A stepped or eased periodic vertical translation without changing layout.
+    pub fn vertical_cycle(cycle: Cycle, easing: Easing) -> Self {
+        Self { period: f64::from(cycle.period), delay: 0.0, kind: LoopKind::VerticalCycle { cycle, easing }, max_fps: Some(cycle.fps), while_unfocused: false }
     }
     pub const fn opacity(period: f64, delay: f64, low: f32, high: f32) -> Self {
         Self { period, delay, kind: LoopKind::Opacity { low, high }, max_fps: None, while_unfocused: false }
@@ -117,6 +123,14 @@ impl LoopTrack {
                 self.finished = false;
             } else if !enabled { self.finished = true; }
         }
+        if matches!(self.spec.kind, LoopKind::VerticalCycle { .. }) {
+            if enabled && self.amplitude.target() == 0.0 {
+                self.epoch = now + self.spec.delay;
+                self.phase0 = 0.0;
+            }
+            self.amplitude = Animated::new(if enabled { 1.0 } else { 0.0 }).with_class(PropClass::Opacity);
+            return;
+        }
         self.amplitude.animate_to(if enabled { 1.0 } else { 0.0 }, Spring::new(0.18, 0.0), now);
     }
     /// Moves the track onto a clock reading `delta` more, at the same place.
@@ -165,7 +179,7 @@ impl LoopTrack {
                 else { opacity.sample_eased(self.phase(now) * self.spec.period, easing) }
             }
             LoopKind::Rotation => phase * core::f32::consts::TAU,
-            LoopKind::Slide { .. } | LoopKind::SlideEased { .. } => 1.0,
+            LoopKind::Slide { .. } | LoopKind::SlideEased { .. } | LoopKind::VerticalCycle { .. } => 1.0,
             LoopKind::Opacity { low, high } => {
                 let triangle = if phase < 0.5 { phase * 2.0 } else { (1.0 - phase) * 2.0 };
                 low + (high - low) * Easing::EASE_IN_OUT.eval(triangle) * self.amplitude.sample(now)
@@ -179,6 +193,14 @@ impl LoopTrack {
     }
     /// A `Slide`'s offset in fractions of the node's own size.
     pub fn offset(&self, now: f64, reduced: bool) -> Option<[f32; 2]> {
+        if let LoopKind::VerticalCycle { cycle, easing } = self.spec.kind {
+            let v = if reduced || self.amplitude.target() == 0.0 || now < self.epoch {
+                cycle.still
+            } else {
+                cycle.sample_eased(self.phase(now) * self.spec.period, easing)
+            };
+            return Some([0.0, v]);
+        }
         let (from, to, easing) = match self.spec.kind {
             LoopKind::Slide { from, to } => (from, to, Easing::EASE_IN_OUT),
             LoopKind::SlideEased { from, to, easing } => (from, to, easing),
