@@ -1,9 +1,23 @@
 //! The file-type drawings used by the finished Files card.
 use rune::{El, Image, ImageCache, row};
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 const SIZE: f32 = 14.0;
-static CACHE: LazyLock<ImageCache> = LazyLock::new(|| ImageCache::new(Arc::new(|| {})));
+/// The windows set up in this process (one in the app). An icon decodes off the window's thread, so a Files card
+/// drawn before its icons are ready is drawn again once they land, not only when something else redraws.
+static WAKERS: Mutex<Vec<rune::Waker>> = Mutex::new(Vec::new());
+static CACHE: LazyLock<ImageCache> = LazyLock::new(|| {
+    ImageCache::new(Arc::new(|| {
+        for wake in WAKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter() {
+            wake();
+        }
+    }))
+});
+
+/// Called from the window's setup with its waker.
+pub(crate) fn wake_on_ready(waker: rune::Waker) {
+    WAKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(waker);
+}
 const LICENSE: &[u8] = include_bytes!("../../assets/file-icons/LICENSE");
 
 macro_rules! icons {

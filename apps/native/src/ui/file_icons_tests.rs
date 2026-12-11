@@ -195,3 +195,25 @@ fn dark_rows_paint_mocha_and_light_rows_paint_latte() {
     }
     assert_ne!(drawn[0], drawn[1]);
 }
+
+// An icon decodes off the window's thread: the window's setup arms its wake, or a finished Files card drawn before
+// its icons land shows empty badges until something else redraws (orchestrator's lane check, 11 Dec).
+#[test]
+fn the_window_is_woken_when_an_icon_lands() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut s = crate::State { demo: true, ..Default::default() };
+    let woken = Arc::new(AtomicUsize::new(0));
+    let count = woken.clone();
+    crate::setup(&mut s, Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    }));
+    let before = woken.load(Ordering::SeqCst);
+    // A drawing no other test decodes, so this decode is fresh and lands after setup.
+    let image = decode(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="9" fill="#a6e3a1"/></svg>"##);
+    assert!(image.wait().is_ok());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while woken.load(Ordering::SeqCst) == before && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(woken.load(Ordering::SeqCst) > before, "the window was never woken when the icon landed");
+}
