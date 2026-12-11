@@ -111,3 +111,35 @@ fn the_teammates_file_is_read_once_per_build() {
     assert!(s.view_memo.team(read).is_some());
     assert_eq!(reads.get(), 4, "the build's copy is gone once it returns");
 }
+
+/// Perf pass step 2 (11 Dec): the teammates file is read again only when it changed on disk, and a change is always
+/// seen by the next build (the stale-row test every new cache gets).
+#[test]
+fn the_teammates_file_is_read_again_only_when_it_changes_and_a_change_is_seen() {
+    use super::TEAM_FILE_READS;
+    let (_dir, store) = crate::org::tests::temp_store();
+    let roster = |own: bool| {
+        let mut row = serde_json::json!({"teammateId": "tm_wren"});
+        if own {
+            row["worktree"] = serde_json::json!(true);
+        }
+        store.save_json("teammates.json", &serde_json::json!({"schemaVersion": 1, "teammates": [row]})).unwrap();
+    };
+    let own = |s: &State| super::team(s).is_some_and(|team| team["teammates"][0]["worktree"] == true);
+    roster(false);
+    let mut s = window(1);
+    s.data = Some(store.clone());
+    let reads = || TEAM_FILE_READS.with(std::cell::Cell::get);
+    let start = reads();
+    for _ in 0..3 {
+        let _build = s.view_memo.open();
+        assert!(!own(&s));
+    }
+    assert_eq!(reads() - start, 1, "three builds of an unchanged file read it once");
+    roster(true);
+    {
+        let _build = s.view_memo.open();
+        assert!(own(&s), "the build after the file changed sees the change");
+    }
+    assert_eq!(reads() - start, 2);
+}

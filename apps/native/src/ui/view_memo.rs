@@ -21,7 +21,13 @@ pub(crate) struct ViewMemo {
     /// asks it on every poll, and answering it there built the sidebar's whole list each time (154 of the poll's 230
     /// samples). Any change that could turn it rebuilds the window, which sets it again.
     shimmer: Cell<Option<bool>>,
+    /// The teammates file as last read, with the size and time it had on disk then. Kept across builds: a build whose
+    /// file has not changed since takes it from here, so a window at work reads the file only when someone changes it.
+    team_file: RefCell<Option<(TeamStamp, Rc<serde_json::Value>)>>,
 }
+
+/// What a file on disk looked like when it was read: its length and when it last changed.
+pub(crate) type TeamStamp = (u64, std::time::SystemTime);
 
 /// Empties the memo when the build it was opened for returns.
 pub(crate) struct Open<'a>(&'a ViewMemo);
@@ -63,13 +69,18 @@ impl ViewMemo {
 impl ViewMemo {
     /// The teammates file, read once per build; outside a build, read every time.
     pub(crate) fn team(&self, read: impl FnOnce() -> Option<serde_json::Value>) -> Option<Rc<serde_json::Value>> {
+        self.team_shared(|| read().map(Rc::new))
+    }
+
+    /// [`Self::team`] for a reader that hands out a value it already shares.
+    pub(crate) fn team_shared(&self, read: impl FnOnce() -> Option<Rc<serde_json::Value>>) -> Option<Rc<serde_json::Value>> {
         if !self.open.get() {
-            return read().map(Rc::new);
+            return read();
         }
         if let Some(kept) = self.team.borrow().as_ref() {
             return kept.clone();
         }
-        let made = read().map(Rc::new);
+        let made = read();
         *self.team.borrow_mut() = Some(made.clone());
         made
     }
@@ -93,9 +104,40 @@ impl ViewMemo {
     }
 }
 
-/// The teammates file (`people::team`), read once per build of the window.
+/// The teammates file (`people::team`), read once per build of the window, and only when it changed on disk since the
+/// last read: a build otherwise asks the file's size and time, which costs no read and no parse.
 pub(crate) fn team(s: &crate::State) -> Option<Rc<serde_json::Value>> {
-    s.view_memo.team(|| s.data.as_ref().and_then(|store| locust_core::people::team(store).ok()))
+    s.view_memo.team_shared(|| {
+        let store = s.data.as_ref()?;
+        let path = store.root().join("teammates.json");
+        let stamp = || -> Option<TeamStamp> {
+            let meta = std::fs::metadata(&path).ok()?;
+            Some((meta.len(), meta.modified().ok()?))
+        };
+        let before = stamp();
+        if let (Some(now), Some((at, kept))) = (before, s.view_memo.team_file.borrow().as_ref())
+            && now == *at
+        {
+            return Some(kept.clone());
+        }
+        #[cfg(test)]
+        TEAM_FILE_READS.with(|reads| reads.set(reads.get() + 1));
+        let read = locust_core::people::team(store).ok().map(Rc::new);
+        // `people::team` may write the file first (it seeds a missing one), so the stamp kept is the one after the read,
+        // and only when nothing changed it in between.
+        let after = stamp();
+        *s.view_memo.team_file.borrow_mut() = match (&read, after) {
+            (Some(value), Some(at)) if before.is_none() || before == Some(at) => Some((at, value.clone())),
+            _ => None,
+        };
+        read
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`team`] read the teammates file from disk on this thread.
+    pub(crate) static TEAM_FILE_READS: Cell<usize> = const { Cell::new(0) };
 }
 
 #[cfg(test)]
