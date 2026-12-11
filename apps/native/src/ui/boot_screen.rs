@@ -71,7 +71,8 @@ fn moving_tube(reduced_motion: bool, phase: BootPhase) -> bool {
 }
 
 fn boot_cycle(period: f32, stops: &'static [(f32, f32)]) -> rune::LoopSpec {
-    rune::LoopSpec::cycle(rune::Cycle { period, phase: 0.0, stops, still: 1.0, fps: crate::look::motion::BOOT_CYCLE_FPS }).while_unfocused()
+    let cycle = rune::Cycle { period, phase: 0.0, stops, still: 1.0, fps: crate::look::motion::BOOT_CYCLE_FPS };
+    rune::LoopSpec::cycle(cycle).while_unfocused()
 }
 
 fn lockup(l: &Look) -> El {
