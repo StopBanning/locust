@@ -78,7 +78,7 @@ sys.stdin.read()
     assert_eq!(ledgers(&t).len(), 1, "a terminal event alone cannot admit the successor");
     assert!(!first.is_finished(), "the engine waits for the writer's settlement receipt");
     drop(hold);
-    started_next.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+    started_next.recv_timeout(crate::load_waits::UNDER_LOAD).expect("the settled writer wakes the reserved successor");
     assert!(!with_running(|m| m.contains_key(&source)), "the source has already finished");
     let another = crate::engine_process::Client::new(t.0.join("ipc/engine.sock"));
     assert_eq!(another.handoff(request(&source)).unwrap_err(), super::super::live_handoff::SWITCHING);
