@@ -64,6 +64,7 @@ pub(super) fn model_chip_pressed(s: &mut State, id: String) {
     };
     open_models(s, id);
     s.handoff_menu = source.filter(|_| s.model_menu.is_some());
+    s.handoff_effort = None;
 }
 
 /// True means this press belonged to the live control. Never stage it as the new conversation's route.

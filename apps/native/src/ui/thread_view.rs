@@ -1313,6 +1313,7 @@ pub(super) fn model_picker(
     };
     // Capture the source with the drawn rows. A later press from this menu cannot act on a reopened menu's new run.
     let handoff_source = (!for_team && s.model_menu.as_deref() == Some(id)).then_some(s.handoff_menu.as_ref()).flatten();
+    let effort = handoff_source.and(s.handoff_effort.as_deref()).or(effort);
     // RoutePicker.tsx lists the routes and nothing before them: the teammate's own model is its row in its group.
     let picked = (!for_team && handoff_source.is_none()).then(|| composer_pick_for(s, id)).flatten();
     let needle = route_search_text(&s.model_query.text);
@@ -1576,12 +1577,20 @@ pub(super) fn model_picker(
         .unwrap_or_default();
     // Claude Code's effort control (EffortSlider in the RoutePicker's effort slot), on the level shown or its default.
     let mut foot = row().w_full().gap(6.0).center_y();
-    if !levels.is_empty() && !for_team && handoff_source.is_none() {
+    if !levels.is_empty() && !for_team {
         let (key, pick_model) = (id.to_owned(), model.to_owned());
         let pick_runtime = picked.and_then(|p| p.runtime.clone());
         let pick_account = picked.and_then(|p| p.account.clone());
+        let drawn_source = handoff_source.cloned();
         let pick: crate::effort_slider::PickLevel = std::rc::Rc::new(move |s: &mut State, level: String| {
-            apply_model_pick(s, &key, TurnPick { model: pick_model.clone(), effort: Some(level), runtime: pick_runtime.clone(), account: pick_account.clone() }, for_team, None);
+            if let Some(drawn) = drawn_source.as_ref() {
+                // Composer.tsx:2943–2963: changing the effort prepares the choice without starting the handoff.
+                if s.model_menu.as_deref() == Some(key.as_str()) && s.handoff_menu.as_ref() == Some(drawn) {
+                    s.handoff_effort = Some(level);
+                }
+            } else {
+                apply_model_pick(s, &key, TurnPick { model: pick_model.clone(), effort: Some(level), runtime: pick_runtime.clone(), account: pick_account.clone() }, for_team, None);
+            }
         });
         let shown_runtime = picked.and_then(|p| p.runtime.as_deref()).or(teammate.runtime.as_deref()).unwrap_or(active_runtime);
         let shown_effort = locust_core::run_effort::run_effort(shown_runtime, model, &levels, None, effort);

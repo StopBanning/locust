@@ -350,6 +350,7 @@ pub(super) struct State {
     pub(super) limited_runtimes: HashMap<String, String>,
     pub(super) model_menu: Option<String>,
     pub(super) handoff_menu: Option<crate::live_handoff::Source>,
+    pub(super) handoff_effort: Option<String>,
     pub(super) handoff_source: Option<crate::live_handoff::Source>,
     pub(super) handoff_job: Latest<Result<locust_core::native::live_handoff::Accepted, String>>,
     /// What the person typed in the model picker's search.
@@ -770,6 +771,7 @@ impl Default for State {
             limited_runtimes: HashMap::new(),
             model_menu: None,
             handoff_menu: None,
+            handoff_effort: None,
             handoff_source: None,
             handoff_job: Latest::default(),
             model_query: TextEdit::default(),
