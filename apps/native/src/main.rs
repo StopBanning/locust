@@ -211,6 +211,8 @@ mod handed_files;
 mod next_steps;
 #[path = "ui/activity_drawers.rs"]
 mod activity_drawers;
+#[path = "ui/file_icons.rs"]
+mod file_icons;
 #[path = "ui/step_pictures.rs"]
 mod step_pictures;
 use activity_drawers::*;
