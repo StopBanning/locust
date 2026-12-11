@@ -34,6 +34,14 @@ fn args_of(run: &Value) -> Vec<String> {
     run["args"].as_array().unwrap().iter().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
+fn full_access_job(t: &Temp, conversation: Option<&str>, prompt: &str) -> Send {
+    // Electron a-claude-run-has-no-background-tasks.test.ts:11 builds full-access launches.
+    // The subprocess here is a fixed local fixture, not a hosted Claude session.
+    let mut job = claude_job(t, conversation, prompt);
+    job.teammate.runs_in = "auto".into();
+    job
+}
+
 // Electron a-claude-run-has-no-background-tasks.test.ts:14–18.
 // case: starts with Claude Code's own switch for background tasks turned off
 #[test]
@@ -42,7 +50,7 @@ fn a_claude_turn_starts_with_background_tasks_switched_off() {
     let t = Temp::new();
     let log = t.0.join("claude_run_env.jsonl");
     let _g = hooks::install(t.store(), logging_claude(&t, &log));
-    let run = send(claude_job(&t, None, "Synthetic prompt")).unwrap();
+    let run = send(full_access_job(&t, None, "Synthetic prompt")).unwrap();
     finished(&run.conversation_id);
     let runs = logged(&log);
     assert_eq!(runs.len(), 1, "{runs:?}");
@@ -56,9 +64,9 @@ fn a_resumed_claude_turn_has_it_off_too_and_keeps_the_launchs_own_settings() {
     let t = Temp::new();
     let log = t.0.join("claude_run_env.jsonl");
     let _g = hooks::install(t.store(), logging_claude(&t, &log));
-    let first = send(claude_job(&t, None, "Synthetic prompt")).unwrap();
+    let first = send(full_access_job(&t, None, "Synthetic prompt")).unwrap();
     finished(&first.conversation_id);
-    let second = send(claude_job(&t, Some(&first.conversation_id), "Synthetic prompt")).unwrap();
+    let second = send(full_access_job(&t, Some(&first.conversation_id), "Synthetic prompt")).unwrap();
     finished(&second.conversation_id);
     let runs = logged(&log);
     assert_eq!(runs.len(), 2, "{runs:?}");
@@ -76,7 +84,7 @@ fn a_resumed_claude_turn_has_it_off_too_and_keeps_the_launchs_own_settings() {
     let work = accounts.add("claude", "Work").unwrap();
     let expected = accounts.home_for(&work.id);
     let send_on_work = |conversation| {
-        let mut job = claude_job(&t, conversation, "Synthetic named-account prompt");
+        let mut job = full_access_job(&t, conversation, "Synthetic named-account prompt");
         job.teammate.account = Some(work.id.clone());
         send(job).unwrap()
     };
