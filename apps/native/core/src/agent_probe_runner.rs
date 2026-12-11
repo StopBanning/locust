@@ -52,13 +52,20 @@ impl Runner {
         let stdout = drain(stdout);
         let stderr = drain(stderr);
         let until = Instant::now() + limit;
-        let exit = loop {
+        let (mut out, mut err) = (None, None);
+        loop {
+            out = out.or_else(|| drained(&stdout));
+            err = err.or_else(|| drained(&stderr));
             {
                 let mut state = crate::invariants::lock(&self.0);
                 let child = state.live.get_mut(&pid).ok_or_else(|| io::Error::other("The runtime probe runner was disposed."))?;
-                if let Some(exit) = child.try_wait()? {
+                // Node's close is after the pipes drain, not just when the shim exits. While a descendant
+                // still holds the pipe, the un-reaped root keeps its PID from being reused before disposal.
+                if out.is_some() && err.is_some()
+                    && let Some(exit) = child.try_wait()?
+                {
                     state.live.remove(&pid);
-                    break exit.code();
+                    return Ok(Answer { exit: exit.code(), stdout: out.unwrap_or_default(), stderr: err.unwrap_or_default(), timed_out: false });
                 }
                 if Instant::now() >= until {
                     let mut child = state.live.remove(&pid).expect("probe is held until checkout");
@@ -67,27 +74,29 @@ impl Runner {
                 }
             }
             std::thread::sleep(Duration::from_millis(10));
-        };
-        // A descendant may still hold the pipe after its shim closed. Do not wait past the probe budget or
-        // target the now-reaped shim's PID. Captures are drained concurrently and bounded.
-        let output = |receiver: std::sync::mpsc::Receiver<String>| receiver.recv_timeout(until.saturating_duration_since(Instant::now()));
-        let (Ok(stdout), Ok(stderr)) = (output(stdout), output(stderr)) else { return Ok(timed_out()); };
-        Ok(Answer { exit, stdout, stderr, timed_out: false })
+        }
     }
 
     pub(super) fn dispose(&self) {
         let mut state = crate::invariants::lock(&self.0);
         state.disposed = true;
         for (_, mut child) in std::mem::take(&mut state.live) {
-            if child.try_wait().is_ok_and(|status| status.is_none()) {
-                end(&mut child);
-            }
+            // Only the waiter that retired a closed probe can reap it before here.
+            end(&mut child);
         }
     }
 }
 
 fn timed_out() -> Answer {
     Answer { exit: None, stdout: String::new(), stderr: String::new(), timed_out: true }
+}
+
+fn drained(receiver: &std::sync::mpsc::Receiver<String>) -> Option<String> {
+    match receiver.try_recv() {
+        Ok(text) => Some(text),
+        Err(std::sync::mpsc::TryRecvError::Empty) => None,
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(String::new()),
+    }
 }
 
 fn drain(mut pipe: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<String> {
