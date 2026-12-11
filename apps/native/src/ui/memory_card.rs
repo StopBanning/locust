@@ -37,7 +37,7 @@ pub(crate) fn memories_of_turn(lines: &[MemoryCardLine], mission: Option<&str>) 
 /// the lines sit 38 in (`.lc-memorycard__list`, 3925-3937), a waiting one muted with the rail's mono meta after it.
 pub(crate) fn view(s: &crate::State, mission: Option<&str>, p: &crate::Palette) -> Option<rune::El> {
     use crate::*;
-    let rows = sidebar::recent_as_missions(s);
+    let rows = sidebar::recent_missions(s);
     let turns = turns_of_conversation(mission, &rows);
     let memories = s.people_panel.memories["memories"].as_array().cloned().unwrap_or_default();
     let lines = memories_of_turn(&memories_of_conversation(&memories, &turns), mission);

@@ -251,6 +251,8 @@ mod jump_to_bottom;
 mod time_marker;
 #[path = "ui/conversation_list.rs"]
 mod conversation_list;
+#[path = "ui/view_memo.rs"]
+mod view_memo;
 #[path = "ui/conversation_search.rs"]
 mod conversation_search;
 #[path = "ui/settled.rs"]
@@ -3245,7 +3247,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     // A working row's band moves while the window shows and motion is wanted; it stands still otherwise.
     // The live word's sweep too (`.lc-sweep`), on the same clock and under the same rule. One wake a step, and a
     // rebuild only when the step moved: a poll between two steps draws nothing new for them (speed-3 row 1).
-    if turn_motion_drawn(s, tx) && (sidebar::shimmering(s) || messages::live_sweeping(s)) {
+    if turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || messages::live_sweeping(s)) {
         if let Some(wake) = working_shimmer::next_step_wake(now, &mut s.band_wake) {
             tx.wake_after(wake);
         }
@@ -3466,6 +3468,9 @@ fn page_shown(s: &State) -> pages::Page {
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     startup_mark!("first_view");
+    // What this build derives more than once is derived once (view_memo.rs); emptied when the build returns.
+    let _memo = s.view_memo.open();
+    s.view_memo.set_shimmer(sidebar::shimmering(s));
     // Electron's main.tsx:25 installs the pointer/keyboard modality before any component handles a key.
     cx.focus_on_activation_keys();
     #[cfg(test)]

@@ -50,8 +50,7 @@ fn own_branch_teammate(s: &State) -> Option<(String, String, PathBuf)> {
     if teammate.runtime.as_deref() == Some("antigravity") {
         return None;
     }
-    let store = s.data.as_ref()?;
-    let team = locust_core::people::team(store).ok()?;
+    let team = crate::view_memo::team(s)?;
     let wants = team["teammates"]
         .as_array()?
         .iter()

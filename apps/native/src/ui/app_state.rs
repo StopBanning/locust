@@ -425,6 +425,8 @@ pub(super) struct State {
     pub(super) looks: std::collections::HashMap<String, locust_core::native::FaceLook>,
     /// Rig animation scheduler for visible bots (steps only when active/transitioning; 0 wakes at rest).
     pub(super) bot_stage: crate::look::bot_stage::BotStage,
+    /// What one build of the window derives more than once, kept for that build only (view_memo.rs).
+    pub(super) view_memo: crate::view_memo::ViewMemo,
     /// Last observed system reduced-motion setting from `Cx::is_reduced_motion()`.
     pub(super) reduced_motion: std::cell::Cell<bool>,
     /// The pointer is on the send button: its metal flows (MetalSend.tsx `awake`; still at rest).
@@ -805,6 +807,7 @@ impl Default for State {
             gallery: false,
             looks: std::collections::HashMap::new(),
             bot_stage: crate::look::bot_stage::BotStage::default(),
+            view_memo: Default::default(),
             reduced_motion: std::cell::Cell::new(false),
             send_metal_awake: false,
             send_metal_focused: false,

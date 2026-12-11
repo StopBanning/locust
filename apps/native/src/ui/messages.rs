@@ -1456,11 +1456,11 @@ fn thread_group_lines(
     {
         push_key(id);
     }
-    let matched = recent_as_missions(s).into_iter().find(|m| {
+    let matched = recent_missions(s).iter().find(|m| {
         conversation_list::conversation_keys(m)
             .iter()
             .any(|k| conv_keys.contains(k))
-    });
+    }).cloned();
     if let Some(row) = matched {
         for k in conversation_list::conversation_keys(&row) {
             if !k.is_empty() && !conv_keys.iter().any(|x| x == &k) {
