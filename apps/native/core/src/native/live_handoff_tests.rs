@@ -112,6 +112,17 @@ fn live_handoff_preflight_refuses_without_touching_its_active_writer() {
     let mut no = request(&source);
     no.account = Some("no-signed-in-account".into());
     assert!(crate::engine_api::InProcess.handoff(no).unwrap_err().contains("Nothing was stopped"));
+    let absent = t.0.join("not-installed-acp");
+    t.store().save_json("acp-agents.json", &json!({"agents": [
+        {"id": "acp_fixture", "name": "Fixture", "commandLine": absent.to_string_lossy()}
+    ]})).unwrap();
+    let mut no = request(&source);
+    no.runtime = "acp".into();
+    no.mode = "approve-each".into();
+    no.model = Some("acp_fixture".into());
+    assert!(crate::engine_api::InProcess.handoff(no).unwrap_err().contains(
+        "The destination's configured program could not be found. Nothing was stopped"
+    ));
     assert!(!with_running(|m| m[&source].load(Ordering::Acquire)), "an unavailable destination leaves the original live");
     assert_eq!(ledgers(&t).len(), 1);
     let_start.send(()).unwrap();
