@@ -71,14 +71,15 @@ fn after_extra_frames(extra: usize) -> (u32, u64) {
 fn a_running_rows_band_frames_the_window_once_a_step_however_often_something_else_draws() {
     let _engine = locust_core::native::hooks::no_saved_rules();
     let (frames, commits) = after_extra_frames(0);
-    // 20 steps a second: 40 rebuilds in two seconds, with room for the step the run starts in.
-    assert!(commits <= 42, "{commits} rebuilds in two seconds: a poll between steps rebuilt the window");
-    assert!(commits >= 36, "the band still steps: {commits} rebuilds in two seconds");
+    // The band's 20 steps a second are painted where they stand, with no rebuild of the window (perf pass, 11 Dec):
+    // it once rebuilt the window at every step, 40 times in two seconds. That it still steps is
+    // `the_band_steps_on_its_own_wake_at_each_50_ms_step`, read from the glyphs' paint.
+    assert!(commits <= 2, "{commits} rebuilds in two seconds: the band's steps rebuilt the window");
     // Frames between steps (here three) start no chain of wakes of their own: the window frames as often after them
     // as it did with none. A wake asked from every poll took one extra frame to 60 frames a second, for good.
     let (frames_after, commits_after) = after_extra_frames(3);
     assert!(frames_after <= frames + 2, "{frames_after} frames in two seconds after three extra frames, {frames} with none: a wake chain came back");
-    assert!(commits_after <= 42, "{commits_after} rebuilds in two seconds after three extra frames");
+    assert!(commits_after <= 2, "{commits_after} rebuilds in two seconds after three extra frames");
 
     // Focused, Wren's face (Wren's row runs) frames the window on its own beat too; those frames rebuild nothing.
     let mut rt = window("m_other", false);
@@ -88,7 +89,7 @@ fn a_running_rows_band_frames_the_window_once_a_step_however_often_something_els
     step(&mut rt, &mut clock, at);
     let (frames, commits) = run(&mut rt, &mut clock, 2.0, |_| {});
     assert!(u64::from(frames) > commits, "the face and the dot frame the focused window ({frames} frames)");
-    assert!(commits <= 42, "{commits} rebuilds in two seconds of a focused window: a frame between steps rebuilt it");
+    assert!(commits <= 2, "{commits} rebuilds in two seconds of a focused window: the band's steps rebuilt it");
 }
 
 #[test]
