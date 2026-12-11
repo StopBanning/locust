@@ -64,7 +64,7 @@ pub(super) struct Panel {
     roster_owners: std::collections::HashMap<String, String>,
     roster_width: Option<f32>,
     #[cfg(test)]
-    roster_now: Option<chrono::DateTime<chrono::Utc>>,
+    pub(super) roster_now: Option<chrono::DateTime<chrono::Utc>>,
     /// When each teammate last ran, read from the records the team's `missionOwners` names when the screen loads
     /// (`teammate_work::recorded_last_runs`), listed as a conversation or not: a card's Runs counts them all.
     pub last_runs: std::collections::HashMap<String, String>,
