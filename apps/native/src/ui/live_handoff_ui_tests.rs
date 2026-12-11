@@ -6,6 +6,11 @@ fn thread() -> Runtime<State> {
     crate::scenes::thread_end_scene(&mut state);
     state.demo = false;
     state.engine = Some(Kind::Native);
+    // The handoff assertions cover the running source, not process-wide runtime discovery.
+    let mut installed = crate::remote_control_card::found_claude(true);
+    installed.ready = true;
+    installed.status = locust_core::agents::Probe::Ready;
+    state.settings_panel.agents = Some(vec![installed]);
     let pane = state.ledger.as_mut().unwrap();
     pane.snapshot.running = true;
     pane.snapshot.turn_metas[0].run_id = None;
@@ -15,7 +20,7 @@ fn thread() -> Runtime<State> {
 }
 
 fn help(rt: &Runtime<State>) -> (Option<String>, bool) {
-    let chip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("model-chip")).expect("the drawn Composer model chip");
+    let chip = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("model-chip")).expect("the drawn Composer model chip");
     (chip.help, chip.focusable)
 }
 
