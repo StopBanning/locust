@@ -33,7 +33,7 @@ fn one_build_of_the_window_builds_the_sidebar_list_once() {
     let (before, commits) = (builds(), rt.stats.commits);
     rt.update(|s, _| s.chip_hover = !s.chip_hover);
     rt.frame(0.05);
-    let (during, rebuilt) = (builds() - before, rt.stats.commits - commits);
+    let (during, rebuilt) = (builds() - before, usize::try_from(rt.stats.commits - commits).expect("a frame count fits a usize"));
     assert!(rebuilt > 0, "the update rebuilt the window");
     assert_eq!(during, rebuilt, "{rebuilt} builds of the window built the sidebar's list {during} times");
 }
