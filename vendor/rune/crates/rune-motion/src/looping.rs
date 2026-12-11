@@ -97,6 +97,8 @@ impl LoopTrack {
         Self { spec, epoch: now + spec.delay, phase0: 0.0,
             amplitude: Animated::new(1.0).with_class(PropClass::Opacity), finished: false }
     }
+    /// This track uses the visibility-only ambient clock (the boot surface).
+    pub fn while_unfocused(&self) -> bool { self.spec.while_unfocused }
     pub fn phase(&self, now: f64) -> f64 {
         if matches!(self.spec.kind, LoopKind::Sequence(_)) {
             return if self.finished { 1.0 } else { ((now - self.epoch) / self.spec.period).clamp(0.0, 1.0) };

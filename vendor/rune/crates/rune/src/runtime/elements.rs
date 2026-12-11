@@ -212,7 +212,7 @@ impl<S: 'static> Runtime<S> {
         let animating = |id: NodeId| store.is_animating(id, prop::FRAME) || store.is_animating(id, prop::TRAVEL)
             || store.is_animating(id, prop::PRESENCE) || store.is_animating(id, prop::OFFSET) || store.is_animating(id, prop::SCALE) || store.is_animating(id, P_PRESS_SCALE)
             || store.is_animating(id, P_SCALE) || store.is_animating(id, prop::ROTATION) || paint_pose_springing(store, id)
-            || (!self.reduced_motion && self.loops.get(&id).is_some_and(|l| l.active(store.node_time(id))));
+            || (!self.reduced_motion && self.loops.get(&id).is_some_and(|l| self.loop_active_here(l) && l.active(self.loop_times(id, l.while_unfocused()).0)));
         let sel_ranges = self.selection_ranges();
         let mut elements: Vec<_> = self.nodes
             .iter()
@@ -300,7 +300,7 @@ impl<S: 'static> Runtime<S> {
                     trace_namespace: n.trace_namespace,
                     loop_phase: self.loops.get(&n.id).map(|l| {
                         if self.reduced_motion && !matches!(n.looping.as_ref().map(|s| s.kind), Some(rune_motion::LoopKind::Sequence(_))) { 0.0 }
-                        else { l.phase(self.scene.store().node_time(n.id)) }
+                        else { l.phase(self.loop_times(n.id, l.while_unfocused()).0) }
                     }),
                     focusable: self.can_focus(i),
                     focused: self.focused.as_deref() == Some(&n.path),
@@ -508,7 +508,7 @@ impl<S: 'static> Runtime<S> {
             || std::iter::successors(Some(i), |&p| step_up(&self.nodes, p)).any(|p| {
                 let id = self.nodes[p].id;
                 paint_pose_springing(store, id)
-                    || (!self.reduced_motion && self.loops.get(&id).is_some_and(|l| l.active(store.node_time(id))))
+                    || (!self.reduced_motion && self.loops.get(&id).is_some_and(|l| self.loop_active_here(l) && l.active(self.loop_times(id, l.while_unfocused()).0)))
             });
         Some(Pose {
             rotation: self.scene.get(n.id, prop::ROTATION).unwrap_or(n.vis.rotate),

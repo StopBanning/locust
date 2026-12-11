@@ -84,7 +84,8 @@ impl<S: 'static> Runtime<S> {
             let mut opacity = p.opacity * n.vis.layer_opacity;
             opacity *= self.group_factor(n, inherited_group);
             if fades(n.looping.as_deref().copied()) && let Some(track) = self.loops.get(&n.id) {
-                opacity *= track.sample_at(self.scene.store().node_time(n.id), self.clock, self.reduced_motion);
+                let (t, wall) = self.loop_times(n.id, track.while_unfocused());
+                opacity *= track.sample_at(t, wall, self.reduced_motion);
             }
             self.dissolve_scratch[parent] |= opacity > 0.001 && opacity < 1.0;
         }
@@ -272,8 +273,8 @@ impl<S: 'static> Runtime<S> {
             };
             // Loops and reveals run on the node's clock (`El::time_scale`).
             let track = self.loops.get(&n.id);
-            let lnow = if track.is_some() { self.scene.store().node_time(n.id) } else { self.t };
-            let loop_value = track.map(|l| l.sample_at(lnow, self.clock, self.reduced_motion));
+            let (lnow, wall) = track.map_or((self.t, self.clock), |l| self.loop_times(n.id, l.while_unfocused()));
+            let loop_value = track.map(|l| l.sample_at(lnow, wall, self.reduced_motion));
             if fades(n.looping.as_deref().copied()) && let Some(v) = loop_value {
                 own *= v;
                 hit_own *= v;
@@ -531,8 +532,8 @@ impl<S: 'static> Runtime<S> {
             // that has focus. A window behind another app's draws its loops where they stand and asks for no frames.
             if self.surface_visible && base_opacity >= 1.0 / 255.0 && !self.reduced_motion
                 && loop_vis
-                && (self.window_focused != Some(false) || n.looping.as_ref().is_some_and(|spec| spec.while_unfocused))
-                && let Some(track) = self.loops.get(&n.id)
+                && let Some(track) = track
+                && self.loop_active_here(track)
             {
                 let node_k = self.scene.store().node_time_scale(n.id) as f64;
                 if let Some(dt) = track.frame_interval().filter(|_| track.active(lnow)) {
