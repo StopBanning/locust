@@ -18,7 +18,8 @@ fn the_bundle_copies_the_built_native_glass_and_its_embedded_picture_without_a_d
         "the product executable includes the exact shipped Rainbow JPEG"
     );
     let build = SCRIPT.find("cargo build --profile product").unwrap();
-    let copy = SCRIPT.find(r#"cp "$TARGET/$PROFILE/locust-native" "$APP/Contents/MacOS/$EXE""#).unwrap();
+    let copy = SCRIPT.find(r#"cp "$TARGET/$PROFILE/locust-native" "$APP/Contents/MacOS/$EXE""#)
+        .expect("the bundle signs the built executable with its AppKit code and picture");
     let sign = SCRIPT.find(r#"codesign --force --sign - "$APP""#).unwrap();
     assert!(build < copy && copy < sign, "the bundle signs the built executable with its AppKit code and picture");
     assert!(!SOURCE.contains("LOCUST_GLASS_BACKDROP") && !MAIN.contains("LOCUST_GLASS_BACKDROP"),

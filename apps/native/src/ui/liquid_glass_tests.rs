@@ -306,7 +306,7 @@ fn rainbow_uses_embedded_art_only_beneath_a_live_liquid_window() {
     let mut s = state(LookChoice::Standard, true, true);
     s.settings_panel.glass_ground = GlassGround::Rainbow;
     let mut rt = drawn(s);
-    assert_eq!(info(&rt, "app-window").unwrap().material, Some(SystemMaterial::Sidebar));
+    assert_eq!(info(&rt, "app-window").unwrap().material, Some(SystemMaterial::Sidebar), "Standard uses its original sidebar material");
     rt.update(|s, _| s.settings_panel.look = LookChoice::Liquid);
     rt.frame(0.0);
     let Some(SystemMaterial::GlassOverImage(image)) = info(&rt, "app-window").unwrap().material else {
