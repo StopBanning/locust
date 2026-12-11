@@ -530,8 +530,8 @@ impl<S: 'static> Runtime<S> {
             // A loop runs while someone can be watching it: shown, on screen, visible, motion wanted, and in the window
             // that has focus. A window behind another app's draws its loops where they stand and asks for no frames.
             if self.surface_visible && base_opacity >= 1.0 / 255.0 && !self.reduced_motion
-                && self.window_focused != Some(false)
                 && loop_vis
+                && (self.window_focused != Some(false) || n.looping.as_ref().is_some_and(|spec| spec.while_unfocused))
                 && let Some(track) = self.loops.get(&n.id)
             {
                 let node_k = self.scene.store().node_time_scale(n.id) as f64;
