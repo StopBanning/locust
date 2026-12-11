@@ -187,3 +187,42 @@ fn the_band_steps_on_its_own_wake_at_each_50_ms_step() {
         assert!(off < 0.001, "a band step was drawn {:.1} ms off its 50 ms beat, at {at:.4} s: it moved on another element's wake", off * 1000.0);
     }
 }
+
+/// Perf pass (11 Dec): the live line's clock ("· 12s") rode on the band's rebuilds; with the band painted where it
+/// stands, the clock asks for its own, when the second it shows turns and not between.
+#[test]
+fn the_live_clock_rebuilds_the_window_when_its_second_turns() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let started = chrono::DateTime::parse_from_rfc3339("2026-09-04T21:47:00.000Z").unwrap().timestamp_millis();
+    let mut rt = unfocused(window("m_1", true));
+    rt.state.scene_live_now_ms = Some(started + 12_000);
+    let mut clock = 0.0;
+    run(&mut rt, &mut clock, 0.3, |_| {});
+    assert_eq!(rt.state.live_clock_shown, Some(12), "the poll read the clock the line shows");
+    let commits = rt.stats.commits;
+    rt.state.scene_live_now_ms = Some(started + 12_400);
+    run(&mut rt, &mut clock, 0.5, |_| {});
+    assert_eq!(rt.stats.commits, commits, "the clock still shows 12s and the sweep moved: nothing rebuilt");
+    rt.state.scene_live_now_ms = Some(started + 12_600);
+    run(&mut rt, &mut clock, 0.3, |_| {});
+    assert_eq!(rt.state.live_clock_shown, Some(13));
+    assert!(rt.stats.commits > commits, "the clock turned to 13s: the window rebuilt to show it");
+}
+
+/// Perf pass (11 Dec): words that read the clock in minutes ("3m ago", "resets in 2h") rode on the band's rebuilds
+/// while a row worked. With the band painted where it stands they get one rebuild a minute, on the minute, while a
+/// band is drawn.
+#[test]
+fn a_moving_window_rebuilds_once_when_the_minute_turns() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    // The window's clock starts 2 s before a minute on the wall.
+    crate::LABEL_WALL_BASE.with(|b| b.set(Some(60.0 * 29_000_000.0 - 2.0)));
+    let mut rt = unfocused(window("m_other", false));
+    let mut clock = 0.0;
+    run(&mut rt, &mut clock, 1.5, |_| {});
+    let (_, before) = run(&mut rt, &mut clock, 0.4, |_| {});
+    assert_eq!(before, 0, "inside a minute the moving band rebuilds nothing");
+    let (_, turning) = run(&mut rt, &mut clock, 1.0, |_| {});
+    crate::LABEL_WALL_BASE.with(|b| b.set(None));
+    assert_eq!(turning, 1, "the minute turned: one rebuild for the words that read it");
+}

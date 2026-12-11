@@ -107,7 +107,7 @@ pub(super) fn room_row(s: &State, p: &Palette, room: &PublicRoom, answers: &[&Si
         s.view_memo.drew_shimmer();
     }
     let name = if running {
-        crate::working_shimmer::title(&room.name, l.c("text-primary"), s.reduced_motion.get(), s.frame_clock)
+        crate::working_shimmer::title(&room.name, l.c("text-primary"), s.reduced_motion.get(), s.frame_clock, &s.peaks)
     } else {
         text(room.name.clone()).color(l.c("text-name"))
     };

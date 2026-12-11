@@ -3251,7 +3251,30 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if let Some(wake) = working_shimmer::next_step_wake(now, &mut s.band_wake) {
             tx.wake_after(wake);
         }
-        changed |= s.frame_clock != stood;
+        // The band and the sweep move where they stand, repainted with no rebuild of the window.
+        if s.frame_clock != stood {
+            s.peaks.stand(s.frame_clock);
+        }
+    }
+    // Words that read the clock in whole minutes ("3m ago", "resets in 2h", a put-away row coming back) rode on the
+    // band's rebuilds while anything worked. They keep that, once a minute, only while a band or sweep is drawn: a
+    // window at rest still asks for no wakes, and its labels were never live at rest.
+    if turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || messages::live_sweeping(s)) {
+        let wall = label_wall_seconds(now);
+        let minute = (wall.floor() as i64).div_euclid(60);
+        changed |= s.ages_minute.replace(minute).is_some_and(|was| was != minute);
+        if let Some(wake) = working_shimmer::next_grid_wake(wall, 1.0 / 60.0, &mut s.minute_wake) {
+            tx.wake_after(wake + MINUTE_LATE);
+        }
+    }
+    // The live line's clock ("· 12s") shows whole seconds: the window rebuilds when the second it shows turns, once a
+    // second, and asks one wake for the next. It rode on the band's rebuilds until those stopped.
+    if tx.shown() && let Some((shown, next)) = messages::live_clock_second(s) {
+        changed |= s.live_clock_shown.replace(shown).is_some_and(|was| was != shown);
+        if s.live_clock_wake != Some(shown + 1) {
+            s.live_clock_wake = Some(shown + 1);
+            tx.wake_after(next);
+        }
     }
     phone_section::mirror_desk(s);
     changed

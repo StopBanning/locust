@@ -656,7 +656,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
         s.view_memo.drew_shimmer();
     }
     let name = if working {
-        crate::working_shimmer::title(&item.title, l.c("text-primary"), s.reduced_motion.get(), s.frame_clock)
+        crate::working_shimmer::title(&item.title, l.c("text-primary"), s.reduced_motion.get(), s.frame_clock, &s.peaks)
     } else {
         // `.lc-conv { color: var(--lc-text-secondary) }` at rest; `:hover` and `.is-active` raise it to text-name.
         text(item.title.clone())

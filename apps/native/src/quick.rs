@@ -156,6 +156,8 @@ pub struct State {
     frame_clock: f64,
     /// The sweep's next step this window has a wake for (`working_shimmer::next_step_wake`).
     sweep_wake: Option<i64>,
+    /// Where the working word's sweep stands, painted with no rebuild (`working_shimmer::Peaks`).
+    peaks: crate::working_shimmer::Peaks,
 }
 
 impl Default for State {
@@ -187,6 +189,7 @@ impl Default for State {
             reduced_motion: std::cell::Cell::new(false),
             frame_clock: 0.0,
             sweep_wake: None,
+            peaks: Default::default(),
         }
     }
 }
@@ -901,7 +904,11 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         if let Some(wake) = crate::working_shimmer::next_step_wake(clock, &mut s.sweep_wake) {
             tx.wake_after(wake);
         }
-        return changed || s.frame_clock != stood;
+        // The sweep moves where it stands, repainted with no rebuild.
+        if s.frame_clock != stood {
+            s.peaks.stand(s.frame_clock);
+        }
+        return changed;
     }
     changed
 }
@@ -998,7 +1005,7 @@ const LIVE_FACE: f32 = 34.0;
 /// The working line, as the main window's live line draws a working turn (Thread.tsx `LiveStepCard`): the teammate's
 /// face, then the swept word, `sweepText('working')` ("Working…") in `.lc-sweep`. Who is working is the face and the
 /// line's name, "Codec is working…", which the word keeps as its hover title.
-fn working_line(flight: &Flight, p: &Palette, reduced: bool, seconds: f64) -> El {
+fn working_line(flight: &Flight, p: &Palette, reduced: bool, seconds: f64, peaks: &crate::working_shimmer::Peaks) -> El {
     #[cfg(test)]
     WORD_STANDS_STILL.with(|still| still.set(Some(reduced)));
     let l = crate::look::controls::Look::new(p.dark);
@@ -1016,7 +1023,7 @@ fn working_line(flight: &Flight, p: &Palette, reduced: bool, seconds: f64) -> El
         )
         .child(el().w(8.0))
         .child(
-            crate::working_shimmer::live_word(&word, seconds, p.muted, l.c("text-name"), reduced)
+            crate::working_shimmer::live_word(&word, seconds, p.muted, l.c("text-name"), reduced, peaks)
                 .key("quick-working-word")
                 .shrink()
                 .truncate()
@@ -1125,7 +1132,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     } else if let Some(flight) = &s.flight {
         match s.activity {
-            Activity::Working => output = output.child(working_line(flight, &p, s.reduced_motion.get(), s.frame_clock)),
+            Activity::Working => output = output.child(working_line(flight, &p, s.reduced_motion.get(), s.frame_clock, &s.peaks)),
             Activity::WaitingForYou => {
                 output = output.child(
                     text(format!("{} is waiting for you in Locust", flight.name))
