@@ -208,25 +208,31 @@ fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, ba
         ShellBadge::Stalled => (l.c("amber-text"), l.c("amber-tint")),
         ShellBadge::Running => (l.c("text-muted"), l.c("bg-raised-2")),
     };
-    // The command starts at the row's edge, where the paths above it do; the arrow, when there is anything behind the
-    // row, comes after its words, as on every folded line (`disclosure`).
-    let mut line = row().w_full().gap(6.0).py(4.0).radius(crate::look::shape::ACTIVITY_DRAWERS_SHELL_HEADING_COMMAND_HEAD).label(label);
-    line = line
-        .child(text(title).font(type_::LABEL.mono()).color(l.c("text-secondary")).shrink().wrap_anywhere())
-        .child(
-            el().key(format!("{key}/badge")).px(6.0).radius(crate::look::shape::ACTIVITY_DRAWERS_SHELL_HEADING_COMMAND_RESULT_BADGE).fill(bg)
-                .child(text(result.to_owned()).font(type_::LABEL.mono()).color(fg)),
-        );
-    for said in badges {
-        line = line.child(said);
-    }
+    // `.lc-filerow` (shell.css:2117-2126): centre the command beside the right-hand details at their own height.
+    let gap = l.t.px("space-5"); // shell.css:2121-2122
+    let mono = l.ty.mono.lh(l.ty.mono.size * 1.5); // shell.css:13675-13677
+    // `.lc-filerow__path` (shell.css:2223-2232): the title takes the remaining width and elides on one line.
+    let title = text(title).key(format!("{key}/command")).font(mono).color(l.c("text-secondary"))
+        .grow(1.0).shrink().truncate_middle();
+    let mut details = row().key(format!("{key}/details")).center_y().gap(gap).children(badges).child(
+        // `.lc-shellbadge` (shell.css:13671-13678).
+        el().key(format!("{key}/badge")).px(l.t.px("space-2")).py(1.0).radius(crate::look::shape::ACTIVITY_DRAWERS_SHELL_HEADING_COMMAND_RESULT_BADGE).fill(bg)
+            .child(text(result.to_owned()).font(mono).color(fg)),
+    );
     if !rest.is_empty() {
-        line = line.child(text(rest).font(type_::LABEL).color(l.c("text-muted")).shrink().wrap_anywhere());
+        // `.lc-filerow__took` (shell.css:2370-2377): keep timing whole in the smaller mono face.
+        let timing = rune::TextStyle { size: l.t.px("text-mono-label"), ..l.ty.mono };
+        details = details.child(text(rest).font(timing).color(l.c("text-muted")));
     }
     if expandable {
         let chevron = if open { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
-        line = line.child(crate::look::controls::glyph(&l, chevron, 12.0, Some(l.c("text-muted"))).key(format!("arrow/{key}")).mt(3.0));
+        // `.lc-activity__chev` (shell.css:1982-1985), sized by ActivityCard.tsx:800.
+        details = details.child(crate::look::controls::glyph(&l, chevron, 12.0, Some(l.c("text-muted"))).key(format!("arrow/{key}")));
     }
+    // The native file rows start at this same left edge.
+    let line = row().w_full().gap(gap).py(l.t.px("space-4")).pr(l.t.px("space-4")).center_y()
+        .radius(crate::look::shape::ACTIVITY_DRAWERS_SHELL_HEADING_COMMAND_HEAD)
+        .label(label).child(title).child(details);
     if expandable {
         line.key(key.clone()).role("button").on_press(move |s: &mut State| {
             s.activity_open.insert(key.clone(), !open);
@@ -329,13 +335,15 @@ pub(super) fn tool_row_label(
     } else {
         name
     };
-    // A shell row is one line: what ran, without the Windows host that ran it (shellCommandText).
+    // A shell row names what ran, with the host and its quoting stripped (shellCommandText, withoutShellWrapper).
     let shell_title;
     let title = if locust_core::mission_export::is_shell_tool(name, None)
         || name.eq_ignore_ascii_case("exec_command")
         || name.eq_ignore_ascii_case("commandexecution")
     {
-        shell_title = locust_core::shell_words::shell_command_text(title).lines().next().unwrap_or("").trim().to_owned();
+        let command = locust_core::shell_words::shell_command_text(title);
+        let command = if command == title { locust_core::shell_words::without_shell_wrapper(title) } else { command };
+        shell_title = command.lines().next().unwrap_or("").trim().to_owned();
         shell_title.as_str()
     } else {
         title
@@ -2353,6 +2361,9 @@ mod growing_group_tests;
 #[cfg(test)]
 #[path = "background_command_end_tests.rs"]
 mod background_command_end_tests;
+#[cfg(test)]
+#[path = "shell_row_one_line_tests.rs"]
+mod shell_row_one_line_tests;
 
 #[cfg(test)]
 #[path = "change_copied_tests.rs"]
