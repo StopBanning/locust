@@ -155,13 +155,28 @@ pub(super) fn view(
     )
 }
 
+/// The runtime the next reply goes to, as the composer's model chip reads it (thread_view.rs) and as the send routes
+/// it (core `send_from`: with no pick, the conversation's own last route): a pick made here, else the last turn's
+/// runtime, else the teammate's own. Electron's `composerRouteFor` (shared/route-at-start.ts:87-99) has the same order.
+/// While a turn runs there is no reply to carry yet (App.tsx `continuationNote`, `!liveRunIsActive`), so none.
+/// A carry-on removes the pick (main.rs `carry_on_account`); reading the teammate's runtime there left Codec's codex
+/// against a Claude turn, and the leave-out strip stayed up under the running carry-on (Colin, 10 Dec, ask 67).
+fn next_runtime<'a>(s: &'a State, pick: Option<&'a TurnPick>, pane: &'a LedgerPane, teammate: &'a Teammate) -> &'a str {
+    if pane.snapshot.running || s.flight.is_some() {
+        return pane.snapshot.turn_metas.last().map(|m| m.runtime.as_str()).unwrap_or("");
+    }
+    pick.and_then(|pk| pk.runtime.as_deref())
+        .or_else(|| pane.snapshot.turn_metas.last().map(|m| m.runtime.as_str()).filter(|r| !r.is_empty()))
+        .or(teammate.runtime.as_deref())
+        .unwrap_or("codex")
+}
+
 /// What the next reply would go to and carry: the key the cached preview was composed for.
 fn preview_key(s: &State) -> Option<(String, String, String)> {
     let target = composer_target(s)?;
     let pane = target.ledger?;
     let conversation = target.conversation_id()?.to_owned();
-    let runtime = target.pick(s).and_then(|pk| pk.runtime.clone())
-        .or_else(|| target.teammate.runtime.clone()).unwrap_or_else(|| "codex".into());
+    let runtime = next_runtime(s, target.pick(s), pane, &target.teammate).to_owned();
     // Only a reply on another runtime has a handoff to preview: the same runtime reads nothing.
     if pane.snapshot.turn_metas.last().is_none_or(|meta| meta.runtime == runtime) {
         return None;
@@ -194,12 +209,7 @@ pub(super) fn composer_omissions(s: &State, teammate: &Teammate, p: &Palette) ->
     let target = composer_target(s)?;
     let pane = target.ledger?;
     let tip_meta = pane.snapshot.turn_metas.last()?;
-    let pick = target.pick(s);
-    let next_runtime = pick
-        .and_then(|pk| pk.runtime.as_deref())
-        .or(teammate.runtime.as_deref())
-        .unwrap_or("codex");
-    if next_runtime == tip_meta.runtime {
+    if next_runtime(s, target.pick(s), pane, teammate) == tip_meta.runtime {
         return None;
     }
 
@@ -527,3 +537,7 @@ mod handoff_divider_port_tests;
 #[cfg(test)]
 #[path = "handoff_note_tests.rs"]
 mod handoff_note_tests;
+
+#[cfg(test)]
+#[path = "carry_strip_tests.rs"]
+mod carry_strip_tests;
