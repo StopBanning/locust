@@ -132,3 +132,55 @@ fn puts_buddy_ink_around_the_glass_first() {
             > 0.0
     );
 }
+
+fn glass_bounds(ops: &[(&str, &str)]) -> [f32; 4] {
+    pts(ops[glass(ops)].0).fold(
+        [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY],
+        |[x0, y0, x1, y1], [x, y]| [x0.min(x), y0.min(y), x1.max(x), y1.max(y)],
+    )
+}
+
+// case: keeps every eye inside its glass, however it moves and wherever he looks
+// Electron: apps/desktop/src/renderer/src/codex-buddys-face-changes-as-a-screen-does.test.ts:294–320.
+#[test]
+fn buddy_keeps_every_animated_eye_stroke_inside_his_drawn_glass() {
+    let pairs = [
+        ["|", "|"], ["•", "•"], [">", "▮"], ["^", "^"], ["o", "o"], [">", "<"], ["c", "c"],
+    ].into_iter().chain(locust_core::buddy_moves::buddy_moments().into_iter().map(|m| m.eyes))
+        .collect::<Vec<_>>();
+    let mut drawn = 0;
+    for size in [34.0, 64.0, 96.0] {
+        for look in [-1.0, -0.6, -0.2, 0.0, 0.3, 0.8, 1.0] {
+            for &pair in &pairs {
+                for at in [0.0, 0.4, 1.1, 2.3, 2.6, 3.1, 3.9] {
+                    let drawing = buddy(size, look, pair, at);
+                    let actual = ops(&drawing);
+                    let [x0, y0, x1, y1] = glass_bounds(&actual);
+                    for index in lamps(&actual) {
+                        drawn += 1;
+                        let (points, fields) = actual[index];
+                        let half = fields.split("width: ").nth(1).unwrap()
+                            .split(',').next().unwrap().parse::<f32>().unwrap() / 2.0;
+                        for [x, y] in pts(points) {
+                            assert!(x - half >= x0 - 0.01 && x + half <= x1 + 0.01
+                                && y - half >= y0 - 0.01 && y + half <= y1 + 0.01,
+                                "an eye stroke escaped the glass: {size}pt, gaze {look}, {pair:?} at {at}: [{x}, {y}] ± {half} vs [{x0}, {y0}, {x1}, {y1}]");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(drawn > 2000, "the drawn sweep actually includes its eye strokes");
+    // The projector must not satisfy the bounds by simply ignoring gaze.
+    let eye_offsets = |look| {
+        let drawing = buddy(96.0, look, ["|", "|"], 0.0);
+        let actual = ops(&drawing);
+        let [x0, _, x1, _] = glass_bounds(&actual);
+        let mid = (x0 + x1) / 2.0;
+        lamps(&actual).into_iter().map(|i| pts(actual[i].0).next().unwrap()[0] - mid).collect::<Vec<_>>()
+    };
+    let (left, right) = (eye_offsets(-1.0), eye_offsets(1.0));
+    assert_eq!((left.len(), right.len()), (2, 2));
+    assert!(left.iter().zip(&right).all(|(l, r)| r - l > 0.01), "both eyes really follow Buddy's look, relative to the glass");
+}
