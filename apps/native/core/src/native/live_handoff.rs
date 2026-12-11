@@ -9,6 +9,13 @@ pub(super) static BEFORE_SUCCESSOR: Mutex<Option<Box<dyn FnOnce() + std::marker:
 pub const SWITCHING: &str = "Handing it over";
 pub const NOT_ACTIVE: &str = "That mission is no longer active, so there is nothing to hand off.";
 const STOPPED_UNSAFE: &str = "The mission was stopped, but it could not be reconciled, so nothing was handed off.";
+// The prior turn can have a post-edit check to write after its runtime closes. Never time out sooner than the
+// ordinary check would have spent; tests that deliberately break the notification still have a short watchdog.
+const WRITER_WAIT: Duration = if cfg!(test) { Duration::from_secs(22) } else {
+    Duration::from_millis(crate::edit_check::CHECK_TIMEOUT_MS + 30_000)
+};
+pub(crate) const IPC_WAIT: Duration = Duration::from_millis(crate::edit_check::CHECK_TIMEOUT_MS + 90_000);
+
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct Request {
@@ -93,7 +100,7 @@ impl Reservation {
         }
         self.aborted = true;
         let settled = crate::invariants::lock(&self.receipt.settled);
-        let (done, _) = self.receipt.finished.wait_timeout_while(settled, Duration::from_secs(22), |done| !*done)
+        let (done, _) = self.receipt.finished.wait_timeout_while(settled, WRITER_WAIT, |done| !*done)
             .unwrap_or_else(|e| e.into_inner());
         if !*done {
             return Err(STOPPED_UNSAFE.to_owned());

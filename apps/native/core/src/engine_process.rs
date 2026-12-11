@@ -645,7 +645,7 @@ impl Line {
             .map_err(|e| format!("The request could not reach Locust's engine: {e}"))?;
         let mut line = String::new();
         if request["op"] == "handoff" {
-            let _ = self.stream.set_read_timeout(Some(Duration::from_secs(75)));
+            let _ = self.stream.set_read_timeout(Some(native::live_handoff::IPC_WAIT));
         }
         self.reader.read_line(&mut line).map_err(|e| format!("Locust's engine did not answer: {e}"))?;
         self.used = std::time::Instant::now();

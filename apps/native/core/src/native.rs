@@ -2005,10 +2005,10 @@ fn earlier_turns(metadata: &Value) -> Vec<crate::carry_on::EarlierTurn> {
 /// `write`: a send writes a long task's file; a preview only names where it would go (`longTaskFilePath`).
 fn route_switch(store: &Store, tip: &str, reply: &str, left_out_by_you: &[String], write: bool) -> Result<RouteSwitch, String> {
     let prior = turn_records(tip).ok_or("That conversation cannot be continued: its earlier mission is not in the ledger.")?;
-    route_switch_from(store, tip, prior, Some(reply), left_out_by_you, write)
+    route_switch_from(store, tip, prior, Some(reply), left_out_by_you, None, write)
 }
 
-fn route_switch_from(store: &Store, tip: &str, prior: TurnRecords, reply: Option<&str>, left_out_by_you: &[String], write: bool) -> Result<RouteSwitch, String> {
+fn route_switch_from(store: &Store, tip: &str, prior: TurnRecords, reply: Option<&str>, left_out_by_you: &[String], source_folder: Option<&Path>, write: bool) -> Result<RouteSwitch, String> {
     let epoch = prior.checkpoints as u64 + 1;
     let checkpoint = crate::carry_on::reconcile(&prior.metadata, &prior.events, prior.incomplete, "route-switch", epoch, &crate::ledger_write::now());
     if checkpoint["resumeSafety"] == "unsafe" {
@@ -2021,8 +2021,8 @@ fn route_switch_from(store: &Store, tip: &str, prior: TurnRecords, reply: Option
     let original = prior.metadata["prompt"].as_str().unwrap_or_default();
     // A long task goes by file (long-task-file.ts, 0.513), into the project the conversation worked in.
     let task_file = if write {
-        crate::door_tools::conversation_folder(&prior.metadata["startedBy"])
-            .map(PathBuf::from)
+        source_folder.map(Path::to_path_buf)
+            .or_else(|| crate::door_tools::conversation_folder(&prior.metadata["startedBy"]).map(PathBuf::from))
             .or_else(|| workspace_folder(store.electron()))
             .and_then(|project| crate::carry_on::long_task_file(original, &project, tip))
     } else {
@@ -3271,7 +3271,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     let (mut continues, mut resume, continues_folder_mission) = if let Some(ticket) = handoff.as_deref_mut() {
         let prior = ticket.stop_and_read(&store)?;
         let tip = prior.metadata["missionId"].as_str().ok_or(live_handoff::NOT_ACTIVE)?.to_owned();
-        switched = Some(route_switch_from(&store, &tip, prior, None, &origin.left_out_by_you, true)?);
+        switched = Some(route_switch_from(&store, &tip, prior, None, &origin.left_out_by_you, origin.folder.as_deref(), true)?);
         (None, None, Some(tip))
     } else if let Some(side) = &side_req {
         let prepared = crate::side_question::prepare(&side.of, runtime_name, mode, &job.prompt)?;
