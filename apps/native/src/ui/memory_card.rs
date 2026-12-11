@@ -32,6 +32,8 @@ fn of_turn(line: &MemoryCardLine, mission: Option<&str>) -> bool {
     Some(line.mission_id.as_str()) == mission
 }
 
+/// The test-side spelling of the rule `view` applies in place (`lines.retain(|line| of_turn(line, mission))`).
+#[cfg(test)]
 pub(crate) fn memories_of_turn(lines: &[MemoryCardLine], mission: Option<&str>) -> Vec<MemoryCardLine> {
     lines.iter().filter(|line| of_turn(line, mission)).cloned().collect()
 }

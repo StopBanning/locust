@@ -67,7 +67,9 @@ impl ViewMemo {
 }
 
 impl ViewMemo {
-    /// The teammates file, read once per build; outside a build, read every time.
+    /// The teammates file, read once per build; outside a build, read every time. The window reads it through
+    /// [`team`] (shared, [`Self::team_shared`]); this owned-value form is the tests'.
+    #[cfg(test)]
     pub(crate) fn team(&self, read: impl FnOnce() -> Option<serde_json::Value>) -> Option<Rc<serde_json::Value>> {
         self.team_shared(|| read().map(Rc::new))
     }
