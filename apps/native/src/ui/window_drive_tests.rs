@@ -1849,6 +1849,42 @@ fn own_copy_is_turned_on_in_the_card_and_a_copy_is_removed_only_after_its_change
     assert!(String::from_utf8_lossy(&branches.stdout).contains("locust/codec"), "its branch stays");
 }
 
+/// A person's click has frames between its press and its release (the helper `click` has none). The selection chip
+/// must still quote after one: Mac CI 10 Dec (run 48668816524) left the draft empty once in the test below.
+#[test]
+fn ask_about_this_quotes_with_frames_between_the_press_and_the_release() {
+    let (_dirs, _store, mut rt) = window();
+    let _hook = native::hooks::install(_store.clone(), fake("m1-app-server.py", "success"));
+    type_and_send(&mut rt, "Synthetic prompt");
+    pump(&mut rt, "main reply", answered);
+    settle(&mut rt);
+    for _ in 0..3 {
+        let reply = rt.elements().into_iter()
+            .find(|e| e.text.as_deref() == Some("Hello world") && e.path.contains("/messages/"))
+            .expect("Hello world reply element in the thread");
+        let [rx, ry, rw, rh] = reply.rect;
+        let y = ry + rh / 2.0;
+        rt.pointer_down(rx + 2.0, y);
+        rt.pointer_move(rx + rw - 2.0, y);
+        rt.pointer_up(rx + rw - 2.0, y);
+        settle(&mut rt);
+        if rt.find("selection-ask").is_some() {
+            break;
+        }
+    }
+    let (x, y) = rt.find("selection-ask").expect("expected Ask about this chip");
+    let hit = rt.element_at(x, y).map(|e| e.path().to_owned());
+    assert!(hit.as_deref().is_some_and(|p| p.contains("selection-ask")), "the chip is what is under the pointer: {hit:?}");
+    rt.pointer_down(x, y);
+    for _ in 0..3 {
+        rt.frame(0.05);
+    }
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert!(rt.state.draft.text.starts_with("> Hello world"), "{:?}", rt.state.draft.text);
+    assert!(rt.find("selection-ask").is_none(), "the chip goes once used");
+}
+
 #[test]
 fn selecting_text_in_a_reply_asks_on_the_side_and_keeps_main_ledger_unchanged() {
     let (_dirs, store, mut rt) = window();
