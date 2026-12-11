@@ -522,6 +522,10 @@ pub(super) fn selection_ask_chip(s: &State, p: &Palette) -> Option<El> {
     let selected_text = ask.text.clone();
     Some(
         el().key("selection-ask")
+            // A button floating over a selection: pressing it must not clear the selection it quotes. Without this the
+            // press-down cleared the selection, the next frame dropped the chip (`selection_ask = None` in messages.rs
+            // `on_selection_change`) and the release found nothing to press: a person's click did nothing.
+            .keeps_text_selection()
             .pin(None, None, Some(22.0), Some(14.0))
             .px(12.0)
             .py(6.0)

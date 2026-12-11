@@ -429,8 +429,11 @@ fn in_the_window_a_home_with_room_grows_its_cover_and_stays_loose() {
     assert!(column < pane - 20.0, "the page's own height, not the pane's: {column} in {pane}");
     assert!(!fit.tight && fit.grow.unwrap() > 1.0, "{fit:?}");
     // And a crowded Home in a short window still tightens there, and scrolls in the window rather than past it.
+    // HomeCover.tsx:182-186: the floor is `min(COVER_MIN_GROW, smallest / footprint)`, so a column wider than the
+    // narrowest one has a floor under COVER_MIN_GROW (0.85 held only at the narrowest column).
     let short = in_window(crowded(), (1215.0, 700.0)).state.home.fit;
-    assert!(short.tight && short.grow == Some(COVER_MIN_GROW), "{short:?}");
+    let footprint = (locust_core::home_cover::COVER_HEIGHT + locust_core::home_cover::COVER_REACH) * locust_core::home_cover::cover_scale(short.card_width.expect("measured the card"));
+    assert!(short.tight && short.grow == Some(locust_core::home_cover::cover_floor(footprint)), "{short:?}");
 }
 
 // Colin, 2 Dec: the claim was missing from the Rust cover. At the 10.5px floor it is wider than any glass Home draws,

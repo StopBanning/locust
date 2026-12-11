@@ -61,6 +61,13 @@ pub(super) struct Panel {
     /// The cover's sleeping Hopper wakefulness (HomeCover.tsx `hopperWakes`).
     pub cover_sleeper: locust_core::home_cover::Wakefulness,
     cover_sleeper_box: Option<locust_core::home_cover::CoverBox>,
+    cover_face_boxes: [Option<locust_core::home_cover::CoverBox>; 3],
+    cover_pointer_at: Option<[f64; 2]>,
+    // Boxed: a rig is large, and Home's State is copied by value in tests.
+    cover_bots: std::cell::RefCell<[Option<Box<crate::look::cover_bots::CoverBotMotion>>; 3]>,
+    cover_bot_wake: Option<i64>,
+    cover_last_beats: std::cell::Cell<Option<(&'static str, &'static str)>>,
+    cover_was_playing: bool,
     cover_pleased_at: Option<f64>,
     cover_pane_origin: [f32; 2],
     cover_had_focus: bool,
@@ -810,7 +817,7 @@ fn cover_ready(s: &State) -> bool {
 
 /// The parts' clock runs only while the cover is on, in front, and not asked to hold still.
 fn cover_playing(s: &State) -> bool {
-    cover_ready(s) && s.window_focused && !s.reduced_motion.get()
+    cover_ready(s) && s.window_focused && !s.reduced_motion.get() && !crate::cover_watch::away(s, s.frame_clock)
 }
 
 #[cfg(test)]
@@ -857,10 +864,12 @@ fn cover_pointer(s: &mut State, pointer: Option<rune::PointerEvent>, tx: &mut Tx
     if lit {
         tx.wake_after(Duration::ZERO);
     }
-    let distance = pointer.zip(s.home.cover_sleeper_box).map(|(at, sleeper)| {
+    s.home.cover_pointer_at = pointer.map(|at| {
         let [x, y] = s.home.cover_pane_origin;
-        widths_from(sleeper, f64::from(x + at.x), f64::from(y + at.y))
+        [f64::from(x + at.x), f64::from(y + at.y)]
     });
+    let distance = s.home.cover_pointer_at.zip(s.home.cover_sleeper_box)
+        .map(|([x, y], sleeper)| widths_from(sleeper, x, y));
     let held = s.home.cover_sleeper;
     let next = hopper_wakes(held, distance, (now * 1_000.0) as u64);
     if next == held && !lit {
@@ -878,9 +887,16 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
     use locust_core::home_cover::{DOZE_AFTER_MS, LightingPlan, hopper_wakes};
 
     if !crate::pages::is(s, crate::pages::Page::Home) || crate::pages::is(s, crate::pages::Page::Boot) || crate::pages::is(s, crate::pages::Page::Board) || !cover_ready(s) {
+        s.home.cover_clock.set_playing(false, cover_now());
+        s.home.cover_pointer_at = None;
         return false;
     }
     let now = cover_now();
+    crate::cover_watch::observe(s, s.frame_clock, rune::last_input());
+    let playing = cover_playing(s);
+    let presence_changed = s.home.cover_was_playing != playing;
+    s.home.cover_was_playing = playing;
+    s.home.cover_clock.set_playing(playing, now);
     let now_ms = (now * 1_000.0) as u64;
     if s.window_focused {
         light_cover_first(s, now);
@@ -929,9 +945,39 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
         #[cfg(test)]
         COVER_FRAME_WAKES.with(|n| n.set(n.get() + 1));
     }
-    let changed = frame != s.home.cover_power_frame || previous != s.home.cover_sleeper || previous_pleased != s.home.cover_pleased_at;
+    let changed = presence_changed || frame != s.home.cover_power_frame || previous != s.home.cover_sleeper || previous_pleased != s.home.cover_pleased_at;
     s.home.cover_power_frame = frame;
     step_zzz(s, now, tx);
+    changed | step_cover_bots(s, now, tx)
+}
+
+/// Bot.tsx steps the rigs and paints at most 30 times a second while they are visible.
+/// A beat change rebuilds the view once to hand the new expression or hop to the same rig.
+fn step_cover_bots(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    use locust_core::bot_rig::{BOT_AVATAR_RISE, BOT_FRAMES_PER_SECOND, face_box, pointer_pull};
+    if !cover_playing(s) {
+        return false;
+    }
+    let elapsed = s.home.cover_clock.elapsed(now);
+    let (worker, thinker, _) = locust_core::cover_script::cover_beats(elapsed);
+    let changed = s.home.cover_last_beats.get() != Some((worker.name, thinker.name));
+    let Some(wake) = crate::working_shimmer::next_grid_wake(elapsed, BOT_FRAMES_PER_SECOND, &mut s.home.cover_bot_wake) else {
+        return changed;
+    };
+    tx.wake_after(wake);
+    let pane_top = f64::from(s.home.cover_pane_origin[1]);
+    let pane_bottom = s.home.fit.pane_height.map_or(f64::INFINITY, |height| pane_top + height);
+    for (motion, box_) in s.home.cover_bots.get_mut().iter_mut().zip(s.home.cover_face_boxes) {
+        if let (Some(motion), Some(box_)) = (motion, box_) {
+            let mut canvas = face_box(box_.width);
+            canvas.left += box_.x;
+            canvas.top += box_.y - BOT_AVATAR_RISE * box_.width;
+            if canvas.top + canvas.height >= pane_top && canvas.top <= pane_bottom {
+                let pull = s.home.cover_pointer_at.map(|[x, y]| pointer_pull(canvas, x, y));
+                motion.step(elapsed, pull);
+            }
+        }
+    }
     changed
 }
 
@@ -946,7 +992,7 @@ fn step_zzz(s: &mut State, now: f64, tx: &mut Tx) {
     }
     let elapsed = s.home.cover_clock.elapsed(now);
     let age = elapsed - *s.home.cover_zzz.since.get_or_insert(elapsed);
-    let k = home_cover_place(s).0.drawn;
+    let k = cover_placed(s).0.drawn;
     let reduced = s.reduced_motion.get();
     for i in 0..3 {
         let z = zzz_frame(i, age, reduced);
@@ -970,6 +1016,8 @@ pub(super) struct CoverDrawn {
     pub state: &'static str,
     pub beat: &'static str,
     pub eyes: Option<[String; 2]>,
+    pub screen: bool,
+    pub pose: locust_core::bot_rig::BotAvatarPose,
     pub tone: locust_core::bot_spec::Phosphor,
     pub floating: bool,
     pub zzz: bool,
@@ -994,12 +1042,6 @@ thread_local! {
 thread_local! {
     pub(super) static DRAWN_COVER: std::cell::RefCell<Vec<CoverDrawn>> = const { std::cell::RefCell::new(Vec::new()) };
 }
-
-/// lcBotFloat: up 6% of the bot's height and back, on a curve, over 3.8 s. Electron steps it in 11; this is smooth.
-const FLOAT_CURVE: &[[f32; 2]] = &[
-    [0.0, 0.0], [0.1, 0.095], [0.2, 0.345], [0.3, 0.655], [0.4, 0.905], [0.5, 1.0],
-    [0.6, 0.905], [0.7, 0.655], [0.8, 0.345], [0.9, 0.095], [1.0, 0.0],
-];
 
 /// The sleeper's z's (`.lc-cover__zzz`, shell.css:5183-5234 at 3f8b2e0b2): a box `right:-4%; top:6%`, 34% by 40% of
 /// the face, its three z's standing on its bottom-left corner at 12, 15 and 18 cover pixels in mono 700 cyan, each with
@@ -1027,33 +1069,13 @@ fn cover_zzz(s: &State, size: f32, k: f32) -> El {
     zzz
 }
 
-/// Electron's short-window fit is a top-centre scale with the matching layout height returned to the page
-/// (main shell.css:23992–23999). Apply the same transform to every part's box so its pointer target follows it.
-fn home_cover_place(s: &State) -> (locust_core::home_cover::CoverPlace, f64) {
-    let mut at = locust_core::home_cover::cover_place(s.home.fit.card_width.unwrap_or(0.0), s.home.fit.grow.unwrap_or(1.0));
-    let scale = if s.home.short_window.get() { 0.86 } else { 1.0 };
-    if scale != 1.0 {
-        let center = at.scale * locust_core::home_cover::COVER_WIDTH / 2.0;
-        for b in std::iter::once(&mut at.machine).chain(at.faces.iter_mut()) {
-            b.x = center + (b.x - center) * scale;
-            b.y *= scale;
-            b.width *= scale;
-            b.height *= scale;
-        }
-        at.drawn *= scale;
-        at.height *= scale;
-        at.reach *= scale;
-    }
-    (at, scale)
-}
-
 /// HomeCover.tsx, drawn to the column: the boot screen's bezel and glass, the lockup and the claim on the glass under
 /// its scanlines, and the three standing on its top edge, each playing its part. Everything is placed on the cover's
 /// own grid and drawn at the card's width's scale, grown into the room Home measured (`home_cover::cover_place`).
 fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> El {
     use locust_core::cover_script::{self as script, CoverBeat};
     use locust_core::home_cover::{claim_size, CoverPart, COVER_CAST};
-    let (at, cover_fit) = home_cover_place(s);
+    let (at, fit) = cover_placed(s);
     let k = at.drawn as f32;
     let ready = cover_ready(s);
     let playing = cover_playing(s);
@@ -1068,6 +1090,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         .filter(|_| ready)
         .and_then(|(kind, frame)| crate::look::lockup::lockup_frame(kind, f64::from(frame) / 30.0));
     let (worker, thinker, _) = script::cover_beats(elapsed);
+    s.home.cover_last_beats.set(Some((worker.name, thinker.name)));
     let beat_of = |part: CoverPart| -> CoverBeat {
         match part {
             CoverPart::Worker if still => script::STILL_WORKER,
@@ -1091,8 +1114,8 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
     // only when even the tightest spacing would not (`home_cover::claim_tracking`). Measured as it will be set, with the
     // window's own fonts, so it never runs into the bezel as Electron's stale measure lets it.
     let glass_w = m.width as f32 - 2.0 * 9.0 * k - 2.0;
-    // The stylesheet scales the whole painted cover, including the claim's own type floor.
-    let claim_px = (claim_size(at.drawn / cover_fit) * cover_fit) as f32;
+    // The 10.5 floor is the stylesheet's, and the scale takes it down with the rest.
+    let claim_px = (claim_size(at.drawn / fit) * fit) as f32;
     let shout = line.to_uppercase();
     let claim_at = |em: f64| rune::TextStyle::new(claim_px, 400.0).mono().tracking(em as f32 * claim_px);
     let room = f64::from(glass_w) - 2.0 * locust_core::home_cover::CLAIM_INSET * at.drawn;
@@ -1232,89 +1255,104 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         .child(machine);
     #[cfg(test)]
     DRAWN_COVER.with(|d| d.borrow_mut().clear());
-    for (mate, place) in COVER_CAST.iter().zip(at.faces) {
+    for (index, (mate, place)) in COVER_CAST.iter().zip(at.faces).enumerate() {
         let beat = beat_of(mate.part);
         let size = place.width as f32;
         let sleeper = mate.part == CoverPart::Sleeper;
         let state = if ready && !(sleeper && s.home.cover_sleeper.awake) { mate.state } else { "default" };
         let pose_state = locust_core::bot_rig::BotAvatarState::from_str(state);
-        let eyes = beat.eyes.map(|e| [e[0].to_owned(), e[1].to_owned()]).unwrap_or_else(|| locust_core::bot_rig::SCREEN_RESTING_EYES.map(str::to_owned));
-        let snap = crate::look::bot_stage::BotSnapshot {
-            pose: locust_core::bot_rig::rest_pose(pose_state),
-            eyes: Some(eyes.clone()),
-            tone: beat.phosphor,
-            flash: None,
-            flash_progress: 1.0,
-            power_on: None,
-            shut: 0.0,
-            lag_x: 0.0,
-            lag_y: 0.0,
-            // Not drawn: the hop. The rig's lift would hold for the whole beat, which reads as a float, not a hop.
-            hop: false,
-            blinking: false,
-            screen: true,
-            plush: s.settings_panel.settings.plush,
-            s_seconds: 0.0,
-            hovered: false,
-        };
-        let face = locust_core::bot_spec::preset_of(mate.bot).map_or(locust_core::bot_spec::BotFace::Eyes, |p| p.face);
-        // No presence dot and no waiting ring on a character (0.610): who is really working is said on the glass.
-        let spec = crate::look::bots::BotDrawSpec {
-            shape: mate.bot,
-            face,
-            hue: mate.hue.unwrap_or(""),
-            size,
-            light_theme: !l.k.dark,
-            presence: None,
-            ring: false,
-            snap: &snap,
-        };
-        // The face over its lit body, as everywhere else a bot is drawn (Bot.tsx: "one material from the sidebar to
-        // the cover"): bot-avatars' plastic, or its fabric under Plush, not the vector body's outline and tufts.
-        let body = crate::look::bots::bot_body::posed_bot_body(&spec, crate::look::bots::bot_body::BODY_SCALE);
+        let outline = locust_core::bot_spec::outline_of(mate.bot);
+        // HomeCover asks for screens. Bot.tsx gives that choice to Terminal faces, except on a built-in screen.
+        let screen = outline.screen || s.settings_panel.settings.terminal_faces;
+        let eyes = screen.then(|| beat.eyes.unwrap_or(locust_core::bot_rig::SCREEN_RESTING_EYES).map(str::to_owned));
+        let seed = 0.2 + index as f64 * 0.3;
+        let mut motions = s.home.cover_bots.borrow_mut();
+        let held = &mut motions[index];
+        if !held.as_ref().is_some_and(|motion| motion.matches(screen, s.settings_panel.settings.plush, still, size)) {
+            let snap = crate::look::bot_stage::BotSnapshot {
+                pose: locust_core::bot_rig::BotAvatarSim::new(seed, pose_state).pose,
+                eyes: eyes.clone(),
+                tone: beat.phosphor,
+                flash: None,
+                flash_progress: 1.0,
+                power_on: None,
+                shut: 0.0,
+                lag_x: 0.0,
+                lag_y: 0.0,
+                hop: false,
+                blinking: false,
+                screen,
+                plush: s.settings_panel.settings.plush,
+                s_seconds: 0.0,
+                hovered: false,
+            };
+            let mut next = crate::look::cover_bots::CoverBotMotion::new(seed, outline.turn, pose_state, snap, elapsed, still, size);
+            if let Some(old) = held.take() {
+                next.adopt(*old);
+            }
+            *held = Some(Box::new(next));
+        }
+        let motion = held.as_mut().expect("the cover bot has a rig");
+        motion.ask(pose_state, beat, locust_core::bot_rig::ShownFace { pair: eyes.clone(), tone: beat.phosphor, key: None }, playing, elapsed);
+        let face = if screen { locust_core::bot_spec::BotFace::Eyes } else { outline.face };
+        let (body, live, rect, _shape) = motion.paint(crate::look::bot_stage::FaceDrawing::Bot {
+            shape: mate.bot.to_owned(), face, hue: mate.hue.unwrap_or("").to_owned(), size, light_theme: !l.k.dark,
+            presence: None, ring: false,
+        });
         #[cfg(test)]
-        COVER_LIT_BODIES.with(|d| d.borrow_mut().push((mate.key, snap.plush)));
-        let shape = crate::look::bots::draw_bot_face_shape(&spec);
+        COVER_LIT_BODIES.with(|d| d.borrow_mut().push((mate.key, motion.snapshot().plush)));
         #[cfg(test)]
-        COVER_FACE_SHAPES.with(|d| d.borrow_mut().push((mate.key, shape == crate::look::bots::draw_bot_face_shape(&spec))));
+        COVER_FACE_SHAPES.with(|d| d.borrow_mut().push((mate.key, _shape == crate::look::bots::draw_bot_face_shape(&crate::look::bots::BotDrawSpec {
+            shape: mate.bot, face, hue: mate.hue.unwrap_or(""), size, light_theme: !l.k.dark, presence: None, ring: false,
+            snap: motion.snapshot(),
+        }))));
         let beat_name = if ready { beat.name } else { "still" };
         let floating = ready && mate.floats;
-        let mut bot = crate::look::bots::bot_body::lit_bot(&body, rune::canvas(shape).size(size, size), size)
-            .key(format!("home-cover-bot-{}-{beat_name}", mate.key))
+        // React keeps the floating canvas keyed "bot" through its part. Keep the same node and CSS phase.
+        let bot_key = if floating { script::STILL_THINKER.name } else { beat_name };
+        let mut bot = crate::look::bots::bot_body::lit_bot_rolled(&body, &rect, rune::canvas_live(&live).size(size, size), size)
+            .key(format!("home-cover-bot-{}-{bot_key}", mate.key))
+            .transition(rune::Transition::none()) // The float may already be paused.
+            .instant_changes()
             .a11y_hidden();
-        if floating {
-            // `.lc-bot.is-floating.is-resting` (shell.css:5505 at 3f8b2e0b2): a resting cover holds the float where it is.
-            // A slide's offsets are fractions of the node's own size (rune-motion looping.rs): -0.06 is lcBotFloat's -6%.
-            bot = bot.looping(rune::LoopSpec::slide(crate::look::motion::HOME_COVER_BOT_FLOAT_SECONDS, [0.0, 0.0], [0.0, -0.06]).easing(rune::Easing::Piecewise(FLOAT_CURVE)))
+        if floating && !s.reduced_motion.get() {
+            bot = bot.looping(crate::look::cover_bots::ghost_float())
                 .time_scale(if resting { 0.0 } else { 1.0 });
         }
         let asleep = ready && sleeper && !s.home.cover_sleeper.awake;
         let mut slot = col().absolute(place.x as f32, place.y as f32).w(size).h(size).key(format!("home-cover-face-{}", mate.key)).child(bot);
-        if sleeper {
-            slot = slot.on_layout_tx(|s: &mut State, rect, tx| {
-                let [x, y, width, height] = rect.map(f64::from);
-                let box_ = locust_core::home_cover::CoverBox { x, y, width, height };
+        slot = slot.on_layout_tx(move |s: &mut State, rect, tx| {
+            let [x, y, width, height] = rect.map(f64::from);
+            let box_ = locust_core::home_cover::CoverBox { x, y, width, height };
+            s.home.cover_face_boxes[index] = Some(box_);
+            if sleeper {
                 s.home.cover_sleeper_box = Some(box_);
-                tx.live_only();
-            });
-            // HomeCover.tsx:533 attaches the press only to the awake sleeper. Recheck at dispatch too.
-            if ready && s.home.cover_sleeper.awake {
-                slot = slot.on_press_tx(|s: &mut State, tx: &mut Tx| {
-                    if !crate::pages::is(s, crate::pages::Page::Home) || !cover_ready(s) || !s.home.cover_sleeper.awake {
-                        tx.live_only();
-                        return;
-                    }
+            }
+            tx.live_only();
+        });
+        if ready && (!sleeper || s.home.cover_sleeper.awake) {
+            slot = slot.on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                if !crate::pages::is(s, crate::pages::Page::Home)
+                    || !cover_ready(s) || (sleeper && !s.home.cover_sleeper.awake)
+                {
+                    tx.live_only();
+                    return;
+                }
+                if let Some(motion) = s.home.cover_bots.get_mut()[index].as_mut() {
+                    motion.poke();
+                }
+                if sleeper {
                     s.home.cover_pleased_at = Some(cover_now());
                     tx.wake_after(Duration::from_secs_f64(locust_core::cover_script::PLEASED.seconds));
-                });
-            }
+                }
+            });
         }
         if asleep {
             slot = slot.child(cover_zzz(s, size, k));
         }
         #[cfg(test)]
         DRAWN_COVER.with(|d| d.borrow_mut().push(CoverDrawn {
-            key: mate.key, bot: mate.bot, hue: mate.hue, state: if ready { state } else { "still" }, beat: beat_name, eyes: Some(eyes), tone: beat.phosphor, floating, zzz: asleep,
+            key: mate.key, bot: mate.bot, hue: mate.hue, state: if ready { state } else { "still" }, beat: beat_name, eyes, screen, pose: motion.snapshot().pose, tone: beat.phosphor, floating, zzz: asleep,
         }));
         card = card.child(slot);
     }
@@ -1729,6 +1767,65 @@ fn home_folder_strip(s: &State, l: &crate::look::controls::Look) -> Option<El> {
             })))
 }
 
+/// `@media (max-height: 860px)` (shell.css:23992): the window is this tall or less. False before it is measured.
+fn window_short() -> bool {
+    rune::memo::layout_with("app-window", |r| r[3] <= SHORT_WINDOW_HEIGHT).unwrap_or(false)
+}
+
+/// A team card's minimum height, vertical padding and left padding (shell.css:7339, the tight rule at 23856 and the
+/// short window's at 24007): the tight rule is the more specific, so it keeps its height and padding; the short
+/// window's rule still gives the left padding its 12.
+fn card_box(short: bool, tight: bool) -> (f32, f32, f32) {
+    let left = if short { 12.0 } else { 14.0 };
+    match (tight, short) {
+        (true, _) => (66.0, 8.0, left),
+        (false, true) => (0.0, 6.0, left),
+        (false, false) => (76.0, 12.0, left),
+    }
+}
+
+/// A card's lines in a short window sit on `line-height: 1.2` (shell.css:24010), as the card's own text inherits.
+fn card_line(style: rune::TextStyle) -> rune::TextStyle {
+    if window_short() { style.lh(style.size * 1.2) } else { style }
+}
+
+/// The media rule's height and the factor its `--lc-cover-fit` draws the cover at (shell.css:23992-23999).
+const SHORT_WINDOW_HEIGHT: f32 = 860.0;
+const COVER_FIT: f64 = 0.86;
+
+/// The cover as this window draws it: HomeCover's own placement, then drawn `COVER_FIT` of its size in a short window.
+/// Electron scales the card about its top centre and hands back what the scale no longer paints
+/// (`margin-top: 48px * k * fit`, `margin-bottom: 254px * k * (fit - 1)`), which is the same card at `k * fit`.
+fn cover_placed(s: &State) -> (locust_core::home_cover::CoverPlace, f64) {
+    use locust_core::home_cover::{COVER_CAST, COVER_FACE, COVER_HEIGHT, COVER_MACHINE, COVER_REACH, COVER_WIDTH, CoverBox, cover_place};
+    let at = cover_place(s.home.fit.card_width.unwrap_or(0.0), s.home.fit.grow.unwrap_or(1.0));
+    if !window_short() {
+        return (at, 1.0);
+    }
+    let drawn = at.drawn * COVER_FIT;
+    let origin_x = ((at.scale - drawn) * COVER_WIDTH / 2.0).round();
+    let place = |v: f64| (v * drawn).round();
+    let face = |bot: &locust_core::home_cover::CoverBot| CoverBox { x: origin_x + place(bot.x), y: place(bot.y), width: place(COVER_FACE), height: place(COVER_FACE) };
+    let fitted = locust_core::home_cover::CoverPlace {
+        drawn,
+        origin_x,
+        machine: CoverBox { x: origin_x + place(COVER_MACHINE.x), y: place(COVER_MACHINE.y), width: place(COVER_MACHINE.width), height: place(COVER_MACHINE.height) },
+        faces: [face(&COVER_CAST[0]), face(&COVER_CAST[1]), face(&COVER_CAST[2])],
+        height: COVER_HEIGHT * drawn,
+        reach: COVER_REACH * drawn,
+        ..at
+    };
+    (fitted, COVER_FIT)
+}
+
+/// `--lc-thread-max-width: clamp(760px, 68vw, 840px)`: the floor, for a window not measured yet.
+const HOME_COLUMN_FLOOR: f32 = 760.0;
+
+/// Home's column at this window width (tokens.css:679).
+fn home_column_width(window: f32) -> f32 {
+    (window * 0.68).clamp(HOME_COLUMN_FLOOR, 840.0)
+}
+
 /// FirstLaunch.tsx:972–977 and shell.css:20725–20749,5776–5781.
 fn home_roster_notice(l: &crate::look::controls::Look) -> El {
     row().w_full().justify_center().child(col().key("home-roster-notice").role("status")
@@ -1830,13 +1927,6 @@ fn home_team_card(
     faces: &HashMap<String, locust_core::face_status::StatusView>,
 ) -> El {
     // main shell.css:7339–7351,23856–23860,24001–24011, in cascade order.
-    let short_window = s.home.short_window.get();
-    let (min_height, pad_y, pad_left) = if short_window { (0.0, 6.0, 12.0) }
-        else if s.home.fit.tight { (66.0, 8.0, 14.0) }
-        else { (76.0, 12.0, 14.0) };
-    let card_line = |style: rune::TextStyle| {
-        if short_window { style.lh(style.size * 1.2) } else { style }
-    };
     let runtime = mate.runtime.as_deref().unwrap_or("codex");
     let oc_models = s
         .models
@@ -1937,15 +2027,17 @@ fn home_team_card(
     };
     let id = mate.id.clone();
     let message = mate.id.clone();
+    let (min_h, pad_y, pad_l) = card_box(window_short(), s.home.fit.tight);
     let mut card = row()
         .gap(12.0)
         .center_y()
         // `minmax(0, 1fr)`: a card's own content never widens its column.
         .min_w(0.0)
-        .min_h(min_height)
-        .py(pad_y)
+        .min_h(min_h)
+        .pt(pad_y)
+        .pb(pad_y)
         .pr(10.0)
-        .pl(pad_left)
+        .pl(pad_l)
         .radius(l.t.px("radius-card"))
         .fill(ground)
         .border(1.0, edge)
@@ -2225,7 +2317,7 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
     // given. The column's height kept beside it is the sections and the padding: the page as tall as it is drawn.
     let count = body.count;
     let tight_now = s.home.fit.tight;
-    let (place, _) = home_cover_place(s);
+    let (place, _) = cover_placed(s);
     let footprint = place.height + place.reach;
     let sections_el = body.el.key("home-sections").on_layout_tx(move |s: &mut State, [_, _, _, h], tx| {
         let h = f64::from(h);
@@ -2238,7 +2330,9 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         s.home.fit.column = measured;
         s.home.fit.decide();
     });
-    let column = col().w_full().max_w(760.0).pt(pad as f32).pb(pad as f32).child(sections_el);
+    // `.lc-empty__inner { max-width: var(--lc-thread-max-width) }`: the window's, not the pane's, 68% (tokens.css:679).
+    let width = rune::memo::layout_with("app-body", |r| home_column_width(r[2])).unwrap_or(HOME_COLUMN_FLOOR);
+    let column = col().w_full().max_w(width).key("home-column").pt(pad as f32).pb(pad as f32).child(sections_el);
     // A centred column, as Home's `max-width` holds it in Electron. It fills the window's column and scrolls inside
     // it: without `grow` and `min_h(0)` the pane grew to its content, nothing scrolled, and what fell below the
     // window could not be pressed (Scout's Send, when the accounts came above the team).
@@ -2248,7 +2342,11 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         .min_h(0.0)
         .px(28.0)
         .items_center()
+        // `.lc-empty__inner { margin-top: auto; margin-bottom: auto }` (shell.css:5003): centred when there is room,
+        // and when there is none the spacers are nothing and the page scrolls from its top.
+        .child(col().key("home-room-above").grow(1.0).min_h(0.0))
         .child(column)
+        .child(col().key("home-room-below").grow(1.0).min_h(0.0))
         .scroll(ScrollSpec { stick_bottom: false })
         .key("home-pane")
         .on_pointer_move_local(|s: &mut State, at, tx| cover_pointer(s, Some(at), tx))
@@ -3851,3 +3949,15 @@ mod home_team_templates_job111_tests;
 #[cfg(test)]
 #[path = "home_first_hour_tests.rs"]
 mod home_first_hour_tests;
+
+#[cfg(test)]
+#[path = "home_look_cast_tests.rs"]
+mod home_look_cast_tests;
+
+#[cfg(test)]
+#[path = "home_cover_motion_window_tests.rs"]
+mod home_cover_motion_window_tests;
+
+#[cfg(test)]
+#[path = "home_cover_size_tests.rs"]
+mod home_cover_size_tests;

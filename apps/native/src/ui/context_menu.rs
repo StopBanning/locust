@@ -150,7 +150,7 @@ pub(super) fn conversation_menu(s: &State, mission_id: &str, title: &str, at: (f
 
 /// The same menu opened at `now` on the person's own clock: its snooze times are counted from then.
 pub(super) fn conversation_menu_at(s: &State, mission_id: &str, title: &str, at: (f32, f32), now: chrono::DateTime<chrono::Local>) -> MenuState {
-    let missions = sidebar::recent_as_missions(s);
+    let missions = sidebar::recent_missions(s);
     let row = missions.iter().find(|m| m.mission_id == mission_id);
     let keys = row.map(conversation_list::conversation_keys).unwrap_or_else(|| vec![mission_id.to_owned()]);
     let pinned = s.org.pins.iter().any(|k| keys.contains(k));

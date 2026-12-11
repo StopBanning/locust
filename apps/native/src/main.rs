@@ -251,6 +251,8 @@ mod jump_to_bottom;
 mod time_marker;
 #[path = "ui/conversation_list.rs"]
 mod conversation_list;
+#[path = "ui/view_memo.rs"]
+mod view_memo;
 #[path = "ui/conversation_search.rs"]
 mod conversation_search;
 #[path = "ui/settled.rs"]
@@ -3257,11 +3259,34 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     // A working row's band moves while the window shows and motion is wanted; it stands still otherwise.
     // The live word's sweep too (`.lc-sweep`), on the same clock and under the same rule. One wake a step, and a
     // rebuild only when the step moved: a poll between two steps draws nothing new for them (speed-3 row 1).
-    if turn_motion_drawn(s, tx) && (sidebar::shimmering(s) || messages::live_sweeping(s)) {
+    if turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || messages::live_sweeping(s)) {
         if let Some(wake) = working_shimmer::next_step_wake(now, &mut s.band_wake) {
             tx.wake_after(wake);
         }
-        changed |= s.frame_clock != stood;
+        // The band and the sweep move where they stand, repainted with no rebuild of the window.
+        if s.frame_clock != stood {
+            s.peaks.stand(s.frame_clock);
+        }
+    }
+    // Words that read the clock in whole minutes ("3m ago", "resets in 2h", a put-away row coming back) rode on the
+    // band's rebuilds while anything worked. They keep that, once a minute, only while a band or sweep is drawn: a
+    // window at rest still asks for no wakes, and its labels were never live at rest.
+    if turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || messages::live_sweeping(s)) {
+        let wall = label_wall_seconds(now);
+        let minute = (wall.floor() as i64).div_euclid(60);
+        changed |= s.ages_minute.replace(minute).is_some_and(|was| was != minute);
+        if let Some(wake) = working_shimmer::next_grid_wake(wall, 1.0 / 60.0, &mut s.minute_wake) {
+            tx.wake_after(wake + MINUTE_LATE);
+        }
+    }
+    // The live line's clock ("· 12s") shows whole seconds: the window rebuilds when the second it shows turns, once a
+    // second, and asks one wake for the next. It rode on the band's rebuilds until those stopped.
+    if tx.shown() && let Some((shown, next)) = messages::live_clock_second(s) {
+        changed |= s.live_clock_shown.replace(shown).is_some_and(|was| was != shown);
+        if s.live_clock_wake != Some(shown + 1) {
+            s.live_clock_wake = Some(shown + 1);
+            tx.wake_after(next);
+        }
     }
     phone_section::mirror_desk(s);
     changed
@@ -3478,6 +3503,10 @@ fn page_shown(s: &State) -> pages::Page {
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     startup_mark!("first_view");
+    // What this build derives more than once is derived once (view_memo.rs); emptied when the build returns.
+    let _memo = s.view_memo.open();
+    // The sidebar says so as it draws a shimmering title (`ViewMemo::drew_shimmer`); none drawn, none shimmers.
+    s.view_memo.set_shimmer(false);
     // Electron's main.tsx:25 installs the pointer/keyboard modality before any component handles a key.
     cx.focus_on_activation_keys();
     #[cfg(test)]

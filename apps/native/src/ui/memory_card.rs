@@ -28,8 +28,14 @@ pub(crate) fn turns_of_conversation(shown: Option<&str>, rows: &[crate::conversa
         .map(crate::conversation_list::conversation_keys).unwrap_or_else(|| vec![shown.to_owned()]).into_iter().collect()
 }
 
+fn of_turn(line: &MemoryCardLine, mission: Option<&str>) -> bool {
+    Some(line.mission_id.as_str()) == mission
+}
+
+/// The test-side spelling of the rule `view` applies in place (`lines.retain(|line| of_turn(line, mission))`).
+#[cfg(test)]
 pub(crate) fn memories_of_turn(lines: &[MemoryCardLine], mission: Option<&str>) -> Vec<MemoryCardLine> {
-    lines.iter().filter(|line| Some(line.mission_id.as_str()) == mission).cloned().collect()
+    lines.iter().filter(|line| of_turn(line, mission)).cloned().collect()
 }
 
 /// MemoryCard.tsx (main 3f8b2e0b2): the card hangs from a 2px rule (`.lc-memorycard`, shell.css:3920-3923); its summary
@@ -37,10 +43,13 @@ pub(crate) fn memories_of_turn(lines: &[MemoryCardLine], mission: Option<&str>) 
 /// the lines sit 38 in (`.lc-memorycard__list`, 3925-3937), a waiting one muted with the rail's mono meta after it.
 pub(crate) fn view(s: &crate::State, mission: Option<&str>, p: &crate::Palette) -> Option<rune::El> {
     use crate::*;
-    let rows = sidebar::recent_as_missions(s);
+    let rows = sidebar::recent_missions(s);
     let turns = turns_of_conversation(mission, &rows);
-    let memories = s.people_panel.memories["memories"].as_array().cloned().unwrap_or_default();
-    let lines = memories_of_turn(&memories_of_conversation(&memories, &turns), mission);
+    // Borrowed: this runs on every build of the window, and the whole memory list is cloned by none of it. Only the lines
+    // this conversation owns are copied out, and those are cut to this turn in place.
+    let memories: &[Value] = s.people_panel.memories["memories"].as_array().map_or(&[] as &[Value], Vec::as_slice);
+    let mut lines = memories_of_conversation(memories, &turns);
+    lines.retain(|line| of_turn(line, mission));
     if lines.is_empty() { return None; }
     let mission = mission?;
     let key = format!("turn-memory-{mission}");

@@ -37,12 +37,12 @@ pub fn shell_command_text(command: &str) -> String {
 pub fn without_shell_wrapper(command: &str) -> String {
     let trimmed = command.trim();
     let wrapper = crate::static_regex!(
-        r"^(?:cmd(?:\.exe)?\s+/[cCkK]|powershell(?:\.exe)?(?:\s+-\w+)*\s+-[cC]ommand|pwsh(?:\s+-\w+)*\s+-[cC]ommand|(?:/bin/)?(?:ba|z)?sh\s+-[lic]*c)\s+",
+        r"^(?:cmd(?:\.exe)?\s+/[cCkK]|powershell(?:\.exe)?(?:\s+-\w+)*\s+-[cC]ommand|pwsh(?:\s+-\w+)*\s+-[cC]ommand|(?P<posix>(?:/bin/)?(?:ba|z)?sh\s+-[lic]*c))\s+",
     );
-    let Some(found) = wrapper.find(trimmed) else {
+    let Some(wrapper) = wrapper.captures(trimmed) else {
         return trimmed.to_owned();
     };
-    let rest = trimmed[found.end()..].trim();
+    let rest = trimmed[wrapper.get(0).unwrap().end()..].trim();
     if rest.is_empty() {
         return trimmed.to_owned();
     }
@@ -52,6 +52,14 @@ pub fn without_shell_wrapper(command: &str) -> String {
             // Only when the quotes wrap the whole thing: an inner quote is punctuation inside a larger line.
             if !inner.contains(quote) {
                 return inner.trim().to_owned();
+            }
+            // A POSIX shell can splice a double-quoted apostrophe into a single-quoted argument.
+            // Decode it only when every inner apostrophe is part of that splice.
+            const APOSTROPHE: &str = "'\"'\"'";
+            if quote == '\'' && wrapper.name("posix").is_some()
+                && inner.split(APOSTROPHE).all(|part| !part.contains('\''))
+            {
+                return inner.replace(APOSTROPHE, "'").trim().to_owned();
             }
         }
     }
