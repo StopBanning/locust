@@ -113,3 +113,39 @@ fn a_teammate_bot_defaults_to_subtle_on_the_actual_team_card() {
         assert_eq!(DRAWN_MOTION.with(|d| d.borrow().get("atlas").copied()), Some(BotMotionLevel::Subtle));
     }
 }
+
+// Electron only-the-face-you-talk-to-hops.test.tsx:55–64; TeammateBot.tsx:432–446.
+// case: is what a teammate bot is unless it is told otherwise
+#[test]
+fn the_default_teammate_bot_bounces_while_working_or_thinking_not_waiting() {
+    use rune::{Cx, Env, Runtime};
+    fn view(s: &crate::State, _: &mut Cx<crate::State>) -> El {
+        let (hue, size, activity, presence, a11y_label) = CASE.with(std::cell::Cell::get);
+        let look = super::super::controls::Look::new(true);
+        let opts = BotFaceOpts { activity, presence, a11y_label, runtime: Some("codex"), ..Default::default() };
+        row().child(bot_face_with_look(s, "bounce", "tm_yurt", "Yurt", Some(&atlas(hue)), size, opts, &look))
+    }
+    fn bounds(rt: &Runtime<crate::State>, key: &str) -> [f32; 4] {
+        rt.presented(key).unwrap_or_else(|| panic!("missing {key}")).0
+    }
+    for (activity, bounces) in [(FaceActivity::Working, true), (FaceActivity::Thinking, true), (FaceActivity::Waiting, false)] {
+        // A badge-bearing size tests the actual outer wrapper, not only its canvas.
+        CASE.with(|case| case.set(("pearl", 44.0, activity, Some(PresenceDot::Working), Some("Yurt"))));
+        let mut rt = Runtime::new(crate::State::default(), view, (200.0, 200.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert_eq!(DRAWN_MOTION.with(|d| d.borrow().get("bounce").copied()), Some(BotMotionLevel::Subtle));
+        assert_eq!(rt.state.bot_stage.bounces("bounce"), bounces, "{activity:?} bounce decision");
+        let face = bounds(&rt, "bot-bounce");
+        let badge = bounds(&rt, "bot-mark-bounce-codex");
+        rt.frame(0.02); // Before the first step, there is no interpolation.
+        assert_eq!(bounds(&rt, "bot-bounce")[1], face[1], "steps(3) holds before the first jump");
+        rt.frame(0.34); // Within the 23% peak's first step.
+        let delta = bounds(&rt, "bot-bounce")[1] - face[1];
+        let want = if bounces { -0.07 * 44.0 } else { 0.0 };
+        assert!((delta - want).abs() < 0.55, "{activity:?}: face's seven-percent wrapper lift, got {delta}");
+        assert!((bounds(&rt, "bot-mark-bounce-codex")[1] - badge[1] - delta).abs() < 0.55,
+            "runtime badge rides with the whole face");
+        rt.frame(0.5);
+        assert_eq!(bounds(&rt, "bot-bounce")[1], face[1], "the longer rest is at the original position");
+    }
+}
