@@ -70,14 +70,15 @@ pub(super) fn empty_line(name: &str) -> String {
 
 /// The conversations behind one teammate's face: the rows whose turns that teammate took.
 fn owned_by(s: &State, teammate: &Teammate) -> Vec<SidebarMission> {
-    sidebar::recent_as_missions(s)
-        .into_iter()
+    sidebar::recent_missions(s)
+        .iter()
         .filter(|m| sidebar::comparison_row_visible(s, m))
         .filter(|m| {
             std::iter::once(&m.mission_id)
                 .chain(m.member_ids.iter())
                 .any(|id| s.recent.iter().any(|r| &r.id == id && r.teammate == teammate.name))
         })
+        .cloned()
         .collect()
 }
 
@@ -615,9 +616,9 @@ pub(super) fn needs_you_items(s: &State) -> Vec<locust_core::needs_you::NeedsYou
         .filter(|id| !id.is_empty());
     // Use the collapsed rows only while there could be a recorded decision, not on each animation frame.
     let missions = if active_q.is_some() || s.ledger_summaries.values().any(|turn| turn.waiting_question.is_some()) {
-        sidebar::recent_as_missions(s)
+        sidebar::recent_missions(s)
     } else {
-        Vec::new()
+        Default::default()
     };
     let mut conversations: Vec<ConversationInput<'_>> = missions.iter().filter_map(|mission| {
         let question = sidebar::recorded_waiting_question(s, mission)?;

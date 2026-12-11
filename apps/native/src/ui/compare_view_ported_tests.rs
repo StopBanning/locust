@@ -596,3 +596,17 @@ fn the_scorecard_has_weighted_votes_and_a_table_instead_of_a_filled_card() {
     assert!(all.iter().any(|e| e.text.as_deref() == Some("2 of 2") && e.text_color == met.text_color));
     assert!(!text_in(&rt, "compare-scorecard").iter().any(|word| word.contains("(2 of 3 judges said met)")));
 }
+
+// case: the copy check goes when its hold ends, and the poll that sees it go asks for the window to be built again
+#[test]
+fn the_copy_check_goes_when_its_hold_ends() {
+    let hold = crate::look::motion::COMPARE_COPY_RECEIPT_HOLD;
+    let mut s = State::default();
+    s.compare.copied = Some((CompareSlotId::A, std::time::Instant::now()));
+    assert!(!poll(&mut s), "within its hold the check stands and nothing asks for a rebuild");
+    assert!(s.compare.copied.is_some());
+    let ended = std::time::Instant::now().checked_sub(hold + std::time::Duration::from_millis(10)).unwrap();
+    s.compare.copied = Some((CompareSlotId::A, ended));
+    assert!(poll(&mut s), "the poll at the end of the hold rebuilds the window");
+    assert!(s.compare.copied.is_none(), "and the check is gone");
+}

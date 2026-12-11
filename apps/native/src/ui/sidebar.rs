@@ -215,11 +215,24 @@ fn awaiting_send_id(s: &State) -> Option<&str> {
 }
 
 pub(super) fn recent_as_missions(s: &State) -> Vec<SidebarMission> {
+    recent_missions(s).as_ref().clone()
+}
+
+/// The sidebar's conversations, built once per window build (view_memo.rs) and shared: read this where a borrow will do.
+pub(super) fn recent_missions(s: &State) -> std::rc::Rc<Vec<SidebarMission>> {
+    s.view_memo.recent(|| build_recent_missions(s))
+}
+
+fn build_recent_missions(s: &State) -> Vec<SidebarMission> {
+    recent_list_built();
     let judges = locust_core::compare::judge_mission_ids(&s.compare.compares);
     let reruns = locust_core::compare::rerun_mission_ids(&s.compare.compares);
     let mut rows = Vec::new();
     let by_id: HashMap<_, _> = s.recent.iter().map(|m| (m.id.as_str(), m)).collect();
     let mut groups: Vec<(String, Vec<&ConversationRow>)> = Vec::new();
+    // Each root's place in `groups`: a find over every group for every row was hashing and comparing strings by the
+    // thousand on every build (perf pass, 11 Dec).
+    let mut group_at: HashMap<&str, usize> = HashMap::new();
     let awaiting_send = awaiting_send_id(s);
     for item in &s.recent {
         // Electron's live row outranks the same history row (App.tsx:8360-8364). Until the
@@ -233,8 +246,9 @@ pub(super) fn recent_as_missions(s: &State) -> Vec<SidebarMission> {
             continue;
         }
         let mut root = item.id.as_str();
+        // The chain walked so far, oldest last; a parent already on it is a cycle, starting where it first stood.
+        // Chains are a few links long, so a scan of it beats a map made for every row.
         let mut path = vec![root];
-        let mut seen = HashMap::from([(root, 0)]);
         while let Some(parent) = s
             .ledger_summaries
             .get(root)
@@ -243,7 +257,7 @@ pub(super) fn recent_as_missions(s: &State) -> Vec<SidebarMission> {
             if !by_id.contains_key(parent) {
                 break;
             }
-            if let Some(cycle_start) = seen.insert(parent, path.len()) {
+            if let Some(cycle_start) = path.iter().position(|id| *id == parent) {
                 // Electron groups such a record by its stored rootId (status.ts:1528–1569).
                 // Native stores only parent links: use the oldest member of the cycle
                 // (stable ID for equal timestamps), never a branch leading to it.
@@ -257,9 +271,10 @@ pub(super) fn recent_as_missions(s: &State) -> Vec<SidebarMission> {
             root = parent;
             path.push(root);
         }
-        if let Some((_, members)) = groups.iter_mut().find(|(key, _)| key == root) {
-            members.push(item);
+        if let Some(&at) = group_at.get(root) {
+            groups[at].1.push(item);
         } else {
+            group_at.insert(root, groups.len());
             groups.push((root.to_owned(), vec![item]));
         }
     }
@@ -324,8 +339,13 @@ pub(super) fn recent_as_missions(s: &State) -> Vec<SidebarMission> {
             member_ids: m.member_ids.clone(),
         })
         .collect();
+    // The first row of each id, as the find it replaced took.
+    let mut row_of: HashMap<&str, &SidebarMission> = HashMap::new();
+    for r in &list {
+        row_of.entry(r.mission_id.as_str()).or_insert(r);
+    }
     let parents = locust_core::relay::nested_under(&nested_rows, |nr| {
-        let row = list.iter().find(|r| r.mission_id == nr.mission_id)?;
+        let row = *row_of.get(nr.mission_id.as_str())?;
         let root_id = row.root_id.as_deref().unwrap_or(&row.mission_id);
         let summary = s.ledger_summaries.get(root_id)?;
         if summary.started_by_kind.as_deref() != Some("relay") {
@@ -342,6 +362,7 @@ pub(super) fn recent_as_missions(s: &State) -> Vec<SidebarMission> {
             })
             .or_else(|| summary.relay.as_ref().and_then(|r| r.root_mission_id.clone()))
     });
+    drop(row_of);
     for m in &mut list {
         if let Some(parent) = parents.get(&m.mission_id) {
             m.nested_under = Some(parent.clone());
@@ -416,9 +437,9 @@ pub(super) fn sidebar_missions_now(s: &State) -> Vec<SidebarMission> {
         .or_else(|| s.ledger.as_ref().map(|p| p.snapshot.tip.clone()));
     let query = s.sidebar_query.text.clone();
     let searching = !query.trim().is_empty();
-    let missions = recent_as_missions(s);
+    let missions = recent_missions(s);
     let visible: Vec<SidebarMission> = missions
-        .into_iter()
+        .iter()
         .filter(|m| comparison_row_visible(s, m))
         .filter(|m| {
             let entry = held_for(m, &s.org.settled);
@@ -433,6 +454,7 @@ pub(super) fn sidebar_missions_now(s: &State) -> Vec<SidebarMission> {
                     .as_deref()
                     .is_some_and(|id| conversation_keys(m).iter().any(|k| k == id))
         })
+        .cloned()
         .collect();
     let visible: Vec<SidebarMission> =
         visible.into_iter().filter(|m| crate::conversation_list::conversation_source_matches(m, s.sidebar_source)).collect();
@@ -630,8 +652,11 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     }
     // A working row's title shimmers instead of wearing a dot (Sidebar.tsx `lc-conv__title is-working`).
     let working = item.phase == "running";
+    if working {
+        s.view_memo.drew_shimmer();
+    }
     let name = if working {
-        crate::working_shimmer::title(&item.title, l.c("text-primary"), s.reduced_motion.get(), s.frame_clock)
+        crate::working_shimmer::title(&item.title, l.c("text-primary"), s.reduced_motion.get(), s.frame_clock, &s.peaks)
     } else {
         // `.lc-conv { color: var(--lc-text-secondary) }` at rest; `:hover` and `.is-active` raise it to text-name.
         text(item.title.clone())
@@ -872,7 +897,7 @@ pub(super) fn app_origin_mark(s: &State, l: &crate::look::controls::Look, key: S
 
 /// Sidebar.tsx's Conversation source menu: offered once any conversation came from another app, or while it narrows.
 fn source_menu_shown(s: &State) -> bool {
-    s.sidebar_source != crate::conversation_list::ConversationSource::All || recent_as_missions(s).iter().any(|m| m.app_started)
+    s.sidebar_source != crate::conversation_list::ConversationSource::All || recent_missions(s).iter().any(|m| m.app_started)
 }
 
 fn source_select(s: &State) -> rune_kit::Select {
@@ -963,13 +988,13 @@ pub(super) fn source_menu_layer(s: &State, p: &Palette) -> Vec<El> {
 
 fn org_menu(s: &State, p: &Palette, mission_id: &str) -> El {
     let pinned = s.org.pins.iter().any(|k| {
-        let missions = recent_as_missions(s);
+        let missions = recent_missions(s);
         missions
             .iter()
             .any(|m| m.mission_id == mission_id && conversation_keys(m).iter().any(|id| id == k))
             || k == mission_id
     });
-    let settled = recent_as_missions(s)
+    let settled = recent_missions(s)
         .iter()
         .find(|m| m.mission_id == mission_id)
         .is_some_and(|m| held_for(m, &s.org.settled).is_some());
@@ -1045,9 +1070,10 @@ pub(super) fn apply_org_action(s: &mut State, mission_id: &str, action: &str) {
         s.org_menu_id = None;
         return;
     };
-    let row = recent_as_missions(s)
-        .into_iter()
-        .find(|m| conversation_keys(m).iter().any(|k| k == mission_id));
+    let row = recent_missions(s)
+        .iter()
+        .find(|m| conversation_keys(m).iter().any(|k| k == mission_id))
+        .cloned();
     let stable_id = row
         .as_ref()
         .and_then(|m| m.root_id.clone())
@@ -1268,6 +1294,11 @@ pub(super) fn room_working(room: &locust_core::room_store::PublicRoom, running: 
 }
 
 /// Whether a drawn row shimmers, so the window keeps moving the band (and stops asking for frames once none does).
+/// `shimmering` as the last build of the window answered it, for the poll; before any build, asked now.
+pub(super) fn shimmering_as_built(s: &State) -> bool {
+    s.view_memo.shimmer().unwrap_or_else(|| shimmering(s))
+}
+
 pub(super) fn shimmering(s: &State) -> bool {
     // The narrow rail draws no titles.
     if s.layout_compact.get() {
@@ -1573,7 +1604,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         );
     }
     let missions = sidebar_missions_now(s);
-    let all_rows: Vec<SidebarMission> = recent_as_missions(s).into_iter().filter(|m| comparison_row_visible(s, m)).collect();
+    let all_rows: Vec<SidebarMission> = recent_missions(s).iter().filter(|m| comparison_row_visible(s, m)).cloned().collect();
     let all_count = all_rows.len();
     let owned: Vec<(Option<String>, Option<String>)> = all_rows.iter().map(|m| (row_owner(s, m), m.last_at.clone())).collect();
     let (waiting, pinned, recent_rows) = needs_you_pinned_and_recent(&missions, &s.org.pins);
@@ -2052,7 +2083,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                                     })
                                 } else {
                                     {
-                                        let keys = recent_as_missions(s)
+                                        let keys = recent_missions(s)
                                             .iter()
                                             .find(|m| conversation_keys(m).contains(&id))
                                             .map(conversation_keys)
@@ -2960,6 +2991,19 @@ fn drawn_list_built() {
 
 #[cfg(not(test))]
 fn drawn_list_built() {}
+
+thread_local! {
+    /// How many times this thread built the sidebar's conversation list (`build_recent_missions`), for view_memo's tests.
+    pub(crate) static RECENT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn recent_list_built() {
+    RECENT_BUILDS.with(|n| n.set(n.get() + 1));
+}
+
+#[cfg(not(test))]
+fn recent_list_built() {}
 
 #[cfg(test)]
 #[path = "sidebar_deleted_org_tests.rs"]
