@@ -279,23 +279,16 @@ fn both_mounted_routine_surfaces_restore_the_held_attempt_without_a_notice() {
         if team { crate::people_panel::open(&mut s); } else { super::open(&mut s); }
         assert!(s.routines.notices.is_empty());
         let elements = draw(s);
-        let cards = elements.iter().enumerate().filter(|(_, e)| e.key.as_deref() == Some("routine-recovery-rt_one")).collect::<Vec<_>>();
+        let cards = elements.iter().filter(|e| e.key.as_deref() == Some("routine-recovery-rt_one")).collect::<Vec<_>>();
         assert!(!cards.is_empty(), "{surface}: persisted hold has its own card");
         assert_eq!(cards.len(), 1, "{surface}: the held attempt appears exactly once");
-        let (index, _) = cards[0];
-        let beneath = |e: &rune::ElementInfo, ancestor: usize| {
-            let mut parent = e.parent;
-            while let Some(i) = parent {
-                if i == ancestor { return true; }
-                parent = elements.get(i).and_then(|e| e.parent);
-            }
-            false
-        };
-        assert!(elements.iter().filter(|e| beneath(e, index)).any(|e| e.text.as_deref()
+        let card_prefix = format!("{}/", cards[0].path);
+        let beneath = |e: &&rune::ElementInfo| e.path.starts_with(&card_prefix);
+        assert!(elements.iter().filter(beneath).any(|e| e.text.as_deref()
             .is_some_and(|t| t.starts_with("Waiting for your review · Step 2 of 3 · Attempt started "))), "{surface}: saved step and start");
-        assert!(elements.iter().filter(|e| beneath(e, index)).any(|e| e.text.as_deref() == Some("The dispatch outcome is uncertain.")),
+        assert!(elements.iter().filter(beneath).any(|e| e.text.as_deref() == Some("The dispatch outcome is uncertain.")),
             "{surface}: the review says its saved reason");
-        assert!(elements.iter().filter(|e| beneath(e, index)).any(|e| e.role == "button"
+        assert!(elements.iter().filter(beneath).any(|e| e.role == "button"
             && e.label.as_deref() == Some("Open the saved conversation") && e.help.as_deref() == Some("mission_two")),
             "{surface}: the recovery link addresses the saved mission");
         let when = if team { "team-routine-when-rt_one" } else { "routine-when-rt_one" };
@@ -306,8 +299,8 @@ fn both_mounted_routine_surfaces_restore_the_held_attempt_without_a_notice() {
         assert_eq!(run.role, "button");
         assert!(run.opacity < 0.5, "{surface}: Run is disabled for the saved attempt");
         if team {
-            let (owner, _) = elements.iter().enumerate().find(|(_, e)| e.key.as_deref() == Some("team-card-codec")).unwrap();
-            assert!(beneath(&elements[index], owner), "Team: only the owning teammate gets the attempt");
+            let owner = elements.iter().find(|e| e.key.as_deref() == Some("team-card-codec")).unwrap();
+            assert!(cards[0].path.starts_with(&format!("{}/", owner.path)), "Team: only the owning teammate gets the attempt");
         }
     }
 }

@@ -1199,9 +1199,9 @@ pub(super) fn team_routines(s: &State, owner: &str, p: &Palette) -> Option<El> {
         if let Some(active) = replaying {
             let name = active["name"].as_str().unwrap_or("Routine");
             let execution = &active["execution"];
-            run = run.disabled(true).opacity(0.45).help(format!(
-                "{name} is running: Step {} of {}", execution["step"], execution["of"]
-            ));
+            let progress = crate::routines::step_label(execution["step"].as_u64().unwrap_or(1),
+                execution["of"].as_u64().unwrap_or(1));
+            run = run.disabled(true).opacity(0.45).help(format!("{name} is running: {progress}"));
         } else if run_refusal(s, r).is_none() {
             run = run.on_press(move |s: &mut State| {
                 let Some(current) = current_team_routine(s, &run_owner, &run_id) else { return };
