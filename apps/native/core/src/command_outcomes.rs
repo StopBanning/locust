@@ -48,7 +48,7 @@ fn count(n: usize) -> String {
 pub fn command_head(name: &str) -> String {
     let text = crate::shell_words::shell_command_text(name);
     let mut line = text.lines().next().unwrap_or("").trim();
-    let hop = crate::invariants::regex(
+    let hop = crate::static_regex!(
         r#"(?i)^(?:cd|pushd|chdir|set-location|sl)\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*"#,
     );
     while let Some(m) = hop.find(line) {

@@ -352,3 +352,42 @@ fn says_the_git_a_run_with_no_shell_ran_as_a_shells_git_reads() {
 fn says_a_tool_call_opencode_could_not_run_never_used_invalid() {
     assert_eq!(said_line(&["invalid"]), "Made a tool call that did not work");
 }
+
+// Speed-3 row 2 (the optimisation plan's step 2, item 2): every build of the window reads a thread's tool steps again, and a
+// regex made in that path was built again with it. The first build may make some (a `OnceLock` fills, a `static_regex!`
+// compiles); a second one over the same steps hands out none.
+#[test]
+fn a_second_build_of_ten_tool_steps_hands_out_no_regex() {
+    let workspace = Some("/w/proj");
+    let items: Vec<Item> =
+        (0..5).flat_map(|i| [shell(&format!("cd /w/proj && cargo test -p crate{i}")), edited(&format!("/w/proj/src/file{i}.rs"))]).collect();
+    let patch = "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1,2 +1,3 @@ fn x()\n-a\n+b\n+c\n";
+    let said = "5-hour window 67% used · resets 2026-09-06T02:10:00.000Z · 7-day window 53% left · from a run at 2026-09-06T01:00:00.000Z";
+    let now = chrono::Utc::now();
+    let build = || {
+        let line = steps_line(&items, true, workspace, false);
+        let rows = crate::activity_entries::entries(&items, workspace);
+        let keys: Vec<String> = items.iter().filter_map(|item| match item {
+            Item::Tool { name, .. } => Some(crate::activity_entries::path_key(&format!("/w/proj/src/{name}.rs"), workspace)),
+            _ => None,
+        }).collect();
+        (
+            line.text(),
+            rows.len(),
+            keys,
+            crate::activity_entries::file_tool_word("read_file"),
+            crate::changes::parse(patch).len(),
+            crate::usage_words::usage_windows_of(said, now),
+            crate::usage_words::usage_window_label(said, now),
+            crate::usage_words::usage_read_of(said),
+            crate::codex_failure::failure_kind(Some("Error: HTTP 429, you have hit your usage limit")),
+            crate::codex_failure::sandbox_did_not_start(Some("helper_unknown_error")),
+            crate::shell_words::shell_command_text("cmd.exe /c \"npm test\""),
+        )
+    };
+    let first = build();
+    let before = crate::invariants::regexes_handed_out();
+    let second = build();
+    assert_eq!(crate::invariants::regexes_handed_out(), before, "the second build made a regex");
+    assert_eq!(first, second, "the same steps read differently the second time");
+}
