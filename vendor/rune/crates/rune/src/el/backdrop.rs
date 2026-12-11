@@ -31,10 +31,18 @@ impl El {
     /// `Renderer::draw_range`), draw only their fill. Inside an ancestor drawn as one layer
     /// (`El::group_opacity`, `El::blur`, `El::cache`) the backdrop is what that layer has drawn
     /// so far, as in CSS.
-    pub fn backdrop_blur(mut self, sigma: f32) -> Self {
+    pub fn backdrop_blur(self, sigma: f32) -> Self {
+        self.backdrop_blur_saturated(sigma, 1.0)
+    }
+
+    /// Blur the backdrop and adjust its saturation, as CSS blur() followed by saturate().
+    /// A saturation of 1 keeps its original color.
+    pub fn backdrop_blur_saturated(mut self, sigma: f32, saturation: f32) -> Self {
         let s = if sigma.is_finite() { sigma.max(0.0) } else { 0.0 };
         if s != 0.0 || !self.vis.cold.is_empty() {
-            self.vis.cold_mut().backdrop_blur = s;
+            let cold = self.vis.cold_mut();
+            cold.backdrop_blur = s;
+            cold.backdrop_saturation = if saturation.is_finite() { saturation.max(0.0) } else { 1.0 };
         }
         self
     }

@@ -176,7 +176,7 @@ pub(super) fn paint(v: &Visual, size: (f32, f32), d: &mut Decls) {
     if v.cold.clip.is_some() || v.cold.clip_radius.is_some() {
         if !d.iter().any(|(p, _)| p.starts_with("overflow")) { d.push(("overflow", "hidden".into())); }
     }
-    if v.cold.backdrop_blur > 0.0 { d.push(("backdrop-filter", format!("blur({})", px(v.cold.backdrop_blur)))); }
+    if v.cold.backdrop_blur > 0.0 { d.push(("backdrop-filter", if v.cold.backdrop_saturation == 1.0 { format!("blur({})", px(v.cold.backdrop_blur)) } else { format!("blur({}) saturate({})", px(v.cold.backdrop_blur), v.cold.backdrop_saturation) })); }
     if v.blur > 0.0 { d.push(("filter", format!("blur({})", px(v.blur)))); }
 }
 

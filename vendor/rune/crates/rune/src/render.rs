@@ -70,7 +70,7 @@ pub const KIND_EFFECT: f32 = 12.0;
 /// the uber shader; the renderer stops there, copies and blurs what is below, and draws the blur
 /// inside `rect` with signed corner `radii`, cut by `clip`/`fade`, at opacity `fill[3]`.
 /// `params.x` is the blur's standard deviation in device pixels and `params.w` the scale in
-/// device pixels per point.
+/// device pixels per point. `fill.r` is the saturation multiplier.
 pub const KIND_BACKDROP_BLUR: f32 = 13.0;
 
 /// How a scope combines its contents. The completed scope still uses source-over on its parent
