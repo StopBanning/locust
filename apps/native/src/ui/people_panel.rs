@@ -222,6 +222,7 @@ fn month_spend(s: &State, id: &str) -> Option<locust_core::spend::Spend> {
     locust_core::teammate_month::spend_for_month(&s.people_panel.month_turns, &month, |conversation| s.people_panel.team["missionOwners"][conversation] == id)
 }
 fn reload(s: &mut State) {
+    if s.data.is_some() { crate::routines_panel::reload_file(s); }
     #[cfg(not(test))]
     request_month(s);
     #[cfg(test)]
@@ -2123,6 +2124,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
         }
         card = card.child(recent);
     }
+    card = card.children(crate::routines_panel::team_routines(s, id, p));
     // Electron layers a translucent state tint over the normal raised surface (shell.css:12140–12148).
     if matches!(section, Section::NeedsYou | Section::Finished) {
         col().w_full().min_w(0.0).radius(l.t.px("radius-card")).fill(l.c("bg-raised")).child(card)
@@ -3375,11 +3377,6 @@ pub(super) fn import_team_from_image(tx: &mut Tx) {
                 s.team = Latest::default();
                 s.home.first_launch_done = true;
                 s.people_panel.error.clear();
-                if crate::pages::is(s, crate::pages::Page::Routines) {
-                    if let Ok(list) = crate::routines::list(&store) {
-                        s.routines.file = list;
-                    }
-                }
                 team_notice_words(&res)
             }
             Err(e) => Some(e),

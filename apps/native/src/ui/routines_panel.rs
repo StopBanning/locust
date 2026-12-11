@@ -188,6 +188,11 @@ fn field(t: &str) -> TextEdit {
     e.replace_text(t);
     e
 }
+// Team reads the same saved file as Routines (Screens.tsx:850–895), not transient run notices.
+pub(super) fn reload_file(s: &mut State) {
+    reload(s);
+}
+
 fn reload(s: &mut State) {
     match s
         .data
@@ -1171,6 +1176,88 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
         card = card.child(el().size(0.0, 0.0).a11y_hidden().key("routine-bring-into-view"));
     }
     card
+}
+
+/// The routine list beneath a teammate's recent conversations (Screens.tsx:850–895).
+pub(super) fn team_routines(s: &State, owner: &str, p: &Palette) -> Option<El> {
+    let routines = s.routines.file["routines"].as_array()?;
+    let mut owned = routines.iter().filter(|r| r["teammateId"] == owner).peekable();
+    owned.peek()?;
+    let l = crate::look::controls::Look::new(p.dark);
+    let replaying = owned.clone().find(|r| r["execution"]["status"] == "running");
+    let mut out = col().key(format!("team-routines-{owner}")).w_full().min_w(0.0).gap(l.t.px("space-3"))
+        .child(row().px(l.t.px("space-4")).pb(l.t.px("space-2"))
+            .child(text("Routines").font(type_::ROSTER_RECENT_LABEL.mono()).color(l.c("text-secondary"))));
+    for r in owned {
+        let id = r["routineId"].as_str().unwrap_or_default();
+        let name = r["name"].as_str().unwrap_or("Routine");
+        let steps = r["steps"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("\n\n");
+        let run_id = id.to_owned();
+        let run_owner = owner.to_owned();
+        let waiting = awaits_review(r);
+        let mut run = run_button(s, r, "Run", p).key(format!("team-routine-run-{id}"));
+        if let Some(active) = replaying {
+            let name = active["name"].as_str().unwrap_or("Routine");
+            let execution = &active["execution"];
+            run = run.disabled(true).opacity(0.45).help(format!(
+                "{name} is running: Step {} of {}", execution["step"], execution["of"]
+            ));
+        } else if run_refusal(s, r).is_none() {
+            run = run.on_press(move |s: &mut State| {
+                let Some(current) = current_team_routine(s, &run_owner, &run_id) else { return };
+                if run_refusal(s, current).is_some() || s.routines.file["routines"].as_array().into_iter().flatten()
+                    .any(|r| r["teammateId"] == run_owner && r["execution"]["status"] == "running")
+                { return; }
+                if !locust_core::routine_inputs::parse_inputs_array(&current["inputs"]).unwrap_or_default().is_empty() {
+                    crate::pages::show(s, crate::pages::Page::Routines);
+                }
+                start_run(s, &run_id);
+            });
+        }
+        let mut detail = col().key(format!("team-routine-detail-{id}")).w_full().min_w(0.0).gap(l.t.px("space-2"))
+            .child(text(name.to_owned()).font(type_::LABEL).color(l.c("text-primary")).help(steps).wrap())
+            .child(text(crate::routines::run_summary(r)).font(type_::LABEL.mono()).color(l.c("text-muted")).wrap());
+        detail = recovery_card(s, r, detail, p);
+        if let Some(schedule) = crate::routines::schedule::summary(r, chrono::Local::now()) {
+            detail = detail.child(text(schedule).key(format!("team-routine-when-{id}"))
+                .font(type_::LABEL.mono()).color(l.c("text-muted")).wrap());
+        }
+        let (edit_owner, edit_id) = (owner.to_owned(), id.to_owned());
+        let edit_button = ghost("Edit", p).role("button").on_press(move |s: &mut State| {
+            let Some(current) = current_team_routine(s, &edit_owner, &edit_id).cloned() else { return };
+            crate::pages::show(s, crate::pages::Page::Routines);
+            edit(s, current);
+        });
+        let armed = s.routines.armed_remove.as_ref().is_some_and(|(armed, _)| armed == id);
+        let mut remove = ghost(if armed { REMOVE_ARMED } else { "Remove" }, p).role("button")
+            .label(if armed { REMOVE_ARMED.to_owned() } else { format!("Remove {name}") });
+        if waiting {
+            remove = remove.disabled(true).opacity(0.45)
+                .help("Waiting for your review: check it and abandon it before removing it");
+        } else {
+            let (remove_owner, remove_id, blur, escape) = (owner.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
+            remove = remove
+                .on_focus_change_before_next_input(move |s: &mut State, focused, _| {
+                    if !focused { disarm_remove(s, &blur); }
+                })
+                .on_key(move |s: &mut State, key: &KeyEvent, _| key.key == Key::Escape && disarm_remove(s, &escape))
+                .on_press(move |s: &mut State| {
+                    if current_team_routine(s, &remove_owner, &remove_id).is_some() {
+                        press_remove(s, &remove_id);
+                    }
+                });
+        }
+        out = out.child(row().key(format!("team-routine-{id}")).w_full().min_w(0.0).flex_wrap().items_start().gap(l.t.px("space-2"))
+            .child(detail.grow(1.0)).child(run)
+            .child(row().gap(l.t.px("space-2")).child(edit_button).child(remove)));
+    }
+    Some(out)
+}
+
+fn current_team_routine<'a>(s: &'a State, owner: &str, id: &str) -> Option<&'a Value> {
+    if !crate::pages::is(s, crate::pages::Page::Team) { return None; }
+    s.routines.file["routines"].as_array()?.iter()
+        .find(|r| r["routineId"] == id && r["teammateId"] == owner)
 }
 
 /// `.lc-routinerow.lc-routineadd` (AutomationsScreen.tsx:446-478, shell.css:17765-17790): a row of the same card, a
