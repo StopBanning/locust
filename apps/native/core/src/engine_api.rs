@@ -20,6 +20,10 @@ use std::sync::{Arc, OnceLock};
 pub trait EngineApi: std::marker::Send + Sync {
     /// Start or continue a turn. Returns once its ledger exists; the window follows the ledger file.
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String>;
+    /// Switch a live mission by its exact writer and preserve its conversation.
+    fn handoff(&self, _request: native::live_handoff::Request) -> Result<native::live_handoff::Accepted, String> {
+        Err("This engine cannot hand off a live mission.".into())
+    }
     /// Ask a running turn to stop. Errs when this engine does not own it.
     fn stop(&self, conversation: &str) -> Result<String, String>;
     /// Does this engine run a turn in this conversation (or tip)?
@@ -137,6 +141,9 @@ impl EngineApi for InProcess {
     }
     fn taking_mid_turn(&self) -> Vec<String> {
         crate::mid_turn::taking()
+    }
+    fn handoff(&self, request: native::live_handoff::Request) -> Result<native::live_handoff::Accepted, String> {
+        native::live_handoff::handoff(request)
     }
     fn running(&self) -> Vec<String> {
         native::running_ids()

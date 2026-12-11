@@ -21,7 +21,7 @@ use crate::{
     approval_rules::RuleEffect,
     engine::{Started, Teammate},
     engine_api::{DoorChange, EngineApi, InProcess},
-    native::{Origin, Send},
+    native::{self, Origin, Send},
 };
 use serde_json::{Value, json};
 use std::{
@@ -386,6 +386,11 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             let started = engine.send(send_from(&request["job"])?, origin_from(&request["origin"])?)?;
             Ok(json!({"conversationId": started.conversation_id, "mode": started.mode}))
         }
+        "handoff" => {
+            let route = serde_json::from_value(request["route"].clone()).map_err(|_| "Invalid live handoff request.")?;
+            let answer = engine.handoff(route)?;
+            Ok(json!({"conversationId": answer.started.conversation_id, "missionId": answer.mission, "mode": answer.started.mode}))
+        }
         "stop" => engine.stop(&needed(request, "conversation")?).map(Value::from),
         "owns" => Ok(Value::from(engine.owns(&needed(request, "conversation")?))),
         "steer" => Ok(Value::from(
@@ -639,6 +644,9 @@ impl Line {
         out.write_all(format!("{request}\n").as_bytes())
             .map_err(|e| format!("The request could not reach Locust's engine: {e}"))?;
         let mut line = String::new();
+        if request["op"] == "handoff" {
+            let _ = self.stream.set_read_timeout(Some(Duration::from_secs(75)));
+        }
         self.reader.read_line(&mut line).map_err(|e| format!("Locust's engine did not answer: {e}"))?;
         self.used = std::time::Instant::now();
         serde_json::from_str(&line).map_err(|_| "Locust's engine gave an answer that could not be read.".to_string())
@@ -943,6 +951,14 @@ impl Inner {
 }
 
 impl EngineApi for Client {
+    fn handoff(&self, route: native::live_handoff::Request) -> Result<native::live_handoff::Accepted, String> {
+        let v = self.changing(self.call(json!({"op": "handoff", "route": route})))?;
+        Ok(native::live_handoff::Accepted {
+            started: Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default() },
+            mission: needed(&v, "missionId")?,
+        })
+    }
+
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
         let v = self.changing(self.call(json!({"op": "send", "job": send_json(&job), "origin": origin_json(&origin)})))?;
         Ok(Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default() })

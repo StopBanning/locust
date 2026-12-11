@@ -437,6 +437,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         };
         let label = locust_core::effort_levels::route_chip_reading(&base_name, effort_text.as_deref());
         let chip_id = id.clone();
+        let handoff = crate::live_handoff::availability(s);
         // The runtime's mark where the ready dot was, greyed when it cannot take work; a dot for a model of the
         // person's own; "No AI agent" when nothing can take work (chip_mark.rs).
         let found = crate::chip_mark::found_agents(s);
@@ -467,7 +468,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     crate::agent_card_ui::request(s);
                 }
             })
-            .on_press(move |s: &mut State| open_models(s, chip_id.clone()));
+            .on_press(move |s: &mut State| crate::live_handoff::model_chip_pressed(s, chip_id.clone()));
+        if handoff.locked() { chip = chip.disabled(true); }
+        if let Some(reason) = handoff.title() { chip = chip.help(reason); }
         // Its usage on hover (Composer.tsx, 2026-10-30): the agent's card above the chip, aligned to its right.
         let chip_account = active_account;
         // From 80% the chip wears an amber dot after its chevron, and its usage is read aloud as its description
@@ -483,7 +486,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if let Some(card) = crate::agent_card_ui::chip_card(s, &l, runtime, chip_account) {
             chip = chip.child(card);
         }
-        if let Some(asking) = crate::compare_view::asking_label(s) {
+        if let Some(reason) = handoff.title() {
+            chip = crate::hover::tip(s, &l, "model-chip-tip", reason, el().child(chip));
+        } else if let Some(asking) = crate::compare_view::asking_label(s) {
             chip = crate::hover::tip(s, &l, "compare-route", &asking, chip);
         } else if model == locust_core::models::ACCOUNT_DEFAULT {
             let exact = format!(
@@ -508,10 +513,14 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         // The footer's menus, each over its own chip as Electron's open (`.lc-menu`, `.lc-picker`, the gooey +): out of
         // the flow, drawn after the message box so they lie over it, and the thread never moves for them.
         let mut overlays: Vec<El> = Vec::new();
-        if s.model_menu.as_ref() == Some(&id) {
+        if s.model_menu.as_ref() == Some(&id) && !handoff.locked() {
+            let menu = model_picker(s, &l, &id, teammate, current, model, effort, false);
+            let menu = if matches!(handoff, crate::live_handoff::Availability::Available(_)) {
+                col().child(text("This is running. Choosing another AI agent stops it here and hands the work over with a summary of what was done — it cannot be undone.")
+                    .key("live-handoff-notice").font(type_::BODY).color(l.c("text-muted")).wrap()).child(menu)
+            } else { menu };
             overlays.push(
-                model_picker(s, &l, &id, teammate, current, model, effort, false)
-                    .key("model-picker")
+                menu.key("model-picker")
                     .anchored("model-chip", rune::Side::Top, rune::Align::End, PICKER_GAP),
             );
         }
@@ -1609,7 +1618,7 @@ pub(super) fn model_picker(
 fn apply_model_pick(s: &mut State, target: &str, pick: TurnPick, for_team: bool) {
     if for_team {
         crate::people_panel::pick_model(s, pick);
-    } else {
+    } else if !crate::live_handoff::model_picked(s, target, &pick) {
         pick_composer_model(s, target, pick);
     }
 }

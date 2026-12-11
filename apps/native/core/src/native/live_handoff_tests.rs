@@ -1,0 +1,118 @@
+use super::*;
+use crate::engine_api::EngineApi;
+use std::sync::mpsc;
+
+struct WindDown;
+impl Drop for WindDown {
+    fn drop(&mut self) {
+        hooks::HOLD_WIND_DOWN.store(false, Ordering::Release);
+    }
+}
+
+fn request(id: &str) -> super::super::live_handoff::Request {
+    super::super::live_handoff::Request {
+        anchor: id.to_owned(), mission: id.to_owned(), run: format!("run_{id}"),
+        runtime: "claude".into(), mode: "ask".into(), model: Some("sonnet".into()),
+        effort: None, account: None,
+    }
+}
+
+fn start(t: &Temp) -> Started {
+    let mut source = job(t, None, "Keep my original request.");
+    source.teammate = nobody(Some("codex".into()), Some("synthetic-model".into()));
+    source.teammate.folder = Some(t.0.join("work").to_string_lossy().into_owned());
+    send(source).unwrap()
+}
+
+fn pause_source() -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (arrived, at_start) = mpsc::channel();
+    let (go_on, let_start) = mpsc::channel::<()>();
+    *crate::invariants::lock(&hooks::ON_BEFORE_RUNTIME) = Some(Box::new(move || {
+        if arrived.send(()).is_ok() { let _ = let_start.recv(); }
+    }));
+    (at_start, go_on)
+}
+
+// case: refuses a second switch while one is in flight
+// Electron: apps/desktop/src/renderer/src/status.test.ts:365–370 and apps/desktop/src/main/codex-mission.ts:3745–3801.
+#[test]
+fn a_handoff_reserves_its_exact_writer_and_refuses_a_second_even_after_the_source_is_done() {
+    let t = Temp::new();
+    let _installed = hooks::install(t.store(), fake("success"));
+    let (at_start, let_start) = pause_source();
+    let hold = WindDown;
+    hooks::HOLD_WIND_DOWN.store(true, Ordering::Release);
+    let (before_next, started_next) = mpsc::channel();
+    let (let_admit, admit) = mpsc::channel::<()>();
+    *crate::invariants::lock(&super::super::live_handoff::BEFORE_SUCCESSOR) = Some(Box::new(move || {
+        if before_next.send(()).is_ok() { let _ = admit.recv(); }
+    }));
+    let source = start(&t).conversation_id;
+    at_start.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+    // App-window path: go through the exact serialized host operation, not a separate start/stop in the test.
+    let engine = crate::engine_process::Server::start(&t.0.join("ipc")).unwrap();
+    let client = crate::engine_process::Client::new(t.0.join("ipc/engine.sock"));
+    let mut wrong = request(&source);
+    wrong.run = "run_another_mission".into();
+    assert_eq!(client.handoff(wrong).unwrap_err(), super::super::live_handoff::NOT_ACTIVE);
+    let source_id = source.clone();
+    let first = std::thread::spawn(move || client.handoff(request(&source_id)));
+    wait("the handoff to stop its own runtime", || with_running(|m| m[&source].load(Ordering::Acquire)));
+    let_start.send(()).unwrap();
+    wait("the writer to reach its own wind-down", || crate::invariants::lock(&hooks::AT_WIND_DOWN).contains(&source));
+    assert_eq!(ledgers(&t).len(), 1, "a terminal event alone cannot admit the successor");
+    assert!(!first.is_finished(), "the engine waits for the writer's settlement receipt");
+    drop(hold);
+    started_next.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+    assert!(!with_running(|m| m.contains_key(&source)), "the source has already finished");
+    let another = crate::engine_process::Client::new(t.0.join("ipc/engine.sock"));
+    assert_eq!(another.handoff(request(&source)).unwrap_err(), super::super::live_handoff::SWITCHING);
+    assert!(send(job(&t, Some(&source), "Not a competing reply.")).unwrap_err().contains("already running"));
+    let_admit.send(()).unwrap();
+    let next = first.join().unwrap().unwrap();
+    assert_eq!(next.started.conversation_id, source);
+    assert_ne!(next.mission, source);
+    finished(&next.mission);
+    let kept = &records(&path_of(&t, &next.mission))[0]["metadata"];
+    assert_eq!(kept["prompt"], "Keep my original request.", "record the original ask, not the brief or a synthetic reply");
+    assert_eq!(kept["continuesFrom"]["missionId"], source);
+    assert_eq!(kept["continuesFrom"]["reason"], "route-switch");
+    assert_eq!(kept["continuesFrom"]["checkpointEpoch"], 1);
+    assert_eq!(records(&path_of(&t, &source)).iter().filter(|r| r["recordType"] == "mission.checkpoint").count(), 1);
+    drop(engine);
+}
+
+#[test]
+fn live_handoff_preflight_refuses_without_touching_its_active_writer() {
+    let t = Temp::new();
+    let _installed = hooks::install(t.store(), fake("success"));
+    let (at_start, let_start) = pause_source();
+    let source = start(&t).conversation_id;
+    at_start.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+    let mut no = request(&source);
+    no.runtime = "codex".into();
+    assert!(crate::engine_api::InProcess.handoff(no).unwrap_err().contains("Nothing was changed"));
+    let mut no = request(&source);
+    no.account = Some("no-signed-in-account".into());
+    assert!(crate::engine_api::InProcess.handoff(no).unwrap_err().contains("Nothing was stopped"));
+    assert!(!with_running(|m| m[&source].load(Ordering::Acquire)), "an unavailable destination leaves the original live");
+    assert_eq!(ledgers(&t).len(), 1);
+    let_start.send(()).unwrap();
+    finished(&source);
+}
+
+#[test]
+fn live_handoff_settled_read_checks_the_terminal_missions_exact_run_and_the_checkpoint_epoch() {
+    let t = Temp::new();
+    let _installed = hooks::install(t.store(), fake("success"));
+    let source = start(&t).conversation_id;
+    finished(&source);
+    let path = path_of(&t, &source);
+    let read = crate::ledger::read_settled_handoff(&path, &source).unwrap();
+    assert_eq!(read.checkpoints, 0);
+    let mut snapshot = records(&path);
+    let end = snapshot.iter_mut().find(|r| r["event"]["type"] == "run.completed").unwrap();
+    end["event"]["runId"] = json!("run_another_mission");
+    fs::write(&path, snapshot.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+    assert!(crate::ledger::read_settled_handoff(&path, &source).is_err(), "a foreign terminal receipt cannot settle this writer");
+}

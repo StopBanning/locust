@@ -39,6 +39,7 @@ pub struct PeerLink {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Metadata {
     pub mission_id: String,
+    pub run_id: Option<String>,
     pub prompt: String,
     pub runtime: String,
     pub model: String,
@@ -493,6 +494,7 @@ pub fn metadata(record: &Record) -> Option<Metadata> {
     }
     Some(Metadata {
         mission_id: id,
+        run_id: m["runId"].as_str().filter(|id| safe_id(id)).map(str::to_owned),
         prompt: string(m, "prompt"),
         runtime: string(m, "runtime"),
         model: string(m, "model"),
@@ -2020,6 +2022,53 @@ pub fn read_ledger(path: &Path) -> io::Result<Recovered> {
         return Ok(Recovered { records: Vec::new(), issues: vec![Issue::FileTooLarge], unreadable: true });
     }
     Ok(recover(&bytes))
+}
+
+/// One read of a settled writer: do not hand off a recovered prefix or a terminal receipt for another run.
+pub(crate) struct SettledHandoff {
+    pub metadata: Value,
+    pub events: Vec<Value>,
+    pub checkpoints: usize,
+}
+
+pub(crate) fn read_ledger_for_handoff_start(path: &Path, mission: &str) -> Option<Value> {
+    let records = head(path).ok()?;
+    let record = records.first()?;
+    (metadata(record)?.mission_id == mission)
+        .then(|| record["metadata"].clone())
+}
+
+pub(crate) fn read_settled_handoff(path: &Path, mission: &str) -> io::Result<SettledHandoff> {
+    let invalid = || io::Error::other("The handoff needs a whole ledger and the settled run's own terminal receipt.");
+    let recovered = read_ledger(path)?;
+    if recovered.unreadable || !recovered.issues.is_empty() {
+        return Err(invalid());
+    }
+    let metadata = recovered.records.first().ok_or_else(invalid)?["metadata"].clone();
+    if metadata["missionId"].as_str() != Some(mission) {
+        return Err(invalid());
+    }
+    let expected_run = metadata["runId"].as_str().filter(|id| safe_id(id)).ok_or_else(invalid)?;
+    let mut checkpoints = 0;
+    let mut events = Vec::new();
+    let mut sequence = 0;
+    for record in recovered.records.into_iter().skip(1) {
+        if record["recordType"] == "mission.checkpoint" {
+            checkpoints += 1;
+        } else if record["recordType"] == "mission.event" {
+            let event = &record["event"];
+            let next = event["sequence"].as_u64().filter(|&n| n > sequence).ok_or_else(invalid)?;
+            if event["missionId"].as_str() != Some(mission) || event["runId"].as_str() != Some(expected_run) {
+                return Err(invalid());
+            }
+            sequence = next;
+            events.push(event.clone());
+        }
+    }
+    if RunEnd::latest(events.iter()).is_none() {
+        return Err(invalid());
+    }
+    Ok(SettledHandoff { metadata, events, checkpoints })
 }
 
 /// mission-store's `readLedgerFile`: a last line with no end is dropped (`truncated-tail`); the header must be the

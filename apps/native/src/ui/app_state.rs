@@ -349,6 +349,9 @@ pub(super) struct State {
     pub(super) models: ModelCatalogues,
     pub(super) limited_runtimes: HashMap<String, String>,
     pub(super) model_menu: Option<String>,
+    pub(super) handoff_menu: Option<crate::live_handoff::Source>,
+    pub(super) handoff_source: Option<crate::live_handoff::Source>,
+    pub(super) handoff_job: Latest<Result<locust_core::native::live_handoff::Accepted, String>>,
     /// What the person typed in the model picker's search.
     pub(super) model_query: TextEdit,
     /// Where the effort thumb is while the pointer holds it (effort_slider.rs); None when it rests on its stop.
@@ -766,6 +769,9 @@ impl Default for State {
             models: ModelCatalogues::default(),
             limited_runtimes: HashMap::new(),
             model_menu: None,
+            handoff_menu: None,
+            handoff_source: None,
+            handoff_job: Latest::default(),
             model_query: TextEdit::default(),
             effort_held: None,
             older_models_open: false,

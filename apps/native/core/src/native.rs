@@ -1484,6 +1484,8 @@ pub fn prior_from_records(records: &[Value], fresh: bool) -> Result<Prior, Strin
     })
 }
 
+pub mod live_handoff;
+
 // ---- running turns, stop ------------------------------------------------------------------------------------------
 static RUNNING: Mutex<Option<HashMap<String, Arc<AtomicBool>>>> = Mutex::new(None);
 
@@ -1561,7 +1563,10 @@ pub fn account_launch_env(
 struct Registered(Vec<String>, Option<String>, Option<(String, String)>);
 impl Drop for Registered {
     fn drop(&mut self) {
-        with_running(|m| self.0.iter().for_each(|k| drop(m.remove(k))));
+        with_running(|m| {
+            self.0.iter().for_each(|k| drop(m.remove(k)));
+            if let Some((_, mission)) = &self.2 { live_handoff::unregistered(mission); }
+        });
         if let Some(id) = &self.1 {
             with_running_accounts(|m| drop(m.remove(id)));
         }
@@ -1633,7 +1638,7 @@ pub fn open_folder() -> Option<PathBuf> {
 
 /// Did this process start a turn in this conversation that is still running? (Stop shows only for those.)
 pub fn owns(conversation: &str) -> bool {
-    with_running(|m| m.contains_key(conversation))
+    with_running(|m| m.contains_key(conversation) || live_handoff::blocks(conversation, None))
 }
 
 /// What a press of Stop means for a run that may not have a name yet (Electron's `stopPress`).
@@ -2000,6 +2005,10 @@ fn earlier_turns(metadata: &Value) -> Vec<crate::carry_on::EarlierTurn> {
 /// `write`: a send writes a long task's file; a preview only names where it would go (`longTaskFilePath`).
 fn route_switch(store: &Store, tip: &str, reply: &str, left_out_by_you: &[String], write: bool) -> Result<RouteSwitch, String> {
     let prior = turn_records(tip).ok_or("That conversation cannot be continued: its earlier mission is not in the ledger.")?;
+    route_switch_from(store, tip, prior, Some(reply), left_out_by_you, write)
+}
+
+fn route_switch_from(store: &Store, tip: &str, prior: TurnRecords, reply: Option<&str>, left_out_by_you: &[String], write: bool) -> Result<RouteSwitch, String> {
     let epoch = prior.checkpoints as u64 + 1;
     let checkpoint = crate::carry_on::reconcile(&prior.metadata, &prior.events, prior.incomplete, "route-switch", epoch, &crate::ledger_write::now());
     if checkpoint["resumeSafety"] == "unsafe" {
@@ -2023,7 +2032,7 @@ fn route_switch(store: &Store, tip: &str, reply: &str, left_out_by_you: &[String
         original,
         &checkpoint,
         crate::carry_on::display_name(from),
-        Some(reply),
+        reply,
         &earlier_turns(&prior.metadata),
         crate::carry_on::how_turn_ended(&prior.events),
         left_out_by_you,
@@ -3007,7 +3016,11 @@ fn route_id_at_start(runtime: &str, model: Option<&str>, account: Option<&str>) 
 /// Start (or continue) a Codex/Claude turn natively. Returns once the ledger exists and the turn is running on its own thread;
 /// the window follows the ledger file. Approvals raise cards answered through `decide_approval`.
 /// Never retried: a failure after the ledger exists is recorded in it, not tried again.
-pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
+pub fn send_from(job: Send, origin: Origin) -> Result<Started, String> {
+    send_inner(job, origin, None)
+}
+
+fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>) -> Result<Started, String> {
     // codex-mission.ts validPrompt: refused before anything is read, started or recorded.
     if !valid_prompt(&job.prompt) {
         return Err(INVALID_PROMPT.into());
@@ -3145,17 +3158,19 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
         if owns(&slot.key) {
             return Err("A turn is already running in this conversation.".into());
         }
-    } else if !is_side && job.conversation.as_deref().is_some_and(owns) {
-        return Err("A turn is already running in this conversation.".into());
+    } else if !is_side && let Some(anchor) = job.conversation.as_deref() {
+        if with_running(|m| live_handoff::blocks(anchor, handoff.as_deref()) || handoff.is_none() && m.contains_key(anchor)) {
+            return Err("A turn is already running in this conversation.".into());
+        }
     }
     // An edit replaces the conversation's newest turn: that one must not be running either.
     if let Some(rewind) = &origin.rewind
-        && owns(&rewind.tip)
+        && with_running(|m| m.contains_key(&rewind.tip) || live_handoff::blocks(&rewind.tip, None))
     {
         return Err("A turn is still running in that conversation. Wait for it or stop it first.".into());
     }
     // And no more than eight at once (checked again where the turn registers, so two sends cannot both slip in).
-    if with_running(|m| live_turns(m)) >= MAX_LIVE_TURNS {
+    if handoff.is_none() && with_running(|m| live_turns(m)) >= MAX_LIVE_TURNS {
         return Err(too_many_live());
     }
     let is_room = origin
@@ -3253,7 +3268,12 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     let mut rewind_link: Option<Value> = None;
     // A2.5: whether the session a reply resumes compacted during its last turn.
     let mut resumed_compacted = false;
-    let (mut continues, mut resume, continues_folder_mission) = if let Some(side) = &side_req {
+    let (mut continues, mut resume, continues_folder_mission) = if let Some(ticket) = handoff.as_deref_mut() {
+        let prior = ticket.stop_and_read(&store)?;
+        let tip = prior.metadata["missionId"].as_str().ok_or(live_handoff::NOT_ACTIVE)?.to_owned();
+        switched = Some(route_switch_from(&store, &tip, prior, None, &origin.left_out_by_you, true)?);
+        (None, None, Some(tip))
+    } else if let Some(side) = &side_req {
         let prepared = crate::side_question::prepare(&side.of, runtime_name, mode, &job.prompt)?;
         side_prompt = Some(prepared.runtime_prompt);
         (None, Some(prepared.resume_thread), Some(side.of.clone()))
@@ -3356,7 +3376,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     )?;
     let checkpoint_prompt = job.prompt.clone();
     // A switch starts the new agent with the brief, not the bare reply, and records the brief as the turn's words.
-    if let Some(switch) = &switched {
+    if handoff.is_none() && let Some(switch) = &switched {
         job.prompt = switch.prompt.clone();
     }
     // M16 (attachments-for-run.ts): the files the message attached, placed where this run reads them when it runs
@@ -3367,7 +3387,8 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
         .clone()
         .or_else(|| origin.slot.as_ref().and_then(|s| s.cwd.as_ref()).and_then(|_| origin.folder.clone()))
         .or_else(|| workspace_folder(&electron));
-    let sent_words = crate::attachments_for_run::attachments_for_run(&job.prompt, project_folder.as_deref().unwrap_or(&folder), &folder);
+    let as_sent = switched.as_ref().map_or(job.prompt.as_str(), |carry| carry.prompt.as_str());
+    let sent_words = crate::attachments_for_run::attachments_for_run(as_sent, project_folder.as_deref().unwrap_or(&folder), &folder);
     // The references this turn may read without its mode changing (referenceAccess), named in its prompt and handed
     // to the agents that take a folder.
     let folder_text = folder.to_string_lossy().into_owned();
@@ -3730,7 +3751,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             if m.contains_key(slot) {
                 return Err("A turn is already running in this conversation.".to_owned());
             }
-        } else if m.contains_key(&anchor) {
+        } else if m.contains_key(&anchor) || live_handoff::blocks(&anchor, handoff.as_deref()) {
             return Err("A turn is already running in this conversation.".to_owned());
         }
         if live_turns(m) >= MAX_LIVE_TURNS {
@@ -3760,6 +3781,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             None
         };
         let teammate_key = if register_teammate {
+            live_handoff::registered(&id, &anchor);
             crate::invariants::lock(&ACTIVE_TEAMMATES).push((
                 job.teammate.id.clone(),
                 id.clone(),
@@ -4261,6 +4283,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             // Said before the turn leaves `RUNNING`, so the window never sees it ended and not yet carried on.
             let unsaid = Unsaid::begin(&memory_id);
             drop(memory_completion);
+            let switching = live_handoff::writer_finished(&memory_id);
             if !posted_relayed.is_empty()
                 && let Some(peer) = relay_teammate.clone()
             {
@@ -4302,7 +4325,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             crate::scout::host::on_run_ended(&memory_store, &memory_id);
             crate::chat_host::on_run_ended(&memory_id);
             // Last of the hosts' steps: a message an app queued behind this turn starts the next one (app_queue.rs).
-            crate::app_queue::on_run_ended(&memory_id);
+            if !switching { crate::app_queue::on_run_ended(&memory_id); }
             #[cfg(any(test, feature = "test-hooks"))]
             {
                 let hold = crate::invariants::lock(&hooks::BEFORE_CARRY_ON).take();
@@ -4310,7 +4333,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
                     hold(&memory_id);
                 }
             }
-            if person_sent {
+            if person_sent && !switching {
                 carry_on_without_asking(&memory_store, &memory_id);
             }
             // The window may tell of this turn now (main/index.ts: 'attention' runs after 'carry on').
@@ -4347,6 +4370,9 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     // The receipt's `peerDeliveryFailed`, said beside the turn as Electron's window says it (App.tsx peerNotices).
     if let Some(turn) = unreadable_workroom_of {
         push_relay_notice(&turn, WORKROOM_UNREADABLE, "warning");
+    }
+    if let Some(ticket) = handoff {
+        ticket.successor = Some(id);
     }
     Ok(Started {
         conversation_id: anchor,
