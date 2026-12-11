@@ -279,6 +279,15 @@ impl El {
         }
         self
     }
+    /// [`El::text_gradient_band`] with its peak bound to `peak`: the band moves when the value is
+    /// set, repainted where it stands with no rebuild of the view (a shimmer's step).
+    pub fn text_gradient_band_live(self, peak: impl Into<crate::live::Binding<f32>>, half_width: f32, ink: Color, overlay: bool) -> Self {
+        let mut el = self.text_gradient_band(0.0, half_width, ink, overlay);
+        if el.text.as_ref().is_some_and(|t| t.glyph_band.is_some()) {
+            el.bind_live(crate::live::Bound::new(peak, crate::live::Property::BandPeak));
+        }
+        el
+    }
     /// Whether this is text that wraps (`.wrap()`), for containers that let such text shrink
     /// to their width.
     pub fn wraps(&self) -> bool {

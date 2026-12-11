@@ -489,7 +489,8 @@ impl<S: 'static> Runtime<S> {
                         && g.params[1] == KIND_GLYPH && g.rect[2] > 0.0 && x1_for_band > x0_for_band
                     {
                         let width = x1_for_band - x0_for_band;
-                        let peak = (x0_for_band + band.peak * width - g.rect[0]) / g.rect[2];
+                        let at = self.scene.get(node_id, P_BAND_PEAK).unwrap_or(band.peak);
+                        let peak = (x0_for_band + at * width - g.rect[0]) / g.rect[2];
                         let slope = g.rect[2] / (band.half * width);
                         // A glyph outside the band needs only its resting ink.
                         let reach = slope.recip();
