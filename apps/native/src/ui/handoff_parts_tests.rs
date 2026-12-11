@@ -39,6 +39,10 @@ fn composer(next: &str, left_out: &[&str]) -> State {
         due: 0.0, loading: false, after_tip: None, after_tip_deadline: None, backoff: 0.0,
     });
     s.left_out_by_you = left_out.iter().map(|x| (*x).to_owned()).collect();
+    // The reply goes to `next` because it was picked for this conversation: with no pick a follow-up stays on the
+    // conversation's own route (core send_from; Electron shared/route-at-start.ts:87-99, pick before the conversation's
+    // route before the teammate's), so the teammate's own runtime alone no longer means a crossing.
+    s.picks.insert("tm_wren".into(), TurnPick { model: "account-default".into(), effort: None, runtime: Some(next.into()), account: None });
     s
 }
 
