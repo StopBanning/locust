@@ -18,7 +18,7 @@ fn request(id: &str) -> super::super::live_handoff::Request {
 }
 
 fn start(t: &Temp) -> Started {
-    let mut source = job(t, None, "Keep my original request.");
+    let mut source = job(t, None, "Synthetic prompt");
     source.teammate = nobody(Some("codex".into()), Some("synthetic-model".into()));
     source.teammate.folder = Some(t.0.join("work").to_string_lossy().into_owned());
     send(source).unwrap()
@@ -49,6 +49,21 @@ fn a_handoff_reserves_its_exact_writer_and_refuses_a_second_even_after_the_sourc
     }));
     let source = start(&t).conversation_id;
     at_start.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+    // The source already owns its fake Codex command. The successor gets a separate fake Claude command that
+    // accepts the carried words, never credentials or the person's real local runtime.
+    let target = t.0.join("claude-handoff.py");
+    fs::write(&target, r#"import json, sys
+request = json.loads(sys.stdin.readline())
+words = request["message"]["content"]
+assert request["type"] == "user" and "Synthetic prompt" in words and words != "Synthetic prompt", words
+def say(value):
+    print(json.dumps(value), flush=True)
+say({"type": "system", "subtype": "init", "session_id": "session_handoff_fake", "model": "sonnet"})
+say({"type": "assistant", "message": {"id": "msg_handoff_fake", "content": [{"type": "text", "text": "The original task arrived in a handoff brief."}]}})
+say({"type": "result", "subtype": "success", "is_error": False, "result": "The original task arrived in a handoff brief."})
+sys.stdin.read()
+"#).unwrap();
+    crate::invariants::lock(&hooks::STATE).1 = Some((PathBuf::from("python3"), vec![target.to_string_lossy().into_owned()]));
     // App-window path: go through the exact serialized host operation, not a separate start/stop in the test.
     let engine = crate::engine_process::Server::start(&t.0.join("ipc")).unwrap();
     let client = crate::engine_process::Client::new(t.0.join("ipc/engine.sock"));
@@ -73,8 +88,10 @@ fn a_handoff_reserves_its_exact_writer_and_refuses_a_second_even_after_the_sourc
     assert_eq!(next.started.conversation_id, source);
     assert_ne!(next.mission, source);
     finished(&next.mission);
-    let kept = &records(&path_of(&t, &next.mission))[0]["metadata"];
-    assert_eq!(kept["prompt"], "Keep my original request.", "record the original ask, not the brief or a synthetic reply");
+    let next_path = path_of(&t, &next.mission);
+    assert!(kinds(&next_path).iter().any(|kind| kind == "run.completed"), "the receiving runtime read the actual handoff brief");
+    let kept = &records(&next_path)[0]["metadata"];
+    assert_eq!(kept["prompt"], "Synthetic prompt", "record the original ask, not the brief or a synthetic reply");
     assert_eq!(kept["continuesFrom"]["missionId"], source);
     assert_eq!(kept["continuesFrom"]["reason"], "route-switch");
     assert_eq!(kept["continuesFrom"]["checkpointEpoch"], 1);
