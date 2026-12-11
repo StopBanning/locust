@@ -110,6 +110,17 @@ fn a_team_cards_box_follows_the_stylesheets_three_rules() {
     assert_eq!(card_box(false, true), (px(&tight, "min-height")[0], px(&tight, "padding-top")[0], normal_pad[3]));
 }
 
+// case: a drawn card in a short window takes the short rule's left padding, a tall window's card the card's own
+#[test]
+fn a_short_windows_drawn_card_insets_its_face_by_the_short_rule() {
+    let pad_left = |rule: &str| px(&format!("{}\n}}", block(SHELL, rule, "\n")), "padding")[3];
+    let (normal_left, short_left) = (pad_left("\n.lc-hometeam__card {"), pad_left("  .lc-empty .lc-hometeam__card {"));
+    assert!(normal_left != short_left, "the two rules differ, so the drawn inset can show which one the card took");
+    let inset = |rt: &Runtime<State>| rect(rt, "home-card-name-tm_wren")[0] - rect(rt, "home-card-tm_wren")[0];
+    let (short, tall) = (window_at(1215.0, 800.0), window_at(1215.0, 1200.0));
+    assert!((inset(&tall) - inset(&short) - (normal_left - short_left)).abs() < 0.5, "tall {} short {}", inset(&tall), inset(&short));
+}
+
 // case: .lc-empty__inner's auto margins centre Home when there is room and let it scroll when there is none
 #[test]
 fn home_is_centred_when_it_fits_and_scrolls_from_its_top_when_it_does_not() {
