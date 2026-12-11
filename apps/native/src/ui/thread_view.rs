@@ -1277,7 +1277,8 @@ pub(super) fn model_picker(
 ) -> El {
     let mut list = col().key("model-menu").w_full().max_h(330.0).scroll(ScrollSpec { stick_bottom: false }).padding(6.0);
     let Some(agents) = s.models.get(id).filter(|a| !a.is_empty()) else {
-        return picker_card(l, list.child(text("Reading the models…").font(l.ty.body).color(l.c("text-muted")).padding(10.0)), None);
+        let reading = picker_card(l, list.child(text("Reading the models…").font(l.ty.body).color(l.c("text-muted")).padding(10.0)), None);
+        return crate::window_glass::frosted_surface(s, l.dark, reading);
     };
     let row_of = |label: String, detail: String, active: bool| -> El {
         let dot = row().w(7.0).h(7.0).radius(crate::look::shape::THREAD_VIEW_MODEL_PICKER_MODEL_MENU).fill(l.c(if active { "lime-text" } else { "green-text" }));
@@ -1602,7 +1603,7 @@ pub(super) fn model_picker(
                     }
                 }),
         );
-    picker_card_with(l, Some(head), list, Some(foot))
+    crate::window_glass::frosted_surface(s, l.dark, picker_card_with(l, Some(head), list, Some(foot)))
 }
 
 fn apply_model_pick(s: &mut State, target: &str, pick: TurnPick, for_team: bool) {
@@ -1814,7 +1815,7 @@ pub(crate) fn menu_item(l: &crate::look::controls::Look, key: &str, name: &str, 
 /// Settings first.
 fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, current: &str) -> El {
     let runtime = mode_menu_runtime(s, teammate);
-    let mut menu = menu_card(l, "mode-menu", MENU_W, "mode-chip").label("Permission mode");
+    let mut menu = crate::window_glass::frosted_surface(s, l.dark, menu_card(l, "mode-menu", MENU_W, "mode-chip")).label("Permission mode");
     // Your own agent's modes in its own words, in place of Locust's five, once it has offered some at a session
     // (session/new `modes.availableModes`); the pick is set with session/set_mode at its next turn (row 50).
     let own = locust_core::mode_facts::own_agent_modes(&runtime);

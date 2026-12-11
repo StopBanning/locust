@@ -392,7 +392,7 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
     let l = crate::look::controls::Look::new(p.dark);
     let size = measured.unwrap_or_else(|| estimated_size(&menu.items));
     let (left, top) = place_menu((menu.x, menu.y), size, win);
-    let mut list = surface(&l, col().key("row-menu").role("menu").label(menu.title.clone()))
+    let mut list = crate::window_glass::frosted_surface(s, p.dark, surface(&l, col().key("row-menu").role("menu").label(menu.title.clone())))
         .absolute(left, top)
         .min_w(MIN_WIDTH)
         .max_w(MAX_WIDTH)
@@ -423,7 +423,7 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
                 .on_press_tx(move |s: &mut State, tx| choose(s, &chosen, tx));
             if open {
                 r = r.fill(l.c("bg-selected"));
-                sub = Some(sub_panel(&l, menu, item, (left + width - 1.0, top + row_top(&menu.items, i) - PAD - 1.0), left, win));
+                sub = Some(crate::window_glass::frosted_surface(s, p.dark, sub_panel(&l, menu, item, (left + width - 1.0, top + row_top(&menu.items, i) - PAD - 1.0), left, win)));
             }
             list = list.child(r);
             continue;

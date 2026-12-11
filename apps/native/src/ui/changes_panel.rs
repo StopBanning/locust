@@ -418,7 +418,7 @@ fn more_menu(s: &State, p: &Palette) -> El {
             })
     };
     let files_words = if s.changes.files { "Hide files" } else { "Show files" };
-    row().w_full().justify_end().child(
+    row().w_full().justify_end().child(crate::window_glass::frosted_surface(s, p.dark,
         col()
             .key("changes-menu")
             .w(200.0)
@@ -435,7 +435,7 @@ fn more_menu(s: &State, p: &Palette) -> El {
                 }
             }))
             .child(item("Expand all files", |s| s.changes.folded.clear()))
-            .child(item("Refresh", |s| refresh(s, None))),
+            .child(item("Refresh", |s| refresh(s, None)))),
     )
 }
 

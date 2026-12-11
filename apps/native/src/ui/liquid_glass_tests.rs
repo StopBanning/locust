@@ -333,6 +333,21 @@ fn the_actual_usage_float_paints_frost_behind_its_content_only_in_liquid() {
     let (selectors, rule) = floats.split_once('{').unwrap();
     assert!(selectors.contains(".lc-agentcard"));
     assert!(rule.starts_with("\n  background: var(--lc-liquid-float);"));
+    // Electron's regression scans all direct absolute/fixed raised painters.
+    let comments = regex::Regex::new(r"(?s)/\*.*?\*/").unwrap();
+    let shell = comments.replace_all(GLASS_CSS, "");
+    let blocks = regex::Regex::new(r"([^{}]+)\{([^{}]*)\}").unwrap();
+    let position = regex::Regex::new(r"position: (absolute|fixed)").unwrap();
+    let bg = regex::Regex::new(r"background:\s*var\(--lc-bg-(raised|raised-2|control|chrome)\)").unwrap();
+    let class = regex::Regex::new(r"^\.lc-[a-z_-]+$").unwrap();
+    let direct: Vec<_> = blocks.captures_iter(&shell).filter(|m| {
+        let b = m.get(2).unwrap().as_str();
+        position.is_match(b) && b.contains("z-index") && b.contains("box-shadow") && bg.is_match(b)
+    }).flat_map(|m| m.get(1).unwrap().as_str().split(',').map(str::trim))
+        .filter(|s| class.is_match(s)).collect();
+    assert!(direct.contains(&".lc-agentcard") && direct.contains(&".lc-changes__menu"));
+    let selectors = format!(".lc-dialog{selectors}");
+    assert!(direct.iter().all(|selector| selectors.split([',', ')']).any(|s| s.trim() == *selector)));
     let families = ("Figtree", "Geist Mono");
     let _scope = rune::text::with_families(families.0, families.1);
     for dark in [true, false] {
@@ -352,7 +367,15 @@ fn the_actual_usage_float_paints_frost_behind_its_content_only_in_liquid() {
             let mut rt = Runtime::with_text(s, |s, _| crate::thread_view::thread_view(s, &Palette::new(s.appearance.unwrap())),
                 SIZE, Env::new(dark, 1.0), fonts);
             rt.frame(0.0);
-            assert_frost(&rt, "model-chip-card", dark, liquid, crate::look::controls::Look::new(dark).c("bg-raised"));
+            let look = crate::look::controls::Look::new(dark);
+            assert_frost(&rt, "model-chip-card", dark, liquid, look.c("bg-raised"));
+
+            let mut s = state(if liquid { LookChoice::Liquid } else { LookChoice::Standard }, true, dark);
+            s.changes.menu = true;
+            let mut rt = Runtime::new(s, |s, _| crate::changes_panel::view(s, &Palette::new(s.appearance.unwrap())),
+                SIZE, Env::new(dark, 1.0));
+            rt.frame(0.0);
+            assert_frost(&rt, "changes-menu", dark, liquid, look.c("bg-raised-2"));
         }
     }
 }
