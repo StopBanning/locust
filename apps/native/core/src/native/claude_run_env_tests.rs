@@ -34,6 +34,13 @@ fn args_of(run: &Value) -> Vec<String> {
     run["args"].as_array().unwrap().iter().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
+fn allow_full_access_in_fixture(t: &Temp) {
+    let store = t.store();
+    let mut settings = crate::workspace_settings::load(&store).unwrap();
+    settings.auto_mode = true;
+    crate::workspace_settings::save(&store, &settings).unwrap();
+}
+
 fn full_access_job(t: &Temp, conversation: Option<&str>, prompt: &str) -> Send {
     // Electron a-claude-run-has-no-background-tasks.test.ts:11 builds full-access launches.
     // The subprocess here is a fixed local fixture, not a hosted Claude session.
@@ -50,10 +57,12 @@ fn a_claude_turn_starts_with_background_tasks_switched_off() {
     let t = Temp::new();
     let log = t.0.join("claude_run_env.jsonl");
     let _g = hooks::install(t.store(), logging_claude(&t, &log));
+    allow_full_access_in_fixture(&t);
     let run = send(full_access_job(&t, None, "Synthetic prompt")).unwrap();
     finished(&run.conversation_id);
     let runs = logged(&log);
     assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!(args_of(&runs[0]).windows(2).any(|pair| pair == ["--permission-mode", "bypassPermissions"]));
     assert_eq!(runs[0]["switch"].as_str(), Some("1"), "{runs:?}");
 }
 
@@ -64,6 +73,7 @@ fn a_resumed_claude_turn_has_it_off_too_and_keeps_the_launchs_own_settings() {
     let t = Temp::new();
     let log = t.0.join("claude_run_env.jsonl");
     let _g = hooks::install(t.store(), logging_claude(&t, &log));
+    allow_full_access_in_fixture(&t);
     let first = send(full_access_job(&t, None, "Synthetic prompt")).unwrap();
     finished(&first.conversation_id);
     let second = send(full_access_job(&t, Some(&first.conversation_id), "Synthetic prompt")).unwrap();
