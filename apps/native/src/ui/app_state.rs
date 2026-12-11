@@ -234,6 +234,8 @@ pub(super) struct State {
     /// The box holds a message a locust:// link brought, not yet sent or cleared.
     pub(super) from_link: bool,
     pub(super) pending_link: Option<(locust_core::locust_link::LocustLink, std::time::Instant)>,
+    /// The folder a new conversation's `Folder:` line last named (folder_line_pick), so it is opened once.
+    pub(super) folder_line_tried: Option<std::path::PathBuf>,
     /// Claude Code's Remote Control server, as last read while Settings was open.
     pub(super) remote_control: Option<locust_core::remote_control::RemoteControlState>,
     /// Other apps from anywhere (Electron remote-mcp.ts): the switch, the apps with keys, a sign-in waiting on its card.
@@ -703,6 +705,7 @@ impl Default for State {
             claude_app: Default::default(),
             from_link: false,
             pending_link: None,
+            folder_line_tried: None,
             remote_control: None,
             remote_mcp: None,
             agent_accounts: Default::default(),

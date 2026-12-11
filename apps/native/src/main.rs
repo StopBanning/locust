@@ -326,6 +326,8 @@ mod skills_from_github;
 mod claude_app_card;
 #[path = "ui/link_open.rs"]
 mod link_open;
+#[path = "ui/folder_line_pick.rs"]
+mod folder_line_pick;
 #[path = "ui/reply_page_ui.rs"]
 mod reply_page_ui;
 #[path = "ui/page_points_ui.rs"]
@@ -2829,6 +2831,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= skills_from_github::poll(s);
     changed |= claude_app_card::poll(s);
     changed |= link_open::poll(s);
+    changed |= folder_line_pick::poll(s, tx);
     changed |= remote_control_card::poll(s);
     changed |= remote_mcp_card::poll(s);
     changed |= phone_section::poll(s);
