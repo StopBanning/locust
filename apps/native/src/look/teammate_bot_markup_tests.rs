@@ -123,7 +123,7 @@ fn the_default_teammate_bot_bounces_while_working_or_thinking_not_waiting() {
         let (hue, size, activity, presence, a11y_label) = CASE.with(std::cell::Cell::get);
         let look = super::super::controls::Look::new(true);
         let opts = BotFaceOpts { activity, presence, a11y_label, runtime: Some("codex"), ..Default::default() };
-        row().child(bot_face_with_look(s, "bounce", "tm_yurt", "Yurt", Some(&atlas(hue)), size, opts, &look))
+        row().pixel_snap(false).child(bot_face_with_look(s, "bounce", "tm_yurt", "Yurt", Some(&atlas(hue)), size, opts, &look))
     }
     fn bounds(rt: &Runtime<crate::State>, key: &str) -> [f32; 4] {
         rt.presented(key).unwrap_or_else(|| panic!("missing {key}")).0

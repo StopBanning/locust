@@ -196,3 +196,14 @@ fn offers_nothing_for_a_pet_whose_sheet_was_not_measured() {
     let rt = open(with_bitty(false, true), json!({"source":"gallery","id":"bitty"}));
     assert!(!offers_face(&rt));
 }
+
+// TeammateBot.tsx:434 and shell.css:5466–5500: the painted puppet, its rig and its marks lift together.
+#[test]
+fn a_screen_puppets_working_wrapper_lifts_the_whole_face() {
+    let mut rt = draw(with_bitty(true, true), look(bitty(None)));
+    let key = format!("puppet-{SLOT}");
+    let at = rt.presented(&key).expect("working puppet wrapper").0[1];
+    rt.frame(0.36);
+    let lift = rt.presented(&key).expect("the wrapper remains mounted").0[1] - at;
+    assert!((lift + 44.0 * 0.07).abs() < 0.55, "the whole puppet rises at peak, got {lift}");
+}
