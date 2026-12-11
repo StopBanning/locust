@@ -233,6 +233,12 @@ pub struct PublicCloudTurn {
     pub outcome: Option<CloudTurnOutcome>,
 }
 
+/// shared/cloud-computer.ts:74–76: a change sent to GitHub is not on this disk.
+pub fn cloud_files_here(turn: Option<&PublicCloudTurn>) -> bool {
+    turn.is_none_or(|turn| matches!(turn.state, CloudTurnState::Home | CloudTurnState::None)
+        || (turn.state == CloudTurnState::Carried && turn.outcome == Some(CloudTurnOutcome::Home)))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloudSetup {
     pub repo: String,

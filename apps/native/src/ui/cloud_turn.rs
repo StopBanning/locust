@@ -867,15 +867,27 @@ pub(crate) fn asks_for(metas: &[ledger::Metadata], turn: &PublicCloudTurn, turns
     asks[asks.len().saturating_sub(5)..].to_vec()
 }
 
-/// The card for a turn in the window's thread, where that turn ran on the cloud computer.
-pub(super) fn in_thread(s: &State, mission_id: &str, p: &Palette) -> Option<El> {
+fn stored_turns(s: &State) -> Option<Rc<BTreeMap<String, PublicCloudTurn>>> {
     let store = s.data.as_ref()?;
     // The native record over the Electron sidecar it imported, as `cloud_places` reads them.
     let mut files = vec![store.electron().join("cloud-turns.json")];
     if store.root() != store.electron() {
         files.push(store.root().join("cloud-turns.json"));
     }
-    let turns = recorded(&files);
+    Some(recorded(&files))
+}
+
+/// False: a cloud turn whose files are elsewhere. True: a cloud turn whose files are here.
+/// None: no cloud attribution recorded for this mission.
+pub(super) fn files_here(s: &State, mission: &str) -> Option<bool> {
+    let turns = stored_turns(s)?;
+    let turn = turns.get(mission)?;
+    Some(locust_core::cloud_turns::cloud_files_here(Some(turn)))
+}
+
+/// The card for a turn in the window's thread, where that turn ran on the cloud computer.
+pub(super) fn in_thread(s: &State, mission_id: &str, p: &Palette) -> Option<El> {
+    let turns = stored_turns(s)?;
     let turn = turns.get(mission_id)?;
     let metas = s.ledger.as_ref().map(|pane| pane.snapshot.turn_metas.as_slice()).unwrap_or_default();
     let diff = |file: &locust_core::changes::File| {
