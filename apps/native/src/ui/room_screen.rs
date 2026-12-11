@@ -2282,6 +2282,7 @@ fn view_exchange(
                     p.muted,
                     l.c("text-name"),
                     s.reduced_motion.get(),
+                    &s.peaks,
                 )
                 .key(format!("room-exchange-live-{}-{key}", post.post_id))
                 .shrink()

@@ -390,6 +390,13 @@ pub(super) struct State {
     pub(super) scene_live_now_ms: Option<i64>,
     /// The band's and the sweep's next step this window has a wake for (`working_shimmer::next_step_wake`).
     pub(crate) band_wake: Option<i64>,
+    /// Where the band and the sweep stand, painted with no rebuild (`working_shimmer::Peaks`).
+    pub(crate) peaks: crate::working_shimmer::Peaks,
+    /// The whole second the live line's clock last showed, and the one a wake is asked for (`messages::live_clock_second`).
+    pub(crate) live_clock_shown: Option<u64>,
+    pub(crate) live_clock_wake: Option<u64>,
+    /// The minute the clock-reading words last showed while something moved (`poll`, once a minute).
+    pub(crate) ages_minute: Option<i64>,
     /// The minute an open conversation's started label has a wake for (`ledger_tick`, `working_shimmer::next_grid_wake`).
     pub(crate) minute_wake: Option<i64>,
     /// The mode chosen on the message box for the turns sent from here (Electron's composer mode); None is the
@@ -425,6 +432,8 @@ pub(super) struct State {
     pub(super) looks: std::collections::HashMap<String, locust_core::native::FaceLook>,
     /// Rig animation scheduler for visible bots (steps only when active/transitioning; 0 wakes at rest).
     pub(super) bot_stage: crate::look::bot_stage::BotStage,
+    /// What one build of the window derives more than once, kept for that build only (view_memo.rs).
+    pub(super) view_memo: crate::view_memo::ViewMemo,
     /// Last observed system reduced-motion setting from `Cx::is_reduced_motion()`.
     pub(super) reduced_motion: std::cell::Cell<bool>,
     /// The pointer is on the send button: its metal flows (MetalSend.tsx `awake`; still at rest).
@@ -780,6 +789,10 @@ impl Default for State {
             frame_clock: 0.0,
             scene_live_now_ms: None,
             band_wake: None,
+            peaks: Default::default(),
+            live_clock_shown: None,
+            live_clock_wake: None,
+            ages_minute: None,
             minute_wake: None,
             composer_mode: None,
             mode_menu: false,
@@ -805,6 +818,7 @@ impl Default for State {
             gallery: false,
             looks: std::collections::HashMap::new(),
             bot_stage: crate::look::bot_stage::BotStage::default(),
+            view_memo: Default::default(),
             reduced_motion: std::cell::Cell::new(false),
             send_metal_awake: false,
             send_metal_focused: false,

@@ -988,7 +988,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             ).map(|orb| orb.mr(6.0)))
             // The headline is the label's hover title too, for a row that ellipsizes (lc-livestep__label's `title`).
             // The word sweeps (`.lc-sweep`): a painted word with a highlight passing over it, so it is never stale text.
-            .child(crate::working_shimmer::live_word(&words, s.frame_clock, p.muted, crate::look::controls::Look::new(p.dark).c("text-name"), s.reduced_motion.get() || stopping)
+            .child(crate::working_shimmer::live_word(&words, s.frame_clock, p.muted, crate::look::controls::Look::new(p.dark).c("text-name"), s.reduced_motion.get() || stopping, &s.peaks)
                 .key("live-step-label").shrink().truncate().help(headline));
         // ThreadItems.tsx (0.631): the clock sits right after the words, before the plan's "step N of M";
         // `.lc-rail__meta.lc-livestep__clock` (shell.css:9470, 10166): mono caption, muted, "· " before it, never cut.
@@ -1349,6 +1349,20 @@ fn live_for_thread(s: &State) -> Option<locust_core::thread_view::LiveLine> {
 }
 
 /// Whether the live line is on screen. The window refreshes its orb and sweeping word while it is.
+/// The whole second the running turn's live line shows on its clock (`live_clock`), and how long until it shows the
+/// next; `None` with no live line drawn.
+pub(super) fn live_clock_second(s: &State) -> Option<(u64, std::time::Duration)> {
+    if !live_sweeping(s) {
+        return None;
+    }
+    let live = live_for_thread(s)?;
+    let now = s.scene_live_now_ms.unwrap_or_else(wall_now_ms);
+    let at = chrono::DateTime::parse_from_rfc3339(&live.started_at).ok()?.timestamp_millis();
+    let ms = (now - at).max(0) as u64;
+    let shown = (ms + 500) / 1000;
+    Some((shown, std::time::Duration::from_millis((shown * 1000 + 500).saturating_sub(ms).max(1))))
+}
+
 pub(super) fn live_sweeping(s: &State) -> bool {
     locust_core::thread_view::live_visible(turn_running(s), s.pending_approval.is_some())
         && live_for_thread(s).is_some()
@@ -1456,11 +1470,11 @@ fn thread_group_lines(
     {
         push_key(id);
     }
-    let matched = recent_as_missions(s).into_iter().find(|m| {
+    let matched = recent_missions(s).iter().find(|m| {
         conversation_list::conversation_keys(m)
             .iter()
             .any(|k| conv_keys.contains(k))
-    });
+    }).cloned();
     if let Some(row) = matched {
         for k in conversation_list::conversation_keys(&row) {
             if !k.is_empty() && !conv_keys.iter().any(|x| x == &k) {

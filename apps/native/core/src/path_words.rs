@@ -4,30 +4,26 @@
 //! skill's run copy) read as the file they are a copy of; outside the folder the place is the information, so it stays
 //! whole, or behind an ellipsis when it would not fit.
 
-fn regex(p: &'static str) -> regex::Regex {
-    crate::invariants::regex(p)
-}
-
 fn normalise(value: &str) -> String {
-    regex(r"[\\/]+").replace_all(value, "/").trim_end_matches('/').to_owned()
+    crate::static_regex!(r"[\\/]+").replace_all(value, "/").trim_end_matches('/').to_owned()
 }
 
 /// A cloud turn's copy, `/workspaces/.locust/t_<id>/...`, read as this folder (`cloudRelative`).
 pub fn cloud_relative(path: &str) -> Option<String> {
     let path = path.replace('\\', "/");
-    let c = regex(r"^/workspaces/\.locust/t_[a-z0-9]{6,32}(?:/(.*))?$").captures(&path)?;
+    let c = crate::static_regex!(r"^/workspaces/\.locust/t_[a-z0-9]{6,32}(?:/(.*))?$").captures(&path)?;
     Some(c.get(1).map(|m| m.as_str()).filter(|s| !s.is_empty()).unwrap_or(".").to_owned())
 }
 
 /// Cursor works in a mirror under `~/.cursor/projects/<flattened folder>/`; a path there is the folder's own.
 fn cursor_mirror_relative(full: &str, root: &str) -> Option<String> {
-    let c = regex(r"(?i)^(.*)/\.cursor/projects/([^/]+)/(.+)$").captures(full)?;
-    let flattened = regex(r"[:\\/]+").replace_all(root, "-").trim_matches('-').to_owned();
+    let c = crate::static_regex!(r"(?i)^(.*)/\.cursor/projects/([^/]+)/(.+)$").captures(full)?;
+    let flattened = crate::static_regex!(r"[:\\/]+").replace_all(root, "-").trim_matches('-').to_owned();
     (c[2].to_lowercase() == flattened.to_lowercase()).then(|| c[3].to_owned())
 }
 
 fn strip_worktree(path: &str) -> String {
-    regex(r"^\.locust/(?:worktrees|compare)/[^/]+/").replace(path, "").into_owned()
+    crate::static_regex!(r"^\.locust/(?:worktrees|compare)/[^/]+/").replace(path, "").into_owned()
 }
 
 /// A path relative to the conversation's folder, as a row writes it (`relativePath`).
@@ -38,10 +34,10 @@ pub fn relative_path(path: &str, workspace: Option<&str>) -> String {
     if root.is_empty() {
         return path.to_owned();
     }
-    if let Some(c) = regex(r"(?:^|/)\.locust/compare/cmp_[A-Za-z0-9]+-[abc]/(.+)$").captures(&full) {
+    if let Some(c) = crate::static_regex!(r"(?:^|/)\.locust/compare/cmp_[A-Za-z0-9]+-[abc]/(.+)$").captures(&full) {
         return c[1].to_owned();
     }
-    if let Some(c) = regex(r"(?:^|/)\.locust/routines/rt_[A-Za-z0-9]+/(.+)$").captures(&full) {
+    if let Some(c) = crate::static_regex!(r"(?:^|/)\.locust/routines/rt_[A-Za-z0-9]+/(.+)$").captures(&full) {
         return c[1].to_owned();
     }
     if let Some(inside) = cloud_relative(&full) {
@@ -49,10 +45,10 @@ pub fn relative_path(path: &str, workspace: Option<&str>) -> String {
     }
     // A run's copy of a skill reads as the file it copies: Electron names the run's folder by a uuid, native by
     // `<pid>-<nanos>` (skills::fresh), and one profile can hold either.
-    if let Some(c) = regex(r"(?i)(?:^|/)claude-skills/(?:[0-9a-f-]{36}|[0-9]+-[0-9]+)/(project|personal)/skills/(.+)$").captures(&full) {
+    if let Some(c) = crate::static_regex!(r"(?i)(?:^|/)claude-skills/(?:[0-9a-f-]{36}|[0-9]+-[0-9]+)/(project|personal)/skills/(.+)$").captures(&full) {
         return format!("{}.claude/skills/{}", if c[1].eq_ignore_ascii_case("personal") { "~/" } else { "" }, &c[2]);
     }
-    if regex(r"(?i)(?:^|/)\.cursor/projects/[^/]+/agent-tools/[^/]+$").is_match(&full) {
+    if crate::static_regex!(r"(?i)(?:^|/)\.cursor/projects/[^/]+/agent-tools/[^/]+$").is_match(&full) {
         return "Cursor's saved tool result".into();
     }
     if let Some(mirrored) = cursor_mirror_relative(&full, &root) {
@@ -65,7 +61,7 @@ pub fn relative_path(path: &str, workspace: Option<&str>) -> String {
     let prefix = format!("{}/", root.to_lowercase());
     if !full.to_lowercase().starts_with(&prefix) {
         // Already relative: the tree prefix is still noise. An absolute path elsewhere stays whole.
-        let relative = if regex(r"(?i)^([a-z]:)?/").is_match(&full) { full.clone() } else { strip_worktree(&full) };
+        let relative = if crate::static_regex!(r"(?i)^([a-z]:)?/").is_match(&full) { full.clone() } else { strip_worktree(&full) };
         return if relative.is_empty() || relative == full { path.to_owned() } else { relative };
     }
     let inside = &full[root.len() + 1..];
@@ -80,10 +76,10 @@ pub fn relative_path(path: &str, workspace: Option<&str>) -> String {
 /// as its last two parts behind an ellipsis (the row keeps the whole path on hover).
 pub fn display_path(path: &str, workspace: Option<&str>) -> String {
     let relative = relative_path(path, workspace);
-    if relative != path || !regex(r"(?i)^(?:[a-z]:)?[\\/]").is_match(path) {
+    if relative != path || !crate::static_regex!(r"(?i)^(?:[a-z]:)?[\\/]").is_match(path) {
         return relative;
     }
-    let parts: Vec<&str> = regex(r"[\\/]+").split(path).filter(|p| !p.is_empty()).collect();
+    let parts: Vec<&str> = crate::static_regex!(r"[\\/]+").split(path).filter(|p| !p.is_empty()).collect();
     if parts.len() <= 3 { path.to_owned() } else { format!("\u{2026}/{}", parts[parts.len() - 2..].join("/")) }
 }
 

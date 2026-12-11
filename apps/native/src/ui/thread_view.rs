@@ -2027,7 +2027,7 @@ pub(super) fn header_name(s: &State, teammate: &Teammate) -> String {
     let pane = s.ledger.as_ref();
     let tip = pane.map(|p| p.snapshot.tip.as_str()).filter(|id| !id.is_empty())
         .or_else(|| s.conversations.get(LEDGER_TARGET).and_then(|c| c.conversation_id.as_deref()));
-    crate::conversation_list::conversation_title_for(&crate::sidebar::recent_as_missions(s), tip)
+    crate::conversation_list::conversation_title_for(&crate::sidebar::recent_missions(s), tip)
         .map(str::to_owned)
         .or_else(|| pane.and_then(|p| p.conversation.turns.first()).map(|(_, words)| words.clone()).filter(|w| !w.trim().is_empty()))
         .unwrap_or_else(|| teammate.name.clone())

@@ -13,6 +13,13 @@ use crate::ledger::{Item, Status};
 
 /// The image paths a step's items read or changed, in the order they happened, each once.
 pub fn step_picture_paths(items: &[Item], workspace: Option<&str>) -> Vec<String> {
+    step_picture_paths_of(items, workspace, &crate::activity_entries::net_entries(items, workspace))
+}
+
+/// [`step_picture_paths`] with the step's [`crate::activity_entries::net_entries`] already made.
+pub fn step_picture_paths_of(
+    items: &[Item], workspace: Option<&str>, patched: &[(usize, crate::activity_entries::FileEntry)],
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut push = |path: &str, out: &mut Vec<String>| {
@@ -21,7 +28,6 @@ pub fn step_picture_paths(items: &[Item], workspace: Option<&str>) -> Vec<String
             out.push(path.to_owned());
         }
     };
-    let patched: Vec<(usize, crate::activity_entries::FileEntry)> = crate::activity_entries::net_entries(items, workspace);
     for (index, item) in items.iter().enumerate() {
         let Item::Tool { name, status, summary, detail } = item else { continue };
         if *status == Status::Failed {

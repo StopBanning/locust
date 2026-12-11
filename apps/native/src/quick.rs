@@ -156,6 +156,8 @@ pub struct State {
     frame_clock: f64,
     /// The sweep's next step this window has a wake for (`working_shimmer::next_step_wake`).
     sweep_wake: Option<i64>,
+    /// Where the working word's sweep stands, painted with no rebuild (`working_shimmer::Peaks`).
+    peaks: crate::working_shimmer::Peaks,
 }
 
 impl Default for State {
@@ -187,6 +189,7 @@ impl Default for State {
             reduced_motion: std::cell::Cell::new(false),
             frame_clock: 0.0,
             sweep_wake: None,
+            peaks: Default::default(),
         }
     }
 }
@@ -901,7 +904,11 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         if let Some(wake) = crate::working_shimmer::next_step_wake(clock, &mut s.sweep_wake) {
             tx.wake_after(wake);
         }
-        return changed || s.frame_clock != stood;
+        // The sweep moves where it stands, repainted with no rebuild.
+        if s.frame_clock != stood {
+            s.peaks.stand(s.frame_clock);
+        }
+        return changed;
     }
     changed
 }
@@ -998,7 +1005,7 @@ const LIVE_FACE: f32 = 34.0;
 /// The working line, as the main window's live line draws a working turn (Thread.tsx `LiveStepCard`): the teammate's
 /// face, then the swept word, `sweepText('working')` ("Working…") in `.lc-sweep`. Who is working is the face and the
 /// line's name, "Codec is working…", which the word keeps as its hover title.
-fn working_line(flight: &Flight, p: &Palette, reduced: bool, seconds: f64) -> El {
+fn working_line(flight: &Flight, p: &Palette, reduced: bool, seconds: f64, peaks: &crate::working_shimmer::Peaks) -> El {
     #[cfg(test)]
     WORD_STANDS_STILL.with(|still| still.set(Some(reduced)));
     let l = crate::look::controls::Look::new(p.dark);
@@ -1016,7 +1023,7 @@ fn working_line(flight: &Flight, p: &Palette, reduced: bool, seconds: f64) -> El
         )
         .child(el().w(8.0))
         .child(
-            crate::working_shimmer::live_word(&word, seconds, p.muted, l.c("text-name"), reduced)
+            crate::working_shimmer::live_word(&word, seconds, p.muted, l.c("text-name"), reduced, peaks)
                 .key("quick-working-word")
                 .shrink()
                 .truncate()
@@ -1125,7 +1132,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     } else if let Some(flight) = &s.flight {
         match s.activity {
-            Activity::Working => output = output.child(working_line(flight, &p, s.reduced_motion.get(), s.frame_clock)),
+            Activity::Working => output = output.child(working_line(flight, &p, s.reduced_motion.get(), s.frame_clock, &s.peaks)),
             Activity::WaitingForYou => {
                 output = output.child(
                     text(format!("{} is waiting for you in Locust", flight.name))
@@ -2229,11 +2236,10 @@ mod tests {
     fn the_working_word_rebuilds_once_a_step_however_often_quick_ask_frames() {
         let _engine = locust_core::native::hooks::no_saved_rules();
         let (frames, commits) = working_window_frames(0);
-        assert!(commits <= 42, "{commits} rebuilds in two seconds: a poll between steps rebuilt Quick Ask");
-        assert!(commits >= 36, "the word still steps: {commits} rebuilds in two seconds");
+        assert!(commits <= 2, "{commits} rebuilds in two seconds: a poll between steps rebuilt Quick Ask");
         let (frames_after, commits_after) = working_window_frames(3);
         assert!(frames_after <= frames + 2, "{frames_after} frames after three extra frames, {frames} with none: a wake chain");
-        assert!(commits_after <= 42, "{commits_after} rebuilds after three extra frames");
+        assert!(commits_after <= 2, "{commits_after} rebuilds after three extra frames");
         // Framed every 10 ms (something else drawing all the while), it still rebuilds only when the step moves.
         let mut s = working(Instant::now());
         s.demo = false;
@@ -2245,7 +2251,27 @@ mod tests {
             rt.frame(0.01);
         }
         let rebuilt = rt.stats.commits - commits;
-        assert!(rebuilt <= 42, "{rebuilt} rebuilds in 200 frames over two seconds: a frame inside a step rebuilt Quick Ask");
+        assert!(rebuilt <= 2, "{rebuilt} rebuilds in 200 frames over two seconds: a frame inside a step rebuilt Quick Ask");
+    }
+
+    // speed pass (6600e7451): the word's sweep stands at each 50 ms step by its live peak, painted with no rebuild; the
+    // rebuild count no longer shows that it moves, so this reads the peak itself, step by step.
+    #[test]
+    fn the_working_words_peak_moves_at_each_step_with_no_rebuild() {
+        let mut s = working(Instant::now());
+        s.demo = false;
+        let mut rt = rune::Runtime::new(s, |s, cx| view(s, cx), (WIDTH, 420.0), rune::Env::new(true, 1.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        let commits = rt.stats.commits;
+        let mut peaks = vec![rt.state.peaks.now()];
+        for _ in 0..40 {
+            rt.frame(0.05);
+            peaks.push(rt.state.peaks.now());
+        }
+        let moved = peaks.windows(2).filter(|pair| pair[0] != pair[1]).count();
+        assert!(moved >= 36, "the word's peak moved at {moved} of 40 steps");
+        assert!(rt.stats.commits - commits <= 2, "{} rebuilds while it stepped", rt.stats.commits - commits);
     }
 
     #[test]

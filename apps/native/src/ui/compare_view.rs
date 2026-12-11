@@ -1898,8 +1898,14 @@ pub(super) fn stop_benchmark_rerun(s: &mut State) {
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
-    let Some(store) = s.data.clone() else { return false };
-    let mut changed = compare_benchmark::poll_use_model(s);
+    // The copy receipt's check stands for its hold, then goes: its press asked a wake for the end, and this poll is
+    // where that wake lands. Without this the check stayed until something else rebuilt the window.
+    let receipt_ended = s.compare.copied.is_some_and(|(_, at)| at.elapsed() >= crate::look::motion::COMPARE_COPY_RECEIPT_HOLD);
+    if receipt_ended {
+        s.compare.copied = None;
+    }
+    let Some(store) = s.data.clone() else { return receipt_ended };
+    let mut changed = compare_benchmark::poll_use_model(s) | receipt_ended;
     if !s.compare.loaded || s.compare.rerun_dirty.swap(false, Ordering::AcqRel) {
         reload_compares(s);
         changed = true;

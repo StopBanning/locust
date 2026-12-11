@@ -280,8 +280,7 @@ fn header_pr(s: &State) -> Option<&FolderPullRequest> {
         return None;
     }
     if let Some((teammate, _)) = selected_conversation(s)
-        && let Some(store) = &s.data
-        && locust_core::people::team(store).ok().is_some_and(|team|
+        && crate::view_memo::team(s).is_some_and(|team|
             team["teammates"].as_array().is_some_and(|rows| rows.iter().any(|row|
                 row["teammateId"] == teammate.id.as_str() && row["worktree"] == true)))
     {
