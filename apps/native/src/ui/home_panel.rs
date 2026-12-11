@@ -59,6 +59,13 @@ pub(super) struct Panel {
     /// The cover's sleeping Hopper wakefulness (HomeCover.tsx `hopperWakes`).
     pub cover_sleeper: locust_core::home_cover::Wakefulness,
     cover_sleeper_box: Option<locust_core::home_cover::CoverBox>,
+    cover_face_boxes: [Option<locust_core::home_cover::CoverBox>; 3],
+    cover_pointer_at: Option<[f64; 2]>,
+    // Boxed: a rig is large, and Home's State is copied by value in tests.
+    cover_bots: std::cell::RefCell<[Option<Box<crate::look::cover_bots::CoverBotMotion>>; 3]>,
+    cover_bot_wake: Option<i64>,
+    cover_last_beats: std::cell::Cell<Option<(&'static str, &'static str)>>,
+    cover_was_playing: bool,
     cover_pleased_at: Option<f64>,
     cover_pane_origin: [f32; 2],
     cover_had_focus: bool,
@@ -808,7 +815,7 @@ fn cover_ready(s: &State) -> bool {
 
 /// The parts' clock runs only while the cover is on, in front, and not asked to hold still.
 fn cover_playing(s: &State) -> bool {
-    cover_ready(s) && s.window_focused && !s.reduced_motion.get()
+    cover_ready(s) && s.window_focused && !s.reduced_motion.get() && !crate::cover_watch::away(s, s.frame_clock)
 }
 
 #[cfg(test)]
@@ -855,10 +862,12 @@ fn cover_pointer(s: &mut State, pointer: Option<rune::PointerEvent>, tx: &mut Tx
     if lit {
         tx.wake_after(Duration::ZERO);
     }
-    let distance = pointer.zip(s.home.cover_sleeper_box).map(|(at, sleeper)| {
+    s.home.cover_pointer_at = pointer.map(|at| {
         let [x, y] = s.home.cover_pane_origin;
-        widths_from(sleeper, f64::from(x + at.x), f64::from(y + at.y))
+        [f64::from(x + at.x), f64::from(y + at.y)]
     });
+    let distance = s.home.cover_pointer_at.zip(s.home.cover_sleeper_box)
+        .map(|([x, y], sleeper)| widths_from(sleeper, x, y));
     let held = s.home.cover_sleeper;
     let next = hopper_wakes(held, distance, (now * 1_000.0) as u64);
     if next == held && !lit {
@@ -876,9 +885,16 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
     use locust_core::home_cover::{DOZE_AFTER_MS, LightingPlan, hopper_wakes};
 
     if !crate::pages::is(s, crate::pages::Page::Home) || crate::pages::is(s, crate::pages::Page::Boot) || crate::pages::is(s, crate::pages::Page::Board) || !cover_ready(s) {
+        s.home.cover_clock.set_playing(false, cover_now());
+        s.home.cover_pointer_at = None;
         return false;
     }
     let now = cover_now();
+    crate::cover_watch::observe(s, s.frame_clock, rune::last_input());
+    let playing = cover_playing(s);
+    let presence_changed = s.home.cover_was_playing != playing;
+    s.home.cover_was_playing = playing;
+    s.home.cover_clock.set_playing(playing, now);
     let now_ms = (now * 1_000.0) as u64;
     if s.window_focused {
         light_cover_first(s, now);
@@ -927,9 +943,39 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
         #[cfg(test)]
         COVER_FRAME_WAKES.with(|n| n.set(n.get() + 1));
     }
-    let changed = frame != s.home.cover_power_frame || previous != s.home.cover_sleeper || previous_pleased != s.home.cover_pleased_at;
+    let changed = presence_changed || frame != s.home.cover_power_frame || previous != s.home.cover_sleeper || previous_pleased != s.home.cover_pleased_at;
     s.home.cover_power_frame = frame;
     step_zzz(s, now, tx);
+    changed | step_cover_bots(s, now, tx)
+}
+
+/// Bot.tsx steps the rigs and paints at most 30 times a second while they are visible.
+/// A beat change rebuilds the view once to hand the new expression or hop to the same rig.
+fn step_cover_bots(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    use locust_core::bot_rig::{BOT_AVATAR_RISE, BOT_FRAMES_PER_SECOND, face_box, pointer_pull};
+    if !cover_playing(s) {
+        return false;
+    }
+    let elapsed = s.home.cover_clock.elapsed(now);
+    let (worker, thinker, _) = locust_core::cover_script::cover_beats(elapsed);
+    let changed = s.home.cover_last_beats.get() != Some((worker.name, thinker.name));
+    let Some(wake) = crate::working_shimmer::next_grid_wake(elapsed, BOT_FRAMES_PER_SECOND, &mut s.home.cover_bot_wake) else {
+        return changed;
+    };
+    tx.wake_after(wake);
+    let pane_top = f64::from(s.home.cover_pane_origin[1]);
+    let pane_bottom = s.home.fit.pane_height.map_or(f64::INFINITY, |height| pane_top + height);
+    for (motion, box_) in s.home.cover_bots.get_mut().iter_mut().zip(s.home.cover_face_boxes) {
+        if let (Some(motion), Some(box_)) = (motion, box_) {
+            let mut canvas = face_box(box_.width);
+            canvas.left += box_.x;
+            canvas.top += box_.y - BOT_AVATAR_RISE * box_.width;
+            if canvas.top + canvas.height >= pane_top && canvas.top <= pane_bottom {
+                let pull = s.home.cover_pointer_at.map(|[x, y]| pointer_pull(canvas, x, y));
+                motion.step(elapsed, pull);
+            }
+        }
+    }
     changed
 }
 
@@ -995,12 +1041,6 @@ thread_local! {
     pub(super) static DRAWN_COVER: std::cell::RefCell<Vec<CoverDrawn>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// lcBotFloat: up 6% of the bot's height and back, on a curve, over 3.8 s. Electron steps it in 11; this is smooth.
-const FLOAT_CURVE: &[[f32; 2]] = &[
-    [0.0, 0.0], [0.1, 0.095], [0.2, 0.345], [0.3, 0.655], [0.4, 0.905], [0.5, 1.0],
-    [0.6, 0.905], [0.7, 0.655], [0.8, 0.345], [0.9, 0.095], [1.0, 0.0],
-];
-
 /// The sleeper's z's (`.lc-cover__zzz`, shell.css:5183-5234 at 3f8b2e0b2): a box `right:-4%; top:6%`, 34% by 40% of
 /// the face, its three z's standing on its bottom-left corner at 12, 15 and 18 cover pixels in mono 700 cyan, each with
 /// its own glow (`text-shadow: 0 0 6k`). Where each one is on its rise is the poll's (`poll_cover`), set on live values
@@ -1049,6 +1089,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         .filter(|_| ready)
         .and_then(|(kind, frame)| crate::look::lockup::lockup_frame(kind, f64::from(frame) / 30.0));
     let (worker, thinker, _) = script::cover_beats(elapsed);
+    s.home.cover_last_beats.set(Some((worker.name, thinker.name)));
     let beat_of = |part: CoverPart| -> CoverBeat {
         match part {
             CoverPart::Worker if still => script::STILL_WORKER,
@@ -1222,86 +1263,94 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         // HomeCover asks for screens. Bot.tsx gives that choice to Terminal faces, except on a built-in screen.
         let screen = outline.screen || s.settings_panel.settings.terminal_faces;
         let eyes = screen.then(|| beat.eyes.unwrap_or(locust_core::bot_rig::SCREEN_RESTING_EYES).map(str::to_owned));
-        let snap = crate::look::bot_stage::BotSnapshot {
-            pose: locust_core::bot_rig::BotAvatarSim::new(0.2 + index as f64 * 0.3, pose_state).pose,
-            eyes: eyes.clone(),
-            tone: beat.phosphor,
-            flash: None,
-            flash_progress: 1.0,
-            power_on: None,
-            shut: 0.0,
-            lag_x: 0.0,
-            lag_y: 0.0,
-            // Not drawn: the hop. The rig's lift would hold for the whole beat, which reads as a float, not a hop.
-            hop: false,
-            blinking: false,
-            screen,
-            plush: s.settings_panel.settings.plush,
-            s_seconds: 0.0,
-            hovered: false,
-        };
+        let seed = 0.2 + index as f64 * 0.3;
+        let mut motions = s.home.cover_bots.borrow_mut();
+        let held = &mut motions[index];
+        if !held.as_ref().is_some_and(|motion| motion.matches(screen, s.settings_panel.settings.plush, still, size)) {
+            let snap = crate::look::bot_stage::BotSnapshot {
+                pose: locust_core::bot_rig::BotAvatarSim::new(seed, pose_state).pose,
+                eyes: eyes.clone(),
+                tone: beat.phosphor,
+                flash: None,
+                flash_progress: 1.0,
+                power_on: None,
+                shut: 0.0,
+                lag_x: 0.0,
+                lag_y: 0.0,
+                hop: false,
+                blinking: false,
+                screen,
+                plush: s.settings_panel.settings.plush,
+                s_seconds: 0.0,
+                hovered: false,
+            };
+            let mut next = crate::look::cover_bots::CoverBotMotion::new(seed, outline.turn, pose_state, snap, elapsed, still, size);
+            if let Some(old) = held.take() {
+                next.adopt(*old);
+            }
+            *held = Some(Box::new(next));
+        }
+        let motion = held.as_mut().expect("the cover bot has a rig");
+        motion.ask(pose_state, beat, locust_core::bot_rig::ShownFace { pair: eyes.clone(), tone: beat.phosphor, key: None }, playing, elapsed);
         let face = if screen { locust_core::bot_spec::BotFace::Eyes } else { outline.face };
-        // No presence dot and no waiting ring on a character (0.610): who is really working is said on the glass.
-        let spec = crate::look::bots::BotDrawSpec {
-            shape: mate.bot,
-            face,
-            hue: mate.hue.unwrap_or(""),
-            size,
-            light_theme: !l.k.dark,
-            presence: None,
-            ring: false,
-            snap: &snap,
-        };
-        // The face over its lit body, as everywhere else a bot is drawn (Bot.tsx: "one material from the sidebar to
-        // the cover"): bot-avatars' plastic, or its fabric under Plush, not the vector body's outline and tufts.
-        let body = crate::look::bots::bot_body::posed_bot_body(&spec, crate::look::bots::bot_body::BODY_SCALE);
+        let (body, live, rect, _shape) = motion.paint(crate::look::bot_stage::FaceDrawing::Bot {
+            shape: mate.bot.to_owned(), face, hue: mate.hue.unwrap_or("").to_owned(), size, light_theme: !l.k.dark,
+            presence: None, ring: false,
+        });
         #[cfg(test)]
-        COVER_LIT_BODIES.with(|d| d.borrow_mut().push((mate.key, snap.plush)));
-        let shape = crate::look::bots::draw_bot_face_shape(&spec);
+        COVER_LIT_BODIES.with(|d| d.borrow_mut().push((mate.key, motion.snapshot().plush)));
         #[cfg(test)]
-        COVER_FACE_SHAPES.with(|d| d.borrow_mut().push((mate.key, shape == crate::look::bots::draw_bot_face_shape(&spec))));
+        COVER_FACE_SHAPES.with(|d| d.borrow_mut().push((mate.key, _shape == crate::look::bots::draw_bot_face_shape(&crate::look::bots::BotDrawSpec {
+            shape: mate.bot, face, hue: mate.hue.unwrap_or(""), size, light_theme: !l.k.dark, presence: None, ring: false,
+            snap: motion.snapshot(),
+        }))));
         let beat_name = if ready { beat.name } else { "still" };
         let floating = ready && mate.floats;
-        let mut bot = crate::look::bots::bot_body::lit_bot(&body, rune::canvas(shape).size(size, size), size)
-            .key(format!("home-cover-bot-{}-{beat_name}", mate.key))
-            // A bot is already on the cover when its beat changes. A new ghost may mount on a stopped clock,
-            // where a default fade-in would hold the body and face transparent until Home moved again.
+        // React keeps the floating canvas keyed "bot" through its part. Keep the same node and CSS phase.
+        let bot_key = if floating { script::STILL_THINKER.name } else { beat_name };
+        let mut bot = crate::look::bots::bot_body::lit_bot_rolled(&body, &rect, rune::canvas_live(&live).size(size, size), size)
+            .key(format!("home-cover-bot-{}-{bot_key}", mate.key))
             .transition(rune::Transition::none()) // The float may already be paused.
             .instant_changes()
             .a11y_hidden();
-        if floating {
-            // `.lc-bot.is-floating.is-resting` (shell.css:5505 at 3f8b2e0b2): a resting cover holds the float where it is.
-            // A slide's offsets are fractions of the node's own size (rune-motion looping.rs): -0.06 is lcBotFloat's -6%.
-            bot = bot.looping(rune::LoopSpec::slide(crate::look::motion::HOME_COVER_BOT_FLOAT_SECONDS, [0.0, 0.0], [0.0, -0.06]).easing(rune::Easing::Piecewise(FLOAT_CURVE)))
+        if floating && !s.reduced_motion.get() {
+            bot = bot.looping(crate::look::cover_bots::ghost_float())
                 .time_scale(if resting { 0.0 } else { 1.0 });
         }
         let asleep = ready && sleeper && !s.home.cover_sleeper.awake;
         let mut slot = col().absolute(place.x as f32, place.y as f32).w(size).h(size).key(format!("home-cover-face-{}", mate.key)).child(bot);
-        if sleeper {
-            slot = slot.on_layout_tx(|s: &mut State, rect, tx| {
-                let [x, y, width, height] = rect.map(f64::from);
-                let box_ = locust_core::home_cover::CoverBox { x, y, width, height };
+        slot = slot.on_layout_tx(move |s: &mut State, rect, tx| {
+            let [x, y, width, height] = rect.map(f64::from);
+            let box_ = locust_core::home_cover::CoverBox { x, y, width, height };
+            s.home.cover_face_boxes[index] = Some(box_);
+            if sleeper {
                 s.home.cover_sleeper_box = Some(box_);
-                tx.live_only();
-            });
-            // HomeCover.tsx:533 attaches the press only to the awake sleeper. Recheck at dispatch too.
-            if ready && s.home.cover_sleeper.awake {
-                slot = slot.on_press_tx(|s: &mut State, tx: &mut Tx| {
-                    if !crate::pages::is(s, crate::pages::Page::Home) || !cover_ready(s) || !s.home.cover_sleeper.awake {
-                        tx.live_only();
-                        return;
-                    }
+            }
+            tx.live_only();
+        });
+        if ready && (!sleeper || s.home.cover_sleeper.awake) {
+            slot = slot.on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                if !crate::pages::is(s, crate::pages::Page::Home)
+                    || !cover_ready(s) || (sleeper && !s.home.cover_sleeper.awake)
+                {
+                    tx.live_only();
+                    return;
+                }
+                if let Some(motion) = s.home.cover_bots.get_mut()[index].as_mut() {
+                    motion.poke();
+                }
+                if sleeper {
                     s.home.cover_pleased_at = Some(cover_now());
                     tx.wake_after(Duration::from_secs_f64(locust_core::cover_script::PLEASED.seconds));
-                });
-            }
+                }
+            });
         }
         if asleep {
             slot = slot.child(cover_zzz(s, size, k));
         }
         #[cfg(test)]
         DRAWN_COVER.with(|d| d.borrow_mut().push(CoverDrawn {
-            key: mate.key, bot: mate.bot, hue: mate.hue, state: if ready { state } else { "still" }, beat: beat_name, eyes, screen, pose: snap.pose, tone: beat.phosphor, floating, zzz: asleep,
+            key: mate.key, bot: mate.bot, hue: mate.hue, state: if ready { state } else { "still" }, beat: beat_name, eyes, screen, pose: motion.snapshot().pose, tone: beat.phosphor, floating, zzz: asleep,
         }));
         card = card.child(slot);
     }
@@ -3798,3 +3847,7 @@ mod home_team_templates_job111_tests;
 #[cfg(test)]
 #[path = "home_look_cast_tests.rs"]
 mod home_look_cast_tests;
+
+#[cfg(test)]
+#[path = "home_cover_motion_window_tests.rs"]
+mod home_cover_motion_window_tests;
