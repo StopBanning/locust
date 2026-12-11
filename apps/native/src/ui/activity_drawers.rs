@@ -1593,7 +1593,7 @@ pub(super) fn activity_group_for_thread(
     let finished = items.iter().filter_map(|i| if let ledger::Item::Tool { detail, .. } = i { Some(detail.finished) } else { None }).all(|f| f);
     let workspace = selected_conversation(s).and_then(|(t,_)| t.folder.as_deref());
     let entries = locust_core::activity_entries::net_entries(items, workspace);
-    let counts = locust_core::activity_entries::header_counts(items, workspace);
+    let counts = locust_core::activity_entries::header_counts_of(&entries);
     // The line is `stepsLine`'s (Thread.tsx: the closed line, or the open one, which drops a lone thought's preview):
     // its sentence, then the file counts beside it (ActivityCard's LineCounts), and its amber outcomes under it.
     let line = locust_core::steps_line::steps_line(items, finished, workspace, open);
@@ -1645,7 +1645,7 @@ pub(super) fn activity_group_for_thread(
     let mut group = col().w_full().key(group_key).child(heading);
     // The pictures the step read or made, under its line whether or not it is open (ThreadImage, laid out as Claude's
     // app shows a turn's screenshots).
-    if let Some(strip) = crate::step_pictures::step_picture_strip(s, items, scope, p) {
+    if let Some(strip) = crate::step_pictures::step_picture_strip(s, items, &entries, scope, p) {
         group = group.child(strip.mt(4.0));
     }
     if listed.is_empty() {
@@ -2370,6 +2370,9 @@ mod antigravity_rows_read_like_claude_tests;
 #[cfg(test)]
 #[path = "blockers1_sheet_fold_tests.rs"]
 mod blockers1_sheet_fold_tests;
+#[cfg(test)]
+#[path = "activity_group_builds_tests.rs"]
+mod activity_group_builds_tests;
 
 #[cfg(test)]
 #[path = "activity_shell_output_sweep_tests.rs"]

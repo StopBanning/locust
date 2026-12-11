@@ -45,7 +45,10 @@ pub fn counts_in(items: &[Item], workspace: Option<&str>) -> (usize, usize) {
 /// ActivityCard.tsx: the card's line counts are its file rows' own (`row_counts`) added up, and none when any row has
 /// none (a cut excerpt), so a header never says what its rows could not.
 pub fn header_counts(items: &[Item], workspace: Option<&str>) -> Option<(usize, usize)> {
-    let entries = net_entries(items, workspace);
+    header_counts_of(&net_entries(items, workspace))
+}
+/// [`header_counts`] from a group's [`net_entries`] already made: a window builds them once per group of steps.
+pub fn header_counts_of(entries: &[(usize, FileEntry)]) -> Option<(usize, usize)> {
     if entries.is_empty() {
         return None;
     }
@@ -115,9 +118,20 @@ pub fn helper_description<'a>(tool: &str, target: &'a str) -> &'a str {
     }
 }
 
+thread_local! {
+    static NET_ENTRIES_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times [`net_entries`] ran on this thread. Each run parses every patch of its items again, so a build of
+/// the window makes them once per group of steps: tests read this before and after a build.
+pub fn net_entries_made() -> usize {
+    NET_ENTRIES_MADE.with(std::cell::Cell::get)
+}
+
 /// The host's net patch replaces step patches on the files card, while the
 /// steps keep their own evidence. Without an observation, every real edit stays.
 pub fn net_entries(items: &[Item], workspace: Option<&str>) -> Vec<(usize, FileEntry)> {
+    NET_ENTRIES_MADE.with(|made| made.set(made.get() + 1));
     let rows: Vec<_> = items.iter().enumerate().flat_map(|(i,item)| files(item).into_iter().map(move |f|(i,f))).collect();
     let observed = rows.iter().filter(|(i,_)| matches!(&items[*i], Item::Tool {detail,..} if detail.observed_edit))
         .map(|(_,f)| path_key(&f.file.path, workspace)).collect::<std::collections::HashSet<_>>();

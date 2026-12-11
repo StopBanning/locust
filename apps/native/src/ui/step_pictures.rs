@@ -330,9 +330,11 @@ pub(super) fn viewer_picture(s: &State, image: &rune::Image, path: &str, p: &Pal
 }
 
 /// The strip under a step's line: its pictures in pairs, each a rounded card, or nothing when it has none to draw.
-pub(super) fn step_picture_strip(s: &State, items: &[ledger::Item], scope: &str, p: &Palette) -> Option<El> {
+pub(super) fn step_picture_strip(
+    s: &State, items: &[ledger::Item], entries: &[(usize, locust_core::activity_entries::FileEntry)], scope: &str, p: &Palette,
+) -> Option<El> {
     let workspace = selected_conversation(s).and_then(|(t, _)| t.folder.as_deref());
-    let shown: Vec<(String, rune::Image)> = locust_core::step_pictures::step_picture_paths(items, workspace)
+    let shown: Vec<(String, rune::Image)> = locust_core::step_pictures::step_picture_paths_of(items, workspace, entries)
         .into_iter()
         .filter_map(|path| thread_picture(s, &path).map(|image| (path, image)))
         .take(STEP_PICTURES_SHOWN)
