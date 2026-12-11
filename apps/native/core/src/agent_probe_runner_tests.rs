@@ -32,9 +32,15 @@ fn quit_disposes_every_live_probe_and_its_child_tree() {
     // Keep the disappearing shim and its child in each probe's own process group.
     // The descendant writes a marker only if it survives the quit.
     std::thread::scope(|workers| {
-        let active = files.iter().map(|path| {
+        let active = files.iter().enumerate().map(|(i, path)| {
             let runner = &runner;
-            workers.spawn(move || runner.run(Command::new("/bin/sh").args(["-c", "sleep 1 & (sleep 1; printf survived >> \"$1\") & printf ready > \"$1\"; wait", "probe"]).arg(path), Duration::from_secs(3)))
+            // One shim exits after spawning. Its inherited pipe keeps the probe live.
+            let script = if i == 2 {
+                "(sleep 1; printf survived >> \"$1\") & printf ready > \"$1\""
+            } else {
+                "(sleep 1; printf survived >> \"$1\") & printf ready > \"$1\"; wait"
+            };
+            workers.spawn(move || runner.run(Command::new("/bin/sh").args(["-c", script, "probe"]).arg(path), Duration::from_secs(3)))
         }).collect::<Vec<_>>();
         started(&runner, 3);
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -42,6 +48,9 @@ fn quit_disposes_every_live_probe_and_its_child_tree() {
             assert!(Instant::now() < deadline, "the descendants were never actually launched");
             std::thread::sleep(Duration::from_millis(5));
         }
+        // The third test shim may already have exited; its descendant still holds the probe pipe.
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(crate::invariants::lock(&runner.0).live.len(), 3, "probe remains owned until pipes close");
         runner.dispose();
         runner.dispose();
         assert!(crate::invariants::lock(&runner.0).live.is_empty());
