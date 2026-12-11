@@ -12,6 +12,29 @@ mod tests;
 use crate::Color;
 use rune_motion::NodeId;
 
+/// An immutable embedded image for a native glass backdrop. Static identity
+/// is deliberate: repainting a window need not compare the encoded bytes.
+pub struct MaterialImage(&'static [u8]);
+
+impl MaterialImage {
+    pub const fn new(encoded: &'static [u8]) -> Self { Self(encoded) }
+    pub fn encoded(&self) -> &'static [u8] { self.0 }
+}
+
+impl std::fmt::Debug for MaterialImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MaterialImage").field("bytes", &self.0.len()).finish()
+    }
+}
+
+impl PartialEq for MaterialImage {
+    fn eq(&self, other: &Self) -> bool { std::ptr::eq(self, other) }
+}
+impl Eq for MaterialImage {}
+impl std::hash::Hash for MaterialImage {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) { std::ptr::hash(self, h); }
+}
+
 /// A backdrop material the system composites behind a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -19,6 +42,8 @@ pub enum SystemMaterial {
     /// Liquid Glass (`NSGlassEffectView`, regular style) on macOS 26 and later; the popover
     /// material on earlier macOS.
     Glass,
+    /// Glass with an embedded image under the native glass views, inside the window.
+    GlassOverImage(&'static MaterialImage),
     /// The popover vibrancy material (`NSVisualEffectView`, `.popover`, behind window).
     Popover,
     /// The sidebar vibrancy material (`NSVisualEffectView`, `.sidebar`, behind window), active
@@ -33,7 +58,7 @@ pub enum SystemMaterial {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn effect_view_settings(material: SystemMaterial) -> Option<(isize, isize)> {
     match material {
-        SystemMaterial::Glass => None,
+        SystemMaterial::Glass | SystemMaterial::GlassOverImage(_) => None,
         SystemMaterial::Popover => Some((6, 1)),
         SystemMaterial::Sidebar => Some((7, 0)),
     }
