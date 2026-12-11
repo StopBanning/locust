@@ -69,7 +69,7 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
 - The runtime keeps a separate ambient epoch per window. Blur and loss of drawable visibility hold both the scrubbable and wall-clock loop samples, not merely their wake deadlines; returning rebases the clocks instead of jumping ahead. Data commits and input timers still run. Verified through the real root in `src/face_window_presence_tests.rs`.
-- `LoopSpec::vertical_cycle` moves a wrapper and its hit region by eased/stepped keyframe fractions of its height without moving layout. The subtle working teammate and the puppet use Electron's stepped lift (shell.css:5466–5500), pinned by `src/look/teammate_bot_markup_tests.rs` and `src/look/puppets_tests.rs`.
+- `LoopSpec::vertical_cycle` moves a wrapper and its hit region by eased/stepped keyframe fractions of its height without moving layout. It shares its surface’s frame cadence instead of creating a second timer. The subtle working teammate and the puppet use Electron's stepped lift (shell.css:5466–5500), pinned by `src/look/teammate_bot_markup_tests.rs` and `src/look/puppets_tests.rs`.
 - Periodic loops opt in to visible non-key windows with `LoopSpec::while_unfocused`; Boot alone uses it. Hidden windows and reduced motion remain quiet. Held in `tests/rune_unfocused_loading_loop.rs`.
 
 - `El::first_line_that_fits` opts a plain label into fitting its authored text and ordered shorter forms to the

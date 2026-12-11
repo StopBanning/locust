@@ -46,7 +46,8 @@ impl LoopSpec {
             kind: LoopKind::ShiftedCycle { opacity: Cycle { phase: 0.0, ..opacity }, y: Cycle { phase: 0.0, stops: y, still: 0.0, ..opacity }, easing },
         }
     }
-    /// A stepped or eased periodic vertical translation without changing layout.
+    /// A stepped or eased periodic vertical translation without changing layout. Its
+    /// caller already wakes frames for the surface whose wrapper this translates.
     pub fn vertical_cycle(cycle: Cycle, easing: Easing) -> Self {
         Self { period: f64::from(cycle.period), delay: 0.0, kind: LoopKind::VerticalCycle { cycle, easing }, max_fps: Some(cycle.fps), while_unfocused: false }
     }
@@ -99,6 +100,10 @@ impl LoopTrack {
     }
     /// This track uses the visibility-only ambient clock (the boot surface).
     pub fn while_unfocused(&self) -> bool { self.spec.while_unfocused }
+
+    /// Companion translations share their surface's paint frames rather than waking
+    /// a second time. They still sample the same held/rebased per-window clock.
+    pub fn requests_own_frames(&self) -> bool { !matches!(self.spec.kind, LoopKind::VerticalCycle { .. }) }
     pub fn phase(&self, now: f64) -> f64 {
         if matches!(self.spec.kind, LoopKind::Sequence(_)) {
             return if self.finished { 1.0 } else { ((now - self.epoch) / self.spec.period).clamp(0.0, 1.0) };

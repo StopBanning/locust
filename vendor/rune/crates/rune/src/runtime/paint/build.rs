@@ -533,7 +533,7 @@ impl<S: 'static> Runtime<S> {
             if self.surface_visible && base_opacity >= 1.0 / 255.0 && !self.reduced_motion
                 && loop_vis
                 && let Some(track) = track
-                && self.loop_active_here(track)
+                && self.loop_active_here(track) && track.requests_own_frames()
             {
                 let node_k = self.scene.store().node_time_scale(n.id) as f64;
                 if let Some(dt) = track.frame_interval().filter(|_| track.active(lnow)) {
