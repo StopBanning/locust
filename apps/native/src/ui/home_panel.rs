@@ -54,6 +54,8 @@ pub(super) struct Panel {
     pub agents_open: bool,
     /// StarterList shows the brief only in its single-column window mode (shell.css:6554–6561).
     pub(super) starter_single_column: std::cell::Cell<bool>,
+    /// Whole-window short Home rules (shell.css:23992–24026), not measured from the scroll pane itself.
+    pub(super) short_window: std::cell::Cell<bool>,
     hovered_agent_mark: Option<String>,
     focused_agent_mark: Option<String>,
     /// The cover's sleeping Hopper wakefulness (HomeCover.tsx `hopperWakes`).
@@ -1561,7 +1563,8 @@ fn home_free_choice(s: &State) -> Option<(String, String)> {
     let runtime = agents::FREE_START_RUNTIME;
     let target = composer_target(s)?;
     if target.page != crate::pages::Page::Home
-        || target.pick(s).and_then(|p| p.runtime.as_deref()).or(target.teammate.runtime.as_deref()) == Some(runtime)
+        || target.pick(s).and_then(|p| p.runtime.as_deref()).or(target.teammate.runtime.as_deref())
+            .unwrap_or_else(|| default_composer_runtime(s)) == runtime
     {
         return None;
     }
@@ -1580,7 +1583,7 @@ fn home_free_choice(s: &State) -> Option<(String, String)> {
 }
 
 fn use_home_free_choice(s: &mut State, drawn: &(String, String)) {
-    if home_free_choice(s).as_ref() == Some(drawn) {
+    if intro_line(s).is_some() && home_free_choice(s).as_ref() == Some(drawn) {
         pick_composer_model(s, &drawn.0, TurnPick {
             model: drawn.1.clone(), effort: None,
             runtime: Some(locust_core::agents::FREE_START_RUNTIME.into()), account: Some(None),
@@ -1923,6 +1926,7 @@ fn home_team_card(
     mate: &Teammate,
     faces: &HashMap<String, locust_core::face_status::StatusView>,
 ) -> El {
+    // main shell.css:7339–7351,23856–23860,24001–24011, in cascade order.
     let runtime = mate.runtime.as_deref().unwrap_or("codex");
     let oc_models = s
         .models
@@ -2300,7 +2304,12 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
 
     if home_starters_shown(s) {
         let (head, list) = home_starters(s, &l);
-        body = body.child(head).child(list);
+        // StarterList.tsx:112–155 and main shell.css:6503–6507: one measured section, a 4px gap inside.
+        body = if s.home.short_window.get() {
+            body.child(col().w_full().gap(l.t.px("space-2")).key("home-starters-section").child(head).child(list))
+        } else {
+            body.child(head).child(list)
+        };
     }
 
     // What in the column does not move with the cover: the sections' own height as drawn, less the gaps between them
@@ -2308,7 +2317,7 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
     // given. The column's height kept beside it is the sections and the padding: the page as tall as it is drawn.
     let count = body.count;
     let tight_now = s.home.fit.tight;
-    let place = locust_core::home_cover::cover_place(s.home.fit.card_width.unwrap_or(0.0), s.home.fit.grow.unwrap_or(1.0));
+    let (place, _) = cover_placed(s);
     let footprint = place.height + place.reach;
     let sections_el = body.el.key("home-sections").on_layout_tx(move |s: &mut State, [_, _, _, h], tx| {
         let h = f64::from(h);
@@ -2380,8 +2389,16 @@ fn home_starters(s: &State, l: &crate::look::controls::Look) -> (El, El) {
             .on_press(compare_own_words),
     );
     let head = section_head(l, START_A_CONVERSATION, None, Some(links)).key("home-starters-head");
-    let mut list = row().key("home-starters").w_full().gap(0.0).flex_wrap();
-    for starter in starters::starters_for_roles(&roles) {
+    let short = s.home.short_window.get();
+    // Horizontal gutter only (shell.css:6518–6524; tokens.css:579). Rune's gaps() takes row then column.
+    let mut list = if short {
+        col().equal_columns(if single { 1 } else { 2 }).gaps(0.0, l.t.px("space-7"))
+    } else {
+        row().gap(0.0).flex_wrap()
+    }.key("home-starters").w_full();
+    let starters = starters::starters_for_roles(&roles);
+    let last = starters.len().saturating_sub(1);
+    for (idx, starter) in starters.into_iter().enumerate() {
         let id = starter.id.clone();
         let prompt = starter.prompt;
         let mode = starter.mode;
@@ -2393,15 +2410,28 @@ fn home_starters(s: &State, l: &crate::look::controls::Look) -> (El, El) {
         } else {
             "Two models answer this side by side"
         };
-        let start = row().grow(1.0).gap(12.0).center_y()
-            .child(controls::glyph(l, starter_icon(starter.label), 15.0, Some(l.c("text-muted"))))
+        // shell.css:6563–6598 and :23862–23865: actual press target keeps its 18px icon seat and tight padding.
+        let start = row().grow(1.0).gap(12.0).center_y();
+        let start = if short {
+            start.min_w(0.0).px(8.0).py(if s.home.fit.tight { 4.0 } else { 6.0 })
+                .child(row().size(18.0, 18.0).center()
+                    .child(controls::glyph(l, starter_icon(starter.label), 16.0, Some(l.c("text-secondary")))))
+        } else {
+            start.child(controls::glyph(l, starter_icon(starter.label), 15.0, Some(l.c("text-muted"))))
+        }
             .child(text(starter.label).font(rune::TextStyle::new(crate::look::type_::HOME_STARTER_LABEL_PX, 400.0))
                 .color(l.c("text-primary")).grow(1.0))
             .children(single.then(|| text(starter.line).font(type_::LABEL).color(l.c("text-muted")).wrap()))
             .role("button").label(starter.label).focusable(true).help(help)
             .key(format!("home-start-button-{id}"))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| apply_starter(s, &id, prompt, mode, tx));
-        let compare = row().gap(l.t.px("space-2")).center_y()
+        // shell.css:6610–6625. Reserve the mouse/keyboard target even while Compare's ink is hidden.
+        let compare = if short {
+            row().gap(6.0).center_y().px(10.0).py(3.0)
+                .border(1.0, l.c("border-hairline").alpha(0.0)).border_layout()
+        } else {
+            row().gap(l.t.px("space-2")).center_y()
+        }
             .child(controls::glyph(l, &icons::COLUMNS, 13.0, Some(l.c("text-muted"))))
             .child(text(COMPARE).font(l.ty.mono).color(l.c("text-muted")))
             .role("button").label(format!("Compare models on: {}", starter.label))
@@ -2410,12 +2440,18 @@ fn home_starters(s: &State, l: &crate::look::controls::Look) -> (El, El) {
             .on_press(move |s: &mut State| compare_starter(s, prompt, changes));
         // StarterList.tsx:137–152; shell.css:25667–25677 reveals this sibling on hover or focus-within.
         let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
-        list = list.child(row().w_frac(if single { 1.0 } else { 0.5 }).pr(24.0)
-            .key(format!("starter-{}", starter.id))
-            .child(row().w_full().gap(12.0).py(9.0).px(4.0).center_y()
+        let last_row = if single { idx == last } else { idx / 2 == last / 2 };
+        let line = if short {
+            row().w_full().min_w(0.0).gap(l.t.px("space-4")).center_y()
+                .border_sides([0.0, 0.0, if last_row { 0.0 } else { 1.0 }, 0.0], l.c("border-hairline"))
+                .border_layout()
+        } else {
+            row().w_full().gap(12.0).py(9.0).px(4.0).center_y()
                 .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-                .hover(l.c("hover-surface")).hover_group_focus_within().hover_motion(hover, hover)
-                .child(start).child(compare)));
+        }.hover(l.c("hover-surface")).hover_group_focus_within().hover_motion(hover, hover)
+            .child(start).child(compare);
+        let line = if short { line } else { row().w_frac(if single { 1.0 } else { 0.5 }).pr(24.0).child(line) };
+        list = list.child(line.key(format!("starter-{}", starter.id)));
     }
     (head, list)
 }
@@ -3909,6 +3945,10 @@ mod away_board_job101_tests;
 #[cfg(test)]
 #[path = "home_team_templates_job111_tests.rs"]
 mod home_team_templates_job111_tests;
+
+#[cfg(test)]
+#[path = "home_first_hour_tests.rs"]
+mod home_first_hour_tests;
 
 #[cfg(test)]
 #[path = "home_look_cast_tests.rs"]

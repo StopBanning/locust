@@ -4093,7 +4093,7 @@ apps/desktop/src/renderer/src/a-finished-run-has-nothing-still-running.test.tsx	
 apps/desktop/src/renderer/src/a-finished-run-has-nothing-still-running.test.tsx	still says running while the turn is genuinely going	yes
 apps/desktop/src/renderer/src/a-finished-run-has-nothing-still-running.test.tsx	marks it stalled rather than failed	yes
 apps/desktop/src/renderer/src/a-finished-run-has-nothing-still-running.test.tsx	leaves a settled row alone	yes
-apps/desktop/src/renderer/src/a-first-hour-starts-plainly.test.ts	Home's free sentence has a button that puts the chat box on the free model	no
+apps/desktop/src/renderer/src/a-first-hour-starts-plainly.test.ts	Home's free sentence has a button that puts the chat box on the free model	yes
 apps/desktop/src/renderer/src/a-first-hour-starts-plainly.test.ts	a new teammate's model is chosen right under its name, before how it looks	yes
 apps/desktop/src/renderer/src/a-first-hour-starts-plainly.test.ts	a connector is named for a person, its id kept for hover	yes
 apps/desktop/src/renderer/src/a-first-hour-starts-plainly.test.ts	a copy says it leaves the machine's agents alone, instead of a switch that would not	yes
@@ -5773,7 +5773,7 @@ apps/desktop/src/renderer/src/missionView.test.ts	still counts two genuinely dif
 apps/desktop/src/renderer/src/missionView.test.ts	is withheld when the host has said it cannot tell what changed	yes
 apps/desktop/src/renderer/src/missionView.test.ts	is still said for a lone run that genuinely changed nothing	yes
 apps/desktop/src/renderer/src/missionView.test.ts	draws the step as a group, finished or not, earlier turn or latest	yes
-apps/desktop/src/renderer/src/missionView.test.ts	shows what was typed, not what was sent	no
+apps/desktop/src/renderer/src/missionView.test.ts	shows what was typed, not what was sent	yes
 apps/desktop/src/renderer/src/missionView.test.ts	still reports the files, so nothing is hidden by the fix	yes
 apps/desktop/src/renderer/src/missionView.test.ts	leaves an ordinary turn exactly as it was	yes
 apps/desktop/src/renderer/src/missionView.test.ts	claims no attachments on a turn the person did not type	yes
@@ -6272,7 +6272,7 @@ apps/desktop/src/renderer/src/status.test.ts	states the count that would go, and
 apps/desktop/src/renderer/src/status.test.ts	says why nothing would go, rather than just saying nothing	yes
 apps/desktop/src/renderer/src/status.test.ts	counts one mission as one	yes
 apps/desktop/src/renderer/src/status.test.ts	scales to the largest unit that keeps the number short	yes
-apps/desktop/src/renderer/src/status.test.ts	says unknown rather than printing nonsense	no
+apps/desktop/src/renderer/src/status.test.ts	says unknown rather than printing nonsense	yes
 apps/desktop/src/renderer/src/status.test.ts	says live only for the runtimes that can own a mission today	yes
 apps/desktop/src/renderer/src/status.test.ts	does not claim a runtime the host refuses to run	yes
 apps/desktop/src/renderer/src/status.test.ts	treats a runtime it has never heard of as planned, not as live	yes
@@ -6321,9 +6321,9 @@ apps/desktop/src/renderer/src/status.test.ts	is never the mode a route falls bac
 apps/desktop/src/renderer/src/status.test.ts	has its own phrase for what a run was allowed	yes
 apps/desktop/src/renderer/src/status.test.ts	names the sign-in a run used in words, not by its route id	yes
 apps/desktop/src/renderer/src/status.test.ts	says what it allowed, not what it was called	yes
-apps/desktop/src/renderer/src/status.test.ts	follows the mission's owner, so the header and the composer agree	no
-apps/desktop/src/renderer/src/status.test.ts	prefers the run's own owner, which is what the header uses	no
-apps/desktop/src/renderer/src/status.test.ts	addresses nobody for a conversation nobody owns (0.551)	no
+apps/desktop/src/renderer/src/status.test.ts	follows the mission's owner, so the header and the composer agree	yes
+apps/desktop/src/renderer/src/status.test.ts	prefers the run's own owner, which is what the header uses	yes
+apps/desktop/src/renderer/src/status.test.ts	addresses nobody for a conversation nobody owns (0.551)	yes
 apps/desktop/src/renderer/src/status.test.ts	puts the active row above flagships and everything else	yes
 apps/desktop/src/renderer/src/status.test.ts	still beats a recently used row, because it is the one in use now	yes
 apps/desktop/src/renderer/src/status.test.ts	leaves the order alone when nothing is active	yes

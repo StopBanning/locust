@@ -68,6 +68,10 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- `El::first_line_that_fits` opts a plain label into fitting its authored text and ordered shorter forms to the
+  space left by its siblings, before paint. The row reflows to the selected text, widening retries the complete text,
+  and the optional whole-sentence tooltip is shown only when the selected words differ. No additional frame is
+  scheduled. Locust uses it for Electron's steps line; covered in `tests/rune_first_line_that_fits.rs`.
 - `App::on_close_request` lets desktop apps handle an individual window close before its cleanup runs, without intercepting an app quit. Locust uses it to ask or send its Mac window to the existing AppKit tray. The transaction and bypass are covered in `window/lifecycle.rs`.
 - `App::on_open_url_at` keeps the original monotonic arrival time through the native URL queue. The old hook still receives only the URL. Covered by `open_url/incoming_tests.rs` and consumed by Locust's one-minute link inbox. A dev-only fixture drives the same isolated incoming inbox and App builder callback without an OS event loop.
 - `Cx::focus_on_activation_keys` opts a view into the web's keyboard focus visibility also on plain Enter, Space and Escape, without changing Rune's default. Locust's window uses this for Electron's inputModality.ts:12–28; covered in `tests/rune_focus_activation_keys.rs` and through the application window.

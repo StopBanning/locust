@@ -21,6 +21,10 @@ fn window(prompt: &str, kind: Option<&str>) -> Runtime<State> {
             meta.started_by_kind = kind.map(str::to_owned);
         }
     }
+    draw(s)
+}
+
+fn draw(s: State) -> Runtime<State> {
     let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.05);
@@ -53,7 +57,8 @@ fn thread_strips_attachment_preamble_from_bubble_and_draws_sent_file_pill() {
         .expect("the pill names the attached path");
     assert_eq!(path_el.text_color, Some(l.c("text-muted")));
     // Thread.tsx:1495: a message with attachments offers no inline Edit button.
-    assert!(!elements.iter().any(|e| !e.exiting && e.label.as_deref() == Some("Edit this message")));
+    assert!(!elements.iter().any(|e| !e.exiting && e.label.as_deref() == Some("Edit this message")),
+        "an attached message never offers an inline edit");
 }
 
 // case: a relay turn never parses attached files from its prompt
@@ -96,19 +101,50 @@ fn a_sent_pdf_shows_its_page_card_not_a_file_pill() {
         "no plain pill for a PDF");
 }
 
-// case: apps/desktop/src/renderer/src/missionView.test.ts:2879–2886 — shows what was typed, not what was sent
+// Electron: apps/desktop/src/renderer/src/missionView.test.ts:2879–2883, missionView.ts:5959–5973.
+// case: shows what was typed, not what was sent
 #[test]
 fn the_typed_words_are_the_whole_bubble_and_both_files_follow_in_recorded_order() {
     let prompt = locust_core::attachments::with_attachments(
         "What is the passphrase?",
         &["NOTES.md".into(), "src/keys.ts".into()],
     );
-    let elements = rendered(&prompt, None);
+    // Reopen the runtime's full, recorded input. Do not seed an already-clean bubble.
+    struct RecordDir(std::path::PathBuf);
+    impl Drop for RecordDir {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let path = std::env::temp_dir().join(format!("locust-typed-not-sent-{}", std::process::id()));
+    locust_core::test_isolation::require_temporary(&path);
+    std::fs::create_dir(&path).unwrap();
+    let dir = RecordDir(path);
+    let id = "typed-not-sent";
+    let record = serde_json::json!({
+        "schemaVersion": 28, "recordType": "mission.created",
+        "metadata": {
+            "missionId": id, "prompt": prompt, "runtime": "codex",
+            "model": "gpt-6.1-sol", "createdAt": "2026-11-08T21:24:00.000Z",
+        },
+    });
+    let path = dir.0.join(format!("{id}.jsonl"));
+    std::fs::write(&path, format!("{record}\n")).unwrap();
+    let snapshot = ledger::Session::new(dir.0.clone(), id.into()).poll().unwrap();
+    assert_eq!(snapshot.turn_metas[0].prompt, prompt, "the ledger keeps the actual input");
+    let mut s = State::default();
+    crate::scenes::thread_attachment_scene(&mut s);
+    s.demo = false;
+    s.engine = Some(Kind::Native);
+    let pane = s.ledger.as_mut().unwrap();
+    pane.conversation.conversation_id = Some(id.into());
+    pane.items = snapshot.items.clone();
+    pane.snapshot = snapshot;
+    let elements = draw(s).elements();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), format!("{record}\n"));
     let bubble_color = Palette::new(true).your_bubble;
     let bubble = elements.iter()
         .find(|e| !e.exiting && e.fill == bubble_color && e.text.is_some())
         .expect("the actual person bubble");
-    assert_eq!(bubble.text.as_deref(), Some("What is the passphrase?"));
+    assert_eq!(bubble.text.as_deref(), Some("What is the passphrase?"), "only the words typed reach the bubble");
     assert!(!elements.iter().filter(|e| !e.exiting).any(|e| {
         e.text.as_deref().is_some_and(|words| words.contains("Read these 2 files in the workspace before you answer:"))
     }), "the runtime's preamble never reads as the person's words");
@@ -117,10 +153,11 @@ fn the_typed_words_are_the_whole_bubble_and_both_files_follow_in_recorded_order(
     })).collect();
     assert_eq!(files.iter().map(|e| (e.role, e.label.as_deref())).collect::<Vec<_>>(), [
         ("button", Some("NOTES.md")), ("button", Some("src/keys.ts")),
-    ]);
+    ], "the two file buttons retain the recorded path order");
     for file in files {
         assert!(file.rect[1] >= bubble.rect[1] + bubble.rect[3] - 1.0,
             "each attachment belongs below the bubble, not inside it");
     }
-    assert!(!elements.iter().any(|e| !e.exiting && e.label.as_deref() == Some("Edit this message")));
+    assert!(!elements.iter().any(|e| !e.exiting && e.label.as_deref() == Some("Edit this message")),
+        "an attached message never offers an inline edit");
 }

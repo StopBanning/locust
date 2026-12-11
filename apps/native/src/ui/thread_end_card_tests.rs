@@ -177,8 +177,12 @@ fn complete_counts_sum_both_sides_once_and_the_copy_follows_the_trace() {
         s.ledger.as_mut().unwrap().items.retain(|i| !matches!(i, ledger::Item::Tool { summary,.. } if summary.ends_with("counts-unknown.txt")));
         let rt = draw(s, mode);
         let total = ends(&rt, "/files/totals");
-        let add = said(&rt, "+5");
-        let del = said(&rt, "−5");
+        // The step line draws its own counts too (ActivityCard.tsx:510-514 `lc-steps__counts`): the totals' are the
+        // ones on the totals' own line.
+        let on_totals = |words: &'static str| painted(&rt, |e| e.text.as_deref() == Some(words)
+            && e.rect[1] + e.rect[3] / 2.0 >= total.rect[1] && e.rect[1] + e.rect[3] / 2.0 <= total.rect[1] + total.rect[3]);
+        let add = on_totals("+5");
+        let del = on_totals("−5");
         assert!(total.rect[0] <= add.rect[0] && add.rect[0] < del.rect[0]);
         let duration = said(&rt,"7m 41s");
         let copy = painted(&rt, |e| e.key.as_ref().is_some_and(|k| k.contains("/trace-copy/")));

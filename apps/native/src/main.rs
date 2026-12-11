@@ -2126,6 +2126,12 @@ fn recent_header(s: &State, summary: &ledger::Summary, owner: Option<&str>) -> T
     }
 }
 
+fn recent_run_owner<'a>(s: &'a State, mission_id: &str) -> Option<&'a str> {
+    let flight = s.flight.as_ref().filter(|flight| flight.conversation_id.as_deref() == Some(mission_id))?;
+    let id = flight.teammate_id.as_str();
+    (id != LEDGER_TARGET && id != CARRY_TARGET).then_some(id)
+}
+
 fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
     crate::pages::show(s, crate::pages::Page::Conversation);
     home_panel::opened(s, &row.id);
@@ -2135,14 +2141,20 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
         row.title = title.to_owned();
     }
     if let Some(summary) = s.ledger_summaries.get(&row.id).cloned() {
+        // status.ts:1077–1099, App.tsx:7631–7637: the shown run's owner is fresher than
+        // the saved owner map. Capture it before detaching the observer for the old view.
+        let owner = recent_run_owner(s, &row.id).map(str::to_owned)
+            .or_else(|| s.data.as_ref().and_then(|store| locust_core::people::owner_of(store, &row.id)));
+        let header = recent_header(s, &summary, owner.as_deref());
         detach_keeping_reader(s);
         s.own_turn = None;
         s.picks.remove(LEDGER_TARGET);
         s.model_menu = None;
         // A mode picked in the conversation left behind is not this one's (App.tsx `followRouteOf` replaces it).
         s.composer_mode = None;
-        let owner = s.data.as_ref().and_then(|store| locust_core::people::owner_of(store, &row.id));
-        let header = recent_header(s, &summary, owner.as_deref());
+        // The teammate selection, thread header and composer all come from this one owner.
+        // An unowned conversation must not leave the previous teammate selected.
+        s.selected = s.teammates.iter().position(|mate| mate.id == header.id).unwrap_or(usize::MAX);
         begin_ledger(s, row.id, row.title, header, None, tx);
         return;
     }
@@ -3525,6 +3537,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         // shell.css:6554–6561. This is the window media query, not the width of the card.
         s.home.starter_single_column.set(single > 0.0);
     }
+    if pages::is(s, pages::Page::Home) {
+        // Electron shell.css:23992–24026: the viewport's height, not the remaining pane under the cover.
+        s.home.short_window.set(cx.layout_with("app-window", |r| r[3] <= 860.0).unwrap_or(false));
+    }
     terminal_panel::read_command_cap(s, cx);
     let sidebar = if compact { rail::rail(s, &p) } else { sidebar(s, &p) };
     let flyout_top = if compact {
@@ -4905,3 +4921,7 @@ mod main_headless_replay_tests;
 mod main_ledger_wake_tests;
 #[cfg(test)]
 mod main_parked_ledger_tests;
+
+#[cfg(test)]
+#[path = "ui/shown_conversation_owner_tests.rs"]
+mod shown_conversation_owner_tests;
