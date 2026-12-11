@@ -143,3 +143,60 @@ fn a_sheet_with_in_betweens_is_cut_24_across_where_it_plays() {
     assert_eq!(sheet_tweens(1536, 2288, 11), 1);
     assert_eq!(cut_sheet(16, 22, &vec![0u8; 16 * 22 * 4], 11).len(), 88);
 }
+
+// case: is drawn as he is when his sheet is not the one measured
+// Electron: apps/desktop/src/renderer/src/codex-buddy-wears-a-screen.test.tsx:241–246.
+#[test]
+fn buddy_with_another_ready_sheet_draws_its_cell_and_no_screen() {
+    use locust_core::buddy_moves::{CODEX_BUDDY, screen_fits};
+    let mut s = State::default();
+    s.browser.initialized = true; // The browser is unrelated; don't install its process-wide engine hooks.
+    s.settings_panel.settings.terminal_faces = true;
+    s.image_cache = Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
+    let mut l = look(None);
+    let pet = l.pet.as_mut().unwrap();
+    pet.id = CODEX_BUDDY.id.into();
+    let key = key_of(pet);
+    let (width, height) = (CODEX_BUDDY.frame_width * 8, CODEX_BUDDY.frame_height * 9);
+    let mut rgba = vec![0; (width * height * 4) as usize];
+    for (row, &count) in CODEX_BUDDY.counts.iter().enumerate() {
+        for (col, &[left, right]) in CODEX_BUDDY.edges[row].iter().take(count).enumerate() {
+            let x = col * CODEX_BUDDY.frame_width as usize;
+            let y = row * CODEX_BUDDY.frame_height as usize;
+            for pixel in x + left as usize..x + right as usize {
+                rgba[(y * width as usize + pixel) * 4 + 3] = 255;
+            }
+        }
+    }
+    assert!(screen_fits(&CODEX_BUDDY, &rgba, width as usize, height as usize));
+
+    let mut rt = draw(s, l, FaceActivity::Working, None);
+    assert_eq!(rt.state.pet_faces.wanted.borrow().iter().map(key_of).collect::<Vec<_>>(), [key.clone()],
+        "the rendered Buddy asks for the sheet it actually wears");
+
+    let receive = |rt: &mut rune::Runtime<State>, rgba: &[u8], at| {
+        let receipt = atlas_cells(CODEX_BUDDY.id, width, height, rgba, 9);
+        rt.state.pet_faces.tx.send((key.clone(), Some(receipt))).unwrap();
+        rt.update(|s, tx| { crate::poll(s, at, tx); });
+        rt.frame(at);
+    };
+    // Positive control: with the measured sheet, the real live face wears a CRT.
+    receive(&mut rt, &rgba, 0.1);
+    let dark_glass = format!("{:?}", crate::look::bots::color_from_rgb_f64([12.0, 16.0, 22.0], 1.0));
+    let rig = faces::drawn_shape(SLOT).expect("the measured atlas wears the CRT glass");
+    assert!(format!("{rig:?}").contains(&dark_glass), "the measured atlas wears the CRT glass");
+    assert!(rt.presented("pet-pet-test").is_none(), "measured Buddy does not use a sprite cell");
+
+    // Same id, dimensions, and format, but a visible mark in a cell the measured sheet leaves empty.
+    rgba[(7 * CODEX_BUDDY.frame_width as usize + 90) * 4 + 3] = 255;
+    assert!(!screen_fits(&CODEX_BUDDY, &rgba, width as usize, height as usize));
+    receive(&mut rt, &rgba, 0.2);
+    assert_eq!(faces::drawn_pet(SLOT).as_deref(), Some(CODEX_BUDDY.id),
+        "the unmeasured atlas draws Buddy's own sprite");
+    assert_eq!(faces::drawn_puppet(SLOT), None);
+    assert!(rt.presented("pet-pet-test").is_some(), "the unmeasured atlas draws its own cell");
+    assert!(rt.find("bot-pet-test").is_none(), "the unmeasured atlas doesn't mount a live rig or screen");
+    // The previous shape is retained by Rune's normal exit transition, not the new atlas renderer.
+    rt.frame(1.0);
+    assert!(rt.presented("bot-pet-test").is_none(), "the unmeasured atlas doesn't draw the rig or screen");
+}

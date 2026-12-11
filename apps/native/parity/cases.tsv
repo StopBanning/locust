@@ -4068,11 +4068,11 @@ apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	asks for
 apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	picks up when the window comes back, with no jump for the time it was away	yes
 apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	started behind other windows, is drawn once, and moves only once its window is in front	yes
 apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	lets go of its window when it stops, and asks for nothing after	yes
-apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	is away on blur, back on focus, and away while hidden, telling every watcher each time	no
+apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	is away on blur, back on focus, and away while hidden, telling every watcher each time	yes
 apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	marks the root while it is away, which is what holds every CSS animation	no
-apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	reads the window as it is when first asked, so a focus change that came first is not missed	no
-apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	never holds the loading window: its motion says Locust is starting, focused or not	no
-apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	is in front where there is no window at all, as in a server render	no
+apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	reads the window as it is when first asked, so a focus change that came first is not missed	yes
+apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	never holds the loading window: its motion says Locust is starting, focused or not	yes
+apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	is in front where there is no window at all, as in a server render	yes
 apps/desktop/src/renderer/src/a-face-says-its-state-in-words.test.tsx	is what the teammate is doing, or why they are blocked	yes
 apps/desktop/src/renderer/src/a-face-says-its-state-in-words.test.tsx	tells a screen reader what each face is doing, and keeps the name the drives find it by	yes
 apps/desktop/src/renderer/src/a-face-says-its-state-in-words.test.tsx	says the state its hidden row would have shown	yes
@@ -5170,7 +5170,7 @@ apps/desktop/src/renderer/src/codex-buddy-wears-a-screen.test.tsx	gives him his 
 apps/desktop/src/renderer/src/codex-buddy-wears-a-screen.test.tsx	wears the screen while Terminal faces is on, saying what he is doing	yes
 apps/desktop/src/renderer/src/codex-buddy-wears-a-screen.test.tsx	lifts everything he has, as the face you talk to and beside a name: all of his lifts are standing ones	yes
 apps/desktop/src/renderer/src/codex-buddy-wears-a-screen.test.tsx	is drawn as his maker drew him with Terminal faces off, or when his teammate asks for that	yes
-apps/desktop/src/renderer/src/codex-buddy-wears-a-screen.test.tsx	is drawn as he is when his sheet is not the one measured	no
+apps/desktop/src/renderer/src/codex-buddy-wears-a-screen.test.tsx	is drawn as he is when his sheet is not the one measured	yes
 apps/desktop/src/renderer/src/codex-buddy-wears-a-screen.test.tsx	leaves every other pet as its maker drew it, even given a table	yes
 apps/desktop/src/renderer/src/codex-buddy-wears-a-screen.test.tsx	offers his face as drawn or the screen, the screen until asked otherwise	yes
 apps/desktop/src/renderer/src/codex-buddy-wears-a-screen.test.tsx	offers the screen only while Terminal faces is on, as a bot’s	yes
@@ -5185,7 +5185,7 @@ apps/desktop/src/renderer/src/codex-buddys-face-changes-as-a-screen-does.test.ts
 apps/desktop/src/renderer/src/codex-buddys-face-changes-as-a-screen-does.test.ts	turns his eyes that way while it lasts, easing there and back, and he is not settled while it does	yes
 apps/desktop/src/renderer/src/codex-buddys-face-changes-as-a-screen-does.test.ts	come no sooner after a change than a bot’s, and no more than 5 s apart	yes
 apps/desktop/src/renderer/src/codex-buddys-face-changes-as-a-screen-does.test.ts	are none on a still face, and the same every time	yes
-apps/desktop/src/renderer/src/codex-buddys-face-changes-as-a-screen-does.test.ts	keeps every eye inside its glass, however it moves and wherever he looks	no
+apps/desktop/src/renderer/src/codex-buddys-face-changes-as-a-screen-does.test.ts	keeps every eye inside its glass, however it moves and wherever he looks	yes
 apps/desktop/src/renderer/src/codex-buddys-face-changes-as-a-screen-does.test.ts	draws his eyes as a bot screen’s, sized to the glass in the units a bot’s screen has	yes
 apps/desktop/src/renderer/src/codex-buddys-face-changes-as-a-screen-does.test.ts	puts his ink round the glass first, then the glass inside it	yes
 apps/desktop/src/renderer/src/codex-buddys-face-changes-as-a-screen-does.test.ts	is the bots’ and his: faceChanges, read frame by frame	yes
@@ -6085,7 +6085,7 @@ apps/desktop/src/renderer/src/routeName.test.ts	leaves an id with nothing but th
 apps/desktop/src/renderer/src/routeName.test.ts	reads a version written with a hyphen as a version	yes
 apps/desktop/src/renderer/src/routeName.test.ts	keeps the second word where it is the program being named	yes
 apps/desktop/src/renderer/src/routeName.test.ts	says it is a model, never the bare word a mode is named (0.378)	yes
-apps/desktop/src/renderer/src/routine-recovery.test.tsx	both routine surfaces render a held attempt from persisted data, with no notification event	no
+apps/desktop/src/renderer/src/routine-recovery.test.tsx	both routine surfaces render a held attempt from persisted data, with no notification event	yes
 apps/desktop/src/renderer/src/routine-recovery.test.tsx	review acknowledgement is unchecked and both decisions start disabled, even for a confirmed step	yes
 apps/desktop/src/renderer/src/routine-recovery.test.tsx	abandonment stays visible after acknowledgement instead of reverting to never ran	yes
 apps/desktop/src/renderer/src/routine-recovery.test.tsx	is a card of its own, never the row meta the Routines screen crushes into one clipped cell (2026-09-27)	yes

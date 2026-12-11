@@ -40,7 +40,7 @@ pub(super) fn view(s: &State, p: &Palette, boot: &BootView) -> El {
             .box_shadow(rune::Shadow { blur: 80.0, spread: 26.0, color: l.c("boot-screen-cold"), inset: true, ..Default::default() }))
         .children((tube != "off" && tube != "subtle").then(|| glare(&l)));
     let glass = if moving && tube != "off" && tube != "subtle" {
-        glass.cycle(cycle(crate::look::motion::BOOT_GLASS_FLICKER_SECONDS, &[(0.0, 1.0), (0.48, 0.94), (0.49, 1.0), (0.73, 0.975), (0.74, 1.0), (1.0, 1.0)]))
+        glass.looping(boot_cycle(crate::look::motion::BOOT_GLASS_FLICKER_SECONDS, &[(0.0, 1.0), (0.48, 0.94), (0.49, 1.0), (0.73, 0.975), (0.74, 1.0), (1.0, 1.0)]))
     } else {
         glass
     };
@@ -70,8 +70,9 @@ fn moving_tube(reduced_motion: bool, phase: BootPhase) -> bool {
     !reduced_motion && phase != BootPhase::Dissolving && phase != BootPhase::Gone
 }
 
-fn cycle(period: f32, stops: &'static [(f32, f32)]) -> rune::Cycle {
-    rune::Cycle { period, phase: 0.0, stops, still: 1.0, fps: crate::look::motion::BOOT_CYCLE_FPS }
+fn boot_cycle(period: f32, stops: &'static [(f32, f32)]) -> rune::LoopSpec {
+    let cycle = rune::Cycle { period, phase: 0.0, stops, still: 1.0, fps: crate::look::motion::BOOT_CYCLE_FPS };
+    rune::LoopSpec::cycle(cycle).while_unfocused()
 }
 
 fn lockup(l: &Look) -> El {
@@ -107,7 +108,7 @@ fn sweep(l: &Look, moving: bool) -> El {
         .linear_gradient(std::f32::consts::PI, [(0.0, ink.alpha(0.0)), (0.5, ink), (1.0, ink.alpha(0.0))])
         .a11y_hidden();
     if moving {
-        band.looping(rune::LoopSpec::slide(crate::look::motion::BOOT_SCAN_SWEEP_SECONDS, [0.0, -0.12], [0.0, 1.12]).easing(rune::Easing::LINEAR))
+        band.looping(rune::LoopSpec::slide(crate::look::motion::BOOT_SCAN_SWEEP_SECONDS, [0.0, -0.12], [0.0, 1.12]).easing(rune::Easing::LINEAR).while_unfocused())
     } else {
         band
     }
@@ -139,7 +140,7 @@ fn terminal(l: &Look, boot: &BootView, settling: bool, moving: bool) -> El {
     if boot.rows.is_empty() || !boot.all_answered {
         let caret = el().key("boot-block").size(7.0, 13.0).fill(l.c("lime")).a11y_hidden();
         let caret = if moving {
-            caret.cycle(cycle(crate::look::motion::BOOT_CARET_BLINK_SECONDS, &[(0.0, 1.0), (0.49, 1.0), (0.50, 0.0), (1.0, 0.0)]))
+            caret.looping(boot_cycle(crate::look::motion::BOOT_CARET_BLINK_SECONDS, &[(0.0, 1.0), (0.49, 1.0), (0.50, 0.0), (1.0, 0.0)]))
         } else { caret };
         lines = lines.child(row().key("boot-progress").h(20.0).min_h(20.0).gap(7.0).center_y()
             .child(text(boot.progress.clone()).font(TERMINAL).color(l.c("lime")))
@@ -188,7 +189,7 @@ fn runtime_row(l: &Look, probe: &BootRow, settling: bool, moving: bool) -> El {
     if !settling && probe.result.is_none() {
         let wait = el().key(format!("boot-wait-{}", probe.bin)).size(7.0, 12.0).fill(l.c("lime"))
             .opacity(0.8).a11y_hidden();
-        let wait = if moving { wait.cycle(cycle(crate::look::motion::BOOT_WAIT_PULSE_SECONDS, &[(0.0, 1.0), (0.5, 0.3), (1.0, 1.0)])) } else { wait };
+        let wait = if moving { wait.looping(boot_cycle(crate::look::motion::BOOT_WAIT_PULSE_SECONDS, &[(0.0, 1.0), (0.5, 0.3), (1.0, 1.0)])) } else { wait };
         let held = if probe.stalled { format!("still waiting · {}", probe.elapsed) } else { probe.elapsed.clone() };
         line = line.child(wait).child(text(held).font(TERMINAL).color(l.c("text-muted")));
     }

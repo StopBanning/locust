@@ -90,3 +90,26 @@ fn answers_to_the_name_where_it_stands_in_for_one() {
     assert_eq!(face["name"], "Atlas");
     assert_eq!(face["role"], "image");
 }
+
+// Electron only-the-face-you-talk-to-hops.test.tsx:55–64, TeammateBot.tsx:361.
+// This checks the implicit Subtle mode; the rendered class's bounce still needs the protected bot stage.
+#[test]
+fn a_teammate_bot_defaults_to_subtle_on_the_actual_team_card() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let mut s = crate::State::default();
+    s.browser.initialized = true;
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    s.people_panel.team = serde_json::json!({
+        "teammates": [{"teammateId":"tm_yurt", "name":"Yurt", "role":"Docs & QA", "route":{"runtime":"codex"}}]
+    });
+    let mut rt = rune::Runtime::new(s, crate::view, (1100.0, 780.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let slot = "team-face-tm_yurt";
+    assert!(rt.find(&format!("bot-{slot}")).is_some(), "the real Team card mounts the face");
+    assert_eq!(DRAWN_MOTION.with(|d| d.borrow().get(slot).copied()), Some(BotMotionLevel::Subtle),
+        "the Team card asks for subtle motion when not told otherwise");
+    for activity in [FaceActivity::Working, FaceActivity::Thinking, FaceActivity::Waiting] {
+        let _rt = draw("pearl", 26.0, activity, None, None);
+        assert_eq!(DRAWN_MOTION.with(|d| d.borrow().get("atlas").copied()), Some(BotMotionLevel::Subtle));
+    }
+}

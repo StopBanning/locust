@@ -26,31 +26,33 @@ pub struct LoopSpec {
     /// Draw this loop at most this many times a second (CSS `steps()` pacing), waking for each
     /// step instead of asking for every display frame. `None` follows the display.
     pub max_fps: Option<f32>,
+    /// A visible loading surface may keep its own motion behind a non-key window.
+    pub while_unfocused: bool,
 }
 
 impl LoopSpec {
     pub fn sequence(frames: Sequence) -> Self {
-        Self { period: frames.duration(), delay: frames.delay, kind: LoopKind::Sequence(frames), max_fps: None }
+        Self { period: frames.duration(), delay: frames.delay, kind: LoopKind::Sequence(frames), max_fps: None, while_unfocused: false }
     }
     pub fn cycle(cycle: Cycle) -> Self {
-        Self { period: f64::from(cycle.period), delay: 0.0, kind: LoopKind::OpacityCycle(cycle), max_fps: None }
+        Self { period: f64::from(cycle.period), delay: 0.0, kind: LoopKind::OpacityCycle(cycle), max_fps: None, while_unfocused: false }
     }
     /// Run an opacity and vertical-offset curve on the same clock, with easing between each pair of stops.
     pub fn shifted_cycle(opacity: Cycle, y: &'static [(f32, f32)], easing: Easing) -> Self {
         Self {
-            period: f64::from(opacity.period), delay: f64::from(opacity.period) * f64::from(opacity.phase), max_fps: None,
+            period: f64::from(opacity.period), delay: f64::from(opacity.period) * f64::from(opacity.phase), max_fps: None, while_unfocused: false,
             kind: LoopKind::ShiftedCycle { opacity: Cycle { phase: 0.0, ..opacity }, y: Cycle { phase: 0.0, stops: y, still: 0.0, ..opacity }, easing },
         }
     }
     pub const fn opacity(period: f64, delay: f64, low: f32, high: f32) -> Self {
-        Self { period, delay, kind: LoopKind::Opacity { low, high }, max_fps: None }
+        Self { period, delay, kind: LoopKind::Opacity { low, high }, max_fps: None, while_unfocused: false }
     }
     pub const fn rotation(period: f64) -> Self {
-        Self { period, delay: 0.0, kind: LoopKind::Rotation, max_fps: None }
+        Self { period, delay: 0.0, kind: LoopKind::Rotation, max_fps: None, while_unfocused: false }
     }
     /// Reduced motion holds the sweep's midpoint; removal cools it back to no offset.
     pub const fn slide(period: f64, from: [f32; 2], to: [f32; 2]) -> Self {
-        Self { period, delay: 0.0, kind: LoopKind::Slide { from, to }, max_fps: None }
+        Self { period, delay: 0.0, kind: LoopKind::Slide { from, to }, max_fps: None, while_unfocused: false }
     }
     /// The curve a slide sweeps along each period, ease-in-out by default; `Easing::LINEAR`
     /// sweeps at a constant speed (a shimmer). Only slides take a curve; other kinds keep theirs.
@@ -58,6 +60,12 @@ impl LoopSpec {
         if let LoopKind::Slide { from, to } | LoopKind::SlideEased { from, to, .. } = self.kind {
             self.kind = LoopKind::SlideEased { from, to, easing };
         }
+        self
+    }
+    /// Keep this loop requesting frames when the visible window is not key.
+    /// A hidden window or reduced-motion preference still stops the loop.
+    pub const fn while_unfocused(mut self) -> Self {
+        self.while_unfocused = true;
         self
     }
     /// Caps how often the loop draws (a slow ambient float needs ~30 a second, not 120).
