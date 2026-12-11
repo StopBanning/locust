@@ -39,6 +39,17 @@ fn pause_source() -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
 fn a_handoff_reserves_its_exact_writer_and_refuses_a_second_even_after_the_source_is_done() {
     let t = Temp::new();
     let _installed = hooks::install(t.store(), fake("success"));
+    // status.test.ts:365–370 is about admission, independent of the destination mode.
+    // Use the fixed local runtime's approved Auto mode: Ask would require a live
+    // permission socket, which this runner cannot bind even for a fake runtime.
+    let mut settings = crate::workspace_settings::load(&t.store()).unwrap();
+    settings.auto_mode = true;
+    crate::workspace_settings::save(&t.store(), &settings).unwrap();
+    fn successor(id: &str) -> super::super::live_handoff::Request {
+        let mut next = request(id);
+        next.mode = "auto".into();
+        next
+    }
     let (at_start, let_start) = pause_source();
     let hold = WindDown;
     hooks::HOLD_WIND_DOWN.store(true, Ordering::Release);
@@ -66,11 +77,11 @@ sys.stdin.read()
     crate::invariants::lock(&hooks::STATE).1 = Some((PathBuf::from("python3"), vec![target.to_string_lossy().into_owned()]));
     // App-window path: the real host and its serialized handoff dispatch, without a sandbox-denied Unix socket.
     use crate::engine_process::local_handoff_request as dispatch;
-    let mut wrong = request(&source);
+    let mut wrong = successor(&source);
     wrong.run = "run_another_mission".into();
     assert_eq!(dispatch(wrong).unwrap_err(), super::super::live_handoff::NOT_ACTIVE);
     let source_id = source.clone();
-    let first = std::thread::spawn(move || dispatch(request(&source_id)));
+    let first = std::thread::spawn(move || dispatch(successor(&source_id)));
     wait("the handoff to stop its own runtime", || with_running(|m| m[&source].load(Ordering::Acquire)));
     let_start.send(()).unwrap();
     wait("the writer to reach its own wind-down", || crate::invariants::lock(&hooks::AT_WIND_DOWN).contains(&source));
@@ -79,7 +90,7 @@ sys.stdin.read()
     drop(hold);
     started_next.recv_timeout(crate::load_waits::UNDER_LOAD).expect("the settled writer wakes the reserved successor");
     assert!(!with_running(|m| m.contains_key(&source)), "the source has already finished");
-    assert_eq!(dispatch(request(&source)).unwrap_err(), super::super::live_handoff::SWITCHING);
+    assert_eq!(dispatch(successor(&source)).unwrap_err(), super::super::live_handoff::SWITCHING);
     assert!(send(job(&t, Some(&source), "Not a competing reply.")).unwrap_err().contains("already running"));
     let_admit.send(()).unwrap();
     let next = first.join().unwrap().unwrap();
