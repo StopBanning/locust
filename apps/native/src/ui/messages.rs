@@ -1042,7 +1042,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                         // Rune owns Escape and click-away while this disclosure is mounted. Its
                         // focus and dismissal handlers go away with it, including on a turn change.
                         messages = messages.child(col().w_full().gap(4.0).child(line)
-                            .child(live_plan_card(steps, &look))
+                            .child(crate::window_glass::frosted_surface(s, p.dark, live_plan_card(steps, &look)))
                             .modal(true, move |s: &mut State| { s.activity_open.remove(&state_key); }));
                     } else {
                         messages = messages.child(line);

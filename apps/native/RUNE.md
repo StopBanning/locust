@@ -203,3 +203,11 @@ Move it on purpose, in its own commit, never alongside a feature.
    open a menu, resize the window.
 6. Write the old and new commit and what was checked in the commit message, and update the commit named above.
 - `thread-fonts` (feature, on through the window's `tooling` feature, so in test builds only): a thread that makes its own window measures with that window's fonts and families from then on (`text/measure.rs` `note_fonts`), as a `with_families` guard does for one test. A test process runs many windows on many threads at once, and without it one test's window switched what another measured: the Mac CI job's font race of 7 Dec. App builds are unchanged: every window shares the main thread, and one switch still moves every thread. Tested by `tests/rune_thread_fonts.rs`.
+
+- Liquid floating surfaces can opt in to a saturation multiplier on the existing
+  per-element backdrop blur. Standard blur leaves saturation untouched.
+- An embedded `MaterialImage` may back native macOS Glass views. Its image view
+  sits below the system material slots in their window transaction and is
+  removed when the last glass image request goes away. Other platforms still
+  draw the material's ordinary fallback fill. This is linked into the app; no
+  Electron-style Node addon or external drive backdrop is required.

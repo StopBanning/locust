@@ -263,3 +263,127 @@ fn liquid_glass_sidebar_has_the_one_point_rim_only_on_liquid() {
     }
 }
 
+
+const GLASS_CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+
+fn glass_css_value(dark: bool, name: &str) -> &'static str {
+    let selector = if dark { ":root[data-look='liquid'] {" } else { ":root[data-look='liquid'][data-theme='light'] {" };
+    GLASS_CSS.split_once(selector).unwrap().1.split_once('}').unwrap().0
+        .lines().find_map(|s| s.trim().strip_prefix(name)).unwrap().trim().trim_end_matches(';')
+}
+
+fn rgba(value: &str) -> Color {
+    let c: Vec<f32> = value.strip_prefix("rgba(").unwrap().trim_end_matches(')')
+        .split(',').map(|v| v.trim().parse().unwrap()).collect();
+    let decode = rune::color::srgb_decode;
+    Color { r: decode(c[0] / 255.0), g: decode(c[1] / 255.0), b: decode(c[2] / 255.0), a: c[3] }
+}
+
+fn assert_frost(rt: &Runtime<State>, id: &str, dark: bool, liquid: bool, normal: Color) {
+    let card = info(rt, id).expect(id);
+    if !liquid {
+        assert_eq!(card.fill, normal, "{id} keeps its Standard fill");
+        assert!(!rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_BACKDROP_BLUR));
+        return;
+    }
+    assert_eq!(card.fill, rgba(glass_css_value(dark, "--lc-liquid-float:")), "{id} uses Liquid float tint");
+    assert_eq!(card.border, rgba(glass_css_value(dark, "--lc-liquid-rim:")), "{id} uses Liquid rim");
+    let filter = glass_css_value(true, "--lc-liquid-blur:");
+    let (radius, sat) = filter.strip_prefix("blur(").unwrap().split_once("px) saturate(").unwrap();
+    let radius: f32 = radius.parse().unwrap();
+    let sat: f32 = sat.strip_suffix(')').unwrap().parse().unwrap();
+    let blur = rt.instances.iter().find(|i| i.params[1] == rune::render::KIND_BACKDROP_BLUR &&
+        i.rect.iter().zip(card.rect).all(|(px, pt)| (px / i.params[3] - pt).abs() <= 1.0))
+        .unwrap_or_else(|| panic!("{id} blurs exactly behind the painted card"));
+    assert!((blur.params[0] / blur.params[3] - radius).abs() < 0.01, "{id} carries Electron's blur radius");
+    assert!((blur.fill[0] - sat).abs() < 0.01, "{id} carries Electron's backdrop saturation");
+}
+
+// case: Rainbow puts its picture under the glass, the desktop takes it away, and neither touches a window off the glass
+// Electron af9822642 apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts:83–97.
+#[test]
+fn rainbow_uses_embedded_art_only_beneath_a_live_liquid_window() {
+    let mut s = state(LookChoice::Standard, true, true);
+    s.settings_panel.glass_ground = GlassGround::Rainbow;
+    let mut rt = drawn(s);
+    assert_eq!(info(&rt, "app-window").unwrap().material, Some(SystemMaterial::Sidebar));
+    rt.update(|s, _| s.settings_panel.look = LookChoice::Liquid);
+    rt.frame(0.0);
+    let Some(SystemMaterial::GlassOverImage(image)) = info(&rt, "app-window").unwrap().material else {
+        panic!("Rainbow adds an image below the real window ground");
+    };
+    assert_eq!(image.encoded(), include_bytes!("../../../desktop/resources/glass-rainbow.jpg"));
+    assert_eq!(info(&rt, "liquid-panel").unwrap().material, Some(SystemMaterial::Glass), "one picture under both views, not on the panel");
+    rt.update(|s, _| s.settings_panel.glass_ground = GlassGround::Desktop);
+    rt.frame(0.0);
+    assert_eq!(info(&rt, "app-window").unwrap().material, Some(SystemMaterial::Glass), "Desktop clears the image without detaching glass");
+    rt.update(|s, _| {
+        s.settings_panel.glass_ground = GlassGround::Rainbow;
+        s.settings_panel.liquid_offered = false;
+    });
+    rt.frame(0.0);
+    assert_eq!(info(&rt, "app-window").unwrap().material, Some(SystemMaterial::Sidebar), "an unavailable glass never uses Rainbow");
+}
+
+// case: everything that floats over the page is frosted, so nothing under it reads through
+// Electron af9822642 apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts:195–211.
+#[test]
+fn the_actual_usage_float_paints_frost_behind_its_content_only_in_liquid() {
+    let floats = GLASS_CSS.split_once(":root[data-look='liquid'] :is(.lc-dialog").unwrap().1;
+    let (selectors, rule) = floats.split_once('{').unwrap();
+    assert!(selectors.contains(".lc-agentcard"));
+    assert!(rule.starts_with("\n  background: var(--lc-liquid-float);"));
+    let families = ("Figtree", "Geist Mono");
+    let _scope = rune::text::with_families(families.0, families.1);
+    for dark in [true, false] {
+        for liquid in [true, false] {
+            let mut s = state(if liquid { LookChoice::Liquid } else { LookChoice::Standard }, true, dark);
+            s.demo = true;
+            s.chip_hover = true;
+            s.browser.initialized = true;
+            s.teammates.push(Teammate {
+                id: "tm_wren".into(), name: "Wren".into(), role: "Code".into(), runtime: Some("codex".into()),
+                model: Some("gpt-6-astra".into()), account: None, busy: false, runs_in: "accept-edits".into(), folder: None,
+            });
+            s.selected = 0;
+            s.conversations.insert("tm_wren".into(), Conversation::default());
+            s.usage_readings.insert("codex".into(), "weekly window 64% used · resets 2099-11-04T06:36:18.000Z · as of 2026-11-23T10:00:00.000Z".into());
+            let fonts = rune::text::TextSystem::new(crate::look::FONTS, families);
+            let mut rt = Runtime::with_text(s, |s, _| crate::thread_view::thread_view(s, &Palette::new(s.appearance.unwrap())),
+                SIZE, Env::new(dark, 1.0), fonts);
+            rt.frame(0.0);
+            assert_frost(&rt, "model-chip-card", dark, liquid, crate::look::controls::Look::new(dark).c("bg-raised"));
+        }
+    }
+}
+
+// case: a floating panel that paints through a card inside it is frosted too
+// Electron af9822642 apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts:213–243.
+#[test]
+fn the_live_peek_blurs_the_card_it_paints_not_the_wrapper() {
+    let rule = GLASS_CSS.split_once(":root[data-look='liquid'] .lc-livestep__peekcard .lc-plancard {").unwrap().1;
+    assert!(rule.split_once('}').unwrap().0.contains("backdrop-filter: var(--lc-liquid-blur);"));
+    for dark in [true, false] {
+        for liquid in [true, false] {
+            let mut s = crate::messages::tests_live_state();
+            s.mac_glass = true;
+            s.appearance = Some(dark);
+            s.settings_panel.liquid_offered = true;
+            s.settings_panel.look = if liquid { LookChoice::Liquid } else { LookChoice::Standard };
+            let live = s.ledger.as_mut().unwrap().snapshot.live.as_mut().unwrap();
+            live.detail = Some("step 2 of 3".into());
+            live.plan = Some(["done", "running", "pending"].into_iter().enumerate().map(|(i, state)|
+                locust_core::thread_view::PlanStepView { text: format!("Step {}", i + 1), state }).collect());
+            let mut rt = Runtime::new(s, |s, _| crate::messages::message_column(
+                &[ledger::Item::User("Fix it".into())], "Codec", &Palette::new(s.appearance.unwrap()), s
+            ), (800.0, 800.0), Env::new(dark, 1.0));
+            for _ in 0..8 { rt.frame(0.05); }
+            assert!(rt.find("live-plan-card").is_none());
+            let (x, y) = rt.find("live-step-peek").expect("real live plan button");
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for _ in 0..8 { rt.frame(0.05); }
+            assert_frost(&rt, "live-plan-card", dark, liquid, crate::look::controls::Look::new(dark).c("bg-raised"));
+        }
+    }
+}
