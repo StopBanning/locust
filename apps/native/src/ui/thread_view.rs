@@ -1311,29 +1311,35 @@ pub(super) fn model_picker(
         }
         r.role("button")
     };
+    // Capture the source with the drawn rows. A later press from this menu cannot act on a reopened menu's new run.
+    let handoff_source = (!for_team && s.model_menu.as_deref() == Some(id)).then_some(s.handoff_menu.as_ref()).flatten();
     // RoutePicker.tsx lists the routes and nothing before them: the teammate's own model is its row in its group.
-    let picked = (!for_team).then(|| composer_pick_for(s, id)).flatten();
+    let picked = (!for_team && handoff_source.is_none()).then(|| composer_pick_for(s, id)).flatten();
     let needle = route_search_text(&s.model_query.text);
     let searching = !needle.is_empty();
     let policy = locust_core::org_policy::current();
-    let active_runtime = picked
-        .and_then(|p| p.runtime.as_deref())
+    let active_runtime = handoff_source.map(|source| source.runtime.as_str())
+        .or_else(|| picked.and_then(|p| p.runtime.as_deref()))
         .or(teammate.runtime.as_deref())
         .unwrap_or_else(|| default_composer_runtime(s));
-    let active_account: Option<&str> = match picked.and_then(|p| p.account.as_ref()) {
-        Some(explicit) => explicit.as_deref(),
-        None => teammate.account.as_deref(),
+    let active_account: Option<&str> = if let Some(source) = handoff_source {
+        source.account.as_deref()
+    } else {
+        match picked.and_then(|p| p.account.as_ref()) {
+            Some(explicit) => explicit.as_deref(),
+            None => teammate.account.as_deref(),
+        }
     };
     let mut groups: Vec<(&engine::Models, Option<&locust_core::agent_accounts::Account>)> = agents
         .iter()
-        .filter(|a| for_team || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
+        .filter(|a| for_team || handoff_source.is_some() || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
         .map(|a| (a, None))
         .collect();
     if locust_core::org_policy::feature_refusal(Some(&policy), "accounts").is_none() {
         for acc in &s.agent_accounts.accounts {
             if let Some(agent) = agents
                 .iter()
-                .filter(|a| for_team || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
+                .filter(|a| for_team || handoff_source.is_some() || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
                 .find(|a| a.runtime == acc.agent.as_str())
             {
                 groups.push((agent, Some(acc)));
@@ -1341,7 +1347,7 @@ pub(super) fn model_picker(
         }
     }
     let offered: Vec<String> = agents.iter()
-        .filter(|a| for_team || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
+        .filter(|a| for_team || handoff_source.is_some() || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
         .flat_map(|a| a.models.iter().filter(|m| locust_core::org_policy::model_allowed(Some(&policy), &a.runtime, Some(&m.id))).map(|m| format!("{}:{}", a.runtime, m.id)))
         .collect();
     let shortcuts = locust_core::recent_routes::shortcut_keys(&offered, &s.recent_route_keys);
@@ -1360,9 +1366,10 @@ pub(super) fn model_picker(
         let runtime = (teammate.runtime.as_deref()!=Some(agent.runtime.as_str())).then(||agent.runtime.clone());
         let keep = effort.map(str::to_owned);
         let runtime_default = agent.effort.clone();
+        let drawn_source = handoff_source.cloned();
         list = list.child(row_of(label,detail,active).key(format!("recent-model-{}-{}",agent.runtime,m.id)).on_press(move |s:&mut State| {
             let effort = locust_core::effort_levels::effort_after_route_change(keep.as_deref(), &levels, runtime_default.as_deref());
-            apply_model_pick(s, &target, TurnPick {model:choice.clone(),effort,runtime:runtime.clone(),account:Some(None)}, for_team);
+            apply_model_pick(s, &target, TurnPick {model:choice.clone(),effort,runtime:runtime.clone(),account:Some(None)}, for_team, drawn_source.as_ref());
             s.model_menu=None;
         }));
     }
@@ -1497,11 +1504,12 @@ pub(super) fn model_picker(
                 None => (label_of(m), format!("model-{}-{}", agent.runtime, m.id)),
             };
             let tip_key = format!("{row_key}-tip");
+            let drawn_source = handoff_source.cloned();
             let drawn = row_of(row_label, detail, active).key(row_key).on_press(move |s: &mut State| {
                 // The level stays with the turn when the new model takes it; otherwise that model's default
                 // (effortAfterRouteChange), never nothing while it lists levels.
                 let effort = locust_core::effort_levels::effort_after_route_change(keep.as_deref(), &levels, runtime_default.as_deref());
-                apply_model_pick(s, &key, TurnPick { model: choice.clone(), effort, runtime: runtime.clone(), account: account_pick.clone() }, for_team);
+                apply_model_pick(s, &key, TurnPick { model: choice.clone(), effort, runtime: runtime.clone(), account: account_pick.clone() }, for_team, drawn_source.as_ref());
                 s.model_menu = None;
             });
             list = list.child(crate::hover::tip(s, l, &tip_key, &title, drawn));
@@ -1533,9 +1541,10 @@ pub(super) fn model_picker(
                     let (levels, keep, runtime_default) = (m.efforts.clone(), effort.map(str::to_owned), agent.effort.clone());
                     let description = locust_core::models::catalogue_description(&agent.runtime, &m.id);
                     let detail = locust_core::route_rows::row_detail(description.as_deref(), None, &m.efforts);
+                    let drawn_source = handoff_source.cloned();
                     list = list.child(row_of(label_of(m), detail, false).key(format!("model-{}-{}{suffix}", agent.runtime, m.id)).on_press(move |s: &mut State| {
                         let effort = locust_core::effort_levels::effort_after_route_change(keep.as_deref(), &levels, runtime_default.as_deref());
-                        apply_model_pick(s, &key, TurnPick { model: choice.clone(), effort, runtime: runtime.clone(), account: account_pick.clone() }, for_team);
+                        apply_model_pick(s, &key, TurnPick { model: choice.clone(), effort, runtime: runtime.clone(), account: account_pick.clone() }, for_team, drawn_source.as_ref());
                         s.model_menu = None;
                     }));
                 }
@@ -1567,12 +1576,12 @@ pub(super) fn model_picker(
         .unwrap_or_default();
     // Claude Code's effort control (EffortSlider in the RoutePicker's effort slot), on the level shown or its default.
     let mut foot = row().w_full().gap(6.0).center_y();
-    if !levels.is_empty() && !for_team {
+    if !levels.is_empty() && !for_team && handoff_source.is_none() {
         let (key, pick_model) = (id.to_owned(), model.to_owned());
         let pick_runtime = picked.and_then(|p| p.runtime.clone());
         let pick_account = picked.and_then(|p| p.account.clone());
         let pick: crate::effort_slider::PickLevel = std::rc::Rc::new(move |s: &mut State, level: String| {
-            apply_model_pick(s, &key, TurnPick { model: pick_model.clone(), effort: Some(level), runtime: pick_runtime.clone(), account: pick_account.clone() }, for_team);
+            apply_model_pick(s, &key, TurnPick { model: pick_model.clone(), effort: Some(level), runtime: pick_runtime.clone(), account: pick_account.clone() }, for_team, None);
         });
         let shown_runtime = picked.and_then(|p| p.runtime.as_deref()).or(teammate.runtime.as_deref()).unwrap_or(active_runtime);
         let shown_effort = locust_core::run_effort::run_effort(shown_runtime, model, &levels, None, effort);
@@ -1615,10 +1624,10 @@ pub(super) fn model_picker(
     crate::window_glass::frosted_surface(s, l.dark, picker_card_with(l, Some(head), list, Some(foot)))
 }
 
-fn apply_model_pick(s: &mut State, target: &str, pick: TurnPick, for_team: bool) {
+fn apply_model_pick(s: &mut State, target: &str, pick: TurnPick, for_team: bool, drawn: Option<&crate::live_handoff::Source>) {
     if for_team {
         crate::people_panel::pick_model(s, pick);
-    } else if !crate::live_handoff::model_picked(s, target, &pick) {
+    } else if !crate::live_handoff::model_picked(s, target, &pick, drawn) {
         pick_composer_model(s, target, pick);
     }
 }

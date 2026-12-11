@@ -7,8 +7,8 @@ pub(super) struct Source {
     anchor: String,
     mission: String,
     run: String,
-    runtime: String,
-    account: Option<String>,
+    pub(super) runtime: String,
+    pub(super) account: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -67,9 +67,9 @@ pub(super) fn model_chip_pressed(s: &mut State, id: String) {
 }
 
 /// True means this press belonged to the live control. Never stage it as the new conversation's route.
-pub(super) fn model_picked(s: &mut State, target_id: &str, pick: &TurnPick) -> bool {
-    if s.model_menu.as_deref() != Some(target_id) {
-        return s.handoff_menu.take().is_some();
+pub(super) fn model_picked(s: &mut State, target_id: &str, pick: &TurnPick, drawn: Option<&Source>) -> bool {
+    if s.model_menu.as_deref() != Some(target_id) || drawn != s.handoff_menu.as_ref() {
+        return drawn.is_some() || s.handoff_menu.is_some();
     }
     let current = availability(s);
     if current == Availability::Idle && s.handoff_menu.is_none() { return false; }

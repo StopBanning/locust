@@ -2056,13 +2056,14 @@ pub(crate) fn read_settled_handoff(path: &Path, mission: &str) -> io::Result<Set
         if record["recordType"] == "mission.checkpoint" {
             checkpoints += 1;
         } else if record["recordType"] == "mission.event" {
-            let event = &record["event"];
+            let event = decode_value(record).and_then(|mut record| record.as_object_mut()?.remove("event"))
+                .ok_or_else(invalid)?;
             let next = event["sequence"].as_u64().filter(|&n| n > sequence).ok_or_else(invalid)?;
             if event["missionId"].as_str() != Some(mission) || event["runId"].as_str() != Some(expected_run) {
                 return Err(invalid());
             }
             sequence = next;
-            events.push(event.clone());
+            events.push(event);
         }
     }
     if RunEnd::latest(events.iter()).is_none() {
