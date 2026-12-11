@@ -17,7 +17,7 @@ const WRITER_WAIT: Duration = if cfg!(test) { Duration::from_secs(22) } else {
 pub(crate) const IPC_WAIT: Duration = Duration::from_millis(crate::edit_check::CHECK_TIMEOUT_MS + 90_000);
 
 
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug)]
 pub struct Request {
     pub anchor: String,
     pub mission: String,

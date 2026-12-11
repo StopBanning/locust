@@ -387,7 +387,12 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             Ok(json!({"conversationId": started.conversation_id, "mode": started.mode}))
         }
         "handoff" => {
-            let route = serde_json::from_value(request["route"].clone()).map_err(|_| "Invalid live handoff request.")?;
+            let wire = &request["route"];
+            let route = native::live_handoff::Request {
+                anchor: needed(wire, "anchor")?, mission: needed(wire, "mission")?, run: needed(wire, "run")?,
+                runtime: needed(wire, "runtime")?, mode: needed(wire, "mode")?,
+                model: text(wire, "model"), effort: text(wire, "effort"), account: text(wire, "account"),
+            };
             let answer = engine.handoff(route)?;
             Ok(json!({"conversationId": answer.started.conversation_id, "missionId": answer.mission, "mode": answer.started.mode}))
         }
@@ -952,7 +957,11 @@ impl Inner {
 
 impl EngineApi for Client {
     fn handoff(&self, route: native::live_handoff::Request) -> Result<native::live_handoff::Accepted, String> {
-        let v = self.changing(self.call(json!({"op": "handoff", "route": route})))?;
+        let v = self.changing(self.call(json!({"op": "handoff", "route": {
+            "anchor": route.anchor, "mission": route.mission, "run": route.run,
+            "runtime": route.runtime, "mode": route.mode, "model": route.model,
+            "effort": route.effort, "account": route.account
+        }})))?;
         Ok(native::live_handoff::Accepted {
             started: Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default() },
             mission: needed(&v, "missionId")?,
