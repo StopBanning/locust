@@ -14,6 +14,12 @@ fn completed_ev() -> Value {
     json!({"type": "run.completed", "payload": {}})
 }
 
+/// The run's own end after the plan ran out: Electron's fixture states it as the mission's `phase: 'failed'`
+/// (an-app-picks-up-a-turn-locust-closed-under.test.ts:96, a-plan-that-runs-out-is-carried-on.test.ts:53).
+fn failed_ev() -> Value {
+    json!({"type": "run.failed", "payload": {"kind": "quota-exhausted", "message": "5-hour window 100% used"}})
+}
+
 fn quota_ev() -> Value {
     json!({"type": "route.limit_detected", "payload": {"kind": "quota-exhausted"}})
 }
@@ -122,7 +128,7 @@ fn puts_the_message_after_the_carry_on_words_of_a_turn_that_ran_out() {
     let t = Temp::new();
     let _g = hooks::install(t.store(), fake("success"));
     team(&t, Value::Null);
-    stopped_in(&t, "mission_ran_out_msg", "codex", "ask", &[started_ev(), quota_ev()]);
+    stopped_in(&t, "mission_ran_out_msg", "codex", "ask", &[started_ev(), quota_ev(), failed_ev()]);
     let (id, _, _) = carry_with(
         "mission_ran_out_msg",
         "claude",

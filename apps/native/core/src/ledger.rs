@@ -1667,7 +1667,8 @@ impl Transcript {
                 "route.limit_detected" => {
                     if !finished && p["kind"] != "temporary-rate-limit" {
                         carry = true;
-                        self.running = false;
+                        // Typed readings can arrive while work is still under way (App.tsx:3288-3303).
+                        self.running &= !legacy_limit_ends_run(p);
                     }
                     let runtime = string(event, "sourceAdapter");
                     let runtime = Some(runtime.as_str()).filter(|r| !r.is_empty());
@@ -1932,6 +1933,11 @@ impl Transcript {
         items.extend(receipts);
         self.items = items;
     }
+}
+
+/// Older records without a limit kind used this event as their only record of a plan stopping.
+fn legacy_limit_ends_run(payload: &Value) -> bool {
+    payload["kind"].is_null()
 }
 
 fn carry_on_failure(payload: &Value) -> bool {
@@ -2233,7 +2239,7 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
                     failed = false;
                     cancelled = false;
                 }
-                Some("route.limit_detected") => {
+                Some("route.limit_detected") if legacy_limit_ends_run(&event["payload"]) => {
                     running = false;
                 }
                 Some("run.failed") => {
