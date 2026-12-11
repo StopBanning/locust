@@ -230,6 +230,9 @@ fn build_recent_missions(s: &State) -> Vec<SidebarMission> {
     let mut rows = Vec::new();
     let by_id: HashMap<_, _> = s.recent.iter().map(|m| (m.id.as_str(), m)).collect();
     let mut groups: Vec<(String, Vec<&ConversationRow>)> = Vec::new();
+    // Each root's place in `groups`: a find over every group for every row was hashing and comparing strings by the
+    // thousand on every build (perf pass, 11 Dec).
+    let mut group_at: HashMap<&str, usize> = HashMap::new();
     let awaiting_send = awaiting_send_id(s);
     for item in &s.recent {
         // Electron's live row outranks the same history row (App.tsx:8360-8364). Until the
@@ -243,8 +246,9 @@ fn build_recent_missions(s: &State) -> Vec<SidebarMission> {
             continue;
         }
         let mut root = item.id.as_str();
+        // The chain walked so far, oldest last; a parent already on it is a cycle, starting where it first stood.
+        // Chains are a few links long, so a scan of it beats a map made for every row.
         let mut path = vec![root];
-        let mut seen = HashMap::from([(root, 0)]);
         while let Some(parent) = s
             .ledger_summaries
             .get(root)
@@ -253,7 +257,7 @@ fn build_recent_missions(s: &State) -> Vec<SidebarMission> {
             if !by_id.contains_key(parent) {
                 break;
             }
-            if let Some(cycle_start) = seen.insert(parent, path.len()) {
+            if let Some(cycle_start) = path.iter().position(|id| *id == parent) {
                 // Electron groups such a record by its stored rootId (status.ts:1528–1569).
                 // Native stores only parent links: use the oldest member of the cycle
                 // (stable ID for equal timestamps), never a branch leading to it.
@@ -267,9 +271,10 @@ fn build_recent_missions(s: &State) -> Vec<SidebarMission> {
             root = parent;
             path.push(root);
         }
-        if let Some((_, members)) = groups.iter_mut().find(|(key, _)| key == root) {
-            members.push(item);
+        if let Some(&at) = group_at.get(root) {
+            groups[at].1.push(item);
         } else {
+            group_at.insert(root, groups.len());
             groups.push((root.to_owned(), vec![item]));
         }
     }
@@ -334,8 +339,13 @@ fn build_recent_missions(s: &State) -> Vec<SidebarMission> {
             member_ids: m.member_ids.clone(),
         })
         .collect();
+    // The first row of each id, as the find it replaced took.
+    let mut row_of: HashMap<&str, &SidebarMission> = HashMap::new();
+    for r in &list {
+        row_of.entry(r.mission_id.as_str()).or_insert(r);
+    }
     let parents = locust_core::relay::nested_under(&nested_rows, |nr| {
-        let row = list.iter().find(|r| r.mission_id == nr.mission_id)?;
+        let row = *row_of.get(nr.mission_id.as_str())?;
         let root_id = row.root_id.as_deref().unwrap_or(&row.mission_id);
         let summary = s.ledger_summaries.get(root_id)?;
         if summary.started_by_kind.as_deref() != Some("relay") {
@@ -352,6 +362,7 @@ fn build_recent_missions(s: &State) -> Vec<SidebarMission> {
             })
             .or_else(|| summary.relay.as_ref().and_then(|r| r.root_mission_id.clone()))
     });
+    drop(row_of);
     for m in &mut list {
         if let Some(parent) = parents.get(&m.mission_id) {
             m.nested_under = Some(parent.clone());
@@ -641,6 +652,9 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     }
     // A working row's title shimmers instead of wearing a dot (Sidebar.tsx `lc-conv__title is-working`).
     let working = item.phase == "running";
+    if working {
+        s.view_memo.drew_shimmer();
+    }
     let name = if working {
         crate::working_shimmer::title(&item.title, l.c("text-primary"), s.reduced_motion.get(), s.frame_clock)
     } else {

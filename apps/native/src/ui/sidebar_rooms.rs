@@ -103,6 +103,9 @@ pub(super) fn room_row(s: &State, p: &Palette, room: &PublicRoom, answers: &[&Si
     let here = crate::pages::is(s, crate::pages::Page::Rooms)
         && matches!(&s.rooms.active, crate::room_screen::RoomView::Room(id) if id == &room.room_id);
     let rid = room.room_id.clone();
+    if running {
+        s.view_memo.drew_shimmer();
+    }
     let name = if running {
         crate::working_shimmer::title(&room.name, l.c("text-primary"), s.reduced_motion.get(), s.frame_clock)
     } else {

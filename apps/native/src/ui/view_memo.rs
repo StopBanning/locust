@@ -74,9 +74,17 @@ impl ViewMemo {
         made
     }
 
-    /// Records whether the build drew a shimmering row.
+    /// Records whether the build drew a shimmering row; the build starts with `false`.
     pub(crate) fn set_shimmer(&self, shimmers: bool) {
         self.shimmer.set(Some(shimmers));
+    }
+
+    /// The sidebar drew a working row's (or room's) shimmering title in this build. Asked where the title is drawn, so
+    /// it is exactly "a shimmering row is on screen": the narrow rail draws none, and a filter that hides the row hides
+    /// it here too. A row reused from an earlier build without its code running (a `rune::memo`) would not say so:
+    /// keep this call outside any memo.
+    pub(crate) fn drew_shimmer(&self) {
+        self.shimmer.set(Some(true));
     }
 
     /// Whether the last build drew a shimmering row; `None` before the first build.

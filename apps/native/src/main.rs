@@ -3470,7 +3470,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     startup_mark!("first_view");
     // What this build derives more than once is derived once (view_memo.rs); emptied when the build returns.
     let _memo = s.view_memo.open();
-    s.view_memo.set_shimmer(sidebar::shimmering(s));
+    // The sidebar says so as it draws a shimmering title (`ViewMemo::drew_shimmer`); none drawn, none shimmers.
+    s.view_memo.set_shimmer(false);
     // Electron's main.tsx:25 installs the pointer/keyboard modality before any component handles a key.
     cx.focus_on_activation_keys();
     #[cfg(test)]
