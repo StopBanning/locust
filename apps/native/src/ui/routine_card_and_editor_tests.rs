@@ -296,8 +296,8 @@ fn both_mounted_routine_surfaces_restore_the_held_attempt_without_a_notice() {
         assert!(!any_text(&elements, "not run yet") && !any_text(&elements, "due now"), "{surface}: not idle or due");
         let run = if team { "team-routine-run-rt_one" } else { "routine-run-rt_one" };
         let run = elements.iter().find(|e| e.key.as_deref() == Some(run)).expect("Run is drawn");
-        assert_eq!(run.role, "button");
-        assert!(run.opacity < 0.5, "{surface}: Run is disabled for the saved attempt");
+        assert_eq!((run.role, run.label.as_deref()), ("button", Some("Run")));
+        assert!(!run.focusable && run.opacity < 0.5, "{surface}: Run is disabled for the saved attempt");
         if team {
             let owner = elements.iter().find(|e| e.key.as_deref() == Some("team-card-codec")).unwrap();
             assert!(cards[0].path.starts_with(&format!("{}/", owner.path)), "Team: only the owning teammate gets the attempt");
