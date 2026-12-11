@@ -1073,7 +1073,6 @@ fn cover_zzz(s: &State, size: f32, k: f32) -> El {
 fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> El {
     use locust_core::cover_script::{self as script, CoverBeat};
     use locust_core::home_cover::{claim_size, CoverPart, COVER_CAST};
-    let card_width = s.home.fit.card_width.unwrap_or(0.0);
     let (at, fit) = cover_placed(s);
     let k = at.drawn as f32;
     let ready = cover_ready(s);
