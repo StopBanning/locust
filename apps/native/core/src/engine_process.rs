@@ -955,17 +955,34 @@ impl Inner {
     }
 }
 
+fn handoff_request(route: native::live_handoff::Request) -> Value {
+    json!({"op": "handoff", "route": {
+        "anchor": route.anchor, "mission": route.mission, "run": route.run,
+        "runtime": route.runtime, "mode": route.mode, "model": route.model,
+        "effort": route.effort, "account": route.account
+    }})
+}
+
+fn handoff_response(v: Value) -> Result<native::live_handoff::Accepted, String> {
+    Ok(native::live_handoff::Accepted {
+        started: Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default() },
+        mission: needed(&v, "missionId")?,
+    })
+}
+
+// Use the same request/reply and host dispatch in a sandbox that cannot open Unix sockets.
+#[cfg(test)]
+pub(crate) fn local_handoff_request(route: native::live_handoff::Request) -> Result<native::live_handoff::Accepted, String> {
+    let request = serde_json::from_slice(&serde_json::to_vec(&handoff_request(route)).unwrap()).unwrap();
+    let reply = answer(&InProcess, &request);
+    let reply: Value = serde_json::from_slice(&serde_json::to_vec(&reply).unwrap()).unwrap();
+    if let Some(error) = text(&reply, "error") { return Err(error); }
+    handoff_response(reply["ok"].clone())
+}
+
 impl EngineApi for Client {
     fn handoff(&self, route: native::live_handoff::Request) -> Result<native::live_handoff::Accepted, String> {
-        let v = self.changing(self.call(json!({"op": "handoff", "route": {
-            "anchor": route.anchor, "mission": route.mission, "run": route.run,
-            "runtime": route.runtime, "mode": route.mode, "model": route.model,
-            "effort": route.effort, "account": route.account
-        }})))?;
-        Ok(native::live_handoff::Accepted {
-            started: Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default() },
-            mission: needed(&v, "missionId")?,
-        })
+        handoff_response(self.changing(self.call(handoff_request(route)))?)
     }
 
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {

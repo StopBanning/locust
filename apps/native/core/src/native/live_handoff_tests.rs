@@ -64,14 +64,13 @@ say({"type": "result", "subtype": "success", "is_error": False, "result": "The o
 sys.stdin.read()
 "#).unwrap();
     crate::invariants::lock(&hooks::STATE).1 = Some((PathBuf::from("python3"), vec![target.to_string_lossy().into_owned()]));
-    // App-window path: go through the exact serialized host operation, not a separate start/stop in the test.
-    let engine = crate::engine_process::Server::start(&t.0.join("ipc")).unwrap();
-    let client = crate::engine_process::Client::new(t.0.join("ipc/engine.sock"));
+    // App-window path: the real host and its serialized handoff dispatch, without a sandbox-denied Unix socket.
+    use crate::engine_process::local_handoff_request as dispatch;
     let mut wrong = request(&source);
     wrong.run = "run_another_mission".into();
-    assert_eq!(client.handoff(wrong).unwrap_err(), super::super::live_handoff::NOT_ACTIVE);
+    assert_eq!(dispatch(wrong).unwrap_err(), super::super::live_handoff::NOT_ACTIVE);
     let source_id = source.clone();
-    let first = std::thread::spawn(move || client.handoff(request(&source_id)));
+    let first = std::thread::spawn(move || dispatch(request(&source_id)));
     wait("the handoff to stop its own runtime", || with_running(|m| m[&source].load(Ordering::Acquire)));
     let_start.send(()).unwrap();
     wait("the writer to reach its own wind-down", || crate::invariants::lock(&hooks::AT_WIND_DOWN).contains(&source));
@@ -80,8 +79,7 @@ sys.stdin.read()
     drop(hold);
     started_next.recv_timeout(crate::load_waits::UNDER_LOAD).expect("the settled writer wakes the reserved successor");
     assert!(!with_running(|m| m.contains_key(&source)), "the source has already finished");
-    let another = crate::engine_process::Client::new(t.0.join("ipc/engine.sock"));
-    assert_eq!(another.handoff(request(&source)).unwrap_err(), super::super::live_handoff::SWITCHING);
+    assert_eq!(dispatch(request(&source)).unwrap_err(), super::super::live_handoff::SWITCHING);
     assert!(send(job(&t, Some(&source), "Not a competing reply.")).unwrap_err().contains("already running"));
     let_admit.send(()).unwrap();
     let next = first.join().unwrap().unwrap();
@@ -96,7 +94,6 @@ sys.stdin.read()
     assert_eq!(kept["continuesFrom"]["reason"], "route-switch");
     assert_eq!(kept["continuesFrom"]["checkpointEpoch"], 1);
     assert_eq!(records(&path_of(&t, &source)).iter().filter(|r| r["recordType"] == "mission.checkpoint").count(), 1);
-    drop(engine);
 }
 
 #[test]
