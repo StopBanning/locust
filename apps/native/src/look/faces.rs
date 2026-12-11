@@ -145,7 +145,7 @@ impl Default for BotFaceOpts<'_> {
             glance: None,
             presence: None,
             runtime: None,
-            motion: BotMotionLevel::Full,
+            motion: BotMotionLevel::Subtle,
             a11y_label: None,
             hears: false,
         }
@@ -283,6 +283,8 @@ pub fn bot_face_with_look(
     l: &super::controls::Look,
 ) -> El {
     let (shape_name, face_str, hue) = bot_of(id, look);
+    #[cfg(test)]
+    DRAWN_MOTION.with(|drawn| drawn.borrow_mut().insert(slot_key.to_owned(), opts.motion));
     #[cfg(test)]
     DRAWN_PRESENCE.with(|drawn| drawn.borrow_mut().insert(slot_key.to_owned(), opts.presence));
     #[cfg(test)]
@@ -652,6 +654,11 @@ mod renderer_screen_tests {
         assert!(!wears_screen(Some(&look("droid", Some(true))), "droid", false));
         assert!(wears_screen(Some(&look("prompt", Some(false))), "prompt", false));
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static DRAWN_MOTION: std::cell::RefCell<std::collections::HashMap<String, BotMotionLevel>> = Default::default();
 }
 
 #[cfg(test)]
