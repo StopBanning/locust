@@ -1,6 +1,7 @@
 //! The sidebar's conversation list is built once per build of the window, and never kept past it.
 use super::*;
 use crate::sidebar::RECENT_BUILDS;
+use crate::{ConversationRow, State, Teammate};
 
 const AT: &str = "2026-11-27T05:00:00.000Z";
 
