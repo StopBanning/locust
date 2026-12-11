@@ -1728,7 +1728,7 @@ fn next_run_words(r: &Value) -> String {
 
 fn open_button(label: &str, mission: String, p: &Palette) -> El {
     // A button to a screen reader as well as to the eye (routine-recovery.test.tsx finds it by its role).
-    button(label, p).role("button").help(mission.clone()).on_press_tx(move |s: &mut State, tx| {
+    button(label, p).role("button").label(label).focusable(true).help(mission.clone()).on_press_tx(move |s: &mut State, tx| {
         if let Some(row) = s.recent.iter().find(|row| row.id == mission).cloned() {
             if crate::pages::is(s, crate::pages::Page::Routines) {
                 crate::pages::show(s, crate::pages::Page::Conversation);
