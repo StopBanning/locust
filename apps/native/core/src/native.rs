@@ -280,6 +280,39 @@ pub fn electron_ledger_dir() -> Option<PathBuf> {
     electron_dir().map(|d| d.join("mission-ledger"))
 }
 
+fn acp_launch_profile() -> io::Result<PathBuf> {
+    store()
+        .filter(|s| s.root().join(crate::acp_agents::ACP_AGENTS_FILE).is_file())
+        .map(|s| s.root().to_path_buf())
+        .or_else(electron_dir)
+        .ok_or_else(|| io::Error::other("Locust profile not found"))
+}
+
+/// Preflight the destinations whose availability comes from an executable/configured transport rather than
+/// the generic dispatch. Merely build their already guarded commands; nothing is spawned while the source is live.
+fn preflight_handoff_command(runtime: &str, folder: Option<&Path>, mode: Mode, model: Option<&str>, effort: Option<&str>) -> Result<(), String> {
+    if !matches!(runtime, "acp" | "antigravity") { return Ok(()); }
+    let folder = folder.filter(|path| path.is_dir()).ok_or("The live conversation's folder could not be found.")?;
+    let command = if runtime == "acp" {
+        acp_launch_profile().and_then(|profile| crate::runtime::acp::command(&profile, folder, model))
+    } else {
+        crate::runtime::antigravity::command(folder, mode, model, effort, None, &[], None)
+    }.map_err(|error| error.to_string())?;
+    let executable = Path::new(command.get_program());
+    let found = executable.metadata().map_err(|_| "The destination's configured program could not be found.")?;
+    #[cfg(unix)]
+    let can_execute = {
+        use std::os::unix::fs::PermissionsExt;
+        found.permissions().mode() & 0o111 != 0
+    };
+    #[cfg(not(unix))]
+    let can_execute = true;
+    if !found.is_file() || !can_execute {
+        return Err("The destination's configured program cannot be run.".into());
+    }
+    Ok(())
+}
+
 fn command_for_turn(
     runtime: &str,
     folder: &Path,
@@ -321,14 +354,7 @@ fn command_for_turn(
         "antigravity" => crate::runtime::antigravity::command(folder, mode, model, effort, resume, references, skills),
         "muse" => crate::runtime::muse::command(folder, mode, model, effort, resume),
         "apple" => crate::runtime::apple::command(mode),
-        "acp" => {
-            let profile = store()
-                .filter(|s| s.root().join(crate::acp_agents::ACP_AGENTS_FILE).is_file())
-                .map(|s| s.root().to_path_buf())
-                .or_else(electron_dir)
-                .ok_or_else(|| io::Error::other("Locust profile not found"))?;
-            crate::runtime::acp::command(&profile, folder, model)
-        }
+        "acp" => crate::runtime::acp::command(&acp_launch_profile()?, folder, model),
         "opencode" => {
             let store = store()
                 .ok_or_else(|| io::Error::other("Native data folder could not be determined"))?;
@@ -3257,6 +3283,9 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         return Err(why.into());
     }
     let launch_env = account_launch_env(&store, runtime_name, effective_account.as_deref())?;
+    if handoff.is_some() {
+        preflight_handoff_command(runtime_name, origin.folder.as_deref(), mode, model.as_deref(), job.effort.as_deref())?;
+    }
     let electron = store.electron().to_path_buf();
     // A reply on ANOTHER agent or account (codex-mission.ts, the route switch): the conversation is reconciled, and a
     // brief of what was done starts the new agent/account cold, with the reply as the latest word.

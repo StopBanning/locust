@@ -164,10 +164,6 @@ pub fn handoff(request: Request) -> Result<Accepted, String> {
     if crate::limits::limited_runtimes(&store).contains_key(&crate::agent_accounts::usage_key(&request.runtime, request.account.as_deref())) {
         return Err("That account is at its limit. Nothing was changed.".into());
     }
-    // Refuse unsupported routes before the source can be touched.
-    if matches!(request.runtime.as_str(), "antigravity" | "acp") {
-        return Err("This runtime cannot take a handoff here. Nothing was changed.".into());
-    }
     if meta["runtime"].as_str() == Some(request.runtime.as_str())
         && meta["account"].as_str() == request.account.as_deref() {
         return Err("That mission is already on this runtime. Nothing was changed.".into());
