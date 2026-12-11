@@ -18,7 +18,7 @@ struct State {
     live: BTreeMap<u32, Child>,
 }
 
-/// The Windows probe is neither detached nor given a fresh console (probe-runner.ts).
+/// The Windows probe is neither detached nor given a fresh console (node-runner.ts:206–216).
 #[cfg(any(windows, test))]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(any(windows, test))]
@@ -102,7 +102,7 @@ fn drained(receiver: &std::sync::mpsc::Receiver<String>) -> Option<String> {
 fn drain(mut pipe: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<String> {
     let (send, recv) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        const LIMIT: u64 = 256 * 1024;
+        const LIMIT: u64 = 64 * 1024; // Electron node-runner.ts:132.
         let mut bytes = Vec::new();
         let _ = pipe.by_ref().take(LIMIT).read_to_end(&mut bytes);
         let _ = io::copy(&mut pipe, &mut io::sink());
@@ -118,7 +118,10 @@ fn end(child: &mut Child) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = Command::new("taskkill.exe").creation_flags(windows_probe_flags())
+        // Electron process-runner.ts:444–447: never resolve taskkill through an agent's working folder.
+        let system_root = std::env::var_os("SystemRoot").map(std::path::PathBuf::from)
+            .filter(|root| root.is_absolute()).unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        let _ = Command::new(system_root.join("System32").join("taskkill.exe")).creation_flags(windows_probe_flags())
             .args(["/PID", &child.id().to_string(), "/T", "/F"])
             .stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
