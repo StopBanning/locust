@@ -106,6 +106,20 @@ fn a_live_quota_card_draws_electrons_red_card_and_no_carry_on() {
     assert!(rt.find("carry-on-button").is_none());
 }
 
+// case: Thread.tsx:547-562, the live quota card belongs to the newest turn: a reading from before the person spoke again is not live
+#[test]
+fn a_reading_from_before_the_next_message_is_not_drawn_as_the_live_card() {
+    let turn = RecordedTurn::new();
+    let mut snapshot = turn.session().poll().unwrap();
+    assert!(snapshot.running, "the conversation still has a turn under way");
+    snapshot.items.push(Item::User("Carry on with the tests".into()));
+    let elements = draw(snapshot).elements();
+    let card = elements.iter().find(|e| e.key.as_deref() == Some(CARD_KEY)).expect("the earlier reading is still drawn");
+    let look = crate::look::controls::Look::new(true);
+    assert_ne!(card.fill, look.c("red-tint"), "an earlier turn's reading is not the live red card");
+    assert!(!elements.iter().any(|e| e.text.as_deref() == Some("Usage limit reached")));
+}
+
 // case: App.tsx:3303 and missionView.ts:4192-4198, quota failure ends the turn and enables the carry-on card
 #[test]
 fn the_recorded_quota_failure_ends_work_and_restores_carry_on_inside_the_amber_card() {
