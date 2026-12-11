@@ -11,7 +11,7 @@ name: native
 
 on:
   push:
-    branches: [exec/native, exec/native-engine]
+    branches: [exec/native, exec/native-engine, trial/mac-hosted]
     paths:
       - apps/native/**
       - .github/workflows/native.yml
@@ -35,6 +35,7 @@ defaults:
 
 jobs:
   scoreboard:
+    if: github.ref_name != 'trial/mac-hosted'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -50,7 +51,7 @@ jobs:
   # job none three times in a row. The runner's guard (_tools/mac-runner-guard.sh) admits this workflow only on
   # exec/native or exec/native-engine, pushed or started by the owner. The build cache lives in the runner's own folder, not GitHub's cache.
   mac:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref_name != 'trial/mac-hosted'
     runs-on: [self-hosted, macOS, ARM64, locust-mac]
     timeout-minutes: 60
     env:
@@ -102,10 +103,64 @@ jobs:
             echo "locust-core depends on Rune"; exit 1
           fi
 
+
+  # TRIAL (Colin, 11 Dec): the same Mac job on GitHub's own Mac machine, to see if it gets one and how long it takes.
+  mac-hosted:
+    if: github.ref_name == 'trial/mac-hosted'
+    runs-on: macos-15
+    timeout-minutes: 150
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/native-target
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build Electron's ledger reader, which checks every ledger Rust writes
+        working-directory: .
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter "@teammate/mission-store..." build
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+      # The app is built before anything is tested: tests turn on core's test hooks, so a green suite does not prove
+      # the release build compiles (f76c8744 broke it with every test passing). This fails in the first minutes.
+      - name: Release build and binary size
+        run: |
+          cargo build --release
+          size=$(stat -f %z "$CARGO_TARGET_DIR/release/locust-native")
+          echo "Release binary: $((size / 1048576)) MiB" | tee -a "$GITHUB_STEP_SUMMARY"
+      # The build that ships has no test tooling (round 32): it refuses --scene, --snap, --bench and the rest, and holds
+      # no named scene. Checked on the binary just built, before the tests build their own.
+      - name: The release build carries only the product
+        run: sh scripts/product-check.sh "$CARGO_TARGET_DIR/release/locust-native"
+      # ...and no warning outside the files scripts/product-warnings.py lists (keep-clear files other lanes own). Cargo
+      # replays the warnings of the build just made, so this compiles nothing new.
+      - name: The release build has no new warnings
+        run: |
+          set -o pipefail
+          cargo build --release -p locust-native --message-format=short 2>&1 | python3 scripts/product-warnings.py
+      # ...and no core test hooks: only the window's dev-dependency turns them on (a binary `cargo test` builds has them,
+      # and the window refuses to compile with them unless its tooling is on too, src/ui/scenes.rs).
+      - name: No build that ships has core's test hooks
+        run: sh scripts/test-hooks-check.sh
+      # Tests build the window with its test tooling (the `tooling` feature): scenes, pictures and the headless replay.
+      - name: Tests
+        env:
+          LOCUST_TEST_TS_READER: ${{ github.workspace }}/packages/mission-store/dist/index.js
+        run: cargo test --release --workspace --features locust-native/tooling
+      - name: The engine does not depend on the UI toolkit
+        run: |
+          if cargo tree -p locust-core -e normal,build,dev | grep -i rune; then
+            echo "locust-core depends on Rune"; exit 1
+          fi
   # Every test of both crates on Linux, except those parity/linux-not-yet.txt names (notes/LINUX-NOTES.md). Unlike
   # `elsewhere`, a failure here fails the run: a test not on the list that fails, or a listed name that is no longer a
   # test. The list may only shrink.
   linux-tests:
+    if: github.ref_name != 'trial/mac-hosted'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -135,6 +190,7 @@ jobs:
           retention-days: 7
 
   elsewhere:
+    if: github.ref_name != 'trial/mac-hosted'
     strategy:
       fail-fast: false
       matrix:
