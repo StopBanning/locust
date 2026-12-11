@@ -30,6 +30,7 @@ impl AmbientEpoch {
                 self.resumed_at = None;
             }
             (false, Some((at, wall))) => {
+                self.held = None;
                 self.lost_animation += t - at;
                 self.lost_wall += now.max(last_wall) - wall;
                 self.resumed_at = Some(now.max(last_wall));

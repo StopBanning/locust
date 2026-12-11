@@ -41,25 +41,30 @@ thread_local! {
 }
 
 fn draw(s: State, look: FaceLook) -> rune::Runtime<State> {
+    draw_in(s, look, false)
+}
+
+fn draw_in(s: State, look: FaceLook, in_row: bool) -> rune::Runtime<State> {
     DRAWING.with(|d| *d.borrow_mut() = Some(look));
-    let mut rt = rune::Runtime::new(
-        s,
-        |s, _| {
-            let look = DRAWING.with(|d| d.borrow().clone()).unwrap();
-            faces::bot_face_with_look(
-                s,
-                SLOT,
-                "tm_bitty",
-                "Bitty",
-                Some(&look),
-                44.0,
-                BotFaceOpts { activity: FaceActivity::Working, a11y_label: Some("Bitty"), ..Default::default() },
-                &crate::look::controls::Look::new(true),
-            )
-        },
-        (100.0, 100.0),
-        rune::Env::new(true, 1.0),
-    );
+    fn face(s: &State) -> rune::El {
+        let look = DRAWING.with(|d| d.borrow().clone()).unwrap();
+        faces::bot_face_with_look(
+            s,
+            SLOT,
+            "tm_bitty",
+            "Bitty",
+            Some(&look),
+            44.0,
+            BotFaceOpts { activity: FaceActivity::Working, a11y_label: Some("Bitty"), ..Default::default() },
+            &crate::look::controls::Look::new(true),
+        )
+    }
+    let view: fn(&State, &mut rune::Cx<State>) -> rune::El = if in_row {
+        |s, _| rune::row().child(face(s))
+    } else {
+        |s, _| face(s)
+    };
+    let mut rt = rune::Runtime::new(s, view, (100.0, 100.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt
 }
@@ -200,9 +205,11 @@ fn offers_nothing_for_a_pet_whose_sheet_was_not_measured() {
 // TeammateBot.tsx:434 and shell.css:5466–5500: the painted puppet, its rig and its marks lift together.
 #[test]
 fn a_screen_puppets_working_wrapper_lifts_the_whole_face() {
-    let mut rt = draw(with_bitty(true, true), look(bitty(None)));
+    let mut rt = draw_in(with_bitty(true, true), look(bitty(None)), true);
     let key = format!("puppet-{SLOT}");
-    let at = rt.presented(&key).expect("working puppet wrapper").0[1];
+    let box_at_rest = rt.presented(&key).expect("working puppet wrapper").0;
+    assert_eq!(box_at_rest[3], 44.0, "the wrapper uses the requested face size, not the window height");
+    let at = box_at_rest[1];
     rt.frame(0.36);
     let lift = rt.presented(&key).expect("the wrapper remains mounted").0[1] - at;
     assert!((lift + 44.0 * 0.07).abs() < 0.55, "the whole puppet rises at peak, got {lift}");
