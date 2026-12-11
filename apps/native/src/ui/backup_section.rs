@@ -299,10 +299,17 @@ const LOCAL_RECORD_LEDE: &str = "Every conversation is kept on this machine, in 
 
 /// Electron status.ts:676–688 uses one decimal below 10 units and an integer beyond it.
 fn storage_bytes(bytes: u64) -> String {
-    if bytes < 1024 {
-        return format!("{bytes} B");
+    display_bytes(bytes as f64)
+}
+
+fn display_bytes(bytes: f64) -> String {
+    if !bytes.is_finite() || bytes < 0.0 {
+        return "unknown".into();
     }
-    let mut value = bytes as f64 / 1024.0;
+    if bytes < 1024.0 {
+        return format!("{} B", (bytes + 0.0).round());
+    }
+    let mut value = bytes / 1024.0;
     let mut unit = 0;
     let units = ["KB", "MB", "GB"];
     while value >= 1024.0 && unit < units.len() - 1 {
@@ -693,6 +700,16 @@ mod electron_backup_tests {
         for (bytes, expected) in cases {
             assert_eq!(storage_bytes(bytes), expected);
         }
+    }
+
+    // Electron status.test.ts:489–492, status.ts:677–679.
+    // case: says unknown rather than printing nonsense
+    #[test]
+    fn says_unknown_rather_than_printing_nonsense() {
+        assert_eq!(display_bytes(f64::NAN), "unknown", "an unreadable number is unknown");
+        assert_eq!(display_bytes(-1.0), "unknown", "negative bytes are unknown");
+        assert_eq!(display_bytes(f64::INFINITY), "unknown", "infinite bytes are unknown");
+        assert_eq!(display_bytes(-0.0), "0 B", "zero is a real measurement");
     }
 
     // case: Screens.tsx:1249 uses the same formatter as the completed backup.
