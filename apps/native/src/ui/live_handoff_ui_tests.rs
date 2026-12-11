@@ -68,6 +68,17 @@ fn the_real_chip_says_why_it_is_waiting_switching_or_available() {
     rt.frame(0.3);
     assert_eq!(availability_from(&mut rt), Availability::Idle);
     assert!(!help(&rt).0.is_some_and(|tip| tip.contains("hand it over") || tip.contains("Handing it over")));
+
+    // Composer.tsx:2991–2996 keeps the ordinary title first and adds the live reason on its own line.
+    rt.update(|s, _| s.hover.set("model-chip-tip", true));
+    rt.frame(0.4);
+    let title = |rt: &Runtime<State>| rt.elements().into_iter()
+        .find(|e| e.key.as_deref() == Some("model-chip-tip-tooltip"))
+        .and_then(|e| e.label).expect("the drawn route tooltip");
+    let ordinary = title(&rt);
+    rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.running = true);
+    rt.frame(0.5);
+    assert_eq!(title(&rt), format!("{ordinary}\nHand this to another AI agent"));
 }
 
 fn availability_from(rt: &mut Runtime<State>) -> Availability {

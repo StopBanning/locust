@@ -486,12 +486,13 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if let Some(card) = crate::agent_card_ui::chip_card(s, &l, runtime, chip_account) {
             chip = chip.child(card);
         }
-        if let Some(reason) = handoff.title() {
-            chip = crate::hover::tip(s, &l, "model-chip-tip", reason, el().child(chip));
-        } else if let Some(asking) = crate::compare_view::asking_label(s) {
-            chip = crate::hover::tip(s, &l, "compare-route", &asking, chip);
+        // Composer.tsx:2991–2996 keeps the route's own reading first and adds the handoff reason beneath it.
+        let exact = if let Some(asking) = crate::compare_view::asking_label(s) {
+            Some(("compare-route", asking))
+        } else if no_agent && handoff.title().is_some() {
+            Some(("model-chip-tip", "No AI agent on this machine can start yet.".to_owned()))
         } else if model == locust_core::models::ACCOUNT_DEFAULT {
-            let exact = format!(
+            Some(("model-chip-tip", format!(
                 "{} / its own default model{}",
                 locust_core::failure_words::runtime_display_name(runtime),
                 default_model_name
@@ -499,15 +500,22 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .filter(|_| active_account.is_none())
                     .map(|n| format!(", {n} on its last run"))
                     .unwrap_or_default()
-            );
-            chip = crate::hover::tip(s, &l, "model-chip-tip", &exact, el().child(chip));
+            )))
         } else if no_agent {
-            chip = crate::hover::tip(s, &l, "model-chip-tip", "No AI agent on this machine can start yet.", el().child(chip));
+            Some(("model-chip-tip", "No AI agent on this machine can start yet.".to_owned()))
         } else if model != "Choose model" {
             // Composer.tsx `exactRoute`: the chip drops repetition, so the exact string to type elsewhere is one hover
             // away, the agent first: "OpenCode / own-a1b2c3d0/acme-70b".
-            let exact = format!("{} / {model}", locust_core::failure_words::runtime_display_name(runtime));
-            chip = crate::hover::tip(s, &l, "model-chip-tip", &exact, el().child(chip));
+            Some(("model-chip-tip", format!("{} / {model}", locust_core::failure_words::runtime_display_name(runtime))))
+        } else {
+            None
+        };
+        match (exact, handoff.title()) {
+            (Some((_, exact)), Some(reason)) => chip = crate::hover::tip(s, &l, "model-chip-tip", &format!("{exact}\n{reason}"), el().child(chip)),
+            (Some(("compare-route", asking)), None) => chip = crate::hover::tip(s, &l, "compare-route", &asking, chip),
+            (Some((id, exact)), None) => chip = crate::hover::tip(s, &l, id, &exact, el().child(chip)),
+            (None, Some(reason)) => chip = crate::hover::tip(s, &l, "model-chip-tip", reason, el().child(chip)),
+            (None, None) => {}
         }
         let picker = col().w_full().px(24.0);
         // The footer's menus, each over its own chip as Electron's open (`.lc-menu`, `.lc-picker`, the gooey +): out of
