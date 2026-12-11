@@ -982,7 +982,7 @@ fn step_cover_bots(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 /// Puts the sleeper's z's where `lcCoverZzz` has them on the cover's clock, and asks for the next step at the faces' 30
 /// a second while the cover plays. The clock is held while the cover rests, so the z's hold too (`.is-resting`).
 fn step_zzz(s: &mut State, now: f64, tx: &mut Tx) {
-    use locust_core::home_cover::{cover_place, zzz_frame};
+    use locust_core::home_cover::zzz_frame;
     // The z's are drawn only over a ready cover's sleeper (`asleep` in `cover`): while the cover lights, nothing moves.
     if s.home.cover_sleeper.awake || !cover_ready(s) {
         s.home.cover_zzz.since = None;
@@ -990,7 +990,7 @@ fn step_zzz(s: &mut State, now: f64, tx: &mut Tx) {
     }
     let elapsed = s.home.cover_clock.elapsed(now);
     let age = elapsed - *s.home.cover_zzz.since.get_or_insert(elapsed);
-    let k = cover_place(s.home.fit.card_width.unwrap_or(0.0), s.home.fit.grow.unwrap_or(1.0)).drawn;
+    let k = cover_placed(s).0.drawn;
     let reduced = s.reduced_motion.get();
     for i in 0..3 {
         let z = zzz_frame(i, age, reduced);
@@ -1072,9 +1072,9 @@ fn cover_zzz(s: &State, size: f32, k: f32) -> El {
 /// own grid and drawn at the card's width's scale, grown into the room Home measured (`home_cover::cover_place`).
 fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> El {
     use locust_core::cover_script::{self as script, CoverBeat};
-    use locust_core::home_cover::{cover_place, claim_size, CoverPart, COVER_CAST};
+    use locust_core::home_cover::{claim_size, CoverPart, COVER_CAST};
     let card_width = s.home.fit.card_width.unwrap_or(0.0);
-    let at = cover_place(card_width, s.home.fit.grow.unwrap_or(1.0));
+    let (at, fit) = cover_placed(s);
     let k = at.drawn as f32;
     let ready = cover_ready(s);
     let playing = cover_playing(s);
@@ -1113,7 +1113,8 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
     // only when even the tightest spacing would not (`home_cover::claim_tracking`). Measured as it will be set, with the
     // window's own fonts, so it never runs into the bezel as Electron's stale measure lets it.
     let glass_w = m.width as f32 - 2.0 * 9.0 * k - 2.0;
-    let claim_px = claim_size(at.drawn) as f32;
+    // The 10.5 floor is the stylesheet's, and the scale takes it down with the rest.
+    let claim_px = (claim_size(at.drawn / fit) * fit) as f32;
     let shout = line.to_uppercase();
     let claim_at = |em: f64| rune::TextStyle::new(claim_px, 400.0).mono().tracking(em as f32 * claim_px);
     let room = f64::from(glass_w) - 2.0 * locust_core::home_cover::CLAIM_INSET * at.drawn;
@@ -1764,6 +1765,65 @@ fn home_folder_strip(s: &State, l: &crate::look::controls::Look) -> Option<El> {
             })))
 }
 
+/// `@media (max-height: 860px)` (shell.css:23992): the window is this tall or less. False before it is measured.
+fn window_short() -> bool {
+    rune::memo::layout_with("app-window", |r| r[3] <= SHORT_WINDOW_HEIGHT).unwrap_or(false)
+}
+
+/// A team card's minimum height, vertical padding and left padding (shell.css:7339, the tight rule at 23856 and the
+/// short window's at 24007): the tight rule is the more specific, so it keeps its height and padding; the short
+/// window's rule still gives the left padding its 12.
+fn card_box(short: bool, tight: bool) -> (f32, f32, f32) {
+    let left = if short { 12.0 } else { 14.0 };
+    match (tight, short) {
+        (true, _) => (66.0, 8.0, left),
+        (false, true) => (0.0, 6.0, left),
+        (false, false) => (76.0, 12.0, left),
+    }
+}
+
+/// A card's lines in a short window sit on `line-height: 1.2` (shell.css:24010), as the card's own text inherits.
+fn card_line(style: rune::TextStyle) -> rune::TextStyle {
+    if window_short() { style.lh(style.size * 1.2) } else { style }
+}
+
+/// The media rule's height and the factor its `--lc-cover-fit` draws the cover at (shell.css:23992-23999).
+const SHORT_WINDOW_HEIGHT: f32 = 860.0;
+const COVER_FIT: f64 = 0.86;
+
+/// The cover as this window draws it: HomeCover's own placement, then drawn `COVER_FIT` of its size in a short window.
+/// Electron scales the card about its top centre and hands back what the scale no longer paints
+/// (`margin-top: 48px * k * fit`, `margin-bottom: 254px * k * (fit - 1)`), which is the same card at `k * fit`.
+fn cover_placed(s: &State) -> (locust_core::home_cover::CoverPlace, f64) {
+    use locust_core::home_cover::{COVER_CAST, COVER_FACE, COVER_HEIGHT, COVER_MACHINE, COVER_REACH, COVER_WIDTH, CoverBox, cover_place};
+    let at = cover_place(s.home.fit.card_width.unwrap_or(0.0), s.home.fit.grow.unwrap_or(1.0));
+    if !window_short() {
+        return (at, 1.0);
+    }
+    let drawn = at.drawn * COVER_FIT;
+    let origin_x = ((at.scale - drawn) * COVER_WIDTH / 2.0).round();
+    let place = |v: f64| (v * drawn).round();
+    let face = |bot: &locust_core::home_cover::CoverBot| CoverBox { x: origin_x + place(bot.x), y: place(bot.y), width: place(COVER_FACE), height: place(COVER_FACE) };
+    let fitted = locust_core::home_cover::CoverPlace {
+        drawn,
+        origin_x,
+        machine: CoverBox { x: origin_x + place(COVER_MACHINE.x), y: place(COVER_MACHINE.y), width: place(COVER_MACHINE.width), height: place(COVER_MACHINE.height) },
+        faces: [face(&COVER_CAST[0]), face(&COVER_CAST[1]), face(&COVER_CAST[2])],
+        height: COVER_HEIGHT * drawn,
+        reach: COVER_REACH * drawn,
+        ..at
+    };
+    (fitted, COVER_FIT)
+}
+
+/// `--lc-thread-max-width: clamp(760px, 68vw, 840px)`: the floor, for a window not measured yet.
+const HOME_COLUMN_FLOOR: f32 = 760.0;
+
+/// Home's column at this window width (tokens.css:679).
+fn home_column_width(window: f32) -> f32 {
+    (window * 0.68).clamp(HOME_COLUMN_FLOOR, 840.0)
+}
+
 /// FirstLaunch.tsx:972–977 and shell.css:20725–20749,5776–5781.
 fn home_roster_notice(l: &crate::look::controls::Look) -> El {
     row().w_full().justify_center().child(col().key("home-roster-notice").role("status")
@@ -1893,7 +1953,7 @@ fn home_team_card(
     }
     let (model_name, free) = locust_core::route_rows::free_tag_of(route.as_ref().map_or("", |r| r.model.as_str()));
     if route.is_some() {
-        agent = agent.child(text(model_name).font(type_::HOME_ROUTE).color(route_ink).truncate().shrink().key(format!("home-card-model-{}", mate.id)));
+        agent = agent.child(text(model_name).font(card_line(type_::HOME_ROUTE)).color(route_ink).truncate().shrink().key(format!("home-card-model-{}", mate.id)));
     }
     if free && route.is_some() {
         // `.lc-hometeam__free` as overridden (25586-25596): no box, muted, `--lc-text-description`, a "·" before it
@@ -1904,8 +1964,8 @@ fn home_team_card(
                 .ml(space - 5.0)
                 .gap(space)
                 .center_y()
-                .child(text("·").font(type_::BODY).color(muted).a11y_hidden().key(format!("home-card-free-dot-{}", mate.id)))
-                .child(text("Free").font(type_::BODY).color(muted).key(format!("home-card-free-{}", mate.id))),
+                .child(text("·").font(card_line(type_::BODY)).color(muted).a11y_hidden().key(format!("home-card-free-dot-{}", mate.id)))
+                .child(text("Free").font(card_line(type_::BODY)).color(muted).key(format!("home-card-free-{}", mate.id))),
         );
     }
     let looked = crate::scout_cards::looked_line_for_teammate(s, &mate.id);
@@ -1924,12 +1984,12 @@ fn home_team_card(
         .gap(7.0)
         .center_y()
         .min_w(0.0)
-        .child(text(mate.name.clone()).font(type_::TEAMMATE_NAME).color(l.c("text-name")).truncate().shrink().key(format!("home-card-name-{}", mate.id)));
+        .child(text(mate.name.clone()).font(card_line(type_::TEAMMATE_NAME)).color(l.c("text-name")).truncate().shrink().key(format!("home-card-name-{}", mate.id)));
     if let Some(st) = &state {
         name_row = name_row.child(state_pill(l, st).key(format!("home-card-state-{}", mate.id)));
     }
     // `.lc-hometeam__role` 13px secondary; `.is-doing` primary.
-    let mut role = text(sub_text).font(type_::BODY).color(if busy_line { l.c("text-primary") } else { l.c("text-secondary") }).truncate().key(format!("home-card-role-{}", mate.id));
+    let mut role = text(sub_text).font(card_line(type_::BODY)).color(if busy_line { l.c("text-primary") } else { l.c("text-secondary") }).truncate().key(format!("home-card-role-{}", mate.id));
     if watch_line {
         // Scout's watch takes its role's place on its own card; the role is still the line's hover.
         role = role.help(mate.role.clone()).key("home-card-watch");
@@ -1964,16 +2024,17 @@ fn home_team_card(
     };
     let id = mate.id.clone();
     let message = mate.id.clone();
+    let (min_h, pad_y, pad_l) = card_box(window_short(), s.home.fit.tight);
     let mut card = row()
         .gap(12.0)
         .center_y()
         // `minmax(0, 1fr)`: a card's own content never widens its column.
         .min_w(0.0)
-        .min_h(76.0)
-        .pt(12.0)
-        .pb(12.0)
+        .min_h(min_h)
+        .pt(pad_y)
+        .pb(pad_y)
         .pr(10.0)
-        .pl(14.0)
+        .pl(pad_l)
         .radius(l.t.px("radius-card"))
         .fill(ground)
         .border(1.0, edge)
@@ -2261,7 +2322,9 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         s.home.fit.column = measured;
         s.home.fit.decide();
     });
-    let column = col().w_full().max_w(760.0).pt(pad as f32).pb(pad as f32).child(sections_el);
+    // `.lc-empty__inner { max-width: var(--lc-thread-max-width) }`: the window's, not the pane's, 68% (tokens.css:679).
+    let width = rune::memo::layout_with("app-body", |r| home_column_width(r[2])).unwrap_or(HOME_COLUMN_FLOOR);
+    let column = col().w_full().max_w(width).key("home-column").pt(pad as f32).pb(pad as f32).child(sections_el);
     // A centred column, as Home's `max-width` holds it in Electron. It fills the window's column and scrolls inside
     // it: without `grow` and `min_h(0)` the pane grew to its content, nothing scrolled, and what fell below the
     // window could not be pressed (Scout's Send, when the accounts came above the team).
@@ -2271,7 +2334,11 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         .min_h(0.0)
         .px(28.0)
         .items_center()
+        // `.lc-empty__inner { margin-top: auto; margin-bottom: auto }` (shell.css:5003): centred when there is room,
+        // and when there is none the spacers are nothing and the page scrolls from its top.
+        .child(col().key("home-room-above").grow(1.0).min_h(0.0))
         .child(column)
+        .child(col().key("home-room-below").grow(1.0).min_h(0.0))
         .scroll(ScrollSpec { stick_bottom: false })
         .key("home-pane")
         .on_pointer_move_local(|s: &mut State, at, tx| cover_pointer(s, Some(at), tx))
@@ -3851,3 +3918,7 @@ mod home_look_cast_tests;
 #[cfg(test)]
 #[path = "home_cover_motion_window_tests.rs"]
 mod home_cover_motion_window_tests;
+
+#[cfg(test)]
+#[path = "home_cover_size_tests.rs"]
+mod home_cover_size_tests;
