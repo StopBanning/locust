@@ -310,8 +310,8 @@ pub fn bot_face_with_look(
     }
     // A worn pet is drawn where the bot was, with a bot's marks; until its sheet is ready, or when it cannot be drawn,
     // the bot stands in (a-teammate-can-be-a-pet.test.tsx).
-    if !is_codex_buddy(look)
-        && let Some(pet) = look.and_then(|l| l.pet.as_ref())
+    if let Some(pet) = look.and_then(|l| l.pet.as_ref())
+        && (!is_codex_buddy(look) || crate::pet_faces::buddy_uses_own_sheet(s, pet))
         && let Some(drawn) = crate::pet_faces::pet_face(s, slot_key, pet, opts.activity, size, opts.presence, !l.k.dark)
     {
         #[cfg(test)]
