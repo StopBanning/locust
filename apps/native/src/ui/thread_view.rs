@@ -461,6 +461,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             no_agent || (model == locust_core::models::ACCOUNT_DEFAULT && runtime_word.is_none()),
         )
             .key("model-chip")
+            .focusable(matches!(handoff, crate::live_handoff::Availability::Available(_)))
             .expanded(s.model_menu.as_deref() == Some(id.as_str()))
             .on_hover_change(|s: &mut State, over, _| {
                 s.chip_hover = over;
