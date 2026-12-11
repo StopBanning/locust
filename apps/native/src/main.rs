@@ -3373,6 +3373,7 @@ fn on_quit(s: &mut State, _: &mut Tx) {
     if cfg!(test) {
         stop_this_windows_turns(s);
     } else {
+        locust_core::agents::dispose_probes();
         locust_core::engine_api::api().shut_down();
         locust_core::engine_api::api().wait_for_shutdown();
         // index.ts:11606-11609 on main: a quit that could not write its checkpoint exits 1.
@@ -3432,6 +3433,7 @@ fn on_close(s: &mut State, _: &mut Tx) {
     if cfg!(test) {
         stop_this_windows_turns(s);
     } else {
+        locust_core::agents::dispose_probes();
         locust_core::engine_api::api().shut_down();
     }
 }
