@@ -64,6 +64,20 @@ fn a_kept_list_is_dropped_when_its_build_returns() {
     assert_eq!(crate::sidebar::recent_missions(&s).len(), 4, "the next ask sees the row listed since");
 }
 
+// case: once its build returns the memo is closed, not only emptied: two asks after it, either side of a change, each
+// see the state as it is then
+#[test]
+fn after_its_build_two_asks_either_side_of_a_change_each_see_it() {
+    let mut s = window(3);
+    {
+        let _open = s.view_memo.open();
+        assert_eq!(crate::sidebar::recent_missions(&s).len(), 3);
+    }
+    assert_eq!(crate::sidebar::recent_missions(&s).len(), 3);
+    listed(&mut s, "m_new", "completed");
+    assert_eq!(crate::sidebar::recent_missions(&s).len(), 4, "an ask after the build keeps nothing for the next");
+}
+
 // case: the poll asks the last build whether a drawn row shimmers, so a poll builds no list of its own
 #[test]
 fn the_poll_takes_the_shimmer_from_the_last_build() {
