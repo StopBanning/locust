@@ -3244,7 +3244,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.bot_stage.set_awake(cover_watch::awake_until(s, now));
     changed |= s
         .bot_stage
-        .poll(now, s.reduced_motion.get(), s.window_focused, tx);
+        .poll(now, s.reduced_motion.get(), s.window_focused && tx.shown(), tx);
     if changed
         && turn_motion_drawn(s, tx)
         && s.bot_stage.active_count() == 0
@@ -3644,17 +3644,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(backup_section::restore_notice_banner(s, &p))
         .children(remote_mcp_card::card(s, &p))
         .children(background_runs::header_badge(s, &p))
-        .child(body)
-        // Locust taps you on the shoulder only while its window is elsewhere (attention.ts shouldNotify).
-        .on_window_focus(|s: &mut State, focused: bool, _tx: &mut Tx| {
-            s.window_focused = focused;
-            // Back from a sign-in window: its row offers the button again and the agents are asked again.
-            if focused {
-                agents_section::window_focused(s, std::time::Instant::now());
-                // A folder deleted or added while the window was away: the chip and the title look again.
-                thread_view::forget_run_folders();
-            }
-        });
+        .child(body);
     // KeychainNote.tsx, drawn by keychain_note::view. Electron sits it in the thread column after the usual notices;
     // here it is still the band above the window (placement left: KNOWN-DIFFERENCES to note when it moves).
     if let Some(note) = crate::keychain_note::view(s.keychain_asking, s.appearance.unwrap_or_else(|| cx.system_dark())) {
@@ -3754,12 +3744,21 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     if s.palette_open {
-        app.child(
+        app = app.child(
             palette_scrim(&p).child(command_palette(s, &p).modal(true, |s: &mut State| s.palette_open = false)),
-        )
-    } else {
-        app
+        );
     }
+    app
+        // Locust taps you on the shoulder only while its window is elsewhere (attention.ts shouldNotify).
+        .on_window_focus(|s: &mut State, focused: bool, _tx: &mut Tx| {
+            s.window_focused = focused;
+            // Back from a sign-in window: its row offers the button again and the agents are asked again.
+            if focused {
+                agents_section::window_focused(s, std::time::Instant::now());
+                // A folder deleted or added while the window was away: the chip and the title look again.
+                thread_view::forget_run_folders();
+            }
+        })
 }
 
 /// The dim over the whole window that a dialog sits on, keyed `dialog-scrim-<name>` so a test can tell the dialog's
@@ -4925,3 +4924,6 @@ mod main_parked_ledger_tests;
 #[cfg(test)]
 #[path = "ui/shown_conversation_owner_tests.rs"]
 mod shown_conversation_owner_tests;
+
+#[cfg(test)]
+mod face_window_presence_tests;
