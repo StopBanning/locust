@@ -95,7 +95,16 @@ fn draws_buddy_eyes_in_bot_screen_units() {
     let height = (l[1][1] - l[0][1]).abs();
     let scale =
         f64::from(draw_size_for(96.0)) / pet_window(PET_FRAME_HEIGHT, BUDDY_RIG_MIDDLE).side;
-    assert!((f64::from(height) - 9.8 * 54.0 / w * scale).abs() < 0.001);
+    // Electron PetSprite.tsx:459–474 uses the drawn glass and botScreen.ts's screenEyeLayout,
+    // not a fixed inverse glass width. Keep the precise bar-height check with those units.
+    use locust_core::bot_spec::{screen_eye_layout, EYES_VISOR, VisorBox};
+    let top = panel.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+    let bottom = panel.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+    let u = 54.0 * scale / f64::from(right - left);
+    let hh = f64::from(bottom - top) * u / scale / 2.0;
+    let box_ = VisorBox { half_width: EYES_VISOR.half_width, half_height: hh, corner: 0.76 * hh, y: 0.0 };
+    let sized = screen_eye_layout(box_, ["|", "|"], [0.0, 0.0], 0.0).scale;
+    assert!((f64::from(height) - 9.8 * sized / u * scale).abs() < 0.001);
 }
 
 // case: puts his ink round the glass first, then the glass inside it
