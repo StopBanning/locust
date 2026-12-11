@@ -68,6 +68,8 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- Periodic loops opt in to visible non-key windows with `LoopSpec::while_unfocused`; Boot alone uses it. Hidden windows and reduced motion remain quiet. Held in `tests/rune_unfocused_loading_loop.rs`.
+
 - `El::first_line_that_fits` opts a plain label into fitting its authored text and ordered shorter forms to the
   space left by its siblings, before paint. The row reflows to the selected text, widening retries the complete text,
   and the optional whole-sentence tooltip is shown only when the selected words differ. No additional frame is

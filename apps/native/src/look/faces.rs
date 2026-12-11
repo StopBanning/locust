@@ -145,7 +145,7 @@ impl Default for BotFaceOpts<'_> {
             glance: None,
             presence: None,
             runtime: None,
-            motion: BotMotionLevel::Full,
+            motion: BotMotionLevel::Subtle,
             a11y_label: None,
             hears: false,
         }
@@ -284,6 +284,8 @@ pub fn bot_face_with_look(
 ) -> El {
     let (shape_name, face_str, hue) = bot_of(id, look);
     #[cfg(test)]
+    DRAWN_MOTION.with(|drawn| drawn.borrow_mut().insert(slot_key.to_owned(), opts.motion));
+    #[cfg(test)]
     DRAWN_PRESENCE.with(|drawn| drawn.borrow_mut().insert(slot_key.to_owned(), opts.presence));
     #[cfg(test)]
     DRAWN_LOOK.with(|drawn| drawn.borrow_mut().insert(slot_key.to_owned(), (shape_name.clone(), hue.clone())));
@@ -310,8 +312,8 @@ pub fn bot_face_with_look(
     }
     // A worn pet is drawn where the bot was, with a bot's marks; until its sheet is ready, or when it cannot be drawn,
     // the bot stands in (a-teammate-can-be-a-pet.test.tsx).
-    if !is_codex_buddy(look)
-        && let Some(pet) = look.and_then(|l| l.pet.as_ref())
+    if let Some(pet) = look.and_then(|l| l.pet.as_ref())
+        && (!is_codex_buddy(look) || crate::pet_faces::buddy_uses_own_sheet(s, pet))
         && let Some(drawn) = crate::pet_faces::pet_face(s, slot_key, pet, opts.activity, size, opts.presence, !l.k.dark)
     {
         #[cfg(test)]
@@ -652,6 +654,11 @@ mod renderer_screen_tests {
         assert!(!wears_screen(Some(&look("droid", Some(true))), "droid", false));
         assert!(wears_screen(Some(&look("prompt", Some(false))), "prompt", false));
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static DRAWN_MOTION: std::cell::RefCell<std::collections::HashMap<String, BotMotionLevel>> = Default::default();
 }
 
 #[cfg(test)]

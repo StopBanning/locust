@@ -178,3 +178,23 @@ fn clicking_the_pane_dismisses_only_boot_without_changing_the_discovery_receipt(
     assert!(!crate::pages::is(&rt.state, crate::pages::Page::Boot));
     assert_eq!(rt.state.home.boot_view, held);
 }
+
+// Electron a-face-rests-behind-other-windows.test.ts:190–198; windowPresence.ts:39–50.
+// case: never holds the loading window: its motion says Locust is starting, focused or not
+#[test]
+fn real_boot_window_sweep_and_activity_keep_their_clock_while_unfocused() {
+    let mut s = preview(BootPhase::Probing, "full", false);
+    s.browser.initialized = true;
+    let mut rt = Runtime::new(s, crate::view, (1100.0, 780.0), Env::new(true, 1.0));
+    rt.window_focus(false);
+    rt.frame(0.0);
+    let scan = rt.presented("boot-sweep").expect("real startup monitor draws its scan").0;
+    let wait = rt.presented("boot-wait-codex").expect("running probe light").1;
+    assert!(rt.wake_deadline().is_some(), "a visible loading window asks for a wake even behind another window");
+    rt.frame(0.15);
+    assert_ne!(rt.presented("boot-sweep").unwrap().0, scan, "the startup scan continues moving");
+    assert_ne!(rt.presented("boot-wait-codex").unwrap().1, wait, "the probe light continues pulsing");
+    rt.set_live_visible(false);
+    rt.frame(0.15);
+    assert_eq!(rt.wake_deadline(), None, "a hidden startup window requests no motion wake");
+}

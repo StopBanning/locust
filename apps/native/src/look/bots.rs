@@ -1371,9 +1371,20 @@ pub fn draw_buddy_shape(spec: &BuddyDrawSpec<'_>) -> Shape {
         let gh = (br[1] - tl[1]).max(3.0);
         let glass_poly = rounded_rect_points(tl[0], tl[1], gw, gh, gh * 0.38, 5);
         s = s.stroke_with(glass_poly.clone(), true, ink_w * 0.9, LineCap::Round, ink);
-        let unit = glass_units(glass.w);
-        let le = [head_cx + gaze_offset * 0.5 - glass.w * 0.22, head_cy + 5.5];
-        let re = [head_cx + gaze_offset * 0.5 + glass.w * 0.22, head_cy + 5.5];
+        // PetSprite.tsx:459–474 — use the glass we actually painted as the visor,
+        // with gaze and fitted glyph sizes in the same units as the screen eyes.
+        let u = glass_units(f64::from(gw / scale));
+        let half_height = f64::from(gh / scale) * u / 2.0;
+        let visor = VisorBox {
+            half_width: locust_core::bot_spec::EYES_VISOR.half_width,
+            half_height,
+            corner: half_height * 0.76, // The existing glass corner is 0.38 of its whole height.
+            y: 0.0,
+        };
+        let pair = spec.snap.eyes.each_ref().map(String::as_str);
+        let laid = screen_eye_layout(visor, pair, [spec.snap.look, 0.0], 0.0);
+        let centre = [head_cx + gaze_offset * 0.4, head_cy + 5.5];
+        let [le, re] = laid.centres.map(|[x, y]| [centre[0] + x / u, centre[1] + y / u]);
         s = draw_screen_panel(
             s,
             &glass_poly,
@@ -1384,7 +1395,7 @@ pub fn draw_buddy_shape(spec: &BuddyDrawSpec<'_>) -> Shape {
             &spec.snap.eyes,
             le,
             re,
-            unit,
+            laid.scale / u,
             1.0,
             1.0,
             &map,
