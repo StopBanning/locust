@@ -310,6 +310,115 @@ fn sharing_wren(mission_id: &str, relay: Option<RelayOrigin>) -> SharingMission 
     }
 }
 
+// The same reader that posts the note to the workroom, followed by the relay
+// boundary called by native.rs on run end. The recorder stands in for the paid runtime.
+fn fyi_post_and_relay(
+    room: &crate::workroom::Workroom,
+    relay: &Relay<MockHost>,
+    mission: &SharingMission,
+    reply: &str,
+) {
+    use crate::briefing::PeerEntry;
+    let me = PeerEntry { teammate_id: "tm_wren".into(), name: "Wren".into(), role: "Code".into() };
+    let others = [
+        PeerEntry { teammate_id: "tm_juno".into(), name: "Juno".into(), role: "Frontend".into() },
+        PeerEntry { teammate_id: "tm_pip".into(), name: "Pip".into(), role: "Review".into() },
+    ];
+    let (posted, relayed, said) = crate::peer_exchange::share_reply_for_relay(room, &me, &others, &mission.mission_id, reply, None);
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(posted.len(), 1, "the note was posted before relay");
+    assert_eq!(relayed.len(), 1, "the posted note reached the relay");
+    assert_eq!(posted[0].message_id, relayed[0].message_id);
+    relay.on_shared(mission, &relayed);
+}
+
+struct FyiRoom(std::path::PathBuf);
+impl FyiRoom {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("locust-fyi-{}-{id}", std::process::id()));
+        std::fs::create_dir(&path).expect("isolated FYI fixture");
+        Self(path)
+    }
+
+    fn open(&self) -> crate::workroom::Workroom {
+        let ids = std::sync::atomic::AtomicUsize::new(0);
+        crate::workroom::Workroom::with(
+            &self.0,
+            Box::new(|| "2026-09-15T00:00:00.000Z".into()),
+            Box::new(move || format!("wm_fyi_{}", ids.fetch_add(1, std::sync::atomic::Ordering::Relaxed))),
+        )
+    }
+}
+
+impl Drop for FyiRoom {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+// case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:61
+#[test]
+fn fyi_later_stays_unread_instead_of_starting_a_run() {
+    let temp = FyiRoom::new();
+    let room = temp.open();
+    let relay = Relay::new(MockHost::new());
+    fyi_post_and_relay(&room, &relay, &sharing_wren("m_fyi", None), r#"<locust-share to="Juno" when="later">Version notes</locust-share>"#);
+    assert!(relay.host().st.lock().unwrap().starts.is_empty(), "an FYI must not page");
+    drop(room);
+    let unread = temp.open().unread("tm_juno", 5, &[]).unwrap();
+    assert_eq!(unread.messages.len(), 1);
+    assert_eq!(unread.messages[0].text, "Version notes", "waiting for the next brief");
+    assert_eq!(relay.state.lock().unwrap().spend_of(Some("m_fyi"), 0), 0, "an FYI spends no slot");
+}
+
+// case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:66
+#[test]
+fn fyi_later_has_the_sent_receipt_not_the_stopped_receipt() {
+    let temp = FyiRoom::new();
+    let room = temp.open();
+    let relay = Relay::new(MockHost::new());
+    fyi_post_and_relay(&room, &relay, &sharing_wren("m_fyi", None), r#"<locust-share to="Juno" when="later">Version notes</locust-share>"#);
+    let host = relay.host().st.lock().unwrap();
+    let expected = "Sent to Juno to read on their next run, rather than starting one.";
+    assert_eq!(host.notes, vec![("m_fyi".into(), expected.into())], "FYI durable receipt");
+    assert_eq!(notices(&host), vec![expected.to_owned()], "FYI visible receipt");
+}
+
+// case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:75
+#[test]
+fn fyi_at_cap_still_waits_for_the_next_run_without_spending() {
+    let temp = FyiRoom::new();
+    let room = temp.open();
+    let relay = Relay::new(MockHost::new());
+    relay.host().st.lock().unwrap().hop_cap = 1;
+    let mission = sharing_wren("m_fyi", None);
+    fyi_post_and_relay(&room, &relay, &mission, r#"<locust-share to="Pip">Can you check this?</locust-share>"#);
+    assert_eq!(relay.state.lock().unwrap().spend_of(Some("m_fyi"), 0), 1);
+    fyi_post_and_relay(&room, &relay, &mission, r#"<locust-share to="Juno" when="later">Version notes</locust-share>"#);
+    let host = relay.host().st.lock().unwrap();
+    assert_eq!(host.starts.len(), 1);
+    assert_eq!(host.starts[0].peer.teammate_id, "tm_pip");
+    assert_eq!(host.notes.last().map(|(_, text)| text.as_str()), Some("Sent to Juno to read on their next run, rather than starting one."), "FYI at the spent cap");
+    drop(host);
+    assert_eq!(relay.state.lock().unwrap().spend_of(Some("m_fyi"), 0), 1, "an FYI never consumes the exchange budget");
+}
+
+// case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:86
+#[test]
+fn fyi_an_ordinary_message_still_pages_the_named_recipient() {
+    let temp = FyiRoom::new();
+    let room = temp.open();
+    let relay = Relay::new(MockHost::new());
+    fyi_post_and_relay(&room, &relay, &sharing_wren("m_fyi", None), r#"<locust-share to="Juno">Please take this over</locust-share>"#);
+    let host = relay.host().st.lock().unwrap();
+    assert_eq!(host.starts.len(), 1, "ordinary share starts exactly one run");
+    assert_eq!(host.starts[0].peer.teammate_id, "tm_juno");
+    assert_eq!(host.starts[0].relay.hop, 1);
+    assert!(host.starts[0].prompt.contains("Please take this over"), "the actual note goes to the run");
+}
+
 #[test]
 fn decide_relay_respects_defer_closes_disabled_and_cap() {
     assert_eq!(
