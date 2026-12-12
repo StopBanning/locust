@@ -3844,7 +3844,7 @@ fn tune_combine_names(cmp: &Compare) -> Option<(String, String)> {
     let kept = cmp.kept.as_ref()?.slot;
     let named = |slot: &locust_core::compare::CompareSlot| locust_core::compare::setup_name(slot);
     let kept_name = cmp.slots.iter().find(|c| c.slot == kept).map(named)?;
-    let other_name = cmp.slots.iter().find(|c| c.slot != kept && c.route.label.as_deref() != Some("Current")).map(named)?;
+    let other_name = cmp.slots.iter().find(|c| c.slot != kept && locust_core::compare::setup_name(c) != "Current").map(named)?;
     Some((kept_name, other_name))
 }
 

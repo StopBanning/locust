@@ -595,13 +595,13 @@ pub fn column_instructions(own: Option<&str>, slot: Option<&str>) -> String {
 }
 
 pub fn setup_name(slot: &CompareSlot) -> String {
-    slot.route
-        .label
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("Column {}", slot.slot.upper()))
+    let label = slot.route.label.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let angle = label.and_then(|label| label.rsplit_once(" · ")).map(|(_, angle)| angle);
+    let label = match angle {
+        Some("Current" | "How it works" | "What it knows") if slot.route.instructions.is_some() => angle,
+        _ => label,
+    };
+    label.map(str::to_owned).unwrap_or_else(|| format!("Column {}", slot.slot.upper()))
 }
 
 pub fn compare_instructions_refusal(

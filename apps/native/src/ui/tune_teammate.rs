@@ -386,6 +386,9 @@ pub(super) fn poll(s: &mut State) -> bool {
         // Electron's fallback copies the current value, even if it was edited during drafting.
         card.work_inst.replace_text(&card.current_instructions.text);
         card.know_inst.replace_text(&card.current_instructions.text);
+        card.know_skill_mode = false;
+        card.work_why = TUNE_FALLBACK.to_owned();
+        card.know_why = TUNE_FALLBACK.to_owned();
         card.draft_note = Some(TUNE_FALLBACK.to_owned());
     }
     card.drafting = false;
