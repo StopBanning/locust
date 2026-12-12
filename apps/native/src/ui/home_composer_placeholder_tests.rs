@@ -243,3 +243,28 @@ fn two_started_comparison_columns_say_ask_both() {
 fn three_started_comparison_columns_name_the_count() {
     compare_invitation(3, "Ask all 3…");
 }
+
+// case: Composer.tsx:1181–1182; a failed discovery uses its own invitation, not the empty-list install wording.
+#[test]
+fn the_home_invitation_reports_an_actual_discovery_failure() {
+    use locust_core::discovery_service::{DiscoveryService, Seams};
+    let mut rt = home(|s| {
+        s.settings_panel.agents = None;
+        agents_section::use_discovery(DiscoveryService::new(Seams {
+            probe: Box::new(|| panic!("isolated discovery failure without starting an agent")),
+            now: Box::new(|| 0),
+            ttl_ms: 10_000,
+            held: Box::new(|| None),
+        }));
+    });
+    rt.update(|s, _| agents_section::request(s));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while rt.state.settings_panel.agents_job.is_pending() && std::time::Instant::now() < until {
+        rt.update(|s, _| { agents_section::poll(s); });
+        std::thread::yield_now();
+    }
+    assert!(!rt.state.settings_panel.agents_job.is_pending(), "the failed discovery receipt reached the window poll");
+    rt.frame(0.4);
+    says(&rt, "Locust could not look for AI agents on this machine…");
+    assert!(rt.state.settings_panel.agents.is_none(), "failure is not a successful empty list");
+}
