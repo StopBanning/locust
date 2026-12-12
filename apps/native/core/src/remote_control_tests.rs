@@ -401,29 +401,38 @@ fn the_real_unix_remote_launcher_owns_and_ends_its_process_group() {
     impl Drop for LocalExecutable {
         fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
     }
-    struct LocalLauncher(PathBuf);
-    impl Launcher for LocalLauncher {
-        fn discover(&self) -> Result<Option<PathBuf>, String> { Ok(Some(self.0.clone())) }
-        fn spawn(&self, program: &Path, args: &[&str], cwd: &Path, events: Events) -> Result<Box<dyn Owned>, String> {
-            RealLauncher { store: None }.spawn(program, args, cwd, events)
-        }
-        fn open_setup(&self, _: &Path, _: &Path) -> Result<(), String> {
-            panic!("the isolated process does not ask for trust");
-        }
+    const LOCAL_CLAUDE: &str = "LOCUST_TEST_REMOTE_GROUP_CLAUDE";
+    if let Some(expected) = std::env::var_os(LOCAL_CLAUDE).map(PathBuf::from) {
+        let launcher = RealLauncher { store: None };
+        assert_eq!(launcher.discover().unwrap().as_ref(), Some(&expected), "the real launcher discovers Claude Code, not Codex");
+        let cwd = expected.parent().unwrap().to_path_buf();
+        let service = RemoteControl::new(Arc::new(launcher), Box::new(move || cwd.clone()));
+        let start = service.set_enabled(true);
+        let pid = service.lock().child.as_ref().map(|child| child.pid()).unwrap_or_else(|| panic!("{start:?}"));
+        let group = unsafe { libc::getpgid(pid as i32) };
+        service.dispose();
+        assert_eq!(group, pid as i32, "the launched server needs its own process group");
+        assert!(service.lock().child.is_none(), "disposal waits for the owned process to close");
+        assert!(!service.snapshot().enabled);
+        return;
     }
-    let folder = LocalExecutable(std::env::temp_dir().join(format!("locust-remote-group-{}", std::process::id())));
+    let folder = LocalExecutable(std::env::temp_dir().join(format!("locust-remote-group-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())));
     std::fs::create_dir(&folder.0).unwrap();
-    let script = folder.0.join("local-fixture");
-    // Bounded idle process, no real Claude, endpoint or prompt. Exec keeps the PID if group creation is broken.
-    std::fs::write(&script, "#!/bin/sh\nexec /bin/sleep 20\n").unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let cwd = folder.0.clone();
-    let service = RemoteControl::new(Arc::new(LocalLauncher(script)), Box::new(move || cwd.clone()));
-    let start = service.set_enabled(true);
-    let pid = service.lock().child.as_ref().map(|child| child.pid()).unwrap_or_else(|| panic!("{start:?}"));
-    let group = unsafe { libc::getpgid(pid as i32) };
-    service.dispose();
-    assert_eq!(group, pid as i32, "the launched server needs its own process group");
-    assert!(service.lock().child.is_none(), "disposal waits for the owned process to close");
-    assert!(!service.snapshot().enabled);
+    for file in ["claude", "codex"] {
+        let script = folder.0.join(file);
+        // Bounded idle process, no real CLI, endpoint or prompt. Exec keeps the PID even if group creation is broken.
+        std::fs::write(&script, "#!/bin/sh\nexec /bin/sleep 20\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    // Discovery reads PATH; contain the fixture to a fresh process instead of mutating shared test state.
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = format!("{module}::the_real_unix_remote_launcher_owns_and_ends_its_process_group");
+    let tested = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test, "--nocapture"])
+        .env("PATH", &folder.0).env(LOCAL_CLAUDE, folder.0.join("claude"))
+        .output().unwrap();
+    assert!(tested.status.success(), "isolated launcher failed:\n{}\n{}",
+        String::from_utf8_lossy(&tested.stdout), String::from_utf8_lossy(&tested.stderr));
+    assert!(String::from_utf8_lossy(&tested.stdout).contains("1 passed"), "the actual Unix launcher test ran in the child");
 }
