@@ -424,7 +424,10 @@ fn fyi_an_ordinary_message_still_pages_the_named_recipient() {
     assert_eq!(host.starts.len(), 1, "ordinary share starts exactly one run");
     assert_eq!(host.starts[0].peer.teammate_id, "tm_juno");
     assert_eq!(host.starts[0].relay.hop, 1);
-    assert!(host.starts[0].prompt.contains("Please take this over"), "the actual note goes to the run");
+    let unread = room.unread("tm_juno", 5, &host.starts[0].relay.answering).unwrap();
+    assert_eq!(unread.messages.len(), 1, "the run's brief receives its referred note");
+    assert_eq!(unread.messages[0].text, "Please take this over");
+    assert_eq!(host.starts[0].relay.answering, vec![unread.messages[0].message_id.clone()]);
 }
 
 #[test]
