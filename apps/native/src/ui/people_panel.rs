@@ -301,7 +301,10 @@ pub(super) fn edit(s: &mut State, id: Option<&str>) {
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     s.people_panel.role_title = field(entry["roleTitle"].as_str().unwrap_or(""));
-    s.people_panel.limit = field(&entry["monthlyLimitUsd"].as_f64().map(|n| format!("{n:.2}")).unwrap_or_default());
+    // NewTeammateDialog.tsx:330–332 initializes the editable value, not just the placeholder.
+    s.people_panel.limit = field(&locust_core::org_policy::monthly_limit(
+        Some(&locust_core::org_policy::current()), entry["monthlyLimitUsd"].as_f64(),
+    ).map(|n| format!("{n:.2}")).unwrap_or_default());
     s.people_panel.model_open = false;
     s.people_panel.route_changed = false;
     s.people_panel.entry = entry;
@@ -339,6 +342,18 @@ fn toggle_own_copy(s: &mut State) {
     } else {
         s.people_panel.entry["worktree"] = json!(true);
     }
+}
+
+// NewTeammateDialog.tsx:331–332,415: a managed limit is required and cannot exceed the cap.
+fn dialog_limit(words: &str, cap: Option<f64>) -> Result<Option<f64>, &'static str> {
+    if cap == Some(0.0) {
+        return Ok(Some(0.0));
+    }
+    let limit = locust_core::teammate_month::parsed_limit(words)?;
+    if cap.is_some_and(|cap| !limit.is_some_and(|amount| amount <= cap)) {
+        return Err("Choose an amount at or below your organization's maximum.");
+    }
+    Ok(limit)
 }
 
 fn build_entry_from_form(s: &State) -> Option<Value> {
@@ -383,9 +398,12 @@ fn build_entry_from_form(s: &State) -> Option<Value> {
     if !s.people_panel.route_changed && s.people_panel.entry.get("route").is_none() {
         entry.as_object_mut()?.remove("route");
     }
-    let limit = locust_core::teammate_month::parsed_limit(&s.people_panel.limit.text).ok()?;
+    let policy = locust_core::org_policy::current();
+    let cap = locust_core::org_policy::monthly_limit(Some(&policy), None);
+    let limit = dialog_limit(&s.people_panel.limit.text, cap).ok()?;
     let editing = !entry["teammateId"].as_str().unwrap_or("").is_empty();
-    let said = locust_core::teammate_month::limit_said(limit, editing, entry["monthlyLimitUsd"].as_f64());
+    let before = locust_core::org_policy::monthly_limit(Some(&policy), entry["monthlyLimitUsd"].as_f64());
+    let said = if cap == Some(0.0) { json!({}) } else { locust_core::teammate_month::limit_said(limit, editing, before) };
     if let Some(value) = said.get("monthlyLimitUsd") {
         if value.is_null() { entry.as_object_mut()?.remove("monthlyLimitUsd"); }
         else { entry["monthlyLimitUsd"] = value.clone(); }
@@ -1300,7 +1318,8 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
     let clash = people::taken_name(panel.fields.first().map(|f| f.text.as_str()).unwrap_or(""), &taken_names);
     let name_now = panel.fields.first().map(|f| f.text.trim().to_owned()).unwrap_or_default();
     let who = if name_now.is_empty() { "this teammate".to_owned() } else { name_now.clone() };
-    let limit_error = locust_core::teammate_month::parsed_limit(&panel.limit.text).err();
+    let cap = locust_core::org_policy::monthly_limit(Some(&locust_core::org_policy::current()), None);
+    let limit_error = dialog_limit(&panel.limit.text, cap).err();
     // NewTeammateDialog.tsx:415 `canCreate`: a name, not taken, and a limit that reads.
     let can_create = !name_now.is_empty() && clash.is_none() && limit_error.is_none();
     let mut body = col().key("team-dialog-fields").w_full().padding(18.0).gap(18.0);
@@ -1677,6 +1696,7 @@ fn limit_field(s: &State, l: &crate::look::controls::Look, creating: bool, name_
         .placeholder(org_cap.map(|c| format!("{c:.2}")).unwrap_or_else(|| "No limit".to_owned()), l.c("text-faint"))
         .key("team-monthly-limit")
         .label("Monthly limit")
+        .disabled(org_cap == Some(0.0))
         .invalid(invalid)
         .w_full()
         .py(l.t.px("space-4"))

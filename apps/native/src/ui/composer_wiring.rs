@@ -435,8 +435,13 @@ pub(super) fn slash_choices_now(s: &State) -> Vec<composer::SlashCommand> {
         return Vec::new();
     }
     let theirs = crate::runtime_commands_ui::menu_rows(s);
+    // Composer.tsx:897 offers mode commands only up to the organization's ceiling.
+    let policy = locust_core::org_policy::current();
+    let modes: Vec<_> = ["ask", "plan", "accept-edits", "approve-each", "auto"].into_iter()
+        .filter(|mode| locust_core::org_policy::mode_allowed(Some(&policy), mode))
+        .collect();
     let available = composer::available_commands(composer::AvailableInput {
-        modes: &["ask", "plan", "accept-edits", "approve-each", "auto"],
+        modes: &modes,
         running: turn_running(s),
         issues: crate::issue_list::offered(s),
         tune: !s.teammates.is_empty(),
@@ -518,6 +523,9 @@ pub(super) fn run_slash_command(s: &mut State, command: &composer::SlashCommand)
     s.slash_at = 0;
     match &command.action {
         composer::SlashAction::Mode(mode) => {
+            if !locust_core::org_policy::mode_allowed(Some(&locust_core::org_policy::current()), mode) {
+                return;
+            }
             pick_composer_mode(s, (*mode).to_owned());
             s.draft.clear();
         }
@@ -826,10 +834,13 @@ pub(super) fn cycle_mode(s: &mut State) {
         .unwrap_or_else(|| default_composer_runtime(s));
     let current = target.as_ref().map(|target| target.mode(s, runtime))
         .unwrap_or_else(|| composer_mode_for(s, page_shown(s)).unwrap_or(&teammate.runs_in).to_owned());
+    // Composer.tsx:1558–1559 uses the same policy ceiling for keyboard cycling.
+    let policy = locust_core::org_policy::current();
     let usable: Vec<&str> = locust_core::mode_facts::MODE_FACTS
         .iter()
         .map(|f| f.mode)
         .filter(|mode| locust_core::mode_facts::runs_on(mode, runtime))
+        .filter(|mode| locust_core::org_policy::mode_allowed(Some(&policy), mode))
         .collect();
     let auto_allowed = s.settings_panel.settings.auto_mode;
     if let Some(next) = composer::shift_tab_mode(&current, &usable, auto_allowed) {
