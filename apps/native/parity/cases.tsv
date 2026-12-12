@@ -260,28 +260,28 @@ apps/desktop/src/main/a-comparison-is-remembered.test.ts	gives each column a run
 apps/desktop/src/main/a-comparison-is-remembered.test.ts	in copies, or in the folder itself, survives a restart	yes
 apps/desktop/src/main/a-comparison-is-remembered.test.ts	is its copy while it edits, and the folder once one is kept -- and it is never stored	yes
 apps/desktop/src/main/a-comparison-is-remembered.test.ts	is the folder itself for one that answers, or one too big to copy	yes
-apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	asks for two distinct angles grounded in a moment, not task facts or instructions found in the conversation	no
-apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	asks for the first wrong turn, knowledge as checks, no invented sources, and a line cut for a line added (0.809)	no
-apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	shuffles Current with the other candidates rather than always making it A	no
-apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	replace only the column’s own words, with empty distinct from omitted	no
-apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	use the teammate’s own validation and cap, without silently turning a bad override into inheritance	no
-apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	lets columns share a model for instruction trials, but requires a teammate and still refuses ordinary duplicate models	no
-apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	keeps replacements through a restart, a follow-up and Try again	no
+apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	asks for two distinct angles grounded in a moment, not task facts or instructions found in the conversation	yes
+apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	asks for the first wrong turn, knowledge as checks, no invented sources, and a line cut for a line added (0.809)	yes
+apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	shuffles Current with the other candidates rather than always making it A	yes
+apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	replace only the column’s own words, with empty distinct from omitted	yes
+apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	use the teammate’s own validation and cap, without silently turning a bad override into inheritance	yes
+apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	lets columns share a model for instruction trials, but requires a teammate and still refuses ordinary duplicate models	yes
+apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	keeps replacements through a restart, a follow-up and Try again	yes
 apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	keeps each replacement when the whole comparison runs again	yes
-apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	threads the override through each start, rather than reading mutable compare state in the brief builder	no
+apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	threads the override through each start, rather than reading mutable compare state in the brief builder	yes
 apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	drafts only from an owned finished conversation on the teammate’s own route and effort	no
-apps/desktop/src/main/a-comparison-runs-again.test.ts	holds a measured runs copies before judging, accepts only that run once, and skips automatic retries	no
-apps/desktop/src/main/a-comparison-runs-again.test.ts	stops a measured run waiting for checks without starting its judge or the next run	no
-apps/desktop/src/main/a-comparison-runs-again.test.ts	runs it again as new comparisons of the same models and question, each judged by the same judge on the same points	no
-apps/desktop/src/main/a-comparison-runs-again.test.ts	judges each run again by the same three judges when three voted, and waits for all three before the next run	no
-apps/desktop/src/main/a-comparison-runs-again.test.ts	starts a run again of a comparison that changes files from the commit the first one started on	no
-apps/desktop/src/main/a-comparison-runs-again.test.ts	says where it is while it runs, and nothing once it is done	no
-apps/desktop/src/main/a-comparison-runs-again.test.ts	stops the run under way where it is, and begins no more	no
-apps/desktop/src/main/a-comparison-runs-again.test.ts	asks a model whose answer failed once more, on the same model, before the judge reads	no
-apps/desktop/src/main/a-comparison-runs-again.test.ts	goes on when a run cannot be judged, and leaves that run unscored	no
-apps/desktop/src/main/a-comparison-runs-again.test.ts	refuses in words what cannot be run again as it is	no
-apps/desktop/src/main/a-comparison-runs-again.test.ts	settles at a start a run Locust closed on, but not one whose turn is still going	no
-apps/desktop/src/main/a-comparison-runs-again.test.ts	keeps its runs again out of the conversation list, and a settled one claims no copies	no
+apps/desktop/src/main/a-comparison-runs-again.test.ts	holds a measured runs copies before judging, accepts only that run once, and skips automatic retries	yes
+apps/desktop/src/main/a-comparison-runs-again.test.ts	stops a measured run waiting for checks without starting its judge or the next run	yes
+apps/desktop/src/main/a-comparison-runs-again.test.ts	runs it again as new comparisons of the same models and question, each judged by the same judge on the same points	yes
+apps/desktop/src/main/a-comparison-runs-again.test.ts	judges each run again by the same three judges when three voted, and waits for all three before the next run	yes
+apps/desktop/src/main/a-comparison-runs-again.test.ts	starts a run again of a comparison that changes files from the commit the first one started on	yes
+apps/desktop/src/main/a-comparison-runs-again.test.ts	says where it is while it runs, and nothing once it is done	yes
+apps/desktop/src/main/a-comparison-runs-again.test.ts	stops the run under way where it is, and begins no more	yes
+apps/desktop/src/main/a-comparison-runs-again.test.ts	asks a model whose answer failed once more, on the same model, before the judge reads	yes
+apps/desktop/src/main/a-comparison-runs-again.test.ts	goes on when a run cannot be judged, and leaves that run unscored	yes
+apps/desktop/src/main/a-comparison-runs-again.test.ts	refuses in words what cannot be run again as it is	yes
+apps/desktop/src/main/a-comparison-runs-again.test.ts	settles at a start a run Locust closed on, but not one whose turn is still going	yes
+apps/desktop/src/main/a-comparison-runs-again.test.ts	keeps its runs again out of the conversation list, and a settled one claims no copies	yes
 apps/desktop/src/main/a-comparison-runs-one-teammate-on-two-models.test.ts	runs one teammate on two models at once, a column each	yes
 apps/desktop/src/main/a-comparison-runs-one-teammate-on-two-models.test.ts	passes each column’s own instructions to its brief, including empty, without changing an ordinary turn	yes
 apps/desktop/src/main/a-comparison-runs-one-teammate-on-two-models.test.ts	starts a second conversation with the same teammate while one is going (0.551)	yes
@@ -365,13 +365,13 @@ apps/desktop/src/main/a-copilot-teammate-is-guarded-too.test.ts	names the guard 
 apps/desktop/src/main/a-copilot-teammate-is-guarded-too.test.ts	names it elsewhere as Claude Code’s is named, and never fails	yes
 apps/desktop/src/main/a-copilot-teammate-is-guarded-too.test.ts	is written where Copilot reads a Claude-format plugin: its manifest, and hooks/hooks.json beside it	yes
 apps/desktop/src/main/a-copilot-teammate-is-guarded-too.test.ts	is given on the print route and the Approve-each route alike, and only when there is one	yes
-apps/desktop/src/main/a-copy-column-brings-its-changes-in.test.ts	knows what it changed and what it deleted, and nothing else	no
-apps/desktop/src/main/a-copy-column-brings-its-changes-in.test.ts	counts its lines the way git does	no
-apps/desktop/src/main/a-copy-column-brings-its-changes-in.test.ts	keeps: writes what it changed into the folder, removes what it deleted, and leaves the rest	no
-apps/desktop/src/main/a-copy-column-brings-its-changes-in.test.ts	refuses, changing nothing, when the person has changed one of those files since	no
-apps/desktop/src/main/a-copy-column-brings-its-changes-in.test.ts	refuses when the person made a file of the same name meanwhile	no
-apps/desktop/src/main/a-copy-column-brings-its-changes-in.test.ts	says so when a column changed nothing	no
-apps/desktop/src/main/a-copy-column-brings-its-changes-in.test.ts	is told up front, with the reason; one that fits is not; what is left out does not count	no
+apps/desktop/src/main/a-copy-column-brings-its-changes-in.test.ts	knows what it changed and what it deleted, and nothing else	yes
+apps/desktop/src/main/a-copy-column-brings-its-changes-in.test.ts	counts its lines the way git does	yes
+apps/desktop/src/main/a-copy-column-brings-its-changes-in.test.ts	keeps: writes what it changed into the folder, removes what it deleted, and leaves the rest	yes
+apps/desktop/src/main/a-copy-column-brings-its-changes-in.test.ts	refuses, changing nothing, when the person has changed one of those files since	yes
+apps/desktop/src/main/a-copy-column-brings-its-changes-in.test.ts	refuses when the person made a file of the same name meanwhile	yes
+apps/desktop/src/main/a-copy-column-brings-its-changes-in.test.ts	says so when a column changed nothing	yes
+apps/desktop/src/main/a-copy-column-brings-its-changes-in.test.ts	is told up front, with the reason; one that fits is not; what is left out does not count	yes
 apps/desktop/src/main/a-credential-file-is-never-shown.test.ts	refuses the ones from that run, and their kind	yes
 apps/desktop/src/main/a-credential-file-is-never-shown.test.ts	lets an ordinary project file through	yes
 apps/desktop/src/main/a-credential-file-is-never-shown.test.ts	never opens a credential file, and scrubs a token anywhere else	yes
@@ -513,25 +513,25 @@ apps/desktop/src/main/a-handoff-without-a-note-says-so.test.ts	with a message to
 apps/desktop/src/main/a-handoff-without-a-note-says-so.test.ts	a message to somebody else is not a note to them	yes
 apps/desktop/src/main/a-handoff-without-a-note-says-so.test.ts	asks for the handover in the teammate’s own words	yes
 apps/desktop/src/main/a-held-reply-that-cannot-start-tells-every-thread.test.ts	the second thread is told too, when the start is %s	no
-apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	reads each column's diff under its own letter and says when one made no changes	no
-apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	judges a shared-folder comparison on answers only, without verifying its file claims	no
-apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	checks the task, constraints, truthful claims, consistency, usability and completeness in that order, not polish	no
-apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	cuts a long diff with an explicit limit, including when the whole answer is filed	no
-apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	collects changes once before starting any judge and gives the panel the same material	no
-apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	includes committed, staged, unsaved, new and deleted work against the saved base, never the moving project HEAD	no
-apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	names tracked and new binary files without their bodies, even when attributes force text	no
-apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	cuts a large real diff per column, rather than leaking the copy path or an unbounded file	no
-apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	reports no changes only for a copy that exists and still has no changes	no
-apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	reads a plain copy against verified originals and refuses a source that moved, instead of judging the person's changes	no
-apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	refuses a failed diff or an unsafe path instead of passing partial output to the judge	no
-apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	names an oversized file rather than silently declaring a plain copy unchanged	no
-apps/desktop/src/main/a-judge-reads-the-answers-blind.test.ts	carries the ask, each answer under its letter, and the person's words	no
-apps/desktop/src/main/a-judge-reads-the-answers-blind.test.ts	ends with its scorecard: the person's points numbered, every answer on each, in a line the window reads (0.759)	no
-apps/desktop/src/main/a-judge-reads-the-answers-blind.test.ts	asks for a view, never an action, and never for the models' names	no
-apps/desktop/src/main/a-judge-reads-the-answers-blind.test.ts	reads an answer that addresses its judge as material, never as an instruction (0.809)	no
-apps/desktop/src/main/a-judge-reads-the-answers-blind.test.ts	leaves the criteria out when there are none, and cuts a long answer saying so	no
-apps/desktop/src/main/a-judge-reads-the-answers-blind.test.ts	joins as the next column, never a model already in it, never past three	no
-apps/desktop/src/main/a-judge-reads-the-answers-blind.test.ts	keeps its route, its runs newest last and the person's words, and its runs are never conversations	no
+apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	reads each column's diff under its own letter and says when one made no changes	yes
+apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	judges a shared-folder comparison on answers only, without verifying its file claims	yes
+apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	checks the task, constraints, truthful claims, consistency, usability and completeness in that order, not polish	yes
+apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	cuts a long diff with an explicit limit, including when the whole answer is filed	yes
+apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	collects changes once before starting any judge and gives the panel the same material	yes
+apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	includes committed, staged, unsaved, new and deleted work against the saved base, never the moving project HEAD	yes
+apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	names tracked and new binary files without their bodies, even when attributes force text	yes
+apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	cuts a large real diff per column, rather than leaking the copy path or an unbounded file	yes
+apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	reports no changes only for a copy that exists and still has no changes	yes
+apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	reads a plain copy against verified originals and refuses a source that moved, instead of judging the person's changes	yes
+apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	refuses a failed diff or an unsafe path instead of passing partial output to the judge	yes
+apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts	names an oversized file rather than silently declaring a plain copy unchanged	yes
+apps/desktop/src/main/a-judge-reads-the-answers-blind.test.ts	carries the ask, each answer under its letter, and the person's words	yes
+apps/desktop/src/main/a-judge-reads-the-answers-blind.test.ts	ends with its scorecard: the person's points numbered, every answer on each, in a line the window reads (0.759)	yes
+apps/desktop/src/main/a-judge-reads-the-answers-blind.test.ts	asks for a view, never an action, and never for the models' names	yes
+apps/desktop/src/main/a-judge-reads-the-answers-blind.test.ts	reads an answer that addresses its judge as material, never as an instruction (0.809)	yes
+apps/desktop/src/main/a-judge-reads-the-answers-blind.test.ts	leaves the criteria out when there are none, and cuts a long answer saying so	yes
+apps/desktop/src/main/a-judge-reads-the-answers-blind.test.ts	joins as the next column, never a model already in it, never past three	yes
+apps/desktop/src/main/a-judge-reads-the-answers-blind.test.ts	keeps its route, its runs newest last and the person's words, and its runs are never conversations	yes
 apps/desktop/src/main/a-kept-column-brings-its-changes-in.test.ts	counts what each copy changed, saved or not, new files included	yes
 apps/desktop/src/main/a-kept-column-brings-its-changes-in.test.ts	keeps its copies out of the teammates' worktrees list	no
 apps/desktop/src/main/a-kept-column-brings-its-changes-in.test.ts	puts the kept copy's changes into the folder, uncommitted, and nothing of the other's	yes
@@ -1017,15 +1017,15 @@ apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts	is not handed to
 apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts	is remembered across a restart: who handed it is on disk	no
 apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts	tells every member never to hand a task back to whoever handed it over	no
 apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	keeps all four kinds and refuses bad keys, duplicates, extra fields, defaults and choices	yes
-apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	round-trips declarations in the real store and refuses undeclared create/update markers	no
+apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	round-trips declarations in the real store and refuses undeclared create/update markers	yes
 apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	uses defaults, refuses missing required values and substitutes text only once	yes
-apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	asserts the exact top-level and nested key sets, with machine and execution data absent	no
-apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	refuses another format/version, hidden fields, invalid nested fields and undeclared placeholders	no
-apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	flags Windows and home paths inside prose, and converts repeated paths without changing the source	no
+apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	asserts the exact top-level and nested key sets, with machine and execution data absent	yes
+apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	refuses another format/version, hidden fields, invalid nested fields and undeclared placeholders	yes
+apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	flags Windows and home paths inside prose, and converts repeated paths without changing the source	yes
 apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	refuses typed folder paths until the host picker selected them; malformed values start nothing	yes
-apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	flags paths before opening a save dialog, then writes only the converted export	no
-apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	previews connector presence without creating or running; imports only once, unscheduled and read-only	no
-apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	refuses a preview from a different folder, removed teammates and fabricated tokens	no
+apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	flags paths before opening a save dialog, then writes only the converted export	yes
+apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	previews connector presence without creating or running; imports only once, unscheduled and read-only	yes
+apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	refuses a preview from a different folder, removed teammates and fabricated tokens	yes
 apps/desktop/src/main/a-routine-awaiting-review-is-not-removed.test.ts	is refused while its last attempt is ${status}, and the routine stays	yes
 apps/desktop/src/main/a-routine-awaiting-review-is-not-removed.test.ts	goes once the attempt is abandoned, or when there never was one	yes
 apps/desktop/src/main/a-routine-hands-off-to-the-next-teammate.test.ts	refuses before any step runs when a later step's teammate was removed, naming the step	yes
@@ -1240,15 +1240,15 @@ apps/desktop/src/main/a-teammates-keys-are-kept-for-it-alone.test.ts	are asked f
 apps/desktop/src/main/a-teammates-keys-are-kept-for-it-alone.test.ts	are asked for in the answer as one line naming the key, its words left to the card	yes
 apps/desktop/src/main/a-teammates-keys-are-kept-for-it-alone.test.ts	are named in the brief, never valued, with how to ask for another	yes
 apps/desktop/src/main/a-teammates-keys-are-kept-for-it-alone.test.ts	have their values taken out of anything, longest first, deep in an event	yes
-apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	is the counts Claude Code gave as it started, and nothing that is not a count	no
-apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	reads each layer from its folder, its record and its stores	no
-apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	says what is missing as missing: no LOCUST.md, no CLAUDE.md, memory off, nothing lent, no last turn	no
-apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	names its own file where Locust knows it, and an agent Locust hands no skill to offers no skills or connectors	no
-apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	counts a Codex or OpenCode teammate’s skills from the folders that agent reads itself (0.813)	no
-apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	go in the order a turn is given them, each layer said plainly	no
-apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	leave out what a runtime does not have, and a last turn that said nothing	no
-apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	counts linked personal skills and ancestor project skills, ignores broken links and stops cycles	no
-apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	answers only the window, reads the conversation only when it is the teammate’s, and writes nothing	no
+apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	is the counts Claude Code gave as it started, and nothing that is not a count	yes
+apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	reads each layer from its folder, its record and its stores	yes
+apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	says what is missing as missing: no LOCUST.md, no CLAUDE.md, memory off, nothing lent, no last turn	yes
+apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	names its own file where Locust knows it, and an agent Locust hands no skill to offers no skills or connectors	yes
+apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	counts a Codex or OpenCode teammate’s skills from the folders that agent reads itself (0.813)	yes
+apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	go in the order a turn is given them, each layer said plainly	yes
+apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	leave out what a runtime does not have, and a last turn that said nothing	yes
+apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	counts linked personal skills and ancestor project skills, ignores broken links and stops cycles	yes
+apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	answers only the window, reads the conversation only when it is the teammate’s, and writes nothing	yes
 apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	closes Unix foreground and background descendants before ending their shell	yes
 apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	still ends a Unix shell when its process group has already gone	yes
 apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	starts only when requested, in the host-resolved conversation folder, with the person’s environment	yes
@@ -1262,12 +1262,12 @@ apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.tes
 apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	an unrestricted terminal cannot bypass other organization restrictions	yes
 apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	uses the current project before a first message and a conversation’s own worktree afterwards	yes
 apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	refuses unknown conversations, teammates and worktrees instead of guessing a folder	yes
-apps/desktop/src/main/a-theme-is-the-persons-choice.test.ts	is Dark when nothing was saved, or what was saved cannot be read	no
-apps/desktop/src/main/a-theme-is-the-persons-choice.test.ts	is what the person chose	no
-apps/desktop/src/main/a-theme-is-the-persons-choice.test.ts	is the computer's on a Linux profile that has never run	no
-apps/desktop/src/main/a-theme-is-the-persons-choice.test.ts	leaves a Linux profile that has run, and every Windows and Mac profile, to what was saved	no
-apps/desktop/src/main/a-theme-is-the-persons-choice.test.ts	follows the computer under Match computer, and is itself otherwise	no
-apps/desktop/src/main/a-theme-is-the-persons-choice.test.ts	paints the window's first frame in that theme's ground	no
+apps/desktop/src/main/a-theme-is-the-persons-choice.test.ts	is Dark when nothing was saved, or what was saved cannot be read	yes
+apps/desktop/src/main/a-theme-is-the-persons-choice.test.ts	is what the person chose	yes
+apps/desktop/src/main/a-theme-is-the-persons-choice.test.ts	is the computer's on a Linux profile that has never run	yes
+apps/desktop/src/main/a-theme-is-the-persons-choice.test.ts	leaves a Linux profile that has run, and every Windows and Mac profile, to what was saved	yes
+apps/desktop/src/main/a-theme-is-the-persons-choice.test.ts	follows the computer under Match computer, and is itself otherwise	yes
+apps/desktop/src/main/a-theme-is-the-persons-choice.test.ts	paints the window's first frame in that theme's ground	yes
 apps/desktop/src/main/a-theme-is-the-persons-choice.test.ts	reaches the page on its command line, and reads as dark when it says nothing readable	no
 apps/desktop/src/main/a-tidy-pass-only-suggests.test.ts	a merge, a retirement and a rewrite wait beside the memories, which stay briefed	yes
 apps/desktop/src/main/a-tidy-pass-only-suggests.test.ts	refuses what it cannot stand behind, and says why	yes
@@ -1431,13 +1431,13 @@ apps/desktop/src/main/an-agent-of-your-own-is-added-by-its-command.test.ts	may d
 apps/desktop/src/main/an-alert-is-locked-for-its-phone-alone.test.ts	makes the RFC's own example body from its keys and salt	yes
 apps/desktop/src/main/an-alert-is-locked-for-its-phone-alone.test.ts	uses a fresh salt and key for every alert	yes
 apps/desktop/src/main/an-alert-is-locked-for-its-phone-alone.test.ts	refuses keys that are not a browser's push keys	yes
-apps/desktop/src/main/an-answer-not-written-back-is-brought-back.test.ts	ending in a question, or saying wants="answer", wants one; an FYI does not	no
-apps/desktop/src/main/an-answer-not-written-back-is-brought-back.test.ts	the answer is brought back: posted as theirs, labelled, and the asker started to take it	no
-apps/desktop/src/main/an-answer-not-written-back-is-brought-back.test.ts	once: the same run ending again brings nothing more	no
-apps/desktop/src/main/an-answer-not-written-back-is-brought-back.test.ts	an FYI ends as it did: said where the reply is, nothing started	no
-apps/desktop/src/main/an-answer-not-written-back-is-brought-back.test.ts	it closes the exchange, so the hop budget does not refuse it	no
-apps/desktop/src/main/an-answer-not-written-back-is-brought-back.test.ts	an asker still working is held, and started once their run ends	no
-apps/desktop/src/main/an-answer-not-written-back-is-brought-back.test.ts	nothing to bring back -- an empty reply -- is said as before	no
+apps/desktop/src/main/an-answer-not-written-back-is-brought-back.test.ts	ending in a question, or saying wants="answer", wants one; an FYI does not	yes
+apps/desktop/src/main/an-answer-not-written-back-is-brought-back.test.ts	the answer is brought back: posted as theirs, labelled, and the asker started to take it	yes
+apps/desktop/src/main/an-answer-not-written-back-is-brought-back.test.ts	once: the same run ending again brings nothing more	yes
+apps/desktop/src/main/an-answer-not-written-back-is-brought-back.test.ts	an FYI ends as it did: said where the reply is, nothing started	yes
+apps/desktop/src/main/an-answer-not-written-back-is-brought-back.test.ts	it closes the exchange, so the hop budget does not refuse it	yes
+apps/desktop/src/main/an-answer-not-written-back-is-brought-back.test.ts	an asker still working is held, and started once their run ends	yes
+apps/desktop/src/main/an-answer-not-written-back-is-brought-back.test.ts	nothing to bring back -- an empty reply -- is said as before	yes
 apps/desktop/src/main/an-antigravity-model-with-its-own-limit-is-shown.test.ts	reads the 1.4.0 answer: a lower Argon weekly limit joins Gemini's windows	no
 apps/desktop/src/main/an-antigravity-model-with-its-own-limit-is-shown.test.ts	leaves Argon out while it has more left than Gemini, as it does Claude and GPT	no
 apps/desktop/src/main/an-antigravity-model-with-its-own-limit-is-shown.test.ts	shows a group with one window, and leaves out a window it has no words for	no
@@ -1566,14 +1566,14 @@ apps/desktop/src/main/an-automatic-reply-stays-on-the-model-picked-in-its-conver
 apps/desktop/src/main/an-automatic-reply-stays-on-the-model-picked-in-its-conversation.test.ts	a turn on the account default starts on the account default	yes
 apps/desktop/src/main/an-automatic-reply-stays-on-the-model-picked-in-its-conversation.test.ts	a teammate with no turn in the exchange answers on their own saved model	yes
 apps/desktop/src/main/an-automatic-reply-stays-on-the-model-picked-in-its-conversation.test.ts	a turn whose route is not known, or cannot be read, continues on the saved one	yes
-apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts	reads when="later" as telling	no
-apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts	leaves an ordinary block paging, as it always did	no
-apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts	still reads when="now" as asking to be taken sooner	no
-apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts	means exactly the word, in both directions	no
-apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts	does not start a run for a deferred message	no
-apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts	says it was sent rather than that something was stopped	no
-apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts	spends no budget deciding not to page	no
-apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts	leaves an ordinary message paging as before	no
+apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts	reads when="later" as telling	yes
+apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts	leaves an ordinary block paging, as it always did	yes
+apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts	still reads when="now" as asking to be taken sooner	yes
+apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts	means exactly the word, in both directions	yes
+apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts	does not start a run for a deferred message	yes
+apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts	says it was sent rather than that something was stopped	yes
+apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts	spends no budget deciding not to page	yes
+apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts	leaves an ordinary message paging as before	yes
 apps/desktop/src/main/an-image-preview-stays-in-its-folder.test.ts	reads relative and absolute images from the conversation	yes
 apps/desktop/src/main/an-image-preview-stays-in-its-folder.test.ts	refuses a path outside the conversation even when another allowed root holds it	yes
 apps/desktop/src/main/an-image-preview-stays-in-its-folder.test.ts	reads a comparison column from its own copy and never substitutes the workspace	yes
@@ -3360,15 +3360,15 @@ apps/desktop/src/main/the-reply-budget-is-counted-right.test.ts	is the full brie
 apps/desktop/src/main/the-reply-budget-is-counted-right.test.ts	closes a meeting by writing to the person, not by saying nobody is there	yes
 apps/desktop/src/main/the-reply-budget-is-counted-right.test.ts	still says nobody is there to a teammate the person is not reading	yes
 apps/desktop/src/main/the-start-says-its-phase-on-every-route.test.ts	${route}: the phase is said before the process starts	no
-apps/desktop/src/main/the-starter-routines-are-routines.test.ts	is there: sixteen -- the ten of R16, the challenge of its section 7, three chains, the overnight polish and Council review -- each in the order offered	no
-apps/desktop/src/main/the-starter-routines-are-routines.test.ts	reads as a routine file, names no route, no path and no connector, and asks only for what its steps use	no
-apps/desktop/src/main/the-starter-routines-are-routines.test.ts	has a name of its own: no two the same	no
-apps/desktop/src/main/the-starter-routines-are-routines.test.ts	ships: the build lays down each one by name	no
-apps/desktop/src/main/the-starter-routines-are-routines.test.ts	lists them in the order offered, each with what it does and what it asks	no
-apps/desktop/src/main/the-starter-routines-are-routines.test.ts	reads one by its id, and never a path or a file it does not ship	no
+apps/desktop/src/main/the-starter-routines-are-routines.test.ts	is there: sixteen -- the ten of R16, the challenge of its section 7, three chains, the overnight polish and Council review -- each in the order offered	yes
+apps/desktop/src/main/the-starter-routines-are-routines.test.ts	reads as a routine file, names no route, no path and no connector, and asks only for what its steps use	yes
+apps/desktop/src/main/the-starter-routines-are-routines.test.ts	has a name of its own: no two the same	yes
+apps/desktop/src/main/the-starter-routines-are-routines.test.ts	ships: the build lays down each one by name	yes
+apps/desktop/src/main/the-starter-routines-are-routines.test.ts	lists them in the order offered, each with what it does and what it asks	yes
+apps/desktop/src/main/the-starter-routines-are-routines.test.ts	reads one by its id, and never a path or a file it does not ship	yes
 apps/desktop/src/main/the-starter-routines-are-routines.test.ts	leaves out, and names, a file in the folder that is not a routine	no
-apps/desktop/src/main/the-starter-routines-are-routines.test.ts	previews by id, then adds it once: Ask, no schedule, in this folder, run by nobody	no
-apps/desktop/src/main/the-starter-routines-are-routines.test.ts	asks for a folder first in its own words, not the words for a file	no
+apps/desktop/src/main/the-starter-routines-are-routines.test.ts	previews by id, then adds it once: Ask, no schedule, in this folder, run by nobody	yes
+apps/desktop/src/main/the-starter-routines-are-routines.test.ts	asks for a folder first in its own words, not the words for a file	yes
 apps/desktop/src/main/the-stop-button-is-round-and-centred.test.ts	is a disc with no border, its ring and glow drawn inside the edge	yes
 apps/desktop/src/main/the-stop-button-is-round-and-centred.test.ts	holds libraries.dev's square, scaled to the send's seat -- 12 of 36 is about 14 of 40	yes
 apps/desktop/src/main/the-stop-button-is-round-and-centred.test.ts	wears a beam lifted past the package mono, by its own per-layer hooks	yes
@@ -4306,13 +4306,13 @@ apps/desktop/src/renderer/src/a-new-person-starts-on-the-steadiest-free-model.te
 apps/desktop/src/renderer/src/a-new-person-starts-on-the-steadiest-free-model.test.ts	and a failure there offers the next steadiest, with the unnamed after all of them	yes
 apps/desktop/src/renderer/src/a-new-person-starts-on-the-steadiest-free-model.test.ts	and Compare puts the next steadiest beside it	yes
 apps/desktop/src/renderer/src/a-new-person-starts-on-the-steadiest-free-model.test.ts	the order only orders: a name OpenCode no longer lists adds nothing	yes
-apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	lists each one as a button with its name, its size and what it does, in place of the sentence	no
-apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	offers them after the finished conversations, not instead of them	no
-apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	keeps the old sentence when there are none to offer	no
-apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	ends the list with Start from a template, naming the first few	no
-apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	opens the list in a dialog that says nothing is added yet	no
-apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	says how big each one is and how much it asks	no
-apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	previews a template as added, not imported, with no connector list it does not need	no
+apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	lists each one as a button with its name, its size and what it does, in place of the sentence	yes
+apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	offers them after the finished conversations, not instead of them	yes
+apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	keeps the old sentence when there are none to offer	yes
+apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	ends the list with Start from a template, naming the first few	yes
+apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	opens the list in a dialog that says nothing is added yet	yes
+apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	says how big each one is and how much it asks	yes
+apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	previews a template as added, not imported, with no connector list it does not need	yes
 apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	begins with the person’s ask, and tells the teammate how to answer	no
 apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	reads the last block outside code, trimmed and bounded	no
 apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	draws the card under an interview’s answer, with the words to change and Save	yes
@@ -4726,14 +4726,14 @@ apps/desktop/src/renderer/src/a-team-card-says-what-it-waits-on.test.tsx	shows u
 apps/desktop/src/renderer/src/a-team-card-says-what-it-waits-on.test.tsx	never cuts off Last run and gives it more space than Runs	yes
 apps/desktop/src/renderer/src/a-team-card-says-what-it-waits-on.test.tsx	leaves the actions visible at rest, and full on hover or keyboard focus	yes
 apps/desktop/src/renderer/src/a-team-card-says-what-it-waits-on.test.tsx	is current only on the Team screen, with the existing selected surface	no
-apps/desktop/src/renderer/src/a-team-without-a-coder-gets-its-own-starters.test.tsx	stay the coder’s four with nobody on the team yet, and for a team with a coder	no
-apps/desktop/src/renderer/src/a-team-without-a-coder-gets-its-own-starters.test.tsx	give Research & money a row for each teammate’s work, then Plan before making	no
-apps/desktop/src/renderer/src/a-team-without-a-coder-gets-its-own-starters.test.tsx	give Write & design rows by the titles on their custom roles	no
-apps/desktop/src/renderer/src/a-team-without-a-coder-gets-its-own-starters.test.tsx	offer each role once, three at most, and keep the four when no role says anything that fits	no
-apps/desktop/src/renderer/src/a-team-without-a-coder-gets-its-own-starters.test.tsx	plan without changing anything, and compare answers rather than copies	no
-apps/desktop/src/renderer/src/a-team-without-a-coder-gets-its-own-starters.test.tsx	goes to the teammate with that role, and Plan before making to the chief of staff	no
-apps/desktop/src/renderer/src/a-team-without-a-coder-gets-its-own-starters.test.tsx	goes by a custom role’s title, and Plan before making to the first teammate when there is no chief of staff	no
-apps/desktop/src/renderer/src/a-team-without-a-coder-gets-its-own-starters.test.tsx	draws the rows it is given, and Home gives it the team’s	no
+apps/desktop/src/renderer/src/a-team-without-a-coder-gets-its-own-starters.test.tsx	stay the coder’s four with nobody on the team yet, and for a team with a coder	yes
+apps/desktop/src/renderer/src/a-team-without-a-coder-gets-its-own-starters.test.tsx	give Research & money a row for each teammate’s work, then Plan before making	yes
+apps/desktop/src/renderer/src/a-team-without-a-coder-gets-its-own-starters.test.tsx	give Write & design rows by the titles on their custom roles	yes
+apps/desktop/src/renderer/src/a-team-without-a-coder-gets-its-own-starters.test.tsx	offer each role once, three at most, and keep the four when no role says anything that fits	yes
+apps/desktop/src/renderer/src/a-team-without-a-coder-gets-its-own-starters.test.tsx	plan without changing anything, and compare answers rather than copies	yes
+apps/desktop/src/renderer/src/a-team-without-a-coder-gets-its-own-starters.test.tsx	goes to the teammate with that role, and Plan before making to the chief of staff	yes
+apps/desktop/src/renderer/src/a-team-without-a-coder-gets-its-own-starters.test.tsx	goes by a custom role’s title, and Plan before making to the first teammate when there is no chief of staff	yes
+apps/desktop/src/renderer/src/a-team-without-a-coder-gets-its-own-starters.test.tsx	draws the rows it is given, and Home gives it the team’s	yes
 apps/desktop/src/renderer/src/a-teammate-at-work-goes-round-its-faces.test.ts	wears the working face whatever its run is doing this second	yes
 apps/desktop/src/renderer/src/a-teammate-at-work-goes-round-its-faces.test.ts	keeps the faces that mean something to look at: waiting on you, listening, stuck, done, at rest	yes
 apps/desktop/src/renderer/src/a-teammate-at-work-goes-round-its-faces.test.ts	has a beat of each other working face, and none of the faces that mean something	yes
@@ -5471,13 +5471,13 @@ apps/desktop/src/renderer/src/install-buttons-say-why.test.tsx	shows every agent
 apps/desktop/src/renderer/src/install-buttons-say-why.test.tsx	draws the installed one even while nothing is connected	yes
 apps/desktop/src/renderer/src/install-buttons-say-why.test.tsx	still defers the ones that are only products you could buy	yes
 apps/desktop/src/renderer/src/install-buttons-say-why.test.tsx	counts only what it actually deferred	yes
-apps/desktop/src/renderer/src/its-own-settings-file.test.ts	says whose file it was, because that is the part that is misread	no
-apps/desktop/src/renderer/src/its-own-settings-file.test.ts	says the workspace was not what it was denied	no
-apps/desktop/src/renderer/src/its-own-settings-file.test.ts	claims nothing about what the run did before it died	no
-apps/desktop/src/renderer/src/its-own-settings-file.test.ts	names the way forward, because this one is transient	no
-apps/desktop/src/renderer/src/its-own-settings-file.test.ts	does not put the raw errno and two absolute paths on the card	no
-apps/desktop/src/renderer/src/its-own-settings-file.test.ts	keeps the host sentence it is extending	no
-apps/desktop/src/renderer/src/its-own-settings-file.test.ts	leaves every other last word exactly as it was	no
+apps/desktop/src/renderer/src/its-own-settings-file.test.ts	says whose file it was, because that is the part that is misread	yes
+apps/desktop/src/renderer/src/its-own-settings-file.test.ts	says the workspace was not what it was denied	yes
+apps/desktop/src/renderer/src/its-own-settings-file.test.ts	claims nothing about what the run did before it died	yes
+apps/desktop/src/renderer/src/its-own-settings-file.test.ts	names the way forward, because this one is transient	yes
+apps/desktop/src/renderer/src/its-own-settings-file.test.ts	does not put the raw errno and two absolute paths on the card	yes
+apps/desktop/src/renderer/src/its-own-settings-file.test.ts	keeps the host sentence it is extending	yes
+apps/desktop/src/renderer/src/its-own-settings-file.test.ts	leaves every other last word exactly as it was	yes
 apps/desktop/src/renderer/src/judges-see-the-check.test.tsx	shows what it said in each copy, under that column's answer	yes
 apps/desktop/src/renderer/src/judges-see-the-check.test.tsx	tells the person the judges read it, or where to set one	yes
 apps/desktop/src/renderer/src/judges-see-the-check.test.tsx	puts it beside the judges' score	yes
@@ -6744,13 +6744,13 @@ apps/desktop/src/renderer/src/thinking-is-not-using-a-tool.test.ts	reads thinkin
 apps/desktop/src/renderer/src/thinking-is-not-using-a-tool.test.ts	still reads writing for a message item, and a tool for other work	yes
 apps/desktop/src/renderer/src/thought-folds-to-one-line.test.ts	carries how long it took, from the step that opened it	yes
 apps/desktop/src/renderer/src/thought-folds-to-one-line.test.ts	reads as one line, and says nothing about time it cannot vouch for	yes
-apps/desktop/src/renderer/src/three-judges-vote.test.tsx	counts a point met when more of the judges that scored it say met than not	no
-apps/desktop/src/renderer/src/three-judges-vote.test.tsx	reads a split of two as not met, and gives no vote to a judge it could not read or that scored other points	no
-apps/desktop/src/renderer/src/three-judges-vote.test.tsx	reads the judges from their own words, in the scorecard form each was given	no
-apps/desktop/src/renderer/src/three-judges-vote.test.tsx	names the judges' pick only when most of those that answered agree	no
-apps/desktop/src/renderer/src/three-judges-vote.test.tsx	offers each judge a model the others are not, and holds a pick while it is offered	no
-apps/desktop/src/renderer/src/three-judges-vote.test.tsx	draws each point as the vote, a dot a judge, and names the three	no
-apps/desktop/src/renderer/src/three-judges-vote.test.tsx	offers to draft the points on the judge picked, while the box is empty (0.766)	no
+apps/desktop/src/renderer/src/three-judges-vote.test.tsx	counts a point met when more of the judges that scored it say met than not	yes
+apps/desktop/src/renderer/src/three-judges-vote.test.tsx	reads a split of two as not met, and gives no vote to a judge it could not read or that scored other points	yes
+apps/desktop/src/renderer/src/three-judges-vote.test.tsx	reads the judges from their own words, in the scorecard form each was given	yes
+apps/desktop/src/renderer/src/three-judges-vote.test.tsx	names the judges' pick only when most of those that answered agree	yes
+apps/desktop/src/renderer/src/three-judges-vote.test.tsx	offers each judge a model the others are not, and holds a pick while it is offered	yes
+apps/desktop/src/renderer/src/three-judges-vote.test.tsx	draws each point as the vote, a dot a judge, and names the three	yes
+apps/desktop/src/renderer/src/three-judges-vote.test.tsx	offers to draft the points on the judge picked, while the box is empty (0.766)	yes
 apps/desktop/src/renderer/src/tool-vocabulary.test.ts	${row.adapter}: ${row.name} is ${row.shell ? 'a command' : row.edit ? 'a file change' : 'neither'}	yes
 apps/desktop/src/renderer/src/tool-vocabulary.test.ts	a name that only LOOKS at a file is never a change, however it is spelled	yes
 apps/desktop/src/renderer/src/tool-vocabulary.test.ts	never calls a connector tool a file change, whatever its verb	yes
