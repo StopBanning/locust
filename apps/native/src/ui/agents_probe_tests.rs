@@ -66,7 +66,7 @@ fn polled(rt: &mut rune::Runtime<State>) -> bool {
 
 /// A sweep's answer lands through the job, as discovery's does.
 fn lands(rt: &mut rune::Runtime<State>, answer: Vec<Found>) {
-    rt.update(move |s, _| s.settings_panel.agents_job.request((), move |()| answer));
+    rt.update(move |s, _| s.settings_panel.agents_job.request((), move |()| Ok(answer)));
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut landed = false;
     while !landed && std::time::Instant::now() < until {

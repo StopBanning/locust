@@ -138,7 +138,7 @@ fn the_home_invitation_says_discovery_is_looking_before_installing() {
         s.selected_ready = false;
         s.nothing_installed = true;
         s.settings_panel.agents = None;
-        s.settings_panel.agents_job.request(recv, |recv| { let _ = recv.recv(); Vec::new() });
+        s.settings_panel.agents_job.request(recv, |recv| { let _ = recv.recv(); Ok(Vec::new()) });
     });
     says(&rt, "Looking for the AI agents on this machine…");
     drop(send);
