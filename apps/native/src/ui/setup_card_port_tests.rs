@@ -569,7 +569,14 @@ fn mounted_setup_reads_an_owned_turn_fresh_and_does_not_seed_or_write_either_pro
         cold_tip: None, due: f64::INFINITY, loading: false,
         after_tip: None, after_tip_deadline: None, backoff: 0.0,
     });
-    let mut rt = draw(s);
+    // Mount the real Setup surface without the surrounding thread's independent
+    // team-file reader (view_memo::team seeds a first Native copy).
+    let mut rt = Runtime::new(
+        s, |s, _| view(s, &Palette::new(true)).unwrap_or_else(col), (1100.0, 720.0),
+        Env::new(true, 1.0),
+    );
+    settle(&mut rt);
+    assert!(!native.join("teammates.json").exists(), "the fixture starts before any Native team migration");
     let (wake, landed) = std::sync::mpsc::channel();
     rt.state.setup_card_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
     let request = |rt: &mut Runtime<State>| {
