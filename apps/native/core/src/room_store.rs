@@ -1502,6 +1502,8 @@ mod tests {
 
     // ---- main/a-room-task-is-never-bounced-back.test.ts (6 store cases; brief rule in room_task) ----
 
+    // case: keeps the room and its other tasks through the next write
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:36–49.
     #[test]
     fn bounce_keeps_room_and_other_tasks_when_one_task_has_unknown_state() {
         let t = TempStore::new("b1");
@@ -1539,6 +1541,8 @@ mod tests {
         assert_eq!(texts, vec!["Sign the installer"]);
     }
 
+    // case: cannot be handed straight back to the teammate who handed it over
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:52–60.
     #[test]
     fn bounce_cannot_hand_task_straight_back_to_sender() {
         let t = TempStore::new("b2");
@@ -1680,6 +1684,8 @@ mod tests {
         );
     }
 
+    // case: is free again once someone claims it or a person reassigns it
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:73–87.
     #[test]
     fn bounce_clears_after_claim_or_person_reassign() {
         let t = TempStore::new("b4");
@@ -1806,6 +1812,8 @@ mod tests {
         assert!(get(&t.store, &room.room_id).unwrap().unwrap().tasks.is_empty());
     }
 
+    // case: is remembered across a restart: who handed it is on disk
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:97–104.
     #[test]
     fn bounce_handed_by_persists_across_reread_from_disk() {
         let t = TempStore::new("b6");
