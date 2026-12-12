@@ -1055,3 +1055,7 @@ mod benchmark_check_tests;
 #[cfg(test)]
 #[path = "one_fact_cost_sweep_tests.rs"]
 mod one_fact_cost_sweep_tests;
+
+#[cfg(test)]
+#[path = "benchmark_judge_125_cases.rs"]
+mod judge_125_cases;
