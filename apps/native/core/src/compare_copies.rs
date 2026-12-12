@@ -1142,3 +1142,95 @@ mod compare_copies_column_tests;
 #[cfg(test)]
 #[path = "compare_copy_parity_named_tests.rs"]
 mod compare_copy_parity_named_tests;
+
+// Separate Electron cases; the older combined assertions above remain intact.
+#[cfg(test)]
+mod removed_page_cases {
+    use super::*;
+
+    // apps/desktop/src/main/a-kept-page-forgets-its-removed-copy.test.ts:17
+    // case: keeps a relative page name as it was
+    #[test]
+    fn a_relative_page_name_is_not_rewritten_to_the_copy() {
+        let copy = std::env::temp_dir().join("comparison-copy-a");
+        assert_eq!(compare_page_path("site/index.html", &copy).as_deref(), Some("site/index.html"));
+    }
+
+    // apps/desktop/src/main/a-kept-page-forgets-its-removed-copy.test.ts:21
+    // case: makes an absolute page inside this copy relative, without needing the copy to exist
+    #[test]
+    fn an_absolute_page_of_a_missing_copy_becomes_relative() {
+        let copy = std::env::temp_dir().join(format!("removed-cmp-{}", crate::invariants::unique_nanos()));
+        assert!(!copy.exists());
+        let wanted = Path::new("site").join("index.html");
+        let page = copy.join(&wanted);
+        assert_eq!(compare_page_path(&page.to_string_lossy(), &copy).as_deref(), wanted.to_str());
+    }
+
+    // apps/desktop/src/main/a-kept-page-forgets-its-removed-copy.test.ts:25
+    // case: does not reinterpret an absolute page outside this copy or in a similarly named sibling
+    #[test]
+    fn absolute_pages_beyond_this_copy_do_not_become_local() {
+        let root = std::env::temp_dir();
+        let copy = root.join("comparison-copy-a");
+        for page in [
+            root.join("index.html"), root.join("comparison-copy-a-other").join("index.html"),
+            copy.join("..").join("index.html"),
+        ] {
+            assert_eq!(compare_page_path(&page.to_string_lossy(), &copy), None, "a page outside the copy must not be mapped to the workspace");
+        }
+    }
+
+    // apps/desktop/src/main/a-kept-page-forgets-its-removed-copy.test.ts:31
+    // case: does not mistake an inside file beginning with two dots for a parent path
+    #[test]
+    fn a_double_dot_prefix_is_a_filename_not_a_parent_component() {
+        let copy = std::env::temp_dir().join("comparison-copy-a");
+        let page = copy.join("..notes.html");
+        assert_eq!(compare_page_path(&page.to_string_lossy(), &copy).as_deref(), Some("..notes.html"));
+    }
+
+    // apps/desktop/src/main/a-kept-page-forgets-its-removed-copy.test.ts:39
+    // case: serves the kept page from the folder when the recorded tool path names a removed copy
+    #[test]
+    fn removed_copy_page_is_served_from_the_kept_workspace_bytes() {
+        use crate::browser::{Command, Host, Profile};
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "locust-kept-page-{}-{}", std::process::id(), crate::invariants::unique_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let _cleanup = Cleanup(root.clone());
+        let folder = root.join("folder");
+        let copies = root.join("copies");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("index.html"), "<h1>kept</h1>").unwrap();
+        let compare = crate::compare::Compare {
+            compare_id: "cmp_kept".into(), teammate_id: None, prompt: "Build a page".into(),
+            created_at: "2026-11-13T00:00:00.000Z".into(), slots: Vec::new(),
+            changes: true, changes_in: Some(crate::compare::ChangesIn::Copy), blind: false,
+            kept: Some(crate::compare::CompareKept {
+                slot: CompareSlotId::A, at: "2026-11-13T00:01:00.000Z".into(),
+                brought: Some(vec!["index.html".into()]),
+            }),
+            judge: None, base: None, rerun_of: None, reruns: Vec::new(),
+            settled: false, point_drafts: Vec::new(),
+        };
+        let request = copies.join("cmp_kept-a").join("index.html");
+        assert!(!request.exists());
+        let page = resolve_compare_page_path(&request.to_string_lossy(), &folder, &compare, CompareSlotId::A, &copies).unwrap();
+        assert_eq!(page, folder.join("index.html"), "the retained page resolves to the workspace, not the removed copy");
+        let mut host = Host { workspace: Some(folder.clone()), ..Default::default() };
+        let tab = host.add(Profile(None)).unwrap();
+        host.open_page(tab, &page, &folder).unwrap();
+        let Command::Load(address) = host.tabs[0].commands.pop_back().unwrap() else {
+            panic!("the browser must load the safe local preview");
+        };
+        let seen = host.read_preview(&address);
+        assert_eq!(seen.status, 200);
+        assert_eq!(seen.body, b"<h1>kept</h1>");
+    }
+}

@@ -329,3 +329,86 @@ fn shows_the_diff_for_the_item_the_card_is_about() {
     decide(&host, &card, Decision::Deny).unwrap();
     waiting.join().unwrap().unwrap();
 }
+
+fn leave_question_blank(host: &Host, card: &Request) {
+    host.channel.decide(Answer::Answers {
+        approval_id: card.approval_id.clone(),
+        answers: Vec::new(),
+    }).unwrap();
+}
+
+// apps/desktop/src/main/question-answers.test.ts:81
+// case: still reads a singular question, if one ever arrives
+#[test]
+fn a_legacy_question_reaches_the_waiting_card_verbatim() {
+    let host = channel();
+    let waiting = ask(&host, "mission_1", QUESTION, json!({"question": "Ready?"}), None);
+    let card = cards(&host, 1).remove(0);
+    let detail = card.detail.clone();
+    leave_question_blank(&host, &card);
+    let _ = answered(waiting).unwrap();
+    assert_eq!(detail, "Ready?", "the waiting card retains the singular question's text");
+}
+
+// apps/desktop/src/main/question-answers.test.ts:97
+// case: drops an option with no label, because a label IS its identity
+#[test]
+fn the_waiting_card_never_offers_a_nameless_option() {
+    let host = channel();
+    let waiting = ask(&host, "mission_1", QUESTION, json!({
+        "questions": [{"id":"q", "question":"Pick", "options":[{"description":"nameless"},{"label":"Real"}]}]
+    }), None);
+    let card = cards(&host, 1).remove(0);
+    leave_question_blank(&host, &card);
+    let _ = answered(waiting).unwrap();
+    assert_eq!(card.questions.len(), 1);
+    let labels: Vec<_> = card.questions[0].options.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(labels, ["Real"], "only the literal labeled option reaches the card");
+}
+
+// apps/desktop/src/main/question-answers.test.ts:107
+// case: survives a malformed request without inventing a question
+#[test]
+fn malformed_question_arrays_do_not_invent_questions_or_options() {
+    for p in [json!({}), json!({"questions":"not an array"}), json!({"questions":[null, 7, "x"]})] {
+        let host = channel();
+        let waiting = ask(&host, "mission_1", QUESTION, p, None);
+        let card = cards(&host, 1).remove(0);
+        leave_question_blank(&host, &card);
+        assert_eq!(answered(waiting).unwrap(), json!({"answers":{}}));
+        assert!(card.questions.is_empty(), "malformed request invented answerable questions");
+        assert!(card.detail.is_empty(), "malformed request invented question text");
+    }
+}
+
+// apps/desktop/src/main/question-answers.test.ts:133
+// case: sends an option by its literal label, never an index
+#[test]
+fn a_requested_option_goes_back_as_the_literal_label_not_its_position() {
+    let host = channel();
+    let waiting = ask(&host, "mission_1", QUESTION, json!({
+        "questions":[{"id":"q","question":"Pick","options":[{"label":"SQLite"},{"label":"DuckDB"},{"label":"Postgres"}]}]
+    }), None);
+    let card = cards(&host, 1).remove(0);
+    host.channel.decide(Answer::Answers {
+        approval_id: card.approval_id,
+        answers: vec![("q".into(), vec!["Postgres".into()])],
+    }).unwrap();
+    assert_eq!(answered(waiting).unwrap(), json!({"answers":{"q":{"answers":["Postgres"]}}}), "Codex gets the literal third option, not its position");
+}
+
+// apps/desktop/src/main/question-answers.test.ts:142
+// case: keeps an unanswered question present and empty rather than absent
+#[test]
+fn a_question_left_blank_still_has_an_empty_answer_entry() {
+    let host = channel();
+    let waiting = ask(&host, "mission_1", QUESTION, json!({
+        "questions":[{"id":"q","question":"Anything else?","options":[]}]
+    }), None);
+    let card = cards(&host, 1).remove(0);
+    host.channel.decide(Answer::Answers {
+        approval_id: card.approval_id,
+        answers: vec![("q".into(), Vec::new())],
+    }).unwrap();
+    assert_eq!(answered(waiting).unwrap(), json!({"answers":{"q":{"answers":[]}}}), "asked and unanswered is not absent on the wire");
+}
