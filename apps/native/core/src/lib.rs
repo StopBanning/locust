@@ -174,6 +174,7 @@ pub mod engine_process;
 pub mod folder_commit;
 pub mod diff_notes;
 pub mod folders;
+pub mod folder_line;
 pub mod github_account;
 pub mod github_issues;
 pub mod home_cover;
