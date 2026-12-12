@@ -4086,11 +4086,11 @@ for line in sys.stdin:
             f.write(json.dumps({'prompt': prompt}) + '\n')
         send(dict(id=msg['id'], result={'turn': {'id': 'turn_fake'}}))
         notify('turn/started', turn={'id': 'turn_fake'})
-        if 'helping tune a teammate' in prompt:
+        if 'Suggest two short alternatives to this teammate' in prompt:
             reply = json.dumps({
                 'summary': 'Tried workflow and knowledge edits.',
-                'work': {'instructions': 'Check tests first.', 'why': 'Catches regressions early.'},
-                'know': {'instructions': 'Quote file paths.', 'why': 'Helps verify edits.'}
+                'how': {'instructions': 'Check tests first.', 'why': 'Catches regressions early.'},
+                'knows': {'instructions': 'Quote file paths.', 'why': 'Helps verify edits.'}
             })
         elif 'Combine the kept tune edit' in prompt:
             reply = json.dumps({
@@ -4190,7 +4190,7 @@ fn run_tune_and_keep_how_it_works(rt: &mut Runtime<State>, store: &Store, ask: &
     let how_slot = cmp
         .slots
         .iter()
-        .find(|sl| sl.route.label.as_deref() == Some("How it works"))
+        .find(|sl| locust_core::compare::setup_name(sl) == "How it works")
         .expect("How it works column")
         .slot;
     click(rt, &format!("compare-keep-{}", how_slot.as_str()));

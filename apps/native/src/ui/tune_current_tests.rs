@@ -170,7 +170,7 @@ fn tune_runs_the_edited_current_on_the_same_route_and_keeping_it_does_not_save_i
     let id = rt.state.compare.active_id.as_deref().expect("comparison opened").to_owned();
     let cmp = cmp_store.get(&id).unwrap().unwrap();
     assert!(cmp.blind && cmp.changes);
-    let current = cmp.slots.iter().find(|slot| slot.route.label.as_deref() == Some("Current")).unwrap();
+    let current = cmp.slots.iter().find(|slot| slot.route.label.as_deref() == Some("Same · Current")).unwrap();
     assert_eq!(current.route.instructions.as_deref(), Some("A comparison-only baseline."));
     assert_eq!(cmp.prompt, "Check this patch.");
     assert_eq!(cmp.slots.len(), 3);

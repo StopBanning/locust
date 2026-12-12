@@ -358,7 +358,7 @@ mod tests {
     fn saves_replaces_same_name_caps_at_20_and_removes() {
         let (_tmp, store) = test_store("cap");
         for i in 0..23 {
-            add(
+            let result = add(
                 &store,
                 "tm_1",
                 &TuneSkill {
@@ -367,14 +367,19 @@ mod tests {
                     body: format!("Step {i}"),
                 },
                 Some(&format!("cmp_{i}")),
-            )
-            .unwrap();
+            );
+            if i < MAX_SKILLS_PER_TEAMMATE {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err(), "A teammate keeps at most 20 skills. Remove one in Edit teammate first.");
+                assert!(kept_skill_text(&store, "tm_1", &format!("skill-{i}")).is_none());
+            }
         }
         add(
             &store,
             "tm_1",
             &TuneSkill {
-                name: "skill-22".into(),
+                name: "skill-19".into(),
                 description: "Updated desc".into(),
                 body: "Updated body".into(),
             },
@@ -385,17 +390,17 @@ mod tests {
         let listed = list(&store, Some("tm_1"));
         assert_eq!(listed.len(), MAX_SKILLS_PER_TEAMMATE);
         let newest = listed.last().unwrap();
-        assert_eq!(newest.name, "skill-22");
+        assert_eq!(newest.name, "skill-19");
         assert_eq!(newest.description, "Updated desc");
         assert_eq!(newest.body.as_deref(), Some("Updated body"));
-        assert!(!store.root().join(STORE_DIR).join("tm_1").join("skill-0").exists());
+        assert!(store.root().join(STORE_DIR).join("tm_1").join("skill-0").is_dir(), "refusing the twenty-first does not evict the first");
 
-        let md = kept_skill_text(&store, "tm_1", "skill-22").unwrap();
-        assert!(md.contains("description: Updated desc"));
+        let md = kept_skill_text(&store, "tm_1", "skill-19").unwrap();
+        assert!(md.contains(r#"description: "Updated desc""#));
         assert!(md.contains("Updated body"));
 
         remove(&store, &newest.skill_id).unwrap();
-        assert!(!store.root().join(STORE_DIR).join("tm_1").join("skill-22").exists());
+        assert!(!store.root().join(STORE_DIR).join("tm_1").join("skill-19").exists());
 
         remove_for_teammate(&store, "tm_1").unwrap();
         assert!(list(&store, Some("tm_1")).is_empty());
