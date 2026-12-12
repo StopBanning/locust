@@ -358,11 +358,8 @@ pub fn copy_diff(
         let mut args = vec!["diff"];
         args.extend_from_slice(&flags);
         args.extend_from_slice(&["--name-status", "-z", b, "--"]);
-        let (_, out, err) = run_git_output(&args, &target)?;
-        if !err.trim().is_empty() && out.is_empty() {
-            return Err(err);
-        }
-        let entries: Vec<&[u8]> = out.split(|&byte| byte == 0).collect();
+        let out = run_git_text(&args, &target)?;
+        let entries: Vec<&[u8]> = out.as_bytes().split(|&byte| byte == 0).collect();
         let mut i = 0;
         while i + 1 < entries.len() {
             let kind = String::from_utf8_lossy(entries[i]);
@@ -373,8 +370,8 @@ pub fn copy_diff(
             files.insert(path.into_owned(), (kind == "A", kind == "D"));
             i += 2;
         }
-        let (_, untracked, _) = run_git_output(&["ls-files", "--others", "--exclude-standard", "-z"], &target)?;
-        for entry in untracked.split(|&byte| byte == 0) {
+        let untracked = run_git_text(&["ls-files", "--others", "--exclude-standard", "-z"], &target)?;
+        for entry in untracked.as_bytes().split(|&byte| byte == 0) {
             if entry.is_empty() {
                 continue;
             }
@@ -1141,3 +1138,7 @@ mod worktree_keep_tests {
 #[cfg(test)]
 #[path = "compare_copies_column_tests.rs"]
 mod compare_copies_column_tests;
+
+#[cfg(test)]
+#[path = "compare_copy_parity_named_tests.rs"]
+mod compare_copy_parity_named_tests;
