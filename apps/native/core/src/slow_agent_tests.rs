@@ -228,6 +228,9 @@ fn leaves_an_agent_with_no_answer_out_of_the_sweep() {
 // Electron: apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts:134–147.
 #[test]
 fn waits_for_located_past_the_deadline_before_calling_pending() {
+    let (looking, started) = std::sync::mpsc::channel();
+    let (release_answer, keep_checking) = std::sync::mpsc::channel();
+    let (show, shown) = std::sync::mpsc::channel();
     let loc_pair = Arc::new((Mutex::new(false), Condvar::new()));
     let loc_pair_run = Arc::clone(&loc_pair);
     let shown_at = Arc::new(Mutex::new(false));
@@ -237,11 +240,12 @@ fn waits_for_located_past_the_deadline_before_calling_pending() {
         run: Box::new(move |located| {
             let (lock, cv) = &*loc_pair_run;
             let mut g = lock.lock().unwrap();
+            looking.send(()).unwrap();
             while !*g {
                 g = cv.wait(g).unwrap();
             }
             located();
-            std::thread::sleep(Duration::from_millis(80));
+            let _ = keep_checking.recv_timeout(Duration::from_secs(3));
             Some(record("opencode", Probe::Ready))
         }),
         pending: Box::new(move || {
@@ -249,15 +253,22 @@ fn waits_for_located_past_the_deadline_before_calling_pending() {
             pending_found("opencode", "opencode")
         }),
     };
-    let handle = std::thread::spawn(move || settle_within(vec![check], Duration::from_millis(10), |_, _| {}));
-    std::thread::sleep(Duration::from_millis(40));
-    assert!(!*shown_at.lock().unwrap());
+    let handle = std::thread::spawn(move || {
+        show.send(settle_within(vec![check], Duration::from_millis(10), |_, _| {})).unwrap();
+    });
+    started.recv_timeout(Duration::from_secs(2)).expect("the PATH lookup started");
+    let early = shown.recv_timeout(Duration::from_millis(40));
+    let displayed_early = *shown_at.lock().unwrap();
     {
         let (lock, cv) = &*loc_pair;
         *lock.lock().unwrap() = true;
         cv.notify_all();
     }
-    let settled = handle.join().unwrap();
+    assert!(!displayed_early, "no pending row appears before the PATH lookup");
+    assert!(matches!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout)), "no pending row appears before the PATH lookup");
+    let settled = shown.recv_timeout(Duration::from_secs(2)).expect("waits only for the PATH lookup, not the result");
+    release_answer.send(()).unwrap();
+    handle.join().unwrap();
     assert!(*shown_at.lock().unwrap());
     assert_eq!(settled.answers, vec![pending_found("opencode", "opencode")]);
 }
@@ -387,7 +398,8 @@ fn a_real_start_waits_for_its_selected_agents_already_running_check() {
     let answer = record("opencode", Probe::Ready);
     selected.release(Some(answer.clone()));
     assert!(matches!(premature, Err(std::sync::mpsc::RecvTimeoutError::Timeout)), "the selected agent's own pending check holds only this start");
-    assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), [record("claude", Probe::Ready), answer]);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), [record("claude", Probe::Ready), answer],
+        "the selected agent's own pending check holds only this start");
     start.join().unwrap();
 }
 
