@@ -209,3 +209,6 @@ fn the_mode_menu_greys_a_mode_the_agent_cannot_run_and_says_why() {
     rt.frame(0.05);
     assert_ne!(rt.state.composer_mode.as_deref(), Some("approve-each"), "a greyed mode is not taken");
 }
+
+#[path = "managed_controls_electron_tests.rs"]
+mod electron_tests;
