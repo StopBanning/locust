@@ -122,3 +122,56 @@ fn a_highest_mode_of_auto_leaves_the_terminal_to_the_person_and_any_lower_one_re
         assert!(terminal_refusal(Some(&state(json!({ "highestMode": lower })))).is_some(), "{lower}");
     }
 }
+
+// case: closes Unix foreground and background descendants before ending their shell
+// Electron: apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts:26–34.
+#[cfg(unix)]
+#[test]
+fn closes_foreground_and_background_descendants_before_the_owned_shell_group() {
+    let mut signals = Vec::new();
+    process::signal_terminal_tree(10, "10 1\n20 10\n30 20\n40 10\n99 1\ninvalid\n1 0",
+        |target| { signals.push(target); true }, || panic!("a successful group signal does not use the PTY fallback"));
+    assert_eq!(signals, [30, 40, 20, -10], "individual descendants, never an unrelated PID, go before the shell group");
+}
+
+// case: still ends a Unix shell when its process group has already gone
+// Electron: apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts:35–39.
+#[cfg(unix)]
+#[test]
+fn the_owned_pty_closes_once_when_the_group_is_already_gone() {
+    let mut fallback = 0;
+    let mut signals = Vec::new();
+    process::signal_terminal_tree(10, "", |target| { signals.push(target); false }, || fallback += 1);
+    assert_eq!(signals, [-10], "try the exact owned group before the PTY handle");
+    assert_eq!(fallback, 1, "ESRCH on the group must end the shell with its owned PTY handle");
+}
+
+// case: pauses a flooding shell and routes input and geometry only to a live tab
+// Electron: apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts:90–105.
+#[cfg(unix)]
+#[test]
+fn terminal_input_and_geometry_only_reach_the_live_pty() {
+    use std::io::{self, Write};
+    use std::sync::{Arc, Mutex};
+    struct Trace(Arc<Mutex<Vec<u8>>>);
+    impl Write for Trace {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            crate::invariants::lock(&self.0).extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+    super::terminal_frames::tests::a_flood_cannot_queue_more_than_a_frame_budget_and_releases_the_producer();
+    let mut terminal = Terminal::open(&std::env::temp_dir(), Path::new("/bin/sh"), &["-c", "sleep 120"]).unwrap();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    terminal.writer = Box::new(Trace(sent.clone()));
+    terminal.input(b"\x03").unwrap();
+    terminal.resize(90, 30).unwrap();
+    assert_eq!(crate::invariants::lock(&terminal.screen).screen().size(), (30, 90));
+    // Model the reader's real exit boundary; the fixture keeps the shell owned so Drop reaps it.
+    terminal.eof.store(true, std::sync::atomic::Ordering::Release);
+    terminal.input(b"after").unwrap();
+    terminal.resize(80, 24).unwrap();
+    assert_eq!(*crate::invariants::lock(&sent), b"\x03", "no input is forwarded after the reader ends");
+    assert_eq!(crate::invariants::lock(&terminal.screen).screen().size(), (30, 90), "no resize is forwarded after the reader ends");
+}
