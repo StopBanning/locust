@@ -661,3 +661,6 @@ mod own_command_boundary_parity_tests;
 
 #[cfg(test)]
 mod status_folded_effort_sweep_tests;
+
+#[cfg(test)]
+mod network_inventory_tests;
