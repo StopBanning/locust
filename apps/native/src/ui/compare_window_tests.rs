@@ -56,7 +56,7 @@ fn window() -> (Dirs, Store, Runtime<State>) {
         },
         crate::compare_view::ComparePick {
             runtime: "codex".into(),
-            model: "synthetic-model".into(),
+            model: "synthetic-model-beta".into(),
             account: None,
             effort: None,
             label: Some("model-beta".into()),
@@ -74,6 +74,7 @@ fn fake(script: &str, scenario: &str) -> Option<(PathBuf, Vec<String>)> {
         vec![
             format!("{}/scripts/fixtures/{script}", env!("CARGO_MANIFEST_DIR")),
             scenario.into(),
+            "--compare-models".into(),
         ],
     ))
 }
