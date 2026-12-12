@@ -52,6 +52,7 @@ struct Held {
     building: Option<Arc<Building>>,
     /// Bumped by `invalidate`, so a build that was already running knows it was.
     generation: u64,
+    late_generation: Option<u64>,
 }
 
 /// What the service is built on: the sweep, the clock, and the held answer a late check is patched into.
@@ -98,9 +99,14 @@ impl DiscoveryService {
             (building, state.generation)
         };
         let mut answer = self.probe();
-        // Invalidated while it ran: asked once more, which is cheap -- the held answer, with the late one in it.
-        if crate::invariants::lock(&self.state).generation != generation_at_start {
-            answer = self.probe();
+        // Invalidated while it ran: ask again. A late answer already patched the held sweep, so on that path
+        // consume it rather than starting new probes just to rebuild the response (runtime-discovery.ts:144–160).
+        let refresh = {
+            let state = crate::invariants::lock(&self.state);
+            (state.generation != generation_at_start).then_some(state.late_generation == Some(state.generation))
+        };
+        if let Some(late) = refresh {
+            answer = if late { self.held().map(Ok).unwrap_or_else(|| self.probe()) } else { self.probe() };
         }
         {
             let mut state = crate::invariants::lock(&self.state);
@@ -118,15 +124,20 @@ impl DiscoveryService {
 
     /// Something changed: the next ask starts its own sweep, and one already running is not kept.
     pub fn invalidate(&self) {
+        self.invalidate_for(false);
+    }
+
+    fn invalidate_for(&self, late: bool) {
         let mut state = crate::invariants::lock(&self.state);
         state.cached = None;
         state.building = None;
         state.generation += 1;
+        state.late_generation = late.then_some(state.generation);
     }
 
     /// An agent the sweep went on without has answered: what is held is stale, and the window is told.
     pub fn answered_late(&self, id: &str) {
-        self.invalidate();
+        self.invalidate_for(true);
         crate::invariants::lock(&self.finished).insert(id.to_owned());
     }
 
