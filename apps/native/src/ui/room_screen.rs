@@ -3154,6 +3154,7 @@ mod tests {
     }
 
     mod room_absent_electron_cases { include!("room_absent_electron_cases.rs"); }
+    mod room_followup_electron_cases { include!("room_followup_electron_cases.rs"); }
 
     // --- room-absent-is-a-line.test.tsx (20 checks grouped cleanly) ---
     #[test]
