@@ -257,6 +257,33 @@ fn stops_for_a_trust_question_without_answering_and_opens_setup_only_after_close
     }
 }
 
+// case: Electron apps/desktop/src/main/claude-remote-control.ts:104–108 opens trust setup with the server's launch and cwd.
+#[test]
+fn trust_setup_uses_the_spawned_program_and_folder_even_after_settings_change() {
+    let folder = Arc::new(Mutex::new(PathBuf::from("/original/project")));
+    let fake = Arc::new(Fake::default());
+    let service = RemoteControl::with_deadline(
+        Arc::new(Launch(fake.clone())),
+        Box::new({
+            let folder = folder.clone();
+            move || folder.lock().unwrap().clone()
+        }),
+        Duration::from_secs(4),
+    );
+    service.set_enabled(true);
+    let server = events(&fake);
+    server.output(Stream::Stderr, b"Workspace not trusted");
+    until("the owned server to receive its trust stop", || *fake.kills.lock().unwrap() == 1);
+    *folder.lock().unwrap() = PathBuf::from("/new/project");
+    *fake.found.lock().unwrap() = Some(Ok(Some(PathBuf::from("/new/claude"))));
+    assert!(fake.setups.lock().unwrap().is_empty(), "must wait for server close");
+    server.closed(None);
+    until("the setup terminal", || !fake.setups.lock().unwrap().is_empty());
+    assert_eq!(fake.setups.lock().unwrap().as_slice(), &[(PathBuf::from("/fake/claude"), PathBuf::from("/original/project"))], "setup must use the exact server launch and folder");
+    assert_eq!(*fake.discovers.lock().unwrap(), 1);
+    assert_eq!(service.snapshot().phase, Phase::NeedsPerson);
+}
+
 // case: Does not open a setup window if %s happens while ending for trust.
 // Electron: apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts:112.
 #[test]

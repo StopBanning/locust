@@ -97,11 +97,17 @@ struct Shared {
     before_off_stop: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
+struct SetupLaunch {
+    program: PathBuf,
+    cwd: PathBuf,
+}
+
 /// What the owned process did, reported by the launcher (or a test).
 #[derive(Clone)]
 pub struct Events {
     shared: Weak<Shared>,
     generation: u64,
+    launch: Arc<SetupLaunch>,
 }
 
 #[derive(Clone)]
@@ -231,9 +237,12 @@ impl RemoteControl {
         inner.pending = [Vec::new(), Vec::new()];
         inner.stopping = false;
         inner.child_generation = token;
-        let events = Events { shared: Arc::downgrade(&self.shared), generation: token };
+        let launch = Arc::new(SetupLaunch { program, cwd });
+        let events = Events {
+            shared: Arc::downgrade(&self.shared), generation: token, launch: Arc::clone(&launch),
+        };
         // Spawned under the lock, so the process's first events wait until it is recorded as the owned one.
-        match self.shared.launcher.spawn(&program, &REMOTE_CONTROL_ARGS, &cwd, events) {
+        match self.shared.launcher.spawn(&launch.program, &REMOTE_CONTROL_ARGS, &launch.cwd, events) {
             Ok(child) => inner.child = Some(child),
             Err(why) => {
                 inner.state.error = Some(why);
@@ -278,7 +287,6 @@ impl Events {
 
     /// Bytes the process printed; a character split across reads is kept until it is whole.
     pub fn output(&self, stream: Stream, bytes: &[u8]) {
-        let generation = self.generation;
         self.with(|shared, inner| {
             let at = stream as usize;
             inner.pending[at].extend_from_slice(bytes);
@@ -288,13 +296,13 @@ impl Events {
                     let whole = e.valid_up_to();
                     let text = String::from_utf8_lossy(&inner.pending[at][..whole]).into_owned();
                     inner.pending[at].drain(..whole);
-                    append(shared, inner, stream, &text, generation);
+                    append(shared, inner, stream, &text, self);
                     return;
                 }
                 Err(_) => String::from_utf8_lossy(&inner.pending[at]).into_owned(),
             };
             inner.pending[at].clear();
-            append(shared, inner, stream, &text, generation);
+            append(shared, inner, stream, &text, self);
         });
     }
 
@@ -313,7 +321,7 @@ impl Events {
             for stream in [Stream::Stdout, Stream::Stderr] {
                 let rest = std::mem::take(&mut inner.pending[stream as usize]);
                 if !rest.is_empty() {
-                    append(shared, inner, stream, &String::from_utf8_lossy(&rest), self.generation);
+                    append(shared, inner, stream, &String::from_utf8_lossy(&rest), self);
                 }
             }
             inner.child = None;
@@ -335,7 +343,7 @@ impl Events {
     }
 }
 
-fn append(shared: &Arc<Shared>, inner: &mut Inner, stream: Stream, text: &str, generation: u64) {
+fn append(shared: &Arc<Shared>, inner: &mut Inner, stream: Stream, text: &str, event: &Events) {
     let kept = match stream {
         Stream::Stdout => &mut inner.state.stdout,
         Stream::Stderr => &mut inner.state.stderr,
@@ -363,14 +371,16 @@ fn append(shared: &Arc<Shared>, inner: &mut Inner, stream: Stream, text: &str, g
             inner.state.enabled = false;
             let shared = shared.clone();
             // The setup terminal opens only after the server has closed, off this event's thread.
-            std::thread::spawn(move || setup(&shared, generation));
+            let launch = Arc::clone(&event.launch);
+            let generation = event.generation;
+            std::thread::spawn(move || setup(&shared, generation, &launch));
         }
     }
 }
 
-fn setup(shared: &Arc<Shared>, token: u64) {
+fn setup(shared: &Arc<Shared>, token: u64, launch: &SetupLaunch) {
     let stopped = RemoteControl::stop(shared, Some(token));
-    let program = {
+    {
         let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.disposed || token != inner.generation {
             return;
@@ -381,13 +391,8 @@ fn setup(shared: &Arc<Shared>, token: u64) {
             return;
         }
         inner.state.phase = Phase::NeedsPerson;
-        match shared.launcher.discover() {
-            Ok(Some(program)) => program,
-            _ => return,
-        }
-    };
-    let cwd = (shared.folder)();
-    if let Err(why) = shared.launcher.open_setup(&program, &cwd) {
+    }
+    if let Err(why) = shared.launcher.open_setup(&launch.program, &launch.cwd) {
         let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         if token == inner.generation && !inner.disposed {
             inner.state.error = Some(why);
