@@ -4092,7 +4092,7 @@ for line in sys.stdin:
                 'how': {'instructions': 'Check tests first.', 'why': 'Catches regressions early.'},
                 'knows': {'instructions': 'Quote file paths.', 'why': 'Helps verify edits.'}
             })
-        elif 'Combine the kept tune edit' in prompt:
+        elif 'Combine two edits to a teammate' in prompt:
             reply = json.dumps({
                 'instructions': 'Check tests first and quote file paths.',
                 'note': 'Merged workflow and knowledge.'
@@ -4159,6 +4159,13 @@ fn setup_tune_window() -> (Dirs, Store, Runtime<State>, PathBuf, native::hooks::
         apply_team(s, team);
     });
     settle(&mut rt);
+    // Electron App.tsx:4932–4940: Tune starts only after a finished teammate turn.
+    type_and_send(&mut rt, "Finish one turn before tuning.");
+    pump(&mut rt, "teammate turn finished before tuning", |s| {
+        crate::active_record_mission_id(s).is_some()
+            && s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running
+                && pane.snapshot.items.iter().any(|item| matches!(item, ledger::Item::Assistant { text, .. } if text == "Done.")))
+    });
     (dirs, store, rt, log_path, guard)
 }
 
