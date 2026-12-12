@@ -4632,6 +4632,38 @@ mod tests {
         rt.frame(0.016);
     }
 
+    // apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx:93
+    // case: offers the kept draft, never an unkept column, Current or another teammate’s words
+    #[test]
+    fn the_mounted_kept_offer_follows_only_the_saved_teammate_and_kept_draft() {
+        let (root, s) = job97_kept_fixture();
+        let has_offer = |rt: &rune::Runtime<State>| {
+            rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("tune-use-instructions"))
+        };
+        let cmp = s.compare.compares[0].clone();
+        let saved = kept_strip_now(&s, &cmp).unwrap();
+        assert_eq!(saved.offer.instructions.as_deref(), Some("Check tests first."));
+        let mut none = cmp.clone();
+        none.kept = None;
+        assert!(kept_strip_now(&s, &none).is_none());
+        let mut current = cmp.clone();
+        current.kept.as_mut().unwrap().slot = CompareSlotId::A;
+        assert!(kept_strip_now(&s, &current).unwrap().offer.instructions.is_none());
+        let mut emptied = cmp.clone();
+        emptied.slots[1].route.instructions = Some(String::new());
+        assert_eq!(kept_strip_now(&s, &emptied).unwrap().offer.instructions.as_deref(), Some(""));
+        let mut other = cmp;
+        other.teammate_id = Some("tm_other".into());
+        assert!(kept_strip_now(&s, &other).is_none());
+        let mut rt = kept_window(s, true, rune::FontSmoothing::Off, 960.0);
+        assert!(has_offer(&rt));
+        assert_eq!(kept_node(&rt, "tune-use-instructions").label.as_deref(), Some("Use these instructions for Wren"));
+        rt.update(|s, _| s.compare.compares[0] = other);
+        rt.frame(0.016);
+        assert!(!has_offer(&rt));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     // case: shell.css:25062–25064,25069–25070. Buttons remain a pair and their
     // labelled cost text wraps as needed without overflowing the strip.
     #[test]
