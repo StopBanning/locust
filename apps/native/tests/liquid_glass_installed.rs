@@ -9,7 +9,7 @@ fn the_bundle_copies_the_built_native_glass_and_its_embedded_picture_without_a_d
     const MAIN: &str = include_str!("../src/main.rs");
     const ART: &[u8] = include_bytes!("../../desktop/resources/glass-rainbow.jpg");
 
-    let binary = std::fs::read(env!("CARGO_BIN_EXE_locust-native")).unwrap();
+    let binary = std::fs::read(built_binary()).unwrap();
     // Anchor at the first varied bytes after the JPEG header; scan only actual byte matches.
     let anchor = &ART[128..160];
     assert!(
@@ -24,4 +24,21 @@ fn the_bundle_copies_the_built_native_glass_and_its_embedded_picture_without_a_d
     assert!(build < copy && copy < sign, "the bundle signs the built executable with its AppKit code and picture");
     assert!(!SOURCE.contains("LOCUST_GLASS_BACKDROP") && !MAIN.contains("LOCUST_GLASS_BACKDROP"),
         "no installed build reads the replay-only picture override");
+}
+
+/// The built `locust-native`: Cargo's `CARGO_BIN_EXE_locust-native` while the test runs or when it was compiled (a
+/// workspace-wide `cargo test --no-run` does not always set it at compile time), else the profile folder above this
+/// test's own executable. Same lookup as main_headless_engine.rs.
+fn built_binary() -> std::path::PathBuf {
+    if let Some(path) = std::env::var_os("CARGO_BIN_EXE_locust-native") {
+        return path.into();
+    }
+    if let Some(path) = option_env!("CARGO_BIN_EXE_locust-native") {
+        return path.into();
+    }
+    let exe = std::env::current_exe().unwrap();
+    exe.ancestors()
+        .map(|dir| dir.join("locust-native"))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("no locust-native built above {}", exe.display()))
 }
