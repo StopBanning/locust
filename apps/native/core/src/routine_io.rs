@@ -277,6 +277,9 @@ impl RoutineIO {
             "steps": held.file.steps,
             "inputs": crate::routine_inputs::kept_inputs_value(&held.file.inputs),
             "teammateId": teammate_id,
+            // Electron routine-io.ts takes the current workspace after checking the preview token.
+            // The teammate can have a different default folder; do not substitute it.
+            "workspaceId": held.workspace,
             "mode": "ask",
         });
         if let Some(sched) = &held.file.schedule {
@@ -522,3 +525,7 @@ mod tests {
 #[cfg(test)]
 #[path = "routine_ok_tests.rs"]
 mod routine_ok_tests;
+
+#[cfg(test)]
+#[path = "routine_portability_case_tests.rs"]
+mod routine_portability_case_tests;
