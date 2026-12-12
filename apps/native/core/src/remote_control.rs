@@ -93,6 +93,8 @@ struct Shared {
     launcher: Arc<dyn Launcher>,
     folder: Box<dyn Fn() -> PathBuf + Send + Sync>,
     stop_deadline: Duration,
+    #[cfg(test)]
+    before_off_stop: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// What the owned process did, reported by the launcher (or a test).
@@ -117,7 +119,11 @@ impl RemoteControl {
     }
 
     pub fn with_deadline(launcher: Arc<dyn Launcher>, folder: Box<dyn Fn() -> PathBuf + Send + Sync>, stop_deadline: Duration) -> Self {
-        Self { shared: Arc::new(Shared { inner: Mutex::new(Inner::default()), closed: Condvar::new(), launcher, folder, stop_deadline }) }
+        Self { shared: Arc::new(Shared {
+            inner: Mutex::new(Inner::default()), closed: Condvar::new(), launcher, folder, stop_deadline,
+            #[cfg(test)]
+            before_off_stop: Mutex::new(None),
+        }) }
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -129,9 +135,11 @@ impl RemoteControl {
     }
 
     /// End the owned process and wait until it reports that it closed.
-    fn stop(shared: &Shared) -> Result<(), String> {
+    fn stop(shared: &Shared, token: u64) -> Result<(), String> {
         let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.child.is_none() {
+        // Electron's stop starts synchronously in the disabling request. An older Rust worker may
+        // reach this lock later: it cannot take ownership of the newer request's child or phase.
+        if token != inner.generation || inner.child.is_none() {
             return Ok(());
         }
         inner.state.enabled = false;
@@ -143,8 +151,9 @@ impl RemoteControl {
                 child.kill_tree();
             }
         }
+        let stopped_generation = inner.child_generation;
         let deadline = Instant::now() + shared.stop_deadline;
-        while inner.child.is_some() {
+        while inner.child_generation == stopped_generation && inner.child.is_some() {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 inner.stopping = false;
@@ -167,7 +176,12 @@ impl RemoteControl {
             if !enabled || inner.disposed {
                 inner.state.enabled = false;
                 drop(inner);
-                let stopped = Self::stop(&self.shared);
+                #[cfg(test)]
+                {
+                    let hook = self.shared.before_off_stop.lock().unwrap().take();
+                    if let Some(hook) = hook { hook(); }
+                }
+                let stopped = Self::stop(&self.shared, token);
                 let mut inner = self.lock();
                 if token == inner.generation {
                     match stopped {
@@ -231,13 +245,14 @@ impl RemoteControl {
 
     /// Locust is quitting: end the owned process, waiting for it, and refuse any later enable.
     pub fn dispose(&self) {
-        {
+        let token = {
             let mut inner = self.lock();
             inner.disposed = true;
             inner.generation += 1;
             inner.state.enabled = false;
-        }
-        let _ = Self::stop(&self.shared);
+            inner.generation
+        };
+        let _ = Self::stop(&self.shared, token);
     }
 }
 
@@ -353,7 +368,7 @@ fn append(shared: &Arc<Shared>, inner: &mut Inner, stream: Stream, text: &str, g
 }
 
 fn setup(shared: &Arc<Shared>, token: u64) {
-    let stopped = RemoteControl::stop(shared);
+    let stopped = RemoteControl::stop(shared, token);
     let program = {
         let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.disposed || token != inner.generation {
@@ -411,22 +426,79 @@ impl Owned for RealOwned {
         self.0
     }
     fn kill_tree(&self) {
+        #[cfg(unix)]
         crate::runtime::process::kill_process(self.0);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // Electron process-runner.ts:444–447: never search the current workspace for taskkill.
+            let system_root = std::env::var_os("SystemRoot").map(PathBuf::from).filter(|p| p.is_absolute());
+            let system_root = system_root.as_deref().unwrap_or_else(|| Path::new(r"C:\Windows"));
+            let _ = std::process::Command::new(system_root.join("System32").join("taskkill.exe"))
+                .creation_flags(CREATE_NO_WINDOW).args(["/PID", &self.0.to_string(), "/T", "/F"])
+                .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        }
     }
+}
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Electron claude-remote-control.ts:89–94 and runtime-adapters cmd-line.ts:45–60:
+/// a .cmd launcher takes one already-quoted argument through System32, not a general shell.
+#[cfg(any(windows, test))]
+fn cmd_launch(program: &Path, args: &[&str], system_root: &Path) -> Result<Option<(PathBuf, String)>, String> {
+    let shim = program.extension().and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    if !shim {
+        return Ok(None);
+    }
+    let path = program.to_str().ok_or("Windows could not read the Claude Code launcher path.")?;
+    let line = crate::installed_editors::cmd_launcher_line(path, args)?;
+    Ok(Some((system_root.join("System32").join("cmd.exe"), line)))
+}
+
+fn server_command(program: &Path, args: &[&str], cwd: &Path) -> Result<std::process::Command, String> {
+    use std::process::{Command, Stdio};
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let system_root = std::env::var_os("SystemRoot").map(PathBuf::from).filter(|p| p.is_absolute());
+        let system_root = system_root.as_deref().unwrap_or_else(|| Path::new(r"C:\Windows"));
+        let mut command = match cmd_launch(program, args, system_root)? {
+            Some((cmd, line)) => {
+                let mut command = Command::new(cmd);
+                command.raw_arg(line);
+                command
+            }
+            None => {
+                let mut command = Command::new(program);
+                command.args(args);
+                command
+            }
+        };
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = Command::new(program);
+        command.args(args);
+        command
+    };
+    command.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    crate::runtime::process::own_group(&mut command);
+    Ok(command)
 }
 
 impl Launcher for RealLauncher {
     fn discover(&self) -> Result<Option<PathBuf>, String> {
-        Ok(crate::runtime::discovery::find().ok())
+        Ok(crate::runtime::discovery::find_named("claude").ok())
     }
 
     fn spawn(&self, program: &Path, args: &[&str], cwd: &Path, events: Events) -> Result<Box<dyn Owned>, String> {
         use std::io::Read;
-        use std::process::{Command, Stdio};
-        let mut command = Command::new(program);
-        command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        crate::runtime::process::own_group(&mut command);
-        let mut child = command.spawn().map_err(|e| e.to_string())?;
+        let mut child = server_command(program, args, cwd)?.spawn().map_err(|e| e.to_string())?;
         let pid = child.id();
         let readers: Vec<_> = [(Stream::Stdout, child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>)), (Stream::Stderr, child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>))]
             .into_iter()
