@@ -259,11 +259,12 @@ fn the_home_invitation_reports_an_actual_discovery_failure() {
     });
     rt.update(|s, _| agents_section::request(s));
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while rt.state.settings_panel.agents_job.is_pending() && std::time::Instant::now() < until {
+    // A Latest job stops being pending on the worker, before its receipt is taken by the window.
+    while !rt.state.settings_panel.agents_discovery_error && std::time::Instant::now() < until {
         rt.update(|s, _| { agents_section::poll(s); });
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    assert!(!rt.state.settings_panel.agents_job.is_pending(), "the failed discovery receipt reached the window poll");
+    assert!(rt.state.settings_panel.agents_discovery_error, "the failed discovery receipt reached the window poll");
     rt.frame(0.4);
     says(&rt, "Locust could not look for AI agents on this machine…");
     assert!(rt.state.settings_panel.agents.is_none(), "failure is not a successful empty list");
