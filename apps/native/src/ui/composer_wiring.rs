@@ -306,9 +306,10 @@ pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'
     let selected_display = routed.and_then(|runtime| agents.iter().find(|f| f.id == runtime))
         .map(|found| found.display_name.as_str());
     let shown_running = composer_running(s);
-    // An addressed teammate may be busy in ANOTHER conversation. The same rule
-    // submit_composer uses for queuing supplies the Home box's invitation, too.
-    let working_now = shown_running || (teammate_name.is_some() && composer_queue_waiting(s));
+    // On Home an addressed teammate may already be busy in ANOTHER conversation.
+    // In a mounted conversation, a ledger that is merely loading is not a running turn.
+    let working_now = shown_running || (page_shown(s) == crate::pages::Page::Home
+        && teammate_name.is_some() && composer_queue_waiting(s));
     let working_name = teammate_name.unwrap_or_else(|| {
         if shown_running {
             routed.map(locust_core::carry_on::display_name).unwrap_or("this mission")
