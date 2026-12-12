@@ -211,6 +211,8 @@ mod handed_files;
 mod next_steps;
 #[path = "ui/activity_drawers.rs"]
 mod activity_drawers;
+#[path = "ui/file_icons.rs"]
+mod file_icons;
 #[path = "ui/step_pictures.rs"]
 mod step_pictures;
 use activity_drawers::*;
@@ -1131,6 +1133,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.import_dialog.list_job.set_waker(waker.clone());
     s.import_dialog.import_job.set_waker(waker.clone());
     s.image_cache = Some(Arc::new(ImageCache::new(waker.clone())));
+    file_icons::wake_on_ready(waker.clone());
     s.ledger_job.set_waker(waker.clone());
     s.limits_job.set_waker(waker.clone());
     s.pet_picks.thumbs_job.set_waker(waker.clone());

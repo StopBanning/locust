@@ -1213,50 +1213,8 @@ fn files_chevron(l: &crate::look::controls::Look, open: bool, key: &str) -> El {
     crate::look::controls::glyph(l, icon, 12.0, Some(l.c("text-muted"))).key(format!("fold-arrow/{key}"))
 }
 
-fn file_badge(path: &str, l: &crate::look::controls::Look) -> El {
-    use crate::look::icons;
-    // FileTypeIcon.tsx:14–58 and shell.css:2264–2330. Use the shared glyphs where they already exist.
-    let name = crate::file_menu::file_base_name(path);
-    let suffix = name.rsplit_once('.').filter(|(base, _)| !base.is_empty()).map(|(_, ext)| ext.to_lowercase());
-    let (word, tone, ink) = match suffix.as_deref().unwrap_or("") {
-        "js" | "mjs" | "cjs" | "jsx" => ("JS", "js", "filetype-ink-dark"),
-        "ts" | "mts" | "cts" | "tsx" => ("TS", "ts", "filetype-ink-light"),
-        "py" => ("PY", "py", "filetype-py-ink"),
-        "rs" => ("RS", "rs", "filetype-ink-dark"),
-        "go" => ("GO", "go", "filetype-ink-dark"),
-        "java" => ("JV", "html", "filetype-ink-light"),
-        "kt" => ("KT", "html", "filetype-ink-light"),
-        "swift" => ("SW", "html", "filetype-ink-light"),
-        "rb" => ("RB", "rb", "filetype-ink-light"),
-        "php" => ("PH", "css", "filetype-ink-light"),
-        "cs" => ("C#", "css", "filetype-ink-light"),
-        "c" => ("C", "c", "filetype-ink-light"),
-        "h" => ("H", "c", "filetype-ink-light"),
-        "cpp" => ("C+", "c", "filetype-ink-light"),
-        "hpp" => ("H+", "c", "filetype-ink-light"),
-        "html" | "htm" => ("<>", "html", "filetype-ink-light"),
-        "vue" => ("V", "vue", "filetype-ink-dark"),
-        "svelte" => ("S", "rb", "filetype-ink-light"),
-        "css" | "scss" | "sass" => ("#", "css", "filetype-ink-light"),
-        "json" | "jsonl" => ("{}", "", "text-muted"),
-        "yml" | "yaml" => ("YM", "", "text-muted"),
-        "toml" => ("TM", "", "text-muted"),
-        "sh" | "bash" | "ps1" | "bat" | "cmd" => ("$", "", "text-muted"),
-        "sql" => ("SQ", "", "text-muted"),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" | "avif" => {
-            static IMAGE: rune::Icon = rune::Icon { name: "file-type-image", view: 14.0, body: r#"<rect x="1.5" y="2.5" width="11" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M3.5 10l2.6-3 1.9 2.1 1.2-1.3 1.8 2.2" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9.6" cy="5.2" r="1" fill="currentColor"/>"# };
-            return crate::look::controls::glyph(l, &IMAGE, 14.0, Some(l.c("text-muted")));
-        }
-        "md" | "mdx" | "txt" | "rst" | "csv" | "log" => {
-            static PAGE: rune::Icon = rune::Icon { name: "file-type-page", view: 14.0, body: r##"<path d="M3 1.5h5.2L11 4.3V12a.5.5 0 0 1-.5.5h-7.5A.5.5 0 0 1 2.5 12V2a.5.5 0 0 1 .5-.5z" fill="currentColor"/><path d="M4.6 7h4.8M4.6 9.2h4.8" fill="none" stroke="#14171a" stroke-width="1.1" stroke-linecap="round"/>"## };
-            return crate::look::controls::glyph(l, &PAGE, 14.0, Some(l.c("filetype-doc")));
-        }
-        _ => return crate::look::controls::glyph(l, &icons::FILE, 14.0, Some(l.c("text-muted"))),
-    };
-    let badge = row().size(16.0, 14.0).radius(crate::look::shape::ACTIVITY_DRAWERS_FILE_BADGE_BADGE).center().child(
-        text(word).font(rune::TextStyle { weight: 700.0, ..type_::REPLY_CODE_BADGE }).color(l.c(ink)),
-    );
-    if tone.is_empty() { badge.border(1.0, l.c("border-hairline")) } else { badge.fill(l.c(&format!("filetype-{tone}"))) }
+fn file_badge(path: &str, p: &Palette) -> El {
+    super::file_icons::badge(path, p.dark)
 }
 
 fn foot_icon(l: &crate::look::controls::Look, key: String, label: String, icon: &'static rune::Icon) -> El {
@@ -1337,7 +1295,7 @@ fn finished_file_row(
         .on_press(move |s: &mut State| {
             if epoch.row_current(s) { s.activity_open.insert(toggle.clone(), !open); }
         })
-        .child(file_badge(path, &l).a11y_hidden())
+        .child(file_badge(path, p).a11y_hidden())
         .child(text(name).font(rune::TextStyle { weight: 500.0, ..type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING) })
             .color(l.c("text-primary")).shrink().truncate().help(tooltip));
     if duplicate {
@@ -1444,7 +1402,7 @@ fn finished_seen_row(item: &ledger::Item, path: &str, duplicate: bool, guard: &F
     let tooltip = locust_core::path_words::display_path(path, guard.workspace.as_deref());
     let caption = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING);
     let mut line = row().grow(1.0).min_w(0.0).center_y().gap(l.t.px("space-5")).px(l.t.px("space-5")).py(l.t.px("space-4"))
-        .child(file_badge(path, &l).a11y_hidden())
+        .child(file_badge(path, p).a11y_hidden())
         .child(text(crate::file_menu::file_base_name(path))
             .font(rune::TextStyle { weight: 500.0, ..type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING) })
             .color(l.c("text-primary")).shrink().truncate().help(tooltip));
