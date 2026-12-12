@@ -234,9 +234,10 @@ fn a_finished_reply_puts_fenced_tidy_on_the_memory_notice_without_retiring_it() 
         "settings": { "memoryMode": "auto" },
         "teammates": [{ "teammateId": "tm_wren", "name": "Wren" }]
     })).unwrap();
-    let original = people::add_memory(&store, "The API is on port 3000.", None, "workspace",
+    people::add_memory(&store, "The API is on port 3000.", None, "workspace",
         &people::workspace_id(&folder), json!({"name":"you"}), "kept").unwrap();
-    let id = original.memory["memoryId"].as_str().unwrap();
+    let before = people::memories(&store).unwrap();
+    let id = before["memories"][0]["memoryId"].as_str().unwrap();
     let reply = format!("Here is my suggestion:\n\n```\n<locust-tidy>\nretire {id} :: the API moved to 3001\n</locust-tidy>\n```");
     let (notices, changed) = people::record_reply_changes(&store, "tm_wren", &folder,
         &reply, Some("mission_tidy"), Some(&tidy_prompt())).unwrap();
