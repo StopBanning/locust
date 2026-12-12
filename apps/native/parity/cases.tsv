@@ -425,9 +425,9 @@ apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	is a block the model
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	is taken as a picture only when it is an SVG of a sensible size	no
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	says Mermaid's reason as one short line	yes
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	names the kind as a person would, and shows the picture as data	yes
-apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	is drawn once, and a view that failed is tried again later	no
+apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	is drawn once, and a view that failed is tried again later	yes
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	keeps a mistake too, and draws nothing that is not a diagram	yes
-apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	keeps only the most recently shown	no
+apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	keeps only the most recently shown	yes
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	draws a burst in one view, one at a time, and closes it once it has had nothing to draw	no
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	draws again in a fresh view when one stalls, and gives up when that one stalls too	no
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	opens a view afresh, once, when its page did not load	no
@@ -943,18 +943,18 @@ apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	Q
 apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	A pending discovery cannot start a server after %s.	yes
 apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	Discovery errors are shown verbatim, without starting a command.	yes
 apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	Missing Claude Code leaves the switch off with installation help.	yes
-apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	A spawn exception is preserved verbatim.	no
+apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	A spawn exception is preserved verbatim.	yes
 apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	An asynchronous spawn error and close remain an error.	yes
 apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	First lines, whitespace, ANSI bytes and a split Unicode character survive unchanged.	yes
 apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	A failed server preserves stderr and exit code without translating the account error or retrying.	yes
 apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	A server that exits successfully turns the switch off without a retry.	yes
-apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	Does not open a setup window if %s happens while ending for trust.	no
+apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	Does not open a setup window if %s happens while ending for trust.	yes
 apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	A setup-window failure is preserved verbatim and leaves the server off.	yes
-apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	Retains bounded first output independently for both streams and still detects a later trust error.	no
-apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	A termination timeout is an error and does not pretend the process ended or start another one.	no
-apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	A cmd shim uses the existing launcher quoting instead of enabling a shell.	no
-apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	Off Windows the owned server has its own process group for ending the tree.	no
-apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	An older off request cannot overwrite a newer startup.	no
+apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	Retains bounded first output independently for both streams and still detects a later trust error.	yes
+apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	A termination timeout is an error and does not pretend the process ended or start another one.	yes
+apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	A cmd shim uses the existing launcher quoting instead of enabling a shell.	yes
+apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	Off Windows the owned server has its own process group for ending the tree.	yes
+apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	An older off request cannot overwrite a newer startup.	yes
 apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	Repeated trust output opens setup only once.	yes
 apps/desktop/src/main/a-remote-control-setup-question-belongs-to-the-person.test.ts	Windows opens a visible setup terminal in this folder with the discovered launch and no remote server or answer.	no
 apps/desktop/src/main/a-remote-control-setup-question-belongs-to-the-person.test.ts	A terminal spawn failure is returned verbatim instead of claiming a window opened.	no
@@ -1139,22 +1139,22 @@ apps/desktop/src/main/a-side-question-forks-its-conversation.test.ts	is only eve
 apps/desktop/src/main/a-side-question-forks-its-conversation.test.ts	is refused on a runtime that cannot copy a session	yes
 apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	has a first-screen deadline that is the fast agents' time, not the slowest tool on the machine	yes
 apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	is released the moment every agent has answered, not at the deadline	yes
-apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	goes on without a slow agent at the deadline: the others are exactly what they were, and the slow one is shown as being checked	no
+apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	goes on without a slow agent at the deadline: the others are exactly what they were, and the slow one is shown as being checked	yes
 apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	does not let one slow agent delay another: a second slow agent is shown the same way, and a fast one is never held	yes
 apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	hands over a late answer once, when it lands -- and uses nothing but that agent's own answer	yes
 apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	tells nobody later about an agent that answered in time	yes
-apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	reads a hung agent as not answered -- not signed out, not missing -- and a failed one is reported without losing the rest	no
+apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	reads a hung agent as not answered -- not signed out, not missing -- and a failed one is reported without losing the rest	yes
 apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	leaves an agent that has no answer to give out of the sweep, as the sweep always did	yes
-apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	learns whether a slow agent is installed before showing it, and only waits for that lookup	no
-apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	is not kept as the model list: asked again once the agent has answered, because the list was built without it	no
-apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	on that agent waits for that agent own check, and uses its answer	no
-apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	on any other agent, or on none, never waits for it	no
-apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	keeps what it had when that agent check ends without an answer	no
-apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	is rebuilt when a late answer lands in the middle of building it, and is not kept as the stale list	no
-apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	is not served from a cache that was built before the late answer	no
-apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	keeps the last definite answer of that agent, so the picker does not lose its models while the new check runs	no
-apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	keeps a signed-out answer too -- but never a guess: no definite answer before, or only a placeholder, is shown as being checked	no
-apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	does not make a start wait for an agent that is shown from its last answer	no
+apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	learns whether a slow agent is installed before showing it, and only waits for that lookup	yes
+apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	is not kept as the model list: asked again once the agent has answered, because the list was built without it	yes
+apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	on that agent waits for that agent own check, and uses its answer	yes
+apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	on any other agent, or on none, never waits for it	yes
+apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	keeps what it had when that agent check ends without an answer	yes
+apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	is rebuilt when a late answer lands in the middle of building it, and is not kept as the stale list	yes
+apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	is not served from a cache that was built before the late answer	yes
+apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	keeps the last definite answer of that agent, so the picker does not lose its models while the new check runs	yes
+apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	keeps a signed-out answer too -- but never a guess: no definite answer before, or only a placeholder, is shown as being checked	yes
+apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	does not make a start wait for an agent that is shown from its last answer	yes
 apps/desktop/src/main/a-slow-antigravity-holds-nothing-up.test.ts	Promise.all	no
 apps/desktop/src/main/a-slow-antigravity-holds-nothing-up.test.ts	asks for the version and the model list at the same time, so it costs the slower one and not both	no
 apps/desktop/src/main/a-slow-antigravity-holds-nothing-up.test.ts	stops waiting for a hung `agy` at its own clock, and says it did not answer rather than that the person is signed out	no
@@ -1249,15 +1249,15 @@ apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	go in the order a 
 apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	leave out what a runtime does not have, and a last turn that said nothing	no
 apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	counts linked personal skills and ancestor project skills, ignores broken links and stops cycles	no
 apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	answers only the window, reads the conversation only when it is the teammate’s, and writes nothing	no
-apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	closes Unix foreground and background descendants before ending their shell	no
-apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	still ends a Unix shell when its process group has already gone	no
+apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	closes Unix foreground and background descendants before ending their shell	yes
+apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	still ends a Unix shell when its process group has already gone	yes
 apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	starts only when requested, in the host-resolved conversation folder, with the person’s environment	yes
-apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	refuses an unknown folder or shell before spawning	no
-apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	closing a tab ends only that shell and quitting ends every remaining shell	no
-apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	a quit during an unfinished spawn ends the late shell too	no
-apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	keeps output in frame-sized batches and flushes the last text before exit	no
-apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	pauses a flooding shell and routes input and geometry only to a live tab	no
-apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	limits concurrent opens even while their folders are still being resolved	no
+apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	refuses an unknown folder or shell before spawning	yes
+apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	closing a tab ends only that shell and quitting ends every remaining shell	yes
+apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	a quit during an unfinished spawn ends the late shell too	yes
+apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	keeps output in frame-sized batches and flushes the last text before exit	yes
+apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	pauses a flooding shell and routes input and geometry only to a live tab	yes
+apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	limits concurrent opens even while their folders are still being resolved	yes
 apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	an organization terminal restriction refuses even a direct host request	yes
 apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	an unrestricted terminal cannot bypass other organization restrictions	yes
 apps/desktop/src/main/a-terminal-belongs-to-the-person-and-ends-with-the-app.test.ts	uses the current project before a first message and a conversation’s own worktree afterwards	yes
@@ -4837,14 +4837,14 @@ apps/desktop/src/renderer/src/a-thinking-face-looks-with-its-head.test.ts	blink,
 apps/desktop/src/renderer/src/a-thinking-face-looks-with-its-head.test.ts	never thin as the head turns: a round dot is drawn round, the same size, however far it is turned	yes
 apps/desktop/src/renderer/src/a-thought-line-opens-onto-its-words.test.tsx	opens straight onto its words, without saying the headline again	yes
 apps/desktop/src/renderer/src/a-thought-line-opens-onto-its-words.test.tsx	and a thought beside other steps reads the same way (0.515)	yes
-apps/desktop/src/renderer/src/a-thread-shows-local-pictures.test.tsx	draws an image under each runtime Read row while keeping its name	no
-apps/desktop/src/renderer/src/a-thread-shows-local-pictures.test.tsx	leaves a refused read row exactly as it was	no
-apps/desktop/src/renderer/src/a-thread-shows-local-pictures.test.tsx	draws a thumbnail below a changed image file, including a disk observation	no
-apps/desktop/src/renderer/src/a-thread-shows-local-pictures.test.tsx	draws a local Markdown image and uses its alt text as the caption	no
-apps/desktop/src/renderer/src/a-thread-shows-local-pictures.test.tsx	draws an image under a parsed changed-file row but never a deleted file	no
-apps/desktop/src/renderer/src/a-thread-shows-local-pictures.test.tsx	draws no outside, network, SVG or refused Markdown image	no
-apps/desktop/src/renderer/src/a-thread-shows-local-pictures.test.tsx	keeps image reads out of a folded run of plain tool names	no
-apps/desktop/src/renderer/src/a-thread-shows-local-pictures.test.tsx	bounds the picture to the column width and 320 pixels without cropping	no
+apps/desktop/src/renderer/src/a-thread-shows-local-pictures.test.tsx	draws an image under each runtime Read row while keeping its name	yes
+apps/desktop/src/renderer/src/a-thread-shows-local-pictures.test.tsx	leaves a refused read row exactly as it was	yes
+apps/desktop/src/renderer/src/a-thread-shows-local-pictures.test.tsx	draws a thumbnail below a changed image file, including a disk observation	yes
+apps/desktop/src/renderer/src/a-thread-shows-local-pictures.test.tsx	draws a local Markdown image and uses its alt text as the caption	yes
+apps/desktop/src/renderer/src/a-thread-shows-local-pictures.test.tsx	draws an image under a parsed changed-file row but never a deleted file	yes
+apps/desktop/src/renderer/src/a-thread-shows-local-pictures.test.tsx	draws no outside, network, SVG or refused Markdown image	yes
+apps/desktop/src/renderer/src/a-thread-shows-local-pictures.test.tsx	keeps image reads out of a folded run of plain tool names	yes
+apps/desktop/src/renderer/src/a-thread-shows-local-pictures.test.tsx	bounds the picture to the column width and 320 pixels without cropping	yes
 apps/desktop/src/renderer/src/a-tidy-answered-leaves-no-banner.test.tsx	points at what is waiting, and says so of itself	yes
 apps/desktop/src/renderer/src/a-tidy-answered-leaves-no-banner.test.tsx	is shown while something is still waiting	yes
 apps/desktop/src/renderer/src/a-tidy-answered-leaves-no-banner.test.tsx	is gone once nothing is -- but a notice about what already happened stays until dismissed	yes
@@ -5461,7 +5461,7 @@ apps/desktop/src/renderer/src/install-buttons-say-why.test.tsx	does not disable 
 apps/desktop/src/renderer/src/install-buttons-say-why.test.tsx	does not tell the person the buttons cannot run	no
 apps/desktop/src/renderer/src/install-buttons-say-why.test.tsx	says where the install came from, since the buttons working is the surprise	no
 apps/desktop/src/renderer/src/install-buttons-say-why.test.tsx	says the part that is still true: their own terminal is unchanged	no
-apps/desktop/src/renderer/src/install-buttons-say-why.test.tsx	says none of it on a machine that has its own Node	no
+apps/desktop/src/renderer/src/install-buttons-say-why.test.tsx	says none of it on a machine that has its own Node	yes
 apps/desktop/src/renderer/src/install-buttons-say-why.test.tsx	keeps the Node.js explanation until the person has pressed something	no
 apps/desktop/src/renderer/src/install-buttons-say-why.test.tsx	still says it once anything is connected, which is when a terminal comes up	no
 apps/desktop/src/renderer/src/install-buttons-say-why.test.tsx	stops explaining the missing Node once the install has finished	no
