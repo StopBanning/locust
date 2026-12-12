@@ -360,11 +360,7 @@ pub(super) fn tool_row_label(
         let mut chars = did.chars();
         chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
     });
-    // A picture read keeps its filename even if the host refuses the thumbnail (ActivityCard.tsx:1018).
-    let image_read = !d.helper
-        && locust_core::activity_entries::file_tool_word(name) == "Read"
-        && locust_core::image_files::is_image_path(title);
-    let title = if image_read { title } else { known.as_deref().unwrap_or(title) };
+    let title = known.as_deref().unwrap_or(title);
     let mut label = if d.helper {
         let mut row = format!(
             "{title} · {}subagent",
