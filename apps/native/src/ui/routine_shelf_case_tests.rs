@@ -26,12 +26,15 @@ fn has(rt: &Runtime<State>, key: &str) -> bool {
 fn text_present(rt: &Runtime<State>, text: &str) -> bool {
     rt.elements().iter().any(|e| !e.exiting && e.text.as_ref().is_some_and(|e| e.contains(text)))
 }
+fn settle(rt: &mut Runtime<State>) {
+    for _ in 0..40 { rt.frame(0.05); }
+}
 fn click(rt: &mut Runtime<State>, key: &str) {
-    let [x, y, w, h] = elem(rt, key).visible;
-    assert!(w > 0.0 && h > 0.0, "{key} is clipped");
-    rt.pointer_down(x + w / 2.0, y + h / 2.0);
-    rt.pointer_up(x + w / 2.0, y + h / 2.0);
-    rt.frame(0.0);
+    settle(rt);
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key} on screen"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
 }
 fn template_buttons(rt: &Runtime<State>) -> Vec<ElementInfo> {
     rt.elements().into_iter().filter(|e| !e.exiting && e.key.as_ref().is_some_and(|k| k.starts_with("routine-use-template-"))).collect()
@@ -56,7 +59,8 @@ fn empty_shelf_has_catalog_buttons_and_the_named_questions() {
     }
     assert!(text_present(&rt, "Start from a template, or press New routine to write your own."));
     assert!(!has(&rt, "routines-nothing-yet"));
-    assert!(rt.help_regions().iter().any(|(_, words)| words == "It asks: The message · Tone · What it should say"));
+    assert_eq!(elem(&rt, "routine-use-template-draft-a-reply").help.as_deref(),
+        Some("It asks: The message · Tone · What it should say"));
 }
 
 // apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx:41–44
@@ -193,7 +197,10 @@ fn save_dialog_opens_only_after_path_choice_and_writes_the_converted_file() {
     assert!(rt.file_dialog().is_none(), "host picker must not open before handling paths");
     assert!(has(&rt, "routine-export-paths"));
     click(&mut rt, "routine-export-as-inputs");
-    let (_, opts) = rt.file_dialog().expect("Save picker requested after conversion");
+    let (_, opts) = rt.file_dialog().unwrap_or_else(|| panic!(
+        "Save picker requested after conversion; path choice open = {}, notice = {:?}",
+        rt.state.routines.export_dialog.is_some(), rt.state.routines.error,
+    ));
     assert_eq!(opts.file_name.as_deref(), Some("Notes.routine.md"));
     let path = p.root.join("Notes.routine.md");
     rt.resolve_file_dialog(Some(path.clone())).unwrap();
@@ -239,7 +246,10 @@ fn actual_import_preview_marks_connected_names_and_saves_the_held_definition_onc
     assert_eq!(routines::list(&p.store).unwrap()["routines"], json!([]));
     std::fs::write(path, "not the previewed definition").unwrap();
     click(&mut rt, "routine-import-owner-codec");
+    assert_eq!(rt.state.routines.import_preview.as_ref().unwrap().teammate_id, "codec");
     click(&mut rt, "routine-import-confirm");
+    assert!(rt.state.routines.import_preview.is_none(), "confirmation refusal: {:?}",
+        rt.state.routines.import_preview.as_ref().map(|imp| &imp.error));
     let list = routines::list(&p.store).unwrap();
     let actual = &list["routines"][0];
     assert_eq!(actual["steps"], wire["steps"]);
