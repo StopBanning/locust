@@ -188,11 +188,7 @@ pub(super) fn load_composer_store(s: &mut State) {
     if let Ok(store) = store::Store::local() {
         queue_io::begin(s, store.clone());
         s.org = org::load_org(&store);
-        let prefs = crate::workspace_settings::load_appearance(&store);
-        s.appearance = prefs.theme.to_appearance();
-        s.settings_panel.theme = prefs.theme;
-        s.settings_panel.look = prefs.look;
-        s.settings_panel.glass_ground = prefs.glass_ground;
+        load_startup_appearance(s, &store, std::env::consts::OS);
         s.settings_panel.keep_running = locust_core::keep_awake::read_keep_running(
             &store.root().join(locust_core::keep_awake::BACKGROUND_FILE),
         );
@@ -205,6 +201,15 @@ pub(super) fn load_composer_store(s: &mut State) {
         s.limits_job.request(store.clone(), |store| locust_core::limits::limited_runtimes(&store));
         s.data = Some(store);
     }
+}
+
+// The app and its first-frame tests enter through the same persisted preference path.
+fn load_startup_appearance(s: &mut State, store: &store::Store, platform: &str) {
+    let prefs = crate::workspace_settings::load_appearance_for_platform(store, platform);
+    s.appearance = prefs.theme.to_appearance();
+    s.settings_panel.theme = prefs.theme;
+    s.settings_panel.look = prefs.look;
+    s.settings_panel.glass_ground = prefs.glass_ground;
 }
 
 pub(super) fn persist_queue(s: &mut State) -> bool {
@@ -1248,3 +1253,7 @@ mod page_draft_tests {
 #[cfg(test)]
 #[path = "home_composer_placeholder_tests.rs"]
 mod home_composer_placeholder_tests;
+
+#[cfg(test)]
+#[path = "first_theme_tests.rs"]
+mod first_theme_tests;
