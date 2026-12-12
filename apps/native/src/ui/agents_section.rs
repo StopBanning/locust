@@ -78,17 +78,15 @@ pub(super) fn request(s: &mut State) {
     });
     let Some(service) = discovery() else { return };
     if !s.settings_panel.agents_job.is_pending() {
-        // A sweep that could not run leaves the list as it was (the service's generic DISCOVERY_FAILED).
-        let held = s.settings_panel.agents.clone().unwrap_or_default();
         let first_start = opencode_first_start();
-        s.settings_panel.agents_job.request((service, held, first_start), |(service, held, first_start)| {
+        s.settings_panel.agents_job.request((service, first_start), |(service, first_start)| {
             // Whether npm can run is asked with the agents, off the window's thread, and remembered (npm_check).
             #[cfg(not(test))]
             locust_core::npm_check::this_machine().present();
-            let answer = service.get().unwrap_or(held);
+            let answer = service.get();
             // OpenCode's first-start set-up, as the window finds it ready, not when a turn starts (index.ts:4771).
-            if let Some(first_start) = &first_start {
-                locust_core::opencode_first_start::after_discovery(&answer, first_start);
+            if let (Ok(found), Some(first_start)) = (&answer, &first_start) {
+                locust_core::opencode_first_start::after_discovery(found, first_start);
             }
             answer
         });
@@ -209,11 +207,17 @@ pub(super) fn poll(s: &mut State) -> bool {
         request(s);
     }
     let mut changed = match s.settings_panel.agents_job.take() {
-        Some(found) => {
+        Some(Ok(found)) => {
+            s.settings_panel.agents_discovery_error = false;
             // A re-check does not make the list go backwards (App.tsx: `keepWhatWasKnown(held, response.runtimes)`).
             let kept = keep_known(s.settings_panel.agents.as_deref().unwrap_or(&[]), found);
             s.settings_panel.agents = Some(kept);
             after_a_sweep(s);
+            true
+        }
+        Some(Err(_)) => {
+            // Keep prior readings and never pass internal error details to the box (Composer.tsx:1181–1182).
+            s.settings_panel.agents_discovery_error = true;
             true
         }
         None => false,
