@@ -383,7 +383,7 @@ fn a_cmd_shim_gets_one_verbatim_line_from_the_shared_launcher() {
     let shim = Path::new(r"C:\a b\claude.cmd");
     let (host, line) = cmd_launch(shim, &REMOTE_CONTROL_ARGS, system).unwrap().unwrap();
     assert_eq!(host, system.join("System32").join("cmd.exe"), "uses the system command host");
-    assert_eq!(line, r#"/d /s /c "C:\a^ b\claude.cmd ^"remote-control^" ^"--spawn^" ^"worktree^" ^"--name^" ^"Locust^""#,
+    assert_eq!(line, r#"/d /s /c "C:\a^ b\claude.cmd ^"remote-control^" ^"--spawn^" ^"worktree^" ^"--name^" ^"Locust^"""#,
         "one already-quoted remote-control argument");
     assert!(!REMOTE_CONTROL_ARGS.contains(&"-p"));
     assert!(cmd_launch(shim, &["line\nbreak"], system).is_err(), "the shared launcher still refuses unrepresentable arguments");
