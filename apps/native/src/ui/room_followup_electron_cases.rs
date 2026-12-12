@@ -293,6 +293,8 @@ fn three_unasked_faces_are_dimmed_not_failed_in_the_post_heads() {
 fn room_composer_starts_addressed_to_everyone_without_a_recipient_chip() {
     let rt = targeted();
     assert_eq!(job107_item(&rt, "room-composer").label.as_deref(), Some("Post to pair"));
-    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Post to pair…")));
+    let tree = rt.accessibility_tree();
+    let composer = &tree.nodes.iter().find(|(_, n)| n.author_id() == Some("room-composer")).unwrap().1;
+    assert_eq!(composer.placeholder(), Some("Post to pair…"));
     assert!(!exists(&rt, "room-ask-to"));
 }
