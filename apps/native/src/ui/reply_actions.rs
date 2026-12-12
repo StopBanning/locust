@@ -1366,6 +1366,8 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                 }
                 crate::step_pictures::reply_picture_card(frame.image, frame.src, frame.alt, &picture_palette).unwrap_or(shown)
             })
+            // ThreadImage/AttachedImage mount nothing when the preview host returns no image.
+            .omit_unavailable_images()
             .images(move |src| {
                 if let Some(picture) = pictures.get(src) {
                     return Some(picture.clone());
