@@ -1899,7 +1899,7 @@ fn view_post(
                 .key(format!("room-post-answers-columns-{}", post.post_id))
                 .w_full()
                 .gap(10.0)
-                .scroll_x()
+                .items_start().scroll_x()
         } else {
             // Electron retains its is-list variant past six drawn replies. Both
             // are stacked by default now (shell.css:4309–4327).
@@ -1913,7 +1913,7 @@ fn view_post(
         for ans in &answers {
             let mut card = view_answer_card(s, post, ans, completed_count, is_columns, p, l);
             if is_columns {
-                card = card.min_w(SIDE_BY_SIDE_COL_MIN_W).grow(1.0);
+                card = card.min_w(SIDE_BY_SIDE_COL_MIN_W).grow(1.0).flex_basis(SIDE_BY_SIDE_COL_MIN_W).shrink_weight(0.0);
             }
             cards_container = cards_container.child(card);
         }
