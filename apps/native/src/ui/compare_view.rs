@@ -4664,6 +4664,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    // Electron combining-a-tunes-two-edits.test.tsx:77–84 and main/index.ts's Tune Combine receipt handler.
+    #[test]
+    fn the_live_compare_poll_offers_valid_combined_text_without_saving_it() {
+        use serde_json::json;
+        let (root, mut s) = job97_kept_fixture();
+        let store = s.data.clone().unwrap();
+        let ledger = store.ledger_dir().unwrap();
+        std::fs::create_dir_all(&ledger).unwrap();
+        let mission_id = "m_tune_combine_parity";
+        let words = "Check tests first and cite edge cases.";
+        let note = "Both edits kept.";
+        let answer = format!("<think>ignore this</think>\n```json\n{}\n```", json!({"instructions":words,"note":note}));
+        let rows = [
+            json!({"schemaVersion":27,"recordType":"mission.created","metadata":{"missionId":mission_id,"runtime":"claude","model":"sonnet","prompt":"Combine","createdAt":"2026-10-21T12:00:00Z"}}),
+            json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":1,"occurredAt":"2026-10-21T12:00:01Z","type":"message.delta","payload":{"itemId":"both","text":answer,"operation":"replace","final":true}}}),
+            json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":2,"occurredAt":"2026-10-21T12:00:02Z","type":"run.completed","payload":{}}}),
+        ];
+        std::fs::write(ledger.join(format!("{mission_id}.jsonl")), rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+        s.compare.loaded = true;
+        s.compare.active_id = None;
+        s.compare.tune_combine_compare_id = Some(s.compare.compares[0].compare_id.clone());
+        s.compare.tune_combine_mission_id = Some(mission_id.into());
+        assert!(poll(&mut s));
+        assert_eq!(s.compare.tune_combine_error, None);
+        assert_eq!(s.compare.tune_combine_instructions.as_deref(), Some(words), "the real Compare poll offers the parsed receipt");
+        assert_eq!(s.compare.tune_combine_note.as_deref(), Some(note));
+        assert_eq!(crate::tune_teammate::read_teammate_saved(&store, "tm_1").unwrap().1, "Be concise.");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     // case: shell.css:25062–25064,25069–25070. Buttons remain a pair and their
     // labelled cost text wraps as needed without overflowing the strip.
     #[test]
