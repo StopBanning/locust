@@ -337,6 +337,11 @@ fn only_explicit_teammate_trials_may_compare_the_same_model() {
     assert_eq!(compare_launch_refusal(Some("tm_wren"), &[plain.clone(), checked.clone()]), None);
     assert_eq!(compare_launch_refusal(Some("tm_wren"), &[checked, plain]), None);
     assert_eq!(compare_launch_refusal(Some("tm_wren"), &[saved.clone(), saved.clone(), saved]), None);
+    // Separate account homes carry their own route identity (an-added-account-has-only-its-own-home.test.ts:146–157).
+    let work = CompareRoute { account: Some("account_work".into()), ..CompareRoute::new("codex", "same") };
+    let personal = CompareRoute { account: Some("account_personal".into()), ..work.clone() };
+    assert_eq!(compare_launch_refusal(None, &[work.clone(), personal]), None);
+    assert!(compare_launch_refusal(None, &[work.clone(), work]).unwrap().contains("different models"));
 }
 
 #[test]

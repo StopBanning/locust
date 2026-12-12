@@ -627,7 +627,7 @@ pub fn compare_launch_refusal(teammate_id: Option<&str>, routes: &[CompareRoute]
     }
     let mut seen = HashSet::new();
     for route in routes {
-        if route.instructions.is_none() && !seen.insert((&route.runtime, &route.model)) {
+        if route.instructions.is_none() && !seen.insert((&route.runtime, &route.model, &route.account)) {
             return Some("Pick different models, or give each column its own teammate instructions. Nothing was started.".into());
         }
     }
