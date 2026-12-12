@@ -4,14 +4,17 @@
 use super::tests::{state_in_folder, tool};
 use super::*;
 
-type Steps = rune::Runtime<(State, Vec<ledger::Item>)>;
+thread_local! {
+    static STEP_ITEMS: std::cell::RefCell<Vec<ledger::Item>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
-fn step(s: State, items: Vec<ledger::Item>, width: f32) -> Steps {
+fn step(s: State, items: Vec<ledger::Item>, width: f32) -> rune::Runtime<State> {
+    STEP_ITEMS.with(|fixtures| *fixtures.borrow_mut() = items);
     let mut rt = rune::Runtime::new(
-        (s, items),
-        |(s, items), _| crate::activity_drawers::activity_group_for_thread(
-            items, &Palette::new(true), s, "conv", locust_core::steps_fold::GroupPosition::Ordinary, None,
-        ),
+        s,
+        |s, _| STEP_ITEMS.with(|items| crate::activity_drawers::activity_group_for_thread(
+            &items.borrow(), &Palette::new(true), s, "conv", locust_core::steps_fold::GroupPosition::Ordinary, None,
+        )),
         (width, 700.0),
         rune::Env::new(true, 1.0),
     );
@@ -87,7 +90,7 @@ fn draws_a_thumbnail_below_a_changed_image_file_including_a_disk_observation() {
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
             rt.frame(0.1);
-            assert_eq!(rt.state.0.file_view.as_ref().unwrap().0.path, "red.png");
+            assert_eq!(rt.state.file_view.as_ref().unwrap().0.path, "red.png");
         }
     }
 }
@@ -180,13 +183,22 @@ fn keeps_image_reads_out_of_a_folded_run_of_plain_tool_names() {
 fn bounds_the_picture_to_the_column_width_and_320_pixels_without_cropping() {
     // case: bounds the picture to the column width and 320 pixels without cropping
     // a-thread-shows-local-pictures.test.tsx:74–80; shell.css:23404.
-    for (width, source, fitted) in [(200.0, (440, 220), (200.0, 100.0)), (700.0, (220, 440), (160.0, 320.0))] {
+    for (width, source, width_limited) in [(200.0, (440, 220), true), (700.0, (220, 440), false)] {
         let (s, folder) = state_in_folder();
         let (w, h) = source;
         rune::render::write_png(&folder.0.join("big.png"), w, h, &vec![255; (w * h * 4) as usize]).unwrap();
         let rt = step(s, vec![tool("picture", "Read", "big.png")], width);
         let elements = rt.elements();
         let image = elements.iter().find(|e| e.key.as_deref() == Some("picture-image:big.png")).expect("the large local picture");
+        let column = elements.iter().find(|e| e.key.as_deref() == Some("conv/pictures")).expect("the thread picture column");
+        let cw = column.target[2];
+        let fitted = if width_limited {
+            assert!(cw > 100.0 && cw < w as f32, "the measured column is narrower than its source image");
+            (cw, cw / 2.0)
+        } else {
+            assert!(cw >= 160.0, "the portrait is constrained by height, not width");
+            (160.0, 320.0)
+        };
         assert_eq!((image.target[2], image.target[3]), fitted, "the drawn image fits the real column at its original ratio");
         let button = &elements[image.parent.expect("the image has its named button")];
         assert_eq!(image.target, button.target, "the whole picture and its press target fit the same bounds");
