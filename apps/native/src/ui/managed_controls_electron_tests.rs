@@ -137,7 +137,7 @@ fn managed_mode_ceiling_limits_menu_slash_cycle_and_general_switch() {
     }
     rt.update(|s, _| {
         s.draft.replace_text("/plan".to_owned());
-        assert!(crate::slash_choices_now(s).iter().any(|c| matches!(c.action, composer::SlashAction::Mode("plan"))));
+        assert!(crate::slash_choices_now(s).iter().any(|c| matches!(c.action, composer::SlashAction::Mode("plan"))), "the permitted Plan slash choice is available");
         s.draft.replace_text("/auto".to_owned());
         assert!(!crate::slash_choices_now(s).iter().any(|c| matches!(c.action, composer::SlashAction::Mode("auto"))), "slash menu omits Auto above the ceiling");
         crate::cycle_mode(s);
