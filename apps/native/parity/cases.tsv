@@ -975,11 +975,11 @@ apps/desktop/src/main/a-reply-waits-for-a-plan-that-is-out.test.ts	is not out on
 apps/desktop/src/main/a-reply-waits-for-a-plan-that-is-out.test.ts	is not out once a later run on that plan finished	yes
 apps/desktop/src/main/a-reply-waits-for-a-plan-that-is-out.test.ts	reads only the plan asked about, and says plainly when the agent named no reset	yes
 apps/desktop/src/main/a-reply-waits-for-a-plan-that-is-out.test.ts	answers nothing for a plan with no record at all	yes
-apps/desktop/src/main/a-report-can-reach-support-by-email-or-file.test.ts	is a real address on the project domain, not a placeholder	no
-apps/desktop/src/main/a-report-can-reach-support-by-email-or-file.test.ts	carries the subject, the words, the version and the system, and the conversation when it fits	no
-apps/desktop/src/main/a-report-can-reach-support-by-email-or-file.test.ts	keeps the END of a long conversation while it fits, and when none fits says the file carries it	no
-apps/desktop/src/main/a-report-can-reach-support-by-email-or-file.test.ts	subjects a long description by its first words, and a blank one as a problem	no
-apps/desktop/src/main/a-report-can-reach-support-by-email-or-file.test.ts	is whole: the words, the facts, the conversation uncut, and the log line	no
+apps/desktop/src/main/a-report-can-reach-support-by-email-or-file.test.ts	is a real address on the project domain, not a placeholder	yes
+apps/desktop/src/main/a-report-can-reach-support-by-email-or-file.test.ts	carries the subject, the words, the version and the system, and the conversation when it fits	yes
+apps/desktop/src/main/a-report-can-reach-support-by-email-or-file.test.ts	keeps the END of a long conversation while it fits, and when none fits says the file carries it	yes
+apps/desktop/src/main/a-report-can-reach-support-by-email-or-file.test.ts	subjects a long description by its first words, and a blank one as a problem	yes
+apps/desktop/src/main/a-report-can-reach-support-by-email-or-file.test.ts	is whole: the words, the facts, the conversation uncut, and the log line	yes
 apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	is the whole brief on the first turn, and says which paragraphs it stands on	yes
 apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	is only what the session was not given on a later turn, after one line that says the rest holds	yes
 apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	sends again the paragraph that changed, and only that one	yes
@@ -1009,13 +1009,13 @@ apps/desktop/src/main/a-room-post-asks-who-was-named.test.ts	is refused, never w
 apps/desktop/src/main/a-room-post-asks-who-was-named.test.ts	keeps who it was put to -- members only -- and reads it back	yes
 apps/desktop/src/main/a-room-post-asks-who-was-named.test.ts	reads a malformed list as everyone, and keeps the post	yes
 apps/desktop/src/main/a-room-post-asks-who-was-named.test.ts	says who it was put to, from the reader’s side	no
-apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts	keeps the room and its other tasks through the next write	no
-apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts	cannot be handed straight back to the teammate who handed it over	no
+apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts	keeps the room and its other tasks through the next write	yes
+apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts	cannot be handed straight back to the teammate who handed it over	yes
 apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts	can still go on to a third member, and the bounce rule follows the latest hand	yes
-apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts	is free again once someone claims it or a person reassigns it	no
+apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts	is free again once someone claims it or a person reassigns it	yes
 apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts	is not handed to yourself: that is a claim	yes
-apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts	is remembered across a restart: who handed it is on disk	no
-apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts	tells every member never to hand a task back to whoever handed it over	no
+apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts	is remembered across a restart: who handed it is on disk	yes
+apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts	tells every member never to hand a task back to whoever handed it over	yes
 apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	keeps all four kinds and refuses bad keys, duplicates, extra fields, defaults and choices	yes
 apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	round-trips declarations in the real store and refuses undeclared create/update markers	yes
 apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	uses defaults, refuses missing required values and substitutes text only once	yes
@@ -2200,12 +2200,12 @@ apps/desktop/src/main/groups-hold-conversations.test.ts	refuses a group that doe
 apps/desktop/src/main/groups-hold-conversations.test.ts	is kept with the membership	yes
 apps/desktop/src/main/groups-hold-conversations.test.ts	is updated when a conversation moves to another group	yes
 apps/desktop/src/main/groups-hold-conversations.test.ts	reads an older file that recorded no moment	yes
-apps/desktop/src/main/groups-remember-leaving.test.ts	records the group as it was, and when	no
-apps/desktop/src/main/groups-remember-leaving.test.ts	keeps the name and words the group HAD, after it is renamed, edited or removed	no
-apps/desktop/src/main/groups-remember-leaving.test.ts	treats a move between groups as a leave and a join at the same moment	no
-apps/desktop/src/main/groups-remember-leaving.test.ts	records a leave for every conversation in a group that is removed	no
-apps/desktop/src/main/groups-remember-leaving.test.ts	keeps only the newest few leaves per conversation	no
-apps/desktop/src/main/groups-remember-leaving.test.ts	reads a file from before leaves were kept as having none	no
+apps/desktop/src/main/groups-remember-leaving.test.ts	records the group as it was, and when	yes
+apps/desktop/src/main/groups-remember-leaving.test.ts	keeps the name and words the group HAD, after it is renamed, edited or removed	yes
+apps/desktop/src/main/groups-remember-leaving.test.ts	treats a move between groups as a leave and a join at the same moment	yes
+apps/desktop/src/main/groups-remember-leaving.test.ts	records a leave for every conversation in a group that is removed	yes
+apps/desktop/src/main/groups-remember-leaving.test.ts	keeps only the newest few leaves per conversation	yes
+apps/desktop/src/main/groups-remember-leaving.test.ts	reads a file from before leaves were kept as having none	yes
 apps/desktop/src/main/handoff.test.ts	carries the person’s next instruction LAST, as the latest word	yes
 apps/desktop/src/main/handoff.test.ts	is unchanged when there is no next instruction -- the live handoff’s own case	no
 apps/desktop/src/main/handoff.test.ts	never drops the next instruction to make room: it refuses instead	yes
@@ -2648,14 +2648,14 @@ apps/desktop/src/main/relay.test.ts	falls back to the default budget when none w
 apps/desktop/src/main/relay.test.ts	handles a budget of one, where the first reply is also the last	yes
 apps/desktop/src/main/relay.test.ts	is in the brief a relayed run is actually started with	yes
 apps/desktop/src/main/relay.test.ts	is briefed as read by the person, and the hop after it is not	yes
-apps/desktop/src/main/report-problem.test.ts	opens the one destination, as a new report	no
-apps/desktop/src/main/report-problem.test.ts	carries the words, which Locust and which Windows, and the conversation	no
-apps/desktop/src/main/report-problem.test.ts	carries nothing from the machine beyond that, and says how to add the log by hand	no
-apps/desktop/src/main/report-problem.test.ts	without a conversation, says nothing about one	no
-apps/desktop/src/main/report-problem.test.ts	keeps a long conversation's END, and the whole address under the limit	no
-apps/desktop/src/main/report-problem.test.ts	names Windows 11 by its build, since both say 10.0	no
-apps/desktop/src/main/report-problem.test.ts	hands over the words, never a URL	no
-apps/desktop/src/main/report-problem.test.ts	is macOS on a Mac, and Windows as before	no
+apps/desktop/src/main/report-problem.test.ts	opens the one destination, as a new report	yes
+apps/desktop/src/main/report-problem.test.ts	carries the words, which Locust and which Windows, and the conversation	yes
+apps/desktop/src/main/report-problem.test.ts	carries nothing from the machine beyond that, and says how to add the log by hand	yes
+apps/desktop/src/main/report-problem.test.ts	without a conversation, says nothing about one	yes
+apps/desktop/src/main/report-problem.test.ts	keeps a long conversation's END, and the whole address under the limit	yes
+apps/desktop/src/main/report-problem.test.ts	names Windows 11 by its build, since both say 10.0	yes
+apps/desktop/src/main/report-problem.test.ts	hands over the words, never a URL	yes
+apps/desktop/src/main/report-problem.test.ts	is macOS on a Mac, and Windows as before	yes
 apps/desktop/src/main/restored-folders-can-be-found-on-another-computer.test.ts	keeps Windows and Mac paths and their names on either computer	yes
 apps/desktop/src/main/restored-folders-can-be-found-on-another-computer.test.ts	offers a Windows folder on a Mac and a Mac folder on Windows without changing it first	yes
 apps/desktop/src/main/restored-folders-can-be-found-on-another-computer.test.ts	keeps the old conversation id after a chosen move and remembers the move after reopening	yes
@@ -2697,12 +2697,12 @@ apps/desktop/src/main/room-answers-side-by-side.test.ts	are one row that scrolls
 apps/desktop/src/main/room-answers-side-by-side.test.ts	keep a reading width each	no
 apps/desktop/src/main/room-answers-side-by-side.test.ts	give an answer’s buttons a line of their own, together -- the first packaged drive found them broken in two around the route	no
 apps/desktop/src/main/room-answers-side-by-side.test.ts	build on the one-under-another column, which is flex	no
-apps/desktop/src/main/room-queue-drains.test.ts	starts the people who were waiting, in room order	no
+apps/desktop/src/main/room-queue-drains.test.ts	starts the people who were waiting, in room order	yes
 apps/desktop/src/main/room-queue-drains.test.ts	stops asking the moment the pool is full again	yes
-apps/desktop/src/main/room-queue-drains.test.ts	passes over someone waiting cannot help, records why on the post, and keeps going	no
-apps/desktop/src/main/room-queue-drains.test.ts	skips a member who is mid-run, still asks the ones behind them, and records nothing for them	no
+apps/desktop/src/main/room-queue-drains.test.ts	passes over someone waiting cannot help, records why on the post, and keeps going	yes
+apps/desktop/src/main/room-queue-drains.test.ts	skips a member who is mid-run, still asks the ones behind them, and records nothing for them	yes
 apps/desktop/src/main/room-queue-drains.test.ts	does nothing at all when nobody is waiting	yes
-apps/desktop/src/main/room-queue-drains.test.ts	leaves the run alive when the post cannot be updated	no
+apps/desktop/src/main/room-queue-drains.test.ts	leaves the run alive when the post cannot be updated	yes
 apps/desktop/src/main/room-queue-drains.test.ts	survives a host that throws instead of answering	no
 apps/desktop/src/main/room-queue-drains.test.ts	still reads the finished memberu2019s own task block	yes
 apps/desktop/src/main/room-store.test.ts	is a named set of teammates, kept on disk, with no posts to begin with	yes
@@ -2891,25 +2891,25 @@ apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts	keeps its tally whol
 apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	is kept in the person’s words, trimmed, at most 600 characters, and cleared by an empty one	yes
 apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	is read into a look’s prompt, and only when there is one	yes
 apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	cross midnight, and are none when from and to are the same hour	yes
-apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	keep its own timer from looking, while Look now still looks, and nothing goes to Windows then	no
-apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	holds a due look while their own turn runs, and looks once it has ended	no
+apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	keep its own timer from looking, while Look now still looks, and nothing goes to Windows then	yes
+apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	holds a due look while their own turn runs, and looks once it has ended	yes
 apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	looks anyway after half an hour, so a long run never silences it	yes
-apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	does not wait when told not to	no
+apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	does not wait when told not to	yes
 apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	is told when it turns, and only then	yes
 apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	runs only when chosen, only when the folder moved, and never while a turn works there	yes
 apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	is one card in the brief when it turns on the brief’s own look	yes
 apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	drops a result from a check a turn began beside, and runs it again when the folder is quiet	yes
 apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	stops a look already under way, and its cards stay in Locust’s words	yes
-apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	keeps nothing from a look turned off while it waited on the folder’s check	no
-apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	keeps nothing from a timer look whose quiet hours began while it waited, and tells Windows nothing	no
+apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	keeps nothing from a look turned off while it waited on the folder’s check	yes
+apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	keeps nothing from a timer look whose quiet hours began while it waited, and tells Windows nothing	yes
 apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	stops a look’s turn that was starting as Scout was turned off	yes
-apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	counts the looks and how many asked its model, and starts again the next day	no
+apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	counts the looks and how many asked its model, and starts again the next day	yes
 apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	counts a look’s model turn on the day the look began, when its turn starts after midnight (0.824)	yes
-apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts	are read as plain lines, list marks and blank lines dropped, the newest kept	no
-apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts	never go out inside a draft: the draft stops where the note starts	no
-apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts	are read into a look, which may add one, dated, said once	no
-apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts	are what the person keeps: changed or cleared in Settings, and kept on disk	no
-apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts	leave a look’s prompt as it was when there are none	no
+apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts	are read as plain lines, list marks and blank lines dropped, the newest kept	yes
+apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts	never go out inside a draft: the draft stops where the note starts	yes
+apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts	are read into a look, which may add one, dated, said once	yes
+apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts	are what the person keeps: changed or cleared in Settings, and kept on disk	yes
+apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts	leave a look’s prompt as it was when there are none	yes
 apps/desktop/src/main/scout-keeps-watch.test.ts	joins the team on the route it was given, once, and looks at once	yes
 apps/desktop/src/main/scout-keeps-watch.test.ts	says why when it cannot join the team	yes
 apps/desktop/src/main/scout-keeps-watch.test.ts	makes cards in Locust’s words at once, then fills them in from its model’s answer	yes
@@ -3313,14 +3313,14 @@ apps/desktop/src/main/the-message-box-focus-meets-3-to-1.test.ts	is at least 3:1
 apps/desktop/src/main/the-message-box-is-one-row.test.ts	lays the +, the field and the buttons out on one row	yes
 apps/desktop/src/main/the-message-box-is-one-row.test.ts	keeps the buttons on the last line as the field grows	yes
 apps/desktop/src/main/the-message-box-is-one-row.test.ts	makes one line of text as tall as the send, so they share a centre	yes
-apps/desktop/src/main/the-network-is-written-down.test.ts	finds the files that do, and no others, each with as many places as listed	no
-apps/desktop/src/main/the-network-is-written-down.test.ts	names each in the document	no
-apps/desktop/src/main/the-network-is-written-down.test.ts	reference clones use the person's gh and only a fixed GitHub HTTPS fallback	no
-apps/desktop/src/main/the-network-is-written-down.test.ts	each chat app has one fixed HTTPS destination, and a stand-in only on this computer	no
-apps/desktop/src/main/the-network-is-written-down.test.ts	OpenAI voice typing has one fixed HTTPS destination	no
-apps/desktop/src/main/the-network-is-written-down.test.ts	the update feed, the Mac release list, the verdict file, the pet gallery and the report page	no
+apps/desktop/src/main/the-network-is-written-down.test.ts	finds the files that do, and no others, each with as many places as listed	yes
+apps/desktop/src/main/the-network-is-written-down.test.ts	names each in the document	yes
+apps/desktop/src/main/the-network-is-written-down.test.ts	reference clones use the person's gh and only a fixed GitHub HTTPS fallback	yes
+apps/desktop/src/main/the-network-is-written-down.test.ts	each chat app has one fixed HTTPS destination, and a stand-in only on this computer	yes
+apps/desktop/src/main/the-network-is-written-down.test.ts	OpenAI voice typing has one fixed HTTPS destination	yes
+apps/desktop/src/main/the-network-is-written-down.test.ts	the update feed, the Mac release list, the verdict file, the pet gallery and the report page	yes
 apps/desktop/src/main/the-network-is-written-down.test.ts	every host a previewed page may load from, and no other	no
-apps/desktop/src/main/the-network-is-written-down.test.ts	every package Locust installs with npm	no
+apps/desktop/src/main/the-network-is-written-down.test.ts	every package Locust installs with npm	yes
 apps/desktop/src/main/the-network-is-written-down.test.ts	Settings says the same, and links the list in the public copy	yes
 apps/desktop/src/main/the-network-is-written-down.test.ts	the window loads nothing but a previewed page's libraries, in the installed app	no
 apps/desktop/src/main/the-next-turn-is-not-refused-while-the-last-winds-down.test.ts	takes the next turn of that conversation	yes
@@ -4525,17 +4525,17 @@ apps/desktop/src/renderer/src/a-review-brief-fits-and-asks-for-a-verdict.test.ts
 apps/desktop/src/renderer/src/a-rewrite-shows-its-writer.test.tsx	names the writer of the words shown, not who first kept it	yes
 apps/desktop/src/renderer/src/a-rewrite-shows-its-writer.test.tsx	credits the rewrite to its writer	yes
 apps/desktop/src/renderer/src/a-rewrite-shows-its-writer.test.tsx	names every writer when the lines are more than one person’s	yes
-apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx	draws every answer, each with a Reply beside its Open	no
-apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx	says who the post was put to, beside its time, and only on that post	no
-apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx	does not report the others as not asked on the post put to Wren -- but still does on a post to everyone	no
-apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx	keeps the members it was not put to in the head’s strip, dim and not failed	no
-apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx	asks everyone until someone is named	no
-apps/desktop/src/renderer/src/a-room-post-can-ask-one-teammate.test.ts	is found at the caret, at the start or after a space	no
-apps/desktop/src/renderer/src/a-room-post-can-ask-one-teammate.test.ts	is not an address, a finished word, or a word the caret is not in	no
-apps/desktop/src/renderer/src/a-room-post-can-ask-one-teammate.test.ts	is every member not already asked whose name starts with what was typed, in the room’s order	no
-apps/desktop/src/renderer/src/a-room-post-can-ask-one-teammate.test.ts	takes the @-word out, leaving one space and none at the start	no
-apps/desktop/src/renderer/src/a-room-post-can-ask-one-teammate.test.ts	happens by itself when a whole name is typed and then a space	no
-apps/desktop/src/renderer/src/a-room-post-can-ask-one-teammate.test.ts	reads as a person would write it	no
+apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx	draws every answer, each with a Reply beside its Open	yes
+apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx	says who the post was put to, beside its time, and only on that post	yes
+apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx	does not report the others as not asked on the post put to Wren -- but still does on a post to everyone	yes
+apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx	keeps the members it was not put to in the head’s strip, dim and not failed	yes
+apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx	asks everyone until someone is named	yes
+apps/desktop/src/renderer/src/a-room-post-can-ask-one-teammate.test.ts	is found at the caret, at the start or after a space	yes
+apps/desktop/src/renderer/src/a-room-post-can-ask-one-teammate.test.ts	is not an address, a finished word, or a word the caret is not in	yes
+apps/desktop/src/renderer/src/a-room-post-can-ask-one-teammate.test.ts	is every member not already asked whose name starts with what was typed, in the room’s order	yes
+apps/desktop/src/renderer/src/a-room-post-can-ask-one-teammate.test.ts	takes the @-word out, leaving one space and none at the start	yes
+apps/desktop/src/renderer/src/a-room-post-can-ask-one-teammate.test.ts	happens by itself when a whole name is typed and then a space	yes
+apps/desktop/src/renderer/src/a-room-post-can-ask-one-teammate.test.ts	reads as a person would write it	yes
 apps/desktop/src/renderer/src/a-room-stays-in-the-sidebar.test.ts	is one row for its answers, where its newest answer was	yes
 apps/desktop/src/renderer/src/a-room-stays-in-the-sidebar.test.ts	finds a room answer that was replied to, by any turn of the conversation	yes
 apps/desktop/src/renderer/src/a-room-stays-in-the-sidebar.test.ts	keeps a room nobody has posted to yet, placed by when it was made	yes
@@ -4614,12 +4614,12 @@ apps/desktop/src/renderer/src/a-runtime-switch-shows-where-it-happened.test.tsx	
 apps/desktop/src/renderer/src/a-runtime-switch-shows-where-it-happened.test.tsx	takes the words typed on each side of the switch, never the host’s briefing	yes
 apps/desktop/src/renderer/src/a-saved-turn-is-said-after-its-work.test.ts	is the last line of its turn, after the work and the answer	yes
 apps/desktop/src/renderer/src/a-saved-turn-is-said-after-its-work.test.ts	is still said when the turn drew no work of its own, never folded away	yes
-apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx	sits above the conversation that is waiting, with Scout’s face and the actions Home gives a draft	no
-apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx	offers Dismiss alone when the card has no draft, which is what Home does	no
-apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx	is a Needs you column of its own when no conversation is waiting, and the board is not quiet	no
-apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx	leaves the board as it was when nothing of Scout’s is waiting (control)	no
-apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx	wraps its actions inside the column and takes its colour from both themes	no
-apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx	sends a title-bar row to Home with that card in view, and the Board’s buttons are Home’s	no
+apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx	sits above the conversation that is waiting, with Scout’s face and the actions Home gives a draft	yes
+apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx	offers Dismiss alone when the card has no draft, which is what Home does	yes
+apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx	is a Needs you column of its own when no conversation is waiting, and the board is not quiet	yes
+apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx	leaves the board as it was when nothing of Scout’s is waiting (control)	yes
+apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx	wraps its actions inside the column and takes its colour from both themes	yes
+apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx	sends a title-bar row to Home with that card in view, and the Board’s buttons are Home’s	yes
 apps/desktop/src/renderer/src/a-scout-fix-says-where-it-stands.test.tsx	says each step in words, with only the presses that step has	yes
 apps/desktop/src/renderer/src/a-scout-fix-says-where-it-stands.test.tsx	drops the handoff drafted for the same check while the fix is the next step, and offers it again when the fix could not be made	yes
 apps/desktop/src/renderer/src/a-scout-fix-says-where-it-stands.test.tsx	is off until turned on, needs the folder’s check first, and once on names who prepares them and how many a day	yes
@@ -6062,13 +6062,13 @@ apps/desktop/src/renderer/src/room-exchange.test.ts	shows no time at all when th
 apps/desktop/src/renderer/src/room-exchange.test.ts	reads as a runway while the argument is still going	yes
 apps/desktop/src/renderer/src/room-exchange.test.ts	names the cause and points at the composer once the budget is spent	yes
 apps/desktop/src/renderer/src/room-exchange.test.ts	says the budget even where nothing reported a cost	yes
-apps/desktop/src/renderer/src/room-round-two.test.tsx	offers Build on and Merge on each	no
-apps/desktop/src/renderer/src/room-round-two.test.tsx	opens one under another, with the side-by-side switch off	no
-apps/desktop/src/renderer/src/room-round-two.test.tsx	offers Build on only on the finished one, and no Merge -- there is one answer to merge	no
-apps/desktop/src/renderer/src/room-round-two.test.tsx	Build on asks everyone and names whose answer	no
-apps/desktop/src/renderer/src/room-round-two.test.tsx	Merge asks the one teammate, and asks for agreement, difference and whose	no
-apps/desktop/src/renderer/src/room-round-two.test.tsx	neither sends anything	no
-apps/desktop/src/renderer/src/room-round-two.test.tsx	columns only when there is more than one answer	no
+apps/desktop/src/renderer/src/room-round-two.test.tsx	offers Build on and Merge on each	yes
+apps/desktop/src/renderer/src/room-round-two.test.tsx	opens one under another, with the side-by-side switch off	yes
+apps/desktop/src/renderer/src/room-round-two.test.tsx	offers Build on only on the finished one, and no Merge -- there is one answer to merge	yes
+apps/desktop/src/renderer/src/room-round-two.test.tsx	Build on asks everyone and names whose answer	yes
+apps/desktop/src/renderer/src/room-round-two.test.tsx	Merge asks the one teammate, and asks for agreement, difference and whose	yes
+apps/desktop/src/renderer/src/room-round-two.test.tsx	neither sends anything	yes
+apps/desktop/src/renderer/src/room-round-two.test.tsx	columns only when there is more than one answer	yes
 apps/desktop/src/renderer/src/room-too-big-to-make.test.tsx	is a state a person can actually get into	no
 apps/desktop/src/renderer/src/room-too-big-to-make.test.tsx	says what is wrong and what to do about it	no
 apps/desktop/src/renderer/src/room-too-big-to-make.test.tsx	stays quiet at and under the limit	no
@@ -6895,12 +6895,12 @@ apps/desktop/src/shared/a-command-says-what-it-does-in-plain-words.test.ts	a quo
 apps/desktop/src/shared/a-command-that-reaches-other-programs-is-named.test.ts	%s	yes
 apps/desktop/src/shared/a-command-that-reaches-other-programs-is-named.test.ts	acts on its own or only says it: %s	yes
 apps/desktop/src/shared/a-command-that-reaches-other-programs-is-named.test.ts	says it in words a person reads	yes
-apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts	is read like any other	no
-apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts	is asked once when it is shown and then written again	no
-apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts	leaves no empty box behind in the reply a person reads	no
-apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts	is the brief’s own example, which proposes nothing wherever it appears	no
-apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts	is no longer shown to the model in a fence	no
-apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts	was not acted on, so it stays in the reply for the person to read	no
+apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts	is read like any other	yes
+apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts	is asked once when it is shown and then written again	yes
+apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts	leaves no empty box behind in the reply a person reads	yes
+apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts	is the brief’s own example, which proposes nothing wherever it appears	yes
+apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts	is no longer shown to the model in a fence	yes
+apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts	was not acted on, so it stays in the reply for the person to read	yes
 apps/desktop/src/shared/a-first-run-names-no-terminal.test.ts	says Install, then Sign in, for every npm agent that needs an account	yes
 apps/desktop/src/shared/a-first-run-names-no-terminal.test.ts	shows the npm line only where the row has no working Install	no
 apps/desktop/src/shared/a-half-written-tag-is-never-shown-to-a-person.test.ts	is the pair of failures it looks like	yes
@@ -6968,14 +6968,14 @@ apps/desktop/src/shared/a-teammate-is-named-the-way-a-person-writes.test.ts	read
 apps/desktop/src/shared/a-teammate-is-named-the-way-a-person-writes.test.ts	leaves alone a message that only begins with a name, or a word like one	yes
 apps/desktop/src/shared/a-teammate-is-named-the-way-a-person-writes.test.ts	reads a pairing code however it was spaced, and nothing else as one	yes
 apps/desktop/src/shared/a-teammate-is-named-the-way-a-person-writes.test.ts	never names a teammate by a command Locust keeps for itself	yes
-apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts	reads a merge, a retirement and a rewrite, ids exactly	no
-apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts	drops what does not read cleanly: a one-id merge, a too-big merge, a repeated id, a rewrite of two	no
-apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts	takes at most a handful from one reply: a person answers each	no
-apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts	does not act on the example in its own brief, fenced or not	no
-apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts	is taken out of the reply a person reads	no
-apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts	is defanged when quoted to another teammate	no
-apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts	drops an id cited in brackets: the sentence already says it	no
-apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts	says a bare id as the memory it names, or as another memory	no
+apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts	reads a merge, a retirement and a rewrite, ids exactly	yes
+apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts	drops what does not read cleanly: a one-id merge, a too-big merge, a repeated id, a rewrite of two	yes
+apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts	takes at most a handful from one reply: a person answers each	yes
+apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts	does not act on the example in its own brief, fenced or not	yes
+apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts	is taken out of the reply a person reads	yes
+apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts	is defanged when quoted to another teammate	yes
+apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts	drops an id cited in brackets: the sentence already says it	yes
+apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts	says a bare id as the memory it names, or as another memory	yes
 apps/desktop/src/shared/a-time-of-day-is-twelve-hour.test.ts	is 12-hour, with no leading zero, and midnight and noon are 12	yes
 apps/desktop/src/shared/a-torn-tag-keeps-the-letters-before-it.test.ts	is removed, and the s letters before it are kept	no
 apps/desktop/src/shared/a-voice-call-switches-every-add-on-off.test.ts	switches off connectors, plugins, hooks, notify, and each of the person’s own servers by name	yes
@@ -7084,12 +7084,12 @@ apps/desktop/src/shared/cursorIgnore.test.ts	reads `**/name/` as the directory a
 apps/desktop/src/shared/cursorIgnore.test.ts	splits a REAL Windows path, which every fixture here used to dodge	yes
 apps/desktop/src/shared/cursorIgnore.test.ts	does not tell you to change a rule into itself	yes
 apps/desktop/src/shared/cursorIgnore.test.ts	says what to do, naming the rule and the file	yes
-apps/desktop/src/shared/decision.test.ts	reads the dashed form the briefing teaches	no
-apps/desktop/src/shared/decision.test.ts	reads a NUMBERED list, which used to produce no card at all	no
-apps/desktop/src/shared/decision.test.ts	still reads asterisks	no
-apps/desktop/src/shared/decision.test.ts	does not turn an ordinary numbered sentence into an option	no
-apps/desktop/src/shared/decision.test.ts	is named by what it says instead	no
-apps/desktop/src/shared/decision.test.ts	keeps a real name that happens to mention an option	no
+apps/desktop/src/shared/decision.test.ts	reads the dashed form the briefing teaches	yes
+apps/desktop/src/shared/decision.test.ts	reads a NUMBERED list, which used to produce no card at all	yes
+apps/desktop/src/shared/decision.test.ts	still reads asterisks	yes
+apps/desktop/src/shared/decision.test.ts	does not turn an ordinary numbered sentence into an option	yes
+apps/desktop/src/shared/decision.test.ts	is named by what it says instead	yes
+apps/desktop/src/shared/decision.test.ts	keeps a real name that happens to mention an option	yes
 apps/desktop/src/shared/file-menu.test.ts	offers the editors that are installed, and the default app only for a file it shows rather than runs	yes
 apps/desktop/src/shared/file-menu.test.ts	offers Copy only when the path is outside the conversation folder	yes
 apps/desktop/src/shared/file-menu.test.ts	names the file manager for the system	yes
@@ -7155,14 +7155,14 @@ apps/desktop/src/shared/messageFragments.test.ts	starts a new event for a new me
 apps/desktop/src/shared/messageFragments.test.ts	honours a replace, and carries the latest final	yes
 apps/desktop/src/shared/messageFragments.test.ts	passes anything that is not a fragment straight through	yes
 apps/desktop/src/shared/messageFragments.test.ts	agrees with the whole-record form, which is the point of them sharing a file	yes
-apps/desktop/src/shared/peer-share.test.ts	reads the ordinary, correctly written one	no
-apps/desktop/src/shared/peer-share.test.ts	accepts single quotes	no
-apps/desktop/src/shared/peer-share.test.ts	accepts the roster line as it is printed, role and all	no
-apps/desktop/src/shared/peer-share.test.ts	keeps a name that merely contains brackets in the middle	no
-apps/desktop/src/shared/peer-share.test.ts	still drops a block with no recipient or no body	no
-apps/desktop/src/shared/peer-share.test.ts	is read, in either attribute order	no
-apps/desktop/src/shared/peer-share.test.ts	is only that one word, so reaching for emphasis is not an interruption	no
-apps/desktop/src/shared/peer-share.test.ts	needs a recipient like any other block	no
+apps/desktop/src/shared/peer-share.test.ts	reads the ordinary, correctly written one	yes
+apps/desktop/src/shared/peer-share.test.ts	accepts single quotes	yes
+apps/desktop/src/shared/peer-share.test.ts	accepts the roster line as it is printed, role and all	yes
+apps/desktop/src/shared/peer-share.test.ts	keeps a name that merely contains brackets in the middle	yes
+apps/desktop/src/shared/peer-share.test.ts	still drops a block with no recipient or no body	yes
+apps/desktop/src/shared/peer-share.test.ts	is read, in either attribute order	yes
+apps/desktop/src/shared/peer-share.test.ts	is only that one word, so reaching for emphasis is not an interruption	yes
+apps/desktop/src/shared/peer-share.test.ts	needs a recipient like any other block	yes
 apps/desktop/src/shared/peer-share.test.ts	strips every form it can read, so nothing is shown twice	yes
 apps/desktop/src/shared/points-are-drafted.test.ts	asks for points only, in the POINT form, about the request itself	yes
 apps/desktop/src/shared/points-are-drafted.test.ts	reads the points in order, each once, bold and bullets and all, and at most five	no
