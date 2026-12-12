@@ -64,9 +64,37 @@ pub(crate) fn team_read_only(store: &Store) -> Result<std::sync::Arc<Value>, Str
 }
 
 pub fn memories(store: &Store) -> Result<Value, String> {
-    let mut file = store
+    let file = store
         .seeded_json("memories.json", json!({"schemaVersion":1,"memories":[]}))
         .map_err(|_| MEMORY_UNREADABLE)?;
+    parsed_memories(file)
+}
+
+/// Setup looks at the same memory records as a turn, but does not seed or rewrite the Native store.
+pub(crate) fn memories_read_only(store: &Store) -> Result<Value, String> {
+    fn read(path: &Path) -> Result<Option<Value>, String> {
+        use std::io::Read;
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(MEMORY_UNREADABLE.into()),
+        };
+        let mut bytes = Vec::new();
+        file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|_| MEMORY_UNREADABLE)?;
+        if bytes.len() > 2 * 1024 * 1024 { return Err(MEMORY_UNREADABLE.into()); }
+        serde_json::from_slice(&bytes).map(Some).map_err(|_| MEMORY_UNREADABLE.into())
+    }
+
+    let path = store.check(&store.root().join("memories.json")).map_err(|_| MEMORY_UNREADABLE)?;
+    let file = match read(&path)? {
+        Some(file) => file,
+        None => read(&store.electron().join("memories.json"))?
+            .unwrap_or_else(|| json!({"schemaVersion":1,"memories":[]})),
+    };
+    parsed_memories(file)
+}
+
+fn parsed_memories(mut file: Value) -> Result<Value, String> {
     if file["schemaVersion"] != 1
         || !file["memories"].is_array()
         || (file.get("forgotten").is_some() && !file["forgotten"].is_array())

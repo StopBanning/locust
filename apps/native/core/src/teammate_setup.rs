@@ -366,7 +366,7 @@ pub fn last_turn_of(events: &[Value]) -> Option<LastTurnSetup> {
         let v = raw.get(key)?;
         v.as_u64()
     };
-    let version_re = crate::invariants::regex(r"^[\w.+-]{1,40}$");
+    let version_re = crate::invariants::regex(r"^[A-Za-z0-9_.+-]{1,40}$");
     let version = raw
         .get("claude_code_version")
         .and_then(Value::as_str)
@@ -742,6 +742,42 @@ pub fn setup_sections(setup: &TeammateSetup, name: &str, runtime: &str) -> Vec<S
 }
 
 /// High-level fresh reader for a teammate's setup from the native store and Electron's shared folders.
+/// Resolve the open conversation only when the store records its ownership, then read the same
+/// ledger record (not the renderer's selected teammate or an arbitrary history row).
+pub fn read_teammate_setup_in_conversation(
+    store: &Store,
+    home_dir: &Path,
+    project_path: &Path,
+    teammate_id: &str,
+    open_tip: Option<&str>,
+) -> Result<TeammateSetup, String> {
+    let owned = open_tip.filter(|id| crate::ledger::safe_id(id) && people::owner_of(store, id).as_deref() == Some(teammate_id));
+    let group = crate::groups::group_brief_for_tip(store, owned)
+        .map(|group| (group.group_name, group.instructions));
+    let events = owned.map(|id| setup_turn_events(store, id)).unwrap_or_default();
+    read_teammate_setup_with_group(store, group, home_dir, project_path, teammate_id, &events)
+}
+
+fn setup_turn_events(store: &Store, id: &str) -> Vec<Value> {
+    let name = format!("{id}.jsonl");
+    let Ok(native) = store.check(&store.root().join("mission-ledger").join(&name)) else { return Vec::new() };
+    let ledger = match crate::ledger::read_ledger(&native) {
+        Ok(ledger) => ledger,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let Ok(ledger) = crate::ledger::read_ledger(&store.electron().join("mission-ledger").join(name)) else { return Vec::new() };
+            ledger
+        }
+        Err(_) => return Vec::new(),
+    };
+    if ledger.unreadable || !ledger.records.first().is_some_and(|r| r["metadata"]["missionId"] == id) {
+        return Vec::new();
+    }
+    ledger.records.into_iter().skip(1)
+        .filter(|row| row["recordType"] == "mission.event")
+        .filter_map(|mut row| row.as_object_mut()?.remove("event"))
+        .collect()
+}
+
 pub fn read_teammate_setup(
     store: &Store,
     _electron_root: Option<&Path>,
@@ -769,7 +805,7 @@ pub fn read_teammate_setup_with_group(
     teammate_id: &str,
     last_turn_events: &[Value],
 ) -> Result<TeammateSetup, String> {
-    let team_json = people::team(store)?;
+    let team_json = people::team_read_only(store)?;
     let entry = team_json["teammates"]
         .as_array()
         .and_then(|arr| arr.iter().find(|t| t["teammateId"] == teammate_id))
@@ -801,7 +837,7 @@ pub fn read_teammate_setup_with_group(
         0
     } else {
         let ws_id = people::workspace_id(effective_folder);
-        people::memories(store)
+        people::memories_read_only(store)
             .ok()
             .and_then(|m| {
                 m["memories"].as_array().map(|arr| {
