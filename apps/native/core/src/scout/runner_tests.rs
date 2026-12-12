@@ -484,6 +484,7 @@ fn quiet_hours_cross_midnight_and_are_none_when_from_equals_to() {
     assert_eq!(cleared.quiet, None);
 }
 
+// case: apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:121 keep its own timer from looking, while Look now still looks, and nothing goes to Windows then
 #[test]
 fn quiet_hours_keep_timer_from_looking_while_look_now_looks_with_no_notify() {
     let h = Harness::new("quiet-timer", local_dt(2026, 10, 22, 14, 0, 0));
@@ -502,6 +503,7 @@ fn quiet_hours_keep_timer_from_looking_while_look_now_looks_with_no_notify() {
     assert!(h.notified().is_empty());
 }
 
+// case: apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:138 holds a due look while their own turn runs, and looks once it has ended
 #[test]
 fn holds_due_look_while_person_works_and_looks_once_it_ends() {
     let h = Harness::new("wait-person", local_dt(2026, 10, 22, 14, 0, 0));
@@ -535,6 +537,7 @@ fn looks_anyway_after_half_an_hour_so_a_long_run_never_silences_it() {
     assert_eq!(SCOUT_WAIT_MOST_MS, 30 * 60_000);
 }
 
+// case: apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:171 does not wait when told not to
 #[test]
 fn does_not_wait_when_wait_while_working_is_false() {
     let h = Harness::new("no-wait", local_dt(2026, 10, 22, 14, 0, 0));
@@ -730,6 +733,7 @@ fn off_stops_a_look_already_under_way_and_cards_stay_in_locusts_words() {
     assert!(!state.cards[0].reading);
 }
 
+// case: apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:268 keeps nothing from a look turned off while it waited on the folder’s check
 #[test]
 fn off_while_waiting_on_folder_check_keeps_nothing() {
     let h = Harness::new("off-during-check", local_dt(2026, 10, 22, 14, 0, 0));
@@ -784,6 +788,7 @@ fn off_while_waiting_on_folder_check_keeps_nothing() {
     );
 }
 
+// case: apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:284 keeps nothing from a timer look whose quiet hours began while it waited, and tells Windows nothing
 #[test]
 fn quiet_hours_beginning_during_folder_check_keeps_nothing_and_notifies_nothing() {
     let h = Harness::new("quiet-during-check", local_dt(2026, 10, 22, 14, 0, 0));
@@ -852,6 +857,7 @@ fn stops_a_looks_turn_that_was_starting_as_scout_was_turned_off() {
     assert!(!h.scout.state().cards.iter().any(|c| c.reading));
 }
 
+// case: apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:314 counts the looks and how many asked its model, and starts again the next day
 #[test]
 fn counts_todays_looks_and_asked_and_resets_next_day() {
     let h = Harness::new("today-count", local_dt(2026, 10, 22, 14, 0, 0));

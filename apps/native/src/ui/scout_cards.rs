@@ -2362,6 +2362,7 @@ pub(super) mod tests {
         card
     }
 
+    // case: apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx:55 sits above the conversation that is waiting, with Scout’s face and the actions Home gives a draft
     #[test]
     fn board_scout_card_sits_above_waiting_conversation_with_actions_and_count() {
         let s = board_test_state(vec![board_wait_card_now(true)], true);
@@ -2382,6 +2383,7 @@ pub(super) mod tests {
         assert!(rt.find("board-needs-you-count").is_some());
     }
 
+    // case: apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx:67 offers Dismiss alone when the card has no draft, which is what Home does
     #[test]
     fn board_scout_card_offers_dismiss_alone_without_draft() {
         let s = board_test_state(vec![board_wait_card_now(false)], true);
@@ -2395,6 +2397,7 @@ pub(super) mod tests {
         assert!(rt.find("board-scout-change-card_now").is_none());
     }
 
+    // case: apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx:75 is a Needs you column of its own when no conversation is waiting, and the board is not quiet
     #[test]
     fn board_scout_card_forms_needs_you_column_when_no_conversation_waits() {
         let s = board_test_state(vec![board_wait_card_now(false)], false);
@@ -2407,6 +2410,7 @@ pub(super) mod tests {
         assert!(all.contains("Yesterday"));
     }
 
+    // case: apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx:87 leaves the board as it was when nothing of Scout’s is waiting (control)
     #[test]
     fn board_leaves_column_as_before_when_no_urgent_scout_card_waits() {
         let soon = make_card("card_soon", ScoutUrgency::Soon, "FYI notice");
@@ -2428,6 +2432,7 @@ pub(super) mod tests {
         assert!(collect_rt_text(&rt).contains("1 waiting on you"), "the conversation waiting still counts, Scout's card does not");
     }
 
+    // case: apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx:100 wraps its actions inside the column and takes its colour from both themes
     #[test]
     fn board_scout_card_uses_theme_tokens_in_both_dark_and_light_modes() {
         let dark_rt = render_state(
