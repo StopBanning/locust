@@ -99,6 +99,8 @@ mod tests {
     }
 
     // case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:29
+
+    // case: reads when="later" as telling
     #[test]
     fn fyi_later_tells_without_urgency() {
         let blocks = parse_share_blocks(r#"<locust-share to="Wren" when="later">notes</locust-share>"#);
@@ -108,6 +110,8 @@ mod tests {
     }
 
     // case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:35
+
+    // case: leaves an ordinary block paging, as it always did
     #[test]
     fn fyi_no_when_keeps_the_ordinary_page() {
         let blocks = parse_share_blocks(r#"<locust-share to="Wren">please take this over</locust-share>"#);
@@ -116,6 +120,8 @@ mod tests {
     }
 
     // case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:40
+
+    // case: still reads when="now" as asking to be taken sooner
     #[test]
     fn fyi_now_pages_urgently_without_deferring() {
         let blocks = parse_share_blocks(r#"<locust-share to="Wren" when="now">stop</locust-share>"#);
@@ -125,6 +131,8 @@ mod tests {
     }
 
     // case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:46
+
+    // case: means exactly the word, in both directions
     #[test]
     fn fyi_only_exact_words_change_the_delivery() {
         for when in ["soon", "urgent", "whenever", "eventually"] {

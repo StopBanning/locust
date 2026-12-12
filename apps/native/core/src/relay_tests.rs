@@ -359,6 +359,8 @@ impl Drop for FyiRoom {
 }
 
 // case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:61
+
+// case: does not start a run for a deferred message
 #[test]
 fn fyi_later_stays_unread_instead_of_starting_a_run() {
     let temp = FyiRoom::new();
@@ -374,6 +376,8 @@ fn fyi_later_stays_unread_instead_of_starting_a_run() {
 }
 
 // case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:66
+
+// case: says it was sent rather than that something was stopped
 #[test]
 fn fyi_later_has_the_sent_receipt_not_the_stopped_receipt() {
     let temp = FyiRoom::new();
@@ -387,6 +391,8 @@ fn fyi_later_has_the_sent_receipt_not_the_stopped_receipt() {
 }
 
 // case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:75
+
+// case: spends no budget deciding not to page
 #[test]
 fn fyi_at_cap_still_waits_for_the_next_run_without_spending() {
     let temp = FyiRoom::new();
@@ -406,6 +412,8 @@ fn fyi_at_cap_still_waits_for_the_next_run_without_spending() {
 }
 
 // case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:86
+
+// case: leaves an ordinary message paging as before
 #[test]
 fn fyi_an_ordinary_message_still_pages_the_named_recipient() {
     let temp = FyiRoom::new();
