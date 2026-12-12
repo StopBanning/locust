@@ -182,6 +182,8 @@ fn missing_claude_code_leaves_the_switch_off_with_installation_help() {
     assert!(fake.spawned.lock().unwrap().is_empty());
 }
 
+// case: A spawn exception is preserved verbatim.
+// Electron: apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts:76.
 #[test]
 fn a_spawn_failure_is_kept_verbatim() {
     let (service, _) = world_with(Fake { spawn_fails: Some("spawn EPERM: exact".into()), ..Default::default() }, Duration::from_millis(4000));
@@ -255,6 +257,8 @@ fn stops_for_a_trust_question_without_answering_and_opens_setup_only_after_close
     }
 }
 
+// case: Does not open a setup window if %s happens while ending for trust.
+// Electron: apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts:112.
 #[test]
 fn no_setup_terminal_opens_when_off_or_quit_happens_while_ending_for_trust() {
     for quit in [false, true] {
@@ -263,7 +267,7 @@ fn no_setup_terminal_opens_when_off_or_quit_happens_while_ending_for_trust() {
         events(&fake).output(Stream::Stderr, b"Workspace not trusted");
         until("the kill", || *fake.kills.lock().unwrap() == 1);
         let ending = { let service = service.clone(); std::thread::spawn(move || if quit { service.dispose() } else { service.set_enabled(false); }) };
-        std::thread::sleep(Duration::from_millis(20));
+        until("off or quit to supersede trust setup", || service.lock().generation > 1);
         events(&fake).closed(None);
         ending.join().unwrap();
         std::thread::sleep(Duration::from_millis(50));
@@ -281,6 +285,8 @@ fn a_setup_terminal_failure_is_kept_verbatim_and_leaves_the_server_off() {
     assert_eq!((state.enabled, state.error.as_deref(), state.phase), (false, Some("terminal failed: exact"), Phase::Error));
 }
 
+// case: Retains bounded first output independently for both streams and still detects a later trust error.
+// Electron: apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts:123.
 #[test]
 fn keeps_bounded_first_output_for_each_stream_and_still_sees_a_later_trust_question() {
     let (service, fake) = world(true);
@@ -288,11 +294,14 @@ fn keeps_bounded_first_output_for_each_stream_and_still_sees_a_later_trust_quest
     events(&fake).output(Stream::Stdout, "x".repeat(70_000).as_bytes());
     events(&fake).output(Stream::Stderr, "y".repeat(70_000).as_bytes());
     let state = service.snapshot();
+    assert_eq!((state.stdout.len(), state.stderr.len(), state.truncated), (65536, 65536, true), "retains only the first 65,536 bytes of each stream");
     assert_eq!((state.stdout, state.stderr, state.truncated), ("x".repeat(65536), "y".repeat(65536), true));
     events(&fake).output(Stream::Stderr, b"Workspace not trusted");
     until("the setup terminal", || fake.setups.lock().unwrap().len() == 1);
 }
 
+// case: A termination timeout is an error and does not pretend the process ended or start another one.
+// Electron: apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts:130.
 #[test]
 fn a_termination_timeout_is_an_error_and_starts_no_other_server() {
     let (service, fake) = world_with(Fake::default(), Duration::from_millis(5));
@@ -300,18 +309,31 @@ fn a_termination_timeout_is_an_error_and_starts_no_other_server() {
     let state = service.set_enabled(false);
     assert_eq!((state.phase, state.enabled, state.error.as_deref()), (Phase::Error, false, Some(DID_NOT_END)));
     service.set_enabled(true);
-    assert_eq!(fake.spawned.lock().unwrap().len(), 1);
+    assert_eq!(fake.spawned.lock().unwrap().len(), 1, "a child without a close receipt still owns the slot");
     events(&fake).closed(None);
 }
 
+// case: An older off request cannot overwrite a newer startup.
+// Electron: apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts:149.
 #[test]
 fn an_earlier_off_cannot_overwrite_a_later_start() {
     let (service, fake) = world(true);
-    service.set_enabled(false);
-    service.set_enabled(true);
+    let (paused, at_stop) = mpsc::channel();
+    let (resume, released) = mpsc::channel();
+    service.shared.before_off_stop.lock().unwrap().replace(Box::new(move || {
+        paused.send(()).unwrap();
+        released.recv_timeout(Duration::from_secs(5)).unwrap();
+    }));
+    let old_off = { let service = service.clone(); std::thread::spawn(move || service.set_enabled(false)) };
+    at_stop.recv_timeout(Duration::from_secs(5)).unwrap();
+    let startup = service.set_enabled(true);
     events(&fake).spawned();
-    let state = service.snapshot();
-    assert_eq!((state.enabled, state.phase), (true, Phase::Running));
+    resume.send(()).unwrap();
+    let state = old_off.join().unwrap();
+    assert_eq!(startup.phase, Phase::Starting);
+    assert_eq!((state.enabled, state.phase), (true, Phase::Running), "the earlier off leaves the newer child running");
+    assert_eq!(state, service.snapshot());
+    assert_eq!(*fake.kills.lock().unwrap(), 0);
     service.dispose();
 }
 
@@ -351,4 +373,57 @@ fn the_switch_says_where_it_stands_first() {
     assert_eq!(says(&state(Phase::Error, Some(None))), "Claude Code reported a problem (exit unknown).");
     assert_eq!(says(&state(Phase::Error, None)), "Claude Code reported a problem.");
     assert_eq!(says(&state(Phase::Stopping, None)), "Waiting for Claude Code to end\u{2026}");
+}
+
+// case: A cmd shim uses the existing launcher quoting instead of enabling a shell.
+// Electron: apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts:136–142.
+#[test]
+fn a_cmd_shim_gets_one_verbatim_line_from_the_shared_launcher() {
+    let system = Path::new(r"C:\Windows");
+    let shim = Path::new(r"C:\a b\claude.cmd");
+    let (host, line) = cmd_launch(shim, &REMOTE_CONTROL_ARGS, system).unwrap().unwrap();
+    assert_eq!(host, system.join("System32").join("cmd.exe"), "uses the system command host");
+    assert_eq!(line, r#"/d /s /c "C:\a^ b\claude.cmd ^"remote-control^" ^"--spawn^" ^"worktree^" ^"--name^" ^"Locust^""#,
+        "one already-quoted remote-control argument");
+    assert!(!REMOTE_CONTROL_ARGS.contains(&"-p"));
+    assert!(cmd_launch(shim, &["line\nbreak"], system).is_err(), "the shared launcher still refuses unrepresentable arguments");
+    assert!(cmd_launch(Path::new(r"C:\a b\claude.exe"), &REMOTE_CONTROL_ARGS, system).unwrap().is_none(),
+        "a native executable does not get a command interpreter");
+}
+
+// case: Off Windows the owned server has its own process group for ending the tree.
+// Electron: apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts:144–147.
+#[cfg(unix)]
+#[test]
+fn the_real_unix_remote_launcher_owns_and_ends_its_process_group() {
+    use std::os::unix::fs::PermissionsExt;
+    struct LocalExecutable(PathBuf);
+    impl Drop for LocalExecutable {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    struct LocalLauncher(PathBuf);
+    impl Launcher for LocalLauncher {
+        fn discover(&self) -> Result<Option<PathBuf>, String> { Ok(Some(self.0.clone())) }
+        fn spawn(&self, program: &Path, args: &[&str], cwd: &Path, events: Events) -> Result<Box<dyn Owned>, String> {
+            RealLauncher { store: None }.spawn(program, args, cwd, events)
+        }
+        fn open_setup(&self, _: &Path, _: &Path) -> Result<(), String> {
+            panic!("the isolated process does not ask for trust");
+        }
+    }
+    let folder = LocalExecutable(std::env::temp_dir().join(format!("locust-remote-group-{}", std::process::id())));
+    std::fs::create_dir(&folder.0).unwrap();
+    let script = folder.0.join("local-fixture");
+    // Bounded idle process, no real Claude, endpoint or prompt. Exec keeps the PID if group creation is broken.
+    std::fs::write(&script, "#!/bin/sh\nexec /bin/sleep 20\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let cwd = folder.0.clone();
+    let service = RemoteControl::new(Arc::new(LocalLauncher(script)), Box::new(move || cwd.clone()));
+    let start = service.set_enabled(true);
+    let pid = service.lock().child.as_ref().map(|child| child.pid()).unwrap_or_else(|| panic!("{start:?}"));
+    let group = unsafe { libc::getpgid(pid as i32) };
+    service.dispose();
+    assert_eq!(group, pid as i32, "the launched server needs its own process group");
+    assert!(service.lock().child.is_none(), "disposal waits for the owned process to close");
+    assert!(!service.snapshot().enabled);
 }
