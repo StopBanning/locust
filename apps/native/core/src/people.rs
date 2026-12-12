@@ -17,8 +17,7 @@ pub fn bounded(text: &str, cap: usize) -> String {
         .collect()
 }
 pub fn workspace_id(path: &Path) -> String {
-    use sha2::{Digest, Sha256};
-    format!("ws_{:x}", Sha256::digest(path.to_string_lossy().as_bytes()))[..35].to_owned()
+    crate::workspace_launch::workspace_id_for(&path.to_string_lossy())
 }
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)

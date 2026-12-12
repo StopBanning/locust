@@ -705,11 +705,7 @@ pub fn roster_in(store: &Store) -> Result<Vec<Teammate>, String> {
 
 /// The folder a `workspace.json` names, when it is a folder that exists.
 fn workspace_in(file: &Path) -> Option<PathBuf> {
-    let file = std::fs::File::open(file).ok()?;
-    let mut text = String::new();
-    file.take(64 * 1024).read_to_string(&mut text).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    let path = PathBuf::from(value["path"].as_str()?);
+    let path = PathBuf::from(crate::workspace_launch::read_remembered_workspace(file)?);
     path.is_absolute().then_some(path).filter(|p| p.is_dir())
 }
 
@@ -722,7 +718,7 @@ fn workspace_folder(electron: &Path) -> Option<PathBuf> {
 /// Opens a folder in the native app (Home's Choose folder, a project named in a message): its own `workspace.json`,
 /// in Electron's shape. Electron's is never written.
 pub fn set_open_folder(store: &Store, path: &Path) -> Result<(), String> {
-    store.save_json("workspace.json", &json!({"schemaVersion": 1, "path": path.to_string_lossy()}))
+    store.save_json("workspace.json", &crate::workspace_launch::remembered_workspace_record(&path.to_string_lossy()))
 }
 
 /// Where a turn of this teammate runs, and the project it belongs to when that is the teammate's own copy: a teammate
