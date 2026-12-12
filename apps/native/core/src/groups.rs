@@ -1322,7 +1322,8 @@ mod tests {
         assert!(parse_ms(&left[0].until).is_some());
     }
 
-    // case: apps/desktop/src/main/groups-remember-leaving.test.ts:47 keeps the name and words the group HAD, after it is renamed, edited or removed
+    // apps/desktop/src/main/groups-remember-leaving.test.ts:47
+    // case: keeps the name and words the group HAD, after it is renamed, edited or removed
     #[test]
     fn a_leaving_keeps_the_name_and_words_the_group_had_after_it_is_renamed_edited_or_removed() {
         let (_d, store) = temp_store();
@@ -1432,7 +1433,8 @@ mod tests {
         assign_conversation_with_clock(store, mission, &[mission.to_owned()], group, || when.to_owned()).unwrap();
     }
 
-    // case: apps/desktop/src/main/groups-remember-leaving.test.ts:32 records the group as it was, and when
+    // apps/desktop/src/main/groups-remember-leaving.test.ts:32
+    // case: records the group as it was, and when
     #[test]
     fn a_leave_keeps_the_exact_group_words_join_and_leave_dates() {
         let (_dir, store) = temp_store();
@@ -1449,7 +1451,8 @@ mod tests {
             (&group.group_id, "Trading", instructions, Some(JOINED), MOVED));
     }
 
-    // case: apps/desktop/src/main/groups-remember-leaving.test.ts:63 treats a move between groups as a leave and a join at the same moment
+    // apps/desktop/src/main/groups-remember-leaving.test.ts:63
+    // case: treats a move between groups as a leave and a join at the same moment
     #[test]
     fn a_move_records_leaving_and_joining_at_the_same_time_only_once() {
         let (_dir, store) = temp_store();
@@ -1470,7 +1473,8 @@ mod tests {
         assert_eq!(std::fs::read(path).unwrap(), bytes, "joining the same group does not change the file");
     }
 
-    // case: apps/desktop/src/main/groups-remember-leaving.test.ts:80 records a leave for every conversation in a group that is removed
+    // apps/desktop/src/main/groups-remember-leaving.test.ts:80
+    // case: records a leave for every conversation in a group that is removed
     #[test]
     fn deleting_a_group_records_both_conversations_leaving_at_the_removal_time() {
         let (_dir, store) = temp_store();
@@ -1493,7 +1497,8 @@ mod tests {
         }
     }
 
-    // case: apps/desktop/src/main/groups-remember-leaving.test.ts:94 keeps only the newest few leaves per conversation
+    // apps/desktop/src/main/groups-remember-leaving.test.ts:94
+    // case: keeps only the newest few leaves per conversation
     #[test]
     fn the_store_keeps_exactly_the_eight_most_recent_leave_dates() {
         let (_dir, store) = temp_store();
@@ -1510,7 +1515,8 @@ mod tests {
         assert_eq!(disk["left"]["mission_1"].as_array().unwrap().len(), 8, "the file is bounded before a reload trims it");
     }
 
-    // case: apps/desktop/src/main/groups-remember-leaving.test.ts:108 reads a file from before leaves were kept as having none
+    // apps/desktop/src/main/groups-remember-leaving.test.ts:108
+    // case: reads a file from before leaves were kept as having none
     #[test]
     fn a_file_from_before_leave_history_loads_without_any_leaves() {
         let (_dir, store) = temp_store();

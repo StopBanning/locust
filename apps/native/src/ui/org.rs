@@ -935,6 +935,29 @@ pub fn assign_conversation(
 #[cfg(test)]
 mod identity_review_tests {
     use super::*;
+    // Electron main/group-store.ts records the words and join date before dropping membership.
+    // apps/desktop/src/main/groups-remember-leaving.test.ts:32–44
+    #[test]
+    fn the_sidebar_leave_writes_the_standing_words_to_the_conversation_root() {
+        let (_dir, store) = super::tests::temp_store();
+        let mut state = OrgState::default();
+        let group = create_group(&store, &mut state, "Trading").unwrap();
+        locust_core::groups::set_group_instructions(&store, &group, "Analysis only.").unwrap();
+        // An existing membership under a turn's key is still part of this conversation.
+        assign_to_group(&store, &mut state, "leaf", Some(&group)).unwrap();
+        let joined = state.members["leaf"].at.clone();
+        assert!(joined.is_some());
+        let keys = vec!["leaf".into(), "root".into()];
+        assign_conversation(&store, &mut state, "root", &keys, None).unwrap();
+
+        let listed = locust_core::groups::load_groups(&store).unwrap();
+        assert!(listed.members.is_empty(), "leaving in the sidebar removes the existing membership");
+        let [left] = &listed.left["root"][..] else { panic!("expected exactly one leave under the root") };
+        assert_eq!((left.group_id.as_str(), left.name.as_str(), left.instructions.as_str(), &left.at),
+            (group.as_str(), "Trading", "Analysis only.", &joined));
+        assert!(!listed.left.contains_key("leaf"));
+    }
+
     #[test]
     fn clearing_names_groups_pins_and_settled_marks_clears_old_turn_keys() {
         let (_dir, store) = super::tests::temp_store();
