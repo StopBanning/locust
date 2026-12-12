@@ -3301,7 +3301,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                         text_input(&s.compare.followup, type_::BODY)
                             .key("compare-followup-input")
                             .single_line()
-                            .placeholder("Ask a follow-up to all columns…", p.muted)
+                            // App.tsx:11138–11140 counts only columns that have a recorded start.
+                            .placeholder(composer::asking_placeholder(cmp.slots.iter().filter(|slot| !slot.mission_ids.is_empty()).count()), p.muted)
                             .grow(1.0)
                             .on_edit(|s: &mut State| &mut s.compare.followup),
                     )

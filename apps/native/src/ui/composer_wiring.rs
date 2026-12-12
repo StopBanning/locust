@@ -280,19 +280,39 @@ pub(super) fn selected_ready_now(s: &State) -> bool {
     discovered_ready(s).unwrap_or(s.selected_ready)
 }
 
+#[cfg(test)]
 pub(super) fn composer_placeholder(s: &State) -> String {
+    placeholder_for_target(s, composer_target(s).as_ref())
+}
+
+pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'_>>) -> String {
+    // Composer.tsx:1164 gives the selected send destination precedence over the local status.
+    if s.cloud.on && crate::claude_cloud_panel::claude_picked(s) {
+        return "Describe a task for Claude’s cloud…".into();
+    }
     if s.cloud.codex.on {
         return "Describe a task for Codex Cloud…".into();
     }
-    if native_blocked(s)
-        && let Some(target) = composer_target(s)
-    {
-        return format!("{} runs in Locust for now", target.teammate.name);
-    }
-    // A conversation no teammate owns is nobody's: the box says "Write a message…", never the agent's name as if it
-    // were a teammate's (App.tsx `teammateName={pickedTeammate?.name}`, undefined for such a conversation).
-    let teammate_name = composer_target(s).map(|target| target.teammate).filter(|t| t.id != LEDGER_TARGET).map(|t| t.name.as_str());
+    // App.tsx:4233,11153: pass the address of the NEXT message, not an old thread's owner.
+    // The mounted Home composer uses the very same target as a new send; an anonymous record
+    // has a display heading but does not give that heading as a teammate name.
+    let teammate_name = target.map(|target| target.teammate).filter(|t| t.id != LEDGER_TARGET).map(|t| t.name.as_str());
     let agents = s.settings_panel.agents.as_deref().unwrap_or(&[]);
+    let routed = target.map(|t| t.pick(s).and_then(|pick| pick.runtime.as_deref())
+        .or(t.teammate.runtime.as_deref()).unwrap_or_else(|| default_composer_runtime(s)));
+    let selected_display = routed.and_then(|runtime| agents.iter().find(|f| f.id == runtime))
+        .map(|found| found.display_name.as_str());
+    let shown_running = composer_running(s);
+    // An addressed teammate may be busy in ANOTHER conversation. The same rule
+    // submit_composer uses for queuing supplies the Home box's invitation, too.
+    let working_now = shown_running || (teammate_name.is_some() && composer_queue_waiting(s));
+    let working_name = teammate_name.unwrap_or_else(|| {
+        if shown_running {
+            routed.map(locust_core::carry_on::display_name).unwrap_or("this mission")
+        } else {
+            "this mission"
+        }
+    });
     // Something else here can run, though the box does not point at it (`readyElsewhere`).
     let ready_elsewhere = agents
         .iter()
@@ -307,12 +327,12 @@ pub(super) fn composer_placeholder(s: &State) -> String {
     let gave_up = installed && s.settings_panel.agents_gave_up;
     let installed_silent = if gave_up { agents.iter().filter(|f| f.installed && !usable(f)).count() } else { 0 };
     composer::placeholder(composer::PlaceholderInput {
-        working_now: composer_running(s),
-        working_name: &working_name(s),
+        working_now,
+        working_name,
         queued: queue_front(s).is_some(),
         route_can_run: s.route_can_run && !native_blocked(s),
         selected_ready: selected_ready_now(s) && !s.nothing_installed,
-        selected_display: None,
+        selected_display,
         teammate_name,
         discovery_loading: s.settings_panel.agents.is_none() && s.settings_panel.agents_job.is_pending(),
         discovery_error: false,
@@ -1220,3 +1240,7 @@ mod page_draft_tests {
         assert_eq!(crate::composer_pick_for(&s, "codec"), None, "a page's pick never becomes the conversation's");
     }
 }
+
+#[cfg(test)]
+#[path = "home_composer_placeholder_tests.rs"]
+mod home_composer_placeholder_tests;

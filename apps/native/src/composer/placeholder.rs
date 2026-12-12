@@ -23,10 +23,7 @@ pub fn placeholder(input: PlaceholderInput<'_>) -> String {
         return if input.queued {
             "Edit the queued message to change it…".into()
         } else {
-            format!(
-                "Say what is next — it goes to {} when this finishes…",
-                input.working_name
-            )
+            format!("Queue a message for {}…", input.working_name)
         };
     }
     if !input.route_can_run {
@@ -69,6 +66,15 @@ pub fn placeholder(input: PlaceholderInput<'_>) -> String {
     match input.teammate_name {
         None => "Write a message…".into(),
         Some(name) => format!("Message {name}…"),
+    }
+}
+
+/// Composer.tsx:1163–1164 counts only comparison columns that actually started.
+pub fn asking_placeholder(columns: usize) -> String {
+    match columns {
+        0 | 1 => "Ask a follow-up…".into(),
+        2 => "Ask both…".into(),
+        n => format!("Ask all {n}…"),
     }
 }
 

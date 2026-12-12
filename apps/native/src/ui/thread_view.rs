@@ -284,7 +284,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let placeholder = if own_command::bang(&s.draft.text).is_some() {
             "Type a command".to_owned()
         } else {
-            composer_placeholder(s)
+            placeholder_for_target(s, Some(&target))
         };
         let field = text_input(&s.draft, type_::COMPOSER_INPUT)
             .key("composer")

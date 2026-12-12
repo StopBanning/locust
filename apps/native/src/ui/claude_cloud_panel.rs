@@ -179,16 +179,13 @@ pub(crate) struct Cloud {
 
 /// The conversation's teammate.
 fn teammate(s: &State) -> Option<&Teammate> {
-    match &s.ledger {
-        Some(pane) => Some(&pane.header),
-        None => s.teammates.get(s.selected),
-    }
+    composer_target(s).map(|target| target.teammate)
 }
 
 /// The agent and model the box would send on: the one picked for this turn, else the teammate's own.
 fn route(s: &State) -> Option<(String, String, Option<String>)> {
     let mate = teammate(s)?;
-    let pick = s.picks.get(&mate.id);
+    let pick = composer_pick_for(s, &mate.id);
     let runtime = pick.and_then(|p| p.runtime.clone()).or(mate.runtime.clone())?;
     let model = pick.map(|p| p.model.clone()).or(mate.model.clone()).unwrap_or_else(|| "account-default".into());
     Some((runtime, model, pick.and_then(|p| p.effort.clone())))
