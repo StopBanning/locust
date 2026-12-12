@@ -1211,7 +1211,8 @@ fn why_brief_lists_looks_newest_first_each_by_name_and_handles_empty() {
 // Part D: scout-keeps-notes-you-can-read.test.ts (5 tests)
 // =================================================================================================
 
-// case: apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts:54 are read as plain lines, list marks and blank lines dropped, the newest kept
+// apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts:54
+// case: are read as plain lines, list marks and blank lines dropped, the newest kept
 #[test]
 fn notes_drop_list_marks_and_blanks_cap_at_max_and_extract_only_scout_note() {
     assert_eq!(
@@ -1240,7 +1241,8 @@ fn notes_drop_list_marks_and_blanks_cap_at_max_and_extract_only_scout_note() {
     );
 }
 
-// case: apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts:64 never go out inside a draft: the draft stops where the note starts
+// apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts:64
+// case: never go out inside a draft: the draft stops where the note starts
 #[test]
 fn notes_never_leak_into_a_draft() {
     let team = vec![AnswerTeammate {
@@ -1271,7 +1273,8 @@ fn notes_never_leak_into_a_draft() {
     );
 }
 
-// case: apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts:73 are read into a look, which may add one, dated, said once
+// apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts:73
+// case: are read into a look, which may add one, dated, said once
 #[test]
 fn notes_are_read_into_look_dated_when_added_and_deduped() {
     let h = Harness::new("notes-look", local_dt(2026, 10, 22, 14, 0, 0));
@@ -1327,7 +1330,8 @@ fn notes_are_read_into_look_dated_when_added_and_deduped() {
     assert_eq!(h.scout.state().notes.len(), 2);
 }
 
-// case: apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts:93 are what the person keeps: changed or cleared in Settings, and kept on disk
+// apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts:93
+// case: are what the person keeps: changed or cleared in Settings, and kept on disk
 #[test]
 fn notes_are_kept_changed_and_cleared_across_restarts() {
     let h = Harness::new("notes-disk", local_dt(2026, 10, 22, 14, 0, 0));
@@ -1349,7 +1353,8 @@ fn notes_are_kept_changed_and_cleared_across_restarts() {
     assert_eq!(again.state().notes, vec!["kept".to_owned()]);
 }
 
-// case: apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts:108 leave a look’s prompt as it was when there are none
+// apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts:108
+// case: leave a look’s prompt as it was when there are none
 #[test]
 fn prompt_omits_notes_section_when_empty() {
     let prompt = scout_prompt(&[ScoutFact::simple("k", ScoutUrgency::Now, "A fact.")], &[], None, &[]);
