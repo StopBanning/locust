@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 pub const MIN_RETENTION_DAYS: i64 = 1;
 pub const MAX_RETENTION_DAYS: i64 = 3650;
-pub const MAX_KNOWN_SCHEMA_VERSION: u64 = 27;
+pub const MAX_KNOWN_SCHEMA_VERSION: u64 = 28;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StorageReport {
@@ -101,7 +101,7 @@ fn inspect_ledger_file(path: &Path) -> ParsedHeader {
     let schema_ok = first_val
         .get("schemaVersion")
         .and_then(Value::as_u64)
-        .is_some_and(|v| v <= MAX_KNOWN_SCHEMA_VERSION);
+        .is_some_and(|v| (1..=MAX_KNOWN_SCHEMA_VERSION).contains(&v));
     let created_ok = first_val.get("recordType").and_then(Value::as_str) == Some("mission.created");
 
     if !schema_ok || !created_ok {
@@ -297,8 +297,10 @@ where
     let only_set: Option<HashSet<&str>> = if dry_run {
         None
     } else {
-        only.filter(|list| list.len() <= 10_000)
-            .map(|list| list.iter().map(String::as_str).collect())
+        if only.is_some_and(|list| list.len() > 10_000) {
+            return Err("Review fewer than 10,001 turns at a time.".into());
+        }
+        only.map(|list| list.iter().map(String::as_str).collect())
     };
     let running: HashSet<&str> = protect_mission_ids.iter().map(String::as_str).collect();
 
@@ -478,15 +480,15 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn now() -> DateTime<Utc> {
+    pub(super) fn now() -> DateTime<Utc> {
         parse_rfc3339("2026-09-02T12:00:00.000Z").unwrap()
     }
 
-    fn at(days_ago: i64) -> String {
+    pub(super) fn at(days_ago: i64) -> String {
         (now() - Duration::days(days_ago)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
     }
 
-    fn temp_root() -> PathBuf {
+    pub(super) fn temp_root() -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "locust-prune-{}-{}",
             std::process::id(),
@@ -496,7 +498,7 @@ mod tests {
         dir
     }
 
-    fn seed(root: &Path, specs: &[(&str, i64, Option<&str>)]) {
+    pub(super) fn seed(root: &Path, specs: &[(&str, i64, Option<&str>)]) {
         for &(id, days_ago, parent) in specs {
             let created = at(days_ago);
             let mut meta = json!({
@@ -521,7 +523,7 @@ mod tests {
         }
     }
 
-    fn remaining(root: &Path) -> Vec<String> {
+    pub(super) fn remaining(root: &Path) -> Vec<String> {
         let mut out: Vec<String> = fs::read_dir(root)
             .unwrap()
             .flatten()
@@ -578,6 +580,8 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    // packages/mission-store/test/retention.test.ts:107–117
+    // case: deletes a whole conversation when every turn of it is old
     #[test]
     fn deletes_whole_conversation_when_every_turn_is_old() {
         let root = temp_root();
@@ -756,3 +760,7 @@ mod tests {
 #[cfg(test)]
 #[path = "the_storage_report_reads_only_what_changed_tests.rs"]
 mod the_storage_report_reads_only_what_changed_tests;
+
+#[cfg(test)]
+#[path = "retention_case_tests.rs"]
+mod retention_case_tests;
