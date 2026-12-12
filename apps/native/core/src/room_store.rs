@@ -1126,6 +1126,8 @@ mod tests {
         assert_eq!(err, format!("Locust keeps at most {MAX_ROOMS} rooms."));
     }
 
+    // case: records a post with the missions it started, newest last, and keeps the last two hundred
+    // Electron apps/desktop/src/main/room-store.test.ts:45–72.
     #[test]
     fn store_records_post_newest_last_and_keeps_last_200() {
         let t = TempStore::new("c3");
@@ -1193,6 +1195,8 @@ mod tests {
         assert!(list(&t.store).unwrap().is_empty());
     }
 
+    // case: treats a file that does not parse as unreadable, refuses to write over it, and skips a bad room but keeps the good ones
+    // Electron apps/desktop/src/main/room-store.test.ts:102–121.
     #[test]
     fn store_treats_corrupt_file_as_unreadable_refuses_overwrite_and_skips_bad_room() {
         let t = TempStore::new("c7");
@@ -1226,6 +1230,8 @@ mod tests {
         assert_eq!(rooms[0].room_id, "good_1");
     }
 
+    // case: moves as a teammate’s block says: claim creates or takes, done finishes, handoff gives, new adds
+    // Electron apps/desktop/src/main/room-store.test.ts:127–158.
     #[test]
     fn store_apply_task_ops_moves_claim_done_handoff_new() {
         let t = TempStore::new("c8");
@@ -1302,6 +1308,8 @@ mod tests {
         assert_eq!(r3.changed, vec!["Booty took on \"Write notes\"."]);
     }
 
+    // case: refuses what it cannot honour, by name, without dropping the rest
+    // Electron apps/desktop/src/main/room-store.test.ts:160–186.
     #[test]
     fn store_apply_task_ops_refuses_invalid_ops_by_name_without_dropping_rest() {
         let t = TempStore::new("c9");

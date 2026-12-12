@@ -1602,6 +1602,8 @@ mod tests {
 
     // --- Ported from renderer/src/group-boundary.test.ts (4 it cases) ---
 
+    // case: sits before the first turn started after the join
+    // Electron apps/desktop/src/renderer/src/group-boundary.test.ts:15–19.
     #[test]
     fn group_boundary_places_line_before_first_turn_at_or_after_joined_at() {
         let t1 = t(10);
@@ -1626,6 +1628,8 @@ mod tests {
         );
     }
 
+    // case: is not drawn when the moment is unknown, the group has no words, or there is no group
+    // Electron apps/desktop/src/renderer/src/group-boundary.test.ts:26–31.
     #[test]
     fn group_boundary_returns_none_for_missing_at_blank_instructions_or_invalid_time() {
         let t1 = t(10);
@@ -1635,6 +1639,8 @@ mod tests {
         assert_eq!(group_boundary(&starts, Some("not a time"), "Trading", "Ask"), None);
     }
 
+    // case: treats a turn with no known start as before the join
+    // Electron apps/desktop/src/renderer/src/group-boundary.test.ts:33–37.
     #[test]
     fn group_boundary_skips_turns_without_start_time() {
         let t2 = t(12);
@@ -1653,6 +1659,19 @@ mod tests {
         );
     }
 
+    // case: sits below the last turn when the join came after it -- the NEXT turn is the first briefed
+    // Electron apps/desktop/src/renderer/src/group-boundary.test.ts:21–24.
+    #[test]
+    fn group_join_after_the_thread_has_three_turns_marks_the_next_turn() {
+        let hours = [t(10), t(11), t(12)];
+        let starts = hours.each_ref().map(|hour| Some(hour.as_str()));
+        assert_eq!(
+            group_boundary(&starts, Some(&t(13)), "Trading", "Quote sizes in shares.")
+                .unwrap().before_turn,
+            3,
+        );
+    }
+
     // --- Ported from renderer/src/group-join-line-survives-leaving.test.ts (4 it cases) ---
 
     fn make_left(at: Option<String>, until: String, instructions: &str) -> LeftMembership {
@@ -1665,6 +1684,8 @@ mod tests {
         }
     }
 
+    // case: sits before the first turn started after the join, exactly as the live join line does
+    // Electron apps/desktop/src/renderer/src/group-join-line-survives-leaving.test.ts:28–32.
     #[test]
     fn group_joins_keeps_join_boundary_after_leaving() {
         let starts_owned = [t(9), t(10), t(12)];
@@ -1688,6 +1709,8 @@ mod tests {
         assert_eq!(joins[0].instructions, "Snapshot at leave time");
     }
 
+    // case: says nothing when the join moment was never recorded, or the group had no words
+    // Electron apps/desktop/src/renderer/src/group-join-line-survives-leaving.test.ts:45–50.
     #[test]
     fn group_joins_skips_missing_at_or_blank_instructions() {
         let starts_owned = [t(9), t(10)];
@@ -1696,6 +1719,8 @@ mod tests {
         assert!(group_joins(&starts, &[make_left(Some(t(9)), t(11), "   ")]).is_empty());
     }
 
+    // case: draws one join per ended membership, oldest first
+    // Electron apps/desktop/src/renderer/src/group-join-line-survives-leaving.test.ts:52–55.
     #[test]
     fn group_joins_keeps_rejoin_history_in_order() {
         let starts_owned = [t(1), t(5), t(9)];
@@ -1712,8 +1737,25 @@ mod tests {
         assert_eq!(joins[1].before_turn, 2);
     }
 
+    // case: brackets the briefed turns with the leaving line: join before turn 2, leave before turn 4
+    // Electron apps/desktop/src/renderer/src/group-join-line-survives-leaving.test.ts:34–43.
+    #[test]
+    fn ended_membership_brackets_exactly_the_briefed_turns() {
+        let hours = [t(1), t(2), t(3), t(4), t(5), t(6)];
+        let starts = hours.each_ref().map(|hour| Some(hour.as_str()));
+        let history = [make_left(Some(t(3)), t(5), "Analysis only.")];
+        let joins = group_joins(&starts, &history);
+        let leaves = group_leavings(&starts, &history);
+        assert_eq!(joins, [GroupBoundary {
+            before_turn: 2, group_name: "Trading".into(), instructions: "Analysis only.".into(),
+        }]);
+        assert_eq!(leaves, [GroupLeaving { before_turn: 4, group_name: "Trading".into() }]);
+    }
+
     // --- Ported from renderer/src/group-leaving-line.test.ts (4 it cases) ---
 
+    // case: sits before the first turn started after the leave
+    // Electron apps/desktop/src/renderer/src/group-leaving-line.test.ts:16–18.
     #[test]
     fn group_leavings_places_line_before_first_turn_at_or_after_until() {
         let starts_owned = [t(9), t(10), t(12)];
@@ -1724,6 +1766,8 @@ mod tests {
         );
     }
 
+    // case: sits below the last turn when the leave came after it
+    // Electron apps/desktop/src/renderer/src/group-leaving-line.test.ts:20–22.
     #[test]
     fn group_leavings_sits_at_end_when_conversation_has_not_continued_since() {
         let starts_owned = [t(9), t(10)];
@@ -1734,6 +1778,8 @@ mod tests {
         );
     }
 
+    // case: says nothing for a group that had no words, or a leave with no readable moment
+    // Electron apps/desktop/src/renderer/src/group-leaving-line.test.ts:24–27.
     #[test]
     fn group_leavings_skips_blank_instructions_and_unparseable_until() {
         let starts_owned = [t(9)];
@@ -1812,6 +1858,8 @@ mod tests {
         assert_eq!(after_move.left["m_root"][0].group_id, a.group_id);
     }
 
+    // case: draws one line per leave, oldest first, and treats an unknown turn start as before the leave
+    // Electron apps/desktop/src/renderer/src/group-leaving-line.test.ts:29–34.
     #[test]
     fn group_leavings_skips_turns_without_start_time_and_handles_multiple() {
         let t10 = t(10);
