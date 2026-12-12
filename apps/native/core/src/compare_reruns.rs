@@ -651,6 +651,8 @@ mod tests {
 
     #[test]
     fn holds_measured_run_for_checks_and_skips_auto_retries() {
+        // apps/desktop/src/main/a-comparison-runs-again.test.ts:104
+        // case: holds a measured runs copies before judging, accepts only that run once, and skips automatic retries
         let s = Setup::new(false, None, false, true, Vec::new(), false);
         assert!(!s.reruns.checked(&s.origin.compare_id, "cmp_wrong"));
         s.reruns.start(&s.origin.compare_id, 1, true).unwrap();
@@ -685,6 +687,8 @@ mod tests {
 
     #[test]
     fn stops_measured_run_waiting_for_checks() {
+        // apps/desktop/src/main/a-comparison-runs-again.test.ts:121
+        // case: stops a measured run waiting for checks without starting its judge or the next run
         let s = Setup::new(false, None, false, false, Vec::new(), false);
         s.reruns.start(&s.origin.compare_id, 3, true).unwrap();
         for _ in 0..2_000 {
@@ -709,6 +713,8 @@ mod tests {
 
     #[test]
     fn runs_again_sequentially_with_same_models_prompt_and_judge() {
+        // apps/desktop/src/main/a-comparison-runs-again.test.ts:135
+        // case: runs it again as new comparisons of the same models and question, each judged by the same judge on the same points
         let s = Setup::new(false, None, false, false, Vec::new(), false);
         s.reruns.start(&s.origin.compare_id, 3, false).unwrap();
         s.finished();
@@ -737,6 +743,8 @@ mod tests {
 
     #[test]
     fn judges_each_run_with_three_judges_and_waits_for_all_three() {
+        // apps/desktop/src/main/a-comparison-runs-again.test.ts:154
+        // case: judges each run again by the same three judges when three voted, and waits for all three before the next run
         let ling = CompareRoute::new("opencode", "opencode/ling-3.1-flash-free");
         let nemo = CompareRoute::new("opencode", "opencode/nemotron-3-ultra-free");
         let s = Setup::new(false, None, false, false, vec![ling.clone(), nemo.clone()], true);
@@ -761,6 +769,8 @@ mod tests {
 
     #[test]
     fn starts_changes_rerun_from_same_commit() {
+        // apps/desktop/src/main/a-comparison-runs-again.test.ts:173
+        // case: starts a run again of a comparison that changes files from the commit the first one started on
         let s = Setup::new(true, None, false, false, Vec::new(), false);
         s.reruns.start(&s.origin.compare_id, 1, false).unwrap();
         s.finished();
@@ -772,6 +782,8 @@ mod tests {
 
     #[test]
     fn tells_progress_while_running_and_empty_when_done() {
+        // apps/desktop/src/main/a-comparison-runs-again.test.ts:183
+        // case: says where it is while it runs, and nothing once it is done
         let s = Setup::new(false, None, false, false, Vec::new(), false);
         s.reruns.start(&s.origin.compare_id, 1, false).unwrap();
         s.finished();
@@ -784,6 +796,8 @@ mod tests {
 
     #[test]
     fn stops_current_run_and_begins_no_more() {
+        // apps/desktop/src/main/a-comparison-runs-again.test.ts:191
+        // case: stops the run under way where it is, and begins no more
         let s = Setup::new(false, None, true, false, Vec::new(), false);
         s.reruns.start(&s.origin.compare_id, 3, false).unwrap();
         for _ in 0..200 {
@@ -811,6 +825,8 @@ mod tests {
 
     #[test]
     fn retries_failed_column_once_before_judging() {
+        // apps/desktop/src/main/a-comparison-runs-again.test.ts:206
+        // case: asks a model whose answer failed once more, on the same model, before the judge reads
         let s = Setup::new(false, None, false, true, Vec::new(), false);
         s.reruns.start(&s.origin.compare_id, 1, false).unwrap();
         s.finished();
@@ -833,6 +849,8 @@ mod tests {
 
     #[test]
     fn continues_when_judge_refuses_and_leaves_unscored() {
+        // apps/desktop/src/main/a-comparison-runs-again.test.ts:217
+        // case: goes on when a run cannot be judged, and leaves that run unscored
         let s = Setup::new(
             false,
             Some("A judge needs at least two finished answers to read."),
@@ -860,6 +878,8 @@ mod tests {
 
     #[test]
     fn settles_leftover_runs_except_live_ones() {
+        // apps/desktop/src/main/a-comparison-runs-again.test.ts:243
+        // case: settles at a start a run Locust closed on, but not one whose turn is still going
         let s = Setup::new(false, None, false, false, Vec::new(), false);
         let left = s
             .store
@@ -903,6 +923,8 @@ mod tests {
 
     #[test]
     fn keeps_each_columns_instructions_when_whole_comparison_runs_again() {
+        // apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts:75
+        // case: keeps each replacement when the whole comparison runs again
         let s = Setup::new(false, None, false, false, Vec::new(), false);
         let mut r0 = CompareRoute::new("codex", "same");
         r0.instructions = Some("Saved.".into());

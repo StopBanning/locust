@@ -1421,6 +1421,8 @@ mod tests {
 
     #[test]
     fn rerun_refusal_messages_match_electron() {
+        // apps/desktop/src/main/a-comparison-runs-again.test.ts:225
+        // case: refuses in words what cannot be run again as it is
         let dir = temp_dir("rerun-refusal");
         let store = CompareStore::new(dir.clone(), None).unwrap();
         let routes = vec![
@@ -1470,6 +1472,8 @@ mod tests {
 
     #[test]
     fn keeps_column_instructions_through_restart_followup_and_retry() {
+        // apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts:63
+        // case: keeps replacements through a restart, a follow-up and Try again
         let dir = temp_dir("col-instructions");
         let store = CompareStore::new(dir.clone(), None).unwrap();
         let mut r0 = CompareRoute::new("codex", "same");
