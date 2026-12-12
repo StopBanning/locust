@@ -589,7 +589,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
     let card = if s.rail_pinned { card.modal(true, close) } else { card };
     // Beside the rail, or beside the wide sidebar's faces row.
     let left = if s.layout_compact.get() { RAIL_WIDTH } else { crate::window_glass::sidebar_width(s) };
-    Some(el().absolute(left + 8.0, (top - 6.0).max(8.0)).child(card))
+    Some(el().absolute(left + 8.0, (top - 6.0).max(8.0)).child(crate::window_glass::frosted_surface(s, p.dark, card)))
 }
 
 /// Everything waiting on the person in this window (`needsYou.ts::needsYou`), gathered from live approvals,

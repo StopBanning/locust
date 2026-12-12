@@ -366,3 +366,21 @@ fn a_face_asked_for_rarer_moments_rests_until_its_own_spacing_comes_due() {
     poll(&stage, due);
     assert!(stage.face_key(KEY).unwrap().starts_with("idle:"), "{:?}", stage.face_key(KEY));
 }
+
+// TeammateBot.tsx:421–434: the subtle bounce is absent while the working beat wears another face.
+#[test]
+fn a_working_beat_suspends_the_subtle_wrapper_bounce() {
+    let stage = BotStage::default();
+    stage.set_awake(NEVER_RESTS);
+    stage.snapshot_bot_living(KEY, "tm_wren", FaceActivity::Working, None, BotMotionLevel::Subtle,
+        true, false, false, LifeAsk { size: 56.0, hears: false, live: false, moments_every: None });
+    let mut saw = [false; 2];
+    for frame in 1..2400 {
+        poll(&stage, f64::from(frame) * 0.033);
+        let beat = stage.face_key(KEY).unwrap().starts_with("working:");
+        assert_eq!(stage.bounces(KEY), !beat, "the subtle wrapper bounces only between beats");
+        saw[usize::from(beat)] = true;
+        if saw == [true, true] { break; }
+    }
+    assert_eq!(saw, [true, true], "the actual face life exercised both poses");
+}

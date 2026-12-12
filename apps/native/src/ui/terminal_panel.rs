@@ -926,7 +926,7 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
         panel = panel.child(message(empty.into(), false));
     }
     if s.terminal.menu && shells.len() > 1 {
-        panel = panel.child(shell_menu(&l, &shells));
+        panel = panel.child(crate::window_glass::frosted_surface(s, p.dark, shell_menu(&l, &shells)));
     }
     // `.lc-viewer` (shell.css:20883-20903): its width, never flexing, a hairline down its left edge, the chrome ground.
     let width = panel_width(window);

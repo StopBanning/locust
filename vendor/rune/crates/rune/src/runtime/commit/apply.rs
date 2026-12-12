@@ -871,14 +871,19 @@ impl<S: 'static> Runtime<S> {
         self.static_scales.retain(|id, _| self.scene.contains(*id));
         if any_loop || !self.loops.is_empty() {
             for n in &self.nodes {
-                let t = if time_scaled { self.scene.store().node_time(n.id) } else { self.t };
                 if let Some(&spec) = n.looping.as_deref() {
-                    let start = self.loop_start(n.id, t);
-                    let track = self.loops.entry(n.id).and_modify(|l| { l.retime(spec, t); l.enabled(true, t); })
-                        .or_insert_with(|| rune_motion::LoopTrack::new(spec, start));
+                    let t = self.loop_times(n.id, spec.while_unfocused).0;
+                    let start = self.loop_start(n.id, t, spec.while_unfocused);
+                    let previous = self.loops.get(&n.id).map(|l| self.loop_times(n.id, l.while_unfocused()).0);
+                    let track = self.loops.entry(n.id).and_modify(|l| {
+                        if let Some(old) = previous.filter(|old| *old != t) { l.shift(t - old); }
+                        l.retime(spec, t);
+                        l.enabled(true, t);
+                    }).or_insert_with(|| rune_motion::LoopTrack::new(spec, start));
                     if tx.settle || self.reduced_motion { track.finish(); }
-                } else if let Some(l) = self.loops.get_mut(&n.id) {
-                    l.enabled(false, t);
+                } else if let Some(l) = self.loops.get(&n.id) {
+                    let t = self.loop_times(n.id, l.while_unfocused()).0;
+                    self.loops.get_mut(&n.id).unwrap().enabled(false, t);
                 }
             }
         }

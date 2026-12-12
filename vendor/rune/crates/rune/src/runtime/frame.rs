@@ -53,9 +53,8 @@ impl<S: 'static> Runtime<S> {
         if self.window_focused != Some(focused) {
             // Refocused, the pointer where it was hovers again; blurred, it waits for a move.
             if focused && self.window_focused == Some(false) { self.hover_paused = false; }
-            // Loops stood still while the window was behind another app's; a frame starts them again.
-            if focused && self.window_focused == Some(false) && !self.loops.is_empty() { self.dirty = true; }
             self.window_focused = Some(focused);
+            self.sync_ambient_presence();
             if let Some(f) = self.on_focus { self.update(|s, tx| f(s, focused, tx)); }
             // Deliver the cancelled Up before FocusLost can commit a view that removes its
             // grip (or the focus callback clears the app's drag state).
@@ -420,7 +419,7 @@ impl<S: 'static> Runtime<S> {
         // retargets them. Presenting waits for `step_motion`, so the frame is sampled and
         // built once.
         if catch_up > 0.0 { self.catch_up_motion(catch_up); }
-        self.keep_loops_on_clock(dt);
+        self.keep_loops_on_clock(catch_up, dt);
         let polled = self.timer_wake.frame_polled(self.wake_deadlines.first().is_some_and(|t| *t <= self.clock));
         let due = self.wake_deadlines.partition_point(|t| *t <= self.clock);
         self.idle_frame_begins(polled || due > 0, live_woke);
@@ -684,9 +683,10 @@ impl<S: 'static> Runtime<S> {
             }
         }
         for (id, track) in &self.loops {
-            let offset = track.shift_y_at(self.scene.store().node_time(*id), self.reduced_motion).map(|y| rune_motion::Vec2::new(0.0, y))
+            let t = self.loop_times(*id, track.while_unfocused()).0;
+            let offset = track.shift_y_at(t, self.reduced_motion).map(|y| rune_motion::Vec2::new(0.0, y))
                 .or_else(|| {
-                    let [x, y] = track.offset(self.scene.store().node_time(*id), self.reduced_motion)?;
+                    let [x, y] = track.offset(t, self.reduced_motion)?;
                     let n = self.node_index.get(id).map(|&i| &self.nodes[i])?;
                     Some(rune_motion::Vec2::new(x * n.local.w, y * n.local.h))
                 });

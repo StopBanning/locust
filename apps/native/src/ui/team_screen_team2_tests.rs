@@ -96,18 +96,19 @@ fn waiting_buttons(rt: &Runtime<State>) -> usize {
 #[test]
 fn uses_the_same_waiting_words_as_home_for_a_question_a_command_and_another_approval() {
     use locust_core::home_team_state::{Waiting, waiting_line};
-    let mut question = state();
-    asks(&mut question, "m_wait", "tm_wren", QUESTION);
-    let mut command = state();
-    approval(&mut command, "m_approval", "tm_wren", Kind::Command, "Run tests", "pnpm test");
-    let mut other = state();
-    approval(&mut other, "m_approval", "tm_wren", Kind::FileChange, "Read a file", "");
-    for (s, home) in [
-        (question, waiting_line(Waiting::Decision { what: QUESTION })),
-        (command, waiting_line(Waiting::Approval { what: "pnpm test", asking: false, command: true })),
-        (other, waiting_line(Waiting::Approval { what: "Read a file", asking: false, command: false })),
-    ] {
-        let home = home.expect("Home has words for it");
+    let cases: [(fn(&mut State), Waiting<'_>); 3] = [
+        (|s| asks(s, "m_wait", "tm_wren", QUESTION), Waiting::Decision { what: QUESTION }),
+        (|s| approval(s, "m_approval", "tm_wren", Kind::Command, "Run tests", "pnpm test"),
+            Waiting::Approval { what: "pnpm test", asking: false, command: true }),
+        (|s| approval(s, "m_approval", "tm_wren", Kind::FileChange, "Read a file", ""),
+            Waiting::Approval { what: "Read a file", asking: false, command: false }),
+    ];
+    // Only one window state per sample. Retaining all three in an array overflowed
+    // the default Linux libtest stack after the window gained its handoff state.
+    for (prepare, home) in cases {
+        let mut s = state();
+        prepare(&mut s);
+        let home = waiting_line(home).expect("Home has words for it");
         let rt = draw(s, 1200.0);
         let shown = info(&rt, "team-wait-question-tm_wren");
         assert_eq!(shown.text.as_deref(), Some(home.as_str()), "Home's words on the Team card");

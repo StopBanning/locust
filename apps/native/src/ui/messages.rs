@@ -158,6 +158,10 @@ fn cloud_places(s: &State) -> CloudPlaces {
 #[path = "cloud_turn.rs"]
 mod cloud_turn;
 
+pub(super) fn cloud_files_here(s: &State, mission: &str) -> Option<bool> {
+    cloud_turn::files_here(s, mission)
+}
+
 fn cloud_marker(place: &locust_core::cloud_turns::CloudPlace, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let which = place.branch.as_ref().map_or_else(
@@ -451,7 +455,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 let held: Vec<ledger::Item> = line.items.iter().map(|&i| items[i].clone()).collect();
                 // Under the words, at their indent: a run's steps are part of the reply (Thread.tsx `item.type === 'steps'`).
                 column_opened = true;
-                messages = messages.child(agentline(None, crate::activity_drawers::activity_group_for_thread(&held, p, s, conversation, line.position)));
+                messages = messages.child(agentline(None, crate::activity_drawers::activity_group_for_thread(&held, p, s, conversation, line.position, memory_mission)));
             }
             continue;
         }
@@ -1038,7 +1042,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                         // Rune owns Escape and click-away while this disclosure is mounted. Its
                         // focus and dismissal handlers go away with it, including on a turn change.
                         messages = messages.child(col().w_full().gap(4.0).child(line)
-                            .child(live_plan_card(steps, &look))
+                            .child(crate::window_glass::frosted_surface(s, p.dark, live_plan_card(steps, &look)))
                             .modal(true, move |s: &mut State| { s.activity_open.remove(&state_key); }));
                     } else {
                         messages = messages.child(line);

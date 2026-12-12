@@ -16,6 +16,10 @@ pub const BOOT_LINE_APPEAR_SECONDS: f32 = 0.18;
 pub const BOOT_SCAN_SWEEP_SECONDS: f64 = 7.0;
 /// shell.css:19801.
 pub const BOOT_WAIT_PULSE_SECONDS: f32 = 0.9;
+/// shell.css:5467; steps(3) applies between every pair of authored bounce keyframes.
+pub const TEAMMATE_BOUNCE_SECONDS: f32 = 1.5;
+pub const TEAMMATE_BOUNCE_STEPS: u16 = 3;
+pub const TEAMMATE_BOUNCE_FPS: f32 = TEAMMATE_BOUNCE_STEPS as f32 / (0.0575 * TEAMMATE_BOUNCE_SECONDS);
 pub const BOT_STAGE_FULL_FRAME_MS: u64 = 33;
 pub const BOT_STAGE_HOVER_PEEK_SECONDS: f64 = 2.6;
 pub const BOT_STAGE_SUBTLE_FRAME_MS: u64 = 66;

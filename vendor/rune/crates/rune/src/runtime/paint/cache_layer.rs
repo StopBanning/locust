@@ -95,7 +95,7 @@ impl<S: 'static> Runtime<S> {
                     // Sticky and anchored descendants move within a raster without motion tracks.
                     || self.sticky_of(i).is_some()
                     || n.above.is_some()
-                    || (!self.reduced_motion && self.loops.get(&n.id).is_some_and(|l| l.active(store.node_time(n.id))))
+                    || (!self.reduced_motion && self.loops.get(&n.id).is_some_and(|l| self.loop_active_here(l) && l.active(self.loop_times(n.id, l.while_unfocused()).0)))
                     || self.grows.get(&n.id).is_some_and(|g| g.moving())
                     || self.scrolls.get(&n.id).is_some_and(|st| st.slack.height() > 0.0)
                     || self.reveals.get(&n.id).is_some_and(|r| !r.words.is_empty())
