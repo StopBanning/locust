@@ -1322,7 +1322,7 @@ mod tests {
         assert!(parse_ms(&left[0].until).is_some());
     }
 
-    // groups-remember-leaving.test.ts: "keeps the name and words the group HAD, after it is renamed, edited or removed".
+    // case: apps/desktop/src/main/groups-remember-leaving.test.ts:47 keeps the name and words the group HAD, after it is renamed, edited or removed
     #[test]
     fn a_leaving_keeps_the_name_and_words_the_group_had_after_it_is_renamed_edited_or_removed() {
         let (_d, store) = temp_store();
