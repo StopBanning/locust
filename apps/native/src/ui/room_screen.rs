@@ -104,7 +104,7 @@ pub(super) struct RoomsState {
     pub renaming: bool,
     pub rename_draft: TextEdit,
     pub open_task_menu: Option<String>,
-    pub assigning_task: Option<String>,
+    pub confirming_task_remove: Option<String>,
     pub adding_task: bool,
     pub new_task_draft: TextEdit,
 }
@@ -459,7 +459,7 @@ pub(super) fn close(s: &mut State) {
     s.rooms.confirming_remove = false;
     s.rooms.renaming = false;
     s.rooms.open_task_menu = None;
-    s.rooms.assigning_task = None;
+    s.rooms.confirming_task_remove = None;
 }
 
 /// Open the Rooms list view cleanly.
@@ -494,7 +494,7 @@ pub(super) fn open_room(s: &mut State, room_id: String) {
     s.rooms.confirming_remove = false;
     s.rooms.renaming = false;
     s.rooms.open_task_menu = None;
-    s.rooms.assigning_task = None;
+    s.rooms.confirming_task_remove = None;
     s.rooms.error = None;
     refresh(s);
 }
@@ -504,9 +504,9 @@ pub(super) fn handle_escape(s: &mut State) -> bool {
     if !crate::pages::is(s, crate::pages::Page::Rooms) {
         return false;
     }
-    if s.rooms.open_task_menu.is_some() || s.rooms.assigning_task.is_some() {
+    if s.rooms.open_task_menu.is_some() || s.rooms.confirming_task_remove.is_some() {
         s.rooms.open_task_menu = None;
-        s.rooms.assigning_task = None;
+        s.rooms.confirming_task_remove = None;
         return true;
     }
     if s.rooms.menu_open {
@@ -789,7 +789,7 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
             Ok(RoomActionOutcome::TaskUpdated { snapshot }) => {
                 apply_snapshot(s, snapshot);
                 s.rooms.open_task_menu = None;
-                s.rooms.assigning_task = None;
+                s.rooms.confirming_task_remove = None;
                 s.rooms.adding_task = false;
                 s.rooms.new_task_draft.replace_text("");
                 s.rooms.error = None;
@@ -1464,6 +1464,10 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
             .child(feed),
     );
 
+    if let Some(task) = room.tasks.iter().find(|task| s.rooms.open_task_menu.as_deref() == Some(task.task_id.as_str())) {
+        root = root.child(view_task_menu(s, room, task, l));
+    }
+
     if let Some(notice) = &s.rooms.notice {
         root = root.child(
             row()
@@ -1573,22 +1577,14 @@ fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
     }
 
     for task in &room.tasks {
-        board = board.child(view_task_row(s, room, task, p, l));
+        board = board.child(view_task_row(s, task, p, l));
     }
     board
 }
 
-fn view_task_row(
-    s: &State,
-    room: &PublicRoom,
-    task: &RoomTask,
-    p: &Palette,
-    l: &Look,
-) -> El {
-    let tid = task.task_id.clone();
+fn view_task_row(s: &State, task: &RoomTask, p: &Palette, l: &Look) -> El {
     let tid_menu = task.task_id.clone();
-    let menu_open = s.rooms.open_task_menu.as_deref() == Some(tid.as_str());
-    let assigning = s.rooms.assigning_task.as_deref() == Some(tid.as_str());
+    let menu_open = s.rooms.open_task_menu.as_deref() == Some(task.task_id.as_str());
     let (marker_glyph, marker_color, state_label) = match task.state.as_str() {
         "done" => ("✓", p.green, "done"),
         "in-hand" => ("●", p.amber, "in hand"),
@@ -1600,141 +1596,118 @@ fn view_task_row(
         .map(|id| roster_member_name(&s.teammates, id))
         .unwrap_or_else(|| "unassigned".to_owned());
 
-    let mut step = col().key(format!("room-task-{}", task.task_id)).w_full().gap(4.0);
-    step = step.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .py(4.0)
-            .child(
-                text(marker_glyph)
-                    .key(format!("room-task-marker-{}", task.task_id))
-                    .font(l.ty.label)
-                    .color(marker_color)
-                    .label(state_label),
-            )
-            .child(
-                text(task.text.clone())
-                    .font(l.ty.body)
-                    .color(if task.state == "done" { p.muted } else { p.text })
-                    .grow(1.0)
-                    .wrap(),
-            )
-            .child(text(owner_text).font(l.ty.label).color(p.muted))
-            .child(
-                row()
-                    .key(format!("room-task-actions-{}", task.task_id))
-                    .px(8.0)
-                    .py(4.0)
-                    .radius(crate::look::shape::ROOM_SCREEN_VIEW_TASK_ROW_ROOM_TASK_ACTIONS)
-                    .border(1.0, p.hairline)
-                    .hover(l.c("hover-surface"))
-                    .role("button")
-                    .label(format!("Actions for {}", task.text))
-                    .child(text("Actions").font(l.ty.label).color(p.secondary))
-                    .on_press(move |s: &mut State| {
-                        s.rooms.assigning_task = None;
-                        s.rooms.open_task_menu = if menu_open {
-                            None
-                        } else {
-                            Some(tid_menu.clone())
-                        };
-                    }),
-            ),
-    );
+    row()
+        .key(format!("room-task-{}", task.task_id))
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .py(4.0)
+        .child(
+            text(marker_glyph)
+                .key(format!("room-task-marker-{}", task.task_id))
+                .font(l.ty.label)
+                .color(marker_color)
+                .label(state_label),
+        )
+        .child(
+            text(task.text.clone())
+                .font(l.ty.body)
+                .color(if task.state == "done" { p.secondary } else { p.text })
+                .grow(1.0)
+                .wrap(),
+        )
+        .child(text(owner_text).font(l.ty.label).color(p.muted))
+        .child(
+            row()
+                .key(format!("room-task-actions-{}", task.task_id))
+                .px(8.0)
+                .py(4.0)
+                .radius(crate::look::shape::ROOM_SCREEN_VIEW_TASK_ROW_ROOM_TASK_ACTIONS)
+                .hover(l.c("hover-surface"))
+                .role("button")
+                .label(format!("Actions for {}", task.text))
+                .help("Actions")
+                .focusable(true)
+                .menu_popup()
+                .expanded(menu_open)
+                .child(crate::look::controls::glyph(l, &crate::look::icons::DOTS, 13.0, Some(p.secondary))
+                    .a11y_hidden())
+                .on_press(move |s: &mut State| {
+                    s.rooms.confirming_task_remove = None;
+                    s.rooms.open_task_menu = if menu_open { None } else { Some(tid_menu.clone()) };
+                }),
+        )
+}
 
-    if menu_open {
-        let rid = room.room_id.clone();
-        let tid_toggle = task.task_id.clone();
-        let tid_assign = task.task_id.clone();
-        let tid_rm = task.task_id.clone();
-        let is_done = task.state == "done";
-        let toggle_label = if is_done { "Reopen" } else { "Mark done" };
-        let actions = row()
-            .w_full()
-            .gap(6.0)
-            .pl(20.0)
-            .child(
-                button(l, "Assign", Tone::Neutral, false)
-                    .key(format!("room-task-assign-{}", task.task_id))
-                    .on_press(move |s: &mut State| {
-                        s.rooms.assigning_task = Some(tid_assign.clone());
-                    }),
-            )
-            .child({
-                let rid2 = rid.clone();
-                button(l, toggle_label, Tone::Neutral, false)
-                    .key(format!("room-task-toggle-{}", task.task_id))
-                    .on_press(move |s: &mut State| {
-                        let req = if is_done {
-                            RoomTaskRequest::Reopen {
-                                room_id: rid2.clone(),
-                                task_id: tid_toggle.clone(),
-                            }
-                        } else {
-                            RoomTaskRequest::Done {
-                                room_id: rid2.clone(),
-                                task_id: tid_toggle.clone(),
-                            }
-                        };
-                        submit_task(s, req);
-                    })
-            })
-            .child({
-                let rid3 = rid.clone();
-                button(l, "Remove", Tone::Danger, false)
-                    .key(format!("room-task-remove-{}", task.task_id))
-                    .on_press(move |s: &mut State| {
-                        submit_task(
-                            s,
-                            RoomTaskRequest::Remove {
-                                room_id: rid3.clone(),
-                                task_id: tid_rm.clone(),
-                            },
-                        );
-                    })
-            });
-        if assigning {
-            let mut who_row = row().w_full().gap(6.0).pl(20.0).wrap();
-            let rid_un = room.room_id.clone();
-            let tid_un = task.task_id.clone();
-            who_row = who_row.child(button(l, "Unassigned", Tone::Neutral, false).on_press(
-                move |s: &mut State| {
-                    submit_task(
-                        s,
-                        RoomTaskRequest::Assign {
-                            room_id: rid_un.clone(),
-                            task_id: tid_un.clone(),
-                            owner_id: None,
-                        },
-                    );
-                },
-            ));
-            for member_id in &room.teammate_ids {
-                let mid = member_id.clone();
-                let rid_m = room.room_id.clone();
-                let tid_m = task.task_id.clone();
-                let name = roster_member_name(&s.teammates, member_id);
-                who_row = who_row.child(button(l, &name, Tone::Neutral, false).on_press(
-                    move |s: &mut State| {
-                        submit_task(
-                            s,
-                            RoomTaskRequest::Assign {
-                                room_id: rid_m.clone(),
-                                task_id: tid_m.clone(),
-                                owner_id: Some(mid.clone()),
-                            },
-                        );
-                    },
-                ));
-            }
-            step = step.child(actions).child(who_row);
-        } else {
-            step = step.child(actions);
-        }
+fn dismiss_task_menu(s: &mut State) {
+    s.rooms.open_task_menu = None;
+    s.rooms.confirming_task_remove = None;
+}
+
+fn view_task_menu(s: &State, room: &PublicRoom, task: &RoomTask, l: &Look) -> El {
+    let anchor = format!("room-task-actions-{}", task.task_id);
+    let mut menu = crate::thread_view::menu_card(l, &format!("room-task-menu-{}", task.task_id), 220.0, &anchor)
+        .anchored(anchor.as_str(), rune::Side::Bottom, rune::Align::End, l.t.px("space-2"))
+        .label(task.text.clone())
+        .focus_group()
+        .modal(true, dismiss_task_menu);
+    let item = |key, label: &str| crate::thread_view::menu_item(l, key, label, None, false, true)
+        .role("menuitem")
+        .focusable(true);
+    if let Some(id) = task.mission_id.clone() {
+        menu = menu.child(item("room-task-open", "Open the conversation")
+            .on_press_tx(move |s: &mut State, tx| {
+                close(s);
+                crate::peer_thread::open_mission_by_id(s, id.clone(), tx);
+            }));
     }
-    step
+    let is_done = task.state == "done";
+    let rid = room.room_id.clone();
+    let tid = task.task_id.clone();
+    menu = menu.child(item("room-task-toggle", if is_done { "Reopen" } else { "Mark done" })
+        .on_press(move |s: &mut State| {
+            dismiss_task_menu(s);
+            let room_id = rid.clone();
+            let task_id = tid.clone();
+            submit_task(s, if is_done { RoomTaskRequest::Reopen { room_id, task_id } }
+                else { RoomTaskRequest::Done { room_id, task_id } });
+        }));
+    for member in room.teammate_ids.iter().filter_map(|id| s.teammates.iter().find(|t| &t.id == id)) {
+        if task.owner_id.as_ref() == Some(&member.id) {
+            continue;
+        }
+        let rid = room.room_id.clone();
+        let tid = task.task_id.clone();
+        let mid = member.id.clone();
+        let label = format!("Assign to {}", member.name);
+        menu = menu.child(crate::thread_view::menu_item(l, &format!("room-task-assign-{}", member.id), &label, None, false, true)
+            .role("menuitem").focusable(true).on_press(move |s: &mut State| {
+                dismiss_task_menu(s);
+                submit_task(s, RoomTaskRequest::Assign {
+                    room_id: rid.clone(), task_id: tid.clone(), owner_id: Some(mid.clone()),
+                });
+            }));
+    }
+    if task.owner_id.is_some() {
+        let rid = room.room_id.clone();
+        let tid = task.task_id.clone();
+        menu = menu.child(item("room-task-unassign", "Leave it unassigned").on_press(move |s: &mut State| {
+            dismiss_task_menu(s);
+            submit_task(s, RoomTaskRequest::Assign { room_id: rid.clone(), task_id: tid.clone(), owner_id: None });
+        }));
+    }
+    let rid = room.room_id.clone();
+    let tid = task.task_id.clone();
+    let confirming = s.rooms.confirming_task_remove.as_deref() == Some(tid.as_str());
+    menu.child(item("room-task-remove", if confirming { "Remove for good?" } else { "Take it off the board" })
+        .on_press(move |s: &mut State| {
+            if s.rooms.confirming_task_remove.as_deref() == Some(tid.as_str()) && confirming {
+                dismiss_task_menu(s);
+                submit_task(s, RoomTaskRequest::Remove { room_id: rid.clone(), task_id: tid.clone() });
+            } else {
+                s.rooms.confirming_task_remove = Some(tid.clone());
+            }
+        }))
 }
 
 struct BuiltAnswer<'a> {
@@ -1919,7 +1892,7 @@ fn view_post(
     } else if !answers.is_empty() {
         let completed_count = answers.iter().filter(|a| a.phase == "completed").count();
         let is_list = answers.len() > ANSWERS_BEFORE_A_LIST;
-        let is_columns = !is_list && s.rooms.side_by_side && answers.len() > 1;
+        let is_columns = s.rooms.side_by_side && answers.len() > 1;
 
         let mut cards_container = if is_columns {
             row()
@@ -1928,8 +1901,11 @@ fn view_post(
                 .gap(10.0)
                 .scroll(ScrollSpec { stick_bottom: false })
         } else {
+            // Electron retains its is-list variant past six drawn replies. Both
+            // are stacked by default now (shell.css:4309–4327).
+            let kind = if is_list { "room-post-answers-list" } else { "room-post-answers" };
             col()
-                .key(format!("room-post-answers-{}", post.post_id))
+                .key(format!("{kind}-{}", post.post_id))
                 .w_full()
                 .gap(8.0)
         };
@@ -3176,6 +3152,8 @@ mod tests {
         assert!(els.iter().any(|e| e.label.as_deref() == Some("Pip, not asked")));
         assert!(rt.presented("room-ask-to").is_none());
     }
+
+    mod room_absent_electron_cases { include!("room_absent_electron_cases.rs"); }
 
     // --- room-absent-is-a-line.test.tsx (20 checks grouped cleanly) ---
     #[test]
