@@ -135,11 +135,11 @@ impl RemoteControl {
     }
 
     /// End the owned process and wait until it reports that it closed.
-    fn stop(shared: &Shared, token: u64) -> Result<(), String> {
+    fn stop(shared: &Shared, owned: Option<u64>) -> Result<(), String> {
         let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
-        // Electron's stop starts synchronously in the disabling request. An older Rust worker may
-        // reach this lock later: it cannot take ownership of the newer request's child or phase.
-        if token != inner.generation || inner.child.is_none() {
+        // Electron's stop captures its child synchronously. An older Rust worker may reach this
+        // lock later, but it can only stop (and wait for) the child the request actually saw.
+        if inner.child.is_none() || Some(inner.child_generation) != owned {
             return Ok(());
         }
         inner.state.enabled = false;
@@ -175,13 +175,14 @@ impl RemoteControl {
             token = inner.generation;
             if !enabled || inner.disposed {
                 inner.state.enabled = false;
+                let owned = inner.child.as_ref().map(|_| inner.child_generation);
                 drop(inner);
                 #[cfg(test)]
                 {
                     let hook = self.shared.before_off_stop.lock().unwrap().take();
                     if let Some(hook) = hook { hook(); }
                 }
-                let stopped = Self::stop(&self.shared, token);
+                let stopped = Self::stop(&self.shared, owned);
                 let mut inner = self.lock();
                 if token == inner.generation {
                     match stopped {
@@ -245,14 +246,14 @@ impl RemoteControl {
 
     /// Locust is quitting: end the owned process, waiting for it, and refuse any later enable.
     pub fn dispose(&self) {
-        let token = {
+        let owned = {
             let mut inner = self.lock();
             inner.disposed = true;
             inner.generation += 1;
             inner.state.enabled = false;
-            inner.generation
+            inner.child.as_ref().map(|_| inner.child_generation)
         };
-        let _ = Self::stop(&self.shared, token);
+        let _ = Self::stop(&self.shared, owned);
     }
 }
 
@@ -368,7 +369,7 @@ fn append(shared: &Arc<Shared>, inner: &mut Inner, stream: Stream, text: &str, g
 }
 
 fn setup(shared: &Arc<Shared>, token: u64) {
-    let stopped = RemoteControl::stop(shared, token);
+    let stopped = RemoteControl::stop(shared, Some(token));
     let program = {
         let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.disposed || token != inner.generation {
