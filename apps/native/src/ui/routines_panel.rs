@@ -875,7 +875,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     }
     if let Some(rs) = panel.file["routines"].as_array() {
         if rs.is_empty() {
-            body = body.child(empty_shelf(s, p));
+            body = body.child(empty_shelf(s, p, &locust_core::routine_templates::list_shipped_templates()));
         }
         let known = known_folders(s);
         let l = crate::look::controls::Look::new(p.dark);
@@ -1384,13 +1384,13 @@ fn shelf_meta(file: &Value) -> String {
 /// An empty shelf CONTAINS the entrance rather than describing it (AutomationsScreen): what a routine is, then the
 /// newest finished conversations, each with Save as routine. With none, the one honest line -- unless there are starter
 /// templates to offer instead, and then they are the material.
-fn empty_shelf(s: &State, p: &Palette) -> El {
+fn empty_shelf(s: &State, p: &Palette, templates: &[locust_core::routine_templates::RoutineTemplateInfo]) -> El {
     // One 680 column in the middle, read from its left edge (shell.css:26122-26133 `.lc-empty:has(> .lc-savable)`).
     let mut shelf = col().gap(8.0).w_full().max_w(EMPTY_SHELF_COLUMN).self_center().key("routines-empty").child(
         text("A routine is a job a teammate does again: steps you write, or the turns of a conversation you save, replayed when you press Run or on a schedule.")
             .font(type_::BODY).color(p.text).wrap(),
     );
-    let offered = !locust_core::routine_templates::list_shipped_templates().is_empty();
+    let offered = !templates.is_empty();
     if s.routines.savable.is_empty() {
         if !offered {
             shelf = shelf.child(text(locust_core::routine_draft::NOTHING_TO_SAVE_YET).key("routines-nothing-yet").font(type_::LABEL).color(p.muted).wrap());
@@ -1465,7 +1465,7 @@ fn empty_shelf(s: &State, p: &Palette) -> El {
     }
     if offered {
         let head = if s.routines.savable.is_empty() { "Start from a template, or press New routine to write your own." } else { "Or start from a template." };
-        shelf = shelf.child(text(head).key("routines-templates-head").font(type_::LABEL).color(p.secondary)).child(template_list(p));
+        shelf = shelf.child(text(head).key("routines-templates-head").font(type_::LABEL).color(p.secondary)).child(template_list(p, templates));
     }
     shelf
 }
@@ -2611,7 +2611,7 @@ fn use_template(s: &mut State, tid: &str) {
 /// `RoutineTemplateList` (RoutineTemplates.tsx:34-54, `.lc-templates` shell.css:3119-3178): one card of rows, each row
 /// the whole button: the name with its facts at the far end, and what it does under them. No "Use template": the row
 /// is what is pressed.
-fn template_list(p: &Palette) -> El {
+fn template_list(p: &Palette, templates: &[locust_core::routine_templates::RoutineTemplateInfo]) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let mut list = col()
         .key("routine-templates")
@@ -2620,7 +2620,7 @@ fn template_list(p: &Palette) -> El {
         .radius(l.t.px("radius-card"))
         .fill(l.c("bg-raised"))
         .border(1.0, l.c("border-card"));
-    for (at, info) in locust_core::routine_templates::list_shipped_templates().into_iter().enumerate() {
+    for (at, info) in templates.iter().enumerate() {
         let tid = info.id.clone();
         let meta = locust_core::routine_templates::template_meta(&info);
         let mut entry = col()
@@ -2687,7 +2687,7 @@ fn templates_dialog(p: &Palette) -> El {
                 ),
         )
         .child(text("Each opens as a preview. Nothing is added until you give it to a teammate.").key("routine-templates-note").font(l.ty.body).color(l.c("text-muted")).wrap())
-        .child(template_list(p))
+        .child(template_list(p, &locust_core::routine_templates::list_shipped_templates()))
         .modal(true, |s: &mut State| s.routines.templates_open = false)
 }
 
@@ -2909,6 +2909,14 @@ fn export_dialog_view(exp: &ExportDialogState, p: &Palette) -> El {
         )
 }
 
+// Electron main/index.ts:9019 passes the connector reader's last answered names.
+fn routine_connector_names(_s: &State) -> Vec<String> {
+    #[cfg(not(test))]
+    { locust_core::connector_reader::shared().names() }
+    #[cfg(test)]
+    { _s.connectors.reader.as_ref().map(|reader| reader.names()).unwrap_or_default() }
+}
+
 fn open_routine_file(tx: &mut Tx) {
     let options = rune::FileDialogOptions {
         title: "Open routine file".into(),
@@ -2923,7 +2931,8 @@ fn open_routine_file(tx: &mut Tx) {
             .as_deref()
             .map(std::path::Path::new)
             .map(locust_core::people::workspace_id);
-        match s.routines.io.preview_file_path(&path, ws.as_deref(), &[]) {
+        let names = routine_connector_names(s);
+        match s.routines.io.preview_file_path(&path, ws.as_deref(), &names) {
             Ok(preview) => {
                 s.routines.error.clear();
                                 s.routines.import_preview = Some(ImportPreviewState {
@@ -2954,7 +2963,8 @@ fn export_with_choice(
         .and_then(|store| locust_core::people::team(store).ok())
         .and_then(|t| t["teammates"].as_array().cloned())
         .unwrap_or_default();
-    match s.routines.io.prepare_export(routine, paths, &team_vals, &[]) {
+    let names = routine_connector_names(s);
+    match s.routines.io.prepare_export(routine, paths, &team_vals, &names) {
         Ok(locust_core::routine_io::ExportOutcome::AbsolutePaths(flagged)) => {
             // Each path with the step that names it (RoutineExportDialog lists "Step 2: <path>").
             let path_strs: Vec<String> = flagged.into_iter().map(|f| format!("Step {}: {}", f.step, f.path)).collect();
@@ -3471,3 +3481,7 @@ mod automation_audit_tests {
 #[cfg(test)]
 #[path = "routine_job104_tests.rs"]
 mod job104_tests;
+
+#[cfg(test)]
+#[path = "routine_shelf_case_tests.rs"]
+mod routine_shelf_case_tests;
