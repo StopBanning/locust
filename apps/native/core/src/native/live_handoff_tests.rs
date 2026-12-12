@@ -90,7 +90,12 @@ sys.stdin.read()
     drop(hold);
     started_next.recv_timeout(crate::load_waits::UNDER_LOAD).expect("the settled writer wakes the reserved successor");
     assert!(!with_running(|m| m.contains_key(&source)), "the source has already finished");
+    assert!(super::super::owns(&source), "a reserved conversation still shows its Stop until the successor is admitted");
     assert_eq!(dispatch(successor(&source)).unwrap_err(), super::super::live_handoff::SWITCHING);
+    let mut aliased = successor(&source);
+    aliased.anchor = "another_anchor".into();
+    assert_eq!(dispatch(aliased).unwrap_err(), super::super::live_handoff::SWITCHING,
+        "the mission in flight refuses a second switch under any anchor");
     assert!(send(job(&t, Some(&source), "Not a competing reply.")).unwrap_err().contains("already running"));
     let_admit.send(()).unwrap();
     let next = first.join().unwrap().unwrap();
@@ -137,6 +142,24 @@ fn live_handoff_preflight_refuses_without_touching_its_active_writer() {
     finished(&source);
 }
 
+// A follow-up runs under its conversation's anchor; its own mission ID is not a second name for that anchor.
+// Electron: apps/desktop/src/main/codex-mission.ts:3745–3801 (the switch names the conversation it hands over).
+#[test]
+fn live_handoff_refuses_a_follow_ups_mission_id_used_as_its_anchor() {
+    let t = Temp::new();
+    let _installed = hooks::install(t.store(), fake("success"));
+    let source = start(&t).conversation_id;
+    finished(&source);
+    let (at_start, let_start) = pause_source();
+    send(job(&t, Some(&source), "A follow-up.")).unwrap();
+    at_start.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+    let mission = with_running(|m| m.keys().find(|k| **k != source).cloned()).expect("the follow-up's own mission");
+    assert_eq!(crate::engine_api::InProcess.handoff(request(&mission)).unwrap_err(), super::super::live_handoff::NOT_ACTIVE);
+    assert!(!with_running(|m| m[&mission].load(Ordering::Acquire)), "a refused alias leaves the follow-up running");
+    let_start.send(()).unwrap();
+    finished(&source);
+}
+
 #[test]
 fn live_handoff_settled_read_checks_the_terminal_missions_exact_run_and_the_checkpoint_epoch() {
     let t = Temp::new();
@@ -146,6 +169,27 @@ fn live_handoff_settled_read_checks_the_terminal_missions_exact_run_and_the_chec
     let path = path_of(&t, &source);
     let read = crate::ledger::read_settled_handoff(&path, &source).unwrap();
     assert_eq!(read.checkpoints, 0);
+    let original = records(&path);
+    let write = |rows: &[Value]| fs::write(&path, rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+    let mut unfinished: Vec<Value> = original.iter().filter(|r| r["event"]["type"] != "run.completed").cloned().collect();
+    assert_eq!(unfinished.len() + 1, original.len(), "the run has exactly one terminal receipt");
+    // Renumbered, so the ledger stays whole and the missing receipt is the only thing wrong with it.
+    for (n, row) in unfinished.iter_mut().enumerate() {
+        if row.get("ledgerSequence").is_some() {
+            row["ledgerSequence"] = (n as u64 + 1).into();
+        }
+    }
+    write(&unfinished);
+    assert!(crate::ledger::read_ledger(&path).unwrap().issues.is_empty(), "the unfinished ledger is otherwise whole");
+    assert!(crate::ledger::read_settled_handoff(&path, &source).is_err(), "a writer with no terminal receipt has not settled");
+    let mut replayed = original.clone();
+    let first = replayed.iter().find(|r| r["recordType"] == "mission.event").unwrap()["event"]["sequence"].clone();
+    let end = replayed.iter_mut().find(|r| r["event"]["type"] == "run.completed").unwrap();
+    end["event"]["sequence"] = first;
+    write(&replayed);
+    assert!(crate::ledger::read_settled_handoff(&path, &source).is_err(), "a repeated sequence is not one whole run");
+    write(&original);
+    assert!(crate::ledger::read_settled_handoff(&path, &source).is_ok());
     let mut snapshot = records(&path);
     let end = snapshot.iter_mut().find(|r| r["event"]["type"] == "run.completed").unwrap();
     end["event"]["runId"] = json!("run_another_mission");
