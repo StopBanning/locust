@@ -305,7 +305,8 @@ fn the_live_compare_only_offers_to_draft_empty_points_with_a_judge() {
     let model = selected.label.clone();
     let key = selected.key.clone();
     rt.update(|s, _| {
-        s.compare.judge_picks.insert(id.clone(), [Some(key), None, None]);
+        s.compare.judge_picks_for = Some(id.clone());
+        s.compare.judge_picks = [Some(key), None, None];
     });
     settle(&mut rt);
     assert!(rt.find("compare-draft-points").is_some());

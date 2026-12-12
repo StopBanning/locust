@@ -351,3 +351,21 @@ fn each_compare_start_carries_the_fixed_column_override() {
     let words = &brief[start..start + 200];
     assert!(words.contains("instructions_override,") && !words.contains("compares.get"));
 }
+
+#[test]
+fn app_collects_work_once_before_judge_launch_and_shares_one_brief() {
+    // apps/desktop/src/main/a-judge-reads-each-columns-work.test.ts:95
+    // case: collects changes once before starting any judge and gives the panel the same material
+    // Electron calls this out with the same kind of wiring check against its host handler.
+    let window = include_str!("../../src/ui/compare_view.rs");
+    let cells = window.split_once("let mut answers: Vec<JudgedAnswer> = Vec::new();").unwrap().1;
+    let (once, launches) = cells.split_once("let start_one = |route: &CompareRoute, key: String|").unwrap();
+    assert_eq!(once.matches("copy_diff(f, &cmp.compare_id, col.slot, &copy_root, cmp.base.as_deref())").count(), 1);
+    assert_eq!(once.matches("build_judge_brief(").count(), 1);
+    assert!(once.contains("diff,") && once.contains("Nothing was sent to a judge."));
+    let (calls, _) = launches.split_once("pub(super) fn draft_points").unwrap();
+    assert!(calls.contains("prompt: brief.clone(),"), "all judge starts must share the brief");
+    assert!(!calls.contains("copy_diff(") && !calls.contains("build_judge_brief("));
+    assert!(calls.contains("start_one(first_route,"));
+    assert!(calls.matches("start_one(").count() >= 2);
+}
