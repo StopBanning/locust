@@ -593,6 +593,14 @@ pub fn rename_group(store: &Store, group_id: &str, name: &str) -> Result<Group, 
 }
 
 pub fn remove_group(store: &Store, group_id: &str) -> Result<(), String> {
+    remove_group_with_clock(store, group_id, now_iso)
+}
+
+fn remove_group_with_clock(
+    store: &Store,
+    group_id: &str,
+    now: impl FnOnce() -> String,
+) -> Result<(), String> {
     let _lock = WRITES.lock().map_err(|e| e.to_string())?;
     if !safe_id(group_id) {
         return Err("Group id is invalid".into());
@@ -604,7 +612,7 @@ pub fn remove_group(store: &Store, group_id: &str) -> Result<(), String> {
         return Ok(());
     };
     let removed_group = listed.groups.remove(pos);
-    let until = now_iso();
+    let until = now();
     let affected: Vec<(String, GroupMembership)> = listed
         .members
         .iter()
@@ -635,6 +643,16 @@ pub fn assign_conversation(
     keys: &[String],
     group_id: Option<&str>,
 ) -> Result<(), String> {
+    assign_conversation_with_clock(store, root, keys, group_id, now_iso)
+}
+
+fn assign_conversation_with_clock(
+    store: &Store,
+    root: &str,
+    keys: &[String],
+    group_id: Option<&str>,
+    now: impl FnOnce() -> String,
+) -> Result<(), String> {
     let _lock = WRITES.lock().map_err(|e| e.to_string())?;
     if !safe_id(root) {
         return Err("Conversation id is invalid".into());
@@ -650,7 +668,7 @@ pub fn assign_conversation(
             .find_map(|k| listed.members.get(k).cloned())
     });
     let had_other_key = keys.iter().any(|k| k != root && listed.members.contains_key(k));
-    let until = now_iso();
+    let until = now();
     match group_id {
         None => {
             listed.members.remove(root);
@@ -1404,6 +1422,107 @@ mod tests {
         assert_eq!(left.len(), MAX_LEFT_PER_CONVERSATION);
         assert_eq!(left[0].instructions, "Rule 3");
         assert_eq!(left[7].instructions, "Rule 10");
+    }
+
+    const JOINED: &str = "2026-09-17T10:00:00.000Z";
+    const MOVED: &str = "2026-09-17T11:00:00.000Z";
+    const REMOVED: &str = "2026-09-17T12:00:00.000Z";
+
+    fn assign_at(store: &Store, mission: &str, group: Option<&str>, when: &str) {
+        assign_conversation_with_clock(store, mission, &[mission.to_owned()], group, || when.to_owned()).unwrap();
+    }
+
+    // case: apps/desktop/src/main/groups-remember-leaving.test.ts:32 records the group as it was, and when
+    #[test]
+    fn a_leave_keeps_the_exact_group_words_join_and_leave_dates() {
+        let (_dir, store) = temp_store();
+        let group = create_group(&store, "Trading").unwrap();
+        let instructions = "Analysis only. Never place a trade.";
+        set_group_instructions(&store, &group.group_id, instructions).unwrap();
+        assign_at(&store, "mission_1", Some(&group.group_id), JOINED);
+        assign_at(&store, "mission_1", None, MOVED);
+
+        let listed = load_groups(&store).unwrap();
+        assert!(!listed.members.contains_key("mission_1"));
+        let [left] = &listed.left["mission_1"][..] else { panic!("expected one leave") };
+        assert_eq!((&left.group_id, left.name.as_str(), left.instructions.as_str(), left.at.as_deref(), left.until.as_str()),
+            (&group.group_id, "Trading", instructions, Some(JOINED), MOVED));
+    }
+
+    // case: apps/desktop/src/main/groups-remember-leaving.test.ts:63 treats a move between groups as a leave and a join at the same moment
+    #[test]
+    fn a_move_records_leaving_and_joining_at_the_same_time_only_once() {
+        let (_dir, store) = temp_store();
+        let trading = create_group(&store, "Trading").unwrap();
+        set_group_instructions(&store, &trading.group_id, "Trading words.").unwrap();
+        let research = create_group(&store, "Research").unwrap();
+        assign_at(&store, "mission_1", Some(&trading.group_id), JOINED);
+        assign_at(&store, "mission_1", Some(&research.group_id), MOVED);
+
+        let listed = load_groups(&store).unwrap();
+        let member = &listed.members["mission_1"];
+        assert_eq!((&member.group_id, member.at.as_deref()), (&research.group_id, Some(MOVED)));
+        let [left] = &listed.left["mission_1"][..] else { panic!("expected one leave") };
+        assert_eq!((left.name.as_str(), left.until.as_str()), ("Trading", MOVED));
+        let path = store.groups_json_path().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assign_at(&store, "mission_1", Some(&research.group_id), REMOVED);
+        assert_eq!(std::fs::read(path).unwrap(), bytes, "joining the same group does not change the file");
+    }
+
+    // case: apps/desktop/src/main/groups-remember-leaving.test.ts:80 records a leave for every conversation in a group that is removed
+    #[test]
+    fn deleting_a_group_records_both_conversations_leaving_at_the_removal_time() {
+        let (_dir, store) = temp_store();
+        let trading = create_group(&store, "Trading").unwrap();
+        set_group_instructions(&store, &trading.group_id, "Words.").unwrap();
+        for id in ["mission_1", "mission_2"] {
+            assign_at(&store, id, Some(&trading.group_id), JOINED);
+        }
+        remove_group_with_clock(&store, &trading.group_id, || REMOVED.to_owned()).unwrap();
+
+        let listed = load_groups(&store).unwrap();
+        assert!(listed.groups.is_empty());
+        assert!(listed.members.is_empty());
+        let mut keys = listed.left.keys().map(String::as_str).collect::<Vec<_>>();
+        keys.sort_unstable();
+        assert_eq!(keys, ["mission_1", "mission_2"]);
+        for key in keys {
+            let [left] = &listed.left[key][..] else { panic!("expected one leave per conversation") };
+            assert_eq!(left.until, REMOVED);
+        }
+    }
+
+    // case: apps/desktop/src/main/groups-remember-leaving.test.ts:94 keeps only the newest few leaves per conversation
+    #[test]
+    fn the_store_keeps_exactly_the_eight_most_recent_leave_dates() {
+        let (_dir, store) = temp_store();
+        let group = create_group(&store, "Trading").unwrap();
+        let times = (0..11).map(|i| format!("2026-09-17T10:{i:02}:00.000Z")).collect::<Vec<_>>();
+        for when in &times {
+            assign_at(&store, "mission_1", Some(&group.group_id), when);
+            assign_at(&store, "mission_1", None, when);
+        }
+        let listed = load_groups(&store).unwrap();
+        assert_eq!(listed.left["mission_1"].iter().map(|l| &l.until).collect::<Vec<_>>(),
+            times.iter().skip(3).collect::<Vec<_>>());
+        let disk: Value = serde_json::from_slice(&std::fs::read(store.groups_json_path().unwrap()).unwrap()).unwrap();
+        assert_eq!(disk["left"]["mission_1"].as_array().unwrap().len(), 8, "the file is bounded before a reload trims it");
+    }
+
+    // case: apps/desktop/src/main/groups-remember-leaving.test.ts:108 reads a file from before leaves were kept as having none
+    #[test]
+    fn a_file_from_before_leave_history_loads_without_any_leaves() {
+        let (_dir, store) = temp_store();
+        let path = store.groups_json_path().unwrap();
+        let legacy = json!({"schemaVersion": 1, "groups": [
+            {"groupId": "grp_trading", "name": "Trading", "createdAt": JOINED}
+        ], "members": {}}).to_string();
+        std::fs::write(&path, &legacy).unwrap();
+        let listed = load_groups(&store).unwrap();
+        assert_eq!(listed.groups[0].name, "Trading");
+        assert!(listed.left.is_empty());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), legacy);
     }
 
     // --- Chain lookup and briefing ---
