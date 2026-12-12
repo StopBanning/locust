@@ -1737,3 +1737,7 @@ mod compare_route_label_tests;
 #[cfg(test)]
 #[path = "compare_parity_named_tests.rs"]
 mod compare_parity_named_tests;
+
+#[cfg(test)]
+#[path = "compare_store_125_cases.rs"]
+mod judge_125_cases;
