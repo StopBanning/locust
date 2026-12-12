@@ -4,8 +4,8 @@
 //! Home defers uninstalled agents behind a press ("N other(s) Locust can drive...") while keeping OpenCode and any
 //! already-installed agent visible; and an uninstalled agent says "ready to install", never "not installed".
 //!
-//! Note: the 8 Electron cases for `npmIsBundled` (running Electron's own binary with `ELECTRON_RUN_AS_NODE=1` as a
-//! bundled Node/npm) do not apply to the native Rust app, which does not ship Node.js or a bundled copy of npm.
+//! Seven of Electron’s cases use `npmIsBundled: true` (its own binary running with `ELECTRON_RUN_AS_NODE=1`);
+//! those do not apply to Native, which uses system npm. The ordinary-system-Node case in that group does apply.
 use super::*;
 use locust_core::agents::{Auth, Found, Probe};
 
@@ -88,6 +88,26 @@ fn says_nothing_about_node_when_npm_is_there() {
     // case: says nothing about Node when npm is there
     let rt = panel(1, false);
     assert!(!words(&rt).contains("Node.js is not on this machine"), "{}", words(&rt));
+}
+
+#[test]
+fn says_none_of_it_on_a_machine_that_has_its_own_node() {
+    // Electron: apps/desktop/src/renderer/src/install-buttons-say-why.test.tsx:155–159.
+    // case: says none of it on a machine that has its own Node
+    let rt = panel(1, false);
+    let said = words(&rt);
+    let install = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("agents-install-opencode"))
+        .expect("the ordinary system-npm Home actually draws the Install row");
+    assert!(install.focusable, "system npm keeps the Home Install button available");
+    let elements = rt.elements();
+    let has = |key| elements.iter().any(|e| !e.exiting && e.key.as_deref() == Some(key));
+    assert!(!has("agents-nodejs-missing"), "system npm leaves no panel-level missing-Node receipt");
+    assert!(!has("agents-install-npm-opencode"), "system npm leaves no row-level npm refusal");
+    assert!(!said.contains("the copy of npm it carries"), "{said}");
+    assert!(!said.contains("Node.js is not on this machine"), "{said}");
 }
 
 #[test]
