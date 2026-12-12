@@ -817,20 +817,20 @@ apps/desktop/src/main/a-plan-that-runs-out-is-carried-on.test.ts	runs before the
 apps/desktop/src/main/a-plugged-in-computer-stays-awake-for-what-is-scheduled.test.ts	holds with nothing running while plugged in and asked to, and lets go on battery	no
 apps/desktop/src/main/a-plugged-in-computer-stays-awake-for-what-is-scheduled.test.ts	a live run still holds on battery, and one hold covers both reasons	no
 apps/desktop/src/main/a-plugged-in-computer-stays-awake-for-what-is-scheduled.test.ts	is off until it is turned on, and remembers what was chosen	no
-apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	is a new folder holding the person's stores and conversations, each named in its manifest with its hash	no
-apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	never carries a key, a sign-in or the machine's own files: not in the manifest, not in the folder	no
-apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	is never written into a folder already there: the same minute twice is refused, not overwritten	no
-apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	reads a whole backup	no
-apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	refuses a folder with no manifest: not a backup, or one that did not finish	no
-apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	refuses a backup with a file changed since it was made	no
-apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	refuses a backup from a newer Locust, and a newer schema, and says to update	no
-apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	refuses a manifest that names a file a backup never carries, or one outside the profile	no
-apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	orders versions as numbers, part by part	no
+apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	is a new folder holding the person's stores and conversations, each named in its manifest with its hash	yes
+apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	never carries a key, a sign-in or the machine's own files: not in the manifest, not in the folder	yes
+apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	is never written into a folder already there: the same minute twice is refused, not overwritten	yes
+apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	reads a whole backup	yes
+apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	refuses a folder with no manifest: not a backup, or one that did not finish	yes
+apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	refuses a backup with a file changed since it was made	yes
+apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	refuses a backup from a newer Locust, and a newer schema, and says to update	yes
+apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	refuses a manifest that names a file a backup never carries, or one outside the profile	yes
+apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	orders versions as numbers, part by part	yes
 apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	is refused while a run is going, and nothing is written down	yes
-apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	is written down when asked, and applied at the next start: the backup in, what it replaced moved aside, the keys untouched	no
-apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	read again at the start: a backup changed since it was asked for is refused, and nothing here moves	no
-apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	that fails part-way puts everything back as it was	no
-apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	backed up, or left out with a reason	no
+apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	is written down when asked, and applied at the next start: the backup in, what it replaced moved aside, the keys untouched	yes
+apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	read again at the start: a backup changed since it was asked for is refused, and nothing here moves	yes
+apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	that fails part-way puts everything back as it was	yes
+apps/desktop/src/main/a-profile-backs-up-and-restores.test.ts	backed up, or left out with a reason	yes
 apps/desktop/src/main/a-profile-copy-is-sealed-before-it-leaves.test.ts	opens with the same key, account and id, and holds what was sealed	yes
 apps/desktop/src/main/a-profile-copy-is-sealed-before-it-leaves.test.ts	holds none of the words it was given	yes
 apps/desktop/src/main/a-profile-copy-is-sealed-before-it-leaves.test.ts	does not open with another key, for another account, or under another id	yes
@@ -1283,20 +1283,20 @@ apps/desktop/src/main/a-tidy-pass-only-suggests.test.ts	says so even when nothin
 apps/desktop/src/main/a-tidy-pass-only-suggests.test.ts	says, quietly, when a tidy pass put nothing to the person -- and says nothing for any other reply	yes
 apps/desktop/src/main/a-tidy-pass-only-suggests.test.ts	says nothing about the brief’s own example, repeated	yes
 apps/desktop/src/main/a-tidy-pass-only-suggests.test.ts	names each memory by its id, so a tidy pass can	yes
-apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	takes a name Claude Code takes, one line on when, and what it says	no
-apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	is written as Claude Code reads a SKILL.md: a colon in its description cannot break the header	no
-apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	are asked for "knows" as a skill, and only for Claude Code	no
-apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	take "knows" as a skill beside Current, and nothing but a skill there	no
-apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	run the skill in its own column alone, over Current as the card has it	no
-apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	never call a skill setup the same as Current	no
-apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	starts only on Claude Code, and only beside its instructions	no
-apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	is remembered whole with its tune, and one that will not read whole is refused	no
-apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	is the kept setup’s own, or with How it works kept the other’s, beside it; none when Current was kept	no
-apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	are kept as Claude Code’s own shape, one a name, with the tune each came from	no
-apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	refuse what will not read whole, past twenty, and a record that cannot be read	no
-apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	is handed the skills its record lists, as the plugin `teammate`, Auto included	no
-apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	in a tune’s column is handed that column’s skill, standing in for a kept one of its name	no
-apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	is handed none when the teammate keeps none	no
+apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	takes a name Claude Code takes, one line on when, and what it says	yes
+apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	is written as Claude Code reads a SKILL.md: a colon in its description cannot break the header	yes
+apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	are asked for "knows" as a skill, and only for Claude Code	yes
+apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	take "knows" as a skill beside Current, and nothing but a skill there	yes
+apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	run the skill in its own column alone, over Current as the card has it	yes
+apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	never call a skill setup the same as Current	yes
+apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	starts only on Claude Code, and only beside its instructions	yes
+apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	is remembered whole with its tune, and one that will not read whole is refused	yes
+apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	is the kept setup’s own, or with How it works kept the other’s, beside it; none when Current was kept	yes
+apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	are kept as Claude Code’s own shape, one a name, with the tune each came from	yes
+apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	refuse what will not read whole, past twenty, and a record that cannot be read	yes
+apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	is handed the skills its record lists, as the plugin `teammate`, Auto included	yes
+apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	in a tune’s column is handed that column’s skill, standing in for a kept one of its name	yes
+apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	is handed none when the teammate keeps none	yes
 apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	is told which setup added a skill, and what it said	yes
 apps/desktop/src/main/a-tune-is-measured-before-one-is-kept.test.ts	may be: its benchmark names its setups by their columns, never the model they share	yes
 apps/desktop/src/main/a-tune-is-measured-before-one-is-kept.test.ts	still needs its judge first, and a comparison of models still waits for Keep	yes
@@ -2661,16 +2661,16 @@ apps/desktop/src/main/restored-folders-can-be-found-on-another-computer.test.ts	
 apps/desktop/src/main/restored-folders-can-be-found-on-another-computer.test.ts	keeps the old conversation id after a chosen move and remembers the move after reopening	yes
 apps/desktop/src/main/restored-folders-can-be-found-on-another-computer.test.ts	leaves ambiguous folder names for the picker and uses a saved remote to distinguish them	yes
 apps/desktop/src/main/restored-folders-can-be-found-on-another-computer.test.ts	starts a fresh agent session after a recorded folder move	yes
-apps/desktop/src/main/retention.test.ts	is computed from the host clock, not from anything the window sent	no
-apps/desktop/src/main/retention.test.ts	refuses an age that is not a finite number of days	no
-apps/desktop/src/main/retention.test.ts	refuses an age outside its bounds, in either direction	no
-apps/desktop/src/main/retention.test.ts	previews by default, and only an explicit false actually deletes	no
-apps/desktop/src/main/retention.test.ts	deletes only what the preview showed, and leaves the owners for the trash	no
-apps/desktop/src/main/retention.test.ts	tells the ledger which missions are running, from the transports	no
-apps/desktop/src/main/retention.test.ts	refuses an age it will not honour, without touching the ledger	no
-apps/desktop/src/main/retention.test.ts	reports a failed prune as one, rather than as an empty success	no
-apps/desktop/src/main/retention.test.ts	passes the ledger report through	no
-apps/desktop/src/main/retention.test.ts	says it could not be measured rather than reporting an empty history	no
+apps/desktop/src/main/retention.test.ts	is computed from the host clock, not from anything the window sent	yes
+apps/desktop/src/main/retention.test.ts	refuses an age that is not a finite number of days	yes
+apps/desktop/src/main/retention.test.ts	refuses an age outside its bounds, in either direction	yes
+apps/desktop/src/main/retention.test.ts	previews by default, and only an explicit false actually deletes	yes
+apps/desktop/src/main/retention.test.ts	deletes only what the preview showed, and leaves the owners for the trash	yes
+apps/desktop/src/main/retention.test.ts	tells the ledger which missions are running, from the transports	yes
+apps/desktop/src/main/retention.test.ts	refuses an age it will not honour, without touching the ledger	yes
+apps/desktop/src/main/retention.test.ts	reports a failed prune as one, rather than as an empty success	yes
+apps/desktop/src/main/retention.test.ts	passes the ledger report through	yes
+apps/desktop/src/main/retention.test.ts	says it could not be measured rather than reporting an empty history	yes
 apps/desktop/src/main/reveal-file.test.ts	says yes to a file in the folder and in a folder below it	yes
 apps/desktop/src/main/reveal-file.test.ts	says yes to the folder itself	yes
 apps/desktop/src/main/reveal-file.test.ts	is not fooled by a sibling whose name starts the same way	yes
@@ -3162,30 +3162,30 @@ apps/desktop/src/main/testers-get-one-build-a-day.test.ts	takes every build once
 apps/desktop/src/main/testers-get-one-build-a-day.test.ts	calls an older latest up to date, not an update	yes
 apps/desktop/src/main/testers-get-one-build-a-day.test.ts	reads its own feed file, and never steps back for it	yes
 apps/desktop/src/main/testers-get-one-build-a-day.test.ts	starts on the saved lane	yes
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	are three, each a routine of three steps that asks one question its steps use	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	give every step a role the roster can have, and make the last step -- and only the last -- the checker	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	are written short and plain: a few sentences a step, no persona, nothing that says who the reader is	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	say what the check is for in the last step: where it broke, the plan, the same way as before	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	are listed as chains, with what they do; the others are not	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	are the ones that change files; the rest are read-only as ever	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	runs the tests, fixes what fails, and has its fixes checked and reported -- asking nothing, naming no route	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	reads a check marker, and refuses a check that is not true or a field it does not know	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	writes a chain with every step's role and its checker, so another Locust can propose for each	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	writes a routine with no checker exactly as it always did: roles only for the steps handed on	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	gives every step to a teammate who is alone on the roster, the last still the checker	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	goes by role on a full roster: the cause to Research, the fix to Code, the check to Docs & QA	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	takes the first teammate in roster order who has the role, and reads a custom role by its title	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	does not let whoever did the work check it when there is another teammate to	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	still proposes someone when no role matches: the steps stay with whoever took the one before, the checker goes to another teammate	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	keeps a step nobody on the roster is suited to with whoever took the step before it, wherever they are in the roster	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	proposes nobody for an empty roster, and a step with no role goes where the one before it went	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	is what the three chains get from the shipped files	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	previews with its roles and its checker, and says it changes files; a read-only one says neither	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	is three read-only steps that ask nothing, the last settling the other two and checking	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	previews which steps go to another agent; no other template says so	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	proposes a teammate on a different agent for each review, where the roster has one	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	with two agents, the third review goes to a teammate who has not reviewed yet; with one teammate, all three are theirs	no
-apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	is what the shipped template gets, read the way the window reads it	no
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	are three, each a routine of three steps that asks one question its steps use	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	give every step a role the roster can have, and make the last step -- and only the last -- the checker	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	are written short and plain: a few sentences a step, no persona, nothing that says who the reader is	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	say what the check is for in the last step: where it broke, the plan, the same way as before	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	are listed as chains, with what they do; the others are not	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	are the ones that change files; the rest are read-only as ever	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	runs the tests, fixes what fails, and has its fixes checked and reported -- asking nothing, naming no route	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	reads a check marker, and refuses a check that is not true or a field it does not know	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	writes a chain with every step's role and its checker, so another Locust can propose for each	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	writes a routine with no checker exactly as it always did: roles only for the steps handed on	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	gives every step to a teammate who is alone on the roster, the last still the checker	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	goes by role on a full roster: the cause to Research, the fix to Code, the check to Docs & QA	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	takes the first teammate in roster order who has the role, and reads a custom role by its title	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	does not let whoever did the work check it when there is another teammate to	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	still proposes someone when no role matches: the steps stay with whoever took the one before, the checker goes to another teammate	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	keeps a step nobody on the roster is suited to with whoever took the step before it, wherever they are in the roster	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	proposes nobody for an empty roster, and a step with no role goes where the one before it went	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	is what the three chains get from the shipped files	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	previews with its roles and its checker, and says it changes files; a read-only one says neither	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	is three read-only steps that ask nothing, the last settling the other two and checking	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	previews which steps go to another agent; no other template says so	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	proposes a teammate on a different agent for each review, where the roster has one	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	with two agents, the third review goes to a teammate who has not reviewed yet; with one teammate, all three are theirs	yes
+apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	is what the shipped template gets, read the way the window reads it	yes
 apps/desktop/src/main/the-changes-panel-reads-every-change.test.ts	b/caf303251.txt	no
 apps/desktop/src/main/the-changes-panel-reads-every-change.test.ts	names a path with an accented letter as it is, as a change, not a rename (CH2)	yes
 apps/desktop/src/main/the-changes-panel-reads-every-change.test.ts	takes master as the base of a repository with no remote and no main (CH3)	yes
@@ -6020,26 +6020,26 @@ apps/desktop/src/renderer/src/review-sees-the-conversation.test.ts	does not repe
 apps/desktop/src/renderer/src/review-sees-the-conversation.test.ts	says nothing about earlier work when there was none	yes
 apps/desktop/src/renderer/src/review-sees-the-conversation.test.ts	carries earlier work into a turn that only answered -- where it matters most	yes
 apps/desktop/src/renderer/src/review-sees-the-conversation.test.ts	still makes no claim about whether the work is good	yes
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	renders at all, with a card for everyone who did answer	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	gets no answer card, because there is no answer in it	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	is one line naming everyone it missed	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	says nothing when the post reached everyone	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	carries the host’s own recorded reason	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	says one reason once, not once per person	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	keeps different reasons apart, and says less when it has none	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	joins names the way a person would	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	says one reason once, however many people it turned away	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	keeps different reasons apart	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	says nothing when nobody was refused	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	lays six or fewer answers out as a grid	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	switches to a list past that	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	counts what is drawn, not who is in the room	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	renders the whole answer, with nothing to open	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	leaves a short answer alone	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	draws a step, not a tagged row	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	counts the way the plan counts, so two lists do not use two phrasings	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	still says the state for a reader who cannot see the marker	no
-apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	offers its actions through one control, not four	no
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	renders at all, with a card for everyone who did answer	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	gets no answer card, because there is no answer in it	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	is one line naming everyone it missed	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	says nothing when the post reached everyone	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	carries the host’s own recorded reason	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	says one reason once, not once per person	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	keeps different reasons apart, and says less when it has none	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	joins names the way a person would	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	says one reason once, however many people it turned away	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	keeps different reasons apart	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	says nothing when nobody was refused	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	lays six or fewer answers out as a grid	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	switches to a list past that	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	counts what is drawn, not who is in the room	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	renders the whole answer, with nothing to open	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	leaves a short answer alone	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	draws a step, not a tagged row	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	counts the way the plan counts, so two lists do not use two phrasings	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	still says the state for a reader who cannot see the marker	yes
+apps/desktop/src/renderer/src/room-absent-is-a-line.test.tsx	offers its actions through one control, not four	yes
 apps/desktop/src/renderer/src/room-card-names-who.test.tsx	names the members, counts the posts, and says how long since the last	no
 apps/desktop/src/renderer/src/room-card-names-who.test.tsx	says nothing has been posted, and dates a new room by its making	no
 apps/desktop/src/renderer/src/room-card-names-who.test.tsx	names two and counts the rest past three	no
@@ -7431,22 +7431,22 @@ packages/mission-store/test/mission-store.test.ts	removes the record for good an
 packages/mission-store/test/mission-store.test.ts	refuses to append to a mission that was deleted, rather than resurrecting it	yes
 packages/mission-store/test/mission-store.test.ts	leaves every other mission untouched	yes
 packages/mission-store/test/mission-store.test.ts	refuses an id that could name any other file	yes
-packages/mission-store/test/retention.test.ts	deletes what is older than the cutoff and keeps what is not	no
-packages/mission-store/test/retention.test.ts	keeps an old mission that a kept conversation continues from	no
-packages/mission-store/test/retention.test.ts	keeps the whole chain behind a kept mission, not just its parent	no
+packages/mission-store/test/retention.test.ts	deletes what is older than the cutoff and keeps what is not	yes
+packages/mission-store/test/retention.test.ts	keeps an old mission that a kept conversation continues from	yes
+packages/mission-store/test/retention.test.ts	keeps the whole chain behind a kept mission, not just its parent	yes
 packages/mission-store/test/retention.test.ts	deletes a whole conversation when every turn of it is old	yes
-packages/mission-store/test/retention.test.ts	previews exactly what it would delete, and deletes nothing	no
-packages/mission-store/test/retention.test.ts	never deletes a mission the caller says is running	no
-packages/mission-store/test/retention.test.ts	protects the conversation behind a running mission too	no
-packages/mission-store/test/retention.test.ts	leaves a file it cannot read alone rather than guessing its age	no
-packages/mission-store/test/retention.test.ts	protects an old parent named by a file the full reader refuses	no
-packages/mission-store/test/retention.test.ts	deletes nothing at all while any ledger cannot be read	no
-packages/mission-store/test/retention.test.ts	deletes only the missions the confirmation named, whatever else has aged	no
-packages/mission-store/test/retention.test.ts	reports a file it could not delete instead of losing the ones it did	no
+packages/mission-store/test/retention.test.ts	previews exactly what it would delete, and deletes nothing	yes
+packages/mission-store/test/retention.test.ts	never deletes a mission the caller says is running	yes
+packages/mission-store/test/retention.test.ts	protects the conversation behind a running mission too	yes
+packages/mission-store/test/retention.test.ts	leaves a file it cannot read alone rather than guessing its age	yes
+packages/mission-store/test/retention.test.ts	protects an old parent named by a file the full reader refuses	yes
+packages/mission-store/test/retention.test.ts	deletes nothing at all while any ledger cannot be read	yes
+packages/mission-store/test/retention.test.ts	deletes only the missions the confirmation named, whatever else has aged	yes
+packages/mission-store/test/retention.test.ts	reports a file it could not delete instead of losing the ones it did	yes
 packages/mission-store/test/retention.test.ts	refuses a cutoff that is not a timestamp	no
-packages/mission-store/test/retention.test.ts	counts the missions and their bytes, and dates the oldest by the record a prune would judge	no
-packages/mission-store/test/retention.test.ts	reports an empty history as empty rather than failing	no
-packages/mission-store/test/retention.test.ts	counts a file it cannot read separately, instead of leaving it out of a date it is inside	no
+packages/mission-store/test/retention.test.ts	counts the missions and their bytes, and dates the oldest by the record a prune would judge	yes
+packages/mission-store/test/retention.test.ts	reports an empty history as empty rather than failing	yes
+packages/mission-store/test/retention.test.ts	counts a file it cannot read separately, instead of leaving it out of a date it is inside	yes
 packages/mission-store/test/schema-compat.test.ts	writes new missions at the current version	yes
 packages/mission-store/test/schema-compat.test.ts	still recovers a mission recorded before the version bump	yes
 packages/mission-store/test/schema-compat.test.ts	appends to a version-1 mission in version 1, keeping the file walkable	yes
