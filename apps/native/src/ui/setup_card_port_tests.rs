@@ -1,5 +1,6 @@
 //! TeammateSetup.tsx: exercise the mounted Setup panel against the pinned renderer's cases and CSS.
 use super::*;
+use locust_core::store::Store;
 use locust_core::teammate_setup::{
     FolderKind, FolderSetup, LastTurnSetup, MemorySetup, PersonalSkillsSetup, RuntimeFileSetup, SkillsSetup,
 };

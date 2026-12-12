@@ -918,6 +918,8 @@ mod tests {
         .unwrap();
     }
 
+    // a-teammates-setup-is-read-fresh.test.ts:48
+    // case: is the counts Claude Code gave as it started, and nothing that is not a count
     #[test]
     fn last_turn_of_parses_valid_counts_and_rejects_bad_values() {
         let valid = vec![json!({
@@ -960,9 +962,12 @@ mod tests {
             }
         })];
         assert_eq!(last_turn_of(&invalid), None);
+        assert_eq!(last_turn_of(&[json!({"type":"run.started", "payload":{"evidence":{"raw":{"claude_code_version":"不像", "toolCount":"21"}}}})]), None);
         assert_eq!(last_turn_of(&[]), None);
     }
 
+    // a-teammates-setup-is-read-fresh.test.ts:57
+    // case: reads each layer from its folder, its record and its stores
     #[test]
     fn claude_code_setup_reads_each_layer_fresh() {
         let folder = Scratch::new("locust-setup-ws-");
@@ -1003,6 +1008,7 @@ mod tests {
         });
         assert_eq!(setup.teammate_id, "tm_ada");
         assert_eq!(setup.folder.kind, FolderKind::Project);
+        assert_eq!(setup.folder.name, folder.0.file_name().unwrap().to_string_lossy());
         assert_eq!(
             setup.locust_md,
             Some(LocustMdSetup {
@@ -1043,8 +1049,16 @@ mod tests {
         );
         assert_eq!(setup.connectors, Some(vec!["Gmail".into()]));
         assert_eq!(setup.lessons, 1);
+        assert_eq!(setup.last_turn, Some(LastTurnSetup {
+            version: Some("2.1.310".into()), tools: Some(21), skills: Some(4), mcp_servers: None, agents: None,
+        }));
+        let brief = folder.0.join("LOCUST.md");
+        std::fs::write(brief, "Now changed.\n").unwrap();
+        assert_eq!(read_workspace_brief(&folder.0, Some("claude")).unwrap().lines, 1);
     }
 
+    // a-teammates-setup-is-read-fresh.test.ts:139
+    // case: counts a Codex or OpenCode teammate’s skills from the folders that agent reads itself (0.813)
     #[test]
     fn other_runtimes_and_codex_opencode_skills_match_electron() {
         let folder = Scratch::new("locust-setup-ws-");
@@ -1111,6 +1125,15 @@ mod tests {
         assert_eq!(codex.skills.as_ref().unwrap().project, 1);
         assert_eq!(codex.skills.as_ref().unwrap().personal.count, 2);
         assert!(codex.skills.as_ref().unwrap().personal.found_itself);
+        assert_eq!(codex.skills, Some(SkillsSetup {
+            own: vec!["evidence-first".into()], project: 1, project_folders: vec![".agents/skills".into()],
+            personal: PersonalSkillsSetup { count: 2, lent: true, found_itself: true }, library: 1,
+        }));
+        assert_eq!(codex.connectors, None);
+        let mut no_project = codex.clone();
+        no_project.skills.as_mut().unwrap().project = 0;
+        assert_eq!(setup_sections(&no_project, "Ada", "Codex")[1].rows[1],
+            SetupRow { label: "Project skills".into(), value: "None in .agents/skills".into() });
 
         let opencode = gather_teammate_setup(&SetupSources {
             teammate_id: "tm_ada",
@@ -1133,6 +1156,10 @@ mod tests {
             last_turn_events: &[],
         });
         assert_eq!(opencode.skills.as_ref().unwrap().project, 2);
+        assert_eq!(opencode.skills, Some(SkillsSetup {
+            own: vec!["evidence-first".into()], project: 2, project_folders: vec![".opencode/skills".into(), ".claude/skills".into(), ".agents/skills".into()],
+            personal: PersonalSkillsSetup { count: 2, lent: true, found_itself: true }, library: 1,
+        }));
         let rows = &setup_sections(&opencode, "Ada", "OpenCode")[1].rows;
         assert_eq!(
             rows[1],
@@ -1148,8 +1175,16 @@ mod tests {
                 value: "2 skills in your skill folders, read by OpenCode itself".into()
             }
         );
+        assert_eq!(rows.iter().map(|r| (r.label.as_str(), r.value.as_str())).collect::<Vec<_>>(), [
+            ("Its own skills", "evidence-first"),
+            ("Project skills", "2 skills in .opencode/skills, .claude/skills and .agents/skills"),
+            ("Your skills", "2 skills in your skill folders, read by OpenCode itself"),
+            ("Kept from GitHub", "1 skill"),
+        ]);
     }
 
+    // a-teammates-setup-is-read-fresh.test.ts:193
+    // case: go in the order a turn is given them, each layer said plainly
     #[test]
     fn card_words_match_electron_in_order() {
         let setup = TeammateSetup {
@@ -1204,6 +1239,23 @@ mod tests {
         assert_eq!(sections[1].rows[1].value, "None in .claude/skills");
         assert_eq!(sections[1].rows[2].value, "Not lent; Settings can lend them");
         assert_eq!(sections[1].rows[4].value, "Off");
+        let text = |i: usize| sections[i].rows.iter().map(|r| (r.label.as_str(), r.value.as_str())).collect::<Vec<_>>();
+        assert_eq!(text(0), [
+            ("Folder", "The project folder, locust"),
+            ("LOCUST.md", "210 lines read; the rest is cut"),
+            ("CLAUDE.md", "1 line, read by Claude Code itself"),
+            ("Its instructions", "49 characters"), ("About you", "None"),
+            ("Team memory", "On, 1 memory in this folder"),
+        ]);
+        assert_eq!(text(1), [
+            ("Its own skills", "None yet. A tune can give it one."),
+            ("Project skills", "None in .claude/skills"),
+            ("Your skills", "Not lent; Settings can lend them"),
+            ("Kept from GitHub", "2 skills"), ("Connectors", "Off"),
+        ]);
+        assert_eq!(text(2), [("Tune lessons", "2 lessons")]);
+        assert_eq!(sections[2].note, "Read by the next /tune of this teammate, never by its everyday turns.");
+        assert_eq!(text(3), [("Version", "Claude Code 2.1.310"), ("Loaded", "21 tools, 1 skill, 0 connector servers, 3 agents")]);
         assert_eq!(
             sections[3].rows[1].value,
             "21 tools, 1 skill, 0 connector servers, 3 agents"
@@ -1211,6 +1263,8 @@ mod tests {
     }
 
     #[cfg(unix)]
+    // a-teammates-setup-is-read-fresh.test.ts:229
+    // case: counts linked personal skills and ancestor project skills, ignores broken links and stops cycles
     #[test]
     fn skill_census_follows_symlinks_ignores_broken_and_stops_cycles() {
         let root = Scratch::new("locust-setup-linked-");
@@ -1251,6 +1305,11 @@ mod tests {
         });
         assert_eq!(setup.skills.as_ref().unwrap().project, 1);
         assert_eq!(setup.skills.as_ref().unwrap().personal.count, 1);
+        let sections = setup_sections(&setup, "Ada", "Codex");
+        let words = &sections[1].rows.iter().find(|r| r.label == "Your skills").unwrap().value;
+        assert_eq!(words, "1 skill in your skill folders, read by Codex itself");
+        assert!(!words.contains("found by Codex"));
+        assert!(skills::skill_folders_in(&personal).is_empty(), "copy path must still refuse linked directories");
 
         let restricted = gather_teammate_setup(&SetupSources {
             teammate_id: "tm_ada",
