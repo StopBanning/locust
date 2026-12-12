@@ -18,7 +18,9 @@
 //! skipped and the rest draws; an unknown diagram type, or a source where nothing reads, returns
 //! `None`, and [`crate::Markdown`] falls back to the code block.
 
-use rune::El;
+use std::{cell::RefCell, collections::VecDeque};
+
+use rune::{Color, El};
 
 use crate::markdown::{DiagramPaint, MarkdownStyle};
 
@@ -35,23 +37,79 @@ pub fn render(src: &str, style: &MarkdownStyle) -> Option<El> {
 /// ([`rune_mermaid::render_streaming`]) until the fence closes and it settles
 /// ([`rune_mermaid::render_streamed`]).
 pub(crate) fn diagram(src: &str, paint: &DiagramPaint, streaming: bool, open: bool) -> Option<El> {
-    let render = match (streaming, open) {
-        (false, _) => rune_mermaid::render_with_hover,
-        (true, true) => rune_mermaid::render_streaming,
-        (true, false) => rune_mermaid::render_streamed,
+    let style = style(paint);
+    let hover = match (paint.hover.a > 0.0, paint.hover_neighbours) {
+        (false, _) => Hover::Off,
+        (true, false) => Hover::Edges,
+        (true, true) => Hover::Neighbours,
     };
-    let card = render(
-        src,
-        &style(paint),
-        match (paint.hover.a > 0.0, paint.hover_neighbours) {
-            (false, _) => Hover::Off,
-            (true, false) => Hover::Edges,
-            (true, true) => Hover::Neighbours,
-        },
-        paint.hover,
-    )?;
+    let card = match (streaming, open) {
+        (false, _) => kept_closed(src, &style, hover, paint.hover),
+        (true, true) => rune_mermaid::render_streaming(src, &style, hover, paint.hover),
+        (true, false) => rune_mermaid::render_streamed(src, &style, hover, paint.hover),
+    }?;
     // A drawing says nothing to a screen reader: it reads the diagram's kind, then its source.
     Some(card.role("figure").label(kind(src)).description(src.trim()))
+}
+
+// Electron's diagrams.ts:13–34 keeps the latest 64 drawings. Here the result is a Rune element tree,
+// not an SVG, and it depends on the drawing style and the fonts used to measure its labels. Keep just the
+// still artwork: the enclosing reply's tab, source text, accessibility description and motion belong to its view.
+const KEPT_CLOSED: usize = 64;
+
+struct HeldDiagram {
+    source: String,
+    style: DiagramStyle,
+    hover: Hover,
+    glow: Color,
+    font_epoch: u64,
+    card: Option<El>,
+}
+
+#[derive(Default)]
+struct ClosedDiagrams {
+    drawn: VecDeque<HeldDiagram>,
+    #[cfg(feature = "test-mermaid-cache")]
+    builds: usize,
+}
+
+thread_local! {
+    static CLOSED: RefCell<ClosedDiagrams> = RefCell::new(ClosedDiagrams::default());
+}
+
+fn kept_closed(source: &str, style: &DiagramStyle, hover: Hover, glow: Color) -> Option<El> {
+    let font_epoch = rune::text::font_epoch();
+    if let Some(card) = CLOSED.with_borrow_mut(|cache| {
+        let at = cache.drawn.iter().position(|held| {
+            held.source == source && held.style == *style && held.hover == hover
+                && held.glow == glow && held.font_epoch == font_epoch
+        })?;
+        let held = cache.drawn.remove(at)?;
+        let card = held.card.clone();
+        cache.drawn.push_back(held);
+        Some(card)
+    }) {
+        return card;
+    }
+
+    let card = rune_mermaid::render_with_hover(source, style, hover, glow);
+    CLOSED.with_borrow_mut(|cache| {
+        if cache.drawn.len() >= KEPT_CLOSED {
+            cache.drawn.pop_front();
+        }
+        cache.drawn.push_back(HeldDiagram { source: source.to_owned(), style: *style, hover, glow, font_epoch, card: card.clone() });
+        #[cfg(feature = "test-mermaid-cache")]
+        {
+            cache.builds += 1;
+        }
+    });
+    card
+}
+
+#[cfg(feature = "test-mermaid-cache")]
+#[doc(hidden)]
+pub fn closed_diagram_cache_builds() -> usize {
+    CLOSED.with_borrow(|cache| cache.builds)
 }
 
 /// What a diagram's first word says it is, as a reader names it.

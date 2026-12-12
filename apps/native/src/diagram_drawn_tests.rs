@@ -3,19 +3,23 @@
 //! and the caption under a fence it does not draw. Expected words and sizes are Electron's (shared/diagram.ts's test).
 //!
 //! Electron draws a diagram in a hidden web view that answers with an SVG; the window draws it in-process with
-//! rune-mermaid, so the cases about the page's answer, the view (drawn once, kept, a burst, a stall, a page that did not
-//! load) and Mermaid's own parse errors have no Rust counterpart: see the ledger note.
+//! rune-mermaid, so the cases about the page's SVG answer, its view lifecycle and its parser's own diagnostics
+//! have no Rust counterpart. Closed artwork reuse and recency do apply and are checked through the real reply.
 use super::*;
 
 /// The reply drawn headless: each element's (key, role, text, label).
 fn drawn(body: &str) -> Vec<(Option<String>, &'static str, String, String)> {
+    drawn_in_theme(body, false)
+}
+
+fn drawn_in_theme(body: &str, dark: bool) -> Vec<(Option<String>, &'static str, String, String)> {
     let mut s = crate::State::default();
     s.image_cache = Some(std::sync::Arc::new(rune::ImageCache::new(std::sync::Arc::new(|| {}))));
     let mut rt = rune::Runtime::new(
-        (s, body.to_owned()),
-        |(s, body), _| crate::reply_actions::reply_markdown_for_tests(s, body, &crate::Palette::new(false)),
+        (s, body.to_owned(), dark),
+        |(s, body, dark), _| crate::reply_actions::reply_markdown_for_tests(s, body, &crate::Palette::new(*dark)),
         (800.0, 3000.0),
-        rune::Env::new(false, 1.0),
+        rune::Env::new(dark, 1.0),
     );
     rt.frame(0.0);
     rt.elements().into_iter().map(|e| (e.key, e.role, e.text.unwrap_or_default(), e.label.unwrap_or_default())).collect()
@@ -95,4 +99,51 @@ fn keeps_a_mistake_too_and_draws_nothing_that_is_not_a_diagram() {
     // The same mistake drawn again says the same thing.
     let again = drawn("Here:\n\n```mermaid\n   \n```\n");
     assert_eq!(texts(&again), texts(&d));
+}
+
+// case: is drawn once, and a view that failed is tried again later
+// Electron: apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts:58–66.
+// The reuse assertion applies to native artwork. There is no page or view to reopen here.
+#[test]
+fn a_closed_reply_diagrams_artwork_builds_once_for_the_same_source() {
+    let source = fence("mermaid", "graph TD\n  Job121StillA --> Job121StillB");
+    let builds = rune_kit::mermaid::closed_diagram_cache_builds;
+    let first = builds();
+    assert!(has_diagram(&drawn(&source)));
+    assert_eq!(builds(), first + 1, "the first closed reply builds its artwork");
+    let again = drawn(&source);
+    assert!(has_diagram(&again), "the cached artwork is still mounted in the reply");
+    assert_eq!(builds(), first + 1, "showing a closed diagram again reuses its artwork");
+    // The same source in another theme still gets that theme's art. No need to make it again
+    // on return to the first theme.
+    assert!(has_diagram(&drawn_in_theme(&source, true)));
+    assert_eq!(builds(), first + 2, "another theme needs its own diagram artwork");
+    assert!(has_diagram(&drawn(&source)));
+    assert_eq!(builds(), first + 2, "returning to the first theme keeps its artwork");
+}
+
+// case: keeps only the most recently shown
+// Electron: apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts:79–90;
+// apps/desktop/src/main/diagrams.ts:13–34 (the app cache holds 64).
+#[test]
+fn mounted_reply_keeps_the_most_recently_shown_diagram_artwork() {
+    use rune_kit::mermaid::closed_diagram_cache_builds as builds;
+    fn show(index: usize) {
+        let reply = fence("mermaid", &format!("graph TD\n  Job121Recency{index} --> End"));
+        assert!(has_diagram(&drawn(&reply)), "artwork {index} is mounted");
+    }
+
+    let before = builds();
+    for i in 0..64 {
+        show(i);
+    }
+    assert_eq!(builds(), before + 64, "build the distinct authored diagrams");
+    show(0);
+    assert_eq!(builds(), before + 64, "the first diagram stays for exactly 64 drawings");
+    show(64);
+    assert_eq!(builds(), before + 65, "the new diagram gets new artwork");
+    show(0);
+    assert_eq!(builds(), before + 65, "the diagram shown again was kept instead of the next-oldest");
+    show(1);
+    assert_eq!(builds(), before + 66, "the least recently shown diagram was evicted");
 }

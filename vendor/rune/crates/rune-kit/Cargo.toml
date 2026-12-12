@@ -19,6 +19,8 @@ pulldown-cmark = { version = "0.13", default-features = false, optional = true }
 markdown = ["dep:pulldown-cmark"]
 # Native ```mermaid diagrams in `Markdown` (flowcharts, sequence and state diagrams), and `mermaid`.
 mermaid = ["markdown", "dep:rune-mermaid"]
+# Observe retained artwork in application tests only; not needed to cache closed diagrams.
+test-mermaid-cache = ["mermaid"]
 # Phase timings for the headless benches (`markdown_resize`).
 frame-profile = ["rune/frame-profile"]
 
