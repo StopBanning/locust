@@ -681,6 +681,9 @@ fn launch_compare(
     let folder = active_folder(s);
     let (changes_in, base) = resolve_changes_in(folder.as_deref(), changes, None);
 
+    if let Some(reason) = locust_core::compare::compare_launch_refusal(teammate_id.as_deref(), &routes) {
+        return Err(reason);
+    }
     let cmp_store = locust_core::compare::CompareStore::from_store(&store)
         .map_err(|_| "Could not open comparisons store.".to_owned())?;
     let created = cmp_store.create(CreateCompareInput {
@@ -1692,10 +1695,12 @@ impl CompareRerunsHost for NativeRerunsHost {
                 continue;
             }
             let diff = if compare.changes && compare.changes_in != Some(ChangesIn::Folder) {
-                self.folder
-                    .as_deref()
-                    .and_then(|f| copy_diff(f, &compare.compare_id, col.slot, &copy_root, compare.base.as_deref()).ok())
-                    .filter(|d| !d.is_empty())
+                let result = self.folder.as_deref()
+                    .and_then(|f| copy_diff(f, &compare.compare_id, col.slot, &copy_root, compare.base.as_deref()).ok());
+                let Some(diff) = result else {
+                    return Some(format!("Answer {}'s original changes could not be read. Its copy or starting files may no longer be here. Nothing was sent to a judge.", col.slot.upper()));
+                };
+                Some(diff)
             } else {
                 None
             };
@@ -3248,29 +3253,29 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         ask_box = ask_box.child(text(format!("{explain}{point_note}")).font(type_::LABEL).color(l.c("text-muted")).wrap());
         if criteria.text.trim().is_empty() {
             let drafter = judges.first().and_then(|key| choices.iter().find(|choice| &choice.key == key));
-            let name = drafter.map_or("", |model| {
-                if model.model == "account-default" { runtime_display_name(&model.runtime) } else { model.label.as_str() }
-            });
-            let mut draft = row().key("compare-draft-line").w_full().wrap().center_y().gap(l.t.px("space-1"));
-            if s.compare.drafting && s.compare.draft_compare_id.as_deref() == Some(owner.as_str()) {
-                draft = draft.role("status")
-                    .child(crate::working_spark::working_spark(&l, "compare-draft-spark"))
-                    .child(text(format!("{name} is drafting the points from your question…")).font(type_::LABEL).color(l.c("text-muted")));
-            } else {
-                let mut link = compare_note_link(&l, "compare-draft-points", "Draft the points", drafter.is_some() && !s.compare.drafting);
-                if drafter.is_some() && !s.compare.drafting {
-                    link = link.on_press(move |s: &mut State| {
-                        if s.compare.active_id.as_deref() == Some(owner.as_str()) && !s.compare.drafting
-                            && s.compare.criteria.get(&owner).is_none_or(|edit| edit.text.trim().is_empty())
-                        {
-                            draft_points(s);
-                        }
-                    });
+            if let Some(drafter) = drafter {
+                let name = if drafter.model == "account-default" { runtime_display_name(&drafter.runtime) } else { drafter.label.as_str() };
+                let mut draft = row().key("compare-draft-line").w_full().wrap().center_y().gap(l.t.px("space-1"));
+                if s.compare.drafting && s.compare.draft_compare_id.as_deref() == Some(owner.as_str()) {
+                    draft = draft.role("status")
+                        .child(crate::working_spark::working_spark(&l, "compare-draft-spark"))
+                        .child(text(format!("{name} is drafting the points from your question…")).font(type_::LABEL).color(l.c("text-muted")));
+                } else {
+                    let mut link = compare_note_link(&l, "compare-draft-points", "Draft the points", !s.compare.drafting);
+                    if !s.compare.drafting {
+                        link = link.on_press(move |s: &mut State| {
+                            if s.compare.active_id.as_deref() == Some(owner.as_str()) && !s.compare.drafting
+                                && s.compare.criteria.get(&owner).is_none_or(|edit| edit.text.trim().is_empty())
+                            {
+                                draft_points(s);
+                            }
+                        });
+                    }
+                    draft = draft.child(link).child(text(format!("from your question with {name}, then edit them."))
+                        .font(type_::LABEL).color(l.c("text-muted")).wrap());
                 }
-                draft = draft.child(link).child(text(format!("from your question with {name}, then edit them."))
-                    .font(type_::LABEL).color(l.c("text-muted")).wrap());
+                ask_box = ask_box.child(draft);
             }
-            ask_box = ask_box.child(draft);
         }
         if blind_setups {
             ask_box = ask_box.child(text("One run of each setup can be luck. Once the judge has scored them, run the three again, and keep the setup whose scores hold up.")

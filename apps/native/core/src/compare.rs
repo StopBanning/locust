@@ -162,7 +162,7 @@ impl CompareRoute {
             Some(v) => {
                 let s = v.as_str()?;
                 let trimmed = s.trim();
-                if trimmed.contains('\0') || trimmed.chars().count() > 4_000 {
+                if trimmed.contains('\0') || trimmed.encode_utf16().count() > crate::interview::MAX_TEAMMATE_INSTRUCTIONS {
                     return None;
                 }
                 Some(trimmed.to_owned())
@@ -608,18 +608,27 @@ pub fn compare_instructions_refusal(
     teammate_id: Option<&str>,
     routes: &[CompareRoute],
 ) -> Option<String> {
-    let any_inst = routes.iter().any(|r| r.instructions.is_some());
-    if !any_inst {
-        return None;
+    if routes.iter().any(|route| route.instructions.as_deref().is_some_and(|text| {
+        text.contains('\0') || text.trim().encode_utf16().count() > crate::interview::MAX_TEAMMATE_INSTRUCTIONS
+    })) {
+        return Some("Column instructions must be text of at most 4,000 characters, without a null character. Nothing was started.".into());
     }
-    if teammate_id.is_none() {
-        return Some("Choose a teammate and valid column instructions. Nothing was started.".into());
+    if teammate_id.is_none() && routes.iter().any(|r| r.instructions.is_some()) {
+        return Some("Choose a teammate: column instructions replace that teammate’s own instructions. Nothing was started.".into());
     }
+    None
+}
+
+/// Validate ordinary picker duplicates at launch, without treating explicit trial repeats as duplicate picks.
+/// The store also reads historical records and separately validates each route's instruction payload.
+pub fn compare_launch_refusal(teammate_id: Option<&str>, routes: &[CompareRoute]) -> Option<String> {
+    if let Some(reason) = compare_instructions_refusal(teammate_id, routes) {
+        return Some(reason);
+    }
+    let mut seen = HashSet::new();
     for route in routes {
-        if let Some(inst) = &route.instructions
-            && (inst.contains('\0') || inst.trim().chars().count() > 4_000)
-        {
-            return Some("Choose a teammate and valid column instructions. Nothing was started.".into());
+        if route.instructions.is_none() && !seen.insert((&route.runtime, &route.model)) {
+            return Some("Pick different models, or give each column its own teammate instructions. Nothing was started.".into());
         }
     }
     None

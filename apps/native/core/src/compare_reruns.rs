@@ -922,6 +922,27 @@ mod tests {
     }
 
     #[test]
+    fn rerun_missions_are_hidden_and_settled_slots_claim_no_copy() {
+        // apps/desktop/src/main/a-comparison-runs-again.test.ts:257
+        // case: keeps its runs again out of the conversation list, and a settled one claims no copies
+        let s = Setup::new(true, None, false, false, Vec::new(), false);
+        assert!(s.reruns.start(&s.origin.compare_id, 1, false).is_ok());
+        s.finished();
+        let all = s.store.list().unwrap();
+        let rerun = all.iter().find(|c| c.rerun_of.as_deref() == Some(s.origin.compare_id.as_str())).unwrap();
+        assert!(rerun.settled);
+        let hidden = crate::compare::rerun_mission_ids(&all);
+        for id in rerun.slots.iter().flat_map(|slot| slot.mission_ids.iter())
+            .chain(rerun.judge.as_ref().unwrap().mission_ids.iter())
+        {
+            assert!(hidden.contains(id), "rerun mission {id} must stay hidden");
+        }
+        assert!(!hidden.contains("mission_a1"));
+        let shown = crate::compare::with_column_folders(rerun.clone(), std::path::Path::new("/copies"));
+        assert!(shown.slots.iter().all(|slot| slot.folder.is_none()));
+    }
+
+    #[test]
     fn keeps_each_columns_instructions_when_whole_comparison_runs_again() {
         // apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts:75
         // case: keeps each replacement when the whole comparison runs again
