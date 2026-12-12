@@ -1724,3 +1724,7 @@ mod compare_remembered_tests;
 #[cfg(test)]
 #[path = "compare_route_label_tests.rs"]
 mod compare_route_label_tests;
+
+#[cfg(test)]
+#[path = "compare_parity_named_tests.rs"]
+mod compare_parity_named_tests;
