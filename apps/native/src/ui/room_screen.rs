@@ -1899,7 +1899,7 @@ fn view_post(
                 .key(format!("room-post-answers-columns-{}", post.post_id))
                 .w_full()
                 .gap(10.0)
-                .scroll(ScrollSpec { stick_bottom: false })
+                .scroll_x()
         } else {
             // Electron retains its is-list variant past six drawn replies. Both
             // are stacked by default now (shell.css:4309–4327).
@@ -1911,7 +1911,7 @@ fn view_post(
         };
 
         for ans in &answers {
-            let mut card = view_answer_card(s, post, ans, completed_count, p, l);
+            let mut card = view_answer_card(s, post, ans, completed_count, is_columns, p, l);
             if is_columns {
                 card = card.min_w(SIDE_BY_SIDE_COL_MIN_W).grow(1.0);
             }
@@ -2345,6 +2345,7 @@ fn view_answer_card(
     post: &RoomPost,
     ans: &BuiltAnswer<'_>,
     completed_count: usize,
+    is_columns: bool,
     p: &Palette,
     l: &Look,
 ) -> El {
@@ -2413,6 +2414,36 @@ fn view_answer_card(
             }),
     );
 
+    let header = row()
+        .key(format!("room-answer-head-{}-{}", post.post_id, ans.teammate_id))
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(face(
+            s.image_cache.as_deref(),
+            ans.teammate_id,
+            &ans.name,
+            s.looks.get(ans.teammate_id),
+            24.0,
+            s.settings_panel.settings.terminal_faces,
+            l,
+        ))
+        .child(
+            col()
+                .grow(1.0)
+                .gap(1.0)
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .child(text(ans.name.clone()).font(type_::TITLE).color(p.text))
+                        .child(text(ans.model_line.clone()).font(l.ty.label).color(p.muted)),
+                )
+                .child(text(phase_label)
+                    .key(format!("room-answer-phase-{}-{}", post.post_id, ans.teammate_id))
+                    .font(l.ty.label).color(phase_color)),
+        );
+    let acts = acts.key(format!("room-answer-actions-{}-{}", post.post_id, ans.teammate_id));
     let mut card = col()
         .key(format!("room-answer-{}-{}", post.post_id, ans.teammate_id))
         .w_full()
@@ -2420,38 +2451,13 @@ fn view_answer_card(
         .gap(8.0)
         .radius(crate::look::shape::ROOM_SCREEN_VIEW_ANSWER_CARD_ROOM_ANSWER)
         .fill(p.bg)
-        .border(1.0, p.hairline)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(face(
-                    s.image_cache.as_deref(),
-                    ans.teammate_id,
-                    &ans.name,
-                    s.looks.get(ans.teammate_id),
-                    24.0,
-                    s.settings_panel.settings.terminal_faces,
-                    l,
-                ))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(1.0)
-                        .child(
-                            row()
-                                .gap(8.0)
-                                .center_y()
-                                .child(text(ans.name.clone()).font(type_::TITLE).color(p.text))
-                                .child(text(ans.model_line.clone()).font(l.ty.label).color(p.muted)),
-                        )
-                        .child(text(phase_label)
-                            .key(format!("room-answer-phase-{}-{}", post.post_id, ans.teammate_id))
-                            .font(l.ty.label).color(phase_color)),
-                )
-                .child(acts),
-        );
+        .border(1.0, p.hairline);
+    // shell.css:4691–4694: columns give the whole group its own trailing line.
+    if is_columns {
+        card = card.child(header).child(acts.w_full().justify_end().flex_wrap());
+    } else {
+        card = card.child(header.child(acts));
+    }
 
     if !ans.text.is_empty() {
         // Whole answer, never clamped or folded.

@@ -303,3 +303,133 @@ fn room_composer_starts_addressed_to_everyone_without_a_recipient_chip() {
     assert_eq!(composer.placeholder(), Some("Post to pair…"));
     assert!(!exists(&rt, "room-ask-to"));
 }
+
+fn room_125_create_window(picked: usize) -> Runtime<State> {
+    let mut s = State::default();
+    s.teammates = (0..MAX_ROOM_TEAMMATES + 3)
+        .map(|i| tm(&format!("tm_{i}"), &format!("Member {i}")))
+        .collect();
+    s.rooms.create_name.replace_text("Standup");
+    for i in 0..picked {
+        s.rooms.create_picks.push(format!("tm_{i}"));
+    }
+    s.rooms.active = RoomView::List;
+    crate::pages::show(&mut s, crate::pages::Page::Rooms);
+    let mut rt = Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1100.0, 960.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+// case: is a state a person can actually get into
+// Electron apps/desktop/src/renderer/src/room-too-big-to-make.test.tsx:73–82.
+#[test]
+fn oversize_room_can_be_reached_through_the_visible_roster_picker() {
+    let mut rt = room_125_create_window(MAX_ROOM_TEAMMATES);
+    assert_eq!(rt.state.rooms.create_picks.len(), MAX_ROOM_TEAMMATES);
+    job107_press(&mut rt, &format!("room-create-pick-tm_{MAX_ROOM_TEAMMATES}"));
+    assert_eq!(rt.state.rooms.create_picks.len(), MAX_ROOM_TEAMMATES + 1);
+    assert_eq!(job107_item(&rt, "room-full-note").text.as_deref(),
+        Some("A room holds 8 teammates. Untick 1 to make this one."));
+}
+
+// case: says what is wrong and what to do about it
+// Electron apps/desktop/src/renderer/src/room-too-big-to-make.test.tsx:84–89.
+#[test]
+fn oversize_room_names_the_exact_number_to_untick_in_the_form() {
+    for (extra, words) in [
+        (1, "A room holds 8 teammates. Untick 1 to make this one."),
+        (3, "A room holds 8 teammates. Untick 3 to make this one."),
+    ] {
+        let rt = room_125_create_window(MAX_ROOM_TEAMMATES + extra);
+        assert_eq!(job107_item(&rt, "room-full-note").text.as_deref(), Some(words));
+    }
+}
+
+// case: stays quiet at and under the limit
+// Electron apps/desktop/src/renderer/src/room-too-big-to-make.test.tsx:91–97.
+#[test]
+fn oversize_warning_is_absent_at_the_cap_and_below() {
+    for picked in [MAX_ROOM_TEAMMATES, 1] {
+        let rt = room_125_create_window(picked);
+        assert!(rt.find("room-create-submit").is_some());
+        assert!(rt.find("room-full-note").is_none(), "{picked} fits");
+    }
+    assert_eq!(room_full_note(0), None); // No cap warning; the empty form instead asks for at least one teammate.
+}
+
+// case: no longer claims a full room will not all start
+// Electron apps/desktop/src/renderer/src/room-too-big-to-make.test.tsx:99–119.
+#[test]
+fn full_room_is_drawn_with_submit_and_without_an_over_capacity_claim() {
+    assert!(MAX_ROOM_TEAMMATES <= locust_core::native::MAX_LIVE_TURNS);
+    let people: Vec<_> = (0..MAX_ROOM_TEAMMATES).map(|i| (format!("tm_{i}"), format!("Member {i}"))).collect();
+    let members: Vec<_> = people.iter().map(|(id, name)| (id.as_str(), name.as_str())).collect();
+    let rt = fixture(vec![], &[], &members, false);
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Post to pair")));
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t|
+        t.contains("will not start") || t.contains("will not all start"))));
+}
+
+// case: are one row that scrolls sideways
+// Electron apps/desktop/src/main/room-answers-side-by-side.test.ts:19–23.
+#[test]
+fn column_answers_share_top_and_horizontal_wheel_moves_on_overflow() {
+    let mut rt = pair(Some("completed"), true);
+    rt.set_viewport((540.0, 960.0), 1.0);
+    rt.frame(0.016);
+    let wren = job107_item(&rt, "room-answer-p-tm_wren").rect;
+    let pip = job107_item(&rt, "room-answer-p-tm_pip").rect;
+    let [x, y, w, h] = job107_item(&rt, "room-post-answers-columns-p").rect;
+    assert_eq!(wren[1], pip[1]);
+    assert!(pip[0] > wren[0]);
+    assert!(pip[0] + pip[2] > x + w);
+    rt.wheel_xy(x + w / 2.0, y + h / 2.0, -95.0, 0.0);
+    rt.frame(0.016);
+    let moved_wren = job107_item(&rt, "room-answer-p-tm_wren").rect;
+    let moved_pip = job107_item(&rt, "room-answer-p-tm_pip").rect;
+    assert!(moved_wren[0] < wren[0], "the column strip, not the page, takes the wheel");
+    assert_eq!(moved_pip[0] - pip[0], moved_wren[0] - wren[0]);
+    assert_eq!(moved_wren[1], wren[1]);
+}
+
+// case: keep a reading width each
+// Electron apps/desktop/src/main/room-answers-side-by-side.test.ts:25–29.
+#[test]
+fn column_answers_keep_the_electron_320_point_width_when_overflowing() {
+    let mut rt = pair(Some("completed"), true);
+    rt.set_viewport((540.0, 960.0), 1.0);
+    rt.frame(0.016);
+    for id in ["tm_wren", "tm_pip"] {
+        assert_eq!(job107_item(&rt, &format!("room-answer-p-{id}")).rect[2], 320.0);
+    }
+}
+
+// case: give an answer’s buttons a line of their own, together -- the first packaged drive found them broken in two around the route
+// Electron apps/desktop/src/main/room-answers-side-by-side.test.ts:31–38; shell.css:4676–4694.
+#[test]
+fn column_answer_buttons_share_a_dedicated_trailing_line_below_the_route() {
+    let rt = pair(Some("completed"), true);
+    let head = job107_item(&rt, "room-answer-head-p-tm_wren");
+    let group = job107_item(&rt, "room-answer-actions-p-tm_wren");
+    assert!(group.rect[1] >= head.rect[1] + head.rect[3]);
+    let buttons = ["reply", "build", "merge", "open"]
+        .map(|name| job107_item(&rt, &format!("room-answer-{name}-p-tm_wren")));
+    assert!(buttons.iter().all(|button| button.path.starts_with(&group.path)
+        && button.rect[1] == buttons[0].rect[1]));
+    assert!(buttons.windows(2).all(|pair| pair[0].rect[0] < pair[1].rect[0]));
+    let last = &buttons[3].rect;
+    assert!((last[0] + last[2] - group.rect[0] - group.rect[2]).abs() < 1.0);
+}
+
+// case: build on the one-under-another column, which is flex
+// Electron apps/desktop/src/main/room-answers-side-by-side.test.ts:40–42.
+#[test]
+fn default_answers_remain_stacked_in_the_same_column() {
+    let rt = pair(Some("completed"), false);
+    assert!(rt.find("room-post-answers-p").is_some());
+    let wren = job107_item(&rt, "room-answer-p-tm_wren").rect;
+    let pip = job107_item(&rt, "room-answer-p-tm_pip").rect;
+    assert_eq!(wren[0], pip[0]);
+    assert_eq!(wren[2], pip[2]);
+    assert!(pip[1] >= wren[1] + wren[3]);
+}
