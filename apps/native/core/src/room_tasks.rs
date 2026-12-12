@@ -737,6 +737,8 @@ mod tests {
         );
     }
 
+    // case: stops asking the moment the pool is full again
+    // Electron apps/desktop/src/main/room-queue-drains.test.ts:96–106.
     #[test]
     fn queue_stops_asking_once_pool_is_full_again() {
         let room = make_room(
@@ -807,6 +809,8 @@ mod tests {
         );
     }
 
+    // case: does nothing at all when nobody is waiting
+    // Electron apps/desktop/src/main/room-queue-drains.test.ts:133–137.
     #[test]
     fn queue_does_nothing_when_nobody_is_waiting() {
         let room = make_room(
@@ -852,6 +856,10 @@ mod tests {
         assert_eq!(host.started.borrow().as_slice(), &["tm_booty"]);
     }
 
+    // case: still reads the finished member’s own task block
+    // case: still reads the finished memberu2019s own task block
+    // The second title follows case-map.py’s normalization of the TS Unicode escape.
+    // Electron apps/desktop/src/main/room-queue-drains.test.ts:186–217.
     #[test]
     fn queue_still_reads_finished_members_own_task_block() {
         let room = make_room(

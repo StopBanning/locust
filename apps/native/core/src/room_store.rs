@@ -1599,6 +1599,8 @@ mod tests {
         assert_eq!(task.handed_by.as_deref(), Some("tm_wren"));
     }
 
+    // case: can still go on to a third member, and the bounce rule follows the latest hand
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:62–71.
     #[test]
     fn bounce_can_go_to_third_member_and_rule_follows_latest_hand() {
         let t = TempStore::new("b3");
@@ -1783,6 +1785,8 @@ mod tests {
         );
     }
 
+    // case: is not handed to yourself: that is a claim
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:89–95.
     #[test]
     fn bounce_is_not_handed_to_yourself() {
         let t = TempStore::new("b5");
