@@ -118,11 +118,7 @@ fn slack_web(opts: &SlackOptions, token: &str, method: &str, args: &[(&str, Valu
 }
 
 fn allowed_ws_url(url: &str, local: bool) -> bool {
-    if local {
-        url.starts_with("ws://127.0.0.1:") || url.starts_with("ws://localhost:") || url.starts_with("wss://127.0.0.1:") || url.starts_with("wss://localhost:")
-    } else {
-        url.starts_with("wss://") && url.contains(".slack.com/")
-    }
+    crate::chat_http::chat_socket_destination(url, local, "slack.com")
 }
 
 struct SocketState {

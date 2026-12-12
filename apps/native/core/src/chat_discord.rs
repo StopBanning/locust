@@ -155,11 +155,7 @@ fn body_of(text: &str, buttons: Option<&ChatButtons>) -> Value {
 }
 
 fn allowed_gateway_url(url: &str, local: bool) -> bool {
-    if local {
-        url.starts_with("ws://127.0.0.1:") || url.starts_with("ws://localhost:") || url.starts_with("wss://127.0.0.1:") || url.starts_with("wss://localhost:")
-    } else {
-        url.starts_with("wss://") && url.contains(".discord.gg")
-    }
+    crate::chat_http::chat_socket_destination(url, local, "discord.gg")
 }
 
 struct GatewayState {
