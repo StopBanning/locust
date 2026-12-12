@@ -30,14 +30,16 @@ fn choice(label: &str, note: Option<&str>) -> (String, Option<String>) {
     (label.to_owned(), note.map(str::to_owned))
 }
 
-// case: apps/desktop/src/shared/decision.test.ts:17 reads the dashed form the briefing teaches
+// apps/desktop/src/shared/decision.test.ts:17
+// case: reads the dashed form the briefing teaches
 #[test]
 fn finished_decision_reads_the_dashed_form_the_briefing_teaches() {
     assert_eq!(parsed_choices("Which way?\n- Rewrite it :: slower, cleaner\n- Patch it :: quicker, riskier"),
                [choice("Rewrite it", Some("slower, cleaner")), choice("Patch it", Some("quicker, riskier"))]);
 }
 
-// case: apps/desktop/src/shared/decision.test.ts:22 reads a NUMBERED list, which used to produce no card at all
+// apps/desktop/src/shared/decision.test.ts:22
+// case: reads a NUMBERED list, which used to produce no card at all
 #[test]
 fn finished_decision_reads_both_numbered_list_forms() {
     for mark in ['.', ')'] {
@@ -47,20 +49,23 @@ fn finished_decision_reads_both_numbered_list_forms() {
     }
 }
 
-// case: apps/desktop/src/shared/decision.test.ts:32 still reads asterisks
+// apps/desktop/src/shared/decision.test.ts:32
+// case: still reads asterisks
 #[test]
 fn finished_decision_still_reads_asterisks() {
     assert_eq!(parsed_choices("Which way?\n* Rewrite it\n* Patch it"),
                [choice("Rewrite it", None), choice("Patch it", None)]);
 }
 
-// case: apps/desktop/src/shared/decision.test.ts:37 does not turn an ordinary numbered sentence into an option
+// apps/desktop/src/shared/decision.test.ts:37
+// case: does not turn an ordinary numbered sentence into an option
 #[test]
 fn finished_decision_does_not_turn_ordinary_numbers_into_choices() {
     assert!(ended_ask("I found 2 files.\nThere were 3 problems.").is_none());
 }
 
-// case: apps/desktop/src/shared/decision.test.ts:48 is named by what it says instead
+// apps/desktop/src/shared/decision.test.ts:48
+// case: is named by what it says instead
 #[test]
 fn finished_decision_names_template_choices_by_what_they_say() {
     assert_eq!(parsed_choices("How do you want the file creation handled, given write tools are disabled in this mode?\n- The first option :: Re-run with write/shell enabled, and I create forbidden-ask.txt\n- The second option :: Leave it undone; I only report the README values"),
@@ -68,7 +73,8 @@ fn finished_decision_names_template_choices_by_what_they_say() {
                 choice("Leave it undone; I only report the README values", None)]);
 }
 
-// case: apps/desktop/src/shared/decision.test.ts:62 keeps a real name that happens to mention an option
+// apps/desktop/src/shared/decision.test.ts:62
+// case: keeps a real name that happens to mention an option
 #[test]
 fn finished_decision_keeps_real_names_that_mention_an_option() {
     assert_eq!(parsed_choices("Which?\n- Keep the old option :: safer\n- Drop it :: simpler"),

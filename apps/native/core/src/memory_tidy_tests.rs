@@ -18,7 +18,8 @@ fn retire(id: &str, reason: &str) -> TidySuggestion {
 
 // --- a-tidy-block-is-read-exactly.test.ts ---
 
-// case: apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts:18 reads a merge, a retirement and a rewrite, ids exactly
+// apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts:18
+// case: reads a merge, a retirement and a rewrite, ids exactly
 #[test]
 fn reading_the_block_reads_a_merge_a_retirement_and_a_rewrite_ids_exactly() {
     assert_eq!(
@@ -31,7 +32,8 @@ fn reading_the_block_reads_a_merge_a_retirement_and_a_rewrite_ids_exactly() {
     );
 }
 
-// case: apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts:34 drops what does not read cleanly: a one-id merge, a too-big merge, a repeated id, a rewrite of two
+// apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts:34
+// case: drops what does not read cleanly: a one-id merge, a too-big merge, a repeated id, a rewrite of two
 #[test]
 fn reading_the_block_drops_what_does_not_read_cleanly() {
     let too_many = (0..=MAX_MERGED).map(|i| format!("mem_x{i}")).collect::<Vec<_>>().join(" ");
@@ -49,7 +51,8 @@ fn reading_the_block_drops_what_does_not_read_cleanly() {
     );
 }
 
-// case: apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts:50 takes at most a handful from one reply: a person answers each
+// apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts:50
+// case: takes at most a handful from one reply: a person answers each
 #[test]
 fn reading_the_block_takes_at_most_a_handful_from_one_reply() {
     let lines: Vec<String> = (0..MAX_TIDY_SUGGESTIONS + 5).map(|i| format!("retire mem_r{i} :: stale")).collect();
@@ -57,7 +60,8 @@ fn reading_the_block_takes_at_most_a_handful_from_one_reply() {
     assert_eq!(parse_tidy_blocks(&block(&refs)).len(), MAX_TIDY_SUGGESTIONS);
 }
 
-// case: apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts:55 does not act on the example in its own brief, fenced or not
+// apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts:55
+// case: does not act on the example in its own brief, fenced or not
 #[test]
 fn reading_the_block_does_not_act_on_the_example_in_its_own_brief_fenced_or_not() {
     assert_eq!(parse_tidy_blocks(&tidy_prompt()), vec![]);
@@ -65,13 +69,15 @@ fn reading_the_block_does_not_act_on_the_example_in_its_own_brief_fenced_or_not(
     assert_eq!(parse_tidy_blocks(&format!("Like this:\n{fenced}")), vec![]);
 }
 
-// case: apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts:64 is taken out of the reply a person reads
+// apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts:64
+// case: is taken out of the reply a person reads
 #[test]
 fn the_block_is_taken_out_of_the_reply_a_person_reads() {
     assert_eq!(strip_memory_blocks(&block(&["retire mem_a1 :: stale"])), "Found three near-copies.");
 }
 
-// case: apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts:68 is defanged when quoted to another teammate
+// apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts:68
+// case: is defanged when quoted to another teammate
 #[test]
 fn the_block_is_defanged_when_quoted_to_another_teammate() {
     assert!(!defang_protocol_blocks("<locust-tidy>retire mem_a1 :: stale</locust-tidy>").contains("<locust-tidy>"));
@@ -79,13 +85,15 @@ fn the_block_is_defanged_when_quoted_to_another_teammate() {
 
 const KEPT: [(&str, &str); 1] = [("mem_moved", "The API moved to port 3001.")];
 
-// case: apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts:76 drops an id cited in brackets: the sentence already says it
+// apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts:76
+// case: drops an id cited in brackets: the sentence already says it
 #[test]
 fn a_reason_drops_an_id_cited_in_brackets_the_sentence_already_says_it() {
     assert_eq!(readable_reason("moved to port 3001 on September 20 (mem_moved), making this outdated", &KEPT), "moved to port 3001 on September 20, making this outdated");
 }
 
-// case: apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts:80 says a bare id as the memory it names, or as another memory
+// apps/desktop/src/shared/a-tidy-block-is-read-exactly.test.ts:80
+// case: says a bare id as the memory it names, or as another memory
 #[test]
 fn a_reason_says_a_bare_id_as_the_memory_it_names_or_as_another_memory() {
     assert_eq!(readable_reason("superseded by mem_moved", &KEPT), "superseded by \"The API moved to port 3001.\"");
@@ -110,7 +118,8 @@ fn wren() -> String {
     .join("\n")
 }
 
-// case: apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts:30 is read like any other
+// apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts:30
+// case: is read like any other
 #[test]
 fn a_tidy_block_in_a_code_fence_is_read_like_any_other() {
     assert_eq!(
@@ -124,27 +133,31 @@ fn a_tidy_block_in_a_code_fence_is_read_like_any_other() {
     );
 }
 
-// case: apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts:39 is asked once when it is shown and then written again
+// apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts:39
+// case: is asked once when it is shown and then written again
 #[test]
 fn a_tidy_block_in_a_code_fence_is_asked_once_when_it_is_shown_and_then_written_again() {
     let twice = format!("{}\n\nOr, plainly:\n<locust-tidy>\nretire mem_todo :: Deadline has passed.\n</locust-tidy>", wren());
     assert_eq!(parse_tidy_blocks(&twice).iter().filter(|s| matches!(s, TidySuggestion::Retire { id, .. } if id == "mem_todo")).count(), 1);
 }
 
-// case: apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts:44 leaves no empty box behind in the reply a person reads
+// apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts:44
+// case: leaves no empty box behind in the reply a person reads
 #[test]
 fn a_tidy_block_in_a_code_fence_leaves_no_empty_box_behind_in_the_reply_a_person_reads() {
     assert_eq!(strip_memory_blocks(&wren()), "Looking at the memory file, I found several duplicate pairs and superseded entries. Here are my suggestions:");
 }
 
-// case: apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts:50 is the brief’s own example, which proposes nothing wherever it appears
+// apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts:50
+// case: is the brief’s own example, which proposes nothing wherever it appears
 #[test]
 fn what_the_fence_still_protects_against_is_the_briefs_own_example_which_proposes_nothing_wherever_it_appears() {
     assert_eq!(parse_tidy_blocks(&tidy_prompt()), vec![]);
     assert_eq!(parse_tidy_blocks(&["<locust-tidy>", TIDY_EXAMPLE_LINES[0], TIDY_EXAMPLE_LINES[1], TIDY_EXAMPLE_LINES[2], "</locust-tidy>"].join("\n")), vec![]);
 }
 
-// case: apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts:55 is no longer shown to the model in a fence
+// apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts:55
+// case: is no longer shown to the model in a fence
 #[test]
 fn the_brief_no_longer_shows_its_example_to_the_model_in_a_fence() {
     let prompt = tidy_prompt();
@@ -153,7 +166,8 @@ fn the_brief_no_longer_shows_its_example_to_the_model_in_a_fence() {
     assert!(prompt.contains(&["<locust-tidy>", TIDY_EXAMPLE_LINES[0], TIDY_EXAMPLE_LINES[1], TIDY_EXAMPLE_LINES[2], "</locust-tidy>"].join("\n")));
 }
 
-// case: apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts:64 was not acted on, so it stays in the reply for the person to read
+// apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts:64
+// case: was not acted on, so it stays in the reply for the person to read
 #[test]
 fn a_memory_block_in_a_code_fence_was_not_acted_on_so_it_stays_in_the_reply_for_the_person_to_read() {
     let shown = "An example:\n```\n<locust-memory>\nremember :: Deploys go out on Thursdays.\n</locust-memory>\n```";
