@@ -391,6 +391,8 @@ mod tests {
         (store, dir)
     }
 
+    // apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts:121–133
+    // case: refuses typed folder paths until the host picker selected them; malformed values start nothing
     #[test]
     fn refuses_typed_folder_paths_until_picker_selected_them() {
         let (store, dir) = test_store();
