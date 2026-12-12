@@ -203,17 +203,24 @@ pub(super) fn active_folder_path(s: &State, teammate: &Teammate) -> Option<std::
 }
 
 pub(super) fn open_from_composer(s: &mut State) {
-    let mate = s.teammates.get(s.selected).cloned();
+    // App.tsx:4932–4940: Tune is tied to the shown finished turn and its owner.
+    let mate = selected_conversation(s)
+        .filter(|(mate, _)| s.teammates.iter().any(|saved| saved.id == mate.id))
+        .map(|(mate, _)| mate.clone());
     let turn_running = s.status_tone == StatusTone::Amber
         || s.ledger.as_ref().is_some_and(|l| l.snapshot.running);
     let busy = s.flight.is_some();
     let has_compare = s.compare.active_id.is_some();
 
-    if let Some(why) = tune_refusal(mate.is_some(), !turn_running, busy, has_compare) {
+    if let Some(why) = tune_refusal(mate.is_some(), crate::active_record_mission_id(s).is_some() && !turn_running, busy, has_compare) {
         s.composer_note = Some(why.to_owned());
         return;
     }
     let Some(mate) = mate else { return };
+    if mate.runtime.as_deref().is_none_or(str::is_empty) || mate.model.as_deref().is_none_or(str::is_empty) {
+        s.composer_note = Some("Choose this teammate’s model in Edit teammate first. Nothing was started.".into());
+        return;
+    }
     let Some(store) = s.data.clone() else {
         s.composer_note = Some("Native data folder could not be read.".into());
         return;
@@ -401,27 +408,19 @@ pub(super) fn toggle_skill_mode(card: &mut TuneCardState) {
         return;
     }
     if card.know_skill_mode {
-        let stashed = TuneSkill {
-            name: card.skill_name.text.trim().to_owned(),
-            description: card.skill_desc.text.trim().to_owned(),
-            body: card.skill_body.text.trim().to_owned(),
-        };
-        if !stashed.name.is_empty() || !stashed.description.is_empty() || !stashed.body.is_empty() {
-            card.skill_aside = Some(stashed);
-        }
+        card.skill_aside = Some(TuneSkill {
+            name: card.skill_name.text.clone(),
+            description: card.skill_desc.text.clone(),
+            body: card.skill_body.text.clone(),
+        });
         card.know_skill_mode = false;
     } else {
-        if let Some(prev) = card.skill_aside.take() {
-            if card.skill_name.text.trim().is_empty() {
-                card.skill_name.replace_text(prev.name);
-            }
-            if card.skill_desc.text.trim().is_empty() {
-                card.skill_desc.replace_text(prev.description);
-            }
-            if card.skill_body.text.trim().is_empty() {
-                card.skill_body.replace_text(prev.body);
-            }
-        }
+        let restored = card.skill_aside.take().unwrap_or_else(|| TuneSkill {
+            name: String::new(), description: String::new(), body: String::new(),
+        });
+        card.skill_name.replace_text(restored.name);
+        card.skill_desc.replace_text(restored.description);
+        card.skill_body.replace_text(restored.body);
         card.know_skill_mode = true;
     }
     card.problem = None;
@@ -889,8 +888,8 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         let words = if card.know_skill_mode { "Use instructions instead" } else { "Write a skill instead" };
         know_foot = know_foot.child(row().key("tune-skill-toggle").role("button").label(words)
             .focusable(true).child(text(words).font(l.ty.body.lh(20.925)).color(l.c("text-primary")))
-            .on_press(|s: &mut State| {
-                if let Some(c) = s.tune_card.as_mut().filter(|c| !c.drafting && c.takes_skills) {
+            .on_press(move |s: &mut State| {
+                if let Some(c) = s.tune_card.as_mut().filter(|c| c.opening == opening && !c.drafting && c.takes_skills) {
                     toggle_skill_mode(c);
                 }
             }));

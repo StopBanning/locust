@@ -1963,28 +1963,20 @@ pub(super) fn poll(s: &mut State) -> bool {
             s.compare.tune_combine_error = Some(locust_core::tune::TUNE_COMBINE_FALLBACK.to_owned());
         } else {
             let text = snapshot_final_text(&snap);
-            if let Some((inst, note)) = locust_core::tune::parse_tune_combine(&text, &baseline) {
-                s.compare.tune_combine_instructions = Some(inst);
-                s.compare.tune_combine_note = (!note.is_empty()).then_some(note);
-                s.compare.tune_combine_error = None;
-                // KeptInstructions.tsx:132-135: the combined words are offered afresh, even after Use or Not now.
-                if let Some(cid) = s.compare.tune_combine_compare_id.as_deref()
-                    && s.compare.kept_offer.for_key.starts_with(&format!("{cid}:"))
-                {
-                    s.compare.kept_offer.applied = false;
-                    s.compare.kept_offer.dismissed = false;
+            match locust_core::tune::parse_tune_combine_receipt(&text, &baseline) {
+                Ok((inst, note)) => {
+                    s.compare.tune_combine_instructions = Some(inst);
+                    s.compare.tune_combine_note = Some(note);
+                    s.compare.tune_combine_error = None;
+                    // KeptInstructions.tsx:132-135: the combined words are offered afresh, even after Use or Not now.
+                    if let Some(cid) = s.compare.tune_combine_compare_id.as_deref()
+                        && s.compare.kept_offer.for_key.starts_with(&format!("{cid}:"))
+                    {
+                        s.compare.kept_offer.applied = false;
+                        s.compare.kept_offer.dismissed = false;
+                    }
                 }
-            } else {
-                let same_as_kept = serde_json::from_str::<serde_json::Value>(text.trim())
-                    .ok()
-                    .and_then(|v| v.get("instructions").and_then(|s| s.as_str()).map(str::to_owned))
-                    .is_some_and(|s| s.trim() == baseline.trim());
-                let msg = if same_as_kept {
-                    locust_core::tune::TUNE_COMBINE_SAME
-                } else {
-                    locust_core::tune::TUNE_COMBINE_FALLBACK
-                };
-                s.compare.tune_combine_error = Some(msg.to_owned());
+                Err(msg) => s.compare.tune_combine_error = Some(msg.to_owned()),
             }
         }
         changed = true;
@@ -3843,14 +3835,7 @@ pub(super) fn tune_lesson_cost(model: &str, free: bool) -> String {
 /// 3f8b2e0b2, which also wants each edit to change Current's words.
 fn tune_combine_names(cmp: &Compare) -> Option<(String, String)> {
     let setups = locust_core::tune::combine_setups(cmp)?;
-    if setups.kept.trim() == setups.current.trim() || setups.other.trim() == setups.current.trim() {
-        return None;
-    }
-    let kept = cmp.kept.as_ref()?.slot;
-    let named = |slot: &locust_core::compare::CompareSlot| locust_core::compare::setup_name(slot);
-    let kept_name = cmp.slots.iter().find(|c| c.slot == kept).map(named)?;
-    let other_name = cmp.slots.iter().find(|c| c.slot != kept && locust_core::compare::setup_name(c) != "Current").map(named)?;
-    Some((kept_name, other_name))
+    Some((setups.kept_name, setups.other_name))
 }
 
 /// KeptInstructions.tsx:78-110 at 3f8b2e0b2. `own_instructions` are the teammate's own standing words as saved now;
