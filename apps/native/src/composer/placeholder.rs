@@ -101,7 +101,7 @@ mod tests {
 
     #[test]
     fn busy_and_install() {
-        assert!(
+        assert_eq!(
             placeholder(PlaceholderInput {
                 working_now: true,
                 working_name: "Codec",
@@ -117,8 +117,8 @@ mod tests {
                 installed_silent: 0,
                 checking: false,
                 nothing_installed: false,
-            })
-            .contains("goes to Codec")
+            }),
+            "Queue a message for Codec…"
         );
         assert_eq!(
             placeholder(PlaceholderInput {
