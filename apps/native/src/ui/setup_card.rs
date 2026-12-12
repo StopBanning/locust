@@ -285,7 +285,7 @@ mod tests {
                         "role": "Engineer",
                         "createdAt": "2026-09-16T08:00:00.000Z"
                     }],
-                    "missionOwners": {},
+                    "missionOwners": {"m_follow": "tm_codec"},
                     "settings": {}
                 }),
             )
@@ -327,13 +327,16 @@ mod tests {
             folder: None,
         });
         s.selected = 0;
-        s.conversations.insert(
-            "tm_codec".into(),
-            Conversation {
-                conversation_id: Some("m_follow".into()),
-                turns: Vec::new(),
-            },
-        );
+        // Electron main/index.ts:5795–5799: the shown turn is owned by Codec and
+        // inherits its standing instructions through its previous turn.
+        s.ledger = Some(crate::LedgerPane {
+            header: s.teammates[0].clone(),
+            conversation: Conversation { conversation_id: Some("m_follow".into()), turns: Vec::new() },
+            items: Vec::new(), dir: ledger, worker: None,
+            snapshot: locust_core::ledger::Snapshot { tip: "m_follow".into(), ..Default::default() },
+            cold_tip: None, due: f64::INFINITY, loading: false,
+            after_tip: None, after_tip_deadline: None, backoff: 0.0,
+        });
 
         let (wake, landed) = std::sync::mpsc::channel();
         s.setup_card_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
