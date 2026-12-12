@@ -1226,6 +1226,8 @@ fn notes_drop_list_marks_and_blanks_cap_at_max_and_extract_only_scout_note() {
         .collect::<Vec<_>>()
         .join("\n");
     assert_eq!(notes_from(&fifty).len(), MAX_SCOUT_NOTES);
+    assert_eq!(notes_from(&fifty).first(), Some(&format!("note {}", 50 - MAX_SCOUT_NOTES)));
+    assert_eq!(notes_from(&fifty).last().map(String::as_str), Some("note 49"));
     assert_eq!(
         scout_note_of("ITEM 1\nTAKE: x\nNOTE: Wren owns the Mac build."),
         Some("Wren owns the Mac build.".into())
@@ -1339,6 +1341,7 @@ fn notes_are_kept_changed_and_cleared_across_restarts() {
 
     h.scout.save_notes("");
     assert!(h.scout.state().notes.is_empty());
+    assert!(h.on_disk().get("notes").is_none(), "clearing removes the persisted notes");
 
     h.scout.save_notes("kept");
     let sched2 = FakeScheduler::new(local_dt(2026, 10, 22, 14, 0, 0).timestamp_millis());

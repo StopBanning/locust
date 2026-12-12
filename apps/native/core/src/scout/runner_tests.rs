@@ -550,6 +550,7 @@ fn does_not_wait_when_wait_while_working_is_false() {
     h.set_person(true);
     h.tick_timer();
     assert_eq!(h.asked().len(), 1);
+    assert!(h.scout.state.lock().unwrap().deferred_handle.is_none(), "the immediate look schedules no idle retry");
 }
 
 #[test]
@@ -767,6 +768,7 @@ fn off_while_waiting_on_folder_check_keeps_nothing() {
         ..Default::default()
     });
     h.set_mark("mark_2");
+    let checks_before = h.checks();
     let asked_before = h.asked().len();
 
     let scout_ref = h.scout.clone();
@@ -777,6 +779,7 @@ fn off_while_waiting_on_folder_check_keeps_nothing() {
         });
     }));
     h.scout.look();
+    assert_eq!(h.checks(), checks_before + 1, "the unattended check did run");
     assert_eq!(h.asked().len(), asked_before);
     assert!(h.notified().is_empty());
     assert!(
@@ -814,6 +817,7 @@ fn quiet_hours_beginning_during_folder_check_keeps_nothing_and_notifies_nothing(
     });
     h.at(21, 59);
     h.set_mark("mark_9");
+    let checks_before = h.checks();
     let asked_before = h.asked().len();
 
     let st_ref = h.st.clone();
@@ -821,6 +825,7 @@ fn quiet_hours_beginning_during_folder_check_keeps_nothing_and_notifies_nothing(
         st_ref.lock().unwrap().clock = local_dt(2026, 10, 22, 22, 4, 0);
     }));
     h.tick_timer();
+    assert_eq!(h.checks(), checks_before + 1, "the unattended check did run");
     assert_eq!(h.asked().len(), asked_before);
     assert!(h.notified().is_empty());
     assert!(

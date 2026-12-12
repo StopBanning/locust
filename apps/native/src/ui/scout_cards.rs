@@ -1400,23 +1400,35 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
         l,
     );
 
-    let mut content = col()
-        .grow(1.0)
-        .shrink()
-        .gap(6.0)
+    // BoardScreen.tsx:210–217: the card's open button contains the fact, face and status.
+    let focus_id = card.card_id.clone();
+    let open = row()
+        .w_full()
+        .gap(l.t.px("space-7"))
+        .center_y()
+        .key(format!("board-scout-{}", card.card_id))
+        .role("button")
+        .label(format!("{} {face_name} Needs you", card.fact.said))
+        .focusable(true)
+        .child(face)
         .child(
-            text(card.fact.said.clone())
-                .font(type_::BODY)
-                .color(l.c("text-primary"))
-                .wrap(),
+            col().grow(1.0).min_w(0.0).gap(l.t.px("space-2")).child(
+                text(card.fact.said.clone())
+                    .font(type_::BODY)
+                    .color(l.c("text-primary"))
+                    .wrap(),
+            ).child(
+                row().gap(l.t.px("space-2")).flex_wrap()
+                    .child(text(face_name.to_owned()).font(type_::LABEL.mono()).color(l.c("text-muted")))
+                    .child(text("Needs you").font(type_::LABEL.mono()).color(l.c("amber-text"))),
+            ),
         )
-        .child(
-            text(face_name.to_owned())
-                .font(type_::LABEL)
-                .color(l.c("amber-text")),
-        );
+        .on_press(move |s: &mut State| {
+            s.scout.focus_card_id = Some(focus_id.clone());
+            crate::home_panel::open_home(s);
+        });
 
-    let mut actions = row().w_full().gap(8.0).flex_wrap();
+    let mut actions = row().w_full().min_w(0.0).gap(l.t.px("space-3")).flex_wrap();
     if view::card_shows_draft(card)
         && let Some(draft) = &card.fact.draft
     {
@@ -1424,7 +1436,7 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
         let d_send = draft.clone();
         let id_send = card.card_id.clone();
         actions = actions.child(
-            controls::button(l, &send_label, Tone::Active, false)
+            controls::primary_button(l, &send_label, false)
                 .role("button")
                 .label(send_label)
                 .key(format!("board-scout-send-{}", card.card_id))
@@ -1463,26 +1475,19 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
             }),
     );
 
-    content = content.child(actions);
-
-    let focus_id = card.card_id.clone();
-    row()
+    // .lc-boardwait (shell.css:12055–12067) is raised with an amber-tint edge in both themes.
+    col()
         .w_full()
-        .gap(12.0)
-        .padding(10.0)
-        .radius(crate::look::shape::SCOUT_CARDS_BOARD_WAIT_CARD_CORNER)
-        .fill(l.c("amber-tint"))
-        .border(1.0, l.c("amber-border"))
-        .key(format!("board-scout-{}", card.card_id))
-        .child(face)
-        .child(content)
-        .on_press(move |s: &mut State| {
-            if crate::pages::is(s, crate::pages::Page::Board) {
-                crate::pages::show(s, crate::pages::Page::Conversation);
-            }
-            s.scout.focus_card_id = Some(focus_id.clone());
-            crate::home_panel::open_home(s);
-        })
+        .min_w(0.0)
+        .gap(l.t.px("space-4"))
+        .px(l.t.px("space-6"))
+        .py(l.t.px("space-5"))
+        .radius(l.t.px("radius-card"))
+        .fill(l.c("bg-raised"))
+        .border(1.0, l.c("amber-tint"))
+        .key(format!("board-scout-panel-{}", card.card_id))
+        .child(open)
+        .child(actions)
 }
 
 /// Home team grid invite tile ("Meet Scout") with separate Not now button (`HomeTeam.tsx`).
@@ -2381,6 +2386,18 @@ pub(super) mod tests {
         assert!(all.contains("Dismiss"));
         assert!(all.contains("2 waiting on you"));
         assert!(rt.find("board-needs-you-count").is_some());
+        let nodes = rt.elements();
+        let open = nodes.iter().find(|e| e.key.as_deref() == Some("board-scout-card_now")).unwrap();
+        assert_eq!(open.role, "button");
+        assert_eq!(open.label.as_deref(), Some("Atlas has waited 25 minutes for your OK. Scout Needs you"));
+        for (key, name) in [
+            ("board-scout-send-card_now", "Send to Atlas"),
+            ("board-scout-change-card_now", "Change it first"),
+            ("board-scout-dismiss-card_now", "Dismiss"),
+        ] {
+            let button = nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+            assert_eq!(button.label.as_deref(), Some(name));
+        }
     }
 
     // case: apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx:67 offers Dismiss alone when the card has no draft, which is what Home does
@@ -2435,6 +2452,33 @@ pub(super) mod tests {
     // case: apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx:100 wraps its actions inside the column and takes its colour from both themes
     #[test]
     fn board_scout_card_uses_theme_tokens_in_both_dark_and_light_modes() {
+        let _families = rune::text::with_families("Figtree", "Geist Mono");
+        fn narrow(s: &State, dark: bool) -> El {
+            let l = Look::new(dark);
+            let card = board_waiting_cards(s)[0];
+            col().w(220.0).child(board_wait_card(s, card, &l))
+        }
+        let narrow_dark = render_state(board_test_state(vec![board_wait_card_now(true)], false),
+            |s, _| narrow(s, true));
+        let narrow_light = render_state(board_test_state(vec![board_wait_card_now(true)], false),
+            |s, _| narrow(s, false));
+        for (rt, dark) in [(&narrow_dark, true), (&narrow_light, false)] {
+            let nodes = rt.elements();
+            let elem = |key| nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+            let panel = elem("board-scout-panel-card_now");
+            let look = Look::new(dark);
+            assert_eq!(panel.fill, look.c("bg-raised"), "shell.css:12066");
+            assert_eq!(panel.border, look.c("amber-tint"), "shell.css:12065");
+            assert_eq!(panel.border_width, 1.0);
+            let send = elem("board-scout-send-card_now");
+            let change = elem("board-scout-change-card_now");
+            let dismiss = elem("board-scout-dismiss-card_now");
+            assert!(dismiss.rect[1] > send.rect[1], "at 220pt action buttons wrap");
+            for action in [send, change, dismiss] {
+                assert!(action.rect[0] >= panel.rect[0] - 0.5);
+                assert!(action.rect[0] + action.rect[2] <= panel.rect[0] + panel.rect[2] + 0.5);
+            }
+        }
         let dark_rt = render_state(
             board_test_state(vec![board_wait_card_now(true)], true),
             draw_board_dark,
@@ -2449,6 +2493,37 @@ pub(super) mod tests {
         );
         assert!(dark_rt.find("board-scout-card_now").is_some());
         assert!(light_rt.find("board-scout-card_now").is_some());
+    }
+
+    // case: apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx:113 sends a title-bar row to Home with that card in view, and the Board’s buttons are Home’s
+    #[test]
+    fn title_bar_scout_menu_opens_home_at_the_requested_card() {
+        fn draw(s: &State, _: &mut Cx<State>) -> El {
+            let p = Palette::new(true);
+            let mut root = col().w_full().h_full().child(crate::rail::title_bar(s, &p, false, 0));
+            if crate::pages::is(s, crate::pages::Page::Home) {
+                root = root.child(home_section(s, &Look::new(true)).expect("Home renders its Scout inbox"));
+            }
+            if let Some(menu) = crate::context_menu::view(s, &p, (960.0, 900.0), None) {
+                root = root.child(menu);
+            }
+            root
+        }
+        let mut s = board_test_state(vec![board_wait_card_now(false)], false);
+        crate::pages::show(&mut s, crate::pages::Page::Board);
+        let mut rt = render_state(s, draw);
+        click_key(&mut rt, "titlebar-needs-you");
+        let label = "Scout noticed: Atlas has waited 25 minutes for your OK.";
+        let menu_row = rt.elements().into_iter()
+            .find(|e| e.role == "menuitem" && e.label.as_deref() == Some(label))
+            .expect("the title bar exposes this specific Scout card");
+        click_key(&mut rt, &menu_row.key.unwrap());
+        assert!(crate::pages::is(&rt.state, crate::pages::Page::Home));
+        assert_eq!(rt.state.scout.focus_card_id.as_deref(), Some("card_now"));
+        assert!(rt.state.row_menu.is_none());
+        let card = scout_element(&rt, "scout-card-card_now");
+        assert!(card.visible[2] > 0.0 && card.visible[3] > 0.0);
+        assert_eq!(card.border_width, 1.5, "Home marks the requested Scout card");
     }
 
     #[test]
