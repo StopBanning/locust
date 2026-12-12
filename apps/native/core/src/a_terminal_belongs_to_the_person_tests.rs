@@ -167,11 +167,11 @@ fn terminal_input_and_geometry_only_reach_the_live_pty() {
     terminal.writer = Box::new(Trace(sent.clone()));
     terminal.input(b"\x03").unwrap();
     terminal.resize(90, 30).unwrap();
-    assert_eq!(crate::invariants::lock(&terminal.screen).screen().size(), (30, 90));
+    assert_eq!(crate::invariants::lock(&terminal.screen).screen().size(), (std::num::NonZero::new(30).unwrap(), std::num::NonZero::new(90).unwrap()));
     // Model the reader's real exit boundary; the fixture keeps the shell owned so Drop reaps it.
     terminal.eof.store(true, std::sync::atomic::Ordering::Release);
     terminal.input(b"after").unwrap();
     terminal.resize(80, 24).unwrap();
     assert_eq!(*crate::invariants::lock(&sent), b"\x03", "no input is forwarded after the reader ends");
-    assert_eq!(crate::invariants::lock(&terminal.screen).screen().size(), (30, 90), "no resize is forwarded after the reader ends");
+    assert_eq!(crate::invariants::lock(&terminal.screen).screen().size(), (std::num::NonZero::new(30).unwrap(), std::num::NonZero::new(90).unwrap()), "no resize is forwarded after the reader ends");
 }
