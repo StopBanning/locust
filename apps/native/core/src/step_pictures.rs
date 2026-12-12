@@ -34,7 +34,7 @@ pub fn step_picture_paths_of(
             continue;
         }
         let shown = crate::tool_fold::shown_name(name, summary, &detail.arguments);
-        if crate::tool_fold::tool_kind(name) == "read" {
+        if crate::activity_entries::file_tool_word(name) == "Read" {
             push(&shown, &mut out);
             continue;
         }

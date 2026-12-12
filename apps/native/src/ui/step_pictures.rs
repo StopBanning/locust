@@ -106,8 +106,12 @@ fn card(image: &rune::Image, path: &str, alt: &str, max_w: f32, max_h: f32, p: &
     let target = crate::reply_actions::FileTarget { path: path.to_owned(), start: 0, end: 0 };
     Some(
         el().key(format!("picture:{path}"))
-            .size(w, h)
-            .child(el().key(format!("picture-image:{path}")).size(w, h).pixels(image.pixels()).role("image").label(alt))
+            // shell.css .lc-threadimage__picture: fit the column and keep the image's shape.
+            .max_w(w)
+            .max_h(h)
+            .aspect_fit(w / h)
+            .child(el().key(format!("picture-image:{path}")).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .pixels(image.pixels()).role("image").label(alt))
             .radius(crate::look::shape::STEP_PICTURES_CARD_PICTURE)
             .border(1.0, p.hairline)
             .role("button")
@@ -345,7 +349,7 @@ pub(super) fn step_picture_strip(
     let (max_w, max_h) = if shown.len() == 1 { (PICTURE_MAX_WIDTH, PICTURE_MAX_HEIGHT) } else { (PAIR_MAX_WIDTH, PAIR_MAX_HEIGHT) };
     let mut strip = col().key(format!("{scope}/pictures")).w_full().gap(8.0).pt(4.0).pb(4.0);
     for pair in shown.chunks(2) {
-        let mut line = row().gap(8.0);
+        let mut line = row().w_full().gap(8.0);
         for (path, image) in pair {
             if let Some(card) = card(image, path, path, max_w, max_h, p) {
                 line = line.child(card);
@@ -378,7 +382,7 @@ pub(super) fn reply_pictures(s: &State, body: &str) -> HashMap<String, rune::Ima
 /// A reply's picture as a card, with its alt text as the caption below it (`.lc-threadimage__caption`).
 pub(super) fn reply_picture_card(image: &rune::Image, src: &str, alt: &str, p: &Palette) -> Option<El> {
     let picture = card(image, src, alt, PICTURE_MAX_WIDTH, PICTURE_MAX_HEIGHT, p)?;
-    let mut out = col().gap(6.0).py(8.0).child(picture);
+    let mut out = col().w_full().gap(6.0).py(8.0).child(row().w_full().child(picture));
     if !alt.is_empty() {
         out = out.child(text(alt).font(type_::LABEL).color(p.muted));
     }
