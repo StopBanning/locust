@@ -191,14 +191,19 @@ fn picking_a_mention_leaves_the_surrounding_sentence_and_the_caret() {
     ] {
         assert_eq!(without_mention(draft, &MentionMatch { start, query: query.into() }), (text.into(), caret));
     }
-    let mut rt = targeted();
+    // Mount the editable composer with the single-room fixture, not the multi-post
+    // history fixture whose moving scroll viewport can cover the mention row.
+    let mut rt = job107_room_window();
     rt.update(|s, _| {
         s.rooms.draft.replace_text("so @Pi what now");
         s.rooms.draft.anchor = 6;
         s.rooms.draft.focus = 6;
     });
-    rt.frame(0.0);
+    rt.frame(0.016);
+    let option = job107_item(&rt, "room-mention-choice-tm_pip");
+    assert_eq!(option.role, "option");
     job107_press(&mut rt, "room-mention-choice-tm_pip");
+    assert_eq!(rt.state.rooms.ask_to, ["tm_pip"]);
     assert_eq!((rt.state.rooms.draft.text.as_str(), rt.state.rooms.draft.focus), ("so what now", 3));
 }
 
