@@ -401,4 +401,71 @@ mod tests {
         assert!(list(&store, Some("tm_1")).is_empty());
         assert!(!store.root().join(STORE_DIR).join("tm_1").exists());
     }
+    fn check_cause() -> TuneSkill {
+        TuneSkill { name: "check-the-cause".into(), description: "Use when a cause is asked for.".into(), body: "Quote the line that shows the failure.".into() }
+    }
+
+    // a-tune-can-give-a-claude-teammate-a-skill.test.ts:155–178
+    // case: are kept as Claude Code’s own shape, one a name, with the tune each came from
+    #[test]
+    fn a_teammate_skill_keeps_its_claude_shape_provenance_and_owner_across_replacement() {
+        let (_tmp, store) = test_store("whole");
+        let skill = check_cause();
+        let clock = || "2026-10-21T12:00:00.000Z".into();
+        assert!(list_checked(&store, None).unwrap().is_empty());
+        let entry = add_at(&store, "tm_wren", &skill, Some("cmp_skill"), clock).unwrap();
+        assert_eq!((&*entry.teammate_id, &*entry.name, &*entry.description, entry.compare_id.as_deref(), &*entry.added_at),
+            ("tm_wren", &*skill.name, &*skill.description, Some("cmp_skill"), "2026-10-21T12:00:00.000Z"));
+        assert_eq!(kept_skill_text(&store, "tm_wren", &skill.name), Some(skill_markdown(&skill)));
+        let updated = TuneSkill { description: "When explaining the evidence.".into(), ..skill.clone() };
+        let replacement = add_at(&store, "tm_wren", &updated, None, clock).unwrap();
+        assert_eq!(list_checked(&store, Some("tm_wren")).unwrap(), [replacement.clone()]);
+        assert_eq!((&*replacement.name, &*replacement.description, replacement.compare_id), (&*updated.name, &*updated.description, None));
+        let folder = folder_of(&store, "tm_wren").unwrap();
+        let filenames = || fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>();
+        assert_eq!(filenames(), [std::ffi::OsString::from(&skill.name)]);
+        assert_eq!(kept_skill_text(&store, "tm_wren", &skill.name), Some(skill_markdown(&updated)));
+        add_at(&store, "tm_ada", &TuneSkill { name: "other-skill".into(), ..skill.clone() }, None, clock).unwrap();
+        assert_eq!(list(&store, None).into_iter().map(|s| s.teammate_id).collect::<Vec<_>>(), ["tm_wren", "tm_ada"]);
+        assert_eq!(list(&store, Some("tm_ada")).into_iter().map(|s| s.name).collect::<Vec<_>>(), ["other-skill"]);
+        assert!(remove(&store, &replacement.skill_id).unwrap());
+        assert!(list(&store, Some("tm_wren")).is_empty());
+        assert_eq!(kept_skill_text(&store, "tm_wren", &skill.name), None);
+        assert_eq!(remove_for_teammate(&store, "tm_ada").unwrap(), 1);
+        assert!(list(&store, None).is_empty());
+        let mut names: Vec<_> = fs::read_dir(store.root().join(STORE_DIR)).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["skills.json", "tm_wren"].map(std::ffi::OsString::from));
+        assert!(filenames().is_empty());
+    }
+
+    // a-tune-can-give-a-claude-teammate-a-skill.test.ts:180–191
+    // case: refuse what will not read whole, past twenty, and a record that cannot be read
+    #[test]
+    fn a_teammate_skill_refuses_an_invalid_name_or_owner_over_cap_or_corrupt_index() {
+        let (_tmp, store) = test_store("refuse");
+        let skill = check_cause();
+        let clock = || "2026-10-21T12:00:00.000Z".into();
+        let add = |owner: &str, skill: &TuneSkill| add_at(&store, owner, skill, None, clock);
+        let bad = TuneSkill { name: "Bad Name".into(), ..skill.clone() };
+        assert_eq!(add("tm_wren", &bad).unwrap_err(), INCOMPLETE);
+        assert_eq!(add("../escape", &skill).unwrap_err(), INCOMPLETE);
+        for i in 0..MAX_SKILLS_PER_TEAMMATE {
+            add("tm_wren", &TuneSkill { name: format!("skill-{i}"), ..skill.clone() }).unwrap();
+        }
+        let kept = list_checked(&store, Some("tm_wren")).unwrap();
+        assert_eq!(kept.len(), 20);
+        assert_eq!(add("tm_wren", &skill).unwrap_err(), "A teammate keeps at most 20 skills. Remove one in Edit teammate first.");
+        assert_eq!(list_checked(&store, Some("tm_wren")).unwrap(), kept, "full must refuse without displacing any skill");
+        assert!(kept_skill_text(&store, "tm_wren", &skill.name).is_none());
+        let replacement = TuneSkill { name: "skill-3".into(), body: "New words.".into(), ..skill.clone() };
+        assert_eq!(add("tm_wren", &replacement).unwrap().name, "skill-3");
+        let index = store.root().join(STORE_DIR).join(INDEX_FILE);
+        fs::write(&index, "{ not json").unwrap();
+        assert_eq!(list_checked(&store, Some("tm_wren")).unwrap_err(), UNREADABLE);
+        assert_eq!(add("tm_wren", &replacement).unwrap_err(), UNREADABLE);
+        assert_eq!(fs::read_to_string(index).unwrap(), "{ not json");
+        assert_eq!(kept_skill_text(&store, "tm_wren", "skill-3"), Some(skill_markdown(&replacement)));
+    }
+
 }

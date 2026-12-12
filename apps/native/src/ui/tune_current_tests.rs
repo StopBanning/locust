@@ -209,3 +209,67 @@ fn tune_runs_the_edited_current_on_the_same_route_and_keeping_it_does_not_save_i
     assert!(rt.find("compare-kept-tune").is_some(), "the kept tune is drawn");
     assert_eq!(rt.find("tune-use-instructions"), None, "keeping Current never offers to write it back");
 }
+
+// a-tune-can-give-a-claude-teammate-a-skill.test.ts:84–98.
+// case: take "knows" as a skill beside Current, and nothing but a skill there
+#[test]
+fn a_tune_draft_receipt_keeps_the_whole_skill_beside_current_or_falls_back_without_an_edit() {
+    use serde_json::json;
+    const CURRENT: &str = "Be concise.";
+    let skill = json!({"name":"check-the-cause","description":"Use when explaining why something failed: name the evidence before the cause.","body":"- Quote the line that shows the failure.\n- Say which assumption the cause rests on."});
+    let how = json!({"instructions":"Be concise. Check your work before you finish.","why":"The answer stopped before checking."});
+    let knows = json!({"skill":skill,"why":"The answer named a cause with no evidence."});
+    let valid = json!({"how":how,"knows":knows});
+    let receive = |raw: String, enabled: bool| {
+        let dir = Temp(std::env::temp_dir().join(format!("locust-tune-receipt-{}", locust_core::invariants::unique_nanos())));
+        std::fs::create_dir_all(dir.0.join("electron/mission-ledger")).unwrap();
+        let store = locust_core::store::Store::new(dir.0.join("native"), dir.0.join("electron")).unwrap();
+        let draft = "m_tune_draft";
+        let ledger = store.ledger_dir().unwrap();
+        std::fs::create_dir_all(&ledger).unwrap();
+        let rows = [
+            json!({"schemaVersion":27,"recordType":"mission.created","metadata":{"missionId":draft,"runtime":"claude","model":"claude-haiku-5-5","prompt":"Draft","createdAt":"2026-10-21T12:00:00Z"}}),
+            json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":1,"occurredAt":"2026-10-21T12:00:01Z","type":"message.delta","payload":{"itemId":"draft","text":raw,"operation":"replace","final":true}}}),
+            json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":2,"occurredAt":"2026-10-21T12:00:02Z","type":"run.completed","payload":{}}}),
+        ];
+        std::fs::write(ledger.join(format!("{draft}.jsonl")), rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+        let mut state = State::default();
+        let mut card = sample_card(if enabled { "claude" } else { "gemini" });
+        card.draft_mission_id = Some(draft.into());
+        card.drafting = true;
+        card.takes_skills = enabled;
+        card.current_instructions.replace_text(CURRENT);
+        state.data = Some(store);
+        state.tune_card = Some(card);
+        assert!(poll(&mut state), "the real tune receipt is consumed");
+        state.tune_card.take().unwrap()
+    };
+    for raw in [valid.to_string(), format!("Here are the drafts: {valid}"), format!("<think>{{not JSON}}</think>Here are the drafts:\n```json\n{valid}\n```")] {
+        let card = receive(raw, true);
+        assert!(card.know_skill_mode, "the addressed draft must keep the skill");
+        assert_eq!(card.know_inst.text, CURRENT);
+        assert_eq!(card.work_inst.text, how["instructions"].as_str().unwrap());
+        assert_eq!(card.work_why, how["why"].as_str().unwrap());
+        assert_eq!(card.know_why, knows["why"].as_str().unwrap());
+        for (field, key) in [(&card.skill_name, "name"), (&card.skill_desc, "description"), (&card.skill_body, "body")] {
+            assert_eq!(field.text, skill[key].as_str().unwrap());
+        }
+        assert_eq!(card.draft_note, None);
+    }
+    let mut wrong = valid.clone();
+    wrong["knows"]["skill"]["name"] = json!("Bad Name");
+    for (raw, enabled) in [(valid.to_string(), false), (wrong.to_string(), true), (json!({"how":knows,"knows":knows}).to_string(), true)] {
+        let card = receive(raw, enabled);
+        assert!(!card.know_skill_mode);
+        assert_eq!(card.know_inst.text, CURRENT);
+        assert_eq!(card.work_inst.text, CURRENT);
+        const FALLBACK: &str = "The drafts could not be written. These are copies of Current; you can write your own.";
+        assert_eq!(card.draft_note.as_deref(), Some(FALLBACK));
+        assert_eq!(card.work_why, FALLBACK);
+        assert_eq!(card.know_why, FALLBACK);
+    }
+    let unchanged = receive(json!({"how":how,"knows":{"instructions":CURRENT,"why":"Nothing to add."}}).to_string(), true);
+    assert!(!unchanged.know_skill_mode);
+    assert_eq!(unchanged.know_inst.text, CURRENT);
+    assert_eq!(unchanged.know_why, "Nothing to add.");
+}
