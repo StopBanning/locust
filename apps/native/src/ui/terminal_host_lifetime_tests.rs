@@ -15,6 +15,26 @@ impl Drop for Temp {
 }
 
 const WAIT: Duration = Duration::from_secs(10);
+
+// The real before-quit callback also tears down process-wide services; exercise
+// it in a child with its own empty profile, not a sibling test's engine.
+fn in_own_process(test: &str, root: &Path) -> bool {
+    const CHILD: &str = "LOCUST_TERMINAL_HOST_LIFETIME_CHILD";
+    if std::env::var(CHILD).as_deref() == Ok(test) { return true; }
+    let name = format!("{}::{test}", module_path!().split_once("::").unwrap().1);
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &name, "--test-threads=1"])
+        .env(CHILD, test)
+        .env("LOCUST_NATIVE_DATA", root.join("native"))
+        .env("HOME", root.join("home"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("APPDATA", root.join("appdata"))
+        .output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}
+{}", String::from_utf8_lossy(&output.stderr));
+    false
+}
 fn owned_shell(folder: &Path, marker: &str) -> (terminal::Terminal, String) {
     let term = terminal::Terminal::open(folder, Path::new("/bin/sh"),
         &["-c", &format!("echo $$ > {marker}; exec sleep 120")]).unwrap();
@@ -58,6 +78,7 @@ fn terminal_refuses_unknown_folder_or_shell_without_starting_one() {
 #[test]
 fn close_and_app_disposal_end_only_tabs_owned_by_that_request() {
     let temp = Temp::new();
+    if !in_own_process("close_and_app_disposal_end_only_tabs_owned_by_that_request", &temp.0) { return; }
     let (first, first_pid) = owned_shell(&temp.0, "first.pid");
     let (second, second_pid) = owned_shell(&temp.0, "second.pid");
     let mut state = State::default();
@@ -65,7 +86,7 @@ fn close_and_app_disposal_end_only_tabs_owned_by_that_request() {
     close_tab(&mut state, 0);
     assert!(!listed(&first_pid), "close must end and reap the specified shell");
     assert!(listed(&second_pid), "close must leave the other shell running");
-    crate::clear_closing_window(&mut state, false);
+    crate::on_quit(&mut state, &mut Tx::default());
     assert!(!listed(&second_pid), "the actual window quit path must end and reap the remaining shell");
     assert!(state.terminal.tabs.is_empty());
     add(&mut state);
@@ -78,6 +99,7 @@ fn close_and_app_disposal_end_only_tabs_owned_by_that_request() {
 #[test]
 fn quitting_waits_for_an_admitted_late_shell_to_be_ended() {
     let temp = Temp::new();
+    if !in_own_process("quitting_waits_for_an_admitted_late_shell_to_be_ended", &temp.0) { return; }
     let folder = temp.0.clone();
     let (started, entered) = mpsc::channel();
     let (finish, finish_spawn) = mpsc::channel();
@@ -102,7 +124,7 @@ fn quitting_waits_for_an_admitted_late_shell_to_be_ended() {
     });
     // Keep the observable cleanup inside this actual close callback, not a poll
     // that might coincidentally receive and drop the late PTY on another frame.
-    crate::clear_closing_window(&mut state, false);
+    crate::on_quit(&mut state, &mut Tx::default());
     let pid = fs::read_to_string(temp.0.join("late.pid")).expect("quit awaits even an unfinished spawn");
     assert!(!listed(pid.trim()), "quit cannot finish while the late PTY remains alive");
     assert!(state.terminal.open_job.is_none());
