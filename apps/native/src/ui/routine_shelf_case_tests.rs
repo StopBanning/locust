@@ -59,8 +59,10 @@ fn empty_shelf_has_catalog_buttons_and_the_named_questions() {
     }
     assert!(text_present(&rt, "Start from a template, or press New routine to write your own."));
     assert!(!has(&rt, "routines-nothing-yet"));
+    // RoutineTemplates.tsx:46 renders the supplied labels literally. The
+    // shipped draft-a-reply routine has fuller labels than the JSX fixture.
     assert_eq!(elem(&rt, "routine-use-template-draft-a-reply").help.as_deref(),
-        Some("It asks: The message · Tone · What it should say"));
+        Some("It asks: The message you are replying to · Tone · What should your reply say? (optional)"));
 }
 
 // apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx:41–44
