@@ -228,7 +228,7 @@ fn a_finished_reply_puts_fenced_tidy_on_the_memory_notice_without_retiring_it() 
     let root = Temp(std::env::temp_dir().join(format!("locust-tidy-dispatch-{}", crate::native::uuid_v4().unwrap())));
     let store = Store::new(root.0.join("native"), root.0.join("electron")).unwrap();
     let folder = root.0.join("shop");
-    std::fs::create_dir(&folder).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
     store.save_json("teammates.json", &json!({
         "schemaVersion": 1,
         "settings": { "memoryMode": "auto" },
