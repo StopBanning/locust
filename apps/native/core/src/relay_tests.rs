@@ -1524,3 +1524,6 @@ fn without_a_hub_reader_behaves_exactly_as_before_every_such_reply_is_a_new_root
 
 #[path = "automatic_reply_route_sweep_tests.rs"]
 mod automatic_reply_route_sweep_tests;
+
+#[path = "relay_returned_answer_tests.rs"]
+mod returned_answer_tests;
