@@ -159,8 +159,10 @@ impl Profile {
         std::fs::create_dir_all(&workspace).unwrap();
         std::fs::create_dir_all(&defaults).unwrap();
         let store = Store::new(root.join("native"), root.join("electron")).unwrap();
-        people::save_teammate(&store, json!({"teammateId":"codec","name":"Codec","role":"Custom",
-            "instructions":"","folder":defaults.to_string_lossy(),"route":{"runtime":"codex","model":"gpt-5","mode":"auto"}})).unwrap();
+        store.save_json("teammates.json", &json!({"schemaVersion":1,"missionOwners":{},"settings":{},"teammates":[{
+            "teammateId":"codec","name":"Codec","role":"Custom","hue":"lime","createdAt":"2026-10-04T00:00:00.000Z",
+            "instructions":"","folder":defaults.to_string_lossy(),"route":{"runtime":"codex","model":"gpt-5","mode":"auto"}
+        }]})).unwrap();
         Self { root, store, workspace }
     }
     fn state(&self) -> State {
@@ -200,7 +202,8 @@ fn save_dialog_opens_only_after_path_choice_and_writes_the_converted_file() {
     assert!(written.contains("\n# Notes\n\n## Step 1\n\nRead {{path}}.\n"));
     let file = routine_file::parse_routine_file(&written).unwrap();
     assert_eq!(file.steps, ["Read {{path}}."]);
-    let portable_keys: Vec<_> = file.to_json().as_object().unwrap().keys().cloned().collect();
+    let mut portable_keys: Vec<_> = file.to_json().as_object().unwrap().keys().cloned().collect();
+    portable_keys.sort_unstable();
     assert_eq!(portable_keys, ["connectors","format","handOffs","inputs","name","route","steps","version"]);
     assert_eq!(routines::list(&p.store).unwrap()["routines"][0]["steps"], row["steps"]);
     assert!(rt.state.routines.missions.is_empty());

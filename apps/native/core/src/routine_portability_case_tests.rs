@@ -238,7 +238,7 @@ fn prose_paths_become_reused_portable_questions_without_touching_source() {
     let steps = vec![r"Read C:\work\notes, then /home/test/docs.".into(), r"Read C:\work\notes again.".into()];
     let existing = crate::routine_inputs::parse_inputs_array(&json!([{"key":"path","label":"Existing","kind":"text","required":false}])).unwrap();
     let paths: Vec<_> = absolute_paths_in(&steps).into_iter().map(|p| (p.step, p.path)).collect();
-    assert_eq!(paths, [(1,r"C:\work\notes".into()),(1,"/home/test/docs".into()),(2,r"C:\work\notes".into())]);
+    assert_eq!(paths, [(1,String::from(r"C:\work\notes")),(1,String::from("/home/test/docs")),(2,String::from(r"C:\work\notes"))]);
     let (converted, _) = paths_as_inputs(&steps, &existing).unwrap();
     assert_eq!(converted, ["Read {{path_2}}, then {{path_3}}.", "Read {{path_2}} again."]);
     assert!(steps[0].contains(r"C:\work"));
