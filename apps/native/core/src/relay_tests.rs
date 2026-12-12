@@ -1647,3 +1647,92 @@ mod automatic_reply_route_sweep_tests;
 
 #[path = "relay_returned_answer_tests.rs"]
 mod returned_answer_tests;
+
+/// Drive the shipped relay through delivery, a real terminal event interpretation, and end.
+/// Only the provider start and host records are synthetic; no network or actual teammate runs.
+fn finish_relay_recipient(
+    ending: &str, payload: serde_json::Value, wants_answer: bool,
+) -> Relay<MockHost> {
+    let relay = Relay::new(MockHost::new());
+    relay.on_shared(
+        &sharing_wren("m_asker", None),
+        &[msg("wm_ending", ("tm_wren", "Wren", "m_asker"), ("tm_juno", "Juno"), "Where is the stall?", false, false, wants_answer)],
+    );
+    {
+        let mut st = relay.host().st.lock().unwrap();
+        assert_eq!(st.starts.len(), 1, "the relay must first admit one recipient");
+        assert_eq!(st.starts[0].peer.teammate_id, "tm_juno");
+        st.final_replies.insert("m_1".into(), "The baseline points to layout.".into());
+        let event = serde_json::json!({"type": ending, "payload": payload});
+        if let Some(why) = crate::carry_on::how_turn_ended(&[event]) {
+            st.how_ended_map.insert("m_1".into(), why.into());
+        }
+    }
+    relay.on_run_ended(&EndedMission {
+        mission_id: "m_1".into(),
+        peer: Some(peer("tm_juno", "Juno", "Frontend", None)),
+        relay: None,
+    });
+    relay
+}
+
+const QUOTA_STOP_NOTICE: &str = "Juno stopped before writing back: its usage limit was reached. Anything they said is in their own conversation.";
+
+// apps/desktop/src/main/a-teammate-cut-off-is-not-said-to-have-finished.test.ts:68
+// case: is said to have stopped, and why, not to have finished
+#[test]
+fn a_cut_off_teammate_is_said_to_have_stopped_with_its_quota_reason() {
+    let relay = finish_relay_recipient("run.failed", serde_json::json!({"kind": "quota-exhausted"}), false);
+    let st = relay.host().st.lock().unwrap();
+    let said = notices(&st);
+    assert_eq!(said.last().map(String::as_str), Some(QUOTA_STOP_NOTICE));
+    assert!(!said.iter().any(|s| s.contains("finished")));
+    assert_eq!(st.notes.last(), Some(&("m_asker".into(), QUOTA_STOP_NOTICE.into())));
+}
+
+// apps/desktop/src/main/a-teammate-cut-off-is-not-said-to-have-finished.test.ts:76
+// case: has no answer brought back, even when one was asked for
+#[test]
+fn a_cut_off_teammates_partial_reply_is_not_brought_back_to_a_question() {
+    let relay = finish_relay_recipient("run.failed", serde_json::json!({"kind": "quota-exhausted"}), true);
+    let st = relay.host().st.lock().unwrap();
+    assert!(st.posted_returns.is_empty(), "partial progress is not the requested answer");
+    assert_eq!(st.starts.iter().map(|start| start.peer.name.as_str()).collect::<Vec<_>>(), ["Juno"]);
+    assert_eq!(notices(&st).last().map(String::as_str), Some(QUOTA_STOP_NOTICE));
+}
+
+// apps/desktop/src/main/a-teammate-cut-off-is-not-said-to-have-finished.test.ts:85
+// case: stopped by the person is said so
+#[test]
+fn a_teammate_cancelled_by_the_person_has_the_persons_stop_reason() {
+    let relay = finish_relay_recipient("run.cancelled", serde_json::json!({}), false);
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(notices(&st).last().map(String::as_str), Some(
+        "Juno stopped before writing back: the person stopped it. Anything they said is in their own conversation."
+    ));
+}
+
+// apps/desktop/src/main/a-teammate-cut-off-is-not-said-to-have-finished.test.ts:94
+// case: is still said to have finished without writing back
+#[test]
+fn a_completed_fyi_is_said_to_have_finished_without_writing_back() {
+    let relay = finish_relay_recipient("run.completed", serde_json::json!({}), false);
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(notices(&st).last().map(String::as_str), Some(
+        "Juno finished without writing back. Anything they said is in their own conversation."
+    ));
+    assert!(st.posted_returns.is_empty());
+}
+
+// apps/desktop/src/main/a-teammate-cut-off-is-not-said-to-have-finished.test.ts:101
+// case: still has its answer brought back
+#[test]
+fn a_completed_question_posts_one_exact_answer_back_to_its_asker() {
+    let relay = finish_relay_recipient("run.completed", serde_json::json!({}), true);
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(st.posted_returns.len(), 1);
+    let (from, _, turn, to, _, text) = &st.posted_returns[0];
+    assert_eq!((from.as_str(), turn.as_str(), to.as_str()), ("tm_juno", "m_1", "tm_wren"));
+    assert_eq!(text, &format!("{RETURNED_ANSWER} The baseline points to layout."));
+    assert_eq!(st.starts[1].peer.teammate_id, "tm_wren");
+}

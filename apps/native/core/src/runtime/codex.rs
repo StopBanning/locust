@@ -986,6 +986,71 @@ mod tests {
         assert_eq!(runtime.stopping, first, "the second stop changes nothing");
         drop(runtime);
     }
+    // apps/desktop/src/main/stopping-app-server-holds-nothing.test.ts:59
+    // case: returns before the walk finishes -- the walk never has to finish for kill() to return
+    #[test]
+    fn codex_stop_returns_with_the_child_alive_and_watchdog_armed() {
+        let mut command = Command::new("python3");
+        command.args(["-c", "import time; time.sleep(30)"]);
+        let mut runtime = Codex::spawn(&mut command).unwrap();
+        runtime.stop().unwrap();
+        let stopped = runtime.stopping.unwrap();
+        assert_eq!(
+            runtime.control.state.lock().unwrap().deadline,
+            Some(stopped + Duration::from_secs(5)),
+            "stop must arm the real watchdog instead of waiting for tree release"
+        );
+        assert!(runtime.child.try_wait().unwrap().is_none(), "stop already returned while the owned server was live");
+        assert!(!runtime.control.forced());
+    }
+
+    // apps/desktop/src/main/stopping-app-server-holds-nothing.test.ts:90
+    // case: off Windows, ends the process group, and kills the process only when that could not be done
+    #[test]
+    fn codex_watchdog_ends_its_process_group_and_can_end_a_pid_without_a_group() {
+        use std::os::unix::process::ExitStatusExt;
+
+        // This owned server and its child inherit the same stdout. Seeing the terminal EOF
+        // after SIGKILL proves that ending the server did not leave the child holding the pipe.
+        let mut command = Command::new("python3");
+        command.args(["-c", concat!(
+            "import subprocess, sys, time
+",
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(12)'])
+",
+            "print('{\"ready\":true}', flush=True)
+",
+            "time.sleep(12)",
+        )]);
+        let mut runtime = Codex::spawn(&mut command).unwrap();
+        let ready = runtime.lines.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert!(matches!(ready, Wire::Message(value) if value["ready"] == true));
+        runtime.stop().unwrap();
+        // Bring the already-armed deadline forward. No event consumer asks the server to close.
+        runtime.control.cancel_at(runtime.stopping.unwrap());
+        assert!(super::super::process::confirm_exit(&mut runtime.child, Duration::from_secs(3)));
+        let end = runtime.lines.recv_timeout(Duration::from_secs(3)).expect("the entire group closes stdout");
+        assert!(matches!(end, Err(e) if e.to_string().contains("Codex stdout closed")));
+        assert_eq!(runtime.child.wait().unwrap().signal(), Some(libc::SIGKILL));
+        assert!(runtime.control.forced());
+
+        // A Child outside its own group has no group at -id. Use precisely this child
+        // as the authority for the real watchdog's direct-process fallback.
+        let mut child = Command::new("python3").args(["-c", "import time; time.sleep(12)"])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let pid = child.id();
+        assert_ne!(unsafe { libc::getpgid(pid as i32) }, pid as i32);
+        let control = Arc::new(Control::default());
+        control.watch(pid);
+        control.cancel_at(Instant::now());
+        let exited = super::super::process::confirm_exit(&mut child, Duration::from_secs(3));
+        if !exited {
+            super::super::process::kill_reap(&mut child);
+        }
+        assert!(exited, "a missing group must not leave the owned child live");
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
+    }
+
     #[test]
     fn stdout_overflow_terminates_without_consumer_draining() {
         let mut command = Command::new("python3");
