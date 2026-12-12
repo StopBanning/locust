@@ -21,7 +21,7 @@ use crate::{
     approval_rules::RuleEffect,
     engine::{Started, Teammate},
     engine_api::{DoorChange, EngineApi, InProcess},
-    native::{Origin, Send},
+    native::{self, Origin, Send},
 };
 use serde_json::{Value, json};
 use std::{
@@ -386,6 +386,16 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             let started = engine.send(send_from(&request["job"])?, origin_from(&request["origin"])?)?;
             Ok(json!({"conversationId": started.conversation_id, "mode": started.mode}))
         }
+        "handoff" => {
+            let wire = &request["route"];
+            let route = native::live_handoff::Request {
+                anchor: needed(wire, "anchor")?, mission: needed(wire, "mission")?, run: needed(wire, "run")?,
+                runtime: needed(wire, "runtime")?, mode: needed(wire, "mode")?,
+                model: text(wire, "model"), effort: text(wire, "effort"), account: text(wire, "account"),
+            };
+            let answer = engine.handoff(route)?;
+            Ok(json!({"conversationId": answer.started.conversation_id, "missionId": answer.mission, "mode": answer.started.mode}))
+        }
         "stop" => engine.stop(&needed(request, "conversation")?).map(Value::from),
         "owns" => Ok(Value::from(engine.owns(&needed(request, "conversation")?))),
         "steer" => Ok(Value::from(
@@ -639,6 +649,9 @@ impl Line {
         out.write_all(format!("{request}\n").as_bytes())
             .map_err(|e| format!("The request could not reach Locust's engine: {e}"))?;
         let mut line = String::new();
+        if request["op"] == "handoff" {
+            let _ = self.stream.set_read_timeout(Some(native::live_handoff::IPC_WAIT));
+        }
         self.reader.read_line(&mut line).map_err(|e| format!("Locust's engine did not answer: {e}"))?;
         self.used = std::time::Instant::now();
         serde_json::from_str(&line).map_err(|_| "Locust's engine gave an answer that could not be read.".to_string())
@@ -942,7 +955,36 @@ impl Inner {
     }
 }
 
+fn handoff_request(route: native::live_handoff::Request) -> Value {
+    json!({"op": "handoff", "route": {
+        "anchor": route.anchor, "mission": route.mission, "run": route.run,
+        "runtime": route.runtime, "mode": route.mode, "model": route.model,
+        "effort": route.effort, "account": route.account
+    }})
+}
+
+fn handoff_response(v: Value) -> Result<native::live_handoff::Accepted, String> {
+    Ok(native::live_handoff::Accepted {
+        started: Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default() },
+        mission: needed(&v, "missionId")?,
+    })
+}
+
+// Use the same request/reply and host dispatch in a sandbox that cannot open Unix sockets.
+#[cfg(test)]
+pub(crate) fn local_handoff_request(route: native::live_handoff::Request) -> Result<native::live_handoff::Accepted, String> {
+    let request = serde_json::from_slice(&serde_json::to_vec(&handoff_request(route)).unwrap()).unwrap();
+    let reply = answer(&InProcess, &request);
+    let reply: Value = serde_json::from_slice(&serde_json::to_vec(&reply).unwrap()).unwrap();
+    if let Some(error) = text(&reply, "error") { return Err(error); }
+    handoff_response(reply["ok"].clone())
+}
+
 impl EngineApi for Client {
+    fn handoff(&self, route: native::live_handoff::Request) -> Result<native::live_handoff::Accepted, String> {
+        handoff_response(self.changing(self.call(handoff_request(route)))?)
+    }
+
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
         let v = self.changing(self.call(json!({"op": "send", "job": send_json(&job), "origin": origin_json(&origin)})))?;
         Ok(Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default() })

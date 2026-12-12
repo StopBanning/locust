@@ -431,7 +431,7 @@ pub fn bot_face_with_look(
     DRAWN_MARK.with(|d| {
         d.borrow_mut().insert(slot_key.to_owned(), badge.as_ref().map(|(runtime, _, _)| (*runtime).to_owned()));
     });
-    match badge {
+    let wrapped = match badge {
         Some((runtime, mark, icon)) => {
             let disc = mark + 4.0;
             rune::el().size(size, size).child(el).child(
@@ -448,7 +448,19 @@ pub fn bot_face_with_look(
             )
         }
         None => el,
-    }
+    };
+    bounce_face(wrapped, s.bot_stage.bounces(slot_key), reduced)
+}
+
+/// TeammateBot.tsx:432–446 and shell.css:5466–5520. The body, marks and hit region ride together.
+pub(super) fn bounce_face(face: El, bounces: bool, reduced: bool) -> El {
+    if !bounces || reduced { return face; }
+    use super::motion::{TEAMMATE_BOUNCE_FPS, TEAMMATE_BOUNCE_SECONDS, TEAMMATE_BOUNCE_STEPS};
+    let cycle = rune::Cycle { period: TEAMMATE_BOUNCE_SECONDS, phase: 0.0,
+        stops: &[(0.0, 0.0), (0.0575, -0.0103), (0.115, -0.035), (0.1725, -0.0597),
+            (0.23, -0.07), (0.2875, -0.0597), (0.345, -0.035), (0.4025, -0.0103), (0.46, 0.0), (1.0, 0.0)],
+        still: 0.0, fps: TEAMMATE_BOUNCE_FPS };
+    face.looping(rune::LoopSpec::vertical_cycle(cycle, rune::Easing::Steps(TEAMMATE_BOUNCE_STEPS, rune::StepPosition::End)))
 }
 
 #[cfg(test)]

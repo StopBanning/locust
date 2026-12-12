@@ -103,3 +103,69 @@ fn the_headless_draw_has_no_away_mark_without_a_native_window() {
         assert_ne!(moved, first, "both headless faces can advance");
     }
 }
+
+// Electron a-face-rests-behind-other-windows.test.ts:170–180;
+// windowPresence.ts:29–43 and shell.css:496–510 pause rather than remove the animation.
+// case: marks the root while it is away, which is what holds every CSS animation
+#[test]
+fn the_real_window_root_holds_wall_and_scrubbable_loops_then_rebases_on_return() {
+    fn view(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
+        let wall = rune::Cycle { period: 2.0, phase: 0.0, stops: &[(0.0, 0.4), (0.5, 1.0), (1.0, 0.4)], still: 1.0, fps: 30.0 };
+        // Add visible probes without replacing the application's real root focus handler.
+        crate::view(s, cx)
+            .child(rune::el().key("wall-clock").size(20.0, 20.0).absolute(50.0, 120.0)
+                .fill(rune::Color::WHITE).cycle(wall))
+            .child(rune::el().key("scrub-clock").size(20.0, 20.0).absolute(80.0, 120.0)
+                .fill(rune::Color::WHITE).time_scale(0.5)
+                .looping(rune::LoopSpec::slide(2.0, [0.0, 0.0], [0.0, 1.0]).easing(rune::Easing::LINEAR)))
+            .child(rune::text(s.status.clone()).key("streamed-change").absolute(50.0, 170.0))
+    }
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let make = || {
+        let mut s = State::default();
+        s.browser.initialized = true;
+        Runtime::new(s, view, (1100.0, 780.0), Env::new(true, 1.0))
+    };
+    let mut rt = make();
+    let mut always_front = make();
+    for rt in [&mut rt, &mut always_front] {
+        rt.window_focus(true);
+        rt.frame(0.0);
+        step(rt, 24);
+    }
+    fn probes(rt: &Runtime<State>) -> (f32, f32) {
+        (rt.presented("wall-clock").expect("wall sample").1,
+         rt.presented("scrub-clock").expect("scrubbable translation").0[1])
+    }
+    let held = probes(&rt);
+    assert!(!rt.ambient_away());
+    rt.window_focus(false);
+    rt.update(|s, _| s.status = "streamed while away".into());
+    step(&mut rt, 47);
+    assert!(rt.ambient_away() && !rt.state.window_focused, "the installed root receives blur and holds");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("streamed-change")
+        && e.text.as_deref() == Some("streamed while away")), "updates can paint while ambient animation holds");
+    let blurred = probes(&rt);
+    assert!((blurred.0 - held.0).abs() < 0.0001, "wall opacity holds on a data redraw");
+    assert!((blurred.1 - held.1).abs() < 0.05, "the scaled slide holds on a data redraw");
+    assert_eq!(rt.wake_deadline(), None, "no ambient frame scheduled while away");
+    // Hidden while key: a focus receipt alone cannot unpause until the drawable returns.
+    rt.set_live_visible(false);
+    rt.window_focus(true);
+    step(&mut rt, 19);
+    assert!(rt.ambient_away() && rt.state.window_focused, "key but occluded is still away");
+    assert_eq!(probes(&rt), blurred, "occluded samples remain parked even when key");
+    rt.set_live_visible(true);
+    rt.frame(0.0);
+    assert!(!rt.ambient_away(), "the focus and visibility edges are both clear");
+    assert!((probes(&rt).0 - blurred.0).abs() < 0.0001, "the return frame does not skip the wall phase");
+    assert!((probes(&rt).1 - blurred.1).abs() < 0.05, "the return frame does not skip the scaled slide phase");
+    step(&mut rt, 12);
+    step(&mut always_front, 12);
+    let (wall, slide) = probes(&rt);
+    let (control_wall, control_slide) = probes(&always_front);
+    assert!((wall - control_wall).abs() < 0.0001 && (slide - control_slide).abs() < 0.05,
+        "on return both clocks traverse only the time spent present");
+    assert!((wall - held.0).abs() > 0.01 && (slide - held.1).abs() > 0.05);
+    assert!(!always_front.ambient_away(), "the epoch belongs to this window alone");
+}

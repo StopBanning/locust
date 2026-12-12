@@ -63,6 +63,7 @@ pub struct VisualCold {
     pub(crate) effect: Option<crate::el::effect::EffectSlot>,
     /// Backdrop blur standard deviation in points (`El::backdrop_blur`); 0 is off.
     pub(crate) backdrop_blur: f32,
+    pub(crate) backdrop_saturation: f32,
     /// The hover track's enter and exit curves (default: snappy spring both ways).
     pub hover_motion: Option<Rc<(Anim, Anim)>>,
     /// Hover curves for this element and the hover tracks below it without their own.
@@ -143,6 +144,7 @@ impl Empty for VisualCold {
         pixels_fit: None,
         effect: None,
         backdrop_blur: 0.0,
+        backdrop_saturation: 1.0,
         hover_motion: None,
         hover_within: None,
         group_opacity: None,

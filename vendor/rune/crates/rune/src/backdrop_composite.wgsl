@@ -37,7 +37,7 @@ struct Out {
     @location(0) p: vec2<f32>,
     @location(1) @interpolate(flat) rect: vec4<f32>,
     @location(2) @interpolate(flat) radii: vec4<f32>,
-    @location(3) @interpolate(flat) alpha: f32,
+    @location(3) @interpolate(flat) paint: vec2<f32>,
     @location(4) @interpolate(flat) clip: vec4<f32>,
     @location(5) @interpolate(flat) fade: vec4<u32>,
 };
@@ -53,7 +53,7 @@ fn vs(i: In) -> Out {
     o.p = p;
     o.rect = i.rect;
     o.radii = i.radii;
-    o.alpha = i.fill.a;
+    o.paint = i.fill.ra;
     o.clip = i.clip;
     o.fade = i.fade;
     return o;
@@ -63,7 +63,11 @@ fn vs(i: In) -> Out {
 fn fs(i: Out) -> @location(0) vec4<f32> {
     let half = i.rect.zw * 0.5;
     let d = sd_rounded(i.p - (i.rect.xy + half), half, i.radii);
-    let cov = clamp(0.5 - d, 0.0, 1.0) * clip_alpha(i.p, i.clip, i.fade) * i.alpha;
+    let cov = clamp(0.5 - d, 0.0, 1.0) * clip_alpha(i.p, i.clip, i.fade) * i.paint.y;
     let col = textureSampleLevel(blurred, smp, (i.p - u.place.xy) / u.place.zw, 0.0);
-    return col * cov;
+    // CSS saturate() uses a luminance matrix. Clamp in premultiplied linear space.
+    if i.paint.x == 1.0 { return col * cov; }
+    let grey = dot(col.rgb, vec3<f32>(0.213, 0.715, 0.072));
+    let rgb = clamp(mix(vec3<f32>(grey), col.rgb, i.paint.x), vec3<f32>(0.0), vec3<f32>(col.a));
+    return vec4<f32>(rgb, col.a) * cov;
 }

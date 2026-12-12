@@ -437,6 +437,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         };
         let label = locust_core::effort_levels::route_chip_reading(&base_name, effort_text.as_deref());
         let chip_id = id.clone();
+        let handoff = crate::live_handoff::availability(s);
         // The runtime's mark where the ready dot was, greyed when it cannot take work; a dot for a model of the
         // person's own; "No AI agent" when nothing can take work (chip_mark.rs).
         let found = crate::chip_mark::found_agents(s);
@@ -460,6 +461,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             no_agent || (model == locust_core::models::ACCOUNT_DEFAULT && runtime_word.is_none()),
         )
             .key("model-chip")
+            .focusable(matches!(handoff, crate::live_handoff::Availability::Available(_)))
             .expanded(s.model_menu.as_deref() == Some(id.as_str()))
             .on_hover_change(|s: &mut State, over, _| {
                 s.chip_hover = over;
@@ -467,7 +469,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     crate::agent_card_ui::request(s);
                 }
             })
-            .on_press(move |s: &mut State| open_models(s, chip_id.clone()));
+            .on_press(move |s: &mut State| crate::live_handoff::model_chip_pressed(s, chip_id.clone()));
+        if handoff.locked() { chip = chip.disabled(true); }
+        if let Some(reason) = handoff.title() { chip = chip.help(reason); }
         // Its usage on hover (Composer.tsx, 2026-10-30): the agent's card above the chip, aligned to its right.
         let chip_account = active_account;
         // From 80% the chip wears an amber dot after its chevron, and its usage is read aloud as its description
@@ -483,10 +487,13 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if let Some(card) = crate::agent_card_ui::chip_card(s, &l, runtime, chip_account) {
             chip = chip.child(card);
         }
-        if let Some(asking) = crate::compare_view::asking_label(s) {
-            chip = crate::hover::tip(s, &l, "compare-route", &asking, chip);
+        // Composer.tsx:2991–2996 keeps the route's own reading first and adds the handoff reason beneath it.
+        let exact = if let Some(asking) = crate::compare_view::asking_label(s) {
+            Some(("compare-route", asking))
+        } else if no_agent && handoff.title().is_some() {
+            Some(("model-chip-tip", "No AI agent on this machine can start yet.".to_owned()))
         } else if model == locust_core::models::ACCOUNT_DEFAULT {
-            let exact = format!(
+            Some(("model-chip-tip", format!(
                 "{} / its own default model{}",
                 locust_core::failure_words::runtime_display_name(runtime),
                 default_model_name
@@ -494,24 +501,35 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .filter(|_| active_account.is_none())
                     .map(|n| format!(", {n} on its last run"))
                     .unwrap_or_default()
-            );
-            chip = crate::hover::tip(s, &l, "model-chip-tip", &exact, el().child(chip));
+            )))
         } else if no_agent {
-            chip = crate::hover::tip(s, &l, "model-chip-tip", "No AI agent on this machine can start yet.", el().child(chip));
+            Some(("model-chip-tip", "No AI agent on this machine can start yet.".to_owned()))
         } else if model != "Choose model" {
             // Composer.tsx `exactRoute`: the chip drops repetition, so the exact string to type elsewhere is one hover
             // away, the agent first: "OpenCode / own-a1b2c3d0/acme-70b".
-            let exact = format!("{} / {model}", locust_core::failure_words::runtime_display_name(runtime));
-            chip = crate::hover::tip(s, &l, "model-chip-tip", &exact, el().child(chip));
+            Some(("model-chip-tip", format!("{} / {model}", locust_core::failure_words::runtime_display_name(runtime))))
+        } else {
+            None
+        };
+        match (exact, handoff.title()) {
+            (Some((_, exact)), Some(reason)) => chip = crate::hover::tip(s, &l, "model-chip-tip", &format!("{exact}\n{reason}"), el().child(chip)),
+            (Some(("compare-route", asking)), None) => chip = crate::hover::tip(s, &l, "compare-route", &asking, chip),
+            (Some((id, exact)), None) => chip = crate::hover::tip(s, &l, id, &exact, el().child(chip)),
+            (None, Some(reason)) => chip = crate::hover::tip(s, &l, "model-chip-tip", reason, el().child(chip)),
+            (None, None) => {}
         }
         let picker = col().w_full().px(24.0);
         // The footer's menus, each over its own chip as Electron's open (`.lc-menu`, `.lc-picker`, the gooey +): out of
         // the flow, drawn after the message box so they lie over it, and the thread never moves for them.
         let mut overlays: Vec<El> = Vec::new();
-        if s.model_menu.as_ref() == Some(&id) {
+        if s.model_menu.as_ref() == Some(&id) && !handoff.locked() {
+            let menu = model_picker(s, &l, &id, teammate, current, model, effort, false);
+            let menu = if matches!(handoff, crate::live_handoff::Availability::Available(_)) {
+                col().child(text("This is running. Choosing another AI agent stops it here and hands the work over with a summary of what was done — it cannot be undone.")
+                    .key("live-handoff-notice").font(type_::BODY).color(l.c("text-muted")).wrap()).child(menu)
+            } else { menu };
             overlays.push(
-                model_picker(s, &l, &id, teammate, current, model, effort, false)
-                    .key("model-picker")
+                menu.key("model-picker")
                     .anchored("model-chip", rune::Side::Top, rune::Align::End, PICKER_GAP),
             );
         }
@@ -1277,7 +1295,8 @@ pub(super) fn model_picker(
 ) -> El {
     let mut list = col().key("model-menu").w_full().max_h(330.0).scroll(ScrollSpec { stick_bottom: false }).padding(6.0);
     let Some(agents) = s.models.get(id).filter(|a| !a.is_empty()) else {
-        return picker_card(l, list.child(text("Reading the models…").font(l.ty.body).color(l.c("text-muted")).padding(10.0)), None);
+        let reading = picker_card(l, list.child(text("Reading the models…").font(l.ty.body).color(l.c("text-muted")).padding(10.0)), None);
+        return crate::window_glass::frosted_surface(s, l.dark, reading);
     };
     let row_of = |label: String, detail: String, active: bool| -> El {
         let dot = row().w(7.0).h(7.0).radius(crate::look::shape::THREAD_VIEW_MODEL_PICKER_MODEL_MENU).fill(l.c(if active { "lime-text" } else { "green-text" }));
@@ -1301,29 +1320,36 @@ pub(super) fn model_picker(
         }
         r.role("button")
     };
+    // Capture the source with the drawn rows. A later press from this menu cannot act on a reopened menu's new run.
+    let handoff_source = (!for_team && s.model_menu.as_deref() == Some(id)).then_some(s.handoff_menu.as_ref()).flatten();
+    let effort = handoff_source.and(s.handoff_effort.as_deref()).or(effort);
     // RoutePicker.tsx lists the routes and nothing before them: the teammate's own model is its row in its group.
-    let picked = (!for_team).then(|| composer_pick_for(s, id)).flatten();
+    let picked = (!for_team && handoff_source.is_none()).then(|| composer_pick_for(s, id)).flatten();
     let needle = route_search_text(&s.model_query.text);
     let searching = !needle.is_empty();
     let policy = locust_core::org_policy::current();
-    let active_runtime = picked
-        .and_then(|p| p.runtime.as_deref())
+    let active_runtime = handoff_source.map(|source| source.runtime.as_str())
+        .or_else(|| picked.and_then(|p| p.runtime.as_deref()))
         .or(teammate.runtime.as_deref())
         .unwrap_or_else(|| default_composer_runtime(s));
-    let active_account: Option<&str> = match picked.and_then(|p| p.account.as_ref()) {
-        Some(explicit) => explicit.as_deref(),
-        None => teammate.account.as_deref(),
+    let active_account: Option<&str> = if let Some(source) = handoff_source {
+        source.account.as_deref()
+    } else {
+        match picked.and_then(|p| p.account.as_ref()) {
+            Some(explicit) => explicit.as_deref(),
+            None => teammate.account.as_deref(),
+        }
     };
     let mut groups: Vec<(&engine::Models, Option<&locust_core::agent_accounts::Account>)> = agents
         .iter()
-        .filter(|a| for_team || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
+        .filter(|a| for_team || handoff_source.is_some() || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
         .map(|a| (a, None))
         .collect();
     if locust_core::org_policy::feature_refusal(Some(&policy), "accounts").is_none() {
         for acc in &s.agent_accounts.accounts {
             if let Some(agent) = agents
                 .iter()
-                .filter(|a| for_team || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
+                .filter(|a| for_team || handoff_source.is_some() || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
                 .find(|a| a.runtime == acc.agent.as_str())
             {
                 groups.push((agent, Some(acc)));
@@ -1331,7 +1357,7 @@ pub(super) fn model_picker(
         }
     }
     let offered: Vec<String> = agents.iter()
-        .filter(|a| for_team || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
+        .filter(|a| for_team || handoff_source.is_some() || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
         .flat_map(|a| a.models.iter().filter(|m| locust_core::org_policy::model_allowed(Some(&policy), &a.runtime, Some(&m.id))).map(|m| format!("{}:{}", a.runtime, m.id)))
         .collect();
     let shortcuts = locust_core::recent_routes::shortcut_keys(&offered, &s.recent_route_keys);
@@ -1350,9 +1376,10 @@ pub(super) fn model_picker(
         let runtime = (teammate.runtime.as_deref()!=Some(agent.runtime.as_str())).then(||agent.runtime.clone());
         let keep = effort.map(str::to_owned);
         let runtime_default = agent.effort.clone();
+        let drawn_source = handoff_source.cloned();
         list = list.child(row_of(label,detail,active).key(format!("recent-model-{}-{}",agent.runtime,m.id)).on_press(move |s:&mut State| {
             let effort = locust_core::effort_levels::effort_after_route_change(keep.as_deref(), &levels, runtime_default.as_deref());
-            apply_model_pick(s, &target, TurnPick {model:choice.clone(),effort,runtime:runtime.clone(),account:Some(None)}, for_team);
+            apply_model_pick(s, &target, TurnPick {model:choice.clone(),effort,runtime:runtime.clone(),account:Some(None)}, for_team, drawn_source.as_ref());
             s.model_menu=None;
         }));
     }
@@ -1487,11 +1514,12 @@ pub(super) fn model_picker(
                 None => (label_of(m), format!("model-{}-{}", agent.runtime, m.id)),
             };
             let tip_key = format!("{row_key}-tip");
+            let drawn_source = handoff_source.cloned();
             let drawn = row_of(row_label, detail, active).key(row_key).on_press(move |s: &mut State| {
                 // The level stays with the turn when the new model takes it; otherwise that model's default
                 // (effortAfterRouteChange), never nothing while it lists levels.
                 let effort = locust_core::effort_levels::effort_after_route_change(keep.as_deref(), &levels, runtime_default.as_deref());
-                apply_model_pick(s, &key, TurnPick { model: choice.clone(), effort, runtime: runtime.clone(), account: account_pick.clone() }, for_team);
+                apply_model_pick(s, &key, TurnPick { model: choice.clone(), effort, runtime: runtime.clone(), account: account_pick.clone() }, for_team, drawn_source.as_ref());
                 s.model_menu = None;
             });
             list = list.child(crate::hover::tip(s, l, &tip_key, &title, drawn));
@@ -1523,9 +1551,10 @@ pub(super) fn model_picker(
                     let (levels, keep, runtime_default) = (m.efforts.clone(), effort.map(str::to_owned), agent.effort.clone());
                     let description = locust_core::models::catalogue_description(&agent.runtime, &m.id);
                     let detail = locust_core::route_rows::row_detail(description.as_deref(), None, &m.efforts);
+                    let drawn_source = handoff_source.cloned();
                     list = list.child(row_of(label_of(m), detail, false).key(format!("model-{}-{}{suffix}", agent.runtime, m.id)).on_press(move |s: &mut State| {
                         let effort = locust_core::effort_levels::effort_after_route_change(keep.as_deref(), &levels, runtime_default.as_deref());
-                        apply_model_pick(s, &key, TurnPick { model: choice.clone(), effort, runtime: runtime.clone(), account: account_pick.clone() }, for_team);
+                        apply_model_pick(s, &key, TurnPick { model: choice.clone(), effort, runtime: runtime.clone(), account: account_pick.clone() }, for_team, drawn_source.as_ref());
                         s.model_menu = None;
                     }));
                 }
@@ -1561,8 +1590,16 @@ pub(super) fn model_picker(
         let (key, pick_model) = (id.to_owned(), model.to_owned());
         let pick_runtime = picked.and_then(|p| p.runtime.clone());
         let pick_account = picked.and_then(|p| p.account.clone());
+        let drawn_source = handoff_source.cloned();
         let pick: crate::effort_slider::PickLevel = std::rc::Rc::new(move |s: &mut State, level: String| {
-            apply_model_pick(s, &key, TurnPick { model: pick_model.clone(), effort: Some(level), runtime: pick_runtime.clone(), account: pick_account.clone() }, for_team);
+            if let Some(drawn) = drawn_source.as_ref() {
+                // Composer.tsx:2943–2963: changing the effort prepares the choice without starting the handoff.
+                if s.model_menu.as_deref() == Some(key.as_str()) && s.handoff_menu.as_ref() == Some(drawn) {
+                    s.handoff_effort = Some(level);
+                }
+            } else {
+                apply_model_pick(s, &key, TurnPick { model: pick_model.clone(), effort: Some(level), runtime: pick_runtime.clone(), account: pick_account.clone() }, for_team, None);
+            }
         });
         let shown_runtime = picked.and_then(|p| p.runtime.as_deref()).or(teammate.runtime.as_deref()).unwrap_or(active_runtime);
         let shown_effort = locust_core::run_effort::run_effort(shown_runtime, model, &levels, None, effort);
@@ -1602,13 +1639,13 @@ pub(super) fn model_picker(
                     }
                 }),
         );
-    picker_card_with(l, Some(head), list, Some(foot))
+    crate::window_glass::frosted_surface(s, l.dark, picker_card_with(l, Some(head), list, Some(foot)))
 }
 
-fn apply_model_pick(s: &mut State, target: &str, pick: TurnPick, for_team: bool) {
+fn apply_model_pick(s: &mut State, target: &str, pick: TurnPick, for_team: bool, drawn: Option<&crate::live_handoff::Source>) {
     if for_team {
         crate::people_panel::pick_model(s, pick);
-    } else {
+    } else if !crate::live_handoff::model_picked(s, target, &pick, drawn) {
         pick_composer_model(s, target, pick);
     }
 }
@@ -1814,7 +1851,7 @@ pub(crate) fn menu_item(l: &crate::look::controls::Look, key: &str, name: &str, 
 /// Settings first.
 fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, current: &str) -> El {
     let runtime = mode_menu_runtime(s, teammate);
-    let mut menu = menu_card(l, "mode-menu", MENU_W, "mode-chip").label("Permission mode");
+    let mut menu = crate::window_glass::frosted_surface(s, l.dark, menu_card(l, "mode-menu", MENU_W, "mode-chip")).label("Permission mode");
     // Your own agent's modes in its own words, in place of Locust's five, once it has offered some at a session
     // (session/new `modes.availableModes`); the pick is set with session/set_mode at its next turn (row 50).
     let own = locust_core::mode_facts::own_agent_modes(&runtime);

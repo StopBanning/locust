@@ -2386,7 +2386,7 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
         (CompareComposerMode::Compare, "compare-mode-compare", "Compare", "Two or three models of your choice, side by side", &COLUMNS),
         (CompareComposerMode::Blind, "compare-mode-blind", "Blind", "Compare with the names hidden until you keep one", &EYE_OFF),
     ];
-    let mut menu = crate::thread_view::menu_card(l, "compare-mode-menu", crate::thread_view::MENU_W, "compare-mode-chip")
+    let mut menu = crate::window_glass::frosted_surface(s, l.dark, crate::thread_view::menu_card(l, "compare-mode-menu", crate::thread_view::MENU_W, "compare-mode-chip"))
         .label("Direct or compare");
     for (mode, key, title, desc, icon) in options {
         let chosen = !cloud_on && s.compare.composer_mode == mode;

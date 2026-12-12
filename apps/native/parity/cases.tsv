@@ -3385,7 +3385,7 @@ apps/desktop/src/main/the-thread-beside-the-browser-keeps-its-parts-whole.test.t
 apps/desktop/src/main/the-thread-beside-the-browser-keeps-its-parts-whole.test.ts	keeps Home's account marks in a row, the row wrapping before the marks stack	yes
 apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	the look is kept beside the theme, Standard when it is missing or unreadable, and saving one keeps the other	yes
 apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	what the glass shows is kept with the look: the desktop unless Rainbow was chosen, and kept by every save	yes
-apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	Rainbow puts its picture under the glass, the desktop takes it away, and neither touches a window off the glass	no
+apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	Rainbow puts its picture under the glass, the desktop takes it away, and neither touches a window off the glass	yes
 apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	a window is drawn in it only when it is chosen and offered, and starts marked so from its own command line	yes
 apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	is offered only on a Mac whose glass the addon can reach	yes
 apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	changes the window in place: its material off before the glass goes on, and the lights into the panel	yes
@@ -3394,9 +3394,9 @@ apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	a glass that 
 apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	places the sidebar's panel only on a window drawn in it, and a drive's picture only when one is given	yes
 apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	takes a panel from the page only when every number is finite, positive and sane	yes
 apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	the sheet and the window agree on where the lights sit	yes
-apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	everything that floats over the page is frosted, so nothing under it reads through	no
-apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	a floating panel that paints through a card inside it is frosted too	no
-apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	the addon is built after the bundle on a Mac, unpacked from the archive, loaded from beside the main bundle	no
+apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	everything that floats over the page is frosted, so nothing under it reads through	yes
+apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	a floating panel that paints through a card inside it is frosted too	yes
+apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts	the addon is built after the bundle on a Mac, unpacked from the archive, loaded from beside the main bundle	yes
 apps/desktop/src/main/the-working-spark-is-claude-codes.test.ts	turns through Claude Code's glyphs and back, one every 120 ms	yes
 apps/desktop/src/main/the-working-spark-is-claude-codes.test.ts	asks for the text form of every dingbat, or Windows draws ✳ as an emoji	yes
 apps/desktop/src/main/the-working-spark-is-claude-codes.test.ts	is monochrome, from a symbol face named ahead of any emoji face	yes
@@ -3863,10 +3863,10 @@ apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	offers a p
 apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	says a change went to a pull request, with a way to open it	yes
 apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	reads a path in the task's copy there as this folder's own	yes
 apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	says each step of readying it on the live line	no
-apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	offers Open, Copy and Show for a turn that ran here	no
-apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	offers none of them while the change is on the cloud computer, and says where it is	no
-apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	says an edit reported without its diff changed on the cloud computer, not that the runtime failed to say	no
-apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	knows when they are here: a turn that ran here, a change brought home, or one carried into a change that was	no
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	offers Open, Copy and Show for a turn that ran here	yes
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	offers none of them while the change is on the cloud computer, and says where it is	yes
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	says an edit reported without its diff changed on the cloud computer, not that the runtime failed to say	yes
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	knows when they are here: a turn that ran here, a change brought home, or one carried into a change that was	yes
 apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	says what it is and what it costs before anything is made	no
 apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	shows each step as it happens, the one under way marked	no
 apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	asks for GitHub's permission in the person's own browser	no
@@ -4069,7 +4069,7 @@ apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	picks up
 apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	started behind other windows, is drawn once, and moves only once its window is in front	yes
 apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	lets go of its window when it stops, and asks for nothing after	yes
 apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	is away on blur, back on focus, and away while hidden, telling every watcher each time	yes
-apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	marks the root while it is away, which is what holds every CSS animation	no
+apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	marks the root while it is away, which is what holds every CSS animation	yes
 apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	reads the window as it is when first asked, so a focus change that came first is not missed	yes
 apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	never holds the loading window: its motion says Locust is starting, focused or not	yes
 apps/desktop/src/renderer/src/a-face-rests-behind-other-windows.test.ts	is in front where there is no window at all, as in a server render	yes
@@ -5878,7 +5878,7 @@ apps/desktop/src/renderer/src/one-fact-one-surface.test.ts	a model whose own id 
 apps/desktop/src/renderer/src/only-the-face-you-talk-to-hops.test.tsx	looks around at work instead of hopping, and bounces a little	yes
 apps/desktop/src/renderer/src/only-the-face-you-talk-to-hops.test.tsx	never flips, whatever it is doing	yes
 apps/desktop/src/renderer/src/only-the-face-you-talk-to-hops.test.tsx	bounces only at work: thinking and answering look around, still keeps still, and a finish hops once	yes
-apps/desktop/src/renderer/src/only-the-face-you-talk-to-hops.test.tsx	is what a teammate bot is unless it is told otherwise	no
+apps/desktop/src/renderer/src/only-the-face-you-talk-to-hops.test.tsx	is what a teammate bot is unless it is told otherwise	yes
 apps/desktop/src/renderer/src/only-the-face-you-talk-to-hops.test.tsx	keeps the whole performance: it hops at work, and flips on its own schedule	yes
 apps/desktop/src/renderer/src/only-the-face-you-talk-to-hops.test.tsx	does not bounce as well -- it hops	yes
 apps/desktop/src/renderer/src/other-app-access-is-an-explicit-setting.test.tsx	loads the actual setting, makes no enable request on mount, and shows no setup while off	yes
@@ -6257,10 +6257,10 @@ apps/desktop/src/renderer/src/status.test.ts	will not present a completed missio
 apps/desktop/src/renderer/src/status.test.ts	shortens a real mission id rather than inventing a counter	yes
 apps/desktop/src/renderer/src/status.test.ts	labels checkpoints from their 1-based epoch	yes
 apps/desktop/src/renderer/src/status.test.ts	treats usability as needing both the flag and the probe	yes
-apps/desktop/src/renderer/src/status.test.ts	offers a handoff only once the mission has a runId to address	no
+apps/desktop/src/renderer/src/status.test.ts	offers a handoff only once the mission has a runId to address	yes
 apps/desktop/src/renderer/src/status.test.ts	offers nothing when no mission is running	yes
-apps/desktop/src/renderer/src/status.test.ts	refuses a second switch while one is in flight	no
-apps/desktop/src/renderer/src/status.test.ts	says why whenever the control cannot do its job	no
+apps/desktop/src/renderer/src/status.test.ts	refuses a second switch while one is in flight	yes
+apps/desktop/src/renderer/src/status.test.ts	says why whenever the control cannot do its job	yes
 apps/desktop/src/renderer/src/status.test.ts	decides the face from the same inputs as the label, so the two agree	yes
 apps/desktop/src/renderer/src/status.test.ts	carries every state on the presence dot, so a still face still reads	yes
 apps/desktop/src/renderer/src/status.test.ts	leaves a group that fits exactly as it is, and says nothing about it	yes
@@ -7562,6 +7562,8 @@ packages/runtime-adapters/test/a-claude-edit-says-what-it-changed.test.ts	a Read
 packages/runtime-adapters/test/a-claude-edit-says-what-it-changed.test.ts	a failed call carries none, whatever its record holds	yes
 packages/runtime-adapters/test/a-claude-edit-says-what-it-changed.test.ts	compares a rewritten file against what it was when no hunks came	yes
 packages/runtime-adapters/test/a-claude-edit-says-what-it-changed.test.ts	reads nothing from a result that is not a file's	yes
+packages/runtime-adapters/test/a-claude-run-has-no-background-tasks.test.ts	starts with Claude Code's own switch for background tasks turned off	yes
+packages/runtime-adapters/test/a-claude-run-has-no-background-tasks.test.ts	has it off when the session is resumed too, and keeps the launch's own variables beside it	yes
 packages/runtime-adapters/test/a-claude-run-that-lingers-after-its-result-completed.test.ts	is completed when the runner ended it after the result	yes
 packages/runtime-adapters/test/a-claude-run-that-lingers-after-its-result-completed.test.ts	is still failed when it exited non-zero on its own	yes
 packages/runtime-adapters/test/a-claude-run-that-lingers-after-its-result-completed.test.ts	and ending it without a result is never a completion	yes
@@ -8504,12 +8506,12 @@ packages/runtime-adapters/test/runtime-adapters.test.ts	offers Copilot only the 
 packages/runtime-adapters/test/runtime-adapters.test.ts	reports a Copilot whose version command says something else as not ready	yes
 packages/runtime-adapters/test/runtime-adapters.test.ts	caps captured output and never asks Node for a shell	yes
 packages/runtime-adapters/test/runtime-adapters.test.ts	terminates a timed-out probe	yes
-packages/runtime-adapters/test/runtime-adapters.test.ts	kills every probe still in flight when the app is leaving, tree first	no
-packages/runtime-adapters/test/runtime-adapters.test.ts	spawns nothing once it has been disposed	no
-packages/runtime-adapters/test/runtime-adapters.test.ts	does not reach a probe that already closed	no
+packages/runtime-adapters/test/runtime-adapters.test.ts	kills every probe still in flight when the app is leaving, tree first	yes
+packages/runtime-adapters/test/runtime-adapters.test.ts	spawns nothing once it has been disposed	yes
+packages/runtime-adapters/test/runtime-adapters.test.ts	does not reach a probe that already closed	yes
 packages/runtime-adapters/test/runtime-adapters.test.ts	takes a timed-out probe's whole tree down, not only the shim it spawned	yes
 packages/runtime-adapters/test/runtime-adapters.test.ts	off Windows, spawns the probe as its own process group and signals the group on timeout	yes
-packages/runtime-adapters/test/runtime-adapters.test.ts	on Windows, does not detach: a detached child there gets its own console	no
+packages/runtime-adapters/test/runtime-adapters.test.ts	on Windows, does not detach: a detached child there gets its own console	yes
 packages/runtime-adapters/test/runtime-adapters.test.ts	passes the chosen model and effort to Claude Code	yes
 packages/runtime-adapters/test/runtime-adapters.test.ts	passes effort to codex exec through the config override its docs describe	no
 packages/runtime-adapters/test/runtime-adapters.test.ts	refuses an effort that is not one plain word	yes

@@ -84,7 +84,8 @@ impl<S: 'static> Runtime<S> {
             let mut opacity = p.opacity * n.vis.layer_opacity;
             opacity *= self.group_factor(n, inherited_group);
             if fades(n.looping.as_deref().copied()) && let Some(track) = self.loops.get(&n.id) {
-                opacity *= track.sample_at(self.scene.store().node_time(n.id), self.clock, self.reduced_motion);
+                let (t, wall) = self.loop_times(n.id, track.while_unfocused());
+                opacity *= track.sample_at(t, wall, self.reduced_motion);
             }
             self.dissolve_scratch[parent] |= opacity > 0.001 && opacity < 1.0;
         }
@@ -272,8 +273,8 @@ impl<S: 'static> Runtime<S> {
             };
             // Loops and reveals run on the node's clock (`El::time_scale`).
             let track = self.loops.get(&n.id);
-            let lnow = if track.is_some() { self.scene.store().node_time(n.id) } else { self.t };
-            let loop_value = track.map(|l| l.sample_at(lnow, self.clock, self.reduced_motion));
+            let (lnow, wall) = track.map_or((self.t, self.clock), |l| self.loop_times(n.id, l.while_unfocused()));
+            let loop_value = track.map(|l| l.sample_at(lnow, wall, self.reduced_motion));
             if fades(n.looping.as_deref().copied()) && let Some(v) = loop_value {
                 own *= v;
                 hit_own *= v;
@@ -507,7 +508,7 @@ impl<S: 'static> Runtime<S> {
 
             // A slide may sweep wholly outside its clip; judge visibility at its resting place.
             let home = match n.looping.as_ref().map(|l| l.kind) {
-                Some(rune_motion::LoopKind::Slide { .. } | rune_motion::LoopKind::SlideEased { .. } | rune_motion::LoopKind::ShiftedCycle { .. }) => {
+                Some(rune_motion::LoopKind::Slide { .. } | rune_motion::LoopKind::SlideEased { .. } | rune_motion::LoopKind::VerticalCycle { .. } | rune_motion::LoopKind::ShiftedCycle { .. }) => {
                     let o = self.scene.get(n.id, prop::OFFSET).unwrap_or(rune_motion::Vec2::ZERO);
                     [r[0] - o.x * s, r[1] - o.y * s, r[2] - o.x * s, r[3] - o.y * s]
                 }
@@ -531,8 +532,8 @@ impl<S: 'static> Runtime<S> {
             // that has focus. A window behind another app's draws its loops where they stand and asks for no frames.
             if self.surface_visible && base_opacity >= 1.0 / 255.0 && !self.reduced_motion
                 && loop_vis
-                && (self.window_focused != Some(false) || n.looping.as_ref().is_some_and(|spec| spec.while_unfocused))
-                && let Some(track) = self.loops.get(&n.id)
+                && let Some(track) = track
+                && self.loop_active_here(track) && track.requests_own_frames()
             {
                 let node_k = self.scene.store().node_time_scale(n.id) as f64;
                 if let Some(dt) = track.frame_interval().filter(|_| track.active(lnow)) {
@@ -662,7 +663,7 @@ impl<S: 'static> Runtime<S> {
             // element opens (a fade still blurs the window) and of its shadows, which skip it.
             let blur_hole = (n.vis.backdrop_blur > 0.0 && !skip_paint && visible && backdrop_blurs < crate::MAX_BACKDROP_BLURS
                 && effective_opacity > 0.001 && paint_own * pinh.paint_opacity * n.vis.paint_alpha > 0.001)
-                .then(|| paint_slots::push_backdrop_blur(&mut self.instances, n.vis.backdrop_blur, ([r[0], r[1], w, h], radii, n.vis.continuous_corners),
+                .then(|| paint_slots::push_backdrop_blur(&mut self.instances, (n.vis.backdrop_blur, n.vis.backdrop_saturation), ([r[0], r[1], w, h], radii, n.vis.continuous_corners),
                     (clip, fade, fade_origin), rounded, sc * s, (paint_own * pinh.paint_opacity * n.vis.paint_alpha).clamp(0.0, 1.0)));
             backdrop_blurs += blur_hole.is_some() as usize;
             // The packed ABI carries one clip rectangle. Preserve a rectangular cut through

@@ -163,7 +163,8 @@ pub(super) fn composer_queue_waiting(s: &State) -> bool {
 }
 
 pub(super) fn turn_running(s: &State) -> bool {
-    s.flight.is_some()
+    crate::live_handoff::holds_open_turn(s)
+        || s.flight.is_some()
         || s.opening_teammate.is_some()
         || s.ledger
             .as_ref()

@@ -15,6 +15,7 @@ impl<S: 'static> Runtime<S> {
     pub fn set_live_visible(&mut self, visible: bool) {
         self.live_wake.visible(visible);
         self.surface_visible = visible;
+        self.sync_ambient_presence();
         if !visible { self.loop_wake = None; }
     }
     pub(crate) fn live_visible(&self) -> bool { self.surface_visible }

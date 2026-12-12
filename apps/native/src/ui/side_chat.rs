@@ -520,7 +520,7 @@ pub(super) fn selection_ask_chip(s: &State, p: &Palette) -> Option<El> {
     }
     let l = crate::look::controls::Look::new(p.dark);
     let selected_text = ask.text.clone();
-    Some(
+    Some(crate::window_glass::frosted_surface(s, p.dark,
         el().key("selection-ask")
             // A button floating over a selection: pressing it must not clear the selection it quotes. Without this the
             // press-down cleared the selection, the next frame dropped the chip (`selection_ask = None` in messages.rs
@@ -553,7 +553,7 @@ pub(super) fn selection_ask_chip(s: &State, p: &Palette) -> Option<El> {
                 s.draft.focused = true;
                 s.selection_ask = None;
             }),
-    )
+    ))
 }
 
 pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {

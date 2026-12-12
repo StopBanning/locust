@@ -122,6 +122,7 @@ pub(crate) fn puppet_face(
                 tx.wake_after(crate::look::motion::PUPPET_FRAME_INTERVAL);
             }
         });
+    let face = super::faces::bounce_face(face, s.bot_stage.bounces(&key), s.reduced_motion.get());
     match opts.a11y_label {
         Some(label) => face.label(label.to_owned()),
         None => face.a11y_hidden(),

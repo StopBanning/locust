@@ -270,7 +270,7 @@ pub(super) fn menu(s: &State, p: &Palette) -> Option<El> {
     for shadow in l.t.shadows("shadow-menu") {
         menu = menu.box_shadow(shadow);
     }
-    Some(menu)
+    Some(crate::window_glass::frosted_surface(s, p.dark, menu))
 }
 
 fn compact_action(l: &crate::look::controls::Look, offer: CompactOffer, name: &str) -> El {

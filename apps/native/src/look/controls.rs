@@ -8,6 +8,7 @@ use rune_kit::Kit;
 
 /// One appearance's tokens, kit and type, handed to every builder.
 pub struct Look {
+    pub dark: bool,
     pub t: &'static Tokens,
     pub k: &'static Kit,
     pub ty: LocustType,
@@ -15,7 +16,7 @@ pub struct Look {
 
 impl Look {
     pub fn new(dark: bool) -> Look {
-        Look { t: tokens(dark), k: kit(dark), ty: locust_type() }
+        Look { dark, t: tokens(dark), k: kit(dark), ty: locust_type() }
     }
     pub fn c(&self, name: &str) -> Color {
         self.t.color(name)

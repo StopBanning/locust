@@ -278,6 +278,7 @@ struct BotSlot {
     seen_this_frame: bool,
     settled: bool,
     cached: BotSnapshot,
+    bounces: bool,
     drawn: Drawn,
     /// Hops flattened to a gentle bob (`set_grounded`).
     grounded: bool,
@@ -552,6 +553,7 @@ fn build_bot_frame(
     let motion = bot_motion(worn, desired.motion);
     // A beat eases the body off the hop (TeammateBot.tsx 327-335: its state is the rig's default).
     let beat = face.key.starts_with("working:");
+    slot.bounces = motion.bounces && !beat && !still;
     let body_wants = BodyWants {
         mood,
         hop: !still && !beat && (motion.hops || desired.motion == BotMotionLevel::Full),
@@ -918,6 +920,7 @@ impl BotStage {
                 cached,
                 drawn: Drawn::default(),
                 grounded: false,
+                bounces: false,
             };
             if slot.glance.give(glance, now_s) {
                 slot.settled = false;
@@ -1239,7 +1242,9 @@ impl BotStage {
             }
             let dt = (now_s - slot.last_step_s).clamp(0.0, 0.1);
             slot.last_step_s = now_s;
+            let was_bouncing = slot.bounces;
             slot.cached = build_bot_snapshot(slot, now_s, dt, false, hover_notice);
+            redrawn |= was_bouncing != slot.bounces;
             redrawn |= !slot.drawn.publish_bot(key, &slot.cached);
         }
         for (key, slot) in inner.buddies.iter_mut() {
@@ -1262,6 +1267,11 @@ impl BotStage {
     #[cfg(test)]
     pub fn wake_count(&self) -> u64 {
         self.inner.borrow().wake_count
+    }
+
+    /// Whether the snapshot wants a working wrapper's bounce, not the body rig's hop.
+    pub(super) fn bounces(&self, slot_key: &str) -> bool {
+        self.inner.borrow().bots.get(slot_key).is_some_and(|slot| slot.bounces)
     }
 
     pub fn active_count(&self) -> usize {

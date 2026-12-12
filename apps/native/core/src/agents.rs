@@ -1177,30 +1177,18 @@ impl OutstandingChecks {
     }
 }
 
-/// Run a check, bounded: its output, or a timed-out answer once `limit` passes (the check is then ended).
+#[path = "agent_probe_runner.rs"]
+mod probe_runner;
+static PROBES: std::sync::LazyLock<probe_runner::Runner> = std::sync::LazyLock::new(Default::default);
+
+/// Quit owns discovery's child processes as well as turns (Electron before-quit).
+pub fn dispose_probes() {
+    PROBES.dispose();
+}
+
+/// Run a check, bounded: its output, or a timed-out answer once the limit passes.
 fn run_bounded(path: &std::path::Path, args: &[&str], limit: std::time::Duration) -> Option<Answer> {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new(path).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
-    let (mut out, mut err) = (child.stdout.take()?, child.stderr.take()?);
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let (mut o, mut e) = (String::new(), String::new());
-        let _ = out.read_to_string(&mut o);
-        let _ = err.read_to_string(&mut e);
-        let _ = tx.send((o, e));
-    });
-    match rx.recv_timeout(limit) {
-        Ok((stdout, stderr)) => {
-            let exit = child.wait().ok().and_then(|s| s.code());
-            Some(Answer { exit, stdout, stderr, timed_out: false })
-        }
-        Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            Some(Answer { exit: None, stdout: String::new(), stderr: String::new(), timed_out: true })
-        }
-    }
+    PROBES.run(std::process::Command::new(path).args(args), limit).ok()
 }
 
 /// One sweep's watcher (RuntimeProbeWatcher), told as each agent's check begins and ends so a screen can show the

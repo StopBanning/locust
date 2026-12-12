@@ -33,7 +33,7 @@ pub(super) fn chip_card(s: &State, l: &crate::look::controls::Look, runtime: &st
     let version = s.home.boot.probes.iter().find(|p| p.id == runtime).and_then(|p| p.version.as_deref()).map(chip_version);
     let now = chrono::Utc::now();
     let card = agent_card(locust_core::carry_on::display_name(runtime), &ready_state(version.as_deref()), Some(reading), now);
-    Some(draw(l, runtime, &card, reading, now).key("model-chip-card").anchored_fit("model-chip", rune::Side::Top, rune::Align::End, 8.0).a11y_hidden())
+    Some(crate::window_glass::frosted_surface(s, l.dark, draw(l, runtime, &card, reading, now)).key("model-chip-card").anchored_fit("model-chip", rune::Side::Top, rune::Align::End, 8.0).a11y_hidden())
 }
 
 /// FirstLaunch.tsx:675–690 and AgentMark.tsx:32–39: a mark names its own account's reading.
@@ -53,7 +53,7 @@ pub(super) fn home_mark(
     let said = locust_core::agent_card::mark_said(&found.display_name, &state, reading, now);
     let card = show.then(|| {
         let card = agent_card(&found.display_name, &state, reading, now);
-        draw(l, &found.id, &card, reading.unwrap_or_default(), now)
+        crate::window_glass::frosted_surface(s, l.dark, draw(l, &found.id, &card, reading.unwrap_or_default(), now))
             .key(format!("{anchor}-details")).anchored_fit(anchor, rune::Side::Top, rune::Align::Center, 8.0)
             .a11y_hidden()
     });

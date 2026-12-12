@@ -95,3 +95,126 @@ fn messages_cloud_copy_paths_read_relative_to_the_original_folder() {
     assert_eq!(locust_core::path_words::relative_path("/workspaces/.locust/t_ab12cd34ef56/src/dates.ts", folder), "src/dates.ts");
     assert_eq!(locust_core::path_words::relative_path("/workspaces/.locust/t_ab12cd34ef56", folder), ".");
 }
+
+const CLOUD_PATH: &str = "/workspaces/.locust/t_ab12cd34ef56/greeting.txt";
+const NOT_HERE: &str = "On your cloud computer, not in this folder yet";
+
+fn cloud_file_receipt(state: Option<&str>, outcome: Option<&str>) -> serde_json::Value {
+    serde_json::json!({
+        "tasks": {"t_ab12cd34ef56": {
+            "taskId": "t_ab12cd34ef56", "codespace": "locust-hearth-x7q9", "repo": "acme/hearth", "branch": "main"
+        }},
+        "turns": state.map(|state| serde_json::json!({
+            "m_1": {"missionId": "m_1", "taskId": "t_ab12cd34ef56", "state":state, "outcome":outcome}
+        })).unwrap_or_else(|| serde_json::json!({}))
+    })
+}
+
+fn file_thread(state: Option<&str>, outcome: Option<&str>, with_diff: bool) -> (rune::Runtime<State>, Remove) {
+    use serde_json::json;
+    let root = std::env::temp_dir().join(format!("locust-cloud-files-{}", locust_core::invariants::unique_nanos()));
+    let remove = Remove(root.clone());
+    let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    std::fs::create_dir_all(store.electron()).unwrap();
+    std::fs::write(store.electron().join("cloud-turns.json"), cloud_file_receipt(state, outcome).to_string()).unwrap();
+    let mut s = super::tests_live_state();
+    let pane = s.ledger.as_mut().unwrap();
+    pane.header.runtime = Some("opencode".into());
+    pane.header.folder = Some(root.to_string_lossy().into_owned());
+    pane.snapshot.running = false;
+    pane.snapshot.tip = "m_1".into();
+    let mut tool = json!({"itemId":"written", "toolKind":"file_change", "name":"Write", "command":CLOUD_PATH, "phase":"started"});
+    let started = tool.clone();
+    tool["phase"] = json!("completed");
+    if with_diff {
+        tool["patch"] = json!({"text":format!("diff --git a/{CLOUD_PATH} b/{CLOUD_PATH}\nnew file mode 100644\n--- /dev/null\n+++ b/{CLOUD_PATH}\n@@ -0,0 +1 @@\n+hello from the cloud\n"),"truncated":false,"added":1,"removed":0});
+    }
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply([("run.started", json!({})), ("tool.started", started), ("tool.completed", tool), ("run.completed", json!({"process":{"exitCode":0}}))]
+        .into_iter().enumerate().map(|(sequence, (kind, payload))|
+            json!({"recordType":"mission.event", "event":{"type":kind,"sequence":sequence+1,"occurredAt":"2026-09-30T05:00:00Z","payload":payload}}))
+        .collect());
+    pane.items = std::iter::once(ledger::Item::User("Write a greeting".into())).chain(transcript.items).collect();
+    s.data = Some(store);
+    let mut rt = rune::Runtime::new(s, |s, _| message_column(&s.ledger.as_ref().unwrap().items, "Wren", &Palette::new(true), s),
+        (1000.0, 1800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.02);
+    (rt, remove)
+}
+
+fn file_card(rt: &rune::Runtime<State>) -> Vec<rune::ElementInfo> {
+    let all = rt.elements();
+    let card = all.iter().find(|e| e.key.as_deref().is_some_and(|k| k.ends_with("/turn-foot"))).expect("recorded file card");
+    let path = format!("{}/", card.path);
+    all.into_iter().filter(|e| !e.exiting && e.path.starts_with(&path)).collect()
+}
+
+fn disk_icon_counts(rows: &[rune::ElementInfo]) -> [usize; 3] {
+    ["/view", "/copy", "/reveal"].map(|suffix| rows.iter()
+        .filter(|e| e.role == "button" && e.key.as_deref().is_some_and(|k| k.ends_with(suffix))).count())
+}
+
+// Electron a-cloud-turn-says-where-it-ran.test.tsx:113–118; ActivityCard.tsx:609–646.
+// case: offers Open, Copy and Show for a turn that ran here
+#[test]
+fn a_local_turns_real_files_card_keeps_all_three_disk_actions() {
+    let (rt, _remove) = file_thread(None, None, true);
+    let rows = file_card(&rt);
+    assert_eq!(disk_icon_counts(&rows), [1, 1, 1], "the local turn offers Open, Copy and Show");
+    assert!(rows.iter().any(|e| e.text.as_deref() == Some("greeting.txt")));
+}
+
+// Electron a-cloud-turn-says-where-it-ran.test.tsx:120–127; ActivityCard.tsx:429–431, 572, 609–646.
+// case: offers none of them while the change is on the cloud computer, and says where it is
+#[test]
+fn a_cloud_turns_files_card_discloses_the_patch_but_never_offers_local_disk_actions() {
+    let (mut rt, _remove) = file_thread(Some("there"), None, true);
+    let rows = file_card(&rt);
+    let row = rows.iter().find(|e| e.role == "button" && e.label.as_deref() == Some("greeting.txt")).expect("recorded patch disclosure");
+    assert_eq!(disk_icon_counts(&rows), [0, 0, 0], "remote file has no local actions");
+    assert!(row.help.as_deref().is_some_and(|tip| tip.ends_with(&format!("\n{NOT_HERE}"))), "remote row explains where the file is");
+    let [x, y, w, h] = row.rect;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    rt.frame(0.04);
+    rt.frame(0.2);
+    assert!(file_card(&rt).iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("hello from the cloud"))), "the disclosure still renders the recorded patch");
+}
+
+// Electron a-cloud-turn-says-where-it-ran.test.tsx:133–144; ActivityCard.tsx:1003–1012.
+// case: says an edit reported without its diff changed on the cloud computer, not that the runtime failed to say
+#[test]
+fn a_cloud_edit_without_a_patch_says_where_it_changed() {
+    for (state, expected, forbidden) in [
+        (Some("home"), "changed on your cloud computer", "OpenCode did not report the change"),
+        (Some("there"), "changed on your cloud computer", "OpenCode did not report the change"),
+        (None, "OpenCode did not report the change", "changed on your cloud computer"),
+    ] {
+        let (rt, _remove) = file_thread(state, None, false);
+        let rows = file_card(&rt);
+        assert!(rows.iter().any(|e| e.text.as_deref() == Some(expected)), "the unreported edit says {expected}");
+        assert!(!rows.iter().any(|e| e.text.as_deref() == Some(forbidden)));
+    }
+}
+
+// Electron a-cloud-turn-says-where-it-ran.test.tsx:146–155; shared/cloud-computer.ts:74–76.
+// case: knows when they are here: a turn that ran here, a change brought home, or one carried into a change that was
+#[test]
+fn the_file_card_uses_only_this_turns_saved_cloud_outcome_for_disk_actions() {
+    for (state, outcome, here) in [
+        (None, None, true),
+        (Some("home"), None, true),
+        (Some("none"), None, true),
+        (Some("there"), None, false),
+        (Some("working"), None, false),
+        (Some("pr"), None, false),
+        (Some("carried"), None, false),
+        (Some("carried"), Some("home"), true),
+        (Some("carried"), Some("pr"), false),
+    ] {
+        let (rt, _remove) = file_thread(state, outcome, true);
+        let rows = file_card(&rt);
+        assert_eq!(disk_icon_counts(&rows), [if here { 1 } else { 0 }; 3], "disk action outcome {state:?} {outcome:?}");
+    }
+}

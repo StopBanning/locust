@@ -4455,3 +4455,7 @@ fn a_turn_record_keeps_the_folder_it_ran_in_and_native_names_none() {
     assert_eq!(crate::ledger::metadata(&record("native")).unwrap().workspace_id, None, "the placeholder names no folder");
     assert_eq!(crate::ledger::metadata(&record("")).unwrap().workspace_id, None);
 }
+
+#[cfg(unix)]
+#[path = "live_handoff_tests.rs"]
+mod live_handoff;

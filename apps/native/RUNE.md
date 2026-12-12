@@ -68,6 +68,8 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- The runtime keeps a separate ambient epoch per window. Blur and loss of drawable visibility hold both the scrubbable and wall-clock loop samples, not merely their wake deadlines; returning rebases the clocks instead of jumping ahead. Data commits and input timers still run. Verified through the real root in `src/face_window_presence_tests.rs`.
+- `LoopSpec::vertical_cycle` moves a wrapper and its hit region by eased/stepped keyframe fractions of its height without moving layout. It shares its surface’s frame cadence instead of creating a second timer. The subtle working teammate and the puppet use Electron's stepped lift (shell.css:5466–5500), pinned by `src/look/teammate_bot_markup_tests.rs` and `src/look/puppets_tests.rs`.
 - Periodic loops opt in to visible non-key windows with `LoopSpec::while_unfocused`; Boot alone uses it. Hidden windows and reduced motion remain quiet. Held in `tests/rune_unfocused_loading_loop.rs`.
 
 - `El::first_line_that_fits` opts a plain label into fitting its authored text and ordered shorter forms to the
@@ -203,3 +205,11 @@ Move it on purpose, in its own commit, never alongside a feature.
    open a menu, resize the window.
 6. Write the old and new commit and what was checked in the commit message, and update the commit named above.
 - `thread-fonts` (feature, on through the window's `tooling` feature, so in test builds only): a thread that makes its own window measures with that window's fonts and families from then on (`text/measure.rs` `note_fonts`), as a `with_families` guard does for one test. A test process runs many windows on many threads at once, and without it one test's window switched what another measured: the Mac CI job's font race of 7 Dec. App builds are unchanged: every window shares the main thread, and one switch still moves every thread. Tested by `tests/rune_thread_fonts.rs`.
+
+- Liquid floating surfaces can opt in to a saturation multiplier on the existing
+  per-element backdrop blur. Standard blur leaves saturation untouched.
+- An embedded `MaterialImage` may back native macOS Glass views. Its image view
+  sits below the system material slots in their window transaction and is
+  removed when the last glass image request goes away. Other platforms still
+  draw the material's ordinary fallback fill. This is linked into the app; no
+  Electron-style Node addon or external drive backdrop is required.

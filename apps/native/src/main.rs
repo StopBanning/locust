@@ -64,6 +64,8 @@ mod browser_panel;
 mod context_ring;
 #[path = "ui/stop_press_ui.rs"]
 mod stop_press_ui;
+#[path = "ui/live_handoff.rs"]
+mod live_handoff;
 #[path = "ui/recovery_card.rs"]
 mod recovery_card;
 #[path = "ui/reference_chips.rs"]
@@ -1130,6 +1132,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.settings_panel.agents_recheck.set_waker(waker.clone());
     s.files_job.set_waker(waker.clone());
     s.stopping.set_waker(waker.clone());
+    s.handoff_job.set_waker(waker.clone());
     s.import_dialog.list_job.set_waker(waker.clone());
     s.import_dialog.import_job.set_waker(waker.clone());
     s.image_cache = Some(Arc::new(ImageCache::new(waker.clone())));
@@ -1597,6 +1600,7 @@ fn open_models(s: &mut State, id: String) {
     if s.demo {
         return;
     }
+    s.handoff_menu = None;
     if s.model_menu.as_ref() == Some(&id) {
         s.model_menu = None;
         return;
@@ -1709,7 +1713,7 @@ pub(crate) fn active_record_mission_id(s: &State) -> Option<String> {
 }
 
 fn can_stop(s: &State) -> bool {
-    if s.demo || s.sending.is_pending() || s.flight.is_none() {
+    if s.demo || live_handoff::holds_open_turn(s) || s.sending.is_pending() || s.flight.is_none() {
         return false;
     }
     if s.engine == Some(Kind::Native) {
@@ -2438,7 +2442,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         s.reference_menu = false;
         s.plus_menu = false;
         if s.model_menu.as_ref() != Some(&id) {
-            open_models(s, id);
+            live_handoff::model_chip_pressed(s, id);
         }
     }
     if event.mods.shift && !event.mods.alt && event.is_command('m') {
@@ -2821,6 +2825,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         return seen;
     }
     let mut changed = routines_panel::poll(s) | seen;
+    changed |= live_handoff::poll(s, tx);
     changed |= home_panel::poll_templates(s);
     // The shared engine had stopped and was started again (E5): said once, where the window says what it is doing.
     if let Some(words) = locust_core::engine_api::api().notice() {
@@ -3379,6 +3384,7 @@ fn on_quit(s: &mut State, _: &mut Tx) {
     if cfg!(test) {
         stop_this_windows_turns(s);
     } else {
+        locust_core::agents::dispose_probes();
         locust_core::engine_api::api().shut_down();
         locust_core::engine_api::api().wait_for_shutdown();
         // index.ts:11606-11609 on main: a quit that could not write its checkpoint exits 1.
@@ -3438,6 +3444,7 @@ fn on_close(s: &mut State, _: &mut Tx) {
     if cfg!(test) {
         stop_this_windows_turns(s);
     } else {
+        locust_core::agents::dispose_probes();
         locust_core::engine_api::api().shut_down();
     }
 }

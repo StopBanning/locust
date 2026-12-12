@@ -1544,7 +1544,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
         out = out.child(cards);
     }
     if can_draft && let Some(change) = s.status_change.as_ref().filter(|c| c.reply == chip_reply) {
-        out = out.child(status_strip(change, p));
+        out = out.child(crate::window_glass::frosted_surface(s, p.dark, status_strip(change, p)));
     }
     if !copy {
         return out;
