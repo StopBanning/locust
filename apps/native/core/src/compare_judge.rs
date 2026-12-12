@@ -628,3 +628,7 @@ mod tests {
 #[cfg(test)]
 #[path = "compare_judge_check_tests.rs"]
 mod compare_judge_check_tests;
+
+#[cfg(test)]
+#[path = "compare_judge_check_125_cases.rs"]
+mod judge_125_cases;
