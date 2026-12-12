@@ -257,6 +257,7 @@ mod port_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use locust_core::store::Store;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TICK: AtomicU64 = AtomicU64::new(0);
