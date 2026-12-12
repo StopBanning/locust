@@ -7,7 +7,6 @@ use crate::tune::{
 };
 use chrono::{SecondsFormat, Utc};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -16,6 +15,9 @@ pub const MAX_SKILLS_PER_TEAMMATE: usize = 20;
 const SCHEMA_VERSION: u64 = 1;
 const STORE_DIR: &str = "teammate-skills";
 const INDEX_FILE: &str = "skills.json";
+const UNREADABLE: &str = "The teammate skills record on disk could not be read.";
+const INCOMPLETE: &str = "That skill could not be saved: it did not read whole. The teammate is unchanged.";
+const NOT_SAVED: &str = "That skill could not be saved. The teammate is unchanged.";
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -45,12 +47,22 @@ impl StoredTeammateSkill {
 
     fn from_json(v: &Value) -> Option<Self> {
         let obj = v.as_object()?;
+        let teammate_id = obj.get("teammateId")?.as_str()?;
+        let name = obj.get("name")?.as_str()?;
+        let description = obj.get("description")?.as_str()?;
+        let added_at = obj.get("addedAt").or_else(|| obj.get("createdAt"))?.as_str()?;
+        if !is_safe_segment(teammate_id) || !is_valid_skill_name(name) || description.is_empty()
+            || description.encode_utf16().count() > crate::tune::MAX_SKILL_DESCRIPTION
+            || added_at.encode_utf16().count() > 40 {
+            return None;
+        }
         Some(Self {
-            skill_id: obj.get("skillId")?.as_str()?.to_owned(),
-            teammate_id: obj.get("teammateId")?.as_str()?.to_owned(),
-            name: obj.get("name")?.as_str()?.to_owned(),
-            description: obj.get("description")?.as_str()?.to_owned(),
-            added_at: obj.get("addedAt")?.as_str()?.to_owned(),
+            skill_id: obj.get("skillId").and_then(Value::as_str).map(str::to_owned)
+                .unwrap_or_else(|| format!("legacy:{teammate_id}:{name}")),
+            teammate_id: teammate_id.to_owned(),
+            name: name.to_owned(),
+            description: description.to_owned(),
+            added_at: added_at.to_owned(),
             compare_id: obj
                 .get("compareId")
                 .and_then(Value::as_str)
@@ -64,7 +76,7 @@ fn new_skill_id() -> String {
 }
 
 fn is_safe_segment(s: &str) -> bool {
-    !s.is_empty()
+    !s.is_empty() && s.len() <= 80
         && !s.contains('/')
         && !s.contains('\\')
         && !s.contains("..")
@@ -96,7 +108,7 @@ fn ensure_native_seed(store: &Store) -> Result<PathBuf, String> {
     let electron_dir = store.electron().join(STORE_DIR);
     let electron_idx = electron_dir.join(INDEX_FILE);
     if electron_idx.exists() {
-        let skills = read_index_at(&electron_dir);
+        let skills = read_index_at(&electron_dir)?;
         for sk in &skills {
             if is_safe_segment(&sk.teammate_id) && is_valid_skill_name(&sk.name) {
                 let src = electron_dir
@@ -115,17 +127,18 @@ fn ensure_native_seed(store: &Store) -> Result<PathBuf, String> {
     Ok(native_dir)
 }
 
-fn read_index_at(base: &Path) -> Vec<StoredTeammateSkill> {
-    let Ok(raw) = fs::read_to_string(base.join(INDEX_FILE)) else {
-        return Vec::new();
+fn read_index_at(base: &Path) -> Result<Vec<StoredTeammateSkill>, String> {
+    let raw = match fs::read_to_string(base.join(INDEX_FILE)) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(UNREADABLE.into()),
     };
-    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
-        return Vec::new();
-    };
-    v.get("skills")
-        .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(StoredTeammateSkill::from_json).collect())
-        .unwrap_or_default()
+    let v: Value = serde_json::from_str(&raw).map_err(|_| UNREADABLE.to_owned())?;
+    if v.get("schemaVersion").and_then(Value::as_u64) != Some(SCHEMA_VERSION) {
+        return Err(UNREADABLE.into());
+    }
+    let arr = v.get("skills").and_then(Value::as_array).ok_or_else(|| UNREADABLE.to_owned())?;
+    Ok(arr.iter().filter_map(StoredTeammateSkill::from_json).collect())
 }
 
 fn save_index_at(base: &Path, skills: &[StoredTeammateSkill]) -> Result<(), String> {
@@ -156,7 +169,7 @@ fn read_skill_body_at(base: &Path, teammate_id: &str, name: &str) -> Option<Stri
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-fn write_skill_dir_atomic(base: &Path, teammate_id: &str, skill: &TuneSkill) -> Result<PathBuf, String> {
+fn write_skill_dir_atomic(base: &Path, teammate_id: &str, skill: &TuneSkill, index: &[StoredTeammateSkill]) -> Result<(), String> {
     if !is_safe_segment(teammate_id) || !is_valid_skill_name(&skill.name) {
         return Err("That teammate or skill name is not safe for a folder.".into());
     }
@@ -183,39 +196,15 @@ fn write_skill_dir_atomic(base: &Path, teammate_id: &str, skill: &TuneSkill) -> 
         let _ = fs::remove_dir_all(&tmp_dir);
         return Err(e.to_string());
     }
+    if let Err(error) = save_index_at(base, index) {
+        let _ = fs::remove_dir_all(&final_dir);
+        if had_old { let _ = fs::rename(&old_dir, &final_dir); }
+        return Err(error);
+    }
     if had_old {
         let _ = fs::remove_dir_all(&old_dir);
     }
-    Ok(final_dir)
-}
-
-fn cap_per_teammate(
-    skills: Vec<StoredTeammateSkill>,
-) -> (Vec<StoredTeammateSkill>, Vec<StoredTeammateSkill>) {
-    let mut deduped = Vec::new();
-    let mut seen = HashSet::new();
-    for sk in skills.into_iter().rev() {
-        let key = format!("{}:{}", sk.teammate_id, sk.name);
-        if seen.insert(key) {
-            deduped.push(sk);
-        }
-    }
-    deduped.reverse();
-
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    let mut kept_rev = Vec::new();
-    let mut evicted = Vec::new();
-    for sk in deduped.into_iter().rev() {
-        let c = counts.entry(sk.teammate_id.clone()).or_insert(0);
-        if *c < MAX_SKILLS_PER_TEAMMATE {
-            *c += 1;
-            kept_rev.push(sk);
-        } else {
-            evicted.push(sk);
-        }
-    }
-    kept_rev.reverse();
-    (kept_rev, evicted)
+    Ok(())
 }
 
 fn to_public(base: &Path, sk: StoredTeammateSkill) -> PublicTeammateSkill {
@@ -233,14 +222,18 @@ fn to_public(base: &Path, sk: StoredTeammateSkill) -> PublicTeammateSkill {
     }
 }
 
-pub fn list(store: &Store, teammate_id: Option<&str>) -> Vec<PublicTeammateSkill> {
+pub fn list_checked(store: &Store, teammate_id: Option<&str>) -> Result<Vec<PublicTeammateSkill>, String> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let base = active_base_dir(store);
-    read_index_at(&base)
+    Ok(read_index_at(&base)?
         .into_iter()
         .filter(|s| teammate_id.is_none_or(|id| s.teammate_id == id))
         .map(|s| to_public(&base, s))
-        .collect()
+        .collect())
+}
+
+pub fn list(store: &Store, teammate_id: Option<&str>) -> Vec<PublicTeammateSkill> {
+    list_checked(store, teammate_id).unwrap_or_default()
 }
 
 pub fn folder_of(store: &Store, teammate_id: &str) -> Option<PathBuf> {
@@ -273,51 +266,42 @@ pub fn add(
     skill: &TuneSkill,
     compare_id: Option<&str>,
 ) -> Result<PublicTeammateSkill, String> {
-    let clean = tune_skill_of(&json!({
-        "name": skill.name,
-        "description": skill.description,
-        "body": skill.body,
-    }))
-    .ok_or_else(|| crate::tune::TUNE_SKILL_INCOMPLETE.to_owned())?;
-    if !is_safe_segment(teammate_id) {
-        return Err("That teammate id cannot hold a skill.".into());
-    }
+    add_at(store, teammate_id, skill, compare_id, || Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true))
+}
 
+fn add_at(
+    store: &Store,
+    teammate_id: &str,
+    skill: &TuneSkill,
+    compare_id: Option<&str>,
+    now: impl FnOnce() -> String,
+) -> Result<PublicTeammateSkill, String> {
+    let clean = tune_skill_of(&skill.to_json()).filter(|_| is_safe_segment(teammate_id))
+        .ok_or_else(|| INCOMPLETE.to_owned())?;
     let _g = LOCK.lock().map_err(|e| e.to_string())?;
     let base = ensure_native_seed(store)?;
-    write_skill_dir_atomic(&base, teammate_id, &clean)?;
-
-    let mut skills = read_index_at(&base);
+    let mut skills = read_index_at(&base)?;
+    skills.retain(|row| row.teammate_id != teammate_id || row.name != clean.name);
+    if skills.iter().filter(|s| s.teammate_id == teammate_id).count() >= MAX_SKILLS_PER_TEAMMATE {
+        return Err(format!("A teammate keeps at most {MAX_SKILLS_PER_TEAMMATE} skills. Remove one in Edit teammate first."));
+    }
     let entry = StoredTeammateSkill {
         skill_id: new_skill_id(),
         teammate_id: teammate_id.to_owned(),
         name: clean.name.clone(),
         description: clean.description.clone(),
-        added_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        compare_id: compare_id.map(str::to_owned),
+        added_at: now(),
+        compare_id: compare_id.filter(|id| !id.is_empty() && id.encode_utf16().count() <= 80).map(str::to_owned),
     };
     skills.push(entry.clone());
-    let (kept, evicted) = cap_per_teammate(skills);
-    for ev in evicted {
-        if !kept
-            .iter()
-            .any(|k| k.teammate_id == ev.teammate_id && k.name == ev.name)
-        {
-            let _ = fs::remove_dir_all(base.join(&ev.teammate_id).join(&ev.name));
-        }
-    }
-    save_index_at(&base, &kept)?;
-    let stored = kept
-        .into_iter()
-        .find(|s| s.teammate_id == teammate_id && s.name == clean.name)
-        .unwrap_or(entry);
-    Ok(to_public(&base, stored))
+    write_skill_dir_atomic(&base, teammate_id, &clean, &skills).map_err(|_| NOT_SAVED.to_owned())?;
+    Ok(to_public(&base, entry))
 }
 
 pub fn remove(store: &Store, skill_id: &str) -> Result<bool, String> {
     let _g = LOCK.lock().map_err(|e| e.to_string())?;
     let base = ensure_native_seed(store)?;
-    let mut skills = read_index_at(&base);
+    let mut skills = read_index_at(&base)?;
     let Some(pos) = skills.iter().position(|s| s.skill_id == skill_id) else {
         return Ok(false);
     };
@@ -335,7 +319,7 @@ pub fn remove_for_teammate(store: &Store, teammate_id: &str) -> Result<usize, St
     }
     let _g = LOCK.lock().map_err(|e| e.to_string())?;
     let base = ensure_native_seed(store)?;
-    let mut skills = read_index_at(&base);
+    let mut skills = read_index_at(&base)?;
     let before = skills.len();
     skills.retain(|s| s.teammate_id != teammate_id);
     let removed = before - skills.len();

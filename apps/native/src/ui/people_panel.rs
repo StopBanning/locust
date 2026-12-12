@@ -1735,7 +1735,11 @@ fn lessons_field(store: &locust_core::store::Store, tm_id: &str, l: &crate::look
 
 /// Skills (NewTeammateDialog.tsx:1035-1068): each skill's name in mono and when to use it, a ghost Remove, then the note.
 fn skills_field(s: &State, store: &locust_core::store::Store, tm_id: &str, l: &crate::look::controls::Look) -> Option<El> {
-    let skills = locust_core::teammate_skills::list(store, Some(tm_id));
+    let skills = match locust_core::teammate_skills::list_checked(store, Some(tm_id)) {
+        Ok(skills) => skills,
+        Err(error) => return Some(col().key("team-tune-skills").w_full().gap(l.t.px("space-3")).mt(l.t.px("space-5"))
+            .child(field_label(l, "Skills")).child(field_hint(l, error))),
+    };
     if skills.is_empty() {
         return None;
     }
