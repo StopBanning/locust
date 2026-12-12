@@ -2461,7 +2461,10 @@ pub(super) mod tests {
         fn narrow(s: &State, dark: bool) -> El {
             let l = Look::new(dark);
             let card = board_waiting_cards(s)[0];
-            col().w(220.0).child(board_wait_card(s, card, &l))
+            // Runtime assigns its root the window box. Bound a child, as a Board column does.
+            col().w_full().items_start().child(
+                col().w(180.0).child(board_wait_card(s, card, &l)),
+            )
         }
         let narrow_dark = render_state(board_test_state(vec![board_wait_card_now(true)], false),
             |s, _| narrow(s, true));
@@ -2471,6 +2474,7 @@ pub(super) mod tests {
             let nodes = rt.elements();
             let elem = |key| nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
             let panel = elem("board-scout-panel-card_now");
+            assert!((panel.rect[2] - 180.0).abs() < 0.5, "actual narrow card: {:?}", panel.rect);
             let look = Look::new(dark);
             assert_eq!(panel.fill, look.c("bg-raised"), "shell.css:12066");
             assert_eq!(panel.border, look.c("amber-tint"), "shell.css:12065");
@@ -2478,7 +2482,9 @@ pub(super) mod tests {
             let send = elem("board-scout-send-card_now");
             let change = elem("board-scout-change-card_now");
             let dismiss = elem("board-scout-dismiss-card_now");
-            assert!(dismiss.rect[1] > send.rect[1], "at 220pt action buttons wrap");
+            assert!(dismiss.rect[1] > send.rect[1],
+                "at 180pt action buttons wrap: panel {:?}, send {:?}, change {:?}, dismiss {:?}",
+                panel.rect, send.rect, change.rect, dismiss.rect);
             for action in [send, change, dismiss] {
                 assert!(action.rect[0] >= panel.rect[0] - 0.5);
                 assert!(action.rect[0] + action.rect[2] <= panel.rect[0] + panel.rect[2] + 0.5);
@@ -2504,27 +2510,34 @@ pub(super) mod tests {
     // case: sends a title-bar row to Home with that card in view, and the Board’s buttons are Home’s
     #[test]
     fn title_bar_scout_menu_opens_home_at_the_requested_card() {
-        fn draw(s: &State, _: &mut Cx<State>) -> El {
-            let p = Palette::new(true);
-            let mut root = col().w_full().h_full().child(crate::rail::title_bar(s, &p, false, 0));
-            if crate::pages::is(s, crate::pages::Page::Home) {
-                root = root.child(home_section(s, &Look::new(true)).expect("Home renders its Scout inbox"));
-            }
-            if let Some(menu) = crate::context_menu::view(s, &p, (960.0, 900.0), None) {
-                root = root.child(menu);
-            }
-            root
-        }
         let mut s = board_test_state(vec![board_wait_card_now(false)], false);
         crate::pages::show(&mut s, crate::pages::Page::Board);
-        let mut rt = render_state(s, draw);
-        click_key(&mut rt, "titlebar-needs-you");
+        let mut rt = render_state(s, crate::view);
+        // Match window_drive_tests::click: let the anchored menu and its hit tree settle.
+        let click_wait = |rt: &mut Runtime<State>, key: &str| {
+            for _ in 0..40 {
+                rt.frame(0.05);
+            }
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key} to press"));
+            let hit = rt.element_at(x, y).expect("pointer reaches a laid-out target");
+            assert!(hit.key() == Some(key) || hit.path().contains(&format!("/{key}")),
+                "{key} is covered by {}", hit.path());
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for _ in 0..40 {
+                rt.frame(0.05);
+            }
+        };
+        click_wait(&mut rt, "titlebar-needs-you");
         let label = "Scout noticed: Atlas has waited 25 minutes for your OK.";
         let menu_row = rt.elements().into_iter()
             .find(|e| e.role == "menuitem" && e.label.as_deref() == Some(label))
             .expect("the title bar exposes this specific Scout card");
-        click_key(&mut rt, &menu_row.key.unwrap());
-        assert!(crate::pages::is(&rt.state, crate::pages::Page::Home));
+        click_wait(&mut rt, &menu_row.key.unwrap());
+        assert!(
+            crate::pages::is(&rt.state, crate::pages::Page::Home),
+            "the actual menu route enters Home, not only closing its context menu"
+        );
         assert_eq!(rt.state.scout.focus_card_id.as_deref(), Some("card_now"));
         assert!(rt.state.row_menu.is_none());
         let card = scout_element(&rt, "scout-card-card_now");
