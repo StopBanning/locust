@@ -474,3 +474,25 @@ mod tests {
     }
 
 }
+
+#[cfg(test)]
+mod added_at_tests {
+    use super::*;
+
+    // Electron apps/desktop/src/main/teammate-skills.ts:47 (af9822642): a record's date is read only up to 40
+    // characters; a longer one makes the record unreadable, so it is skipped.
+    #[test]
+    fn a_record_whose_date_runs_past_forty_characters_is_skipped() {
+        let dir = std::env::temp_dir().join(format!("locust-skill-dates-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
+        let (native, electron) = (dir.join("native"), dir.join("electron"));
+        fs::create_dir_all(native.join(STORE_DIR)).unwrap();
+        fs::create_dir_all(&electron).unwrap();
+        let store = Store::new(native.clone(), electron).unwrap();
+        let row = |name: &str, at: String| json!({"teammateId": "tm_1", "name": name, "description": "Use it.", "addedAt": at});
+        let index = json!({"schemaVersion": SCHEMA_VERSION, "skills": [row("forty", "x".repeat(40)), row("forty-one", "x".repeat(41))]});
+        fs::write(native.join(STORE_DIR).join(INDEX_FILE), index.to_string()).unwrap();
+        let names: Vec<String> = list(&store, Some("tm_1")).into_iter().map(|s| s.name).collect();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(names, ["forty"]);
+    }
+}

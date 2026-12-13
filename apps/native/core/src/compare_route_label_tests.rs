@@ -32,3 +32,23 @@ fn a_compared_model_is_named_by_its_label_else_its_spelled_id() {
     let spelled = compare_route_name(&route("opencode/deepseek-v4.1-flash-free", Some("opencode/deepseek-v4.1-flash-free")));
     assert_ne!(spelled, "opencode/deepseek-v4.1-flash-free", "never the raw id");
 }
+
+// Electron apps/desktop/src/shared/compare.ts:303–307 (af9822642): a column with no instructions of its own has no
+// setup name, so a plain comparison of a model someone labelled "… · Current" is never read as Tune's Current column.
+#[test]
+fn a_column_without_instructions_is_named_by_its_whole_label_not_a_tune_angle() {
+    let column = |instructions: Option<&str>| CompareSlot {
+        slot: CompareSlotId::A,
+        route: CompareRoute {
+            label: Some("Sonnet · Current".into()),
+            instructions: instructions.map(str::to_owned),
+            ..CompareRoute::new("claude", "sonnet")
+        },
+        mission_ids: Vec::new(),
+        refused: None,
+        retried: Vec::new(),
+        folder: None,
+    };
+    assert_eq!(setup_name(&column(Some("Check tests first."))), "Current");
+    assert_eq!(setup_name(&column(None)), "Sonnet · Current");
+}

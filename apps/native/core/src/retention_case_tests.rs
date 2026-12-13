@@ -190,3 +190,17 @@ fn unreadable_history_bytes_are_counted_separately_from_dates() {
         mission_count: 2, byte_total, unreadable_count: 1, oldest_updated_at: Some(at(40)),
     });
 }
+
+// Electron packages/mission-store/src/index.ts:2304–2488 (af9822642): a ledger is dated only once the full reader takes
+// it, and that reader takes schema versions 1 to the newest it knows. A version 0 header is not a dated mission.
+#[test]
+fn a_schema_zero_header_is_never_aged() {
+    let h = History::new(&[("mission_old", 40, None), ("mission_zero", 40, None)]);
+    let path = h.0.join("mission_zero.jsonl");
+    let mut row: Value = serde_json::from_str(fs::read_to_string(&path).unwrap().lines().next().unwrap()).unwrap();
+    row["schemaVersion"] = Value::from(0);
+    fs::write(&path, format!("{row}\n")).unwrap();
+    assert!(ledger::recover(fs::read(&path).unwrap().as_slice()).unreadable);
+    assert_eq!(h.prune(false, None, &[]).deleted, ["mission_old"]);
+    assert_eq!(remaining(&h.0), ["mission_zero"]);
+}

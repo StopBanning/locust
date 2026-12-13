@@ -142,3 +142,17 @@ fn every_package_locust_installs_with_npm() {
     }
     assert!(crate::agents::install_package("cursor").is_none());
 }
+
+// The chat gateways hand this process a WebSocket URL to dial (Electron discord.ts:17 dials gateway.discord.gg; Slack's
+// apps.connections.open names a host under slack.com). Only a host UNDER the provider's domain is that provider: a
+// name that merely ends in its letters, or the bare domain, is someone else's.
+#[test]
+fn a_chat_socket_goes_only_to_a_host_under_its_providers_domain() {
+    let accepts = crate::chat_http::chat_socket_destination;
+    for domain in ["discord.gg", "slack.com"] {
+        assert!(accepts(&format!("wss://gateway.{domain}/"), false, domain));
+        assert!(!accepts(&format!("wss://evil{domain}/"), false, domain), "a lookalike name is not the provider");
+        assert!(!accepts(&format!("wss://{domain}/"), false, domain), "the bare domain hands out no socket");
+        assert!(!accepts(&format!("wss://.{domain}/"), false, domain));
+    }
+}

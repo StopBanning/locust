@@ -493,3 +493,20 @@ fn a_real_start_does_not_wait_for_the_selected_agents_last_definite_answer() {
     assert_eq!(result.expect("the saved definite answer is not held"), expected);
     start.join().unwrap();
 }
+
+// case: a sweep that starts while the model lists are read leaves that catalog unkept too
+// Electron: model-catalog.ts:573–585 reads the pending state at both ends of the read (models.rs read_after_discovery).
+#[test]
+fn a_catalog_read_while_a_new_sweep_begins_is_not_kept() {
+    use crate::models::{Listed, read_after_discovery};
+
+    let held = Mutex::new(vec![record("opencode", Probe::Ready)]);
+    let (_, incomplete) = read_after_discovery(|| Some(held.lock().unwrap().clone()), || {
+        // A fresh sweep starts during the read: OpenCode is being asked again.
+        *held.lock().unwrap() = vec![pending_found("opencode", "OpenCode")];
+        (Listed { copilot: true, ..Listed::default() }, false)
+    });
+    assert!(incomplete, "the answer that began pending during the read is not the last word");
+    let (_, settled) = read_after_discovery(|| Some(vec![record("opencode", Probe::Ready)]), || (Listed::default(), false));
+    assert!(!settled);
+}
