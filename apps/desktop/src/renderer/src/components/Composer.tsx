@@ -647,15 +647,15 @@ export function Composer({
   const [drafts] = useState(() => createBoxDrafts(draftKey))
   const valueNow = useRef(value)
   valueNow.current = value
+  /** The files attached now, kept up to date beside `attached` below: they stay with their conversation too. */
+  const attachedNow = useRef<readonly string[]>([])
   useEffect(() => {
-    const arrival = drafts.move(draftKey, valueNow.current)
+    const arrival = drafts.move(draftKey, valueNow.current, attachedNow.current)
     if (arrival === undefined) return
     setValue(arrival.words)
-    // A send from here that did not start while the box was elsewhere (W4): its files and why, back with its words.
-    if (arrival.back !== undefined) {
-      setAttached(arrival.back.files)
-      if (arrival.back.why !== undefined) setNote(arrival.back.why)
-    }
+    // The files attached here when it was left, and those of a send from here that did not start meanwhile (W4).
+    setAttached([...new Set([...(arrival.files ?? []), ...(arrival.back?.files ?? [])])])
+    if (arrival.back?.why !== undefined) setNote(arrival.back.why)
   }, [draftKey, drafts])
   // What a reply on another runtime would carry, worked out by the host as it is typed (0.517).
   const [carried, setCarried] = useState<HandoffPreviewParts>()
@@ -762,9 +762,11 @@ export function Composer({
    *
    * Cleared on send, like the box itself: an attachment belongs to the message
    * it was chosen for, and carrying it silently into the next one would attach
-   * a file nobody asked for.
+   * a file nobody asked for. For the same reason it stays with its conversation
+   * on a switch, as the words do (boxDrafts.ts).
    */
   const [attached, setAttached] = useState<readonly string[]>([])
+  attachedNow.current = attached
   /**
    * Which attached files were brought in from outside the workspace.
    *

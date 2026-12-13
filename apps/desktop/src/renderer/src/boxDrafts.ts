@@ -26,6 +26,8 @@ export interface HandedBack {
 /** What the box holds on arriving at a conversation. */
 export interface Arrival {
   readonly words: string
+  /** The files attached in the box there when it was left, when there were any. */
+  readonly files?: readonly string[]
   /** The files and the reason of a send from here that did not start while the box was elsewhere. */
   readonly back?: { readonly files: readonly string[]; readonly why?: string }
 }
@@ -45,7 +47,7 @@ export interface BoxDrafts {
    * The box moved to another conversation. What it held stays with the one it left (an empty box forgets that
    * one's draft). The answer is what the box holds now, or undefined to leave the box as it is.
    */
-  readonly move: (to: string | undefined, holding: string) => Arrival | undefined
+  readonly move: (to: string | undefined, holding: string, attached?: readonly string[]) => Arrival | undefined
   /**
    * A send that did not start. Its words go into the box on screen ('box') only while the box is still on the
    * conversation they were typed in; otherwise they wait for that conversation, before anything typed there since
@@ -74,6 +76,8 @@ const isStartingRow = (key: string): boolean => key.startsWith('pending')
 
 export function createBoxDrafts(first: string | undefined): BoxDrafts {
   const drafts = new Map<string, string>()
+  /** The files attached in each conversation's box, kept with its words. */
+  const attachedIn = new Map<string, readonly string[]>()
   /** A starting row, and the conversation it replaced on screen. */
   const replaced = new Map<string, string>()
   /** The files and reasons of sends that did not start, waiting for their own conversation. */
@@ -102,12 +106,14 @@ export function createBoxDrafts(first: string | undefined): BoxDrafts {
       opening = made
       return made
     },
-    move: (to, holding) => {
+    move: (to, holding, attached = []) => {
       const before = showing
       if (before === to) return undefined
       if (before !== undefined) {
         if (holding.trim().length > 0) drafts.set(before, holding)
         else drafts.delete(before)
+        if (attached.length > 0) attachedIn.set(before, attached)
+        else attachedIn.delete(before)
       }
       const sent = opening === undefined ? undefined : sends.get(opening)
       if (sent !== undefined && sent.at === before && to !== undefined && isStartingRow(to) && !replaced.has(to)) sent.row = to
@@ -125,10 +131,13 @@ export function createBoxDrafts(first: string | undefined): BoxDrafts {
       // while it started stays in the box -- after a send of this conversation's that came back meanwhile. An empty
       // box has nothing to keep, so it shows what waits where it went: leaving a starting row for another
       // conversation used to show that one's draft empty, then forget it.
-      if (before !== undefined && isStartingRow(before) && holding.trim().length > 0) {
-        return back === undefined ? undefined : { words: withWordsBack(drafts.get(to) ?? '', holding), back }
+      const files = attachedIn.get(to) ?? []
+      if (before !== undefined && isStartingRow(before) && (holding.trim().length > 0 || attached.length > 0)) {
+        if (back === undefined) return undefined
+        const held = [...new Set([...files, ...attached])]
+        return { words: withWordsBack(drafts.get(to) ?? '', holding), ...(held.length === 0 ? {} : { files: held }), back }
       }
-      return { words: drafts.get(to) ?? '', ...(back === undefined ? {} : { back }) }
+      return { words: drafts.get(to) ?? '', ...(files.length === 0 ? {} : { files }), ...(back === undefined ? {} : { back }) }
     },
     handBack: (send, back) => {
       const sentFrom = send.conversation
@@ -150,6 +159,7 @@ export function createBoxDrafts(first: string | undefined): BoxDrafts {
       // In place of what was there, files and all, as the box on screen would take it.
       if (words.trim().length > 0) drafts.set(conversation, words)
       else drafts.delete(conversation)
+      attachedIn.delete(conversation)
       const why = waiting.get(conversation)?.why
       waiting.set(conversation, { files, ...(why === undefined ? {} : { why }) })
       return 'kept'
