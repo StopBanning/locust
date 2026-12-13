@@ -213,7 +213,9 @@ mod job129_file_authority {
     #[test]
     fn a_host_observation_for_the_same_path_does_not_rename_its_completed_edit() {
         let mut e = own_then_end();
-        e.tool("host-look", "observed_edit", "Write", OWN, Some("observed on disk"), Some(new_file(OWN)));
+        // The host already has this path from the preceding write. Its patch can replace
+        // the step patch without reclassifying who made the edit.
+        e.tool("host-look", "observed_edit", "edit", OWN, Some("reported by the runtime, read from disk"), Some(new_file(OWN)));
         let foot = turn_foot(&e.items(), None).unwrap();
         assert_eq!((foot.edited,foot.seen),(1,0));
         assert_eq!(foot.rows.len(),1);
