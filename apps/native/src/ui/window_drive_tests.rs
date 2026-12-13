@@ -4090,6 +4090,9 @@ for line in sys.stdin:
     elif method == 'thread/start':
         send(dict(id=msg['id'], result={'thread': {'id': 'thread_fake'}}))
         notify('thread/started', thread={'id': 'thread_fake'})
+    elif method == 'thread/resume':
+        # A follow-up reopens its thread (core/src/runtime/codex.rs, codex-app-server-run.ts); Codex answers it.
+        send(dict(id=msg['id'], result={'thread': {'id': p.get('threadId', 'thread_fake')}}))
     elif method == 'turn/start':
         prompt = p['input'][0]['text']
         with open(log_path, 'a', encoding='utf-8') as f:
@@ -4320,6 +4323,7 @@ fn tune_note_lesson_stores_lesson_and_next_tune_draft_prompt_includes_it() {
     type_and_send(&mut rt, "Regular question");
     pump(&mut rt, "ordinary turn done", |s| s.flight.is_none());
     let ordinary_logged = std::fs::read_to_string(&log_path).unwrap();
+    assert!(ordinary_logged.contains("Regular question"), "the ordinary turn reached Codex: {ordinary_logged}");
     assert!(
         !ordinary_logged.contains("check tests before replying"),
         "ordinary turn must not receive tune lesson: {ordinary_logged}"
