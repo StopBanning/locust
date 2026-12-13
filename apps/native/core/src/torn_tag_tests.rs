@@ -1,6 +1,8 @@
 // Carries apps/desktop/src/shared/a-torn-tag-keeps-the-letters-before-it.test.ts (Electron 4ce2f37a).
 use crate::protocol_tags::unwrap_protocol_tags;
 
+// apps/desktop/src/shared/a-torn-tag-keeps-the-letters-before-it.test.ts:11 (Electron af9822642)
+// case: is removed, and the s letters before it are kept
 #[test]
 fn a_tag_cut_off_at_the_end_of_a_stream_is_removed_and_the_letters_before_it_kept() {
     assert_eq!(unwrap_protocol_tags("Yes, the tests pass<locust-sh"), "Yes, the tests pass");

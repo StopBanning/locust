@@ -11,6 +11,8 @@ fn fenced(block: &str) -> String {
     ["Here is how a teammate writes one:", "```", block, "```", "That is the whole protocol."].join("\n")
 }
 
+// apps/desktop/src/shared/a-block-in-code-is-an-example.test.ts:21 (Electron af9822642)
+// case: sends no message
 #[test]
 fn a_share_block_inside_code_sends_no_message() {
     assert!(parse_share_blocks(&fenced(r#"<locust-share to="Pip">Please rerun the tests.</locust-share>"#)).is_empty());
