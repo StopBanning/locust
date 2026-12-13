@@ -442,7 +442,6 @@ mod tests {
 
     // apps/desktop/src/main/a-team-card-carries-its-routines.test.ts:36
     // case: carries each teammate's instructions and starters, and still no id, folder, limit or branch
-    // case: carries each teammate\'s instructions and starters, and still no id, folder, limit or branch
     #[test]
     fn carries_instructions_and_starters_without_ids_limits_or_folders() {
         let card = team_card_of(&[mate(json!({
@@ -464,7 +463,6 @@ mod tests {
 
     // apps/desktop/src/main/a-team-card-carries-its-routines.test.ts:43
     // case: carries the routines its teammates made in this folder, with this machine's paths made into inputs
-    // case: carries the routines its teammates made in this folder, with this machine\'s paths made into inputs
     #[test]
     fn carries_workspace_routines_with_paths_turned_into_inputs() {
         let team = vec![

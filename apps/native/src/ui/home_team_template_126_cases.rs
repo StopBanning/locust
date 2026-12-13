@@ -27,6 +27,7 @@ fn electron_team_templates_have_unique_members_hues_and_valid_bots() {
         for mate in mates {
             let bot = template_avatar(template.template_id, mate).bot.expect("the template member owns its face");
             assert_eq!(bot.shape, mate.bot.0);
+            assert!(locust_core::bot_spec::is_valid_bot_shape(&bot.shape));
             let expected_face = locust_core::bot_spec::BotFace::from_str(mate.bot.1).expect("a supported bot face");
             assert_eq!(bot.face, expected_face);
             if mate.role == "Custom" {
