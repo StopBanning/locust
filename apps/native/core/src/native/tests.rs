@@ -3507,6 +3507,22 @@ fn codexs_init_is_a_turn_carrying_locusts_words_for_it_and_a_command_it_has_no_r
     assert_eq!(methods(&codex_requests(&t)).iter().filter(|m| **m == "thread/compact/start").count(), 0);
 }
 
+// apps/desktop/src/main/a-runtime-command-is-sent-as-typed.test.ts:190–194
+// case: is briefed like any message when nobody said it was a command
+#[test]
+fn a_catalogued_codex_command_without_the_persons_intent_is_briefed() {
+    let t = Temp::new();
+    let _g = hooks::install(t.store(), codex_commands_hook(&t));
+    fs::create_dir_all(t.0.join("work")).unwrap();
+    let started = send_from(job(&t, None, "/compact"), Origin::default()).unwrap();
+    finished(&started.conversation_id);
+    let asked = codex_requests(&t);
+    assert!(!methods(&asked).contains(&"thread/compact/start"), "no explicit command intent: {asked:?}");
+    let turn = asked.iter().find(|r| r["method"] == "turn/start").expect("a normally briefed turn");
+    let words = turn["params"]["input"][0]["text"].as_str().unwrap();
+    assert!(briefed(words, "/compact"), "{words}");
+}
+
 // ---- a Codex teammate's standing goal in the conversation's record ------------------------------------------------
 
 fn kept_green(status: &str, used: u64) -> Value {
