@@ -47,6 +47,31 @@ const NAMED: &str = "Wren, start Write the release notes. Booty, reply OK and do
 #[test]
 fn a_named_row_is_claimed_for_the_teammate_the_post_names() {
     assert_eq!(row_to_claim_at_start(NAMED, &ROWS, &MEMBERS, "wren"), Some("t1"));
+    // The same adapter that both Send and the queue use receives the named
+    // member's start and writes a local room request, not a runtime command.
+    use crate::room_store::{PublicRoom, RoomTask, RoomTaskRequest};
+    use crate::room_tasks::{RoomMemberInfo, try_claim_row_at_start};
+    let room = PublicRoom {
+        room_id: "release".into(), name: "Release".into(),
+        teammate_ids: MEMBERS.iter().map(|member| member.teammate_id.into()).collect(),
+        created_at: "2026-10-04T12:00:00Z".into(), posts: Vec::new(),
+        tasks: ROWS.iter().map(|row| RoomTask {
+            task_id: row.task_id.into(), text: row.text.into(), owner_id: None,
+            state: row.state.into(), mission_id: None, handed_by: None,
+            handed_without_note: false, at: "2026-10-04T12:00:00Z".into(),
+        }).collect(),
+    };
+    let roster: Vec<_> = MEMBERS.iter().map(|member| RoomMemberInfo {
+        teammate_id: member.teammate_id.into(), name: member.name.into(),
+    }).collect();
+    let mut requests = Vec::new();
+    try_claim_row_at_start(NAMED, &room, &roster, "wren", |request| {
+        requests.push(request);
+        Ok(())
+    });
+    assert_eq!(requests, [RoomTaskRequest::Assign {
+        room_id: "release".into(), task_id: "t1".into(), owner_id: Some("wren".into()),
+    }], "started room path hands the named task to its named teammate");
 }
 
 #[test]
