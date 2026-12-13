@@ -52,7 +52,6 @@ fn draw_in(s: State, look: FaceLook, in_row: bool) -> rune::Runtime<State> {
             s,
             SLOT,
             "tm_bitty",
-            "Bitty",
             Some(&look),
             44.0,
             BotFaceOpts { activity: FaceActivity::Working, a11y_label: Some("Bitty"), ..Default::default() },

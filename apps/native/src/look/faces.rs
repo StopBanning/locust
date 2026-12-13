@@ -240,7 +240,7 @@ pub fn face(
     let plush = plush_on();
     let key = format!("bot-static-{id}-{}", size.round() as i32);
     if is_codex_buddy(look) {
-        return canvas(static_buddy_shape(&hue, size, screen, false, !l.k.dark)).key(key).size(size, size).a11y_hidden();
+        return canvas(static_buddy_shape(&hue, size, screen, !l.k.dark)).key(key).size(size, size).a11y_hidden();
     }
     let face_kind = BotFace::from_str(face_str).unwrap_or(BotFace::Eyes);
     let draw_shape = if BOT_SHAPES.contains(&shape.as_str()) {
@@ -261,13 +261,12 @@ pub fn bot_face(
     s: &crate::State,
     slot_key: &str,
     id: &str,
-    name: &str,
     size: f32,
     opts: BotFaceOpts<'_>,
     l: &super::controls::Look,
 ) -> El {
     let look = s.looks.get(id);
-    bot_face_with_look(s, slot_key, id, name, look, size, opts, l)
+    bot_face_with_look(s, slot_key, id, look, size, opts, l)
 }
 
 /// Live animated vector rig face using an explicit `FaceLook` (used by the Teammate look picker preview).
@@ -276,7 +275,6 @@ pub fn bot_face_with_look(
     s: &crate::State,
     slot_key: &str,
     id: &str,
-    name: &str,
     look: Option<&FaceLook>,
     size: f32,
     opts: BotFaceOpts<'_>,
@@ -536,9 +534,9 @@ mod tests {
             }
         }
         for hue in HUES {
-            let buddy_drawn = static_buddy_shape(hue, 34.0, false, false, false);
+            let buddy_drawn = static_buddy_shape(hue, 34.0, false, false);
             assert!(!buddy_drawn.is_empty(), "buddy drawn {hue}");
-            let buddy_screen = static_buddy_shape(hue, 34.0, true, true, true);
+            let buddy_screen = static_buddy_shape(hue, 34.0, true, true);
             assert!(!buddy_screen.is_empty(), "buddy screen {hue}");
         }
     }

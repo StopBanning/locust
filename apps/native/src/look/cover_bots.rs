@@ -297,9 +297,9 @@ impl CoverBotMotion {
     }
 }
 
-/// Pictures painted on this thread, for the window's own tests.
 #[cfg(test)]
 thread_local! {
+    /// Pictures painted on this thread, for the window's own tests.
     pub(crate) static PICTURES_PAINTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 

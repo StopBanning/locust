@@ -168,6 +168,7 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
 pub(super) const FOLDER_GONE: &str = "That folder is not there any more. Choose it again in the chat box.";
 /// What it says when the file manager would not open it (Electron returns `shell.openPath`'s own words; the opener here
 /// has none).
+#[cfg(not(test))]
 pub(super) const FOLDER_NOT_OPENED: &str = "The file manager could not open that folder.";
 
 /// The folder button's name for screen readers (App.tsx `aria-label`): "Open <the folder's name> in the file manager".

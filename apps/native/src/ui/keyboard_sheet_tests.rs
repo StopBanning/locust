@@ -35,10 +35,6 @@ fn caps_of(rt: &Runtime<State>, does: &str) -> Vec<String> {
     els.iter().enumerate().filter(|(i, _)| under(*i)).filter_map(|(_, e)| e.text.clone()).collect()
 }
 
-fn all_words(rt: &Runtime<State>) -> Vec<String> {
-    rt.elements().into_iter().flat_map(|e| [e.text, e.label, e.help]).flatten().collect()
-}
-
 #[test]
 fn says_cmd_for_the_chords_that_take_it_and_option_for_alt() {
     // case: says Cmd for the chords that take it, and Option for Alt

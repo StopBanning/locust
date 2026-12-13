@@ -4084,8 +4084,6 @@ static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// Set when the window was started with `--scene`: it draws a made-up scene, never the computer it runs on.
 static SCENE_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The door for other apps, wherever it is served: by the shared engine, which runs the door's turns (E4), else by
-/// this window. None when there is no door at all.
 #[cfg(test)]
 thread_local! {
     /// A test's own door, on its thread only: it hears each change a press asks for and answers as the host would.
@@ -4093,6 +4091,8 @@ thread_local! {
         std::cell::RefCell::new(None);
 }
 
+/// The door for other apps, wherever it is served: by the shared engine, which runs the door's turns (E4), else by
+/// this window. None when there is no door at all.
 pub(crate) fn door_now(change: locust_core::engine_api::DoorChange) -> Option<locust_core::door::State> {
     use locust_core::engine_api::DoorChange;
     #[cfg(test)]

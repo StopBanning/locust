@@ -48,11 +48,9 @@ pub struct BotSnapshot {
     pub lag_x: f64,
     pub lag_y: f64,
     pub hop: bool,
-    pub blinking: bool,
     pub screen: bool,
     pub plush: bool,
     pub s_seconds: f64,
-    pub hovered: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -67,9 +65,7 @@ pub struct BuddySnapshot {
     pub shut: f64,
     pub glass: Option<ScreenRectF>,
     pub screen: bool,
-    pub plush: bool,
     pub s_seconds: f64,
-    pub hovered: bool,
 }
 
 /// The parts of a face's drawing the view chooses: `BotDrawSpec` or `BuddyDrawSpec` without the pose, which the stage
@@ -613,11 +609,9 @@ fn build_bot_frame(
         lag_x: slot.lag.x,
         lag_y: slot.lag.y,
         hop,
-        blinking: frame.blink,
         screen: desired.screen,
         plush: desired.plush,
         s_seconds: sample_s,
-        hovered: slot.hovered,
     }
 }
 
@@ -686,9 +680,7 @@ fn build_buddy_snapshot(
         shut: frame.squash,
         glass: frame.glass,
         screen: desired.screen,
-        plush: desired.plush,
         s_seconds: rel_s,
-        hovered: slot.hovered,
     }
 }
 
@@ -889,11 +881,9 @@ impl BotStage {
                 lag_x: 0.0,
                 lag_y: 0.0,
                 hop: false,
-                blinking: false,
                 screen,
                 plush,
                 s_seconds: 0.0,
-                hovered: false,
             };
             let mut slot = BotSlot {
                 seed,
@@ -1013,9 +1003,7 @@ impl BotStage {
                 shut: 0.0,
                 glass: None,
                 screen,
-                plush,
                 s_seconds: 0.0,
-                hovered: false,
             };
             let mut slot = BuddySlot {
                 seed,

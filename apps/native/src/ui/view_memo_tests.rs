@@ -1,5 +1,4 @@
 //! The sidebar's conversation list is built once per build of the window, and never kept past it.
-use super::*;
 use crate::sidebar::RECENT_BUILDS;
 use crate::{ConversationRow, State, Teammate};
 

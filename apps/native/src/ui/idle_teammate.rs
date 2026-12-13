@@ -218,7 +218,6 @@ pub(super) fn view(s: &State, mate: &Teammate, p: &Palette, max_width: f32) -> E
             s,
             "idle-teammate",
             &mate.id,
-            &mate.name,
             56.0,
             crate::look::faces::BotFaceOpts {
                 motion: locust_core::bot_rig::BotMotionLevel::Subtle,

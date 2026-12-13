@@ -32,7 +32,7 @@ fn view(s: &crate::State, _: &mut rune::Cx<crate::State>) -> El {
         ..Default::default()
     };
     let l = super::super::controls::Look::new(true);
-    row().child(bot_face_with_look(s, SLOT, "tm_buddy", "Buddy", Some(&look), size, options, &l))
+    row().child(bot_face_with_look(s, SLOT, "tm_buddy", Some(&look), size, options, &l))
 }
 
 fn draw(

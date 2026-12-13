@@ -12,9 +12,7 @@ fn buddy(size: f32, look: f64, eyes: [&str; 2], seconds: f64) -> String {
         shut: 0.0,
         glass: None,
         screen: true,
-        plush: false,
         s_seconds: seconds,
-        hovered: false,
     };
     format!(
         "{:?}",

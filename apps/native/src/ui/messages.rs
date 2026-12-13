@@ -1324,8 +1324,6 @@ const STOP_GAP: f32 = 4.0;
 /// `.lc-rail__meta` (shell.css:9470): the mono face at `--lc-text-mono-caption` (11.5), on the inherited prose leading.
 const RAIL_META: rune::TextStyle = type_::REPLY_CODE.lh(type_::REPLY_CODE.size * type_::LEADING);
 
-/// The live line's clock (ThreadItems.tsx `elapsedLabel`): seconds to the nearest, "42s" under a minute, else
-/// "71m 3s": whole minutes and unpadded seconds, never hours (a tool's own duration is `ledger::duration_text`).
 #[cfg(test)]
 thread_local! {
     /// A test that measures the window on its own clock pins the live line's wall time here: the seconds clock
@@ -1342,6 +1340,8 @@ pub(crate) fn wall_now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+/// The live line's clock (ThreadItems.tsx `elapsedLabel`): seconds to the nearest, "42s" under a minute, else
+/// "71m 3s": whole minutes and unpadded seconds, never hours (a tool's own duration is `ledger::duration_text`).
 pub(super) fn live_clock(ms: u64) -> String {
     let seconds = (ms + 500) / 1000;
     if seconds < 60 {
