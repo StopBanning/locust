@@ -4046,10 +4046,11 @@ mod tests {
         let dir = Temp::new();
         let mut entry = created("terminal_first", "Run it here.");
         entry["metadata"]["runtime"] = json!("claude");
-        entry["metadata"]["startedBy"] = json!({"kind":"terminal"});
+        entry["metadata"]["startedBy"] = json!({"kind":"terminal","exchange":1});
         let mut reply = created("terminal_reply", "And verify it.");
         reply["metadata"]["runtime"] = json!("claude");
-        reply["metadata"]["startedBy"] = json!({"kind":"terminal"});
+        reply["metadata"]["startedBy"] = json!({"kind":"terminal","exchange":2});
+        reply["metadata"]["createdAt"] = json!("2026-01-01T00:00:01Z");
         reply["metadata"]["continuesFrom"] = json!({"missionId":"terminal_first","reason":"follow-up"});
         write(&dir.path("terminal_first"), &[entry, event(1, "run.completed", json!({}))]);
         write(&dir.path("terminal_reply"), &[reply, event(1, "run.completed", json!({}))]);
