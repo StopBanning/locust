@@ -1118,6 +1118,8 @@ fn non_free_model_never_moves_to_another_and_says_why_at_once() {
     );
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:151
+// case: stops a look whose provider will not answer while the runtime keeps trying, and asks the next free model at once
 #[test]
 fn provider_refused_stops_run_and_asks_next_free_model_at_once() {
     let h = Harness::new("provider-refused", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1183,6 +1185,8 @@ fn says_why_when_model_could_not_be_asked_and_keeps_cards() {
     assert!(state.look_ids.is_empty());
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:199
+// case: tells the person in Windows only about a card that needs them now, and only if they want that
 #[test]
 fn tells_windows_only_about_now_cards_and_only_when_notify_is_on() {
     let now = DateTime::parse_from_rfc3339("2026-10-12T06:00:00.000Z").unwrap();
@@ -1384,6 +1388,8 @@ fn run_git(args: &[&str], cwd: &std::path::Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+// apps/desktop/src/main/scout-runs-the-check-only-when-the-folder-moved.test.ts:19
+// case: stays put while nothing changes, and moves on a commit, a save to a changed file, and a new file
 #[test]
 fn folder_mark_moves_on_commit_edited_save_with_new_mtime_and_new_file() {
     let dir = TempDir::new("folder-mark");
@@ -1407,7 +1413,7 @@ fn folder_mark_moves_on_commit_edited_save_with_new_mtime_and_new_file() {
     );
 
     fs::write(folder.join("app.js"), "export const total = 3\n").unwrap();
-    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    let future = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_750_000_000);
     fs::OpenOptions::new()
         .write(true)
         .open(folder.join("app.js"))
@@ -1428,6 +1434,8 @@ fn folder_mark_moves_on_commit_edited_save_with_new_mtime_and_new_file() {
     assert_ne!(committed, clean);
 }
 
+// apps/desktop/src/main/scout-runs-the-check-only-when-the-folder-moved.test.ts:51
+// case: has no mark outside a git checkout, so Scout runs no check there
 #[test]
 fn folder_mark_is_none_outside_a_git_checkout() {
     let dir = TempDir::new("loose-folder");

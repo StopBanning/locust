@@ -767,6 +767,8 @@ fn settings_from_clips_goal_and_validates_choices() {
 
 // ---- main/scout-reads-what-github-has.test.ts (2 cases) ----
 
+// apps/desktop/src/main/scout-reads-what-github-has.test.ts:19
+// case: asks for when each pull request last moved and for the open issues, with the CLI in the folder
 #[test]
 fn read_scout_github_asks_for_updated_at_and_issues_with_cli_in_folder() {
     let mut calls: Vec<(PathBuf, Vec<String>)> = Vec::new();

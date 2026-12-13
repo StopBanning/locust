@@ -379,6 +379,8 @@ fn brief_comes_once_a_day_from_its_hour_on_counting_since_last() {
     );
 }
 
+// apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:119
+// case: names the span it counts, says "at least" past its cut, and says when a check is out of date
 #[test]
 fn brief_names_the_span_it_counts_says_at_least_when_capped_and_marks_stale_check() {
     assert_eq!(
@@ -702,6 +704,8 @@ fn week_counts_and_first_look_seven_days_on_brings_one_card_and_resets() {
     assert_eq!(week_cards.len(), 1);
 }
 
+// apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts:88
+// case: offers to stop watching GitHub when its cards were dismissed three times and never used, and the press does it
 #[test]
 fn week_offers_to_stop_watching_github_after_three_dismissals_and_tune_applies_it() {
     let h = Harness::new("week-tune-github", local_dt(2026, 10, 22, 14, 0, 0));
@@ -811,6 +815,8 @@ fn week_offers_looking_every_30_minutes_after_quiet_week() {
     assert_eq!(after.settings.every_minutes, 30);
 }
 
+// apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts:146
+// case: counts only the cards a week raised, and lets a tally two weeks old go without a card
 #[test]
 fn week_counts_only_cards_it_raised_and_drops_stale_two_week_tally() {
     let h = Harness::new("week-stale", local_dt(2026, 10, 22, 14, 0, 0));
