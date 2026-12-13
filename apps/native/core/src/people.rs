@@ -4,6 +4,12 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Mutex;
 static WRITES: Mutex<()> = Mutex::new(());
+/// The one lock every read-modify-write of teammates.json and memories.json holds (Electron's teammate store and
+/// memory store write one at a time). A writer outside this file takes it here; it is not re-entrant, so a holder
+/// calls none of this file's writers.
+pub fn hold_writes() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    WRITES.lock().map_err(|e| e.to_string())
+}
 pub const MEMORY_UNREADABLE: &str =
     "The memory file could not be read, so nothing was changed. Every memory is as it was.";
 pub fn bounded(text: &str, cap: usize) -> String {
@@ -2566,6 +2572,7 @@ pub fn record_reply_changes(
     let mut refused: Vec<String> = Vec::new();
     for (verb, name, text) in memory_ops(reply) {
         if verb == "about you" {
+            let _lock = WRITES.lock().map_err(|e| e.to_string())?;
             let mut current = team(store)?;
             let mut suggestions = current["settings"]["aboutYouSuggestions"]
                 .as_array()
@@ -2647,6 +2654,7 @@ pub fn record_reply_changes(
                 // Waiting for the person, new or already asked: named for what it is either way.
                 // memory-reader.ts pushes what is waiting each time, as asked.
                 changed.proposed_forgets.push(target_text.clone());
+                let _lock = WRITES.lock().map_err(|e| e.to_string())?;
                 let mut file = self::memories(store)?;
                 if let Some(rows) = file["memories"].as_array_mut()
                     // Asked twice, still one proposal.
