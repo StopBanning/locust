@@ -42,7 +42,7 @@ describe("a Mac update is Locust's own", () => {
 
   it('the release step signs each Mac image before any goes up, and only with the key the app trusts', () => {
     const publish = readFileSync(join(__dirname, '../../../../_tools/publish-downloads.mjs'), 'utf8')
-    const mac = publish.slice(publish.indexOf('if (macDir !== undefined)'), publish.indexOf('} else if (linuxDir !== undefined)'))
+    const mac = publish.slice(publish.indexOf('if (macDir !== undefined)'), publish.indexOf('else if (linuxDir !== undefined)'))
     expect(mac).toContain('signUpdate(key, version, name, sha256)')
     expect(mac.indexOf('signUpdate(')).toBeLessThan(mac.indexOf('await upload(name, file)'))
     expect(mac).toContain('locust_signature: signature')
