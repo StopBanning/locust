@@ -195,7 +195,7 @@ pub(crate) fn pet_face(
         if entry.sheet != key {
             *entry = PetPaint { sheet: key, ..PetPaint::default() };
         }
-        let fade = f64::from(pet_fade_ms_on(cell.shown, *tweens, still)) / 1000.0;
+        let fade = f64::from(pet_fade_ms_on(state, *tweens, still)) / 1000.0;
         if entry.cell != Some(coord) {
             entry.fading = entry.cell.map(|last| (last, at));
             entry.cell = Some(coord);
