@@ -42,6 +42,8 @@ const ROWS: [ClaimCandidateTask<'static>; 2] = [
 const MEMBERS: [RosterNameRef<'static>; 2] = [RosterNameRef { teammate_id: "wren", name: "Wren" }, RosterNameRef { teammate_id: "booty", name: "Booty" }];
 const NAMED: &str = "Wren, start Write the release notes. Booty, reply OK and do not touch the board.";
 
+// apps/desktop/src/shared/the-named-teammate-claims.test.ts:32
+// case: gives it to the teammate the post names
 #[test]
 fn a_named_row_is_claimed_for_the_teammate_the_post_names() {
     assert_eq!(row_to_claim_at_start(NAMED, &ROWS, &MEMBERS, "wren"), Some("t1"));
@@ -62,6 +64,8 @@ fn a_row_named_with_no_teammate_named_claims_nothing() {
     assert_eq!(row_to_claim_at_start("Somebody please Write the release notes today.", &ROWS, &MEMBERS, "wren"), None);
 }
 
+// apps/desktop/src/shared/the-named-teammate-claims.test.ts:69
+// case: needs no name in a room of one, because there is nobody else it could mean
 #[test]
 fn a_room_of_one_needs_no_name_to_claim_a_row() {
     assert_eq!(row_to_claim_at_start("Please Write the release notes.", &ROWS, &[RosterNameRef { teammate_id: "wren", name: "Wren" }], "wren"), Some("t1"));
@@ -73,6 +77,8 @@ fn a_member_is_named_by_whole_words_only() {
     assert_eq!(member_named_by_post("wren, go", &MEMBERS), Some("wren"));
 }
 
+// apps/desktop/src/shared/the-named-teammate-claims.test.ts:88
+// case: refuses when the post names two of them
 #[test]
 fn a_post_naming_two_members_names_none() {
     assert_eq!(member_named_by_post("Wren and Booty, both of you", &MEMBERS), None);

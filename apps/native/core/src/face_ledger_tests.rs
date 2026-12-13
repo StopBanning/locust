@@ -260,6 +260,8 @@ fn look() -> IdleMoment {
 }
 
 // "says what it is doing, whatever else is going on: busy, stuck, waiting or done, a pointer only turns its head".
+// apps/desktop/src/renderer/src/a-face-at-rest-answers-you.test.ts:28
+// case: says what it is doing, whatever else is going on: busy, stuck, waiting or done, a pointer only turns its head
 #[test]
 fn a_face_at_rest_says_what_it_is_doing_whatever_else_is_going_on() {
     for activity in FaceActivity::ALL.into_iter().filter(|a| *a != FaceActivity::Idle) {
@@ -276,6 +278,8 @@ fn a_face_at_rest_says_what_it_is_doing_whatever_else_is_going_on() {
 }
 
 // "answers you first: pointed at, it is glad; typed to, it listens; otherwise a moment of its own, or its bars".
+// apps/desktop/src/renderer/src/a-face-at-rest-answers-you.test.ts:41
+// case: answers you first: pointed at, it is glad; typed to, it listens; otherwise a moment of its own, or its bars
 #[test]
 fn a_face_at_rest_answers_you_first() {
     let noticed = everyday_face(FaceActivity::Idle, EverydayFaceLife { noticed: true, listening: true, moment: Some(look()), beat: None });
@@ -289,6 +293,8 @@ fn a_face_at_rest_answers_you_first() {
 }
 
 // "never flashes green for any of it: the green is the finish's alone".
+// apps/desktop/src/renderer/src/a-face-at-rest-answers-you.test.ts:48
+// case: never flashes green for any of it: the green is the finish's alone
 #[test]
 fn a_face_never_flashes_green_for_anything_but_the_finish() {
     for activity in FaceActivity::ALL {
