@@ -8,12 +8,18 @@ fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
 }
 
 /// A thought's headline, when its summary leads with one: Codex writes "**Inspecting the config**" and then the
-/// paragraph.
+/// paragraph. The thread's line and the disclosure's body must agree on what counts as a headline.
 pub fn thought_headline(text: &str) -> Option<String> {
-    static R: OnceLock<Regex> = OnceLock::new();
-    let found = re(&R, r"^\s*\*\*([^*\n]{2,80})\*\*").captures(text)?;
-    let headline = found[1].trim();
-    (!headline.is_empty()).then(|| headline.to_owned())
+    split_thought_headline(text).map(|(headline, _)| headline.to_owned())
+}
+
+/// Find the headline and everything after it (missionView.ts:2213–2216; ActivityCard.tsx:1162–1164).
+/// A JavaScript regex without the Unicode flag counts UTF-16 units, not UTF-8 bytes.
+pub fn split_thought_headline(text: &str) -> Option<(&str, &str)> {
+    let (raw, body) = text.trim_start().strip_prefix("**")?.split_once("**")?;
+    let headline = raw.trim();
+    ((2..=80).contains(&raw.encode_utf16().count()) && !raw.contains(['*', '\n']) && !headline.is_empty())
+        .then(|| (headline, body.trim_start()))
 }
 
 /// A helper's one-line summary as words: Markdown marks go, the words and code spans' contents stay.
