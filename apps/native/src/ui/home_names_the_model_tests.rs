@@ -161,6 +161,7 @@ fn dropped_free_model_home_card_names_the_model_and_uses_the_amber_token() {
             model: Some(retired.into()), effort: None, models: vec![model(listed, listed, &[])],
         }]);
     });
+    rt.settle_all();
     rt.frame(0.016);
     assert_eq!(keyed(&rt, "home-card-route-tm_pip").unwrap().help.as_deref(), Some(dropped_tip), "the dropped-model Home tooltip spells the visible name, not the stored route");
     let look = crate::look::controls::Look::new(true);
@@ -169,6 +170,7 @@ fn dropped_free_model_home_card_names_the_model_and_uses_the_amber_token() {
     rt.update(|s, _| {
         s.models.get_mut("tm_pip").unwrap()[0].models.push(model(retired, retired, &[]));
     });
+    rt.settle_all();
     rt.frame(0.016);
     assert_eq!(keyed(&rt, "home-card-route-tm_pip").unwrap().help.as_deref(), Some(normal_tip));
     assert_eq!(keyed(&rt, "home-card-model-tm_pip").unwrap().text_color, Some(look.c("text-muted")));
