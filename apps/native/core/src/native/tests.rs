@@ -4530,3 +4530,44 @@ fn shipped_fresh_turn_does_not_borrow_another_conversations_undo() {
     assert_ne!(next.conversation_id, first.conversation_id);
     end_undo_case(&t, &next.conversation_id);
 }
+
+// case: starts another conversation at once: it waits for nothing (0.551)
+// Electron: apps/desktop/src/main/the-next-turn-is-not-refused-while-the-last-winds-down.test.ts:158–164.
+#[test]
+fn a_different_conversation_starts_while_the_ended_writer_is_still_held() {
+    let t = Temp::new();
+    let _engine = hooks::install(t.store(), fake("success"));
+    struct Hold;
+    impl Drop for Hold {
+        fn drop(&mut self) { hooks::HOLD_WIND_DOWN.store(false, Ordering::Release); }
+    }
+    let hold = Hold;
+    hooks::HOLD_WIND_DOWN.store(true, Ordering::Release);
+    let first = send(job(&t, None, "Synthetic prompt")).expect("first conversation");
+    wait("the first writer to reach its terminal wind-down", ||
+        crate::invariants::lock(&hooks::AT_WIND_DOWN).contains(&first.conversation_id));
+    assert!(owns(&first.conversation_id), "the first conversation still owns its turn");
+    let second = send(job(&t, None, "Synthetic prompt"))
+        .expect("a different conversation starts even while the first writer holds its turn");
+    assert_ne!(first.conversation_id, second.conversation_id);
+    wait("the second writer to reach the runtime's end without releasing the first", ||
+        crate::invariants::lock(&hooks::AT_WIND_DOWN).contains(&second.conversation_id));
+    assert!(owns(&first.conversation_id), "nothing released the first writer to let the second start");
+    drop(hold);
+    finished(&first.conversation_id);
+    finished(&second.conversation_id);
+}
+
+// case: ${route}: the phase is said before the process starts
+// Electron: apps/desktop/src/main/the-start-says-its-phase-on-every-route.test.ts:23–39.
+#[test]
+fn the_shared_entry_says_starting_runtime_before_any_runtime_dispatches() {
+    // Electron's parameterized test is a source guard for four dispatch branches.
+    // Native has a single entrance before run_turn chooses any branch. The actual
+    // paused writer/reader test for this phase is a_start_the_runtime_sets_itself_up_for_says_so_and_is_timed_as_starting_it.
+    let source = include_str!("../native.rs");
+    let after_reading = source.split_once("drop(reading_folder);").expect("the folder observation ends before the runtime").1;
+    let marked = after_reading.find("clock.mark(crate::start_timing::Phase::StartingRuntime);").expect("records the StartingRuntime phase");
+    let launched = after_reading.find("run_turn(").expect("the real common runtime dispatch");
+    assert!(marked < launched, "StartingRuntime is said before the process starts");
+}

@@ -1736,3 +1736,38 @@ fn a_completed_question_posts_one_exact_answer_back_to_its_asker() {
     assert_eq!(text, &format!("{RETURNED_ANSWER} The baseline points to layout."));
     assert_eq!(st.starts[1].peer.teammate_id, "tm_wren");
 }
+
+// case: the second thread is told too, when the start is %s
+// Electron: apps/desktop/src/main/a-held-reply-that-cannot-start-tells-every-thread.test.ts:58–66.
+#[test]
+fn both_threads_hear_that_the_held_reply_could_not_start_on_refusal_or_error() {
+    for result in [Ok(StartResult::Refused { message: "quota empty".into() }), Err("spawn failed".into())] {
+        let relay = Relay::new(MockHost::new());
+        {
+            let mut st = relay.host().st.lock().unwrap();
+            st.next_start_results.extend([
+                Ok(StartResult::Busy { pool: false }),
+                Ok(StartResult::Busy { pool: false }),
+                result,
+            ]);
+        }
+        let mut pip = sharing_wren("m_b", None);
+        pip.peer = peer("tm_pip", "Pip", "Reviewer", None);
+        relay.on_shared(&sharing_wren("m_a", None), &[
+            msg("wm_1", ("tm_wren", "Wren", "m_a"), ("tm_juno", "Juno"), "What is the build command?", false, false, true),
+        ]);
+        relay.on_shared(&pip, &[
+            msg("wm_2", ("tm_pip", "Pip", "m_b"), ("tm_juno", "Juno"), "Which sources?", false, false, true),
+        ]);
+        relay.on_run_ended(&EndedMission {
+            mission_id: "m_juno_running".into(),
+            peer: Some(peer("tm_juno", "Juno", "Frontend", None)),
+            relay: None,
+        });
+        let st = relay.host().st.lock().unwrap();
+        for mission in ["m_a", "m_b"] {
+            assert!(st.updates.iter().any(|update| matches!(update, RelayUpdate::Notice { mission_id, message, .. }
+                if mission_id == mission && message.contains("could not reply"))), "{mission} must hear that the held reply could not start");
+        }
+    }
+}

@@ -494,6 +494,22 @@ mod electron_disk_observation {
         assert_eq!(status_of(snap.entries.get(&beyond).map(String::as_str)), Some("??"));
     }
 
+    // case: draws no patch for a file it saw only by size, rather than calling it new
+    // Electron: apps/desktop/src/main/disk-observation.test.ts:299–305.
+    #[test]
+    fn a_file_seen_by_size_earlier_is_not_a_fresh_add_when_its_text_is_readable() {
+        let before = WorkspaceSnapshot {
+            entries: BTreeMap::from([("big.log".into(), "??\x02100:1".into())]),
+            ..Default::default()
+        };
+        let after = WorkspaceSnapshot {
+            entries: BTreeMap::from([("big.log".into(), "??\x01now small".into())]),
+            ..Default::default()
+        };
+        let patches = observed_patches(Path::new("C:/w"), &after, &["big.log".into()], &FakeHost::default(), Some(&before));
+        assert!(patches.is_empty(), "a file only seen by size must not be shown as new: {patches:?}");
+    }
+
     // ---- main/a-plain-folder-is-watched-too.test.ts ----
 
     #[test]
