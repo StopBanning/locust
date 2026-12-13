@@ -56,7 +56,10 @@ until it is listed here.
 **Pictures on a GitHub issue.** When you choose an issue, Locust reads its text through your own `gh` and fetches at most four pictures, each from `github.com/user-attachments` or `githubusercontent.com`. A redirect is followed only while the next address stays on those hosts. The fetch sends no token. `gh` keeps the sign-in it already has, and Locust never prints it.
 
 **Its own updates.** A plain request to Locust's own downloads for the files of
-the newest release: `latest.yml`, then the parts of the installer that changed.
+the newest release: `latest.yml`, then the parts of the installer that changed,
+then the signature beside it (`<installer>.sig`, under a hundred bytes), which
+must show the installer is Locust's own before it is offered or run. A Linux
+AppImage reads `latest-linux.yml`, the AppImage and its signature the same way.
 No account, nothing that identifies you beyond what any download shows (your IP
 address, to Cloudflare). A check is never made while a teammate is working; it
 is tried again 15 minutes later. A version already downloaded and waiting does

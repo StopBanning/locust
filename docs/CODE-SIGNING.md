@@ -29,25 +29,38 @@ Apple has not checked the app. Close that message, open **System Settings ›
 Privacy & Security** (on macOS 12, **System Preferences › Security &
 Privacy**), and press **Open Anyway** beside Locust.
 
-## Mac updates carry Locust's own signature
+## Updates carry Locust's own signature
 
-Since 13 Dec 2026, a Mac copy of Locust installs an update only when it is
+Since 13 Dec 2026, a copy of Locust installs an update only when it is
 signed with Locust's own key. That key is an Ed25519 key kept on the one Mac
 that publishes Locust. It never leaves that Mac and is not in this
 repository.
 
-When a release's Mac disk images are published, each one is signed
-(`_tools/update-signature.mjs`). The signature covers a short text that names
-the version, the image's file name and its SHA-256. It goes in the Mac release
-list beside the image's size and SHA-256. The app holds the public half
-(`apps/desktop/src/main/update-signature.ts`) and checks the signature before
-it downloads anything. It then checks the download against the SHA-256 the
-signature names. So whoever changes the download site alone cannot put
-anything on a Mac.
+When a release is published, each file a copy updates itself from is signed
+(`_tools/update-signature.mjs`): the two Mac disk images, the Windows
+installer and the Linux AppImage. The signature covers a short text that
+names the version, the file's name and its SHA-256. The app holds the public
+half (`apps/desktop/src/main/update-signature.ts`).
 
-This is not an Apple signature. The first-open warning above still applies to
-a disk image you download yourself. The Windows and Linux updaters do not
-carry this signature yet: they check the hashes their own feed files state.
+- On a Mac, the signature goes in the Mac release list beside the image's
+  size and SHA-256. The app checks the signature before it downloads
+  anything, then checks the download against the SHA-256 the signature
+  names.
+- On Windows and Linux, the signature goes up as `<file>.sig` beside the
+  installer or the AppImage, before the feed file names that file. Once the
+  download is done, the app checks it against that signature, and offers
+  Restart and install only if it holds. It checks the bytes again just before
+  the installer runs (`apps/desktop/src/main/own-key-updaters.ts`). A
+  download with no signature, or a wrong one, is deleted, and Settings says:
+  "The update is not signed with Locust's own key, so it was not installed."
+
+So whoever changes the download site alone cannot put anything on a copy of
+Locust.
+
+This is not an Apple or Windows signature. The first-open warnings above
+still apply to a file you download yourself. The `.deb` and `.rpm` packages
+are not signed this way: a copy installed from one never installs an update
+itself, and points you at the new package instead.
 
 The public half (Ed25519, DER SubjectPublicKeyInfo, base64):
 

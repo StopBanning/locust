@@ -43,6 +43,7 @@ const LISTED: Readonly<Record<string, { readonly places: number; readonly said: 
   // the sixth (0.838) is Open in your browser's code and GitHub's sign-in.
   'index.ts': { places: 9, said: ['**Open in your browser**', 'opens GitHub\'s sign-in in your browser, through Locust\'s relay', 'Its own updates (Windows)', 'Its own updates (Mac)', 'The pet gallery', 'A link inside a previewed page asks you first', 'open a public GitHub issue', 'open your mail app', 'Locust opens that page in your browser'] },
   'mac-self-update.ts': { places: 2, said: ['Its own updates (Mac)', 'then the disk image you choose'] },
+  'own-key-updaters.ts': { places: 2, said: ['Its own updates (Windows)', 'then the signature beside it (`<installer>.sig`'] },
   'runtime-updates.ts': { places: 1, said: ['Keeping Codex CLI and Copilot CLI current'] },
   'pet-library.ts': { places: 1, said: ['The pet gallery'] },
   'voice-host.ts': { places: 1, said: ["Voice typing's one-time files", 'No account, API key, recording, transcript,'] },

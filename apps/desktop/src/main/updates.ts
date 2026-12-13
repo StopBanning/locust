@@ -1,4 +1,5 @@
 import type { AppUpdateResponse, AppUpdateState } from '../shared/ipc.js'
+import { NOT_LOCUSTS_OWN, NotLocustsOwn } from './update-signature.js'
 
 /**
  * Updates.
@@ -274,7 +275,14 @@ export function createUpdateService(options: UpdateServiceOptions): UpdateServic
         ...(downloadedVersion === undefined ? {} : { availableVersion: downloadedVersion })
       })
     })
-    options.updater.on('error', () => {
+    options.updater.on('error', (payload) => {
+      // Refused for its signature (own-key-updaters.ts, 13 Dec 2026): the download is deleted, so nothing waits
+      // to be installed any more, and the window says why in its own fixed words.
+      if (payload instanceof NotLocustsOwn) {
+        downloadedVersion = undefined
+        publish({ phase: 'failed', currentVersion: options.currentVersion, message: NOT_LOCUSTS_OWN })
+        return
+      }
       // An update already on disk stays installable: a check that failed
       // after the download hid Install and restart with the installer still
       // there (a B4 lead).

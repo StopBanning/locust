@@ -12,25 +12,32 @@
 //      keeps it, and hard-linked beside itself so replacing the file unlinks
 //      the old inode.
 //   2. A local HTTP server offers `latest-linux.yml` naming the AppImage under
-//      test as version 9.9.9 (with its real sha512 and size), and the AppImage
-//      is started with LOCUST_LINUX_UPDATE_TEST_FEED and _VERSION.
-//   3. The ordinary update service must download the update and say 9.9.9 is
-//      ready; Restart and install is pressed through the same bridge the
-//      banner uses.
-//   4. Locust must quit, the AppImage file on disk must be replaced (new
+//      test as version 9.9.9 (with its real sha512 and size), and its signature
+//      beside it as `.sig` (13 Dec 2026: a copy installs only what Locust
+//      signed, own-key-updaters.ts). Signed as the release step signs, with a
+//      key made for this run: Locust's own is on one Mac only. The AppImage is
+//      started with LOCUST_LINUX_UPDATE_TEST_FEED, _VERSION and _KEY, the
+//      run's public key, which a copy takes only with a feed on this machine.
+//   3. First the signature beside it is made with another key: the update
+//      must be refused in Locust's own words, and never offered.
+//   4. With the run's own signature, the ordinary update service must
+//      download the update and say 9.9.9 is ready; Restart and install is
+//      pressed through the same bridge the banner uses.
+//   5. Locust must quit, the AppImage file on disk must be replaced (new
 //      inode, old hard-link unlinked), and Locust must be running again from
 //      the replaced AppImage reporting version 9.9.9.
 //
 // Exit 0 only if every check passes. Self-contained, like mac-update-smoke.mjs.
 
 import { spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync } from 'node:crypto'
 import { chmodSync, copyFileSync, createReadStream, existsSync, linkSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
+import { publicHalf, signatureFile } from '../_tools/update-signature.mjs'
 import { portFor, waitForPortFree } from './ports.mjs'
 
 const built = process.argv[2] === undefined ? undefined : resolve(process.argv[2])
@@ -65,11 +72,19 @@ const firstIno = statSync(APP).ino
 const size = statSync(built).size
 check('the built AppImage is placed on disk, linked as the old copy', existsSync(APP) && statSync(OLD).nlink === 2)
 
-// 2. Local generic feed offering the AppImage under test as 9.9.9, with its real sha512 and size.
-const sha512 = await new Promise((done, fail) => {
-  const hash = createHash('sha512')
-  createReadStream(built).on('data', (chunk) => hash.update(chunk)).on('end', () => done(hash.digest('base64'))).on('error', fail)
+// 2. Local generic feed offering the AppImage under test as 9.9.9, with its real sha512 and size, and its signature.
+const [sha512, sha256] = await new Promise((done, fail) => {
+  const long = createHash('sha512')
+  const short = createHash('sha256')
+  createReadStream(built)
+    .on('data', (chunk) => { long.update(chunk); short.update(chunk) })
+    .on('end', () => done([long.digest('base64'), short.digest('hex')]))
+    .on('error', fail)
 })
+const newKey = () => generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8' }).toString()
+const runKey = newKey()
+// Step 3 serves a signature made with another key; step 4 the run's own.
+let signature = signatureFile(newKey(), '9.9.9', FEED_FILE, sha256)
 const yml = [
   'version: 9.9.9',
   'files:',
@@ -84,8 +99,15 @@ const yml = [
 
 let feedHits = 0
 let downloadHits = 0
+let signatureHits = 0
 const server = createServer((req, res) => {
   const url = req.url ?? '/'
+  if (url.startsWith(`/${FEED_FILE}.sig`)) {
+    signatureHits += 1
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': String(Buffer.byteLength(signature)) })
+    res.end(signature)
+    return
+  }
   if (url.startsWith('/latest-linux.yml') || url.startsWith('/beta-linux.yml')) {
     feedHits += 1
     res.writeHead(200, { 'Content-Type': 'text/yaml; charset=utf-8', 'Content-Length': String(Buffer.byteLength(yml)) })
@@ -157,7 +179,8 @@ const child = spawn(APP, [`--remote-debugging-port=${String(PORT)}`, `--user-dat
     XDG_CACHE_HOME: xdgCache,
     LOCUST_FREE_ONLY: '1',
     LOCUST_LINUX_UPDATE_TEST_FEED: feedUrl,
-    LOCUST_LINUX_UPDATE_TEST_VERSION: '9.9.9'
+    LOCUST_LINUX_UPDATE_TEST_VERSION: '9.9.9',
+    LOCUST_LINUX_UPDATE_TEST_KEY: publicHalf(runKey)
   },
   stdio: ['ignore', 'pipe', 'pipe']
 })
@@ -216,7 +239,28 @@ try {
   })()`)
   check('the window is up, with the bridge', up === 'up', String(up))
 
-  // 3. The update service: checked against the local feed, downloaded, ready.
+  // 3. Signed with another key: refused in Locust's own words, and never offered (no ready before the refusal).
+  const refusal = await evaluate(`(async () => {
+    const seen = []
+    const stop = window.desktop.onUpdateState((state) => { seen.push(state) })
+    const decided = () => seen.find((state) => state.phase === 'ready' || (state.phase === 'failed' && /not signed with Locust's own key/.test(state.message ?? '')))
+    try {
+      for (let i = 0; i < 30 && decided() === undefined; i += 1) {
+        try { await window.desktop.checkForUpdate() } catch { /* asked again on the next round */ }
+        for (let j = 0; j < 10 && decided() === undefined; j += 1) await new Promise((r) => setTimeout(r, 500))
+      }
+      return JSON.stringify(decided() ?? seen.at(-1) ?? null)
+    } finally {
+      stop()
+    }
+  })()`)
+  const refused = JSON.parse(String(refusal))
+  // The refusal's own sentence, not any failure: a signature that could not be read also ends in 'failed'.
+  const refusedForItsSignature = refused?.phase === 'failed' && /not signed with Locust's own key/.test(String(refused?.message ?? ''))
+  check("an AppImage signed with another key is refused in Locust's own words, and not offered", refusedForItsSignature && downloadHits > 0 && signatureHits > 0, String(refusal))
+  signature = signatureFile(runKey, '9.9.9', FEED_FILE, sha256)
+
+  // 4. The update service, with the run's own signature: checked against the local feed, downloaded, ready.
   const ready = await evaluate(`(async () => {
     let state = null
     for (let i = 0; i < 90; i += 1) {
@@ -240,7 +284,7 @@ try {
   const pressed = await evaluate(`window.desktop.installUpdate().then((answer) => JSON.stringify(answer.ok ? { ok: true } : answer.error))`).catch((error) => JSON.stringify({ gone: String(error?.message ?? error) }))
   console.log(`  install: ${String(pressed)}`)
 
-  // 4. Gone, swapped on disk, and back as 9.9.9.
+  // 5. Gone, swapped on disk, and back as 9.9.9.
   for (let i = 0; i < 60 && child.exitCode === null; i += 1) await sleep(500)
   check('Locust quits for the install', child.exitCode !== null, `exit ${String(child.exitCode)}`)
 
