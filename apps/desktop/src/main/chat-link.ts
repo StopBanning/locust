@@ -9,7 +9,7 @@ import type { MissionApprovalAnswer, MissionApprovalRequest } from '../shared/ip
 import { joinMessageFragments } from '../shared/messageFragments.js'
 import { unwrapProtocolTags } from '../shared/protocolTags.js'
 import { scrubSecrets } from '../shared/secrets.js'
-import { exactLine } from '../shared/approval-data.js'
+import { exactWhole } from '../shared/approval-data.js'
 import { plainCommand } from '../shared/command-plain.js'
 import { privateMcpFile } from './locust-mcp-host.js'
 import type { SecretBox } from './own-models.js'
@@ -25,6 +25,8 @@ import { replaceFile } from './replace-file.js'
 const MAX_ANSWER = 15_000
 const MAX_ANSWERS_KEPT = 200
 const MAX_CARDS_KEPT = 50
+/** Room kept on a card for the line its answer adds later (settle): 'Answered: ' and an option of up to 60. */
+const SETTLED_ROOM = 120
 const MAX_TURNS_KEPT = 20
 /** A turn answered here, whose carry-on or check-fix still counts as from here, for this long. */
 const SUCCESSOR_MS = 30 * 60_000
@@ -233,6 +235,10 @@ export interface ChatApp {
   readonly italic: (text: string) => string
   /** An answer as the messages that carry it: who answered, then the answer, each under the app's limit. */
   readonly answerParts: (name: string, markdown: string) => string[]
+  /** What Allow once allows, whole, in the app's own block, within `room` characters (shared/chat-apps.ts wholeWithin). */
+  readonly whole: (text: string, room: number) => string
+  /** The most one card's message holds in this app. */
+  readonly cardMax: number
   /** A command written the app's own way ('/ada hello'); undefined when the words are not one. */
   readonly parse: (text: string, bot: ChatBot) => { readonly command: string; readonly rest: string } | undefined
   /** The pairing code a message carries, when it carries one. */
@@ -586,13 +592,17 @@ export function createChatLink(app: ChatApp, options: ChatLinkOptions): ChatLink
       /*
        * WHAT IS ALLOWED IS SAID (0.837). A Claude Code card's summary is the kind of action -- "Change 1 file", "Run a
        * command" -- and its exact file or command is the detail, so Allow once here was pressed on words that said
-       * neither (drive-what-needs-you-reaches-your-chat, 2026-10-26). The detail's first line goes with it, cut short,
-       * anything shaped like a key taken out; the whole of it stays in Locust. A command Locust can read says what it
-       * is for, too (0.840, shared/command-plain.ts).
+       * neither (drive-what-needs-you-reaches-your-chat, 2026-10-26). The detail goes with it, anything shaped like a
+       * key taken out: the whole of it since 13 Dec 2026, not its first line (Colin: show it all), folded where the
+       * app folds, and cut only where a message cannot hold it, saying how much more Locust has. A command Locust can
+       * read says what it is for, too (0.840, shared/command-plain.ts).
        */
-      const shown = exactLine(request)
+      const whole = exactWhole(request)
       const plain = request.kind === 'command' ? plainCommand(request.detail) : undefined
-      text = `${bold(`${who} needs your approval`)}\n${escape(scrubSecrets(request.summary).text)}${shown === undefined ? '' : `\n${escape(shown)}`}${plain === undefined ? '' : `\n${escape(scrubSecrets(plain.said).text)}`}\n\n${italic('The whole of it is in Locust on your computer.')}`
+      const head = `${bold(`${who} needs your approval`)}\n${escape(scrubSecrets(request.summary).text)}`
+      const tail = plain === undefined ? '' : `\n${escape(scrubSecrets(plain.said).text)}`
+      const room = app.cardMax - SETTLED_ROOM - head.length - tail.length - 1
+      text = `${head}${whole === undefined ? '' : `\n${app.whole(whole, room)}`}${tail}`
       buttons = [[{ label: 'Allow once', data: `y:${key}`, style: 'allow' }, { label: 'Deny', data: `n:${key}`, style: 'deny' }]]
     }
     const messageId = await send(text, buttons.length === 0 ? {} : { buttons })
