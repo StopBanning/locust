@@ -156,7 +156,7 @@ fn away_tabs_to_the_row_and_focus_paints_only_the_selected_wash() {
         assert_eq!(paint(&rt), 0, "the focused row must not paint an external outline");
         assert!(!rt.frame(0.016), "focus styling does not keep asking for frames");
         press(&mut rt, Key::Enter);
-        assert_eq!(rt.state.opening_conversation.as_deref(), Some("failed"));
+        assert_eq!(rt.state.open_when_listed.as_ref().map(|(id, _)| id.as_str()), Some("failed"));
     }
 }
 
@@ -205,7 +205,7 @@ fn a_board_card_is_a_button_whose_keyboard_focus_lifts_its_edge() {
             }), "keyboard focus also draws the exact tokens.css outline outside {painted:?}");
             assert!(!rt.frame(0.016), "the focus transition has settled");
             press(&mut rt, Key::Enter);
-            assert_eq!(rt.state.opening_conversation.as_deref(), Some("board-test"));
+            assert_eq!(rt.state.open_when_listed.as_ref().map(|(id, _)| id.as_str()), Some("board-test"));
             assert!(crate::pages::is(&rt.state, crate::pages::Page::Conversation));
         }
     }
@@ -253,7 +253,7 @@ fn a_held_returns_repeat_on_an_away_row_opens_nothing_and_a_fresh_return_opens_i
     press(&mut rt, Key::Tab); // Failed row.
     rt.repeat_key(KeyEvent { key: Key::Enter, mods: Mods::default() });
     rt.frame(0.016);
-    assert_eq!(rt.state.opening_conversation, None, "a held Return's repeat opened the row");
+    assert_eq!(rt.state.open_when_listed, None, "a held Return's repeat opened the row");
     press(&mut rt, Key::Enter);
-    assert_eq!(rt.state.opening_conversation.as_deref(), Some("failed"));
+    assert_eq!(rt.state.open_when_listed.as_ref().map(|(id, _)| id.as_str()), Some("failed"));
 }
