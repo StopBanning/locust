@@ -22,7 +22,7 @@ describe('a Mac says when a newer Locust is out', () => {
       release('0.515.0', ['Locust-0.515.0-setup.exe']), // Windows first; the Mac build follows minutes later
       release('0.514.0', ['Locust-0.514.0-setup.exe', 'Locust-0.514.0-mac-arm64.dmg', 'Locust-0.514.0-mac-x64.dmg'])
     ]
-    expect(newerMacRelease(releases, '0.512.0', 'arm64')).toEqual({ version: '0.514.0', url: `${base}/Locust-0.514.0-mac-arm64.dmg` })
+    expect(newerMacRelease(releases, '0.512.0', 'arm64')).toEqual({ version: '0.514.0', url: `${base}/Locust-0.514.0-mac-arm64.dmg`, name: 'Locust-0.514.0-mac-arm64.dmg' })
     expect(newerMacRelease(releases, '0.512.0', 'x64')?.url).toBe(`${base}/Locust-0.514.0-mac-x64.dmg`)
   })
 
