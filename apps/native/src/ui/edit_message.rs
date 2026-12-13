@@ -213,15 +213,25 @@ fn refresh_versions(s: &mut State) -> bool {
     changed
 }
 
+// Thread.tsx:1520 and shell.css:987–990: a 13-point pencil, padded 6 points on each side.
+const PENCIL_GLYPH: f32 = 13.0;
+const PENCIL_PADDING: f32 = 6.0;
+pub(super) const PENCIL_BOX: f32 = PENCIL_GLYPH + 2.0 * PENCIL_PADDING;
+
 fn pencil(s: &State, ui: usize, words: &str, p: &Palette) -> Option<El> {
     let turn = editable_turn(s, ui)?;
     let l = crate::look::controls::Look::new(p.dark);
     let words = words.to_owned();
     let id = turn.clone();
     Some(
-        crate::look::controls::head_icon(&crate::look::icons::PENCIL, "Edit this message", "Edit this message and start again from here")
+        row().size(PENCIL_BOX, PENCIL_BOX).center()
+            .radius(l.t.px("radius-control"))
+            .child(crate::look::controls::glyph(&l, &crate::look::icons::PENCIL, PENCIL_GLYPH, Some(l.c("text-muted"))).group_color(l.c("text-primary")).group_opacity(0.0, 1.0))
+            .hover(l.c("hover-surface"))
+            .focus_ring(2.0, 0.0, l.c("border-strong"))
+            .role("button").focusable(true)
+            .label("Edit this message").help("Edit this message and start again from here")
             .on_press(move |s: &mut State| start(s, id.clone(), words.clone()))
-            .build(l.k)
             .key(format!("edit-message-{turn}")),
     )
 }
@@ -284,6 +294,8 @@ pub(super) fn line(s: &State, p: &Palette) -> Option<El> {
     };
     let mut strip = col()
         .key("edit-line")
+        // Composer.tsx:1892–1901: this is an announced status, not an extra action.
+        .role("status").live_region(rune::LiveRegion::Polite)
         .w_full()
         .gap(6.0)
         .padding(10.0)
