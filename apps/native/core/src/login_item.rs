@@ -269,6 +269,15 @@ mod tests {
                 approval: false,
             }
         );
+        assert_eq!(
+            win_dev.read(),
+            LoginItemState {
+                open_at_login: false,
+                available: false,
+                why: Some(LoginItemWhy::Development),
+                approval: false,
+            }
+        );
         assert!(win_dev.host().sets.is_empty());
 
         let mut linux = LoginItem::new(
