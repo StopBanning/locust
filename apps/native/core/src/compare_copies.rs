@@ -1238,3 +1238,7 @@ mod removed_page_cases {
 #[cfg(test)]
 #[path = "compare_branches_126_cases.rs"]
 mod compare_branches_126_cases;
+
+#[cfg(test)]
+#[path = "compare_copies_127_cases.rs"]
+mod compare_copies_127_cases;

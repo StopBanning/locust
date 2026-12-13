@@ -101,14 +101,7 @@ fn hop_cap(value: &Value) -> u32 {
 }
 
 fn check_command(value: &Value) -> Option<String> {
-    let command = value.as_str()?.trim();
-    if command.is_empty()
-        || command.len() > 500
-        || command.chars().any(|c| c == '\r' || c == '\n' || c == '\0')
-    {
-        return None;
-    }
-    Some(command.to_owned())
+    crate::edit_check::parsed_check_command(value.as_str()?)
 }
 
 fn parse_check_commands(value: &Value) -> BTreeMap<String, String> {
@@ -919,3 +912,7 @@ mod tests {
 #[cfg(test)]
 #[path = "workspace_settings_reply_size_tests.rs"]
 mod workspace_settings_reply_size_tests;
+
+#[cfg(test)]
+#[path = "check_command_127_cases.rs"]
+mod check_command_127_cases;

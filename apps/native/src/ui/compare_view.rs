@@ -3791,30 +3791,15 @@ fn render_benchmark_section(s: &State, origin: &Compare, p: &Palette, l: &crate:
 
 // ---- Kept tune strip (KeptInstructions.tsx) -------------------------------------------------------------------------
 
-/// App.tsx's bar over the conversation ("You tried N setups on X and kept Y."), which is not this strip's.
-#[cfg_attr(not(test), allow(dead_code))]
+/// App.tsx:10560–10569: name the kept setup rather than listing rival models.
 pub(super) fn kept_tune_banner(cmp: &Compare) -> Option<String> {
-    if !locust_core::tune::is_kept_tune(cmp) {
-        return None;
-    }
-    let kept = cmp.kept.as_ref()?.slot;
-    let slot = cmp.slots.iter().find(|s| s.slot == kept)?;
-    let setup = locust_core::compare::setup_name(slot);
-    let model = slot
-        .route
-        .label
-        .as_deref()
-        .filter(|_| false)
+    let kept = cmp.kept.as_ref()?;
+    let slot = cmp.slots.iter().find(|s| s.slot == kept.slot)?;
+    let setup = locust_core::compare::named_setup(&slot.route)?;
+    let model = slot.route.label.as_deref().and_then(|label| label.split(" · ").next())
         .unwrap_or(&slot.route.model);
-    let noun = if cmp.slots.len() == 1 {
-        "setup"
-    } else {
-        "setups"
-    };
-    Some(format!(
-        "You tried {} {noun} on {model} and kept {setup}.",
-        cmp.slots.len()
-    ))
+    let noun = if cmp.slots.iter().any(|column| column.route.skill.is_some()) { "setups" } else { "sets of instructions" };
+    Some(format!("You tried {} {noun} on {model} and kept {setup}.", cmp.slots.len()))
 }
 
 /// KeptInstructions.tsx's decisions for one kept tune (3f8b2e0b2), with nothing drawn: what Use would save and its

@@ -1551,3 +1551,6 @@ fn a_comparison_that_is_refused_keeps_the_words_in_the_box() {
     );
     assert_eq!(rt.state.draft.text, "A long ask written with care", "the words stay to be sent again");
 }
+
+#[path = "compare_127_cases.rs"]
+mod compare_127_cases;

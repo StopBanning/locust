@@ -303,9 +303,22 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             let id = compare.compare_id.clone();
             let l = crate::look::controls::Look::new(p.dark);
             column_opened = true;
-            messages = messages.child(crate::look::controls::button(
-                &l, "Open the comparison", crate::look::controls::Tone::Neutral, false,
-            ).key("open-thread-comparison").on_press(move |s: &mut State| sidebar::open_comparison(s, &id)));
+            if let Some(words) = crate::compare_view::kept_tune_banner(compare) {
+                // App.tsx:10563–10576; shell.css:15167–15187, tokens.css:545 (.lc-compared).
+                let link = "Open the comparison";
+                messages = messages.child(row().key("thread-kept-tune").w_full().center_y()
+                    .px(l.t.px("space-6")).py(l.t.px("space-4")).gap(l.t.px("space-3"))
+                    .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
+                    .child(text(words).key("thread-kept-tune-said").font(type_::BODY).color(l.c("text-muted")).grow(1.0).wrap())
+                    .child(row().key("open-thread-comparison").role("button").label(link).focusable(true)
+                        .child(text(link).font(type_::BODY).color(l.c("text-primary"))
+                            .spans(vec![rune::Span::new(0, link.len()).underline(l.c("lime-border"))]).a11y_hidden())
+                        .on_press(move |s: &mut State| sidebar::open_comparison(s, &id))));
+            } else {
+                messages = messages.child(crate::look::controls::button(
+                    &l, "Open the comparison", crate::look::controls::Tone::Neutral, false,
+                ).key("open-thread-comparison").on_press(move |s: &mut State| sidebar::open_comparison(s, &id)));
+            }
         }
     }
     if let Some(marker) = s.ledger.as_ref().and_then(|pane| other_app_origin(&pane.snapshot, p)) {
