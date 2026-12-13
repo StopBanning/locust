@@ -2,7 +2,8 @@
 // every file is really there.
 //
 //   node _tools/publish-downloads.mjs <version>                every build: installer, block map, then beta.yml
-//   node _tools/publish-downloads.mjs <version> --mac <dir>    the Mac disk images for <version>, from the CI run
+//   node _tools/publish-downloads.mjs <version> --mac <dir>    the Mac disk images for <version>, from the CI run,
+//                                                              each signed with Locust's own key (13 Dec 2026)
 //   node _tools/publish-downloads.mjs <version> --linux <dir>  the Linux packages and their feed, from the CI run
 //   node _tools/publish-downloads.mjs <version> --promote      the tester lane: latest.yml, Locust-Setup.exe, the
 //                                                              Mac release list, latest-linux.yml, and
@@ -20,10 +21,13 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFile
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 
+import { publicHalf, signUpdate, UPDATE_SIGNING_KEY_FILE } from './update-signature.mjs'
+
 const BUCKET = 'locust-downloads'
 const DOWNLOADS = 'https://dl.locust.lol/'
 const RELEASE = new URL('../apps/desktop/release/', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
 const CHANGELOG = new URL('../CHANGELOG.md', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
+const APP_SIGNATURE = new URL('../apps/desktop/src/main/update-signature.ts', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
 const version = process.argv[2]
 const flag = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] ?? '' : undefined)
 const promote = process.argv.includes('--promote')
@@ -90,20 +94,37 @@ async function upload(key, file, options) {
   say(`  ${key}  ${String(size)} bytes, served`)
 }
 const scratch = () => mkdtempSync(join(tmpdir(), 'locust-publish-downloads-'))
+// The key every Mac image is signed with (update-signature.mjs), and only the one the app trusts: an image signed
+// with any other would be refused by every Mac copy, so nothing goes up. Never printed.
+function updateSigningKey() {
+  if (!existsSync(UPDATE_SIGNING_KEY_FILE)) fail(`the update-signing key is not at ${UPDATE_SIGNING_KEY_FILE}. Mac images are published from the Mac that keeps it: a Mac copy installs no update without its signature (apps/desktop/src/main/update-signature.ts).`)
+  const pem = readFileSync(UPDATE_SIGNING_KEY_FILE, 'utf8')
+  const trusted = /UPDATE_SIGNING_KEY = '([A-Za-z0-9+/=]+)'/.exec(readFileSync(APP_SIGNATURE, 'utf8'))?.[1]
+  if (trusted === undefined) fail(`${APP_SIGNATURE} names no UPDATE_SIGNING_KEY`)
+  if (publicHalf(pem) !== trusted) fail(`the key at ${UPDATE_SIGNING_KEY_FILE} is not the one Locust's copies trust (UPDATE_SIGNING_KEY in ${APP_SIGNATURE}): every Mac copy would refuse an image signed with it.`)
+  return pem
+}
 async function fetchText(key) {
   const answer = await fetch(`${DOWNLOADS}${key}?check=${String(Date.now())}`).catch(() => undefined)
   return answer?.ok === true ? answer.text() : undefined
 }
 
 if (macDir !== undefined) {
-  // The two disk images, then a small file naming them with their sizes and hashes, which --promote reads.
+  // The two disk images, each signed with Locust's own key before anything goes up (13 Dec 2026: a Mac copy installs
+  // no image without its signature), then a small file naming them with their sizes, hashes and signatures, which
+  // --promote reads into the Mac release list.
   const images = readdirSync(macDir).filter((name) => name === `Locust-${version}-mac-arm64.dmg` || name === `Locust-${version}-mac-x64.dmg`)
   if (images.length !== 2) fail(`${macDir} must hold Locust-${version}-mac-arm64.dmg and -mac-x64.dmg; it holds ${images.join(', ') || 'neither'}`)
-  const assets = []
-  for (const name of images.sort()) {
+  const key = updateSigningKey()
+  const signed = images.sort().map((name) => {
     const file = join(macDir, name)
+    const sha256 = createHash('sha256').update(readFileSync(file)).digest('hex')
+    return { name, file, sha256, signature: signUpdate(key, version, name, sha256) }
+  })
+  const assets = []
+  for (const { name, file, sha256, signature } of signed) {
     await upload(name, file)
-    assets.push({ name, browser_download_url: `${DOWNLOADS}${name}`, size: statSync(file).size, digest: `sha256:${createHash('sha256').update(readFileSync(file)).digest('hex')}` })
+    assets.push({ name, browser_download_url: `${DOWNLOADS}${name}`, size: statSync(file).size, digest: `sha256:${sha256}`, locust_signature: signature })
   }
   const sidecar = join(scratch(), `Locust-${version}-mac.json`)
   writeFileSync(sidecar, `${JSON.stringify({ tag_name: version, draft: false, prerelease: false, assets }, null, 2)}\n`)
