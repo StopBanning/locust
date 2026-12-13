@@ -69,6 +69,11 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
 
+- `El::secondary_text_span` opts only selected glyph ranges into secondary press, without creating a link,
+  a keyboard stop, primary click paint, or changing drag selection. Rune Kit's
+  `Markdown::on_inline_code_secondary` opts individual inline code spans into it. Held through
+  `tests/rune_inline_code_secondary.rs` and the mounted reply file menu.
+
 - `El::menu_popup` opts a control into AccessKit’s menu-popup property, independently of its expanded state. The Room task action test exercises the property through the mounted button.
 - Rune-kit keeps the most recently shown closed diagram artwork (64 entries; source, colours, hover and font generation are part of the key). Live diagrams continue through Rune's streaming layout. Verified through the mounted reply in `src/diagram_drawn_tests.rs`.
 - The runtime keeps a separate ambient epoch per window. Blur and loss of drawable visibility hold both the scrubbable and wall-clock loop samples, not merely their wake deadlines; returning rebases the clocks instead of jumping ahead. Data commits and input timers still run. Verified through the real root in `src/face_window_presence_tests.rs`.

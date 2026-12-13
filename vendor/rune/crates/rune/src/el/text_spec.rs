@@ -35,6 +35,7 @@ pub struct TextSpec {
     /// Plain live run. Layout is measured from the authored placeholder before latching it.
     pub live: Option<crate::LiveText>,
     pub(crate) links: Vec<Link>,
+    pub(crate) secondary_spans: Vec<Link>,
     pub(crate) on_link: Option<LinkFn>,
     pub(crate) on_link_secondary: Option<LinkSecondaryFn>,
     /// Measured as its slice at this byte of the run (see [`El::advance_in`](crate::El::advance_in)).
@@ -201,6 +202,7 @@ impl TextSpec {
         self.case = None;
         self.spans.clear();
         self.links.clear();
+        self.secondary_spans.clear();
         self.rings.clear();
         self.strikes.clear();
         self.blocks.clear();

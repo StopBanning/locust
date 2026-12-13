@@ -3,6 +3,13 @@ use super::*;
 use rune::PointerPress;
 
 pub(super) type LinkWire = Rc<dyn Fn(El) -> El>;
+type SecondaryCode = Rc<dyn Fn(&str) -> Option<String>>;
+
+pub(super) struct SecondaryWire {
+    install: LinkWire,
+    code: Option<SecondaryCode>,
+}
+
 pub(super) type LinkLook = Rc<dyn Fn(&str) -> Option<(Span, LinkPaint)>>;
 pub(super) type LinkRing = Rc<dyn Fn(&str) -> Option<(Color, f32)>>;
 pub(super) type LinkHelp = Rc<dyn Fn(&str) -> Option<String>>;
@@ -32,12 +39,25 @@ impl Markdown {
     /// elsewhere in the text. Links show a hand and are Tab stops with this alone, too.
     pub fn on_link_secondary<S: 'static>(mut self, f: impl Fn(&mut S, &str, PointerPress, &mut Tx) + 'static) -> Self {
         let f = Rc::new(f);
-        self.on_link_secondary = Some(Rc::new(move |e: El| {
+        self.on_link_secondary = Some(SecondaryWire { install: Rc::new(move |e: El| {
             let f = f.clone();
             e.on_link_secondary(move |s: &mut S, url, p, tx| f(s, url, p, tx))
-        }));
+        }), code: None });
         self
     }
+
+    /// Let selected inline code take a secondary press, without turning it into a link.
+    /// The mapper receives the code's plain text and returns its action id or `None`.
+    /// Only the shaped glyphs take the press. Prose, code blocks, text selection, and
+    /// linked text are otherwise unchanged. Like [`Self::on_link_secondary`], the handler
+    /// receives existing links' ids too; applications can distinguish their own ids.
+    pub fn on_inline_code_secondary<S: 'static>(self, code: impl Fn(&str) -> Option<String> + 'static,
+        f: impl Fn(&mut S, &str, PointerPress, &mut Tx) + 'static) -> Self {
+        let mut this = self.on_link_secondary(f);
+        this.on_link_secondary.as_mut().unwrap().code = Some(Rc::new(code));
+        this
+    }
+
     /// A look for some links by destination. `f` returns `None` for the default look
     /// ([`MarkdownStyle::link`] with its underline, and an accent underline on hover), or
     /// `Some((resting, hover))`: the [`Span`] drawn over the link's text (colour, weight,
@@ -86,7 +106,18 @@ impl Renderer {
                 }
             }
         }
-        if inl.links.is_empty() || (self.on_link.is_none() && self.on_link_secondary.is_none()) { return e; }
+        let mut has_secondary_code = false;
+        if let Some(code) = self.on_link_secondary.as_ref().and_then(|wire| wire.code.as_ref()) {
+            for &(a, b, ref style) in &inl.spans {
+                if matches!(style, Style::Code)
+                    && let Some(id) = inl.text.get(a..b).and_then(|words| code(words))
+                {
+                    e = e.secondary_text_span(a..b, id);
+                    has_secondary_code = true;
+                }
+            }
+        }
+        if !has_secondary_code && (inl.links.is_empty() || (self.on_link.is_none() && self.on_link_secondary.is_none())) { return e; }
         let default = match self.s.link_hover {
             Some(c) => LinkPaint::new().color(c).underline(c),
             None => LinkPaint::new().underline(self.s.accent),
@@ -95,6 +126,6 @@ impl Renderer {
         let help = |url: &str| self.link_help.as_ref().and_then(|f| f(url)).unwrap_or_default();
         let e = inl.links.iter().fold(e, |e, (a, b, url)| e.link(Link::new(*a..*b, url.clone()).hover(hover(url)).help(help(url))));
         let e = match &self.on_link { Some(f) => f(e), None => e };
-        match &self.on_link_secondary { Some(f) => f(e), None => e }
+        match &self.on_link_secondary { Some(wire) => (wire.install)(e), None => e }
     }
 }

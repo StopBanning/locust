@@ -9,7 +9,7 @@ pub(super) struct Renderer {
     pub(super) reveal: f32,
     pub(super) streaming: bool,
     pub(super) on_link: Option<LinkWire>,
-    pub(super) on_link_secondary: Option<LinkWire>,
+    pub(super) on_link_secondary: Option<SecondaryWire>,
     pub(super) link_look: Option<LinkLook>,
     pub(super) link_help: Option<LinkHelp>,
     pub(super) on_task: Option<TaskWire>,
