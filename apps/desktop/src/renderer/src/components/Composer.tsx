@@ -33,6 +33,7 @@ import { isTypingTarget, menuRowFromDigit } from '../menuDigit.js'
 import type { MissionRuntimeId } from '@teammate/runtime-adapters'
 import { handoffPreviewParts, joinerBefore } from '../handoffPreview.js'
 import type { HandoffPreviewParts } from '../handoffPreview.js'
+import { createBoxDrafts, withWordsBack } from '../boxDrafts.js'
 import { AttachedImage } from './AttachedImage.js'
 import { PagePointChips } from './PagePointChips.js'
 import { ReferenceChips } from './ReferenceChips.js'
@@ -637,22 +638,20 @@ export function Composer({
   const cloudManaged = policyFeatureRefusal(policy, 'cloud') !== undefined
   const terminalOff = policyTerminalRefusal(policy) !== undefined
   const [value, setValue] = useState('')
-  const drafts = useRef(new Map<string, string>())
+  // What the box holds for each conversation (boxDrafts.ts): unsent words, and a send that did not start.
+  const [drafts] = useState(() => createBoxDrafts(draftKey))
   const valueNow = useRef(value)
   valueNow.current = value
-  const draftFor = useRef(draftKey)
   useEffect(() => {
-    const before = draftFor.current
-    if (before === draftKey) return
-    if (before !== undefined) {
-      if (valueNow.current.trim().length > 0) drafts.current.set(before, valueNow.current)
-      else drafts.current.delete(before)
+    const arrival = drafts.move(draftKey, valueNow.current)
+    if (arrival === undefined) return
+    setValue(arrival.words)
+    // A send from here that did not start while the box was elsewhere (W4): its files and why, back with its words.
+    if (arrival.back !== undefined) {
+      setAttached(arrival.back.files)
+      if (arrival.back.why !== undefined) setNote(arrival.back.why)
     }
-    draftFor.current = draftKey
-    // A new conversation's first run takes its id as it starts: still the same conversation.
-    if (before !== undefined && before.startsWith('pending')) return
-    setValue(draftKey === undefined ? '' : drafts.current.get(draftKey) ?? '')
-  }, [draftKey])
+  }, [draftKey, drafts])
   // What a reply on another runtime would carry, worked out by the host as it is typed (0.517).
   const [carried, setCarried] = useState<HandoffPreviewParts>()
   // What the person chose to leave out of that brief (0.527), for this conversation and runtime only.
@@ -1317,13 +1316,22 @@ export function Composer({
     setValue('')
     const sending = attached
     setAttached([])
+    // The conversation these words were typed in, whatever is on screen when the host answers (W4).
+    const sentFrom = drafts.send()
     const handoffOptions = continuation === undefined || leaveOut.length === 0 ? undefined : { leaveOut }
     void onStart(withAttachments(prompt, files), referenceIds.length === 0 ? handoffOptions : { ...handoffOptions, referenceIds }).then((started) => {
       if (started !== true) {
-        setValue(typed)
-        setAttached(sending)
-        // M27: and say why, when the host said.
-        if (typeof started === 'string') setNote(started)
+        const why = typeof started === 'string' ? started : undefined
+        if (drafts.handBack(sentFrom, { words: typed, files: sending, ...(why === undefined ? {} : { why }) }) === 'box') {
+          // Never over what was typed while it started.
+          setValue(withWordsBack(typed, valueNow.current))
+          setAttached(sending)
+          // M27: and say why, when the host said.
+          if (why !== undefined) setNote(why)
+        } else {
+          // Another conversation is on screen now: the words, files and why wait in their own, and this one is told.
+          setNote('Your last message was not sent. It is back in the box of the conversation you wrote it in.')
+        }
         return
       }
       // Gone with the message; kept, for another try, when it did not go.
