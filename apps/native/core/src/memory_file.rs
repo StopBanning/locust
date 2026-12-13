@@ -142,7 +142,8 @@ pub fn memory_file_text(rows: &[Value], now: chrono::DateTime<chrono::Utc>) -> S
             other => other,
         };
         let when = last_written(memory)
-            .filter(|at| at.len() >= 10)
+            // A stamp is read as written: one that is not a plain date at its start is left off rather than cut mid-letter.
+            .filter(|at| at.len() >= 10 && at.is_char_boundary(10))
             .map(|at| match crate::people::memory_age(at, now) {
                 Some(age) => format!(" -- {} ({age})", &at[..10]),
                 None => format!(" -- {}", &at[..10]),
