@@ -159,6 +159,7 @@ export function createBoxDrafts(first: string | undefined): BoxDrafts {
       // In place of what was there, files and all, as the box on screen would take it.
       if (words.trim().length > 0) drafts.set(conversation, words)
       else drafts.delete(conversation)
+      attachedIn.delete(conversation)
       const why = waiting.get(conversation)?.why
       waiting.set(conversation, { files, ...(why === undefined ? {} : { why }) })
       return 'kept'

@@ -54,6 +54,16 @@ describe('files attached in the box', () => {
   })
 })
 
+describe('an issue or command filled into another conversation', () => {
+  it('takes the place of the files that were attached there, as of its words', () => {
+    const drafts = createBoxDrafts('c_a')
+    // Attached in A; the issue is chosen in A, then the person opens B before it has been read.
+    drafts.move('c_b', 'old words', ['old.md'])
+    expect(drafts.fill('c_a', 'Fix the login page', ['shot.png'])).toBe('kept')
+    expect(drafts.move('c_a', '', [])).toEqual({ words: 'Fix the login page', back: { files: ['shot.png'] } })
+  })
+})
+
 describe('the box', () => {
   it('tells the drafts what is attached as it moves, and shows what the conversation it arrives at had', () => {
     expect(composer).toContain('const arrival = drafts.move(draftKey, valueNow.current, attachedNow.current)')
