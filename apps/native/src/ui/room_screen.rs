@@ -2998,6 +2998,94 @@ mod tests {
         assert!(!code.contains(".lines()"));
     }
 
+    // RoomScreen.tsx:269–270 passes every answer to the shared Markdown reader.
+    // shell.css:4696–4716 styles its paragraphs with --lc-text-secondary and
+    // --lc-space-3, not a clamp, max-height, a fold, or a newline-count cutoff.
+    fn whole_room_answer(answer: &str) -> Runtime<State> {
+        let room = PublicRoom {
+            room_id: "room_whole".into(),
+            name: "Whole answers".into(),
+            teammate_ids: vec!["tm_pip".into()],
+            created_at: "2026-09-27T09:00:00.000Z".into(),
+            posts: vec![RoomPost {
+                post_id: "whole".into(),
+                text: "Explain your approach.".into(),
+                at: "2026-09-27T11:58:00.000Z".into(),
+                missions: BTreeMap::from([("tm_pip".into(), "m_whole".into())]),
+                queued: Vec::new(),
+                refused: BTreeMap::new(),
+                to: Vec::new(),
+            }],
+            tasks: Vec::new(),
+        };
+        let mut rt = render_room_texts(
+            room,
+            vec![tm("tm_pip", "Pip")],
+            HashMap::from([("m_whole".into(), tr(answer, "completed"))]),
+            false,
+        );
+        rt.set_viewport((900.0, 1800.0), 1.0);
+        rt.frame(0.016);
+        rt
+    }
+
+    fn shown_room_answer(rt: &Runtime<State>) -> (rune::ElementInfo, Vec<rune::ElementInfo>) {
+        let card = job107_item(rt, "room-answer-whole-tm_pip");
+        let elements = rt.elements().into_iter()
+            .filter(|el| !el.exiting && el.path.starts_with(&card.path) && el.path != card.path)
+            .collect();
+        (card, elements)
+    }
+
+    // case: has no clamp on it
+    // Electron: apps/desktop/src/main/room-answer-is-whole.test.ts:38–41.
+    #[test]
+    fn a_prose_answer_takes_its_natural_height_without_a_clamp() {
+        let first = "Opening sentence. ".to_owned() + &"The details of this technically demanding comparison belong to the reader. ".repeat(18);
+        let last = "Final sentence is part of the answer.";
+        let rt = whole_room_answer(&format!("{first}\n\n{last}"));
+        let (card, elements) = shown_room_answer(&rt);
+        let bottom = card.rect[1] + card.rect[3];
+        let opening = elements.iter().find(|el| el.text.as_deref().is_some_and(|t| t.starts_with("Opening sentence."))).unwrap();
+        let closing = elements.iter().find(|el| el.text.as_deref() == Some(last)).unwrap();
+        assert!(opening.rect[3] > closing.rect[3] * 4.0, "the fixture is genuinely long and wraps");
+        assert!(
+            opening.visible[3] == opening.rect[3] && closing.visible[3] == closing.rect[3]
+                && closing.rect[1] + closing.rect[3] <= bottom,
+            "the whole answer, including the last paragraph, fits inside its unclamped card"
+        );
+    }
+
+    // case: offers nothing to open, because nothing is hidden
+    // Electron: apps/desktop/src/main/room-answer-is-whole.test.ts:43–49.
+    #[test]
+    fn a_complete_room_answer_has_no_fold_control() {
+        let last = "Here is the complete final paragraph.";
+        let answer = format!("{}\n\n{last}", (0..18).map(|i| format!("A full paragraph of the argument, point {i}."))
+            .collect::<Vec<_>>().join("\n\n"));
+        let rt = whole_room_answer(&answer);
+        let (_card, elements) = shown_room_answer(&rt);
+        assert!(elements.iter().any(|el| el.text.as_deref() == Some(last) && el.visible[3] > 0.0));
+        let controls: Vec<&str> = elements.iter()
+            .filter(|el| el.focusable && el.role == "button")
+            .filter_map(|el| el.label.as_deref())
+            .collect();
+        assert_eq!(controls, ["Reply to Pip", "Build on", "Open"], "a whole answer offers no expand or collapse action");
+    }
+
+    // case: never counts newlines to decide what to show
+    // Electron: apps/desktop/src/main/room-answer-is-whole.test.ts:51–58.
+    #[test]
+    fn every_markdown_paragraph_is_present_no_matter_its_newline_count() {
+        let paragraphs = (0..20).map(|i| format!("Complete paragraph number {i}.")).collect::<Vec<_>>();
+        let rt = whole_room_answer(&paragraphs.join("\n\n"));
+        let (_, elements) = shown_room_answer(&rt);
+        let shown = elements.iter().filter_map(|el| el.text.as_deref())
+            .filter(|t| t.starts_with("Complete paragraph number ")).collect::<Vec<_>>();
+        let expected = paragraphs.iter().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(shown, expected, "every Markdown paragraph appears in order without a line-count cutoff");
+    }
+
     // --- room-answers-side-by-side.test.ts (4) ---
     #[test]
     fn answers_side_by_side_lay_out_in_a_horizontal_scrolling_row_with_wide_columns() {
@@ -3307,6 +3395,67 @@ mod tests {
             tasks: Vec::new(),
         };
         assert_eq!(room_card_meta(&four_room, &roster, now), "Atlas · Quill +2 · nothing posted yet · 1h");
+    }
+
+    fn assert_room_card_text(ids: &[&str], created_at: &str, posted_at: &[&str], expected: &str) {
+        let mut s = State::default();
+        s.teammates = vec![tm("a", "Atlas"), tm("q", "Quill"), tm("w", "Wren"), tm("m", "Marlow")];
+        let posts = posted_at.iter().enumerate().map(|(i, at)| RoomPost {
+            post_id: format!("p{i}"),
+            text: "Hello".into(),
+            at: (*at).into(),
+            missions: BTreeMap::new(),
+            queued: Vec::new(),
+            refused: BTreeMap::new(),
+            to: Vec::new(),
+        }).collect();
+        s.rooms.rooms = vec![PublicRoom {
+            room_id: "names".into(),
+            name: "Known teammates".into(),
+            teammate_ids: ids.iter().map(|id| (*id).into()).collect(),
+            created_at: created_at.into(),
+            posts,
+            tasks: Vec::new(),
+        }];
+        let now = DateTime::parse_from_rfc3339("2026-09-27T12:00:00.000Z").unwrap().timestamp_millis();
+        let mut rt = Runtime::new(s, move |s, _| view_list_at(s, &Palette::new(true), &Look::new(true), now),
+            (1100.0, 960.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let card = job107_item(&rt, "room-list-card-names");
+        let labels = rt.elements().into_iter().filter(|e| e.path.starts_with(&card.path))
+            .filter_map(|e| e.text).collect::<Vec<_>>();
+        assert_eq!(labels, ["Known teammates", expected], "the real room card paints the original roster and relative date line");
+    }
+
+    // case: names the members, counts the posts, and says how long since the last
+    // Electron: apps/desktop/src/renderer/src/room-card-names-who.test.tsx:20–23.
+    #[test]
+    fn the_room_card_names_people_and_dates_the_last_post() {
+        assert_room_card_text(&["a", "q"], "2026-09-26T12:00:00.000Z",
+            &["2026-09-27T11:58:00.000Z"], "Atlas · Quill · 1 post · 2m");
+        assert_room_card_text(&["a", "q"], "2026-09-26T12:00:00.000Z",
+            &["2026-09-27T11:50:00.000Z", "2026-09-27T11:58:00.000Z"], "Atlas · Quill · 2 posts · 2m");
+    }
+
+    // case: says nothing has been posted, and dates a new room by its making
+    // Electron: apps/desktop/src/renderer/src/room-card-names-who.test.tsx:25–28.
+    #[test]
+    fn the_empty_room_card_shows_its_creation_age() {
+        assert_room_card_text(&["a"], "2026-09-27T09:00:00.000Z", &[],
+            "Atlas · nothing posted yet · 3h");
+    }
+
+    // case: names two and counts the rest past three
+    // Electron: apps/desktop/src/renderer/src/room-card-names-who.test.tsx:30–33;
+    // RoomScreen.tsx:77–83 skips names no longer on the roster before deciding.
+    #[test]
+    fn the_room_card_abbreviates_only_more_than_three_known_members() {
+        let created = "2026-09-27T11:00:00.000Z";
+        assert_room_card_text(&["a", "q", "w", "m"], created, &[],
+            "Atlas · Quill +2 · nothing posted yet · 1h");
+        assert_room_card_text(&["former", "a", "q", "w"], created, &[],
+            "Atlas · Quill · Wren · nothing posted yet · 1h");
+        assert_room_card_text(&["former"], created, &[], "nothing posted yet · 1h");
     }
 
     // --- room-round-two.test.tsx (7) ---
