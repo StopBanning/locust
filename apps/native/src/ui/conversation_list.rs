@@ -466,6 +466,8 @@ mod renderer_step_tests {
     fn drawn() -> Vec<String> {
         ["a", "b", "c", "d"].map(str::to_owned).into()
     }
+    // case: open the next and the previous conversation as the sidebar draws them, round from the end
+    // Electron: apps/desktop/src/renderer/src/alt-and-an-arrow-moves-between-conversations.test.ts:15
     #[test]
     fn open_the_next_and_previous_conversation_as_the_sidebar_draws_them_round_from_the_end() {
         let d = drawn();
@@ -474,6 +476,8 @@ mod renderer_step_tests {
         assert_eq!(step_conversation(&d, Some("d"), true, |_| true), Some("a"));
         assert_eq!(step_conversation(&d, Some("a"), false, |_| true), Some("d"));
     }
+    // case: start at the top, or the bottom, when none of them is on screen
+    // Electron: apps/desktop/src/renderer/src/alt-and-an-arrow-moves-between-conversations.test.ts:22
     #[test]
     fn start_at_the_top_or_bottom_when_none_of_them_is_on_screen() {
         let d = drawn();

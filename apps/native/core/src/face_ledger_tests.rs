@@ -568,6 +568,8 @@ fn a_long_run_still_reads_in_minutes() {
 // "copies the rig's pose and never changes it, so the rig eases from its own last frame". `screen_pose` takes the pose by
 // value (it is `Copy`), so the rig's own pose cannot change; this holds that, and cannot be broken short of changing the
 // signature to a reference.
+// apps/desktop/src/renderer/src/a-screen-keeps-its-face-to-you.test.ts:46
+// case: copies the rig's pose and never changes it, so the rig eases from its own last frame
 #[test]
 fn a_screen_pose_copies_the_rigs_pose_and_never_changes_it() {
     let rig = pose(|p| {
@@ -576,8 +578,11 @@ fn a_screen_pose_copies_the_rigs_pose_and_never_changes_it() {
         p.sx = 1.2;
     });
     let before = rig;
-    let _ = screen_pose(rig, Some(0.0), None);
+    let shown = screen_pose(rig, Some(0.0), None);
     assert_eq!(rig, before);
+    assert_eq!(shown.yaw, 0.0, "the copy uses the supplied heading");
+    assert_eq!(shown.laugh, 0.0, "the copy does not wear the rig's laugh");
+    assert!((shown.sx - 1.09).abs() < 1e-9, "only the projected copy reduces squash");
 }
 
 // ---- a-thinking-face-looks-with-its-head.test.ts, "a thinking face" ----

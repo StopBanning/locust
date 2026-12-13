@@ -78,6 +78,8 @@ mod tests {
     const WRITTEN: &str =
         "You are Ada. Answer in three bullet points at most.\nAsk before changing a file outside docs/.";
 
+    // case: begins with the person’s ask, and tells the teammate how to answer
+    // Electron: apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx:37
     #[test]
     fn begins_with_persons_ask_and_tells_teammate_how_to_answer() {
         let prompt = interview_prompt("Ada", "Research & Briefs");
@@ -92,6 +94,8 @@ mod tests {
         assert!(!is_interview(None));
     }
 
+    // case: reads the last block outside code, trimmed and bounded
+    // Electron: apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx:50
     #[test]
     fn reads_last_block_outside_code_trimmed_and_bounded() {
         assert_eq!(

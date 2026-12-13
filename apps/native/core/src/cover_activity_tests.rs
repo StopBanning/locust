@@ -15,6 +15,8 @@ fn pauses_at_45_seconds_with_no_polling_or_timers_left_while_resting() {
     assert_eq!(cover.rests_in(45.0), None);
 }
 
+// case: %s resumes synchronously and resets the deadline
+// Electron: apps/desktop/src/renderer/src/the-home-cover-rests-after-inactivity.test.ts:64
 #[test]
 fn pointermove_pointerdown_keydown_wheel_and_focus_resume_synchronously_and_reset_the_deadline() {
     // pointermove, pointerdown, keydown and wheel are all `touch`; focus is `set_focused(true)`.

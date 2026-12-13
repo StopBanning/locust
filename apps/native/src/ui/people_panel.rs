@@ -3448,6 +3448,8 @@ mod memory_screen_tests;
 
 #[cfg(test)]
 mod interview_tests {
+    // case: starts the interview in Ask for its first turn, as a review starts, so it changes nothing
+    // Electron: apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx:82
     #[test]
     fn an_interview_starts_in_ask_so_it_changes_nothing() {
         assert_eq!(super::interview_origin().mode, Some(locust_core::approval::Mode::Ask));

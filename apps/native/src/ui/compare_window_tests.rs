@@ -709,7 +709,8 @@ fn compares_the_same_agent_and_model_on_two_distinct_accounts_and_keeps_both_acr
     assert!(dup.unwrap_err().contains("already"));
 }
 
-// a-comparison-shows-its-models-on-hover.test.tsx
+// apps/desktop/src/renderer/src/a-comparison-shows-its-models-on-hover.test.tsx:8
+// case: uses the full visible comparison label for the route chip hover, including blind labels
 #[test]
 fn a_comparison_shows_its_models_on_hover() {
     let (_dirs, _store, mut rt) = window();
@@ -771,6 +772,51 @@ fn recorded_comparison(store: &Store) -> locust_core::compare::Compare {
     }).unwrap();
     compares.add_turn(&compare.compare_id, CompareSlotId::A, "m_a1").unwrap();
     compares.add_turn(&compare.compare_id, CompareSlotId::B, "m_b1").unwrap()
+}
+
+
+// case: keeps the record of a comparison, which the heading does not say
+// Electron: apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx:100.
+// RoutePicker.tsx:533–549,580–585; shell.css .lc-picker__detail uses --lc-text-muted.
+#[test]
+fn the_compare_picker_says_how_many_times_each_route_was_kept() {
+    use crate::compare_view::{CompareComposerMode, composer_picks_row};
+    use locust_core::compare::{Compare, CompareKept, CompareRoute, CompareSlot, CompareSlotId};
+    fn draw(s: &State, _: &mut Cx<State>) -> El {
+        composer_picks_row(s, &crate::look::controls::Look::new(true)).expect("compare composer has choices")
+    }
+    let mut s = State::default();
+    s.compare.composer_mode = CompareComposerMode::Compare;
+    s.compare.model_menu = Some(0);
+    s.models.insert("tm_codec".into(), default_catalog(&[("claude", &["sonnet"]), ("codex", &["gpt-6-sol"])]));
+    let at = "2026-09-28T12:00:00Z";
+    for n in 0..5 {
+        s.compare.compares.push(Compare {
+            compare_id: format!("cmp_{n}"),
+            teammate_id: None,
+            prompt: "Test".into(),
+            created_at: at.into(),
+            slots: [("claude", "sonnet", CompareSlotId::A), ("codex", "gpt-6-sol", CompareSlotId::B)]
+                .into_iter().map(|(runtime, model, slot)| CompareSlot {
+                    slot, route: CompareRoute::new(runtime, model),
+                    mission_ids: vec![format!("m_{runtime}_{n}")],
+                    refused: None, retried: vec![], folder: None,
+                }).collect(),
+            changes: false, changes_in: None, blind: false,
+            kept: Some(CompareKept { slot: if n < 2 { CompareSlotId::A } else { CompareSlotId::B }, at: at.into(), brought: None }),
+            judge: None, base: None, rerun_of: None, reruns: vec![], settled: true, point_drafts: vec![],
+        });
+    }
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut rt = Runtime::new(s, draw, (1215.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let (rect, _) = rt.presented("compare-slot-choice-claude:sonnet").expect("Sonnet choice");
+    let said = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("kept 2 of 5"))
+        .expect("Sonnet must say kept 2 of 5");
+    assert!(said.rect[0] >= rect[0] && said.rect[0] + said.rect[2] <= rect[0] + rect[2]
+        && said.rect[1] >= rect[1] && said.rect[1] + said.rect[3] <= rect[1] + rect[3],
+        "the comparison receipt is on Sonnet's own choice");
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("kept 3 of 5")), "the other route has its own record");
 }
 
 fn recorded_sidebar_turn(s: &mut State, id: &str, parent: Option<&str>, minute: u8) {
@@ -1551,3 +1597,6 @@ fn a_comparison_that_is_refused_keeps_the_words_in_the_box() {
     );
     assert_eq!(rt.state.draft.text, "A long ask written with care", "the words stay to be sent again");
 }
+
+#[path = "compare_127_cases.rs"]
+mod compare_127_cases;

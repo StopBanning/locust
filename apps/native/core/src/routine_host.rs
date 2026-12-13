@@ -438,8 +438,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    // apps/desktop/src/main/a-file-arriving-starts-its-routine.test.ts:185
+    // case: reaches the watcher from every turn Undo records, and the host says when a run is live
     #[test]
     fn a_turn_that_wrote_a_file_into_the_watched_folder_does_not_start_its_routine() {
+        // Like the Electron case's source pin, this checks the window's real native runner
+        // forwards live occupancy. The checkpoint/arrival behavior below is exercised, not grepped.
+        let source = include_str!("routine_host.rs");
+        let watch = source.split_once("pub fn watch(").unwrap().1.split_once("fn refusal_code").unwrap().0;
+        assert!(watch.contains("let writing = !crate::engine_api::api().running().is_empty();"));
+        assert!(watch.contains("arrivals.poll(&watching, now, writing);"));
         let (root, store) = fixture();
         let work = root.join("work").canonicalize().unwrap();
         std::fs::create_dir_all(work.join("inbox")).unwrap();

@@ -534,6 +534,26 @@ mod tests {
         out
     }
 
+    // packages/mission-store/src/deleting-is-reversible.test.ts:127
+    // case: keeps what a bulk prune takes, the same way
+    #[test]
+    fn bulk_prune_keeps_the_original_bytes_until_restored() {
+        let root = temp_root();
+        seed(&root, &[("mission_old", 240, None)]);
+        let path = root.join("mission_old.jsonl");
+        let bytes = fs::read(&path).unwrap();
+
+        let result = prune_missions(&root, Some(93.0), false, None, &[], now()).unwrap();
+        assert_eq!(result.deleted, ["mission_old"], "the prune moves the old record");
+        assert!(!path.exists());
+        let held = crate::trash::list_trashed_missions(&root).unwrap();
+        assert_eq!(held.iter().map(|m| m.mission_id.as_str()).collect::<Vec<_>>(), ["mission_old"]);
+        assert!(crate::trash::restore_mission(&root, "mission_old").unwrap());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(crate::trash::list_trashed_missions(&root).unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn cutoff_computed_from_host_clock_and_bounded() {
         assert_eq!(

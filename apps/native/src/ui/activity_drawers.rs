@@ -880,11 +880,13 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
         _ => return col(),
     };
     let key = activity_drawer_key(scope, item);
+    // ActivityCard.tsx:665–671: helper calls stay shut even when the surrounding rows open by default.
+    let helper_calls = matches!(item, ledger::Item::Tool { detail, .. } if detail.helper && !detail.children.is_empty());
     let open = s
         .activity_open
         .get(&key)
         .copied()
-        .unwrap_or(verbose(s) || matches!(item, ledger::Item::Plan { .. }));
+        .unwrap_or(!helper_calls && (verbose(s) || matches!(item, ledger::Item::Plan { .. })));
     let expandable = match item {
         // A thought that is only its headline already said everything on its row.
         ledger::Item::Thought { text, .. } => !without_headline(text).trim().is_empty(),
@@ -2019,6 +2021,57 @@ mod tests {
         let open = group_text(&items, &mut s);
         assert!(open.contains("What the helper did") && open.contains("**/*") && open.contains("done"), "{open}");
     }
+    fn mounted_helper_calls() -> rune::Runtime<State> {
+        fn view(s: &State, _: &mut rune::Cx<State>) -> El {
+            let mut helper = sample_tool("h1", "Agent", "Count the files", false);
+            let mut glob = sample_tool("g1", "Glob", "**/*", false);
+            if let ledger::Item::Tool { detail, .. } = &mut glob {
+                detail.exit_code = None;
+            }
+            if let ledger::Item::Tool { detail, .. } = &mut helper {
+                detail.helper = true;
+                detail.helper_type = "Explore".into();
+                detail.children = vec![glob];
+            }
+            activity_item(&helper, &Palette::new(true), s, "conv")
+        }
+        let mut s = State::default();
+        s.settings_panel.settings.transcript_view = "verbose".into();
+        let mut rt = rune::Runtime::new(s, view, (600.0, 400.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    // case: count on the helper row and stay folded until it is pressed
+    // Electron: apps/desktop/src/renderer/src/a-helpers-calls-fold-under-its-row.test.tsx:66.
+    // ActivityCard.tsx:670–685; shell.css:12387–12392 (--lc-space-5, --lc-border-hairline).
+    #[test]
+    fn the_mounted_helper_counts_its_calls_and_starts_folded() {
+        let rt = mounted_helper_calls();
+        let rows = rt.elements();
+        assert!(rows.iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("1 call"))), "count is named on the collapsed helper row");
+        assert!(!rows.iter().any(|e| e.text.as_deref() == Some("What the helper did")), "helper calls must start closed");
+    }
+
+    // case: open onto each call, one step in, saying how it ended
+    // Electron: apps/desktop/src/renderer/src/a-helpers-calls-fold-under-its-row.test.tsx:73.
+    // ActivityCard.tsx:687–688; shell.css:12389–12392 (--lc-space-5, --lc-border-hairline).
+    #[test]
+    fn pressing_the_mounted_helper_indents_the_call_and_reports_done() {
+        let mut rt = mounted_helper_calls();
+        let key = "fold/conv/h1";
+        let (x, y) = rt.find(key).expect("expandable helper row");
+        let (head, _) = rt.presented(key).expect("helper row rectangle");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        let rows = rt.elements();
+        assert!(rows.iter().any(|e| e.text.as_deref() == Some("What the helper did")), "press exposes the helper calls");
+        let glob = rows.iter().find(|e| e.text.as_deref().is_some_and(|t| t.contains("**/*"))).expect("expanded helper exposes its Glob");
+        assert!(glob.rect[0] > head[0], "the Glob starts inside the helper's inset");
+        assert!(glob.text.as_deref().unwrap().contains("done"), "the expanded Glob reports done");
+    }
+
     #[test]
     fn an_unnamed_helper_reaches_the_window_as_unnamed() {
         let mut item=sample_tool("h", "Task", "", false);

@@ -219,12 +219,37 @@ fn an_unreadable_list_changes_no_account() {
     assert_eq!(std::fs::read_to_string(s.0.join(FOLDER).join(LIST)).unwrap(), "{not a list");
 }
 
-// Electron's an-account-sign-in-belongs-to-its-agent.test.ts, with a stand-in program that records how it was run.
+// An isolated copy of the actual harness captures inherited streams without changing process-wide descriptors.
+#[cfg(unix)]
+fn an_isolated_login_observes_no_process_output(test: &str) -> bool {
+    const CHILD: &str = "LOCUST_TEST_LOGIN_PROBE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return false;
+    }
+    let check = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&check.stdout);
+    let err = String::from_utf8_lossy(&check.stderr);
+    assert!(check.status.success() && out.contains("1 passed"), "isolated fixture failed: {out}\n{err}");
+    assert!(!out.contains("DO_NOT_FORWARD_FIXTURE_STDOUT"), "login stdout was inherited");
+    assert!(!err.contains("DO_NOT_FORWARD_FIXTURE_STDERR"), "login stderr was inherited");
+    true
+}
+
+// apps/desktop/src/main/an-account-sign-in-belongs-to-its-agent.test.ts:12
+// case: runs each documented login command hidden with its home and discards all process output
+#[cfg(unix)]
 #[test]
 fn runs_each_documented_login_hidden_with_its_home_and_reports_only_whether_it_worked() {
+    if an_isolated_login_observes_no_process_output(concat!(module_path!(), "::runs_each_documented_login_hidden_with_its_home_and_reports_only_whether_it_worked").trim_start_matches("locust_core::")) {
+        return;
+    }
     let s = scratch();
     let program = s.0.join("agent");
-    std::fs::write(&program, "#!/bin/sh\necho \"$@|$CODEX_HOME|$CLAUDE_CONFIG_DIR|$(pwd -P)\" > \"$RECORD\"\necho 'secret token on stdout'\nexit ${EXIT_WITH:-0}\n").unwrap();
+    std::fs::write(&program, "#!/bin/sh\necho \"$@|$CODEX_HOME|$CLAUDE_CONFIG_DIR|$(pwd -P)\" > \"$RECORD\"\necho DO_NOT_FORWARD_FIXTURE_STDOUT\necho DO_NOT_FORWARD_FIXTURE_STDERR >&2\nexit ${EXIT_WITH:-0}\n").unwrap();
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -249,6 +274,27 @@ fn runs_each_documented_login_hidden_with_its_home_and_reports_only_whether_it_w
         assert_eq!(home_var, home.to_string_lossy());
         assert_eq!(fields[3], home.to_string_lossy());
     }
+}
+
+// apps/desktop/src/main/an-account-sign-in-belongs-to-its-agent.test.ts:26
+// case: reports failure once without returning the process error or any token
+#[cfg(unix)]
+#[test]
+fn reports_failure_once_without_returning_the_process_error_or_any_token() {
+    if an_isolated_login_observes_no_process_output(concat!(module_path!(), "::reports_failure_once_without_returning_the_process_error_or_any_token").trim_start_matches("locust_core::")) {
+        return;
+    }
+    let s = scratch();
+    let program = s.0.join("agent");
+    std::fs::write(&program, "#!/bin/sh\necho DO_NOT_FORWARD_FIXTURE_STDOUT\necho DO_NOT_FORWARD_FIXTURE_STDERR >&2\nexit 1\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _stop = start_login(&program, Agent::Codex, &s.0, &env_for(Agent::Codex, &s.0), Box::new(move |ok| tx.send(ok).unwrap())).unwrap();
+    assert!(!rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap());
+    assert!(matches!(rx.recv_timeout(std::time::Duration::from_secs(2)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected)), "the reply is finished, with one Boolean and no open sender");
+    let missing = start_login(&s.0.join("missing-agent"), Agent::Codex, &s.0, &[], Box::new(|_| panic!("no child has accepted sign-in")));
+    assert_eq!(missing.err().as_deref(), Some(NO_SIGN_IN));
 }
 
 #[test]

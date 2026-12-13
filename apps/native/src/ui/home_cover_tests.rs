@@ -204,9 +204,13 @@ fn the_parts_move_on_with_the_clock_and_hold_still_with_reduced_motion() {
 
 #[test]
 fn the_parts_clock_runs_once_the_cover_is_on_and_not_before() {
-    let before = drawn_before();
+    let on_home = |mut s: State| {
+        crate::pages::show(&mut s, crate::pages::Page::Home);
+        drawn(s, (1215.0, 1600.0))
+    };
+    let before = on_home(State::default());
     assert_eq!(before.state.home.cover_clock.elapsed(cover_now() + 60.0), 0.0, "no clock before the agents answer");
-    let after = drawn(on(), (1215.0, 1600.0));
+    let after = on_home(on());
     let now = cover_now();
     assert!(after.state.home.cover_clock.elapsed(now + 1.0) > after.state.home.cover_clock.elapsed(now), "the clock runs");
 }

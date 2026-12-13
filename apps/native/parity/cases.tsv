@@ -111,8 +111,8 @@ apps/desktop/src/main/a-change-is-walked-through.test.ts	is nothing without a su
 apps/desktop/src/main/a-changed-memory-list-replaces-the-old-one.test.ts	says it replaces the earlier list, and the old line is not in it	yes
 apps/desktop/src/main/a-changed-memory-list-replaces-the-old-one.test.ts	says so when everything was forgotten, too	yes
 apps/desktop/src/main/a-changed-memory-list-replaces-the-old-one.test.ts	is not said on a first brief, or when the list did not change	yes
-apps/desktop/src/main/a-check-command-is-one-line.test.ts	is kept as the person typed it, trimmed	no
-apps/desktop/src/main/a-check-command-is-one-line.test.ts	is nothing when empty, too long, not text, or more than one line	no
+apps/desktop/src/main/a-check-command-is-one-line.test.ts	is kept as the person typed it, trimmed	yes
+apps/desktop/src/main/a-check-command-is-one-line.test.ts	is nothing when empty, too long, not text, or more than one line	yes
 apps/desktop/src/main/a-chosen-agent-settings-folder-is-asked-about.test.ts	says which folder it is	yes
 apps/desktop/src/main/a-chosen-agent-settings-folder-is-asked-about.test.ts	asks about home too, and nothing about a project folder (control)	yes
 apps/desktop/src/main/a-chosen-agent-settings-folder-is-asked-about.test.ts	is not asked in a Windows dialog by the picker: the first conversation there asks, in the window	yes
@@ -245,9 +245,9 @@ apps/desktop/src/main/a-commit-message-is-written-from-the-changes.test.ts	are k
 apps/desktop/src/main/a-commit-message-is-written-from-the-changes.test.ts	reads a file it cannot use as none	yes
 apps/desktop/src/main/a-compaction-summary-is-not-the-reply.test.ts	leaves the reply the host reads blocks from as what came after it	yes
 apps/desktop/src/main/a-compaction-summary-is-not-the-reply.test.ts	never makes the summary the reply, even when nothing came after it	yes
-apps/desktop/src/main/a-compare-column-works-outside-the-folder.test.ts	is made outside the project folder, and is still one of its worktrees	no
-apps/desktop/src/main/a-compare-root-follows-the-environment.test.ts	is LOCUST_COMPARE_ROOT when set, and ~/.locust/compare when not	no
-apps/desktop/src/main/a-compare-root-follows-the-environment.test.ts	makes, reads, keeps and removes under a set root and never touches the home one	no
+apps/desktop/src/main/a-compare-column-works-outside-the-folder.test.ts	is made outside the project folder, and is still one of its worktrees	yes
+apps/desktop/src/main/a-compare-root-follows-the-environment.test.ts	is LOCUST_COMPARE_ROOT when set, and ~/.locust/compare when not	yes
+apps/desktop/src/main/a-compare-root-follows-the-environment.test.ts	makes, reads, keeps and removes under a set root and never touches the home one	yes
 apps/desktop/src/main/a-comparison-is-remembered.test.ts	is recorded with a column per model, each turn added as it starts, and one kept	yes
 apps/desktop/src/main/a-comparison-is-remembered.test.ts	says why a column could not start, and cannot keep a column that has nothing	yes
 apps/desktop/src/main/a-comparison-is-remembered.test.ts	is two or three models, never one or four	yes
@@ -463,7 +463,7 @@ apps/desktop/src/main/a-file-arriving-starts-its-routine.test.ts	starts on the t
 apps/desktop/src/main/a-file-arriving-starts-its-routine.test.ts	starts nothing: held while a run is live, and let go when its turn says it wrote it	yes
 apps/desktop/src/main/a-file-arriving-starts-its-routine.test.ts	is told apart from a person’s file that landed while it worked, which still starts the routine	yes
 apps/desktop/src/main/a-file-arriving-starts-its-routine.test.ts	is let go even when its turn ends before the file has stopped changing	yes
-apps/desktop/src/main/a-file-arriving-starts-its-routine.test.ts	reaches the watcher from every turn Undo records, and the host says when a run is live	no
+apps/desktop/src/main/a-file-arriving-starts-its-routine.test.ts	reaches the watcher from every turn Undo records, and the host says when a run is live	yes
 apps/desktop/src/main/a-file-name-cannot-write-into-the-brief.test.ts	stays one list item, quoted, with its break escaped	yes
 apps/desktop/src/main/a-file-name-cannot-write-into-the-brief.test.ts	leaves an ordinary name as it is, and the prompt still splits back	yes
 apps/desktop/src/main/a-file-written-elsewhere-opens.test.ts	names the file its finished step wrote and the file it handed over, as one file	yes
@@ -533,13 +533,13 @@ apps/desktop/src/main/a-judge-reads-the-answers-blind.test.ts	leaves the criteri
 apps/desktop/src/main/a-judge-reads-the-answers-blind.test.ts	joins as the next column, never a model already in it, never past three	yes
 apps/desktop/src/main/a-judge-reads-the-answers-blind.test.ts	keeps its route, its runs newest last and the person's words, and its runs are never conversations	yes
 apps/desktop/src/main/a-kept-column-brings-its-changes-in.test.ts	counts what each copy changed, saved or not, new files included	yes
-apps/desktop/src/main/a-kept-column-brings-its-changes-in.test.ts	keeps its copies out of the teammates' worktrees list	no
+apps/desktop/src/main/a-kept-column-brings-its-changes-in.test.ts	keeps its copies out of the teammates' worktrees list	yes
 apps/desktop/src/main/a-kept-column-brings-its-changes-in.test.ts	puts the kept copy's changes into the folder, uncommitted, and nothing of the other's	yes
 apps/desktop/src/main/a-kept-column-brings-its-changes-in.test.ts	refuses, touching nothing, when the person has changed a file it changes	yes
 apps/desktop/src/main/a-kept-column-brings-its-changes-in.test.ts	refuses, touching nothing, when the folder moved on and it no longer applies	yes
 apps/desktop/src/main/a-kept-column-brings-its-changes-in.test.ts	neither counts nor brings in what a tool made, like a Python cache (0.451)	yes
 apps/desktop/src/main/a-kept-column-brings-its-changes-in.test.ts	says so when a copy changed nothing	yes
-apps/desktop/src/main/a-kept-column-brings-its-changes-in.test.ts	discards a copy and its branch, whatever is in it	no
+apps/desktop/src/main/a-kept-column-brings-its-changes-in.test.ts	discards a copy and its branch, whatever is in it	yes
 apps/desktop/src/main/a-kept-column-brings-its-changes-in.test.ts	reads numstat, a binary file counting as a file with no lines	yes
 apps/desktop/src/main/a-kept-comparison-leaves-no-branches.test.ts	is discarded with its branch, as before	yes
 apps/desktop/src/main/a-kept-comparison-leaves-no-branches.test.ts	takes its branch with it even when its folder was removed first	yes
@@ -672,8 +672,8 @@ apps/desktop/src/main/a-message-waits-until-its-runtime-starts.test.ts	keeps del
 apps/desktop/src/main/a-message-waits-until-its-runtime-starts.test.ts	an Antigravity CLI diagnostic leaves the relay message for the next real turn	yes
 apps/desktop/src/main/a-message-waits-until-its-runtime-starts.test.ts	leaves a silent hub run undelivered and quotes its message on the next run	no
 apps/desktop/src/main/a-message-waits-until-its-runtime-starts.test.ts	marks a hub message on its first step and keeps it delivered when stopped	no
-apps/desktop/src/main/a-model-list-missing-one-is-asked-again.test.ts	names the case	no
-apps/desktop/src/main/a-model-list-missing-one-is-asked-again.test.ts	reads again instead of keeping the incomplete answer	no
+apps/desktop/src/main/a-model-list-missing-one-is-asked-again.test.ts	names the case	yes
+apps/desktop/src/main/a-model-list-missing-one-is-asked-again.test.ts	reads again instead of keeping the incomplete answer	yes
 apps/desktop/src/main/a-model-of-your-own-is-priced-as-listed.test.ts	is its provider's listed one, at the provider's own address, tiers and all	yes
 apps/desktop/src/main/a-model-of-your-own-is-priced-as-listed.test.ts	is nothing anywhere less than an exact match	yes
 apps/desktop/src/main/a-model-of-your-own-is-priced-as-listed.test.ts	tells a plan and an account at one host apart by their paths, and prices neither when it cannot	yes
@@ -750,7 +750,7 @@ apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts
 apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	fails closed when a managed spending record cannot be checked	yes
 apps/desktop/src/main/a-person-cannot-lift-the-organizations-spend-limit.test.ts	fails closed if even one saved receipt has become unreadable	yes
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	reads a lossless sheet, an extended one and a lossy one	yes
-apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	refuses what is not a WebP, or a file cut short	no
+apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	refuses what is not a WebP, or a file cut short	yes
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	is exact for a version 2 sheet, and transparent	yes
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	reads a version 1 sheet at its own scale, eight across and nine down	yes
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	downloads nothing until a pet is picked, and then only that one pet	yes
@@ -758,12 +758,12 @@ apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	refuses a
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	refuses a file larger than a pet, whether it says so or not	yes
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	refuses an answer that came from somewhere else	yes
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	never fetches an address off openpets.dev, nor a pet Locust does not offer	yes
-apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	takes a pet back off the computer	no
+apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	takes a pet back off the computer	yes
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	takes several out of the picker at once, keeps a worn one's files, and brings one back when picked (0.569)	yes
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	reads a removed list that does not read as nothing removed, and keeps only picks from one that does	yes
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	says so in words when openpets.dev cannot be reached at all	yes
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	are 21 distinct pets, each a pet id the library accepts	yes
-apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	are Locustu2019s own, the galleryu2019s added ones and Codexu2019s, each read where it is	no
+apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	are Locustu2019s own, the galleryu2019s added ones and Codexu2019s, each read where it is	yes
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	leaves out a pet whose pet.json names another, or that is not the shape of a pet	yes
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	reads nothing through a link: not a linked pet folder, nor a linked Codex folder	yes
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	is kept through a save and a reopen, beside the bot it falls back to	yes
@@ -1008,7 +1008,7 @@ apps/desktop/src/main/a-room-post-asks-who-was-named.test.ts	leaves out what is 
 apps/desktop/src/main/a-room-post-asks-who-was-named.test.ts	is refused, never widened to everyone, when nobody named is in the room	yes
 apps/desktop/src/main/a-room-post-asks-who-was-named.test.ts	keeps who it was put to -- members only -- and reads it back	yes
 apps/desktop/src/main/a-room-post-asks-who-was-named.test.ts	reads a malformed list as everyone, and keeps the post	yes
-apps/desktop/src/main/a-room-post-asks-who-was-named.test.ts	says who it was put to, from the reader’s side	no
+apps/desktop/src/main/a-room-post-asks-who-was-named.test.ts	says who it was put to, from the reader’s side	yes
 apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts	keeps the room and its other tasks through the next write	yes
 apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts	cannot be handed straight back to the teammate who handed it over	yes
 apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts	can still go on to a third member, and the bounce rule follows the latest hand	yes
@@ -1057,9 +1057,9 @@ apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	asks 
 apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	stops at its limit and says what still fails; the run does not count as done	yes
 apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	in a copy, when the fixes run out, the routine itself remembers the check still failed (0.536)	yes
 apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	a run that passes leaves no failure behind	yes
-apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	a last failure reads back from the file, and one that does not read is dropped (0.536)	no
+apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	a last failure reads back from the file, and one that does not read is dropped (0.536)	yes
 apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	finishes at once when the check passes the first time, and says so	yes
-apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	keeps 1 to 5 fixes, and drops a goal that does not read rather than the routine	no
+apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	keeps 1 to 5 fixes, and drops a goal that does not read rather than the routine	yes
 apps/desktop/src/main/a-routine-step-on-a-held-session-never-started.test.ts	step 1: its progress clears, nothing is held, the refusal is the answer	yes
 apps/desktop/src/main/a-routine-step-on-a-held-session-never-started.test.ts	a follow-up step: held as NOT STARTED in its own words, never uncertain, and able to go on	yes
 apps/desktop/src/main/a-routine-step-too-long-is-refused-before-it-starts.test.ts	refuses a step longer than a run can send, naming the step and the room	yes
@@ -1080,7 +1080,7 @@ apps/desktop/src/main/a-routine-works-in-a-copy.test.ts	cannot be named so as to
 apps/desktop/src/main/a-routine-works-in-a-copy.test.ts	runs its step in the copy; the folder is untouched and the change waits, named	yes
 apps/desktop/src/main/a-routine-works-in-a-copy.test.ts	will not run again while those changes wait, on Run or on its own	yes
 apps/desktop/src/main/a-routine-works-in-a-copy.test.ts	a run that changed nothing leaves nothing waiting, and no copy	yes
-apps/desktop/src/main/a-routine-works-in-a-copy.test.ts	keeps what waits when the routine is read back, and drops it if it does not read	no
+apps/desktop/src/main/a-routine-works-in-a-copy.test.ts	keeps what waits when the routine is read back, and drops it if it does not read	yes
 apps/desktop/src/main/a-run-end-remembers-first-and-keeps-going.test.ts	remembers before the relay starts anyone, from a share	yes
 apps/desktop/src/main/a-run-end-remembers-first-and-keeps-going.test.ts	remembers once, whether the share or the end came first	yes
 apps/desktop/src/main/a-run-end-remembers-first-and-keeps-going.test.ts	runs every step when one throws, and says which failed	yes
@@ -1300,7 +1300,7 @@ apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	is hande
 apps/desktop/src/main/a-tune-can-give-a-claude-teammate-a-skill.test.ts	is told which setup added a skill, and what it said	yes
 apps/desktop/src/main/a-tune-is-measured-before-one-is-kept.test.ts	may be: its benchmark names its setups by their columns, never the model they share	yes
 apps/desktop/src/main/a-tune-is-measured-before-one-is-kept.test.ts	still needs its judge first, and a comparison of models still waits for Keep	yes
-apps/desktop/src/main/a-tune-is-measured-before-one-is-kept.test.ts	is read whole: whole counts that add up, one a column	no
+apps/desktop/src/main/a-tune-is-measured-before-one-is-kept.test.ts	is read whole: whole counts that add up, one a column	yes
 apps/desktop/src/main/a-tune-is-measured-before-one-is-kept.test.ts	is none at all when any of it does not add up	no
 apps/desktop/src/main/a-tune-is-measured-before-one-is-kept.test.ts	reads each setup's record over every run, and how to weigh it	yes
 apps/desktop/src/main/a-tune-is-measured-before-one-is-kept.test.ts	is as it was for a tune run once	yes
@@ -1312,9 +1312,9 @@ apps/desktop/src/main/a-turn-is-committed-on-its-own-branch.test.ts	shows the br
 apps/desktop/src/main/a-turn-is-committed-on-its-own-branch.test.ts	never runs a program the repository names to draw a diff	yes
 apps/desktop/src/main/a-turn-is-committed-on-its-own-branch.test.ts	reads status -z, a rename's old name skipped	yes
 apps/desktop/src/main/a-turn-is-committed-on-its-own-branch.test.ts	reads the turns of a log	yes
-apps/desktop/src/main/a-turn-on-its-own-branch-leaves-a-receipt.test.ts	is committed to its branch when it ends, and the receipt is recorded in its stream	no
+apps/desktop/src/main/a-turn-on-its-own-branch-leaves-a-receipt.test.ts	is committed to its branch when it ends, and the receipt is recorded in its stream	yes
 apps/desktop/src/main/a-turn-on-its-own-branch-leaves-a-receipt.test.ts	is never committed when it ran in the shared folder, the person's own checkout	yes
-apps/desktop/src/main/a-turn-on-its-own-branch-leaves-a-receipt.test.ts	is never committed from a slot of its own -- a comparison's column, a judge, a side question (0.532)	no
+apps/desktop/src/main/a-turn-on-its-own-branch-leaves-a-receipt.test.ts	is never committed from a slot of its own -- a comparison's column, a judge, a side question (0.532)	yes
 apps/desktop/src/main/a-turn-on-its-own-branch-leaves-a-receipt.test.ts	says nothing when the turn changed nothing	yes
 apps/desktop/src/main/a-turn-on-its-own-branch-leaves-a-receipt.test.ts	says so, as a warning, when the commit could not be made -- and the files stay	yes
 apps/desktop/src/main/a-turn-on-its-own-branch-leaves-a-receipt.test.ts	takes the person's words from a routine step or a tag, not the host text around them	yes
@@ -1403,8 +1403,8 @@ apps/desktop/src/main/a-worktree-survives-only-a-finished-checkout.test.ts	keeps
 apps/desktop/src/main/a-worktree-survives-only-a-finished-checkout.test.ts	does not fail an otherwise usable tree if the diagnostics callback fails	yes
 apps/desktop/src/main/a-worktree-survives-only-a-finished-checkout.test.ts	uses longpaths only on add commands without changing core.longpaths config	yes
 apps/desktop/src/main/a-worktree-survives-only-a-finished-checkout.test.ts	adds the longpaths flag only for Windows (%s), on both branch forms	yes
-apps/desktop/src/main/an-account-sign-in-belongs-to-its-agent.test.ts	runs each documented login command hidden with its home and discards all process output	no
-apps/desktop/src/main/an-account-sign-in-belongs-to-its-agent.test.ts	reports failure once without returning the process error or any token	no
+apps/desktop/src/main/an-account-sign-in-belongs-to-its-agent.test.ts	runs each documented login command hidden with its home and discards all process output	yes
+apps/desktop/src/main/an-account-sign-in-belongs-to-its-agent.test.ts	reports failure once without returning the process error or any token	yes
 apps/desktop/src/main/an-added-account-has-only-its-own-home.test.ts	preserves the exact launch and environment when no account is selected	yes
 apps/desktop/src/main/an-added-account-has-only-its-own-home.test.ts	gives each supported agent and account a separate home under Locust data	yes
 apps/desktop/src/main/an-added-account-has-only-its-own-home.test.ts	never reads, copies or prints a credential file while managing accounts	yes
@@ -2223,8 +2223,8 @@ apps/desktop/src/main/judges-see-the-check.test.ts	reads only the last lines of 
 apps/desktop/src/main/judges-see-the-check.test.ts	files the check with the answer, so a filed answer says the same	yes
 apps/desktop/src/main/judges-see-the-check.test.ts	adds nothing at all where no check ran	yes
 apps/desktop/src/main/keep-awake.test.ts	holds when the first run goes live, once, and lets go when none is	yes
-apps/desktop/src/main/keep-awake.test.ts	lets go for good when the app quits, whatever is running	no
-apps/desktop/src/main/keep-awake.test.ts	a machine that will not be held is left as it is, and asked again on the next beat	no
+apps/desktop/src/main/keep-awake.test.ts	lets go for good when the app quits, whatever is running	yes
+apps/desktop/src/main/keep-awake.test.ts	a machine that will not be held is left as it is, and asked again on the next beat	yes
 apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	is where the Claude app keeps it, on Windows and on a Mac	yes
 apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	adds one entry beside the person’s own settings, and keeps the original once	yes
 apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	makes the file when Claude has not written one yet	yes
@@ -2688,8 +2688,8 @@ apps/desktop/src/main/role-brief.test.ts	builds a Custom brief around the title 
 apps/desktop/src/main/role-brief.test.ts	the chief of staff is told to route, to say what was delegated, and to report back in one message	yes
 apps/desktop/src/main/role-brief.test.ts	goes into the prompt ahead of the roster line it refers to, in the stable prefix	yes
 apps/desktop/src/main/role-brief.test.ts	puts the Custom title into the prompt, and says nothing when the preset is unknown	yes
-apps/desktop/src/main/room-and-mission-caps-agree.test.ts	are both real numbers, not a shape this test can read past	no
-apps/desktop/src/main/room-and-mission-caps-agree.test.ts	agree, so a full room can always answer a post	no
+apps/desktop/src/main/room-and-mission-caps-agree.test.ts	are both real numbers, not a shape this test can read past	yes
+apps/desktop/src/main/room-and-mission-caps-agree.test.ts	agree, so a full room can always answer a post	yes
 apps/desktop/src/main/room-answer-is-whole.test.ts	has no clamp on it	yes
 apps/desktop/src/main/room-answer-is-whole.test.ts	offers nothing to open, because nothing is hidden	yes
 apps/desktop/src/main/room-answer-is-whole.test.ts	never counts newlines to decide what to show	yes
@@ -2719,12 +2719,12 @@ apps/desktop/src/main/room-store.test.ts	reads tasks back from disk, and an olde
 apps/desktop/src/main/room-store.test.ts	leaves no queue in the file once the last waiting member has started	yes
 apps/desktop/src/main/room-tasks.test.ts	finds the room and the teammate by the mission id a post recorded	yes
 apps/desktop/src/main/room-tasks.test.ts	reads the reply’s task block and moves the board as that teammate	yes
-apps/desktop/src/main/room-tasks.test.ts	does nothing for a reply with no block, a mission of no room’s, or a mission the ledger cannot find	no
+apps/desktop/src/main/room-tasks.test.ts	does nothing for a reply with no block, a mission of no room’s, or a mission the ledger cannot find	yes
 apps/desktop/src/main/room-tasks.test.ts	says so once the others have ended on the record	yes
 apps/desktop/src/main/room-tasks.test.ts	does not while another is still going, interrupted, or missing	yes
 apps/desktop/src/main/room-tasks.test.ts	does not call four of six everyone	yes
 apps/desktop/src/main/rooms-are-reachable.test.ts	is in the sidebar at all	yes
-apps/desktop/src/main/rooms-are-reachable.test.ts	is not hidden behind already having one	no
+apps/desktop/src/main/rooms-are-reachable.test.ts	is not hidden behind already having one	yes
 apps/desktop/src/main/route-at-start.test.ts	honours an explicit picker override for this teammate	yes
 apps/desktop/src/main/route-at-start.test.ts	uses the host saved route over discovery/default selections, including saved effort	yes
 apps/desktop/src/main/route-at-start.test.ts	leaves nobody's mission on the composer route, regardless of old picker intent	yes
@@ -2763,7 +2763,7 @@ apps/desktop/src/main/routine-recovery.test.ts	same-session completion persisten
 apps/desktop/src/main/routine-recovery.test.ts	an old step acknowledgement cannot abandon a later held step of the same attempt	yes
 apps/desktop/src/main/routine-recovery.test.ts	repeated reconciliation does not create an event/reload feedback loop	yes
 apps/desktop/src/main/routine-runner.test.ts	sends the entered value, persists every filled step, and recovers the same words after an edit	yes
-apps/desktop/src/main/routine-runner.test.ts	an automatic run sends defaults and required inputs without defaults emit a refusal with no dispatch	no
+apps/desktop/src/main/routine-runner.test.ts	an automatic run sends defaults and required inputs without defaults emit a refusal with no dispatch	yes
 apps/desktop/src/main/routine-runner.test.ts	invalid or overlong values do not dispatch or create execution state	yes
 apps/desktop/src/main/routine-runner.test.ts	starts step 1 on the routine route, recorded as the routine, but counts only completion	yes
 apps/desktop/src/main/routine-runner.test.ts	each later step follows up the one before it, and only after it COMPLETED	yes
@@ -2779,7 +2779,7 @@ apps/desktop/src/main/routine-runner.test.ts	a teammate busy with a person's run
 apps/desktop/src/main/routine-runner.test.ts	a scheduled start that fails is held off for an hour rather than retried every minute	yes
 apps/desktop/src/main/routine-runner.test.ts	daily at a time runs once that day, whichever minute the tick lands on	yes
 apps/desktop/src/main/routine-runner.test.ts	tells the window, names the routine, and says when it will try again	yes
-apps/desktop/src/main/routine-runner.test.ts	says it once per attempt, not once per tick, because the hold-off holds	no
+apps/desktop/src/main/routine-runner.test.ts	says it once per attempt, not once per tick, because the hold-off holds	yes
 apps/desktop/src/main/routine-runner.test.ts	stops there instead of starting the next step	yes
 apps/desktop/src/main/routine-runner.test.ts	still advances when the step asked nothing	yes
 apps/desktop/src/main/routine-store.test.ts	a name is one line of printable text, bounded	yes
@@ -2876,17 +2876,17 @@ apps/desktop/src/main/runtime-updates.test.ts	keeps what it held across a restar
 apps/desktop/src/main/scout-brings-a-morning-brief.test.ts	says each count in Locust’s words, and one sentence when nothing happened	yes
 apps/desktop/src/main/scout-brings-a-morning-brief.test.ts	is kept as an hour Settings offers, and turned off with null	yes
 apps/desktop/src/main/scout-brings-a-morning-brief.test.ts	comes with the first look from its hour on, once a day, counting since the last	yes
-apps/desktop/src/main/scout-brings-a-morning-brief.test.ts	names the span it counts, says "at least" past its cut, and says when a check is out of date	no
+apps/desktop/src/main/scout-brings-a-morning-brief.test.ts	names the span it counts, says "at least" past its cut, and says when a check is out of date	yes
 apps/desktop/src/main/scout-brings-a-morning-brief.test.ts	after a weekend asleep, Monday’s brief says since Friday, and leaves out GitHub it could not read	yes
 apps/desktop/src/main/scout-brings-a-morning-brief.test.ts	says what it checked and found quiet, what it set aside, and what it held back from the phone	yes
 apps/desktop/src/main/scout-brings-a-morning-brief.test.ts	counts from the looks since the last brief, and starts again after it	yes
 apps/desktop/src/main/scout-brings-a-morning-brief.test.ts	waits for quiet hours to end	yes
 apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts	counts a week, and the first look seven days on brings it as one card; the next week starts with that look	yes
-apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts	offers to stop watching GitHub when its cards were dismissed three times and never used, and the press does it	no
+apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts	offers to stop watching GitHub when its cards were dismissed three times and never used, and the press does it	yes
 apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts	does not offer it when one card was used, sent on or changed first	yes
 apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts	is never put to Scout’s model: beside other news it is left out of the look’s prompt	yes
 apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts	offers looking every 30 minutes after a week that needed nothing	yes
-apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts	counts only the cards a week raised, and lets a tally two weeks old go without a card	no
+apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts	counts only the cards a week raised, and lets a tally two weeks old go without a card	yes
 apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts	keeps its tally whole or not at all, and counts days by the calendar	yes
 apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	is kept in the person’s words, trimmed, at most 600 characters, and cleared by an empty one	yes
 apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts	is read into a look’s prompt, and only when there is one	yes
@@ -2916,10 +2916,10 @@ apps/desktop/src/main/scout-keeps-watch.test.ts	makes cards in Locust’s words 
 apps/desktop/src/main/scout-keeps-watch.test.ts	asks no model when nothing is new, and tells a fact once	yes
 apps/desktop/src/main/scout-keeps-watch.test.ts	tries the next free models when its own does not answer, then leaves the cards in Locust’s words and says why	yes
 apps/desktop/src/main/scout-keeps-watch.test.ts	on a model that is not free, never moves to another: the cards say why at once	yes
-apps/desktop/src/main/scout-keeps-watch.test.ts	stops a look whose provider will not answer while the runtime keeps trying, and asks the next free model at once	no
+apps/desktop/src/main/scout-keeps-watch.test.ts	stops a look whose provider will not answer while the runtime keeps trying, and asks the next free model at once	yes
 apps/desktop/src/main/scout-keeps-watch.test.ts	does not wait for ever on a model that never ends its turn	yes
 apps/desktop/src/main/scout-keeps-watch.test.ts	says why when its model could not be asked, and keeps the cards	yes
-apps/desktop/src/main/scout-keeps-watch.test.ts	tells the person in Windows only about a card that needs them now, and only if they want that	no
+apps/desktop/src/main/scout-keeps-watch.test.ts	tells the person in Windows only about a card that needs them now, and only if they want that	yes
 apps/desktop/src/main/scout-keeps-watch.test.ts	hears a teammate’s failed turn as it ends, and tells it at the next look -- never its own looks	yes
 apps/desktop/src/main/scout-keeps-watch.test.ts	drops a failed turn whose conversation went on, from its next look and from a card it already showed	yes
 apps/desktop/src/main/scout-keeps-watch.test.ts	watches only what it is set to watch	yes
@@ -2933,10 +2933,10 @@ apps/desktop/src/main/scout-prepares-the-fix.test.ts	applies beside the person�
 apps/desktop/src/main/scout-prepares-the-fix.test.ts	prepares nothing until fixes are on; then says who is preparing it, then that it is ready, and Apply brings it in	yes
 apps/desktop/src/main/scout-prepares-the-fix.test.ts	stops at the day’s limit and says why; turned off, the fix under way stops	yes
 apps/desktop/src/main/scout-prepares-the-fix.test.ts	says when nobody is picked to prepare it	yes
-apps/desktop/src/main/scout-reads-what-github-has.test.ts	asks for when each pull request last moved and for the open issues, with the CLI in the folder	no
+apps/desktop/src/main/scout-reads-what-github-has.test.ts	asks for when each pull request last moved and for the open issues, with the CLI in the folder	yes
 apps/desktop/src/main/scout-reads-what-github-has.test.ts	asks nothing more when the first read fails: no GitHub here is no news	yes
-apps/desktop/src/main/scout-runs-the-check-only-when-the-folder-moved.test.ts	stays put while nothing changes, and moves on a commit, a save to a changed file, and a new file	no
-apps/desktop/src/main/scout-runs-the-check-only-when-the-folder-moved.test.ts	has no mark outside a git checkout, so Scout runs no check there	no
+apps/desktop/src/main/scout-runs-the-check-only-when-the-folder-moved.test.ts	stays put while nothing changes, and moves on a commit, a save to a changed file, and a new file	yes
+apps/desktop/src/main/scout-runs-the-check-only-when-the-folder-moved.test.ts	has no mark outside a git checkout, so Scout runs no check there	yes
 apps/desktop/src/main/scout-says-what-it-saw.test.ts	writes each reason as it happens: told already, past the three new issues, a watch off, GitHub unread, quiet hours	yes
 apps/desktop/src/main/scout-says-what-it-saw.test.ts	says why GitHub was not read: a folder not on GitHub is no failure; a signed-out CLI says how to sign in (0.835)	yes
 apps/desktop/src/main/scout-says-what-it-saw.test.ts	says a card that was raised but kept off the phone, and why	yes
@@ -2964,9 +2964,9 @@ apps/desktop/src/main/scout-turns-your-comments-into-asks.test.ts	does not call 
 apps/desktop/src/main/scout-turns-your-comments-into-asks.test.ts	refuses malformed targets before calling gh	yes
 apps/desktop/src/main/scouts-cards-are-on-your-phone.test.ts	in Locust’s words, newest first, with a GitHub link only, and nothing the window keeps	yes
 apps/desktop/src/main/scouts-cards-are-on-your-phone.test.ts	dismisses a card the phone names, and nothing that is not a card’s id	yes
-apps/desktop/src/main/scouts-cards-are-on-your-phone.test.ts	has the page show them, and what the away looks found with the computer off	no
-apps/desktop/src/main/scouts-look-is-sealed.test.ts	starts every look in its own slot, sealed	no
-apps/desktop/src/main/scouts-look-is-sealed.test.ts	on the mode that reads and changes nothing	no
+apps/desktop/src/main/scouts-cards-are-on-your-phone.test.ts	has the page show them, and what the away looks found with the computer off	yes
+apps/desktop/src/main/scouts-look-is-sealed.test.ts	starts every look in its own slot, sealed	yes
+apps/desktop/src/main/scouts-look-is-sealed.test.ts	on the mode that reads and changes nothing	yes
 apps/desktop/src/main/session-lock.test.ts	a second take of a held session is refused, and says who holds it	yes
 apps/desktop/src/main/session-lock.test.ts	a released lock can be taken by the other app	yes
 apps/desktop/src/main/session-lock.test.ts	a lock whose holder has died is taken over, and the take says whose it was	yes
@@ -3261,7 +3261,7 @@ apps/desktop/src/main/the-folders-changes-are-read.test.ts	on a branch: its comm
 apps/desktop/src/main/the-folders-changes-are-read.test.ts	on main: what is not committed yet, and nothing when nothing has changed	yes
 apps/desktop/src/main/the-folders-changes-are-read.test.ts	shows no commit it was not asked about, and no folder that is not a repository	yes
 apps/desktop/src/main/the-github-cli-installs-from-the-card.test.ts	uses winget on Windows, GitHub’s own package, and then asks gh who is signed in	yes
-apps/desktop/src/main/the-github-cli-installs-from-the-card.test.ts	takes winget’s “already installed” as gh being there	no
+apps/desktop/src/main/the-github-cli-installs-from-the-card.test.ts	takes winget’s “already installed” as gh being there	yes
 apps/desktop/src/main/the-github-cli-installs-from-the-card.test.ts	takes winget’s “already installed” and “no newer version” as Node reports them on Windows	yes
 apps/desktop/src/main/the-github-cli-installs-from-the-card.test.ts	uses Homebrew on a Mac that has it, and offers GitHub’s page on one that does not	yes
 apps/desktop/src/main/the-github-cli-installs-from-the-card.test.ts	says why when the installer is missing or fails, and offers GitHub’s page	yes
@@ -3402,7 +3402,7 @@ apps/desktop/src/main/the-working-spark-is-claude-codes.test.ts	asks for the tex
 apps/desktop/src/main/the-working-spark-is-claude-codes.test.ts	is monochrome, from a symbol face named ahead of any emoji face	yes
 apps/desktop/src/main/the-working-spark-is-claude-codes.test.ts	keeps the finished dot's footprint, so a run starting never moves the row	yes
 apps/desktop/src/main/the-working-spark-is-claude-codes.test.ts	stands still for a person who asked for less motion	yes
-apps/desktop/src/main/three-judges-are-kept.test.ts	keeps the panel of the newest ask, and every panel run as the comparison's, across a restart	no
+apps/desktop/src/main/three-judges-are-kept.test.ts	keeps the panel of the newest ask, and every panel run as the comparison's, across a restart	yes
 apps/desktop/src/main/three-placements.test.ts	dropped the noun that labelled the line once and cost eight characters forever	yes
 apps/desktop/src/main/three-placements.test.ts	dropped the permission prose, which the composer already states where it can be changed	yes
 apps/desktop/src/main/three-placements.test.ts	names the model always, and the phase only when it is news	yes
@@ -3596,10 +3596,10 @@ apps/desktop/src/main/workroom-briefing.test.ts	says outright that naming someon
 apps/desktop/src/main/workroom-briefing.test.ts	treats the person asking for a hand-off as reason enough to share	yes
 apps/desktop/src/main/workroom-briefing.test.ts	asks for a hop when the turn made work for them, and not for a bare fact	yes
 apps/desktop/src/main/workroom-briefing.test.ts	shows the block form addressed to a real teammate	yes
-apps/desktop/src/main/workroom-briefing.test.ts	still says to share findings rather than orders, and to keep secrets out	no
+apps/desktop/src/main/workroom-briefing.test.ts	still says to share findings rather than orders, and to keep secrets out	yes
 apps/desktop/src/main/workroom-briefing.test.ts	says nothing about sharing when there is nobody to share with	yes
 apps/desktop/src/main/workroom-briefing.test.ts	tells every mission how to ask, teammates or not	yes
-apps/desktop/src/main/workroom-briefing.test.ts	tells it when NOT to ask, so it does not ask about everything	no
+apps/desktop/src/main/workroom-briefing.test.ts	tells it when NOT to ask, so it does not ask about everything	yes
 apps/desktop/src/main/workroom-briefing.test.ts	keeps the person’s words last and unaltered	yes
 apps/desktop/src/main/workspace-files.test.ts	are git's own list in a repository, and never a path that climbs out or Locust's own folder	yes
 apps/desktop/src/main/workspace-files.test.ts	are walked outside a repository, skipping the folders nobody attaches from	yes
@@ -3933,8 +3933,8 @@ apps/desktop/src/renderer/src/a-compare-record-is-a-table.test.ts	a column that 
 apps/desktop/src/renderer/src/a-comparison-is-one-row.test.ts	lists an undecided comparison once, as the row that opens it	yes
 apps/desktop/src/renderer/src/a-comparison-is-one-row.test.ts	lists a kept one as the kept column, an ordinary conversation, with its later turns	yes
 apps/desktop/src/renderer/src/a-comparison-is-one-row.test.ts	still lists it once after columns were tried again, as a row holding a current answer (0.444)	yes
-apps/desktop/src/renderer/src/a-comparison-shows-its-models-on-hover.test.tsx	uses the full visible comparison label for the route chip hover, including blind labels	no
-apps/desktop/src/renderer/src/a-comparison-shows-its-models-on-hover.test.tsx	draws the judge as a styled select with a decorative standard chevron and all model options	no
+apps/desktop/src/renderer/src/a-comparison-shows-its-models-on-hover.test.tsx	uses the full visible comparison label for the route chip hover, including blind labels	yes
+apps/desktop/src/renderer/src/a-comparison-shows-its-models-on-hover.test.tsx	draws the judge as a styled select with a decorative standard chevron and all model options	yes
 apps/desktop/src/renderer/src/a-comparison-starts-on-two-models.test.ts	are what is in the box, then another maker this person has run	yes
 apps/desktop/src/renderer/src/a-comparison-starts-on-two-models.test.ts	never start on "Account default", which names no model	yes
 apps/desktop/src/renderer/src/a-comparison-starts-on-two-models.test.ts	skip a model that cannot join, or whose runtime is not ready	yes
@@ -4158,8 +4158,8 @@ apps/desktop/src/renderer/src/a-held-conversation-says-so-where-it-was-pressed.t
 apps/desktop/src/renderer/src/a-held-conversation-says-so-where-it-was-pressed.test.tsx	a decision press clears the last refusal before it starts, and shows a new one on its own card only	yes
 apps/desktop/src/renderer/src/a-helpers-calls-fold-under-its-row.test.tsx	are kept under the helper's row, as the rows the teammate's calls use	yes
 apps/desktop/src/renderer/src/a-helpers-calls-fold-under-its-row.test.tsx	leave the teammate's own rows as they read without the helper's calls	yes
-apps/desktop/src/renderer/src/a-helpers-calls-fold-under-its-row.test.tsx	count on the helper row and stay folded until it is pressed	no
-apps/desktop/src/renderer/src/a-helpers-calls-fold-under-its-row.test.tsx	open onto each call, one step in, saying how it ended	no
+apps/desktop/src/renderer/src/a-helpers-calls-fold-under-its-row.test.tsx	count on the helper row and stay folded until it is pressed	yes
+apps/desktop/src/renderer/src/a-helpers-calls-fold-under-its-row.test.tsx	open onto each call, one step in, saying how it ended	yes
 apps/desktop/src/renderer/src/a-helpers-calls-fold-under-its-row.test.tsx	are nothing at all where no helper ran: no row gains children	yes
 apps/desktop/src/renderer/src/a-helpers-calls-fold-under-its-row.test.tsx	names the helper and whose it is	yes
 apps/desktop/src/renderer/src/a-helpers-calls-fold-under-its-row.test.tsx	says nothing of a helper when the teammate asked, or the call is not known	yes
@@ -4185,9 +4185,9 @@ apps/desktop/src/renderer/src/a-judge-scorecard-sits-under-the-answers.test.tsx	
 apps/desktop/src/renderer/src/a-judge-scorecard-sits-under-the-answers.test.tsx	in a blind comparison, scores Model A and Model B and keeps what they spent out until one is kept	yes
 apps/desktop/src/renderer/src/a-judge-scorecard-sits-under-the-answers.test.tsx	leaves out a row no answer has a figure for, rather than a line of dashes	yes
 apps/desktop/src/renderer/src/a-judge-scorecard-sits-under-the-answers.test.tsx	names the judge's own points as its own, and marks no winner in a tie	yes
-apps/desktop/src/renderer/src/a-key-is-asked-for-on-a-card.test.tsx	offers a masked box and Keep for each key asked for	no
-apps/desktop/src/renderer/src/a-key-is-asked-for-on-a-card.test.tsx	says a key is kept, refuses a name no key may take, and says when the agent cannot use one	no
-apps/desktop/src/renderer/src/a-key-is-asked-for-on-a-card.test.tsx	lists a teammate’s keys by name in its settings, with Remove, and adds one masked	no
+apps/desktop/src/renderer/src/a-key-is-asked-for-on-a-card.test.tsx	offers a masked box and Keep for each key asked for	yes
+apps/desktop/src/renderer/src/a-key-is-asked-for-on-a-card.test.tsx	says a key is kept, refuses a name no key may take, and says when the agent cannot use one	yes
+apps/desktop/src/renderer/src/a-key-is-asked-for-on-a-card.test.tsx	lists a teammate’s keys by name in its settings, with Remove, and adds one masked	yes
 apps/desktop/src/renderer/src/a-kilo-model-has-one-name.test.ts	says the name Kilo lists it by, as the picker does	yes
 apps/desktop/src/renderer/src/a-kilo-model-has-one-name.test.ts	leaves every other runtime to spell its ids	yes
 apps/desktop/src/renderer/src/a-kilo-model-has-one-name.test.ts	spells the id while Kilo has not listed its models yet	yes
@@ -4212,8 +4212,8 @@ apps/desktop/src/renderer/src/a-limit-note-leaves-when-it-stops-being-true.test.
 apps/desktop/src/renderer/src/a-limit-note-leaves-when-it-stops-being-true.test.ts	goes once the run has ended	yes
 apps/desktop/src/renderer/src/a-limit-note-leaves-when-it-stops-being-true.test.ts	shows while the run waits, and goes once the column has failed	yes
 apps/desktop/src/renderer/src/a-limit-note-leaves-when-it-stops-being-true.test.ts	keeps what the provider said when the card does not say it (0.551)	yes
-apps/desktop/src/renderer/src/a-limit-note-leaves-when-it-stops-being-true.test.ts	is said as its error, not as the line	no
-apps/desktop/src/renderer/src/a-limit-note-leaves-when-it-stops-being-true.test.ts	leaves a plain line as it is	no
+apps/desktop/src/renderer/src/a-limit-note-leaves-when-it-stops-being-true.test.ts	is said as its error, not as the line	yes
+apps/desktop/src/renderer/src/a-limit-note-leaves-when-it-stops-being-true.test.ts	leaves a plain line as it is	yes
 apps/desktop/src/renderer/src/a-locust-bot-draws-before-its-first-frame.test.ts	is drawn once before any animation frame, so a page that paints none still shows it	yes
 apps/desktop/src/renderer/src/a-locust-bot-draws-before-its-first-frame.test.ts	then moves and draws while it is showing, and only then	yes
 apps/desktop/src/renderer/src/a-locust-bot-draws-before-its-first-frame.test.ts	draws at most 30 frames a second: every other frame at 60 Hz, every fifth at 144	yes
@@ -4313,11 +4313,11 @@ apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	ends 
 apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	opens the list in a dialog that says nothing is added yet	yes
 apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	says how big each one is and how much it asks	yes
 apps/desktop/src/renderer/src/a-new-shelf-offers-starter-routines.test.tsx	previews a template as added, not imported, with no connector list it does not need	yes
-apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	begins with the person’s ask, and tells the teammate how to answer	no
-apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	reads the last block outside code, trimmed and bounded	no
+apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	begins with the person’s ask, and tells the teammate how to answer	yes
+apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	reads the last block outside code, trimmed and bounded	yes
 apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	draws the card under an interview’s answer, with the words to change and Save	yes
 apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	draws no card outside an interview, nor while the turn is still going	yes
-apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	starts the interview in Ask for its first turn, as a review starts, so it changes nothing	no
+apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	starts the interview in Ask for its first turn, as a review starts, so it changes nothing	yes
 apps/desktop/src/renderer/src/a-new-teammate-interviews-you.test.tsx	refuses instructions that hold a key, before anything is saved	yes
 apps/desktop/src/renderer/src/a-new-teammate-suggests-a-free-name.test.ts	is Wren on an empty team	yes
 apps/desktop/src/renderer/src/a-new-teammate-suggests-a-free-name.test.ts	skips every name already on the team, whatever its case	yes
@@ -4364,14 +4364,14 @@ apps/desktop/src/renderer/src/a-pdf-page-reads-in-order.test.ts	puts runs on the
 apps/desktop/src/renderer/src/a-pdf-page-reads-in-order.test.ts	a subscript joins its line, and the next line of a paragraph does not	yes
 apps/desktop/src/renderer/src/a-pdf-page-reads-in-order.test.ts	an empty page is no text, not an error	yes
 apps/desktop/src/renderer/src/a-pet-plays-what-its-teammate-is-doing.test.ts	maps every activity to a row of its sheet	yes
-apps/desktop/src/renderer/src/a-pet-plays-what-its-teammate-is-doing.test.ts	rests in its resting pose -- version 2’s own, version 1’s first idle frame	no
+apps/desktop/src/renderer/src/a-pet-plays-what-its-teammate-is-doing.test.ts	rests in its resting pose -- version 2’s own, version 1’s first idle frame	yes
 apps/desktop/src/renderer/src/a-pet-plays-what-its-teammate-is-doing.test.ts	loops work and thought through their rows at OpenPets’ pace	yes
 apps/desktop/src/renderer/src/a-pet-plays-what-its-teammate-is-doing.test.ts	waves and jumps twice, then rests	yes
 apps/desktop/src/renderer/src/a-pet-plays-what-its-teammate-is-doing.test.ts	fails twice, then holds its lowest moment while the teammate stays stuck	yes
 apps/desktop/src/renderer/src/a-pet-plays-what-its-teammate-is-doing.test.ts	holds still for reduced motion: a pose, never a row half played	yes
 apps/desktop/src/renderer/src/a-pet-plays-what-its-teammate-is-doing.test.ts	turns a version 2 head toward it, left, right or up	yes
 apps/desktop/src/renderer/src/a-pet-plays-what-its-teammate-is-doing.test.ts	keeps its pose where its sheet has no head to turn, or would show the back of it	yes
-apps/desktop/src/renderer/src/a-pet-plays-what-its-teammate-is-doing.test.ts	melts each drawing into the next over about half a frame, never longer than PET_FADE_MAX_MS	no
+apps/desktop/src/renderer/src/a-pet-plays-what-its-teammate-is-doing.test.ts	melts each drawing into the next over about half a frame, never longer than PET_FADE_MAX_MS	yes
 apps/desktop/src/renderer/src/a-pet-plays-what-its-teammate-is-doing.test.ts	fades nothing at rest or when still: nothing moves there	yes
 apps/desktop/src/renderer/src/a-pet-plays-what-its-teammate-is-doing.test.ts	measures how dark a pet is from its opaque pixels only	yes
 apps/desktop/src/renderer/src/a-phone-lists-conversations.test.ts	is one row per conversation, newest first, named by the first thing asked	yes
@@ -4381,14 +4381,14 @@ apps/desktop/src/renderer/src/a-phone-lists-conversations.test.ts	reads a stream
 apps/desktop/src/renderer/src/a-picker-row-is-named-not-an-id.test.tsx	named by its id without the provider is spelled out	yes
 apps/desktop/src/renderer/src/a-picker-row-is-named-not-an-id.test.tsx	with a name of its own keeps that name exactly	yes
 apps/desktop/src/renderer/src/a-plain-conversation-wears-the-ghost.test.tsx	beside a reply: the ghost when the conversation is nobody's, the teammate's own bot when it has one	yes
-apps/desktop/src/renderer/src/a-plain-conversation-wears-the-ghost.test.tsx	wears the ghost's own white, as the cover's ghost does (0.624), on the reply and the live row alike	no
+apps/desktop/src/renderer/src/a-plain-conversation-wears-the-ghost.test.tsx	wears the ghost's own white, as the cover's ghost does (0.624), on the reply and the live row alike	yes
 apps/desktop/src/renderer/src/a-plain-conversation-wears-the-ghost.test.tsx	on the live row: the same ghost while nobody's conversation thinks	yes
 apps/desktop/src/renderer/src/a-plan-card-is-its-own-turns.test.ts	leaves out the steps earlier turns finished	yes
 apps/desktop/src/renderer/src/a-plan-card-is-its-own-turns.test.ts	keeps a step this turn worked on, even one an earlier turn had finished	yes
 apps/desktop/src/renderer/src/a-plan-card-is-its-own-turns.test.ts	draws no card for a turn that only repeated a finished list	yes
 apps/desktop/src/renderer/src/a-plan-card-is-its-own-turns.test.ts	is untouched on the first turn, and where the runtime starts a fresh plan each turn	yes
-apps/desktop/src/renderer/src/a-plan-shows-what-happened-to-it.test.ts	is marked as having touched nothing, so it draws as an answer	no
-apps/desktop/src/renderer/src/a-plan-shows-what-happened-to-it.test.ts	is NOT marked as having touched nothing, so its outcomes are drawn	no
+apps/desktop/src/renderer/src/a-plan-shows-what-happened-to-it.test.ts	is marked as having touched nothing, so it draws as an answer	yes
+apps/desktop/src/renderer/src/a-plan-shows-what-happened-to-it.test.ts	is NOT marked as having touched nothing, so its outcomes are drawn	yes
 apps/desktop/src/renderer/src/a-plan-shows-what-happened-to-it.test.ts	counts the steps that finished	yes
 apps/desktop/src/renderer/src/a-plan-shows-what-happened-to-it.test.ts	reads Cursor's own status spelling	yes
 apps/desktop/src/renderer/src/a-plugged-in-computer-stays-awake-in-settings.test.ts	sits in Settings under Startup and says what it leaves alone	yes
@@ -4551,7 +4551,7 @@ apps/desktop/src/renderer/src/a-routine-keeps-what-you-keep.test.tsx	in the fold
 apps/desktop/src/renderer/src/a-routine-keeps-what-you-keep.test.tsx	with no check command, says where to set one and cannot be chosen	yes
 apps/desktop/src/renderer/src/a-routine-keeps-what-you-keep.test.tsx	chosen, it names the command, the fixes it may make, and that each is one more turn	yes
 apps/desktop/src/renderer/src/a-routine-keeps-what-you-keep.test.tsx	names what changed, says nothing has reached the folder, and offers Keep, Discard and the copy	yes
-apps/desktop/src/renderer/src/a-routine-keeps-what-you-keep.test.tsx	draws nothing when nothing waits	no
+apps/desktop/src/renderer/src/a-routine-keeps-what-you-keep.test.tsx	draws nothing when nothing waits	yes
 apps/desktop/src/renderer/src/a-routine-names-its-folder.test.tsx	on its card, with the whole path on hover	yes
 apps/desktop/src/renderer/src/a-routine-names-its-folder.test.tsx	and says nothing it does not know	yes
 apps/desktop/src/renderer/src/a-routine-names-its-folder.test.tsx	and in its editor, beside when it runs	yes
@@ -4589,9 +4589,9 @@ apps/desktop/src/renderer/src/a-routine-waiting-for-your-ok-asks-plainly.test.ts
 apps/desktop/src/renderer/src/a-routine-waiting-for-your-ok-asks-plainly.test.tsx	says waiting for your OK on the routine row	yes
 apps/desktop/src/renderer/src/a-routine-waiting-for-your-ok-asks-plainly.test.tsx	is set per step from step 2 on in the routine editor, for one teammate too	yes
 apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx	leaves out a line that only names the group, and the READY tag	yes
-apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx	keeps a line that says something of its own	no
-apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx	keeps the record of a comparison, which the heading does not say	no
-apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx	draws a row with nothing extra at least 32px tall	no
+apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx	keeps a line that says something of its own	yes
+apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx	keeps the record of a comparison, which the heading does not say	yes
+apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx	draws a row with nothing extra at least 32px tall	yes
 apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx	treats a repeated runtime name as the heading, and a limit or an endpoint as news	yes
 apps/desktop/src/renderer/src/a-rule-can-be-tried-before-it-matters.test.tsx	asks the rules in every place they speak to, and names the rule that decides	yes
 apps/desktop/src/renderer/src/a-rule-can-be-tried-before-it-matters.test.tsx	says a refusal and its rule, and a deny wins over an allow everywhere	yes
@@ -4631,7 +4631,7 @@ apps/desktop/src/renderer/src/a-screen-holds-its-eyes.test.ts	has a lit colour a
 apps/desktop/src/renderer/src/a-screen-keeps-its-face-to-you.test.ts	keeps the heading the rig would have without its spin, its glances and hop included	yes
 apps/desktop/src/renderer/src/a-screen-keeps-its-face-to-you.test.ts	without a heading to read, turns no further than its screen can show	yes
 apps/desktop/src/renderer/src/a-screen-keeps-its-face-to-you.test.ts	never laughs or whirls, and keeps a little under half of the squash	yes
-apps/desktop/src/renderer/src/a-screen-keeps-its-face-to-you.test.ts	copies the rig's pose and never changes it, so the rig eases from its own last frame	no
+apps/desktop/src/renderer/src/a-screen-keeps-its-face-to-you.test.ts	copies the rig's pose and never changes it, so the rig eases from its own last frame	yes
 apps/desktop/src/renderer/src/a-screen-keeps-its-face-to-you.test.ts	reads the real rig: through ten seconds of work, a screen never faces away	yes
 apps/desktop/src/renderer/src/a-screen-switches-on-and-its-dots-blink.test.ts	is the dot open and the screen's own dash shut	yes
 apps/desktop/src/renderer/src/a-screen-switches-on-and-its-dots-blink.test.ts	draws out and lightens steadily as it shuts, never thinner than the dash	yes
@@ -4793,11 +4793,11 @@ apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts	is ro
 apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts	is drawn for every glyph a state asks for, and a screen rests on one too	yes
 apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts	is as heavy as the eye it stands for	yes
 apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts	blinks with the eye: open at its full weight, shut at its blink weight	yes
-apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts	is the two mascots', Prompt's and Spark's (2026-10-05), and no other shape's	no
+apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts	is the two mascots', Prompt's and Spark's (2026-10-05), and no other shape's	yes
 apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts	is drawn once a frame, under the eyes, and the eyes glow the terminal cyan, not the teammate's hue (0.562)	yes
 apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts	keeps the hue it is given	yes
 apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts	is set flat in the body's front, and turns with it all the way (0.574)	yes
-apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts	is drawn in the transform the rig clipped the face to, whatever the rig's version computes it from (0.577)	no
+apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts	is drawn in the transform the rig clipped the face to, whatever the rig's version computes it from (0.577)	yes
 apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts	wears no mouth: the rig's mouth is not drawn on a screen, and is on a face of plastic (0.574)	yes
 apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts	move, every pair a state asks for, over a few seconds	yes
 apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts	at work, the cursor blinks and the prompt stays lit	yes
@@ -4808,8 +4808,8 @@ apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts	stay 
 apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts	keeps its full size where the body has room	yes
 apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts	shrinks until it sits inside the body with a margin	yes
 apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts	reads the hue of whatever colour the plastic hands it	yes
-apps/desktop/src/renderer/src/a-teammates-eyes-say-what-it-is-doing.test.ts	is a prompt and a block cursor at work, round eyes in thought, carets when done, `> <` when stuck, `o o` on you	no
-apps/desktop/src/renderer/src/a-teammates-eyes-say-what-it-is-doing.test.ts	is drawn on a screen only (0.562): a face with no screen keeps its own eyes	no
+apps/desktop/src/renderer/src/a-teammates-eyes-say-what-it-is-doing.test.ts	is a prompt and a block cursor at work, round eyes in thought, carets when done, `> <` when stuck, `o o` on you	yes
+apps/desktop/src/renderer/src/a-teammates-eyes-say-what-it-is-doing.test.ts	is drawn on a screen only (0.562): a face with no screen keeps its own eyes	yes
 apps/desktop/src/renderer/src/a-teammates-month-and-limit.test.tsx	is money, or no row -- and "This month", not a total of whatever the window held	yes
 apps/desktop/src/renderer/src/a-teammates-month-and-limit.test.tsx	says it against the limit, whenever there is one -- even at nothing spent	yes
 apps/desktop/src/renderer/src/a-teammates-month-and-limit.test.tsx	says runs on a model of your own beside the dollars, with why: unpriced, not $0.00 (0.689)	yes
@@ -4876,12 +4876,12 @@ apps/desktop/src/renderer/src/a-tune-is-measured-on-screen.test.tsx	keeps a row 
 apps/desktop/src/renderer/src/a-tune-is-measured-on-screen.test.tsx	reads as setups, with nothing to use for the teammate but Keep	yes
 apps/desktop/src/renderer/src/a-tune-is-measured-on-screen.test.tsx	says it reads the setups without their names, and that one run of each can be luck	yes
 apps/desktop/src/renderer/src/a-tune-is-measured-on-screen.test.tsx	says neither of a comparison of models	yes
-apps/desktop/src/renderer/src/a-tune-names-its-setups.test.tsx	as Setup A, B and C while blind, and Model A, B and C in any other comparison	no
-apps/desktop/src/renderer/src/a-tune-names-its-setups.test.tsx	names the setup a column tried from its label, and nothing for a column of an ordinary comparison	no
-apps/desktop/src/renderer/src/a-tune-names-its-setups.test.tsx	says which setup was kept, in the bar over the conversation	no
+apps/desktop/src/renderer/src/a-tune-names-its-setups.test.tsx	as Setup A, B and C while blind, and Model A, B and C in any other comparison	yes
+apps/desktop/src/renderer/src/a-tune-names-its-setups.test.tsx	names the setup a column tried from its label, and nothing for a column of an ordinary comparison	yes
+apps/desktop/src/renderer/src/a-tune-names-its-setups.test.tsx	says which setup was kept, in the bar over the conversation	yes
 apps/desktop/src/renderer/src/a-tune-names-its-setups.test.tsx	offers the kept setup’s words with its two choices side by side, the words folded beneath	yes
-apps/desktop/src/renderer/src/a-tune-says-when-a-setup-repeats.test.tsx	names the first setup a draft matches, ignoring spaces at either end, and counts the different setups	no
-apps/desktop/src/renderer/src/a-tune-says-when-a-setup-repeats.test.tsx	says nothing when the three setups differ	no
+apps/desktop/src/renderer/src/a-tune-says-when-a-setup-repeats.test.tsx	names the first setup a draft matches, ignoring spaces at either end, and counts the different setups	yes
+apps/desktop/src/renderer/src/a-tune-says-when-a-setup-repeats.test.tsx	says nothing when the three setups differ	yes
 apps/desktop/src/renderer/src/a-tune-says-when-a-setup-repeats.test.tsx	marks the repeating draft and says what two runs of one setup show	yes
 apps/desktop/src/renderer/src/a-tune-says-when-a-setup-repeats.test.tsx	says when all three are the same, as when the drafts could not be written	yes
 apps/desktop/src/renderer/src/a-tune-says-when-a-setup-repeats.test.tsx	waits for the drafts: copies shown while they are written are placeholders, not repeats	yes
@@ -4922,8 +4922,8 @@ apps/desktop/src/renderer/src/a-turns-steps-read-like-claude-code.test.ts	leaves
 apps/desktop/src/renderer/src/a-verbose-transcript-opens-every-step.test.tsx	times the folded line and the open steps	yes
 apps/desktop/src/renderer/src/a-waiting-conversation-is-first-in-the-sidebar.test.tsx	keeps a waiting parent and its nested conversations visible exactly once	yes
 apps/desktop/src/renderer/src/a-waiting-conversation-is-first-in-the-sidebar.test.tsx	stands above a running row with an amber mark and words, even when nested	yes
-apps/desktop/src/renderer/src/a-week-with-scout-is-one-card.test.tsx	is one card, its lines under its sentence, its one suggestion as its button	no
-apps/desktop/src/renderer/src/a-week-with-scout-is-one-card.test.tsx	has no button but Dismiss when there is nothing to change	no
+apps/desktop/src/renderer/src/a-week-with-scout-is-one-card.test.tsx	is one card, its lines under its sentence, its one suggestion as its button	yes
+apps/desktop/src/renderer/src/a-week-with-scout-is-one-card.test.tsx	has no button but Dismiss when there is nothing to change	yes
 apps/desktop/src/renderer/src/a-wordless-thought-does-not-start-a-line.test.ts	is one line when the thoughts say nothing	yes
 apps/desktop/src/renderer/src/a-wordless-thought-does-not-start-a-line.test.ts	still starts a line at a thought that says something	yes
 apps/desktop/src/renderer/src/a-wrapped-bullet-stays-one-bullet.test.ts	stays one bullet, with the whole sentence in it	yes
@@ -4976,8 +4976,8 @@ apps/desktop/src/renderer/src/agentText.test.ts	reads a quote as a quote	yes
 apps/desktop/src/renderer/src/agentText.test.ts	keeps every word, which is what the coverage guard is for	yes
 apps/desktop/src/renderer/src/agentText.test.ts	are not bold: a connector tool keeps its name	yes
 apps/desktop/src/renderer/src/agentText.test.ts	still make bold at a word edge	yes
-apps/desktop/src/renderer/src/alt-and-an-arrow-moves-between-conversations.test.ts	open the next and the previous conversation as the sidebar draws them, round from the end	no
-apps/desktop/src/renderer/src/alt-and-an-arrow-moves-between-conversations.test.ts	start at the top, or the bottom, when none of them is on screen	no
+apps/desktop/src/renderer/src/alt-and-an-arrow-moves-between-conversations.test.ts	open the next and the previous conversation as the sidebar draws them, round from the end	yes
+apps/desktop/src/renderer/src/alt-and-an-arrow-moves-between-conversations.test.ts	start at the top, or the bottom, when none of them is on screen	yes
 apps/desktop/src/renderer/src/alt-and-an-arrow-moves-between-conversations.test.ts	with Shift, pass over every conversation that is not waiting for you	yes
 apps/desktop/src/renderer/src/alt-and-an-arrow-moves-between-conversations.test.ts	move nowhere when there is nowhere to go	yes
 apps/desktop/src/renderer/src/alt-and-an-arrow-moves-between-conversations.test.ts	are wired: each sidebar row carries its id, and the window opens the step it finds	yes
@@ -5108,9 +5108,9 @@ apps/desktop/src/renderer/src/at-picks-a-file-of-the-project.test.ts	offers noth
 apps/desktop/src/renderer/src/at-picks-a-file-of-the-project.test.ts	finds a file past the old 5,000 cap, first	yes
 apps/desktop/src/renderer/src/at-picks-a-file-of-the-project.test.ts	answers a bare @ over 50,000 paths in well under a keystroke	yes
 apps/desktop/src/renderer/src/at-picks-a-file-of-the-project.test.ts	finds a name with accents from one typed without them, and the other way round	yes
-apps/desktop/src/renderer/src/backupWords.test.ts	names what has something in it, in the person's own nouns, one and many	no
-apps/desktop/src/renderer/src/backupWords.test.ts	says what a backup did and where, by the folder's own name	no
-apps/desktop/src/renderer/src/backupWords.test.ts	says what a restore did after the restart, or that it changed nothing	no
+apps/desktop/src/renderer/src/backupWords.test.ts	names what has something in it, in the person's own nouns, one and many	yes
+apps/desktop/src/renderer/src/backupWords.test.ts	says what a backup did and where, by the folder's own name	yes
+apps/desktop/src/renderer/src/backupWords.test.ts	says what a restore did after the restart, or that it changed nothing	yes
 apps/desktop/src/renderer/src/chat-apps-say-each-step-in-settings.test.tsx	names Discord, Slack and Telegram in that order, each off with Set up	yes
 apps/desktop/src/renderer/src/chat-apps-say-each-step-in-settings.test.tsx	walks Discord from the Developer Portal to the code sent to the bot	yes
 apps/desktop/src/renderer/src/chat-apps-say-each-step-in-settings.test.tsx	walks Slack from the app it makes in one step to its two tokens and the code	yes
@@ -6545,11 +6545,11 @@ apps/desktop/src/renderer/src/the-header-says-money-or-nothing.test.ts	says noth
 apps/desktop/src/renderer/src/the-header-says-money-or-nothing.test.ts	says nothing before the run has reported	yes
 apps/desktop/src/renderer/src/the-header-says-money-or-nothing.test.ts	is money, or nothing	yes
 apps/desktop/src/renderer/src/the-home-cover-rests-after-inactivity.test.ts	pauses at 45 seconds, with no polling or timers left while resting	yes
-apps/desktop/src/renderer/src/the-home-cover-rests-after-inactivity.test.ts	%s resumes synchronously and resets the deadline	no
+apps/desktop/src/renderer/src/the-home-cover-rests-after-inactivity.test.ts	%s resumes synchronously and resets the deadline	yes
 apps/desktop/src/renderer/src/the-home-cover-rests-after-inactivity.test.ts	stream arrival resumes and extends the deadline without a change to the status words	yes
 apps/desktop/src/renderer/src/the-home-cover-rests-after-inactivity.test.ts	blur and hiding pause immediately, work cannot wake a window nobody sees	yes
 apps/desktop/src/renderer/src/the-home-cover-rests-after-inactivity.test.ts	reduced motion never animates despite input, focus or a stream, and follows preference changes	yes
-apps/desktop/src/renderer/src/the-home-cover-rests-after-inactivity.test.ts	notifies canvas clocks on pause and resume and removes listeners on unmount	no
+apps/desktop/src/renderer/src/the-home-cover-rests-after-inactivity.test.ts	notifies canvas clocks on pause and resume and removes listeners on unmount	yes
 apps/desktop/src/renderer/src/the-home-screen-is-the-cover.test.tsx	is the cover at the column width: 960 is its own size, 760 is 0.79 of it	yes
 apps/desktop/src/renderer/src/the-home-screen-is-the-cover.test.tsx	starts at the narrowest column before it has been measured	yes
 apps/desktop/src/renderer/src/the-home-screen-is-the-cover.test.tsx	has the lockup and, under it, the claim -- both on the machine's glass	yes
@@ -6689,9 +6689,9 @@ apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx	cover every
 apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx	are bundled: nothing in the module is a place to fetch one from	yes
 apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx	draw Codex as OpenAI's blossom, as Colin asked (0.385), in the words' colour	yes
 apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx	are decorative beside a name, and named where they stand in for one	yes
-apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx	draw Gemini in Google's own gradient, its stops tokens, each instance its own	no
+apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx	draw Gemini in Google's own gradient, its stops tokens, each instance its own	yes
 apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx	grey Gemini with its words: no gradient when muted	yes
-apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx	draw Antigravity's own arch and Meta's mark for Muse Code, not Locust's monograms	no
+apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx	draw Antigravity's own arch and Meta's mark for Muse Code, not Locust's monograms	yes
 apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx	draw nothing for what no teammate runs on	yes
 apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx	wears the runtime's mark where the ready dot was	yes
 apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx	greys the mark when that runtime cannot take work -- the one thing the dot said	yes
@@ -6902,7 +6902,7 @@ apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts	is the brief’
 apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts	is no longer shown to the model in a fence	yes
 apps/desktop/src/shared/a-fenced-tidy-block-still-counts.test.ts	was not acted on, so it stays in the reply for the person to read	yes
 apps/desktop/src/shared/a-first-run-names-no-terminal.test.ts	says Install, then Sign in, for every npm agent that needs an account	yes
-apps/desktop/src/shared/a-first-run-names-no-terminal.test.ts	shows the npm line only where the row has no working Install	no
+apps/desktop/src/shared/a-first-run-names-no-terminal.test.ts	shows the npm line only where the row has no working Install	yes
 apps/desktop/src/shared/a-half-written-tag-is-never-shown-to-a-person.test.ts	is the pair of failures it looks like	yes
 apps/desktop/src/shared/a-half-written-tag-is-never-shown-to-a-person.test.ts	shows the words and not the tags	yes
 apps/desktop/src/shared/a-half-written-tag-is-never-shown-to-a-person.test.ts	keeps the body, because nothing else has a copy of it	yes
@@ -7070,8 +7070,8 @@ apps/desktop/src/shared/board-is-not-behind.test.ts	claims nothing when two rows
 apps/desktop/src/shared/board-is-not-behind.test.ts	never takes a row that is already somebody else’s, or already done	yes
 apps/desktop/src/shared/board-is-not-behind.test.ts	does not let a short row match an ordinary sentence	yes
 apps/desktop/src/shared/claim-what-you-start.test.ts	tells it to claim a row it begins, not merely to claim honestly	yes
-apps/desktop/src/shared/claim-what-you-start.test.ts	says WHY, because the reason is the part that generalises	no
-apps/desktop/src/shared/claim-what-you-start.test.ts	keeps the limit that stops it claiming what it is not doing	no
+apps/desktop/src/shared/claim-what-you-start.test.ts	says WHY, because the reason is the part that generalises	yes
+apps/desktop/src/shared/claim-what-you-start.test.ts	keeps the limit that stops it claiming what it is not doing	yes
 apps/desktop/src/shared/claim-what-you-start.test.ts	still says to end with no block when it touched nothing	yes
 apps/desktop/src/shared/commit-and-land-from-a-browser.test.ts	drafts and makes a commit, and lands a teammate’s branch or begins its merge	yes
 apps/desktop/src/shared/commit-and-land-from-a-browser.test.ts	never pushes or opens a pull request, and never throws a branch away	yes
@@ -7369,13 +7369,13 @@ packages/cli/test/the-command-talks-only-to-locust.test.ts	does not start an alr
 packages/cli/test/the-command-talks-only-to-locust.test.ts	cancels an uncertain turn when reading its reply fails	yes
 packages/cli/test/the-command-talks-only-to-locust.test.ts	does not silently duplicate text that an agent rewrote	yes
 packages/cli/test/the-command-talks-only-to-locust.test.ts	runs the built teammates command without a live app or a global install	yes
-packages/mission-store/src/deleting-is-reversible.test.ts	takes it out of every listing, and keeps the bytes	no
+packages/mission-store/src/deleting-is-reversible.test.ts	takes it out of every listing, and keeps the bytes	yes
 packages/mission-store/src/deleting-is-reversible.test.ts	can be put back, exactly as it was	yes
 packages/mission-store/src/deleting-is-reversible.test.ts	says no rather than writing over a record	yes
 packages/mission-store/src/deleting-is-reversible.test.ts	reports nothing to restore for a mission that was never there	yes
 packages/mission-store/src/deleting-is-reversible.test.ts	empties for good, and only then	yes
 packages/mission-store/src/deleting-is-reversible.test.ts	survives being deleted, restored and deleted again	yes
-packages/mission-store/src/deleting-is-reversible.test.ts	keeps what a bulk prune takes, the same way	no
+packages/mission-store/src/deleting-is-reversible.test.ts	keeps what a bulk prune takes, the same way	yes
 packages/mission-store/src/unreadable-count.test.ts	is zero when every file recovered, however many are on the page	yes
 packages/mission-store/src/unreadable-count.test.ts	does not call a DAMAGED but recovered mission unreadable when it falls off the page	yes
 packages/mission-store/src/unreadable-count.test.ts	counts a file whose header is unreadable, and only that file	yes

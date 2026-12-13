@@ -1396,6 +1396,7 @@ fn the_ai_agents_page_lists_each_agent_usable_first_with_what_to_do() {
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
         s.settings_panel.agents = Some(found);
     });
+    crate::agents_section::set_npm_stand_in(Some(true));
     settle(&mut rt);
     let words = text_in(&rt, "agents-section").join("\n");
     assert!(words.contains("AI agents & accounts") && words.contains(&format!("Each AI agent starts with this {}'s sign-in.", locust_core::machine_words::this_machine().computer)), "{words}");
@@ -1419,7 +1420,9 @@ fn the_ai_agents_page_lists_each_agent_usable_first_with_what_to_do() {
     rt.window_focus(true);
     settle(&mut rt);
     assert!(rt.find("agents-sign-in-opened-claude").is_none() && rt.find("agents-sign-in-claude").is_some());
-    assert!(words.contains("npm install -g opencode-ai") && rt.find("agents-copy-install-opencode").is_some(), "the install line, with Copy");
+    // Electron Screens.tsx:2434–2440 hides npm with a working Install button.
+    assert!(!words.contains("npm install -g opencode-ai") && rt.find("agents-copy-install-opencode").is_none(), "working Install needs no command or Copy");
+    crate::agents_section::set_npm_stand_in(None);
     // Install is on the row, so the sentence says to press it, as Electron's does.
     assert!(words.contains("OpenCode was not found on this machine. Press Install.") && rt.find("agents-install-opencode").is_some(), "{words}");
     assert!(words.contains("Not built yet. Shown so the roadmap is visible, not because it works."), "{words}");
@@ -5212,6 +5215,26 @@ fn create_two_member_room(rt: &mut Runtime<State>, store: &Store, name: &str) {
             && locust_core::room_store::list(store).is_ok_and(|list| list.len() == 1)
     });
     settle(rt);
+}
+
+// apps/desktop/src/main/rooms-are-reachable.test.ts:41
+// case: is not hidden behind already having one
+#[test]
+fn the_sidebar_can_open_a_first_room_with_no_rooms_saved() {
+    // Sidebar.tsx:1069–1093 and :1393–1433 always offer a first-room action.
+    // .lc-sidebar__add and .lc-roomrow--new (shell.css:9754,4915) govern presentation,
+    // not gating. Native routes the same action from sidebar +.
+    let (_dirs, store, mut rt) = two_teammate_window(6);
+    assert!(locust_core::room_store::list(&store).unwrap().is_empty());
+    rt.update(|s, _| s.layout_pref = "wide".into());
+    settle(&mut rt);
+    assert!(rt.state.rooms.rooms.is_empty());
+    click(&mut rt, "sidebar-add-button");
+    click(&mut rt, "row-menu-item-new-room");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Rooms));
+    assert!(matches!(&rt.state.rooms.active, crate::room_screen::RoomView::New));
+    assert!(rt.find("room-create-name").is_some());
+    on_quit(&mut rt.state, &mut Tx::default());
 }
 
 #[test]

@@ -2501,6 +2501,8 @@ pub(super) fn composer_picks_row(s: &State, l: &crate::look::controls::Look) -> 
     );
     if let Some(slot_idx) = s.compare.model_menu {
         let mut menu = row().key("compare-slot-model-menu").w_full().gap(6.0).px(6.0).wrap();
+        // RoutePicker.tsx:533–538: a model's record is news on a comparison choice, not on a direct route.
+        let record = locust_core::compare::compare_record(&s.compare.compares);
         for ch in available_choices(s) {
             if ch.model == locust_core::models::ACCOUNT_DEFAULT || s.compare.picks.iter().enumerate().any(|(other, pick)|
                 other != slot_idx && pick.runtime == ch.runtime && pick.model == ch.model && pick.account == ch.account)
@@ -2509,10 +2511,13 @@ pub(super) fn composer_picks_row(s: &State, l: &crate::look::controls::Look) -> 
             }
             let label = ch.label.clone();
             let key = format!("compare-slot-choice-{}", ch.key);
+            let mut option = crate::look::controls::button(l, &label, crate::look::controls::Tone::Neutral, false).key(key);
+            if let Some((kept, compared)) = record.get(&format!("{}:{}", ch.runtime, ch.model)) {
+                // RoutePicker.tsx:535,580–585; shell.css:14296–14304 uses --lc-text-description and --lc-text-muted.
+                option = option.child(text(format!("kept {kept} of {compared}")).font(rune::TextStyle { size: l.t.px("text-description"), ..l.ty.body }).color(l.c("text-muted")));
+            }
             menu = menu.child(
-                crate::look::controls::button(l, &label, crate::look::controls::Tone::Neutral, false)
-                    .key(key)
-                    .on_press(move |s: &mut State| {
+                option.on_press(move |s: &mut State| {
                         let chosen = ComparePick {
                             runtime: ch.runtime.clone(), model: ch.model.clone(), account: ch.account.clone(),
                             effort: None, label: Some(ch.label.clone()),
@@ -3598,8 +3603,12 @@ fn compare_model_picker(s: &State, l: &crate::look::controls::Look, choices: &[M
         let mut list = col().role("listbox").label(label).min_w(192.0).max_w(360.0).max_h(320.0)
             .min_h(0.0).shrink().scroll(ScrollSpec { stick_bottom: false });
         for (group, choices) in groups {
+            // CompareView.tsx:640–671 and Select.tsx's grouped options: the heading names its group.
+            let mut group_view = col().w_full();
             if !group.is_empty() {
-                list = list.child(text(group.clone()).font(select_tiny).color(l.c("text-muted")).px(12.0).py(5.0));
+                group_view = group_view.role("group").label(group.clone()).child(
+                    text(group.clone()).font(select_tiny).color(l.c("text-muted")).px(12.0).py(5.0).a11y_hidden(),
+                );
             }
             for choice in choices {
                 let checked = active == Some(&choice.key);
@@ -3614,13 +3623,14 @@ fn compare_model_picker(s: &State, l: &crate::look::controls::Look, choices: &[M
                     .child(text(words).font(l.ty.control).color(l.c("text-secondary")).a11y_hidden());
                 if checked { item = item.child(rune::icon(&crate::look::icons::CHECK, 13.0).color(l.c("text-secondary")).a11y_hidden()); }
                 if focused { item = item.fill(l.c("hover-surface-strong")); }
-                list = list.child(item.on_press(move |s: &mut State| {
+                group_view = group_view.child(item.on_press(move |s: &mut State| {
                     if s.compare.judge_menu.as_ref().is_some_and(|menu| menu.is_for(&id, index)) {
                         s.compare.judge_menu = None;
                         choose_compare_model(s, &id, index, &choice_key);
                     }
                 }));
             }
+            list = list.child(group_view);
         }
         let radius = crate::look::shape::SETTINGS_COMPONENTS_SELECT_MENU_SURFACE;
         let mut surface = col().key(format!("{key}-menu")).radius(radius).clip_rounded(radius).focus_return(key)
@@ -3791,30 +3801,15 @@ fn render_benchmark_section(s: &State, origin: &Compare, p: &Palette, l: &crate:
 
 // ---- Kept tune strip (KeptInstructions.tsx) -------------------------------------------------------------------------
 
-/// App.tsx's bar over the conversation ("You tried N setups on X and kept Y."), which is not this strip's.
-#[cfg_attr(not(test), allow(dead_code))]
+/// App.tsx:10560–10569: name the kept setup rather than listing rival models.
 pub(super) fn kept_tune_banner(cmp: &Compare) -> Option<String> {
-    if !locust_core::tune::is_kept_tune(cmp) {
-        return None;
-    }
-    let kept = cmp.kept.as_ref()?.slot;
-    let slot = cmp.slots.iter().find(|s| s.slot == kept)?;
-    let setup = locust_core::compare::setup_name(slot);
-    let model = slot
-        .route
-        .label
-        .as_deref()
-        .filter(|_| false)
+    let kept = cmp.kept.as_ref()?;
+    let slot = cmp.slots.iter().find(|s| s.slot == kept.slot)?;
+    let setup = locust_core::compare::named_setup(&slot.route)?;
+    let model = slot.route.label.as_deref().and_then(|label| label.split(" · ").next())
         .unwrap_or(&slot.route.model);
-    let noun = if cmp.slots.len() == 1 {
-        "setup"
-    } else {
-        "setups"
-    };
-    Some(format!(
-        "You tried {} {noun} on {model} and kept {setup}.",
-        cmp.slots.len()
-    ))
+    let noun = if cmp.slots.iter().any(|column| column.route.skill.is_some()) { "setups" } else { "sets of instructions" };
+    Some(format!("You tried {} {noun} on {model} and kept {setup}.", cmp.slots.len()))
 }
 
 /// KeptInstructions.tsx's decisions for one kept tune (3f8b2e0b2), with nothing drawn: what Use would save and its
@@ -4777,15 +4772,22 @@ mod tests {
 
     #[test]
     fn a_tune_names_its_setups() {
-        let cmp = sample_tune_compare(CompareSlotId::B, None, None);
+        let recorded = |kept| {
+            let mut cmp = sample_tune_compare(kept, None, None);
+            for column in &mut cmp.slots {
+                let setup = column.route.label.as_deref().unwrap();
+                column.route.label = Some(format!("Sonnet · {setup}"));
+            }
+            cmp
+        };
+        let cmp = recorded(CompareSlotId::B);
         assert_eq!(blind_name(CompareSlotId::A, true), "Setup A");
         assert_eq!(blind_name(CompareSlotId::B, false), "Model B");
-        let banner = kept_tune_banner(&cmp).unwrap();
-        assert!(banner.contains("3 setups"));
-        assert!(banner.contains("How it works"));
-
-        let kept_cur = sample_tune_compare(CompareSlotId::A, None, None);
-        assert!(kept_tune_banner(&kept_cur).unwrap().contains("Current"));
+        assert_eq!(kept_tune_banner(&cmp).as_deref(),
+            Some("You tried 3 sets of instructions on Sonnet and kept How it works."));
+        let kept_cur = recorded(CompareSlotId::A);
+        assert_eq!(kept_tune_banner(&kept_cur).as_deref(),
+            Some("You tried 3 sets of instructions on Sonnet and kept Current."));
     }
 
     #[test]

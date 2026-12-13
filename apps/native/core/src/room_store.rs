@@ -2018,12 +2018,16 @@ mod tests {
 
     // ---- main/room-and-mission-caps-agree.test.ts (2 cases) ----
 
+    // apps/desktop/src/main/room-and-mission-caps-agree.test.ts:28
+    // case: are both real numbers, not a shape this test can read past
     #[test]
     fn room_limit_and_live_mission_cap_are_real_numbers() {
         assert!(MAX_ROOM_TEAMMATES > 1);
         assert!(crate::native::MAX_LIVE_TURNS > 1);
     }
 
+    // apps/desktop/src/main/room-and-mission-caps-agree.test.ts:36
+    // case: agree, so a full room can always answer a post
     #[test]
     fn room_limit_and_live_mission_cap_agree() {
         assert!(MAX_ROOM_TEAMMATES <= crate::native::MAX_LIVE_TURNS);

@@ -60,6 +60,8 @@ fn a_webp_sheet_reads_lossless_extended_and_lossy() {
     assert_eq!(webp_size(&webp("VP8 ", 200, 100, true, false, 64), None), Some(size(200, 100, false, false)));
 }
 
+// apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts:74
+// case: refuses what is not a WebP, or a file cut short
 #[test]
 fn a_webp_that_is_not_one_or_is_cut_short_is_refused() {
     let mut png = lossless(1536, 2288);
@@ -231,6 +233,8 @@ fn names(pets: &[PublicPet]) -> Vec<String> {
     pets.iter().map(|p| format!("{:?}/{}/{}", p.source, p.id, p.rows)).collect()
 }
 
+// apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts:325
+// case: are Locustu2019s own, the galleryu2019s added ones and Codexu2019s, each read where it is
 #[test]
 fn the_pets_on_this_computer_are_locusts_own_the_gallerys_and_codexs_each_read_where_it_is() {
     let root = scratch();
@@ -302,6 +306,8 @@ fn at_most_one_hundred_codex_pets_are_read() {
     assert_eq!(listed[0].id, "p000");
 }
 
+// apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts:258
+// case: takes a pet back off the computer
 #[test]
 fn taking_a_pet_off_the_computer_deletes_its_folder_and_refuses_a_path() {
     let root = scratch();

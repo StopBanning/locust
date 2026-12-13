@@ -28,6 +28,8 @@ fn every_activity_maps_to_a_row_of_the_sheet() {
 }
 
 // "the frame a pet shows: rests in its resting pose -- version 2's own, version 1's first idle frame".
+// apps/desktop/src/renderer/src/a-pet-plays-what-its-teammate-is-doing.test.ts:36
+// case: rests in its resting pose -- version 2’s own, version 1’s first idle frame
 #[test]
 fn a_pet_at_rest_shows_its_resting_pose() {
     let v2 = cell(PetState::Idle, 12_345.0, 11, false);

@@ -1368,6 +1368,11 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
             .key(clock_key)
             .a11y_hidden()
             .on_layout_tx(move |s: &mut State, _, tx| {
+                // The exiting pane may still get layout while its replacement is on screen.
+                // Do not restart the unmounted canvas clock (the-home-cover-rests-after-inactivity.test.ts:120).
+                if !crate::pages::is(s, crate::pages::Page::Home) {
+                    return;
+                }
                 let now = cover_now();
                 let playing = cover_playing(s);
                 s.home.cover_clock.set_playing(playing, now);

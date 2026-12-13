@@ -1190,3 +1190,7 @@ mod tune_lesson_tests;
 #[cfg(test)]
 #[path = "tune_skill_port_tests.rs"]
 mod tune_skill_port_tests;
+
+#[cfg(test)]
+#[path = "tune_127_cases.rs"]
+mod tune_127_cases;

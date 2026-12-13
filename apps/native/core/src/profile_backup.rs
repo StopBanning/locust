@@ -1460,6 +1460,91 @@ mod tests {
         let _ = fs::remove_dir_all(folder2.parent().unwrap());
     }
 
+    // case: says what a restore did after the restart, or that it changed nothing
+    // Electron: apps/desktop/src/renderer/src/backupWords.test.ts:21
+    #[test]
+    fn restore_says_what_happened_or_that_nothing_changed() {
+        let none = BackupCounts::default();
+        assert_eq!(
+            restore_notice_line(&RestoreOutcome {
+                ok: true,
+                folder: "C:\\b\\Locust backup 2026-10-04 2015".into(),
+                at: String::new(),
+                aside: Some("C:\\p\\before-restore-20261004-201500".into()),
+                counts: Some(BackupCounts {
+                    teammates: 2,
+                    ..none
+                }),
+                reason: None,
+            }),
+            "Restored 2 teammates from \"Locust backup 2026-10-04 2015\". What was here before is kept in \"before-restore-20261004-201500\", in Locust's profile folder."
+        );
+        assert_eq!(
+            restore_notice_line(&RestoreOutcome {
+                ok: false,
+                folder: "C:\\b".into(),
+                at: String::new(),
+                aside: None,
+                counts: None,
+                reason: Some("The backup is missing teammates.json.".into()),
+            }),
+            "The restore was not applied, and nothing here changed. The backup is missing teammates.json."
+        );
+    }
+
+    // case: says what a backup did and where, by the folder's own name
+    // Electron: apps/desktop/src/renderer/src/backupWords.test.ts:15
+    #[test]
+    fn backup_says_what_and_where_by_the_folders_own_name() {
+        let none = BackupCounts::default();
+        assert_eq!(
+            backed_up_line(
+                "C:\\Users\\me\\Backups\\Locust backup 2026-10-04 2015",
+                &BackupCounts {
+                    teammates: 2,
+                    conversations: 3,
+                    ..none.clone()
+                },
+                "1.2 MB"
+            ),
+            "Backed up 2 teammates and 3 conversations (1.2 MB) to \"Locust backup 2026-10-04 2015\"."
+        );
+        assert_eq!(folder_name("D:/x/y/"), "y");
+    }
+
+    // case: names what has something in it, in the person's own nouns, one and many
+    // Electron: apps/desktop/src/renderer/src/backupWords.test.ts:8
+    #[test]
+    fn backup_names_only_what_is_there_in_the_persons_nouns() {
+        let none = BackupCounts::default();
+        assert_eq!(
+            counts_line(&BackupCounts {
+                teammates: 6,
+                routines: 1,
+                memories: 106,
+                conversations: 186,
+                ..none.clone()
+            }),
+            "6 teammates, 1 routine, 106 memories and 186 conversations"
+        );
+        assert_eq!(
+            counts_line(&BackupCounts {
+                rules: 1,
+                conversations: 1,
+                ..none.clone()
+            }),
+            "1 saved approval and 1 conversation"
+        );
+        assert_eq!(
+            counts_line(&BackupCounts {
+                teammates: 1,
+                ..none.clone()
+            }),
+            "1 teammate"
+        );
+        assert_eq!(counts_line(&none), "nothing yet");
+    }
+
     #[test]
     fn backup_words_match_electron() {
         let none = BackupCounts::default();

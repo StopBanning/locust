@@ -914,14 +914,16 @@ fn render_card(
     if let Some(lines) = &card.fact.lines
         && !lines.is_empty()
     {
-        let mut lines_col = col().w_full().gap(3.0);
+        // ScoutCards.tsx:119–123; shell.css:25123: a list under the sentence,
+        // body text on 1.5 leading, space-1 between items and 16+2 inset.
+        let evidence = crate::look::type_::BODY_INHERITED;
+        let mut lines_col = col().w_full().role("list").key(format!("scout-lines-{}", card.card_id))
+            .gap(l.t.px("space-1")).pl(l.t.px("space-6") + l.t.px("space-1"));
         for line in lines {
-            lines_col = lines_col.child(
-                text(line.clone())
-                    .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_EVIDENCE_PX, 400.0))
-                    .color(l.c("text-secondary"))
-                    .wrap(),
-            );
+            lines_col = lines_col.child(row().w_full().role("listitem").gap(l.t.px("space-2"))
+                .child(text("•").font(evidence).color(l.c("text-primary")).a11y_hidden())
+                .child(text(line.clone()).font(evidence.lh(evidence.size * crate::look::type_::LEADING))
+                    .color(l.c("text-primary")).shrink().wrap()));
         }
         box_el = box_el.child(lines_col);
     }
@@ -1200,7 +1202,7 @@ fn render_card(
         let tune_label = tune.label.clone();
         let id_tune = card.card_id.clone();
         actions = actions.child(
-            controls::button(l, &tune_label, Tone::Neutral, false)
+            controls::primary_button(l, &tune_label, false)
                 .role("button")
                 .label(tune_label)
                 .key(format!("scout-tune-{}", card.card_id))
@@ -2252,6 +2254,79 @@ pub(super) mod tests {
         assert!(updated.cards.is_empty());
         drop(host);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn job127_draw_week(week: &locust_core::scout::types::ScoutWeek, every_minutes: u32, dark: bool) -> Runtime<State> {
+        let mut s = base_state(true);
+        let state = s.scout.state.as_mut().unwrap();
+        state.cards.push(locust_core::scout::types::card_of(
+            locust_core::scout::types::week_fact(week, every_minutes, state.settings.watches),
+            "card_week",
+            chrono::DateTime::parse_from_rfc3339("2026-10-29T13:00:00Z").unwrap(),
+            false,
+        ));
+        let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+        let mut rt = Runtime::new(s, home_sec_el_in_theme, (960.0, 900.0), Env::new(dark, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    // apps/desktop/src/renderer/src/a-week-with-scout-is-one-card.test.tsx:20
+    // case: is one card, its lines under its sentence, its one suggestion as its button
+    #[test]
+    fn a_week_draws_one_card_with_its_two_ordered_bullets_and_primary_tune() {
+        use locust_core::scout::types::{ScoutWeekWatch, empty_week};
+        let mut week = empty_week("2026-10-22");
+        week.looks = 410;
+        week.asked = 6;
+        week.dismissed = 4;
+        week.github = ScoutWeekWatch { raised: 4, used: 0, dismissed: 4 };
+        for dark in [true, false] {
+            let rt = job127_draw_week(&week, 10, dark);
+            let els = rt.elements();
+            let line = |words: &str| {
+                let matches: Vec<_> = els.iter().filter(|e| e.text.as_deref() == Some(words)).collect();
+                assert_eq!(matches.len(), 1, "expected one visible {words}");
+                assert!(matches[0].visible[3] > 0.0, "the card must not be clipped");
+                matches[0]
+            };
+            let title = line("Your week");
+            let summary = line("This week: 410 looks, 6 of them read by its model.");
+            let first = line("It raised 4 cards. You dismissed 4.");
+            let second = line("You dismissed all 4 GitHub cards and sent none on.");
+            assert!(title.rect[1] < summary.rect[1] && summary.rect[1] < first.rect[1] && first.rect[1] < second.rect[1]);
+            let first_item = &els[first.parent.expect("first evidence item")];
+            let second_item = &els[second.parent.expect("second evidence item")];
+            let list = &els[first_item.parent.expect("common evidence list")];
+            assert_eq!((first_item.role, second_item.role, list.role), ("listitem", "listitem", "list"));
+            assert_eq!(first_item.parent, second_item.parent);
+            assert_eq!(first.text_color, Some(Look::new(dark).c("text-primary")));
+            assert_eq!(second.text_color, first.text_color);
+            let tune = scout_element(&rt, "scout-tune-card_week");
+            let dismiss = scout_element(&rt, "scout-dismiss-card_week");
+            assert_eq!(tune.label.as_deref(), Some("Stop watching GitHub"));
+            assert_eq!(dismiss.label.as_deref(), Some("Dismiss"));
+            assert_eq!(tune.fill, Look::new(dark).c("primary-bg"));
+            assert!(second.rect[1] < tune.rect[1] && tune.rect[0] < dismiss.rect[0]);
+        }
+    }
+
+    // apps/desktop/src/renderer/src/a-week-with-scout-is-one-card.test.tsx:29
+    // case: has no button but Dismiss when there is nothing to change
+    #[test]
+    fn a_week_that_needs_no_change_draws_the_receipt_and_only_dismiss() {
+        use locust_core::scout::types::{ScoutWeekWatch, empty_week};
+        let mut week = empty_week("2026-10-22");
+        week.looks = 40;
+        week.sent = 2;
+        week.teammates = ScoutWeekWatch { raised: 2, used: 2, dismissed: 0 };
+        for dark in [true, false] {
+            let rt = job127_draw_week(&week, 30, dark);
+            let els = rt.elements();
+            assert!(els.iter().any(|e| e.text.as_deref() == Some("It raised 2 cards. You sent 2 on.") && e.visible[3] > 0.0));
+            let buttons: Vec<_> = els.iter().filter(|e| e.role == "button").filter_map(|e| e.label.as_deref()).collect();
+            assert_eq!(buttons, ["Dismiss"]);
+        }
     }
 
     #[test]

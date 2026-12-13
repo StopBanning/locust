@@ -447,3 +447,33 @@ fn a_press_on_the_awake_sleeper_draws_pleased_carets_until_the_beat_expires() {
     assert_eq!(rt.wake_deadline(), None, "the held cover asks for no frame after the finite beat");
     COVER_CLOCK.with(|clock| clock.set(None));
 }
+
+// case: notifies canvas clocks on pause and resume and removes listeners on unmount
+// Electron: apps/desktop/src/renderer/src/the-home-cover-rests-after-inactivity.test.ts:120.
+// The window guard replaces the web hook's unmount; shell.css:5168 and :5505 own resting paint.
+#[test]
+fn the_home_poll_holds_resumes_and_releases_the_cover_clock() {
+    super::COVER_CLOCK.with(|clock| clock.set(Some(1000.0)));
+    let mut rt = Runtime::new(home(true, false).state, |s, _| {
+        if crate::pages::is(s, crate::pages::Page::Home) { home_view(s, &Palette::new(true)) } else { col() }
+    }, (1215.0, 1600.0), Env::new(true, 1.0));
+    rt.poll = Some(crate::poll);
+    rt.update(|s, _| {
+        s.home.cover_clock = locust_core::cover_script::CoverClock::at(0.0);
+        s.window_focused = true;
+    });
+    rt.frame(0.0);
+    super::COVER_CLOCK.with(|clock| clock.set(Some(1001.0)));
+    rt.update(|s, _| s.window_focused = false);
+    rt.frame(0.0);
+    assert_eq!(rt.state.home.cover_clock.elapsed(1003.0), 1.0, "an away cover banks its canvas time");
+    super::COVER_CLOCK.with(|clock| clock.set(Some(1003.0)));
+    rt.update(|s, _| s.window_focused = true);
+    rt.frame(0.0);
+    assert_eq!(rt.state.home.cover_clock.elapsed(1004.0), 2.0, "return resumes from the banked canvas time");
+    super::COVER_CLOCK.with(|clock| clock.set(Some(1004.0)));
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Board));
+    rt.frame(0.0);
+    assert_eq!(rt.state.home.cover_clock.elapsed(1010.0), 2.0, "a hidden Home no longer ticks its canvas clock");
+    super::COVER_CLOCK.with(|clock| clock.set(None));
+}

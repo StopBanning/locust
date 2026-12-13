@@ -594,6 +594,14 @@ pub fn column_instructions(own: Option<&str>, slot: Option<&str>) -> String {
     }
 }
 
+/// shared/compare.ts:303–306. A model/effort chip does not name a Tune setup.
+pub fn named_setup(route: &CompareRoute) -> Option<&str> {
+    route.instructions.as_ref()?;
+    let label = route.label.as_deref()?;
+    let (_, angle) = label.rsplit_once(" · ")?;
+    Some(angle.trim()).filter(|angle| !angle.is_empty())
+}
+
 pub fn setup_name(slot: &CompareSlot) -> String {
     let label = slot.route.label.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let angle = label.and_then(|label| label.rsplit_once(" · ")).map(|(_, angle)| angle);
@@ -1230,6 +1238,8 @@ mod tests {
         assert_eq!(judge_pick_of("They are all fine.", &slots), None);
     }
 
+    // apps/desktop/src/main/three-judges-are-kept.test.ts:23
+    // case: keeps the panel of the newest ask, and every panel run as the comparison's, across a restart
     #[test]
     fn three_judges_are_kept() {
         let dir = temp_dir("three-judges");

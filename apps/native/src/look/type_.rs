@@ -364,8 +364,6 @@ pub const SCOUT_CARD_CHIP_PX: f32 = 11.5;
 pub const SCOUT_CARD_DETAIL_PX: f32 = 12.5;
 /// Scout card error.
 pub const SCOUT_CARD_ERROR_PX: f32 = 12.0;
-/// Scout card evidence.
-pub const SCOUT_CARD_EVIDENCE_PX: f32 = 12.5;
 /// Scout card kind.
 pub const SCOUT_CARD_KIND_PX: f32 = 11.5;
 /// Scout card quote.

@@ -72,12 +72,16 @@ fn plan_item(states: &[&str]) -> Item {
 }
 
 // case: a turn that only planned is marked as having touched nothing
+// case: is marked as having touched nothing, so it draws as an answer
+// Electron: apps/desktop/src/renderer/src/a-plan-shows-what-happened-to-it.test.ts:48
 #[test]
 fn a_turn_that_only_planned_touched_nothing() {
     assert!(crate::steps_fold::touched_nothing(&[plan_item(&["TODO_STATUS_PENDING", "TODO_STATUS_PENDING"])]));
 }
 
 // case: a turn that carried its plan out is not marked as having touched nothing
+// case: is NOT marked as having touched nothing, so its outcomes are drawn
+// Electron: apps/desktop/src/renderer/src/a-plan-shows-what-happened-to-it.test.ts:55
 #[test]
 fn a_turn_that_carried_its_plan_out_touched_something() {
     assert!(!crate::steps_fold::touched_nothing(&[plan_item(&["TODO_STATUS_COMPLETED", "TODO_STATUS_COMPLETED"]), call("read")]));

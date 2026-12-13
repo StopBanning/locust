@@ -17,6 +17,8 @@ use std::time::Instant;
 
 // ---- a model list missing a ready runtime is asked for again ----
 
+// apps/desktop/src/main/a-model-list-missing-one-is-asked-again.test.ts:16
+// case: names the case
 #[test]
 fn a_ready_runtime_that_lists_its_models_and_listed_none_is_named_as_the_case() {
     assert!(lists_its_models_but_listed_none(&[("opencode", None)]));
@@ -25,6 +27,8 @@ fn a_ready_runtime_that_lists_its_models_and_listed_none_is_named_as_the_case() 
     assert!(!lists_its_models_but_listed_none(&[("copilot", None)]));
 }
 
+// apps/desktop/src/main/a-model-list-missing-one-is-asked-again.test.ts:22
+// case: reads again instead of keeping the incomplete answer
 #[test]
 fn a_model_list_missing_a_ready_runtime_is_read_again_instead_of_kept() {
     let cache: Mutex<Option<(Instant, Vec<serde_json::Value>)>> = Mutex::new(None);
@@ -39,7 +43,9 @@ fn a_model_list_missing_a_ready_runtime_is_read_again_instead_of_kept() {
         (listed.clone(), lists_its_models_but_listed_none(&ready))
     };
     let first = kept_catalog(&cache, read);
+    assert!(cache.lock().unwrap().is_none(), "a ready Cursor without its models must never populate the cache");
     let second = kept_catalog(&cache, read);
+    assert!(cache.lock().unwrap().is_some(), "the complete second read is kept");
     let third = kept_catalog(&cache, read);
     assert!(!first.is_empty());
     assert_eq!(calls.get(), 3 - 1);

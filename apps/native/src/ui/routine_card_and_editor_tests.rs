@@ -421,10 +421,22 @@ fn names_what_changed_says_nothing_has_reached_the_folder_and_offers_keep_discar
     for key in ["routine-keep-rt_inbox", "routine-discard-rt_inbox", "routine-open-copy-rt_inbox"] {
         assert!(all.iter().any(|e| e.key.as_deref() == Some(key)), "{key}");
     }
-    // Draws nothing when nothing waits.
-    r.as_object_mut().unwrap().remove("staged");
+}
+
+// apps/desktop/src/renderer/src/a-routine-keeps-what-you-keep.test.tsx:109
+// case: draws nothing when nothing waits
+#[test]
+fn a_copy_routine_with_no_waiting_changes_draws_no_changes_card() {
+    // RoutineChanges.tsx:24–31 exits before mounting the group; shell.css:17719–17735
+    // would otherwise draw the card with --lc-bg-raised and --lc-border-button.
+    let mut r = routine(None);
+    r["routineId"] = json!("rt_inbox");
+    r["inCopy"] = json!(true);
     let quiet = draw(screen(vec![r], None));
-    assert!(!quiet.iter().any(|e| e.key.as_deref() == Some("routine-changes-rt_inbox")));
+    assert!(any_text(&quiet, "Run the tests"), "the routine itself was drawn");
+    for key in ["routine-changes-rt_inbox", "routine-keep-rt_inbox", "routine-discard-rt_inbox", "routine-open-copy-rt_inbox"] {
+        assert!(!quiet.iter().any(|e| e.key.as_deref() == Some(key)), "not waiting: {key}");
+    }
 }
 
 // ---- a-routine-previews-its-inputs-and-file.test.tsx ------------------------------------------------------------

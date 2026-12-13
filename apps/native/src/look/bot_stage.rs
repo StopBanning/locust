@@ -1351,6 +1351,8 @@ mod renderer_eye_tests {
     use super::*;
 
     // a-teammates-eyes-say-what-it-is-doing.test.ts, through the actual stage face projection.
+    // apps/desktop/src/renderer/src/a-teammates-eyes-say-what-it-is-doing.test.ts:28
+    // case: is a prompt and a block cursor at work, round eyes in thought, carets when done, `> <` when stuck, `o o` on you
     #[test]
     fn is_a_prompt_and_a_block_cursor_at_work_round_eyes_in_thought_carets_when_done_and_eyes_on_you() {
         use FaceActivity::*;
@@ -1361,6 +1363,8 @@ mod renderer_eye_tests {
         assert_eq!(shown, ["••", ">▮", ">▮", "oo", "oo", "oo", "><", "^^", "own"]);
     }
 
+    // apps/desktop/src/renderer/src/a-teammates-eyes-say-what-it-is-doing.test.ts:43
+    // case: is drawn on a screen only (0.562): a face with no screen keeps its own eyes
     #[test]
     fn is_drawn_on_a_screen_only_a_face_with_no_screen_keeps_its_own_eyes() {
         assert_eq!(shown_face_for(FaceActivity::Working, true).pair, Some([">".into(), "▮".into()]));

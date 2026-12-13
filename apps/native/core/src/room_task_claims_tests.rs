@@ -18,11 +18,15 @@ fn the_board_tells_a_teammate_to_claim_a_row_it_begins() {
     assert!(text.contains("because the person asked you to"), "{text}");
 }
 
+// apps/desktop/src/shared/claim-what-you-start.test.ts:46
+// case: says WHY, because the reason is the part that generalises
 #[test]
 fn the_board_says_why_a_row_is_claimed() {
     assert!(section().contains("look the same to everyone else"));
 }
 
+// apps/desktop/src/shared/claim-what-you-start.test.ts:53
+// case: keeps the limit that stops it claiming what it is not doing
 #[test]
 fn the_board_keeps_the_limit_that_stops_a_claim_on_what_is_not_being_done() {
     let text = section();

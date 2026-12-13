@@ -251,6 +251,8 @@ impl Harness {
 // Part A: scout-brings-a-morning-brief.test.ts (8 tests)
 // =================================================================================================
 
+// apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:59
+// case: says each count in Locust’s words, and one sentence when nothing happened
 #[test]
 fn brief_fact_says_each_count_in_locusts_words_and_one_sentence_when_quiet() {
     let full = brief_fact(
@@ -304,6 +306,8 @@ fn brief_fact_says_each_count_in_locusts_words_and_one_sentence_when_quiet() {
     assert_eq!(quiet.lines, None);
 }
 
+// apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:80
+// case: is kept as an hour Settings offers, and turned off with null
 #[test]
 fn brief_at_is_kept_as_an_hour_settings_offers_and_cleared_with_null() {
     let base = ScoutSettings::default();
@@ -325,6 +329,8 @@ fn brief_at_is_kept_as_an_hour_settings_offers_and_cleared_with_null() {
     );
 }
 
+// apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:86
+// case: comes with the first look from its hour on, once a day, counting since the last
 #[test]
 fn brief_comes_once_a_day_from_its_hour_on_counting_since_last() {
     let h = Harness::new("brief-daily", local_dt(2026, 10, 22, 6, 30, 0));
@@ -379,6 +385,8 @@ fn brief_comes_once_a_day_from_its_hour_on_counting_since_last() {
     );
 }
 
+// apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:119
+// case: names the span it counts, says "at least" past its cut, and says when a check is out of date
 #[test]
 fn brief_names_the_span_it_counts_says_at_least_when_capped_and_marks_stale_check() {
     assert_eq!(
@@ -438,6 +446,8 @@ fn brief_names_the_span_it_counts_says_at_least_when_capped_and_marks_stale_chec
     );
 }
 
+// apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:128
+// case: after a weekend asleep, Monday’s brief says since Friday, and leaves out GitHub it could not read
 #[test]
 fn brief_after_weekend_says_since_friday_and_leaves_out_unread_github() {
     let h = Harness::new("brief-weekend", local_dt(2026, 10, 22, 6, 30, 0));
@@ -483,6 +493,8 @@ fn brief_after_weekend_says_since_friday_and_leaves_out_unread_github() {
     );
 }
 
+// apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:154
+// case: says what it checked and found quiet, what it set aside, and what it held back from the phone
 #[test]
 fn brief_says_what_it_checked_quiet_set_aside_and_held_from_phone() {
     let brief = brief_fact(
@@ -548,6 +560,8 @@ fn brief_says_what_it_checked_quiet_set_aside_and_held_from_phone() {
     );
 }
 
+// apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:179
+// case: counts from the looks since the last brief, and starts again after it
 #[test]
 fn brief_counts_from_looks_since_last_brief_and_resets_after_it() {
     let h = Harness::new("brief-counts", local_dt(2026, 10, 22, 6, 30, 0));
@@ -624,6 +638,8 @@ fn brief_counts_from_looks_since_last_brief_and_resets_after_it() {
     );
 }
 
+// apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:215
+// case: waits for quiet hours to end
 #[test]
 fn brief_waits_for_quiet_hours_to_end() {
     let h = Harness::new("brief-quiet", local_dt(2026, 10, 22, 6, 30, 0));
@@ -646,6 +662,8 @@ fn brief_waits_for_quiet_hours_to_end() {
 // Part B: scout-brings-a-weekly-tune-up.test.ts (7 tests)
 // =================================================================================================
 
+// apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts:58
+// case: counts a week, and the first look seven days on brings it as one card; the next week starts with that look
 #[test]
 fn week_counts_and_first_look_seven_days_on_brings_one_card_and_resets() {
     let h = Harness::new("week-basic", local_dt(2026, 10, 22, 14, 0, 0));
@@ -702,6 +720,8 @@ fn week_counts_and_first_look_seven_days_on_brings_one_card_and_resets() {
     assert_eq!(week_cards.len(), 1);
 }
 
+// apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts:88
+// case: offers to stop watching GitHub when its cards were dismissed three times and never used, and the press does it
 #[test]
 fn week_offers_to_stop_watching_github_after_three_dismissals_and_tune_applies_it() {
     let h = Harness::new("week-tune-github", local_dt(2026, 10, 22, 14, 0, 0));
@@ -743,6 +763,8 @@ fn week_offers_to_stop_watching_github_after_three_dismissals_and_tune_applies_i
     assert!(!after.cards.iter().any(|c| c.fact.key.starts_with("week:")));
 }
 
+// apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts:105
+// case: does not offer it when one card was used, sent on or changed first
 #[test]
 fn week_does_not_offer_watch_off_when_one_card_was_used_sent_or_changed() {
     let h = Harness::new("week-used", local_dt(2026, 10, 22, 14, 0, 0));
@@ -769,6 +791,8 @@ fn week_does_not_offer_watch_off_when_one_card_was_used_sent_or_changed() {
     assert_eq!(week[0].fact.tune, None);
 }
 
+// apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts:120
+// case: is never put to Scout’s model: beside other news it is left out of the look’s prompt
 #[test]
 fn week_is_never_put_to_scouts_model_even_beside_other_news() {
     let h = Harness::new("week-not-asked", local_dt(2026, 10, 22, 14, 0, 0));
@@ -787,6 +811,8 @@ fn week_is_never_put_to_scouts_model_even_beside_other_news() {
     assert!(h.cards_of("pr:")[0].reading);
 }
 
+// apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts:135
+// case: offers looking every 30 minutes after a week that needed nothing
 #[test]
 fn week_offers_looking_every_30_minutes_after_quiet_week() {
     let h = Harness::new("week-quiet", local_dt(2026, 10, 22, 14, 0, 0));
@@ -811,6 +837,8 @@ fn week_offers_looking_every_30_minutes_after_quiet_week() {
     assert_eq!(after.settings.every_minutes, 30);
 }
 
+// apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts:146
+// case: counts only the cards a week raised, and lets a tally two weeks old go without a card
 #[test]
 fn week_counts_only_cards_it_raised_and_drops_stale_two_week_tally() {
     let h = Harness::new("week-stale", local_dt(2026, 10, 22, 14, 0, 0));
@@ -843,6 +871,8 @@ fn week_counts_only_cards_it_raised_and_drops_stale_two_week_tally() {
     assert_eq!(disk2["week"]["looks"], 1);
 }
 
+// apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts:163
+// case: keeps its tally whole or not at all, and counts days by the calendar
 #[test]
 fn week_tally_validates_whole_object_and_counts_calendar_days() {
     let w = empty_week("2026-10-22");

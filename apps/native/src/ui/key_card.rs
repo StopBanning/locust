@@ -536,7 +536,8 @@ mod tests {
 
     #[test]
     fn it_offers_a_masked_box_and_keep_for_each_key_asked_for() {
-        // case: a-key-is-asked-for-on-a-card.test.tsx:14 — offers a masked box and Keep for each key asked for.
+        // apps/desktop/src/renderer/src/a-key-is-asked-for-on-a-card.test.tsx:14
+        // case: offers a masked box and Keep for each key asked for
         // KeyCard.tsx:87–93; shell.css:10603–10607,10821–10862. CSS also pins the box and wrapping.
         themes(|dark, smooth| {
             let mut rt = window(state(), 720.0, dark, smooth, conversation_view);
@@ -548,6 +549,9 @@ mod tests {
             assert_eq!(words.text_color, Some(l.c("text-muted")));
             exact(words.rect[3], 13.0 * 1.55);
             assert_eq!(input.label.as_deref(), Some("The key STRIPE_KEY for Mira"));
+            assert!(rt.element_is_secure(&input.path), "the actual field is secure before any paste");
+            assert!(rt.elements().iter().any(|e| e.text.as_deref()
+                .is_some_and(|t| t.starts_with("Kept encrypted on this computer, for Mira alone."))));
             exact(input.rect[3], 34.0);
             exact(input.radius, l.t.px("radius-button"));
             assert_eq!(input.border, l.c("border-card"));
@@ -565,7 +569,8 @@ mod tests {
 
     #[test]
     fn it_says_a_key_is_kept_refuses_a_reserved_name_and_explains_an_unsupported_agent() {
-        // case: a-key-is-asked-for-on-a-card.test.tsx:23 — says a key is kept, refuses a name no key may take, and says when the agent cannot use one.
+        // apps/desktop/src/renderer/src/a-key-is-asked-for-on-a-card.test.tsx:23
+        // case: says a key is kept, refuses a name no key may take, and says when the agent cannot use one
         themes(|dark, smooth| {
             let mut s = state();
             s.conversations.get_mut(MIRA).unwrap().turns[1].1 += "<locust-key name=\"OPENAI_API_KEY\">not available</locust-key>";
@@ -581,7 +586,9 @@ mod tests {
             rt.update(|s, _| s.teammates[0].runtime = Some("codex".into()));
             rt.frame(0.0);
             assert!(rt.find("key-card-value-BILLING_TOKEN").is_none());
-            assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("Keys reach Claude Code, Cursor and OpenCode teammates for now"))));
+            assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t|
+                t.contains("Locust does not give keys to its agent yet")
+                    && t.contains("Keys reach Claude Code, Cursor and OpenCode teammates for now"))));
         });
     }
 
@@ -601,7 +608,8 @@ mod tests {
 
     #[test]
     fn it_lists_the_teammates_key_names_with_remove_and_adds_one_masked() {
-        // case: a-key-is-asked-for-on-a-card.test.tsx:36 — lists a teammate’s keys by name in its settings, with Remove, and adds one masked.
+        // apps/desktop/src/renderer/src/a-key-is-asked-for-on-a-card.test.tsx:36
+        // case: lists a teammate’s keys by name in its settings, with Remove, and adds one masked
         // KeyCard.tsx:137–158; shell.css:10815–10819,11272–11287,25073–25076.
         themes(|dark, smooth| {
             let l = Look::new(dark);
@@ -622,7 +630,14 @@ mod tests {
             assert_eq!(remove.label.as_deref(), Some("Remove"));
             exact(remove.rect[3], 32.0);
             exact(second.rect[1] - (first.rect[1] + first.rect[3]), 4.0);
-            assert_eq!(part(&rt, "team-key-value").label.as_deref(), Some("The key"));
+            let value = part(&rt, "team-key-value");
+            assert_eq!(value.label.as_deref(), Some("The key"));
+            assert!(rt.element_is_secure(&value.path));
+            let remove_second = part(&rt, "team-key-remove-WEBHOOK_URL");
+            assert_eq!(remove_second.label.as_deref(), Some("Remove"));
+            assert_ne!(remove_second.path, remove.path);
+            assert!(rt.elements().iter().any(|e| e.text.as_deref()
+                .is_some_and(|t| t.ends_with("Keys reach Claude Code, Cursor and OpenCode teammates for now."))));
         });
     }
 
