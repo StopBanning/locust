@@ -1303,20 +1303,26 @@ pub(super) fn model_picker(
         let reading = picker_card(l, list.child(text("Reading the models…").font(l.ty.body).color(l.c("text-muted")).padding(10.0)), None);
         return crate::window_glass::frosted_surface(s, l.dark, reading);
     };
-    let row_of = |label: String, detail: String, active: bool| -> El {
+    let row_of = |label: String, detail: String, active: bool, plain: bool| -> El {
+        let plain = plain && detail.is_empty();
         let dot = row().w(7.0).h(7.0).radius(crate::look::shape::THREAD_VIEW_MODEL_PICKER_MODEL_MENU).fill(l.c(if active { "lime-text" } else { "green-text" }));
         let mut r = row()
             .w_full()
             .gap(10.0)
             // `.lc-picker__row { padding: var(--lc-space-4) 9px }` (shell.css:14235).
-            .py(l.t.px("space-4"))
+            .py(l.t.px(if plain { "space-2" } else { "space-4" }))
             .px(PICKER_ROW_PAD_X)
             .center_y()
             .radius(l.t.px("radius-control"))
             .hover(l.c("bg-selected"))
             .child(dot)
-            .child(text(label).font(l.ty.control).color(l.c("text-primary")))
-            .child(col().grow(1.0).child(text(detail).font(l.ty.body).color(l.c("text-muted"))));
+            .child(text(label).font(l.ty.control).color(l.c("text-primary")));
+        let spare = col().grow(1.0);
+        if plain {
+            r = r.min_h(PICKER_PLAIN_ROW_MIN_H).child(spare);
+        } else {
+            r = r.child(spare.child(text(detail).font(l.ty.body).color(l.c("text-muted"))));
+        }
         if active {
             r = r
                 .fill(l.c("lime-tint"))
@@ -1382,7 +1388,7 @@ pub(super) fn model_picker(
         let keep = effort.map(str::to_owned);
         let runtime_default = agent.effort.clone();
         let drawn_source = handoff_source.cloned();
-        list = list.child(row_of(label,detail,active).key(format!("recent-model-{}-{}",agent.runtime,m.id)).on_press(move |s:&mut State| {
+        list = list.child(row_of(label,detail,active,false).key(format!("recent-model-{}-{}",agent.runtime,m.id)).on_press(move |s:&mut State| {
             let effort = locust_core::effort_levels::effort_after_route_change(keep.as_deref(), &levels, runtime_default.as_deref());
             apply_model_pick(s, &target, TurnPick {model:choice.clone(),effort,runtime:runtime.clone(),account:Some(None)}, for_team, drawn_source.as_ref());
             s.model_menu=None;
@@ -1520,7 +1526,7 @@ pub(super) fn model_picker(
             };
             let tip_key = format!("{row_key}-tip");
             let drawn_source = handoff_source.cloned();
-            let drawn = row_of(row_label, detail, active).key(row_key).on_press(move |s: &mut State| {
+            let drawn = row_of(row_label, detail, active, true).key(row_key).on_press(move |s: &mut State| {
                 // The level stays with the turn when the new model takes it; otherwise that model's default
                 // (effortAfterRouteChange), never nothing while it lists levels.
                 let effort = locust_core::effort_levels::effort_after_route_change(keep.as_deref(), &levels, runtime_default.as_deref());
@@ -1557,7 +1563,7 @@ pub(super) fn model_picker(
                     let description = locust_core::models::catalogue_description(&agent.runtime, &m.id);
                     let detail = locust_core::route_rows::row_detail(description.as_deref(), None, &m.efforts);
                     let drawn_source = handoff_source.cloned();
-                    list = list.child(row_of(label_of(m), detail, false).key(format!("model-{}-{}{suffix}", agent.runtime, m.id)).on_press(move |s: &mut State| {
+                    list = list.child(row_of(label_of(m), detail, false, true).key(format!("model-{}-{}{suffix}", agent.runtime, m.id)).on_press(move |s: &mut State| {
                         let effort = locust_core::effort_levels::effort_after_route_change(keep.as_deref(), &levels, runtime_default.as_deref());
                         apply_model_pick(s, &key, TurnPick { model: choice.clone(), effort, runtime: runtime.clone(), account: account_pick.clone() }, for_team, drawn_source.as_ref());
                         s.model_menu = None;
@@ -1792,6 +1798,8 @@ pub(crate) const PICKER_GAP: f32 = 10.0;
 pub(crate) const PICKER_W: f32 = 420.0;
 /// `.lc-picker__row { padding: var(--lc-space-4) 9px }` (shell.css:14235).
 const PICKER_ROW_PAD_X: f32 = 9.0;
+/// `.lc-picker__row.is-plain { min-height: 32px }` (shell.css:14265–14269).
+const PICKER_PLAIN_ROW_MIN_H: f32 = 32.0;
 /// `.lc-picker__group { font-weight: 600 }` (shell.css:14168).
 const PICKER_GROUP_WEIGHT: f32 = 600.0;
 

@@ -679,3 +679,16 @@ fn an_idle_chip_only_opens_models_even_with_a_finished_run_in_the_ledger() {
         assert!(!s.stopping.is_pending(), "no run stopped");
     });
 }
+
+// case: draws a row with nothing extra at least 32px tall
+// Electron: apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx:114.
+// RoutePicker.tsx:537–549 and shell.css:14265–14269 (var(--lc-space-2)).
+#[test]
+fn the_drawn_plain_route_keeps_the_minimum_button_target() {
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let rt = picker(vec![agent("codex", vec![m("synthetic-model", "Plain route", &[])])], None);
+    let key = "model-codex-synthetic-model";
+    let (rect, _) = rt.presented(key).expect("plain route is drawn");
+    assert_eq!(text_in(&rt, key), ["Plain route"], "the bare row says only the name");
+    assert!(rect[3] >= 32.0, "a plain route keeps its 32px button target: {rect:?}");
+}

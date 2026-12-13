@@ -2035,7 +2035,9 @@ mod tests {
             }
             activity_item(&helper, &Palette::new(true), s, "conv")
         }
-        let mut rt = rune::Runtime::new(State::default(), view, (600.0, 400.0), rune::Env::new(true, 1.0));
+        let mut s = State::default();
+        s.settings_panel.settings.transcript_view = "verbose".into();
+        let mut rt = rune::Runtime::new(s, view, (600.0, 400.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         rt
     }
