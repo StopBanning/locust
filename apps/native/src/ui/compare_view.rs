@@ -159,6 +159,10 @@ pub(super) struct CompareState {
     focused: Option<(String, CompareSlotId)>,
     pub(super) problem: Option<String>,
     pub(super) snapshots: HashMap<String, ledger::Snapshot>,
+    /// One ledger reader per mission the poll watches, kept between polls: a kept reader reads only what was appended
+    /// and lists the ledger folders only when they change. A fresh one each poll listed and stat'd every ledger, for
+    /// every column and judge, on every window poll while a comparison was open (review 13 Dec, W2).
+    sessions: HashMap<String, ledger::Session>,
     criteria: HashMap<String, TextEdit>,
     pub(super) followup: TextEdit,
     pub(super) three_judges: bool,
@@ -1925,16 +1929,17 @@ pub(super) fn poll(s: &mut State) -> bool {
     }
     let Ok(ledger_dir) = store.ledger_dir() else { return changed };
     let electron_ledger = store.electron().join("mission-ledger");
-
-    let load_mission = |id: &str| -> Option<ledger::Snapshot> {
-        ledger::Session::new(ledger_dir.clone(), id.to_owned())
-            .also_read(electron_ledger.clone())
+    let load_mission = |s: &mut State, id: &str| -> Option<ledger::Snapshot> {
+        s.compare
+            .sessions
+            .entry(id.to_owned())
+            .or_insert_with(|| ledger::Session::new(ledger_dir.clone(), id.to_owned()).also_read(electron_ledger.clone()))
             .poll()
             .ok()
     };
 
     if let Some(draft_id) = s.compare.draft_mission_id.clone()
-        && let Some(snap) = load_mission(&draft_id)
+        && let Some(snap) = load_mission(s, &draft_id)
         && !snap.running
     {
         let text = snapshot_final_text(&snap);
@@ -1952,7 +1957,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
     }
     if let Some(comb_mid) = s.compare.tune_combine_mission_id.clone()
-        && let Some(snap) = load_mission(&comb_mid)
+        && let Some(snap) = load_mission(s, &comb_mid)
         && !snap.running
     {
         s.compare.tune_combine_mission_id = None;
@@ -1990,7 +1995,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
     }
     if let Some(note_mid) = s.compare.tune_note_mission_id.clone()
-        && let Some(snap) = load_mission(&note_mid)
+        && let Some(snap) = load_mission(s, &note_mid)
         && !snap.running
     {
         s.compare.tune_note_mission_id = None;
@@ -2042,9 +2047,11 @@ pub(super) fn poll(s: &mut State) -> bool {
     }
 
     let Some(active_id) = s.compare.active_id.clone() else {
+        keep_sessions_for(s, &[]);
         return changed;
     };
     let Some(cmp) = s.compare.compares.iter().find(|c| c.compare_id == active_id).cloned() else {
+        keep_sessions_for(s, &[]);
         return changed;
     };
     let mut ids: Vec<String> = Vec::new();
@@ -2060,10 +2067,11 @@ pub(super) fn poll(s: &mut State) -> bool {
             collect_cmp(rc);
         }
     }
+    keep_sessions_for(s, &ids);
     let owned: HashSet<_> = locust_core::engine_api::api().running().into_iter().collect();
     let mut ended = false;
     for id in ids {
-        let Some(mut snap) = load_mission(&id) else { continue };
+        let Some(mut snap) = load_mission(s, &id) else { continue };
         // A quiet ledger can look interrupted while its engine still owns the turn. A terminal
         // receipt takes precedence even while the engine is finishing its bookkeeping.
         if snap.interrupted && (owned.contains(&id) || owned.contains(&snap.tip)) {
@@ -2082,6 +2090,15 @@ pub(super) fn poll(s: &mut State) -> bool {
     }
     changed |= ask_waiting_judge(s);
     changed
+}
+
+/// Drops the readers of missions the poll no longer watches: the open comparison's columns and judges (`ids`) and the
+/// draft, combine and lesson-note turns still awaited.
+fn keep_sessions_for(s: &mut State, ids: &[String]) {
+    let awaited = [&s.compare.draft_mission_id, &s.compare.tune_combine_mission_id, &s.compare.tune_note_mission_id];
+    s.compare
+        .sessions
+        .retain(|id, _| ids.contains(id) || awaited.iter().any(|a| a.as_deref() == Some(id.as_str())));
 }
 
 /// A judge asked while a copy's check ran is asked again once every check has said (0.811), and once only: the wait
@@ -4579,6 +4596,51 @@ mod tests {
             settled: false,
             point_drafts: vec![],
         }
+    }
+
+    // Review 13 Dec (W2): the compare poll runs on every window poll while a comparison is open, and read each column's
+    // ledger with a fresh reader every time (listing and stat'ing every ledger in the folders, then reading the column
+    // from its first byte). A kept reader reads only what is appended. Proof: earlier text in a column's ledger is
+    // rewritten at the same length (the reader checks only the 64 bytes before where it stopped); a kept reader does not
+    // read it again, a fresh one would.
+    #[test]
+    fn the_compare_poll_keeps_each_columns_reader_and_reads_only_what_is_appended() {
+        let root = std::env::temp_dir().join(format!("locust-compare-kept-{}", std::process::id()));
+        let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        let dir = store.ledger_dir().unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = |prompt: &str| {
+            format!(
+                r#"{{"schemaVersion":27,"recordType":"mission.created","ledgerSequence":1,"occurredAt":"2026-12-13T10:00:00.000Z","metadata":{{"missionId":"m_a","prompt":"{prompt}","runId":"run_a","runtime":"codex","model":"account-default","createdAt":"2026-12-13T10:00:00.000Z","pad":"{}"}}}}"#,
+                "x".repeat(120)
+            ) + "\n"
+        };
+        let path = dir.join("m_a.jsonl");
+        std::fs::write(&path, line("Check alpha.")).unwrap();
+        let mut cmp = sample_tune_compare(CompareSlotId::A, None, None);
+        cmp.slots[0].mission_ids = vec!["m_a".into()];
+        let mut s = State::default();
+        s.data = Some(store);
+        s.compare.loaded = true;
+        s.compare.active_id = Some(cmp.compare_id.clone());
+        s.compare.compares = vec![cmp];
+        let asked = |s: &State| {
+            s.compare.snapshots.get("m_a").and_then(|snap| {
+                snap.items.iter().find_map(|item| match item {
+                    ledger::Item::User(text) => Some(text.clone()),
+                    _ => None,
+                })
+            })
+        };
+        poll(&mut s);
+        assert_eq!(asked(&s).as_deref(), Some("Check alpha."), "the column's ledger was read");
+        std::fs::write(&path, line("Check bravo.")).unwrap();
+        poll(&mut s);
+        assert_eq!(asked(&s).as_deref(), Some("Check alpha."), "a kept reader does not read the column again from its start");
+        s.compare.active_id = None;
+        poll(&mut s);
+        assert!(s.compare.sessions.is_empty(), "a comparison closed keeps no readers");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     // case: shared/tune.ts:218–222, KeptInstructions.tsx:78–80. The actual offer compares the
