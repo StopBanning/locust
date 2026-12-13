@@ -292,6 +292,7 @@ pub fn start_room_member(
         room_history,
         rewind: None,
         allow_cut_off: false,
+        as_runtime_command: false,
     };
     match api().send(job, origin) {
         Ok(started) => (
