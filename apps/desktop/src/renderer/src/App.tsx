@@ -2415,7 +2415,7 @@ export default function App(): ReactElement {
   }
   const [route, setRoute] = useState<RouteChoice>({ runtime: 'codex', model: 'account-default' })
   /** Words going back into the chat box (C9): a busy model's message, to send on another. */
-  const [handBack, setHandBack] = useState<{ readonly text: string; readonly attachments: readonly string[] }>()
+  const [handBack, setHandBack] = useState<{ readonly text: string; readonly attachments: readonly string[]; readonly for?: string }>()
   interface HeldCommand extends ConversationCommand { readonly key: string; readonly carried: boolean }
   const [commandEntries, setCommandEntries] = useState<readonly HeldCommand[]>([])
   const commandEntriesRef = useRef<readonly HeldCommand[]>([])
@@ -2423,7 +2423,7 @@ export default function App(): ReactElement {
   const draftKeyRef = useRef('new')
   const commandResults = useRef(new Map<string, OwnCommandResult>())
   const [ownCommandMenu, setOwnCommandMenu] = useState<readonly ListedCommand[]>([])
-  const [commandAsk, setCommandAsk] = useState<{ readonly name: string; readonly source: 'global' | 'project'; readonly args: string; readonly lines: readonly string[] }>()
+  const [commandAsk, setCommandAsk] = useState<{ readonly name: string; readonly source: 'global' | 'project'; readonly args: string; readonly lines: readonly string[]; readonly key: string }>()
   // What changed about the watched pull request (0.731), shown above the box until dismissed.
   const [pullRequestNewsShown, setPullRequestNewsShown] = useState<PullRequestNews>()
   useEffect(() => window.desktop?.onPullRequestNews((news) => setPullRequestNewsShown(news)), [])
@@ -3067,6 +3067,8 @@ export default function App(): ReactElement {
     })
   }
   const chooseIssue = (number: number): void => {
+    // The conversation it was chosen in: reading the issue takes a moment, and the person may open another meanwhile.
+    const key = draftKeyRef.current
     void window.desktop?.githubIssues?.open(number).then(async (opened) => {
       if (opened === undefined) {
         setIssueEmpty('That issue could not be read. The box is unchanged.')
@@ -3079,7 +3081,7 @@ export default function App(): ReactElement {
         if (attached?.ok === true) paths.push(...attached.paths)
       }
       pendingIssueRef.current = opened.issue
-      setHandBack({ text: opened.brief, attachments: paths })
+      setHandBack({ text: opened.brief, attachments: paths, for: key })
       setIssuePicker(undefined)
     }).catch(() => setIssueEmpty('That issue could not be read. The box is unchanged.'))
   }
@@ -8504,7 +8506,7 @@ export default function App(): ReactElement {
     ...(liveRunRef.current?.data?.missionId === undefined ? {} : { missionId: liveRunRef.current.data.missionId }),
     ...(pickedTeammate === undefined ? {} : { teammateId: pickedTeammate.teammateId })
   })
-  const applyOwnCommand = (answer: { readonly text: string; readonly mode?: MissionMode; readonly teammate?: string }): void => {
+  const applyOwnCommand = (answer: { readonly text: string; readonly mode?: MissionMode; readonly teammate?: string }, key: string): void => {
     if (answer.mode !== undefined && policyModeAllowed(build?.organizationPolicy, answer.mode)) {
       if (answer.mode === 'auto' && autoMode !== true) {
         setAutoMode(true)
@@ -8517,15 +8519,17 @@ export default function App(): ReactElement {
       if (mate !== undefined) setSelectedTeammateId(mate.teammateId)
     }
     setCommandAsk(undefined)
-    setHandBack({ text: answer.text, attachments: [] })
+    setHandBack({ text: answer.text, attachments: [], for: key })
   }
   const chooseOwnCommand = (name: string, source: 'global' | 'project', args: string): void => {
     const bridge = window.desktop?.ownCommands
     if (bridge === undefined) return
+    // The conversation it was chosen in, for its text when the expansion comes back.
+    const key = draftKeyRef.current
     void bridge.expand({ ...commandContext(), name, source, arguments: args }).then((answer) => {
       if (!answer.ok) return
-      if ('ask' in answer) { setCommandAsk({ name, source, args, lines: answer.ask }); return }
-      applyOwnCommand(answer)
+      if ('ask' in answer) { setCommandAsk({ name, source, args, lines: answer.ask, key }); return }
+      applyOwnCommand(answer, key)
     }).catch(() => undefined)
   }
   const allowCommandAsk = (): void => {
@@ -8537,7 +8541,7 @@ export default function App(): ReactElement {
       return bridge.expand({ ...commandContext(), name: pending.name, source: pending.source, arguments: pending.args })
     }).then((answer) => {
       if (answer === undefined || !answer.ok || 'ask' in answer) return
-      applyOwnCommand(answer)
+      applyOwnCommand(answer, pending.key)
     }).catch(() => undefined)
   }
   const runOwnCommand = (command: string): void => {
