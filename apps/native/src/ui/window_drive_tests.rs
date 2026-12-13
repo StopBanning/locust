@@ -4157,6 +4157,11 @@ for line in sys.stdin:
         notify('item/agentMessage/delta', itemId='answer', operation='replace', delta=reply)
         notify('item/completed', item={'id': 'answer', 'type': 'agentMessage', 'text': reply})
         notify('turn/completed', turn={'id': 'turn_fake', 'status': 'completed'})
+    elif method is not None and 'id' in msg:
+        # Any other request is answered, as Codex answers every one. A reopened thread asks after its standing goal
+        # (`thread/goal/get`, core/src/runtime/codex.rs) before its turn: unanswered, each follow-up here waited out
+        # GOAL_ANSWER_WITHIN (10 s) first.
+        send(dict(id=msg['id'], result={}))
 "#;
     std::fs::write(&script, py).unwrap();
     Some((
@@ -4355,7 +4360,13 @@ fn tune_note_lesson_stores_lesson_and_next_tune_draft_prompt_includes_it() {
     click(&mut rt, "compare-back");
     std::fs::write(&log_path, "").unwrap();
     type_and_send(&mut rt, "Regular question");
-    pump(&mut rt, "ordinary turn done", |s| s.flight.is_none());
+    // Sent and answered, with the conversation idle again for the next command. Typed as the note's run ends, the
+    // message can wait a poll in the queue first, so "nothing in flight" alone was true before it had gone (2 runs in
+    // 5 on the Mac, 13 Dec).
+    let reached = |p: &Path| std::fs::read_to_string(p).unwrap_or_default().contains("Regular question");
+    pump(&mut rt, "ordinary turn sent and done", |s| {
+        s.queue_rows.is_empty() && !crate::composer_wiring::turn_running(s) && reached(&log_path)
+    });
     let ordinary_logged = std::fs::read_to_string(&log_path).unwrap();
     assert!(ordinary_logged.contains("Regular question"), "the ordinary turn reached Codex: {ordinary_logged}");
     assert!(
