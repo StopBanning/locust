@@ -1403,10 +1403,18 @@ pub(super) fn model_picker(
             None => own_group_name(&agent.runtime, base),
         }
     };
+    let needs_sign_in = |runtime: &str, account: Option<&locust_core::agent_accounts::Account>| {
+        use locust_core::agents::{Auth, Probe};
+        match account {
+            Some(a) => a.state != locust_core::agent_accounts::AccountState::Ready,
+            None => s.settings_panel.agents.iter().flatten().any(|a|
+                a.id == runtime && (a.auth == Auth::Unauthenticated || a.status == Probe::AuthRequired)),
+        }
+    };
     let mut route_rows: Vec<locust_core::route_rows::RouteRow> = Vec::new();
     for (agent, acc) in &groups {
         let acc_id = acc.map(|a| a.id.as_str());
-        let tag = if acc.is_some_and(|a| a.state != locust_core::agent_accounts::AccountState::Ready) {
+        let tag = if needs_sign_in(&agent.runtime, *acc) {
             "SIGN IN"
         } else if s.limited_runtimes.contains_key(&locust_core::agent_accounts::usage_key(&agent.runtime, acc_id)) {
             "AT LIMIT"
@@ -1488,31 +1496,23 @@ pub(super) fn model_picker(
         let group_type = rune::TextStyle { size: l.t.px("text-mono-caption"), weight: PICKER_GROUP_WEIGHT, line_height: 0.0, ..l.ty.body };
         list = list.child(group.child(text(group_name.clone()).key(format!("picker-group-{}", agent.runtime)).font(group_type).color(l.c("text-muted"))));
         let usage_key = locust_core::agent_accounts::usage_key(&agent.runtime, acc_id);
-        let at_limit = s.limited_runtimes.contains_key(&usage_key);
-        let needs_sign_in = acc.is_some_and(|a| a.state != locust_core::agent_accounts::AccountState::Ready);
+        let limit = s.limited_runtimes.get(&usage_key);
+        let group_auth_required = needs_sign_in(&agent.runtime, acc);
         for m in shown.into_iter().map(|i| matched[i]) {
             let active = is_active_group && (for_team || picked.is_some() || active_account.is_some()) && m.id == model;
-            let detail = if needs_sign_in {
-                "SIGN IN".to_owned()
-            } else if at_limit {
-                "AT LIMIT".to_owned()
-            } else {
-                String::new()
-            };
-            // One line: what the catalogue says and what the route resolved to, else its levels in words; everything
-            // known, levels included, on the hover (RoutePicker, a-model-is-one-line).
-            let description = locust_core::models::catalogue_description(&agent.runtime, &m.id);
+            // RoutePicker.tsx:535–540,580–585: a reset and own endpoint add information; a tag is separate.
+            let own = s.own_models.models.iter().find(|own|
+                locust_core::own_models::own_route_model(&own.own_id, &own.model) == m.id);
+            let description = own.and_then(|own| {
+                url::Url::parse(&own.base_url).ok().and_then(|endpoint| {
+                    let host = endpoint.host_str()?;
+                    let host = endpoint.port().map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
+                    Some(if own.chat_only { format!("Your model · {host} · chat only") } else { format!("Your model · {host}") })
+                })
+            }).or_else(|| locust_core::models::catalogue_description(&agent.runtime, &m.id));
             let resolved = s.resolved_model_names.get(&format!("{}:{}", agent.runtime, m.id)).map(String::as_str);
-            let detail = if detail.is_empty() {
-                let raw = locust_core::route_rows::row_detail(description.as_deref(), resolved, &m.efforts);
-                if locust_core::route_rows::row_detail_repeats_heading(&raw, &group_name) {
-                    String::new()
-                } else {
-                    raw
-                }
-            } else {
-                detail
-            };
+            let raw = limit.cloned().unwrap_or_else(|| locust_core::route_rows::row_detail(description.as_deref(), resolved, &m.efforts));
+            let detail = if locust_core::route_rows::row_detail_repeats_heading(&raw, &group_name) { String::new() } else { raw };
             let title = locust_core::route_rows::row_title(&m.name, description.as_deref(), resolved, &m.efforts);
             let (key, choice, levels) = (id.to_owned(), m.id.clone(), m.efforts.clone());
             let keep = effort.map(str::to_owned);
@@ -1526,7 +1526,13 @@ pub(super) fn model_picker(
             };
             let tip_key = format!("{row_key}-tip");
             let drawn_source = handoff_source.cloned();
-            let drawn = row_of(row_label, detail, active, true).key(row_key).on_press(move |s: &mut State| {
+            let mut drawn = row_of(row_label, detail, active, true).key(row_key);
+            if group_auth_required {
+                drawn = drawn.child(text("SIGN IN").font(l.ty.mono).color(l.c("red-text")));
+            } else if limit.is_some() {
+                drawn = drawn.child(text("AT LIMIT").font(l.ty.mono).color(l.c("amber-text")));
+            }
+            let drawn = drawn.on_press(move |s: &mut State| {
                 // The level stays with the turn when the new model takes it; otherwise that model's default
                 // (effortAfterRouteChange), never nothing while it lists levels.
                 let effort = locust_core::effort_levels::effort_after_route_change(keep.as_deref(), &levels, runtime_default.as_deref());

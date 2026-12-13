@@ -6,6 +6,8 @@ const ANTIGRAVITY: &str = "antigravity";
 
 pub(super) fn opened(s: &mut State) {
     s.picker_usage_job.cancel();
+    // The listed model's public endpoint is the only Own-model metadata the picker displays.
+    crate::own_models_card::reload(s);
     let Some(store) = &s.data else { return };
     // A previous account's reading need not describe this account. While
     // waiting, show what the ledger says, without borrowing that reading.

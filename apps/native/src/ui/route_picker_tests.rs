@@ -692,3 +692,39 @@ fn the_drawn_plain_route_keeps_the_minimum_button_target() {
     assert_eq!(text_in(&rt, key), ["Plain route"], "the bare row says only the name");
     assert!(rect[3] >= 32.0, "a plain route keeps its 32px button target: {rect:?}");
 }
+
+// case: keeps a line that says something of its own
+// Electron: apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx:79.
+// RoutePicker.tsx:535–540,580–605; shell.css:14296–14304 (--lc-text-description, --lc-text-muted).
+#[test]
+fn a_drawn_model_row_keeps_free_words_its_endpoint_or_a_reset_and_sign_in() {
+    use locust_core::{agents::{Auth, Found, Probe}, own_models::{PublicOwnModel, own_route_model}};
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut s = State::default();
+    let own_id = own_route_model("ab12cd34", "acme-chat");
+    let free_id = "opencode/ling-3.0-flash-fin-free";
+    s.models.insert(T.into(), vec![
+        agent("opencode", vec![m(free_id, "Ling Free", &[]), m(&own_id, "Acme Chat", &[])]),
+        agent("claude", vec![m("some-version", "Sonnet", &[])]),
+        agent("codex", vec![m("account-default", "Account default", &[])]),
+    ]);
+    s.own_models.models.push(PublicOwnModel {
+        own_id: "ab12cd34".into(), name: "Acme Chat".into(), base_url: "https://llm.acme.example/v1".into(),
+        model: "acme-chat".into(), has_key: false, chat_only: false, created_at: "2026-09-28T12:00:00Z".into(),
+    });
+    s.limited_runtimes.insert("codex".into(), "resets in 2 hours".into());
+    s.settings_panel.agents = Some(vec![Found {
+        id: "claude".into(), display_name: "Claude Code".into(), installed: true, version: None,
+        auth: Auth::Unauthenticated, ready: false, status: Probe::AuthRequired, unsupported_note: None,
+        through_cli: false, checking: false,
+    }]);
+    let mut rt = Runtime::new(s, view, (800.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(text_in(&rt, &format!("model-opencode-{free_id}")).iter().any(|t| t == "Free · no sign-in"), "the free route says it needs no sign-in");
+    assert!(text_in(&rt, &format!("model-opencode-{own_id}")).iter().any(|t| t == "Your model · llm.acme.example"), "the own route names its public endpoint");
+    let limited = text_in(&rt, "model-codex-account-default");
+    assert!(limited.iter().any(|t| t == "AT LIMIT") && limited.iter().any(|t| t == "resets in 2 hours"), "the model's limit keeps its reset alongside the tag: {limited:?}");
+    let signed_out = text_in(&rt, "model-claude-some-version");
+    assert!(signed_out.iter().any(|t| t == "SIGN IN"), "a signed-out runtime says SIGN IN");
+    assert!(!signed_out.iter().any(|t| t == "Through Claude Code"), "the signed-out row does not repeat the heading");
+}
