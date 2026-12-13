@@ -1213,6 +1213,14 @@ fn why_brief_lists_looks_newest_first_each_by_name_and_handles_empty() {
         scout_log_brief(&[], &[], local_dt(2026, 10, 22, 12, 0, 0))
             .contains("The record is empty")
     );
+
+    // Send the same two persisted look records through the live question-brief
+    // selector, not only through the formatter in isolation.
+    let now = local_dt(2026, 10, 22, 12, 0, 0);
+    let h = Harness::new("saw-question-history", now);
+    let records = Value::Array(log.iter().map(super::log::ScoutLogEntry::to_json).collect());
+    fs::write(h.dir.0.join("scout-looks.json"), records.to_string()).unwrap();
+    assert_eq!(h.scout.why_brief(), brief, "Scout's question handoff must use its exact saved look brief");
 }
 
 // =================================================================================================
