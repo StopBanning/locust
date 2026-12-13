@@ -1368,3 +1368,65 @@ fn prompt_omits_notes_section_when_empty() {
     let prompt = scout_prompt(&[ScoutFact::simple("k", ScoutUrgency::Now, "A fact.")], &[], None, &[]);
     assert!(!prompt.contains("Your notes from earlier looks"));
 }
+
+// apps/desktop/src/main/a-scout-file-it-cannot-read-is-never-overwritten.test.ts:48
+// case: missing, is a first start, and the first save writes it
+#[test]
+fn first_scout_save_writes_a_missing_file() {
+    let h = Harness::new("first-save", local_dt(2026, 10, 22, 14, 0, 0));
+    assert!(!h.dir.0.join("scout.json").exists());
+    assert!(!h.scout.state().settings.on);
+    let changed = h.scout.set(&ScoutChange {
+        goal: Some("Watch the Mac build.".into()),
+        ..Default::default()
+    });
+    assert_eq!(changed.settings.goal.as_deref(), Some("Watch the Mac build."));
+    assert_eq!(h.on_disk()["settings"]["goal"], "Watch the Mac build.");
+}
+
+// apps/desktop/src/main/a-scout-file-it-cannot-read-is-never-overwritten.test.ts:55
+// case: that does not parse, is kept beside it, and Scout starts fresh
+#[test]
+fn real_scout_preserves_corrupt_bytes_before_starting_fresh() {
+    let h = Harness::new("save-after-corruption", local_dt(2026, 10, 22, 14, 0, 0));
+    let broken = br#"{"settings": {"on": true, "goal": "half a fi"#;
+    fs::write(h.dir.0.join("scout.json"), broken).unwrap();
+    assert!(!h.scout.state().settings.on);
+    let backups = fs::read_dir(&h.dir.0).unwrap().map(Result::unwrap)
+        .filter(|e| e.file_name().to_string_lossy().starts_with("scout.json.unreadable-"))
+        .collect::<Vec<_>>();
+    assert_eq!(backups.len(), 1, "Scout must keep one unreadable copy beside the new file");
+    assert_eq!(fs::read(backups[0].path()).unwrap(), broken);
+    h.scout.set(&ScoutChange {
+        goal: Some("Watch the Mac build.".into()),
+        ..Default::default()
+    });
+    assert_eq!(h.on_disk()["settings"]["goal"], "Watch the Mac build.");
+    assert_eq!(fs::read(backups[0].path()).unwrap(), broken);
+}
+
+// apps/desktop/src/main/a-scout-file-it-cannot-read-is-never-overwritten.test.ts:65
+// case: that cannot be read at all, is left as it is: Scout works from memory and writes nothing over it
+#[test]
+fn unreadable_scout_path_keeps_the_in_memory_change_only() {
+    let h = Harness::new("save-unreadable-path", local_dt(2026, 10, 22, 14, 0, 0));
+    let file = h.dir.0.join("scout.json");
+    fs::create_dir(&file).unwrap();
+    fs::write(file.join("inside.txt"), b"kept").unwrap();
+    assert!(!h.scout.state().settings.on);
+    let changed = h.scout.set(&ScoutChange {
+        goal: Some("Watch the Mac build.".into()),
+        ..Default::default()
+    });
+    assert_eq!(changed.settings.goal.as_deref(), Some("Watch the Mac build."));
+    assert_eq!(h.scout.state().settings.goal.as_deref(), Some("Watch the Mac build."));
+    assert!(file.is_dir());
+    assert_eq!(fs::read(file.join("inside.txt")).unwrap(), b"kept");
+    let state = h.scout.set_from_settings(&ScoutChange {
+        goal: Some("Do not claim this was saved.".into()),
+        ..Default::default()
+    });
+    assert!(state.is_err(), "the window must not report writing an unreadable Scout file");
+    assert_eq!(h.scout.state().settings.goal.as_deref(), Some("Watch the Mac build."));
+    assert_eq!(fs::read(file.join("inside.txt")).unwrap(), b"kept");
+}
