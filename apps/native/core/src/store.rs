@@ -460,8 +460,8 @@ impl Store {
             .write(true)
             .open(self.check(&self.root.join(crate::engine_process::LOCK)).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
-        // SAFETY: flock on a descriptor this function owns; it only reads the descriptor. Let go when `lock` closes.
-        if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        // flock(LOCK_EX | LOCK_NB) on Unix, LockFileEx on Windows; let go when `lock` closes.
+        if lock.try_lock().is_err() {
             return Err("Locust is running on this data folder. Quit it, then seed again.".into());
         }
         let mut done = Reseeded::default();
