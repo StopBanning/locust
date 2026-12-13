@@ -590,11 +590,13 @@ mod tests {
         assert!(notices[0].message.contains("Wren did claim"));
     }
 
+    // apps/desktop/src/main/room-tasks.test.ts:85
+    // case: does nothing for a reply with no block, a mission of no room’s, or a mission the ledger cannot find
     #[test]
     fn does_nothing_for_no_block_non_room_mission_or_missing_ledger() {
         let room = make_room(
-            &["tm_wren"],
-            vec![make_post("post_1", &[("tm_wren", "m_w")], &[])],
+            &["tm_wren", "tm_pip"],
+            vec![make_post("post_1", &[("tm_wren", "m_w"), ("tm_pip", "m_missing")], &[])],
         );
         let host = FakeHost::new(vec![room]);
         host.missions.borrow_mut().insert(
@@ -605,6 +607,13 @@ mod tests {
             }),
         );
         on_run_ended(&host, "m_w");
+        host.missions.borrow_mut().insert(
+            "m_outside".into(),
+            Some(MissionOutcomeRecord {
+                phase: "completed".into(),
+                final_text: Some("<locust-task>\nclaim :: x\n</locust-task>".into()),
+            }),
+        );
         on_run_ended(&host, "m_outside");
         host.missions.borrow_mut().insert("m_missing".into(), None);
         on_run_ended(&host, "m_missing");

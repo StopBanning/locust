@@ -5217,6 +5217,26 @@ fn create_two_member_room(rt: &mut Runtime<State>, store: &Store, name: &str) {
     settle(rt);
 }
 
+// apps/desktop/src/main/rooms-are-reachable.test.ts:41
+// case: is not hidden behind already having one
+#[test]
+fn the_sidebar_can_open_a_first_room_with_no_rooms_saved() {
+    // Sidebar.tsx:1069–1093 and :1393–1433 always offer a first-room action.
+    // .lc-sidebar__add and .lc-roomrow--new (shell.css:9754,4915) govern presentation,
+    // not gating. Native routes the same action from sidebar +.
+    let (_dirs, store, mut rt) = two_teammate_window(6);
+    assert!(locust_core::room_store::list(&store).unwrap().is_empty());
+    rt.update(|s, _| s.layout_pref = "wide".into());
+    settle(&mut rt);
+    assert!(rt.state.rooms.rooms.is_empty());
+    click(&mut rt, "sidebar-add-button");
+    click(&mut rt, "row-menu-item-new-room");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Rooms));
+    assert!(matches!(&rt.state.rooms.active, crate::room_screen::RoomView::New));
+    assert!(rt.find("room-create-name").is_some());
+    on_quit(&mut rt.state, &mut Tx::default());
+}
+
 #[test]
 fn making_a_room_and_posting_starts_one_run_per_member_and_shows_answers() {
     let (dirs, store, mut rt) = two_teammate_window(6);
