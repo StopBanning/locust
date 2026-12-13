@@ -760,3 +760,7 @@ mod first_list_tests;
 #[cfg(test)]
 #[path = "shelf_reader_tests.rs"]
 mod shelf_reader_tests;
+
+#[cfg(test)]
+#[path = "attachment_title_history_tests.rs"]
+mod attachment_title_history_tests;
