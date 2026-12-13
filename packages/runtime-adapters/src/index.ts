@@ -52,6 +52,7 @@ export type {
   AppServerRunProcess,
   CodexAppServerRun,
   CodexAppServerRunOptions,
+  SteerOutcome,
 } from "./codex-app-server-run.js";
 export {
   backgroundEnding,

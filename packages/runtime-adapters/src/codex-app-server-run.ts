@@ -1,4 +1,4 @@
-import { createAppServerClient } from "./app-server.js";
+import { createAppServerClient, isRequestTimeout } from "./app-server.js";
 import type { AppServerNotification, AppServerRequest, JsonValue } from "./app-server.js";
 import { notificationThreadId } from "./app-server-events.js";
 import type { AppServerEventNormalizer } from "./app-server-events.js";
@@ -141,11 +141,28 @@ export type CodexAppServerRun = RuntimeProcessRun & {
   /**
    * Add a message to the turn that is running, WITHOUT stopping it (A2.10):
    * `turn/steer`, which Codex's app-server takes at the turn's next step.
-   * True once the server accepted it; false when there is no turn to steer
-   * (not started yet, or ended) or the server refused.
+   * True once the server accepted it; false otherwise: no turn to steer (not
+   * started yet, or ended), the server refused, or it did not answer in time,
+   * which `steerOutcome` tells apart.
    */
   steer(text: string): Promise<boolean>;
+  /**
+   * `steer`, with a request the server did not answer in time told apart from
+   * a no (review 13 Dec 2026, E1). The server may still take that one at the
+   * turn's next step, so a caller never sends it again, nor queues it for the
+   * next turn as well. A turn that ended while the request waited is a no: it
+   * cannot take it, and its server is stopped.
+   */
+  steerOutcome(text: string): Promise<SteerOutcome>;
 };
+
+/**
+ * What became of a message handed to the running turn (`steerOutcome`; the
+ * Rust app's `runtime::Steer`). `refused`: not handed over, or the server said
+ * no. `unanswered`: asked, with no answer before the client stopped waiting;
+ * it may yet be taken.
+ */
+export type SteerOutcome = "taken" | "refused" | "unanswered";
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_QUEUED_RECORDS = 4096;
@@ -512,21 +529,24 @@ ${said}` : why;
     client.dispose("The turn ended.");
   });
 
-  const steer = async (text: string): Promise<boolean> => {
-    if (settled || threadId === undefined || turnId === undefined || text.trim().length === 0) return false;
+  const steerOutcome = async (text: string): Promise<SteerOutcome> => {
+    if (settled || threadId === undefined || turnId === undefined || text.trim().length === 0) return "refused";
     try {
       await client.request("turn/steer", {
         threadId,
         expectedTurnId: turnId,
         input: [{ type: "text", text }],
       });
-      return true;
-    } catch {
-      return false;
+      return "taken";
+    } catch (error) {
+      // Only silence leaves it open. A no, a full or closed client, or a turn
+      // that ended under the request (its server is stopped) never took it.
+      return isRequestTimeout(error) ? "unanswered" : "refused";
     }
   };
+  const steer = async (text: string): Promise<boolean> => (await steerOutcome(text)) === "taken";
 
-  return { records, completion, steer };
+  return { records, completion, steer, steerOutcome };
 }
 
 /**

@@ -64,4 +64,20 @@ describe('a message sent while it works', () => {
     expect(items.find((item) => item.type === 'said-mid-turn')).toMatchObject({ text: 'Stop at 100.', from: 'person' })
     expect(items.some((item) => item.type === 'diagnostic')).toBe(false)
   })
+
+  /*
+   * REVIEW 13 DEC 2026, E1. Words handed to the turn that did not say in time whether it took them were not queued as
+   * well, so they must not read as taken either: a note where they were given, as the Rust app shows it.
+   */
+  it('shows words the turn did not answer on as a note where they were given, never as words it took', () => {
+    const base = { runId: 'run_1', missionId: 'mission_1', occurredAt: '2026-12-13T00:00:00.000Z', sourceAdapter: 'codex' }
+    const said = 'You sent this while it was working; it was handed to the running turn, which did not say in time whether it took it, so it was not queued as well. Check the reply before sending it again: "Stop at 100."'
+    const events = [
+      { ...base, id: 'e1', sequence: 1, type: 'run.started', payload: { runtimeThreadId: 's1', evidence: { redacted: true } } },
+      { ...base, id: 'e2', sequence: 2, type: 'adapter.diagnostic', payload: { level: 'info', code: 'host.steer_unconfirmed', message: said, terminal: false, evidence: { redacted: true }, said: 'Stop at 100.', from: 'person', messageId: 'm1' } }
+    ] as unknown as NormalizedRuntimeEvent[]
+    const items = buildThread(events, { running: true })
+    expect(items.some((item) => item.type === 'said-mid-turn')).toBe(false)
+    expect(items.find((item) => item.type === 'diagnostic')).toMatchObject({ key: 'e2', level: 'info', message: said })
+  })
 })

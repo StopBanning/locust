@@ -10,7 +10,7 @@ import { mcpText, type McpToolResult } from './locust-mcp-host.js'
 import { conversationFolder } from './conversation-folder.js'
 import { randomUUID } from 'node:crypto'
 import type { AppMessageQueue } from './app-message-queue.js'
-import { steeredBefore, type MidTurnSender } from './mid-turn.js'
+import { steeredBefore, unconfirmedBefore, type MidTurnSender } from './mid-turn.js'
 
 /** A routine step in flight, as the routine runner reports it. */
 export interface McpRoutineStep {
@@ -129,9 +129,10 @@ export function createLocustMcpTools(options: {
   readonly pause?: (ms: number) => Promise<void>
   /**
    * A MESSAGE WHILE IT WORKS (mid-turn.ts): handed to the running turn where its runtime takes one at its next step.
-   * `refused` means nothing was handed over.
+   * `refused` means nothing was handed over. `unconfirmed`: handed over, and the turn did not say in time whether it
+   * took it, so it is never queued as well (review 13 Dec 2026, E1).
    */
-  readonly steer?: (missionId: string, message: { readonly text: string; readonly from: MidTurnSender; readonly messageId: string }) => Promise<'steered' | 'already' | 'refused'>
+  readonly steer?: (missionId: string, message: { readonly text: string; readonly from: MidTurnSender; readonly messageId: string }) => Promise<'steered' | 'already' | 'unconfirmed' | 'refused'>
   /** Where a message waits for the turn to end when it cannot be handed over; drained by `drain` as runs end. */
   readonly appQueue?: AppMessageQueue
   /** Records in the running turn that a message waits behind it. */
@@ -359,21 +360,31 @@ export function createLocustMcpTools(options: {
    */
   /** Turns a message was just queued behind, looked at again when send_message lets its claim go. */
   const drainAfter = new Set<string>()
+  const steeredMessage = (messageId: string): McpToolResult => ({ ...mcpText('It was working, so your message was given to its running turn: it sees it at its next step, without stopping. read_reply for the answer.'), structuredContent: { status: 'steered', message_id: messageId } })
+  // Handed to the turn, which did not say in time whether it took it: never queued as well (review 13 Dec 2026, E1).
+  const unconfirmedMessage = (messageId: string): McpToolResult => ({ ...mcpText('Locust handed your message to its running turn and heard nothing back in time, so it may still take it and it was not queued as well. read_reply before sending it again.'), structuredContent: { status: 'unconfirmed', message_id: messageId } })
+  /** A retry of a message the turn was handed, answered from the turn's record: never sent twice. */
+  const givenBefore = (mission: PublicRecoveredMission, messageId: string): McpToolResult | undefined =>
+    steeredBefore(mission.events, messageId) ? steeredMessage(messageId)
+      : unconfirmedBefore(mission.events, messageId) ? unconfirmedMessage(messageId)
+        : undefined
   const whileWorking = async (id: string, mission: PublicRecoveredMission, args: Record<string, unknown>): Promise<McpToolResult> => {
     if (!text(args.message, 8_000)) return mcpText('Give a message of up to 8,000 characters. Nothing was sent.', true)
     if (args.message_id !== undefined && !text(args.message_id, 200)) return mcpText('message_id is short text of your own, up to 200 characters. Nothing was sent.', true)
     const messageId = typeof args.message_id === 'string' ? args.message_id.trim() : randomUUID()
-    const steeredMessage = (): McpToolResult => ({ ...mcpText('It was working, so your message was given to its running turn: it sees it at its next step, without stopping. read_reply for the answer.'), structuredContent: { status: 'steered', message_id: messageId } })
     const queuedMessage = (position: number): McpToolResult => ({ ...mcpText(`It is working and cannot take a message part-way through, so yours waits${position > 1 ? ` (number ${String(position)} in line)` : ''} and goes as its next turn when this one finishes. read_reply later.`), structuredContent: { status: 'queued', position, message_id: messageId } })
     if (typeof args.message_id === 'string') {
       // A retry: answered from what already happened, never sent twice.
-      if (steeredBefore(mission.events, messageId)) return steeredMessage()
+      const before = givenBefore(mission, messageId)
+      if (before !== undefined) return before
       const waiting = (await options.appQueue?.list().catch(() => undefined))?.filter(row => row.conversationId === id)
       const found = waiting?.findIndex(row => row.messageId === messageId) ?? -1
       if (found >= 0) return queuedMessage(found + 1)
     }
     const given = await options.steer?.(mission.missionId, { text: args.message, from, messageId }).catch(() => 'refused' as const) ?? 'refused'
-    if (given !== 'refused') return steeredMessage()
+    // It may still take it at its next step: queued as well, it would go twice.
+    if (given === 'unconfirmed') return unconfirmedMessage(messageId)
+    if (given !== 'refused') return steeredMessage(messageId)
     if (options.appQueue === undefined) return withStatus(mcpText('Still working, and its AI agent cannot take a message part-way through. read_reply until it is done, then send. Nothing was sent.', true), mission)
     let queued
     try {
@@ -700,6 +711,10 @@ export function createLocustMcpTools(options: {
         }
         if (name === 'send_message') {
           if (!text(args.message, 8_000)) return mcpText('Give a message of up to 8,000 characters. Nothing was sent.', true)
+          // A retry of a message the turn was handed before it ended -- an app that stopped waiting for the first
+          // answer, say -- is answered from that turn's record, never started as a new turn (review 13 Dec 2026, E1).
+          const before = text(args.message_id, 200) ? givenBefore(mission, args.message_id.trim()) : undefined
+          if (before !== undefined) return before
           const owner = await options.owner(mission.missionId)
           // Keep the claim until startup settles, including the saved-mode lookup. No teammate: the conversation's own.
           return await started({ prompt: args.message, ...(owner === undefined ? {} : { teammateId: owner }), followUpOf: mission.missionId }, id, args, mission)

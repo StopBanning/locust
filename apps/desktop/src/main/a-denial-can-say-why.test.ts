@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { AppServerRequest, JsonValue } from '@teammate/runtime-adapters'
 
 import type { MissionApprovalRequest } from '../shared/ipc.js'
-import { MAX_DENY_REASON, approvalAnswerFrom, createApprovalChannel, deniedSaying, openCodeReplyFor } from './approval-channel.js'
+import { MAX_DENY_REASON, approvalAnswerFrom, createApprovalChannel, deniedSaying, deniedSayingNotice, openCodeReplyFor } from './approval-channel.js'
 import type { FileChangeRecord } from './approval-patch.js'
 
 /**
@@ -86,5 +86,15 @@ describe('a denial with a reason', () => {
 
   it('reads, to the runtime, as the person’s words', () => {
     expect(deniedSaying('use the build script instead')).toBe('The person declined this, and said: use the build script instead')
+  })
+
+  /*
+   * REVIEW 13 DEC 2026, E1. A Codex run handed the reason that did not say in time whether it took it may still take
+   * it: the person is not told it was not passed on, nor asked to say it again.
+   */
+  it('says what became of the reason, and asks for it again only when the run could not take it', () => {
+    expect(deniedSayingNotice('taken')).toBeUndefined()
+    expect(deniedSayingNotice('refused')).toBe('Your reason was not passed on: the run could not take a message just then. Say it in your next message.')
+    expect(deniedSayingNotice('unanswered')).toBe('Your reason was handed to the run, which did not say in time whether it took it. Check its reply before saying it again.')
   })
 })
