@@ -83,6 +83,18 @@ const DEFAULT_MAX_BUFFERED_BYTES = 16 * 1024 * 1024
 const DEFAULT_MAX_PENDING = 256
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 
+/** The `code` on the error of a request the server did not answer in time (`isRequestTimeout`). */
+export const REQUEST_TIMEOUT_CODE = 'request-timeout'
+
+/**
+ * Whether a request failed because the server did not answer it in time: not because it said no, nor because the
+ * client closed under it. Only this one leaves open whether the server acted on it, since it may still answer, late
+ * (review 13 Dec 2026, E1: a Codex steer). Read off the error's code, never its words.
+ */
+export function isRequestTimeout(error: unknown): boolean {
+  return error instanceof Error && (error as Error & { readonly code?: unknown }).code === REQUEST_TIMEOUT_CODE
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -241,7 +253,7 @@ export function createAppServerClient(options: AppServerClientOptions): AppServe
       const id = ++nextId
       return new Promise<JsonValue>((resolve, reject) => {
         const timer = setTimeout(() => {
-          settle(id, (entry) => entry.reject(new Error(`The app server did not answer ${method} in time.`)))
+          settle(id, (entry) => entry.reject(Object.assign(new Error(`The app server did not answer ${method} in time.`), { code: REQUEST_TIMEOUT_CODE })))
           diagnostic({ code: 'request-timeout', message: `${method} timed out.` })
         }, requestTimeoutMs)
         // Node keeps the process alive for pending timers; a client waiting on

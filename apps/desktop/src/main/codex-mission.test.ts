@@ -3853,6 +3853,96 @@ describe('steering a Codex run over app-server', () => {
     expect(updates.some((update) => update.kind === 'event' && update.event.type === 'run.cancelled')).toBe(false)
     expect(await service.steer('run_nobody', 'anyone?')).toBe(false)
   })
+
+  /*
+   * REVIEW 13 DEC 2026, E1: A STEER THE SERVER NEVER ANSWERED. Codex may still take it at the turn's next step, so it is
+   * neither a no (the caller would queue it, and it would go twice) nor a yes: it is unconfirmed, recorded so where it
+   * was given (the Rust app's `host.steer_unconfirmed`), and a retry is answered so without handing it over again.
+   */
+  async function codexThatNeverAnswersASteer() {
+    let emit: (chunk: string) => void = () => undefined
+    const written: Record<string, unknown>[] = []
+    const spawn = vi.fn(() => ({
+      write: (line: string) => {
+        for (const part of line.split('\n')) {
+          if (part.trim().length === 0) continue
+          const message = JSON.parse(part) as Record<string, unknown>
+          written.push(message)
+          // Every request is answered but the steer.
+          if (typeof message.id !== 'number' || message.method === 'turn/steer') continue
+          const answer = message.method === 'thread/start'
+            ? { thread: { id: 'thread-live' } }
+            : message.method === 'turn/start' ? { turn: { id: 'turn-1' } } : { userAgent: 'codex' }
+          queueMicrotask(() => {
+            emit(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: answer })}\n`)
+            if (message.method !== 'turn/start') return
+            queueMicrotask(() => {
+              emit(`${JSON.stringify({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { itemId: 'm1', delta: '1. ' } })}\n`)
+            })
+          })
+        }
+      },
+      kill: () => undefined,
+      onData: (listener: (chunk: string) => void) => {
+        emit = listener
+      },
+      onExit: () => undefined
+    }))
+    const appended: NormalizedRuntimeEvent[] = []
+    const { service, scheduled } = scheduledService({ start: vi.fn() }, fakeLedger({ appendEvents: async (_id, events) => { appended.push(...events) } }), { appServerSpawn: spawn })
+    const updates: CodexMissionUpdate[] = []
+    const response = await service.start('Count to 200.', 'codex', 'accept-edits', {}, (update) => {
+      updates.push(update)
+    })
+    if (!response.ok) throw new Error('not started')
+    scheduled[0]?.()
+    await vi.waitFor(() => {
+      expect(updates.some((update) => update.kind === 'message-deltas')).toBe(true)
+    })
+    /** Runs `asking` while the client's own two minutes for an answer pass, with nothing back. */
+    const unanswered = async <T>(asking: () => Promise<T>): Promise<T> => {
+      vi.useFakeTimers()
+      try {
+        const answer = asking()
+        await vi.advanceTimersByTimeAsync(120_000)
+        return await answer
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+    const steers = (): number => written.filter((one) => one.method === 'turn/steer').length
+    const recorded = (code: string): NormalizedRuntimeEvent[] => appended.filter((event) => (event.payload as { code?: unknown }).code === code)
+    return { service, ...response.data, appended, unanswered, steers, recorded }
+  }
+
+  it('says a message the server never answered on is unconfirmed, records it so, and never hands it over twice', async () => {
+    const f = await codexThatNeverAnswersASteer()
+    const message = { text: 'Stop editing app.ts.', from: { kind: 'person' } as const, messageId: 'm-1' }
+    expect(await f.unanswered(() => f.service.steerMessage(f.missionId, message))).toBe('unconfirmed')
+    expect(f.steers()).toBe(1)
+    await vi.waitFor(() => expect(f.recorded('host.steer_unconfirmed')).toHaveLength(1))
+    expect(f.recorded('host.steer_unconfirmed')[0]?.payload).toMatchObject({
+      level: 'info',
+      message: 'You sent this while it was working; it was handed to the running turn, which did not say in time whether it took it, so it was not queued as well. Check the reply before sending it again: "Stop editing app.ts."',
+      said: 'Stop editing app.ts.',
+      from: 'person',
+      messageId: 'm-1'
+    })
+    // Never as a message the turn took, and in the turn's own numbering.
+    expect(f.recorded('host.steered')).toEqual([])
+    expect(f.appended.map((event) => event.sequence)).toEqual(f.appended.map((_, index) => index + 1))
+    // A retry is answered the same, and nothing is handed over again.
+    expect(await f.service.steerMessage(f.missionId, message)).toBe('unconfirmed')
+    expect(f.steers()).toBe(1)
+  })
+
+  it('tells an unanswered steer apart from a refused one, for a caller that words its own notice', async () => {
+    const f = await codexThatNeverAnswersASteer()
+    expect(await f.unanswered(() => f.service.steerOutcome(f.runId, 'I declined that. Use npm test.'))).toBe('unanswered')
+    expect(await f.service.steerOutcome('run_nobody', 'anyone?')).toBe('refused')
+    // The yes-or-no steer is unchanged: unanswered is not a yes.
+    expect(await f.unanswered(() => f.service.steer(f.runId, 'And the docs.'))).toBe(false)
+  })
 })
 
 /**

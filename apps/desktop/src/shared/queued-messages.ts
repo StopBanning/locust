@@ -19,8 +19,12 @@ export const MISSION_STEER_KIND_CHANNEL = 'mission:steer-kind'
 /** What apps queued behind working turns (main/app-message-queue.ts), and taking one out. */
 export const APP_QUEUE_READ_CHANNEL = 'app-queue:read'
 export const APP_QUEUE_REMOVE_CHANNEL = 'app-queue:remove'
-/** `refused`: nothing was handed over, so the window queues it as before. */
-export type MissionSteerResponse = 'steered' | 'already' | 'refused'
+/**
+ * `refused`: nothing was handed over, so the window queues it as before. `unconfirmed`: handed to the running turn,
+ * which did not say in time whether it took it; it may still take it, so it is never queued as well (review 13 Dec
+ * 2026, E1), and the thread says so where it was given.
+ */
+export type MissionSteerResponse = 'steered' | 'already' | 'unconfirmed' | 'refused'
 export type MissionSteerKind = 'next-step' | 'after-turn' | null
 export type QueuedMessagesResponse =
   | { readonly ok: true; readonly rows: readonly SavedQueuedMessage[] }

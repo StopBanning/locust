@@ -7376,9 +7376,11 @@ export default function App(): ReactElement {
   }, [sendAfterStop, runs, queued])
 
   /**
-   * A2.10 for the person (main/mid-turn.ts): the words go to the live run on screen at its next step. True when it took
-   * them; false -- nothing handed over -- for files, a slash command, a run that is not on screen or not running, or a
-   * runtime that cannot take a message mid-turn.
+   * A2.10 for the person (main/mid-turn.ts): the words go to the live run on screen at its next step. True when they
+   * were handed over: taken, or handed to a turn that did not say in time whether it took them, which may still take
+   * them, so they are never queued as well (`unconfirmed`, review 13 Dec 2026, E1; the thread says so where they were
+   * given). False -- nothing handed over -- for files, a slash command, a run that is not on screen or not running, or
+   * a runtime that cannot take a message mid-turn.
    */
   const steerInto = async (key: string, text: string, attachments: readonly string[] = []): Promise<boolean> => {
     const run = runs.get(key)

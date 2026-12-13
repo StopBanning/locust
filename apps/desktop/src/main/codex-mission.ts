@@ -63,7 +63,7 @@ import { createStreamedEventBatcher } from './streamed-event-batches.js'
 import { deliverWhenRuntimeStarts } from './runtime-delivery.js'
 import { persistEventUpdates } from './durable-event-updates.js'
 import type { MissionContinuation, MissionLedger, RecoveredMission, Workroom, WorkroomMessage } from '@teammate/mission-store'
-import type { AcpCapabilities, GitReadsSpec, MissionSandbox, OpenCodeProvider, RuntimeCommandInfo, RuntimeCommandSpec } from '@teammate/runtime-adapters'
+import type { AcpCapabilities, GitReadsSpec, MissionSandbox, OpenCodeProvider, RuntimeCommandInfo, RuntimeCommandSpec, SteerOutcome } from '@teammate/runtime-adapters'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
@@ -88,7 +88,7 @@ import { fileChangesOf, itemOf } from './approval-patch.js'
 import type { FileChangeRecord } from './approval-patch.js'
 import { composeColdFollowUp, composeHandoffPrompt, howTurnEnded } from './handoff.js'
 import type { EarlierTurn } from './handoff.js'
-import { createHostSequencer, queuedNote, steeredNote, type MidTurnSender, type SteerKind } from './mid-turn.js'
+import { createHostSequencer, queuedNote, steeredNote, unconfirmedNote, type MidTurnSender, type SteerKind } from './mid-turn.js'
 import { changedPaths, observedEditEvents, observedPatches, sharedTreeNotice, snapshotWorkspace, unreportedPaths } from './disk-observation.js'
 import type { Checkpoint, Checkpoints, TurnRecords } from './checkpoints.js'
 import { startTimingNote } from './start-timing.js'
@@ -199,6 +199,11 @@ interface ActiveCodexMission {
   readonly process: RuntimeProcessRun
   /** Adds a message to the running turn without stopping it (A2.10); only an app-server run can. */
   readonly steer: ((text: string) => Promise<boolean>) | undefined
+  /**
+   * `steer`, with a request the runtime did not answer in time told apart from a no (review 13 Dec 2026, E1). Only
+   * Codex's app-server asks and waits; every other runtime answers at once, so `steer`'s yes or no is the whole answer.
+   */
+  readonly steerOutcome?: ((text: string) => Promise<SteerOutcome>) | undefined
   readonly emit: (update: CodexMissionUpdate) => void
   /**
    * Kept so a handoff can brief the next runtime. The ledger holds this too,
@@ -290,8 +295,10 @@ interface ActiveCodexMission {
   injectEvents?: (events: ReturnType<CodexEventNormalizer['accept']>) => void
   /** Message ids already given to this run, so a retry is never given twice. */
   readonly steeredIds: Set<string>
-  /** Messages handed over as the turn was ending: recorded after its terminal events. */
-  readonly lateNotes: Array<{ readonly at: string; readonly text: string; readonly from: MidTurnSender; readonly messageId: string }>
+  /** Of those, the ones the turn did not answer on in time: a retry is answered so (review 13 Dec 2026, E1). */
+  readonly unconfirmedIds: Set<string>
+  /** Messages handed over as the turn was ending: recorded after its terminal events, as taken or as unanswered. */
+  readonly lateNotes: Array<{ readonly kind: 'steered' | 'unconfirmed'; readonly at: string; readonly text: string; readonly from: MidTurnSender; readonly messageId: string }>
 }
 
 /**
@@ -435,15 +442,22 @@ export interface CodexMissionService {
    * steered (every transport but Codex's app-server) or is no longer running.
    */
   steer(runId: string, text: string): Promise<boolean>
+  /**
+   * `steer`, with a message handed to the turn that did not say in time whether it took it told apart from a no
+   * (review 13 Dec 2026, E1): `unanswered` may yet be taken, so a caller never asks for it to be sent again.
+   */
+  steerOutcome(runId: string, text: string): Promise<SteerOutcome>
   /** Whether this mission's running turn takes a message at its next step, or only after it ends; undefined: neither. */
   steerKindOf(missionId: string): SteerKind | undefined
   /**
    * A PERSON'S OR AN APP'S MESSAGE, GIVEN TO THE RUNNING TURN (mid-turn.ts). Only a run that takes it at its next step;
    * recorded in the run's own events as `host.steered`, with the sender's id, before it is answered. A second call with
    * an id already given is answered as given and sends nothing. `refused` means nothing was handed over -- the caller
-   * queues it.
+   * queues it. `unconfirmed`: handed over, and the turn did not say in time whether it took it; it may still take it, so
+   * it is recorded as `host.steer_unconfirmed` and the caller neither queues it nor sends it again (review 13 Dec 2026,
+   * E1). A retry under its id is answered `unconfirmed` too.
    */
-  steerMessage(missionId: string, message: { readonly text: string; readonly from: MidTurnSender; readonly messageId: string }): Promise<'steered' | 'already' | 'refused'>
+  steerMessage(missionId: string, message: { readonly text: string; readonly from: MidTurnSender; readonly messageId: string }): Promise<'steered' | 'already' | 'unconfirmed' | 'refused'>
   /** Records in a running turn that an app's message waits behind it; false when the run is gone. */
   noteQueued(missionId: string, message: { readonly text: string; readonly from: MidTurnSender; readonly messageId: string; readonly position: number }): boolean
   interrupt(): void
@@ -1075,6 +1089,20 @@ function checkedTurnOf(mission: ActiveCodexMission): CheckedTurn {
   }
 }
 
+/**
+ * What became of words handed to a mission's running turn (mid-turn.ts): taken, refused, or, on Codex's app-server
+ * only, asked with no answer in time, which the turn may yet take (review 13 Dec 2026, E1). A runtime that throws
+ * handed nothing over.
+ */
+async function steerOutcomeOf(mission: ActiveCodexMission, text: string): Promise<SteerOutcome> {
+  try {
+    if (mission.steerOutcome !== undefined) return await mission.steerOutcome(text)
+    return mission.steer !== undefined && await mission.steer(text) ? 'taken' : 'refused'
+  } catch {
+    return 'refused'
+  }
+}
+
 export function createCodexMissionService(options: CodexMissionServiceOptions): CodexMissionService {
   // Resolved here, not inside `start`: that scope declares its own `process`
   // for the child, which shadows Node's global and is in its temporal dead
@@ -1350,10 +1378,12 @@ export function createCodexMissionService(options: CodexMissionServiceOptions): 
       clearActive(mission)
       return
     }
-    // A message handed over as the turn ended is recorded too, after its end: the record says what was sent.
+    // A message handed over as the turn ended is recorded too, after its end: the record says what was sent, and
+    // whether the turn said it took it.
     try {
-      for (const late of mission.lateNotes.splice(0)) {
-        await persistAndEmit(mission, options.ledger, [steeredNote({ runId: mission.runId, missionId: mission.missionId, sourceAdapter: mission.runtime, sequence: mission.lastSequence + 1, ...late })] as ReturnType<CodexEventNormalizer['accept']>)
+      for (const { kind, ...late } of mission.lateNotes.splice(0)) {
+        const note = kind === 'unconfirmed' ? unconfirmedNote : steeredNote
+        await persistAndEmit(mission, options.ledger, [note({ runId: mission.runId, missionId: mission.missionId, sourceAdapter: mission.runtime, sequence: mission.lastSequence + 1, ...late })] as ReturnType<CodexEventNormalizer['accept']>)
       }
     } catch {
       // Best effort, as the host's other notes after a run's end are.
@@ -3212,6 +3242,8 @@ ${sentPrompt.trim()}`
         let checkpointBefore: Checkpoint | undefined
         let process: RuntimeProcessRun
         let steer: ((text: string) => Promise<boolean>) | undefined
+        // Codex's app-server only: a steer it did not answer in time, told apart from a no.
+        let steerOutcome: ((text: string) => Promise<SteerOutcome>) | undefined
         // mid-turn.ts: which of those a person's or an app's message may use.
         let steerKind: SteerKind | undefined
         try {
@@ -3303,6 +3335,7 @@ ${sentPrompt.trim()}`
             })
             process = streamed
             steer = streamed.steer
+            steerOutcome = streamed.steerOutcome
             steerKind = 'next-step'
           } else if (runtime === 'kilo') {
             say('starting-runtime')
@@ -3549,9 +3582,11 @@ ${sentPrompt.trim()}`
           normalizer,
           process,
           steer,
+          steerOutcome,
           steerKind,
           sequencer: createHostSequencer(),
           steeredIds: new Set<string>(),
+          unconfirmedIds: new Set<string>(),
           lateNotes: [],
           emit,
           prompt,
@@ -3953,6 +3988,11 @@ ${sentPrompt.trim()}`
       }
     },
 
+    async steerOutcome(runId: string, text: string): Promise<SteerOutcome> {
+      const mission = active.get(runId)
+      return mission === undefined ? 'refused' : steerOutcomeOf(mission, text)
+    },
+
     steerKindOf(missionId: string): SteerKind | undefined {
       const mission = [...active.values()].find((one) => one.missionId === missionId)
       return mission === undefined || mission.settled || mission.steer === undefined ? undefined : mission.steerKind
@@ -3961,30 +4001,32 @@ ${sentPrompt.trim()}`
     async steerMessage(missionId, message) {
       const mission = [...active.values()].find((one) => one.missionId === missionId)
       if (mission === undefined || mission.settled || mission.steer === undefined || mission.steerKind !== 'next-step') return 'refused'
+      // Handed over before with no answer in time: it may still be taken, so it is answered so again, never re-sent.
+      if (mission.unconfirmedIds.has(message.messageId)) return 'unconfirmed'
       if (mission.steeredIds.has(message.messageId)) return 'already'
       if (message.text.trim().length === 0 || mission.injectEvents === undefined) return 'refused'
       // Claimed before the await: a retry arriving while this one is handed over is answered as given.
       mission.steeredIds.add(message.messageId)
-      let taken = false
-      try {
-        taken = await mission.steer(message.text)
-      } catch {
-        taken = false
-      }
+      const outcome = await steerOutcomeOf(mission, message.text)
       // The runtime refused it, or the turn ended meanwhile: nothing was handed over, so the caller may queue it.
-      if (!taken) {
+      if (outcome === 'refused') {
         mission.steeredIds.delete(message.messageId)
         return 'refused'
       }
+      // Taken; or asked and not answered in time (review 13 Dec 2026, E1), which the turn may still take at its next
+      // step: that one stays claimed, is recorded as unanswered, and the caller is told not to queue it as well.
+      const kind = outcome === 'taken' ? 'steered' : 'unconfirmed'
+      if (kind === 'unconfirmed') mission.unconfirmedIds.add(message.messageId)
       const inject = mission.injectEvents
       const at = now().toISOString()
       // Handed over: recorded in the turn's stream, or, if the turn ended in the meantime, after its terminal events.
       if (inject !== undefined) {
-        inject([steeredNote({ runId: mission.runId, missionId: mission.missionId, sourceAdapter: mission.runtime, sequence: mission.sequencer.next(mission.lastSequence), at, ...message })] as ReturnType<CodexEventNormalizer['accept']>)
+        const note = kind === 'steered' ? steeredNote : unconfirmedNote
+        inject([note({ runId: mission.runId, missionId: mission.missionId, sourceAdapter: mission.runtime, sequence: mission.sequencer.next(mission.lastSequence), at, ...message })] as ReturnType<CodexEventNormalizer['accept']>)
       } else {
-        mission.lateNotes.push({ at, ...message })
+        mission.lateNotes.push({ kind, at, ...message })
       }
-      return 'steered'
+      return kind
     },
 
     noteQueued(missionId, message) {

@@ -28,7 +28,7 @@ function inMemory() {
   return { read: async () => saved, write: async (text: string) => { saved = text } }
 }
 
-async function door(input: { steer: 'steered' | 'already' | 'refused' | undefined }) {
+async function door(input: { steer: 'steered' | 'already' | 'unconfirmed' | 'refused' | undefined }) {
   const queue = createAppMessageQueue('/unused', () => new Date('2026-12-01T00:00:00.000Z'), inMemory())
   const missions = new Map<string, PublicRecoveredMission>([['mission_a', turn('mission_a', 'running')]])
   let newest = 'mission_a'
@@ -78,6 +78,48 @@ describe("an app's message while a turn works", () => {
     const reply = await f.call('send_message', { conversation_id: 'mission_a', message: 'Also do the tests.', message_id: 'm1' }) as Result
     expect(reply.structuredContent).toMatchObject({ status: 'steered' })
     expect(f.steer).not.toHaveBeenCalled()
+  })
+
+  /*
+   * REVIEW 13 DEC 2026, E1. A turn handed the message that did not say in time whether it took it may still take it at
+   * its next step. Queued as well, it went twice. The Rust door's `unconfirmed` answer, here too.
+   */
+  it('says unconfirmed, and queues and starts nothing, when the turn did not answer in time', async () => {
+    const f = await door({ steer: 'unconfirmed' })
+    const reply = await f.call('send_message', { conversation_id: 'mission_a', message: 'Also do the tests.', message_id: 'm1' }) as Result
+    expect(reply.isError).toBeUndefined()
+    expect(reply.structuredContent).toMatchObject({ status: 'unconfirmed', message_id: 'm1' })
+    expect(reply.content[0]?.text).toBe('Locust handed your message to its running turn and heard nothing back in time, so it may still take it and it was not queued as well. read_reply before sending it again.')
+    expect(f.steer).toHaveBeenCalledTimes(1)
+    expect(await f.queue.list()).toEqual([])
+    expect(f.noteQueued).not.toHaveBeenCalled()
+    expect(f.start).not.toHaveBeenCalled()
+  })
+
+  it('answers a retry of a message the turn did not answer on from its record, handing it over no more', async () => {
+    const f = await door({ steer: 'refused' })
+    f.missions.set('mission_a', turn('mission_a', 'running', [{ type: 'adapter.diagnostic', payload: { code: 'host.steer_unconfirmed', messageId: 'm1' } }]))
+    const reply = await f.call('send_message', { conversation_id: 'mission_a', message: 'Also do the tests.', message_id: 'm1' }) as Result
+    expect(reply.structuredContent).toMatchObject({ status: 'unconfirmed', message_id: 'm1' })
+    expect(f.steer).not.toHaveBeenCalled()
+    expect(await f.queue.list()).toEqual([])
+  })
+
+  it('answers a retry after the turn ended from its record, never starting it as a new turn', async () => {
+    const f = await door({ steer: 'refused' })
+    f.live.delete('mission_a')
+    f.missions.set('mission_a', turn('mission_a', 'completed', [
+      { type: 'adapter.diagnostic', payload: { code: 'host.steer_unconfirmed', messageId: 'm1' } },
+      { type: 'adapter.diagnostic', payload: { code: 'host.steered', messageId: 'm2' } }
+    ]))
+    const unanswered = await f.call('send_message', { conversation_id: 'mission_a', message: 'Also do the tests.', message_id: 'm1' }) as Result
+    expect(unanswered.structuredContent).toMatchObject({ status: 'unconfirmed', message_id: 'm1' })
+    const taken = await f.call('send_message', { conversation_id: 'mission_a', message: 'And the docs.', message_id: 'm2' }) as Result
+    expect(taken.structuredContent).toMatchObject({ status: 'steered', message_id: 'm2' })
+    expect(f.start).not.toHaveBeenCalled()
+    // A new message, under an id of its own, starts the next turn as before.
+    await f.call('send_message', { conversation_id: 'mission_a', message: 'Now the release notes.', message_id: 'm3' })
+    expect(f.start).toHaveBeenCalledTimes(1)
   })
 
   it('queues once on a runtime that cannot take one, and sends it once after the turn completes', async () => {

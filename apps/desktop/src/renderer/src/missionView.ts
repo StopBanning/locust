@@ -3849,6 +3849,15 @@ export function buildThread(
             break
           }
         }
+        /*
+         * Handed to the running turn, which did not say in time whether it took it (main/mid-turn.ts
+         * `unconfirmedNote`; review 13 Dec 2026, E1). It was not queued as well, so it is said where it was given, as
+         * a note, never as words the turn took, nor held back in the fold before the turn's work begins.
+         */
+        if (event.payload.code === 'host.steer_unconfirmed') {
+          items.push({ key: event.id, type: 'diagnostic', level: event.payload.level, message: event.payload.message })
+          break
+        }
         // About the CLI's own setup: its row in Settings, not the conversation.
         if (isSetupNote(event.payload.message)) break
         // Before any tool runs, only trouble with the RUN ITSELF gets through.

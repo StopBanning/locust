@@ -178,7 +178,7 @@ import { readTextChunk, withTextChunk } from './png-text.js'
 import { recordTurns, missionRecordMarkdown, rawRecordJson, recordFileName } from './mission-export.js'
 import { TEAM_CARD_KEYWORD, freeName, readTeamCard, readTeamCardRoutines, teamCardOf } from '../shared/team-card.js'
 import { cardRoutineFile, teamCardRoutines } from './team-card-routines.js'
-import { approvalAnswerFrom, createApprovalChannel } from './approval-channel.js'
+import { approvalAnswerFrom, createApprovalChannel, deniedSayingNotice } from './approval-channel.js'
 import { PeerRecordError } from './peer-exchange.js'
 import { readNpmBinDirectory } from './npm-prefix.js'
 import { bundledNpmBinDirectory, bundledNpmPrefix, findBundledNpm } from './bundled-npm.js'
@@ -2699,21 +2699,24 @@ if (!ownsSingleInstanceLock) {
       /*
        * A denial the person explained, on Codex (0.374): its reply has no room
        * for the reason, so the run is shown it as its next input. A run that
-       * can no longer take one is said so -- the reason must not vanish.
+       * can no longer take one is said so -- the reason must not vanish. One
+       * that did not say in time whether it took it may still take it, so the
+       * person is not asked to say it again (review 13 Dec 2026, E1).
        */
       onDeniedSaying: ({ runId, missionId, reason }) => {
         void codexMissions
-          .steer(runId, `I declined that. ${reason}`)
-          .catch(() => false)
-          .then((took) => {
-            if (took) return
+          .steerOutcome(runId, `I declined that. ${reason}`)
+          .catch(() => 'refused' as const)
+          .then((outcome) => {
+            const message = deniedSayingNotice(outcome)
+            if (message === undefined) return
             const target = approvalWindow
             if (target && !target.isDestroyed() && !target.webContents.isDestroyed()) {
               target.webContents.send(CODEX_MISSION_UPDATE_CHANNEL, {
                 kind: 'relay-notice',
                 runId,
                 missionId,
-                message: 'Your reason was not passed on: the run could not take a message just then. Say it in your next message.'
+                message
               })
             }
           })

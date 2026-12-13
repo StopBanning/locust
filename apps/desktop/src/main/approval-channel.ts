@@ -7,7 +7,8 @@ import type {
   AppServerRequest,
   JsonValue,
   MissionRuntimeId,
-  NormalizedRuntimeEvent
+  NormalizedRuntimeEvent,
+  SteerOutcome
 } from '@teammate/runtime-adapters'
 
 import type {
@@ -214,6 +215,20 @@ export function deniedSaying(reason: string): string {
   // by "declined this in Locust" (opencode-events.ts, 0.410): with a reason it
   // had been drawn as "refused", a mode's word.
   return `The person declined this, and said: ${reason}`
+}
+
+/**
+ * What the person is told when the reason they gave for a denial may not have
+ * reached the run (index.ts `onDeniedSaying`, a Codex run's next input), or
+ * nothing when the run took it. A run that was handed it and did not say in
+ * time whether it took it may still take it, so they are neither told it was
+ * not passed on nor asked to say it again (review 13 Dec 2026, E1).
+ */
+export function deniedSayingNotice(outcome: SteerOutcome): string | undefined {
+  if (outcome === 'taken') return undefined
+  return outcome === 'unanswered'
+    ? 'Your reason was handed to the run, which did not say in time whether it took it. Check its reply before saying it again.'
+    : 'Your reason was not passed on: the run could not take a message just then. Say it in your next message.'
 }
 
 /**
