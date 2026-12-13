@@ -1391,6 +1391,7 @@ fn first_scout_save_writes_a_missing_file() {
         ..Default::default()
     });
     assert_eq!(changed.settings.goal.as_deref(), Some("Watch the Mac build."));
+    assert!(h.dir.0.join("scout.json").is_file(), "a missing Scout file must be created on first save");
     assert_eq!(h.on_disk()["settings"]["goal"], "Watch the Mac build.");
 }
 
