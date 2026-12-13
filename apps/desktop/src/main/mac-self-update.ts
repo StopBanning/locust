@@ -7,6 +7,7 @@ import { dirname, join, posix } from 'node:path'
 
 import { MAC_RELEASES_API, newerMacRelease, type MacRelease } from './mac-release.js'
 import { removeStagedCopy } from './staged-copy.js'
+import { UPDATE_SIGNING_KEY, updateManifest, updateSignatureHolds } from './update-signature.js'
 import type { UpdaterLike } from './updates.js'
 
 /**
@@ -23,10 +24,11 @@ import type { UpdaterLike } from './updates.js'
  * one service (updates.ts), unchanged:
  *
  *   1. The newest release with this chip's disk image (mac-release.ts).
- *   2. Downloaded by Locust itself, and checked against the SHA-256 the
- *      releases API states. Not a browser download, so macOS does not mark
- *      it quarantined, and the new copy opens without the "could not verify"
- *      prompt the first install met.
+ *   2. Signed with Locust's own key (13 Dec 2026, update-signature.ts), checked
+ *      before anything is downloaded. Then downloaded by Locust itself, and
+ *      checked against the SHA-256 the signature names. Not a browser
+ *      download, so macOS does not mark it quarantined, and the new copy
+ *      opens without the "could not verify" prompt the first install met.
  *   3. Its Locust.app copied, beside the running one, as `.Locust-update.app`.
  *   4. On "Restart and install": a small shell script, started detached,
  *      waits for Locust to exit, moves the old app aside, moves the new one
@@ -104,6 +106,8 @@ export interface MacUpdaterOptions {
   readonly pid?: number
   /** Test seams. */
   readonly fetchReleases?: () => Promise<unknown>
+  /** The public key an update's signature is checked with: Locust's own (update-signature.ts), unless a test gives one. */
+  readonly updateKey?: string
   readonly download?: (url: string, to: string, onPercent: (percent: number) => void) => Promise<void>
   readonly run?: RunCommand
   readonly startSwap?: (script: string, args: readonly string[]) => void
@@ -189,15 +193,20 @@ export function createMacUpdater(options: MacUpdaterOptions): UpdaterLike {
     if (options.testImage !== undefined) {
       image = options.testImage.path
     } else {
+      // No digest, no update (0.543, the 0.536 review SEC-06): GitHub states one
+      // for every asset (measured on 0.532's dmgs), so its absence is a release
+      // that cannot be checked, never one to install unchecked.
+      if (release.sha256 === undefined) throw new Error('The release does not say what the download should be, so it was not installed.')
+      // Not signed with Locust's own key, no update (13 Dec 2026, update-signature.ts): the digest above comes from
+      // the same place as the image, so only the signature says the image is Locust's. Checked before downloading.
+      const signed = release.name !== undefined
+        && updateSignatureHolds(updateManifest(release.version, release.name, release.sha256), release.signature, options.updateKey ?? UPDATE_SIGNING_KEY)
+      if (!signed) throw new Error("The release is not signed with Locust's own key, so it was not downloaded or installed.")
       await mkdir(options.cacheFolder, { recursive: true })
       image = join(options.cacheFolder, `Locust-${release.version}-mac-${options.arch}.dmg`)
       await download(release.url, image, (percent) => emit('download-progress', { percent }))
       const facts = await stat(image)
       if (release.size !== undefined && facts.size !== release.size) throw new Error('The download is not the size the release states.')
-      // No digest, no update (0.543, the 0.536 review SEC-06): GitHub states one
-      // for every asset (measured on 0.532's dmgs), so its absence is a release
-      // that cannot be checked, never one to install unchecked.
-      if (release.sha256 === undefined) throw new Error('The release does not say what the download should be, so it was not installed.')
       const digest = createHash('sha256').update(await readFile(image)).digest('hex')
       if (digest !== release.sha256) throw new Error('The download does not match the release it came from.')
     }
