@@ -497,6 +497,22 @@ fn server_command(program: &Path, args: &[&str], cwd: &Path) -> Result<std::proc
     Ok(command)
 }
 
+/// A normal, interactive Claude Code launch, not a server and not an answer.
+/// Production Native discovery supplies the installed executable; when a launch
+/// carries extra argv or environment, keep them as separate words.
+fn open_mac_setup_with(
+    store: &crate::store::Store,
+    cwd: &Path,
+    program: &Path,
+    prefix: &[String],
+    env: &[(&str, &str)],
+    open: impl FnOnce(&Path, &[String], &Path, &Path, &crate::store::Store, &[(&str, &str)]) -> Result<(), String>,
+) -> Result<(), String> {
+    let script = store.attachments_dir().map_err(|e| e.to_string())?
+        .join(format!("remote-control-setup-{}.command", crate::invariants::unique_nanos()));
+    open(program, prefix, cwd, &script, store, env)
+}
+
 impl Launcher for RealLauncher {
     fn discover(&self) -> Result<Option<PathBuf>, String> {
         Ok(crate::runtime::discovery::find_named("claude").ok())
@@ -539,9 +555,7 @@ impl Launcher for RealLauncher {
         if !cfg!(target_os = "macos") {
             return Err("Open Claude Code in a terminal in this folder to complete setup, then enable this switch again.".into());
         }
-        // Beside the other terminal scripts (terminal_panel's), which remove themselves as they run.
-        let script = store.attachments_dir().map_err(|e| e.to_string())?.join(format!("remote-control-setup-{}.command", crate::invariants::unique_nanos()));
-        crate::runtime_terminal::open(program, &[], cwd, &script, store)
+        open_mac_setup_with(store, cwd, program, &[], &[], crate::runtime_terminal::open_with_env)
     }
 }
 
