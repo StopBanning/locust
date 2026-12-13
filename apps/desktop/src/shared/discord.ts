@@ -9,7 +9,7 @@
  * messages: their words come without Discord's privileged Message Content intent, so the person turns nothing on.
  * Discord's servers can read what is written there, and Settings says so.
  */
-import { CHAT_MAX_PARTS, CHAT_REST_IN_LOCUST } from './chat-apps.js'
+import { CHAT_MAX_PARTS, CHAT_REST_IN_LOCUST, chatMoreInLocust, wholeWithin } from './chat-apps.js'
 
 export const DISCORD_SETTINGS_CHANNEL = 'discord:settings'
 export const DISCORD_SET_TOKEN_CHANNEL = 'discord:set-token'
@@ -131,6 +131,14 @@ export function discordPacked(blocks: readonly string[], max: number = DISCORD_M
   }
   if (current.length > 0) messages.push(current)
   return messages
+}
+
+/**
+ * A CARD'S ACTION IN DISCORD (13 Dec 2026): a block of code, whole within `room`, or cut between lines saying how much
+ * more there is. Discord folds nothing, so the card is as long as the action.
+ */
+export function discordWhole(text: string, room: number): string {
+  return wholeWithin(text, room, (part) => `\`\`\`\n${part.replace(/```/g, '`\u200b``')}\n\`\`\``, (more) => `*${discordEscape(chatMoreInLocust(more))}*`)
 }
 
 export const DISCORD_REST_IN_LOCUST = `*${CHAT_REST_IN_LOCUST}*`

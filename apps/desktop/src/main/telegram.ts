@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 
-import { answerMessages, parsedCommand, plainOf, TELEGRAM_TOKEN, telegramEscape } from '../shared/telegram.js'
+import { answerMessages, parsedCommand, plainOf, TELEGRAM_MESSAGE_MAX, TELEGRAM_TOKEN, telegramEscape, telegramWhole } from '../shared/telegram.js'
 import {
   chatAnswer, createChatLink, type ChatApp, type ChatEvents, type ChatIncoming, type ChatLink, type ChatLinkOptions, type ChatMission,
   type ChatPress, type ChatStart, type ChatTeammate, type ChatTransport
@@ -195,6 +195,8 @@ export function telegramApp(options: TelegramOptions): ChatApp {
     bold: (text) => `<b>${telegramEscape(text)}</b>`,
     italic: (text) => `<i>${telegramEscape(text)}</i>`,
     answerParts: answerMessages,
+    whole: telegramWhole,
+    cardMax: TELEGRAM_MESSAGE_MAX,
     parse: (text, bot) => parsedCommand(text, bot.username),
     // Pairing: the link's code, which Telegram sends as "/start <code>" when the person presses Start.
     codeIn: (text, bot) => {

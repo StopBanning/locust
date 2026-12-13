@@ -288,7 +288,7 @@ describe('teammates answer their person in Discord', () => {
     self.link.cardRaised(request, 'Wren')
     self.link.alert({ cards: [{ request, name: 'Wren' }], lines: [] })
     const posted = await self.discord.until((state) => state.sent.find((one) => one.content.startsWith('**Wren needs your approval**')), 5_000, 'the card')
-    expect(shown(posted.content)).toContain('Change 1 file\nnotes/plan.md')
+    expect(posted.content).toContain('Change 1 file\n```\nnotes/plan.md\n```')
     await new Promise((settle) => setTimeout(settle, 200))
     expect(self.discord.state.sent.filter((one) => one.content.startsWith('**Wren needs your approval**'))).toHaveLength(1)
     expect(JSON.parse(await readFile(join(self.directory, DISCORD_FILE), 'utf8')).cards.filter((one: { approvalId: string }) => one.approvalId === 'appr_file')).toHaveLength(1)

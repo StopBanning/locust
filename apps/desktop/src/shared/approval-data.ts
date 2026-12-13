@@ -117,13 +117,18 @@ export const CONNECTOR_NOT_UNDOABLE = 'Unknown — a connector acts on the servi
 /**
  * THE EXACT ACTION, ON A SMALL SCREEN (0.837 in the chat apps, 0.840 on the phone). A card's summary is the kind of
  * action -- "Change 1 file", "Run a command" -- and its exact file or command is the detail, so a card answered away
- * from the window said neither. The detail's first line goes with it, cut short, anything shaped like a key taken
- * out; undefined when the summary already says it.
+ * from the window said neither. The detail goes with it, anything shaped like a key taken out; undefined when the
+ * summary already says it.
+ *
+ * THE WHOLE OF IT (13 Dec 2026, Colin: show it all). Allow once allows the whole detail, so the whole of it goes, not
+ * its first line cut at 200 characters: a command's second line can be the one that matters. Where it is shown folds a
+ * long one behind its own "show all", and says so when a message cannot hold it.
  */
-export function exactLine(request: { readonly summary: string; readonly detail: string }): string | undefined {
-  const exact = typeof request.detail === 'string' ? request.detail.split('\n').find((line) => line.trim().length > 0)?.trim() : undefined
-  if (exact === undefined || request.summary.includes(exact)) return undefined
-  return scrubSecrets(exact.length > 200 ? `${exact.slice(0, 200)}…` : exact).text
+export function exactWhole(request: { readonly summary: string; readonly detail: string }): string | undefined {
+  if (typeof request.detail !== 'string') return undefined
+  const whole = request.detail.replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd()
+  if (whole.trim().length === 0 || request.summary.includes(whole.trim())) return undefined
+  return scrubSecrets(whole).text
 }
 
 export const COMMAND_EFFECTS_UNKNOWN = 'Unknown. Locust cannot tell what a command sends or undo what it does; it can do anything the sandbox allows.'
