@@ -1396,6 +1396,7 @@ fn the_ai_agents_page_lists_each_agent_usable_first_with_what_to_do() {
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
         s.settings_panel.agents = Some(found);
     });
+    crate::agents_section::set_npm_stand_in(Some(true));
     settle(&mut rt);
     let words = text_in(&rt, "agents-section").join("\n");
     assert!(words.contains("AI agents & accounts") && words.contains(&format!("Each AI agent starts with this {}'s sign-in.", locust_core::machine_words::this_machine().computer)), "{words}");
@@ -1419,7 +1420,9 @@ fn the_ai_agents_page_lists_each_agent_usable_first_with_what_to_do() {
     rt.window_focus(true);
     settle(&mut rt);
     assert!(rt.find("agents-sign-in-opened-claude").is_none() && rt.find("agents-sign-in-claude").is_some());
-    assert!(words.contains("npm install -g opencode-ai") && rt.find("agents-copy-install-opencode").is_some(), "the install line, with Copy");
+    // Electron Screens.tsx:2434–2440 hides npm with a working Install button.
+    assert!(!words.contains("npm install -g opencode-ai") && rt.find("agents-copy-install-opencode").is_none(), "working Install needs no command or Copy");
+    crate::agents_section::set_npm_stand_in(None);
     // Install is on the row, so the sentence says to press it, as Electron's does.
     assert!(words.contains("OpenCode was not found on this machine. Press Install.") && rt.find("agents-install-opencode").is_some(), "{words}");
     assert!(words.contains("Not built yet. Shown so the roadmap is visible, not because it works."), "{words}");
