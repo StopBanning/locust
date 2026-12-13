@@ -440,6 +440,9 @@ mod tests {
         base
     }
 
+    // apps/desktop/src/main/a-team-card-carries-its-routines.test.ts:36
+    // case: carries each teammate's instructions and starters, and still no id, folder, limit or branch
+    // case: carries each teammate\'s instructions and starters, and still no id, folder, limit or branch
     #[test]
     fn carries_instructions_and_starters_without_ids_limits_or_folders() {
         let card = team_card_of(&[mate(json!({
@@ -459,6 +462,9 @@ mod tests {
         assert!(blank_instr["teammates"][0].get("instructions").is_none());
     }
 
+    // apps/desktop/src/main/a-team-card-carries-its-routines.test.ts:43
+    // case: carries the routines its teammates made in this folder, with this machine's paths made into inputs
+    // case: carries the routines its teammates made in this folder, with this machine\'s paths made into inputs
     #[test]
     fn carries_workspace_routines_with_paths_turned_into_inputs() {
         let team = vec![
@@ -481,7 +487,7 @@ mod tests {
         let carried = team_card_routines(&team, &routines, Some("ws_here"), &[]);
         let summary: Vec<(usize, &str)> = carried
             .iter()
-            .map(|c| (c.teammate, c.routine["name"].as_str().unwrap()))
+            .map(|c| (c.teammate, c.routine["name"].as_str().expect("the exported routine carries its authored name")))
             .collect();
         assert_eq!(summary, vec![(0, "Weekly report"), (1, "Tidy")]);
         let text = serde_json::to_string(
@@ -494,8 +500,10 @@ mod tests {
         assert!(carried[0].routine["steps"][0].as_str().unwrap().contains("{{path}}"));
     }
 
+    // apps/desktop/src/main/a-team-card-carries-its-routines.test.ts:60
+    // case: reads a routine back only when it is a routine file Locust would import
     #[test]
-    fn reads_card_routine_only_when_valid_and_for_a_teammate_on_the_card() {
+    fn reads_card_routine_only_when_it_is_an_importable_file() {
         let carried = team_card_routines(
             &[mate(json!({}))],
             &[routine_val(json!({"steps": ["Tidy the README."]}))],
@@ -511,7 +519,12 @@ mod tests {
             teammate: 0,
             routine: json!("run rm -rf"),
         }).is_none());
+    }
 
+    // apps/desktop/src/main/a-team-card-carries-its-routines.test.ts:67
+    // case: takes a routine only for a teammate on the card, and a card from before has none
+    #[test]
+    fn the_card_only_reads_routines_for_teammates_it_contains() {
         let card = json!({
             "schema": 1,
             "teammates": [{"name": "Wren"}],
