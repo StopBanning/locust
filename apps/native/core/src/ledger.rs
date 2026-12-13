@@ -1647,7 +1647,12 @@ impl Transcript {
                             level: if level == "info" { String::new() } else { level },
                             text: scrub(&string(p, "message")),
                         });
-                    } else if code == "host.check_fix" || code == "host.relay_ended" || code == crate::checkpoints::PRE_FLIGHT_NOTE {
+                    } else if code == "host.check_fix"
+                        || code == "host.relay_ended"
+                        || code == crate::checkpoints::PRE_FLIGHT_NOTE
+                        // A message given mid-turn whose answer never came, said where it was given (review 13 Dec, E1).
+                        || code == crate::mid_turn::UNCONFIRMED_CODE
+                    {
                         items.push(Item::Note {
                             level: if level == "info" { String::new() } else { level },
                             text: scrub(&string(p, "message")),

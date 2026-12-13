@@ -42,7 +42,9 @@ fn heard(steer: Steer, tag: &str) -> (Given, Vec<Event>, String) {
         std::thread::sleep(Duration::from_millis(5));
     };
     for (one, taken) in answers {
-        one.answer(taken);
+        if let Some(taken) = taken {
+            one.answer(taken);
+        }
     }
     (caller.join().unwrap(), records, mission)
 }
@@ -51,7 +53,17 @@ fn heard(steer: Steer, tag: &str) -> (Given, Vec<Event>, String) {
 fn a_message_the_runtime_heard_nothing_back_on_is_said_as_unknown_never_refused() {
     let (given, records, mission) = heard(Steer::Unanswered, "silent");
     assert_eq!(given, Given::Unknown);
-    assert!(records.is_empty(), "nothing is recorded as given");
+    // Never recorded as given: its receipt says it was asked of the turn with no answer, so no reader queues it too.
+    assert_eq!(records.len(), 1, "one receipt");
+    let receipt = &records[0].payload;
+    assert_eq!(records[0].kind, "adapter.diagnostic");
+    assert_eq!(receipt["code"], crate::mid_turn::UNCONFIRMED_CODE);
+    assert_ne!(receipt["code"], crate::mid_turn::STEERED_CODE);
+    assert_eq!((receipt["messageId"].as_str(), receipt["said"].as_str()), (Some("steer_1"), Some("Stop at 100.")));
+    let events = vec![json!({"type": "adapter.diagnostic", "payload": receipt})];
+    assert!(crate::mid_turn::unconfirmed_before(&events, "steer_1"));
+    assert!(!crate::mid_turn::steered_before(&events, "steer_1"));
+    assert!(!crate::mid_turn::unconfirmed_before(&events, "steer_2"), "only its own message");
     // Never offered again blind: the same message id is not handed over a second time.
     assert_eq!(steer_message(&mission, "Stop at 100.", "person", "steer_1"), Given::Already);
     run_ended(&mission);
@@ -65,4 +77,31 @@ fn a_taken_or_refused_message_is_answered_as_before() {
     let (given, records, mission) = heard(Steer::Refused, "refused");
     assert_eq!((given, records.len()), (Given::Refused, 0));
     run_ended(&mission);
+}
+
+#[test]
+fn its_receipt_is_said_in_the_thread_where_it_was_given_never_as_taken() {
+    let at = |sequence: u64, kind: &str, payload: Value| {
+        json!({"schemaVersion": 27, "recordType": "mission.event", "event": {
+            "sequence": sequence, "occurredAt": "2026-12-13T00:00:00.000Z", "type": kind, "sourceAdapter": "codex", "payload": payload
+        }})
+    };
+    let mut t = crate::ledger::Transcript::default();
+    t.apply(vec![
+        at(1, "run.started", json!({"runtimeThreadId": "t1", "evidence": {"redacted": true}})),
+        at(2, "adapter.diagnostic", crate::mid_turn::unconfirmed_payload("Stop at 100.", "person", "steer_1")),
+    ]);
+    let notes: Vec<&String> = t
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            crate::ledger::Item::Note { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes.len(), 1, "{:?}", t.items);
+    assert!(notes[0].starts_with("You sent this while it was working;"), "{}", notes[0]);
+    assert!(notes[0].contains("did not say in time whether it took it"), "{}", notes[0]);
+    assert!(notes[0].ends_with("\"Stop at 100.\""), "{}", notes[0]);
+    assert!(!t.items.iter().any(|item| matches!(item, crate::ledger::Item::SaidMidTurn { .. })), "never shown as taken");
 }

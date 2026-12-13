@@ -1744,10 +1744,18 @@ impl<L: Locust> Tools<L> {
             r.structured = Some(json!({"message": r.text, "status": "queued", "position": position, "message_id": message_id}));
             r
         };
+        let unconfirmed = |message_id: &str| {
+            let mut r = ToolResult::ok("Locust handed your message to its running turn and heard nothing back in time, so it may still take it and it was not queued as well. read_reply before sending it again.");
+            r.structured = Some(json!({"message": r.text, "status": "unconfirmed", "message_id": message_id}));
+            r
+        };
         if !args["message_id"].is_null() {
             // A retry: answered from what already happened, never sent twice.
             if crate::mid_turn::steered_before(&turn.events, &message_id) {
                 return steered(&message_id);
+            }
+            if crate::mid_turn::unconfirmed_before(&turn.events, &message_id) {
+                return unconfirmed(&message_id);
             }
             if let Ok(rows) = queue.list() {
                 let mine: Vec<_> = rows.iter().filter(|r| r.conversation_id == id).collect();
@@ -1761,13 +1769,19 @@ impl<L: Locust> Tools<L> {
             crate::mid_turn::Given::Refused => {}
             crate::mid_turn::Given::Unknown => {
                 // The engine may have given it: reconciled from the turn's record, which the run writes before it
-                // answers. A turn that ended without the record never took it (its end answers what waits no), so it
-                // is queued; one still running with no record after the wait is said as unconfirmed, never queued too.
+                // answers. One its runtime was asked about and did not answer on in time has a receipt that says so: it
+                // may yet be taken, so it is unconfirmed, never queued, even once the turn has ended (review 13 Dec,
+                // E1). A turn that ended with neither never took it (its end answers what waits no), so it is queued;
+                // one still running with neither after the wait is said as unconfirmed, never queued too.
                 let recorded = || self.locust.read(&turn.mission_id).is_some_and(|t| crate::mid_turn::steered_before(&t.events, &message_id));
+                let unanswered = || self.locust.read(&turn.mission_id).is_some_and(|t| crate::mid_turn::unconfirmed_before(&t.events, &message_id));
                 let mut ended = false;
                 for _ in 0..70 {
                     if recorded() {
                         return steered(&message_id);
+                    }
+                    if unanswered() {
+                        return unconfirmed(&message_id);
                     }
                     if !self.locust.live(&turn.mission_id) {
                         ended = true;
@@ -1778,10 +1792,8 @@ impl<L: Locust> Tools<L> {
                 if recorded() {
                     return steered(&message_id);
                 }
-                if !ended {
-                    let mut r = ToolResult::ok("It is working, and Locust could not confirm whether your message reached its running turn. read_reply before sending it again.");
-                    r.structured = Some(json!({"message": r.text, "status": "unconfirmed", "message_id": message_id}));
-                    return r;
+                if !ended || unanswered() {
+                    return unconfirmed(&message_id);
                 }
             }
         }
