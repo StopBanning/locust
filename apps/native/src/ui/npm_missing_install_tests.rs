@@ -43,6 +43,21 @@ fn words(rt: &rune::Runtime<State>) -> String {
     rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect::<Vec<_>>().join(" | ")
 }
 
+// apps/desktop/src/shared/a-first-run-names-no-terminal.test.ts:26
+// case: shows the npm line only where the row has no working Install
+#[test]
+fn shows_the_npm_line_only_where_the_row_has_no_working_install() {
+    // Screens.tsx:2434–2440 puts the manual command in the row only if there is no
+    // working Install. Screens.tsx:2491–2506 draws the disabled button when npm is missing.
+    for (npm, shows_command) in [(Some(true), false), (Some(false), true)] {
+        let rt = window(npm);
+        assert_eq!(install_offered(&rt), !shows_command);
+        assert_eq!(rt.find("agents-copy-install-opencode").is_some(), shows_command);
+        assert_eq!(words(&rt).contains("npm install -g opencode-ai"), shows_command);
+    }
+    NPM_STAND_IN.with(|c| c.set(None));
+}
+
 #[test]
 fn an_install_npm_cannot_run_starts_nothing_and_says_why() {
     let mut rt = window(Some(false));

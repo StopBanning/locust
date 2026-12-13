@@ -215,6 +215,17 @@ fn uses_winget_on_windows_githubs_own_package_and_then_asks_gh_who_is_signed_in(
     assert!(WINGET_GH_ARGS.contains(&"GitHub.cli") && WINGET_GH_ARGS.contains(&"--exact"));
 }
 
+// apps/desktop/src/main/the-github-cli-installs-from-the-card.test.ts:40
+// case: takes winget’s “already installed” as gh being there
+#[test]
+fn takes_wingets_already_installed_as_gh_being_there() {
+    let gh = installer("win32", None, GhAnswer::code(-1978335135, ""), vec![GhAnswer::code(0, SIGNED_OUT)]);
+    assert_eq!(Account::new(gh.clone()).install(), InstallResult::Ok(GithubAccount::SignedOut));
+    assert_eq!(&*gh.asked.lock().unwrap(), &[vec!["auth", "status", "--json", "hosts", "--hostname", "github.com"]], "re-read what is actually installed after winget's receipt");
+}
+
+// apps/desktop/src/main/the-github-cli-installs-from-the-card.test.ts:50
+// case: takes winget’s “already installed” and “no newer version” as Node reports them on Windows
 #[test]
 fn takes_wingets_already_installed_and_no_newer_version_signed_or_as_reported_unsigned() {
     for code in [-1978335135_i64, -1978335189, 2316632161, 2316632107] {
