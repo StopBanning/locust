@@ -629,10 +629,17 @@ apps/desktop/src/main/a-mac-says-when-a-new-locust-is-out.test.ts	offers the new
 apps/desktop/src/main/a-mac-says-when-a-new-locust-is-out.test.ts	offers nothing when this copy is already that version or newer	yes
 apps/desktop/src/main/a-mac-says-when-a-new-locust-is-out.test.ts	skips drafts and pre-releases, and never offers a link off Locust's own downloads	yes
 apps/desktop/src/main/a-mac-says-when-a-new-locust-is-out.test.ts	answers nothing for an answer that is not a list of releases	yes
+apps/desktop/src/main/a-mac-update-is-locusts-own.test.ts	the release step signs exactly what the app checks	yes
+apps/desktop/src/main/a-mac-update-is-locusts-own.test.ts	trusts one Ed25519 public key, built into the app	yes
+apps/desktop/src/main/a-mac-update-is-locusts-own.test.ts	a release names its image and carries its signature to the updater	yes
+apps/desktop/src/main/a-mac-update-is-locusts-own.test.ts	the release step signs each Mac image before any goes up, and only with the key the app trusts	yes
 apps/desktop/src/main/a-mac-updates-itself.test.ts	a Locust.app in a folder it can write	yes
 apps/desktop/src/main/a-mac-updates-itself.test.ts	not from the disk image, nor macOS's translocated copy of a download, nor a bare binary	yes
 apps/desktop/src/main/a-mac-updates-itself.test.ts	finds the newer release, downloads it, checks it, and stages its app beside the running one	yes
 apps/desktop/src/main/a-mac-updates-itself.test.ts	refuses a download that does not match the release, and installs nothing	yes
+apps/desktop/src/main/a-mac-updates-itself.test.ts	installs nothing not signed with Locust's own key, and downloads nothing first	yes
+apps/desktop/src/main/a-mac-updates-itself.test.ts	refuses a signature made with any other key	yes
+apps/desktop/src/main/a-mac-updates-itself.test.ts	refuses a signature carried over from another version, chip or image, or one that is not a signature	yes
 apps/desktop/src/main/a-mac-updates-itself.test.ts	on Restart and install, hands the swap to the shell and quits	yes
 apps/desktop/src/main/a-mac-updates-itself.test.ts	a person's update reopens Locust as it always has: the check's relaunch arguments are never passed	yes
 apps/desktop/src/main/a-mac-updates-itself.test.ts	the Mac CI's check reopens its copy on its own profile, so on Colin's Mac it never opens his	yes

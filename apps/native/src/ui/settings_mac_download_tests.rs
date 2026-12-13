@@ -1,5 +1,6 @@
 use super::*;
 use locust_core::mac_self_update::{CommandOutput, MacUpdaterOptions, create_mac_updater};
+use locust_core::update_signature::test_signing::{new_key, public, sign};
 use locust_core::updates::{DOWNLOAD_FAILED_MESSAGE, DOWNLOADS};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -44,6 +45,9 @@ fn mac_download(fail: bool) -> Download {
     let found = format!("Locust-{NEW}-mac-arm64.dmg");
     let digest = format!("sha256:{:x}", Sha256::digest(DISK_IMAGE));
     let url = format!("{DOWNLOADS}{found}");
+    // Signed as the release step signs it, with a key made for the test (update_signature.rs).
+    let key = new_key();
+    let signature = sign(&key, NEW, &found, digest.trim_start_matches("sha256:"));
 
     let updater = create_mac_updater(MacUpdaterOptions {
         current_version: OLD.to_owned(),
@@ -57,7 +61,7 @@ fn mac_download(fail: bool) -> Download {
             Ok(serde_json::json!([{
                 "tag_name": NEW,
                 "assets": [{"name": found, "browser_download_url": url,
-                            "size": DISK_IMAGE.len(), "digest": digest}],
+                            "size": DISK_IMAGE.len(), "digest": digest, "locust_signature": signature}],
             }]))
         })),
         download: Some(Arc::new(move |address, file, percent| {
@@ -88,6 +92,7 @@ fn mac_download(fail: bool) -> Download {
         start_swap: Some(Arc::new(|_, _| panic!("nothing is installed during the check"))),
         test_image: None,
         relaunch: Vec::new(),
+        update_key: Some(public(&key)),
     });
     let svc = create_update_service(UpdateServiceOptions {
         updater: Box::new(updater) as Box<dyn UpdaterLike>,
