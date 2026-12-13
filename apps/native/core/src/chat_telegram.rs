@@ -715,7 +715,7 @@ mod tests {
     // apps/desktop/src/shared/an-answer-reads-right-in-telegram.test.ts:118
     // case: [key-shaped text]
     #[test]
-    fn telegram_bot_shape_refuses_another_service_key() {
+    fn sk_ant_123456789012345678901234567890_is_not_a_telegram_bot() {
         assert_eq!(telegram_for_shape_case().keeps(&format!("sk-ant-{}", "1234567890".repeat(3))), false, "telegram bot shape refuses another service key");
     }
 }
