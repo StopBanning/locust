@@ -8,7 +8,7 @@ pub(super) fn span_id(words: &str) -> Option<String> {
     file_menu::looks_like_file_path(words).then(|| format!("{INLINE_ID}{}", words.trim()))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Owner {
     draft: String,
     folder: Option<String>,
@@ -24,10 +24,19 @@ pub(super) fn owner(s: &State) -> Option<Owner> {
     Some(Owner { draft, folder })
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
 struct Request {
     owner: Owner,
     path: String,
+}
+
+impl Request {
+    fn pack(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(&(&self.owner.draft, &self.owner.folder, &self.path))
+    }
+    fn unpack(packed: &str) -> Result<Self, serde_json::Error> {
+        let (draft, folder, path) = serde_json::from_str(packed)?;
+        Ok(Self { owner: Owner { draft, folder }, path })
+    }
 }
 
 fn action_for(id: FileMenuId) -> &'static str {
@@ -52,7 +61,7 @@ pub(super) fn open(s: &mut State, expected: Option<&Owner>, id: &str, at: rune::
     let path = file_menu::rooted_path(path, current.folder.as_deref());
     let menu = file_menu::file_menu_choices(&path, current.folder.as_deref(), platform, &editor_ids, false);
     let title = file_menu::file_base_name(&path);
-    let Ok(target) = serde_json::to_string(&Request { owner: current, path }) else { return };
+    let Ok(target) = (Request { owner: current, path }).pack() else { return };
     s.row_menu = Some(crate::context_menu::MenuState {
         x: at.x, y: at.y, title, target,
         items: menu.into_iter().map(|choice| crate::context_menu::Item::new(choice.label, action_for(choice.id))).collect(),
@@ -72,7 +81,7 @@ fn local_file(request: &Request) -> Option<PathBuf> {
 
 pub(crate) fn run(s: &mut State, packed: &str, action: &str, tx: &mut Tx) -> bool {
     let Some(action) = action.strip_prefix("inline-file:") else { return false };
-    let Ok(request) = serde_json::from_str::<Request>(packed) else { return true };
+    let Ok(request) = Request::unpack(packed) else { return true };
     if owner(s).as_ref() != Some(&request.owner) { return true; }
     let platform = locust_core::installed_editors::this_platform();
     let copied = match action {
