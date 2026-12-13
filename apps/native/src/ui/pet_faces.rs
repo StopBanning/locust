@@ -220,6 +220,8 @@ pub(crate) fn pet_face(
             let image = cells.get(&last).or_else(|| cells.get(&(0, 0)))?;
             wake(remaining.min(crate::look::motion::PET_FACE_MIN_FRAME_SPACING_SECONDS));
             Some(el().key("pet-fading-cell").size(size, size).absolute(0.0, 0.0)
+                // PetSprite.tsx:155–181 samples alpha directly; no second enter or exit fade.
+                .transition(rune::Transition::none()).opacity_motion(rune::Spring::NONE)
                 .pixels_fit(image.pixels(), rune::SurfaceFit::Fit).opacity((remaining / fade) as f32))
         })
     };
