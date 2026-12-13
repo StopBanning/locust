@@ -125,3 +125,22 @@ fn says_a_write_the_turn_stopped_before_settling_was_stopped_not_that_claude_cod
     assert!(!said.contains("Claude Code did not report"), "{said}");
     assert!(!said.lines().any(|l| l.trim() == "did not report"), "{said}");
 }
+
+// case: Thread.tsx:642–665,680–692 and missionView.ts:4032–4055
+#[test]
+fn the_mounted_failed_turn_keeps_its_own_edit_but_not_a_tool_born_after_failure() {
+    let own = "src/own.md";
+    let outside = "COLIN-ASKS.md";
+    let seen = "src/seen.md";
+    let mut rows = vec![("run.started", json!({}))];
+    rows.extend(tool("inside", "file_change", "Write", own, None, Some(new_file(own))));
+    rows.push(("run.failed", json!({"kind":"process-failed","message":"The runtime stopped."})));
+    rows.extend(tool("outside","file_change","Write",outside,None,Some(new_file(outside))));
+    rows.extend(tool("host-look","observed_edit","Write",seen,Some("observed on disk"),Some(new_file(seen))));
+    let (said, keys) = drawn(events(&rows), "/project", false);
+    assert!(keys.iter().any(|k| k.ends_with("/turn-foot")), "the real files-card caller shows the confirmed in-turn write: {said}");
+    assert!(said.lines().any(|line| line == "Edited 1 file · 1 more changed in the folder"), "own change and observed change remain separate: {said}");
+    assert!(said.lines().any(|line| line == "own.md"));
+    assert!(said.lines().any(|line| line == "seen.md"));
+    assert!(!said.contains(outside), "the finished turn cannot show another program's late edit: {said}");
+}

@@ -166,3 +166,78 @@ fn a_named_file_the_host_saw_change_but_could_not_read_reads_on_the_runtimes_own
     assert!(detail.observed_edit || detail.runtime_status.contains("changed on disk"), "{detail:?}");
     assert_eq!(crate::activity_entries::file_tool_word(name), "Write");
 }
+
+mod job129_file_authority {
+    use super::*;
+
+    const OWN: &str = "src/own.md";
+    const OUTSIDE: &str = "COLIN-ASKS.md";
+
+    fn own_then_end() -> Events {
+        let mut e = Events::new();
+        e.push("run.started", json!({}))
+            .tool("inside", "file_change", "Write", OWN, None, Some(new_file(OWN)))
+            .push("run.failed", json!({"kind":"process-failed","message":"The runtime stopped."}));
+        e
+    }
+
+    // case: missionView.ts:4032–4055; Thread.tsx:642–665
+    #[test]
+    fn a_tool_started_after_run_failure_cannot_be_counted_as_its_edit() {
+        let mut e = own_then_end();
+        e.tool("outside", "file_change", "Write", OUTSIDE, None, Some(new_file(OUTSIDE)));
+        assert_eq!(turn_foot(&e.items(), None).unwrap().rows.iter().map(|r|r.path()).collect::<Vec<_>>(),
+            [OWN], "a tool born after failure cannot appear in the failed turn's file card");
+    }
+
+    // case: Thread.tsx:648–665, codex-mission.ts:1377–1433
+    #[test]
+    fn an_unmatched_disk_edit_stays_seen_even_if_it_happened_during_the_run() {
+        let mut e = own_then_end();
+        e.tool("host-look", "observed_edit", "Write", OUTSIDE, Some("observed on disk"), Some(new_file(OUTSIDE)));
+        let foot = turn_foot(&e.items(), None).unwrap();
+        assert_eq!(foot.rows.iter().map(|r| r.path()).collect::<Vec<_>>(), [OWN, OUTSIDE]);
+        assert_eq!((foot.edited, foot.seen), (1, 1));
+        assert!(!foot.rows[0].observed() && foot.rows[1].observed());
+    }
+
+    // case: Thread.tsx:642–665
+    #[test]
+    fn an_edit_from_inside_the_turn_stays_its_edit() {
+        let foot = turn_foot(&own_then_end().items(), None).unwrap();
+        assert_eq!((foot.edited,foot.seen),(1,0));
+        assert_eq!(foot.rows[0].path(), OWN);
+    }
+
+    // case: Thread.tsx:646–665, codex-mission.ts:1400–1433
+    #[test]
+    fn a_host_observation_for_the_same_path_does_not_rename_its_completed_edit() {
+        let mut e = own_then_end();
+        e.tool("host-look", "observed_edit", "Write", OWN, Some("observed on disk"), Some(new_file(OWN)));
+        let foot = turn_foot(&e.items(), None).unwrap();
+        assert_eq!((foot.edited,foot.seen),(1,0));
+        assert_eq!(foot.rows.len(),1);
+    }
+
+    // case: codex-mission.ts:1400–1433 and disk-observation.ts:394–428
+    #[test]
+    fn job129_file_authority_the_disk_reader_does_not_use_late_tools_as_runtime_evidence() {
+        let mut e = own_then_end();
+        e.tool("outside", "file_change", "Write", OUTSIDE, None, Some(new_file(OUTSIDE)));
+        let events = e.0.into_iter().map(|r| r["event"].clone()).collect::<Vec<_>>();
+        assert_eq!(crate::disk_observation::unreported_paths(&[OWN.into(), OUTSIDE.into()], &events),
+            [OUTSIDE], "the post-failure filesystem look cannot call a late tool the run's own");
+    }
+
+    // case: codex-mission.ts:1400–1433 — retain completion evidence from a tool actually started by the turn.
+    #[test]
+    fn completion_after_the_end_can_complete_an_already_born_tool() {
+        let events = vec![
+            json!({"type":"run.started"}),
+            json!({"type":"tool.started","payload":{"itemId":"inside","toolKind":"file_change","name":"Write"}}),
+            json!({"type":"run.failed"}),
+            json!({"type":"tool.completed","payload":{"itemId":"inside","toolKind":"file_change","name":"Write","command":OWN}}),
+        ];
+        assert!(crate::disk_observation::unreported_paths(&[OWN.into()], &events).is_empty(), "an in-turn tool can complete the path it actually wrote");
+    }
+}
