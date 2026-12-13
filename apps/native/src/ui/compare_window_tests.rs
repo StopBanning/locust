@@ -1525,3 +1525,29 @@ fn the_window_refuses_two_identical_columns_and_stores_nothing() {
     let stored = locust_core::compare::CompareStore::from_store(&store).unwrap().list().unwrap();
     assert!(stored.is_empty(), "nothing was stored: {}", stored.len());
 }
+
+/// Review 13 Dec: Compare's send emptied the box before the comparison could refuse, so a refused ask lost the words
+/// typed (App.tsx send: a comparison that could not start returns its reason, and the box keeps them).
+#[test]
+fn a_comparison_that_is_refused_keeps_the_words_in_the_box() {
+    let (_dirs, _store, mut rt) = window();
+    settle(&mut rt);
+    let same = crate::compare_view::ComparePick {
+        runtime: "codex".into(),
+        model: "synthetic-model".into(),
+        account: None,
+        effort: None,
+        label: Some("model-alpha".into()),
+    };
+    rt.update(|s, _| {
+        s.compare.composer_mode = crate::compare_view::CompareComposerMode::Compare;
+        s.compare.picks = vec![same.clone(), same.clone()];
+        s.draft.replace_text("A long ask written with care");
+        crate::compare_view::start_comparison(s);
+    });
+    assert_eq!(
+        rt.state.compare.problem.as_deref(),
+        Some("Pick different models, or give each column its own teammate instructions. Nothing was started.")
+    );
+    assert_eq!(rt.state.draft.text, "A long ask written with care", "the words stay to be sent again");
+}
