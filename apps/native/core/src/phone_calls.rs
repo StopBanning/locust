@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 
 use crate::approval::{Kind, Mode, Request};
+use crate::chat_link::exact_whole;
 use crate::engine::Teammate;
 use crate::phone_host::{
     KeyedOnce, PhoneCalls, PhoneConversation, PhoneMission, PhonePlain, PhoneScoutCard, PhoneSent, PhoneState,
@@ -60,26 +61,10 @@ pub trait PhoneEngine: Send + Sync {
     }
 }
 
-/// `shared/approval-data.ts::exactLine`: the first line of what is asked, when the summary does not already say it,
-/// at most 200 characters, secrets scrubbed.
-pub fn exact_line(summary: &str, detail: &str) -> Option<String> {
-    let exact = detail.split('\n').map(str::trim).find(|line| !line.is_empty())?;
-    if summary.contains(exact) {
-        return None;
-    }
-    // JavaScript's slice counts UTF-16 units.
-    let units: Vec<u16> = exact.encode_utf16().collect();
-    let clipped = if units.len() > 200 {
-        format!("{}…", String::from_utf16_lossy(&units[..200]))
-    } else {
-        exact.to_owned()
-    };
-    Some(crate::secrets::scrub_secrets(&clipped).0)
-}
-
-/// One waiting card as the phone shows it: who, what, the exact line it allows, and a command said plainly.
+/// One waiting card as the phone shows it: who, what, the whole of what it allows, and a command said plainly.
 pub fn phone_waiting(request: &Request, name: Option<String>) -> PhoneWaiting {
-    let exact = (request.kind != Kind::Question).then(|| exact_line(&request.summary, &request.detail)).flatten();
+    // The whole of what is allowed since 13 Dec 2026; the phone folds a long one behind Show all (phone_page.rs).
+    let exact = (request.kind != Kind::Question).then(|| exact_whole(&request.summary, &request.detail)).flatten();
     let plain = (request.kind == Kind::Command)
         .then(|| crate::command_plain::plain_command(&request.detail))
         .flatten()

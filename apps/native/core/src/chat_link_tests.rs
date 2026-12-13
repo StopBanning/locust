@@ -5,7 +5,7 @@ use crate::chat_apps::{
 use crate::chat_link::{
     ChatAlert, ChatApp, ChatBot, ChatCommand, ChatEvents, ChatIncoming, ChatLink, ChatLinkOptions, ChatMission,
     ChatPress, ChatSendExtra, ChatStart, ChatTeammate, ChatTransport, ChatWords, MAX_ANSWER, ParsedCommand,
-    TokenInput, chat_answer, create_chat_link, exact_line,
+    TokenInput, chat_answer, create_chat_link, exact_whole,
 };
 use crate::own_models::SecretBox;
 use serde_json::json;
@@ -147,6 +147,12 @@ impl ChatApp for FakeApp {
     }
     fn answer_parts(&self, name: &str, markdown: &str) -> Vec<String> {
         vec![format!("*{name}*\n\n{markdown}")]
+    }
+    fn whole(&self, text: &str, room: usize) -> String {
+        crate::chat_apps::whole_within(text, room, |part| format!("`{part}`"), |more| format!("_+{more}_"))
+    }
+    fn card_max(&self) -> usize {
+        4_000
     }
     fn parse(&self, text: &str, _bot: &ChatBot) -> Option<ParsedCommand> {
         let t = text.trim();
@@ -403,14 +409,26 @@ fn chat_answer_reads_final_message_failure_stop_empty_and_truncates() {
     assert!(ans.ends_with('…'));
 }
 
+// case: keeps every line, the second one too
 #[test]
-fn exact_line_takes_first_non_empty_omits_if_in_summary_and_caps_at_200() {
-    assert_eq!(exact_line("Run a command", "\n  cargo test  \nmore"), Some("cargo test".into()));
-    assert_eq!(exact_line("Run cargo test", "cargo test"), None);
-    let long = "a".repeat(250);
-    let got = exact_line("Run", &long).unwrap();
-    assert_eq!(got.chars().count(), 201);
-    assert!(got.ends_with('…'));
+fn keeps_every_line_the_second_one_too() {
+    assert_eq!(exact_whole("Run a command", "cd ~/work &&\n  rm -rf notes"), Some("cd ~/work &&\n  rm -rf notes".into()));
+}
+
+// case: is nothing when the summary already says it
+#[test]
+fn is_nothing_when_the_summary_already_says_it() {
+    assert_eq!(exact_whole("Run npm test in tides", "npm test"), None);
+    assert_eq!(exact_whole("Run a command", "  \n \n"), None);
+}
+
+// case: drops blank lines before it and space after it, keeps indents, and reads Windows line ends
+#[test]
+fn drops_blank_lines_before_it_and_space_after_it_keeps_indents_and_reads_windows_line_ends() {
+    assert_eq!(
+        exact_whole("Run a command", "\n  \nfor f in *; do\r\n  echo \"$f\"\r\ndone  \n"),
+        Some("for f in *; do\n  echo \"$f\"\ndone".into())
+    );
 }
 
 #[test]
@@ -659,13 +677,13 @@ fn takes_anything_shaped_like_a_key_out_of_an_answer_before_the_chat_app_has_it(
     assert!(sent.contains("[secret-shaped text removed]"), "{sent}");
 }
 
-// Electron, approval-data.ts exactLine: the exact line a card shows is scrubbed too ("Nothing shaped like a key is
-// sent to Telegram's servers").
+// case: takes out anything shaped like a key, on any line
 #[test]
-fn the_exact_line_a_card_shows_has_nothing_shaped_like_a_key() {
-    let line = exact_line("Run the tests", &format!("npm test --token={} in tides", fake_token())).unwrap();
-    assert!(!line.contains("ghp_"), "{line}");
-    assert!(line.contains("[secret-shaped text removed]"), "{line}");
+fn takes_out_anything_shaped_like_a_key_on_any_line() {
+    let whole = exact_whole("Run the tests", &format!("export X=1\nnpm test --token={} in tides", fake_token())).unwrap();
+    assert!(whole.starts_with("export X=1\nnpm test"), "{whole}");
+    assert!(!whole.contains("ghp_"), "{whole}");
+    assert!(whole.contains("[secret-shaped text removed]"), "{whole}");
 }
 
 // Electron's PAIRING_CODE is exactly eight digits (/^\d{8}$/): nine is not a code.

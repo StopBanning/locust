@@ -1,6 +1,6 @@
 //! Slack mrkdwn formatter, plain-text decoder, token validators, and Socket Mode manifest (Electron `shared/slack.ts`, 0.832).
 
-use crate::chat_apps::{CHAT_MAX_PARTS, CHAT_REST_IN_LOCUST};
+use crate::chat_apps::{CHAT_MAX_PARTS, CHAT_REST_IN_LOCUST, chat_more_in_locust, whole_within};
 use crate::chat_telegram_fmt::replace_bounded_italic;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -47,6 +47,20 @@ pub fn slack_manifest() -> Value {
 pub fn slack_manifest_link() -> String {
     let encoded: String = url::form_urlencoded::byte_serialize(slack_manifest().to_string().as_bytes()).collect();
     format!("https://api.slack.com/apps?new_app=1&manifest_json={encoded}")
+}
+
+/// A card goes in one section block, and Slack holds 3,000 characters in one (`chat_slack.rs`).
+pub const SLACK_CARD_MAX: usize = 3_000;
+
+/// A card's action in Slack (Electron `slackWhole`, 13 Dec 2026): a block of code, whole within `room`, or cut between
+/// lines saying how much more there is. Slack's own "Show more" folds a long message.
+pub fn slack_whole(text: &str, room: usize) -> String {
+    whole_within(
+        text,
+        room,
+        |part| format!("```\n{}\n```", slack_escape(part).replace("```", "`\u{200b}``")),
+        |more| format!("_{}_", slack_escape(&chat_more_in_locust(more))),
+    )
 }
 
 /// Text made safe in Slack's markup: only these three are its own.
