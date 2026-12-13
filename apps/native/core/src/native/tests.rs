@@ -1724,6 +1724,8 @@ fn a_turn_whose_process_is_gone_is_not_running() {
     assert!(!orphaned("mission_native_x_1"));
 }
 
+// apps/desktop/src/main/a-turn-on-its-own-branch-leaves-a-receipt.test.ts:128
+// case: is committed to its branch when it ends, and the receipt is recorded in its stream
 #[test]
 fn a_teammate_on_its_own_branch_works_in_its_copy_and_each_turn_is_committed_there_with_a_receipt() {
     // Electron 0.439 (a-turn-on-its-own-branch-leaves-a-receipt): the turn runs in .locust/worktrees/<id> on the
@@ -1765,6 +1767,13 @@ fn a_teammate_on_its_own_branch_works_in_its_copy_and_each_turn_is_committed_the
     assert!(trailers.contains("Locust-Teammate: Codec") && trailers.contains("Locust-Turn: completed"), "{trailers}");
     assert_eq!(git(&["rev-list", "--count", "main"]).trim(), "1", "main is where the person left it");
     let note = receipt(&path).unwrap();
+    let tip = git(&["rev-parse", "locust/codec"]);
+    assert_eq!(receipts(&path).len(), 1, "the finished turn records exactly one receipt");
+    assert_eq!(note["message"].as_str(), Some(format!(
+        "Saved this turn on locust/codec as {}: 1 file (notes.txt).", &tip[..12],
+    ).as_str()), "the ledger names the actual branch tip and the files saved");
+    assert_eq!(git(&["log", "-1", "--format=%an <%ae>", "locust/codec"]).trim(),
+        "Codec <tm_codec@teammates.locust>"); // made-up teammate author; public-guard: allow
     assert_eq!(note["level"], "info");
     assert!(note["message"].as_str().unwrap().starts_with("Saved this turn on locust/codec as "), "{note}");
     // The thread shows the receipt.
@@ -3907,6 +3916,8 @@ fn a_turn_that_ran_in_the_shared_folder_the_persons_own_checkout_is_never_commit
     assert!(git(&["status", "--porcelain"]).contains("notes.txt"), "the edit is left as it was made");
 }
 
+// apps/desktop/src/main/a-turn-on-its-own-branch-leaves-a-receipt.test.ts:153
+// case: is never committed from a slot of its own -- a comparison's column, a judge, a side question (0.532)
 #[test]
 fn a_turn_with_a_slot_of_its_own_is_never_committed_with_a_folder_of_its_own_or_without() {
     // 0.532: a column for a teammate with Own branch carried its context, and its end committed the teammate's branch
