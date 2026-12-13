@@ -4932,7 +4932,8 @@ fn run_turn(
         if cancelled {
             let _ = runtime.stop();
         }
-        record_failure(&mut writer, cancelled, &e);
+        let failure = runtime.start_failure(cancelled, &e);
+        let _ = writer.append(&failure.kind, failure.payload, failure.thread.as_deref());
         return finish(&mut writer, &mut registered, &channel, &mission_id);
     }
     drive_runtime(

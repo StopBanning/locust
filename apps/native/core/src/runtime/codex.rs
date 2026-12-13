@@ -88,6 +88,16 @@ pub struct Codex {
     plan_fallback: Option<String>,
 }
 
+/// A typed sign-in refusal from the app server; the body of the RPC error never enters the ledger.
+#[derive(Debug)]
+struct SignInRefusal(String);
+
+impl std::fmt::Display for SignInRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
+}
+
+impl std::error::Error for SignInRefusal {}
+
 fn err(message: impl ToString) -> io::Error {
     io::Error::other(message.to_string())
 }
@@ -141,7 +151,7 @@ impl Codex {
                 let mut line = Vec::new();
                 let result = super::process::read_line(&mut reader, &mut line);
                 let value = match result {
-                    Ok(0) => Err(err("Codex stdout closed before the turn completed")),
+                    Ok(0) => Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Codex stdout closed before the turn completed")),
                     Ok(_) if line.len() as u64 > MAX_LINE => {
                         Err(err(LINE_TOO_LONG))
                     }
@@ -276,7 +286,7 @@ impl Codex {
             }
             Ok(Err(e)) => Err(e),
             Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(_) => Err(err("Codex transport disconnected")),
+            Err(_) => Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Codex transport disconnected")),
         }
     }
     pub(super) fn try_receive(&mut self) -> io::Result<Option<Value>> {
@@ -516,9 +526,33 @@ impl Codex {
     }
     fn request_within(&mut self, method: &str, params: Value, within: Duration) -> io::Result<Value> {
         self.answer_within_or_refusal(method, params, within)?.map_err(|refused| {
-            err(refused["message"].as_str().unwrap_or("Codex refused request"))
+            let said = refused["message"].as_str().unwrap_or("Codex refused request");
+            let info = refused.get("codexErrorInfo").or_else(|| refused.pointer("/data/codexErrorInfo"));
+            let unauthorized = info.is_some_and(|kind| kind == "unauthorized" || kind.get("unauthorized").is_some());
+            if unauthorized {
+                io::Error::other(SignInRefusal(super::events::text(said, 16384)))
+            } else {
+                err(said)
+            }
         })
     }
+
+    /// Finishes a rejected handshake through the same normalizer as the rest of the run.
+    /// Electron's codex-app-server-run.ts:284–296 keeps the CLI's own last words on loss.
+    pub(crate) fn start_failure(&mut self, cancelled: bool, error: &io::Error) -> Event {
+        let why = error.to_string();
+        let said = if !cancelled && error.kind() == io::ErrorKind::UnexpectedEof {
+            self.last_words(&why)
+        } else {
+            why
+        };
+        let mut event = self.normal.finish(cancelled, &said);
+        if !cancelled && error.get_ref().is_some_and(|e| e.is::<SignInRefusal>()) {
+            event.payload["kind"] = json!("authentication-failed");
+        }
+        event
+    }
+
     /// The server's answer to a request: its result, or its refusal (`error`, code and words) as it sent it.
     fn answer_within_or_refusal(&mut self, method: &str, params: Value, within: Duration) -> io::Result<Result<Value, Value>> {
         let id = self.begin_request(method, params)?;
