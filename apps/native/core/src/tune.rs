@@ -2,7 +2,6 @@
 //! (Electron `shared/tune.ts`, `main/tune-drafts.ts`, `main/tune-lessons.ts`, `main/tune-combine.ts`).
 
 use crate::compare::{Compare, CompareRoute, CompareSlotId};
-use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -851,19 +850,14 @@ fn prompt_utf16(value: &str, cap: usize) -> String {
 
 /// Electron main/tune-combine.ts:9–28. Each authored value is bounded and quoted as data.
 pub fn tune_combine_prompt(ask: &str, setups: &TuneCombineSetups) -> String {
-    #[derive(Serialize)]
-    struct Setup<'a> {
-        name: &'a str,
-        instructions: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        why: Option<String>,
-    }
     let setup = |name: &str, words: &str, why: Option<&str>| {
-        serde_json::to_string(&Setup {
-            name,
-            instructions: prompt_utf16(words, 4_000),
-            why: why.map(|line| prompt_utf16(line, 400)),
-        }).expect("a setup contains only JSON strings")
+        // serde_json's ordered object retains Electron's name, instructions,
+        // optional why order without adding a direct serde dependency.
+        let mut setup = json!({"name": name, "instructions": prompt_utf16(words, 4_000)});
+        if let Some(line) = why {
+            setup["why"] = json!(prompt_utf16(line, 400));
+        }
+        setup.to_string()
     };
     let ask = serde_json::json!(prompt_utf16(ask, 4_000));
     let current = serde_json::json!(prompt_utf16(&setups.current, 4_000));

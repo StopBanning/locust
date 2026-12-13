@@ -20,7 +20,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    io::{self, Read},
+    io,
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -592,6 +592,7 @@ pub fn parse_roster(text: &str) -> Result<Vec<Teammate>, String> {
 /// Electron's roster. The file is opened for reading only; a missing file is an empty roster, as in Electron.
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn roster(electron: &Path) -> Result<Vec<Teammate>, String> {
+    use std::io::Read;
     let path = electron.join("teammates.json");
     let file = match std::fs::File::open(&path) {
         Ok(f) => f,
