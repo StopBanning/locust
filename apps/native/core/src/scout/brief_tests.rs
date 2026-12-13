@@ -1099,6 +1099,8 @@ fn plain_entry(
     })
 }
 
+// apps/desktop/src/main/scout-says-what-it-saw.test.ts:138
+// case: says a card that was raised but kept off the phone, and why
 #[test]
 fn log_lines_says_card_raised_but_held_off_phone_and_why() {
     let at = local_dt(2026, 10, 22, 23, 5, 0);
