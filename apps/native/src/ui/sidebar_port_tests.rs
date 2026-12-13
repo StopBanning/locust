@@ -815,6 +815,10 @@ fn the_team_pill_has_the_selected_surface_on_team_and_not_elsewhere() {
         let button = info(&rt, "sidebar-faces-team");
         assert_eq!(button.role, "button");
         assert_eq!(button.label.as_deref(), Some("Team"));
+        let tree = rt.accessibility_tree();
+        let (_, accessible_team) = tree.nodes.iter().find(|(_, n)| n.author_id() == Some("sidebar-faces-team")).expect("the Team navigation control is exposed");
+        assert_eq!(accessible_team.aria_current(), (page == Page::Team).then_some(rune::accesskit::AriaCurrent::Page),
+            "Team is semantically current only on the Team page");
         assert_eq!(info(&rt, "sidebar-faces-team-words").text_color, Some(if page == Page::Team { chosen } else { rest }), "Team ink follows the current page");
         assert_eq!(button.fill == chosen_ground, page == Page::Team, "Team selected surface follows the current page");
     }
