@@ -578,8 +578,11 @@ fn a_screen_pose_copies_the_rigs_pose_and_never_changes_it() {
         p.sx = 1.2;
     });
     let before = rig;
-    let _ = screen_pose(rig, Some(0.0), None);
+    let shown = screen_pose(rig, Some(0.0), None);
     assert_eq!(rig, before);
+    assert_eq!(shown.yaw, 0.0, "the copy uses the supplied heading");
+    assert_eq!(shown.laugh, 0.0, "the copy does not wear the rig's laugh");
+    assert!((shown.sx - 1.09).abs() < 1e-9, "only the projected copy reduces squash");
 }
 
 // ---- a-thinking-face-looks-with-its-head.test.ts, "a thinking face" ----
