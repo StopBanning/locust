@@ -376,15 +376,20 @@ mod tests {
         snap
     }
 
+    fn render_recorded_busy(code: &str) -> Runtime<State> {
+        let snap = recorded_busy(code);
+        let mut rt = render_offer("opencode", "opencode/glm-5.3-flash-free", "2026-09-26T19:00:00.000Z", vec![], 0);
+        rt.update(move |s, _| s.ledger.as_mut().unwrap().snapshot = snap);
+        rt.frame(0.016);
+        rt
+    }
+
     // apps/desktop/src/renderer/src/a-busy-free-model-offers-the-next.test.tsx:65–70
     // case: is marked busy only for a provider that is turning requests away
     #[test]
     fn a_busy_provider_offer_uses_the_recorded_code_not_the_retry_sentence() {
         for (code, offered) in [("opencode.provider_busy.runtime_error", true), ("opencode.runtime_error", false)] {
-            let snap = recorded_busy(code);
-            let mut rt = render_offer("opencode", "opencode/glm-5.3-flash-free", "2026-09-26T19:00:00.000Z", vec![], 0);
-            rt.update(move |s, _| s.ledger.as_mut().unwrap().snapshot = snap);
-            rt.frame(0.016);
+            let rt = render_recorded_busy(code);
             assert_eq!(rt.find("busy-free-offer").is_some(), offered, "{code}: the provider code alone controls the switch");
         }
     }
@@ -412,44 +417,17 @@ mod tests {
     // a-busy-free-model-offers-the-next.test.tsx
     #[test]
     fn carries_the_offer_as_a_button_under_its_words_and_only_the_busy_one_does() {
-        let rt_busy = render_offer(
-            "opencode",
-            "opencode/glm-5.3-flash-free",
-            "2026-09-26T19:00:00.000Z",
-            vec![ledger::Item::Note {
-                level: "warning".into(),
-                text: "The model's provider answered \"Rate limit exceeded\", and OpenCode is trying again on its own.".into(),
-            }],
-            0,
-        );
+        let rt_busy = render_recorded_busy("opencode.provider_busy.runtime_error");
         assert!(rt_busy.find("busy-free-offer").is_some());
         assert_eq!(text_in(&rt_busy, "busy-free-offer"), vec!["Stop and switch to Beam Free"]);
 
-        let rt_other = render_offer(
-            "opencode",
-            "opencode/glm-5.3-flash-free",
-            "2026-09-26T19:00:00.000Z",
-            vec![ledger::Item::Note {
-                level: "warning".into(),
-                text: "Something else happened.".into(),
-            }],
-            0,
-        );
+        let rt_other = render_recorded_busy("opencode.runtime_error");
         assert!(rt_other.find("busy-free-offer").is_none());
     }
 
     #[test]
     fn clicking_the_offer_stops_the_run_switches_the_route_and_hands_the_message_back() {
-        let mut rt = render_offer(
-            "opencode",
-            "opencode/glm-5.3-flash-free",
-            "2026-09-26T19:00:00.000Z",
-            vec![ledger::Item::Note {
-                level: "warning".into(),
-                text: "The model's provider answered \"Rate limit exceeded\", and OpenCode is trying again on its own.".into(),
-            }],
-            0,
-        );
+        let mut rt = render_recorded_busy("opencode.provider_busy.runtime_error");
         let (x, y) = rt.find("busy-free-offer").expect("busy offer button");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
