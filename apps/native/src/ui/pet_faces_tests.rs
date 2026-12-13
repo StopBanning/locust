@@ -200,3 +200,48 @@ fn buddy_with_another_ready_sheet_draws_its_cell_and_no_screen() {
     rt.frame(1.0);
     assert!(rt.presented("bot-pet-test").is_none(), "the unmeasured atlas doesn't draw the rig or screen");
 }
+
+// apps/desktop/src/renderer/src/a-pet-plays-what-its-teammate-is-doing.test.ts:92.
+// case: melts each drawing into the next over about half a frame, never longer than PET_FADE_MAX_MS
+#[test]
+fn each_pet_cell_keeps_the_old_drawing_only_until_its_fade_ends() {
+    struct ResetClock;
+    impl Drop for ResetClock {
+        fn drop(&mut self) { TEST_NOW.set(None); }
+    }
+    let _clock = ResetClock;
+    TEST_NOW.set(Some(0.0));
+    let mut rt = draw(with_sheet(Some(())), look(None), FaceActivity::Working, None);
+    let opacity = |rt: &rune::Runtime<State>| rt.elements().iter()
+        .find(|el| el.key.as_deref() == Some("pet-fading-cell")).map(|el| el.opacity);
+    assert_eq!(opacity(&rt), None, "the first frame has no previous drawing");
+    let running = locust_core::pets::pet_row(PetState::Running);
+    let boundary = running.ms / f64::from(running.frames) / 1000.0 + 0.001;
+    let elapsed = 0.034;
+    TEST_NOW.set(Some(boundary));
+    rt.state.pet_faces.next_change.take();
+    rt.invalidate();
+    rt.frame(boundary);
+    assert_eq!(opacity(&rt), Some(1.0), "the previous cell starts fully painted");
+    assert_eq!(rt.state.pet_faces.next_change.get(), Some(crate::look::motion::PET_FACE_MIN_FRAME_SPACING_SECONDS));
+
+    TEST_NOW.set(Some(boundary + elapsed));
+    rt.invalidate();
+    rt.frame(elapsed);
+    assert!((opacity(&rt).unwrap() - 0.5).abs() < 0.001, "half of the 68 ms fade");
+
+    TEST_NOW.set(Some(boundary + elapsed + 0.04));
+    rt.state.pet_faces.next_change.take();
+    rt.invalidate();
+    rt.frame(0.04);
+    assert_eq!(opacity(&rt), None, "no stale cell past the fade");
+    assert!(rt.state.pet_faces.next_change.get().unwrap() > crate::look::motion::PET_FACE_MIN_FRAME_SPACING_SECONDS,
+        "after the fade, wake for the next cell, not another fade frame");
+
+    DRAWING.with(|d| d.borrow_mut().as_mut().unwrap().1 = FaceActivity::Idle);
+    rt.state.pet_faces.next_change.take();
+    rt.invalidate();
+    rt.frame(0.0);
+    assert_eq!(opacity(&rt), None, "rest changes without a fade");
+    assert!(rt.state.pet_faces.next_change.get().is_none(), "rest asks for no frame");
+}

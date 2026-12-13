@@ -8,7 +8,7 @@
 use super::*;
 use locust_core::bot_rig::FaceActivity;
 use locust_core::bot_spec::{PetRef, PetSource};
-use locust_core::pet_motion::{pet_cell_on, pet_next_change_on, pet_state_for};
+use locust_core::pet_motion::{pet_cell_on, pet_fade_ms_on, pet_next_change_on, pet_state_for};
 use locust_core::pet_puppets::{measured_puppet, wears_puppet, PetPuppet};
 use locust_core::pets::PetState;
 use std::cell::{Cell, RefCell};
@@ -31,6 +31,14 @@ pub(crate) enum Sheet {
     Missing,
 }
 
+/// The last painted cell and the one fading off it (Electron PetSprite.tsx:141–145).
+#[derive(Default)]
+struct PetPaint {
+    sheet: String,
+    cell: Option<(u32, u32)>,
+    fading: Option<((u32, u32), f64)>,
+}
+
 pub(crate) struct PetFaces {
     pub(crate) sheets: RefCell<HashMap<String, Sheet>>,
     /// Pets a face wanted while no sheet was asked for: read on the next poll.
@@ -39,7 +47,8 @@ pub(crate) struct PetFaces {
     other_buddies: RefCell<HashSet<String>>,
     /// When each face's current state began, so a row that plays then settles starts from its first cell.
     clocks: RefCell<HashMap<String, (PetState, f64)>>,
-    /// The soonest a drawn pet changes cell, in seconds: the poll wakes the window for it.
+    paint: RefCell<HashMap<String, PetPaint>>,
+    /// The soonest a drawn pet changes cell or its fade advances, in seconds: the poll wakes the window for it.
     next_change: Cell<Option<f64>>,
     tx: Sender<(String, Option<Cells>)>,
     rx: Receiver<(String, Option<Cells>)>,
@@ -54,6 +63,7 @@ impl Default for PetFaces {
             wanted: RefCell::default(),
             other_buddies: RefCell::default(),
             clocks: RefCell::default(),
+            paint: RefCell::default(),
             next_change: Cell::new(None),
             tx,
             rx,
@@ -71,7 +81,16 @@ fn key_of(pet: &PetRef) -> String {
     format!("{source}/{}", pet.id)
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_NOW: Cell<Option<f64>> = const { Cell::new(None) };
+}
+
 fn now() -> f64 {
+    #[cfg(test)]
+    if let Some(at) = TEST_NOW.get() {
+        return at;
+    }
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
 }
@@ -162,17 +181,47 @@ pub(crate) fn pet_face(
     };
     let elapsed = (at - started) * 1000.0;
     let cell = pet_cell_on(state, elapsed, *rows, *tweens, still);
+    let wake = |seconds| faces.next_change.set(Some(faces.next_change.get().map_or(seconds, |n| n.min(seconds))));
     if let Some(ms) = pet_next_change_on(state, elapsed, *tweens, still) {
-        let seconds = ms / 1000.0;
-        faces.next_change.set(Some(faces.next_change.get().map_or(seconds, |n| n.min(seconds))));
+        wake(ms / 1000.0);
     }
-    let image = cells.get(&(cell.row, cell.column)).or_else(|| cells.get(&(0, 0)))?;
+    let coord = (cell.row, cell.column);
+    let image = cells.get(&coord).or_else(|| cells.get(&(0, 0)))?;
+    // PetSprite.tsx:155–181,193–204: paint the new cell, then the previous cell fading off it
+    // for half a frame (petFadeMs, capped). Both use the same canvas box; no CSS transition.
+    let fading = {
+        let mut paint = faces.paint.borrow_mut();
+        let entry = paint.entry(slot_key.to_owned()).or_default();
+        if entry.sheet != key {
+            *entry = PetPaint { sheet: key, ..PetPaint::default() };
+        }
+        let fade = f64::from(pet_fade_ms_on(cell.shown, *tweens, still)) / 1000.0;
+        if entry.cell != Some(coord) {
+            entry.fading = entry.cell.map(|last| (last, at));
+            entry.cell = Some(coord);
+        }
+        if fade <= 0.0 {
+            entry.fading = None;
+        }
+        entry.fading.and_then(|(last, since)| {
+            let remaining = fade - (at - since).max(0.0);
+            if remaining <= 0.0 {
+                entry.fading = None;
+                return None;
+            }
+            let image = cells.get(&last).or_else(|| cells.get(&(0, 0)))?;
+            wake(remaining.min(crate::look::motion::PET_FACE_MIN_FRAME_SPACING_SECONDS));
+            Some(el().key("pet-fading-cell").size(size, size).absolute(0.0, 0.0)
+                .pixels_fit(image.pixels(), rune::SurfaceFit::Fit).opacity((remaining / fade) as f32))
+        })
+    };
     let marks = crate::look::bots::pet_marks_shape(size, activity == FaceActivity::Waiting, presence, light_theme);
     Some(
         el()
             .key(format!("pet-{slot_key}"))
             .size(size, size)
             .child(el().size(size, size).pixels_fit(image.pixels(), rune::SurfaceFit::Fit))
+            .children(fading)
             .child(rune::canvas(marks).size(size, size).absolute(0.0, 0.0))
             .a11y_hidden(),
     )
