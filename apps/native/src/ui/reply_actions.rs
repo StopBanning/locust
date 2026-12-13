@@ -1190,11 +1190,11 @@ fn render_inline_math_para(
                     });
                 let mut unit = row().items_center();
                 if let Some(pre) = pending_prefix.take() {
-                    unit = unit.child(text(pre).font(font).color(p.text).exact_lines());
+                    unit = unit.children(prose_flex_items(&pre, p, font, space_w, false, can_draft, chip_reply, file_menu_owner));
                 }
                 unit = unit.child(img_el);
                 if let Some(suf) = suffix {
-                    unit = unit.child(text(suf).font(font).color(p.text).exact_lines());
+                    unit = unit.children(prose_flex_items(&suf, p, font, space_w, false, can_draft, chip_reply, file_menu_owner));
                 }
                 if after_space {
                     unit = unit.mr(space_w);
