@@ -891,6 +891,8 @@ fn issue(number: u64, created_at: DateTime<FixedOffset>) -> IssueOpened {
     }
 }
 
+// apps/desktop/src/main/scout-says-what-it-saw.test.ts:60
+// case: writes each reason as it happens: told already, past the three new issues, a watch off, GitHub unread, quiet hours
 #[test]
 fn log_writes_each_reason_as_it_happens() {
     let h = Harness::new("saw-reasons", local_dt(2026, 10, 22, 14, 0, 0));
@@ -1015,6 +1017,8 @@ fn log_writes_each_reason_as_it_happens() {
     );
 }
 
+// apps/desktop/src/main/scout-says-what-it-saw.test.ts:110
+// case: says why GitHub was not read: a folder not on GitHub is no failure; a signed-out CLI says how to sign in (0.835)
 #[test]
 fn github_unread_reason_is_classified_and_not_on_github_is_no_failure() {
     assert_eq!(
@@ -1118,6 +1122,8 @@ fn log_lines_says_card_raised_but_held_off_phone_and_why() {
     );
 }
 
+// apps/desktop/src/main/scout-says-what-it-saw.test.ts:144
+// case: keeps looks that found the same as one, and nothing older than fourteen days
 #[test]
 fn log_merges_same_quiet_looks_prunes_past_fourteen_days_and_persists_to_disk() {
     let at = |day: u32, hour: u32| local_dt(2026, 10, day, hour, 0, 0);
@@ -1169,6 +1175,8 @@ fn log_merges_same_quiet_looks_prunes_past_fourteen_days_and_persists_to_disk() 
     assert_eq!(again.log().entries.len(), 1);
 }
 
+// apps/desktop/src/main/scout-says-what-it-saw.test.ts:166
+// case: gives a question to Scout the record, newest first, each look by the name its answer must use
 #[test]
 fn why_brief_lists_looks_newest_first_each_by_name_and_handles_empty() {
     let log = vec![
