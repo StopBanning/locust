@@ -145,3 +145,33 @@ fn a_card_for_a_teammate_working_now_says_so_in_its_accessible_name() {
     let rt = home(vec![busy]);
     assert_eq!(keyed(&rt, "home-card-tm_wren").and_then(|e| e.label).as_deref(), Some("Message Wren, Code, working now, on Claude · Opus 5.5"));
 }
+
+// apps/desktop/src/renderer/src/a-dropped-free-model-is-said-before-the-send.test.tsx:36
+// case: reads amber on the teammate’s card, and its hover says what to do
+#[test]
+fn dropped_free_model_home_card_names_the_model_and_uses_the_amber_token() {
+    let listed = "opencode/deepseek-v4.1-flash-free";
+    let retired = "opencode/longcat-2.5-preview-free";
+    let mut rt = home(vec![mate("tm_pip", "Pip", "Docs & QA", Some("opencode"), Some(retired))]);
+    let normal_tip = "OpenCode · Longcat 2.5 Preview Free";
+    let dropped_tip = "OpenCode no longer offers Longcat 2.5 Preview Free. Open Pip to switch.";
+    rt.update(|s, _| {
+        s.models.insert("tm_pip".into(), vec![engine::Models {
+            teammate: Some("Pip".into()), runtime: "opencode".into(),
+            model: Some(retired.into()), effort: None, models: vec![model(listed, listed, &[])],
+        }]);
+    });
+    rt.settle_all();
+    rt.frame(0.016);
+    assert_eq!(keyed(&rt, "home-card-route-tm_pip").unwrap().help.as_deref(), Some(dropped_tip), "the dropped-model Home tooltip spells the visible name, not the stored route");
+    let look = crate::look::controls::Look::new(true);
+    assert_eq!(keyed(&rt, "home-card-model-tm_pip").unwrap().text_color, Some(look.c("amber-text")));
+    assert!(keyed(&rt, "home-card-free-tm_pip").is_some(), "a retired free model still wears the Free tag");
+    rt.update(|s, _| {
+        s.models.get_mut("tm_pip").unwrap()[0].models.push(model(retired, retired, &[]));
+    });
+    rt.settle_all();
+    rt.frame(0.016);
+    assert_eq!(keyed(&rt, "home-card-route-tm_pip").unwrap().help.as_deref(), Some(normal_tip));
+    assert_eq!(keyed(&rt, "home-card-model-tm_pip").unwrap().text_color, Some(look.c("text-muted")));
+}

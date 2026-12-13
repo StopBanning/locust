@@ -260,6 +260,8 @@ fn look() -> IdleMoment {
 }
 
 // "says what it is doing, whatever else is going on: busy, stuck, waiting or done, a pointer only turns its head".
+// apps/desktop/src/renderer/src/a-face-at-rest-answers-you.test.ts:28
+// case: says what it is doing, whatever else is going on: busy, stuck, waiting or done, a pointer only turns its head
 #[test]
 fn a_face_at_rest_says_what_it_is_doing_whatever_else_is_going_on() {
     for activity in FaceActivity::ALL.into_iter().filter(|a| *a != FaceActivity::Idle) {
@@ -276,6 +278,8 @@ fn a_face_at_rest_says_what_it_is_doing_whatever_else_is_going_on() {
 }
 
 // "answers you first: pointed at, it is glad; typed to, it listens; otherwise a moment of its own, or its bars".
+// apps/desktop/src/renderer/src/a-face-at-rest-answers-you.test.ts:41
+// case: answers you first: pointed at, it is glad; typed to, it listens; otherwise a moment of its own, or its bars
 #[test]
 fn a_face_at_rest_answers_you_first() {
     let noticed = everyday_face(FaceActivity::Idle, EverydayFaceLife { noticed: true, listening: true, moment: Some(look()), beat: None });
@@ -289,6 +293,8 @@ fn a_face_at_rest_answers_you_first() {
 }
 
 // "never flashes green for any of it: the green is the finish's alone".
+// apps/desktop/src/renderer/src/a-face-at-rest-answers-you.test.ts:48
+// case: never flashes green for any of it: the green is the finish's alone
 #[test]
 fn a_face_never_flashes_green_for_anything_but_the_finish() {
     for activity in FaceActivity::ALL {
@@ -297,6 +303,8 @@ fn a_face_never_flashes_green_for_anything_but_the_finish() {
 }
 
 // "shows, in its moments, only faces that do not say it is busy or stuck".
+// apps/desktop/src/renderer/src/a-face-at-rest-answers-you.test.ts:53
+// case: shows, in its moments, only faces that do not say it is busy or stuck
 #[test]
 fn its_moments_show_only_faces_that_do_not_say_it_is_busy_or_stuck() {
     let busy = ["••", ">▮", "><"];
@@ -311,6 +319,8 @@ fn its_moments_show_only_faces_that_do_not_say_it_is_busy_or_stuck() {
 }
 
 // "never has the same moment twice running, looks to either side, and each face makes its own choices".
+// apps/desktop/src/renderer/src/a-face-at-rest-answers-you.test.ts:65
+// case: never has the same moment twice running, looks to either side, and each face makes its own choices
 #[test]
 fn a_face_never_has_the_same_moment_twice_running_looks_to_either_side_and_makes_its_own_choices() {
     for seed in [0.05, 0.31, 0.62, 0.97] {
@@ -339,6 +349,8 @@ fn a_face_never_has_the_same_moment_twice_running_looks_to_either_side_and_makes
 }
 
 // "has its moments now and then, the face you talk to more often than the rest, never a show".
+// apps/desktop/src/renderer/src/a-face-at-rest-answers-you.test.ts:91
+// case: has its moments now and then, the face you talk to more often than the rest, never a show
 #[test]
 fn a_face_has_its_moments_now_and_then_the_face_you_talk_to_more_often_never_a_show() {
     let (least, most) = moment_every(BotMotionLevel::Full);
@@ -351,6 +363,8 @@ fn a_face_has_its_moments_now_and_then_the_face_you_talk_to_more_often_never_a_s
 }
 
 // "is a presence, not a mark beside a name: the sizes that answer you are the teammate itself (botSizes.ts)".
+// apps/desktop/src/renderer/src/a-face-at-rest-answers-you.test.ts:100
+// case: is a presence, not a mark beside a name: the sizes that answer you are the teammate itself (botSizes.ts)
 #[test]
 fn the_sizes_that_answer_you_are_the_teammate_itself_and_the_marks_beside_a_name_are_not() {
     use crate::bot_spec::bot_size::*;

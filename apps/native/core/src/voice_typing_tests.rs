@@ -506,3 +506,18 @@ fn the_apps_own_client_never_carries_the_key_past_a_redirect_or_sends_a_long_rec
     );
     assert!(here.asked.lock().unwrap().is_empty());
 }
+
+#[test]
+fn openai_voice_typing_has_one_fixed_https_destination() {
+    // case: OpenAI voice typing has one fixed HTTPS destination
+    // Electron: apps/desktop/src/main/the-network-is-written-down.test.ts:123–126.
+    let called = AtomicUsize::new(0);
+    let fake = Fake(|req: TranscriptionRequest<'_>| {
+        called.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(req.url, "https://api.openai.com/v1/audio/transcriptions", "voice typing uses one exact HTTPS endpoint");
+        assert!(include_str!("../../../../docs/NETWORK.md").contains(req.url));
+        success("Offline fake transcript.")
+    });
+    assert_eq!(transcribe_openai(&sample(), Some(KEY), &AtomicBool::new(false), &fake).unwrap(), "Offline fake transcript.");
+    assert_eq!(called.load(Ordering::Relaxed), 1);
+}

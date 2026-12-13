@@ -121,3 +121,6 @@ fn keeps_a_distinct_failure_card_and_does_not_let_a_warning_hide_the_failure() {
     assert!(!error_already_shown(&[Item::Note { level: "warning".into(), text: "The process died".into() }], "The process died"));
     assert!(!error_already_shown(&[Item::Note { level: "error".into(), text: "Another failure".into() }], "The process died"));
 }
+
+#[path = "runtime_own_settings_tests.rs"]
+mod runtime_own_settings_tests;

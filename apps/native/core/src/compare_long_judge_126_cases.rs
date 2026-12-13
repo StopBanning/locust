@@ -1,0 +1,68 @@
+use super::*;
+
+struct Scratch(std::path::PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+}
+
+fn long_answers() -> Vec<JudgedAnswer> {
+    ["A", "B", "C"].into_iter().map(|letter| JudgedAnswer {
+        letter: letter.into(), text: format!("<!DOCTYPE html>\n<html><body><canvas></canvas><script>{}</script></body></html>", "x();".repeat(2_000)),
+        diff: None, file: None, check: None,
+    }).collect()
+}
+
+// apps/desktop/src/main/a-long-judge-reads-files.test.ts:22
+// case: three long answers quoted do not fit one message
+#[test]
+fn three_quoted_answers_exceed_the_judge_message_limit() {
+    let brief = judge_prompt("make a small arcade game", &long_answers(), None, None, None, false);
+    assert!(brief.len() > MAX_PROMPT_LENGTH, "three quotes cannot fit one judge message");
+}
+
+// apps/desktop/src/main/a-long-judge-reads-files.test.ts:26
+// case: named as files, they do, and the judge is told to read each one
+#[test]
+fn three_filed_answers_fit_and_stay_blind() {
+    let filed: Vec<_> = long_answers().into_iter().map(|mut a| {
+        a.file = Some(format!(".locust/attachments/judge-cmp_x-{}.md", a.letter));
+        a
+    }).collect();
+    let brief = judge_prompt("make a small arcade game", &filed, Some("fun to play"), None, None, false);
+    assert!(brief.len() < MAX_PROMPT_LENGTH);
+    for a in &filed {
+        assert!(brief.contains(&format!("Answer {} is in the file {}", a.letter, a.file.as_deref().unwrap())));
+    }
+    assert!(brief.contains("Read each answer's file below in full"));
+    assert!(brief.contains("Do not guess which model wrote which."));
+    assert!(!brief.contains("x();"));
+}
+
+// apps/desktop/src/main/a-long-judge-reads-files.test.ts:37
+// case: the host switches to files only when the quoted message is too long
+#[test]
+fn judge_host_uses_files_only_above_the_inline_message_limit() {
+    let scratch = Scratch(std::env::temp_dir().join(format!("locust-judge-file-{}-{}", std::process::id(), crate::invariants::unique_nanos())));
+    fs::create_dir(&scratch.0).unwrap();
+    let attachments = scratch.0.join(".locust/attachments");
+    let tiny = vec![JudgedAnswer { letter: "A".into(), text: "short answer".into(), diff: None, file: None, check: None }];
+    let base = judge_prompt("x", &tiny, None, None, None, false).len();
+    let at_limit = "a".repeat(MAX_PROMPT_LENGTH - base + 1);
+    let inline = build_judge_brief(Some(&scratch.0), &at_limit, &tiny, None, None, None, false).unwrap();
+    assert_eq!(inline.len(), MAX_PROMPT_LENGTH);
+    assert!(inline.contains("short answer"));
+    assert!(!attachments.exists(), "a prompt at the limit must not write attachments");
+
+    let answers = long_answers();
+    let brief = build_judge_brief(Some(&scratch.0), "make a small arcade game", &answers, None, None, None, false).unwrap();
+    assert!(brief.len() < MAX_PROMPT_LENGTH, "overflow must switch to paths before launch");
+    let mut files: Vec<_> = fs::read_dir(attachments).unwrap().map(|entry| entry.unwrap().path()).collect();
+    files.sort();
+    assert_eq!(files.len(), 3);
+    for (answer, file) in answers.iter().zip(files) {
+        let name = file.file_name().unwrap().to_str().unwrap();
+        assert!(name.ends_with(&format!("-{}.md", answer.letter)));
+        assert!(brief.contains(&format!("Answer {} is in the file .locust/attachments/{name}", answer.letter)));
+        assert!(fs::read_to_string(file).unwrap().contains(&answer.text), "file must include the untruncated original");
+    }
+}

@@ -376,6 +376,7 @@ mod tests {
         missions: RefCell<BTreeMap<String, Option<MissionOutcomeRecord>>>,
         started: RefCell<Vec<String>>,
         fail_start_queued: RefCell<bool>,
+        start_writes: RefCell<Vec<(String, String)>>,
         start_outcomes: RefCell<BTreeMap<String, StartMemberOutcome>>,
         notices: RefCell<Vec<RoomNotice>>,
         ops_calls: RefCell<Vec<(String, Vec<TaskOp>, String)>>,
@@ -409,6 +410,7 @@ mod tests {
                 missions: RefCell::new(BTreeMap::new()),
                 started: RefCell::new(Vec::new()),
                 fail_start_queued: RefCell::new(false),
+                start_writes: RefCell::new(Vec::new()),
                 start_outcomes: RefCell::new(BTreeMap::new()),
                 notices: RefCell::new(Vec::new()),
                 ops_calls: RefCell::new(Vec::new()),
@@ -453,6 +455,7 @@ mod tests {
             teammate_id: &str,
             mission_id: &str,
         ) -> Result<(), String> {
+            self.start_writes.borrow_mut().push((teammate_id.to_owned(), mission_id.to_owned()));
             if *self.fail_start_queued.borrow() {
                 return Err("write failed".into());
             }
@@ -710,6 +713,8 @@ mod tests {
 
     // ---- main/room-queue-drains.test.ts (8 cases) ----
 
+    // case: starts the people who were waiting, in room order
+    // Electron apps/desktop/src/main/room-queue-drains.test.ts:83–94.
     #[test]
     fn queue_starts_waiting_members_in_room_order() {
         let room = make_room(
@@ -723,6 +728,7 @@ mod tests {
         let host = FakeHost::new(vec![room]);
         on_run_ended(&host, "m_outside");
         assert_eq!(host.started.borrow().as_slice(), &["tm_booty", "tm_ash"]);
+        assert_eq!(*host.start_writes.borrow(), [("tm_booty".into(), "m_tm_booty".into()), ("tm_ash".into(), "m_tm_ash".into())], "the post records starts in room order");
         let rooms = host.rooms.borrow();
         assert!(rooms[0].posts[0].queued.is_empty());
         assert_eq!(
@@ -731,6 +737,8 @@ mod tests {
         );
     }
 
+    // case: stops asking the moment the pool is full again
+    // Electron apps/desktop/src/main/room-queue-drains.test.ts:96–106.
     #[test]
     fn queue_stops_asking_once_pool_is_full_again() {
         let room = make_room(
@@ -749,6 +757,8 @@ mod tests {
         );
     }
 
+    // case: passes over someone waiting cannot help, records why on the post, and keeps going
+    // Electron apps/desktop/src/main/room-queue-drains.test.ts:108–120.
     #[test]
     fn queue_passes_refused_records_why_and_keeps_going() {
         let room = make_room(
@@ -763,6 +773,7 @@ mod tests {
             },
         );
         on_run_ended(&host, "m_outside");
+        assert_eq!(host.started.borrow().as_slice(), &["tm_booty", "tm_ash"], "a refusal never starves the following member");
         let rooms = host.rooms.borrow();
         assert!(rooms[0].posts[0].queued.is_empty());
         assert_eq!(
@@ -775,6 +786,8 @@ mod tests {
         );
     }
 
+    // case: skips a member who is mid-run, still asks the ones behind them, and records nothing for them
+    // Electron apps/desktop/src/main/room-queue-drains.test.ts:122–131.
     #[test]
     fn queue_skips_busy_member_asks_next_and_records_nothing_for_busy() {
         let room = make_room(
@@ -786,6 +799,7 @@ mod tests {
             .borrow_mut()
             .insert("tm_booty".into(), StartMemberOutcome::Busy);
         on_run_ended(&host, "m_outside");
+        assert_eq!(host.started.borrow().as_slice(), &["tm_booty", "tm_ash"], "a busy member never stops offering to the following member");
         let rooms = host.rooms.borrow();
         assert_eq!(rooms[0].posts[0].queued, vec!["tm_booty"]);
         assert!(rooms[0].posts[0].refused.is_empty());
@@ -795,6 +809,8 @@ mod tests {
         );
     }
 
+    // case: does nothing at all when nobody is waiting
+    // Electron apps/desktop/src/main/room-queue-drains.test.ts:133–137.
     #[test]
     fn queue_does_nothing_when_nobody_is_waiting() {
         let room = make_room(
@@ -806,6 +822,8 @@ mod tests {
         assert!(host.started.borrow().is_empty());
     }
 
+    // case: leaves the run alive when the post cannot be updated
+    // Electron apps/desktop/src/main/room-queue-drains.test.ts:139–168.
     #[test]
     fn queue_leaves_run_alive_when_post_update_fails() {
         let room = make_room(
@@ -818,6 +836,13 @@ mod tests {
         assert_eq!(host.started.borrow().as_slice(), &["tm_booty"]);
         // Because start_queued failed, queued still has tm_booty visible rather than losing track.
         assert_eq!(host.rooms.borrow()[0].posts[0].queued, vec!["tm_booty"]);
+        let both = make_room(&["tm_booty", "tm_ash"], vec![make_post("post_1", &[], &["tm_booty", "tm_ash"])]);
+        let host = FakeHost::new(vec![both]);
+        *host.fail_start_queued.borrow_mut() = true;
+        on_run_ended(&host, "m_outside");
+        assert_eq!(host.started.borrow().as_slice(), &["tm_booty", "tm_ash"], "a post write failure never stops further starts");
+        assert_eq!(host.start_writes.borrow().len(), 2, "both running members get a post write attempt");
+        assert_eq!(host.rooms.borrow()[0].posts[0].queued, vec!["tm_booty", "tm_ash"]);
     }
 
     #[test]
@@ -831,6 +856,10 @@ mod tests {
         assert_eq!(host.started.borrow().as_slice(), &["tm_booty"]);
     }
 
+    // case: still reads the finished member’s own task block
+    // case: still reads the finished memberu2019s own task block
+    // The second title follows case-map.py’s normalization of the TS Unicode escape.
+    // Electron apps/desktop/src/main/room-queue-drains.test.ts:186–217.
     #[test]
     fn queue_still_reads_finished_members_own_task_block() {
         let room = make_room(

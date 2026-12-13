@@ -1946,7 +1946,7 @@ fn home_team_card(
     let mut agent = row().gap(5.0).center_y().min_w(0.0);
     if let Some(route) = &route {
         agent = agent.key(format!("home-card-route-{}", mate.id)).help(if dropped {
-            format!("OpenCode no longer offers {}. Open {} to switch.", mate.model.as_deref().unwrap_or(&route.route), mate.name)
+            format!("OpenCode no longer offers {}. Open {} to switch.", route.model, mate.name)
         } else {
             route.route.clone()
         });
@@ -3961,3 +3961,7 @@ mod home_cover_motion_window_tests;
 #[cfg(test)]
 #[path = "home_cover_size_tests.rs"]
 mod home_cover_size_tests;
+
+#[cfg(test)]
+#[path = "home_team_template_126_cases.rs"]
+mod home_team_template_126_cases;

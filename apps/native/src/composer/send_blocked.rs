@@ -51,11 +51,15 @@ mod tests {
         }
     }
 
+    // apps/desktop/src/renderer/src/a-disabled-send-says-why.test.ts:25
+    // case: says nothing when the button is live
     #[test]
     fn live_when_clear() {
         assert_eq!(send_blocked_reason(clear()), None);
     }
 
+    // apps/desktop/src/renderer/src/a-disabled-send-says-why.test.ts:29
+    // case: names the install when there is nothing to run on
     #[test]
     fn install_first() {
         assert!(
@@ -68,6 +72,8 @@ mod tests {
         );
     }
 
+    // apps/desktop/src/renderer/src/a-disabled-send-says-why.test.ts:33
+    // case: names an empty box only when that is the real reason
     #[test]
     fn empty_only_when_real_reason() {
         assert_eq!(
@@ -79,6 +85,8 @@ mod tests {
         );
     }
 
+    // apps/desktop/src/renderer/src/a-disabled-send-says-why.test.ts:37
+    // case: names the install first when everything is wrong at once
     #[test]
     fn install_wins_when_everything_wrong() {
         let all = SendBlocked {
@@ -100,6 +108,8 @@ mod tests {
         );
     }
 
+    // apps/desktop/src/renderer/src/a-disabled-send-says-why.test.ts:47
+    // case: separates a route that is not ready from a mode that cannot run on it
     #[test]
     fn separates_ready_from_mode() {
         assert!(

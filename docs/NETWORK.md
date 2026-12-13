@@ -471,3 +471,21 @@ reports on this machine as it works, and nothing of its network traffic. It
 never sees the agents' sign-ins: each agent keeps its own. A key you give Locust for one of
 your own models is kept on this machine, encrypted by the system, sent by Test
 to that model's address, and handed only to OpenCode, for that model.
+
+### Rust preview: native transport notes
+
+The Settings link **Every connection, listed** opens this document in your
+browser when pressed. The Rust app uses **Native's shared HTTPS transport**
+for the explicitly requested services above. It does not automatically follow
+redirects; callers that allow redirects check each destination themselves.
+
+**Native's local CLI bridge** and **Native's local engine bridge** use
+loopback for their local HTTP handshakes. **Codex Buddy's loopback listener**
+accepts local reports about the CLI it watches. No listening address for those
+bridges is on the public internet. The Rust app can also ask **OpenCode's local server** for its commands or keep a turn's event stream from it; the separate
+agent, not the bridge, talks to its model.
+
+The Rust preview on the Mac currently blocks **all network subresources**
+from a locally previewed page. Electron's eight-library exception is not an
+exception in the Rust app. The preview still serves its own local assets
+through `locust-page` without giving the page an address for your files.

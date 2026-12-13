@@ -6,7 +6,8 @@ pub(super) struct Panel {
     pub active: usize,
     /// TerminalPanel.tsx:55–71 creates once at mount; hiding the panel keeps that mount and any pending shell.
     mounted: bool,
-    open_job: Option<Latest<OpenTerminal>>,
+    open_job: Option<Latest<(OpenTerminal, OpenPermit)>>,
+    opening: OpenHost,
     #[cfg(test)]
     test_open: Option<std::sync::Arc<TestOpen>>,
     pub error: Option<String>,
@@ -37,6 +38,73 @@ pub(super) struct Panel {
 type OpenTerminal = Result<(terminal::Terminal, String), String>;
 #[cfg(test)]
 type TestOpen = dyn Fn(&terminal::TerminalContext, &Shell) -> Result<terminal::Terminal, String> + Send + Sync;
+
+// A host request counts before folder resolution. The panel also intentionally
+// keeps its + disabled for the duration of a request (TerminalPanel.tsx:41–54).
+#[derive(Clone, Default)]
+struct OpenHost(std::sync::Arc<OpenLifecycle>);
+#[derive(Default)]
+struct OpenLifecycle {
+    opening: std::sync::Mutex<Opening>,
+    settled: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct Opening {
+    pending: usize,
+    closing: bool,
+}
+struct OpenPermit(OpenHost);
+
+impl OpenHost {
+    fn reserve(&self, mounted: usize) -> Result<OpenPermit, &'static str> {
+        let mut opening = crate::invariants::lock(&self.0.opening);
+        if opening.closing {
+            return Err("Locust is closing. No terminal was started.");
+        }
+        if mounted.saturating_add(opening.pending) >= MOST_TABS {
+            return Err("Close a terminal tab before opening another.");
+        }
+        opening.pending += 1;
+        Ok(OpenPermit(self.clone()))
+    }
+
+    fn close(&self) {
+        crate::invariants::lock(&self.0.opening).closing = true;
+    }
+
+    fn closing(&self) -> bool {
+        crate::invariants::lock(&self.0.opening).closing
+    }
+
+    fn wait_for_close(&self) {
+        drop(self.0.settled.wait_while(crate::invariants::lock(&self.0.opening), |held| held.pending != 0)
+            .unwrap_or_else(|stale| stale.into_inner()));
+    }
+}
+
+impl Drop for OpenPermit {
+    fn drop(&mut self) {
+        let mut opening = crate::invariants::lock(&self.0.0.opening);
+        opening.pending -= 1;
+        self.0.0.settled.notify_all();
+    }
+}
+
+impl OpenPermit {
+    fn spawn(&self, spawn: impl FnOnce() -> OpenTerminal) -> OpenTerminal {
+        if self.0.closing() {
+            return Err("Locust is closing. No terminal was started.".into());
+        }
+        let opened = spawn()?;
+        if self.0.closing() {
+            // Drop ends/reaps the late PTY before the permit reports it has settled.
+            drop(opened);
+            return Err("Locust is closing. The terminal was ended.".into());
+        }
+        Ok(opened)
+    }
+}
 
 const OPEN_FAILED: &str = "The terminal could not be opened. Your conversations are unchanged.";
 const COPY_FAILED: &str = "That selection could not be copied. Your terminal is unchanged.";
@@ -142,7 +210,7 @@ fn add(s: &mut State) {
 
 /// TerminalPanel.tsx:41–54 captures the conversation at the press; the host resolves its folder off the frame.
 fn add_shell(s: &mut State, id: Option<&str>) {
-    if s.terminal.open_job.is_some() || s.terminal.tabs.len() >= MOST_TABS {
+    if s.terminal.open_job.is_some() {
         return;
     }
     if let Some(why) = locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "terminal") {
@@ -160,30 +228,38 @@ fn add_shell(s: &mut State, id: Option<&str>) {
         s.terminal.error = Some("That shell is unavailable. Your terminals are unchanged.".into());
         return;
     };
+    let permit = match s.terminal.opening.reserve(s.terminal.tabs.len()) {
+        Ok(permit) => permit,
+        Err(why) => {
+            s.terminal.error = Some(why.into());
+            return;
+        }
+    };
     s.terminal.error = None;
     let context = terminal_context(s);
     let store = s.data.clone();
     #[cfg(test)]
     let test_open = s.terminal.test_open.clone();
     let job = s.review_job.sibling();
-    job.request((store, context, shell), move |(store, context, shell)| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    job.request((store, context, shell, permit), move |(store, context, shell, permit)| {
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
             if let Some(open) = test_open {
-                return open(&context, &shell).map(|term| (term, shell.name));
+                return permit.spawn(|| open(&context, &shell).map(|term| (term, shell.name)));
             }
             let args: Vec<&str> = shell.args.iter().map(String::as_str).collect();
-            resolve_folder(store, &context)
-                .ok_or_else(|| "Choose a project folder first. Your terminals are unchanged.".to_owned())
-                .and_then(|path| terminal::Terminal::open(&path, &shell.file, &args))
-                .map(|term| (term, shell.name))
-        })).unwrap_or_else(|_| Err(OPEN_FAILED.into()))
+            let path = resolve_folder(store, &context)
+                .ok_or_else(|| "Choose a project folder first. Your terminals are unchanged.".to_owned())?;
+            permit.spawn(|| terminal::Terminal::open(&path, &shell.file, &args)
+                .map(|term| (term, shell.name)))
+        })).unwrap_or_else(|_| Err(OPEN_FAILED.into()));
+        (answer, permit)
     });
     s.terminal.open_job = Some(job);
 }
 
 fn poll_open(s: &mut State) -> bool {
-    let Some(answer) = s.terminal.open_job.as_ref().and_then(Latest::take) else {
+    let Some((answer, _permit)) = s.terminal.open_job.as_ref().and_then(Latest::take) else {
         return false;
     };
     s.terminal.open_job = None;
@@ -318,9 +394,12 @@ pub(super) fn dispose(s: &mut State) {
         }
     }
     s.terminal.commands.clear();
-    // A late create is dropped with its PTY instead of landing in a disposed panel.
+    s.terminal.opening.close();
+    // Clear any queued/landed result before waiting; a spawn already on a worker
+    // still holds its permit until its PTY has been ended on that worker.
     s.terminal.open_job = None;
     s.terminal.tabs.clear();
+    s.terminal.opening.wait_for_close();
     s.terminal.mounted = false;
     s.terminal.open = false;
     s.terminal.error = None;
@@ -1233,6 +1312,10 @@ mod terminal_panel_opening_tests;
 #[cfg(test)]
 #[path = "terminal_panel_port_tests.rs"]
 mod terminal_panel_port_tests;
+
+#[cfg(all(test, unix))]
+#[path = "terminal_host_lifetime_tests.rs"]
+mod terminal_host_lifetime_tests;
 
 #[cfg(test)]
 #[path = "terminal_toggle_port_tests.rs"]

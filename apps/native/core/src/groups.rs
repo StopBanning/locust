@@ -593,6 +593,14 @@ pub fn rename_group(store: &Store, group_id: &str, name: &str) -> Result<Group, 
 }
 
 pub fn remove_group(store: &Store, group_id: &str) -> Result<(), String> {
+    remove_group_with_clock(store, group_id, now_iso)
+}
+
+fn remove_group_with_clock(
+    store: &Store,
+    group_id: &str,
+    now: impl FnOnce() -> String,
+) -> Result<(), String> {
     let _lock = WRITES.lock().map_err(|e| e.to_string())?;
     if !safe_id(group_id) {
         return Err("Group id is invalid".into());
@@ -604,7 +612,7 @@ pub fn remove_group(store: &Store, group_id: &str) -> Result<(), String> {
         return Ok(());
     };
     let removed_group = listed.groups.remove(pos);
-    let until = now_iso();
+    let until = now();
     let affected: Vec<(String, GroupMembership)> = listed
         .members
         .iter()
@@ -635,6 +643,16 @@ pub fn assign_conversation(
     keys: &[String],
     group_id: Option<&str>,
 ) -> Result<(), String> {
+    assign_conversation_with_clock(store, root, keys, group_id, now_iso)
+}
+
+fn assign_conversation_with_clock(
+    store: &Store,
+    root: &str,
+    keys: &[String],
+    group_id: Option<&str>,
+    now: impl FnOnce() -> String,
+) -> Result<(), String> {
     let _lock = WRITES.lock().map_err(|e| e.to_string())?;
     if !safe_id(root) {
         return Err("Conversation id is invalid".into());
@@ -650,7 +668,7 @@ pub fn assign_conversation(
             .find_map(|k| listed.members.get(k).cloned())
     });
     let had_other_key = keys.iter().any(|k| k != root && listed.members.contains_key(k));
-    let until = now_iso();
+    let until = now();
     match group_id {
         None => {
             listed.members.remove(root);
@@ -1304,7 +1322,8 @@ mod tests {
         assert!(parse_ms(&left[0].until).is_some());
     }
 
-    // groups-remember-leaving.test.ts: "keeps the name and words the group HAD, after it is renamed, edited or removed".
+    // apps/desktop/src/main/groups-remember-leaving.test.ts:47
+    // case: keeps the name and words the group HAD, after it is renamed, edited or removed
     #[test]
     fn a_leaving_keeps_the_name_and_words_the_group_had_after_it_is_renamed_edited_or_removed() {
         let (_d, store) = temp_store();
@@ -1406,6 +1425,112 @@ mod tests {
         assert_eq!(left[7].instructions, "Rule 10");
     }
 
+    const JOINED: &str = "2026-09-17T10:00:00.000Z";
+    const MOVED: &str = "2026-09-17T11:00:00.000Z";
+    const REMOVED: &str = "2026-09-17T12:00:00.000Z";
+
+    fn assign_at(store: &Store, mission: &str, group: Option<&str>, when: &str) {
+        assign_conversation_with_clock(store, mission, &[mission.to_owned()], group, || when.to_owned()).unwrap();
+    }
+
+    // apps/desktop/src/main/groups-remember-leaving.test.ts:32
+    // case: records the group as it was, and when
+    #[test]
+    fn a_leave_keeps_the_exact_group_words_join_and_leave_dates() {
+        let (_dir, store) = temp_store();
+        let group = create_group(&store, "Trading").unwrap();
+        let instructions = "Analysis only. Never place a trade.";
+        set_group_instructions(&store, &group.group_id, instructions).unwrap();
+        assign_at(&store, "mission_1", Some(&group.group_id), JOINED);
+        assign_at(&store, "mission_1", None, MOVED);
+
+        let listed = load_groups(&store).unwrap();
+        assert!(!listed.members.contains_key("mission_1"));
+        let [left] = &listed.left["mission_1"][..] else { panic!("expected one leave") };
+        assert_eq!((&left.group_id, left.name.as_str(), left.instructions.as_str(), left.at.as_deref(), left.until.as_str()),
+            (&group.group_id, "Trading", instructions, Some(JOINED), MOVED));
+    }
+
+    // apps/desktop/src/main/groups-remember-leaving.test.ts:63
+    // case: treats a move between groups as a leave and a join at the same moment
+    #[test]
+    fn a_move_records_leaving_and_joining_at_the_same_time_only_once() {
+        let (_dir, store) = temp_store();
+        let trading = create_group(&store, "Trading").unwrap();
+        set_group_instructions(&store, &trading.group_id, "Trading words.").unwrap();
+        let research = create_group(&store, "Research").unwrap();
+        assign_at(&store, "mission_1", Some(&trading.group_id), JOINED);
+        assign_at(&store, "mission_1", Some(&research.group_id), MOVED);
+
+        let listed = load_groups(&store).unwrap();
+        let member = &listed.members["mission_1"];
+        assert_eq!((&member.group_id, member.at.as_deref()), (&research.group_id, Some(MOVED)));
+        let [left] = &listed.left["mission_1"][..] else { panic!("expected one leave") };
+        assert_eq!((left.name.as_str(), left.until.as_str()), ("Trading", MOVED));
+        let path = store.groups_json_path().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assign_at(&store, "mission_1", Some(&research.group_id), REMOVED);
+        assert_eq!(std::fs::read(path).unwrap(), bytes, "joining the same group does not change the file");
+    }
+
+    // apps/desktop/src/main/groups-remember-leaving.test.ts:80
+    // case: records a leave for every conversation in a group that is removed
+    #[test]
+    fn deleting_a_group_records_both_conversations_leaving_at_the_removal_time() {
+        let (_dir, store) = temp_store();
+        let trading = create_group(&store, "Trading").unwrap();
+        set_group_instructions(&store, &trading.group_id, "Words.").unwrap();
+        for id in ["mission_1", "mission_2"] {
+            assign_at(&store, id, Some(&trading.group_id), JOINED);
+        }
+        remove_group_with_clock(&store, &trading.group_id, || REMOVED.to_owned()).unwrap();
+
+        let listed = load_groups(&store).unwrap();
+        assert!(listed.groups.is_empty());
+        assert!(listed.members.is_empty());
+        let mut keys = listed.left.keys().map(String::as_str).collect::<Vec<_>>();
+        keys.sort_unstable();
+        assert_eq!(keys, ["mission_1", "mission_2"]);
+        for key in keys {
+            let [left] = &listed.left[key][..] else { panic!("expected one leave per conversation") };
+            assert_eq!(left.until, REMOVED);
+        }
+    }
+
+    // apps/desktop/src/main/groups-remember-leaving.test.ts:94
+    // case: keeps only the newest few leaves per conversation
+    #[test]
+    fn the_store_keeps_exactly_the_eight_most_recent_leave_dates() {
+        let (_dir, store) = temp_store();
+        let group = create_group(&store, "Trading").unwrap();
+        let times = (0..11).map(|i| format!("2026-09-17T10:{i:02}:00.000Z")).collect::<Vec<_>>();
+        for when in &times {
+            assign_at(&store, "mission_1", Some(&group.group_id), when);
+            assign_at(&store, "mission_1", None, when);
+        }
+        let listed = load_groups(&store).unwrap();
+        assert_eq!(listed.left["mission_1"].iter().map(|l| &l.until).collect::<Vec<_>>(),
+            times.iter().skip(3).collect::<Vec<_>>());
+        let disk: Value = serde_json::from_slice(&std::fs::read(store.groups_json_path().unwrap()).unwrap()).unwrap();
+        assert_eq!(disk["left"]["mission_1"].as_array().unwrap().len(), 8, "the file is bounded before a reload trims it");
+    }
+
+    // apps/desktop/src/main/groups-remember-leaving.test.ts:108
+    // case: reads a file from before leaves were kept as having none
+    #[test]
+    fn a_file_from_before_leave_history_loads_without_any_leaves() {
+        let (_dir, store) = temp_store();
+        let path = store.groups_json_path().unwrap();
+        let legacy = json!({"schemaVersion": 1, "groups": [
+            {"groupId": "grp_trading", "name": "Trading", "createdAt": JOINED}
+        ], "members": {}}).to_string();
+        std::fs::write(&path, &legacy).unwrap();
+        let listed = load_groups(&store).unwrap();
+        assert_eq!(listed.groups[0].name, "Trading");
+        assert!(listed.left.is_empty());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), legacy);
+    }
+
     // --- Chain lookup and briefing ---
 
     #[test]
@@ -1477,6 +1602,8 @@ mod tests {
 
     // --- Ported from renderer/src/group-boundary.test.ts (4 it cases) ---
 
+    // case: sits before the first turn started after the join
+    // Electron apps/desktop/src/renderer/src/group-boundary.test.ts:15–19.
     #[test]
     fn group_boundary_places_line_before_first_turn_at_or_after_joined_at() {
         let t1 = t(10);
@@ -1501,6 +1628,8 @@ mod tests {
         );
     }
 
+    // case: is not drawn when the moment is unknown, the group has no words, or there is no group
+    // Electron apps/desktop/src/renderer/src/group-boundary.test.ts:26–31.
     #[test]
     fn group_boundary_returns_none_for_missing_at_blank_instructions_or_invalid_time() {
         let t1 = t(10);
@@ -1510,6 +1639,8 @@ mod tests {
         assert_eq!(group_boundary(&starts, Some("not a time"), "Trading", "Ask"), None);
     }
 
+    // case: treats a turn with no known start as before the join
+    // Electron apps/desktop/src/renderer/src/group-boundary.test.ts:33–37.
     #[test]
     fn group_boundary_skips_turns_without_start_time() {
         let t2 = t(12);
@@ -1528,6 +1659,19 @@ mod tests {
         );
     }
 
+    // case: sits below the last turn when the join came after it -- the NEXT turn is the first briefed
+    // Electron apps/desktop/src/renderer/src/group-boundary.test.ts:21–24.
+    #[test]
+    fn group_join_after_the_thread_has_three_turns_marks_the_next_turn() {
+        let hours = [t(10), t(11), t(12)];
+        let starts = hours.each_ref().map(|hour| Some(hour.as_str()));
+        assert_eq!(
+            group_boundary(&starts, Some(&t(13)), "Trading", "Quote sizes in shares.")
+                .unwrap().before_turn,
+            3,
+        );
+    }
+
     // --- Ported from renderer/src/group-join-line-survives-leaving.test.ts (4 it cases) ---
 
     fn make_left(at: Option<String>, until: String, instructions: &str) -> LeftMembership {
@@ -1540,6 +1684,8 @@ mod tests {
         }
     }
 
+    // case: sits before the first turn started after the join, exactly as the live join line does
+    // Electron apps/desktop/src/renderer/src/group-join-line-survives-leaving.test.ts:28–32.
     #[test]
     fn group_joins_keeps_join_boundary_after_leaving() {
         let starts_owned = [t(9), t(10), t(12)];
@@ -1563,6 +1709,8 @@ mod tests {
         assert_eq!(joins[0].instructions, "Snapshot at leave time");
     }
 
+    // case: says nothing when the join moment was never recorded, or the group had no words
+    // Electron apps/desktop/src/renderer/src/group-join-line-survives-leaving.test.ts:45–50.
     #[test]
     fn group_joins_skips_missing_at_or_blank_instructions() {
         let starts_owned = [t(9), t(10)];
@@ -1571,6 +1719,8 @@ mod tests {
         assert!(group_joins(&starts, &[make_left(Some(t(9)), t(11), "   ")]).is_empty());
     }
 
+    // case: draws one join per ended membership, oldest first
+    // Electron apps/desktop/src/renderer/src/group-join-line-survives-leaving.test.ts:52–55.
     #[test]
     fn group_joins_keeps_rejoin_history_in_order() {
         let starts_owned = [t(1), t(5), t(9)];
@@ -1587,8 +1737,25 @@ mod tests {
         assert_eq!(joins[1].before_turn, 2);
     }
 
+    // case: brackets the briefed turns with the leaving line: join before turn 2, leave before turn 4
+    // Electron apps/desktop/src/renderer/src/group-join-line-survives-leaving.test.ts:34–43.
+    #[test]
+    fn ended_membership_brackets_exactly_the_briefed_turns() {
+        let hours = [t(1), t(2), t(3), t(4), t(5), t(6)];
+        let starts = hours.each_ref().map(|hour| Some(hour.as_str()));
+        let history = [make_left(Some(t(3)), t(5), "Analysis only.")];
+        let joins = group_joins(&starts, &history);
+        let leaves = group_leavings(&starts, &history);
+        assert_eq!(joins, [GroupBoundary {
+            before_turn: 2, group_name: "Trading".into(), instructions: "Analysis only.".into(),
+        }]);
+        assert_eq!(leaves, [GroupLeaving { before_turn: 4, group_name: "Trading".into() }]);
+    }
+
     // --- Ported from renderer/src/group-leaving-line.test.ts (4 it cases) ---
 
+    // case: sits before the first turn started after the leave
+    // Electron apps/desktop/src/renderer/src/group-leaving-line.test.ts:16–18.
     #[test]
     fn group_leavings_places_line_before_first_turn_at_or_after_until() {
         let starts_owned = [t(9), t(10), t(12)];
@@ -1599,6 +1766,8 @@ mod tests {
         );
     }
 
+    // case: sits below the last turn when the leave came after it
+    // Electron apps/desktop/src/renderer/src/group-leaving-line.test.ts:20–22.
     #[test]
     fn group_leavings_sits_at_end_when_conversation_has_not_continued_since() {
         let starts_owned = [t(9), t(10)];
@@ -1609,6 +1778,8 @@ mod tests {
         );
     }
 
+    // case: says nothing for a group that had no words, or a leave with no readable moment
+    // Electron apps/desktop/src/renderer/src/group-leaving-line.test.ts:24–27.
     #[test]
     fn group_leavings_skips_blank_instructions_and_unparseable_until() {
         let starts_owned = [t(9)];
@@ -1687,6 +1858,8 @@ mod tests {
         assert_eq!(after_move.left["m_root"][0].group_id, a.group_id);
     }
 
+    // case: draws one line per leave, oldest first, and treats an unknown turn start as before the leave
+    // Electron apps/desktop/src/renderer/src/group-leaving-line.test.ts:29–34.
     #[test]
     fn group_leavings_skips_turns_without_start_time_and_handles_multiple() {
         let t10 = t(10);

@@ -62,7 +62,9 @@ pub(super) struct Panel {
     pub carry_choices: Vec<String>,
     /// "AI agents & accounts": what discovery found (None until the first check lands), and the check itself.
     pub agents: Option<Vec<locust_core::agents::Found>>,
-    pub agents_job: Latest<Vec<locust_core::agents::Found>>,
+    pub agents_job: Latest<locust_core::discovery_service::Answered>,
+    /// An actual discovery failure, distinct from a completed list with no usable agent.
+    pub(crate) agents_discovery_error: bool,
     /// The re-asks after the first check (App.tsx's give-up budget): sweeps answered so far, whether the window has
     /// stopped asking an agent that will not answer, and the wait before the next ask.
     pub agent_sweeps: u8,

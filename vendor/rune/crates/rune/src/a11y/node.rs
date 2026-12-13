@@ -53,7 +53,7 @@ impl<S: 'static> Runtime<S> {
         n.a11y.disabled.hash(&mut h);
         n.a11y.live.hash(&mut h);
         if let Some(m) = n.a11y.more.as_deref() {
-            (&m.description, &m.value, &m.set, &m.shortcut, m.invalid, m.read_only, m.sorted).hash(&mut h);
+            (&m.description, &m.value, &m.set, &m.shortcut, m.invalid, m.read_only, m.sorted, m.menu_popup).hash(&mut h);
             if let Some(r) = m.range { [r.value, r.min, r.max, r.step.unwrap_or(f64::NAN)].map(f64::to_bits).hash(&mut h); }
             self.a11y_active_descendant(i).map(|j| self.nodes[j].id.0).hash(&mut h);
         }
@@ -153,6 +153,7 @@ impl<S: 'static> Runtime<S> {
         if let Some(m) = more {
             if m.invalid { node.set_invalid(accesskit::Invalid::True); }
             if m.read_only { node.set_read_only(); }
+            if m.menu_popup { node.set_has_popup(accesskit::HasPopup::Menu); }
             match m.sorted {
                 Some(true) => node.set_sort_direction(accesskit::SortDirection::Ascending),
                 Some(false) => node.set_sort_direction(accesskit::SortDirection::Descending),

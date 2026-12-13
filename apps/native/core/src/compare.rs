@@ -162,7 +162,7 @@ impl CompareRoute {
             Some(v) => {
                 let s = v.as_str()?;
                 let trimmed = s.trim();
-                if trimmed.contains('\0') || trimmed.chars().count() > 4_000 {
+                if trimmed.contains('\0') || trimmed.encode_utf16().count() > crate::interview::MAX_TEAMMATE_INSTRUCTIONS {
                     return None;
                 }
                 Some(trimmed.to_owned())
@@ -595,31 +595,40 @@ pub fn column_instructions(own: Option<&str>, slot: Option<&str>) -> String {
 }
 
 pub fn setup_name(slot: &CompareSlot) -> String {
-    slot.route
-        .label
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("Column {}", slot.slot.upper()))
+    let label = slot.route.label.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let angle = label.and_then(|label| label.rsplit_once(" · ")).map(|(_, angle)| angle);
+    let label = match angle {
+        Some("Current" | "How it works" | "What it knows") if slot.route.instructions.is_some() => angle,
+        _ => label,
+    };
+    label.map(str::to_owned).unwrap_or_else(|| format!("Column {}", slot.slot.upper()))
 }
 
 pub fn compare_instructions_refusal(
     teammate_id: Option<&str>,
     routes: &[CompareRoute],
 ) -> Option<String> {
-    let any_inst = routes.iter().any(|r| r.instructions.is_some());
-    if !any_inst {
-        return None;
+    if routes.iter().any(|route| route.instructions.as_deref().is_some_and(|text| {
+        text.contains('\0') || text.trim().encode_utf16().count() > crate::interview::MAX_TEAMMATE_INSTRUCTIONS
+    })) {
+        return Some("Column instructions must be text of at most 4,000 characters, without a null character. Nothing was started.".into());
     }
-    if teammate_id.is_none() {
-        return Some("Choose a teammate and valid column instructions. Nothing was started.".into());
+    if teammate_id.is_none() && routes.iter().any(|r| r.instructions.is_some()) {
+        return Some("Choose a teammate: column instructions replace that teammate’s own instructions. Nothing was started.".into());
     }
+    None
+}
+
+/// Validate ordinary picker duplicates at launch, without treating explicit trial repeats as duplicate picks.
+/// The store also reads historical records and separately validates each route's instruction payload.
+pub fn compare_launch_refusal(teammate_id: Option<&str>, routes: &[CompareRoute]) -> Option<String> {
+    if let Some(reason) = compare_instructions_refusal(teammate_id, routes) {
+        return Some(reason);
+    }
+    let mut seen = HashSet::new();
     for route in routes {
-        if let Some(inst) = &route.instructions
-            && (inst.contains('\0') || inst.trim().chars().count() > 4_000)
-        {
-            return Some("Choose a teammate and valid column instructions. Nothing was started.".into());
+        if route.instructions.is_none() && !seen.insert((&route.runtime, &route.model, &route.account)) {
+            return Some("Pick different models, or give each column its own teammate instructions. Nothing was started.".into());
         }
     }
     None
@@ -1421,6 +1430,8 @@ mod tests {
 
     #[test]
     fn rerun_refusal_messages_match_electron() {
+        // apps/desktop/src/main/a-comparison-runs-again.test.ts:225
+        // case: refuses in words what cannot be run again as it is
         let dir = temp_dir("rerun-refusal");
         let store = CompareStore::new(dir.clone(), None).unwrap();
         let routes = vec![
@@ -1470,6 +1481,8 @@ mod tests {
 
     #[test]
     fn keeps_column_instructions_through_restart_followup_and_retry() {
+        // apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts:63
+        // case: keeps replacements through a restart, a follow-up and Try again
         let dir = temp_dir("col-instructions");
         let store = CompareStore::new(dir.clone(), None).unwrap();
         let mut r0 = CompareRoute::new("codex", "same");
@@ -1720,3 +1733,11 @@ mod compare_remembered_tests;
 #[cfg(test)]
 #[path = "compare_route_label_tests.rs"]
 mod compare_route_label_tests;
+
+#[cfg(test)]
+#[path = "compare_parity_named_tests.rs"]
+mod compare_parity_named_tests;
+
+#[cfg(test)]
+#[path = "compare_store_125_cases.rs"]
+mod judge_125_cases;

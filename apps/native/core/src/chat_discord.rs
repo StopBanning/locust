@@ -155,11 +155,7 @@ fn body_of(text: &str, buttons: Option<&ChatButtons>) -> Value {
 }
 
 fn allowed_gateway_url(url: &str, local: bool) -> bool {
-    if local {
-        url.starts_with("ws://127.0.0.1:") || url.starts_with("ws://localhost:") || url.starts_with("wss://127.0.0.1:") || url.starts_with("wss://localhost:")
-    } else {
-        url.starts_with("wss://") && url.contains(".discord.gg")
-    }
+    crate::chat_http::chat_socket_destination(url, local, "discord.gg")
 }
 
 struct GatewayState {
@@ -1027,5 +1023,31 @@ mod tests {
         assert_eq!(started.lock().unwrap().as_slice(), &[("t_ada".into(), "hi".into())]);
         link.dispose();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn discord_for_shape_case() -> Arc<DiscordApp> {
+        let fixture = FakeDiscord::new();
+        DiscordApp::new(DiscordOptions { http: fixture.clone(), ws: fixture, api: None, version: None })
+    }
+
+    // apps/desktop/src/shared/an-answer-reads-right-in-discord.test.ts:87
+    // case: MTEwMDAwMDAwMDAwMDAwMDAwMQ.GfakeA.fake_fake_fake_fake_fake_fake_fake_fak
+    #[test]
+    fn discord_bot_shape_keeps_all_three_segments() {
+        assert_eq!(discord_for_shape_case().keeps("MTEwMDAwMDAwMDAwMDAwMDAwMQ.GfakeA.fake_fake_fake_fake_fake_fake_fake_fak"), true, "discord bot shape keeps all three segments");
+    }
+
+    // apps/desktop/src/shared/an-answer-reads-right-in-discord.test.ts:88
+    // case: MTEwMDAwMDAwMDAwMDAwMDAwMQ.GfakeA
+    #[test]
+    fn discord_bot_shape_requires_the_third_segment() {
+        assert_eq!(discord_for_shape_case().keeps("MTEwMDAwMDAwMDAwMDAwMDAwMQ.GfakeA"), false, "discord bot shape requires the third segment");
+    }
+
+    // apps/desktop/src/shared/an-answer-reads-right-in-discord.test.ts:89
+    // case: 123456789:AAHfakefakefakefakefakefakefakefake1
+    #[test]
+    fn discord_bot_shape_does_not_keep_a_telegram_value() {
+        assert_eq!(discord_for_shape_case().keeps("123456789:AAHfakefakefakefakefakefakefakefake1"), false, "discord bot shape does not keep a telegram value");
     }
 }

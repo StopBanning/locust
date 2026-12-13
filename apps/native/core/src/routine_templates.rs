@@ -444,6 +444,10 @@ pub fn chain_draft_from(preview: &crate::routine_io::RoutineImportPreview, team:
 }
 
 #[cfg(test)]
+#[path = "the_chain_templates_hand_work_on_tests.rs"]
+mod the_chain_templates_hand_work_on_tests;
+
+#[cfg(test)]
 #[path = "chain_draft_tests.rs"]
 mod chain_draft_tests;
 

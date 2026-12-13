@@ -7,6 +7,8 @@ if os.environ.get("M1_PID_FILE"):
     with open(os.environ["M1_PID_FILE"], "w") as f:
         f.write(str(os.getpid()))
 scenario = sys.argv[1] if len(sys.argv) > 1 else 'success'
+# Compare has genuinely distinct ordinary models; the rest of the fake's callers still require its single original ID.
+synthetic_models = ('synthetic-model', 'synthetic-model-beta') if sys.argv[2:] == ['--compare-models'] else ('synthetic-model',)
 # M2: `resume` / `resume-interrupt` / `resume-failure` / `resume-refused` run the follow-up path (thread/resume, never
 # thread/start) with the follow-up prompt; the rest are the M1 scenarios.
 # M3b: `approve-allow` / `approve-deny` use Approve-each policy (untrusted + workspace-write).
@@ -85,7 +87,7 @@ for line in sys.stdin:
         assert p['threadId'] == 'thread_fake' and p['excludeTurns'] is True, p
         assert p['sandbox'] == SANDBOX and p['approvalPolicy'] == POLICY
         check_config(p.get('config', {}))
-        assert p['model'] == 'synthetic-model'
+        assert p['model'] in synthetic_models
         if base == 'refused':
             send(dict(id=msg['id'], error={'code': -32600, 'message': 'no rollout found for thread id thread_fake'}))
         else:
@@ -125,14 +127,14 @@ for line in sys.stdin:
         # A follow-up to an undone turn starts with what Undo put back (undone-note.ts); any other follow-up says nothing of it.
         if scenario == 'resume-undone':
             assert text.startswith('Before this message, the person pressed Undo on your previous turn in Locust.') and 'laptop-setup.md' in text, text
-        elif resuming:
+        elif resuming or scenario == 'fresh-no-undo':
             assert 'pressed Undo' not in text, text
         # Asking Scout (0.828): What Scout saw is in front of the person's words, as the turn's instructions.
         if scenario == 'sealed-asking':
             assert 'PR #9 minor lint' in text and text.index('PR #9 minor lint') < text.index(PROMPT), text
         if rewinding:
             assert 'The person went back to an earlier point in this conversation and changed their message there.' in text and 'Asked: "Synthetic prompt"' in text and 'Hello world' in text, text
-        assert ('model' not in p) if no_model else p['model'] == 'synthetic-model', p
+        assert ('model' not in p) if no_model else p['model'] in synthetic_models, p
         send(dict(id=msg['id'], result={'turn':{'id':'turn_fake'}}))
         notify('turn/started', turn={'id':'turn_fake'})
         send(dict(method='turn/completed', params={'threadId':'other_thread'}))

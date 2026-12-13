@@ -5,11 +5,9 @@
 //! one press away.
 
 use super::*;
-use locust_core::store::Store;
 use locust_core::teammate_setup::{
-    TeammateSetup, read_teammate_setup_with_group, setup_sections,
+    TeammateSetup, read_teammate_setup_in_conversation, setup_sections,
 };
-use serde_json::Value;
 
 #[derive(Clone, Debug)]
 pub(super) struct SetupCard {
@@ -43,27 +41,6 @@ fn project_dir(s: &State) -> std::path::PathBuf {
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| std::path::PathBuf::from("."))
-}
-
-fn last_turn_events(store: &Store, tip: Option<&str>) -> Vec<Value> {
-    let Some(tip) = tip else { return Vec::new() };
-    let path = store.root().join("mission-ledger").join(format!("{tip}.jsonl"));
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
-    text.lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .collect()
-}
-
-fn active_group_brief(store: &Store, tip: Option<&str>, listed_keys: Vec<String>) -> Option<(String, String)> {
-    let listed = locust_core::groups::load_groups(store).ok()?;
-    let mut keys = locust_core::groups::keys_before(store, tip);
-    for key in listed_keys {
-        if !keys.contains(&key) {
-            keys.push(key);
-        }
-    }
-    locust_core::groups::group_brief_for(&keys, &listed)
-        .map(|g| (g.group_name, g.instructions))
 }
 
 pub(super) type SetupAnswer = (std::sync::Arc<()>, Result<TeammateSetup, String>);
@@ -118,30 +95,17 @@ pub(super) fn open_for_teammate(s: &mut State, teammate_id: &str) {
 
     // Capture only the facts already on the window. The host reads the ledger, groups and
     // setup off-frame, after the dialog has its reachable reading state (App.tsx:4931–4935).
-    let pane = s.ledger.as_ref()
-        .filter(|_| s.teammates.get(s.selected).is_some_and(|t| t.id == teammate_id));
-    let event_tip = pane.map(|p| p.snapshot.tip.clone()).filter(|tip| !tip.is_empty());
-    let group_tip = event_tip.clone()
-        .or_else(|| pane.and_then(|p| p.conversation.conversation_id.clone()))
-        .or_else(|| s.conversations.get(teammate_id).and_then(|c| c.conversation_id.clone()));
-    let listed_keys = group_tip.as_ref()
-        .and_then(|tip| crate::sidebar::recent_as_missions(s).into_iter()
-            .find(|m| conversation_list::conversation_keys(m).iter().any(|key| key == tip)))
-        .map(|row| conversation_list::conversation_keys(&row)).unwrap_or_default();
+    let event_tip = s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()).filter(|tip| !tip.is_empty());
     let opening = std::sync::Arc::new(());
     s.setup_card = Some(SetupCard {
         opening: opening.clone(), teammate_id: teammate_id.to_owned(),
         setup: None, problem: None,
     });
 
-    let input = (s.data.clone(), project_dir(s), teammate_id.to_owned(), event_tip, group_tip, listed_keys);
-    s.setup_card_job.request(input, move |(store, project, teammate_id, event_tip, group_tip, listed_keys)| {
+    let input = (s.data.clone(), project_dir(s), teammate_id.to_owned(), event_tip);
+    s.setup_card_job.request(input, move |(store, project, teammate_id, event_tip)| {
         let result = store.ok_or_else(|| "This teammate’s setup could not be read. Nothing was changed.".to_owned())
-            .and_then(|store| {
-                let events = last_turn_events(&store, event_tip.as_deref());
-                let group = active_group_brief(&store, group_tip.as_deref(), listed_keys);
-                read_teammate_setup_with_group(&store, group, &home_dir(), &project, &teammate_id, &events)
-            });
+            .and_then(|store| read_teammate_setup_in_conversation(&store, &home_dir(), &project, &teammate_id, event_tip.as_deref()));
         (opening, result)
     });
 }
@@ -293,6 +257,7 @@ mod port_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use locust_core::store::Store;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TICK: AtomicU64 = AtomicU64::new(0);
@@ -320,7 +285,7 @@ mod tests {
                         "role": "Engineer",
                         "createdAt": "2026-09-16T08:00:00.000Z"
                     }],
-                    "missionOwners": {},
+                    "missionOwners": {"m_follow": "tm_codec"},
                     "settings": {}
                 }),
             )
@@ -362,13 +327,16 @@ mod tests {
             folder: None,
         });
         s.selected = 0;
-        s.conversations.insert(
-            "tm_codec".into(),
-            Conversation {
-                conversation_id: Some("m_follow".into()),
-                turns: Vec::new(),
-            },
-        );
+        // Electron main/index.ts:5795–5799: the shown turn is owned by Codec and
+        // inherits its standing instructions through its previous turn.
+        s.ledger = Some(crate::LedgerPane {
+            header: s.teammates[0].clone(),
+            conversation: Conversation { conversation_id: Some("m_follow".into()), turns: Vec::new() },
+            items: Vec::new(), dir: ledger, worker: None,
+            snapshot: locust_core::ledger::Snapshot { tip: "m_follow".into(), ..Default::default() },
+            cold_tip: None, due: f64::INFINITY, loading: false,
+            after_tip: None, after_tip_deadline: None, backoff: 0.0,
+        });
 
         let (wake, landed) = std::sync::mpsc::channel();
         s.setup_card_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));

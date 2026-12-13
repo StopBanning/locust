@@ -98,6 +98,51 @@ mod tests {
         ShareBlock { to: to.into(), text: BODY.into(), defer: false, urgent: false, wants_answer: false }
     }
 
+    // case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:29
+
+    // case: reads when="later" as telling
+    #[test]
+    fn fyi_later_tells_without_urgency() {
+        let blocks = parse_share_blocks(r#"<locust-share to="Wren" when="later">notes</locust-share>"#);
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].defer, "later waits");
+        assert!(!blocks[0].urgent, "later is not urgent");
+    }
+
+    // case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:35
+
+    // case: leaves an ordinary block paging, as it always did
+    #[test]
+    fn fyi_no_when_keeps_the_ordinary_page() {
+        let blocks = parse_share_blocks(r#"<locust-share to="Wren">please take this over</locust-share>"#);
+        assert_eq!(blocks.len(), 1);
+        assert!(!blocks[0].defer, "the ordinary share is not deferred");
+    }
+
+    // case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:40
+
+    // case: still reads when="now" as asking to be taken sooner
+    #[test]
+    fn fyi_now_pages_urgently_without_deferring() {
+        let blocks = parse_share_blocks(r#"<locust-share to="Wren" when="now">stop</locust-share>"#);
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].urgent, "now is urgent");
+        assert!(!blocks[0].defer, "now does not wait");
+    }
+
+    // case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:46
+
+    // case: means exactly the word, in both directions
+    #[test]
+    fn fyi_only_exact_words_change_the_delivery() {
+        for when in ["soon", "urgent", "whenever", "eventually"] {
+            let blocks = parse_share_blocks(&format!(r#"<locust-share to="Wren" when="{when}">x</locust-share>"#));
+            assert_eq!(blocks.len(), 1, "{when}");
+            assert!(!blocks[0].urgent, "{when} is not urgent");
+            assert!(!blocks[0].defer, "{when} does not wait");
+        }
+    }
+
     // Electron's shared/peer-share.test.ts.
     #[test]
     fn reads_the_ordinary_one_single_quotes_and_the_roster_line_as_printed() {
@@ -157,3 +202,7 @@ mod peer_share_electron_tests;
 #[cfg(test)]
 #[path = "brief_arrives_whole_tests.rs"]
 mod brief_arrives_whole_tests;
+
+#[cfg(test)]
+#[path = "peer_share_dispatch_case_tests.rs"]
+mod peer_share_dispatch_case_tests;

@@ -110,7 +110,7 @@ fn check_vendor_page_return(overlapping_sweep: bool) {
         let stale = rt.state.settings_panel.agents.clone().unwrap();
         rt.update(|s, _| s.settings_panel.agents_job.request((), move |()| {
             let _ = wait.recv();
-            stale
+            Ok(stale)
         }));
         release
     });

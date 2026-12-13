@@ -104,7 +104,7 @@ pub(super) struct RoomsState {
     pub renaming: bool,
     pub rename_draft: TextEdit,
     pub open_task_menu: Option<String>,
-    pub assigning_task: Option<String>,
+    pub confirming_task_remove: Option<String>,
     pub adding_task: bool,
     pub new_task_draft: TextEdit,
 }
@@ -245,25 +245,16 @@ pub fn room_blocked_reason(name: &str, picked: usize) -> Option<String> {
 
 /// Sidebar / list meta line (`"Atlas · Quill · 1 post · 2m"`, `"Atlas · Quill +2 · nothing posted yet · 1h"`).
 pub fn room_card_meta(room: &PublicRoom, roster: &[Teammate], now_ms: i64) -> String {
-    let mut member_names: Vec<String> = room
+    // RoomScreen.tsx:77–83: count names still on the roster, not former members.
+    let names: Vec<&str> = room
         .teammate_ids
         .iter()
-        .take(2)
-        .map(|id| {
-            roster
-                .iter()
-                .find(|t| &t.id == id)
-                .map(|t| t.name.clone())
-                .unwrap_or_else(|| "Former teammate".to_owned())
-        })
+        .filter_map(|id| roster.iter().find(|t| &t.id == id).map(|t| t.name.as_str()))
         .collect();
-    if room.teammate_ids.len() > 2 && let Some(second) = member_names.last_mut() {
-        *second = format!("{second} +{}", room.teammate_ids.len() - 2);
-    }
-    let who = if member_names.is_empty() {
-        "No teammates".to_owned()
+    let who = if names.len() > 3 {
+        format!("{} +{}", names[..2].join(" · "), names.len() - 2)
     } else {
-        member_names.join(" · ")
+        names.join(" · ")
     };
     let count = match room.posts.len() {
         0 => "nothing posted yet".to_owned(),
@@ -271,12 +262,13 @@ pub fn room_card_meta(room: &PublicRoom, roster: &[Teammate], now_ms: i64) -> St
         n => format!("{n} posts"),
     };
     let latest_iso = room.posts.last().map(|p| p.at.as_str()).unwrap_or(&room.created_at);
-    let age = crate::rail::short_ago(Some(latest_iso), now_ms).unwrap_or_default();
-    if age.is_empty() {
-        format!("{who} · {count}")
-    } else {
-        format!("{who} · {count} · {age}")
-    }
+    let age = crate::rail::short_ago(Some(latest_iso), now_ms);
+    [Some(who), Some(count), age]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -459,7 +451,7 @@ pub(super) fn close(s: &mut State) {
     s.rooms.confirming_remove = false;
     s.rooms.renaming = false;
     s.rooms.open_task_menu = None;
-    s.rooms.assigning_task = None;
+    s.rooms.confirming_task_remove = None;
 }
 
 /// Open the Rooms list view cleanly.
@@ -494,7 +486,7 @@ pub(super) fn open_room(s: &mut State, room_id: String) {
     s.rooms.confirming_remove = false;
     s.rooms.renaming = false;
     s.rooms.open_task_menu = None;
-    s.rooms.assigning_task = None;
+    s.rooms.confirming_task_remove = None;
     s.rooms.error = None;
     refresh(s);
 }
@@ -504,9 +496,9 @@ pub(super) fn handle_escape(s: &mut State) -> bool {
     if !crate::pages::is(s, crate::pages::Page::Rooms) {
         return false;
     }
-    if s.rooms.open_task_menu.is_some() || s.rooms.assigning_task.is_some() {
+    if s.rooms.open_task_menu.is_some() || s.rooms.confirming_task_remove.is_some() {
         s.rooms.open_task_menu = None;
-        s.rooms.assigning_task = None;
+        s.rooms.confirming_task_remove = None;
         return true;
     }
     if s.rooms.menu_open {
@@ -789,7 +781,7 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
             Ok(RoomActionOutcome::TaskUpdated { snapshot }) => {
                 apply_snapshot(s, snapshot);
                 s.rooms.open_task_menu = None;
-                s.rooms.assigning_task = None;
+                s.rooms.confirming_task_remove = None;
                 s.rooms.adding_task = false;
                 s.rooms.new_task_draft.replace_text("");
                 s.rooms.error = None;
@@ -1112,7 +1104,10 @@ fn screen_header(l: &Look, title: &str, meta: String) -> El {
 /// then "New room", the form itself as one card in three bands (what a room is, what this one will be, the one thing
 /// to press). New room in the `+` menu opens this same screen (App.tsx:1014 `openRoomsScreen`).
 fn view_list(s: &State, p: &Palette, l: &Look) -> El {
-    let now_ms = Utc::now().timestamp_millis();
+    view_list_at(s, p, l, Utc::now().timestamp_millis())
+}
+
+fn view_list_at(s: &State, p: &Palette, l: &Look, now_ms: i64) -> El {
     let mut root = col().key("rooms-screen").grow(1.0).h_full().fill(p.bg);
     root = root.child(screen_header(l, "Rooms", rooms_meta(s.rooms.rooms.len())));
     // Rooms, centred (shell.css:26105-26118): every section in one 620 column in the middle of the page, 40 above the
@@ -1464,6 +1459,10 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
             .child(feed),
     );
 
+    if let Some(task) = room.tasks.iter().find(|task| s.rooms.open_task_menu.as_deref() == Some(task.task_id.as_str())) {
+        root = root.child(view_task_menu(s, room, task, l));
+    }
+
     if let Some(notice) = &s.rooms.notice {
         root = root.child(
             row()
@@ -1573,22 +1572,14 @@ fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
     }
 
     for task in &room.tasks {
-        board = board.child(view_task_row(s, room, task, p, l));
+        board = board.child(view_task_row(s, task, p, l));
     }
     board
 }
 
-fn view_task_row(
-    s: &State,
-    room: &PublicRoom,
-    task: &RoomTask,
-    p: &Palette,
-    l: &Look,
-) -> El {
-    let tid = task.task_id.clone();
+fn view_task_row(s: &State, task: &RoomTask, p: &Palette, l: &Look) -> El {
     let tid_menu = task.task_id.clone();
-    let menu_open = s.rooms.open_task_menu.as_deref() == Some(tid.as_str());
-    let assigning = s.rooms.assigning_task.as_deref() == Some(tid.as_str());
+    let menu_open = s.rooms.open_task_menu.as_deref() == Some(task.task_id.as_str());
     let (marker_glyph, marker_color, state_label) = match task.state.as_str() {
         "done" => ("✓", p.green, "done"),
         "in-hand" => ("●", p.amber, "in hand"),
@@ -1600,141 +1591,118 @@ fn view_task_row(
         .map(|id| roster_member_name(&s.teammates, id))
         .unwrap_or_else(|| "unassigned".to_owned());
 
-    let mut step = col().key(format!("room-task-{}", task.task_id)).w_full().gap(4.0);
-    step = step.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .py(4.0)
-            .child(
-                text(marker_glyph)
-                    .key(format!("room-task-marker-{}", task.task_id))
-                    .font(l.ty.label)
-                    .color(marker_color)
-                    .label(state_label),
-            )
-            .child(
-                text(task.text.clone())
-                    .font(l.ty.body)
-                    .color(if task.state == "done" { p.muted } else { p.text })
-                    .grow(1.0)
-                    .wrap(),
-            )
-            .child(text(owner_text).font(l.ty.label).color(p.muted))
-            .child(
-                row()
-                    .key(format!("room-task-actions-{}", task.task_id))
-                    .px(8.0)
-                    .py(4.0)
-                    .radius(crate::look::shape::ROOM_SCREEN_VIEW_TASK_ROW_ROOM_TASK_ACTIONS)
-                    .border(1.0, p.hairline)
-                    .hover(l.c("hover-surface"))
-                    .role("button")
-                    .label(format!("Actions for {}", task.text))
-                    .child(text("Actions").font(l.ty.label).color(p.secondary))
-                    .on_press(move |s: &mut State| {
-                        s.rooms.assigning_task = None;
-                        s.rooms.open_task_menu = if menu_open {
-                            None
-                        } else {
-                            Some(tid_menu.clone())
-                        };
-                    }),
-            ),
-    );
+    row()
+        .key(format!("room-task-{}", task.task_id))
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .py(4.0)
+        .child(
+            text(marker_glyph)
+                .key(format!("room-task-marker-{}", task.task_id))
+                .font(l.ty.label)
+                .color(marker_color)
+                .label(state_label),
+        )
+        .child(
+            text(task.text.clone())
+                .font(l.ty.body)
+                .color(if task.state == "done" { p.secondary } else { p.text })
+                .grow(1.0)
+                .wrap(),
+        )
+        .child(text(owner_text).font(l.ty.label).color(p.muted))
+        .child(
+            row()
+                .key(format!("room-task-actions-{}", task.task_id))
+                .px(8.0)
+                .py(4.0)
+                .radius(crate::look::shape::ROOM_SCREEN_VIEW_TASK_ROW_ROOM_TASK_ACTIONS)
+                .hover(l.c("hover-surface"))
+                .role("button")
+                .label(format!("Actions for {}", task.text))
+                .help("Actions")
+                .focusable(true)
+                .menu_popup()
+                .expanded(menu_open)
+                .child(crate::look::controls::glyph(l, &crate::look::icons::DOTS, 13.0, Some(p.secondary))
+                    .a11y_hidden())
+                .on_press(move |s: &mut State| {
+                    s.rooms.confirming_task_remove = None;
+                    s.rooms.open_task_menu = if menu_open { None } else { Some(tid_menu.clone()) };
+                }),
+        )
+}
 
-    if menu_open {
-        let rid = room.room_id.clone();
-        let tid_toggle = task.task_id.clone();
-        let tid_assign = task.task_id.clone();
-        let tid_rm = task.task_id.clone();
-        let is_done = task.state == "done";
-        let toggle_label = if is_done { "Reopen" } else { "Mark done" };
-        let actions = row()
-            .w_full()
-            .gap(6.0)
-            .pl(20.0)
-            .child(
-                button(l, "Assign", Tone::Neutral, false)
-                    .key(format!("room-task-assign-{}", task.task_id))
-                    .on_press(move |s: &mut State| {
-                        s.rooms.assigning_task = Some(tid_assign.clone());
-                    }),
-            )
-            .child({
-                let rid2 = rid.clone();
-                button(l, toggle_label, Tone::Neutral, false)
-                    .key(format!("room-task-toggle-{}", task.task_id))
-                    .on_press(move |s: &mut State| {
-                        let req = if is_done {
-                            RoomTaskRequest::Reopen {
-                                room_id: rid2.clone(),
-                                task_id: tid_toggle.clone(),
-                            }
-                        } else {
-                            RoomTaskRequest::Done {
-                                room_id: rid2.clone(),
-                                task_id: tid_toggle.clone(),
-                            }
-                        };
-                        submit_task(s, req);
-                    })
-            })
-            .child({
-                let rid3 = rid.clone();
-                button(l, "Remove", Tone::Danger, false)
-                    .key(format!("room-task-remove-{}", task.task_id))
-                    .on_press(move |s: &mut State| {
-                        submit_task(
-                            s,
-                            RoomTaskRequest::Remove {
-                                room_id: rid3.clone(),
-                                task_id: tid_rm.clone(),
-                            },
-                        );
-                    })
-            });
-        if assigning {
-            let mut who_row = row().w_full().gap(6.0).pl(20.0).wrap();
-            let rid_un = room.room_id.clone();
-            let tid_un = task.task_id.clone();
-            who_row = who_row.child(button(l, "Unassigned", Tone::Neutral, false).on_press(
-                move |s: &mut State| {
-                    submit_task(
-                        s,
-                        RoomTaskRequest::Assign {
-                            room_id: rid_un.clone(),
-                            task_id: tid_un.clone(),
-                            owner_id: None,
-                        },
-                    );
-                },
-            ));
-            for member_id in &room.teammate_ids {
-                let mid = member_id.clone();
-                let rid_m = room.room_id.clone();
-                let tid_m = task.task_id.clone();
-                let name = roster_member_name(&s.teammates, member_id);
-                who_row = who_row.child(button(l, &name, Tone::Neutral, false).on_press(
-                    move |s: &mut State| {
-                        submit_task(
-                            s,
-                            RoomTaskRequest::Assign {
-                                room_id: rid_m.clone(),
-                                task_id: tid_m.clone(),
-                                owner_id: Some(mid.clone()),
-                            },
-                        );
-                    },
-                ));
-            }
-            step = step.child(actions).child(who_row);
-        } else {
-            step = step.child(actions);
-        }
+fn dismiss_task_menu(s: &mut State) {
+    s.rooms.open_task_menu = None;
+    s.rooms.confirming_task_remove = None;
+}
+
+fn view_task_menu(s: &State, room: &PublicRoom, task: &RoomTask, l: &Look) -> El {
+    let anchor = format!("room-task-actions-{}", task.task_id);
+    let mut menu = crate::thread_view::menu_card(l, &format!("room-task-menu-{}", task.task_id), 220.0, &anchor)
+        .anchored(anchor.as_str(), rune::Side::Bottom, rune::Align::End, l.t.px("space-2"))
+        .label(task.text.clone())
+        .focus_group()
+        .modal(true, dismiss_task_menu);
+    let item = |key, label: &str| crate::thread_view::menu_item(l, key, label, None, false, true)
+        .role("menuitem")
+        .focusable(true);
+    if let Some(id) = task.mission_id.clone() {
+        menu = menu.child(item("room-task-open", "Open the conversation")
+            .on_press_tx(move |s: &mut State, tx| {
+                close(s);
+                crate::peer_thread::open_mission_by_id(s, id.clone(), tx);
+            }));
     }
-    step
+    let is_done = task.state == "done";
+    let rid = room.room_id.clone();
+    let tid = task.task_id.clone();
+    menu = menu.child(item("room-task-toggle", if is_done { "Reopen" } else { "Mark done" })
+        .on_press(move |s: &mut State| {
+            dismiss_task_menu(s);
+            let room_id = rid.clone();
+            let task_id = tid.clone();
+            submit_task(s, if is_done { RoomTaskRequest::Reopen { room_id, task_id } }
+                else { RoomTaskRequest::Done { room_id, task_id } });
+        }));
+    for member in room.teammate_ids.iter().filter_map(|id| s.teammates.iter().find(|t| &t.id == id)) {
+        if task.owner_id.as_ref() == Some(&member.id) {
+            continue;
+        }
+        let rid = room.room_id.clone();
+        let tid = task.task_id.clone();
+        let mid = member.id.clone();
+        let label = format!("Assign to {}", member.name);
+        menu = menu.child(crate::thread_view::menu_item(l, &format!("room-task-assign-{}", member.id), &label, None, false, true)
+            .role("menuitem").focusable(true).on_press(move |s: &mut State| {
+                dismiss_task_menu(s);
+                submit_task(s, RoomTaskRequest::Assign {
+                    room_id: rid.clone(), task_id: tid.clone(), owner_id: Some(mid.clone()),
+                });
+            }));
+    }
+    if task.owner_id.is_some() {
+        let rid = room.room_id.clone();
+        let tid = task.task_id.clone();
+        menu = menu.child(item("room-task-unassign", "Leave it unassigned").on_press(move |s: &mut State| {
+            dismiss_task_menu(s);
+            submit_task(s, RoomTaskRequest::Assign { room_id: rid.clone(), task_id: tid.clone(), owner_id: None });
+        }));
+    }
+    let rid = room.room_id.clone();
+    let tid = task.task_id.clone();
+    let confirming = s.rooms.confirming_task_remove.as_deref() == Some(tid.as_str());
+    menu.child(item("room-task-remove", if confirming { "Remove for good?" } else { "Take it off the board" })
+        .on_press(move |s: &mut State| {
+            if s.rooms.confirming_task_remove.as_deref() == Some(tid.as_str()) && confirming {
+                dismiss_task_menu(s);
+                submit_task(s, RoomTaskRequest::Remove { room_id: rid.clone(), task_id: tid.clone() });
+            } else {
+                s.rooms.confirming_task_remove = Some(tid.clone());
+            }
+        }))
 }
 
 struct BuiltAnswer<'a> {
@@ -1919,25 +1887,28 @@ fn view_post(
     } else if !answers.is_empty() {
         let completed_count = answers.iter().filter(|a| a.phase == "completed").count();
         let is_list = answers.len() > ANSWERS_BEFORE_A_LIST;
-        let is_columns = !is_list && s.rooms.side_by_side && answers.len() > 1;
+        let is_columns = s.rooms.side_by_side && answers.len() > 1;
 
         let mut cards_container = if is_columns {
             row()
                 .key(format!("room-post-answers-columns-{}", post.post_id))
                 .w_full()
                 .gap(10.0)
-                .scroll(ScrollSpec { stick_bottom: false })
+                .items_start().scroll_x()
         } else {
+            // Electron retains its is-list variant past six drawn replies. Both
+            // are stacked by default now (shell.css:4309–4327).
+            let kind = if is_list { "room-post-answers-list" } else { "room-post-answers" };
             col()
-                .key(format!("room-post-answers-{}", post.post_id))
+                .key(format!("{kind}-{}", post.post_id))
                 .w_full()
                 .gap(8.0)
         };
 
         for ans in &answers {
-            let mut card = view_answer_card(s, post, ans, completed_count, p, l);
+            let mut card = view_answer_card(s, post, ans, completed_count, is_columns, p, l);
             if is_columns {
-                card = card.min_w(SIDE_BY_SIDE_COL_MIN_W).grow(1.0);
+                card = card.min_w(SIDE_BY_SIDE_COL_MIN_W).grow(1.0).flex_basis(SIDE_BY_SIDE_COL_MIN_W).shrink_weight(0.0);
             }
             cards_container = cards_container.child(card);
         }
@@ -2369,6 +2340,7 @@ fn view_answer_card(
     post: &RoomPost,
     ans: &BuiltAnswer<'_>,
     completed_count: usize,
+    is_columns: bool,
     p: &Palette,
     l: &Look,
 ) -> El {
@@ -2437,6 +2409,36 @@ fn view_answer_card(
             }),
     );
 
+    let header = row()
+        .key(format!("room-answer-head-{}-{}", post.post_id, ans.teammate_id))
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(face(
+            s.image_cache.as_deref(),
+            ans.teammate_id,
+            &ans.name,
+            s.looks.get(ans.teammate_id),
+            24.0,
+            s.settings_panel.settings.terminal_faces,
+            l,
+        ))
+        .child(
+            col()
+                .grow(1.0)
+                .gap(1.0)
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .child(text(ans.name.clone()).font(type_::TITLE).color(p.text))
+                        .child(text(ans.model_line.clone()).font(l.ty.label).color(p.muted)),
+                )
+                .child(text(phase_label)
+                    .key(format!("room-answer-phase-{}-{}", post.post_id, ans.teammate_id))
+                    .font(l.ty.label).color(phase_color)),
+        );
+    let acts = acts.key(format!("room-answer-actions-{}-{}", post.post_id, ans.teammate_id));
     let mut card = col()
         .key(format!("room-answer-{}-{}", post.post_id, ans.teammate_id))
         .w_full()
@@ -2444,38 +2446,13 @@ fn view_answer_card(
         .gap(8.0)
         .radius(crate::look::shape::ROOM_SCREEN_VIEW_ANSWER_CARD_ROOM_ANSWER)
         .fill(p.bg)
-        .border(1.0, p.hairline)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(face(
-                    s.image_cache.as_deref(),
-                    ans.teammate_id,
-                    &ans.name,
-                    s.looks.get(ans.teammate_id),
-                    24.0,
-                    s.settings_panel.settings.terminal_faces,
-                    l,
-                ))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(1.0)
-                        .child(
-                            row()
-                                .gap(8.0)
-                                .center_y()
-                                .child(text(ans.name.clone()).font(type_::TITLE).color(p.text))
-                                .child(text(ans.model_line.clone()).font(l.ty.label).color(p.muted)),
-                        )
-                        .child(text(phase_label)
-                            .key(format!("room-answer-phase-{}-{}", post.post_id, ans.teammate_id))
-                            .font(l.ty.label).color(phase_color)),
-                )
-                .child(acts),
-        );
+        .border(1.0, p.hairline);
+    // shell.css:4691–4694: columns give the whole group its own trailing line.
+    if is_columns {
+        card = card.child(header).child(acts.w_full().justify_end().flex_wrap());
+    } else {
+        card = card.child(header.child(acts));
+    }
 
     if !ans.text.is_empty() {
         // Whole answer, never clamped or folded.
@@ -3021,6 +2998,94 @@ mod tests {
         assert!(!code.contains(".lines()"));
     }
 
+    // RoomScreen.tsx:269–270 passes every answer to the shared Markdown reader.
+    // shell.css:4696–4716 styles its paragraphs with --lc-text-secondary and
+    // --lc-space-3, not a clamp, max-height, a fold, or a newline-count cutoff.
+    fn whole_room_answer(answer: &str) -> Runtime<State> {
+        let room = PublicRoom {
+            room_id: "room_whole".into(),
+            name: "Whole answers".into(),
+            teammate_ids: vec!["tm_pip".into()],
+            created_at: "2026-09-27T09:00:00.000Z".into(),
+            posts: vec![RoomPost {
+                post_id: "whole".into(),
+                text: "Explain your approach.".into(),
+                at: "2026-09-27T11:58:00.000Z".into(),
+                missions: BTreeMap::from([("tm_pip".into(), "m_whole".into())]),
+                queued: Vec::new(),
+                refused: BTreeMap::new(),
+                to: Vec::new(),
+            }],
+            tasks: Vec::new(),
+        };
+        let mut rt = render_room_texts(
+            room,
+            vec![tm("tm_pip", "Pip")],
+            HashMap::from([("m_whole".into(), tr(answer, "completed"))]),
+            false,
+        );
+        rt.set_viewport((900.0, 1800.0), 1.0);
+        rt.frame(0.016);
+        rt
+    }
+
+    fn shown_room_answer(rt: &Runtime<State>) -> (rune::ElementInfo, Vec<rune::ElementInfo>) {
+        let card = job107_item(rt, "room-answer-whole-tm_pip");
+        let elements = rt.elements().into_iter()
+            .filter(|el| !el.exiting && el.path.starts_with(&card.path) && el.path != card.path)
+            .collect();
+        (card, elements)
+    }
+
+    // case: has no clamp on it
+    // Electron: apps/desktop/src/main/room-answer-is-whole.test.ts:38–41.
+    #[test]
+    fn a_prose_answer_takes_its_natural_height_without_a_clamp() {
+        let first = "Opening sentence. ".to_owned() + &"The details of this technically demanding comparison belong to the reader. ".repeat(18);
+        let last = "Final sentence is part of the answer.";
+        let rt = whole_room_answer(&format!("{first}\n\n{last}"));
+        let (card, elements) = shown_room_answer(&rt);
+        let bottom = card.rect[1] + card.rect[3];
+        let opening = elements.iter().find(|el| el.text.as_deref().is_some_and(|t| t.starts_with("Opening sentence."))).unwrap();
+        let closing = elements.iter().find(|el| el.text.as_deref() == Some(last)).unwrap();
+        assert!(opening.rect[3] > closing.rect[3] * 4.0, "the fixture is genuinely long and wraps");
+        assert!(
+            opening.visible[3] == opening.rect[3] && closing.visible[3] == closing.rect[3]
+                && closing.rect[1] + closing.rect[3] <= bottom,
+            "the whole answer, including the last paragraph, fits inside its unclamped card"
+        );
+    }
+
+    // case: offers nothing to open, because nothing is hidden
+    // Electron: apps/desktop/src/main/room-answer-is-whole.test.ts:43–49.
+    #[test]
+    fn a_complete_room_answer_has_no_fold_control() {
+        let last = "Here is the complete final paragraph.";
+        let answer = format!("{}\n\n{last}", (0..18).map(|i| format!("A full paragraph of the argument, point {i}."))
+            .collect::<Vec<_>>().join("\n\n"));
+        let rt = whole_room_answer(&answer);
+        let (_card, elements) = shown_room_answer(&rt);
+        assert!(elements.iter().any(|el| el.text.as_deref() == Some(last) && el.visible[3] > 0.0));
+        let controls: Vec<&str> = elements.iter()
+            .filter(|el| el.focusable && el.role == "button")
+            .filter_map(|el| el.label.as_deref())
+            .collect();
+        assert_eq!(controls, ["Reply to Pip", "Build on", "Open"], "a whole answer offers no expand or collapse action");
+    }
+
+    // case: never counts newlines to decide what to show
+    // Electron: apps/desktop/src/main/room-answer-is-whole.test.ts:51–58.
+    #[test]
+    fn every_markdown_paragraph_is_present_no_matter_its_newline_count() {
+        let paragraphs = (0..20).map(|i| format!("Complete paragraph number {i}.")).collect::<Vec<_>>();
+        let rt = whole_room_answer(&paragraphs.join("\n\n"));
+        let (_, elements) = shown_room_answer(&rt);
+        let shown = elements.iter().filter_map(|el| el.text.as_deref())
+            .filter(|t| t.starts_with("Complete paragraph number ")).collect::<Vec<_>>();
+        let expected = paragraphs.iter().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(shown, expected, "every Markdown paragraph appears in order without a line-count cutoff");
+    }
+
     // --- room-answers-side-by-side.test.ts (4) ---
     #[test]
     fn answers_side_by_side_lay_out_in_a_horizontal_scrolling_row_with_wide_columns() {
@@ -3177,6 +3242,9 @@ mod tests {
         assert!(rt.presented("room-ask-to").is_none());
     }
 
+    mod room_absent_electron_cases { include!("room_absent_electron_cases.rs"); }
+    mod room_followup_electron_cases { include!("room_followup_electron_cases.rs"); }
+
     // --- room-absent-is-a-line.test.tsx (20 checks grouped cleanly) ---
     #[test]
     fn absent_line_refusals_grid_switch_whole_answers_and_task_board() {
@@ -3327,6 +3395,68 @@ mod tests {
             tasks: Vec::new(),
         };
         assert_eq!(room_card_meta(&four_room, &roster, now), "Atlas · Quill +2 · nothing posted yet · 1h");
+    }
+
+    fn assert_room_card_text(ids: &[&str], created_at: &str, posted_at: &[&str], expected: &str) {
+        let mut s = State::default();
+        s.teammates = vec![tm("a", "Atlas"), tm("q", "Quill"), tm("w", "Wren"), tm("m", "Marlow")];
+        let posts = posted_at.iter().enumerate().map(|(i, at)| RoomPost {
+            post_id: format!("p{i}"),
+            text: "Hello".into(),
+            at: (*at).into(),
+            missions: BTreeMap::new(),
+            queued: Vec::new(),
+            refused: BTreeMap::new(),
+            to: Vec::new(),
+        }).collect();
+        s.rooms.rooms = vec![PublicRoom {
+            room_id: "names".into(),
+            name: "Known teammates".into(),
+            teammate_ids: ids.iter().map(|id| (*id).into()).collect(),
+            created_at: created_at.into(),
+            posts,
+            tasks: Vec::new(),
+        }];
+        let mut rt = Runtime::new(s, |s, _| {
+            let now = DateTime::parse_from_rfc3339("2026-09-27T12:00:00.000Z").unwrap().timestamp_millis();
+            view_list_at(s, &Palette::new(true), &Look::new(true), now)
+        }, (1100.0, 960.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let card = job107_item(&rt, "room-list-card-names");
+        let labels = rt.elements().into_iter().filter(|e| e.path.starts_with(&card.path))
+            .filter_map(|e| e.text).collect::<Vec<_>>();
+        assert_eq!(labels, ["Known teammates", expected], "the real room card paints the original roster and relative date line");
+    }
+
+    // case: names the members, counts the posts, and says how long since the last
+    // Electron: apps/desktop/src/renderer/src/room-card-names-who.test.tsx:20–23.
+    #[test]
+    fn the_room_card_names_people_and_dates_the_last_post() {
+        assert_room_card_text(&["a", "q"], "2026-09-26T12:00:00.000Z",
+            &["2026-09-27T11:58:00.000Z"], "Atlas · Quill · 1 post · 2m");
+        assert_room_card_text(&["a", "q"], "2026-09-26T12:00:00.000Z",
+            &["2026-09-27T11:50:00.000Z", "2026-09-27T11:58:00.000Z"], "Atlas · Quill · 2 posts · 2m");
+    }
+
+    // case: says nothing has been posted, and dates a new room by its making
+    // Electron: apps/desktop/src/renderer/src/room-card-names-who.test.tsx:25–28.
+    #[test]
+    fn the_empty_room_card_shows_its_creation_age() {
+        assert_room_card_text(&["a"], "2026-09-27T09:00:00.000Z", &[],
+            "Atlas · nothing posted yet · 3h");
+    }
+
+    // case: names two and counts the rest past three
+    // Electron: apps/desktop/src/renderer/src/room-card-names-who.test.tsx:30–33;
+    // RoomScreen.tsx:77–83 skips names no longer on the roster before deciding.
+    #[test]
+    fn the_room_card_abbreviates_only_more_than_three_known_members() {
+        let created = "2026-09-27T11:00:00.000Z";
+        assert_room_card_text(&["a", "q", "w", "m"], created, &[],
+            "Atlas · Quill +2 · nothing posted yet · 1h");
+        assert_room_card_text(&["former", "a", "q", "w"], created, &[],
+            "Atlas · Quill · Wren · nothing posted yet · 1h");
+        assert_room_card_text(&["former"], created, &[], "nothing posted yet · 1h");
     }
 
     // --- room-round-two.test.tsx (7) ---

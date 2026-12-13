@@ -686,4 +686,36 @@ mod tests {
         link.dispose();
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    fn telegram_for_shape_case() -> Arc<TelegramApp> {
+        TelegramApp::new(TelegramOptions { http: FakeTelegramHttp::new(None), api: None, poll_seconds: None })
+    }
+
+    // apps/desktop/src/shared/an-answer-reads-right-in-telegram.test.ts:115
+    // case: 123456789:AAHfakefakefakefakefakefakefakefake1
+    #[test]
+    fn telegram_bot_shape_keeps_the_full_value() {
+        assert_eq!(telegram_for_shape_case().keeps("123456789:AAHfakefakefakefakefakefakefakefake1"), true, "telegram bot shape keeps the full value");
+    }
+
+    // apps/desktop/src/shared/an-answer-reads-right-in-telegram.test.ts:116
+    // case: 123456789:short
+    #[test]
+    fn telegram_bot_shape_refuses_a_short_secret() {
+        assert_eq!(telegram_for_shape_case().keeps("123456789:short"), false, "telegram bot shape refuses a short secret");
+    }
+
+    // apps/desktop/src/shared/an-answer-reads-right-in-telegram.test.ts:117
+    // case:  123456789:AAHfakefakefakefakefakefakefakefake1
+    #[test]
+    fn telegram_bot_shape_refuses_leading_space() {
+        assert_eq!(telegram_for_shape_case().keeps(" 123456789:AAHfakefakefakefakefakefakefakefake1"), false, "telegram bot shape refuses leading space");
+    }
+
+    // apps/desktop/src/shared/an-answer-reads-right-in-telegram.test.ts:118
+    // case: [key-shaped text]
+    #[test]
+    fn sk_ant_123456789012345678901234567890_is_not_a_telegram_bot() {
+        assert_eq!(telegram_for_shape_case().keeps(&format!("sk-ant-{}", "1234567890".repeat(3))), false, "telegram bot shape refuses another service key");
+    }
 }

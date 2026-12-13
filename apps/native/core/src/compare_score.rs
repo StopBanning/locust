@@ -449,3 +449,7 @@ mod tests {
         assert_eq!(panel_pick(&[Some(CompareSlotId::B), Some(CompareSlotId::B)], 2), Some(CompareSlotId::B));
     }
 }
+
+#[cfg(test)]
+#[path = "compare_score_125_cases.rs"]
+mod judge_125_cases;

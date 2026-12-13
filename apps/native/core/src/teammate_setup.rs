@@ -366,7 +366,7 @@ pub fn last_turn_of(events: &[Value]) -> Option<LastTurnSetup> {
         let v = raw.get(key)?;
         v.as_u64()
     };
-    let version_re = crate::invariants::regex(r"^[\w.+-]{1,40}$");
+    let version_re = crate::invariants::regex(r"^[A-Za-z0-9_.+-]{1,40}$");
     let version = raw
         .get("claude_code_version")
         .and_then(Value::as_str)
@@ -742,6 +742,42 @@ pub fn setup_sections(setup: &TeammateSetup, name: &str, runtime: &str) -> Vec<S
 }
 
 /// High-level fresh reader for a teammate's setup from the native store and Electron's shared folders.
+/// Resolve the open conversation only when the store records its ownership, then read the same
+/// ledger record (not the renderer's selected teammate or an arbitrary history row).
+pub fn read_teammate_setup_in_conversation(
+    store: &Store,
+    home_dir: &Path,
+    project_path: &Path,
+    teammate_id: &str,
+    open_tip: Option<&str>,
+) -> Result<TeammateSetup, String> {
+    let owned = open_tip.filter(|id| crate::ledger::safe_id(id) && people::owner_of(store, id).as_deref() == Some(teammate_id));
+    let group = crate::groups::group_brief_for_tip(store, owned)
+        .map(|group| (group.group_name, group.instructions));
+    let events = owned.map(|id| setup_turn_events(store, id)).unwrap_or_default();
+    read_teammate_setup_with_group(store, group, home_dir, project_path, teammate_id, &events)
+}
+
+fn setup_turn_events(store: &Store, id: &str) -> Vec<Value> {
+    let name = format!("{id}.jsonl");
+    let Ok(native) = store.check(&store.root().join("mission-ledger").join(&name)) else { return Vec::new() };
+    let ledger = match crate::ledger::read_ledger(&native) {
+        Ok(ledger) => ledger,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let Ok(ledger) = crate::ledger::read_ledger(&store.electron().join("mission-ledger").join(name)) else { return Vec::new() };
+            ledger
+        }
+        Err(_) => return Vec::new(),
+    };
+    if ledger.unreadable || !ledger.records.first().is_some_and(|r| r["metadata"]["missionId"] == id) {
+        return Vec::new();
+    }
+    ledger.records.into_iter().skip(1)
+        .filter(|row| row["recordType"] == "mission.event")
+        .filter_map(|mut row| row.as_object_mut()?.remove("event"))
+        .collect()
+}
+
 pub fn read_teammate_setup(
     store: &Store,
     _electron_root: Option<&Path>,
@@ -769,7 +805,7 @@ pub fn read_teammate_setup_with_group(
     teammate_id: &str,
     last_turn_events: &[Value],
 ) -> Result<TeammateSetup, String> {
-    let team_json = people::team(store)?;
+    let team_json = people::team_read_only(store)?;
     let entry = team_json["teammates"]
         .as_array()
         .and_then(|arr| arr.iter().find(|t| t["teammateId"] == teammate_id))
@@ -801,7 +837,7 @@ pub fn read_teammate_setup_with_group(
         0
     } else {
         let ws_id = people::workspace_id(effective_folder);
-        people::memories(store)
+        people::memories_read_only(store)
             .ok()
             .and_then(|m| {
                 m["memories"].as_array().map(|arr| {
@@ -882,6 +918,8 @@ mod tests {
         .unwrap();
     }
 
+    // a-teammates-setup-is-read-fresh.test.ts:48
+    // case: is the counts Claude Code gave as it started, and nothing that is not a count
     #[test]
     fn last_turn_of_parses_valid_counts_and_rejects_bad_values() {
         let valid = vec![json!({
@@ -924,9 +962,12 @@ mod tests {
             }
         })];
         assert_eq!(last_turn_of(&invalid), None);
+        assert_eq!(last_turn_of(&[json!({"type":"run.started", "payload":{"evidence":{"raw":{"claude_code_version":"不像", "toolCount":"21"}}}})]), None);
         assert_eq!(last_turn_of(&[]), None);
     }
 
+    // a-teammates-setup-is-read-fresh.test.ts:57
+    // case: reads each layer from its folder, its record and its stores
     #[test]
     fn claude_code_setup_reads_each_layer_fresh() {
         let folder = Scratch::new("locust-setup-ws-");
@@ -967,6 +1008,7 @@ mod tests {
         });
         assert_eq!(setup.teammate_id, "tm_ada");
         assert_eq!(setup.folder.kind, FolderKind::Project);
+        assert_eq!(setup.folder.name, folder.0.file_name().unwrap().to_string_lossy());
         assert_eq!(
             setup.locust_md,
             Some(LocustMdSetup {
@@ -1007,8 +1049,16 @@ mod tests {
         );
         assert_eq!(setup.connectors, Some(vec!["Gmail".into()]));
         assert_eq!(setup.lessons, 1);
+        assert_eq!(setup.last_turn, Some(LastTurnSetup {
+            version: Some("2.1.310".into()), tools: Some(21), skills: Some(4), mcp_servers: None, agents: None,
+        }));
+        let brief = folder.0.join("LOCUST.md");
+        std::fs::write(brief, "Now changed.\n").unwrap();
+        assert_eq!(read_workspace_brief(&folder.0, Some("claude")).unwrap().lines, 1);
     }
 
+    // a-teammates-setup-is-read-fresh.test.ts:139
+    // case: counts a Codex or OpenCode teammate’s skills from the folders that agent reads itself (0.813)
     #[test]
     fn other_runtimes_and_codex_opencode_skills_match_electron() {
         let folder = Scratch::new("locust-setup-ws-");
@@ -1075,6 +1125,15 @@ mod tests {
         assert_eq!(codex.skills.as_ref().unwrap().project, 1);
         assert_eq!(codex.skills.as_ref().unwrap().personal.count, 2);
         assert!(codex.skills.as_ref().unwrap().personal.found_itself);
+        assert_eq!(codex.skills, Some(SkillsSetup {
+            own: vec!["evidence-first".into()], project: 1, project_folders: vec![".agents/skills".into()],
+            personal: PersonalSkillsSetup { count: 2, lent: true, found_itself: true }, library: 1,
+        }));
+        assert_eq!(codex.connectors, None);
+        let mut no_project = codex.clone();
+        no_project.skills.as_mut().unwrap().project = 0;
+        assert_eq!(setup_sections(&no_project, "Ada", "Codex")[1].rows[1],
+            SetupRow { label: "Project skills".into(), value: "None in .agents/skills".into() });
 
         let opencode = gather_teammate_setup(&SetupSources {
             teammate_id: "tm_ada",
@@ -1097,6 +1156,10 @@ mod tests {
             last_turn_events: &[],
         });
         assert_eq!(opencode.skills.as_ref().unwrap().project, 2);
+        assert_eq!(opencode.skills, Some(SkillsSetup {
+            own: vec!["evidence-first".into()], project: 2, project_folders: vec![".opencode/skills".into(), ".claude/skills".into(), ".agents/skills".into()],
+            personal: PersonalSkillsSetup { count: 2, lent: true, found_itself: true }, library: 1,
+        }));
         let rows = &setup_sections(&opencode, "Ada", "OpenCode")[1].rows;
         assert_eq!(
             rows[1],
@@ -1112,8 +1175,16 @@ mod tests {
                 value: "2 skills in your skill folders, read by OpenCode itself".into()
             }
         );
+        assert_eq!(rows.iter().map(|r| (r.label.as_str(), r.value.as_str())).collect::<Vec<_>>(), [
+            ("Its own skills", "evidence-first"),
+            ("Project skills", "2 skills in .opencode/skills, .claude/skills and .agents/skills"),
+            ("Your skills", "2 skills in your skill folders, read by OpenCode itself"),
+            ("Kept from GitHub", "1 skill"),
+        ]);
     }
 
+    // a-teammates-setup-is-read-fresh.test.ts:193
+    // case: go in the order a turn is given them, each layer said plainly
     #[test]
     fn card_words_match_electron_in_order() {
         let setup = TeammateSetup {
@@ -1168,6 +1239,23 @@ mod tests {
         assert_eq!(sections[1].rows[1].value, "None in .claude/skills");
         assert_eq!(sections[1].rows[2].value, "Not lent; Settings can lend them");
         assert_eq!(sections[1].rows[4].value, "Off");
+        let text = |i: usize| sections[i].rows.iter().map(|r| (r.label.as_str(), r.value.as_str())).collect::<Vec<_>>();
+        assert_eq!(text(0), [
+            ("Folder", "The project folder, locust"),
+            ("LOCUST.md", "210 lines read; the rest is cut"),
+            ("CLAUDE.md", "1 line, read by Claude Code itself"),
+            ("Its instructions", "49 characters"), ("About you", "None"),
+            ("Team memory", "On, 1 memory in this folder"),
+        ]);
+        assert_eq!(text(1), [
+            ("Its own skills", "None yet. A tune can give it one."),
+            ("Project skills", "None in .claude/skills"),
+            ("Your skills", "Not lent; Settings can lend them"),
+            ("Kept from GitHub", "2 skills"), ("Connectors", "Off"),
+        ]);
+        assert_eq!(text(2), [("Tune lessons", "2 lessons")]);
+        assert_eq!(sections[2].note, "Read by the next /tune of this teammate, never by its everyday turns.");
+        assert_eq!(text(3), [("Version", "Claude Code 2.1.310"), ("Loaded", "21 tools, 1 skill, 0 connector servers, 3 agents")]);
         assert_eq!(
             sections[3].rows[1].value,
             "21 tools, 1 skill, 0 connector servers, 3 agents"
@@ -1175,6 +1263,8 @@ mod tests {
     }
 
     #[cfg(unix)]
+    // a-teammates-setup-is-read-fresh.test.ts:229
+    // case: counts linked personal skills and ancestor project skills, ignores broken links and stops cycles
     #[test]
     fn skill_census_follows_symlinks_ignores_broken_and_stops_cycles() {
         let root = Scratch::new("locust-setup-linked-");
@@ -1215,6 +1305,11 @@ mod tests {
         });
         assert_eq!(setup.skills.as_ref().unwrap().project, 1);
         assert_eq!(setup.skills.as_ref().unwrap().personal.count, 1);
+        let sections = setup_sections(&setup, "Ada", "Codex");
+        let words = &sections[1].rows.iter().find(|r| r.label == "Your skills").unwrap().value;
+        assert_eq!(words, "1 skill in your skill folders, read by Codex itself");
+        assert!(!words.contains("found by Codex"));
+        assert!(skills::skill_folders_in(&personal).is_empty(), "copy path must still refuse linked directories");
 
         let restricted = gather_teammate_setup(&SetupSources {
             teammate_id: "tm_ada",
@@ -1238,4 +1333,83 @@ mod tests {
         });
         assert_eq!(restricted.skills.as_ref().unwrap().project, 0);
     }
+
+    fn empty_setup_sources<'a>(folder: &'a Path, unavailable: &'a Path) -> SetupSources<'a> {
+        SetupSources {
+            teammate_id: "tm_ada", runtime: Some("claude"), mode: Some("auto"),
+            instructions: None, teammate_folder: None, worktree: true,
+            connectors: Vec::new(), project_path: folder, group: None, about_you: None,
+            memory_mode: "off", claude_own_skills: false, memory_count: 9,
+            own_skills: Vec::new(), lessons: 0, library_folder: unavailable,
+            home_directory: unavailable, last_turn_events: &[],
+        }
+    }
+
+    // a-teammates-setup-is-read-fresh.test.ts:94–114
+    // case: says what is missing as missing: no LOCUST.md, no CLAUDE.md, memory off, nothing lent, no last turn
+    #[test]
+    fn missing_setup_sources_stay_missing_and_auto_still_finds_personal_skills() {
+        let folder = Scratch::new("locust-setup-no-files-");
+        let unavailable = folder.0.join("not-present");
+        let sources = empty_setup_sources(&folder.0, &unavailable);
+        let setup = gather_teammate_setup(&sources);
+        assert_eq!(setup.locust_md, None);
+        assert_eq!(setup.runtime_file, Some(RuntimeFileSetup { name: "CLAUDE.md".into(), lines: None }));
+        assert_eq!(setup.folder.kind, FolderKind::Worktree);
+        assert_eq!(setup.memory, MemorySetup { on: false, count: 0 }, "memory off never discloses the supplied count");
+        assert_eq!(setup.skills.unwrap().personal, PersonalSkillsSetup { count: 0, lent: true, found_itself: false });
+        assert_eq!(setup.last_turn, None);
+        assert_eq!(setup.instructions, 0);
+    }
+
+    // a-teammates-setup-is-read-fresh.test.ts:118–137
+    // case: names its own file where Locust knows it, and an agent Locust hands no skill to offers no skills or connectors
+    #[test]
+    fn setup_shows_only_the_runtime_owned_file_and_supported_skill_receipts() {
+        let folder = Scratch::new("locust-setup-other-");
+        let unavailable = folder.0.join("not-present");
+        std::fs::write(folder.0.join("AGENTS.md"), "x\n").unwrap();
+        let mut sources = empty_setup_sources(&folder.0, &unavailable);
+        sources.runtime = Some("gemini");
+        sources.mode = Some("accept-edits");
+        sources.memory_mode = "project";
+        sources.memory_count = 0;
+        sources.own_skills = vec!["never-read".into()];
+        sources.connectors = vec!["Gmail".into()];
+        let gemini = gather_teammate_setup(&sources);
+        assert_eq!(gemini.runtime_file, Some(RuntimeFileSetup { name: "GEMINI.md".into(), lines: None }));
+        assert_eq!(gemini.skills, None);
+        assert_eq!(gemini.connectors, None);
+        sources.runtime = Some("cursor");
+        sources.mode = Some("ask");
+        sources.memory_mode = "off";
+        sources.own_skills.clear();
+        let cursor = gather_teammate_setup(&sources);
+        assert_eq!(cursor.runtime_file, None, "do not label AGENTS.md as Cursor's own file");
+        let skills = cursor.skills.unwrap();
+        assert!(skills.own.is_empty());
+        assert_eq!(skills.project, 0);
+        assert_eq!(skills.personal, PersonalSkillsSetup { count: 0, lent: true, found_itself: true });
+        assert_eq!(cursor.connectors, None);
+    }
+
+    // a-teammates-setup-is-read-fresh.test.ts:219–225
+    // case: leave out what a runtime does not have, and a last turn that said nothing
+    #[test]
+    fn setup_words_omit_unsupported_sections_and_keep_group_in_brief_order() {
+        let folder = Scratch::new("locust-setup-render-");
+        let unavailable = folder.0.join("not-present");
+        let mut sources = empty_setup_sources(&folder.0, &unavailable);
+        sources.runtime = None;
+        sources.group = Some(("Release".into(), "Ship once a day.".into()));
+        sources.instructions = Some("Separate what you observed from what you assumed.");
+        sources.lessons = 2;
+        let setup = gather_teammate_setup(&sources);
+        let sections = setup_sections(&setup, "Ada", "OpenCode");
+        assert_eq!(sections.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Every turn", "Only when you tune it"]);
+        assert_eq!(sections[0].rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
+            ["Folder", "LOCUST.md", "Group", "Its instructions", "About you", "Team memory"]);
+        assert_eq!(sections[0].rows[2], SetupRow { label: "Group".into(), value: "Release’s instructions, 16 characters".into() });
+    }
+
 }

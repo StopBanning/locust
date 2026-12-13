@@ -272,3 +272,48 @@ fn asking_another_model_after_keeping_preserves_the_kept_slot() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0.prompt, "Explain the cause.");
 }
+
+#[test]
+fn three_judge_choices_preserve_distinct_picks_and_prefer_available_free_models() {
+    // apps/desktop/src/renderer/src/three-judges-vote.test.tsx:55
+    // case: offers each judge a model the others are not, and holds a pick while it is offered
+    let choice = |k: &str, is_free| ModelChoice {
+        key: k.into(), runtime: "codex".into(), model: k.into(), account: None, label: k.into(), is_free,
+    };
+    let choices = ["x", "y", "z", "w"].map(|k| choice(k, false));
+    let x = Some("x".into());
+    assert_eq!(three_judges(&choices, &[x.clone(), None, None], 3), ["x","y","z"]);
+    assert_eq!(three_judges(&choices, &[x.clone(), Some("w".into()), None], 3), ["x","w","y"]);
+    assert_eq!(three_judges(&choices, &[x.clone(), x.clone(), None], 3), ["x","y","z"]);
+    assert_eq!(three_judges(&choices[..2], &[x, None, None], 3), ["x","y"]);
+    let mut priced = [choice("codex:sol", false), choice("codex:astra", false), choice("opencode:a-free", true), choice("opencode:b-free", true)];
+    assert_eq!(three_judges(&priced, &[None,None,None], 3), ["codex:sol", "opencode:a-free", "opencode:b-free"]);
+    priced[2].is_free = false;
+    priced[3].is_free = false;
+    assert_eq!(three_judges(&priced, &[None,None,None], 3), ["codex:sol", "codex:astra", "opencode:a-free"]);
+    assert_eq!(joined_names(&["Codex".into(), "Ling 3.1".into(), "Muse Spark".into()]), "Codex, Ling 3.1 and Muse Spark");
+}
+
+#[test]
+fn the_live_compare_only_offers_to_draft_empty_points_with_a_judge() {
+    // apps/desktop/src/renderer/src/three-judges-vote.test.tsx:112
+    // case: offers to draft the points on the judge picked, while the box is empty (0.766)
+    let (_dir, _store, mut rt) = window(false);
+    let id = rt.state.compare.active_id.clone().unwrap();
+    let choices = judge_choices(&rt.state);
+    let selected = &choices[1];
+    let model = selected.label.clone();
+    let key = selected.key.clone();
+    rt.update(|s, _| {
+        s.compare.judge_picks_for = Some(id.clone());
+        s.compare.judge_picks = [Some(key), None, None];
+    });
+    settle(&mut rt);
+    assert!(rt.find("compare-draft-points").is_some());
+    assert!(words(&rt).contains(&format!("from your question with {model}, then edit them.")));
+    rt.update(|s, _| {
+        s.compare.criteria.insert(id.clone(), rune::TextEdit::new("A person's point"));
+    });
+    settle(&mut rt);
+    assert!(rt.find("compare-draft-points").is_none());
+}

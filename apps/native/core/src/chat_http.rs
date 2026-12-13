@@ -37,6 +37,24 @@ pub trait WsClient: Send + Sync {
     fn connect(&self, url: &str, callbacks: Arc<dyn WsCallbacks>) -> Result<Arc<dyn WsConnection>, String>;
 }
 
+/// Socket Mode and Gateway hand their WebSocket URLs to this process. Test transports may
+/// connect only on this computer; a normal connection must use TLS at the provider domain.
+pub(crate) fn chat_socket_destination(address: &str, local: bool, domain: &str) -> bool {
+    let Ok(address) = url::Url::parse(address) else { return false };
+    if !address.username().is_empty() || address.password().is_some() {
+        return false;
+    }
+    let Some(host) = address.host_str() else { return false };
+    if local {
+        matches!(address.scheme(), "ws" | "wss")
+            && matches!(host, "127.0.0.1" | "localhost")
+            && address.port().is_some()
+    } else {
+        address.scheme() == "wss"
+            && host.strip_suffix(domain).is_some_and(|label| label.ends_with('.') && label.len() > 1)
+    }
+}
+
 /// The most a [`PlainHttp`] answer is read to: past it the body is cut, and the caller's own checks refuse it.
 const PLAIN_HTTP_MOST_BYTES: u64 = 64 * 1024 * 1024;
 

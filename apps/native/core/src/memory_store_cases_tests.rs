@@ -280,3 +280,17 @@ fn is_bounded() {
     assert_eq!(rows(&store).len(), 400);
     assert!(add_memory_in(&store, "one more", None, "workspace", &ws, "shop", wren(), "kept", None).unwrap_err().contains("at most"));
 }
+
+// Electron apps/desktop/src/main/memory-store.ts:27 (af9822642): MAX_FILE_BYTES is 2 MiB. Setup's read-only look at
+// memories refuses a file past it, as a turn's read does, rather than parsing whatever size it finds.
+#[test]
+fn setup_refuses_a_memory_file_past_two_mebibytes() {
+    let (_t, store, _shop, _ledger) = fixture();
+    let file = |pad: usize| json!({"schemaVersion": 1, "memories": [], "pad": "x".repeat(pad)}).to_string();
+    let within = file(2 * 1024 * 1024 - 100);
+    assert!(within.len() <= 2 * 1024 * 1024);
+    std::fs::write(store.root().join("memories.json"), &within).unwrap();
+    assert!(memories_read_only(&store).is_ok(), "a file within the limit is read");
+    std::fs::write(store.root().join("memories.json"), file(2 * 1024 * 1024)).unwrap();
+    assert_eq!(memories_read_only(&store).unwrap_err(), MEMORY_UNREADABLE);
+}

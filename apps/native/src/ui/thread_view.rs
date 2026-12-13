@@ -284,7 +284,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let placeholder = if own_command::bang(&s.draft.text).is_some() {
             "Type a command".to_owned()
         } else {
-            composer_placeholder(s)
+            placeholder_for_target(s, Some(&target))
         };
         let field = text_input(&s.draft, type_::COMPOSER_INPUT)
             .key("composer")
@@ -950,25 +950,30 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             let next_model = next_id;
             composer_stack = composer_stack.child(
                 row()
-                    .key("model-dropped-offer")
-                    .w_full()
-                    .gap(8.0)
+                    // Composer.tsx:1825–1830, shell.css:8640–8651,8662–8681.
+                    .key("model-dropped-offer").role("status").live_region(rune::LiveRegion::Polite)
+                    .w_full().flex_wrap()
+                    .gap(l.t.px("space-4"))
+                    .px(l.t.px("space-5")).py(l.t.px("space-4"))
+                    .radius(l.t.px("radius-button")).border(1.0, l.c("border-card"))
                     .center_y()
+                    .child(crate::look::controls::glyph(&l, &crate::look::icons::ROUTE, 13.0, Some(l.c("text-muted"))))
                     .child(
                         text(banner_text)
-                            .font(type_::LABEL)
-                            .color(p.amber)
-                            .grow(1.0)
+                            .font(type_::BODY)
+                            .color(l.c("text-muted"))
+                            .grow(1.0).flex_basis(type_::BODY.size * 16.0).min_w(0.0)
                             .wrap(),
                     )
                     .child(
                         text(button_label)
                             .font(type_::LABEL)
                             .color(p.text)
-                            .padding(6.0)
+                            .px(l.t.px("space-3")).h(28.0).shrink_weight(0.0)
                             .radius(crate::look::shape::THREAD_VIEW_REPLACEMENT_MODEL_BUTTON)
                             .fill(p.raised)
                             .border(1.0, p.hairline)
+                            .role("button").focusable(true)
                             .key("model-dropped-switch")
                             .on_press(move |s: &mut State| {
                                 s.dropped_problem = None;

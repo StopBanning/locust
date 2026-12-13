@@ -681,6 +681,9 @@ fn launch_compare(
     let folder = active_folder(s);
     let (changes_in, base) = resolve_changes_in(folder.as_deref(), changes, None);
 
+    if let Some(reason) = locust_core::compare::compare_launch_refusal(teammate_id.as_deref(), &routes) {
+        return Err(reason);
+    }
     let cmp_store = locust_core::compare::CompareStore::from_store(&store)
         .map_err(|_| "Could not open comparisons store.".to_owned())?;
     let created = cmp_store.create(CreateCompareInput {
@@ -1692,10 +1695,12 @@ impl CompareRerunsHost for NativeRerunsHost {
                 continue;
             }
             let diff = if compare.changes && compare.changes_in != Some(ChangesIn::Folder) {
-                self.folder
-                    .as_deref()
-                    .and_then(|f| copy_diff(f, &compare.compare_id, col.slot, &copy_root, compare.base.as_deref()).ok())
-                    .filter(|d| !d.is_empty())
+                let result = self.folder.as_deref()
+                    .and_then(|f| copy_diff(f, &compare.compare_id, col.slot, &copy_root, compare.base.as_deref()).ok());
+                let Some(diff) = result else {
+                    return Some(format!("Answer {}'s original changes could not be read. Its copy or starting files may no longer be here. Nothing was sent to a judge.", col.slot.upper()));
+                };
+                Some(diff)
             } else {
                 None
             };
@@ -1958,28 +1963,20 @@ pub(super) fn poll(s: &mut State) -> bool {
             s.compare.tune_combine_error = Some(locust_core::tune::TUNE_COMBINE_FALLBACK.to_owned());
         } else {
             let text = snapshot_final_text(&snap);
-            if let Some((inst, note)) = locust_core::tune::parse_tune_combine(&text, &baseline) {
-                s.compare.tune_combine_instructions = Some(inst);
-                s.compare.tune_combine_note = (!note.is_empty()).then_some(note);
-                s.compare.tune_combine_error = None;
-                // KeptInstructions.tsx:132-135: the combined words are offered afresh, even after Use or Not now.
-                if let Some(cid) = s.compare.tune_combine_compare_id.as_deref()
-                    && s.compare.kept_offer.for_key.starts_with(&format!("{cid}:"))
-                {
-                    s.compare.kept_offer.applied = false;
-                    s.compare.kept_offer.dismissed = false;
+            match locust_core::tune::parse_tune_combine_receipt(&text, &baseline) {
+                Ok((inst, note)) => {
+                    s.compare.tune_combine_instructions = Some(inst);
+                    s.compare.tune_combine_note = Some(note);
+                    s.compare.tune_combine_error = None;
+                    // KeptInstructions.tsx:132-135: the combined words are offered afresh, even after Use or Not now.
+                    if let Some(cid) = s.compare.tune_combine_compare_id.as_deref()
+                        && s.compare.kept_offer.for_key.starts_with(&format!("{cid}:"))
+                    {
+                        s.compare.kept_offer.applied = false;
+                        s.compare.kept_offer.dismissed = false;
+                    }
                 }
-            } else {
-                let same_as_kept = serde_json::from_str::<serde_json::Value>(text.trim())
-                    .ok()
-                    .and_then(|v| v.get("instructions").and_then(|s| s.as_str()).map(str::to_owned))
-                    .is_some_and(|s| s.trim() == baseline.trim());
-                let msg = if same_as_kept {
-                    locust_core::tune::TUNE_COMBINE_SAME
-                } else {
-                    locust_core::tune::TUNE_COMBINE_FALLBACK
-                };
-                s.compare.tune_combine_error = Some(msg.to_owned());
+                Err(msg) => s.compare.tune_combine_error = Some(msg.to_owned()),
             }
         }
         changed = true;
@@ -3248,29 +3245,29 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         ask_box = ask_box.child(text(format!("{explain}{point_note}")).font(type_::LABEL).color(l.c("text-muted")).wrap());
         if criteria.text.trim().is_empty() {
             let drafter = judges.first().and_then(|key| choices.iter().find(|choice| &choice.key == key));
-            let name = drafter.map_or("", |model| {
-                if model.model == "account-default" { runtime_display_name(&model.runtime) } else { model.label.as_str() }
-            });
-            let mut draft = row().key("compare-draft-line").w_full().wrap().center_y().gap(l.t.px("space-1"));
-            if s.compare.drafting && s.compare.draft_compare_id.as_deref() == Some(owner.as_str()) {
-                draft = draft.role("status")
-                    .child(crate::working_spark::working_spark(&l, "compare-draft-spark"))
-                    .child(text(format!("{name} is drafting the points from your question…")).font(type_::LABEL).color(l.c("text-muted")));
-            } else {
-                let mut link = compare_note_link(&l, "compare-draft-points", "Draft the points", drafter.is_some() && !s.compare.drafting);
-                if drafter.is_some() && !s.compare.drafting {
-                    link = link.on_press(move |s: &mut State| {
-                        if s.compare.active_id.as_deref() == Some(owner.as_str()) && !s.compare.drafting
-                            && s.compare.criteria.get(&owner).is_none_or(|edit| edit.text.trim().is_empty())
-                        {
-                            draft_points(s);
-                        }
-                    });
+            if let Some(drafter) = drafter {
+                let name = if drafter.model == "account-default" { runtime_display_name(&drafter.runtime) } else { drafter.label.as_str() };
+                let mut draft = row().key("compare-draft-line").w_full().wrap().center_y().gap(l.t.px("space-1"));
+                if s.compare.drafting && s.compare.draft_compare_id.as_deref() == Some(owner.as_str()) {
+                    draft = draft.role("status")
+                        .child(crate::working_spark::working_spark(&l, "compare-draft-spark"))
+                        .child(text(format!("{name} is drafting the points from your question…")).font(type_::LABEL).color(l.c("text-muted")));
+                } else {
+                    let mut link = compare_note_link(&l, "compare-draft-points", "Draft the points", !s.compare.drafting);
+                    if !s.compare.drafting {
+                        link = link.on_press(move |s: &mut State| {
+                            if s.compare.active_id.as_deref() == Some(owner.as_str()) && !s.compare.drafting
+                                && s.compare.criteria.get(&owner).is_none_or(|edit| edit.text.trim().is_empty())
+                            {
+                                draft_points(s);
+                            }
+                        });
+                    }
+                    draft = draft.child(link).child(text(format!("from your question with {name}, then edit them."))
+                        .font(type_::LABEL).color(l.c("text-muted")).wrap());
                 }
-                draft = draft.child(link).child(text(format!("from your question with {name}, then edit them."))
-                    .font(type_::LABEL).color(l.c("text-muted")).wrap());
+                ask_box = ask_box.child(draft);
             }
-            ask_box = ask_box.child(draft);
         }
         if blind_setups {
             ask_box = ask_box.child(text("One run of each setup can be luck. Once the judge has scored them, run the three again, and keep the setup whose scores hold up.")
@@ -3301,7 +3298,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                         text_input(&s.compare.followup, type_::BODY)
                             .key("compare-followup-input")
                             .single_line()
-                            .placeholder("Ask a follow-up to all columns…", p.muted)
+                            // App.tsx:11138–11140 counts only columns that have a recorded start.
+                            .placeholder(composer::asking_placeholder(cmp.slots.iter().filter(|slot| !slot.mission_ids.is_empty()).count()), p.muted)
                             .grow(1.0)
                             .on_edit(|s: &mut State| &mut s.compare.followup),
                     )
@@ -3837,14 +3835,7 @@ pub(super) fn tune_lesson_cost(model: &str, free: bool) -> String {
 /// 3f8b2e0b2, which also wants each edit to change Current's words.
 fn tune_combine_names(cmp: &Compare) -> Option<(String, String)> {
     let setups = locust_core::tune::combine_setups(cmp)?;
-    if setups.kept.trim() == setups.current.trim() || setups.other.trim() == setups.current.trim() {
-        return None;
-    }
-    let kept = cmp.kept.as_ref()?.slot;
-    let named = |slot: &locust_core::compare::CompareSlot| locust_core::compare::setup_name(slot);
-    let kept_name = cmp.slots.iter().find(|c| c.slot == kept).map(named)?;
-    let other_name = cmp.slots.iter().find(|c| c.slot != kept && c.route.label.as_deref() != Some("Current")).map(named)?;
-    Some((kept_name, other_name))
+    Some((setups.kept_name, setups.other_name))
 }
 
 /// KeptInstructions.tsx:78-110 at 3f8b2e0b2. `own_instructions` are the teammate's own standing words as saved now;
@@ -4639,6 +4630,68 @@ mod tests {
         rt.pointer_down(x + w / 2.0, y + h / 2.0);
         rt.pointer_up(x + w / 2.0, y + h / 2.0);
         rt.frame(0.016);
+    }
+
+    // apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx:93
+    // case: offers the kept draft, never an unkept column, Current or another teammate’s words
+    #[test]
+    fn the_mounted_kept_offer_follows_only_the_saved_teammate_and_kept_draft() {
+        let (root, s) = job97_kept_fixture();
+        let has_offer = |rt: &rune::Runtime<State>| {
+            rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("tune-use-instructions"))
+        };
+        let cmp = s.compare.compares[0].clone();
+        let saved = kept_strip_now(&s, &cmp).unwrap();
+        assert_eq!(saved.offer.instructions.as_deref(), Some("Check tests first."));
+        let mut none = cmp.clone();
+        none.kept = None;
+        assert!(kept_strip_now(&s, &none).is_none());
+        let mut current = cmp.clone();
+        current.kept.as_mut().unwrap().slot = CompareSlotId::A;
+        assert!(kept_strip_now(&s, &current).unwrap().offer.instructions.is_none());
+        let mut emptied = cmp.clone();
+        emptied.slots[1].route.instructions = Some(String::new());
+        assert_eq!(kept_strip_now(&s, &emptied).unwrap().offer.instructions.as_deref(), Some(""));
+        let mut other = cmp;
+        other.teammate_id = Some("tm_other".into());
+        assert!(kept_strip_now(&s, &other).is_none());
+        let mut rt = kept_window(s, true, rune::FontSmoothing::Off, 960.0);
+        assert!(has_offer(&rt));
+        assert_eq!(kept_node(&rt, "tune-use-instructions").label.as_deref(), Some("Use these instructions for Wren"));
+        rt.update(|s, _| s.compare.compares[0] = other);
+        rt.frame(0.016);
+        assert!(!has_offer(&rt));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // Electron combining-a-tunes-two-edits.test.tsx:77–84 and main/index.ts's Tune Combine receipt handler.
+    #[test]
+    fn the_live_compare_poll_offers_valid_combined_text_without_saving_it() {
+        use serde_json::json;
+        let (root, mut s) = job97_kept_fixture();
+        let store = s.data.clone().unwrap();
+        let ledger = store.ledger_dir().unwrap();
+        std::fs::create_dir_all(&ledger).unwrap();
+        let mission_id = "m_tune_combine_parity";
+        let words = "Check tests first and cite edge cases.";
+        let note = "Both edits kept.";
+        let answer = format!("<think>ignore this</think>\n```json\n{}\n```", json!({"instructions":words,"note":note}));
+        let rows = [
+            json!({"schemaVersion":27,"recordType":"mission.created","metadata":{"missionId":mission_id,"runtime":"claude","model":"sonnet","prompt":"Combine","createdAt":"2026-10-21T12:00:00Z"}}),
+            json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":1,"occurredAt":"2026-10-21T12:00:01Z","type":"message.delta","payload":{"itemId":"both","text":answer,"operation":"replace","final":true}}}),
+            json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":2,"occurredAt":"2026-10-21T12:00:02Z","type":"run.completed","payload":{}}}),
+        ];
+        std::fs::write(ledger.join(format!("{mission_id}.jsonl")), rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+        s.compare.loaded = true;
+        s.compare.active_id = None;
+        s.compare.tune_combine_compare_id = Some(s.compare.compares[0].compare_id.clone());
+        s.compare.tune_combine_mission_id = Some(mission_id.into());
+        assert!(poll(&mut s));
+        assert_eq!(s.compare.tune_combine_error, None);
+        assert_eq!(s.compare.tune_combine_instructions.as_deref(), Some(words), "the real Compare poll offers the parsed receipt");
+        assert_eq!(s.compare.tune_combine_note.as_deref(), Some(note));
+        assert_eq!(crate::tune_teammate::read_teammate_saved(&store, "tm_1").unwrap().1, "Be concise.");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     // case: shell.css:25062–25064,25069–25070. Buttons remain a pair and their

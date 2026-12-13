@@ -56,7 +56,7 @@ fn window() -> (Dirs, Store, Runtime<State>) {
         },
         crate::compare_view::ComparePick {
             runtime: "codex".into(),
-            model: "synthetic-model".into(),
+            model: "synthetic-model-beta".into(),
             account: None,
             effort: None,
             label: Some("model-beta".into()),
@@ -74,6 +74,7 @@ fn fake(script: &str, scenario: &str) -> Option<(PathBuf, Vec<String>)> {
         vec![
             format!("{}/scripts/fixtures/{script}", env!("CARGO_MANIFEST_DIR")),
             scenario.into(),
+            "--compare-models".into(),
         ],
     ))
 }
@@ -1500,4 +1501,27 @@ fn a_model_of_your_own_that_only_chats_is_never_offered_as_a_judge() {
     let offered: Vec<String> = crate::compare_view::judge_choices(&rt.state).into_iter().map(|c| c.model).collect();
     assert!(offered.contains(&route(&worker)), "a model of your own that uses tools can judge: {offered:?}");
     assert!(!offered.contains(&route(&talker)), "a chat-only model of your own is left out: {offered:?}");
+}
+
+#[path = "blind_compare_126_cases.rs"]
+mod blind_compare_126_cases;
+
+// Electron shared/compare.ts compareRefusalOf (af9822642), held at core/src/compare.rs:624: two columns on the same
+// model with nothing of their own to tell them apart are no comparison. The window asks the same refusal before it
+// stores or starts anything (compare_view.rs launch_compare).
+#[test]
+fn the_window_refuses_two_identical_columns_and_stores_nothing() {
+    let (_dirs, store, mut rt) = window();
+    rt.update(|s, _| {
+        s.compare.picks[1].model = s.compare.picks[0].model.clone();
+        s.compare.picks[1].label = s.compare.picks[0].label.clone();
+        s.draft.replace_text("Which is faster?");
+        crate::compare_view::start_comparison(s);
+    });
+    assert_eq!(
+        rt.state.compare.problem.as_deref(),
+        Some("Pick different models, or give each column its own teammate instructions. Nothing was started.")
+    );
+    let stored = locust_core::compare::CompareStore::from_store(&store).unwrap().list().unwrap();
+    assert!(stored.is_empty(), "nothing was stored: {}", stored.len());
 }

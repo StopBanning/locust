@@ -630,8 +630,20 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 } else {
                     // `.lc-bubble` is set in `--lc-text-said`, which grows with the reply size, on the body's leading.
                     let said = locust_core::workspace_settings::ask_sizes(&s.settings_panel.settings.reply_size).said;
-                    let mut bubble = pull_request_chip::linked_words(&own_words, type_::said(said), p)
-                    .py(12.0)
+                    let words = pull_request_chip::linked_words(&own_words, type_::said(said), p);
+                    // Thread.tsx:1505–1529: the pencil belongs to this bubble, even though
+                    // shell.css:972–995 draws it outside the left edge and out of flow.
+                    let mut bubble = if let Some(edit) = edit {
+                        let space = crate::look::controls::Look::new(p.dark).t.px("space-3");
+                        row().shrink().hover_group_focus()
+                            .child(words)
+                            .child(row().key("earlier-message-pencil-pocket")
+                                .pin(Some(-crate::edit_message::PENCIL_BOX - space), Some(0.0), None, Some(0.0))
+                                .w(crate::edit_message::PENCIL_BOX + space).center_y().child(edit))
+                    } else {
+                        words
+                    };
+                    bubble = bubble.key(format!("{key}-person-bubble")).py(12.0)
                     .px(16.0)
                     .radius(crate::look::shape::MESSAGES_MESSAGE_COLUMN_CORNER)
                     .fill(p.your_bubble);
@@ -643,7 +655,6 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                             .w_full()
                             .justify_end()
                             .on_layout_tx(layout_track)
-                            .children(edit)
                             .child(row().w_frac(BUBBLE_MAX).justify_end().child(bubble)),
                     )
                 };

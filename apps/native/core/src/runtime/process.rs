@@ -696,6 +696,32 @@ pub fn end_terminal_tree(pid: u32) {
     }
 }
 
+/// The open PTY still owns the child handle. Snapshot its descendants before
+/// ending the group, and use that handle if SIGKILL finds no process group.
+#[cfg(unix)]
+pub(crate) fn end_unix_terminal_with_fallback(pid: u32, fallback: impl FnOnce()) {
+    let snapshot = Command::new("/bin/ps").args(["-axo", "pid=,ppid="]).output().ok();
+    let snapshot = snapshot.filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned()).unwrap_or_default();
+    signal_terminal_tree(pid, &snapshot, |target| {
+        // Only descendant PIDs and the owned root group can reach this function.
+        unsafe { libc::kill(target, libc::SIGKILL) == 0 }
+    }, fallback);
+}
+
+#[cfg(unix)]
+pub(crate) fn signal_terminal_tree(
+    pid: u32, snapshot: &str, mut kill: impl FnMut(i32) -> bool, fallback: impl FnOnce(),
+) {
+    if pid <= 1 || pid > i32::MAX as u32 { return; }
+    for child in descendants_of(snapshot, pid) {
+        if let Ok(child) = i32::try_from(child) { kill(child); }
+    }
+    if !kill(-(pid as i32)) {
+        fallback();
+    }
+}
+
 /// [`end_terminal_tree`] that says whether the tree was released (runtime-adapters `releaseProcessTree`): false when
 /// its parentage could not be read, so nothing was signaled and the caller ends the root itself.
 pub fn release_terminal_tree(pid: u32) -> bool {

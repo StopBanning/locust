@@ -1126,6 +1126,8 @@ mod tests {
         assert_eq!(err, format!("Locust keeps at most {MAX_ROOMS} rooms."));
     }
 
+    // case: records a post with the missions it started, newest last, and keeps the last two hundred
+    // Electron apps/desktop/src/main/room-store.test.ts:45–72.
     #[test]
     fn store_records_post_newest_last_and_keeps_last_200() {
         let t = TempStore::new("c3");
@@ -1193,6 +1195,8 @@ mod tests {
         assert!(list(&t.store).unwrap().is_empty());
     }
 
+    // case: treats a file that does not parse as unreadable, refuses to write over it, and skips a bad room but keeps the good ones
+    // Electron apps/desktop/src/main/room-store.test.ts:102–121.
     #[test]
     fn store_treats_corrupt_file_as_unreadable_refuses_overwrite_and_skips_bad_room() {
         let t = TempStore::new("c7");
@@ -1226,6 +1230,8 @@ mod tests {
         assert_eq!(rooms[0].room_id, "good_1");
     }
 
+    // case: moves as a teammate’s block says: claim creates or takes, done finishes, handoff gives, new adds
+    // Electron apps/desktop/src/main/room-store.test.ts:127–158.
     #[test]
     fn store_apply_task_ops_moves_claim_done_handoff_new() {
         let t = TempStore::new("c8");
@@ -1302,6 +1308,8 @@ mod tests {
         assert_eq!(r3.changed, vec!["Booty took on \"Write notes\"."]);
     }
 
+    // case: refuses what it cannot honour, by name, without dropping the rest
+    // Electron apps/desktop/src/main/room-store.test.ts:160–186.
     #[test]
     fn store_apply_task_ops_refuses_invalid_ops_by_name_without_dropping_rest() {
         let t = TempStore::new("c9");
@@ -1502,6 +1510,8 @@ mod tests {
 
     // ---- main/a-room-task-is-never-bounced-back.test.ts (6 store cases; brief rule in room_task) ----
 
+    // case: keeps the room and its other tasks through the next write
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:36–49.
     #[test]
     fn bounce_keeps_room_and_other_tasks_when_one_task_has_unknown_state() {
         let t = TempStore::new("b1");
@@ -1539,6 +1549,8 @@ mod tests {
         assert_eq!(texts, vec!["Sign the installer"]);
     }
 
+    // case: cannot be handed straight back to the teammate who handed it over
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:52–60.
     #[test]
     fn bounce_cannot_hand_task_straight_back_to_sender() {
         let t = TempStore::new("b2");
@@ -1595,6 +1607,8 @@ mod tests {
         assert_eq!(task.handed_by.as_deref(), Some("tm_wren"));
     }
 
+    // case: can still go on to a third member, and the bounce rule follows the latest hand
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:62–71.
     #[test]
     fn bounce_can_go_to_third_member_and_rule_follows_latest_hand() {
         let t = TempStore::new("b3");
@@ -1680,6 +1694,8 @@ mod tests {
         );
     }
 
+    // case: is free again once someone claims it or a person reassigns it
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:73–87.
     #[test]
     fn bounce_clears_after_claim_or_person_reassign() {
         let t = TempStore::new("b4");
@@ -1777,6 +1793,8 @@ mod tests {
         );
     }
 
+    // case: is not handed to yourself: that is a claim
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:89–95.
     #[test]
     fn bounce_is_not_handed_to_yourself() {
         let t = TempStore::new("b5");
@@ -1806,6 +1824,8 @@ mod tests {
         assert!(get(&t.store, &room.room_id).unwrap().unwrap().tasks.is_empty());
     }
 
+    // case: is remembered across a restart: who handed it is on disk
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:97–104.
     #[test]
     fn bounce_handed_by_persists_across_reread_from_disk() {
         let t = TempStore::new("b6");

@@ -6,6 +6,7 @@ use chrono::{Local, Utc};
 use locust_core::engine_api;
 use locust_core::profile_backup::{self, BackupCounts, BackupReading};
 use locust_core::retention::{self, PruneResult, StorageReport};
+use locust_core::store::Store;
 use std::path::PathBuf;
 
 const RETENTION_CHOICES: [i64; 3] = [30, 90, 365];
@@ -123,20 +124,27 @@ fn danger_button(label: &str, p: &Palette) -> El {
         .radius(crate::look::shape::BACKUP_SECTION_DANGER_BUTTON_CORNER)
 }
 
+fn request_retention(
+    store: Option<&Store>,
+    days: Option<f64>,
+    dry_run: Option<bool>,
+    only: Option<&[String]>,
+    now: chrono::DateTime<Utc>,
+    running: impl FnOnce() -> Vec<String>,
+) -> Result<PruneResult, String> {
+    let store = store.ok_or("Native data folder could not be determined.")?;
+    // Electron retention.ts:64–76: the host consults transport state; only explicit
+    // confirmation can move files. On Native, typed calls have no IPC coercion.
+    let dry_run = dry_run != Some(false);
+    let dir = store.ledger_dir().map_err(|_| {
+        if dry_run { "The local mission history could not be measured." } else { "The missions could not be pruned." }
+    })?;
+    retention::prune_missions(&dir, days, dry_run, only, &running(), now)
+}
+
 fn preview_retention(s: &mut State) {
-    let Some(store) = s.data.clone() else {
-        s.settings_panel.privacy.retention =
-            RetentionUiState::Error("Native data folder could not be determined.".into());
-        return;
-    };
-    let Ok(dir) = store.ledger_dir() else {
-        s.settings_panel.privacy.retention =
-            RetentionUiState::Error("The local mission history could not be measured.".into());
-        return;
-    };
     let days = s.settings_panel.privacy.retention_days;
-    let running = engine_api::api().running();
-    match retention::prune_missions(&dir, Some(days as f64), true, None, &running, Utc::now()) {
+    match request_retention(s.data.as_ref(), Some(days as f64), None, None, Utc::now(), || engine_api::api().running()) {
         Ok(result) => {
             let summary = retention::prune_preview_summary(&result);
             s.settings_panel.privacy.retention = RetentionUiState::Preview {
@@ -157,25 +165,7 @@ fn confirm_retention(s: &mut State) {
     };
     let days = *days;
     let ids = ids.clone();
-    let Some(store) = s.data.clone() else {
-        s.settings_panel.privacy.retention =
-            RetentionUiState::Error("Native data folder could not be determined.".into());
-        return;
-    };
-    let Ok(dir) = store.ledger_dir() else {
-        s.settings_panel.privacy.retention =
-            RetentionUiState::Error("The missions could not be pruned.".into());
-        return;
-    };
-    let running = engine_api::api().running();
-    match retention::prune_missions(
-        &dir,
-        Some(days as f64),
-        false,
-        Some(&ids),
-        &running,
-        Utc::now(),
-    ) {
+    match request_retention(s.data.as_ref(), Some(days as f64), Some(false), Some(&ids), Utc::now(), || engine_api::api().running()) {
         Ok(PruneResult { deleted, .. }) => {
             let gone = deleted.len();
             s.settings_panel.privacy.retention = RetentionUiState::Done(format!(
@@ -816,3 +806,7 @@ mod electron_backup_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "retention_host_case_tests.rs"]
+mod retention_host_case_tests;

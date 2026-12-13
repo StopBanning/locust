@@ -467,3 +467,7 @@ mod tests {
         assert!(template_by_id("software").is_some());
     }
 }
+
+#[cfg(test)]
+#[path = "role_starter_case_tests.rs"]
+mod role_starter_case_tests;

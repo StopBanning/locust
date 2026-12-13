@@ -7,7 +7,6 @@ use crate::tune::{
 };
 use chrono::{SecondsFormat, Utc};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -16,6 +15,9 @@ pub const MAX_SKILLS_PER_TEAMMATE: usize = 20;
 const SCHEMA_VERSION: u64 = 1;
 const STORE_DIR: &str = "teammate-skills";
 const INDEX_FILE: &str = "skills.json";
+const UNREADABLE: &str = "The teammate skills record on disk could not be read.";
+const INCOMPLETE: &str = "That skill could not be saved: it did not read whole. The teammate is unchanged.";
+const NOT_SAVED: &str = "That skill could not be saved. The teammate is unchanged.";
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -45,12 +47,22 @@ impl StoredTeammateSkill {
 
     fn from_json(v: &Value) -> Option<Self> {
         let obj = v.as_object()?;
+        let teammate_id = obj.get("teammateId")?.as_str()?;
+        let name = obj.get("name")?.as_str()?;
+        let description = obj.get("description")?.as_str()?;
+        let added_at = obj.get("addedAt").or_else(|| obj.get("createdAt"))?.as_str()?;
+        if !is_safe_segment(teammate_id) || !is_valid_skill_name(name) || description.is_empty()
+            || description.encode_utf16().count() > crate::tune::MAX_SKILL_DESCRIPTION
+            || added_at.encode_utf16().count() > 40 {
+            return None;
+        }
         Some(Self {
-            skill_id: obj.get("skillId")?.as_str()?.to_owned(),
-            teammate_id: obj.get("teammateId")?.as_str()?.to_owned(),
-            name: obj.get("name")?.as_str()?.to_owned(),
-            description: obj.get("description")?.as_str()?.to_owned(),
-            added_at: obj.get("addedAt")?.as_str()?.to_owned(),
+            skill_id: obj.get("skillId").and_then(Value::as_str).map(str::to_owned)
+                .unwrap_or_else(|| format!("legacy:{teammate_id}:{name}")),
+            teammate_id: teammate_id.to_owned(),
+            name: name.to_owned(),
+            description: description.to_owned(),
+            added_at: added_at.to_owned(),
             compare_id: obj
                 .get("compareId")
                 .and_then(Value::as_str)
@@ -64,7 +76,7 @@ fn new_skill_id() -> String {
 }
 
 fn is_safe_segment(s: &str) -> bool {
-    !s.is_empty()
+    !s.is_empty() && s.len() <= 80
         && !s.contains('/')
         && !s.contains('\\')
         && !s.contains("..")
@@ -96,7 +108,7 @@ fn ensure_native_seed(store: &Store) -> Result<PathBuf, String> {
     let electron_dir = store.electron().join(STORE_DIR);
     let electron_idx = electron_dir.join(INDEX_FILE);
     if electron_idx.exists() {
-        let skills = read_index_at(&electron_dir);
+        let skills = read_index_at(&electron_dir)?;
         for sk in &skills {
             if is_safe_segment(&sk.teammate_id) && is_valid_skill_name(&sk.name) {
                 let src = electron_dir
@@ -115,17 +127,18 @@ fn ensure_native_seed(store: &Store) -> Result<PathBuf, String> {
     Ok(native_dir)
 }
 
-fn read_index_at(base: &Path) -> Vec<StoredTeammateSkill> {
-    let Ok(raw) = fs::read_to_string(base.join(INDEX_FILE)) else {
-        return Vec::new();
+fn read_index_at(base: &Path) -> Result<Vec<StoredTeammateSkill>, String> {
+    let raw = match fs::read_to_string(base.join(INDEX_FILE)) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(UNREADABLE.into()),
     };
-    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
-        return Vec::new();
-    };
-    v.get("skills")
-        .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(StoredTeammateSkill::from_json).collect())
-        .unwrap_or_default()
+    let v: Value = serde_json::from_str(&raw).map_err(|_| UNREADABLE.to_owned())?;
+    if v.get("schemaVersion").and_then(Value::as_u64) != Some(SCHEMA_VERSION) {
+        return Err(UNREADABLE.into());
+    }
+    let arr = v.get("skills").and_then(Value::as_array).ok_or_else(|| UNREADABLE.to_owned())?;
+    Ok(arr.iter().filter_map(StoredTeammateSkill::from_json).collect())
 }
 
 fn save_index_at(base: &Path, skills: &[StoredTeammateSkill]) -> Result<(), String> {
@@ -156,7 +169,7 @@ fn read_skill_body_at(base: &Path, teammate_id: &str, name: &str) -> Option<Stri
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-fn write_skill_dir_atomic(base: &Path, teammate_id: &str, skill: &TuneSkill) -> Result<PathBuf, String> {
+fn write_skill_dir_atomic(base: &Path, teammate_id: &str, skill: &TuneSkill, index: &[StoredTeammateSkill]) -> Result<(), String> {
     if !is_safe_segment(teammate_id) || !is_valid_skill_name(&skill.name) {
         return Err("That teammate or skill name is not safe for a folder.".into());
     }
@@ -183,39 +196,15 @@ fn write_skill_dir_atomic(base: &Path, teammate_id: &str, skill: &TuneSkill) -> 
         let _ = fs::remove_dir_all(&tmp_dir);
         return Err(e.to_string());
     }
+    if let Err(error) = save_index_at(base, index) {
+        let _ = fs::remove_dir_all(&final_dir);
+        if had_old { let _ = fs::rename(&old_dir, &final_dir); }
+        return Err(error);
+    }
     if had_old {
         let _ = fs::remove_dir_all(&old_dir);
     }
-    Ok(final_dir)
-}
-
-fn cap_per_teammate(
-    skills: Vec<StoredTeammateSkill>,
-) -> (Vec<StoredTeammateSkill>, Vec<StoredTeammateSkill>) {
-    let mut deduped = Vec::new();
-    let mut seen = HashSet::new();
-    for sk in skills.into_iter().rev() {
-        let key = format!("{}:{}", sk.teammate_id, sk.name);
-        if seen.insert(key) {
-            deduped.push(sk);
-        }
-    }
-    deduped.reverse();
-
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    let mut kept_rev = Vec::new();
-    let mut evicted = Vec::new();
-    for sk in deduped.into_iter().rev() {
-        let c = counts.entry(sk.teammate_id.clone()).or_insert(0);
-        if *c < MAX_SKILLS_PER_TEAMMATE {
-            *c += 1;
-            kept_rev.push(sk);
-        } else {
-            evicted.push(sk);
-        }
-    }
-    kept_rev.reverse();
-    (kept_rev, evicted)
+    Ok(())
 }
 
 fn to_public(base: &Path, sk: StoredTeammateSkill) -> PublicTeammateSkill {
@@ -233,14 +222,18 @@ fn to_public(base: &Path, sk: StoredTeammateSkill) -> PublicTeammateSkill {
     }
 }
 
-pub fn list(store: &Store, teammate_id: Option<&str>) -> Vec<PublicTeammateSkill> {
+pub fn list_checked(store: &Store, teammate_id: Option<&str>) -> Result<Vec<PublicTeammateSkill>, String> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let base = active_base_dir(store);
-    read_index_at(&base)
+    Ok(read_index_at(&base)?
         .into_iter()
         .filter(|s| teammate_id.is_none_or(|id| s.teammate_id == id))
         .map(|s| to_public(&base, s))
-        .collect()
+        .collect())
+}
+
+pub fn list(store: &Store, teammate_id: Option<&str>) -> Vec<PublicTeammateSkill> {
+    list_checked(store, teammate_id).unwrap_or_default()
 }
 
 pub fn folder_of(store: &Store, teammate_id: &str) -> Option<PathBuf> {
@@ -273,51 +266,42 @@ pub fn add(
     skill: &TuneSkill,
     compare_id: Option<&str>,
 ) -> Result<PublicTeammateSkill, String> {
-    let clean = tune_skill_of(&json!({
-        "name": skill.name,
-        "description": skill.description,
-        "body": skill.body,
-    }))
-    .ok_or_else(|| crate::tune::TUNE_SKILL_INCOMPLETE.to_owned())?;
-    if !is_safe_segment(teammate_id) {
-        return Err("That teammate id cannot hold a skill.".into());
-    }
+    add_at(store, teammate_id, skill, compare_id, || Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true))
+}
 
+fn add_at(
+    store: &Store,
+    teammate_id: &str,
+    skill: &TuneSkill,
+    compare_id: Option<&str>,
+    now: impl FnOnce() -> String,
+) -> Result<PublicTeammateSkill, String> {
+    let clean = tune_skill_of(&skill.to_json()).filter(|_| is_safe_segment(teammate_id))
+        .ok_or_else(|| INCOMPLETE.to_owned())?;
     let _g = LOCK.lock().map_err(|e| e.to_string())?;
     let base = ensure_native_seed(store)?;
-    write_skill_dir_atomic(&base, teammate_id, &clean)?;
-
-    let mut skills = read_index_at(&base);
+    let mut skills = read_index_at(&base)?;
+    skills.retain(|row| row.teammate_id != teammate_id || row.name != clean.name);
+    if skills.iter().filter(|s| s.teammate_id == teammate_id).count() >= MAX_SKILLS_PER_TEAMMATE {
+        return Err(format!("A teammate keeps at most {MAX_SKILLS_PER_TEAMMATE} skills. Remove one in Edit teammate first."));
+    }
     let entry = StoredTeammateSkill {
         skill_id: new_skill_id(),
         teammate_id: teammate_id.to_owned(),
         name: clean.name.clone(),
         description: clean.description.clone(),
-        added_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        compare_id: compare_id.map(str::to_owned),
+        added_at: now(),
+        compare_id: compare_id.filter(|id| !id.is_empty() && id.encode_utf16().count() <= 80).map(str::to_owned),
     };
     skills.push(entry.clone());
-    let (kept, evicted) = cap_per_teammate(skills);
-    for ev in evicted {
-        if !kept
-            .iter()
-            .any(|k| k.teammate_id == ev.teammate_id && k.name == ev.name)
-        {
-            let _ = fs::remove_dir_all(base.join(&ev.teammate_id).join(&ev.name));
-        }
-    }
-    save_index_at(&base, &kept)?;
-    let stored = kept
-        .into_iter()
-        .find(|s| s.teammate_id == teammate_id && s.name == clean.name)
-        .unwrap_or(entry);
-    Ok(to_public(&base, stored))
+    write_skill_dir_atomic(&base, teammate_id, &clean, &skills).map_err(|_| NOT_SAVED.to_owned())?;
+    Ok(to_public(&base, entry))
 }
 
 pub fn remove(store: &Store, skill_id: &str) -> Result<bool, String> {
     let _g = LOCK.lock().map_err(|e| e.to_string())?;
     let base = ensure_native_seed(store)?;
-    let mut skills = read_index_at(&base);
+    let mut skills = read_index_at(&base)?;
     let Some(pos) = skills.iter().position(|s| s.skill_id == skill_id) else {
         return Ok(false);
     };
@@ -335,7 +319,7 @@ pub fn remove_for_teammate(store: &Store, teammate_id: &str) -> Result<usize, St
     }
     let _g = LOCK.lock().map_err(|e| e.to_string())?;
     let base = ensure_native_seed(store)?;
-    let mut skills = read_index_at(&base);
+    let mut skills = read_index_at(&base)?;
     let before = skills.len();
     skills.retain(|s| s.teammate_id != teammate_id);
     let removed = before - skills.len();
@@ -374,7 +358,7 @@ mod tests {
     fn saves_replaces_same_name_caps_at_20_and_removes() {
         let (_tmp, store) = test_store("cap");
         for i in 0..23 {
-            add(
+            let result = add(
                 &store,
                 "tm_1",
                 &TuneSkill {
@@ -383,14 +367,19 @@ mod tests {
                     body: format!("Step {i}"),
                 },
                 Some(&format!("cmp_{i}")),
-            )
-            .unwrap();
+            );
+            if i < MAX_SKILLS_PER_TEAMMATE {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err(), "A teammate keeps at most 20 skills. Remove one in Edit teammate first.");
+                assert!(kept_skill_text(&store, "tm_1", &format!("skill-{i}")).is_none());
+            }
         }
         add(
             &store,
             "tm_1",
             &TuneSkill {
-                name: "skill-22".into(),
+                name: "skill-19".into(),
                 description: "Updated desc".into(),
                 body: "Updated body".into(),
             },
@@ -401,20 +390,109 @@ mod tests {
         let listed = list(&store, Some("tm_1"));
         assert_eq!(listed.len(), MAX_SKILLS_PER_TEAMMATE);
         let newest = listed.last().unwrap();
-        assert_eq!(newest.name, "skill-22");
+        assert_eq!(newest.name, "skill-19");
         assert_eq!(newest.description, "Updated desc");
         assert_eq!(newest.body.as_deref(), Some("Updated body"));
-        assert!(!store.root().join(STORE_DIR).join("tm_1").join("skill-0").exists());
+        assert!(store.root().join(STORE_DIR).join("tm_1").join("skill-0").is_dir(), "refusing the twenty-first does not evict the first");
 
-        let md = kept_skill_text(&store, "tm_1", "skill-22").unwrap();
-        assert!(md.contains("description: Updated desc"));
+        let md = kept_skill_text(&store, "tm_1", "skill-19").unwrap();
+        assert!(md.contains(r#"description: "Updated desc""#));
         assert!(md.contains("Updated body"));
 
         remove(&store, &newest.skill_id).unwrap();
-        assert!(!store.root().join(STORE_DIR).join("tm_1").join("skill-22").exists());
+        assert!(!store.root().join(STORE_DIR).join("tm_1").join("skill-19").exists());
 
         remove_for_teammate(&store, "tm_1").unwrap();
         assert!(list(&store, Some("tm_1")).is_empty());
         assert!(!store.root().join(STORE_DIR).join("tm_1").exists());
+    }
+    fn check_cause() -> TuneSkill {
+        TuneSkill { name: "check-the-cause".into(), description: "Use when a cause is asked for.".into(), body: "Quote the line that shows the failure.".into() }
+    }
+
+    // a-tune-can-give-a-claude-teammate-a-skill.test.ts:155–178
+    // case: are kept as Claude Code’s own shape, one a name, with the tune each came from
+    #[test]
+    fn a_teammate_skill_keeps_its_claude_shape_provenance_and_owner_across_replacement() {
+        let (_tmp, store) = test_store("whole");
+        let skill = check_cause();
+        let clock = || "2026-10-21T12:00:00.000Z".into();
+        assert!(list_checked(&store, None).unwrap().is_empty());
+        let entry = add_at(&store, "tm_wren", &skill, Some("cmp_skill"), clock).unwrap();
+        assert_eq!((&*entry.teammate_id, &*entry.name, &*entry.description, entry.compare_id.as_deref(), &*entry.added_at),
+            ("tm_wren", &*skill.name, &*skill.description, Some("cmp_skill"), "2026-10-21T12:00:00.000Z"));
+        assert_eq!(kept_skill_text(&store, "tm_wren", &skill.name), Some(skill_markdown(&skill)));
+        let updated = TuneSkill { description: "When explaining the evidence.".into(), ..skill.clone() };
+        let replacement = add_at(&store, "tm_wren", &updated, None, clock).unwrap();
+        assert_eq!(list_checked(&store, Some("tm_wren")).unwrap(), [replacement.clone()]);
+        assert_eq!((&*replacement.name, &*replacement.description, replacement.compare_id), (&*updated.name, &*updated.description, None));
+        let folder = folder_of(&store, "tm_wren").unwrap();
+        let filenames = || fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>();
+        assert_eq!(filenames(), [std::ffi::OsString::from(&skill.name)]);
+        assert_eq!(kept_skill_text(&store, "tm_wren", &skill.name), Some(skill_markdown(&updated)));
+        add_at(&store, "tm_ada", &TuneSkill { name: "other-skill".into(), ..skill.clone() }, None, clock).unwrap();
+        assert_eq!(list(&store, None).into_iter().map(|s| s.teammate_id).collect::<Vec<_>>(), ["tm_wren", "tm_ada"]);
+        assert_eq!(list(&store, Some("tm_ada")).into_iter().map(|s| s.name).collect::<Vec<_>>(), ["other-skill"]);
+        assert!(remove(&store, &replacement.skill_id).unwrap());
+        assert!(list(&store, Some("tm_wren")).is_empty());
+        assert_eq!(kept_skill_text(&store, "tm_wren", &skill.name), None);
+        assert_eq!(remove_for_teammate(&store, "tm_ada").unwrap(), 1);
+        assert!(list(&store, None).is_empty());
+        let mut names: Vec<_> = fs::read_dir(store.root().join(STORE_DIR)).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["skills.json", "tm_wren"].map(std::ffi::OsString::from));
+        assert!(filenames().is_empty());
+    }
+
+    // a-tune-can-give-a-claude-teammate-a-skill.test.ts:180–191
+    // case: refuse what will not read whole, past twenty, and a record that cannot be read
+    #[test]
+    fn a_teammate_skill_refuses_an_invalid_name_or_owner_over_cap_or_corrupt_index() {
+        let (_tmp, store) = test_store("refuse");
+        let skill = check_cause();
+        let clock = || "2026-10-21T12:00:00.000Z".into();
+        let add = |owner: &str, skill: &TuneSkill| add_at(&store, owner, skill, None, clock);
+        let bad = TuneSkill { name: "Bad Name".into(), ..skill.clone() };
+        assert_eq!(add("tm_wren", &bad).unwrap_err(), INCOMPLETE);
+        assert_eq!(add("../escape", &skill).unwrap_err(), INCOMPLETE);
+        for i in 0..MAX_SKILLS_PER_TEAMMATE {
+            add("tm_wren", &TuneSkill { name: format!("skill-{i}"), ..skill.clone() }).unwrap();
+        }
+        let kept = list_checked(&store, Some("tm_wren")).unwrap();
+        assert_eq!(kept.len(), 20);
+        assert_eq!(add("tm_wren", &skill).unwrap_err(), "A teammate keeps at most 20 skills. Remove one in Edit teammate first.");
+        assert_eq!(list_checked(&store, Some("tm_wren")).unwrap(), kept, "full must refuse without displacing any skill");
+        assert!(kept_skill_text(&store, "tm_wren", &skill.name).is_none());
+        let replacement = TuneSkill { name: "skill-3".into(), body: "New words.".into(), ..skill.clone() };
+        assert_eq!(add("tm_wren", &replacement).unwrap().name, "skill-3");
+        let index = store.root().join(STORE_DIR).join(INDEX_FILE);
+        fs::write(&index, "{ not json").unwrap();
+        assert_eq!(list_checked(&store, Some("tm_wren")).unwrap_err(), UNREADABLE);
+        assert_eq!(add("tm_wren", &replacement).unwrap_err(), UNREADABLE);
+        assert_eq!(fs::read_to_string(index).unwrap(), "{ not json");
+        assert_eq!(kept_skill_text(&store, "tm_wren", "skill-3"), Some(skill_markdown(&replacement)));
+    }
+
+}
+
+#[cfg(test)]
+mod added_at_tests {
+    use super::*;
+
+    // Electron apps/desktop/src/main/teammate-skills.ts:47 (af9822642): a record's date is read only up to 40
+    // characters; a longer one makes the record unreadable, so it is skipped.
+    #[test]
+    fn a_record_whose_date_runs_past_forty_characters_is_skipped() {
+        let dir = std::env::temp_dir().join(format!("locust-skill-dates-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
+        let (native, electron) = (dir.join("native"), dir.join("electron"));
+        fs::create_dir_all(native.join(STORE_DIR)).unwrap();
+        fs::create_dir_all(&electron).unwrap();
+        let store = Store::new(native.clone(), electron).unwrap();
+        let row = |name: &str, at: String| json!({"teammateId": "tm_1", "name": name, "description": "Use it.", "addedAt": at});
+        let index = json!({"schemaVersion": SCHEMA_VERSION, "skills": [row("forty", "x".repeat(40)), row("forty-one", "x".repeat(41))]});
+        fs::write(native.join(STORE_DIR).join(INDEX_FILE), index.to_string()).unwrap();
+        let names: Vec<String> = list(&store, Some("tm_1")).into_iter().map(|s| s.name).collect();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(names, ["forty"]);
     }
 }

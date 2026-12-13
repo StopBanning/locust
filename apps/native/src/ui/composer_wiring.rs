@@ -188,11 +188,7 @@ pub(super) fn load_composer_store(s: &mut State) {
     if let Ok(store) = store::Store::local() {
         queue_io::begin(s, store.clone());
         s.org = org::load_org(&store);
-        let prefs = crate::workspace_settings::load_appearance(&store);
-        s.appearance = prefs.theme.to_appearance();
-        s.settings_panel.theme = prefs.theme;
-        s.settings_panel.look = prefs.look;
-        s.settings_panel.glass_ground = prefs.glass_ground;
+        load_startup_appearance(s, &store, std::env::consts::OS);
         s.settings_panel.keep_running = locust_core::keep_awake::read_keep_running(
             &store.root().join(locust_core::keep_awake::BACKGROUND_FILE),
         );
@@ -205,6 +201,15 @@ pub(super) fn load_composer_store(s: &mut State) {
         s.limits_job.request(store.clone(), |store| locust_core::limits::limited_runtimes(&store));
         s.data = Some(store);
     }
+}
+
+// The app and its first-frame tests enter through the same persisted preference path.
+fn load_startup_appearance(s: &mut State, store: &store::Store, platform: &str) {
+    let prefs = crate::workspace_settings::load_appearance_for_platform(store, platform);
+    s.appearance = prefs.theme.to_appearance();
+    s.settings_panel.theme = prefs.theme;
+    s.settings_panel.look = prefs.look;
+    s.settings_panel.glass_ground = prefs.glass_ground;
 }
 
 pub(super) fn persist_queue(s: &mut State) -> bool {
@@ -277,22 +282,46 @@ pub(super) fn discovered_ready(s: &State) -> Option<bool> {
 
 /// Whether the box's agent can take this message: discovery's word when it has one, else the window's.
 pub(super) fn selected_ready_now(s: &State) -> bool {
+    if s.settings_panel.agents.is_none() && s.settings_panel.agents_discovery_error {
+        return false;
+    }
     discovered_ready(s).unwrap_or(s.selected_ready)
 }
 
+#[cfg(test)]
 pub(super) fn composer_placeholder(s: &State) -> String {
+    placeholder_for_target(s, composer_target(s).as_ref())
+}
+
+pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'_>>) -> String {
+    // Composer.tsx:1164 gives the selected send destination precedence over the local status.
+    if s.cloud.on && crate::claude_cloud_panel::claude_picked(s) {
+        return "Describe a task for Claude’s cloud…".into();
+    }
     if s.cloud.codex.on {
         return "Describe a task for Codex Cloud…".into();
     }
-    if native_blocked(s)
-        && let Some(target) = composer_target(s)
-    {
-        return format!("{} runs in Locust for now", target.teammate.name);
-    }
-    // A conversation no teammate owns is nobody's: the box says "Write a message…", never the agent's name as if it
-    // were a teammate's (App.tsx `teammateName={pickedTeammate?.name}`, undefined for such a conversation).
-    let teammate_name = composer_target(s).map(|target| target.teammate).filter(|t| t.id != LEDGER_TARGET).map(|t| t.name.as_str());
+    // App.tsx:4233,11153: pass the address of the NEXT message, not an old thread's owner.
+    // The mounted Home composer uses the very same target as a new send; an anonymous record
+    // has a display heading but does not give that heading as a teammate name.
+    let teammate_name = target.map(|target| target.teammate).filter(|t| t.id != LEDGER_TARGET).map(|t| t.name.as_str());
     let agents = s.settings_panel.agents.as_deref().unwrap_or(&[]);
+    let routed = target.map(|t| t.pick(s).and_then(|pick| pick.runtime.as_deref())
+        .or(t.teammate.runtime.as_deref()).unwrap_or_else(|| default_composer_runtime(s)));
+    let selected_display = routed.and_then(|runtime| agents.iter().find(|f| f.id == runtime))
+        .map(|found| found.display_name.as_str());
+    let shown_running = composer_running(s);
+    // On Home an addressed teammate may already be busy in ANOTHER conversation.
+    // In a mounted conversation, a ledger that is merely loading is not a running turn.
+    let working_now = shown_running || (page_shown(s) == crate::pages::Page::Home
+        && teammate_name.is_some() && composer_queue_waiting(s));
+    let working_name = teammate_name.unwrap_or_else(|| {
+        if shown_running {
+            routed.map(locust_core::carry_on::display_name).unwrap_or("this mission")
+        } else {
+            "this mission"
+        }
+    });
     // Something else here can run, though the box does not point at it (`readyElsewhere`).
     let ready_elsewhere = agents
         .iter()
@@ -307,15 +336,15 @@ pub(super) fn composer_placeholder(s: &State) -> String {
     let gave_up = installed && s.settings_panel.agents_gave_up;
     let installed_silent = if gave_up { agents.iter().filter(|f| f.installed && !usable(f)).count() } else { 0 };
     composer::placeholder(composer::PlaceholderInput {
-        working_now: composer_running(s),
-        working_name: &working_name(s),
+        working_now,
+        working_name,
         queued: queue_front(s).is_some(),
         route_can_run: s.route_can_run && !native_blocked(s),
         selected_ready: selected_ready_now(s) && !s.nothing_installed,
-        selected_display: None,
+        selected_display,
         teammate_name,
         discovery_loading: s.settings_panel.agents.is_none() && s.settings_panel.agents_job.is_pending(),
-        discovery_error: false,
+        discovery_error: s.settings_panel.agents_discovery_error,
         ready_elsewhere,
         auth_required,
         installed_silent,
@@ -406,8 +435,13 @@ pub(super) fn slash_choices_now(s: &State) -> Vec<composer::SlashCommand> {
         return Vec::new();
     }
     let theirs = crate::runtime_commands_ui::menu_rows(s);
+    // Composer.tsx:897 offers mode commands only up to the organization's ceiling.
+    let policy = locust_core::org_policy::current();
+    let modes: Vec<_> = ["ask", "plan", "accept-edits", "approve-each", "auto"].into_iter()
+        .filter(|mode| locust_core::org_policy::mode_allowed(Some(&policy), mode))
+        .collect();
     let available = composer::available_commands(composer::AvailableInput {
-        modes: &["ask", "plan", "accept-edits", "approve-each", "auto"],
+        modes: &modes,
         running: turn_running(s),
         issues: crate::issue_list::offered(s),
         tune: !s.teammates.is_empty(),
@@ -489,6 +523,9 @@ pub(super) fn run_slash_command(s: &mut State, command: &composer::SlashCommand)
     s.slash_at = 0;
     match &command.action {
         composer::SlashAction::Mode(mode) => {
+            if !locust_core::org_policy::mode_allowed(Some(&locust_core::org_policy::current()), mode) {
+                return;
+            }
             pick_composer_mode(s, (*mode).to_owned());
             s.draft.clear();
         }
@@ -797,10 +834,13 @@ pub(super) fn cycle_mode(s: &mut State) {
         .unwrap_or_else(|| default_composer_runtime(s));
     let current = target.as_ref().map(|target| target.mode(s, runtime))
         .unwrap_or_else(|| composer_mode_for(s, page_shown(s)).unwrap_or(&teammate.runs_in).to_owned());
+    // Composer.tsx:1558–1559 uses the same policy ceiling for keyboard cycling.
+    let policy = locust_core::org_policy::current();
     let usable: Vec<&str> = locust_core::mode_facts::MODE_FACTS
         .iter()
         .map(|f| f.mode)
         .filter(|mode| locust_core::mode_facts::runs_on(mode, runtime))
+        .filter(|mode| locust_core::org_policy::mode_allowed(Some(&policy), mode))
         .collect();
     let auto_allowed = s.settings_panel.settings.auto_mode;
     if let Some(next) = composer::shift_tab_mode(&current, &usable, auto_allowed) {
@@ -1220,3 +1260,11 @@ mod page_draft_tests {
         assert_eq!(crate::composer_pick_for(&s, "codec"), None, "a page's pick never becomes the conversation's");
     }
 }
+
+#[cfg(test)]
+#[path = "home_composer_placeholder_tests.rs"]
+mod home_composer_placeholder_tests;
+
+#[cfg(test)]
+#[path = "first_theme_tests.rs"]
+mod first_theme_tests;

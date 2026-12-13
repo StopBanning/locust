@@ -587,3 +587,7 @@ mod tests {
         assert!(!file.contains(&"Slow. ".repeat(400)), "the description is still cut at MAX_DESCRIPTION");
     }
 }
+
+#[cfg(test)]
+#[path = "report_problem_electron_tests.rs"]
+mod electron_tests;
