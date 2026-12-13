@@ -59,7 +59,9 @@ fn kind(event: &Value) -> Option<&str> {
 pub fn plan_ran_out(events: &[Value]) -> bool {
     let mut limited = false;
     for e in events {
-        if (e["type"] == "route.limit_detected" || e["type"] == "run.failed") && kind(e) == Some("quota-exhausted") {
+        if (e["type"] == "route.limit_detected" || e["type"] == "run.failed") && kind(e) == Some("quota-exhausted")
+            && !crate::ledger::codex_account_quota_meter(e)
+        {
             limited = true;
         } else if e["type"] == "run.completed" {
             limited = false;

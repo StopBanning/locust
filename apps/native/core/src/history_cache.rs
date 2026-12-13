@@ -357,7 +357,7 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
                 completed = false;
                 cancelled = false;
             }
-            Some("route.limit_detected") => {
+            Some("route.limit_detected") if !ledger::codex_account_quota_meter(event) => {
                 running = false;
             }
             Some("run.failed") => {

@@ -798,6 +798,14 @@ pub(crate) fn host_failure(record: &Value) -> Option<(&str, &str)> {
         .then_some((message, when))
 }
 
+/// A Codex account-meter observation, not a runtime stopping on its quota.
+pub(crate) fn codex_account_quota_meter(event: &Value) -> bool {
+    event["type"] == "route.limit_detected"
+        && event["sourceAdapter"] == "codex"
+        && event["payload"]["kind"] == "quota-exhausted"
+        && event["payload"]["evidence"]["runtimeEventType"] == "account/rateLimits/updated"
+}
+
 fn decode_value(mut value: Value) -> Option<Record> {
     let version = value.get("schemaVersion")?.as_u64()?;
     if !(1..=28).contains(&version) {
@@ -817,13 +825,15 @@ fn decode_value(mut value: Value) -> Option<Record> {
             event.get("sequence")?.as_u64()?;
             event.get("type")?.as_str()?;
             let is_start = event["type"] == "run.started";
-            // Provenance is unnecessary for drawing; do not retain raw evidence.
+            // Keep only the fixed method tag for Codex's meter, not raw provider evidence.
+            let codex_meter = codex_account_quota_meter(event);
             if let Some(payload) = event.get_mut("payload").and_then(Value::as_object_mut) {
                 // Retain only the runtime's scrubbed model name before discarding evidence.
                 if is_start && let Some(model) = payload.get("evidence").and_then(|e| e.get("raw")).and_then(|r| r.get("model")).and_then(Value::as_str) {
                     payload.insert("reportedModel".into(), Value::String(scrub(model)));
                 }
                 payload.remove("evidence");
+                if codex_meter { payload.insert("evidence".into(), serde_json::json!({"runtimeEventType":"account/rateLimits/updated","redacted":true})); }
                 // Never interpret raw Codex reasoning or legacy exec reasoning items.
                 payload.remove("content");
                 payload.remove("raw");
@@ -1667,6 +1677,16 @@ impl Transcript {
                     }
                 }
                 "route.limit_detected" => {
+                    // Both the account meter and a failed runtime share the quota kind. Only a
+                    // real quota failure of this attempt makes the meter its terminal receipt.
+                    if codex_account_quota_meter(event) {
+                        use std::ops::Bound::{Excluded, Unbounded};
+                        let terminal = self.events.range((Excluded(*sequence), Unbounded)).map(|(_, e)| e)
+                            .find(|e| matches!(e["type"].as_str(), Some("run.started" | "run.completed" | "run.cancelled" | "run.failed")));
+                        if !terminal.is_some_and(|e| e["type"] == "run.failed" && crate::connectors_off::failed_on_its_limit(&e["payload"])) {
+                            continue;
+                        }
+                    }
                     if !finished && p["kind"] != "temporary-rate-limit" {
                         carry = true;
                         // Typed readings can arrive while work is still under way (App.tsx:3288-3303).
