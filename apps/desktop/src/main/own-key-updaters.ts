@@ -31,32 +31,45 @@ type AppAdapter = ConstructorParameters<typeof NsisUpdater>[1]
 export interface OwnKeyOptions {
   /** The public key a signature must be made with: Locust's own (update-signature.ts) unless a test gives one. */
   readonly updateKey?: string
-  /** The text of the `.sig` at `url`, or undefined when there is none there. Throws when it could not tell. */
-  readonly fetchSignature?: (url: string) => Promise<string | undefined>
+  /**
+   * The text of the `.sig` at `url`, or undefined when there is none there. Throws when it could not tell.
+   * The app's reads through electron-updater's own session (index.ts, `signatureReader`).
+   */
+  readonly fetchSignature: (url: string) => Promise<string | undefined>
 }
+
+/** A request with the WHATWG fetch's shape: Electron's `session.fetch` in the app, Node's own in a test. */
+export type SignatureFetch = (url: string, init: { readonly signal: AbortSignal }) => Promise<Response>
 
 /** How long a signature may take to come: it is under a hundred bytes. */
 const SIGNATURE_WAIT_MS = 15_000
 /** More than this is not a signature, so no more of it is read. */
 const SIGNATURE_MOST_BYTES = 1024
 
-async function readSignature(url: string): Promise<string | undefined> {
-  const answer = await fetch(url, { signal: AbortSignal.timeout(SIGNATURE_WAIT_MS) })
-  // None there: an update published without one, or one taken away.
-  if (answer.status === 404 || answer.status === 410) return undefined
-  if (!answer.ok) throw new Error(`the signature beside the update answered HTTP ${String(answer.status)}`)
-  const reader = answer.body?.getReader()
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for (let part = await reader?.read(); part !== undefined && !part.done; part = await reader?.read()) {
-    size += part.value.byteLength
-    if (size > SIGNATURE_MOST_BYTES) {
-      await reader?.cancel()
-      return ''
+/**
+ * Reads a signature through `request`. The app gives it electron-updater's own session (index.ts), so the
+ * signature comes over the same network as the download, with the proxy the system sets: Node's fetch has no
+ * such proxy, and a copy behind one downloaded every update and could never read its signature.
+ */
+export function signatureReader(request: SignatureFetch): (url: string) => Promise<string | undefined> {
+  return async (url) => {
+    const answer = await request(url, { signal: AbortSignal.timeout(SIGNATURE_WAIT_MS) })
+    // None there: an update published without one, or one taken away.
+    if (answer.status === 404 || answer.status === 410) return undefined
+    if (!answer.ok) throw new Error(`the signature beside the update answered HTTP ${String(answer.status)}`)
+    const reader = answer.body?.getReader()
+    const chunks: Uint8Array[] = []
+    let size = 0
+    for (let part = await reader?.read(); part !== undefined && !part.done; part = await reader?.read()) {
+      size += part.value.byteLength
+      if (size > SIGNATURE_MOST_BYTES) {
+        await reader?.cancel()
+        return ''
+      }
+      chunks.push(part.value)
     }
-    chunks.push(part.value)
+    return Buffer.concat(chunks).toString('utf8')
   }
-  return Buffer.concat(chunks).toString('utf8')
 }
 
 /** Closed before it answers, so a refused download can be deleted at once on Windows too. */
@@ -136,7 +149,7 @@ class OwnKey {
     if (from === undefined) return false
     const at = new URL(from.url.href)
     at.pathname = `${at.pathname}.sig`
-    const signature = await (this.options.fetchSignature ?? readSignature)(at.href)
+    const signature = await this.options.fetchSignature(at.href)
     if (!updateSignatureHolds(manifest, signature?.trim(), this.options.updateKey ?? UPDATE_SIGNING_KEY)) return false
     this.held.set(sha256, manifest)
     return true
@@ -147,7 +160,7 @@ class OwnKey {
 export class OwnKeyNsisUpdater extends NsisUpdater {
   private readonly ownKey: OwnKey
 
-  constructor(own: OwnKeyOptions = {}, app?: AppAdapter) {
+  constructor(own: OwnKeyOptions, app?: AppAdapter) {
     super(null, app)
     this.ownKey = new OwnKey(own)
   }
@@ -180,7 +193,7 @@ export class OwnKeyNsisUpdater extends NsisUpdater {
 export class OwnKeyAppImageUpdater extends AppImageUpdater {
   private readonly ownKey: OwnKey
 
-  constructor(own: OwnKeyOptions = {}, app?: AppAdapter) {
+  constructor(own: OwnKeyOptions, app?: AppAdapter) {
     super(null, app)
     this.ownKey = new OwnKey(own)
   }
