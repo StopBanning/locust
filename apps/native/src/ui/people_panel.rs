@@ -575,21 +575,23 @@ fn model_row(s: &State, p: &Palette) -> El {
             row_ = row_.child(crate::thread_view::model_picker(s, &l, LEDGER_TARGET, &mate, None, &route.model, route.effort.as_deref(), true));
         } else if let Some(model) = model.filter(|m| !m.efforts.is_empty()) {
             let levels = &model.efforts;
-            let shown = route.effort.as_deref().unwrap_or_else(|| if levels.iter().any(|e| e == "medium") { "medium" } else { &levels[levels.len()/2] });
-            let mut stops = row().key("team-effort").gap(6.0).child(text("Effort").color(p.secondary));
-            for (i, level) in levels.iter().enumerate() {
-                let mut title = level.clone();
-                if let Some(first) = title.get_mut(0..1) { first.make_ascii_uppercase(); }
-                let choice = level.clone();
-                stops = stops.child(crate::look::controls::chip(&l, &title, level == shown).key(format!("team-effort-{i}"))
-                    .role("radio").label(format!("{title}: {}", if level == shown { "selected" } else { "not selected" }))
-                    .on_press(move |s: &mut State| {
-                        let Some(r) = shown_route(s) else { return };
-                        pick_model(s, TurnPick { model: r.model, runtime: Some(r.runtime), effort: None, account: Some(r.account) });
-                        s.people_panel.fields[5] = field(&choice);
-                    }));
-            }
-            row_ = row_.child(stops);
+            let shown = locust_core::effort_levels::effort_after_route_change(route.effort.as_deref(), levels, None);
+            let pick: crate::effort_slider::PickLevel = std::rc::Rc::new({
+                let own_route = (route.runtime.clone(), route.model.clone(), route.account.clone());
+                let editing = s.people_panel.editing.clone();
+                move |s, level| {
+                    if !s.people_panel.form_open || s.people_panel.model_open || s.people_panel.editing != editing { return; }
+                    let Some(r) = shown_route(s) else { return };
+                    if (r.runtime.clone(), r.model.clone(), r.account.clone()) != own_route { return; }
+                    pick_model(s, TurnPick { model: r.model, runtime: Some(r.runtime), effort: None, account: Some(r.account) });
+                    s.people_panel.fields[5] = field(&level);
+                }
+            });
+            // NewTeammateDialog.tsx:606–617 mounts the very same EffortSlider as the composer.
+            // .lc-teammatemodel__effort, shell.css:11208–11211, gives it the control frame.
+            row_ = row_.child(col().key("team-effort").role("group").label("Reasoning effort")
+                .border(1.0, l.c("border-control")).border_layout().radius(l.t.px("radius-control"))
+                .child(crate::effort_slider::effort_panel(s, &l, levels, shown.as_deref(), &route.runtime, pick)));
         }
     }
     row_.child(
