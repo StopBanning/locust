@@ -235,3 +235,21 @@ fn phone_clock_script() -> String {
     assert!(after_start.matches("clock(").count() >= 1, "phone UI calls its clock");
     format!("function clock(at) {{{body}\n}}")
 }
+
+// apps/desktop/src/main/scouts-cards-are-on-your-phone.test.ts:48
+// case: has the page show them, and what the away looks found with the computer off
+#[test]
+fn the_rendered_phone_page_mounts_scout_cards_and_the_relay_away_receipt() {
+    // No server/relay instance or live phone: inspect the exact offline/online page program.
+    for via in [PhonePageVia::Lan, PhonePageVia::Relay] {
+        let page = phone_page(via, None);
+        assert!(page.contains("var scouted = scoutSection(state.scout || []);\n      if (scouted) main.append(scouted);"));
+        assert!(page.contains("return el('section', null, [el('h2', { text: 'Scout found' }), stack]);"));
+    }
+    let relay = phone_page(PhonePageVia::Relay, None);
+    assert!(relay.contains("var seen = awaySection();\n      if (seen) main.append(seen);"));
+    assert!(relay.contains("var parts = [el('h2', { text: 'While your computer is off' })];"));
+    assert!(relay.contains("var seen = transport.away ? transport.away() : null;"));
+    assert!(relay.contains("seen.found.forEach(function (one)"));
+    assert!(relay.contains("el('div', { class: 'what', text: one.said })"));
+}
