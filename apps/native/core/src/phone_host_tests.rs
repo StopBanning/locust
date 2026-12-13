@@ -638,6 +638,8 @@ fn make_scout_card(n: u32, extra: impl FnOnce(&mut ScoutCard)) -> ScoutCard {
     card
 }
 
+// apps/desktop/src/main/scouts-cards-are-on-your-phone.test.ts:24
+// case: in Locust’s words, newest first, with a GitHub link only, and nothing the window keeps
 #[test]
 fn scout_cards_in_locusts_words_newest_first_with_github_link_only_and_nothing_the_window_keeps() {
     let cards = vec![
@@ -706,6 +708,8 @@ fn scout_cards_in_locusts_words_newest_first_with_github_link_only_and_nothing_t
     assert_eq!(phone_scout_cards(&many).len(), PHONE_MAX_SCOUT_CARDS);
 }
 
+// apps/desktop/src/main/scouts-cards-are-on-your-phone.test.ts:39
+// case: dismisses a card the phone names, and nothing that is not a card’s id
 #[test]
 fn dismisses_a_scout_card_the_phone_names_and_nothing_that_is_not_a_cards_id() {
     let calls = FakeCalls::new();

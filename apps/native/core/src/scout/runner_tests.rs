@@ -951,6 +951,8 @@ fn counts_looks_model_turn_on_the_day_look_began_across_midnight() {
 // Part B: scout-keeps-watch.test.ts (16 tests)
 // =================================================================================================
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:69
+// case: joins the team on the route it was given, once, and looks at once
 #[test]
 fn joins_the_team_on_given_route_once_and_looks_at_once() {
     let h = Harness::new("join-once", local_dt(2026, 10, 12, 6, 0, 0));
@@ -986,6 +988,8 @@ fn says_why_when_it_cannot_join_the_team() {
     );
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:90
+// case: makes cards in Locust’s words at once, then fills them in from its model’s answer
 #[test]
 fn makes_cards_in_locusts_words_at_once_then_fills_in_from_models_answer() {
     let h = Harness::new("look-fill", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1059,6 +1063,8 @@ fn asks_no_model_when_nothing_is_new_and_tells_a_fact_once() {
     );
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:125
+// case: tries the next free models when its own does not answer, then leaves the cards in Locust’s words and says why
 #[test]
 fn tries_next_free_models_then_leaves_cards_in_locusts_words_and_says_why() {
     let h = Harness::new("free-fallbacks", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1097,6 +1103,8 @@ fn tries_next_free_models_then_leaves_cards_in_locusts_words_and_says_why() {
     );
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:142
+// case: on a model that is not free, never moves to another: the cards say why at once
 #[test]
 fn non_free_model_never_moves_to_another_and_says_why_at_once() {
     let h = Harness::new("paid-no-fallback", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1147,6 +1155,8 @@ fn provider_refused_stops_run_and_asks_next_free_model_at_once() {
     assert_eq!(h.stopped(), vec!["run_1"]);
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:168
+// case: does not wait for ever on a model that never ends its turn
 #[test]
 fn does_not_wait_forever_on_a_model_that_never_ends_its_turn() {
     let h = Harness::new("answer-timeout", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1168,6 +1178,8 @@ fn does_not_wait_forever_on_a_model_that_never_ends_its_turn() {
     assert!(state.model_said.unwrap().contains("took too long"));
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:188
+// case: says why when its model could not be asked, and keeps the cards
 #[test]
 fn says_why_when_model_could_not_be_asked_and_keeps_cards() {
     let h = Harness::new("ask-refused", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1226,6 +1238,8 @@ fn tells_windows_only_about_now_cards_and_only_when_notify_is_on() {
     assert_eq!(h.notified().len(), 1);
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:212
+// case: hears a teammate’s failed turn as it ends, and tells it at the next look -- never its own looks
 #[test]
 fn hears_teammates_failed_turn_and_tells_on_next_look_never_its_own_looks() {
     let h = Harness::new("failed-turn", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1243,6 +1257,8 @@ fn hears_teammates_failed_turn_and_tells_on_next_look_never_its_own_looks() {
     assert_eq!(saids, vec!["Wren's turn failed: The model is overloaded."]);
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:221
+// case: drops a failed turn whose conversation went on, from its next look and from a card it already showed
 #[test]
 fn drops_failed_turn_whose_conversation_went_on_before_and_after_card() {
     let h = Harness::new("failed-continued", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1310,6 +1326,8 @@ fn stops_when_scout_is_taken_off_the_team() {
     assert!(!state.settings.on);
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:258
+// case: lasts across a restart, and a card that was waiting on a look waits on nothing after it
 #[test]
 fn lasts_across_restart_and_reading_card_waits_on_nothing() {
     let h = Harness::new("restart", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1337,6 +1355,8 @@ fn lasts_across_restart_and_reading_card_waits_on_nothing() {
     again.dispose();
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:272
+// case: forgets a card the person dismissed, and does not bring it back
 #[test]
 fn forgets_dismissed_card_and_does_not_bring_it_back() {
     let h = Harness::new("dismiss", local_dt(2026, 10, 12, 6, 0, 0));
