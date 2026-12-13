@@ -3027,6 +3027,8 @@ fn a_send_with_the_connectors_off_says_so_first() {
     on_quit(&mut rt.state, &mut Tx::default());
 }
 
+// apps/desktop/src/renderer/src/a-dropped-free-model-is-said-before-the-send.test.tsx:55
+// case: is said over the chat box, with the one press off it
 #[test]
 fn a_dropped_free_model_is_said_before_the_send() {
     let (_dirs, store, mut rt) = window();
@@ -3074,6 +3076,14 @@ fn a_dropped_free_model_is_said_before_the_send() {
     });
     settle(&mut rt);
 
+    let elements = rt.elements();
+    let notice = elements.iter().find(|e| e.key.as_deref() == Some("model-dropped-offer")).unwrap();
+    let switch = elements.iter().find(|e| e.key.as_deref() == Some("model-dropped-switch")).unwrap();
+    let composer = elements.iter().find(|e| e.key.as_deref() == Some("composer-box")).unwrap();
+    assert_eq!(notice.role, "status", "the real composer announces the dropped model as a status");
+    assert_eq!(switch.role, "button", "the single switch is an exposed button");
+    assert!(notice.rect[1] < composer.rect[1], "the offer sits before the box");
+    assert!(switch.path.starts_with(&format!("{}/", notice.path)));
     let offer = text_in(&rt, "model-dropped-offer").join(" ");
     assert!(
         offer.contains("OpenCode no longer offers Longcat 2.5 Preview Free."),
@@ -7467,3 +7477,86 @@ mod text_attachment_drive_tests;
 
 #[path = "window_drive_day_walk_tests.rs"]
 mod window_drive_day_walk_tests;
+
+// apps/desktop/src/renderer/src/an-earlier-message-can-be-edited.test.tsx:43
+// case: offers Edit on every message the person typed, inside its bubble
+#[test]
+fn each_person_bubble_owns_its_edit_button() {
+    let (_dirs, _store, rt, _guard, first, second) = two_turns_in(window_without_browser_bridge("ask"));
+    assert_eq!(edit_buttons(&rt, &[&first, &second]), 2, "both person bubbles render their real Edit controls");
+    let elements = rt.elements();
+    for (turn, words) in [(first, "Synthetic prompt"), (second, "Synthetic follow-up")] {
+        let key = format!("edit-message-{turn}");
+        let button = elements.iter().find(|e| e.key.as_deref() == Some(key.as_str())).unwrap();
+        assert_eq!((button.role, button.label.as_deref()), ("button", Some("Edit this message")));
+        let bubble = elements.iter().find(|e|
+            e.key.as_deref().is_some_and(|k| k.ends_with("-person-bubble"))
+                && button.path.starts_with(&format!("{}/", e.path))
+        ).expect("the Edit button is inside its person bubble in the tree");
+        assert!(elements.iter().any(|e| e.text.as_deref() == Some(words)
+            && e.path.starts_with(&format!("{}/", bubble.path))));
+        assert!(button.rect[0] + button.rect[2] <= bubble.rect[0] + 0.5, "the pencil draws just outside the bubble's left edge");
+    }
+}
+
+// apps/desktop/src/renderer/src/an-earlier-message-can-be-edited.test.tsx:49
+// case: offers nothing while a turn runs, or where editing is not offered
+#[test]
+fn the_live_window_does_not_offer_edit_while_the_turn_runs_or_the_engine_cannot_rewind() {
+    let (_dirs, _store, mut rt, _guard, first, second) = two_turns_in(window_without_browser_bridge("ask"));
+    assert_eq!(edit_buttons(&rt, &[&first, &second]), 2);
+    rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.running = true);
+    settle(&mut rt);
+    assert_eq!(edit_buttons(&rt, &[&first, &second]), 0);
+    rt.update(|s, _| {
+        s.ledger.as_mut().unwrap().snapshot.running = false;
+        s.demo = true;
+    });
+    settle(&mut rt);
+    assert_eq!(edit_buttons(&rt, &[&first, &second]), 0);
+}
+
+// apps/desktop/src/renderer/src/an-earlier-message-can-be-edited.test.tsx:55
+// case: offers nothing on a turn the person did not type
+#[test]
+fn a_terminal_turn_has_no_edit_button_but_the_next_window_turn_does() {
+    let (_dirs, _store, mut rt, _guard, first, second) = two_turns_in(window_without_browser_bridge("ask"));
+    let terminal = first.clone();
+    rt.update(move |s, _| s.ledger.as_mut().unwrap().snapshot.turn_metas.iter_mut()
+        .find(|m| m.mission_id == terminal).unwrap().started_by_kind = Some("terminal".into()));
+    settle(&mut rt);
+    assert!(rt.find(&format!("edit-message-{first}")).is_none());
+    assert!(rt.find(&format!("edit-message-{second}")).is_some());
+}
+
+// apps/desktop/src/renderer/src/an-earlier-message-can-be-edited.test.tsx:92
+// case: says what sending will do, and offers Cancel
+#[test]
+fn editing_an_earlier_message_announces_files_stay_and_cancel_releases_the_real_draft() {
+    let (_dirs, _store, mut rt, _guard, _first, second) = two_turns_in(window_without_browser_bridge("ask"));
+    click(&mut rt, &format!("edit-message-{second}"));
+    pump(&mut rt, "the edit offer read", |s| !s.edit.offer_job.is_pending());
+    settle(&mut rt);
+    assert_eq!(text_in(&rt, "edit-line").join(" "),
+        "Editing an earlier message — sending starts again from there. Files stay as they are. Cancel",
+        "the real composer draws the edit status and Cancel");
+    let elements = rt.elements();
+    let strip = elements.iter().find(|e| e.key.as_deref() == Some("edit-line")).unwrap();
+    assert_eq!(strip.role, "status");
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("edit-cancel") && e.role == "button"
+        && e.path.starts_with(&format!("{}/", strip.path))));
+    click(&mut rt, "edit-cancel");
+    assert!(rt.state.draft.text.is_empty());
+    assert!(rt.find("edit-line").is_none());
+}
+
+// apps/desktop/src/renderer/src/an-earlier-message-can-be-edited.test.tsx:99
+// case: says nothing of the kind otherwise
+#[test]
+fn a_regular_reply_composer_draws_no_editing_receipt() {
+    let (_dirs, _store, rt, _guard, _first, second) = two_turns_in(window_without_browser_bridge("ask"));
+    assert!(rt.find("composer-box").is_some());
+    assert!(rt.find(&format!("edit-message-{second}")).is_some());
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|words| words.contains("Editing an earlier message"))));
+    assert!(rt.find("edit-cancel").is_none());
+}

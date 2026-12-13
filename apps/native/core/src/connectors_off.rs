@@ -345,6 +345,31 @@ mod tests {
         assert_eq!(connector_mentioned("fix the login bug", &names), None);
     }
 
+    // apps/desktop/src/renderer/src/a-draft-naming-an-off-connector-says-so.test.ts:11
+    // case: finds a connector named in the draft, by the name a person reads
+    #[test]
+    fn finds_whole_connector_names_and_their_human_labels() {
+        let names = ["claude.ai Gmail", "claude.ai Google Calendar", "plugin:small-business:zoho-projects"].map(str::to_owned);
+        for (draft, label) in [
+            ("can you check my gmail for the invoice", "Gmail"),
+            ("Add it to Google Calendar", "Google Calendar"),
+            ("update zoho projects", "Zoho Projects"),
+        ] {
+            assert_eq!(connector_mentioned(draft, &names).as_deref(), Some(label));
+        }
+    }
+
+    // apps/desktop/src/renderer/src/a-draft-naming-an-off-connector-says-so.test.ts:17
+    // case: does not find one inside another word, or where none is named
+    #[test]
+    fn refuses_connector_substrings_and_unmentioned_names() {
+        let names = ["claude.ai Gmail", "claude.ai Google Calendar", "plugin:small-business:zoho-projects"].map(str::to_owned);
+        assert_eq!(connector_mentioned("gmailx is a typo", &names), None);
+        assert_eq!(connector_mentioned("fix the login bug", &names), None);
+    }
+
+    // apps/desktop/src/renderer/src/a-draft-naming-an-off-connector-says-so.test.ts:22
+    // case: says whose, which, and where to turn it on
     #[test]
     fn connectors_off_hint_matches_electron_words() {
         assert_eq!(
@@ -353,6 +378,8 @@ mod tests {
         );
     }
 
+    // apps/desktop/src/renderer/src/a-dropped-free-model-is-said-before-the-send.test.tsx:24
+    // case: is known once the catalogue is read, and only for one of OpenCode’s free models
     #[test]
     fn dropped_free_model_matches_electron_rules() {
         let listed = vec![
