@@ -67,13 +67,17 @@ fn every_counted_file_has_open_copy_and_show_at_its_right_edge_without_a_known_f
     }
 }
 
-// ActivityCard.tsx:67 `readWholeFile`: a file Locust cannot reach is refused in words, never a press that does nothing.
+// ActivityCard.tsx:65–69 gives the exact refusal; CopyButton.tsx:26–50 puts it on
+// the button and says “Not copied”, not a second note occupying the card's last row.
 #[test]
 fn a_press_on_a_file_locust_cannot_reach_says_so_in_words() {
     let mut rt = draw(scene(false));
     let copy = button(&rt, "Copy src/receipt.ts").expect("Copy on the row");
     press(&mut rt, &copy);
-    assert!(shown(&rt).iter().any(|e| e.text.as_deref() == Some("Locust could not reach that file.")));
+    let copy = button(&rt, "Copy src/receipt.ts").expect("the row still offers Copy");
+    assert_eq!(copy.help.as_deref(), Some("Locust could not reach that file."));
+    assert!(shown(&rt).iter().any(|e| e.text.as_deref() == Some("Not copied") && e.path.starts_with(&format!("{}/", copy.path))), "the refusal stays on the button");
+    assert!(!shown(&rt).iter().any(|e| e.text.as_deref() == Some("Locust could not reach that file.")), "no separate card-footer note for a failed copy");
 }
 
 // missionView.ts:556 `tool: detail.tool === detail.name ? undefined : detail.tool` and ActivityCard.tsx:970: a call that
