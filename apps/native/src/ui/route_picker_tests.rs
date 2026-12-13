@@ -686,7 +686,9 @@ fn an_idle_chip_only_opens_models_even_with_a_finished_run_in_the_ledger() {
 #[test]
 fn the_drawn_plain_route_keeps_the_minimum_button_target() {
     let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
-    let rt = picker(vec![agent("codex", vec![m("synthetic-model", "Plain route", &[])])], None);
+    let mut rt = picker(vec![agent("codex", vec![m("synthetic-model", "Plain route", &[])])], None);
+    rt.update(|s, _| { s.resolved_model_names.insert("codex:synthetic-model".into(), "Through Codex CLI".into()); });
+    rt.frame(0.0);
     let key = "model-codex-synthetic-model";
     let (rect, _) = rt.presented(key).expect("plain route is drawn");
     assert_eq!(text_in(&rt, key), ["Plain route"], "the bare row says only the name");
