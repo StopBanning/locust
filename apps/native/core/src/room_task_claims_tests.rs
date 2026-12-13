@@ -74,16 +74,22 @@ fn a_named_row_is_claimed_for_the_teammate_the_post_names() {
     }], "started room path hands the named task to its named teammate");
 }
 
+// apps/desktop/src/shared/the-named-teammate-claims.test.ts:38
+// case: gives it to NOBODY else, however early they start
 #[test]
 fn a_named_row_is_claimed_for_nobody_else_however_early_they_start() {
     assert_eq!(row_to_claim_at_start(NAMED, &ROWS, &MEMBERS, "booty"), None);
 }
 
+// apps/desktop/src/shared/the-named-teammate-claims.test.ts:45
+// case: still claims nothing when the post names no row
 #[test]
 fn a_post_that_names_no_row_claims_nothing() {
     assert_eq!(row_to_claim_at_start("Wren, start the unassigned board task.", &ROWS, &MEMBERS, "wren"), None);
 }
 
+// apps/desktop/src/shared/the-named-teammate-claims.test.ts:58
+// case: claims nothing when a row is named but no teammate is
 #[test]
 fn a_row_named_with_no_teammate_named_claims_nothing() {
     assert_eq!(row_to_claim_at_start("Somebody please Write the release notes today.", &ROWS, &MEMBERS, "wren"), None);
@@ -96,6 +102,8 @@ fn a_room_of_one_needs_no_name_to_claim_a_row() {
     assert_eq!(row_to_claim_at_start("Please Write the release notes.", &ROWS, &[RosterNameRef { teammate_id: "wren", name: "Wren" }], "wren"), Some("t1"));
 }
 
+// apps/desktop/src/shared/the-named-teammate-claims.test.ts:82
+// case: reads whole words only
 #[test]
 fn a_member_is_named_by_whole_words_only() {
     assert_eq!(member_named_by_post("tighten the wrench first", &MEMBERS), None);
@@ -109,6 +117,8 @@ fn a_post_naming_two_members_names_none() {
     assert_eq!(member_named_by_post("Wren and Booty, both of you", &MEMBERS), None);
 }
 
+// apps/desktop/src/shared/the-named-teammate-claims.test.ts:92
+// case: handles a name of several words
 #[test]
 fn a_member_with_a_name_of_several_words_is_named() {
     let members = [RosterNameRef { teammate_id: "vg", name: "Van Gogh" }, RosterNameRef { teammate_id: "booty", name: "Booty" }];
