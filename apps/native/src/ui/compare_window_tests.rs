@@ -780,6 +780,7 @@ fn recorded_comparison(store: &Store) -> locust_core::compare::Compare {
 // RoutePicker.tsx:533–549,580–585; shell.css .lc-picker__detail uses --lc-text-muted.
 #[test]
 fn the_compare_picker_says_how_many_times_each_route_was_kept() {
+    use crate::compare_view::{CompareComposerMode, composer_picks_row};
     use locust_core::compare::{Compare, CompareKept, CompareRoute, CompareSlot, CompareSlotId};
     fn draw(s: &State, _: &mut Cx<State>) -> El {
         composer_picks_row(s, &crate::look::controls::Look::new(true)).expect("compare composer has choices")
