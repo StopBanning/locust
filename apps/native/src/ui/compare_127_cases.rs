@@ -65,9 +65,9 @@ fn the_compare_screen_mounts_a_named_judge_combobox_with_every_choice() {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cmp.compare_id.clone());
         s.compare.compares = vec![cmp];
-        s.models.insert("codex".into(), vec![locust_core::engine::Models {
-            teammate: None, runtime: "codex".into(), model: None, effort: None,
-            models: [("judge-free", "Free Judge"), ("judge-other", "Another Judge")].into_iter().map(|(id, name)| {
+        s.models.insert("opencode".into(), vec![locust_core::engine::Models {
+            teammate: None, runtime: "opencode".into(), model: None, effort: None,
+            models: [("judge-free", "Free judge"), ("judge-other", "Another judge")].into_iter().map(|(id, name)| {
                 locust_core::engine::Model { id: id.into(), name: name.into(), efforts: vec![] }
             }).collect(),
         }]);
@@ -88,9 +88,9 @@ fn the_compare_screen_mounts_a_named_judge_combobox_with_every_choice() {
         "the judge select uses the decorative standard chevron");
     click(&mut rt, "compare-judge-model");
     let items = rt.elements();
-    assert!(items.iter().any(|group| group.role == "group" && group.label.as_deref() == Some("Codex")),
+    assert!(items.iter().any(|group| group.role == "group" && group.label.as_deref() == Some("OpenCode")),
         "the judge options are grouped by their agent");
-    for wanted in ["Free Judge", "Another Judge"] {
+    for wanted in ["Free judge", "Another judge"] {
         assert!(items.iter().any(|option| option.role == "option" && option.label.as_ref().is_some_and(|x| x.ends_with(wanted))),
             "the judge menu includes {wanted}");
     }
