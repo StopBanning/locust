@@ -41,13 +41,64 @@ impl PowerBlocker for Caffeinate {
 type Awake = locust_core::keep_awake::KeepAwake<Caffeinate>;
 static AWAKE: Mutex<Option<Awake>> = Mutex::new(None);
 
-/// Hold the Mac awake while a turn runs, or always when the person asked to stay awake.
+// Electron main/index.ts:3214–3224: sample the power providing the system, not
+// whether charging is in progress. A failed query does not grant a standing hold.
+#[cfg(target_os = "macos")]
+fn plugged_in() -> bool {
+    use std::{ffi::{CStr, c_char, c_void}, time::{Duration, Instant}};
+
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IOPSCopyPowerSourcesInfo() -> *const c_void;
+        fn IOPSGetProvidingPowerSourceType(info: *const c_void) -> *const c_void;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringGetCString(string: *const c_void, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
+        fn CFRelease(value: *const c_void);
+    }
+
+    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let now = Instant::now();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((sampled, ac)) = *last
+        && now.duration_since(sampled) < Duration::from_millis(locust_core::keep_awake::KEEP_AWAKE_BEAT_MS)
+    {
+        return ac;
+    }
+    let ac = unsafe {
+        // The Copy call owns the snapshot. Its source type is borrowed until
+        // that snapshot is released; CString reads only on a successful copy.
+        let info = IOPSCopyPowerSourcesInfo();
+        if info.is_null() {
+            false
+        } else {
+            let kind = IOPSGetProvidingPowerSourceType(info);
+            let mut name = [0 as c_char; 32];
+            let ac = !kind.is_null()
+                && CFStringGetCString(kind, name.as_mut_ptr(), name.len() as isize, 0x0800_0100) != 0
+                && CStr::from_ptr(name.as_ptr()).to_bytes() == b"AC Power";
+            CFRelease(info);
+            ac
+        }
+    };
+    *last = Some((now, ac));
+    ac
+}
+
+#[cfg(not(target_os = "macos"))]
+fn plugged_in() -> bool {
+    // This Native host has no OS power blocker on the other platforms.
+    false
+}
+
+/// Hold the Mac awake during a live run, or on external power when asked.
 pub fn keep_awake(live_runs: usize, stay_awake: bool) {
     if cfg!(test) {
         return;
     }
     let mut held = AWAKE.lock().unwrap_or_else(|e| e.into_inner());
-    held.get_or_insert_with(|| Awake::new(Caffeinate::default())).update(live_runs, stay_awake);
+    held.get_or_insert_with(|| Awake::new(Caffeinate::default())).update_for_supply(live_runs, stay_awake, plugged_in);
 }
 
 /// Locust is quitting: the hold goes with it (caffeinate would end with the process anyway).

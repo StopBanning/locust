@@ -97,6 +97,12 @@ impl<B: PowerBlocker> KeepAwake<B> {
         self.hold.is_some()
     }
 
+    /// The host's power sample applies only to the opted-in standing reason.
+    /// A live run holds on battery as well (Electron main/index.ts:3222).
+    pub fn update_for_supply(&mut self, live_runs: usize, opted_in: bool, plugged_in: impl FnOnce() -> bool) {
+        self.update(live_runs, opted_in && plugged_in());
+    }
+
     pub fn update(&mut self, live_runs: usize, standing: bool) {
         if self.disposed {
             return;
