@@ -748,13 +748,15 @@ fn install_part(s: &State, l: &crate::look::controls::Look, f: &Found, command: 
         Some((id, Err(failure))) if mine && id == &f.id && !running => Some(failure),
         _ => None,
     };
-    let shown_command = failed.and_then(|f| f.command.clone()).unwrap_or(command);
+    // Screens.tsx:2434–2440: a working Install already does this. Keep the manual line
+    // when npm cannot run, or an explicit recovery command supplied by the failed install.
+    let shown_command = failed.and_then(|f| f.command.clone()).or_else(|| npm_missing.then_some(command));
     if let Some(failure) = failed {
         part = part
             .child(text(failure.what.clone()).font(l.ty.body).color(l.c("amber-text")).wrap().key(format!("agents-install-what-{}", f.id)))
             .child(text(failure.next.clone()).font(l.ty.body).color(l.c("text-secondary")).wrap());
     }
-    part.child(copy_line(l, format!("agents-copy-install-{}", f.id), shown_command))
+    part.children(shown_command.map(|command| copy_line(l, format!("agents-copy-install-{}", f.id), command)))
 }
 
 /// PublicRuntimeStatus's `status` word for a probe: the two rules read only "probe-failed" and "offline" as no answer.

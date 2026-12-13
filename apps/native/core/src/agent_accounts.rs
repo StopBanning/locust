@@ -530,6 +530,12 @@ pub fn start_login(program: &Path, agent: Agent, home: &Path, env: &[(&'static s
         command.env(key, value);
     }
     crate::runtime::process::own_group(&mut command);
+    // Electron agent-account-login.ts:9–12: the agent owns sign-in; never open a Windows console for it.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
     let mut child = command.spawn().map_err(|_| NO_SIGN_IN.to_owned())?;
     let pid = child.id();
     std::thread::spawn(move || {
