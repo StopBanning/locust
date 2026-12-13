@@ -806,7 +806,7 @@ fn read_continues_from(store: &Store, mission_id: &str) -> Option<String> {
     let name = format!("{mission_id}.jsonl");
     let candidates = [
         store.ledger_dir().ok().map(|d| d.join(&name)),
-        Some(store.electron().join("ledger").join(&name)),
+        Some(store.electron().join("mission-ledger").join(&name)),
     ];
     for path in candidates.into_iter().flatten() {
         // A turn's parent is written when the turn is made and never changes, so each is read once for the life of
@@ -824,7 +824,7 @@ fn read_continues_from(store: &Store, mission_id: &str) -> Option<String> {
         let first_line = head.lines().next().unwrap_or("");
         let parent = serde_json::from_str::<Value>(first_line)
             .ok()
-            .and_then(|record| record["continuesFrom"]["missionId"].as_str().filter(|p| !p.is_empty()).map(str::to_owned));
+            .and_then(|record| record["metadata"]["continuesFrom"]["missionId"].as_str().filter(|p| !p.is_empty()).map(str::to_owned));
         crate::invariants::lock(parents_read()).insert(path, parent.clone());
         // Even if `continuesFrom` is absent, finding the file means we should not scan further.
         return parent;
