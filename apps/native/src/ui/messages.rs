@@ -2039,6 +2039,8 @@ mod tests {
         assert!(owned.iter().any(|k| k.ends_with("droid-blue")), "{owned:?}");
         assert!(!owned.iter().any(|k| k.contains("ghost")));
     }
+    // apps/desktop/src/renderer/src/a-plain-conversation-wears-the-ghost.test.tsx:33
+    // case: wears the ghost's own white, as the cover's ghost does (0.624), on the reply and the live row alike
     #[test]
     fn wears_the_ghosts_own_white_as_the_covers_ghost_does_on_the_reply_and_the_live_row_alike() {
         let keys = face_keys(false, true);
