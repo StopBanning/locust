@@ -5256,3 +5256,7 @@ mod approval_order_tests;
 
 #[cfg(all(test, unix))]
 mod auto_compact_launch_tests;
+
+#[cfg(test)]
+#[path = "carry_reply_129_core_tests.rs"]
+mod carry_reply_129_core_tests;

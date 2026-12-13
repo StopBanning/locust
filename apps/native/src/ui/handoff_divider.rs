@@ -542,3 +542,7 @@ mod handoff_note_tests;
 #[cfg(test)]
 #[path = "carry_strip_tests.rs"]
 mod carry_strip_tests;
+
+#[cfg(test)]
+#[path = "carry_reply_129_window_tests.rs"]
+mod carry_reply_129_window_tests;
