@@ -245,25 +245,16 @@ pub fn room_blocked_reason(name: &str, picked: usize) -> Option<String> {
 
 /// Sidebar / list meta line (`"Atlas · Quill · 1 post · 2m"`, `"Atlas · Quill +2 · nothing posted yet · 1h"`).
 pub fn room_card_meta(room: &PublicRoom, roster: &[Teammate], now_ms: i64) -> String {
-    let mut member_names: Vec<String> = room
+    // RoomScreen.tsx:77–83: count names still on the roster, not former members.
+    let names: Vec<&str> = room
         .teammate_ids
         .iter()
-        .take(2)
-        .map(|id| {
-            roster
-                .iter()
-                .find(|t| &t.id == id)
-                .map(|t| t.name.clone())
-                .unwrap_or_else(|| "Former teammate".to_owned())
-        })
+        .filter_map(|id| roster.iter().find(|t| &t.id == id).map(|t| t.name.as_str()))
         .collect();
-    if room.teammate_ids.len() > 2 && let Some(second) = member_names.last_mut() {
-        *second = format!("{second} +{}", room.teammate_ids.len() - 2);
-    }
-    let who = if member_names.is_empty() {
-        "No teammates".to_owned()
+    let who = if names.len() > 3 {
+        format!("{} +{}", names[..2].join(" · "), names.len() - 2)
     } else {
-        member_names.join(" · ")
+        names.join(" · ")
     };
     let count = match room.posts.len() {
         0 => "nothing posted yet".to_owned(),
@@ -271,12 +262,13 @@ pub fn room_card_meta(room: &PublicRoom, roster: &[Teammate], now_ms: i64) -> St
         n => format!("{n} posts"),
     };
     let latest_iso = room.posts.last().map(|p| p.at.as_str()).unwrap_or(&room.created_at);
-    let age = crate::rail::short_ago(Some(latest_iso), now_ms).unwrap_or_default();
-    if age.is_empty() {
-        format!("{who} · {count}")
-    } else {
-        format!("{who} · {count} · {age}")
-    }
+    let age = crate::rail::short_ago(Some(latest_iso), now_ms);
+    [Some(who), Some(count), age]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1112,7 +1104,10 @@ fn screen_header(l: &Look, title: &str, meta: String) -> El {
 /// then "New room", the form itself as one card in three bands (what a room is, what this one will be, the one thing
 /// to press). New room in the `+` menu opens this same screen (App.tsx:1014 `openRoomsScreen`).
 fn view_list(s: &State, p: &Palette, l: &Look) -> El {
-    let now_ms = Utc::now().timestamp_millis();
+    view_list_at(s, p, l, Utc::now().timestamp_millis())
+}
+
+fn view_list_at(s: &State, p: &Palette, l: &Look, now_ms: i64) -> El {
     let mut root = col().key("rooms-screen").grow(1.0).h_full().fill(p.bg);
     root = root.child(screen_header(l, "Rooms", rooms_meta(s.rooms.rooms.len())));
     // Rooms, centred (shell.css:26105-26118): every section in one 620 column in the middle of the page, 40 above the
