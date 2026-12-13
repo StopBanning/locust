@@ -1234,3 +1234,7 @@ mod removed_page_cases {
         assert_eq!(seen.body, b"<h1>kept</h1>");
     }
 }
+
+#[cfg(test)]
+#[path = "compare_branches_126_cases.rs"]
+mod compare_branches_126_cases;

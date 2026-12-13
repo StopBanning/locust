@@ -1502,3 +1502,6 @@ fn a_model_of_your_own_that_only_chats_is_never_offered_as_a_judge() {
     assert!(offered.contains(&route(&worker)), "a model of your own that uses tools can judge: {offered:?}");
     assert!(!offered.contains(&route(&talker)), "a chat-only model of your own is left out: {offered:?}");
 }
+
+#[path = "blind_compare_126_cases.rs"]
+mod blind_compare_126_cases;

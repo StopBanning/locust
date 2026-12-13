@@ -1059,3 +1059,7 @@ mod one_fact_cost_sweep_tests;
 #[cfg(test)]
 #[path = "benchmark_judge_125_cases.rs"]
 mod judge_125_cases;
+
+#[cfg(test)]
+#[path = "compare_record_126_cases.rs"]
+mod compare_record_126_cases;
