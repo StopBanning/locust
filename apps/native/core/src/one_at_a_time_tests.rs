@@ -70,8 +70,9 @@ fn run_one_at_a_time_in_order_so_no_two_read_the_same_tail() {
 }
 
 // case: run one at a time, in order, so no two read the same tail
-/// The ledger's own writers, all five of them, at once on one file and each pausing between reading the tail and
-/// appending: every record has its own `ledgerSequence`, unbroken, and every event its own `sequence`.
+/// The ledger's own writers, all five of them, and the run end's answer writer (13 Dec review D5), at once on one
+/// file and each pausing between reading the tail and appending: every record has its own `ledgerSequence`, unbroken,
+/// and every event its own `sequence`.
 #[test]
 fn every_ledger_writer_that_reads_the_tail_waits_its_turn() {
     let (_t, path) = ledger("writers");
@@ -79,6 +80,8 @@ fn every_ledger_writer_that_reads_the_tail_waits_its_turn() {
     // the others write). A bare {createdAt, epoch} is not one, and a writer after it rightly refused the damaged ledger.
     let header = records(&path).into_iter().find(|r| r["recordType"] == "mission.created").unwrap()["metadata"].clone();
     let checkpoint = crate::carry_on::reconcile(&header, &[], false, "manual", 1, &now());
+    let answer = json!({"approvalId": "ap_gate", "kind": "command", "asked": "Run a command\nnpm test", "answer": "allowed",
+        "by": "card", "askedAt": now(), "occurredAt": now()});
     let writers: Vec<Box<dyn FnOnce(&std::path::Path) + Send>> = vec![
         Box::new(|p| append_note(p, "host.relay_ended", "The relay ended.").unwrap()),
         Box::new(|p| append_note(p, "host.check_fix", "The check was fixed.").unwrap()),
@@ -98,6 +101,8 @@ fn every_ledger_writer_that_reads_the_tail_waits_its_turn() {
         }),
         Box::new(|p| append_peer_links(p, &[("posted", "message_1", "teammate_1", &now())]).unwrap()),
         Box::new(|p| append_note(p, "host.relay_ended", "The relay ended again.").unwrap()),
+        // The run end's answer writer, without the test switch that refuses answers (another test's, process-wide).
+        Box::new(move |p| crate::approval_record_note::append_approval_record(p, &answer).unwrap()),
     ];
     let count = writers.len() as u64;
     let threads: Vec<_> = writers
@@ -119,6 +124,7 @@ fn every_ledger_writer_that_reads_the_tail_waits_its_turn() {
     let events: Vec<u64> = all.iter().filter_map(|r| r.get("event")).map(|e| e["sequence"].as_u64().unwrap()).collect();
     assert_eq!(events, (1..=events.len() as u64).collect::<Vec<_>>());
     assert_eq!(events.len(), 5);
+    assert_eq!(all.iter().filter(|r| r["recordType"] == "mission.approval" && r["approval"]["approvalId"] == "ap_gate").count(), 1);
     assert_eq!(crate::ledger::read_transcript(&path).error, None);
 }
 
