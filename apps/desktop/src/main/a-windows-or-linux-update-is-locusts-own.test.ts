@@ -5,11 +5,11 @@ import { createServer, request } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor.js'
+import { ElectronHttpExecutor, NET_SESSION_NAME } from 'electron-updater/out/electronHttpExecutor.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { publicHalf, signatureFile, signUpdate } from '../../../../_tools/update-signature.mjs'
-import { OwnKeyAppImageUpdater, OwnKeyNsisUpdater } from './own-key-updaters.js'
+import { OwnKeyAppImageUpdater, OwnKeyNsisUpdater, signatureReader } from './own-key-updaters.js'
 import type { OwnKeyOptions } from './own-key-updaters.js'
 import { NOT_LOCUSTS_OWN, NotLocustsOwn } from './update-signature.js'
 import { createUpdateService } from './updates.js'
@@ -93,7 +93,7 @@ interface Served {
   signature: string | undefined
 }
 
-async function setup(system: System, served: Served, own: OwnKeyOptions = {}, root?: string) {
+async function setup(system: System, served: Served, own: Partial<OwnKeyOptions> = {}, root?: string) {
   const folder = root ?? await mkdtemp(join(tmpdir(), 'locust-own-key-'))
   if (root === undefined) cleanup.push(() => rm(folder, { recursive: true, force: true, maxRetries: 5 }))
   const name = system.name(served.version)
@@ -144,7 +144,8 @@ async function setup(system: System, served: Served, own: OwnKeyOptions = {}, ro
   }
   if (system.system === 'Linux') vi.stubEnv('APPIMAGE', join(folder, 'Locust.AppImage'))
   const installs: string[] = []
-  const updater = system.updater({ updateKey: publicHalf(KEY), ...own }, app, installs)
+  // Node's fetch stands in for the app's reader, Electron's own network (index.ts): Electron is not here in a test.
+  const updater = system.updater({ updateKey: publicHalf(KEY), fetchSignature: signatureReader(fetch), ...own }, app, installs)
   Object.assign(updater, { httpExecutor: new NodeHttp() })
   updater.logger = null
   updater.disableDifferentialDownload = true
@@ -380,18 +381,58 @@ describe('the release step signs what the app checks', () => {
   })
 })
 
+describe('reading the signature beside an update', () => {
+  const answering = (answer: () => Response) => {
+    const asked: { url: string; signal: AbortSignal }[] = []
+    const read = signatureReader(async (url, init) => {
+      asked.push({ url, signal: init.signal })
+      return answer()
+    })
+    return { read, asked }
+  }
+
+  it('reads the text there, with a time limit on the request', async () => {
+    const { read, asked } = answering(() => new Response('ed25519:a signature\n'))
+    await expect(read('https://dl.locust.lol/Locust-0.884.0-setup.exe.sig')).resolves.toBe('ed25519:a signature\n')
+    expect(asked.map((one) => one.url)).toEqual(['https://dl.locust.lol/Locust-0.884.0-setup.exe.sig'])
+    expect(asked[0]?.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it('says there is none for a 404 or a 410: a refusal', async () => {
+    for (const status of [404, 410]) {
+      await expect(answering(() => new Response('gone', { status })).read('https://dl.locust.lol/x.sig'), String(status)).resolves.toBeUndefined()
+    }
+  })
+
+  it('could not tell from any other answer or a failed request: the download is kept for the next check', async () => {
+    await expect(answering(() => new Response('busy', { status: 503 })).read('https://dl.locust.lol/x.sig')).rejects.toThrow(/503/)
+    await expect(answering(() => { throw new TypeError('proxy refused') }).read('https://dl.locust.lol/x.sig')).rejects.toThrow(/proxy refused/)
+  })
+
+  it('reads no more than a kilobyte, and more than that is no signature', async () => {
+    await expect(answering(() => new Response('a'.repeat(2048))).read('https://dl.locust.lol/x.sig')).resolves.toBe('')
+  })
+})
+
 describe('the app updates through these on Windows and on an AppImage', () => {
   const wiring = readFileSync(join(__dirname, 'index.ts'), 'utf8')
 
   it('a Windows copy and an AppImage copy each download and install through the updater that checks the signature', () => {
     const choice = wiring.slice(wiring.indexOf('const feedUpdater = '), wiring.indexOf('const updates = createUpdateService('))
     expect(choice).toContain("process.platform === 'win32'")
-    expect(choice).toContain('new OwnKeyNsisUpdater(')
+    expect(choice).toContain('new OwnKeyNsisUpdater({ fetchSignature: updaterSignature })')
+    expect(choice).toContain('fetchSignature: updaterSignature, ')
     expect(choice).toContain("linuxInstall === 'appimage'")
     expect(choice).toContain('new OwnKeyAppImageUpdater(')
     // The Linux CI's own key is taken only with its feed on this machine (linux-install.ts).
     expect(choice).toContain('linuxUpdateTest?.key')
     expect(wiring).toContain('? feedUpdater\n')
     expect(wiring).not.toContain('const { autoUpdater } = electronUpdater')
+  })
+
+  it("reads each signature through electron-updater's own session, where the download itself came from", () => {
+    // Chromium's network, with the proxy the system sets, as the download had: Node's fetch has neither.
+    const reader = wiring.slice(wiring.indexOf('const updaterSignature = '), wiring.indexOf('const feedUpdater = '))
+    expect(reader).toContain(`signatureReader((url, init) => session.fromPartition('${NET_SESSION_NAME}', { cache: false }).fetch(url, init))`)
   })
 })

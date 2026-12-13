@@ -118,7 +118,7 @@ import { boundedApproval, createFileMissionLedger, createFileWorkroom } from '@t
 import { retireSetAsideMessages } from './set-aside-messages.js'
 import { MAC_RELEASES_API, newerMacRelease } from './mac-release.js'
 import { createMacUpdater, macSelfUpdateTarget } from './mac-self-update.js'
-import { OwnKeyAppImageUpdater, OwnKeyNsisUpdater } from './own-key-updaters.js'
+import { OwnKeyAppImageUpdater, OwnKeyNsisUpdater, signatureReader } from './own-key-updaters.js'
 import type { AppQueuedRow, PublicRecoveredMission, AppChangelog, AppChangelogEntry, CodexMissionStartResponse, TeammateRoute, TurnUndoState, WorkspaceSettings } from '../shared/ipc.js'
 import type { MissionApproval, MissionLedger, MissionStarter, Workroom } from '@teammate/mission-store'
 import type { ClaudeListedModel, RuntimeDiscovery } from '@teammate/runtime-adapters'
@@ -9573,11 +9573,16 @@ if (!ownsSingleInstanceLock) {
      * only those bytes. A .deb or .rpm copy installs nothing itself (the package is handed over, below), so it keeps
      * electron-updater's own, which is only asked what is newest; Windows and an AppImage never build that one.
      */
+    // Each signature is read over electron-updater's own session (`NET_SESSION_NAME`, electronHttpExecutor.js), the
+    // one the download itself came over: Chromium's network, with the proxy the system sets. Node's fetch has no
+    // such proxy, so a copy behind one downloaded every update and never read its signature. Only the window's
+    // default session is closed to the network (below, `onBeforeRequest`), not this one.
+    const updaterSignature = signatureReader((url, init) => session.fromPartition('electron-updater', { cache: false }).fetch(url, init))
     const feedUpdater = process.platform === 'win32'
-      ? new OwnKeyNsisUpdater()
+      ? new OwnKeyNsisUpdater({ fetchSignature: updaterSignature })
       : linuxInstall === 'appimage'
         // The Linux CI's run signs its feed's AppImage with a key it made (linux-install.ts): taken only with its feed.
-        ? new OwnKeyAppImageUpdater(linuxUpdateTest?.key === undefined ? {} : { updateKey: linuxUpdateTest.key })
+        ? new OwnKeyAppImageUpdater({ fetchSignature: updaterSignature, ...(linuxUpdateTest?.key === undefined ? {} : { updateKey: linuxUpdateTest.key }) })
         : electronUpdater.autoUpdater
     // The Linux CI's check of an AppImage update (linux-update-smoke.mjs): a local generic feed, never set by the app.
     if (linuxUpdateTest?.feedUrl !== undefined) feedUpdater.setFeedURL(linuxUpdateTest.feedUrl)

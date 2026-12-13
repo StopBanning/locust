@@ -58,7 +58,8 @@ until it is listed here.
 **Its own updates.** A plain request to Locust's own downloads for the files of
 the newest release: `latest.yml`, then the parts of the installer that changed,
 then the signature beside it (`<installer>.sig`, under a hundred bytes), which
-must show the installer is Locust's own before it is offered or run. A Linux
+must show the installer is Locust's own before it is offered or run. The
+signature is read the way the installer is, through any proxy your system sets. A Linux
 AppImage reads `latest-linux.yml`, the AppImage and its signature the same way.
 No account, nothing that identifies you beyond what any download shows (your IP
 address, to Cloudflare). A check is never made while a teammate is working; it
