@@ -102,3 +102,21 @@ fn pressing_attach_uses_the_open_conversation_but_not_a_new_draft_after_the_menu
     pick(&mut stale, "row-menu-item-add-to-my-next-message");
     assert!(stale.state.attached.is_empty(), "a stale menu may not write to the new conversation's draft");
 }
+
+// case: apps/desktop/src/renderer/src/App.tsx:2855–2858; file open must still honour the folder at press time.
+#[cfg(unix)]
+#[test]
+fn an_inline_file_symlink_cannot_attach_a_file_outside_its_conversation() {
+    let scratch = Scratch::new();
+    let outside = scratch.0.join("outside.md");
+    std::fs::write(&outside, "private to the fixture").unwrap();
+    let mut rt = mount(&scratch.folder(), "`docs/guide.md`");
+    right_click(&mut rt, "docs/guide.md");
+    // The offered path was safe; the target changes before this exact menu row is pressed.
+    let path = scratch.folder().join("docs/guide.md");
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(outside, path).unwrap();
+    pick(&mut rt, "row-menu-item-add-to-my-next-message");
+    assert!(rt.state.attached.is_empty(), "an escape symlink is refused at press time");
+    assert_eq!(rt.state.composer_note.as_deref(), Some("That file is outside the folders your teammates work in, so Locust will not open it."));
+}

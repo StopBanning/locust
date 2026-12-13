@@ -4,6 +4,11 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+#[path = "reply_inline_file_menu.rs"]
+mod inline_file_menu;
+pub(super) use inline_file_menu::run as run_inline_file_choice;
+
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileTarget {
     pub path: String,
@@ -980,6 +985,7 @@ fn prose_flex_items(
     trail_space: bool,
     can_draft: bool,
     chip_reply: u64,
+    file_menu_owner: Option<&inline_file_menu::Owner>,
 ) -> Vec<El> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -990,14 +996,15 @@ fn prose_flex_items(
         rune_kit::markdown::Block::Para(i) => Some(i),
         _ => None,
     });
-    let (plain, spans, strikes, links, rings) = match inl {
+    let (plain, spans, strikes, links, rings, file_spans) = match inl {
         Some(i) => {
             let sp = inline_markdown_spans(&i, p, font);
             let st = inline_strike_ranges(&i);
             let rg = inline_code_rings(&i, p);
-            (i.text, sp, st, i.links, rg)
+            let files = inline_file_menu::spans(&i);
+            (i.text, sp, st, i.links, rg, files)
         }
-        None => (trimmed.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+        None => (trimmed.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()),
     };
     if plain.is_empty() {
         return Vec::new();
@@ -1005,6 +1012,7 @@ fn prose_flex_items(
     // Keep short phrases intact so tests and selection see contiguous text, while splitting long
     // runs into words so wrapping flows smoothly around inline equations.
     if plain.chars().count() <= 40 {
+        let total = plain.len();
         let mut item = rune::rich(plain, spans)
             .font(font)
             .color(p.text)
@@ -1016,6 +1024,7 @@ fn prose_flex_items(
         if !links.is_empty() {
             item = wire_inline_links(item, &links, p, can_draft, chip_reply);
         }
+        item = inline_file_menu::wire(item, &file_spans, 0..total, file_menu_owner);
         if trail_space {
             item = item.mr(space_w);
         }
@@ -1083,6 +1092,7 @@ fn prose_flex_items(
             if !word_links.is_empty() {
                 item = wire_inline_links(item, &word_links, p, can_draft, chip_reply);
             }
+            item = inline_file_menu::wire(item, &file_spans, start..end, file_menu_owner);
             if k + 1 < count || trail_space {
                 item = item.mr(space_w);
             }
@@ -1101,6 +1111,7 @@ fn render_inline_math_para(
     font: rune::TextStyle,
     can_draft: bool,
     chip_reply: u64,
+    file_menu_owner: Option<&inline_file_menu::Owner>,
 ) -> El {
     let space_w = (rune::text::measure("x x", &[], font, None).0
         - rune::text::measure("xx", &[], font, None).0)
@@ -1121,14 +1132,14 @@ fn render_inline_math_para(
                     if let Some(ws) = slice.rfind(char::is_whitespace) {
                         let body = &slice[..ws];
                         let attach = &slice[ws..].trim_start();
-                        items.extend(prose_flex_items(body, p, font, space_w, true, can_draft, chip_reply));
+                        items.extend(prose_flex_items(body, p, font, space_w, true, can_draft, chip_reply, file_menu_owner));
                         pending_prefix = Some((*attach).to_owned());
                     } else {
                         pending_prefix = Some(slice.to_owned());
                     }
                 } else {
                     let trail = slice.ends_with(char::is_whitespace) || next_is_math;
-                    items.extend(prose_flex_items(slice, p, font, space_w, trail, can_draft, chip_reply));
+                    items.extend(prose_flex_items(slice, p, font, space_w, trail, can_draft, chip_reply, file_menu_owner));
                 }
             }
             InlinePiece::Math { alt, src, baseline } => {
@@ -1320,6 +1331,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
     let style = reply_style(p, &s.settings_panel.settings.reply_size);
     let dark = p.dark;
 
+    let file_menu_owner = inline_file_menu::owner(s);
     let render_md_chunk = |chunk: String| -> El {
         let frame_palette = Palette::new(dark);
         let picture_palette = Palette::new(dark);
@@ -1331,10 +1343,14 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
         let pictures = pictures.clone();
         let framed = framed.clone();
         let link_refusals = link_refusals.clone();
+        let file_menu_owner = file_menu_owner.clone();
         Markdown::new(chunk)
             .prose_lines()
             .streaming(live)
             .selectable(true)
+            .on_inline_code_secondary(inline_file_menu::span_id, move |s: &mut State, id, at, _| {
+                inline_file_menu::open(s, file_menu_owner.as_ref(), id, at);
+            })
             .on_link(move |s: &mut State, url| {
                 if crate::markdown_prep::status_of_link(url).is_some() {
                     status_pressed(s, url, can_draft, chip_reply);
@@ -1530,6 +1546,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                         type_::prose(&s.settings_panel.settings.reply_size),
                         can_draft,
                         chip_reply,
+                        file_menu_owner.as_ref(),
                     ));
                 }
             }
