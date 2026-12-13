@@ -24,7 +24,8 @@ pub struct LocustLink {
 /// What a person cannot see in a message box: C0 and C1 controls but tab and newline, the soft hyphen, zero-width marks
 /// and joiners, direction marks, embeddings, overrides and isolates, the byte-order mark, the invisible math operators,
 /// variation selectors, and the tag characters (Electron's UNSEEN).
-fn unseen(c: char) -> bool {
+/// A character a person cannot see but a model reads (shared with `folder_line`).
+pub(crate) fn unseen_char(c: char) -> bool {
     matches!(c as u32,
         0x00..=0x08 | 0x0b | 0x0c | 0x0e..=0x1f | 0x7f..=0x9f
         | 0xad | 0x061c | 0x180e
@@ -35,7 +36,7 @@ fn unseen(c: char) -> bool {
 
 /// The message as the person will see it, and nothing they will not.
 pub fn seen_text(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !unseen(*c)).collect::<String>().trim().to_owned()
+    text.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !unseen_char(*c)).collect::<String>().trim().to_owned()
 }
 
 /// `%XX` and `+` as a URL's query decodes them (URLSearchParams); None for bytes that are not UTF-8.

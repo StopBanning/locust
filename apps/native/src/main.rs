@@ -213,6 +213,8 @@ mod handed_files;
 mod next_steps;
 #[path = "ui/activity_drawers.rs"]
 mod activity_drawers;
+#[path = "ui/file_icons.rs"]
+mod file_icons;
 #[path = "ui/step_pictures.rs"]
 mod step_pictures;
 use activity_drawers::*;
@@ -328,6 +330,8 @@ mod skills_from_github;
 mod claude_app_card;
 #[path = "ui/link_open.rs"]
 mod link_open;
+#[path = "ui/folder_line_pick.rs"]
+mod folder_line_pick;
 #[path = "ui/reply_page_ui.rs"]
 mod reply_page_ui;
 #[path = "ui/page_points_ui.rs"]
@@ -1132,6 +1136,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.import_dialog.list_job.set_waker(waker.clone());
     s.import_dialog.import_job.set_waker(waker.clone());
     s.image_cache = Some(Arc::new(ImageCache::new(waker.clone())));
+    file_icons::wake_on_ready(waker.clone());
     s.ledger_job.set_waker(waker.clone());
     s.limits_job.set_waker(waker.clone());
     s.pet_picks.thumbs_job.set_waker(waker.clone());
@@ -2834,6 +2839,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= skills_from_github::poll(s);
     changed |= claude_app_card::poll(s);
     changed |= link_open::poll(s);
+    changed |= folder_line_pick::poll(s, tx);
     changed |= remote_control_card::poll(s);
     changed |= remote_mcp_card::poll(s);
     changed |= phone_section::poll(s);

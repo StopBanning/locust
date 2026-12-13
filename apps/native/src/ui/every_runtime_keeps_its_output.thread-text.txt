@@ -80,7 +80,7 @@ Replay the recorded run. marmalade-4471 Details
 Replay the recorded run. Edited notes.txt +2 DONE Edited 1 file +2 notes.txt +2 (time) Details
 
 ## copilot/write-mode-view-then-edit.jsonl
-Replay the recorded run. Read a file, edited a file +1 −1 DONE A Copilot record could not be parsed. Edited 1 file +1 −1 TS notes.ts +1 −1 (time) · 1 tool call Details
+Replay the recorded run. Read a file, edited a file +1 −1 DONE A Copilot record could not be parsed. Edited 1 file +1 −1 notes.ts +1 −1 (time) · 1 tool call Details
 
 ## cursor/edit-result-too-large.jsonl
 Replay the recorded run. Edited 4 files Edited 4 files src/app.ts edit result too large to keep src/view.ts edit result too large to keep src/main.ts edit result too large to keep src/notes.ts edit result too large to keep (time) Details
@@ -125,7 +125,7 @@ Replay the recorded run. Read a file, ran a command First line of the readme (ti
 Replay the recorded run. PLAN 3 of 3 done create a.txt containing alpha create b.txt containing beta create c.txt listing the two file names Tracking your three files as todos ΓÇö creating them now. First todo queued ΓÇö starting a.txt. Created a.txt +1 a.txt done ΓÇö now creating b.txt. Created b.txt +1 b.txt done ΓÇö creating c.txt with the file list. Created c.txt +2 Done: a.txt contains alpha b.txt contains beta c.txt lists a.txt and b.txt Edited 3 files +4 a.txt new +1 b.txt new +1 c.txt new +2 (time) · 3 of 3 steps Details
 
 ## opencode/write-mode-edit-with-diff.jsonl
-Replay the recorded run. Fixing that one word — locating your file first. Listed files, read a file, edited a file +1 −1 DONE Edited 1 file +1 −1 TS notes.ts +1 −1 (time) · 2 tool calls Details
+Replay the recorded run. Fixing that one word — locating your file first. Listed files, read a file, edited a file +1 −1 DONE Edited 1 file +1 −1 notes.ts +1 −1 (time) · 2 tool calls Details
 
 ## opencode/write-mode-read-and-write.jsonl
 Replay the recorded run. Creating your notes file. Read a file File location confirmed — writing it now. Created notes.txt +1 DONE Edited 1 file +1 notes.txt new +1 (time) · 1 tool call Details
