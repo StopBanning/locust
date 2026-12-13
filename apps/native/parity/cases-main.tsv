@@ -90,3 +90,7 @@ apps/desktop/src/renderer/src/the-run-gets-the-effort-the-chip-shows.test.ts	use
 apps/desktop/src/renderer/src/the-run-gets-the-effort-the-chip-shows.test.ts	falls back to the level the chip shows, not to nothing
 apps/desktop/src/renderer/src/the-run-gets-the-effort-the-chip-shows.test.ts	still sends nothing for a model that reports no levels
 apps/desktop/src/renderer/src/the-run-gets-the-effort-the-chip-shows.test.ts	reads a Claude alias's default from the Claude entry, never a Codex one
+# Added 13 Dec 2026 from main 38a94307d (PR #208, review E1).
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	says unconfirmed, and queues and starts nothing, when the turn did not answer in time
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	answers a retry of a message the turn did not answer on from its record, handing it over no more
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	answers a retry after the turn ended from its record, never starting it as a new turn

@@ -1478,6 +1478,9 @@ apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts
 apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	still sends a message queued just as the turn ended, after the run end had looked	yes
 apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	keeps its rows on disk in the file Electron and the Rust app share, and never overwrites a damaged one	yes
 apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	sends at once when nothing is working	yes
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	says unconfirmed, and queues and starts nothing, when the turn did not answer in time	yes
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	answers a retry of a message the turn did not answer on from its record, handing it over no more	yes
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	answers a retry after the turn ended from its record, never starting it as a new turn	yes
 apps/desktop/src/main/an-app-names-a-folder-locust-knows.test.ts	is taken when it is the open folder, or inside it	yes
 apps/desktop/src/main/an-app-names-a-folder-locust-knows.test.ts	is taken when it is a worktree of the open folder's repository, wherever it was made	yes
 apps/desktop/src/main/an-app-names-a-folder-locust-knows.test.ts	is refused when Locust never knew it, even a repository of its own	yes
