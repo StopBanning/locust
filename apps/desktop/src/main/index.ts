@@ -99,8 +99,6 @@ import { keepOutOfGit } from './attachments-for-run.js'
 import { REPLY_PAGE_ROOT, writeReplyPage } from './reply-page.js'
 import type { JudgedAnswer, JudgedCheck } from './compare-judge.js'
 import electronUpdater from 'electron-updater'
-
-const { autoUpdater } = electronUpdater
 import {
   createNodeProbeRunner,
   createClaudeCommandListCommand,
@@ -120,6 +118,7 @@ import { boundedApproval, createFileMissionLedger, createFileWorkroom } from '@t
 import { retireSetAsideMessages } from './set-aside-messages.js'
 import { MAC_RELEASES_API, newerMacRelease } from './mac-release.js'
 import { createMacUpdater, macSelfUpdateTarget } from './mac-self-update.js'
+import { OwnKeyAppImageUpdater, OwnKeyNsisUpdater } from './own-key-updaters.js'
 import type { AppQueuedRow, PublicRecoveredMission, AppChangelog, AppChangelogEntry, CodexMissionStartResponse, TeammateRoute, TurnUndoState, WorkspaceSettings } from '../shared/ipc.js'
 import type { MissionApproval, MissionLedger, MissionStarter, Workroom } from '@teammate/mission-store'
 import type { ClaudeListedModel, RuntimeDiscovery } from '@teammate/runtime-adapters'
@@ -9568,13 +9567,25 @@ if (!ownsSingleInstanceLock) {
     const macTestImage = process.env.LOCUST_MAC_UPDATE_TEST_DMG !== undefined && process.env.LOCUST_MAC_UPDATE_TEST_VERSION !== undefined
       ? { path: process.env.LOCUST_MAC_UPDATE_TEST_DMG, version: process.env.LOCUST_MAC_UPDATE_TEST_VERSION }
       : undefined
+    /*
+     * WINDOWS AND AN APPIMAGE INSTALL ONLY WHAT LOCUST SIGNED (13 Dec 2026, own-key-updaters.ts): electron-updater's
+     * own updaters, which offer a download only once the signature beside it holds for Locust's own key, and run
+     * only those bytes. A .deb or .rpm copy installs nothing itself (the package is handed over, below), so it keeps
+     * electron-updater's own, which is only asked what is newest; Windows and an AppImage never build that one.
+     */
+    const feedUpdater = process.platform === 'win32'
+      ? new OwnKeyNsisUpdater()
+      : linuxInstall === 'appimage'
+        // The Linux CI's run signs its feed's AppImage with a key it made (linux-install.ts): taken only with its feed.
+        ? new OwnKeyAppImageUpdater(linuxUpdateTest?.key === undefined ? {} : { updateKey: linuxUpdateTest.key })
+        : electronUpdater.autoUpdater
     // The Linux CI's check of an AppImage update (linux-update-smoke.mjs): a local generic feed, never set by the app.
-    if (linuxUpdateTest?.feedUrl !== undefined) autoUpdater.setFeedURL(linuxUpdateTest.feedUrl)
+    if (linuxUpdateTest?.feedUrl !== undefined) feedUpdater.setFeedURL(linuxUpdateTest.feedUrl)
     // An offline check is a short line in Locust's own log, not an error and stack on the console (0.865).
-    autoUpdater.logger = updaterLogger(console, (detail) => { note('update', detail) })
+    feedUpdater.logger = updaterLogger(console, (detail) => { note('update', detail) })
     const updates = createUpdateService({
       updater: macBundle === undefined
-        ? autoUpdater
+        ? feedUpdater
         : createMacUpdater({
             currentVersion: appVersion,
             arch: process.arch,

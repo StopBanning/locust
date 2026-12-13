@@ -1,10 +1,12 @@
 // Publish a built release to Locust's own downloads (dl.locust.lol, a Cloudflare R2 bucket), and refuse to until
 // every file is really there.
 //
-//   node _tools/publish-downloads.mjs <version>                every build: installer, block map, then beta.yml
+//   node _tools/publish-downloads.mjs <version>                every build: installer, block map, the installer's
+//                                                              signature (13 Dec 2026), then beta.yml
 //   node _tools/publish-downloads.mjs <version> --mac <dir>    the Mac disk images for <version>, from the CI run,
 //                                                              each signed with Locust's own key (13 Dec 2026)
-//   node _tools/publish-downloads.mjs <version> --linux <dir>  the Linux packages and their feed, from the CI run
+//   node _tools/publish-downloads.mjs <version> --linux <dir>  the Linux packages, the AppImage's signature (13 Dec
+//                                                              2026) and their feed, from the CI run
 //   node _tools/publish-downloads.mjs <version> --promote      the tester lane: latest.yml, Locust-Setup.exe, the
 //                                                              Mac release list, latest-linux.yml, and
 //                                                              release.json + CHANGELOG.md
@@ -14,6 +16,11 @@
 // update check failed with it (src/shared/locust-home.ts). The rules publish-release.mjs learned on GitHub hold
 // here too: every upload is its own command with its own exit code, each file is read back over HTTPS at the size
 // on disk, and the feed file goes LAST, so no copy is ever pointed at an installer that is not there yet.
+//
+// SIGNED WITH LOCUST'S OWN KEY (13 Dec 2026, the code review's S3). Every file a copy updates itself from -- the
+// Mac disk images, the Windows installer, the Linux AppImage -- is signed on this Mac before anything goes up
+// (update-signature.mjs), and a copy installs none without its signature. Windows and Linux read theirs from
+// `<file>.sig` beside the file, which goes up before the feed file names the file.
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -21,7 +28,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFile
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 
-import { publicHalf, signUpdate, UPDATE_SIGNING_KEY_FILE } from './update-signature.mjs'
+import { publicHalf, signatureFile, signUpdate, UPDATE_SIGNING_KEY_FILE } from './update-signature.mjs'
 
 const BUCKET = 'locust-downloads'
 const DOWNLOADS = 'https://dl.locust.lol/'
@@ -43,7 +50,7 @@ const fail = (line) => {
   console.error(`\nNOT PUBLISHED: ${line}\nThe feed files were not changed, so no installed Locust sees anything new.`)
   process.exit(1)
 }
-const TYPES = { '.zip': 'application/zip', '.exe': 'application/vnd.microsoft.portable-executable', '.dmg': 'application/x-apple-diskimage', '.yml': 'text/yaml; charset=utf-8', '.json': 'application/json', '.blockmap': 'application/octet-stream', '.md': 'text/plain; charset=utf-8', '.AppImage': 'application/vnd.appimage', '.deb': 'application/vnd.debian.binary-package', '.rpm': 'application/x-rpm' }
+const TYPES = { '.zip': 'application/zip', '.exe': 'application/vnd.microsoft.portable-executable', '.dmg': 'application/x-apple-diskimage', '.yml': 'text/yaml; charset=utf-8', '.json': 'application/json', '.blockmap': 'application/octet-stream', '.md': 'text/plain; charset=utf-8', '.AppImage': 'application/vnd.appimage', '.deb': 'application/vnd.debian.binary-package', '.rpm': 'application/x-rpm', '.sig': 'text/plain; charset=utf-8' }
 const typeOf = (name) => TYPES[Object.keys(TYPES).find((ending) => name.endsWith(ending)) ?? '.blockmap']
 
 // No shell: wrangler is run by node from npx's own script, with fixed arguments.
@@ -94,15 +101,21 @@ async function upload(key, file, options) {
   say(`  ${key}  ${String(size)} bytes, served`)
 }
 const scratch = () => mkdtempSync(join(tmpdir(), 'locust-publish-downloads-'))
-// The key every Mac image is signed with (update-signature.mjs), and only the one the app trusts: an image signed
-// with any other would be refused by every Mac copy, so nothing goes up. Never printed.
+// The key every update is signed with (update-signature.mjs), and only the one the app trusts: a file signed with
+// any other would be refused by every copy, so nothing goes up. Never printed.
 function updateSigningKey() {
-  if (!existsSync(UPDATE_SIGNING_KEY_FILE)) fail(`the update-signing key is not at ${UPDATE_SIGNING_KEY_FILE}. Mac images are published from the Mac that keeps it: a Mac copy installs no update without its signature (apps/desktop/src/main/update-signature.ts).`)
+  if (!existsSync(UPDATE_SIGNING_KEY_FILE)) fail(`the update-signing key is not at ${UPDATE_SIGNING_KEY_FILE}. Updates are published from the Mac that keeps it: no copy of Locust installs an update without its signature (apps/desktop/src/main/update-signature.ts).`)
   const pem = readFileSync(UPDATE_SIGNING_KEY_FILE, 'utf8')
   const trusted = /UPDATE_SIGNING_KEY = '([A-Za-z0-9+/=]+)'/.exec(readFileSync(APP_SIGNATURE, 'utf8'))?.[1]
   if (trusted === undefined) fail(`${APP_SIGNATURE} names no UPDATE_SIGNING_KEY`)
-  if (publicHalf(pem) !== trusted) fail(`the key at ${UPDATE_SIGNING_KEY_FILE} is not the one Locust's copies trust (UPDATE_SIGNING_KEY in ${APP_SIGNATURE}): every Mac copy would refuse an image signed with it.`)
+  if (publicHalf(pem) !== trusted) fail(`the key at ${UPDATE_SIGNING_KEY_FILE} is not the one Locust's copies trust (UPDATE_SIGNING_KEY in ${APP_SIGNATURE}): every copy would refuse an update signed with it.`)
   return pem
+}
+// `<name>.sig` for the file at `file`, written to a folder of its own and named there for the upload.
+function signatureOf(key, name, file) {
+  const at = join(scratch(), `${name}.sig`)
+  writeFileSync(at, signatureFile(key, version, name, createHash('sha256').update(readFileSync(file)).digest('hex')))
+  return at
 }
 async function fetchText(key) {
   const answer = await fetch(`${DOWNLOADS}${key}?check=${String(Date.now())}`).catch(() => undefined)
@@ -143,12 +156,18 @@ if (macDir !== undefined) {
   if (!feed.includes(`version: ${version}`)) fail(`latest-linux.yml is not for ${version}:\n${feed}`)
   const sha512 = createHash('sha512').update(readFileSync(join(linuxDir, expected[0]))).digest('base64')
   if (!feed.includes(`sha512: ${sha512}`)) fail("latest-linux.yml's sha512 is not the AppImage on disk")
+  // The AppImage is signed with Locust's own key before anything goes up (13 Dec 2026): an AppImage copy installs no
+  // update without the signature beside it. The .deb and .rpm are not signed: no copy installs those itself.
+  const appImage = expected[0]
+  const appImageSignature = signatureOf(updateSigningKey(), appImage, join(linuxDir, appImage))
   const assets = []
   for (const name of expected) {
     const file = join(linuxDir, name)
     await upload(name, file)
     assets.push({ name, browser_download_url: `${DOWNLOADS}${name}`, size: statSync(file).size, digest: `sha256:${createHash('sha256').update(readFileSync(file)).digest('hex')}` })
   }
+  // Up before the feed names the AppImage, so no copy finds the AppImage without its signature.
+  await upload(`${appImage}.sig`, appImageSignature)
   const sidecar = join(scratch(), `Locust-${version}-linux.json`)
   writeFileSync(sidecar, `${JSON.stringify({ tag_name: version, draft: false, prerelease: false, assets }, null, 2)}\n`)
   await upload(`Locust-${version}-linux.json`, sidecar)
@@ -165,8 +184,13 @@ if (macDir !== undefined) {
   if (!feed.includes(`version: ${version}`) || !feed.includes(`path: ${installer}`)) fail(`latest.yml is not for ${version}:\n${feed}`)
   const sha512 = createHash('sha512').update(readFileSync(join(RELEASE, installer))).digest('base64')
   if (!feed.includes(`sha512: ${sha512}`)) fail("latest.yml's sha512 is not the installer on disk")
+  // Signed with Locust's own key before anything goes up (13 Dec 2026): a Windows copy installs no update without
+  // the signature beside it.
+  const installerSignature = signatureOf(updateSigningKey(), installer, join(RELEASE, installer))
   await upload(`${installer}.blockmap`, join(RELEASE, `${installer}.blockmap`))
   await upload(installer, join(RELEASE, installer))
+  // Up before the feed names the installer, so no copy finds the installer without its signature.
+  await upload(`${installer}.sig`, installerSignature)
   // Its window, for Locust in a browser (0.830): the relay serves a version's window from this zip only. Up before
   // the feed, so no Locust is updated to a version whose window a browser cannot open.
   const windowZip = `Locust-${version}-window.zip`

@@ -7,7 +7,7 @@ import { dirname, join, posix } from 'node:path'
 
 import { MAC_RELEASES_API, newerMacRelease, type MacRelease } from './mac-release.js'
 import { removeStagedCopy } from './staged-copy.js'
-import { UPDATE_SIGNING_KEY, updateManifest, updateSignatureHolds } from './update-signature.js'
+import { NotLocustsOwn, UPDATE_SIGNING_KEY, updateManifest, updateSignatureHolds } from './update-signature.js'
 import type { UpdaterLike } from './updates.js'
 
 /**
@@ -201,7 +201,7 @@ export function createMacUpdater(options: MacUpdaterOptions): UpdaterLike {
       // the same place as the image, so only the signature says the image is Locust's. Checked before downloading.
       const signed = release.name !== undefined
         && updateSignatureHolds(updateManifest(release.version, release.name, release.sha256), release.signature, options.updateKey ?? UPDATE_SIGNING_KEY)
-      if (!signed) throw new Error("The release is not signed with Locust's own key, so it was not downloaded or installed.")
+      if (!signed) throw new NotLocustsOwn("The release is not signed with Locust's own key, so it was not downloaded or installed.")
       await mkdir(options.cacheFolder, { recursive: true })
       image = join(options.cacheFolder, `Locust-${release.version}-mac-${options.arch}.dmg`)
       await download(release.url, image, (percent) => emit('download-progress', { percent }))

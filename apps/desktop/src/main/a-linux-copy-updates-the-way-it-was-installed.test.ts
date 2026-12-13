@@ -65,6 +65,18 @@ describe('how a Linux copy was installed', () => {
     }
     expect(linuxUpdateTestOf('appimage', { LOCUST_LINUX_UPDATE_TEST_FEED: 'http://localhost:41999/' })).toEqual({ feedUrl: 'http://localhost:41999/' })
   })
+
+  it("takes the test feed's signing key only with a feed on this machine, so no copy trusts another key for dl.locust.lol", () => {
+    // The Linux CI signs its AppImage with a key made for the run: Locust's own is on one Mac only (13 Dec 2026).
+    const key = 'the key the CI run made'
+    expect(linuxUpdateTestOf('appimage', { LOCUST_LINUX_UPDATE_TEST_KEY: key })).toBeUndefined()
+    for (const feed of ['https://dl.locust.lol/', 'http://192.168.1.20:8080/', 'http://user:pass@127.0.0.1:41999/']) {
+      expect(linuxUpdateTestOf('appimage', { LOCUST_LINUX_UPDATE_TEST_FEED: feed, LOCUST_LINUX_UPDATE_TEST_KEY: key }), feed).toBeUndefined()
+    }
+    expect(linuxUpdateTestOf('deb', { LOCUST_LINUX_UPDATE_TEST_FEED: 'http://127.0.0.1:41999', LOCUST_LINUX_UPDATE_TEST_KEY: key })).toBeUndefined()
+    expect(linuxUpdateTestOf('appimage', { LOCUST_LINUX_UPDATE_TEST_FEED: 'http://127.0.0.1:41999', LOCUST_LINUX_UPDATE_TEST_KEY: key })).toEqual({ feedUrl: 'http://127.0.0.1:41999', key })
+    expect(linuxUpdateTestOf('appimage', { LOCUST_LINUX_UPDATE_TEST_FEED: 'http://127.0.0.1:41999', LOCUST_LINUX_UPDATE_TEST_KEY: '' })).toEqual({ feedUrl: 'http://127.0.0.1:41999' })
+  })
 })
 
 describe('a copy the package manager owns', () => {
