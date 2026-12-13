@@ -439,6 +439,37 @@ fn a_pressed_notification_opens_its_conversation() {
     assert_eq!(rt.state.ledger.as_ref().unwrap().header.name, "Codec");
 }
 
+/// Review 13 Dec: a Board card (and an Away row, and Answer/Review) only set `opening_conversation`, which is read
+/// only when an open request lands; the page flipped to the conversation view and showed whatever was open before.
+/// ConversationBoard.tsx / AwayList.tsx:63: the card is the button that opens its own conversation.
+#[test]
+fn pressing_a_board_card_opens_that_conversation_not_the_one_open_before() {
+    let (_dirs, store, mut rt) = window();
+    let _g = native::hooks::install(store.clone(), fake("m1-app-server.py", "success"));
+    type_and_send(&mut rt, "Synthetic prompt");
+    pump(&mut rt, "the first answer", answered);
+    let first = rt.state.ledger.as_ref().unwrap().conversation.conversation_id.clone().unwrap();
+    rt.update(|s, _| fresh_conversation(s));
+    settle(&mut rt);
+    // m1-app-server.py answers only its own prompt (PROMPT, line 40); a fresh conversation starts a new thread.
+    type_and_send(&mut rt, "Synthetic prompt");
+    let other = first.clone();
+    pump(&mut rt, "the second answer", |s| {
+        answered(s) && s.ledger.as_ref().is_some_and(|p| p.conversation.conversation_id.as_deref() != Some(other.as_str()))
+    });
+    let second = rt.state.ledger.as_ref().unwrap().conversation.conversation_id.clone().unwrap();
+    let (a, b) = (first.clone(), second.clone());
+    pump(&mut rt, "both rows listed", |s| s.recent.iter().any(|r| r.id == a) && s.recent.iter().any(|r| r.id == b));
+    rt.update(|s, _| home_panel::open_board(s));
+    settle(&mut rt);
+    click(&mut rt, &format!("board-card-{first}"));
+    let wanted = first.clone();
+    pump(&mut rt, "the pressed card's conversation open", |s| {
+        !crate::pages::is(s, crate::pages::Page::Board)
+            && s.ledger.as_ref().is_some_and(|p| !p.loading && p.conversation.conversation_id.as_deref() == Some(wanted.as_str()))
+    });
+}
+
 #[test]
 fn all_of_a_teammates_conversations_opens_the_board_narrowed_to_them() {
     let (_dirs, store, mut rt) = window();
