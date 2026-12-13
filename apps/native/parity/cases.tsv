@@ -763,7 +763,7 @@ apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	takes sev
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	reads a removed list that does not read as nothing removed, and keeps only picks from one that does	yes
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	says so in words when openpets.dev cannot be reached at all	yes
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	are 21 distinct pets, each a pet id the library accepts	yes
-apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	are Locustu2019s own, the galleryu2019s added ones and Codexu2019s, each read where it is	yes
+apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	are Locust’s own, the gallery’s added ones and Codex’s, each read where it is	yes
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	leaves out a pet whose pet.json names another, or that is not the shape of a pet	yes
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	reads nothing through a link: not a linked pet folder, nor a linked Codex folder	yes
 apps/desktop/src/main/a-pet-sheet-is-checked-before-it-is-kept.test.ts	is kept through a save and a reopen, beside the bot it falls back to	yes
@@ -1155,7 +1155,6 @@ apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	is not served from a
 apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	keeps the last definite answer of that agent, so the picker does not lose its models while the new check runs	yes
 apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	keeps a signed-out answer too -- but never a guess: no definite answer before, or only a placeholder, is shown as being checked	yes
 apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts	does not make a start wait for an agent that is shown from its last answer	yes
-apps/desktop/src/main/a-slow-antigravity-holds-nothing-up.test.ts	Promise.all	no
 apps/desktop/src/main/a-slow-antigravity-holds-nothing-up.test.ts	asks for the version and the model list at the same time, so it costs the slower one and not both	no
 apps/desktop/src/main/a-slow-antigravity-holds-nothing-up.test.ts	stops waiting for a hung `agy` at its own clock, and says it did not answer rather than that the person is signed out	no
 apps/desktop/src/main/a-slow-antigravity-holds-nothing-up.test.ts	still says signed out when `agy` answered and listed nothing	no
@@ -1984,11 +1983,11 @@ apps/desktop/src/main/codex-mission.test.ts	posts a share block to the named tea
 apps/desktop/src/main/codex-mission.test.ts	refuses a share addressed to someone who is not on the roster, out loud	yes
 apps/desktop/src/main/codex-mission.test.ts	shares nothing from a run that did not complete	yes
 apps/desktop/src/main/codex-mission.test.ts	shares nothing from a mission that belongs to nobody	yes
-apps/desktop/src/main/codex-mission.test.ts	runs two teammatesu2019 missions at once, and stops each by its own run id	yes
+apps/desktop/src/main/codex-mission.test.ts	runs two teammates’ missions at once, and stops each by its own run id	yes
 apps/desktop/src/main/codex-mission.test.ts	starts a second conversation with the same teammate, and holds a reply to a turn still running (0.551)	no
 apps/desktop/src/main/codex-mission.test.ts	caps how many missions can be live at once, and says the number	yes
-apps/desktop/src/main/codex-mission.test.ts	hands off one teammateu2019s run without waiting for another teammateu2019s to finish	no
-apps/desktop/src/main/codex-mission.test.ts	resumes the earlier missionu2019s own session, and records what it continued	yes
+apps/desktop/src/main/codex-mission.test.ts	hands off one teammate’s run without waiting for another teammate’s to finish	no
+apps/desktop/src/main/codex-mission.test.ts	resumes the earlier mission’s own session, and records what it continued	yes
 apps/desktop/src/main/codex-mission.test.ts	starts cold when the mode changed, so the chip is not lying about the run	yes
 apps/desktop/src/main/codex-mission.test.ts	tells a reply it cannot resume what was said before (0.495)	yes
 apps/desktop/src/main/codex-mission.test.ts	still resumes when the mode is the same one the conversation started in	yes
@@ -1996,11 +1995,11 @@ apps/desktop/src/main/codex-mission.test.ts	continues a conversation whose earli
 apps/desktop/src/main/codex-mission.test.ts	picks up the session a turn stopped before naming its own was resuming (0.496)	yes
 apps/desktop/src/main/codex-mission.test.ts	starts again from an edited message cold, never in the session that holds the turns set aside (0.498)	yes
 apps/desktop/src/main/codex-mission.test.ts	sends again as the same words, not as an earlier turn quoted back (0.496)	yes
-apps/desktop/src/main/codex-mission.test.ts	runs in the teammateu2019s own branch, as theirs, under their one-run guard	yes
+apps/desktop/src/main/codex-mission.test.ts	runs in the teammate’s own branch, as theirs, under their one-run guard	yes
 apps/desktop/src/main/codex-mission.test.ts	records a resume on another runtime as a route switch, not a follow-up	yes
 apps/desktop/src/main/codex-mission.test.ts	and on the same runtime, as a follow-up still	yes
-apps/desktop/src/main/codex-mission.test.ts	A2.11: carries the conversationu2019s earlier turns into the switch, oldest first, and stops at a loop	yes
-apps/desktop/src/main/codex-mission.test.ts	continues another runtimeu2019s conversation from a checkpoint, with the reply as the latest word	yes
+apps/desktop/src/main/codex-mission.test.ts	A2.11: carries the conversation’s earlier turns into the switch, oldest first, and stops at a loop	yes
+apps/desktop/src/main/codex-mission.test.ts	continues another runtime’s conversation from a checkpoint, with the reply as the latest word	yes
 apps/desktop/src/main/codex-mission.test.ts	names no switch on an ordinary reply on the same runtime	yes
 apps/desktop/src/main/codex-mission.test.ts	refuses the cross-runtime continuation when the record cannot be trusted	yes
 apps/desktop/src/main/codex-mission.test.ts	starts a fresh conversation when nothing is being continued	yes
@@ -2023,7 +2022,7 @@ apps/desktop/src/main/codex-mission.test.ts	ends the run when the person presses
 apps/desktop/src/main/codex-mission.test.ts	sends the message into the running turn, and the run keeps going	no
 apps/desktop/src/main/codex-mission.test.ts	shows pending text durably before an approval card without waiting for the text deadline	no
 apps/desktop/src/main/codex-mission.test.ts	runs write-capable and stops to ask, rather than falling through to read-only	yes
-apps/desktop/src/main/codex-mission.test.ts	raises a card mid-run and sends the personu2019s answer back to the runtime	yes
+apps/desktop/src/main/codex-mission.test.ts	raises a card mid-run and sends the person’s answer back to the runtime	yes
 apps/desktop/src/main/codex-mission.test.ts	refuses what a stopped run was still asking, so no card waits on a run that has gone	yes
 apps/desktop/src/main/codex-mission.test.ts	answers nothing when no channel is wired, rather than pretending it did	yes
 apps/desktop/src/main/codex-mission.test.ts	is declared to OpenCode for the run, key and all, in the child environment only	yes
@@ -2528,7 +2527,6 @@ apps/desktop/src/main/qa-0365-concurrency.test.ts	two runs that really do overla
 apps/desktop/src/main/qa-0365-fresh.test.ts	is not reported to the window as signed in	yes
 apps/desktop/src/main/qa-0365-fresh.test.ts	still reports a runtime whose readiness DOES mean an account	yes
 apps/desktop/src/main/qa-0365-fresh.test.ts	still reports a signed-out runtime as signed out	no
-apps/desktop/src/main/qa-0365-rooms.test.ts	room-store.ts	no
 apps/desktop/src/main/qa-0365-rooms.test.ts	the placeholders are not read as operations	yes
 apps/desktop/src/main/qa-0365-rooms.test.ts	does not put the placeholders on the board	yes
 apps/desktop/src/main/qa-0365-rooms.test.ts	still reads a real claim	yes
@@ -2563,7 +2561,7 @@ apps/desktop/src/main/relay.test.ts	when switched off, says the message waits	ye
 apps/desktop/src/main/relay.test.ts	starts the first hop when switched on	yes
 apps/desktop/src/main/relay.test.ts	stops at the cap, naming who will see the message next	yes
 apps/desktop/src/main/relay.test.ts	the cap is a backstop, not a conversation length	yes
-apps/desktop/src/main/relay.test.ts	takes the personu2019s own budget over the constant, and says the number it stopped at	yes
+apps/desktop/src/main/relay.test.ts	takes the person’s own budget over the constant, and says the number it stopped at	yes
 apps/desktop/src/main/relay.test.ts	names the sender, shows how to write back, and forbids unrelated work	yes
 apps/desktop/src/main/relay.test.ts	lets the shape the sender asked for win over complete sentences	yes
 apps/desktop/src/main/relay.test.ts	every hop is told that silence is how an exchange finishes	yes
@@ -2704,7 +2702,7 @@ apps/desktop/src/main/room-queue-drains.test.ts	skips a member who is mid-run, s
 apps/desktop/src/main/room-queue-drains.test.ts	does nothing at all when nobody is waiting	yes
 apps/desktop/src/main/room-queue-drains.test.ts	leaves the run alive when the post cannot be updated	yes
 apps/desktop/src/main/room-queue-drains.test.ts	survives a host that throws instead of answering	no
-apps/desktop/src/main/room-queue-drains.test.ts	still reads the finished memberu2019s own task block	yes
+apps/desktop/src/main/room-queue-drains.test.ts	still reads the finished member’s own task block	yes
 apps/desktop/src/main/room-store.test.ts	is a named set of teammates, kept on disk, with no posts to begin with	yes
 apps/desktop/src/main/room-store.test.ts	refuses a bad name, no teammates, a repeated teammate, or too many	yes
 apps/desktop/src/main/room-store.test.ts	records a post with the missions it started, newest last, and keeps the last two hundred	yes
@@ -3186,7 +3184,6 @@ apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	previews which st
 apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	proposes a teammate on a different agent for each review, where the roster has one	yes
 apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	with two agents, the third review goes to a teammate who has not reviewed yet; with one teammate, all three are theirs	yes
 apps/desktop/src/main/the-chain-templates-hand-work-on.test.ts	is what the shipped template gets, read the way the window reads it	yes
-apps/desktop/src/main/the-changes-panel-reads-every-change.test.ts	b/caf303251.txt	no
 apps/desktop/src/main/the-changes-panel-reads-every-change.test.ts	names a path with an accented letter as it is, as a change, not a rename (CH2)	yes
 apps/desktop/src/main/the-changes-panel-reads-every-change.test.ts	takes master as the base of a repository with no remote and no main (CH3)	yes
 apps/desktop/src/main/the-changes-panel-reads-every-change.test.ts	lists a new file too big to show whole, and says when there are more new files than it shows (CH1)	yes
@@ -3340,7 +3337,7 @@ apps/desktop/src/main/the-phone-reads-history-once-per-change.test.ts	builds onc
 apps/desktop/src/main/the-rail-can-be-used.test.ts	is the right-click menu, hung from the +	yes
 apps/desktop/src/main/the-rail-can-be-used.test.ts	offers what the + adds, each with its key -- and no New group since folders sort (0.460)	yes
 apps/desktop/src/main/the-rail-can-be-used.test.ts	leaves its own button alone, so a second press closes it instead of reopening it	yes
-apps/desktop/src/main/the-rail-can-be-used.test.ts	may still hang out of the rail, as the railu2019s flyouts do	no
+apps/desktop/src/main/the-rail-can-be-used.test.ts	may still hang out of the rail, as the rail’s flyouts do	yes
 apps/desktop/src/main/the-rail-can-be-used.test.ts	is the mark, and it is a button	yes
 apps/desktop/src/main/the-rail-can-be-used.test.ts	keeps a real size in the rail, where the wordmark collapses to nothing	yes
 apps/desktop/src/main/the-reply-budget-is-counted-right.test.ts	lets only one of two replies decided at the same moment through the last slot	yes
@@ -3435,7 +3432,7 @@ apps/desktop/src/main/two-teammates-hear-about-each-others-edits.test.ts	is abou
 apps/desktop/src/main/two-teammates-hear-about-each-others-edits.test.ts	treats one folder as one, however Windows spells it	yes
 apps/desktop/src/main/two-teammates-hear-about-each-others-edits.test.ts	forgets a change once it is no longer recent	yes
 apps/desktop/src/main/two-teammates-hear-about-each-others-edits.test.ts	names eight files per teammate and counts the rest	yes
-apps/desktop/src/main/two-teammates-hear-about-each-others-edits.test.ts	goes right before the personu2019s words, with what arrived this turn	yes
+apps/desktop/src/main/two-teammates-hear-about-each-others-edits.test.ts	goes right before the person’s words, with what arrived this turn	yes
 apps/desktop/src/main/two-teammates-may-not-share-a-name.test.ts	cannot be given to a second teammate, whatever its case or spaces	yes
 apps/desktop/src/main/two-teammates-may-not-share-a-name.test.ts	cannot be taken by a rename, but a teammate keeps its own	yes
 apps/desktop/src/main/ui-face-is-bundled.test.ts	is Figtree, with Geist behind it for what Figtree does not draw	yes
@@ -4226,7 +4223,7 @@ apps/desktop/src/renderer/src/a-long-conversation-has-a-rail-of-your-messages.te
 apps/desktop/src/renderer/src/a-long-conversation-has-a-rail-of-your-messages.test.tsx	keeps the marks in the order you sent them, and the current one is the message nearest the top	yes
 apps/desktop/src/renderer/src/a-long-conversation-has-a-rail-of-your-messages.test.tsx	jumps with Ctrl+Alt+Up and Ctrl+Alt+Down, which the other shortcuts do not use	yes
 apps/desktop/src/renderer/src/a-long-conversation-has-a-rail-of-your-messages.test.tsx	takes the hover line from that message	yes
-apps/desktop/src/renderer/src/a-long-conversation-is-still-one-conversation.test.ts	finds the real root 36 turns back, which is Colinu2019s chain	yes
+apps/desktop/src/renderer/src/a-long-conversation-is-still-one-conversation.test.ts	finds the real root 36 turns back, which is Colin’s chain	yes
 apps/desktop/src/renderer/src/a-long-conversation-is-still-one-conversation.test.ts	collapses every turn of it into ONE sidebar row	yes
 apps/desktop/src/renderer/src/a-long-conversation-is-still-one-conversation.test.ts	does not care how long the conversation gets	yes
 apps/desktop/src/renderer/src/a-long-conversation-is-still-one-conversation.test.ts	still stops on a cycle rather than spinning	yes
@@ -5757,7 +5754,7 @@ apps/desktop/src/renderer/src/missionView.test.ts	learns it from the result, whi
 apps/desktop/src/renderer/src/missionView.test.ts	learns nothing from a run that never named one	yes
 apps/desktop/src/renderer/src/missionView.test.ts	reads the mirrored path as the file you would open yourself	yes
 apps/desktop/src/renderer/src/missionView.test.ts	matches case-insensitively, as Windows paths do	yes
-apps/desktop/src/renderer/src/missionView.test.ts	leaves another projectu2019s mirror whole, because there the location is the point	yes
+apps/desktop/src/renderer/src/missionView.test.ts	leaves another project’s mirror whole, because there the location is the point	yes
 apps/desktop/src/renderer/src/missionView.test.ts	is not fooled by a folder that merely looks like the mirror	yes
 apps/desktop/src/renderer/src/missionView.test.ts	states it when the run was allowed to change files	yes
 apps/desktop/src/renderer/src/missionView.test.ts	says nothing of the sort on a read-only run, where it is the point	yes
@@ -5795,7 +5792,7 @@ apps/desktop/src/renderer/src/missionView.test.ts	says nothing about how they ca
 apps/desktop/src/renderer/src/missionView.test.ts	counts a non-zero exit, and says so in amber	yes
 apps/desktop/src/renderer/src/missionView.test.ts	counts a command that failed outright as non-zero, however it failed	yes
 apps/desktop/src/renderer/src/missionView.test.ts	does not call a command that never reported a pass	yes
-apps/desktop/src/renderer/src/missionView.test.ts	does not count an unfinished turnu2019s open command as unreported	yes
+apps/desktop/src/renderer/src/missionView.test.ts	does not count an unfinished turn’s open command as unreported	yes
 apps/desktop/src/renderer/src/missionView.test.ts	a non-zero exit outranks an unreported one: the failure is the news	yes
 apps/desktop/src/renderer/src/missionView.test.ts	keeps what was said before the last message, not just the last	yes
 apps/desktop/src/renderer/src/missionView.test.ts	keeps them in the order they were said	yes
@@ -6911,7 +6908,7 @@ apps/desktop/src/shared/a-half-written-tag-is-never-shown-to-a-person.test.ts	ha
 apps/desktop/src/shared/a-half-written-tag-is-never-shown-to-a-person.test.ts	leaves a teammate explaining the protocol alone	yes
 apps/desktop/src/shared/a-half-written-tag-is-never-shown-to-a-person.test.ts	does not touch ordinary prose, or a tag that is not ours	yes
 apps/desktop/src/shared/a-half-written-tag-is-never-shown-to-a-person.test.ts	takes off a tag the stream was cut off inside	yes
-apps/desktop/src/shared/a-half-written-tag-is-never-shown-to-a-person.test.ts	leaves a lone bracket, and anyone elseu2019s torn tag, alone	yes
+apps/desktop/src/shared/a-half-written-tag-is-never-shown-to-a-person.test.ts	leaves a lone bracket, and anyone else’s torn tag, alone	yes
 apps/desktop/src/shared/a-half-written-tag-is-never-shown-to-a-person.test.ts	only at the end, because that is the only place a cut can leave one	yes
 apps/desktop/src/shared/a-half-written-tag-is-never-shown-to-a-person.test.ts	still unwraps the complete tags on the same message	yes
 apps/desktop/src/shared/a-judge-scores-each-answer.test.ts	are the person's, one a line, a list's bullet or number taken off, eight at most	yes

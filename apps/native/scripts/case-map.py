@@ -25,6 +25,34 @@ ROOT = HERE.parent.parent
 LEDGER = HERE / "parity" / "tests.tsv"
 
 CASE_RE = re.compile(r"""\b(?:it|test)(?:\.(?:each|skip|only|todo)\b[^(]*\([^)]*\))?\s*\(\s*(['"`])((?:\\.|(?!\1).)*)\1""", re.S)
+# Protect quoted text before masking TypeScript comments. A description of a
+# case (or a quoted git path) in a comment is not a Vitest registration.
+TS_COMMENT_OR_LITERAL_RE = re.compile(
+    r"""(?P<comment>/\*[\s\S]*?\*/|//[^\n]*)|(?P<literal>"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`)"""
+)
+TITLE_ESCAPE_RE = re.compile(r"\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([^\n]))")
+
+
+def unescape_title(raw):
+    def decode(match):
+        for hex_digits in match.groups()[:3]:
+            if hex_digits is not None:
+                point = int(hex_digits, 16)
+                if point > 0x10FFFF or 0xD800 <= point <= 0xDFFF:
+                    return match.group(0)
+                return chr(point)
+        return match.group(4)
+    return TITLE_ESCAPE_RE.sub(decode, raw)
+
+
+def ts_case_titles(text):
+    code = TS_COMMENT_OR_LITERAL_RE.sub(
+        lambda m: re.sub(r"[^\n]", " ", m[0]) if m["comment"] is not None else m[0],
+        text,
+    )
+    return [unescape_title(m.group(2)) for m in CASE_RE.finditer(code)]
+
+
 FN_RE = re.compile(r"\bfn\s+([a-z0-9_]+)\s*\(")
 CASE_NOTE_RE = re.compile(r"//\s*case:\s*(.+)")
 MIN_PREFIX = 24
@@ -41,7 +69,7 @@ def cases(path):
         text = path.read_text(encoding="utf-8")
     except OSError:
         return None
-    return [re.sub(r"\\(.)", r"\1", m.group(2)) for m in CASE_RE.finditer(text)]
+    return ts_case_titles(text)
 
 
 def rust_names():
@@ -59,6 +87,11 @@ def carried(title, names, noted):
     if not key:
         return True
     if key in names or key in noted:
+        return True
+    # Existing explicit Rust markers written against the old escape reader can
+    # contain the visible spelling "u2019". Preserve their coverage without
+    # rewriting any old case marker or reintroducing the misspelled ledger title.
+    if "’" in title and words(title.replace("’", "u2019")) in noted:
         return True
     if len(key) >= MIN_PREFIX and any(n.startswith(key) for n in names):
         return True
