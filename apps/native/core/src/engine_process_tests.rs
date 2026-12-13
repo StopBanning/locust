@@ -389,3 +389,15 @@ fn a_window_send_is_correlated_in_history_before_the_window_takes_its_receipt() 
         assert_eq!(listed[0].window_send_id.as_deref(), Some(id), "first and cached list");
     }
 }
+
+// apps/desktop/src/main/a-runtime-command-is-sent-as-typed.test.ts:190–194;
+// apps/desktop/src/main/codex-mission.ts:2671–2673
+#[test]
+fn command_intent_survives_the_window_to_host_wire_but_is_never_inferred() {
+    let window = Origin { as_runtime_command: true, ..Origin::default() };
+    let wire = origin_json(&window);
+    assert_eq!(wire["asRuntimeCommand"], true, "the window's explicit intent is on the wire");
+    assert!(origin_from(&wire).unwrap().as_runtime_command);
+    assert!(!origin_from(&origin_json(&Origin::default())).unwrap().as_runtime_command);
+    assert!(!origin_from(&json!({"asRuntimeCommand": "true"})).unwrap().as_runtime_command);
+}
