@@ -709,7 +709,8 @@ fn compares_the_same_agent_and_model_on_two_distinct_accounts_and_keeps_both_acr
     assert!(dup.unwrap_err().contains("already"));
 }
 
-// a-comparison-shows-its-models-on-hover.test.tsx
+// apps/desktop/src/renderer/src/a-comparison-shows-its-models-on-hover.test.tsx:8
+// case: uses the full visible comparison label for the route chip hover, including blind labels
 #[test]
 fn a_comparison_shows_its_models_on_hover() {
     let (_dirs, _store, mut rt) = window();

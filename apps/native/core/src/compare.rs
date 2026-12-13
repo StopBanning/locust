@@ -1238,6 +1238,8 @@ mod tests {
         assert_eq!(judge_pick_of("They are all fine.", &slots), None);
     }
 
+    // apps/desktop/src/main/three-judges-are-kept.test.ts:23
+    // case: keeps the panel of the newest ask, and every panel run as the comparison's, across a restart
     #[test]
     fn three_judges_are_kept() {
         let dir = temp_dir("three-judges");

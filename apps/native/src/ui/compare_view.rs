@@ -4762,15 +4762,22 @@ mod tests {
 
     #[test]
     fn a_tune_names_its_setups() {
-        let cmp = sample_tune_compare(CompareSlotId::B, None, None);
+        let recorded = |kept| {
+            let mut cmp = sample_tune_compare(kept, None, None);
+            for column in &mut cmp.slots {
+                let setup = column.route.label.as_deref().unwrap();
+                column.route.label = Some(format!("Sonnet · {setup}"));
+            }
+            cmp
+        };
+        let cmp = recorded(CompareSlotId::B);
         assert_eq!(blind_name(CompareSlotId::A, true), "Setup A");
         assert_eq!(blind_name(CompareSlotId::B, false), "Model B");
-        let banner = kept_tune_banner(&cmp).unwrap();
-        assert!(banner.contains("3 setups"));
-        assert!(banner.contains("How it works"));
-
-        let kept_cur = sample_tune_compare(CompareSlotId::A, None, None);
-        assert!(kept_tune_banner(&kept_cur).unwrap().contains("Current"));
+        assert_eq!(kept_tune_banner(&cmp).as_deref(),
+            Some("You tried 3 sets of instructions on Sonnet and kept How it works."));
+        let kept_cur = recorded(CompareSlotId::A);
+        assert_eq!(kept_tune_banner(&kept_cur).as_deref(),
+            Some("You tried 3 sets of instructions on Sonnet and kept Current."));
     }
 
     #[test]
