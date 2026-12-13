@@ -451,8 +451,13 @@ fn a_plain_tune_offers_write_skill_only_to_runtimes_that_take_it() {
 fn both_skill_toggle_presses_preserve_the_skill_and_the_separate_instruction_edit() {
     let mut s = State::default();
     s.tune_card = Some(skill_card("claude"));
+    let press_toggle = |rt: &mut Runtime<State>| {
+        // In skill mode this button follows the three fields and can start below the viewport.
+        rt.update(|_, tx| tx.scroll_into_view_in("tune-body", "tune-skill-toggle"));
+        click(rt, "tune-skill-toggle");
+    };
     let mut rt = window(s);
-    click(&mut rt, "tune-skill-toggle");
+    press_toggle(&mut rt);
     let plain = rt.state.tune_card.as_ref().unwrap();
     assert!(!plain.know_skill_mode);
     assert_eq!(plain.know_inst.text, "Be concise.");
@@ -460,14 +465,14 @@ fn both_skill_toggle_presses_preserve_the_skill_and_the_separate_instruction_edi
     let original = plain.skill_aside.clone().expect("skill set aside by the actual button");
     assert_eq!((&*original.name, &*original.description, &*original.body),
         ("check-the-cause", "Use when explaining why something failed: name the evidence before the cause.", "- Quote the line that shows the failure."));
-    click(&mut rt, "tune-skill-toggle");
+    press_toggle(&mut rt);
     let again = rt.state.tune_card.as_ref().unwrap();
     assert!(again.know_skill_mode);
     assert!(again.skill_aside.is_none());
     assert_eq!((&again.skill_name.text, &again.skill_desc.text, &again.skill_body.text), (&original.name, &original.description, &original.body));
 
     rt.update(|s, _| s.tune_card = Some(sample_card("claude")));
-    click(&mut rt, "tune-skill-toggle");
+    press_toggle(&mut rt);
     let fresh = rt.state.tune_card.as_ref().unwrap();
     assert!(fresh.know_skill_mode);
     assert!(fresh.skill_name.text.is_empty() && fresh.skill_desc.text.is_empty() && fresh.skill_body.text.is_empty());
