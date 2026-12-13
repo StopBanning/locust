@@ -127,7 +127,7 @@ for line in sys.stdin:
         # A follow-up to an undone turn starts with what Undo put back (undone-note.ts); any other follow-up says nothing of it.
         if scenario == 'resume-undone':
             assert text.startswith('Before this message, the person pressed Undo on your previous turn in Locust.') and 'laptop-setup.md' in text, text
-        elif resuming:
+        elif resuming or scenario == 'fresh-no-undo':
             assert 'pressed Undo' not in text, text
         # Asking Scout (0.828): What Scout saw is in front of the person's words, as the turn's instructions.
         if scenario == 'sealed-asking':
