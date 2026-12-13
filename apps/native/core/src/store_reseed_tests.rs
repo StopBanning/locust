@@ -397,3 +397,28 @@ fn sign_in_and_key_files_are_never_carried() {
         assert!(!f.root.join(name).exists(), "{name}");
     }
 }
+
+// Review 13 Dec (D6): seeding wrote the file's own name first and its bytes after, so a crash between the two left an
+// empty teammates.json the app could never read again. It is now written whole under a temporary name and linked into
+// place, and an empty file an earlier crash left is seeded again.
+#[test]
+fn seeding_leaves_no_temporary_file_and_an_empty_file_left_by_a_crash_is_seeded_again() {
+    let f = Folders::new("seed-whole");
+    fs::write(f.electron.join("teammates.json"), FRESH).unwrap();
+    let store = f.store();
+    assert_eq!(store.seeded_json("teammates.json", serde_json::json!({})).unwrap()["teammates"][0]["name"], "New");
+    assert_eq!(fs::read_to_string(f.root.join("teammates.json")).unwrap(), FRESH);
+    let names: Vec<String> =
+        fs::read_dir(&f.root).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(!names.iter().any(|n| n.ends_with(".tmp")), "no temporary file is left: {names:?}");
+
+    fs::write(f.root.join("memories.json"), "").unwrap();
+    fs::write(f.electron.join("memories.json"), r#"{"schemaVersion":1,"memories":[{"text":"kept"}]}"#).unwrap();
+    let held = store.seeded_json("memories.json", serde_json::json!({})).unwrap();
+    assert_eq!(held["memories"][0]["text"], "kept", "the empty file a crash left is seeded again, not an error forever");
+
+    fs::write(f.root.join("folders.json"), r#"{"schemaVersion":1,"folders":[{"id":"mine"}]}"#).unwrap();
+    fs::write(f.electron.join("folders.json"), r#"{"schemaVersion":1,"folders":[]}"#).unwrap();
+    let mine = store.seeded_json("folders.json", serde_json::json!({})).unwrap();
+    assert_eq!(mine["folders"][0]["id"], "mine", "a file with bytes is the app's own and is never seeded over");
+}
