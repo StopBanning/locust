@@ -3961,3 +3961,7 @@ mod home_cover_motion_window_tests;
 #[cfg(test)]
 #[path = "home_cover_size_tests.rs"]
 mod home_cover_size_tests;
+
+#[cfg(test)]
+#[path = "home_team_template_126_cases.rs"]
+mod home_team_template_126_cases;
