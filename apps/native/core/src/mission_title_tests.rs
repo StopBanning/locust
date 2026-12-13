@@ -55,3 +55,16 @@ fn still_takes_the_first_line_and_drops_the_attachment_preamble() {
         vec![("mission_file".to_owned(), "Fix the parser.".to_owned()), ("mission_two".to_owned(), "First line".to_owned())]
     );
 }
+
+// apps/desktop/src/renderer/src/a-path-only-message-is-titled-by-its-file.test.ts:20–22; App.tsx:794–800.
+// case: is how a conversation is titled
+#[test]
+fn the_conversation_list_takes_a_path_only_title_from_the_first_typed_line() {
+    let path = "/Users/locust/work/handoffs/HANDOFF-menu.md";
+    let sent = format!("Read this file in the workspace before you answer:\n- attachments/notes.txt\n\n{path}\nRead it and report back.");
+    let words = format!("Please look at {path}\nAnd report back.");
+    assert_eq!(listed_titles(&[("m_path", &sent), ("m_words", &words)]), [
+        ("m_path".to_owned(), "HANDOFF-menu.md".to_owned()),
+        ("m_words".to_owned(), format!("Please look at {path}")),
+    ], "the production list replaces only a full path line, not prose or the attachment preamble");
+}

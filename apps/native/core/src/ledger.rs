@@ -4026,6 +4026,34 @@ mod tests {
         )));
     }
 
+    // apps/desktop/src/renderer/src/the-terminal-turns-are-drawn-as-yours.test.tsx:130–139;
+    // App.tsx:571–575, 612, 627. Native clones metadata at the actual Session polling boundary.
+    // case: keeps the flag on every copy of a turn the window makes, the one a reply carries included
+    #[test]
+    fn reopening_a_joined_terminal_reply_keeps_the_runtime_on_both_turn_copies() {
+        use crate::conversation_turns::{in_terminal, TerminalSeam, terminal_seam_before};
+        let dir = Temp::new();
+        let mut entry = created("terminal_first", "Run it here.");
+        entry["metadata"]["runtime"] = json!("claude");
+        entry["metadata"]["startedBy"] = json!({"kind":"terminal"});
+        let mut reply = created("terminal_reply", "And verify it.");
+        reply["metadata"]["runtime"] = json!("claude");
+        reply["metadata"]["startedBy"] = json!({"kind":"terminal"});
+        reply["metadata"]["continuesFrom"] = json!({"missionId":"terminal_first","reason":"follow-up"});
+        write(&dir.path("terminal_first"), &[entry, event(1, "run.completed", json!({}))]);
+        write(&dir.path("terminal_reply"), &[reply, event(1, "run.completed", json!({}))]);
+        for anchor in ["terminal_first", "terminal_reply"] {
+            let snapshot = Session::new(dir.0.clone(), anchor.into()).poll().unwrap();
+            assert_eq!(snapshot.tip, "terminal_reply");
+            assert_eq!(snapshot.turn_metas.iter().map(in_terminal).collect::<Vec<_>>(),
+                [Some("claude"), Some("claude")], "both earlier and continuing copies keep their terminal identity");
+            let entering = in_terminal(&snapshot.turn_metas[0]);
+            assert_eq!(terminal_seam_before(None, entering), Some(TerminalSeam::Into("claude".into())));
+            assert_eq!(terminal_seam_before(entering, in_terminal(&snapshot.turn_metas[1])), None,
+                "the copied reply does not insert a false Back in Locust seam");
+        }
+    }
+
     fn set_modified(path: &Path, ago: Duration) {
         let file = OpenOptions::new().write(true).open(path).unwrap();
         file.set_times(fs::FileTimes::new().set_modified(SystemTime::now() - ago))

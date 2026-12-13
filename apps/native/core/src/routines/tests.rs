@@ -573,3 +573,17 @@ mod a_routine_due_while_closed_tests;
 mod a_routine_at_the_monthly_limit_tests;
 #[path = "a_routine_step_on_a_held_session_tests.rs"]
 mod a_routine_step_on_a_held_session_tests;
+
+// apps/desktop/src/renderer/src/routines.test.ts:141–145; routines.ts:185.
+// case: says how many steps and whether it has ever run
+#[test]
+fn a_routine_summary_reports_step_count_and_zero_one_or_many_runs() {
+    for (steps, runs, expected) in [
+        (vec!["a"], 0, "1 step · not run yet"),
+        (vec!["a", "b"], 1, "2 steps · run 1 time"),
+        (vec!["a", "b"], 4, "2 steps · run 4 times"),
+    ] {
+        assert_eq!(super::run_summary(&serde_json::json!({"steps":steps,"runs":runs})), expected,
+            "a routine describes actual steps and run counts");
+    }
+}
