@@ -1916,3 +1916,7 @@ mod markdown_reply_selection_tests;
 #[cfg(test)]
 #[path = "reply_coloured_code_tests.rs"]
 mod reply_coloured_code_tests;
+
+#[cfg(test)]
+#[path = "inline_file_menu_130_tests.rs"]
+mod inline_file_menu_130_tests;
