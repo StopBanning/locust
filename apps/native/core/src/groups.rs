@@ -1538,15 +1538,15 @@ mod tests {
         let (_d, store) = temp_store();
         let ledger = store.ledger_dir().unwrap();
         std::fs::create_dir_all(&ledger).unwrap();
-        std::fs::write(ledger.join("m_1.jsonl"), json!({"missionId": "m_1"}).to_string() + "\n").unwrap();
+        std::fs::write(ledger.join("m_1.jsonl"), json!({"recordType": "mission.created", "metadata": {"missionId": "m_1"}}).to_string() + "\n").unwrap();
         std::fs::write(
             ledger.join("m_2.jsonl"),
-            json!({"missionId": "m_2", "continuesFrom": {"missionId": "m_1"}}).to_string() + "\n",
+            json!({"recordType": "mission.created", "metadata": {"missionId": "m_2", "continuesFrom": {"missionId": "m_1"}}}).to_string() + "\n",
         )
         .unwrap();
         std::fs::write(
             ledger.join("m_3.jsonl"),
-            json!({"missionId": "m_3", "continuesFrom": {"missionId": "m_2"}}).to_string() + "\n",
+            json!({"recordType": "mission.created", "metadata": {"missionId": "m_3", "continuesFrom": {"missionId": "m_2"}}}).to_string() + "\n",
         )
         .unwrap();
         assert_eq!(keys_before(&store, Some("m_3")), vec!["m_3", "m_2", "m_1"]);
@@ -1554,12 +1554,12 @@ mod tests {
         // Cycle protection
         std::fs::write(
             ledger.join("cyc_a.jsonl"),
-            json!({"missionId": "cyc_a", "continuesFrom": {"missionId": "cyc_b"}}).to_string() + "\n",
+            json!({"recordType": "mission.created", "metadata": {"missionId": "cyc_a", "continuesFrom": {"missionId": "cyc_b"}}}).to_string() + "\n",
         )
         .unwrap();
         std::fs::write(
             ledger.join("cyc_b.jsonl"),
-            json!({"missionId": "cyc_b", "continuesFrom": {"missionId": "cyc_a"}}).to_string() + "\n",
+            json!({"recordType": "mission.created", "metadata": {"missionId": "cyc_b", "continuesFrom": {"missionId": "cyc_a"}}}).to_string() + "\n",
         )
         .unwrap();
         assert_eq!(keys_before(&store, Some("cyc_a")), vec!["cyc_a", "cyc_b"]);
@@ -1567,15 +1567,40 @@ mod tests {
         // MAX_CHAIN_HOPS bound
         for i in 0..70 {
             let line = if i == 0 {
-                json!({"missionId": format!("hop_{i}")})
+                json!({"recordType": "mission.created", "metadata": {"missionId": format!("hop_{i}")}})
             } else {
-                json!({"missionId": format!("hop_{i}"), "continuesFrom": {"missionId": format!("hop_{}", i - 1)}})
+                json!({"recordType": "mission.created", "metadata": {"missionId": format!("hop_{i}"), "continuesFrom": {"missionId": format!("hop_{}", i - 1)}}})
             };
             std::fs::write(ledger.join(format!("hop_{i}.jsonl")), line.to_string() + "\n").unwrap();
         }
         let keys = keys_before(&store, Some("hop_69"));
         assert_eq!(keys.len(), 64);
         assert_eq!(keys[0], "hop_69");
+    }
+
+    /// Review 13 Dec: a turn's parent is in its first record's `metadata.continuesFrom` (ledger_write.rs, mission-store
+    /// index.ts; conversation-chain.ts reads `getMission(id).metadata.continuesFrom`), and Electron's turns are in
+    /// its `mission-ledger` folder. The walk reaches the root through both, so a group joined at the root briefs
+    /// every later turn.
+    #[test]
+    fn keys_before_reads_the_parent_from_metadata_and_walks_into_electrons_ledger() {
+        let (_d, store) = temp_store();
+        let ledger = store.ledger_dir().unwrap();
+        std::fs::create_dir_all(&ledger).unwrap();
+        let electron = store.electron().join("mission-ledger");
+        std::fs::create_dir_all(&electron).unwrap();
+        let first = |id: &str, parent: Option<&str>| {
+            let mut metadata = json!({"missionId": id, "runId": format!("run_{id}")});
+            if let Some(p) = parent {
+                metadata["continuesFrom"] = json!({"missionId": p, "checkpointEpoch": 1, "reason": "follow-up"});
+            }
+            json!({"schemaVersion": 27, "recordType": "mission.created", "ledgerSequence": 1, "metadata": metadata}).to_string() + "\n"
+        };
+        std::fs::write(electron.join("root_e.jsonl"), first("root_e", None)).unwrap();
+        std::fs::write(electron.join("turn_e2.jsonl"), first("turn_e2", Some("root_e"))).unwrap();
+        std::fs::write(ledger.join("turn_n3.jsonl"), first("turn_n3", Some("turn_e2"))).unwrap();
+        std::fs::write(ledger.join("turn_n4.jsonl"), first("turn_n4", Some("turn_n3"))).unwrap();
+        assert_eq!(keys_before(&store, Some("turn_n4")), vec!["turn_n4", "turn_n3", "turn_e2", "root_e"]);
     }
 
     #[test]

@@ -19,7 +19,7 @@ fn ledger(parents: &[(&str, Option<&str>)]) -> Temp {
     std::fs::create_dir_all(&ledger).unwrap();
     for (id, parent) in parents {
         let first = match parent {
-            Some(p) => serde_json::json!({"recordType": "mission.created", "continuesFrom": {"missionId": p}}),
+            Some(p) => serde_json::json!({"recordType": "mission.created", "metadata": {"continuesFrom": {"missionId": p}}}),
             None => serde_json::json!({"recordType": "mission.created"}),
         };
         std::fs::write(ledger.join(format!("{id}.jsonl")), format!("{first}\n")).unwrap();

@@ -299,14 +299,14 @@ mod tests {
         std::fs::create_dir_all(&ledger).unwrap();
         std::fs::write(
             ledger.join("m_root.jsonl"),
-            serde_json::json!({"missionId": "m_root"}).to_string() + "\n",
+            serde_json::json!({"recordType": "mission.created", "metadata": {"missionId": "m_root"}}).to_string() + "\n",
         )
         .unwrap();
         std::fs::write(
             ledger.join("m_follow.jsonl"),
             serde_json::json!({
-                "missionId": "m_follow",
-                "continuesFrom": {"missionId": "m_root"}
+                "recordType": "mission.created",
+                "metadata": {"missionId": "m_follow", "continuesFrom": {"missionId": "m_root"}}
             })
             .to_string()
                 + "\n",

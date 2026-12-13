@@ -3633,10 +3633,10 @@ mod tests {
         crate::groups::set_group_instructions(&store, &group.group_id, "Group rule.").unwrap();
         let ledger = store.ledger_dir().unwrap();
         std::fs::create_dir_all(&ledger).unwrap();
-        std::fs::write(ledger.join("m_root.jsonl"), json!({"missionId": "m_root"}).to_string() + "\n").unwrap();
+        std::fs::write(ledger.join("m_root.jsonl"), json!({"recordType": "mission.created", "metadata": {"missionId": "m_root"}}).to_string() + "\n").unwrap();
         std::fs::write(
             ledger.join("m_turn2.jsonl"),
-            json!({"missionId": "m_turn2", "continuesFrom": {"missionId": "m_root"}}).to_string() + "\n",
+            json!({"recordType": "mission.created", "metadata": {"missionId": "m_turn2", "continuesFrom": {"missionId": "m_root"}}}).to_string() + "\n",
         )
         .unwrap();
         crate::groups::assign_to_group(&store, "m_root", Some(&group.group_id)).unwrap();
