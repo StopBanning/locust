@@ -2501,6 +2501,8 @@ pub(super) fn composer_picks_row(s: &State, l: &crate::look::controls::Look) -> 
     );
     if let Some(slot_idx) = s.compare.model_menu {
         let mut menu = row().key("compare-slot-model-menu").w_full().gap(6.0).px(6.0).wrap();
+        // RoutePicker.tsx:533–538: a model's record is news on a comparison choice, not on a direct route.
+        let record = locust_core::compare::compare_record(&s.compare.compares);
         for ch in available_choices(s) {
             if ch.model == locust_core::models::ACCOUNT_DEFAULT || s.compare.picks.iter().enumerate().any(|(other, pick)|
                 other != slot_idx && pick.runtime == ch.runtime && pick.model == ch.model && pick.account == ch.account)
@@ -2509,10 +2511,13 @@ pub(super) fn composer_picks_row(s: &State, l: &crate::look::controls::Look) -> 
             }
             let label = ch.label.clone();
             let key = format!("compare-slot-choice-{}", ch.key);
+            let mut option = crate::look::controls::button(l, &label, crate::look::controls::Tone::Neutral, false).key(key);
+            if let Some((kept, compared)) = record.get(&format!("{}:{}", ch.runtime, ch.model)) {
+                // RoutePicker.tsx:535,580–585; shell.css's .lc-picker__detail uses --lc-text-muted.
+                option = option.child(text(format!("kept {kept} of {compared}")).font(l.ty.body).color(l.c("text-muted")));
+            }
             menu = menu.child(
-                crate::look::controls::button(l, &label, crate::look::controls::Tone::Neutral, false)
-                    .key(key)
-                    .on_press(move |s: &mut State| {
+                option.on_press(move |s: &mut State| {
                         let chosen = ComparePick {
                             runtime: ch.runtime.clone(), model: ch.model.clone(), account: ch.account.clone(),
                             effort: None, label: Some(ch.label.clone()),

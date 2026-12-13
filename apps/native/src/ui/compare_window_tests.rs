@@ -774,6 +774,50 @@ fn recorded_comparison(store: &Store) -> locust_core::compare::Compare {
     compares.add_turn(&compare.compare_id, CompareSlotId::B, "m_b1").unwrap()
 }
 
+
+// case: keeps the record of a comparison, which the heading does not say
+// Electron: apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx:100.
+// RoutePicker.tsx:533–549,580–585; shell.css .lc-picker__detail uses --lc-text-muted.
+#[test]
+fn the_compare_picker_says_how_many_times_each_route_was_kept() {
+    use locust_core::compare::{Compare, CompareKept, CompareRoute, CompareSlot, CompareSlotId};
+    fn draw(s: &State, _: &mut Cx<State>) -> El {
+        composer_picks_row(s, &crate::look::controls::Look::new(true)).expect("compare composer has choices")
+    }
+    let mut s = State::default();
+    s.compare.composer_mode = CompareComposerMode::Compare;
+    s.compare.model_menu = Some(0);
+    s.models.insert("tm_codec".into(), default_catalog(&[("claude", &["sonnet"]), ("codex", &["gpt-6-sol"])]));
+    let at = "2026-09-28T12:00:00Z";
+    for n in 0..5 {
+        s.compare.compares.push(Compare {
+            compare_id: format!("cmp_{n}"),
+            teammate_id: None,
+            prompt: "Test".into(),
+            created_at: at.into(),
+            slots: [("claude", "sonnet", CompareSlotId::A), ("codex", "gpt-6-sol", CompareSlotId::B)]
+                .into_iter().map(|(runtime, model, slot)| CompareSlot {
+                    slot, route: CompareRoute::new(runtime, model),
+                    mission_ids: vec![format!("m_{runtime}_{n}")],
+                    refused: None, retried: vec![], folder: None,
+                }).collect(),
+            changes: false, changes_in: None, blind: false,
+            kept: Some(CompareKept { slot: if n < 2 { CompareSlotId::A } else { CompareSlotId::B }, at: at.into(), brought: None }),
+            judge: None, base: None, rerun_of: None, reruns: vec![], settled: true, point_drafts: vec![],
+        });
+    }
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut rt = Runtime::new(s, draw, (1215.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let (rect, _) = rt.presented("compare-slot-choice-claude:sonnet").expect("Sonnet choice");
+    let said = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("kept 2 of 5"))
+        .expect("Sonnet must say kept 2 of 5");
+    assert!(said.rect[0] >= rect[0] && said.rect[0] + said.rect[2] <= rect[0] + rect[2]
+        && said.rect[1] >= rect[1] && said.rect[1] + said.rect[3] <= rect[1] + rect[3],
+        "the comparison receipt is on Sonnet's own choice");
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("kept 3 of 5")), "the other route has its own record");
+}
+
 fn recorded_sidebar_turn(s: &mut State, id: &str, parent: Option<&str>, minute: u8) {
     let at = format!("2026-09-28T12:{minute:02}:00.000Z");
     let title = if id == "m_other" { "Fix the cart total" } else { "Add a discount code field." };
