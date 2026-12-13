@@ -1525,6 +1525,8 @@ fn send(s: &mut State, _: &mut Tx) {
                         effort: effort.map(str::to_owned),
                     },
                     native::Origin {
+                        // A direct send from this window, not a host, relay or routine origin.
+                        as_runtime_command: true,
                         reference_ids: Some(references),
                         window_send_id,
                         runtime,
