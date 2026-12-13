@@ -242,7 +242,7 @@ impl TextSpec {
         for span in &mut self.spans {
             (span.start, span.end) = (source.shown(span.start, false), source.shown(span.end, true));
         }
-        for link in &mut self.links {
+        for link in self.links.iter_mut().chain(&mut self.secondary_spans) {
             (link.start, link.end) = (source.shown(link.start, false), source.shown(link.end, true));
         }
         for r in &mut self.uncopied {
