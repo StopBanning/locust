@@ -3771,6 +3771,23 @@ mod renderer_model_tests {
         let rt = render(form(None,false,LEVELS));
         assert!(rt.find("team-model-change").is_none());
     }
+    // apps/desktop/src/renderer/src/a-teammate-has-a-model-of-its-own.test.tsx:87–92
+    // case: states the teammate’s own level on the composer’s slider, with this model’s stops
+    #[test]
+    fn the_teammate_form_mounts_the_composer_slider_at_its_own_third_of_four_stops() {
+        fn slider(node: &Value) -> Option<&Value> {
+            if node["key"] == "effort-scale" { return Some(node); }
+            node["children"].as_array()?.iter().find_map(slider)
+        }
+        let rt = render(form(Some(own(Some("high"))),true,LEVELS));
+        let tree = rt.accessibility_json();
+        let control = slider(&tree).expect("the teammate form mounts the composer slider");
+        assert_eq!(control["role"], "slider");
+        assert_eq!(control["name"], "Reasoning effort");
+        assert_eq!(control["value"], "High");
+        assert_eq!(control["range"], json!([2.0, 0.0, 3.0, 1.0]));
+        assert_eq!(rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("effort-notch-"))).count(), 4);
+    }
     #[test]
     fn states_the_teammates_own_level_with_this_models_stops() {
         let rt = render(form(Some(own(Some("high"))),true,LEVELS));
