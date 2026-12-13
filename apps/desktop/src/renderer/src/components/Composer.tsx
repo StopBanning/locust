@@ -219,7 +219,12 @@ export interface ComposerProps {
    * attachments, when the person goes on with another model -- so Enter
    * sends it there. A new object hands it back again.
    */
-  readonly handBack?: { readonly text: string; readonly attachments: readonly string[] }
+  readonly handBack?: {
+    readonly text: string
+    readonly attachments: readonly string[]
+    /** The conversation it was asked from, when the answer came later: it goes there, whatever is on screen. */
+    readonly for?: string
+  }
   /**
    * A part of a reply to ask about (SelectionAsk): quoted at the top of the
    * box, above whatever is typed there. A new object quotes again.
@@ -1377,6 +1382,11 @@ export function Composer({
   // Handed back (C9): the words and files return to the box, ready to send.
   useEffect(() => {
     if (handBack === undefined) return
+    // An issue or a command answered after the person moved on: it waits in the conversation it was asked from.
+    if (handBack.for !== undefined && drafts.fill(handBack.for, handBack.text, handBack.attachments) === 'kept') {
+      setNote('The issue or command you chose is in the box of the conversation you chose it in.', true)
+      return
+    }
     setValue(handBack.text)
     setAttached(handBack.attachments)
     field.current?.focus()

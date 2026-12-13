@@ -52,6 +52,12 @@ export interface BoxDrafts {
    * ('kept').
    */
   readonly handBack: (send: Send, back: HandedBack) => 'box' | 'kept'
+  /**
+   * Text filled in once an answer came -- an issue's brief, a command's prompt -- for the conversation it was asked
+   * from. Into the box on screen ('box') while it is that conversation's; otherwise it takes the place of that
+   * conversation's draft, as it would in the box, and comes back with its files when it is on screen again ('kept').
+   */
+  readonly fill: (conversation: string, words: string, files: readonly string[]) => 'box' | 'kept'
 }
 
 /** Words given back, then whatever was typed since: neither is ever written over. */
@@ -136,6 +142,16 @@ export function createBoxDrafts(first: string | undefined): BoxDrafts {
       const files = [...new Set([...(already?.files ?? []), ...back.files])]
       const why = back.why ?? already?.why
       waiting.set(sentFrom, { files, ...(why === undefined ? {} : { why }) })
+      return 'kept'
+    },
+    fill: (conversation, words, files) => {
+      // A starting row is gone once its run takes an id, so text kept for it would never come back: the box it is.
+      if (isStartingRow(conversation) || showing === conversation || conversationOf(showing) === conversation) return 'box'
+      // In place of what was there, files and all, as the box on screen would take it.
+      if (words.trim().length > 0) drafts.set(conversation, words)
+      else drafts.delete(conversation)
+      const why = waiting.get(conversation)?.why
+      waiting.set(conversation, { files, ...(why === undefined ? {} : { why }) })
       return 'kept'
     }
   }
