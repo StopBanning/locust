@@ -175,6 +175,7 @@ fn write_check_entry(
     still_saved: impl FnOnce(&workspace_settings::WorkspaceSettings) -> bool,
 ) -> Result<workspace_settings::WorkspaceSettings, String> {
     use serde_json::json;
+    let lock = locust_core::people::hold_writes()?;
     let mut team = locust_core::people::team(store)?;
     if !still_saved(&workspace_settings::parse_settings(&team["settings"])) {
         return workspace_settings::load(store);
@@ -186,6 +187,7 @@ fn write_check_entry(
     if let Some(next) = next { map.insert(ws.to_owned(), next); }
     else { map.remove(ws); }
     store.save_json("teammates.json", &team)?;
+    drop(lock);
     workspace_settings::load(store)
 }
 

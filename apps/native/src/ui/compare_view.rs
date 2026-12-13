@@ -616,9 +616,10 @@ pub(super) fn start_comparison(s: &mut State) {
     }
 
     let teammate_id = selected_conversation(s).map(|(t, _)| t.id.clone());
-    s.draft.clear();
-    if let Err(e) = launch_compare(s, teammate_id, prompt, routes, changes, blind) {
-        s.compare.problem = Some(e);
+    // App.tsx send: a comparison that could not start returns its reason and the words stay in the box.
+    match launch_compare(s, teammate_id, prompt, routes, changes, blind) {
+        Ok(()) => s.draft.clear(),
+        Err(e) => s.compare.problem = Some(e),
     }
 }
 
@@ -1464,6 +1465,7 @@ pub(super) fn ask_compare(s: &mut State) {
     }
     let folder = active_folder(s);
     let copy_root = compare_root(&store);
+    let mut refused: Vec<String> = Vec::new();
     for col in &cmp.slots {
         let tm = synthetic_teammate(s, cmp.teammate_id.as_deref(), &col.route);
         let follow_id = col.mission_ids.last().cloned();
@@ -1474,12 +1476,18 @@ pub(super) fn ask_compare(s: &mut State) {
             }
             Err(why) => {
                 let _ = cmp_store.refuse(&cmp.compare_id, col.slot, &why);
+                refused.push(why);
             }
         }
     }
+    reload_compares(s);
+    // App.tsx ask: every column refused, the words come back with the reason.
+    if !cmp.slots.is_empty() && refused.len() >= cmp.slots.len() {
+        s.compare.problem = refused.into_iter().next();
+        return;
+    }
     s.compare.followup.clear();
     s.compare.problem = None;
-    reload_compares(s);
 }
 
 pub(super) fn add_compare_column(s: &mut State, choice: ModelChoice) {

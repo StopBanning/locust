@@ -2156,7 +2156,8 @@ fn away_rows(s: &State, summary: &AwaySummary, l: &crate::look::controls::Look, 
         let entry = away_entry(l, &mission_id, dot, &item.title, said, who, format!("{kind} {when}"))
             .key(format!("away-row-{mission_id}"));
         away_or_board_button(entry, move |s: &mut State| {
-            s.opening_conversation = Some(mission_id.clone());
+            // Opened as a pressed notification is (main.rs open_pressed_notification): the row, or its conversation's tip.
+            s.open_when_listed = Some((mission_id.clone(), std::time::Instant::now() + std::time::Duration::from_secs(10)));
             if crate::pages::is(s, crate::pages::Page::Home) {
                 crate::pages::show(s, crate::pages::Page::Conversation);
             }
@@ -2657,7 +2658,8 @@ fn board_card(
     let open_id = mission_id.clone();
     let conv = conversation_board::conv_card(l, column, &mission_id, face, &card.row.title, meta);
     let conv = away_or_board_button(conv, move |s: &mut State| {
-        s.opening_conversation = Some(open_id.clone());
+        // Opened as a pressed notification is (main.rs open_pressed_notification): the row, or its conversation's tip.
+        s.open_when_listed = Some((open_id.clone(), std::time::Instant::now() + std::time::Duration::from_secs(10)));
         load_unseen(s);
         if s.home.to_look_at.remove(&open_id) {
             save_unseen(s);
@@ -2699,7 +2701,8 @@ fn board_card(
         let label = if ask.kind == "question" { ANSWER } else { REVIEW };
         let open_id = mission_id.clone();
         wait = wait.child(button(label, p).on_press(move |s: &mut State| {
-            s.opening_conversation = Some(open_id.clone());
+            // Opened as a pressed notification is (main.rs open_pressed_notification): the row, or its conversation's tip.
+            s.open_when_listed = Some((open_id.clone(), std::time::Instant::now() + std::time::Duration::from_secs(10)));
             if crate::pages::is(s, crate::pages::Page::Board) {
                 crate::pages::show(s, crate::pages::Page::Conversation);
             }
