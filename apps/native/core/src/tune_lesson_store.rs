@@ -106,7 +106,17 @@ fn new_lesson_id() -> String {
     format!("tln_{}", crate::invariants::unique_nanos())
 }
 
+/// tune-lesson-store.ts UNREADABLE: a record on disk that is there but cannot be read is never taken for an empty one.
+const UNREADABLE: &str = "The tune lesson record on disk could not be read.";
+
+/// What a list shows: the lessons, or none when the record cannot be read (nothing is written from this).
 fn read_lessons_raw(store: &Store) -> Vec<StoredTuneLesson> {
+    read_lessons(store).unwrap_or_default()
+}
+
+/// tune-lesson-store.ts read + parsedLessonFile: no file is no lessons; a file too large, not JSON, of another
+/// schemaVersion or without a lessons array is UNREADABLE, so a write that follows refuses instead of saving over it.
+fn read_lessons(store: &Store) -> Result<Vec<StoredTuneLesson>, String> {
     let native_path = store.root().join(FILE_NAME);
     let path = if native_path.exists() {
         native_path
@@ -115,25 +125,20 @@ fn read_lessons_raw(store: &Store) -> Vec<StoredTuneLesson> {
         if electron_path.exists() {
             electron_path
         } else {
-            return Vec::new();
+            return Ok(Vec::new());
         }
     };
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return Vec::new();
-    };
+    let meta = std::fs::metadata(&path).map_err(|_| UNREADABLE.to_owned())?;
     if meta.len() as usize > MAX_FILE_BYTES {
-        return Vec::new();
+        return Err(UNREADABLE.to_owned());
     }
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
-        return Vec::new();
-    };
-    v.get("lessons")
-        .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(StoredTuneLesson::from_json).collect())
-        .unwrap_or_default()
+    let raw = std::fs::read_to_string(&path).map_err(|_| UNREADABLE.to_owned())?;
+    let v = serde_json::from_str::<Value>(&raw).map_err(|_| UNREADABLE.to_owned())?;
+    if v.get("schemaVersion").and_then(Value::as_u64) != Some(SCHEMA_VERSION) {
+        return Err(UNREADABLE.to_owned());
+    }
+    let lessons = v.get("lessons").and_then(Value::as_array).ok_or_else(|| UNREADABLE.to_owned())?;
+    Ok(lessons.iter().filter_map(StoredTuneLesson::from_json).collect())
 }
 
 fn save_lessons_raw(store: &Store, lessons: &[StoredTuneLesson]) -> Result<(), String> {
@@ -215,7 +220,7 @@ pub fn add(store: &Store, input: NewTuneLesson<'_>) -> Result<PublicTuneLesson, 
         confidence: input.lesson.confidence,
     };
     let _g = LOCK.lock().map_err(|e| e.to_string())?;
-    let mut lessons = read_lessons_raw(store);
+    let mut lessons = read_lessons(store)?;
     lessons.push(entry.clone());
     lessons = cap_per_teammate(lessons);
     let saved = lessons
@@ -229,7 +234,7 @@ pub fn add(store: &Store, input: NewTuneLesson<'_>) -> Result<PublicTuneLesson, 
 
 pub fn remove(store: &Store, lesson_id: &str) -> Result<bool, String> {
     let _g = LOCK.lock().map_err(|e| e.to_string())?;
-    let mut lessons = read_lessons_raw(store);
+    let mut lessons = read_lessons(store)?;
     let before = lessons.len();
     lessons.retain(|l| l.lesson_id != lesson_id);
     if lessons.len() == before {
@@ -241,7 +246,7 @@ pub fn remove(store: &Store, lesson_id: &str) -> Result<bool, String> {
 
 pub fn remove_for_teammate(store: &Store, teammate_id: &str) -> Result<usize, String> {
     let _g = LOCK.lock().map_err(|e| e.to_string())?;
-    let mut lessons = read_lessons_raw(store);
+    let mut lessons = read_lessons(store)?;
     let before = lessons.len();
     lessons.retain(|l| l.teammate_id != teammate_id);
     let removed = before - lessons.len();
@@ -307,6 +312,33 @@ mod tests {
         remove_for_teammate(&store, "tm_1").unwrap();
         assert!(list(&store, Some("tm_1")).is_empty());
         assert_eq!(list(&store, Some("tm_2")).len(), 1);
+    }
+
+    /// Review 13 Dec: a record that is there but cannot be read was taken for an empty one, and the next save wrote
+    /// over it with only the new lesson. Electron's store throws UNREADABLE and writes nothing
+    /// (tune-lesson-store.ts parsedLessonFile and read).
+    #[test]
+    fn a_record_that_cannot_be_read_is_never_saved_over() {
+        let kept = lesson("editing core modules", "check tests first", "it helped", TuneLessonConfidence::High);
+        for (name, body) in [
+            ("not-json", "{ not json".to_owned()),
+            ("newer", r#"{"schemaVersion":2,"lessons":[]}"#.to_owned()),
+            ("no-lessons", r#"{"schemaVersion":1}"#.to_owned()),
+            ("too-large", format!(r#"{{"schemaVersion":1,"lessons":[],"pad":"{}"}}"#, "x".repeat(MAX_FILE_BYTES))),
+        ] {
+            let (_tmp, store) = test_store(name);
+            let path = store.root().join(FILE_NAME);
+            std::fs::write(&path, &body).unwrap();
+            assert!(list(&store, None).is_empty(), "{name}: nothing to show");
+            assert_eq!(
+                add(&store, NewTuneLesson { teammate_id: "tm_1", compare_id: "cmp_1", lesson: &kept }).unwrap_err(),
+                UNREADABLE,
+                "{name}"
+            );
+            assert_eq!(remove(&store, "tln_1").unwrap_err(), UNREADABLE, "{name}");
+            assert_eq!(remove_for_teammate(&store, "tm_1").unwrap_err(), UNREADABLE, "{name}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), body, "{name}: the file is left as it was");
+        }
     }
 
     #[test]
