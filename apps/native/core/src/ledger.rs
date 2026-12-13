@@ -2204,6 +2204,14 @@ pub fn mission_title(prompt: &str) -> String {
     crate::path_title::path_only_title(&trimmed).unwrap_or(trimmed)
 }
 
+/// The persisted-history title, shared by the cached and direct readers. An
+/// older attachment-only record has no typed title (Electron App.tsx:794–814,
+/// 8311); do not replace the empty result with the attachment name or preamble.
+/// Preserve Native's existing fallback when there is no recorded prompt at all.
+pub(crate) fn stored_mission_title(prompt: &str) -> String {
+    if prompt.trim().is_empty() { "Untitled".into() } else { mission_title(prompt) }
+}
+
 // Convenience API when an unreadable directory need not be distinguished from an empty one.
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn list_recent(dir: impl AsRef<Path>, limit: usize) -> Vec<Summary> {
@@ -2308,7 +2316,7 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
         let host = records.iter().rev().find_map(host_failure);
         let updated = last_activity_at(&m.created_at, events.values().copied());
         let updated = if let Some((_, when)) = host { updated.max(when.to_owned()) } else { updated };
-        let title = mission_title(&m.prompt);
+        let title = stored_mission_title(&m.prompt);
         let run_end = RunEnd::with_host_failure(RunEnd::latest(events.values().copied()), host.map(|(message, _)| message));
         if host.is_some() && matches!(run_end, Some(RunEnd::Failed { .. })) {
             running = false;
@@ -2325,11 +2333,7 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
             words: m.prompt,
             mission_id: m.mission_id,
             window_send_id,
-            title: if title.is_empty() {
-                "Untitled".into()
-            } else {
-                title
-            },
+            title,
             runtime: m.runtime,
             model: m.model,
             created_at: m.created_at,
