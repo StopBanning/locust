@@ -87,4 +87,9 @@ fn blind_compare_record_counts_only_answered_decided_columns() {
     assert_eq!(record.get("claude:sonnet"), Some(&(2, 3)));
     assert_eq!(record.get("opencode:opencode/mimo-v2.6-flash-free"), Some(&(2, 4)));
     assert!(!record.contains_key("cursor:grok-4.6"));
+    // The window consumes the record table, not the narrower shared map.
+    // Check it routes the same comparisons to exactly the same model counts.
+    let table: BTreeMap<_, _> = compare_record_rows(&comparisons, |_, _| None, |r| r.model.clone())
+        .into_iter().map(|r| (r.key, (r.kept, r.compared))).collect();
+    assert_eq!(table, record);
 }
