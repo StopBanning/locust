@@ -35,3 +35,40 @@ fn repeats_find_first_matching_trimmed_setup_and_exact_distinct_count() {
         assert_eq!(columns.len() - repeats.len(), distinct, "repeat count distinguishes the three setups");
     }
 }
+
+// apps/desktop/src/main/a-tune-is-measured-before-one-is-kept.test.ts:48
+// case: is read whole: whole counts that add up, one a column
+#[test]
+fn measured_tune_passes_rounded_benchmark_counts_once_per_column() {
+    use crate::benchmark::{BenchmarkAnswer, BenchmarkCheck, BenchmarkRunInput, benchmark_rows};
+    use crate::compare::{CompareSlotId as Slot, CompareStore, CreateCompareInput};
+
+    let folder = std::env::temp_dir().join(format!("locust-tune-counts-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
+    struct Remove(std::path::PathBuf);
+    impl Drop for Remove { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    let _remove = Remove(folder.clone());
+    let store = CompareStore::new(folder, None).unwrap();
+    let cmp = store.create(CreateCompareInput {
+        teammate_id: Some("tm_wren".into()),
+        prompt: "Explain the cause.".into(),
+        routes: tune_routes("claude", "sonnet", None, None, None, "Be concise.", &draft("Check your work."), &draft("Name your assumptions.")),
+        changes: true, changes_in: None, blind: true, base: None, rerun_of: None,
+    }).unwrap();
+    let answer = |slot: Slot, score: Option<usize>, check| BenchmarkAnswer {
+        key: slot.as_str().into(), runtime: "claude".into(), model: "sonnet".into(),
+        effort: None, name: slot.upper().into(), answered: true, met: score, of: score.map(|_| 3),
+        span_ms: None, cost: None, check, slot: Some(slot),
+    };
+    let runs: Vec<_> = (0..4).map(|index| BenchmarkRunInput {
+        compare_id: format!("cmp_{index}"),
+        answers: vec![
+            answer(Slot::A, Some(2), None),
+            answer(Slot::B, Some(if index == 3 { 1 } else { 3 }), Some(BenchmarkCheck::Passed)),
+            answer(Slot::C, None, None),
+        ],
+    }).collect();
+    let measured = tune_measured_of(&cmp, &benchmark_rows(&runs));
+    assert_eq!(measured.iter().map(|r| (r.slot, r.runs, r.scored, r.score, r.every_point, r.checked, r.check_passed)).collect::<Vec<_>>(),
+        [(Slot::A, 4, 4, Some(67), 0, 0, 0), (Slot::B, 4, 4, Some(83), 3, 4, 4), (Slot::C, 4, 0, None, 0, 0, 0)],
+        "rounded measurement crosses to the tune note whole, one row per column");
+}

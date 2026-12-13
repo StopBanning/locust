@@ -3598,8 +3598,12 @@ fn compare_model_picker(s: &State, l: &crate::look::controls::Look, choices: &[M
         let mut list = col().role("listbox").label(label).min_w(192.0).max_w(360.0).max_h(320.0)
             .min_h(0.0).shrink().scroll(ScrollSpec { stick_bottom: false });
         for (group, choices) in groups {
+            // CompareView.tsx:640–671 and Select.tsx's grouped options: the heading names its group.
+            let mut group_view = col().w_full();
             if !group.is_empty() {
-                list = list.child(text(group.clone()).font(select_tiny).color(l.c("text-muted")).px(12.0).py(5.0));
+                group_view = group_view.role("group").label(group.clone()).child(
+                    text(group.clone()).font(select_tiny).color(l.c("text-muted")).px(12.0).py(5.0).a11y_hidden(),
+                );
             }
             for choice in choices {
                 let checked = active == Some(&choice.key);
@@ -3614,13 +3618,14 @@ fn compare_model_picker(s: &State, l: &crate::look::controls::Look, choices: &[M
                     .child(text(words).font(l.ty.control).color(l.c("text-secondary")).a11y_hidden());
                 if checked { item = item.child(rune::icon(&crate::look::icons::CHECK, 13.0).color(l.c("text-secondary")).a11y_hidden()); }
                 if focused { item = item.fill(l.c("hover-surface-strong")); }
-                list = list.child(item.on_press(move |s: &mut State| {
+                group_view = group_view.child(item.on_press(move |s: &mut State| {
                     if s.compare.judge_menu.as_ref().is_some_and(|menu| menu.is_for(&id, index)) {
                         s.compare.judge_menu = None;
                         choose_compare_model(s, &id, index, &choice_key);
                     }
                 }));
             }
+            list = list.child(group_view);
         }
         let radius = crate::look::shape::SETTINGS_COMPONENTS_SELECT_MENU_SURFACE;
         let mut surface = col().key(format!("{key}-menu")).radius(radius).clip_rounded(radius).focus_return(key)

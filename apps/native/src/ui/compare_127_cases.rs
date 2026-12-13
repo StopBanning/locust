@@ -88,6 +88,8 @@ fn the_compare_screen_mounts_a_named_judge_combobox_with_every_choice() {
         "the judge select uses the decorative standard chevron");
     click(&mut rt, "compare-judge-model");
     let items = rt.elements();
+    assert!(items.iter().any(|group| group.role == "group" && group.label.as_deref() == Some("Codex")),
+        "the judge options are grouped by their agent");
     for wanted in ["Free Judge", "Another Judge"] {
         assert!(items.iter().any(|option| option.role == "option" && option.label.as_ref().is_some_and(|x| x.ends_with(wanted))),
             "the judge menu includes {wanted}");
