@@ -2513,8 +2513,8 @@ pub(super) fn composer_picks_row(s: &State, l: &crate::look::controls::Look) -> 
             let key = format!("compare-slot-choice-{}", ch.key);
             let mut option = crate::look::controls::button(l, &label, crate::look::controls::Tone::Neutral, false).key(key);
             if let Some((kept, compared)) = record.get(&format!("{}:{}", ch.runtime, ch.model)) {
-                // RoutePicker.tsx:535,580–585; shell.css's .lc-picker__detail uses --lc-text-muted.
-                option = option.child(text(format!("kept {kept} of {compared}")).font(l.ty.body).color(l.c("text-muted")));
+                // RoutePicker.tsx:535,580–585; shell.css:14296–14304 uses --lc-text-description and --lc-text-muted.
+                option = option.child(text(format!("kept {kept} of {compared}")).font(rune::TextStyle { size: l.t.px("text-description"), ..l.ty.body }).color(l.c("text-muted")));
             }
             menu = menu.child(
                 option.on_press(move |s: &mut State| {
