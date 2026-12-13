@@ -6,9 +6,9 @@
 //! once the turn ends, which is the queue's behaviour inside the runtime, so they stay on the queue.
 //!
 //! The run's own drive loop hands the message over (`drive_runtime` owns the runtime), so a caller leaves it here and
-//! waits for the loop's answer. The answer is certain either way: the loop says whether the runtime took it, and a
-//! message the loop never reached is taken back out before the caller is told no. A message is never both given and
-//! queued.
+//! waits for the loop's answer. A no is certain: the loop says the runtime refused it, or a message the loop never
+//! reached is taken back out before the caller is told no. A runtime that asked and heard nothing back in time leaves
+//! the loop no answer to give, and its caller hears unknown. A message is never both given and queued.
 //!
 //! What was given is recorded in the run's own events as a host diagnostic, `host.steered`, the way the host records
 //! its other notes; an app's message that waits for the turn to end, as `host.queued_message`. No new record type.
