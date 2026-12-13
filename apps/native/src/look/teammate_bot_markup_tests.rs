@@ -149,3 +149,55 @@ fn the_default_teammate_bot_bounces_while_working_or_thinking_not_waiting() {
         assert_eq!(bounds(&rt, "bot-bounce")[1], face[1], "the longer rest is at the original position");
     }
 }
+
+fn mounted_working_bounce(reduced: bool, activity: FaceActivity) -> rune::Runtime<crate::State> {
+    let s = crate::State::default();
+    s.reduced_motion.set(reduced);
+    CASE.with(|case| case.set(("pearl", 44.0, activity, Some(PresenceDot::Working), Some("Atlas"))));
+    let mut rt = rune::Runtime::new(s, view, (200.0, 200.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn face_top(rt: &rune::Runtime<crate::State>) -> f32 {
+    rt.presented("bot-atlas").expect("the mounted teammate face").0[1]
+}
+
+// apps/desktop/src/main/only-the-face-you-talk-to-hops.test.ts:63–71
+// Renderer components/TeammateBot.tsx:432–446; shell.css:5466–5500.
+// case: is a small lift and a longer rest
+#[test]
+fn the_mounted_subtle_face_lifts_seven_percent_then_rests_for_most_of_its_cycle() {
+    let mut rt = mounted_working_bounce(false, FaceActivity::Working);
+    let original = face_top(&rt);
+    let height = rt.presented("bot-atlas").unwrap().0[3];
+    rt.frame(0.02);
+    assert_eq!(face_top(&rt), original, "step easing holds before the first step");
+    rt.frame(0.34);
+    assert!((face_top(&rt) - original + height * 0.07).abs() < 0.55,
+        "mounted subtle face travels seven percent at the CSS peak");
+    rt.frame(0.34); // 0.70: just after 46% of the 1.5-second cycle.
+    assert_eq!(face_top(&rt), original, "the face is back by the shorter half of the cycle");
+    for _ in 0..3 {
+        rt.frame(0.24); // 0.94, 1.18, 1.42: sample the rest of that same cycle.
+        assert_eq!(face_top(&rt), original, "the longer rest does not move the face");
+    }
+}
+
+// apps/desktop/src/main/only-the-face-you-talk-to-hops.test.ts:73–75
+// Renderer components/TeammateBot.tsx:432–446; shell.css:5515–5521.
+// case: stops for a person who asked for less motion
+#[test]
+fn a_reduced_motion_window_does_not_attach_the_teammate_bounce() {
+    let mut moving = mounted_working_bounce(false, FaceActivity::Working);
+    let start = face_top(&moving);
+    moving.frame(0.36);
+    assert!(face_top(&moving) < start, "same working face animates without reduced motion");
+
+    let mut still = mounted_working_bounce(true, FaceActivity::Working);
+    let reduced_start = face_top(&still);
+    for step in [0.02, 0.34, 0.34, 0.24] {
+        still.frame(step);
+        assert_eq!(face_top(&still), reduced_start, "reduced motion keeps the whole face still through the peak");
+    }
+}
