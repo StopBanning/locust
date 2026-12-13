@@ -302,6 +302,8 @@ fn a_run_with_tokens_and_no_price_counts_as_unpriced_never_as_dollars_and_a_free
     assert_eq!(spent_by(&turns, "2026-10", |_| true), Spend::default());
 }
 
+// apps/desktop/src/main/a-model-of-your-own-is-unpriced-not-free.test.ts:117
+// case: never moves the limit: it is said on the card instead (a-teammates-month-and-limit)
 #[test]
 fn unpriced_runs_never_move_the_limit() {
     assert!(!limit_reached(Some(&Spend { unpriced_runs: Some(40), ..Default::default() }), 5.0));

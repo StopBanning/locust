@@ -55,6 +55,8 @@ fn kept(path: &Path) -> Value {
     serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
 }
 
+// apps/desktop/src/main/a-usage-reading-outlives-the-newest-twenty.test.ts:40
+// case: is still shown, and kept
 #[test]
 fn a_reading_past_the_newest_twenty_conversations_is_shown_and_kept() {
     let (_temp, store) = temp();

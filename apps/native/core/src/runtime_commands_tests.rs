@@ -37,6 +37,8 @@ fn the_command_a_message_names_is_the_word_after_a_leading_slash() {
     assert_eq!(command_named("/plugin:skill now").as_deref(), Some("plugin:skill"));
 }
 
+// apps/desktop/src/main/runtime-commands.test.ts:29
+// case: is nothing when the slash is not at the start, or is not followed by a name
 #[test]
 fn the_command_a_message_names_is_nothing_when_the_slash_is_not_at_the_start_or_has_no_name() {
     assert_eq!(command_named("please /compact"), None);
