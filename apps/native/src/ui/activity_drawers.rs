@@ -2488,3 +2488,7 @@ mod files_card_rows_tests;
 #[cfg(test)]
 #[path = "step_line_115_tests.rs"]
 mod step_line_115_tests;
+
+#[cfg(test)]
+#[path = "codex_public_thought_disclosure_tests.rs"]
+mod codex_public_thought_disclosure_tests;
