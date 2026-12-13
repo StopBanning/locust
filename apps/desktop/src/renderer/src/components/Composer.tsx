@@ -33,7 +33,7 @@ import { isTypingTarget, menuRowFromDigit } from '../menuDigit.js'
 import type { MissionRuntimeId } from '@teammate/runtime-adapters'
 import { handoffPreviewParts, joinerBefore } from '../handoffPreview.js'
 import type { HandoffPreviewParts } from '../handoffPreview.js'
-import { createBoxDrafts } from '../boxDrafts.js'
+import { createBoxDrafts, withWordsBack } from '../boxDrafts.js'
 import { AttachedImage } from './AttachedImage.js'
 import { PagePointChips } from './PagePointChips.js'
 import { ReferenceChips } from './ReferenceChips.js'
@@ -1317,13 +1317,14 @@ export function Composer({
     const sending = attached
     setAttached([])
     // The conversation these words were typed in, whatever is on screen when the host answers (W4).
-    const sentFrom = drafts.sendingFrom()
+    const sentFrom = drafts.send()
     const handoffOptions = continuation === undefined || leaveOut.length === 0 ? undefined : { leaveOut }
     void onStart(withAttachments(prompt, files), referenceIds.length === 0 ? handoffOptions : { ...handoffOptions, referenceIds }).then((started) => {
       if (started !== true) {
         const why = typeof started === 'string' ? started : undefined
         if (drafts.handBack(sentFrom, { words: typed, files: sending, ...(why === undefined ? {} : { why }) }) === 'box') {
-          setValue(typed)
+          // Never over what was typed while it started.
+          setValue(withWordsBack(typed, valueNow.current))
           setAttached(sending)
           // M27: and say why, when the host said.
           if (why !== undefined) setNote(why)
