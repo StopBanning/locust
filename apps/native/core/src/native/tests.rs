@@ -4459,3 +4459,60 @@ fn a_turn_record_keeps_the_folder_it_ran_in_and_native_names_none() {
 #[cfg(unix)]
 #[path = "live_handoff_tests.rs"]
 mod live_handoff;
+
+fn end_undo_case(t: &Temp, started: &str) {
+    finished(started);
+    let tip = real_tip(started).unwrap();
+    let path = path_of(t, &tip);
+    let phase = kinds(&path);
+    assert_eq!(phase.last().map(String::as_str), Some("run.completed"), "the fake enforced the actual prompt: {:?}", records(&path));
+}
+
+fn record_undo_for_case(t: &Temp, mission: &str) {
+    let folder = codex(t).folder.map(PathBuf::from).unwrap();
+    crate::checkpoints::put_receipt(&t.store(), &folder, mission, &json!({"restored": ["laptop-setup.md"], "leftAlone":[]}));
+}
+
+// apps/desktop/src/main/a-teammate-hears-its-turn-was-undone.test.ts:191
+// case: starts with what Undo put back, and still ends with what the person said
+#[test]
+fn shipped_resume_puts_the_undo_receipt_before_the_persons_words() {
+    let t = Temp::new();
+    let _g = hooks::install(t.store(), fake("success"));
+    let first = send(job(&t, None, "Synthetic prompt")).unwrap();
+    end_undo_case(&t, &first.conversation_id);
+    record_undo_for_case(&t, &first.conversation_id);
+    *crate::invariants::lock(&hooks::STATE) = (Some(t.store()), fake("resume-undone"));
+    let next = send(job(&t, Some(&first.conversation_id), "Synthetic follow-up")).unwrap();
+    end_undo_case(&t, &next.conversation_id);
+    let tip = real_tip(&next.conversation_id).unwrap();
+    assert_eq!(records(&path_of(&t, &tip))[0]["metadata"]["prompt"], "Synthetic follow-up");
+}
+
+// apps/desktop/src/main/a-teammate-hears-its-turn-was-undone.test.ts:200
+// case: says nothing of Undo when the turn it follows was not undone
+#[test]
+fn shipped_resume_does_not_invent_an_undo_receipt() {
+    let t = Temp::new();
+    let _g = hooks::install(t.store(), fake("success"));
+    let first = send(job(&t, None, "Synthetic prompt")).unwrap();
+    end_undo_case(&t, &first.conversation_id);
+    *crate::invariants::lock(&hooks::STATE) = (Some(t.store()), fake("resume"));
+    let next = send(job(&t, Some(&first.conversation_id), "Synthetic follow-up")).unwrap();
+    end_undo_case(&t, &next.conversation_id);
+}
+
+// apps/desktop/src/main/a-teammate-hears-its-turn-was-undone.test.ts:206
+// case: says nothing of Undo on a first turn
+#[test]
+fn shipped_fresh_turn_does_not_borrow_another_conversations_undo() {
+    let t = Temp::new();
+    let _g = hooks::install(t.store(), fake("success"));
+    let first = send(job(&t, None, "Synthetic prompt")).unwrap();
+    end_undo_case(&t, &first.conversation_id);
+    record_undo_for_case(&t, &first.conversation_id);
+    *crate::invariants::lock(&hooks::STATE) = (Some(t.store()), fake("fresh-no-undo"));
+    let next = send(job(&t, None, "Synthetic prompt")).unwrap();
+    assert_ne!(next.conversation_id, first.conversation_id);
+    end_undo_case(&t, &next.conversation_id);
+}
