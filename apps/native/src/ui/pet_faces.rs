@@ -48,7 +48,7 @@ pub(crate) struct PetFaces {
     /// When each face's current state began, so a row that plays then settles starts from its first cell.
     clocks: RefCell<HashMap<String, (PetState, f64)>>,
     paint: RefCell<HashMap<String, PetPaint>>,
-    /// The soonest a drawn pet changes cell or its fade advances, in seconds: the poll wakes the window for it.
+    /// The next absolute paint deadline on the pet clock: poll wakes and invalidates there.
     next_change: Cell<Option<f64>>,
     tx: Sender<(String, Option<Cells>)>,
     rx: Receiver<(String, Option<Cells>)>,
@@ -181,7 +181,15 @@ pub(crate) fn pet_face(
     };
     let elapsed = (at - started) * 1000.0;
     let cell = pet_cell_on(state, elapsed, *rows, *tweens, still);
-    let wake = |seconds| faces.next_change.set(Some(faces.next_change.get().map_or(seconds, |n| n.min(seconds))));
+    let wake = |seconds: f64| {
+        let deadline = at + seconds.max(crate::look::motion::PET_FACE_MIN_FRAME_SPACING_SECONDS);
+        if faces.next_change.get().is_none_or(|queued| deadline < queued) {
+            faces.next_change.set(Some(deadline));
+            if let Some(wake) = faces.waker.borrow().as_ref() {
+                wake(); // hand the new deadline from the view to poll
+            }
+        }
+    };
     if let Some(ms) = pet_next_change_on(state, elapsed, *tweens, still) {
         wake(ms / 1000.0);
     }
@@ -290,8 +298,14 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         s.pet_faces.sheets.borrow_mut().insert(key, sheet);
         changed = true;
     }
-    if let Some(seconds) = s.pet_faces.next_change.take() {
-        tx.wake_after(Duration::from_secs_f64(seconds.max(crate::look::motion::PET_FACE_MIN_FRAME_SPACING_SECONDS)));
+    if let Some(deadline) = s.pet_faces.next_change.get() {
+        let remaining = deadline - now();
+        if remaining <= 0.0 {
+            s.pet_faces.next_change.set(None);
+            changed = true;
+        } else {
+            tx.wake_after(Duration::from_secs_f64(remaining));
+        }
     }
     changed
 }

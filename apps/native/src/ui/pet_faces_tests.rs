@@ -219,23 +219,26 @@ fn each_pet_cell_keeps_the_old_drawing_only_until_its_fade_ends() {
     let boundary = running.ms / f64::from(running.frames) / 1000.0 + 0.001;
     let elapsed = 0.034;
     TEST_NOW.set(Some(boundary));
-    rt.state.pet_faces.next_change.take();
+    assert!(poll(&mut rt.state, &mut Tx::default()), "the next cell deadline invalidates the real view");
     rt.invalidate();
     rt.frame(boundary);
     assert_eq!(opacity(&rt), Some(1.0), "the previous cell starts fully painted");
-    assert_eq!(rt.state.pet_faces.next_change.get(), Some(crate::look::motion::PET_FACE_MIN_FRAME_SPACING_SECONDS));
+    assert_eq!(rt.state.pet_faces.next_change.get(), Some(boundary + crate::look::motion::PET_FACE_MIN_FRAME_SPACING_SECONDS));
 
     TEST_NOW.set(Some(boundary + elapsed));
+    assert!(poll(&mut rt.state, &mut Tx::default()), "the fade deadline invalidates the real view");
     rt.invalidate();
     rt.frame(elapsed);
-    assert!((opacity(&rt).unwrap() - 0.5).abs() < 0.001, "half of the 68 ms fade");
+    let half = opacity(&rt).expect("a halfway frame must still paint the previous drawing");
+    assert!((half - 0.5).abs() < 0.001, "half of the 68 ms fade");
 
     TEST_NOW.set(Some(boundary + elapsed + 0.04));
-    rt.state.pet_faces.next_change.take();
+    assert!(poll(&mut rt.state, &mut Tx::default()), "the last fade frame invalidates the real view");
     rt.invalidate();
     rt.frame(0.04);
     assert_eq!(opacity(&rt), None, "no stale cell past the fade");
-    assert!(rt.state.pet_faces.next_change.get().unwrap() > crate::look::motion::PET_FACE_MIN_FRAME_SPACING_SECONDS,
+    assert!(rt.state.pet_faces.next_change.get().unwrap() - (boundary + elapsed + 0.04)
+        > crate::look::motion::PET_FACE_MIN_FRAME_SPACING_SECONDS,
         "after the fade, wake for the next cell, not another fade frame");
 
     DRAWING.with(|d| d.borrow_mut().as_mut().unwrap().1 = FaceActivity::Idle);
