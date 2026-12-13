@@ -83,7 +83,7 @@ fn the_release_step_signs_each_mac_image_before_any_goes_up_and_only_with_the_ke
         let end = publish.find(to).unwrap_or_else(|| panic!("no {to}"));
         publish[start..end].to_owned()
     };
-    let mac = between("if (macDir !== undefined)", "} else if (linuxDir !== undefined)");
+    let mac = between("if (macDir !== undefined)", "else if (linuxDir !== undefined)");
     assert!(mac.contains("signUpdate(key, version, name, sha256)"), "{mac}");
     assert!(mac.find("signUpdate(") < mac.find("await upload(name, file)"), "{mac}");
     assert!(mac.contains("locust_signature: signature"), "{mac}");
