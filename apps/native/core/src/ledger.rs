@@ -2415,6 +2415,8 @@ pub struct Snapshot {
     pub interrupted: bool,
     /// The tip's record holds only its failure and the host's notes (`thread_view::runtime_never_started`).
     pub never_started: bool,
+    /// The current tip has a visible retry note whose code says the provider is turning requests away.
+    pub busy_provider: bool,
     /// The tip failed on its provider's side (`failure_words::offers_continue`): its card offers Continue.
     pub busy_continue: bool,
     /// The tip failed on its model's limit or on a down free model (`failure_words::offers_next_model`): its card offers the next free model.
@@ -2928,6 +2930,15 @@ impl Session {
                     .flatten());
             }
             snapshot.never_started = crate::thread_view::runtime_never_started(reader.transcript.events.values());
+            // missionView.ts:3928,4524 — only an explicitly busy diagnostic, not another retry's identical words.
+            snapshot.busy_provider = snapshot.running && reader.transcript.events.values().any(|event| {
+                event["type"] == "adapter.diagnostic"
+                    && event["payload"]["code"].as_str().is_some_and(|code| code.ends_with(".provider_busy.runtime_error"))
+                    && event["payload"]["message"].as_str().is_some_and(|said| {
+                        let visible = scrub(said);
+                        reader.transcript.items.iter().any(|item| matches!(item, Item::Note { text, .. } if text == &visible))
+                    })
+            });
             snapshot.busy_continue = crate::failure_words::offers_continue(reader.transcript.events.values(), snapshot.running);
             snapshot.next_model = crate::failure_words::offers_next_model(reader.transcript.events.values(), snapshot.running);
             snapshot.next_model_down = crate::failure_words::offers_next_model_down(reader.transcript.events.values(), snapshot.running);

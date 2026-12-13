@@ -2,11 +2,6 @@
 use super::*;
 use locust_core::connectors_off::{self, FREE_START_RUNTIME, LimitModelWhy, RetiredMission};
 
-fn is_busy_note(level: &str, text: &str) -> bool {
-    level == "warning"
-        && (text.contains("provider answered") || text.contains("trying again on its own"))
-}
-
 fn parse_rfc3339_ms(s: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.timestamp_millis())
 }
@@ -180,11 +175,7 @@ fn view_at(s: &State, p: &Palette, now_ms: i64) -> Option<El> {
     let models = opencode_models(s, &teammate_id);
     let next = locust_core::route_rows::next_free_model(&runtime, Some(&model), &models, &[]);
 
-    let has_busy_note = turn_items.iter().any(|i| match i {
-        ledger::Item::Note { level, text } => is_busy_note(level, text),
-        _ => false,
-    });
-    if has_busy_note && let Some(next) = next {
+    if pane.snapshot.busy_provider && let Some(next) = next {
         let label = format!("Stop and switch to {}", locust_core::teammate_tooltip::route_model_name("opencode", &next.id));
         return Some(
             row()
