@@ -463,3 +463,48 @@ fn the_real_unix_remote_launcher_owns_and_ends_its_process_group() {
         String::from_utf8_lossy(&tested.stdout), String::from_utf8_lossy(&tested.stderr));
     assert!(String::from_utf8_lossy(&tested.stdout).contains("1 passed"), "the actual Unix launcher test ran in the child");
 }
+
+fn setup_test_store() -> (std::path::PathBuf, crate::store::Store) {
+    let root = std::env::temp_dir().join(format!("locust-rc-terminal-{}", crate::invariants::unique_nanos()));
+    let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    (root, store)
+}
+
+// apps/desktop/src/main/a-remote-control-setup-question-belongs-to-the-person.test.ts:27
+// case: macOS opens the same normal Claude setup command with its environment, not a server.
+#[test]
+fn mac_setup_passes_the_captured_ordinary_command_to_the_terminal() {
+    let (root, store) = setup_test_store();
+    let program = Path::new("/fake folder/node");
+    let cwd = Path::new("/project");
+    let prefix = vec!["/fake folder/claude.js".to_owned()];
+    let env = [("ELECTRON_RUN_AS_NODE", "1")];
+    let mut opens = 0;
+    let result = open_mac_setup_with(&store, cwd, program, &prefix, &env, |file, args, folder, script, _, vars| {
+        opens += 1;
+        assert_eq!(file, program, "setup uses the captured executable, not another launcher");
+        assert_eq!(args, prefix.as_slice(), "setup must open the ordinary command without server arguments");
+        assert_eq!(folder, cwd);
+        assert_eq!(vars, env.as_slice());
+        assert_eq!(script.extension().and_then(|s| s.to_str()), Some("command"));
+        assert_eq!(crate::runtime_terminal::mac_script_with_env(file, args, folder, vars),
+            "#!/bin/zsh -l\nrm -f -- \"$0\"\ncd '/project' || exit 1\nexport ELECTRON_RUN_AS_NODE='1'\nexec '/fake folder/node' '/fake folder/claude.js'\n");
+        Ok(())
+    });
+    assert!(result.is_ok());
+    assert_eq!(opens, 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// apps/desktop/src/main/a-remote-control-setup-question-belongs-to-the-person.test.ts:33
+// case: macOS terminal failures are shown verbatim.
+#[test]
+fn mac_setup_reports_the_terminal_refusal_without_rewording_it() {
+    let (root, store) = setup_test_store();
+    let mut opens = 0;
+    let result = open_mac_setup_with(&store, Path::new("/project"), Path::new("/fake/claude"), &[], &[],
+        |_, _, _, _, _, _| { opens += 1; Err("exact mac error".into()) });
+    assert_eq!(opens, 1);
+    assert_eq!(result, Err("exact mac error".to_owned()), "backend refusal must reach the setup state verbatim");
+    let _ = std::fs::remove_dir_all(root);
+}
