@@ -1074,3 +1074,38 @@ fn a_refused_call_is_already_over_when_its_refusal_arrives() {
         assert_eq!(over, Some(true), "a refused call is over when its refusal is heard");
     }
 }
+
+// apps/desktop/src/main/a-voice-call-is-placed-by-codex.test.ts:157–182
+// case: refuses fallback %s in its own shape
+#[test]
+fn refuses_each_voice_fallback_in_its_own_shape() {
+    let (fake, voice, window) = with_call("", |_| {});
+    let legacy = json!({"decision":{"denied":{"rejection":
+        "Locust answers only Codex's current approval requests, so it did not allow this one."}}});
+    let cases = [
+        ("execCommandApproval", json!({"conversationId":"thread_1","callId":"call_1","command":["ls"],"cwd":"/work","parsedCmd":[]}), Some(legacy.clone())),
+        ("applyPatchApproval", json!({"conversationId":"thread_1","callId":"call_1","fileChanges":{"new.txt":{"type":"add","content":"hello"}}}), Some(legacy)),
+        ("item/tool/requestUserInput", json!({"threadId":"thread_1","turnId":"turn_1","itemId":"item_1","isBlocking":true,
+            "questions":[{"id":"q","header":"Continue","question":"Continue?","options":null}]}), Some(json!({"answers":{}}))),
+        ("item/permissions/requestApproval", json!({"threadId":"thread_1","turnId":"turn_1","itemId":"item_1","startedAtMs":1,
+            "cwd":"/work","permissions":{"network":{"enabled":true}}}), Some(json!({"permissions":{},"scope":"turn"}))),
+        ("item/tool/call", json!({"threadId":"thread_1","turnId":"turn_1","callId":"call_1","tool":"lookup","arguments":{}}), Some(json!({"success":false,"contentItems":[]}))),
+        ("account/chatgptAuthTokens/refresh", json!({"reason":"unauthorized"}), None),
+        ("attestation/generate", json!({}), None),
+        ("unknown/request", json!({}), None),
+    ];
+    for (at, (method, params, result)) in cases.into_iter().enumerate() {
+        let id = 200 + at;
+        let reply = || fake.wire().into_iter().find(|v| v["id"] == id && v.get("method").is_none());
+        fake.send(json!({"id":id,"method":method,"params":params}));
+        until("the fake call's request refusal", || reply().is_some());
+        let answer = reply().unwrap();
+        assert_eq!(answer["jsonrpc"], "2.0");
+        assert_eq!(answer.get("result"), result.as_ref(), "{method}: refusal result shape");
+        match result {
+            Some(_) => assert!(answer.get("error").is_none(), "{method} received both result and error"),
+            None => assert_eq!(answer["error"]["code"], -32601, "{method}: unsupported request error"),
+        }
+    }
+    stop(&voice, &window, &fake);
+}
