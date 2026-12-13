@@ -454,7 +454,10 @@ fn a_press_on_the_awake_sleeper_draws_pleased_carets_until_the_beat_expires() {
 #[test]
 fn the_home_poll_holds_resumes_and_releases_the_cover_clock() {
     super::COVER_CLOCK.with(|clock| clock.set(Some(1000.0)));
-    let mut rt = home(true, false);
+    let mut rt = Runtime::new(home(true, false).state, |s, _| {
+        if crate::pages::is(s, crate::pages::Page::Home) { home_view(s, &Palette::new(true)) } else { col() }
+    }, (1215.0, 1600.0), Env::new(true, 1.0));
+    rt.poll = Some(crate::poll);
     rt.update(|s, _| {
         s.home.cover_clock = locust_core::cover_script::CoverClock::at(0.0);
         s.window_focused = true;
