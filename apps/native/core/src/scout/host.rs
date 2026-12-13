@@ -682,6 +682,98 @@ impl ScoutHostDeps {
     }
 }
 
+impl ScoutHostDeps {
+    // Electron index.ts seals each look, in an Ask-only slot. Accept the engine
+    // sender here so tests can inspect the actual admission without a provider.
+    pub(super) fn ask_through(
+        &self,
+        teammate_id: &str,
+        prompt: &str,
+        model: Option<&str>,
+        send: impl FnOnce(Send, Origin) -> Result<crate::engine::Started, String>,
+    ) -> AskResult {
+        let Some(folder) = self.workspace_folder() else {
+            return AskResult::Refused(NO_WORKSPACE_MESSAGE.into());
+        };
+        let Some(entry) = self.teammate_entry(teammate_id) else {
+            return AskResult::Refused(
+                "Scout has no model to read with. Pick one for it on the Team screen.".into(),
+            );
+        };
+        let route = &entry["route"];
+        let Some(route_runtime) = route.get("runtime").and_then(Value::as_str) else {
+            return AskResult::Refused(
+                "Scout has no model to read with. Pick one for it on the Team screen.".into(),
+            );
+        };
+        let route_model = route
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("account-default");
+        let route_account = route.get("account").and_then(Value::as_str).map(str::to_owned);
+        let route_effort = route.get("effort").and_then(Value::as_str).map(str::to_owned);
+
+        let runtime = if model.is_some() {
+            "opencode".to_owned()
+        } else {
+            route_runtime.to_owned()
+        };
+        let chosen = model.unwrap_or(route_model).to_owned();
+
+        let roster = crate::native::roster_in(&self.store).unwrap_or_default();
+        let Some(mut teammate) = roster.into_iter().find(|m| m.id == teammate_id) else {
+            return AskResult::Refused(
+                "Scout has no model to read with. Pick one for it on the Team screen.".into(),
+            );
+        };
+        teammate.runtime = Some(runtime.clone());
+        teammate.model = (chosen != "account-default").then(|| chosen.clone());
+        teammate.account = if model.is_none() {
+            route_account.clone()
+        } else {
+            None
+        };
+
+        let job = Send {
+            teammate,
+            conversation: None,
+            prompt: prompt.to_owned(),
+            model: (chosen != "account-default").then(|| chosen.clone()),
+            effort: if model.is_none() { route_effort } else { None },
+        };
+        let origin = Origin {
+            mode: Some(Mode::Ask),
+            folder: Some(folder),
+            started_by: Some(json!({ "kind": "scout" })),
+            runtime: Some(runtime),
+            account: if model.is_none() {
+                route_account.map(Some)
+            } else {
+                Some(None)
+            },
+            slot: Some(SlotOrigin {
+                key: format!("scout:{teammate_id}:{chosen}"),
+                sealed: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        match send(job, origin) {
+            Ok(started) => AskResult::Started {
+                mission_id: started.conversation_id.clone(),
+                run_id: started.conversation_id,
+            },
+            Err(why) => {
+                if why.contains("already running") {
+                    AskResult::Refused("Scout is still reading its last look.".into())
+                } else {
+                    AskResult::Refused(why)
+                }
+            }
+        }
+    }
+}
+
 impl ScoutDeps for ScoutHostDeps {
     fn files(&self) -> ScoutFiles {
         ScoutFiles::Store(self.store.clone())
@@ -810,85 +902,9 @@ impl ScoutDeps for ScoutHostDeps {
     }
 
     fn ask(&self, teammate_id: &str, prompt: &str, model: Option<&str>) -> AskResult {
-        let Some(folder) = self.workspace_folder() else {
-            return AskResult::Refused(NO_WORKSPACE_MESSAGE.into());
-        };
-        let Some(entry) = self.teammate_entry(teammate_id) else {
-            return AskResult::Refused(
-                "Scout has no model to read with. Pick one for it on the Team screen.".into(),
-            );
-        };
-        let route = &entry["route"];
-        let Some(route_runtime) = route.get("runtime").and_then(Value::as_str) else {
-            return AskResult::Refused(
-                "Scout has no model to read with. Pick one for it on the Team screen.".into(),
-            );
-        };
-        let route_model = route
-            .get("model")
-            .and_then(Value::as_str)
-            .unwrap_or("account-default");
-        let route_account = route.get("account").and_then(Value::as_str).map(str::to_owned);
-        let route_effort = route.get("effort").and_then(Value::as_str).map(str::to_owned);
-
-        let runtime = if model.is_some() {
-            "opencode".to_owned()
-        } else {
-            route_runtime.to_owned()
-        };
-        let chosen = model.unwrap_or(route_model).to_owned();
-
-        let roster = crate::native::roster_in(&self.store).unwrap_or_default();
-        let Some(mut teammate) = roster.into_iter().find(|m| m.id == teammate_id) else {
-            return AskResult::Refused(
-                "Scout has no model to read with. Pick one for it on the Team screen.".into(),
-            );
-        };
-        teammate.runtime = Some(runtime.clone());
-        teammate.model = (chosen != "account-default").then(|| chosen.clone());
-        teammate.account = if model.is_none() {
-            route_account.clone()
-        } else {
-            None
-        };
-
-        let job = Send {
-            teammate,
-            conversation: None,
-            prompt: prompt.to_owned(),
-            model: (chosen != "account-default").then(|| chosen.clone()),
-            effort: if model.is_none() { route_effort } else { None },
-        };
-        let origin = Origin {
-            mode: Some(Mode::Ask),
-            folder: Some(folder),
-            started_by: Some(json!({ "kind": "scout" })),
-            runtime: Some(runtime),
-            account: if model.is_none() {
-                route_account.map(Some)
-            } else {
-                Some(None)
-            },
-            slot: Some(SlotOrigin {
-                key: format!("scout:{teammate_id}:{chosen}"),
-                sealed: true,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        match crate::engine_api::api().send(job, origin) {
-            Ok(started) => AskResult::Started {
-                mission_id: started.conversation_id.clone(),
-                run_id: started.conversation_id,
-            },
-            Err(why) => {
-                if why.contains("already running") {
-                    AskResult::Refused("Scout is still reading its last look.".into())
-                } else {
-                    AskResult::Refused(why)
-                }
-            }
-        }
+        self.ask_through(teammate_id, prompt, model, |job, origin| {
+            crate::engine_api::api().send(job, origin)
+        })
     }
 
     fn stop(&self, run_id: &str) {

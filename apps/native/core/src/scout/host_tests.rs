@@ -719,3 +719,54 @@ httpd.serve_forever()
         .collect();
     assert_eq!(models, vec![first_free.to_owned(), second_free.to_owned()]);
 }
+
+fn use_job127_scout_admission(
+    chosen_override: Option<&str>,
+    check: impl FnOnce(&str, crate::native::Send, crate::native::Origin),
+) {
+    let temp = HostTemp::new("job127-scout-admission");
+    temp.seed_workspace();
+    let host = ScoutHostDeps::new(temp.store.clone());
+    let teammate = host
+        .make_teammate(&ScoutRoute {
+            runtime: "codex".into(),
+            model: "gpt-5.4-mini".into(),
+            account: None,
+        })
+        .unwrap();
+    let outcome = host.ask_through(&teammate, "Read these cards", chosen_override, |job, origin| {
+        check(&teammate, job, origin);
+        Ok(crate::engine::Started { conversation_id: "mis-test-look".into(), mode: "ask".into() })
+    });
+    assert!(matches!(
+        outcome, super::AskResult::Started { mission_id, run_id }
+            if mission_id == "mis-test-look" && run_id == "mis-test-look"
+    ));
+}
+
+// apps/desktop/src/main/scouts-look-is-sealed.test.ts:12
+// case: starts every look in its own slot, sealed
+#[test]
+fn every_scout_look_has_its_own_sealed_slot_for_the_chosen_model() {
+    for (model_override, chosen) in [(None, "gpt-5.4-mini"), (Some("opencode/test-free"), "opencode/test-free")] {
+        use_job127_scout_admission(model_override, |teammate, job, origin| {
+            let slot = origin.slot.expect("every look has an isolated slot");
+            assert_eq!(slot.key, format!("scout:{teammate}:{chosen}"));
+            assert_eq!(job.model.as_deref(), Some(chosen));
+            assert_eq!(job.prompt, "Read these cards");
+            assert!(slot.sealed, "the look must reach admission sealed");
+            assert!(job.conversation.is_none());
+        });
+    }
+}
+
+// apps/desktop/src/main/scouts-look-is-sealed.test.ts:16
+// case: on the mode that reads and changes nothing
+#[test]
+fn a_scout_look_is_admitted_in_ask_even_when_the_model_changes() {
+    for model_override in [None, Some("opencode/test-free")] {
+        use_job127_scout_admission(model_override, |_, _, origin| {
+            assert_eq!(origin.mode, Some(crate::approval::Mode::Ask));
+        });
+    }
+}
