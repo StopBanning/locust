@@ -32,9 +32,9 @@ fn mount(root: &Path, body: &'static str) -> rune::Runtime<State> {
 }
 
 fn right_click(rt: &mut rune::Runtime<State>, words: &str) {
-    let [x, y, w, h] = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(words)).expect("inline Markdown is drawn").rect;
+    let [x, y, w, h] = rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref().map(str::trim) == Some(words)).expect("inline Markdown is drawn").rect;
     // A one-span paragraph can have the column's whole width, so hit close to its leading glyph, not box centre.
-    let (x, y) = (x + w.min(24.0) * 0.5, y + h * 0.5);
+    let (x, y) = (x + w.min(40.0) * 0.5, y + h * 0.5);
     rt.secondary_down(x, y);
     rt.secondary_up(x, y);
     rt.frame(0.016);

@@ -17,7 +17,7 @@ fn only_opted_in_inline_code_glyphs_get_secondary_presses_without_a_link() {
     let tree = rt.elements();
     assert!(tree.iter().all(|e| e.role != "link"), "a context-only span is not a tab stop or link");
     let points: Vec<_> = tree.iter().filter_map(|e| {
-        matches!(e.text.as_deref(), Some("tool" | "src/lib.rs")).then_some((e.rect[0] + 8.0, e.rect[1] + e.rect[3] / 2.0))
+        matches!(e.text.as_deref().map(str::trim), Some("tool" | "src/lib.rs")).then_some((e.rect[0] + 20.0, e.rect[1] + e.rect[3] / 2.0))
     }).collect();
     assert_eq!(points.len(), 3);
     let (x, y) = points[1];
