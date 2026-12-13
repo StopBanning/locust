@@ -3793,14 +3793,14 @@ mod renderer_model_tests {
     #[test]
     fn states_the_teammates_own_level_with_this_models_stops() {
         let rt = render(form(Some(own(Some("high"))),true,LEVELS));
-        for i in 0..4 { assert!(rt.find(&format!("team-effort-{i}")).is_some()); }
-        assert!(rt.find("team-effort-4").is_none());
-        assert!(rt.elements().iter().any(|e|e.label.as_deref()==Some("High: selected")));
+        for i in 0..4 { assert!(rt.find(&format!("effort-notch-passed-{i}")).or_else(|| rt.find(&format!("effort-notch-{i}"))).is_some()); }
+        assert!(rt.find("effort-notch-4").is_none() && rt.find("effort-notch-passed-4").is_none());
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("effort-now") && e.text.as_deref() == Some("High")));
     }
     #[test]
     fn says_the_models_default_when_the_teammate_has_no_level_of_its_own() {
         let rt = render(form(Some(own(None)),true,LEVELS));
-        assert!(rt.elements().iter().any(|e|e.label.as_deref()==Some("Medium: selected")));
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("effort-now") && e.text.as_deref() == Some("Medium")));
     }
     #[test]
     fn is_not_offered_for_a_model_that_reports_no_levels() {
@@ -3821,7 +3821,14 @@ mod renderer_model_tests {
         assert_eq!(rt.state.picks,before);
         assert_eq!(rt.state.teammates[0].runtime.as_deref(),Some("claude"));
         assert!(!rt.state.people_panel.model_open);
-        click(&mut rt,"team-effort-2");
+        let (x, y) = rt.find("effort-notch-2").expect("High on the effort slider");
+        let (start, _) = rt.find("effort-notch-passed-1").expect("the default Medium");
+        rt.pointer_down(start, y);
+        rt.frame(0.016);
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
         let saved = build_entry_from_form(&rt.state).unwrap();
         assert_eq!(saved["route"]["runtime"],"codex");
         assert_eq!(saved["route"]["model"],"gpt-6-luna");
