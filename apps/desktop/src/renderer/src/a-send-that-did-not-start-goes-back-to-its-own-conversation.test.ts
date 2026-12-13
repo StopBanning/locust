@@ -173,8 +173,10 @@ describe('the chat box', () => {
   })
 
   it('moves the box between conversations through the drafts, giving back what waited there', () => {
-    expect(composer).toContain('const arrival = drafts.move(draftKey, valueNow.current)')
-    expect(composer).toContain('if (arrival.back !== undefined)')
+    expect(composer).toContain('const arrival = drafts.move(draftKey, valueNow.current, attachedNow.current)')
+    // The files and why of a send that waited there come back with its words.
+    expect(composer).toContain('...(arrival.back?.files ?? [])')
+    expect(composer).toContain('if (arrival.back?.why !== undefined) setNote(arrival.back.why)')
     expect(composer).not.toContain('drafts.current')
   })
 })
