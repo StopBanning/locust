@@ -1321,7 +1321,9 @@ pub(super) fn model_picker(
         if plain {
             r = r.min_h(PICKER_PLAIN_ROW_MIN_H).child(spare);
         } else {
-            r = r.child(spare.child(text(detail).font(l.ty.body).color(l.c("text-muted"))));
+            // .lc-picker__detail (shell.css:14296–14304) shrinks and ellipsizes; the tag stays in the row.
+            r = r.child(spare.shrink().min_w(0.0).child(text(detail).font(l.ty.body)
+                .color(l.c("text-muted")).shrink().truncate()));
         }
         if active {
             r = r
