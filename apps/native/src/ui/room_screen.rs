@@ -3417,9 +3417,10 @@ mod tests {
             posts,
             tasks: Vec::new(),
         }];
-        let now = DateTime::parse_from_rfc3339("2026-09-27T12:00:00.000Z").unwrap().timestamp_millis();
-        let mut rt = Runtime::new(s, move |s, _| view_list_at(s, &Palette::new(true), &Look::new(true), now),
-            (1100.0, 960.0), Env::new(true, 1.0));
+        let mut rt = Runtime::new(s, |s, _| {
+            let now = DateTime::parse_from_rfc3339("2026-09-27T12:00:00.000Z").unwrap().timestamp_millis();
+            view_list_at(s, &Palette::new(true), &Look::new(true), now)
+        }, (1100.0, 960.0), Env::new(true, 1.0));
         rt.frame(0.0);
         let card = job107_item(&rt, "room-list-card-names");
         let labels = rt.elements().into_iter().filter(|e| e.path.starts_with(&card.path))
