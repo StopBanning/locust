@@ -3233,6 +3233,9 @@ fn an_edit_starts_again_from_the_turn_before_it_and_leaves_the_set_aside_turn_as
 
 /// Editing the FIRST message has no turn before it: a new conversation, no link, and nothing of the old one retired.
 /// An edit partway through retires what the set-aside turns sent and nobody read (0.512).
+// case: the window names the turns an edit sets aside, and the host retires them only on an edit partway through
+// Electron: apps/desktop/src/main/a-set-aside-turn-sends-nothing.test.ts:51.
+// The window half is measured by window_drive_tests::editing_puts_the_words_in_the_box_under_a_line_that_says_what_sending_does_and_cancel_lets_go.
 #[test]
 fn an_edit_retires_what_set_aside_turns_sent_only_when_it_is_partway_through() {
     let t = Temp::new();
