@@ -499,12 +499,29 @@ pub fn changed_paths(before: &WorkspaceSnapshot, after: &WorkspaceSnapshot) -> V
 
 pub fn unreported_paths(changed: &[String], events: &[Value]) -> Vec<String> {
     let mut named = Vec::new();
+    let mut began = std::collections::HashSet::new();
+    let mut ended = false;
     for event in events {
         let ty = event["type"].as_str().unwrap_or_default();
+        match ty {
+            "run.started" => { ended = false; began.clear(); }
+            "run.completed" | "run.failed" | "run.cancelled" => { ended = true; }
+            "tool.started" | "tool.completed" | "tool.failed" => {}
+            _ => {}
+        }
         if !matches!(ty, "tool.started" | "tool.completed" | "tool.failed") {
             continue;
         }
         let payload = &event["payload"];
+        let id = payload["itemId"].as_str().filter(|id| !id.is_empty());
+        // A completion can carry the path that its in-turn start had not yet reported.
+        // Another tool cannot be born in a turn that is already over.
+        if ended && (ty == "tool.started" || !id.is_some_and(|id| began.contains(id))) {
+            continue;
+        }
+        if let Some(id) = id {
+            began.insert(id);
+        }
         let name = payload["name"].as_str().unwrap_or_default();
         let tool_kind = payload["toolKind"].as_str();
         let command = payload["command"].as_str();
