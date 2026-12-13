@@ -199,6 +199,8 @@ mod tests {
         assert_eq!(awake.blocker().calls, vec!["start", "stop 7", "start"]);
     }
 
+    // apps/desktop/src/main/keep-awake.test.ts:44
+    // case: lets go for good when the app quits, whatever is running
     #[test]
     fn dispose_releases_for_good() {
         let mut awake = KeepAwake::new(FakeBlocker::new(7, false));
@@ -209,6 +211,8 @@ mod tests {
         assert_eq!(awake.blocker().calls, vec!["start", "stop 7"]);
     }
 
+    // apps/desktop/src/main/keep-awake.test.ts:54
+    // case: a machine that will not be held is left as it is, and asked again on the next beat
     #[test]
     fn failure_to_start_leaves_unheld_and_retries_next_beat() {
         let mut awake = KeepAwake::new(FakeBlocker::new(7, true));

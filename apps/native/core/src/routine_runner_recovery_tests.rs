@@ -450,31 +450,52 @@ fn repeated_reconciliation_does_not_create_an_event_reload_feedback_loop() {
     assert_eq!(f.execution()["status"], "held");
 }
 
+// apps/desktop/src/main/a-routine-works-in-a-copy.test.ts:183
+// case: keeps what waits when the routine is read back, and drops it if it does not read
 #[test]
-fn the_stores_reads_drop_what_does_not_read_and_never_the_routine() {
-    // a-routine-works-in-a-copy / keeps-going-until-its-check-passes: parsedRoutine's own cases.
+fn a_staged_copy_reads_back_and_only_its_bad_receipt_is_dropped() {
     let f = fixture();
     let staged = json!({"attemptId": "a1", "finishedAt": "2026-10-01T10:00:00.000Z", "folder": "C:/work", "changed": ["receipt.md"], "deleted": []});
     f.write(|r| {
         r["inCopy"] = json!(true);
         r["staged"] = staged.clone();
-        r["untilCheck"] = json!({"tries": 3});
-        r["lastFailed"] = json!("The check still fails.");
     });
     let read = f.read();
-    assert_eq!((&read["inCopy"], &read["staged"], &read["untilCheck"], &read["lastFailed"]), (&json!(true), &staged, &json!({"tries": 3}), &json!("The check still fails.")));
-    f.write(|r| {
-        r["staged"]["changed"] = json!([42]);
-        r["untilCheck"] = json!({"tries": 99});
-        r["lastFailed"] = json!("x".repeat(601));
-    });
+    assert_eq!((&read["inCopy"], &read["staged"]), (&json!(true), &staged));
+    f.write(|r| r["staged"]["changed"] = json!([42]));
     let read = f.read();
     assert_eq!((&read["name"], &read["inCopy"]), (&json!("Release"), &json!(true)));
-    assert!(read.get("staged").is_none() && read.get("untilCheck").is_none() && read.get("lastFailed").is_none());
-    f.write(|r| r["lastFailed"] = json!(42));
-    assert!(f.read().get("lastFailed").is_none());
+    assert!(read.get("staged").is_none(), "a malformed path drops only the staged receipt");
+}
+
+// apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts:109
+// case: a last failure reads back from the file, and one that does not read is dropped (0.536)
+#[test]
+fn a_last_failure_reads_back_and_invalid_failures_are_dropped() {
+    let f = fixture();
+    f.write(|r| r["lastFailed"] = json!("The check still fails."));
+    assert_eq!(f.read()["lastFailed"], "The check still fails.");
+    for malformed in [json!("x".repeat(601)), json!(42)] {
+        f.write(|r| r["lastFailed"] = malformed);
+        let read = f.read();
+        assert_eq!(read["name"], "Release");
+        assert!(read.get("lastFailed").is_none(), "a bad failure never survives as a field");
+    }
+}
+
+// apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts:125
+// case: keeps 1 to 5 fixes, and drops a goal that does not read rather than the routine
+#[test]
+fn one_through_five_integer_fixes_read_and_a_bad_goal_drops_only_the_goal() {
+    let f = fixture();
     let tries: Vec<bool> = [json!(0), json!(1), json!(5), json!(6), json!(2.5)].iter().map(|t| progress::valid_goal(&json!({"tries": t}))).collect();
     assert_eq!(tries, [false, true, true, false, false]);
+    f.write(|r| r["untilCheck"] = json!({"tries": 3}));
+    assert_eq!(f.read()["untilCheck"], json!({"tries": 3}));
+    f.write(|r| r["untilCheck"] = json!({"tries": 99}));
+    let read = f.read();
+    assert_eq!(read["name"], "Release");
+    assert!(read.get("untilCheck").is_none(), "a bad goal never survives as a field");
 }
 
 #[test]
