@@ -34,7 +34,10 @@ h2 { font-size: 12px; font-weight: 600; letter-spacing: 0.08em; text-transform: 
 .card[data-note="waiting"] .who { color: var(--muted); }
 .card[data-note="old"], .card[data-note="gone"], .card[data-note="failed"] { border-color: rgba(233,185,73,0.35); }
 .what { white-space: pre-wrap; word-break: break-word; font-size: 15px; }
-.exact { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; color: var(--soft); word-break: break-all; }
+.exact { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; color: var(--soft); word-break: break-all; white-space: pre-wrap; }
+/* The whole of what Allow once allows (13 Dec 2026): a long one is folded behind Show all, never cut. */
+.exact[data-folded] { max-height: 8.2em; overflow: hidden; }
+button.show-all { justify-self: start; border: 0; background: none; color: var(--soft); font: inherit; font-size: 14px; padding: 2px 0; text-decoration: underline; }
 .plain { font-size: 14px; }
 .plain[data-careful] { color: var(--amber); }
 .row { display: flex; gap: 10px; }
@@ -843,6 +846,16 @@ const UI = `
       said ? el('div', { class: 'said', role: 'status', text: said }) : null
     ]));
   }
+  // The whole of what Allow once allows, folded behind Show all when it is longer than six lines (13 Dec 2026).
+  function exactBlock(text) {
+    var block = el('div', { class: 'exact', text: text });
+    var lines = text.split('\\n').length;
+    if (lines <= 6 && text.length <= 480) return [block];
+    block.setAttribute('data-folded', '');
+    var more = el('button', { class: 'show-all', type: 'button', text: lines > 6 ? 'Show all ' + lines + ' lines' : 'Show all' });
+    more.addEventListener('click', function () { block.removeAttribute('data-folded'); more.remove(); });
+    return [block, more];
+  }
   function waitingCard(item) {
     var card = el('div', { class: 'card', 'data-waiting': true });
     var buttons = [
@@ -858,11 +871,10 @@ const UI = `
         }).catch(function (e) { buttons.forEach(function (b) { b.disabled = false; }); if (e.message !== 'unpaired') toast(e.message); });
       });
     });
-    card.append(el('div', { class: 'who', text: (item.name ? item.name + ' asks' : 'An agent asks') + ' · ' + when(item.requestedAt) }),
-      el('div', { class: 'what', text: item.summary }),
-      item.exact ? el('div', { class: 'exact', text: item.exact }) : null,
-      item.plain ? el('div', { class: 'plain', 'data-careful': item.plain.careful === true, text: item.plain.said }) : null,
-      el('div', { class: 'row' }, buttons));
+    card.append.apply(card, [el('div', { class: 'who', text: (item.name ? item.name + ' asks' : 'An agent asks') + ' · ' + when(item.requestedAt) }),
+      el('div', { class: 'what', text: item.summary })].concat(item.exact ? exactBlock(item.exact) : [], [
+      item.plain ? el('div', { class: 'plain', 'data-careful': item.plain.careful === true, text: item.plain.said }) : '',
+      el('div', { class: 'row' }, buttons)]));
     return card;
   }
   function listScreen() {

@@ -70,6 +70,38 @@ export const CHAT_LINK_MS = 10 * 60_000
 export const CHAT_MAX_PARTS = 4
 export const CHAT_REST_IN_LOCUST = 'The rest is in Locust on your computer.'
 
+/** How much of a card's action a message could not hold, said where it was cut. */
+export const chatMoreInLocust = (more: number): string => `…${String(more)} more character${more === 1 ? ' is' : 's are'} in Locust on your computer.`
+
+/**
+ * WHAT ALLOW ONCE ALLOWS, WHOLE (13 Dec 2026). `wrap` puts text in the app's own block, `note` says how much more
+ * there is in the app's markup. The whole goes when it fits in `room`; otherwise whole lines while they fit (a line
+ * too long on its own is cut inside it), then the note, so a card never shows less than it allows without saying so.
+ */
+export function wholeWithin(text: string, room: number, wrap: (text: string) => string, note: (more: number) => string): string {
+  if (wrap(text).length <= room) return wrap(text)
+  const total = [...text].length
+  const fits = (part: string): boolean => wrap(part).length + 1 + note(total - [...part].length).length <= room
+  let part = ''
+  for (const line of text.split('\n')) {
+    const next = part.length === 0 ? line : `${part}\n${line}`
+    if (fits(next)) { part = next; continue }
+    if (part.length === 0) {
+      const chars = [...line]
+      let low = 0
+      let high = chars.length
+      while (low < high) {
+        const middle = Math.ceil((low + high) / 2)
+        if (fits(chars.slice(0, middle).join(''))) low = middle
+        else high = middle - 1
+      }
+      part = chars.slice(0, low).join('')
+    }
+    break
+  }
+  return `${wrap(part)}\n${note(total - [...part].length)}`
+}
+
 /** Locust's own commands, which no teammate's name may take. */
 export const CHAT_OWN_COMMANDS = ['start', 'help', 'who', 'new', 'waiting'] as const
 const RESERVED: ReadonlySet<string> = new Set([...CHAT_OWN_COMMANDS, 'settings', 'stop', 'cancel', 'pair'])

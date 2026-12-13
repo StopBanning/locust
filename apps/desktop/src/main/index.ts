@@ -90,7 +90,7 @@ import { createFileArrivals, POLL_MS } from './routine-file-watch.js'
 import { createRoutineHooks, ROUTINE_HOOKS_FILE, type HookRelay } from './routine-hooks.js'
 import { ROUTINE_HOOK_READ, ROUTINE_HOOK_NEW } from '../shared/routine-hook.js'
 import { enforcedAnswer, ruleCandidateOf, ruledActionOf, ruleRefusalFor, ruleSentence } from '../shared/approval-rules.js'
-import { exactLine } from '../shared/approval-data.js'
+import { exactWhole } from '../shared/approval-data.js'
 import { plainCommand } from '../shared/command-plain.js'
 import { scrubSecrets } from '../shared/secrets.js'
 import { createRunAlways, decide } from '../shared/who-decides.js'
@@ -10660,7 +10660,8 @@ if (!ownsSingleInstanceLock) {
         waiting: await Promise.all(raisedApprovals.waiting().map(async ({ request, teammateId }) => {
           const name = await scoutNameOf(teammateId)
           // What is allowed is said here as in the chat apps (0.840): "Run a command" alone was Allow once on nothing.
-          const exact = request.kind === 'question' ? undefined : exactLine(request)
+          // The whole of it since 13 Dec 2026; the phone folds a long one behind Show all (phone-page.ts).
+          const exact = request.kind === 'question' ? undefined : exactWhole(request)
           const plain = request.kind === 'command' ? plainCommand(request.detail) : undefined
           return {
             approvalId: request.approvalId, missionId: request.missionId, summary: request.summary, requestedAt: request.requestedAt, ...(name === undefined ? {} : { name }),

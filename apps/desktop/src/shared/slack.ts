@@ -7,7 +7,7 @@
  * per-teammate commands, so a teammate is named the way a person writes to anyone; the answer comes back in the chat,
  * or in the thread it was asked in, and a card comes with Allow once and Deny buttons, never Always.
  */
-import { CHAT_MAX_PARTS, CHAT_REST_IN_LOCUST } from './chat-apps.js'
+import { CHAT_MAX_PARTS, CHAT_REST_IN_LOCUST, chatMoreInLocust, wholeWithin } from './chat-apps.js'
 
 export const SLACK_SETTINGS_CHANNEL = 'slack:settings'
 export const SLACK_SET_TOKEN_CHANNEL = 'slack:set-token'
@@ -172,6 +172,17 @@ export function slackPacked(blocks: readonly string[], max: number = SLACK_MESSA
   }
   if (current.length > 0) messages.push(current)
   return messages
+}
+
+/** A card goes in one section block, and Slack holds 3,000 characters in one (main/slack.ts). */
+export const SLACK_CARD_MAX = 3_000
+
+/**
+ * A CARD'S ACTION IN SLACK (13 Dec 2026): a block of code, whole within `room`, or cut between lines saying how much
+ * more there is. Slack's own "Show more" folds a long message.
+ */
+export function slackWhole(text: string, room: number): string {
+  return wholeWithin(text, room, (part) => `\`\`\`\n${slackEscape(part).replace(/```/g, '`\u200b``')}\n\`\`\``, (more) => `_${slackEscape(chatMoreInLocust(more))}_`)
 }
 
 export const SLACK_REST_IN_LOCUST = `_${CHAT_REST_IN_LOCUST}_`

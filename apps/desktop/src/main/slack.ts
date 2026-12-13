@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto'
 
 import { pairingCodeIn } from '../shared/chat-apps.js'
-import { SLACK_APP_TOKEN, SLACK_BOT_TOKEN, slackEscape, slackMessages, slackPlain } from '../shared/slack.js'
+import { SLACK_APP_TOKEN, SLACK_BOT_TOKEN, SLACK_CARD_MAX, slackEscape, slackMessages, slackPlain, slackWhole } from '../shared/slack.js'
 import {
   createChatLink, type ChatApp, type ChatBot, type ChatEvents, type ChatIncoming, type ChatLink, type ChatLinkOptions, type ChatTransport
 } from './chat-link.js'
@@ -239,6 +239,8 @@ export function slackApp(options: SlackOptions): ChatApp {
     bold: (text) => `*${slackEscape(text)}*`,
     italic: (text) => `_${slackEscape(text)}_`,
     answerParts: slackMessages,
+    whole: slackWhole,
+    cardMax: SLACK_CARD_MAX,
     // A slash is Slack's own, so Locust's commands are words on their own: "who", "new", "waiting", "help".
     parse: (text) => {
       const own = /^(who|new|waiting|help)[.!?]?$/i.exec(text.trim())
