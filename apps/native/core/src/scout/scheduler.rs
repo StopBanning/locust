@@ -1,7 +1,7 @@
 //! Timer scheduler abstraction for Scout: real background timer thread for production
 //! and deterministic virtual clock + scheduler for tests.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -32,6 +32,8 @@ struct RealEntry {
 
 struct RealState {
     entries: BTreeMap<u64, RealEntry>,
+    /// Repeating jobs taken out to run. A clear while one runs drops its id here, so it is not put back.
+    running: BTreeSet<u64>,
     stopped: bool,
 }
 
@@ -46,6 +48,7 @@ impl RealScheduler {
         let shared = Arc::new((
             Mutex::new(RealState {
                 entries: BTreeMap::new(),
+                running: BTreeSet::new(),
                 stopped: false,
             }),
             Condvar::new(),
@@ -87,8 +90,11 @@ impl RealScheduler {
                     }
                 }
             }
-            // Pop callbacks outside the lock so callbacks can freely schedule/cancel.
+            // Every callback runs outside the lock, repeating ones too, so a callback can freely schedule, wait or
+            // clear. Scout's repeating look asks for a later one when the person is busy (scout.rs `due`); run under
+            // the lock, that took the lock again on this thread and stopped the timer for good (13 Dec 2026).
             let mut to_run: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
+            let mut repeating: Vec<(u64, Duration, Box<dyn FnMut() + Send>)> = Vec::new();
             {
                 let (lock, _) = &*bg;
                 let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -96,21 +102,35 @@ impl RealScheduler {
                     return;
                 }
                 for id in due_ids {
-                    if let Some(mut entry) = st.entries.remove(&id) {
-                        match &mut entry.kind {
+                    if let Some(entry) = st.entries.remove(&id) {
+                        match entry.kind {
                             TaskKind::Once { cb } => {
-                                if let Some(f) = cb.take() {
+                                if let Some(f) = cb {
                                     to_run.push(f);
                                 }
                             }
                             TaskKind::Interval { every, cb } => {
-                                cb();
-                                let step = (*every).max(Duration::from_millis(1));
-                                entry.due = Instant::now() + step;
-                                st.entries.insert(id, entry);
+                                st.running.insert(id);
+                                repeating.push((id, every, cb));
                             }
                         }
                     }
+                }
+            }
+            for (id, every, mut cb) in repeating {
+                cb();
+                let (lock, _) = &*bg;
+                let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                // Put back unless it was cleared while it ran.
+                if st.running.remove(&id) && !st.stopped {
+                    let step = every.max(Duration::from_millis(1));
+                    st.entries.insert(
+                        id,
+                        RealEntry {
+                            due: Instant::now() + step,
+                            kind: TaskKind::Interval { every, cb },
+                        },
+                    );
                 }
             }
             for f in to_run {
@@ -130,6 +150,7 @@ impl RealScheduler {
             let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
             st.stopped = true;
             st.entries.clear();
+            st.running.clear();
             cv.notify_all();
         }
         if let Some(h) = self
@@ -175,6 +196,7 @@ impl ScoutScheduler for RealScheduler {
         let (lock, cv) = &*self.shared;
         let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
         st.entries.remove(&handle);
+        st.running.remove(&handle);
         cv.notify_all();
     }
 
