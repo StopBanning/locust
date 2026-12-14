@@ -1747,7 +1747,7 @@ fn compare_keep_only_says_the_file_conflict_after_the_worker_answers() {
     entered.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(rt.state.compare.problem.is_none(), "a pending press has no refusal yet");
     release.send(()).unwrap();
-    pump(&mut rt, "the worker's file conflict", |s| s.compare.problem.is_some());
+    pump(&mut rt, "the worker's file conflict", |s| !compare_view::file_work_busy(s));
     assert_eq!(rt.state.compare.problem.as_deref(), Some(
         "You have changed notes.txt yourself, and this answer changes them too, so nothing was put into your folder. Save or undo your change first, then keep it again."
     ));
