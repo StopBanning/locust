@@ -1330,7 +1330,10 @@ fn branch(args: &[String]) -> Option<Step> {
 fn gh(args: &[String]) -> Option<Step> {
     let area = args.first().map(|s| s.as_str())?;
     let act = args.get(1).map(|s| s.as_str());
-    let number = args[2..]
+    // Electron `args.slice(2)`: empty when there is only one word after `gh`.
+    let number = args
+        .get(2..)
+        .unwrap_or_default()
         .iter()
         .find(|arg| crate::invariants::regex(r"^#?\d+$").is_match(arg));
     let it = match number {
