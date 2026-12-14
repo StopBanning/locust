@@ -15,7 +15,7 @@ fn press(rt: &mut Runtime<State>, key: &str) {
     rt.frame(0.05);
 }
 
-fn switching_away_while_the_host_is_paused(started: bool) {
+fn switching_away_while_the_host_is_paused(started: bool, queued: bool) {
     let mut s = State::default();
     ledger_transcript_scene(&mut s);
     seed_picture_agents(&mut s);
@@ -45,6 +45,8 @@ fn switching_away_while_the_host_is_paused(started: bool) {
     }));
     let (landed, receipt) = mpsc::channel();
     s.sending.set_waker(Arc::new(move || { let _ = landed.send(()); }));
+    let (listed, listing) = mpsc::channel();
+    s.recents.set_waker(Arc::new(move || { let _ = listed.send(()); }));
     s.draft.replace_text(WORDS);
     let mut rt = Runtime::new(s, view, (1215.0, 800.0), Env::new(true, 1.0));
 
@@ -52,6 +54,18 @@ fn switching_away_while_the_host_is_paused(started: bool) {
     assert_eq!(seen.recv_timeout(Duration::from_secs(3)).unwrap(), (Some(ORIGINAL.into()), WORDS.into()));
     assert!(rt.state.status.ends_with("Sending…"));
     assert_eq!(rt.state.draft.text, "");
+    if queued {
+        // State produced by queue_io's already committed removal; the host is still paused.
+        let row = |id: &str, text: &str| composer::QueuedRow {
+            id: id.into(), key: ORIGINAL.into(), wait_for: None,
+            text: text.into(), origin: composer::queue::Origin::Person,
+            attachments: Vec::new(), issue: None, restored: false,
+            held: Some("not sent — press Send to try again".into()),
+            retry_at: None, tries: None,
+        };
+        rt.state.queue_in_flight = Some(row("merged", WORDS));
+        rt.state.queue_originals = vec![row("first", "First held message"), row("second", "Second held message")];
+    }
     press(&mut rt, "sidebar-home-button");
     assert!(pages::is(&rt.state, pages::Page::Home));
     rt.state.draft.replace_text("Untouched Home draft");
@@ -67,7 +81,16 @@ fn switching_away_while_the_host_is_paused(started: bool) {
     let count = accepted.lock().unwrap().len();
     assert_eq!(count, usize::from(started), "the fake host admitted one turn only on success");
     assert!(seen.try_recv().is_err(), "no second dispatch");
-    assert_eq!(rt.state.drafts.get(ORIGINAL), if started { None } else { Some(WORDS) });
+    let returned = (!started && !queued).then_some(WORDS);
+    assert_eq!(rt.state.drafts.get(ORIGINAL), returned);
+    if queued {
+        assert_eq!(rt.state.queue_rows.iter().map(|r| (r.id.as_str(), r.key.as_str(), r.text.as_str(), r.held.as_deref())).collect::<Vec<_>>(),
+            vec![("first", ORIGINAL, "First held message", Some("not sent — press Send to try again")),
+                 ("second", ORIGINAL, "Second held message", Some("not sent — press Send to try again"))]);
+    }
+    if started {
+        listing.recv_timeout(Duration::from_secs(4)).expect("late success requests a fresh conversation list");
+    }
     assert!(rt.state.composer_note.as_deref().is_none_or(|n| !n.contains(REFUSAL)));
     assert!(rt.state.detached_sends.is_empty(), "poll consumed the old host receipt exactly once");
     assert!(!rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(REFUSAL)));
@@ -83,18 +106,24 @@ fn switching_away_while_the_host_is_paused(started: bool) {
     });
     press(&mut rt, "conversation-open-synthetic-ledger");
     assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some(ORIGINAL));
-    assert_eq!(rt.state.draft.text, if started { "" } else { WORDS });
+    assert_eq!(rt.state.draft.text, returned.unwrap_or(""));
     assert_eq!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(REFUSAL)), !started);
 }
 
 // case: apps/desktop/src/renderer/src/components/Composer.tsx:1312–1333 clears at dispatch and never restores when started.
 #[test]
 fn a_send_that_started_while_home_is_shown_never_returns_to_either_box() {
-    switching_away_while_the_host_is_paused(true);
+    switching_away_while_the_host_is_paused(true, false);
 }
 
 // case: apps/desktop/src/renderer/src/components/Composer.tsx:1321–1327 restores only a refused send; Native scopes it to the original draft.
 #[test]
 fn refusal_after_going_home_keeps_the_words_only_in_the_original_draft() {
-    switching_away_while_the_host_is_paused(false);
+    switching_away_while_the_host_is_paused(false, false);
+}
+
+// case: apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts:129–137 restores the originals after refusal, not a merged draft.
+#[test]
+fn a_refused_queued_send_while_away_returns_the_original_held_rows() {
+    switching_away_while_the_host_is_paused(false, true);
 }
