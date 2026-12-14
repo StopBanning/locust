@@ -419,3 +419,20 @@ fn a_file_block_checks_words_before_asking_or_running_and_keeps_a_plain_number()
         Expanded::Text { text: "First output of `measure 7` (exit 0):\nfixture result; then done.".into(), mode: None, teammate: None });
     assert_eq!(called, vec!["measure 7"], "only the valid authored block reached the recording runner");
 }
+
+// case: own-commands.ts:207–230 (c29efbfd1), authored output positions and order are independent of typed prose.
+#[test]
+fn authored_blocks_keep_their_order_and_insert_each_result_at_its_own_position() {
+    let profile = temp("job132-order");
+    write(&profile.0.join("commands/notes.md"), "Before !`one $1`; between !`two $1`; after.");
+    let mut calls = Vec::new();
+    let got = expand(&profile.0, Some(&profile.0), "notes", Source::Global, "café\0", None, &mut |command, _| {
+        calls.push(command.to_owned());
+        crate::own_command::ResultRow { output: calls.len().to_string(), omitted: None, exit: Some(0), stopped: false, elapsed: 0 }
+    });
+    assert_eq!(calls, vec!["one café", "two café"], "file order and plain Unicode words are kept");
+    assert_eq!(got, Expanded::Text {
+        text: "Before output of `one café` (exit 0):\n1; between output of `two café` (exit 0):\n2; after.".into(),
+        mode: None, teammate: None,
+    });
+}
