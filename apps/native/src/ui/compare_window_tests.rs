@@ -1670,9 +1670,7 @@ fn compare_send_leaves_the_window_free_for_a_held_copy_job() {
     assert_eq!(rt.state.compare.active_id.as_deref(), Some(saved[0].compare_id.as_str()));
 }
 
-// case: Electron main/index.ts:8117-8145 awaits the Keep result, then removes the other copies.
-#[test]
-fn compare_keep_leaves_the_window_free_while_one_copy_is_being_brought_in() {
+fn compare_two_changed_copies() -> (Dirs, Store, Runtime<State>, String) {
     use locust_core::compare::{ChangesIn, CompareRoute, CompareSlotId, CompareStore, CreateCompareInput};
     let (dirs, store, mut rt) = window();
     let workspace = dirs.0.join("work");
@@ -1704,6 +1702,16 @@ fn compare_keep_leaves_the_window_free_while_one_copy_is_being_brought_in() {
         s.compare.active_id = Some(cmp.compare_id.clone());
         crate::compare_view::reload_compares(s);
     });
+    (dirs, store, rt, cmp.compare_id)
+}
+
+// case: Electron main/index.ts:8117-8145 awaits the Keep result, then removes the other copies.
+#[test]
+fn compare_keep_leaves_the_window_free_while_one_copy_is_being_brought_in() {
+    use locust_core::compare::{CompareSlotId, CompareStore};
+    let (dirs, store, mut rt, id) = compare_two_changed_copies();
+    let workspace = dirs.0.join("work");
+    let cmp_store = CompareStore::from_store(&store).unwrap();
     let (entered, release) = hold_compare_io(&mut rt);
     click(&mut rt, "compare-keep-a");
     assert_ne!(
@@ -1712,7 +1720,7 @@ fn compare_keep_leaves_the_window_free_while_one_copy_is_being_brought_in() {
         "Keep filesystem work must not run on the window thread"
     );
     assert_eq!(std::fs::read_to_string(workspace.join("notes.txt")).unwrap(), "before\n");
-    let untouched = cmp_store.get(&cmp.compare_id).unwrap().unwrap();
+    let untouched = cmp_store.get(&id).unwrap().unwrap();
     assert!(untouched.kept.is_none(), "the held job has not written its receipt");
     rt.frame(0.05);
     assert!(rt.find("compare-bar").is_some(), "Compare still draws while the worker is held");
@@ -1720,9 +1728,51 @@ fn compare_keep_leaves_the_window_free_while_one_copy_is_being_brought_in() {
     release.send(()).unwrap();
 
     pump(&mut rt, "the Keep receipt to land", |s| s.compare.compares.iter().any(|c| {
-        c.compare_id == cmp.compare_id && c.kept.is_some()
+        c.compare_id == id && c.kept.is_some()
     }));
-    let kept = cmp_store.get(&cmp.compare_id).unwrap().unwrap().kept.unwrap();
+    let kept = cmp_store.get(&id).unwrap().unwrap().kept.unwrap();
     assert_eq!(kept.slot, CompareSlotId::A, "a second press cannot replace the first Keep");
     assert_eq!(std::fs::read_to_string(workspace.join("notes.txt")).unwrap(), "from A\n");
+}
+
+// Electron main/index.ts:8125–8136 awaits a refusal before any persistent Keep receipt.
+#[test]
+fn compare_keep_only_says_the_file_conflict_after_the_worker_answers() {
+    use locust_core::compare::CompareStore;
+    let (dirs, store, mut rt, id) = compare_two_changed_copies();
+    let target = dirs.0.join("work").join("notes.txt");
+    std::fs::write(&target, "user's own work\n").unwrap();
+    let (entered, release) = hold_compare_io(&mut rt);
+    click(&mut rt, "compare-keep-a");
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(rt.state.compare.problem.is_none(), "a pending press has no refusal yet");
+    release.send(()).unwrap();
+    pump(&mut rt, "the worker's file conflict", |s| s.compare.problem.is_some());
+    assert_eq!(rt.state.compare.problem.as_deref(), Some(
+        "You have changed notes.txt yourself, and this answer changes them too, so nothing was put into your folder. Save or undo your change first, then keep it again."
+    ));
+    assert!(CompareStore::from_store(&store).unwrap().get(&id).unwrap().unwrap().kept.is_none());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "user's own work\n");
+}
+
+// Electron's renderer awaits an independent host reply; Native keeps its result without refocusing
+// a page the user left while the file work was still running.
+#[test]
+fn compare_launch_lands_durably_without_stealing_the_new_page() {
+    let (dirs, store, mut rt) = window();
+    let _g = native::hooks::install(store.clone(), fake("m1-app-server.py", "success"));
+    rt.update(|s, _| s.home.folder_path = Some(dirs.0.join("work").to_string_lossy().into_owned()));
+    click(&mut rt, "compare-mode-chip");
+    click(&mut rt, "compare-mode-compare");
+    let (entered, release) = hold_compare_io(&mut rt);
+    type_and_send(&mut rt, "The original comparison");
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Team));
+    release.send(()).unwrap();
+    pump(&mut rt, "the background Compare receipt", |s| !compare_view::file_work_busy(s));
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Team), "a late launch cannot take back the page");
+    assert!(rt.state.compare.active_id.is_none());
+    let saved = locust_core::compare::CompareStore::from_store(&store).unwrap().list().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].prompt, "The original comparison");
 }
