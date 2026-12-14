@@ -868,7 +868,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .wrap(),
             );
         }
-        if let Some(note) = &s.composer_note {
+        if let Some(note) = crate::send_away::refusal(s).or(s.composer_note.as_ref()) {
             composer_stack = composer_stack.child(
                 text(note.clone())
                     .font(type_::LABEL)

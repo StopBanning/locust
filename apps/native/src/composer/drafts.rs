@@ -54,6 +54,19 @@ impl Drafts {
         }
     }
 
+    pub(crate) fn restored_text(message: &str, current: &str) -> String {
+        if current.is_empty() {
+            message.to_owned()
+        } else {
+            format!("{message}\n\n{current}")
+        }
+    }
+
+    pub(crate) fn restore_at(&mut self, key: &str, message: &str) {
+        let text = Self::restored_text(message, self.map.get(key).map_or("", String::as_str));
+        self.put(key, &text);
+    }
+
     #[cfg(test)]
     #[cfg(test)]
     pub fn get(&self, key: &str) -> Option<&str> {

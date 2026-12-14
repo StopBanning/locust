@@ -7,7 +7,11 @@ mod queue_io;
 pub(super) use queue_io::{QueueIo, poll_queue_io};
 
 fn keep_unacknowledged_queue_row(s: &mut State, row: composer::QueuedRow) {
-    let mut originals = std::mem::take(&mut s.queue_originals);
+    let originals = std::mem::take(&mut s.queue_originals);
+    keep_unacknowledged(s, row, originals);
+}
+
+pub(super) fn keep_unacknowledged(s: &mut State, row: composer::QueuedRow, mut originals: Vec<composer::QueuedRow>) {
     if originals.is_empty() { originals.push(row); }
     for original in &mut originals { original.held = Some(QUEUED_SEND_NOT_ACKNOWLEDGED.into()); }
     originals.append(&mut s.queue_rows);
@@ -57,16 +61,20 @@ pub(super) fn requeued_after_busy(s: &mut State, error: &str) -> bool {
     let Some(row) = s.queue_in_flight.take() else {
         return false;
     };
+    let originals = std::mem::take(&mut s.queue_originals);
+    requeue_detached(s, row, originals, error)
+}
+
+/// Apply a refused send to its own queue rows, never the rows of a newer flight.
+pub(super) fn requeue_detached(s: &mut State, row: composer::QueuedRow, mut originals: Vec<composer::QueuedRow>, error: &str) -> bool {
     if row.held.as_deref() == Some(QUEUED_SEND_NOT_ACKNOWLEDGED) {
-        keep_unacknowledged_queue_row(s, row);
+        keep_unacknowledged(s, row, originals);
         return true;
     }
     if !error.contains("already running") {
-        s.queue_originals.clear();
         return false;
     }
     let back = composer::queue::retried_after_busy(&row, &row.key, epoch_ms());
-    let mut originals = std::mem::take(&mut s.queue_originals);
     if originals.is_empty() {
         s.queue_rows.insert(0, back);
     } else {

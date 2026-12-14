@@ -7,7 +7,7 @@
 //! tokens at a time, too few for a coding agent's instructions and tools (OpenCode's alone are ~13,000), so this runtime
 //! only talks: no tools, Ask (and Plan) only. It keeps no session: every follow-up starts cold and is told what was said
 //! (`carry_on::compose_cold_follow_up`), which is what a runtime without a thread id gets.
-use super::process::{Control, interrupt_process, kill_process};
+use super::process::Control;
 use super::{Event, Runtime, Turn};
 use crate::approval::Mode;
 use crate::runtime::events::{evidence_of, text};
@@ -377,7 +377,7 @@ impl Apple {
 
     fn poll_exit(&mut self) {
         if !self.exited
-            && let Ok(Some(status)) = self.child.try_wait()
+            && let Ok(Some(status)) = self.control.try_wait(&mut self.child)
         {
             self.exited = true;
             self.exit_code = status.code();
@@ -440,7 +440,7 @@ impl Runtime for Apple {
             return Ok(Some(e));
         }
         if self.stopping.is_some_and(|t| t.elapsed() >= Duration::from_secs(5)) {
-            kill_process(self.child.id());
+            self.control.force(self.child.id());
             self.finish();
             return Ok(self.queued.pop_front());
         }
@@ -471,7 +471,7 @@ impl Runtime for Apple {
             let now = Instant::now();
             self.stopping = Some(now);
             self.control.cancel_at(now + Duration::from_secs(5));
-            interrupt_process(self.child.id());
+            self.control.interrupt(self.child.id());
         }
         Ok(())
     }
@@ -479,7 +479,6 @@ impl Runtime for Apple {
 
 impl Drop for Apple {
     fn drop(&mut self) {
-        self.control.close_and_kill(self.child.id());
-        super::process::kill_reap(&mut self.child);
+        self.control.close_and_reap(&mut self.child);
     }
 }

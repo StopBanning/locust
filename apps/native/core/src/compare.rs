@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub const MAX_COMPARE_SLOTS: usize = 3;
 pub const MIN_COMPARE_SLOTS: usize = 2;
@@ -15,6 +16,12 @@ pub const COMPARE_SLOTS: [CompareSlotId; 3] = [CompareSlotId::A, CompareSlotId::
 pub const MAX_JUDGE_CRITERIA: usize = 1_000;
 pub const PANEL_JUDGES: usize = 2;
 pub const COMPARE_TREES_DIRECTORY: &str = ".locust/compare";
+
+// Compare launches and Keeps now write from a worker; judges, retries, and reruns can
+// write concurrently. A record edit replaces the same file even for different IDs,
+// so serialize the read/modify/atomic-write transaction, never the git/engine work.
+// Electron main/compare-store.ts:220–228,260–269,281–282,390–394.
+static COMPARE_WRITES: Mutex<()> = Mutex::new(());
 
 const SCHEMA_VERSION: u64 = 1;
 const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
@@ -887,6 +894,7 @@ impl CompareStore {
     where
         F: FnOnce(Compare) -> Result<Compare, String>,
     {
+        let writes = crate::invariants::lock(&COMPARE_WRITES);
         let mut compares = self.read_all()?;
         let pos = compares
             .iter()
@@ -895,6 +903,7 @@ impl CompareStore {
         let updated = edit(compares[pos].clone())?;
         compares[pos] = updated.clone();
         self.write_all(&compares)?;
+        drop(writes);
         Ok(self.shown(updated))
     }
 
@@ -926,6 +935,7 @@ impl CompareStore {
                 "A comparison is {MIN_COMPARE_SLOTS} or {MAX_COMPARE_SLOTS} models."
             ));
         }
+        let writes = crate::invariants::lock(&COMPARE_WRITES);
         let mut compares = self.read_all()?;
         let compare_id = new_compare_id();
         let created_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -975,6 +985,7 @@ impl CompareStore {
             compares.drain(0..compares.len() - MAX_COMPARES);
         }
         self.write_all(&compares)?;
+        drop(writes);
         Ok(self.shown(compare))
     }
 
@@ -1168,6 +1179,7 @@ impl CompareStore {
     }
 
     pub fn remove(&self, compare_id: &str) -> Result<(), String> {
+        let _writes = crate::invariants::lock(&COMPARE_WRITES);
         let mut compares = self.read_all()?;
         compares.retain(|c| c.compare_id != compare_id);
         self.write_all(&compares)
@@ -1216,6 +1228,56 @@ mod tests {
         ));
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    // Electron main/compare-store.ts:220–228,260–269: distinct comparisons still use
+    // the same write queue because they share one JSON file.
+    #[test]
+    fn overlapping_compare_writers_keep_both_receipts_in_the_shared_file() {
+        let root = temp_dir("overlap");
+        let store = CompareStore::new(root.clone(), None).unwrap();
+        let create = |prompt: &str| store.create(CreateCompareInput {
+            teammate_id: None, prompt: prompt.to_owned(),
+            routes: vec![CompareRoute::new("codex", "a"), CompareRoute::new("codex", "b")],
+            changes: false, changes_in: None, blind: false, base: None, rerun_of: None,
+        }).unwrap().compare_id;
+        let first = create("First");
+        let second = create("Second");
+        let (at_edit, edit_started) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let deadline = std::time::Duration::from_secs(10);
+        std::thread::scope(|scope| {
+            let old = scope.spawn(|| store.change(&first, move |mut compare| {
+                let proof = COMPARE_WRITES.try_lock();
+                assert!(matches!(proof, Err(std::sync::TryLockError::WouldBlock)),
+                    "the read/modify/write must still own the Compare writer lock while editing");
+                at_edit.send(()).unwrap();
+                released.recv_timeout(deadline).unwrap();
+                compare.slots[0].mission_ids.push("old receipt".into());
+                Ok(compare)
+            }));
+            match edit_started.recv_timeout(deadline) {
+                Ok(()) => {},
+                Err(why) => {
+                    old.join().unwrap().unwrap();
+                    panic!("the first writer never reached its edit: {why}");
+                }
+            }
+            let (at_second, second_started) = std::sync::mpsc::channel();
+            let store = &store;
+            let second = &second;
+            let new = scope.spawn(move || {
+                at_second.send(()).unwrap();
+                store.add_turn(second, CompareSlotId::A, "new receipt")
+            });
+            second_started.recv_timeout(deadline).unwrap();
+            release.send(()).unwrap();
+            old.join().unwrap().unwrap();
+            new.join().unwrap().unwrap();
+        });
+        assert_eq!(store.get(&first).unwrap().unwrap().slots[0].mission_ids, ["old receipt"]);
+        assert_eq!(store.get(&second).unwrap().unwrap().slots[0].mission_ids, ["new receipt"]);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

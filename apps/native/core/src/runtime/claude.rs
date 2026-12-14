@@ -1,6 +1,6 @@
 type ApprovalLifecycle = Arc<Mutex<Option<(Arc<Channel>, String)>>>;
 // Claude Code print/stream-json driver. Ports createClaudePrintCommand + process-runner stream-json path.
-use super::process::{Control, interrupt_process};
+use super::process::Control;
 use super::records::{self, BoundedStderr, Limits, Lines, Piece, Stopping, Termination};
 use super::{Event, Runtime, Turn, claude_events::ClaudeNormalizer};
 use crate::approval::{Channel, Mode};
@@ -779,7 +779,7 @@ impl Claude {
         let now = Instant::now();
         self.stopping = Some(Stopping::new(now));
         self.control.cancel_at(now + self.limits.cancellation_grace);
-        interrupt_process(self.child.id());
+        self.control.interrupt(self.child.id());
         self.close_stdin();
     }
 
@@ -871,7 +871,7 @@ impl Claude {
         if self.exited {
             return;
         }
-        if let Ok(Some(status)) = self.child.try_wait() {
+        if let Ok(Some(status)) = self.control.try_wait(&mut self.child) {
             self.exited = true;
             self.exit_code = status.code();
             self.close_stdin();
@@ -1020,8 +1020,7 @@ impl Runtime for Claude {
 
 impl Drop for Claude {
     fn drop(&mut self) {
-        self.control.close_and_kill(self.child.id());
-        super::process::kill_reap(&mut self.child);
+        self.control.close_and_reap(&mut self.child);
     }
 }
 

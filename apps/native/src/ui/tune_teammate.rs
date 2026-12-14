@@ -491,6 +491,7 @@ impl TuneCardState {
 }
 
 fn run_all_three(s: &mut State) {
+    if crate::compare_view::file_work_busy(s) { return }
     let Some(card) = s.tune_card.clone() else {
         return;
     };

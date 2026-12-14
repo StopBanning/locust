@@ -166,7 +166,7 @@ pub(super) fn open_home(s: &mut State) {
     // Electron's Home press deselects the teammate and the shown conversation (App.tsx onHome: setSelectedTeammateId and
     // setShownKey to undefined), so Home's message box starts a new conversation. Leaving the conversation open behind
     // Home sent a message typed there into it as a follow-up (Colin, 4 Dec: it went to an old lane's conversation).
-    if s.flight.is_none() {
+    if s.flight.is_none() || s.send_origin.is_some() {
         fresh_conversation(s);
     }
     crate::pages::show(s, crate::pages::Page::Home);

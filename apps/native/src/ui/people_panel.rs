@@ -18,6 +18,8 @@ pub(super) struct Panel {
     pub note: TextEdit,
     pub memory: TextEdit,
     pub editing: Option<String>,
+    lesson_teammate: Option<String>,
+    lessons: crate::draw_cache::DiskValue<Vec<locust_core::tune::PublicTuneLesson>>,
     pub team: Value,
     pub memories: Value,
     pub rules: Vec<crate::approval_rules::ApprovalRule>,
@@ -155,6 +157,9 @@ pub(super) fn open_edit(s: &mut State, id: &str) {
 }
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = poll_rule_removals(s) | poll_share_card(s);
+    if crate::pages::is(s, crate::pages::Page::Team) && s.people_panel.form_open {
+        changed |= refresh_edit_lessons(s);
+    }
     // What a finished reply did to memory (memory-reader.ts `memory-changed`): the newest says the Memory screen's notice.
     for update in locust_core::native::take_memory_changes() {
         heard_memory_changed(s, &update);
@@ -309,6 +314,7 @@ pub(super) fn edit(s: &mut State, id: Option<&str>) {
     s.people_panel.route_changed = false;
     s.people_panel.entry = entry;
     s.people_panel.form_open = true;
+    refresh_edit_lessons(s);
     s.people_panel.home_form_visit = None;
     if s.engine.is_some() && !s.models.contains_key(LEDGER_TARGET) {
         crate::open_models(s, LEDGER_TARGET.into());
@@ -1464,7 +1470,7 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
         && let Some(tm_id) = panel.entry["teammateId"].as_str().filter(|s| !s.is_empty())
         && let Some(store) = s.data.as_ref()
     {
-        if let Some(lessons) = lessons_field(store, tm_id, &l) { body = body.child(lessons); }
+        if let Some(lessons) = lessons_field(panel, tm_id, &l) { body = body.child(lessons); }
         if let Some(skills) = skills_field(s, store, tm_id, &l) { body = body.child(skills); }
     }
     body = body.child(voice_field(s, &l, &name_now));
@@ -1729,9 +1735,26 @@ fn limit_field(s: &State, l: &crate::look::controls::Look, creating: bool, name_
     out
 }
 
+/// NewTeammateDialog.tsx:1010–1016 consumes the loaded list. Read it when the
+/// edit target opens, when a poll notices changed bytes, or when Remove saves.
+fn refresh_edit_lessons(s: &mut State) -> bool {
+    let panel = &mut s.people_panel;
+    let Some((id, store)) = panel.entry["teammateId"].as_str().filter(|id| !id.is_empty()).zip(s.data.as_ref()) else {
+        let changed = panel.lesson_teammate.take().is_some();
+        panel.lessons = Default::default();
+        return changed;
+    };
+    if panel.lesson_teammate.as_deref() != Some(id) {
+        panel.lesson_teammate = Some(id.to_owned());
+        panel.lessons = Default::default();
+    }
+    panel.lessons.refresh(&crate::draw_cache::profile_paths(store, crate::draw_cache::LESSONS_FILE),
+        || locust_core::tune_lesson_store::list(store, Some(id)))
+}
+
 /// Tune lessons (NewTeammateDialog.tsx:1013-1033): `.lc-field--lessons` (shell.css:25073-25074), each line with a ghost Remove.
-fn lessons_field(store: &locust_core::store::Store, tm_id: &str, l: &crate::look::controls::Look) -> Option<El> {
-    let lessons = locust_core::tune_lesson_store::list(store, Some(tm_id));
+fn lessons_field(panel: &Panel, tm_id: &str, l: &crate::look::controls::Look) -> Option<El> {
+    let lessons = (panel.lesson_teammate.as_deref() == Some(tm_id)).then(|| panel.lessons.value())?;
     if lessons.is_empty() {
         return None;
     }
@@ -1748,6 +1771,7 @@ fn lessons_field(store: &locust_core::store::Store, tm_id: &str, l: &crate::look
                     if let Some(st) = s.data.as_ref() {
                         let _ = locust_core::tune_lesson_store::remove(st, &lid);
                     }
+                    refresh_edit_lessons(s);
                     reload(s);
                 })),
         );
@@ -4750,6 +4774,48 @@ mod teammate_redraw_tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
+    }
+
+    // case: App.tsx:11744 supplies saved lessons to NewTeammateDialog.tsx:1010–1016.
+    #[test]
+    fn job131_teammate_form_draws_from_the_loaded_lessons() {
+        let root = std::env::temp_dir().join(format!("draw-lessons-{}", locust_core::invariants::unique_nanos()));
+        let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        let team = json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_wren","name":"Wren","role":"Coding"}]});
+        store.save_json("teammates.json", &team).unwrap();
+        let lesson = locust_core::tune_lesson_store::add(&store, locust_core::tune_lesson_store::NewTuneLesson {
+            teammate_id: "tm_wren", compare_id: "cmp_wren",
+            lesson: &locust_core::tune::TuneLessonDraft {
+                when: "reviewing patches".into(), r#do: "check the callers".into(), because: "the tune found an omitted caller".into(),
+                confidence: locust_core::tune::TuneLessonConfidence::Low,
+            },
+        }).unwrap();
+        let key = format!("team-lesson-remove-{}", lesson.lesson_id);
+        let mut rt = form(true, |s| {
+            s.data = Some(store.clone());
+            s.people_panel.team = team;
+            crate::pages::show(s, crate::pages::Page::Team);
+            edit(s, Some("tm_wren"));
+        });
+        node(&rt, &key);
+        assert_eq!(rt.state.people_panel.lessons.reads, 1);
+        assert!(locust_core::tune_lesson_store::remove(&store, &lesson.lesson_id).is_ok());
+        for _ in 0..3 {
+            rt.update(|_, _| {});
+            rt.frame(0.05);
+            assert!(rt.elements().iter().any(|n| !n.exiting && n.key.as_deref() == Some(key.as_str())),
+                "drawing must not reread tune lessons before refresh");
+            assert_eq!(rt.state.people_panel.lessons.reads, 1);
+        }
+        rt.update(|s, _| { poll(s); });
+        rt.frame(0.05);
+        assert!(!rt.elements().iter().any(|n| !n.exiting && n.key.as_deref() == Some(key.as_str())),
+            "an external Remove is seen on poll");
+        assert_eq!(rt.state.people_panel.lessons.reads, 2);
+        rt.update(|s, _| { poll(s); });
+        rt.frame(0.05);
+        assert_eq!(rt.state.people_panel.lessons.reads, 2, "a stable poll does not read again");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     // case: NewTeammateDialog.tsx:509–511; shell.css:11248–11254 — the first note has 1.5 leading.

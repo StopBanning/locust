@@ -178,3 +178,32 @@ fn picking_an_earlier_turn_refuses_when_a_later_change_was_cut_short() {
         "expected cut-short refusal: {said:?}"
     );
 }
+
+// case: App.tsx:2327–2337 supplies saved file text to FileViewer.tsx:140–142.
+// A fresh frame is not a fresh read of the file's working bytes.
+#[test]
+fn job131_changes_history_draws_the_picked_version_without_reading_disk_again() {
+    let tmp = TempDir::new("no-frame-reads");
+    let mut rt = panel_with_turns(tmp.0.clone(), "# Plan\nShip on Tuesday\nTell the team\n", false);
+    click(&mut rt, "changes-version-0-0");
+    let ready = "The file as it was after turn 1.".to_owned();
+    assert!(texts(&rt).contains(&ready), "initial pick renders the rebuilt earlier turn");
+    std::fs::write(tmp.0.join("plan.md"), "External edit breaks the reverse patch.\n").unwrap();
+    for _ in 0..3 {
+        rt.update(|_, _| {});
+        rt.frame(0.05);
+        assert!(rt.find("changes-version-0-0").is_some(), "the version controls stayed mounted");
+        assert!(rt.find("changes-version-refused-0").is_none()
+            && rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(ready.as_str())),
+            "drawing must not read changed bytes before the next poll");
+        assert_eq!(rt.state.changes.history["plan.md"].source.reads, 1);
+    }
+    rt.update(|s, _| { poll(s); });
+    rt.frame(0.05);
+    let said = texts(&rt);
+    assert!(said.iter().any(|t| t.contains("it was changed after those replies")), "a changed disk input is refused on poll: {said:?}");
+    assert_eq!(rt.state.changes.history["plan.md"].source.reads, 2);
+    rt.update(|s, _| { poll(s); });
+    rt.frame(0.05);
+    assert_eq!(rt.state.changes.history["plan.md"].source.reads, 2, "a stable input is not reread");
+}
