@@ -123,6 +123,19 @@ fn pump(rt: &mut Runtime<State>, what: &str, mut done: impl FnMut(&State) -> boo
     }
 }
 
+// Electron main/index.ts:8051–8105,8117–8145: the renderer waits on a main-process
+// request, not a guessed number of frames. Existing assertions still read the same state.
+pub(crate) fn wait_for_compare_file_work(rt: &mut Runtime<State>) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while compare_view::file_work_busy(&rt.state) {
+        assert!(std::time::Instant::now() < deadline, "timed out waiting for the Compare file receipt");
+        rt.update(|s, _| { compare_view::poll_file_work(s); });
+        rt.frame(0.016);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    rt.frame(0.016);
+}
+
 fn text_in(rt: &Runtime<State>, key: &str) -> Vec<String> {
     let ([x, y, w, h], _) = rt
         .presented(key)
@@ -203,7 +216,7 @@ fn blind_comparison_hides_names_until_a_pick_then_shows_them() {
     }
 
     click(&mut rt, "compare-keep-a");
-    settle(&mut rt);
+    wait_for_compare_file_work(&mut rt);
 
     let col0_after = text_in(&rt, "compare-head-a").join(" ");
     let col1_after = text_in(&rt, "compare-head-b").join(" ");
@@ -442,7 +455,7 @@ fn keep_this_one_brings_column_change_into_folder_and_other_copies_go() {
     settle(&mut rt);
 
     click(&mut rt, "compare-keep-a");
-    settle(&mut rt);
+    wait_for_compare_file_work(&mut rt);
 
     assert_eq!(std::fs::read_to_string(workspace.join("notes.txt")).unwrap(), "kept from A\n");
     assert!(!copy_a.exists(), "copy A should be removed after Keep");

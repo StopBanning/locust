@@ -165,6 +165,7 @@ fn tune_runs_the_edited_current_on_the_same_route_and_keeping_it_does_not_save_i
     assert!(rt.state.compare.active_id.is_none(), "editing a draft doesn't launch a trial");
     assert!(!store.root().join("compares.json").exists());
     click(&mut rt, "tune-run-all");
+    crate::compare_window_tests::wait_for_compare_file_work(&mut rt);
 
     let cmp_store = locust_core::compare::CompareStore::from_store(&store).unwrap();
     let id = rt.state.compare.active_id.as_deref().expect("comparison opened").to_owned();
@@ -203,6 +204,7 @@ fn tune_runs_the_edited_current_on_the_same_route_and_keeping_it_does_not_save_i
         rt.update(|_, tx| tx.scroll_to_instant("compare-scroll", 0.0, button[1] - scroller[1]));
     }
     click(&mut rt, &key);
+    crate::compare_window_tests::wait_for_compare_file_work(&mut rt);
     let kept = cmp_store.get(&id).unwrap().unwrap();
     assert_eq!(kept.kept.as_ref().map(|k| k.slot), Some(slot), "Keep should settle the chosen column: {:?}", rt.state.compare.problem);
     assert_eq!(read_teammate_saved(&store, "tm_1").unwrap().1, "Be concise.");

@@ -5029,6 +5029,13 @@ mod tests {
         crate::pages::show(&mut s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cmp.compare_id.clone());
         keep_column(&mut s, &cmp.compare_id, CompareSlotId::A);
+        // Electron main/index.ts:8117–8145: Keep is a request and a reply.
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while file_work_busy(&s) {
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for Keep");
+            poll_file_work(&mut s);
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let saved = cmp_store.get(&cmp.compare_id).unwrap().unwrap();
         assert_eq!(saved.kept.as_ref().map(|k| k.slot), Some(CompareSlotId::A));
         assert!(s.compare.problem.is_none());
