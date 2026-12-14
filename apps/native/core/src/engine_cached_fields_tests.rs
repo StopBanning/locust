@@ -51,3 +51,29 @@ fn the_read_change_key_keeps_content_duplicates_and_ignores_list_order() {
         assert_ne!(key(&first), key(&second), "notice a changed {field} list");
     }
 }
+
+#[test]
+fn the_reader_wakes_for_content_or_a_notice_but_not_reordering() {
+    let client = Client::new(PathBuf::new());
+    let mut first = response();
+    let (reads, _) = reads_from(&first);
+    *crate::invariants::lock(&client.inner.reads) = Some(reads.into());
+    let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&wakes);
+    *crate::invariants::lock(&client.inner.wake) = Some(Arc::new(move || {
+        count.fetch_add(1, Ordering::Relaxed);
+    }));
+    first["waiting"].as_array_mut().unwrap().reverse();
+    client.inner.accept_reads(0, &first);
+    assert_eq!(wakes.load(Ordering::Relaxed), 0, "reordering the same approvals does not wake");
+    first["waiting"][0]["detail"] = json!("edited while waiting");
+    client.inner.accept_reads(0, &first);
+    assert_eq!(wakes.load(Ordering::Relaxed), 1, "a changed approval wakes the window");
+    assert_eq!(client.waiting()[0].detail, "edited while waiting");
+
+    first["room_notices"] = json!([{"roomId": "room_a", "roomName": "Room", "message": "A notice"}]);
+    client.inner.accept_reads(0, &first);
+    assert_eq!(wakes.load(Ordering::Relaxed), 2, "a room notice still wakes the window");
+    assert_eq!(client.room_notices()[0].message, "A notice");
+    assert!(client.room_notices().is_empty());
+}

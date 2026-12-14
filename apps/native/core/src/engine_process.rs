@@ -957,7 +957,11 @@ impl Inner {
             *crate::invariants::lock(&self.reads) = None;
             return;
         };
-        let (reads, notices) = reads_from(&said);
+        self.accept_reads(asked_after, &said);
+    }
+
+    fn accept_reads(&self, asked_after: u64, said: &Value) {
+        let (reads, notices) = reads_from(said);
         // Notices are handed over once by the engine, so they are kept whatever happens to the rest of the answer.
         let heard = !notices.is_empty();
         crate::invariants::lock(&self.notices).extend(notices);
