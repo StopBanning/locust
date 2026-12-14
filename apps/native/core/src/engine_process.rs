@@ -25,6 +25,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
+    hash::{DefaultHasher, Hash, Hasher},
     io::{BufRead, BufReader, Write},
     os::unix::{
         fs::PermissionsExt,
@@ -668,14 +669,13 @@ fn only_reads(request: &Value) -> bool {
 
 /// What the window reads many times a second (running turns, their checks, the waiting cards), as the engine last said
 /// it, with the answer it came from to tell a change by.
-#[cfg_attr(not(test), derive(Clone))]
 struct Reads {
     running: Vec<String>,
     /// The running turns that take a message at their next step (mid_turn.rs).
     mid_turn: Vec<String>,
     checks: Vec<(String, String)>,
     waiting: Vec<Request>,
-    said: Value,
+    fingerprint: u64,
 }
 
 #[cfg(test)]
@@ -689,7 +689,7 @@ impl Clone for Reads {
         WHOLE_READ_COPIES.with(|n| n.set(n.get() + 1));
         Self {
             running: self.running.clone(), mid_turn: self.mid_turn.clone(),
-            checks: self.checks.clone(), waiting: self.waiting.clone(), said: self.said.clone(),
+            checks: self.checks.clone(), waiting: self.waiting.clone(), fingerprint: self.fingerprint,
         }
     }
 }
@@ -738,13 +738,17 @@ fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
         items.sort();
         items
     };
-    let said = json!({"running": sorted(&v["running"]), "running_checks": sorted(&v["running_checks"]), "waiting": sorted(&v["waiting"])});
+    let mut fingerprint = DefaultHasher::new();
+    for field in ["running", "running_checks", "waiting"] {
+        sorted(&v[field]).hash(&mut fingerprint);
+    }
+    let fingerprint = fingerprint.finish();
     let reads = Reads {
         running: strings(&v["running"]),
         mid_turn: strings(&v["mid_turn"]),
         checks: checks_from(&v["running_checks"]),
         waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|c| card_from(c).ok()).collect(),
-        said,
+        fingerprint,
     };
     (reads, notices_from(&v["room_notices"]))
 }
@@ -761,7 +765,7 @@ struct Inner {
     kept: std::sync::Mutex<Vec<Line>>,
     /// The last reads, kept up to date by the reader thread. None before the first and after anything this client asked
     /// to change, so the next read asks the engine itself.
-    reads: std::sync::Mutex<Option<Reads>>,
+    reads: std::sync::Mutex<Option<Arc<Reads>>>,
     /// Room notices the engine handed over, until the window takes them.
     notices: std::sync::Mutex<Vec<crate::room_tasks::RoomNotice>>,
     reader: AtomicBool,
@@ -818,12 +822,13 @@ impl Client {
     }
 
     /// The last reads; the engine's own answer when there are none yet or this client just changed something.
-    fn reads(&self) -> Option<Reads> {
+    fn reads(&self) -> Option<Arc<Reads>> {
         if let Some(reads) = crate::invariants::lock(&self.inner.reads).clone() {
             return Some(reads);
         }
         let asked_after = self.inner.changes.load(Ordering::Relaxed);
         let (reads, notices) = reads_from(&self.inner.fetch().ok()?);
+        let reads = Arc::new(reads);
         crate::invariants::lock(&self.inner.notices).extend(notices);
         let mut held = crate::invariants::lock(&self.inner.reads);
         // Kept only if no change was asked meanwhile (on another thread); either way this caller gets what it asked.
@@ -964,8 +969,8 @@ impl Inner {
                 *held = None;
                 false
             } else {
-                let changed = held.as_ref().is_none_or(|was| was.said != reads.said);
-                *held = Some(reads);
+                let changed = held.as_ref().is_none_or(|was| was.fingerprint != reads.fingerprint);
+                *held = Some(Arc::new(reads));
                 changed
             }
         };
@@ -1026,16 +1031,16 @@ impl EngineApi for Client {
         }
     }
     fn taking_mid_turn(&self) -> Vec<String> {
-        self.reads().map(|r| r.mid_turn).unwrap_or_default()
+        self.reads().map(|r| r.mid_turn.clone()).unwrap_or_default()
     }
     fn running(&self) -> Vec<String> {
-        self.reads().map(|r| r.running).unwrap_or_default()
+        self.reads().map(|r| r.running.clone()).unwrap_or_default()
     }
     fn running_checks(&self) -> Vec<(String, String)> {
-        self.reads().map(|r| r.checks).unwrap_or_default()
+        self.reads().map(|r| r.checks.clone()).unwrap_or_default()
     }
     fn waiting(&self) -> Vec<Request> {
-        self.reads().map(|r| r.waiting).unwrap_or_default()
+        self.reads().map(|r| r.waiting.clone()).unwrap_or_default()
     }
     fn decide(&self, approval_id: &str, decision: Decision, reason: Option<String>) -> Result<(), String> {
         self.changing(self.call(json!({"op": "decide", "approvalId": approval_id, "decision": decision_word(&decision), "reason": reason})))
