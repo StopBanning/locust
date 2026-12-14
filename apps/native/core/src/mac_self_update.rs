@@ -621,16 +621,12 @@ fn run_command(command: &str, args: &[&str]) -> CommandOutput {
 /// Starts the swap script apart from the app: its own process group, no terminal, so the app quitting does not take it
 /// down (`spawn('/bin/sh', [script, ...args], { detached: true, stdio: 'ignore' })` in `main/mac-self-update.ts`).
 fn start_swap(script: &Path, args: &[String]) {
-    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
-    let started = Command::new("/bin/sh")
-        .arg(script)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn();
+    let mut swap = Command::new("/bin/sh");
+    swap.arg(script).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut swap, 0);
+    let started = swap.spawn();
     if let Ok(mut child) = started {
         // Reaped once it ends, so a copy that is still running does not keep a finished swap as a zombie.
         std::thread::spawn(move || {

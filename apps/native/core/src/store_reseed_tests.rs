@@ -134,8 +134,7 @@ fn seeding_again_is_refused_while_an_engine_holds_the_folder() {
         .write(true)
         .open(f.root.join(crate::engine_process::LOCK))
         .unwrap();
-    // SAFETY: flock on a descriptor this test owns.
-    assert_eq!(unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+    lock.try_lock().expect("the test takes the data folder's lock first");
 
     let refused = f.store().reseed_from_electron("20261125-120004").unwrap_err();
 
