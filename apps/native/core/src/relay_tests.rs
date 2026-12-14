@@ -69,6 +69,9 @@ struct MockState {
     updates: Vec<RelayUpdate>,
     notes: Vec<(String, String)>,
     seq: usize,
+    /// Run once while the given numbered start (1 = the first) is under way, with nothing held: something that
+    /// happens on another thread between the relay asking to start a run and hearing back.
+    during_start: Option<(usize, Box<dyn FnOnce() + Send>)>,
 }
 
 impl Default for MockState {
@@ -98,6 +101,7 @@ impl Default for MockState {
             updates: Vec::new(),
             notes: Vec::new(),
             seq: 0,
+            during_start: None,
         }
     }
 }
@@ -211,8 +215,16 @@ impl RelayHost for MockHost {
     }
 
     fn start(&self, req: StartRequest) -> Result<StartResult, String> {
+        let hook = {
+            let mut st = self.st.lock().unwrap();
+            st.starts.push(req);
+            let n = st.starts.len();
+            st.during_start.take_if(|(at, _)| *at == n).map(|(_, hook)| hook)
+        };
+        if let Some(hook) = hook {
+            hook();
+        }
         let mut st = self.st.lock().unwrap();
-        st.starts.push(req);
         if let Some(res) = st.next_start_results.pop_front() {
             return res;
         }
@@ -1548,6 +1560,64 @@ fn deliver_deferred_requeues_restores_exchange_releases_budget_and_notifies_also
     let st = r_def.host().st.lock().unwrap();
     assert!(st.posted_returns.iter().any(|(_, _, _, to, _, txt)| to == "tm_wren" && txt.contains("All fixed.")));
     assert!(st.posted_returns.iter().any(|(_, _, _, to, _, txt)| to == "tm_pip" && txt.contains("All fixed.")));
+}
+
+// Review 13 Dec (E5): a reply waiting for a busy teammate was taken out of the queue to be tried again; a second
+// teammate's question to the same one, arriving while that try was under way, found the queue empty and queued itself;
+// the try came back busy and put the first one back over it. The second question was never answered.
+#[test]
+fn a_question_queued_while_a_waiting_reply_is_being_tried_is_not_overwritten() {
+    let relay = Arc::new(Relay::new(MockHost::new()));
+    {
+        let weak = Arc::downgrade(&relay);
+        let mut st = relay.host().st.lock().unwrap();
+        st.next_start_results.push_back(Ok(StartResult::Busy { pool: false }));
+        st.next_start_results.push_back(Ok(StartResult::Busy { pool: false }));
+        st.next_start_results.push_back(Ok(StartResult::Busy { pool: false }));
+        // Start 2 is the waiting reply being tried again; Pip asks Juno while it is under way.
+        st.during_start = Some((
+            2,
+            Box::new(move || {
+                let relay = weak.upgrade().unwrap();
+                let mut pip_m = sharing_wren("m_p", None);
+                pip_m.peer = peer("tm_pip", "Pip", "Reviewer", None);
+                relay.on_shared(
+                    &pip_m,
+                    &[msg("w_e2", ("tm_pip", "Pip", "m_p"), ("tm_juno", "Juno"), "also?", false, false, true)],
+                );
+            }),
+        ));
+    }
+    relay.on_shared(
+        &sharing_wren("m_w", None),
+        &[msg("w_e1", ("tm_wren", "Wren", "m_w"), ("tm_juno", "Juno"), "help?", false, false, true)],
+    );
+    relay.on_run_ended(&EndedMission {
+        mission_id: "m_busy_1".into(),
+        peer: Some(peer("tm_juno", "Juno", "Frontend", None)),
+        relay: None,
+    });
+    assert_eq!(relay.host().st.lock().unwrap().starts.len(), 3, "the retry, and Pip's question meeting Juno busy");
+    relay.on_run_ended(&EndedMission {
+        mission_id: "m_busy_2".into(),
+        peer: Some(peer("tm_juno", "Juno", "Frontend", None)),
+        relay: None,
+    });
+    let started = {
+        let mut st = relay.host().st.lock().unwrap();
+        assert_eq!(st.starts.len(), 4);
+        let id = format!("m_{}", st.seq);
+        st.final_replies.insert(id.clone(), "All fixed.".into());
+        id
+    };
+    relay.on_run_ended(&EndedMission {
+        mission_id: started,
+        peer: Some(peer("tm_juno", "Juno", "Frontend", None)),
+        relay: None,
+    });
+    let st = relay.host().st.lock().unwrap();
+    assert!(st.posted_returns.iter().any(|(_, _, _, to, _, txt)| to == "tm_wren" && txt.contains("All fixed.")), "Wren is answered");
+    assert!(st.posted_returns.iter().any(|(_, _, _, to, _, txt)| to == "tm_pip" && txt.contains("All fixed.")), "Pip is answered too");
 }
 
 // ---- a-reply-outside-an-exchange-lands-in-the-hub.test.ts ----
