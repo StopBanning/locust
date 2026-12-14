@@ -56,7 +56,7 @@ pub struct Tx {
     /// Elements to hold where they show across this commit (`Tx::keep_on_screen`).
     pub(crate) keep_on_screen: Vec<String>,
     pub(crate) wakes: Vec<std::time::Duration>,
-    pub(crate) paint_after: Option<std::time::Duration>,
+    pub(crate) paint_wakes: Vec<std::time::Duration>,
     pub(crate) paint_only: bool,
     pub(crate) shell: Option<Shell>,
     pub(crate) minimize: bool,
@@ -213,9 +213,9 @@ impl Tx {
     }
 
     /// Schedule a frame to sample attached Live paint, not to read app data.
-    /// These deadlines are coalesced to the earliest and dropped when hidden.
+    /// Duplicate deadlines coalesce and all paint deadlines are dropped when hidden.
     pub fn paint_after(&mut self, duration: std::time::Duration) {
-        self.paint_after = Some(self.paint_after.map_or(duration, |first| first.min(duration)));
+        self.paint_wakes.push(duration);
     }
 
     /// Whether this callback should drain app data as well as stepping paint.
