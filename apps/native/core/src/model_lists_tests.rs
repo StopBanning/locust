@@ -144,7 +144,7 @@ struct Host {
 }
 
 fn host(command: Option<(std::path::PathBuf, Vec<String>)>) -> Host {
-    let root = Root(std::env::temp_dir().join(format!("locust-free-gate-{}", crate::invariants::unique_nanos())));
+    let root = Root(std::env::temp_dir().join(format!("locust-free-gate-{}-{}", std::process::id(), crate::invariants::unique_nanos())));
     std::fs::create_dir_all(root.0.join("electron/mission-ledger")).unwrap();
     std::fs::create_dir_all(root.0.join("work")).unwrap();
     let store = crate::store::Store::new(root.0.join("native"), root.0.join("electron")).unwrap();

@@ -72,7 +72,7 @@ fn headless_run_checks_organization_policy_before_discovery_and_recording() {
     let python = String::from_utf8(python.stdout).unwrap();
     let python = python.trim();
     let root =
-        Scratch(std::env::temp_dir().join(format!("b21-{}", crate::invariants::unique_nanos())));
+        Scratch(std::env::temp_dir().join(format!("b21-{}-{}", std::process::id(), crate::invariants::unique_nanos())));
     fs::create_dir(&root.0).unwrap();
 
     let run_case = |name: &str,

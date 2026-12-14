@@ -96,7 +96,7 @@ mod live_boundary {
         if let Some(path) = std::env::var_os(var) {
             return Some(path.into());
         }
-        let root = std::env::temp_dir().join(format!("locust-terminal-{}", locust_core::invariants::unique_nanos()));
+        let root = std::env::temp_dir().join(format!("locust-terminal-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
         fs::create_dir_all(&root).unwrap();
         let _cleanup = Temp(root.clone());
         let shell = root.join("fixture-shell");

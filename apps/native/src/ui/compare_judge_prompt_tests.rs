@@ -53,7 +53,7 @@ fn settle(rt: &mut Runtime<State>) {
 }
 
 fn window(tune: bool) -> (Dirs, locust_core::compare::CompareStore, Runtime<State>) {
-    let dir = Dirs(std::env::temp_dir().join(format!("locust-compare-rubric-{}", locust_core::invariants::unique_nanos())));
+    let dir = Dirs(std::env::temp_dir().join(format!("locust-compare-rubric-{}-{}", std::process::id(), locust_core::invariants::unique_nanos())));
     std::fs::create_dir_all(dir.0.join("electron/mission-ledger")).unwrap();
     let store = crate::store::Store::new(dir.0.join("native"), dir.0.join("electron")).unwrap();
     let compare_store = locust_core::compare::CompareStore::from_store(&store).unwrap();
