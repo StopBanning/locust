@@ -417,6 +417,8 @@ pub struct Runtime<S: 'static> {
     /// Seconds since the first frame, unscaled (virtual when headless).
     pub clock: f64,
     wake_deadlines: Vec<f64>,
+    paint_wake: Option<f64>,
+    pub(crate) data_poll_requested: bool,
     timer_wake: timer_wake::TimerWake,
     idle_meter: crate::tooling::perf_warn::IdleMeter,
     watch: crate::tooling::perf_warn::Watch,
@@ -856,6 +858,8 @@ impl<S: 'static> Runtime<S> {
             poll: None,
             clock: 0.0,
             wake_deadlines: Vec::new(),
+            paint_wake: None,
+            data_poll_requested: false,
             timer_wake: Default::default(),
             idle_meter: Default::default(),
             watch: Default::default(),

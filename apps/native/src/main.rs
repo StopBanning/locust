@@ -2839,7 +2839,55 @@ thread_local! {
     static DATA_POLLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// Sample the visual clock on paint frames. Only real data wakes go through
+/// the conversation/engine/store poll below; the band is still a Live glyph fill.
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let data = tx.poll_for_data();
+    if s.window_fallback.failed() {
+        return data && poll_data(s, now, tx);
+    }
+    let stood = s.frame_clock;
+    s.frame_clock = working_shimmer::on_step(now);
+    if tx.shown() {
+        if let Some(wake) = look::orb::tick(s, now) { tx.paint_after(wake); }
+        if let Some(wake) = look::send_metal::tick(s, now) { tx.paint_after(wake); }
+    }
+    let mut changed = home_panel::poll_cover(s, tx);
+    if data {
+        changed |= poll_data(s, now, tx);
+    }
+    if s.demo {
+        return changed;
+    }
+    changed |= s.handoff_glances.expire(now);
+    changed |= teammate_faces::tick(s, now);
+    cover_watch::observe(s, now, rune::last_input());
+    s.bot_stage.set_awake(cover_watch::awake_until(s, now));
+    changed |= s
+        .bot_stage
+        .poll(now, s.reduced_motion.get(), s.window_focused && tx.shown(), tx);
+    if changed
+        && turn_motion_drawn(s, tx)
+        && s.bot_stage.active_count() == 0
+        && (!s.seen_live.is_empty() || s.flight.is_some())
+        && let Some(wake) = working_shimmer::next_beat_wake(now)
+    {
+        tx.paint_after(wake);
+    }
+    if turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || messages::live_sweeping(s)) {
+        if let Some(wake) = working_shimmer::next_step_wake(now, &mut s.band_wake) {
+            tx.paint_after(wake);
+        }
+        if s.frame_clock != stood {
+            s.peaks.stand(s.frame_clock);
+        }
+    } else {
+        s.band_wake = None;
+    }
+    changed
+}
+
+fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     #[cfg(test)]
     DATA_POLLS.with(|count| count.set(count.get() + 1));
     #[cfg(any(test, target_os = "macos"))]
@@ -2851,15 +2899,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     // Busy until this returns: work that runs on too long is written down as the window not answering.
     let _answering = locust_core::diagnostic_log::answering();
-    // The band and the sweep stand where this window's clock puts them, on their step (`working_shimmer::on_step`).
-    let stood = s.frame_clock;
-    s.frame_clock = working_shimmer::on_step(now);
     s.prompt_rail.tick(std::time::Instant::now());
-    let seen = home_panel::mark_seen_if_looking(s) | home_panel::poll_cover(s, tx) | tray_changed;
-    // The orb turns behind other windows too, by redrawing its own image (look/orb.rs `tick`); nothing moves at rest.
-    if let Some(wake) = look::orb::tick(s, now) { tx.wake_after(wake); }
-    // The send button's metal steps its own image the same way, only while it is awake (look/send_metal.rs `tick`).
-    if let Some(wake) = look::send_metal::tick(s, now) { tx.wake_after(wake); }
+    let seen = home_panel::mark_seen_if_looking(s) | tray_changed;
     if s.demo {
         return seen;
     }
@@ -3297,40 +3338,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 
     changed |= voice_panel::tick(s, now, tx);
     changed |= ledger_tick(s, now, tx);
-    changed |= s.handoff_glances.expire(now);
-    changed |= teammate_faces::tick(s, now);
-    cover_watch::observe(s, now, rune::last_input());
     changed |= settings_panel::tick_face_legend(s, now, tx);
     changed |= crate::composer_wiring::poll_queue_io(s, tx);
     drain_queue_after_turn(s, tx);
     handoff_divider::refresh_preview(s);
-    s.bot_stage.set_awake(cover_watch::awake_until(s, now));
-    changed |= s
-        .bot_stage
-        .poll(now, s.reduced_motion.get(), s.window_focused && tx.shown(), tx);
-    if changed
-        && turn_motion_drawn(s, tx)
-        && s.bot_stage.active_count() == 0
-        && (!s.seen_live.is_empty() || s.flight.is_some())
-    {
-        // The next beat, once a beat (speed-3 row 4): a wake 33 ms on from every changed poll started a deadline of its
-        // own off every grid, and while text landed faster than that it never stopped.
-        if let Some(wake) = working_shimmer::next_beat_wake(now) {
-            tx.wake_after(wake);
-        }
-    }
-    // A working row's band moves while the window shows and motion is wanted; it stands still otherwise.
-    // The live word's sweep too (`.lc-sweep`), on the same clock and under the same rule. One wake a step, and a
-    // rebuild only when the step moved: a poll between two steps draws nothing new for them (speed-3 row 1).
-    if turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || messages::live_sweeping(s)) {
-        if let Some(wake) = working_shimmer::next_step_wake(now, &mut s.band_wake) {
-            tx.wake_after(wake);
-        }
-        // The band and the sweep move where they stand, repainted with no rebuild of the window.
-        if s.frame_clock != stood {
-            s.peaks.stand(s.frame_clock);
-        }
-    }
     // Words that read the clock in whole minutes ("3m ago", "resets in 2h", a put-away row coming back) rode on the
     // band's rebuilds while anything worked. They keep that, once a minute, only while a band or sweep is drawn: a
     // window at rest still asks for no wakes, and its labels were never live at rest.

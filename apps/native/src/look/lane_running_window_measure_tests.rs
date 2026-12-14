@@ -465,8 +465,22 @@ fn measure_what_a_rebuild_costs_after_a_gap() {
 #[test]
 fn a_working_row_paints_without_polling_data_on_its_steps() {
     let _engine = locust_core::native::hooks::no_saved_rules();
-    let mut rt = window("m_other", false);
+    let rt = window("m_other", false);
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("conversation-title-m_other")));
+    data_only_on_the_five_timer_wakes(rt);
+}
+
+/// case: Electron components/Orb.tsx:217–229 samples the canvas on its 30 Hz beat,
+/// while shell.css:10273–10316 paints only the clipped live-word highlight.
+#[test]
+fn a_live_orb_and_sweep_do_not_wake_the_data_poll() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let mut rt = window("m_1", true);
+    rt.update(|s, _| s.window_focused = false);
+    data_only_on_the_five_timer_wakes(rt);
+}
+
+fn data_only_on_the_five_timer_wakes(mut rt: Runtime<State>) {
     rt.update(|s, tx| {
         s.browser.initialized = true;
         for step in 1..=5 {

@@ -203,6 +203,7 @@ pub(super) fn merge(tx: &mut Tx, one: Tx) {
     tx.keep_on_screen.extend(one.keep_on_screen);
     tx.evict_memos.extend(one.evict_memos);
     tx.wakes.extend(one.wakes);
+    if let Some(after) = one.paint_after { tx.paint_after(after); }
     tx.text_flights.extend(one.text_flights);
     tx.launches.extend(one.launches);
     tx.unclipped_flights |= one.unclipped_flights;

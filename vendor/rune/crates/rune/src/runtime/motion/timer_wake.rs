@@ -48,6 +48,7 @@ impl<S: 'static> Runtime<S> {
     /// `poll_hidden`, leaving the poll's `wake_after`s in `pending`.
     fn poll_alone(&mut self) -> bool {
         self.timer_wake = TimerWake::default();
+        self.data_poll_requested = false;
         if let Some(clock) = self.wall_clock() { self.clock = clock; }
         // An `update`'s `wake_after` counts from now; no frame may come to schedule it.
         let wakes = std::mem::take(&mut self.pending.wakes);
@@ -105,7 +106,7 @@ impl<S: 'static> Runtime<S> {
     pub(crate) fn rests(&self) -> bool {
         #[cfg(feature = "hot")]
         if self.hot.is_some() { return false; }
-        !self.animating && !self.stale() && !self.settle && self.loop_wake.is_none() && self.window_frame.is_none()
+        !self.animating && !self.stale() && !self.settle && self.loop_wake.is_none() && self.paint_wake.is_none() && self.window_frame.is_none()
             && self.hover_pending.is_empty() && !self.tooltip_waiting() && !self.press_repeat_waiting() && !self.drag_ends_pending()
             && self.drag_out_request.is_none() && !self.files_held() && !self.live_pending()
             && self.surfaces.is_empty() && !self.steps_frames()

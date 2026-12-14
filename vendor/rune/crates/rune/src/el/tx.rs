@@ -56,6 +56,8 @@ pub struct Tx {
     /// Elements to hold where they show across this commit (`Tx::keep_on_screen`).
     pub(crate) keep_on_screen: Vec<String>,
     pub(crate) wakes: Vec<std::time::Duration>,
+    pub(crate) paint_after: Option<std::time::Duration>,
+    pub(crate) paint_only: bool,
     pub(crate) shell: Option<Shell>,
     pub(crate) minimize: bool,
     /// `Tx::toggle_maximized`.
@@ -209,6 +211,17 @@ impl Tx {
     pub fn wake_after(&mut self, duration: std::time::Duration) {
         self.wakes.push(duration);
     }
+
+    /// Schedule a frame to sample attached Live paint, not to read app data.
+    /// These deadlines are coalesced to the earliest and dropped when hidden.
+    pub fn paint_after(&mut self, duration: std::time::Duration) {
+        self.paint_after = Some(self.paint_after.map_or(duration, |first| first.min(duration)));
+    }
+
+    /// Whether this callback should drain app data as well as stepping paint.
+    /// Opt in by checking this in a poll that also uses `paint_after`.
+    /// Input, changes, explicit data timers and AppHandle wakes still poll.
+    pub fn poll_for_data(&self) -> bool { !self.paint_only }
 
     /// Close the window after this handler, as the close button would (`App::on_close` runs).
     pub fn close_window(&mut self) {

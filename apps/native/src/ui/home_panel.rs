@@ -941,7 +941,7 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
     if frame.is_some()
         && let Some(wake) = crate::working_shimmer::next_grid_wake(now, crate::look::motion::HOME_COVER_LIGHTING_FRAME_FPS, &mut s.home.cover_frame_wake)
     {
-        tx.wake_after(wake);
+        tx.paint_after(wake);
         #[cfg(test)]
         COVER_FRAME_WAKES.with(|n| n.set(n.get() + 1));
     }
