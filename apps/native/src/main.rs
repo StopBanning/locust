@@ -2834,7 +2834,14 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
     warmed
 }
 
+#[cfg(test)]
+thread_local! {
+    static DATA_POLLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    #[cfg(test)]
+    DATA_POLLS.with(|count| count.set(count.get() + 1));
     #[cfg(any(test, target_os = "macos"))]
     let tray_changed = menu_bar::window::poll(s, now, tx);
     #[cfg(not(any(test, target_os = "macos")))]
