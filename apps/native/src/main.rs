@@ -1507,8 +1507,8 @@ fn send(s: &mut State, _: &mut Tx) {
         None => (None, None),
     };
     s.stop_when_named = None;
+    s.edit.receipt = Arc::default();
     let receipt = s.edit.receipt.clone();
-    *invariants::lock(&receipt) = None;
     #[cfg(test)]
     let test_send = s.test_send.clone();
     s.sending.request(
@@ -3202,12 +3202,22 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     // A refused send may be the runner finding the conversation's folder gone: the chip looks again.
                     thread_view::forget_run_folders();
                     s.scout.in_flight_comment_card = None;
-                    if let Some(message) = message
-                        && !requeued_after_busy(s, &error)
-                    {
-                        restore_failed_draft(s, message);
+                    if origin.is_some() && send_away::unconfirmed(&error) {
+                        if let Some(row) = s.queue_in_flight.take() {
+                            let originals = std::mem::take(&mut s.queue_originals);
+                            composer_wiring::keep_unacknowledged(s, row, originals);
+                        }
+                        s.decision_press = None;
+                        refresh_recent(s);
+                        set_status(s, &id, &send_away::unconfirmed_note(&error), StatusTone::Red);
+                    } else {
+                        if let Some(message) = message
+                            && !requeued_after_busy(s, &error)
+                        {
+                            restore_failed_draft(s, message);
+                        }
+                        set_status(s, &id, &error, StatusTone::Red);
                     }
-                    set_status(s, &id, &error, StatusTone::Red);
                     s.flight = None;
                     if let Some(pane) = s.ledger.as_mut() {
                         if pane.worker.is_none()

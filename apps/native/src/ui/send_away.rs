@@ -38,6 +38,20 @@ pub(super) fn detach(s: &mut State) -> bool {
     true
 }
 
+/// A transport failure is not the host saying that nothing started. The record can still arrive.
+pub(super) fn unconfirmed(error: &str) -> bool {
+    error.starts_with("Locust's engine did not answer:")
+        || error.starts_with("The request could not reach Locust's engine:")
+        || error == "Locust's engine gave an answer that could not be read."
+        || error == "The engine's message has no conversationId."
+        || error == "Locust answered with something that isn't JSON."
+        || error == engine::DOWN
+}
+
+pub(super) fn unconfirmed_note(error: &str) -> String {
+    format!("Send not confirmed. Check the conversation before sending again. {error}")
+}
+
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = false;
     let mut old = std::mem::take(&mut s.detached_sends);
@@ -60,11 +74,18 @@ pub(super) fn poll(s: &mut State) -> bool {
             }
             Err(error) => {
                 thread_view::forget_run_folders();
+                let unconfirmed = unconfirmed(&error);
                 let held = send.queued.take().is_some_and(|row| {
-                    composer_wiring::requeue_detached(s, row, std::mem::take(&mut send.originals), &error)
+                    let originals = std::mem::take(&mut send.originals);
+                    if unconfirmed {
+                        composer_wiring::keep_unacknowledged(s, row, originals);
+                        true
+                    } else {
+                        composer_wiring::requeue_detached(s, row, originals, &error)
+                    }
                 });
                 let key = &send.origin.draft_key;
-                if !held && !send.from_card && !send.origin.words.is_empty() {
+                if !unconfirmed && !held && !send.from_card && !send.origin.words.is_empty() {
                     if conversation_draft_key(s).as_ref() == Some(key) {
                         let text = composer::Drafts::restored_text(&send.origin.words, &s.draft.text);
                         s.draft.replace_text(text);
@@ -72,7 +93,12 @@ pub(super) fn poll(s: &mut State) -> bool {
                         s.drafts.restore_at(key, &send.origin.words);
                     }
                 }
-                s.send_refusals.insert(key.clone(), error);
+                if unconfirmed {
+                    refresh_recent(s);
+                    s.send_refusals.insert(key.clone(), unconfirmed_note(&error));
+                } else {
+                    s.send_refusals.insert(key.clone(), error);
+                }
             }
         }
         false

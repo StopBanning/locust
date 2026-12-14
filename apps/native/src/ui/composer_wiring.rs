@@ -11,7 +11,7 @@ fn keep_unacknowledged_queue_row(s: &mut State, row: composer::QueuedRow) {
     keep_unacknowledged(s, row, originals);
 }
 
-fn keep_unacknowledged(s: &mut State, row: composer::QueuedRow, mut originals: Vec<composer::QueuedRow>) {
+pub(super) fn keep_unacknowledged(s: &mut State, row: composer::QueuedRow, mut originals: Vec<composer::QueuedRow>) {
     if originals.is_empty() { originals.push(row); }
     for original in &mut originals { original.held = Some(QUEUED_SEND_NOT_ACKNOWLEDGED.into()); }
     originals.append(&mut s.queue_rows);
