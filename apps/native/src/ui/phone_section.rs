@@ -223,6 +223,17 @@ impl ServeMcp {
 }
 
 impl McpCallbacks for ServeMcp {
+    fn answer_connection(&self, asked: RemoteMcpAsk, accepting: &dyn Fn() -> bool) -> RemoteMcpReply {
+        match self.remote() {
+            Some(remote) => remote.answer_connection(&asked, accepting),
+            None => RemoteMcpReply { status: 503, body: serde_json::json!({ "error": "pc-offline" }).to_string() },
+        }
+    }
+    fn deny_connections(&self) {
+        if let Some(remote) = self.remote() {
+            remote.dispose();
+        }
+    }
     fn answer(&self, asked: RemoteMcpAsk) -> RemoteMcpReply {
         match self.remote() {
             Some(remote) => remote.answer(&asked),
@@ -3432,6 +3443,61 @@ mod tests {
         assert!(relay.closed.load(std::sync::atomic::Ordering::SeqCst));
         let text_off = all_text(&rt.elements());
         assert!(text_off.contains("Turn it on to check on your teammates from your phone"), "{text_off}");
+    }
+
+    // case: apps/desktop/src/main/index.ts:10737,10776 (c29efbfd1);
+    // remote-mcp.ts:198,342,374 deny pending sign-ins on Off and quit.
+    fn settles_app_cards_before_leaving_anywhere(disable: bool) {
+        use std::time::{Duration, Instant};
+        let (_root, store) = temp_store("pending-app-cards");
+        let relay = FakeRelay::new();
+        let mut rt = headless_phone_window(store, &relay);
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.enabled && a.connected));
+        let remote = crate::remote_mcp_card::made(&rt.state).expect("the window's pairing");
+        assert!(remote.set_enabled(&serde_json::json!(true)).enabled);
+        let body = serde_json::json!({
+            "client_id": "synthetic-app", "redirect": "https://example.test/callback",
+            "challenge": "a".repeat(43), "match": "123456"
+        });
+        for ask in ["Ask_one-16-chars", "Ask_two-16-chars"] {
+            relay.push_frame(serde_json::json!({ "t": "mcp-ask", "ask": ask, "kind": "connect", "body": body.to_string() }));
+        }
+        pump_until(&mut rt, "both pending app cards", |_| remote.look().asking.len() == 2);
+        // A broken teardown cannot hang the test for the full real card lifetime.
+        let rescue = remote.clone();
+        let (finished, deadline) = std::sync::mpsc::channel();
+        let backstop = std::thread::spawn(move || {
+            if deadline.recv_timeout(Duration::from_millis(1500)).is_err() {
+                rescue.dispose();
+            }
+        });
+        let started = Instant::now();
+        if disable {
+            click_key(&mut rt, "phone-switch");
+        } else {
+            rt.update(|s, tx| crate::on_close(s, tx));
+        }
+        let elapsed = started.elapsed();
+        let _ = finished.send(());
+        backstop.join().unwrap();
+        assert!(elapsed < Duration::from_millis(1500), "leaving waits for the app card: {elapsed:?}");
+        assert!(remote.look().asking.is_empty(), "both pending cards are removed");
+        for ask in ["Ask_one-16-chars", "Ask_two-16-chars"] {
+            let answer = answered(&relay, ask);
+            assert_eq!(answer["status"], 403);
+            assert_eq!(answer["body"], r#"{"error":"denied"}"#);
+        }
+    }
+
+    #[test]
+    fn close_denies_pending_app_cards_before_joining_the_relay() {
+        settles_app_cards_before_leaving_anywhere(false);
+    }
+
+    #[test]
+    fn turning_anywhere_off_denies_pending_app_cards_before_closing_the_line() {
+        settles_app_cards_before_leaving_anywhere(true);
     }
 
     #[test]

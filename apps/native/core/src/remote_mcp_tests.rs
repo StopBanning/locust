@@ -1091,3 +1091,19 @@ fn the_relay_reply_keeps_the_door_status_and_the_text() {
     assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("Wren"));
     assert_eq!(*room.tools.calls.lock().unwrap(), [("read_reply".to_owned(), json!({"conversation_id":"mission_fixture"}))]);
 }
+
+// case: apps/desktop/src/main/remote-mcp.ts:198,342,374 (c29efbfd1).
+#[test]
+fn queued_connect_cannot_raise_an_app_card_after_its_phone_session_stops() {
+    let w = world_waiting("stopped-phone-connect", Duration::from_millis(10));
+    assert!(w.remote.set_enabled(&json!(true)).enabled);
+    let asked = RemoteMcpAsk {
+        ask: "fixture".into(),
+        kind: AskKind::Connect,
+        body: json!({"client_id": "fixture", "redirect": REDIRECT, "challenge": challenge_of(&verifier()), "match": "123456"}).to_string(),
+        auth: None,
+    };
+    let refused = w.remote.answer_connection(&asked, &|| false);
+    assert_eq!((refused.status, body(&refused)), (403, json!({"error":"denied"})));
+    assert!(w.said.lock().unwrap().is_empty(), "a closed phone session cannot raise a new card");
+}

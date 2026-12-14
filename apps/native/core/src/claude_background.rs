@@ -462,8 +462,13 @@ impl BackgroundRun {
     }
 }
 
+const FOLDER_GONE: &str = "The run's folder is no longer available.";
+
 /// The words a card says for a run's state (`apps/desktop/src/shared/background.ts`).
 pub fn background_state_words(run: &BackgroundRun) -> String {
+    if run.not_brought_in.as_deref() == Some(FOLDER_GONE) {
+        return FOLDER_GONE.to_owned();
+    }
     match run.state {
         BackgroundState::Working => "Working in the background".to_string(),
         BackgroundState::Blocked => match run.waiting_for.as_deref() {
@@ -821,25 +826,42 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
 
     /// Queries `claude agents --json --all` across active accounts and applies any changes.
     pub fn poll_once(&mut self) -> Result<WatchTickOutcome, String> {
-        let (where_folder, accounts) = {
+        let watched: HashSet<String> = self.watch.watching().into_iter().collect();
+        let (where_folder, accounts, orphaned) = {
             let all = self.load();
-            let folder = all
-                .first()
-                .map(|r| PathBuf::from(&r.folder))
-                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-            let mut seen_accounts: Vec<Option<String>> = Vec::new();
-            for run in all.iter() {
-                if !seen_accounts.contains(&run.account) {
-                    seen_accounts.push(run.account.clone());
+            let mut folder = None;
+            let mut accounts = Vec::new();
+            let mut orphaned = Vec::new();
+            for run in all.iter_mut().filter(|run| watched.contains(&run.id)) {
+                let path = Path::new(&run.folder);
+                if !path.is_dir() {
+                    orphaned.push(run.id.clone());
+                    if background_is_live(run.state) {
+                        run.state = BackgroundState::Failed;
+                    }
+                    run.waiting_for = None;
+                    run.not_brought_in = Some(FOLDER_GONE.to_owned());
+                } else {
+                    folder.get_or_insert_with(|| path.to_path_buf());
+                    if !accounts.contains(&run.account) {
+                        accounts.push(run.account.clone());
+                    }
                 }
             }
-            if seen_accounts.is_empty() {
-                seen_accounts.push(None);
-            }
-            (folder, seen_accounts)
+            (folder, accounts, orphaned)
         };
-
+        if !orphaned.is_empty() {
+            let removed: HashSet<_> = orphaned.into_iter().collect();
+            self.watch.watched.retain(|id| !removed.contains(id));
+            self.watch.watched_set.retain(|id| !removed.contains(id));
+            self.save();
+            let snapshot = self.list();
+            self.host.on_change(&snapshot);
+        }
         self.watch.begin_tick();
+        let Some(where_folder) = where_folder else {
+            return Ok(self.watch.finish_tick(None));
+        };
         let mut combined = Vec::new();
         let args = vec![
             "agents".to_string(),
@@ -1498,7 +1520,7 @@ mod tests {
 
         let started = runs.start(StartBackgroundRequest {
             prompt: "Fix the cart total.".into(),
-            folder: "C:/work/pebble".into(),
+            folder: dir.to_string_lossy().into_owned(),
             sandbox: BackgroundSandbox::WorkspaceWrite,
             ask_each: false,
             conversation: Some("mission_a".into()),
@@ -1590,7 +1612,7 @@ mod tests {
         let mut first = BackgroundRuns::new(path.clone(), &first_host);
         let started = first.start(StartBackgroundRequest {
             prompt: "Write the docs.".into(),
-            folder: "C:/work/pebble".into(),
+            folder: dir.to_string_lossy().into_owned(),
             sandbox: BackgroundSandbox::WorkspaceWrite,
             ask_each: false,
             conversation: None,
@@ -1674,7 +1696,7 @@ mod tests {
         let mut runs = BackgroundRuns::new(path.clone(), &host);
         runs.start(StartBackgroundRequest {
             prompt: "Go.".into(),
-            folder: "C:/work/pebble".into(),
+            folder: dir.to_string_lossy().into_owned(),
             sandbox: BackgroundSandbox::ReadOnly,
             ask_each: false,
             conversation: None,

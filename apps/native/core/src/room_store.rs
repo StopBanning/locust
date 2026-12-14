@@ -476,15 +476,67 @@ fn read_locked(store: &Store) -> Result<StoredRoomsFile, String> {
     parsed_file(&text)
 }
 
+/// The on-disk byte limit covers UTF-8, escaping, indentation, and the final newline.
+fn bounded_body(file: &StoredRoomsFile, limit: usize) -> Result<String, String> {
+    let encode = |f: &StoredRoomsFile| serde_json::to_string_pretty(&file_to_json(f)).map_err(|e| e.to_string());
+    let body = encode(file)?;
+    if body.len() < limit {
+        return Ok(body);
+    }
+    let mut oldest: Vec<_> = file.rooms.iter().enumerate().flat_map(|(room, entry)| {
+        entry.posts.iter().enumerate().map(move |(post, item)| (&item.at, room, post))
+    }).collect();
+    oldest.sort_unstable();
+    let candidate = |drop: usize| {
+        let removed: HashSet<_> = oldest[..drop].iter().map(|&(_, room, post)| (room, post)).collect();
+        let mut trimmed = file.clone();
+        for (room, entry) in trimmed.rooms.iter_mut().enumerate() {
+            let mut post = 0;
+            entry.posts.retain(|_| {
+                let keep = !removed.contains(&(room, post));
+                post += 1;
+                keep
+            });
+        }
+        encode(&trimmed)
+    };
+    // Most writes cross by one post. Find a fitting prefix exponentially, then
+    // narrow to the shortest one; do not reserialize once for every dropped post.
+    let mut lo = 0;
+    let mut hi = 1usize.min(oldest.len());
+    let mut fits = loop {
+        let trial = candidate(hi)?;
+        if trial.len() < limit {
+            break trial;
+        }
+        if hi == oldest.len() {
+            return Err("The rooms file would be too large, so nothing was changed.".into());
+        }
+        lo = hi;
+        hi = (hi * 2).min(oldest.len());
+    };
+    while hi - lo > 1 {
+        let mid = (hi + lo) / 2;
+        let trial = candidate(mid)?;
+        if trial.len() < limit {
+            hi = mid;
+            fits = trial;
+        } else {
+            lo = mid;
+        }
+    }
+    Ok(fits)
+}
+
 fn write_locked(store: &Store, file: &StoredRoomsFile) -> Result<(), String> {
     use std::io::Write;
+    let body = bounded_body(file, MAX_FILE_BYTES)?;
     let path = store.rooms_json_path().map_err(|e| e.to_string())?;
     let uuid = crate::native::uuid_v4().map_err(|e| e.to_string())?;
     let tmp = format!("rooms.json.{uuid}.tmp");
     let mut handle = store
         .create_new_file_in(store.root(), &tmp)
         .map_err(|e| e.to_string())?;
-    let body = serde_json::to_string_pretty(&file_to_json(file)).map_err(|e| e.to_string())?;
     let res = (|| -> std::io::Result<()> {
         handle.write_all(body.as_bytes())?;
         handle.write_all(b"\n")?;
@@ -1086,6 +1138,72 @@ mod tests {
     }
 
     // ---- main/room-store.test.ts (12 cases) ----
+
+    // Electron main/room-store.ts:357,366,462–467 has the read cap and per-room
+    // post tail, but no byte cap at the write; Native keeps its own writes readable.
+    #[test]
+    fn a_room_post_near_the_byte_cap_keeps_every_room_and_the_newest_posts() {
+        let t = TempStore::new("room-byte-cap");
+        let text = "界".repeat(MAX_POST_LENGTH);
+        let mut file = StoredRoomsFile { schema_version: SCHEMA_VERSION, rooms: Vec::new() };
+        for i in 0..MAX_ROOMS {
+            let mut room = create(&t.store, &format!("Room {i}"), &["tm_wren".into()]).unwrap();
+            for n in 0..5 {
+                let at = if i == MAX_ROOMS - 1 && n == 0 {
+                    "2000-01-01T00:00:00.000Z"
+                } else {
+                    "2001-01-01T00:00:00.000Z"
+                };
+                room.posts.push(RoomPost {
+                    post_id: format!("post_seed_{i:02}_{n:02}"),
+                    text: text.clone(), at: at.into(), missions: BTreeMap::new(),
+                    queued: Vec::new(), refused: BTreeMap::new(), to: Vec::new(),
+                });
+            }
+            file.rooms.push(room);
+        }
+        // Fill the remaining bytes with valid multibyte posts. Leave room for
+        // one newline but not for one more full post through the public writer.
+        for n in 5..30 {
+            let mut next = file.rooms[0].posts[0].clone();
+            next.post_id = format!("post_seed_00_{n:02}");
+            file.rooms[0].posts.push(next);
+            if serde_json::to_vec_pretty(&file_to_json(&file)).unwrap().len() + 1 > MAX_FILE_BYTES {
+                file.rooms[0].posts.pop();
+                break;
+            }
+        }
+        write_locked(&t.store, &file).unwrap();
+        let added = add_post(&t.store, &file.rooms[0].room_id, post_with_missions(&text, &[])).unwrap();
+        let read_back = list(&t.store).expect("the store must read its own write");
+        assert_eq!(read_back.len(), MAX_ROOMS, "keep every room");
+        for (i, (actual, original)) in read_back.iter().zip(&file.rooms).enumerate() {
+            let mut expected = original.clone();
+            if i == MAX_ROOMS - 1 { expected.posts.remove(0); }
+            if i == 0 { expected.posts.push(added.clone()); }
+            assert_eq!(actual.room_id, expected.room_id);
+            assert_eq!(actual.posts.iter().map(|p| &p.post_id).collect::<Vec<_>>(),
+                expected.posts.iter().map(|p| &p.post_id).collect::<Vec<_>>(),
+                "drop the globally oldest post and keep each newer post in room {i}");
+        }
+    }
+
+    #[test]
+    fn room_byte_budget_counts_the_final_newline_and_does_not_drop_room_metadata() {
+        let t = TempStore::new("room-byte-newline");
+        let room = create(&t.store, "Room", &["tm_wren".into()]).unwrap();
+        add_post(&t.store, &room.room_id, post_with_missions("A post", &[])).unwrap();
+        let file = read_locked(&t.store).unwrap();
+        let body_len = serde_json::to_vec_pretty(&file_to_json(&file)).unwrap().len();
+        let body = bounded_body(&file, body_len).unwrap();
+        let rooms = parsed_file(&body).unwrap().rooms;
+        assert_eq!(rooms, vec![room.clone()], "count the final newline and trim the post, not the room");
+        assert_eq!(
+            bounded_body(&file, 1).unwrap_err(),
+            "The rooms file would be too large, so nothing was changed."
+        );
+        assert_eq!(list(&t.store).unwrap(), file.rooms, "a refusal leaves the previous rooms on disk");
+    }
 
     #[test]
     fn store_is_named_set_of_teammates_on_disk_with_no_posts_initially() {

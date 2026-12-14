@@ -197,6 +197,10 @@ pub trait NotesCallbacks: Send + Sync {
 /// told again whether it may take apps each time this computer connects.
 pub trait McpCallbacks: Send + Sync {
     fn answer(&self, asked: RemoteMcpAsk) -> RemoteMcpReply;
+    fn answer_connection(&self, asked: RemoteMcpAsk, _accepting: &dyn Fn() -> bool) -> RemoteMcpReply {
+        self.answer(asked)
+    }
+    fn deny_connections(&self) {}
     fn sync(&self);
 }
 
@@ -331,6 +335,8 @@ struct PhoneAnywhereInner {
     conn_seq: AtomicU64,
     cmd_seq: AtomicU64,
     in_flight: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    connect_in_flight: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    accepting_connects: AtomicBool,
     disposed_flag: AtomicBool,
 }
 
@@ -814,6 +820,8 @@ impl PhoneAnywhere {
                 conn_seq: AtomicU64::new(1),
                 cmd_seq: AtomicU64::new(1),
                 in_flight: Mutex::new(Vec::new()),
+                connect_in_flight: Mutex::new(Vec::new()),
+                accepting_connects: AtomicBool::new(true),
                 disposed_flag: AtomicBool::new(false),
             }),
         }
@@ -883,6 +891,7 @@ impl PhoneAnywhere {
             if is_closing {
                 return self.inner.settings_snapshot();
             }
+            self.inner.accepting_connects.store(true, Ordering::SeqCst);
             if !has_saved {
                 let pc = new_pc_keys();
                 let relay_url = (self.inner.options.relay)()
@@ -927,6 +936,7 @@ impl PhoneAnywhere {
             return self.inner.settings_snapshot();
         }
 
+        self.inner.deny_and_join_connections();
         // Turning off: forget every desk device first.
         let device_ids: Vec<String> = {
             let st = self.inner.state.lock().unwrap();
@@ -1444,6 +1454,7 @@ impl PhoneAnywhere {
             let mut st = self.inner.state.lock().unwrap();
             st.disposed = true;
         }
+        self.inner.deny_and_join_connections();
         self.inner.stop_socket();
         let handles: Vec<_> = {
             let mut fl = self.inner.in_flight.lock().unwrap();
@@ -1475,6 +1486,21 @@ impl PhoneAnywhereInner {
     fn next_cmd_id(&self) -> String {
         let n = self.cmd_seq.fetch_add(1, Ordering::Relaxed);
         format!("c{n}")
+    }
+
+    fn deny_and_join_connections(&self) {
+        let connects = {
+            let mut workers = self.connect_in_flight.lock().unwrap();
+            self.accepting_connects.store(false, Ordering::SeqCst);
+            std::mem::take(&mut *workers)
+        };
+        if let Some(mcp) = &self.options.mcp {
+            mcp.deny_connections();
+        }
+        // Only Connect workers join while the socket is open so their denial can still reach the caller.
+        for worker in connects {
+            let _ = worker.join();
+        }
     }
 
     fn spawn_tracked(self: &Arc<Self>, f: impl FnOnce(Arc<Self>) + Send + 'static) {
@@ -1907,12 +1933,28 @@ impl PhoneAnywhereInner {
                     body: body.to_owned(),
                     auth: auth.and_then(Value::as_str).map(str::to_owned),
                 };
-                self.spawn_tracked(move |this| {
+                let connects = asked.kind == AskKind::Connect;
+                let answer = move |this: Arc<Self>| {
                     let ask = asked.ask.clone();
-                    let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| mcp.answer(asked)))
-                        .unwrap_or_else(|_| RemoteMcpReply { status: 500, body: json!({ "error": "locust-failed" }).to_string() });
+                    let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if connects {
+                            mcp.answer_connection(asked, &|| this.accepting_connects.load(Ordering::SeqCst))
+                        } else {
+                            mcp.answer(asked)
+                        }
+                    })).unwrap_or_else(|_| RemoteMcpReply { status: 500, body: json!({ "error": "locust-failed" }).to_string() });
                     this.send_frame(json!({ "t": "mcp-answer", "ask": ask, "status": answer.status, "body": answer.body }));
-                });
+                };
+                if connects {
+                    let mut workers = self.connect_in_flight.lock().unwrap();
+                    if self.accepting_connects.load(Ordering::SeqCst) {
+                        let this = self.clone();
+                        workers.retain(|worker| !worker.is_finished());
+                        workers.push(std::thread::spawn(move || answer(this)));
+                    }
+                } else {
+                    self.spawn_tracked(answer);
+                }
             }
             "notes-changed" => {
                 self.trigger_collect_notes();

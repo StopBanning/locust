@@ -557,6 +557,55 @@ mod tests {
         assert_eq!(s.background_runs.runs[0].id, "ad39859a");
     }
 
+    // case: apps/desktop/src/main/claude-background-runs.ts:126–145 (c29efbfd1);
+    // Native must still apply that listing if the oldest recorded working folder disappeared.
+    #[test]
+    fn a_missing_first_background_folder_does_not_hide_a_later_finished_run() {
+        let (_dir, store) = crate::org::tests::temp_store();
+        let gone = store.root().join("old-worktree");
+        let existing = store.root().join("current-worktree");
+        std::fs::create_dir(&gone).unwrap();
+        std::fs::create_dir(&existing).unwrap();
+        let record = |id: &str, folder: &std::path::Path, started_at: &str| serde_json::json!({
+            "id": id, "folder": folder, "prompt": format!("Prompt for {id}"),
+            "startedAt": started_at, "state": "working",
+        });
+        let runs = [record("ad39859a", &gone, "2026-10-06T22:00:00Z"),
+                    record("bc123456", &existing, "2026-10-06T22:05:00Z")];
+        std::fs::write(store.root().join("claude-background.json"), serde_json::to_vec(&runs).unwrap()).unwrap();
+        let mut watcher = native::background_runs_for_with_program(
+            &store,
+            "python3",
+            vec![fixture_script().to_string_lossy().into_owned()],
+            vec![("CLAUDE_BG_AGENTS_JSON".into(),
+                  r#"[{"id":"ad39859a","kind":"background","state":"working"},{"id":"bc123456","kind":"background","state":"done"}]"#.into())],
+        );
+        assert_eq!(watcher.resume(), vec!["ad39859a", "bc123456"]);
+        std::fs::remove_dir(&gone).unwrap();
+        let mut s = State::default();
+        s.browser.initialized = true;
+        s.data = Some(store.clone());
+        s.background_runs.open = true;
+        s.background_runs.runs = watcher.list();
+        s.background_runs.watcher = Some(watcher);
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.update_if(|s, tx| crate::poll(s, 0.0, tx));
+        rt.frame(0.05);
+        assert_eq!(rt.state.background_runs.runs[1].state, BackgroundState::Done,
+                   "the other run must turn Done at the first poll");
+        assert!(words(&rt).contains("The run's folder is no longer available."),
+                "the orphaned row must explain why it cannot be watched");
+        assert_eq!(live_count(&rt.state.background_runs.runs), 0,
+                   "the missing folder must not leave a phantom live row");
+        assert!(rt.state.background_runs.watcher.as_ref().unwrap().watching().is_empty(),
+                "the missing folder must not keep the poll armed");
+        let mut reopened = native::background_runs_for(&store);
+        assert!(reopened.resume().is_empty(), "a restart must not retry the missing folder");
+        assert_eq!(reopened.list()[0].not_brought_in.as_deref(),
+                   Some("The run's folder is no longer available."));
+    }
+
     #[test]
     fn background_run_from_fake_claude_shows_in_window_through_main_poll() {
         let (_dir, store) = crate::org::tests::temp_store();
