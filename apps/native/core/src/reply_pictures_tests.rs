@@ -61,3 +61,16 @@ fn a_reply_with_many_renders_draws_at_most_twelve() {
     let body: String = (0..20).map(|n| format!("[r{n}](rounds/r{n}.png) ")).collect();
     assert_eq!(reply_picture_links(&body).len(), MAX_REPLY_PICTURES);
 }
+
+// case (O38): reading a reply's picture links, done for every reply on every rebuild, hands out no regex clone (each
+// clone starts with an empty search cache; with the longest conversation open they were 2.8% of a rebuild)
+#[test]
+fn reading_a_replys_picture_links_hands_out_no_regex() {
+    let body = "See [the shot](file:///tmp/o38-shot.png) and `[not this](file:///tmp/o38-code.png)`.\n```\n[nor this](file:///tmp/o38-fenced.png)\n```\nand ![drawn](file:///tmp/o38-drawn.png).";
+    let before = crate::invariants::regexes_handed_out();
+    let links = reply_picture_links(body);
+    let again = reply_picture_links(body);
+    assert_eq!(crate::invariants::regexes_handed_out(), before, "no regex handed out for a reply's picture links");
+    assert_eq!(links.iter().map(|l| l.path.as_str()).collect::<Vec<_>>(), ["/tmp/o38-shot.png"], "code, fences and drawn images are not links");
+    assert_eq!(links.len(), again.len());
+}
