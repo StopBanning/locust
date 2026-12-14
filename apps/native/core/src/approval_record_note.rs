@@ -187,19 +187,14 @@ pub struct FileLedger {
     pub path: std::path::PathBuf,
 }
 
-fn read_records(path: &std::path::Path) -> Result<Vec<Value>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    Ok(text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
-}
-
-impl AnswerLedger for FileLedger {
-    /// mission-store's appendApproval, on the file: a ledger too old to hold cards refuses it in mission-store's words.
-    fn append_approval(&mut self, _mission_id: &str, approval: &Value) -> Result<(), String> {
-        if let Some(why) = refused_for_test() {
-            return Err(why);
-        }
-        crate::ledger_write::validate_approval(approval).map_err(|e| e.to_string())?;
-        let text = std::fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
+/// An answer's record after the ledger's last, as mission-store's appendApproval writes it. It reads the tail and
+/// appends after it, so it waits its turn with every other writer that does (`ledger_write::tail_writer_turn`): the
+/// 13 Dec review's D5 found it outside that gate, where a note written as the run ended could take the same
+/// `ledgerSequence`. Electron's writers cannot interleave (one thread, synchronous writes); Rust's can.
+pub(crate) fn append_approval_record(path: &std::path::Path, approval: &Value) -> Result<(), String> {
+    crate::ledger_write::validate_approval(approval).map_err(|e| e.to_string())?;
+    crate::ledger_write::tail_writer_turn(|| -> Result<(), String> {
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         if !text.is_empty() && !text.ends_with('\n') {
             return Err("Ledger does not end on a whole record".into());
         }
@@ -216,9 +211,25 @@ impl AnswerLedger for FileLedger {
         let record = json!({"schemaVersion": first["schemaVersion"], "recordType": "mission.approval", "ledgerSequence": ledger, "occurredAt": at, "approval": approval});
         let mut line = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
         line.push(b'\n');
+        crate::ledger_write::after_tail();
         use std::io::Write;
-        let mut file = std::fs::OpenOptions::new().append(true).open(&self.path).map_err(|e| e.to_string())?;
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).map_err(|e| e.to_string())?;
         file.write_all(&line).and_then(|_| file.sync_all()).map_err(|e| e.to_string())
+    })
+}
+
+fn read_records(path: &std::path::Path) -> Result<Vec<Value>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    Ok(text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+}
+
+impl AnswerLedger for FileLedger {
+    /// mission-store's appendApproval, on the file: a ledger too old to hold cards refuses it in mission-store's words.
+    fn append_approval(&mut self, _mission_id: &str, approval: &Value) -> Result<(), String> {
+        if let Some(why) = refused_for_test() {
+            return Err(why);
+        }
+        append_approval_record(&self.path, approval)
     }
     fn get_mission(&mut self, _mission_id: &str) -> Option<Held> {
         let records = read_records(&self.path).ok()?;
