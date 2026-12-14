@@ -6,7 +6,7 @@ import { deskNotePage, deskPage } from '../../desktop/src/main/desk-page.js'
 import { MAX_FRAME, ROOM_ID } from './protocol.js'
 import { WINDOW_PATH, WINDOW_VERSION, windowDirectory, windowFile, windowType, type WindowEntry, type ZipRange } from './window-zip.js'
 import type { RoomEnv } from './room.js'
-import { githubBack, githubOffered, githubStart, type NotePage } from './github.js'
+import { githubBack, githubOffered, githubStart, githubTie, type NotePage } from './github.js'
 import { MAX_SYNC_OBJECT } from './sync.js'
 
 export { Room } from './room.js'
@@ -119,6 +119,7 @@ export default {
       const note: NotePage = (said) => new Response(deskNotePage(said), { headers: { ...pageHeaders(url), 'cache-control': 'no-store' } })
       if (url.pathname === '/v1/github/start') return githubStart(url, env, note)
       if (url.pathname === '/v1/github/back') return githubBack(request, url, env, note)
+      if (url.pathname === '/v1/github/tie') return githubTie(request, url, env, note)
       const asset = /^\/desk\/v\/([^/]+)\/(.+)$/.exec(url.pathname)
       if (asset !== null && WINDOW_VERSION.test(asset[1]!)) return windowAsset(url, env, asset[1]!, asset[2]!)
     }
