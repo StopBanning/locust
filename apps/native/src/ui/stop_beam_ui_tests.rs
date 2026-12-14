@@ -250,3 +250,19 @@ fn ending_a_turn_removes_the_beam_and_stops_requesting_repaints() {
     assert!(!rt.frame(0.2));
     assert_eq!(rt.wake_deadline(), None, "finished turn requests no repaint");
 }
+
+// Composer.tsx:2379 at c29efbfd1 mounts one Stop Beam; the renderer
+// batches the existing wedges without expanding the mounted composer tree.
+#[test]
+fn running_composer_paints_stop_beam_in_one_canvas() {
+    for dark in [true, false] {
+        for still in [false, true] {
+            let rt = thread_runtime(running_state(dark), still);
+            let all = rt.elements();
+            let light = all.iter().position(|e| e.key.as_deref() == Some("stop-beam-light") && !e.exiting)
+                .expect("Stop mounts the light");
+            let children = all.iter().filter(|e| e.parent == Some(light) && !e.exiting).count();
+            assert_eq!(children, 1, "Stop light mounts only one canvas");
+        }
+    }
+}
