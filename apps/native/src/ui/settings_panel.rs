@@ -104,13 +104,6 @@ pub(super) struct Panel {
     pub select: components::SelectState,
 }
 
-fn button(label: impl Into<String>, p: &Palette) -> El {
-    text(label.into())
-        .font(type_::LABEL)
-        .color(p.secondary)
-        .padding(7.0)
-}
-
 /// A radio's name to a screen reader, with ", chosen" on the one picked (Electron's aria-checked).
 fn chosen_label(label: &str, chosen: bool) -> String {
     format!("{label}{}", if chosen { ", chosen" } else { "" })
@@ -126,15 +119,6 @@ pub(super) fn check_fix_note(has_check: bool, fix_tries: Option<u32>) -> String 
             if tries == 1 { "" } else { "s" }
         ),
     }
-}
-
-fn active_button(label: impl Into<String>, p: &Palette, on: bool) -> El {
-    text(label.into())
-        .font(type_::LABEL)
-        .color(if on { p.text } else { p.secondary })
-        .padding(7.0)
-        .fill(if on { p.selected } else { p.field })
-        .radius(crate::look::shape::SETTINGS_PANEL_ACTIVE_BUTTON_CORNER)
 }
 
 /// Reads whether Locust starts when the person logs in (the Startup switch), for Settings and the routines screen.
@@ -709,12 +693,6 @@ pub(crate) fn switch_more(s: &State, l: &crate::look::controls::Look, key: &str,
         body = body.child(words);
     }
     body
-}
-
-/// The words of a switch's old paragraph with its first word gone when that word only said the switch's state
-/// ("On. ", "Off. "), as the switch already shows it. Core's words (Scout, Remote Control) still open with it.
-pub(crate) fn without_state(words: &str) -> &str {
-    words.strip_prefix("On. ").or_else(|| words.strip_prefix("Off. ")).unwrap_or(words)
 }
 
 /// The door's four switches (LocustMcpSettings.tsx:56, :66, :80, :90), each in one line of what it does (review change
@@ -1401,7 +1379,6 @@ fn face_legend(s: &State, l: &crate::look::controls::Look, first: bool) -> El {
         s,
         "settings-face-legend",
         "settings-face-legend",
-        &name,
         Some(&look),
         LEGEND_SIZE,
         crate::look::faces::BotFaceOpts {
@@ -1512,8 +1489,8 @@ fn appearance_preview(s: &State, l: &crate::look::controls::Look, terminal: bool
         let face_kind = locust_core::bot_spec::preset_of(shape).map_or(BotFace::Eyes, |preset| preset.face);
         let snap = BotSnapshot {
             pose: rest_pose(BotAvatarState::Default), eyes: screen.then(|| eyes.map(str::to_owned)), tone: Phosphor::Cyan,
-            flash: None, flash_progress: 1.0, power_on: None, shut: 0.0, lag_x: 0.0, lag_y: 0.0, hop: false, blinking: false,
-            screen, plush, s_seconds: 0.0, hovered: false,
+            flash: None, flash_progress: 1.0, power_on: None, shut: 0.0, lag_x: 0.0, lag_y: 0.0, hop: false, 
+            screen, plush, s_seconds: 0.0, 
         };
         let light_theme = !l.k.dark;
         let body = static_bot_body(shape, hue, 40.0, plush, light_theme, BODY_SCALE);

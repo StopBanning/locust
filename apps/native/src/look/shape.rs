@@ -105,7 +105,6 @@ pub(crate) const DIFF_NOTES_UI_ROW_EXTRAS_DIFF_NOTE_ADD: f32 = 4.0;
 pub(crate) const DIFF_NOTES_UI_SENT_NOTES_CORNER: f32 = 4.0;
 pub(crate) const DIFF_NOTES_UI_TILE_PILL: f32 = 999.0;
 pub(crate) const DIFF_VIEW_CODE_ROW_CORNER: f32 = 2.0;
-pub(crate) const EDIT_CHECK_CARD_CHECK_FIX_LINE_CORNER: f32 = 6.0;
 pub(crate) const EDIT_MESSAGE_LINE_EDIT_LINE: f32 = 9.0;
 // Existing Electron reference: shell.css:18330–18340.
 pub(crate) const EFFORT_SLIDER_EFFORT_PANEL_EFFORT_WHAT: f32 = 8.0;
@@ -257,7 +256,6 @@ pub(crate) const SETTINGS_COMPONENTS_SELECT_MENU_SURFACE: f32 = 11.0;
 pub(crate) const SETTINGS_COMPONENTS_SETTINGS_BOX_CORNER: f32 = 12.0;
 // The measured 4px UA list disc in organizationPolicy.tsx:30.
 pub(crate) const ORGANIZATION_POLICY_LIST_MARKER: f32 = 2.0;
-pub(crate) const SETTINGS_PANEL_ACTIVE_BUTTON_CORNER: f32 = 6.0;
 // Existing Electron reference: shell.css:25620–25624.
 pub(crate) const SETTINGS_PANEL_BETWEEN_TEAMMATES_SETTINGS_RELAY_BOX: f32 = 12.0;
 pub(crate) const SETTINGS_PANEL_BETWEEN_TEAMMATES_SETTINGS_RELAY_CAP: f32 = 7.0;

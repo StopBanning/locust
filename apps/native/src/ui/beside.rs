@@ -99,7 +99,6 @@ pub(super) fn beside_panel(s: &State, p: &Palette) -> Option<El> {
                 s,
                 &format!("beside-{}", owner.id),
                 &owner.id,
-                &owner.name,
                 locust_core::bot_spec::bot_size::BESIDE_HEAD,
                 crate::look::faces::BotFaceOpts { activity, ..Default::default() },
                 &l,

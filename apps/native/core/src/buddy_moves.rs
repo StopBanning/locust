@@ -1697,8 +1697,8 @@ impl OldTweensCleanup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bot_rig::{flash_fade, GlanceSide, IDLE_MOMENTS, SWAP_S, FLASH_S};
-    use crate::bot_spec::{bot_size, mix_phosphor_css, screen_eye_layout, VisorBox};
+    use crate::bot_rig::{GlanceSide, IDLE_MOMENTS, SWAP_S, FLASH_S};
+    use crate::bot_spec::{bot_size, mix_phosphor_css};
     use crate::buddy_rig::{
         arm_joints, dumbbell_reach, neck_of, BUDDY_RIG_MIDDLE, BUDDY_RIG_PLATE_COL,
         BUDDY_RIG_PLATE_ROW,
@@ -2555,7 +2555,7 @@ mod tests {
         let idle = ask_for("idle");
         let mut face = PetScreenConductor::new(&CODEX_BUDDY, 0.3, &idle);
         let mut s = 100.0;
-        let mut run = |face: &mut PetScreenConductor, turned: Option<GlanceSide>, seconds: f64, s: &mut f64| {
+        let run = |face: &mut PetScreenConductor, turned: Option<GlanceSide>, seconds: f64, s: &mut f64| {
             let mut now = face.frame(*s, &idle, turned, None);
             let until = *s + seconds;
             while *s < until {

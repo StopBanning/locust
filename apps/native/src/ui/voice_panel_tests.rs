@@ -531,7 +531,7 @@ fn voice_refusal_is_a_polite_status_in_the_drawn_composer() {
     let mut s = State::default();
     s.voice.platform = Some("darwin");
     s.voice.note = Some("Your message is unchanged.".into());
-    let mut rt = window(s);
+    let rt = window(s);
     let note = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("voice-note")).unwrap();
     assert_eq!(note.role, "status");
     let tree = rt.accessibility_json();

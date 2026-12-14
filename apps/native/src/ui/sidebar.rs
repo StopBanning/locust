@@ -854,14 +854,11 @@ pub(super) const CONVERSATION_ROW_HEIGHT: f32 = 32.0;
 /// 7px`).
 pub(super) const ROW_RADIUS: f32 = crate::look::shape::SIDEBAR_CONVERSATION_ROW;
 /// `.lc-conv__vs` (shell.css:15157): 10px mono, a 1px lime-border box, radius 4, padding 0 4.
-pub(super) const VS_SIZE: f32 = type_::SIDEBAR_VS.size;
 pub(super) const VS_RADIUS: f32 = crate::look::shape::SIDEBAR_VS_BADGE;
 pub(super) const VS_PAD: f32 = 4.0;
 /// `border: 1px solid`. Rune draws an edge inside the box, taking no room, where a CSS edge adds to it; the room is
 /// given back as padding wherever an edge is ported.
 pub(super) const VS_EDGE: f32 = 1.0;
-/// `.lc-conv__age { font-size: var(--lc-text-mono-caption) }` (shell.css:20050; tokens.css: 11.5px).
-pub(super) const AGE_SIZE: f32 = type_::SIDEBAR_MONO_CAPTION.size;
 /// `.lc-conv__oncall { gap: 4px }` (shell.css:20064) and its `<Icon name="waveform" size={11} />` (Sidebar.tsx:1034).
 pub(super) const ONCALL_GAP: f32 = 4.0;
 pub(super) const ONCALL_ICON: f32 = 11.0;
@@ -1273,7 +1270,6 @@ pub(super) fn roster_face(
         s,
         &format!("{surface}-{}", teammate.id),
         &teammate.id,
-        &teammate.name,
         size,
         crate::look::faces::BotFaceOpts {
             activity: view.map_or(FaceActivity::Idle, |v| v.activity),
@@ -1323,11 +1319,10 @@ pub(super) fn shimmering(s: &State) -> bool {
 pub(super) const HEAD_TOP: f32 = 8.0;
 pub(super) const HEAD_SIDE: f32 = 16.0;
 pub(super) const HEAD_BOTTOM: f32 = 4.0;
-pub(super) const HEAD_SIZE: f32 = type_::SIDEBAR_HEAD.size;
 
 /// A list heading as Sidebar.tsx:685-788 draws it (`lc-project__head is-plain` around `lc-project__name`): Needs you
 /// (`lc-tone-amber`), Pinned, Ungrouped, Recents.
-fn section_name(l: &crate::look::controls::Look, words: &str, colour: Color) -> El {
+fn section_name(words: &str, colour: Color) -> El {
     row().w_full().pt(HEAD_TOP).px(HEAD_SIDE).pb(HEAD_BOTTOM).center_y()
         .child(text(words.to_owned()).font(type_::SIDEBAR_HEAD).color(colour).min_w(0.0).shrink().truncate())
 }
@@ -1765,11 +1760,11 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         };
         // NEEDS YOU, above the pins (Sidebar.tsx `lc-project__name lc-tone-amber`), whenever anything waits.
         if !waiting.is_empty() {
-            recent = recent.child(section_name(&l, "Needs you", l.c("amber-text")).key("sidebar-needs-you"));
+            recent = recent.child(section_name("Needs you", l.c("amber-text")).key("sidebar-needs-you"));
             recent = append_rows(recent, &waiting);
         }
         if show_sections && !pinned.is_empty() {
-            recent = recent.child(section_name(&l, "Pinned", l.c("text-muted")).key("sidebar-head-pinned"));
+            recent = recent.child(section_name("Pinned", l.c("text-muted")).key("sidebar-head-pinned"));
             recent = append_rows(recent, &pinned);
         }
         // Project groups
@@ -1996,7 +1991,6 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         let entries = with_rooms_folded(&rest, &s.rooms.rooms);
         if !entries.is_empty() && (show_sections || groups_shown) {
             recent = recent.child(section_name(
-                &l,
                 if groups_shown { "Ungrouped" } else { "Recents" },
                 l.c("text-muted"),
             ).key("sidebar-head-rest"));
@@ -2348,7 +2342,6 @@ pub(super) const FACES_BOTTOM: f32 = 6.0;
 pub(super) const TEAM_PAD: f32 = 4.0;
 pub(super) const TEAM_GAP: f32 = 4.0;
 pub(super) const TEAM_RADIUS: f32 = crate::look::shape::SIDEBAR_TEAM_FACE_TILE;
-pub(super) const TEAM_SIZE: f32 = type_::SIDEBAR_CAPTION.size;
 /// `.lc-faces__clear`: `margin: 0 var(--lc-space-3) var(--lc-space-2)`, `padding: 4px var(--lc-space-3)`,
 /// `gap: var(--lc-space-3)`, `--lc-radius-control`, `--lc-text-mono-caption`.
 pub(super) const CLEAR_SIDE: f32 = 6.0;
@@ -2357,7 +2350,6 @@ pub(super) const CLEAR_PAD_X: f32 = 6.0;
 pub(super) const CLEAR_PAD_Y: f32 = 4.0;
 pub(super) const CLEAR_GAP: f32 = 6.0;
 pub(super) const CLEAR_RADIUS: f32 = crate::look::shape::SIDEBAR_CLEAR_BUTTON;
-pub(super) const CLEAR_SIZE: f32 = type_::SIDEBAR_CAPTION.size;
 /// `.lc-search`: `margin: 0 14px`, the magnifier `size={13}`, the focus glow `0 0 0 3px`.
 pub(super) const SEARCH_SIDE: f32 = 14.0;
 pub(super) const SEARCH_ICON: f32 = 13.0;
@@ -2375,7 +2367,6 @@ pub(super) const FOOTER_BOTTOM: f32 = 8.0;
 pub(super) const FOOTER_GAP: f32 = 5.0;
 pub(super) const FOOTER_PAD_X: f32 = 4.0;
 pub(super) const FOOTER_PAD_Y: f32 = 7.0;
-pub(super) const FOOTER_WORDS: f32 = type_::SIDEBAR_FOOTER.size;
 pub(super) const FOOTER_RADIUS: f32 = crate::look::shape::SIDEBAR_FOOTER_ROW;
 pub(super) const FOOTER_ROW_GAP: f32 = 2.0;
 /// `border-top: 1px solid var(--lc-border-hairline)`, drawn by Rune inside the box, so its room is added to the top.

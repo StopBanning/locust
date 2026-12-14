@@ -354,9 +354,9 @@ fn sub_surface(l: &crate::look::controls::Look, e: El) -> El {
     e
 }
 
-/// The submenu's edge as last drawn: its width and colour, for the window's own tests (Rune does not list borders).
 #[cfg(test)]
 thread_local! {
+    /// The submenu's edge as last drawn: its width and colour, for the window's own tests (Rune does not list borders).
     pub(super) static SUB_EDGE: std::cell::Cell<Option<(f32, rune::Color)>> = const { std::cell::Cell::new(None) };
 }
 

@@ -47,7 +47,6 @@ fn draw(s: State, look: FaceLook, activity: FaceActivity, presence: Option<Prese
                 s,
                 SLOT,
                 "tm_pet",
-                "Mochi",
                 Some(&look),
                 34.0,
                 BotFaceOpts { activity, presence, ..Default::default() },

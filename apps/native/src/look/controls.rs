@@ -587,22 +587,6 @@ pub fn deny_button(l: &Look, label: &str) -> El {
     focusable(l, e, label, false)
 }
 
-/// The thread header's one worded action (Commit): an icon and a word in an outlined box, 28 high, as Electron's.
-pub fn header_button(l: &Look, i: &'static Icon, words: &str) -> El {
-    let e = row()
-        .h(28.0)
-        .px(10.0)
-        .gap(6.0)
-        .center_y()
-        .radius(l.t.px("radius-control"))
-        .fill(l.c("bg-control"))
-        .border(1.0, l.c("border-control"))
-        .hover(l.c("hover-surface"))
-        .child(glyph(l, i, 13.0, Some(l.c("text-secondary"))))
-        .child(text(words.to_owned()).font(TextStyle::new(crate::look::type_::HEADER_BUTTON_LABEL_PX, 400.0)).color(l.c("text-secondary")));
-    focusable(l, e, words, false)
-}
-
 #[cfg(test)]
 #[path = "runtime_mark_colour_tests.rs"]
 mod runtime_mark_colour_tests;

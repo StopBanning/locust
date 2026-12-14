@@ -651,8 +651,6 @@ pub(super) enum ComposerScenePopup {
     #[default]
     None,
     Slash,
-    Mention,
-    Queue,
     Blocked,
 }
 

@@ -28,7 +28,7 @@ fn view(s: &crate::State, _: &mut rune::Cx<crate::State>) -> El {
     let (hue, size, activity, presence, a11y_label) = CASE.with(std::cell::Cell::get);
     let l = super::super::controls::Look::new(true);
     let opts = BotFaceOpts { activity, presence, a11y_label, ..Default::default() };
-    row().child(bot_face_with_look(s, "atlas", "tm_atlas", "Atlas", Some(&atlas(hue)), size, opts, &l))
+    row().child(bot_face_with_look(s, "atlas", "tm_atlas", Some(&atlas(hue)), size, opts, &l))
 }
 
 fn draw(hue: &'static str, size: f32, activity: FaceActivity, presence: Option<PresenceDot>, name: Option<&'static str>) -> rune::Runtime<crate::State> {
@@ -123,7 +123,7 @@ fn the_default_teammate_bot_bounces_while_working_or_thinking_not_waiting() {
         let (hue, size, activity, presence, a11y_label) = CASE.with(std::cell::Cell::get);
         let look = super::super::controls::Look::new(true);
         let opts = BotFaceOpts { activity, presence, a11y_label, runtime: Some("codex"), ..Default::default() };
-        row().pixel_snap(false).child(bot_face_with_look(s, "bounce", "tm_yurt", "Yurt", Some(&atlas(hue)), size, opts, &look))
+        row().pixel_snap(false).child(bot_face_with_look(s, "bounce", "tm_yurt", Some(&atlas(hue)), size, opts, &look))
     }
     fn bounds(rt: &Runtime<crate::State>, key: &str) -> [f32; 4] {
         rt.presented(key).unwrap_or_else(|| panic!("missing {key}")).0
