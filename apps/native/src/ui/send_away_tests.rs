@@ -113,7 +113,7 @@ fn switching_away_while_the_host_is_paused(started: bool, queued: bool, lost: bo
     } else {
         REFUSAL.to_owned()
     };
-    assert_eq!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(&note)), !started);
+    assert_eq!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(note.as_str())), !started);
 }
 
 // case: apps/desktop/src/renderer/src/components/Composer.tsx:1312–1333 clears at dispatch and never restores when started.

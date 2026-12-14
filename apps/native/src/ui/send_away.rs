@@ -57,9 +57,9 @@ pub(super) fn poll(s: &mut State) -> bool {
     let mut old = std::mem::take(&mut s.detached_sends);
     let before = old.len();
     old.retain_mut(|send| {
-        let Some(result) = send.request.take() else {
-            return send.request.is_pending();
-        };
+        // Check pending first. The answer could land between two queries; reading in reverse would drop it.
+        if send.request.is_pending() { return true; }
+        let Some(result) = send.request.take() else { return false };
         changed = true;
         match result {
             Ok(started) => {
