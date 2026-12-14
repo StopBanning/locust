@@ -129,7 +129,11 @@ pub(crate) fn wait_for_compare_file_work(rt: &mut Runtime<State>) {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while compare_view::file_work_busy(&rt.state) {
         assert!(std::time::Instant::now() < deadline, "timed out waiting for the Compare file receipt");
-        rt.update(|s, _| { compare_view::poll_file_work(s); });
+        rt.update(|s, _| {
+            compare_view::poll_file_work(s);
+            // As in the main window, a newly kept Tune loads its display inputs before drawing.
+            compare_view::poll_kept_sources(s);
+        });
         rt.frame(0.016);
         std::thread::sleep(Duration::from_millis(5));
     }
