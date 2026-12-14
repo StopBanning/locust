@@ -1557,11 +1557,9 @@ fn still_snapshot(screen: bool, plush: bool) -> BotSnapshot {
         lag_x: 0.0,
         lag_y: 0.0,
         hop: false,
-        blinking: false,
         screen,
         plush,
         s_seconds: 0.0,
-        hovered: false,
     }
 }
 
@@ -1609,7 +1607,6 @@ pub fn static_buddy_shape(
     hue: &str,
     size: f32,
     screen: bool,
-    plush: bool,
     light_theme: bool,
 ) -> Shape {
     let snap = BuddySnapshot {
@@ -1623,9 +1620,7 @@ pub fn static_buddy_shape(
         shut: 0.0,
         glass: None,
         screen,
-        plush,
         s_seconds: 0.0,
-        hovered: false,
     };
     draw_buddy_shape(&BuddyDrawSpec {
         hue,

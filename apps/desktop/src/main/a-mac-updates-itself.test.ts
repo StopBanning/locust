@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { publicHalf, signUpdate } from '../../../../_tools/update-signature.mjs'
 import { createMacUpdater, macSelfUpdateTarget, SWAP_SCRIPT } from './mac-self-update.js'
 
 /*
@@ -22,9 +23,15 @@ afterEach(async () => {
 
 const base = 'https://dl.locust.lol'
 const IMAGE = Buffer.from('a disk image, for the test')
-const releases = (sha256: string) => [{
+// Signed as the release step signs (_tools/update-signature.mjs), with keys made for the test: the private half of
+// Locust's own key is on one Mac only, and never in a test.
+const newKey = (): string => generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8' }).toString()
+const KEY = newKey()
+const OTHER_KEY = newKey()
+const NAME = 'Locust-0.517.0-mac-arm64.dmg'
+const releases = (sha256: string, signature: string | null = signUpdate(KEY, '0.517.0', NAME, sha256)) => [{
   tag_name: '0.517.0',
-  assets: [{ name: 'Locust-0.517.0-mac-arm64.dmg', browser_download_url: `${base}/Locust-0.517.0-mac-arm64.dmg`, size: IMAGE.length, digest: `sha256:${sha256}` }]
+  assets: [{ name: NAME, browser_download_url: `${base}/${NAME}`, size: IMAGE.length, digest: `sha256:${sha256}`, ...(signature === null ? {} : { locust_signature: signature }) }]
 }]
 const sha = createHash('sha256').update(IMAGE).digest('hex')
 
@@ -48,6 +55,7 @@ describe('a Mac update, from check to swap', () => {
     const swaps: { script: string; args: readonly string[] }[] = []
     const events: string[] = []
     let quit = 0
+    let downloads = 0
     const updater = createMacUpdater({
       currentVersion: '0.516.0',
       arch: 'arm64',
@@ -56,7 +64,8 @@ describe('a Mac update, from check to swap', () => {
       quit: () => { quit += 1 },
       pid: 4242,
       fetchReleases: async () => releases(digest),
-      download: async (_url, to, onPercent) => { onPercent(100); await writeFile(to, IMAGE) },
+      updateKey: publicHalf(KEY),
+      download: async (_url, to, onPercent) => { downloads += 1; onPercent(100); await writeFile(to, IMAGE) },
       run: async (command, args) => {
         commands.push([command, ...args].join(' '))
         // ditto "copies" the app: the staged folder appears.
@@ -70,7 +79,7 @@ describe('a Mac update, from check to swap', () => {
     })
     for (const event of ['download-progress', 'update-downloaded', 'error']) updater.on(event, () => events.push(event))
     updater.autoDownload = true
-    return { updater, commands, swaps, events, quitCount: () => quit }
+    return { updater, commands, swaps, events, quitCount: () => quit, downloadCount: () => downloads }
   }
 
   it('finds the newer release, downloads it, checks it, and stages its app beside the running one', async () => {
@@ -92,6 +101,38 @@ describe('a Mac update, from check to swap', () => {
     expect(events).toContain('error')
     expect(events).not.toContain('update-downloaded')
     expect(commands.some((line) => line.startsWith('ditto'))).toBe(false)
+  })
+
+  // A MAC UPDATE IS LOCUST'S OWN (13 Dec 2026, the code review's S3; Colin: "our own key"). The digest comes from the
+  // same file that gives the image's address, so only the signature says the image is Locust's.
+  it("installs nothing not signed with Locust's own key, and downloads nothing first", async () => {
+    const { updater, commands, events, downloadCount } = await setup(sha, { fetchReleases: async () => releases(sha, null) })
+    const result = await updater.checkForUpdates()
+    await expect(result?.downloadPromise).rejects.toThrow(/not signed with Locust's own key/)
+    expect(downloadCount()).toBe(0)
+    expect(events).toContain('error')
+    expect(events).not.toContain('update-downloaded')
+    expect(commands).toEqual([])
+  })
+
+  it('refuses a signature made with any other key', async () => {
+    const { updater, downloadCount } = await setup(sha, { fetchReleases: async () => releases(sha, signUpdate(OTHER_KEY, '0.517.0', NAME, sha)) })
+    await expect((await updater.checkForUpdates())?.downloadPromise).rejects.toThrow(/not signed with Locust's own key/)
+    expect(downloadCount()).toBe(0)
+  })
+
+  it('refuses a signature carried over from another version, chip or image, or one that is not a signature', async () => {
+    for (const signature of [
+      signUpdate(KEY, '0.516.0', 'Locust-0.516.0-mac-arm64.dmg', sha),
+      signUpdate(KEY, '0.517.0', 'Locust-0.517.0-mac-x64.dmg', sha),
+      signUpdate(KEY, '0.517.0', NAME, '1'.repeat(64)),
+      'ed25519:not a signature'
+    ]) {
+      const { updater, downloadCount } = await setup(sha, { fetchReleases: async () => releases(sha, signature) })
+      await expect((await updater.checkForUpdates())?.downloadPromise).rejects.toThrow(/not signed with Locust's own key/)
+      expect(downloadCount()).toBe(0)
+      await rm(root!, { recursive: true, force: true })
+    }
   })
 
   it('on Restart and install, hands the swap to the shell and quits', async () => {

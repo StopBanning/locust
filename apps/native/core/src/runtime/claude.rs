@@ -43,6 +43,9 @@ pub struct Claude {
     dropped: Arc<AtomicUsize>,
     output_limit: Arc<AtomicBool>,
     input_failed: Arc<AtomicBool>,
+    /// Set by the reader thread the moment the turn's result comes off the pipe, before the app reads it: from then on
+    /// nothing more is sent (process-runner.ts:841 closes input in its stdout handler; `send` :1124 checks inputOpen).
+    result_arrived: Arc<AtomicBool>,
     /// The prompt, kept only to redact it from stderr.
     prompt: String,
     /// When the turn's result closed input; past `linger_after_result` a run still alive is ended.
@@ -600,6 +603,8 @@ impl Claude {
         let dropped = Arc::new(AtomicUsize::new(0));
         let output_limit = Arc::new(AtomicBool::new(false));
         let (reader_dropped, reader_limit) = (dropped.clone(), output_limit.clone());
+        let result_arrived = Arc::new(AtomicBool::new(false));
+        let reader_result = result_arrived.clone();
         std::thread::spawn(move || {
             let mut split = Lines::new(&limits);
             let mut bytes = vec![0u8; 64 * 1024];
@@ -628,6 +633,9 @@ impl Claude {
                 }
                 for value in values {
                     let terminal = value.is_err();
+                    if value.as_ref().is_ok_and(ends_turn) {
+                        reader_result.store(true, Ordering::Release);
+                    }
                     if (terminal || value.as_ref().is_ok_and(ends_turn))
                         && let Some((channel, mission)) = crate::invariants::lock(&lifecycle).as_ref()
                     {
@@ -654,6 +662,7 @@ impl Claude {
             input,
             control,
             lines,
+            result_arrived,
             normal: ClaudeNormalizer::with_plans_dir(plans_dir),
             queued: VecDeque::new(),
             stopping: None,
@@ -907,7 +916,11 @@ impl Runtime for Claude {
     }
 
     fn steer(&mut self, text: &str) -> bool {
-        self.stdin_open && self.stopping.is_none() && !text.trim().is_empty() && self.send(user_line(text)).is_ok()
+        self.stdin_open
+            && !self.result_arrived.load(Ordering::Acquire)
+            && self.stopping.is_none()
+            && !text.trim().is_empty()
+            && self.send(user_line(text)).is_ok()
     }
 
     fn next_event(&mut self) -> io::Result<Option<Event>> {

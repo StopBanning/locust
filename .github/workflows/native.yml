@@ -163,6 +163,9 @@ jobs:
             echo '```'
             grep -E '^(error|warning: unused)' check.log | sort | uniq -c | sort -rn | head -40
             grep -E '^[^ ]+\.rs:[0-9]+:[0-9]+: error' check.log | cut -d: -f1 | sort | uniq -c | sort -rn | head -40
+            # Each error and warning itself, with its line and message: the counts above say where, these say what.
+            grep -E '^[^ ]+\.rs:[0-9]+:[0-9]+: error' check.log | sort -u | head -80
+            grep -E '^[^ ]+\.rs:[0-9]+:[0-9]+: warning' check.log | sort -u | head -40
             tail -5 check.log
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"

@@ -13,7 +13,7 @@ fn draw(slot: &'static str, size: f32, runtime: Option<&'static str>) {
         s,
         |s, _| {
             let (slot, size, runtime) = DRAWING.with(|d| *d.borrow());
-            bot_face(s, slot, "tm_wren", "Wren", size, BotFaceOpts { runtime, ..Default::default() }, &super::super::controls::Look::new(true))
+            bot_face(s, slot, "tm_wren", size, BotFaceOpts { runtime, ..Default::default() }, &super::super::controls::Look::new(true))
         },
         (100.0, 100.0),
         rune::Env::new(true, 1.0),

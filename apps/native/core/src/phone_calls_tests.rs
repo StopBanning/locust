@@ -180,7 +180,7 @@ fn answers_a_card_as_approve_once_or_deny_through_the_engine() {
 }
 
 #[test]
-fn shows_a_waiting_card_by_who_and_what_with_the_exact_line_it_allows_and_the_command_said_plainly() {
+fn shows_a_waiting_card_by_who_and_what_with_the_whole_of_what_it_allows_and_the_command_said_plainly() {
     let fake = ready();
     *fake.waiting.lock().unwrap() = vec![request(Kind::Command, "Run a command", "\n  ls -la src  \npwd")];
     let calls = calls_with(fake.clone(), Arc::default());
@@ -189,17 +189,17 @@ fn shows_a_waiting_card_by_who_and_what_with_the_exact_line_it_allows_and_the_co
     let card = &state.waiting[0];
     assert_eq!(
         (card.approval_id.as_str(), card.mission_id.as_str(), card.name.as_deref(), card.exact.as_deref()),
-        ("ap_1", "m2", Some("Mira"), Some("ls -la src"))
+        ("ap_1", "m2", Some("Mira"), Some("  ls -la src  \npwd"))
     );
     assert!(card.plain.is_some(), "a command is said plainly");
 
-    // The summary already says it: no exact line. A question has none, and no command words.
-    assert_eq!(exact_line("Run ls -la src", "ls -la src"), None);
+    // The summary already says it: nothing more. A question has none, and no command words.
+    assert_eq!(phone_waiting(&request(Kind::Command, "Run ls -la src", "ls -la src"), None).exact, None);
     let question = phone_waiting(&request(Kind::Question, "Which one?", "pick a or b"), None);
     assert_eq!((question.exact, question.plain), (None, None));
-    // At most 200 characters (UTF-16 units, as JavaScript counts), then an ellipsis.
+    // The whole of it, however long (13 Dec 2026): the page folds it behind Show all.
     let long = "x".repeat(250);
-    assert_eq!(exact_line("Edit", &long), Some(format!("{}…", "x".repeat(200))));
+    assert_eq!(phone_waiting(&request(Kind::FileChange, "Edit", &long), None).exact, Some(long));
 }
 
 #[test]

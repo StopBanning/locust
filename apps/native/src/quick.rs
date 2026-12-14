@@ -2205,7 +2205,7 @@ mod tests {
         rt.poll = Some(poll);
         rt.frame(0.0);
         let mut clock = 0.0;
-        let mut frame_at = |rt: &mut rune::Runtime<State>, clock: &mut f64, at: f64| {
+        let frame_at = |rt: &mut rune::Runtime<State>, clock: &mut f64, at: f64| {
             rt.frame(at - *clock);
             *clock = at;
         };

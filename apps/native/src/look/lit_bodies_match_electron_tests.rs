@@ -17,11 +17,9 @@ fn snap(plush: bool) -> BotSnapshot {
         lag_x: 0.0,
         lag_y: 0.0,
         hop: false,
-        blinking: false,
         screen: false,
         plush,
         s_seconds: 0.0,
-        hovered: false,
     }
 }
 

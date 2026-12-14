@@ -1,6 +1,6 @@
 type ApprovalLifecycle = Arc<Mutex<Option<(Arc<Channel>, String, Option<String>)>>>;
 use super::process::Control;
-use super::{Event, Runtime, Turn, events::Normalizer};
+use super::{Event, Runtime, Steer, Turn, events::Normalizer};
 use crate::approval::{Channel, Mode};
 use serde_json::{Value, json};
 use std::{
@@ -79,7 +79,8 @@ pub struct Codex {
     owed_reasons: Vec<String>,
     /// Our `turn/steer` requests still unanswered: a refusal of one is said, so the reason does not vanish.
     steer_ids: HashSet<u64>,
-    /// Requests sent without waiting (`turn/interrupt`): their answers are expected, not unknown.
+    /// Requests whose answers are no longer waited for (`turn/interrupt`, sent without waiting; a steer not answered in
+    /// time): their answers are expected, not unknown.
     fired: HashSet<u64>,
     /// How long a request may go unanswered before the run gives up on it.
     answer_within: Duration,
@@ -556,6 +557,11 @@ impl Codex {
     /// The server's answer to a request: its result, or its refusal (`error`, code and words) as it sent it.
     fn answer_within_or_refusal(&mut self, method: &str, params: Value, within: Duration) -> io::Result<Result<Value, Value>> {
         let id = self.begin_request(method, params)?;
+        self.answer_to(id, method, within)
+    }
+    /// The answer to request `id`, read off the stream until it comes or `within` has passed; what else arrives
+    /// meanwhile is handled as usual.
+    fn answer_to(&mut self, id: u64, method: &str, within: Duration) -> io::Result<Result<Value, Value>> {
         let deadline = Instant::now() + within;
         loop {
             if Instant::now() >= deadline {
@@ -891,24 +897,36 @@ impl Runtime for Codex {
     fn steers_mid_turn(&self) -> bool {
         true
     }
-    /// Taken only when the server says so; before a turn has started, once it is over, or while stopping, no is said
-    /// without asking.
     fn goal(&mut self, ask: super::goal::GoalAsk) -> super::goal::GoalAnswer {
         self.ask_goal(ask)
     }
     fn steer(&mut self, text: &str) -> bool {
+        self.steer_outcome(text) == Steer::Taken
+    }
+    /// Taken only when the server says so; before a turn has started, once it is over, or while stopping, no is said
+    /// without asking, as when the request could not be written. One asked and not answered within its wait may still
+    /// be taken at the turn's next step, so it is said as unanswered, never as no (a no queues the message as well, and
+    /// one taken late would then be sent twice); its late answer is expected, not unknown (review 13 Dec, E1).
+    fn steer_outcome(&mut self, text: &str) -> Steer {
         let (Some(thread), Some(turn)) = (self.normal.thread.clone(), self.normal.turn.clone()) else {
-            return false;
+            return Steer::Refused;
         };
         if self.normal.ended || self.stopping.is_some() || text.trim().is_empty() {
-            return false;
+            return Steer::Refused;
         }
-        self.request_within(
-            "turn/steer",
-            json!({"threadId":thread,"expectedTurnId":turn,"input":[{"type":"text","text":text}]}),
-            STEER_ANSWER_WITHIN,
-        )
-        .is_ok()
+        let params = json!({"threadId":thread,"expectedTurnId":turn,"input":[{"type":"text","text":text}]});
+        let Ok(id) = self.begin_request("turn/steer", params) else {
+            return Steer::Refused;
+        };
+        let within = self.answer_within.min(STEER_ANSWER_WITHIN);
+        match self.answer_to(id, "turn/steer", within) {
+            Ok(Ok(_)) => Steer::Taken,
+            Ok(Err(_)) => Steer::Refused,
+            Err(_) => {
+                self.fired.insert(id);
+                Steer::Unanswered
+            }
+        }
     }
 }
 impl Codex {
@@ -1236,6 +1254,9 @@ mod codex_app_server_run_case_tests;
 #[cfg(all(test, unix))]
 #[path = "codex_steer_case_tests.rs"]
 mod codex_steer_case_tests;
+#[cfg(all(test, unix))]
+#[path = "codex_steer_unanswered_tests.rs"]
+mod codex_steer_unanswered_tests;
 
 #[cfg(all(test, unix))]
 #[path = "codex_app_server_case_tests.rs"]

@@ -374,7 +374,6 @@ pub(super) fn composer_mention_scene(s: &mut State) {
     composer_base_scene(s, false);
     s.draft.replace_text("Please read @re");
     s.at_at = 0;
-    s.scene_popup = ComposerScenePopup::Mention;
 }
 
 #[cfg(any(test, feature = "tooling"))]
@@ -382,13 +381,11 @@ pub(super) fn composer_mention_light_scene(s: &mut State) {
     composer_base_scene(s, true);
     s.draft.replace_text("Please read @re");
     s.at_at = 0;
-    s.scene_popup = ComposerScenePopup::Mention;
 }
 
 #[cfg(any(test, feature = "tooling"))]
 pub(super) fn composer_queue_scene(s: &mut State) {
     composer_base_scene(s, false);
-    s.scene_popup = ComposerScenePopup::Queue;
     if let Some(conversation) = s.conversations.get_mut("codec") {
         conversation.conversation_id = Some("composer-queue".into());
     }

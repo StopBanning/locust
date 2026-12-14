@@ -64,13 +64,19 @@ impl OneAtATime {
 /// The one gate every writer below passes that reads a ledger's tail and appends after it.
 static LEDGER_TAIL: OneAtATime = OneAtATime::new();
 
+/// The same gate, for a writer outside this file that reads a ledger's tail and appends after it
+/// (`approval_record_note::append_approval_record`; the 13 Dec review's D5 found it was the one that did not).
+pub(crate) fn tail_writer_turn<T>(work: impl FnOnce() -> T) -> T {
+    LEDGER_TAIL.run(work)
+}
+
 #[cfg(test)]
 thread_local! {
     /// A test's pause between reading the tail and appending, so two writers that were not one at a time would collide.
     static PAUSE_AFTER_TAIL: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-fn after_tail() {
+pub(crate) fn after_tail() {
     #[cfg(test)]
     std::thread::sleep(std::time::Duration::from_millis(PAUSE_AFTER_TAIL.with(std::cell::Cell::get)));
 }

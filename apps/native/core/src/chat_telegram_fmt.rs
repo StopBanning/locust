@@ -1,5 +1,6 @@
 //! Telegram Markdown-to-HTML formatter and command parser (Electron `shared/telegram.ts`, 0.831).
 
+use crate::chat_apps::{chat_more_in_locust, whole_within};
 use crate::chat_link::ParsedCommand;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -185,6 +186,26 @@ pub fn plain_of(html: &str) -> String {
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&amp;", "&")
+}
+
+/// A card's action in Telegram (Electron `telegramWhole`, 13 Dec 2026). A short one as a block of code, whole; a longer
+/// one in a quote Telegram folds behind its own expand, so the card stays short and the whole of it is one press away.
+/// Telegram lets nothing sit inside a quote, so the quote is plain text. Within `room`, or cut between lines saying how
+/// much more there is.
+pub fn telegram_whole(text: &str, room: usize) -> String {
+    let short = text.split('\n').count() <= 6 && text.encode_utf16().count() <= 500;
+    whole_within(
+        text,
+        room,
+        |part| {
+            if short {
+                format!("<pre>{}</pre>", telegram_escape(part))
+            } else {
+                format!("<blockquote expandable>{}</blockquote>", telegram_escape(part))
+            }
+        },
+        |more| format!("<i>{}</i>", telegram_escape(&chat_more_in_locust(more))),
+    )
 }
 
 pub fn telegram_blocks(markdown: &str, max: usize) -> Vec<String> {
@@ -514,5 +535,35 @@ mod tests {
         assert!(!is_telegram_token("123456789:short"));
         assert!(!is_telegram_token(" 123456789:AAHfakefakefakefakefakefakefakefake1"));
         assert!(!is_telegram_token("sk-ant-123456789012345678901234567890")); // public-guard: allow (a made-up key in a test)
+    }
+
+    fn script(lines: usize) -> String {
+        (0..lines).map(|index| format!("echo step {index}")).collect::<Vec<_>>().join("\n")
+    }
+
+    // case: Telegram: a short one as a block of code, a long one in a quote it folds, both HTML Telegram takes
+    #[test]
+    fn telegram_shows_a_short_action_as_code_and_folds_a_long_one_in_a_quote() {
+        let short = telegram_whole("cd ~/work &&\n  rm -rf <notes>", 3_000);
+        assert_eq!(short, "<pre>cd ~/work &amp;&amp;\n  rm -rf &lt;notes&gt;</pre>");
+        assert_eq!(html_problem(&short), None);
+        let long = telegram_whole(&script(20), 3_000);
+        assert_eq!(long, format!("<blockquote expandable>{}</blockquote>", script(20)));
+        assert_eq!(html_problem(&long), None);
+    }
+
+    // case: Telegram: one longer than a message is cut, said, and still HTML Telegram takes
+    #[test]
+    fn telegram_cuts_an_action_longer_than_a_message_says_so_and_stays_html_it_takes() {
+        let said = regex::Regex::new(
+            r"^<blockquote expandable>echo step 0\necho step 1\n[\s\S]*</blockquote>\n<i>\x{2026}\d+ more characters are in Locust on your computer\.</i>$",
+        )
+        .unwrap();
+        for room in [200, 1_000, TELEGRAM_MESSAGE_MAX - 300] {
+            let cut = telegram_whole(&script(900), room);
+            assert!(cut.encode_utf16().count() <= room, "{room}: {cut}");
+            assert!(said.is_match(&cut), "{cut}");
+            assert_eq!(html_problem(&cut), None);
+        }
     }
 }

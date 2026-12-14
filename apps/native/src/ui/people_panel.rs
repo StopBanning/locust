@@ -1992,7 +1992,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
         "blocked" => (Some(crate::look::bot_stage::PresenceDot::Blocked), FaceActivity::Blocked),
         _ => (None, FaceActivity::Idle),
     };
-    let face = crate::look::faces::bot_face(s, &format!("team-face-{id}"), id, name, 44.0,
+    let face = crate::look::faces::bot_face(s, &format!("team-face-{id}"), id, 44.0,
         crate::look::faces::BotFaceOpts { presence, activity, ..Default::default() }, l);
     let (message, edit_id, remove_id) = (id.to_owned(), id.to_owned(), id.to_owned());
     let mut actions = row().key(format!("team-actions-{id}")).gap(l.t.px("space-1")).center_y()

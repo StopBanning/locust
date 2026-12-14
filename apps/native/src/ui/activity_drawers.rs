@@ -967,6 +967,7 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
     opens_inside(&key, card)
 }
 
+#[cfg(test)]
 pub(super) fn is_activity(item: &ledger::Item) -> bool {
     matches!(
         item,

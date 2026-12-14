@@ -24,6 +24,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const MAX_ANSWER: usize = 15_000;
 pub const MAX_ANSWERS_KEPT: usize = 200;
 pub const MAX_CARDS_KEPT: usize = 50;
+/// Room kept on a card for the line its answer adds later (`settle`): 'Answered: ' and an option of up to 60.
+const SETTLED_ROOM: usize = 120;
 pub const MAX_TURNS_KEPT: usize = 20;
 /// A turn answered here, whose carry-on or check-fix still counts as from here, for this long.
 pub const SUCCESSOR_MS: u64 = 30 * 60_000;
@@ -196,6 +198,10 @@ pub trait ChatApp: Send + Sync {
     fn bold(&self, text: &str) -> String;
     fn italic(&self, text: &str) -> String;
     fn answer_parts(&self, name: &str, markdown: &str) -> Vec<String>;
+    /// What Allow once allows, whole, in the app's own block, within `room` characters (`chat_apps::whole_within`).
+    fn whole(&self, text: &str, room: usize) -> String;
+    /// The most one card's message holds in this app.
+    fn card_max(&self) -> usize;
     fn parse(&self, text: &str, bot: &ChatBot) -> Option<ParsedCommand>;
     fn code_in(&self, text: &str, bot: &ChatBot) -> Option<String>;
     fn fresh_code(&self) -> String;
@@ -454,19 +460,24 @@ pub fn create_chat_link(app: Arc<dyn ChatApp>, options: ChatLinkOptions) -> Arc<
     })
 }
 
-/// The first non-empty line of `detail` (capped at 200 chars, secrets scrubbed), or None when `summary` already has it.
-pub fn exact_line(summary: &str, detail: &str) -> Option<String> {
-    let exact = detail.lines().find(|line| !line.trim().is_empty())?.trim();
-    if summary.contains(exact) {
+/// The exact action, on a small screen (Electron `shared/approval-data.ts` `exactWhole`; 0.837 in the chat apps, 0.840
+/// on the phone). A card's summary is the kind of action -- "Change 1 file", "Run a command" -- and its exact file or
+/// command is the detail, which goes with it, anything shaped like a key taken out; None when the summary already says
+/// it. The whole of it since 13 Dec 2026 (Colin: show it all): Allow once allows the whole detail, and a command's
+/// second line can be the one that matters. Blank lines before it and space after it go; indents stay.
+pub fn exact_whole(summary: &str, detail: &str) -> Option<String> {
+    let normal = detail.replace("\r\n", "\n").replace('\r', "\n");
+    let mut rest = normal.as_str();
+    while let Some(end) = rest.find('\n')
+        && rest[..end].chars().all(|c| c == ' ' || c == '\t')
+    {
+        rest = &rest[end + 1..];
+    }
+    let whole = rest.trim_end();
+    if whole.trim().is_empty() || summary.contains(whole.trim()) {
         return None;
     }
-    let cut = if exact.chars().count() > 200 {
-        let prefix: String = exact.chars().take(200).collect();
-        format!("{prefix}…")
-    } else {
-        exact.to_owned()
-    };
-    Some(scrub_secrets(&cut).0)
+    Some(scrub_secrets(whole).0)
 }
 
 /// The answer a turn gave, as the chat is told it: its last whole message, the reason it failed, or that it stopped.
@@ -1662,20 +1673,27 @@ impl ChatLink {
                 question = Some(SavedQuestion { id: only.id.clone(), options: labels, words: free });
             }
         } else {
-            let shown = exact_line(&request.summary, &request.detail);
+            // WHAT IS ALLOWED IS SAID (Electron chat-link.ts, 0.837): the detail goes with the card, the whole of it
+            // since 13 Dec 2026, folded where the app folds and cut only where a message cannot hold it, saying how
+            // much more Locust has. A command Locust can read says what it is for, too (0.840, command_plain.rs).
+            let whole = exact_whole(&request.summary, &request.detail);
             let plain = if request.kind == Kind::Command {
                 plain_command(&request.detail)
             } else {
                 None
             };
-            text = format!(
-                "{}\n{}{}{}\n\n{}",
+            let head = format!(
+                "{}\n{}",
                 self.app.bold(&format!("{who} needs your approval")),
-                self.app.escape(&scrub_secrets(&request.summary).0),
-                shown.map(|s| format!("\n{}", self.app.escape(&s))).unwrap_or_default(),
-                plain.map(|p| format!("\n{}", self.app.escape(&scrub_secrets(&p.said).0))).unwrap_or_default(),
-                self.app.italic("The whole of it is in Locust on your computer.")
+                self.app.escape(&scrub_secrets(&request.summary).0)
             );
+            let tail = plain.map(|p| format!("\n{}", self.app.escape(&scrub_secrets(&p.said).0))).unwrap_or_default();
+            let room = self
+                .app
+                .card_max()
+                .saturating_sub(SETTLED_ROOM + head.encode_utf16().count() + tail.encode_utf16().count() + 1);
+            let shown = whole.map(|w| format!("\n{}", self.app.whole(&w, room))).unwrap_or_default();
+            text = format!("{head}{shown}{tail}");
             buttons = vec![vec![
                 ChatButton { label: "Allow once".into(), data: format!("y:{key}"), style: Some(ButtonStyle::Allow) },
                 ChatButton { label: "Deny".into(), data: format!("n:{key}"), style: Some(ButtonStyle::Deny) },

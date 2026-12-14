@@ -50,9 +50,11 @@ pub(crate) fn view(asking: bool, dark: bool) -> Option<rune::El> {
 mod view_tests;
 
 /// Default time to wait for the note to be drawn before touching the keychain.
+#[cfg_attr(not(test), expect(dead_code, reason = "on the shelf: no read of a kept key asks macOS yet (review S4)"))]
 pub const DEFAULT_DRAW_MS: u64 = 400;
 
 /// Default time to wait for the window to start listening before opening the keychain anyway.
+#[cfg_attr(not(test), expect(dead_code, reason = "on the shelf: no read of a kept key asks macOS yet (review S4)"))]
 pub const DEFAULT_LISTEN_MS: u64 = 20_000;
 
 /// Whether the amber note should be shown. Never touches the OS keychain.
@@ -70,6 +72,7 @@ pub fn may_ask_on_this_os() -> bool {
 }
 
 /// Low-level keychain backend (port of Electron's `KeychainBackend` / `safeStorage`).
+#[cfg_attr(not(test), expect(dead_code, reason = "on the shelf: no read of a kept key asks macOS yet (review S4)"))]
 pub trait KeychainBackend: Send + Sync {
     fn is_encryption_available(&self) -> Result<bool, String>;
     fn seal(&self, text: &str) -> Result<String, String>;
@@ -77,11 +80,13 @@ pub trait KeychainBackend: Send + Sync {
 }
 
 /// One-shot signal resolved once the window is showing and can draw the note.
+#[cfg_attr(not(test), expect(dead_code, reason = "on the shelf: no read of a kept key asks macOS yet (review S4)"))]
 #[derive(Clone)]
 pub struct WindowSignal {
     inner: Arc<(Mutex<bool>, Condvar)>,
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "on the shelf: no read of a kept key asks macOS yet (review S4)"))]
 impl WindowSignal {
     pub fn new() -> Self {
         Self { inner: Arc::new((Mutex::new(false), Condvar::new())) }
@@ -113,6 +118,7 @@ impl Default for WindowSignal {
 }
 
 /// Options for [`Keychain::new`] (port of Electron `createKeychain`).
+#[cfg_attr(not(test), expect(dead_code, reason = "on the shelf: no read of a kept key asks macOS yet (review S4)"))]
 pub struct KeychainOptions {
     pub backend: Arc<dyn KeychainBackend>,
     /// A Mac reading its own keychain. Elsewhere, or with a mock keychain, nothing asks or is said.
@@ -133,12 +139,14 @@ pub struct KeychainOptions {
     pub wait: Option<Arc<dyn Fn(u64) + Send + Sync>>,
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "on the shelf: no read of a kept key asks macOS yet (review S4)"))]
 struct StepState {
     started: bool,
     settled: bool,
 }
 
 /// Launch-time keychain coordinator: opens the keychain at most once, with the window note up first.
+#[cfg_attr(not(test), expect(dead_code, reason = "on the shelf: no read of a kept key asks macOS yet (review S4)"))]
 pub struct Keychain {
     opts: KeychainOptions,
     opened: Arc<AtomicBool>,
@@ -146,6 +154,7 @@ pub struct Keychain {
     step: Arc<(Mutex<StepState>, Condvar)>,
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "on the shelf: no read of a kept key asks macOS yet (review S4)"))]
 struct TrackedSecrets {
     backend: Arc<dyn KeychainBackend>,
     opened: Arc<AtomicBool>,
@@ -168,6 +177,7 @@ impl SecretBox for TrackedSecrets {
     }
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "on the shelf: no read of a kept key asks macOS yet (review S4)"))]
 impl Keychain {
     pub fn new(opts: KeychainOptions) -> Arc<Self> {
         Arc::new(Self {

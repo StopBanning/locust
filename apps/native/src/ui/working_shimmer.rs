@@ -173,22 +173,6 @@ pub(crate) const SWEEP_IMAGE: f64 = 4.0;
 /// One pass (`animation: lc-sweep 2s linear infinite`).
 pub(crate) const SWEEP_SECONDS: f64 = crate::look::motion::LIVE_WORD_SWEEP_SECONDS;
 
-/// The overlay's gradient at `u` across its image (`transparent 0%, transparent 40%, name 50%, transparent 60%,
-/// transparent 100%`): 0 is none of the highlight, 1 all of it.
-#[cfg(test)]
-fn sweep_gradient(u: f64) -> f32 {
-    let off = (u - 0.5).abs();
-    if off >= 0.1 { 0.0 } else { (1.0 - off / 0.1) as f32 }
-}
-
-/// How much highlight is over the word at `x` (0 its left edge, 1 its right) `seconds` in. The position runs from 100%
-/// to 0% (`@keyframes lc-sweep`), so the band enters on the left and leaves on the right.
-#[cfg(test)]
-pub(crate) fn sweep_at(x: f64, seconds: f64) -> f32 {
-    let position = 1.0 - (seconds / SWEEP_SECONDS).rem_euclid(1.0);
-    sweep_gradient((x + (SWEEP_IMAGE - 1.0) * position) / SWEEP_IMAGE)
-}
-
 /// The live word as a label rather than a machine string (`.lc-livestep__register`): 14px in the UI face at 500.
 pub(crate) const LIVE_WORD: rune::TextStyle = rune::TextStyle::new(crate::look::type_::WORKING_SHIMMER_PX, 500.0);
 

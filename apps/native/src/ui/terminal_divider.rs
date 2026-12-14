@@ -33,11 +33,6 @@ pub(super) fn brought_in_from_background(s: &State, mission_id: &str) -> bool {
     s.background_runs.runs.iter().any(|run| run.brought_in.as_deref() == Some(mission_id))
 }
 
-#[cfg(test)]
-pub(super) fn view(seam: &TerminalSeam, p: &Palette) -> El {
-    view_with(seam, false, p)
-}
-
 /// TerminalDivider.tsx in `.lc-handoff` (shell.css:15389-15470 at 3f8b2e0b2): a rule each side of a centred body no
 /// wider than 46ch, 12 from each rule (`--lc-space-5`, tokens.css:577), 6 above and below (`--lc-space-3`, :575). The
 /// title is muted at the body's own 13.5, with the runtime's name in primary between "In " and "'s terminal", after

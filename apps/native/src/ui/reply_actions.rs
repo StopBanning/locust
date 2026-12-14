@@ -490,6 +490,7 @@ fn format_workbook(book: &crate::office::Workbook) -> String {
 }
 
 /// Lost bytes belong to the runtime's voice. Code samples and inline mentions stay prose/code.
+#[cfg(test)]
 pub(super) fn reply(s: &State, body: &str, live: bool, p: &Palette) -> El {
     reply_with_copy(s, body, live, true, p)
 }

@@ -273,7 +273,7 @@ fn escape_unmounts_local_account_chat_and_acp_forms_without_waiting_for_a_reopen
     // App.tsx:9761 mounts SettingsScreen only while Settings is the chosen screen. Native keeps Escape (main.rs:2043).
     // The ACP field is filled through its real input; the other fixtures contain no actual credential or account.
     let mut rt = window(SettingsPageId::Runtimes, true, FontSmoothing::Off);
-    rt.update(|s, tx| tx.scroll_into_view("acp-agent-name"));
+    rt.update(|_, tx| tx.scroll_into_view("acp-agent-name"));
     for _ in 0..30 { rt.frame(0.016); }
     press(&mut rt, "acp-agent-name");
     rt.paste("Draft ACP");

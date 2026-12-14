@@ -44,12 +44,9 @@ pub const FACT_LABEL: TextStyle = TextStyle::new(12.0, 600.0);
 /// The optional omitted-output line, shell.css .lc-command__note, inherits the UI face.
 pub const COMMAND_NOTE: TextStyle = TextStyle::new(11.5, 400.0).lh(11.5 * LEADING);
 
-/// Headings inside a reply, and inside a Word or PowerPoint file read as one (DocumentView.tsx: "the reply's own heading
-/// sizes"): shell.css .lc-heading--1/2/3 are 1.15em, 1.05em and 1em of the running text at weight 600, line height 1.3.
-/// A slide's title (.lc-docview__slide) is 1.05em, as HEADING_2.
+/// A first-level heading at 13 px running text: shell.css .lc-heading--1 is 1.15em at weight 600, line height 1.3. A
+/// reply's and a document's headings scale with the person's reply size instead (reply_actions.rs `document_reading_view`).
 pub const HEADING_1: TextStyle = TextStyle::new(13.0 * 1.15, 600.0).lh(13.0 * 1.15 * 1.3);
-pub const HEADING_2: TextStyle = TextStyle::new(13.0 * 1.05, 600.0).lh(13.0 * 1.05 * 1.3);
-pub const HEADING_3: TextStyle = TextStyle::new(13.0, 600.0).lh(13.0 * 1.3);
 
 /// Chromium’s default h1 at twice the 13.5px body size, in the idle greeting.
 pub const IDLE_GREETING: TextStyle = TextStyle::new(27.0, 700.0).lh(27.0 * LEADING);
@@ -101,7 +98,8 @@ pub fn prose_px(reply_size: &str) -> f32 {
     }
 }
 
-/// A reply's paragraph at the standard size: 15 px at weight 400 on a 25.5 line.
+/// A reply's paragraph at the standard size: 15 px at weight 400 on a 25.5 line. The window draws `prose(reply_size)`.
+#[cfg(test)]
 pub const PROSE: TextStyle = TextStyle::new(15.0, 400.0).lh(15.0 * PROSE_LEADING);
 
 /// A reply's paragraph at the person's reply size.
@@ -286,16 +284,12 @@ pub const COMPARE_CHART_TICK_PX: f32 = 11.0;
 pub const COMPARE_COLUMN_NAME_PX: f32 = 13.5;
 /// Compare judge badge.
 pub const COMPARE_JUDGE_BADGE_PX: f32 = 11.0;
-/// Connector account label.
-pub const CONNECTOR_ACCOUNT_LABEL_PX: f32 = 13.5;
 /// Control tag. See Electron shell.css:16142–16150 (c39072cb9).
 pub const CONTROL_TAG_PX: f32 = 11.0;
 /// Dialog frame title. See Electron shell.css:10738–10744 (c39072cb9).
 pub const DIALOG_FRAME_TITLE_PX: f32 = 15.0;
 /// Github pairing code.
 pub const GITHUB_PAIRING_CODE_PX: f32 = 16.0;
-/// Header button label.
-pub const HEADER_BUTTON_LABEL_PX: f32 = 13.0;
 /// Home section title.
 pub const HOME_SECTION_TITLE_PX: f32 = 14.0;
 /// Home shortcut chip label.

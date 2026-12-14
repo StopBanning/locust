@@ -193,11 +193,9 @@ fn is_drawn_in_the_transform_the_body_uses() {
         lag_x: 0.0,
         lag_y: 0.0,
         hop: false,
-        blinking: false,
         screen: true,
         plush: false,
         s_seconds: 0.0,
-        hovered: false,
     };
     let drawn = format!(
         "{:?}",
@@ -245,11 +243,9 @@ fn wears_no_mouth_on_a_screen_and_does_on_a_face_of_plastic() {
         lag_x: 0.0,
         lag_y: 0.0,
         hop: false,
-        blinking: false,
         screen: true,
         plush: false,
         s_seconds: 0.0,
-        hovered: false,
     };
     let draw = |snap: &BotSnapshot, face| {
         format!(

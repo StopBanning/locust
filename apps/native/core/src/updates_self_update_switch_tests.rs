@@ -42,6 +42,7 @@ fn fake_mac(fetches: Arc<AtomicUsize>) -> MacUpdater {
         start_swap: None,
         test_image: None,
         relaunch: Vec::new(),
+        update_key: None,
     })
 }
 

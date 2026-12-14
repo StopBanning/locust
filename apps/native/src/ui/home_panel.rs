@@ -709,7 +709,7 @@ fn team_templates(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El
                     ..Default::default()
                 };
                 let face_key = format!("home-template-{id}-{}", mate.name);
-                bot_face_with_look(s, &face_key, &face_key, mate.name, Some(&look), 30.0,
+                bot_face_with_look(s, &face_key, &face_key, Some(&look), 30.0,
                     BotFaceOpts { activity, motion: BotMotionLevel::Subtle, ..Default::default() }, l)
             }));
         let title = text(if working { "Adding the team…" } else { template.title })
@@ -779,7 +779,6 @@ fn cover_status(s: &State) -> Option<String> {
     locust_core::home_cover::glass_status(&working, &waiting)
 }
 
-/// Seconds on the cover's own clock: from the first time Home asked, so every reading shares one origin.
 #[cfg(test)]
 thread_local! {
     /// A test's frozen cover clock: the age a test sets is the age the next frame draws, however long the machine
@@ -801,6 +800,7 @@ thread_local! {
     pub(super) static COVER_FRAME_WAKES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// Seconds on the cover's own clock: from the first time Home asked, so every reading shares one origin.
 fn cover_now() -> f64 {
     #[cfg(test)]
     if let Some(frozen) = COVER_CLOCK.with(std::cell::Cell::get) {
@@ -1280,11 +1280,9 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
                 lag_x: 0.0,
                 lag_y: 0.0,
                 hop: false,
-                blinking: false,
                 screen,
                 plush: s.settings_panel.settings.plush,
                 s_seconds: 0.0,
-                hovered: false,
             };
             let mut next = crate::look::cover_bots::CoverBotMotion::new(seed, outline.turn, pose_state, snap, elapsed, still, size);
             if let Some(old) = held.take() {
@@ -2603,9 +2601,6 @@ pub(super) fn board_view(s: &State, p: &Palette) -> El {
         .child(body.scroll(ScrollSpec { stick_bottom: false }).grow(1.0))
 }
 
-/// One conversation on the Board: Electron's two-line card (`conversation_board::conv_card`), its teammate's face at 20
-/// beside the title and the one line `Who · under … · state`; a request the conversation is making keeps its words and
-/// its buttons under the card, as `lc-boardwait` draws them (`answer_board` is the approval path).
 #[cfg(test)]
 thread_local! {
     static DRAWN_BOARD_COMMAND: std::cell::Cell<Option<rune::TextStyle>> = const { std::cell::Cell::new(None) };
@@ -2615,6 +2610,9 @@ fn board_command_style() -> rune::TextStyle {
     type_::LABEL.mono()
 }
 
+/// One conversation on the Board: Electron's two-line card (`conversation_board::conv_card`), its teammate's face at 20
+/// beside the title and the one line `Who · under … · state`; a request the conversation is making keeps its words and
+/// its buttons under the card, as `lc-boardwait` draws them (`answer_board` is the approval path).
 fn board_card(
     s: &State,
     p: &Palette,

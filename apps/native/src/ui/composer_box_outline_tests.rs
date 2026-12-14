@@ -30,7 +30,7 @@ fn outlines(rt: &rune::Runtime<State>) -> Vec<(f32, [f32; 4])> {
 #[test]
 fn hovering_outlines_the_box_without_taking_up_space() {
     let mut rt = window(state(""));
-    let rect = element(&rt,"composer-box").rect;
+    let before = element(&rt,"composer-box").rect;
     assert!(outlines(&rt).is_empty());
     let (x,y) = rt.find("composer").unwrap();
     rt.pointer_move(x,y);
@@ -41,7 +41,7 @@ fn hovering_outlines_the_box_without_taking_up_space() {
     assert_eq!(outlines(&rt), expected, "box {:?}; nearby art: {:?}", rect,
         rt.instances.iter().filter(|i| (i.rect[0] - rect[0]).abs() < 5.0 && (i.rect[1] - rect[1]).abs() < 5.0)
             .map(|i| (i.rect, i.fill, i.border, i.params)).collect::<Vec<_>>());
-    assert_eq!(element(&rt,"composer-box").rect, rect);
+    assert_eq!(rect, before, "the hover outline moved or resized the box");
 }
 
 #[test]

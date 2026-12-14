@@ -4629,6 +4629,33 @@ fn write_approvals(writer: &mut LedgerWriter, mission_id: &str, recorded: Vec<cr
     }
 }
 
+/// mid_turn.rs: each message offered to the running turn is handed over, and recorded where it was given once taken.
+/// Returns the callers to answer, yes or no, once the records are written. A message the runtime asked about and heard
+/// nothing back on in time may still be taken, so its caller is never told no (which would queue it as well): its
+/// receipt says so, and it is let go unanswered (`None`) once that is written, so the caller hears unknown and finds the
+/// receipt (`mid_turn::steer_message`, the door's send_message; review 13 Dec, E1).
+fn give_offered(
+    runtime: &mut dyn Runtime,
+    offered: Vec<crate::mid_turn::Offered>,
+    records: &mut Vec<crate::runtime::Event>,
+) -> Vec<(crate::mid_turn::Offered, Option<bool>)> {
+    use crate::mid_turn::{steered_payload, unconfirmed_payload};
+    use crate::runtime::Steer;
+    let mut answers = Vec::new();
+    for one in offered {
+        let (payload, taken) = match runtime.steer_outcome(&one.text) {
+            Steer::Taken => (Some(steered_payload(&one.text, &one.from, &one.message_id)), Some(true)),
+            Steer::Refused => (None, Some(false)),
+            Steer::Unanswered => (Some(unconfirmed_payload(&one.text, &one.from, &one.message_id)), None),
+        };
+        if let Some(payload) = payload {
+            records.push(crate::runtime::Event { kind: "adapter.diagnostic".into(), payload, thread: None });
+        }
+        answers.push((one, taken));
+    }
+    answers
+}
+
 /// index.ts `onDeniedSaying`: a denial the person explained reaches the run as its next input, in their words; a run
 /// that cannot take one just then is said so. Codex's app-server steers its own (runtime::codex).
 fn pass_on_denials(runtime: &mut dyn Runtime, channel: &Channel, mission_id: &str) {
@@ -5030,23 +5057,15 @@ fn drive_runtime(
                 .into_iter()
                 .map(|payload| crate::runtime::Event { kind: "adapter.diagnostic".into(), payload, thread: None })
                 .collect();
-            let mut answers = Vec::new();
-            for one in offered {
-                let taken = runtime.steer(&one.text);
-                if taken {
-                    records.push(crate::runtime::Event {
-                        kind: "adapter.diagnostic".into(),
-                        payload: crate::mid_turn::steered_payload(&one.text, &one.from, &one.message_id),
-                        thread: None,
-                    });
-                }
-                answers.push((one, taken));
-            }
+            let answers = give_offered(runtime, offered, &mut records);
             if !records.is_empty() {
                 let _ = text.push(records, std::time::Instant::now(), |batch| write_text(writer, batch));
             }
             for (one, taken) in answers {
-                one.answer(taken);
+                // None: asked and not answered in time; let go now its receipt is written, so its caller hears unknown.
+                if let Some(taken) = taken {
+                    one.answer(taken);
+                }
             }
         }
         let event = match ahead {

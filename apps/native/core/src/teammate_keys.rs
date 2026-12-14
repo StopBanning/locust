@@ -179,13 +179,16 @@ impl TeammateKeys {
 
     fn save(&self, saved: &Saved) -> Result<(), String> {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
         let directory = self.file.parent().ok_or("no folder")?;
         std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
         let temp = self.file.with_extension("json.tmp");
         let _ = std::fs::remove_file(&temp);
         // The sealed keys are written only into a file that is this account's alone from the start.
-        let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp).map_err(|e| e.to_string())?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut out = options.open(&temp).map_err(|e| e.to_string())?;
         out.write_all(json!({"schemaVersion": 1, "teammates": saved}).to_string().as_bytes()).map_err(|e| e.to_string())?;
         out.sync_all().map_err(|e| e.to_string())?;
         std::fs::rename(&temp, &self.file).map_err(|e| e.to_string())

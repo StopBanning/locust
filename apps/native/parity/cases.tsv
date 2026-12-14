@@ -629,10 +629,17 @@ apps/desktop/src/main/a-mac-says-when-a-new-locust-is-out.test.ts	offers the new
 apps/desktop/src/main/a-mac-says-when-a-new-locust-is-out.test.ts	offers nothing when this copy is already that version or newer	yes
 apps/desktop/src/main/a-mac-says-when-a-new-locust-is-out.test.ts	skips drafts and pre-releases, and never offers a link off Locust's own downloads	yes
 apps/desktop/src/main/a-mac-says-when-a-new-locust-is-out.test.ts	answers nothing for an answer that is not a list of releases	yes
+apps/desktop/src/main/a-mac-update-is-locusts-own.test.ts	the release step signs exactly what the app checks	yes
+apps/desktop/src/main/a-mac-update-is-locusts-own.test.ts	trusts one Ed25519 public key, built into the app	yes
+apps/desktop/src/main/a-mac-update-is-locusts-own.test.ts	a release names its image and carries its signature to the updater	yes
+apps/desktop/src/main/a-mac-update-is-locusts-own.test.ts	the release step signs each Mac image before any goes up, and only with the key the app trusts	yes
 apps/desktop/src/main/a-mac-updates-itself.test.ts	a Locust.app in a folder it can write	yes
 apps/desktop/src/main/a-mac-updates-itself.test.ts	not from the disk image, nor macOS's translocated copy of a download, nor a bare binary	yes
 apps/desktop/src/main/a-mac-updates-itself.test.ts	finds the newer release, downloads it, checks it, and stages its app beside the running one	yes
 apps/desktop/src/main/a-mac-updates-itself.test.ts	refuses a download that does not match the release, and installs nothing	yes
+apps/desktop/src/main/a-mac-updates-itself.test.ts	installs nothing not signed with Locust's own key, and downloads nothing first	yes
+apps/desktop/src/main/a-mac-updates-itself.test.ts	refuses a signature made with any other key	yes
+apps/desktop/src/main/a-mac-updates-itself.test.ts	refuses a signature carried over from another version, chip or image, or one that is not a signature	yes
 apps/desktop/src/main/a-mac-updates-itself.test.ts	on Restart and install, hands the swap to the shell and quits	yes
 apps/desktop/src/main/a-mac-updates-itself.test.ts	a person's update reopens Locust as it always has: the check's relaunch arguments are never passed	yes
 apps/desktop/src/main/a-mac-updates-itself.test.ts	the Mac CI's check reopens its copy on its own profile, so on Colin's Mac it never opens his	yes
@@ -1477,6 +1484,9 @@ apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts
 apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	still sends a message queued just as the turn ended, after the run end had looked	yes
 apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	keeps its rows on disk in the file Electron and the Rust app share, and never overwrites a damaged one	yes
 apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	sends at once when nothing is working	yes
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	says unconfirmed, and queues and starts nothing, when the turn did not answer in time	yes
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	answers a retry of a message the turn did not answer on from its record, handing it over no more	yes
+apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	answers a retry after the turn ended from its record, never starting it as a new turn	yes
 apps/desktop/src/main/an-app-names-a-folder-locust-knows.test.ts	is taken when it is the open folder, or inside it	yes
 apps/desktop/src/main/an-app-names-a-folder-locust-knows.test.ts	is taken when it is a worktree of the open folder's repository, wherever it was made	yes
 apps/desktop/src/main/an-app-names-a-folder-locust-knows.test.ts	is refused when Locust never knew it, even a repository of its own	yes
@@ -3148,6 +3158,7 @@ apps/desktop/src/main/teammates-answer-their-person-in-telegram.test.ts	takes an
 apps/desktop/src/main/teammates-answer-their-person-in-telegram.test.ts	asks who a message is for, once, when nobody is being written to	yes
 apps/desktop/src/main/teammates-answer-their-person-in-telegram.test.ts	brings a card from its own turn with Allow once and Deny, and answers it by the window’s path	yes
 apps/desktop/src/main/teammates-answer-their-person-in-telegram.test.ts	says the exact command with what it is for, so Allow once is pressed on words that say it (0.840)	yes
+apps/desktop/src/main/teammates-answer-their-person-in-telegram.test.ts	shows the whole of what Allow once allows, not its first line (13 Dec 2026, Colin: show it all)	yes
 apps/desktop/src/main/teammates-answer-their-person-in-telegram.test.ts	tells the person here what needs them from any run, once they turn it on (0.837)	yes
 apps/desktop/src/main/teammates-answer-their-person-in-telegram.test.ts	says in the chat what became of a card answered in the window, or whose turn ended	yes
 apps/desktop/src/main/teammates-answer-their-person-in-telegram.test.ts	answers a question with its options, or a reply in words, but never a secret one	yes
@@ -6863,6 +6874,19 @@ apps/desktop/src/shared/a-block-in-code-is-an-example.test.ts	keeps no memory	ye
 apps/desktop/src/shared/a-block-in-code-is-an-example.test.ts	moves no task, asks nothing, hands no file	yes
 apps/desktop/src/shared/a-block-in-code-is-an-example.test.ts	still acts, with the code it quotes left whole	yes
 apps/desktop/src/shared/a-block-in-code-is-an-example.test.ts	acts after an example in the same reply	yes
+apps/desktop/src/shared/a-card-shows-all-it-allows.test.ts	keeps every line, the second one too	yes
+apps/desktop/src/shared/a-card-shows-all-it-allows.test.ts	is nothing when the summary already says it	yes
+apps/desktop/src/shared/a-card-shows-all-it-allows.test.ts	drops blank lines before it and space after it, keeps indents, and reads Windows line ends	yes
+apps/desktop/src/shared/a-card-shows-all-it-allows.test.ts	takes out anything shaped like a key, on any line	yes
+apps/desktop/src/shared/a-card-shows-all-it-allows.test.ts	goes whole when it fits	yes
+apps/desktop/src/shared/a-card-shows-all-it-allows.test.ts	is cut between lines, never inside one that fits, and says how much more there is	yes
+apps/desktop/src/shared/a-card-shows-all-it-allows.test.ts	cuts inside a first line longer than the message, counting what is left	yes
+apps/desktop/src/shared/a-card-shows-all-it-allows.test.ts	never splits a character Telegram or Discord would show as two	yes
+apps/desktop/src/shared/a-card-shows-all-it-allows.test.ts	says it plainly	yes
+apps/desktop/src/shared/a-card-shows-all-it-allows.test.ts	Telegram: a short one as a block of code, a long one in a quote it folds, both HTML Telegram takes	yes
+apps/desktop/src/shared/a-card-shows-all-it-allows.test.ts	Telegram: one longer than a message is cut, said, and still HTML Telegram takes	yes
+apps/desktop/src/shared/a-card-shows-all-it-allows.test.ts	Discord: a block of code, which a ``` in the command cannot close early	yes
+apps/desktop/src/shared/a-card-shows-all-it-allows.test.ts	Slack: a block of code with Slack’s three marks escaped, within one section block	yes
 apps/desktop/src/shared/a-command-file-becomes-a-prompt.test.ts	reads a command file, including a nested name, and ignores a mode it does not have	yes
 apps/desktop/src/shared/a-command-file-becomes-a-prompt.test.ts	gives $1 and $2 the words, quotes grouping, and the last the rest	yes
 apps/desktop/src/shared/a-command-file-becomes-a-prompt.test.ts	finds a bang block and the arguments typed after a command name	yes

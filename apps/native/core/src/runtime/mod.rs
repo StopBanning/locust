@@ -57,6 +57,16 @@ pub struct Event {
     pub payload: Value,
     pub thread: Option<String>,
 }
+/// What became of a message handed to a running turn (`Runtime::steer_outcome`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Steer {
+    /// The running turn took it.
+    Taken,
+    /// It was not handed over, or the runtime said no.
+    Refused,
+    /// Asked, with no answer in time: it may yet be taken.
+    Unanswered,
+}
 /// How long a runtime's `next_event` waits for its agent's next line.
 const LINE_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 
@@ -113,6 +123,12 @@ pub trait Runtime {
     }
     fn steer(&mut self, _text: &str) -> bool {
         false
+    }
+    /// `steer`, with a request that went unanswered told apart from a no. Codex's `turn/steer` is a request, and one not
+    /// answered in time may still be taken at the turn's next step (mid_turn.rs then says unknown and never queues it
+    /// too). The rest answer at once, so theirs is `steer`'s yes or no.
+    fn steer_outcome(&mut self, text: &str) -> Steer {
+        if self.steer(text) { Steer::Taken } else { Steer::Refused }
     }
     /// A standing goal on the runtime's thread (Codex app-server `thread/goal/*`). A runtime without them says so; it
     /// is never a turn-ending error.

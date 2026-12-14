@@ -8,7 +8,7 @@ use crate::chat_link::{
     ChatTransport, ChatWords, ParsedCommand, TokenInput, create_chat_link, random_base64url,
 };
 use crate::chat_telegram_fmt::{
-    TELEGRAM_MESSAGE_MAX, answer_messages, is_telegram_token, parsed_command, plain_of, telegram_escape,
+    TELEGRAM_MESSAGE_MAX, answer_messages, is_telegram_token, parsed_command, plain_of, telegram_escape, telegram_whole,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -391,6 +391,12 @@ impl ChatApp for TelegramApp {
     }
     fn answer_parts(&self, name: &str, markdown: &str) -> Vec<String> {
         answer_messages(name, markdown, TELEGRAM_MESSAGE_MAX)
+    }
+    fn whole(&self, text: &str, room: usize) -> String {
+        telegram_whole(text, room)
+    }
+    fn card_max(&self) -> usize {
+        TELEGRAM_MESSAGE_MAX
     }
     fn parse(&self, text: &str, bot: &ChatBot) -> Option<ParsedCommand> {
         parsed_command(text, &bot.username)

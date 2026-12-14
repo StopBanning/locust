@@ -76,6 +76,7 @@ pub mod teammate_keys;
 pub mod text_files;
 pub mod undone_note;
 pub mod updates;
+pub mod update_signature;
 pub mod tool_fold;
 pub mod turn_foot;
 pub mod step_pictures;

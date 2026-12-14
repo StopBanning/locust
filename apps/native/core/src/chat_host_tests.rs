@@ -89,6 +89,12 @@ impl ChatApp for StandIn {
     fn answer_parts(&self, name: &str, markdown: &str) -> Vec<String> {
         vec![format!("*{name}*\n\n{markdown}")]
     }
+    fn whole(&self, text: &str, room: usize) -> String {
+        crate::chat_apps::whole_within(text, room, |part| format!("`{part}`"), |more| format!("_+{more}_"))
+    }
+    fn card_max(&self) -> usize {
+        4_000
+    }
     fn parse(&self, text: &str, _bot: &ChatBot) -> Option<ParsedCommand> {
         let rest = text.trim().strip_prefix('/')?;
         let mut parts = rest.splitn(2, char::is_whitespace);

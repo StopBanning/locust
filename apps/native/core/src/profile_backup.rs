@@ -650,9 +650,8 @@ pub fn apply_pending_restore_alone(
         .ok()?;
     let end = std::time::Instant::now() + wait;
     loop {
-        // SAFETY: flock on a descriptor this function owns; it only reads the descriptor.
-        let taken = unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX | libc::LOCK_NB) };
-        if taken == 0 {
+        // flock(LOCK_EX | LOCK_NB) on Unix, LockFileEx on Windows; let go when `lock` closes.
+        if lock.try_lock().is_ok() {
             break;
         }
         if std::time::Instant::now() >= end {

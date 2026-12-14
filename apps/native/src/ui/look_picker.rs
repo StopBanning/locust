@@ -60,12 +60,10 @@ pub(super) fn preview(s: &State, l: &crate::look::controls::Look) -> El {
     let avatar = avatar_of(&s.people_panel.entry);
     let look = face_look(&hue_of(s), &avatar);
     let id = s.people_panel.entry["teammateId"].as_str().unwrap_or("").to_owned();
-    let name = s.people_panel.fields.first().map(|f| f.text.trim().to_owned()).unwrap_or_default();
     faces::bot_face_with_look(
         s,
         "team-look-preview",
         &id,
-        &name,
         Some(&look),
         64.0,
         BotFaceOpts {
