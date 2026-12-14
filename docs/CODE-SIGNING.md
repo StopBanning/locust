@@ -29,6 +29,30 @@ Apple has not checked the app. Close that message, open **System Settings ›
 Privacy & Security** (on macOS 12, **System Preferences › Security &
 Privacy**), and press **Open Anyway** beside Locust.
 
+## Mac updates carry Locust's own signature
+
+Since 13 Dec 2026, a Mac copy of Locust installs an update only when it is
+signed with Locust's own key. That key is an Ed25519 key kept on the one Mac
+that publishes Locust. It never leaves that Mac and is not in this
+repository.
+
+When a release's Mac disk images are published, each one is signed
+(`_tools/update-signature.mjs`). The signature covers a short text that names
+the version, the image's file name and its SHA-256. It goes in the Mac release
+list beside the image's size and SHA-256. The app holds the public half
+(`apps/desktop/src/main/update-signature.ts`) and checks the signature before
+it downloads anything. It then checks the download against the SHA-256 the
+signature names. So whoever changes the download site alone cannot put
+anything on a Mac.
+
+This is not an Apple signature. The first-open warning above still applies to
+a disk image you download yourself. The Windows and Linux updaters do not
+carry this signature yet: they check the hashes their own feed files state.
+
+The public half (Ed25519, DER SubjectPublicKeyInfo, base64):
+
+    MCowBQYDK2VwAyEAHWP02p/u5jHfO5MeVc4lByOacJNcNQA4HbaYkY/jHCE=
+
 ## The certificate
 
 Locust applies to [SignPath Foundation](https://signpath.org), which signs

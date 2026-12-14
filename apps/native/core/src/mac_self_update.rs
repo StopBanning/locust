@@ -95,6 +95,9 @@ pub struct MacUpdaterOptions {
     pub start_swap: Option<StartSwapFn>,
     pub test_image: Option<TestImage>,
     pub relaunch: Vec<String>,
+    /// The public key an update's signature is checked with: Locust's own (`update_signature::UPDATE_SIGNING_KEY`)
+    /// unless a test gives its own.
+    pub update_key: Option<[u8; 32]>,
 }
 
 fn parse_strict_triple(version: &str) -> Option<[u128; 3]> {
@@ -244,6 +247,32 @@ impl MacUpdater {
         let image = if let Some(test_image) = &self.options.test_image {
             test_image.path.clone()
         } else {
+            // No digest, no update (0.543, the 0.536 review SEC-06): its absence is a release that cannot be checked.
+            let Some(expected_sha256) = &release.sha256 else {
+                return Err(
+                    "The release does not say what the download should be, so it was not installed."
+                        .into(),
+                );
+            };
+            // Not signed with Locust's own key, no update (13 Dec 2026, update_signature.rs): the digest comes from the
+            // same place as the image, so only the signature says the image is Locust's. Checked before downloading.
+            let key = self.options.update_key.or_else(|| {
+                crate::update_signature::ed25519_public_key(crate::update_signature::UPDATE_SIGNING_KEY)
+            });
+            let signed = match (&release.name, key) {
+                (Some(name), Some(key)) => crate::update_signature::update_signature_holds(
+                    &crate::update_signature::update_manifest(&release.version, name, expected_sha256),
+                    release.signature.as_deref(),
+                    &key,
+                ),
+                _ => false,
+            };
+            if !signed {
+                return Err(
+                    "The release is not signed with Locust's own key, so it was not downloaded or installed."
+                        .into(),
+                );
+            }
             std::fs::create_dir_all(&self.options.cache_folder).map_err(|e| e.to_string())?;
             let img = self.options.cache_folder.join(format!(
                 "Locust-{}-mac-{}.dmg",
@@ -266,12 +295,6 @@ impl MacUpdater {
             {
                 return Err("The download is not the size the release states.".into());
             }
-            let Some(expected_sha256) = &release.sha256 else {
-                return Err(
-                    "The release does not say what the download should be, so it was not installed."
-                        .into(),
-                );
-            };
             let bytes = std::fs::read(&img).map_err(|e| e.to_string())?;
             let digest = format!("{:x}", Sha256::digest(&bytes));
             if &digest != expected_sha256 {
@@ -409,6 +432,8 @@ impl UpdaterLike for MacUpdater {
                 url: String::new(),
                 size: None,
                 sha256: None,
+                name: None,
+                signature: None,
             })
         } else {
             let fetch = self
@@ -521,6 +546,18 @@ impl UpdaterLike for MacUpdater {
 /// says.
 #[cfg(test)]
 const TEST_DOWNLOADS: &str = "LOCUST_TEST_SELF_UPDATE_DOWNLOADS";
+#[cfg(test)]
+const TEST_UPDATE_KEY: &str = "LOCUST_TEST_SELF_UPDATE_KEY";
+
+/// The key an update's signature is checked with: Locust's own (None), except in a test build with `TEST_UPDATE_KEY`
+/// set, where the end-to-end test signs its release with a key of its own, as `TEST_DOWNLOADS` points it at its server.
+fn this_copys_update_key() -> Option<[u8; 32]> {
+    #[cfg(test)]
+    if let Ok(key) = std::env::var(TEST_UPDATE_KEY) {
+        return crate::update_signature::ed25519_public_key(&key);
+    }
+    None
+}
 
 /// The address to fetch for a release's disk image: the release's own, except in a test build with `TEST_DOWNLOADS` set.
 fn fetch_address(url: &str) -> String {
@@ -631,32 +668,51 @@ pub fn this_mac(feed: &str, current_version: &str) -> Option<MacUpdater> {
         start_swap: Some(Arc::new(|script, args| start_swap(script, args))),
         test_image: None,
         relaunch: Vec::new(),
+        update_key: this_copys_update_key(),
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update_signature::test_signing::{new_key, public, sign};
+    use ring::signature::Ed25519KeyPair;
     use serde_json::json;
+    use std::sync::OnceLock;
     use std::sync::atomic::AtomicUsize;
 
     const BASE: &str = "https://dl.locust.lol";
     const IMAGE: &[u8] = b"a disk image, for the test";
+    const NAME: &str = "Locust-0.517.0-mac-arm64.dmg";
 
     fn image_sha() -> String {
         format!("{:x}", Sha256::digest(IMAGE))
     }
 
-    fn releases(sha256: &str) -> serde_json::Value {
-        json!([{
+    /// The key these tests' releases are signed with, as the release step signs (`update_signature::test_signing`).
+    fn test_key() -> &'static Ed25519KeyPair {
+        static KEY: OnceLock<Ed25519KeyPair> = OnceLock::new();
+        KEY.get_or_init(new_key)
+    }
+
+    fn releases_signed(sha256: &str, signature: Option<String>) -> serde_json::Value {
+        let mut list = json!([{
             "tag_name": "0.517.0",
             "assets": [{
-                "name": "Locust-0.517.0-mac-arm64.dmg",
-                "browser_download_url": format!("{BASE}/Locust-0.517.0-mac-arm64.dmg"),
+                "name": NAME,
+                "browser_download_url": format!("{BASE}/{NAME}"),
                 "size": IMAGE.len(),
                 "digest": format!("sha256:{sha256}"),
             }]
-        }])
+        }]);
+        if let Some(signature) = signature {
+            list[0]["assets"][0]["locust_signature"] = json!(signature);
+        }
+        list
+    }
+
+    fn releases(sha256: &str) -> serde_json::Value {
+        releases_signed(sha256, Some(sign(test_key(), "0.517.0", NAME, sha256)))
     }
 
     struct Harness {
@@ -666,6 +722,7 @@ mod tests {
         swaps: Arc<Mutex<Vec<(PathBuf, Vec<String>)>>>,
         events: Arc<Mutex<Vec<String>>>,
         quits: Arc<AtomicUsize>,
+        downloads: Arc<AtomicUsize>,
     }
 
     impl Drop for Harness {
@@ -675,17 +732,22 @@ mod tests {
     }
 
     fn setup(digest: &str, test_image: Option<TestImage>, relaunch: Vec<String>) -> Harness {
+        setup_with(releases(digest), test_image, relaunch)
+    }
+
+    fn setup_with(list: serde_json::Value, test_image: Option<TestImage>, relaunch: Vec<String>) -> Harness {
         let root = unique_temp_path("locust-mac-update-", "");
         std::fs::create_dir_all(&root).unwrap();
         let commands: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let swaps: Arc<Mutex<Vec<(PathBuf, Vec<String>)>>> = Arc::new(Mutex::new(Vec::new()));
         let events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let quits = Arc::new(AtomicUsize::new(0));
+        let downloads = Arc::new(AtomicUsize::new(0));
 
         let commands_run = Arc::clone(&commands);
         let swaps_cb = Arc::clone(&swaps);
         let quits_cb = Arc::clone(&quits);
-        let digest_owned = digest.to_owned();
+        let downloads_cb = Arc::clone(&downloads);
 
         let mut updater = create_mac_updater(MacUpdaterOptions {
             current_version: "0.516.0".into(),
@@ -696,8 +758,9 @@ mod tests {
                 quits_cb.fetch_add(1, Ordering::SeqCst);
             }),
             pid: Some(4242),
-            fetch_releases: Some(Arc::new(move || Ok(releases(&digest_owned)))),
-            download: Some(Arc::new(|_url, to, on_percent| {
+            fetch_releases: Some(Arc::new(move || Ok(list.clone()))),
+            download: Some(Arc::new(move |_url, to, on_percent| {
+                downloads_cb.fetch_add(1, Ordering::SeqCst);
                 on_percent(100);
                 std::fs::write(to, IMAGE).map_err(|e| e.to_string())
             })),
@@ -732,6 +795,7 @@ mod tests {
             })),
             test_image,
             relaunch,
+            update_key: Some(public(test_key())),
         });
 
         for event in ["download-progress", "update-downloaded", "error"] {
@@ -753,6 +817,7 @@ mod tests {
             swaps,
             events,
             quits,
+            downloads,
         }
     }
 
@@ -841,6 +906,62 @@ mod tests {
                 .iter()
                 .any(|l| l.starts_with("ditto"))
         );
+    }
+
+    // A MAC UPDATE IS LOCUST'S OWN (13 Dec 2026, the code review's S3; Colin: "our own key"). The digest comes from the
+    // same list that gives the image's address, so only the signature says the image is Locust's.
+
+    // case: installs nothing not signed with Locust's own key, and downloads nothing first
+    #[test]
+    fn installs_nothing_not_signed_with_locusts_own_key_and_downloads_nothing_first() {
+        let mut h = setup_with(releases_signed(&image_sha(), None), None, Vec::new());
+        let result = h.updater.check_for_updates().unwrap().unwrap();
+        let err = result
+            .download_result
+            .expect("download attempted")
+            .expect_err("an unsigned release must fail");
+        assert!(err.contains("not signed with Locust's own key"), "{err}");
+        assert_eq!(h.downloads.load(Ordering::SeqCst), 0);
+        let evs = h.events.lock().unwrap().clone();
+        assert!(evs.contains(&"error".to_owned()));
+        assert!(!evs.contains(&"update-downloaded".to_owned()));
+        assert!(h.commands.lock().unwrap().is_empty());
+    }
+
+    // case: refuses a signature made with any other key
+    #[test]
+    fn refuses_a_signature_made_with_any_other_key() {
+        let sha = image_sha();
+        let other = sign(&new_key(), "0.517.0", NAME, &sha);
+        let mut h = setup_with(releases_signed(&sha, Some(other)), None, Vec::new());
+        let result = h.updater.check_for_updates().unwrap().unwrap();
+        let err = result
+            .download_result
+            .expect("download attempted")
+            .expect_err("another key's signature must fail");
+        assert!(err.contains("not signed with Locust's own key"), "{err}");
+        assert_eq!(h.downloads.load(Ordering::SeqCst), 0);
+    }
+
+    // case: refuses a signature carried over from another version, chip or image, or one that is not a signature
+    #[test]
+    fn refuses_a_signature_carried_over_from_another_version_chip_or_image_or_one_that_is_not_a_signature() {
+        let sha = image_sha();
+        for signature in [
+            sign(test_key(), "0.516.0", "Locust-0.516.0-mac-arm64.dmg", &sha),
+            sign(test_key(), "0.517.0", "Locust-0.517.0-mac-x64.dmg", &sha),
+            sign(test_key(), "0.517.0", NAME, &"1".repeat(64)),
+            "ed25519:not a signature".to_owned(),
+        ] {
+            let mut h = setup_with(releases_signed(&sha, Some(signature.clone())), None, Vec::new());
+            let result = h.updater.check_for_updates().unwrap().unwrap();
+            let err = result
+                .download_result
+                .expect("download attempted")
+                .expect_err(&signature);
+            assert!(err.contains("not signed with Locust's own key"), "{signature}: {err}");
+            assert_eq!(h.downloads.load(Ordering::SeqCst), 0, "{signature}");
+        }
     }
 
     // case: on Restart and install, hands the swap to the shell and quits
@@ -934,6 +1055,7 @@ mod tests {
             start_swap: None,
             test_image: None,
             relaunch: Vec::new(),
+            update_key: None,
         });
         let result = updater.check_for_updates().unwrap().unwrap();
         assert_eq!(result.is_update_available, Some(false));
@@ -1144,6 +1266,7 @@ mod discard_installed_images_tests {
             start_swap: None,
             test_image: None,
             relaunch: Vec::new(),
+            update_key: None,
         });
 
         let mut remaining: Vec<String> = std::fs::read_dir(&cache_folder)
@@ -1192,6 +1315,7 @@ mod discard_installed_images_tests {
                 start_swap: None,
                 test_image: None,
                 relaunch: Vec::new(),
+                update_key: None,
             });
             assert!(image.exists());
         }
@@ -1208,6 +1332,7 @@ mod discard_installed_images_tests {
             start_swap: None,
             test_image: None,
             relaunch: Vec::new(),
+            update_key: None,
         });
         let _ = create_mac_updater(MacUpdaterOptions {
             current_version: "0.843.0".into(),
@@ -1222,6 +1347,7 @@ mod discard_installed_images_tests {
             start_swap: None,
             test_image: None,
             relaunch: Vec::new(),
+            update_key: None,
         });
         let _ = std::fs::remove_dir_all(&root);
     }

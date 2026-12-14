@@ -125,14 +125,18 @@ fn the_app_downloads_a_newer_locust_from_its_feed_swaps_it_in_after_it_quits_and
     let image_bytes = std::fs::read(&image).unwrap();
     let image_name = image.file_name().unwrap().to_string_lossy().into_owned();
 
-    // The releases list, the shape `newer_mac_release` reads, with the image at Locust's downloads address.
+    // The releases list, the shape `newer_mac_release` reads, with the image at Locust's downloads address, signed as
+    // the release step signs it with a key made for this test, whose public half the app is given (`TEST_UPDATE_KEY`).
+    let key = crate::update_signature::test_signing::new_key();
+    let digest = format!("{:x}", Sha256::digest(&image_bytes));
     let releases = serde_json::json!([{
         "tag_name": NEW_VERSION,
         "assets": [{
             "name": image_name,
             "browser_download_url": format!("{}{image_name}", crate::updates::DOWNLOADS),
             "size": image_bytes.len(),
-            "digest": format!("sha256:{:x}", Sha256::digest(&image_bytes)),
+            "digest": format!("sha256:{digest}"),
+            "locust_signature": crate::update_signature::test_signing::sign(&key, NEW_VERSION, &image_name, &digest),
         }]
     }]);
     let mut files = HashMap::new();
@@ -158,6 +162,7 @@ fn the_app_downloads_a_newer_locust_from_its_feed_swaps_it_in_after_it_quits_and
         .args(["mac_self_update::live_tests::as_the_app", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
         .env(CHILD_FEED, format!("{base}/releases"))
         .env(TEST_DOWNLOADS, &base)
+        .env(TEST_UPDATE_KEY, crate::update_signature::test_signing::public_spki(&key))
         .env("LOCUST_NATIVE_DATA", &data)
         .env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()))
         .stdout(Stdio::piped())

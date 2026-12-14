@@ -697,6 +697,9 @@ pub struct MacRelease {
     pub url: String,
     pub size: Option<u64>,
     pub sha256: Option<String>,
+    /// The image's file name, and Locust's own signature over its version, name and SHA-256 (`update_signature.rs`).
+    pub name: Option<String>,
+    pub signature: Option<String>,
 }
 
 fn parse_exact_semver(text: &str) -> Option<[u64; 3]> {
@@ -760,13 +763,13 @@ pub fn newer_mac_release(
                 let name = obj.get("name")?.as_str()?;
                 let url = obj.get("browser_download_url")?.as_str()?;
                 if name.ends_with(suffix) {
-                    Some((obj, url))
+                    Some((obj, name, url))
                 } else {
                     None
                 }
             })
         });
-        let Some((image_obj, url)) = image else {
+        let Some((image_obj, image_name, url)) = image else {
             continue;
         };
         if !url.starts_with(DOWNLOADS) || !url.ends_with(".dmg") {
@@ -785,11 +788,18 @@ pub fn newer_mac_release(
                 hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
             })
             .map(str::to_owned);
+        // Locust's own signature (13 Dec 2026), which the updater checks before it downloads anything.
+        let signature = image_obj
+            .get("locust_signature")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
         return Some(MacRelease {
             version: version.to_owned(),
             url: url.to_owned(),
             size,
             sha256,
+            name: Some(image_name.to_owned()),
+            signature,
         });
     }
     None
@@ -2170,6 +2180,8 @@ mod a_mac_says_when_a_new_locust_is_out_tests {
                 url: format!("{BASE}/Locust-0.514.0-mac-arm64.dmg"),
                 size: None,
                 sha256: None,
+                name: Some("Locust-0.514.0-mac-arm64.dmg".into()),
+                signature: None,
             })
         );
         assert_eq!(
