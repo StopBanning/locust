@@ -27,6 +27,8 @@ struct Fake {
     start_busy_once: Mutex<bool>,
     /// What the run end found waiting when it looked, as the turn ended during the steer.
     looked: Mutex<Option<usize>>,
+    /// The drive loop keeps a receipt for the message: its runtime was asked and did not answer in time (E1).
+    unconfirmed_while_steering: bool,
 }
 
 fn turn(id: &str, events: Vec<Value>) -> Turn {
@@ -78,6 +80,7 @@ impl Fake {
             start_lost_once: Mutex::new(false),
             start_busy_once: Mutex::new(false),
             looked: Mutex::new(None),
+            unconfirmed_while_steering: false,
         }
     }
 }
@@ -175,6 +178,12 @@ impl Locust for Fake {
                 .lock()
                 .unwrap()
                 .insert(mission.into(), completed(mission));
+        }
+        if self.unconfirmed_while_steering
+            && let Some(t) = self.turns.lock().unwrap().get_mut(mission)
+        {
+            let receipt = crate::mid_turn::unconfirmed_payload(text, "app", message_id);
+            t.events.insert(0, json!({"type": "adapter.diagnostic", "payload": receipt}));
         }
         let mut answers = self.steer.lock().unwrap();
         if answers.is_empty() {
@@ -359,6 +368,39 @@ fn a_lost_answer_is_reconciled_from_the_record() {
     );
     assert_eq!(status(&reply)["status"], "queued");
     assert_eq!(tools.locust.started.lock().unwrap().len(), 1);
+}
+
+// Review 13 Dec (E1): a message whose runtime was asked and did not answer in time has a receipt in the turn's record.
+// It may have been taken late, so the door says unconfirmed and never queues it, even once the turn has ended.
+#[test]
+fn a_message_asked_of_the_turn_with_no_answer_is_never_queued_even_after_the_turn_ends() {
+    let mut fake = Fake::new("unconfirmed-ended", vec![Given::Unknown]);
+    fake.ends_while_steering = true;
+    fake.unconfirmed_while_steering = true;
+    let tools = Tools::new(fake);
+    let reply = tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Go.", "message_id": "m7"}),
+    );
+    assert_eq!(status(&reply)["status"], "unconfirmed");
+    assert_eq!(status(&reply)["message_id"], "m7");
+    assert!(tools.locust.queue.list().unwrap().is_empty(), "never queued as well");
+    assert!(tools.locust.started.lock().unwrap().is_empty(), "nothing started");
+    assert_eq!(tools.locust.steered.lock().unwrap().len(), 1, "handed over once");
+    // A retry while it still works is answered from the receipt, and not handed over again.
+    let tools = Tools::new(Fake::new("unconfirmed-retry", vec![]));
+    let receipt = crate::mid_turn::unconfirmed_payload("Go.", "app", "m8");
+    tools.locust.turns.lock().unwrap().insert(
+        "mission_a".into(),
+        turn("mission_a", vec![json!({"type": "adapter.diagnostic", "payload": receipt})]),
+    );
+    let reply = tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Go.", "message_id": "m8"}),
+    );
+    assert_eq!(status(&reply)["status"], "unconfirmed");
+    assert!(tools.locust.steered.lock().unwrap().is_empty(), "not handed over again");
+    assert!(tools.locust.queue.list().unwrap().is_empty(), "never queued");
 }
 
 // case: a message queued just as the turn ended, after its run end had looked, still goes
@@ -555,4 +597,87 @@ fn keeps_its_rows_on_disk_in_the_file_electron_and_the_rust_app_share_and_never_
     assert!(queue.add("c1", "Two.", "m2", now).is_err());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{not json");
     let _ = std::fs::remove_dir_all(folder);
+}
+
+// The three cases Electron main's file gained in PR #208 (13 Dec 2026, review E1), one test each.
+
+// case: says unconfirmed, and queues and starts nothing, when the turn did not answer in time
+#[test]
+fn says_unconfirmed_and_queues_and_starts_nothing_when_the_turn_did_not_answer_in_time() {
+    let mut fake = Fake::new("unconfirmed-running", vec![Given::Unknown]);
+    // The drive loop keeps its receipt as the runtime's answer does not come in time; the turn goes on working.
+    fake.unconfirmed_while_steering = true;
+    let tools = Tools::new(fake);
+    let reply = tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Also do the tests.", "message_id": "m1"}),
+    );
+    assert!(!reply.is_error, "{}", reply.text);
+    assert_eq!(status(&reply)["status"], "unconfirmed");
+    assert_eq!(status(&reply)["message_id"], "m1");
+    assert_eq!(
+        reply.text,
+        "Locust handed your message to its running turn and heard nothing back in time, so it may still take it and it was not queued as well. read_reply before sending it again."
+    );
+    assert_eq!(tools.locust.steered.lock().unwrap().len(), 1, "handed over once");
+    assert!(tools.locust.queue.list().unwrap().is_empty(), "never queued as well");
+    assert!(tools.locust.notes.lock().unwrap().is_empty(), "no note that it waits");
+    assert!(tools.locust.started.lock().unwrap().is_empty(), "nothing started");
+}
+
+// case: answers a retry of a message the turn did not answer on from its record, handing it over no more
+#[test]
+fn answers_a_retry_of_a_message_the_turn_did_not_answer_on_from_its_record_handing_it_over_no_more() {
+    let tools = Tools::new(Fake::new("unconfirmed-retry-running", vec![Given::Steered]));
+    let receipt = crate::mid_turn::unconfirmed_payload("Also do the tests.", "app", "m1");
+    tools.locust.turns.lock().unwrap().insert(
+        "mission_a".into(),
+        turn("mission_a", vec![json!({"type": "adapter.diagnostic", "payload": receipt})]),
+    );
+    let reply = tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Also do the tests.", "message_id": "m1"}),
+    );
+    assert_eq!(status(&reply)["status"], "unconfirmed");
+    assert_eq!(status(&reply)["message_id"], "m1");
+    assert!(tools.locust.steered.lock().unwrap().is_empty(), "not handed over again");
+    assert!(tools.locust.queue.list().unwrap().is_empty(), "never queued");
+}
+
+// case: answers a retry after the turn ended from its record, never starting it as a new turn
+#[test]
+fn answers_a_retry_after_the_turn_ended_from_its_record_never_starting_it_as_a_new_turn() {
+    let tools = Tools::new(Fake::new("retry-after-end", vec![Given::Steered]));
+    tools.locust.live.lock().unwrap().clear();
+    tools.locust.turns.lock().unwrap().insert(
+        "mission_a".into(),
+        turn(
+            "mission_a",
+            vec![
+                json!({"type": "adapter.diagnostic", "payload": crate::mid_turn::unconfirmed_payload("Also do the tests.", "app", "m1")}),
+                json!({"type": "adapter.diagnostic", "payload": crate::mid_turn::steered_payload("And the docs.", "app", "m2")}),
+                json!({"type": "run.completed", "payload": {}}),
+            ],
+        ),
+    );
+    let unanswered = tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Also do the tests.", "message_id": "m1"}),
+    );
+    assert_eq!(status(&unanswered)["status"], "unconfirmed");
+    assert_eq!(status(&unanswered)["message_id"], "m1");
+    let taken = tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "And the docs.", "message_id": "m2"}),
+    );
+    assert_eq!(status(&taken)["status"], "steered");
+    assert_eq!(status(&taken)["message_id"], "m2");
+    assert!(tools.locust.started.lock().unwrap().is_empty(), "neither started as a new turn");
+    assert!(tools.locust.steered.lock().unwrap().is_empty(), "nor handed over");
+    // A new message, under an id of its own, starts the next turn as before.
+    tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Now the release notes.", "message_id": "m3"}),
+    );
+    assert_eq!(tools.locust.started.lock().unwrap().len(), 1);
 }

@@ -219,6 +219,9 @@ impl crate::runtime::Runtime for ExplainsDeniedReads<'_> {
     fn steer(&mut self, text: &str) -> bool {
         self.inner.steer(text)
     }
+    fn steer_outcome(&mut self, text: &str) -> crate::runtime::Steer {
+        self.inner.steer_outcome(text)
+    }
 }
 
 #[cfg(test)]

@@ -6,9 +6,11 @@
 //! once the turn ends, which is the queue's behaviour inside the runtime, so they stay on the queue.
 //!
 //! The run's own drive loop hands the message over (`drive_runtime` owns the runtime), so a caller leaves it here and
-//! waits for the loop's answer. The answer is certain either way: the loop says whether the runtime took it, and a
-//! message the loop never reached is taken back out before the caller is told no. A message is never both given and
-//! queued.
+//! waits for the loop's answer. A no is certain: the loop says the runtime refused it, or a message the loop never
+//! reached is taken back out before the caller is told no. A runtime that asked and heard nothing back in time leaves
+//! the loop no answer to give, and its caller hears unknown; the turn's record keeps a receipt that says so
+//! (`unconfirmed_payload`), so no reader of it takes the message for one the turn never reached. A message is never
+//! both given and queued.
 //!
 //! What was given is recorded in the run's own events as a host diagnostic, `host.steered`, the way the host records
 //! its other notes; an app's message that waits for the turn to end, as `host.queued_message`. No new record type.
@@ -23,6 +25,9 @@ use std::time::Duration;
 pub const STEERED_CODE: &str = "host.steered";
 /// The diagnostic code an app's message waiting behind the turn is recorded under (mid-turn.ts QUEUED_CODE).
 pub const QUEUED_CODE: &str = "host.queued_message";
+/// The diagnostic code a message asked of the running turn, with no answer in time, is recorded under
+/// (`unconfirmed_payload`; review 13 Dec, E1).
+pub const UNCONFIRMED_CODE: &str = "host.steer_unconfirmed";
 /// The most of a message kept in its record; the runtime is given all of it.
 const RECORDED_TEXT_LIMIT: usize = 8_000;
 /// How long a caller waits for the drive loop to reach the message before taking it back.
@@ -268,6 +273,23 @@ pub fn steered_payload(text: &str, from: &str, message_id: &str) -> Value {
     })
 }
 
+/// The record of a message the running turn was asked to take, with no answer in time (review 13 Dec, E1). It may yet be
+/// taken at the turn's next step, so it is never queued as well: the thread says so, and a caller that heard unknown
+/// reads it as unconfirmed, after the turn has ended too (the door's send_message).
+pub fn unconfirmed_payload(text: &str, from: &str, message_id: &str) -> Value {
+    let said = bounded(text);
+    json!({
+        "level": "info",
+        "code": UNCONFIRMED_CODE,
+        "message": format!("{} sent this while it was working; it was handed to the running turn, which did not say in time whether it took it, so it was not queued as well. Check the reply before sending it again: \"{said}\"", who(from)),
+        "terminal": false,
+        "evidence": {"redacted": true},
+        "said": said,
+        "from": if from == "person" { "person" } else { "app" },
+        "messageId": message_id,
+    })
+}
+
 /// The record of an app's message that waits for the turn to end (mid-turn.ts `queuedNote`).
 pub fn queued_payload(text: &str, message_id: &str, position: usize) -> Value {
     let said = bounded(text);
@@ -289,6 +311,15 @@ pub fn steered_before(events: &[Value], message_id: &str) -> bool {
     events.iter().any(|e| {
         e["type"] == "adapter.diagnostic"
             && e["payload"]["code"] == STEERED_CODE
+            && e["payload"]["messageId"] == message_id
+    })
+}
+
+/// Whether the turn's record holds message `message_id` as asked of the turn with no answer (`unconfirmed_payload`).
+pub fn unconfirmed_before(events: &[Value], message_id: &str) -> bool {
+    events.iter().any(|e| {
+        e["type"] == "adapter.diagnostic"
+            && e["payload"]["code"] == UNCONFIRMED_CODE
             && e["payload"]["messageId"] == message_id
     })
 }

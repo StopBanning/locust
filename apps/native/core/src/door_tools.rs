@@ -1720,6 +1720,33 @@ impl<L: Locust> Tools<L> {
         result
     }
 
+    /// What send_message answers for a message given to the running turn: it sees it at its next step.
+    fn steered_reply(message_id: &str) -> ToolResult {
+        let mut r = ToolResult::ok("It was working, so your message was given to its running turn: it sees it at its next step, without stopping. read_reply for the answer.");
+        r.structured = Some(json!({"message": r.text, "status": "steered", "message_id": message_id}));
+        r
+    }
+
+    /// What send_message answers for a message handed to the running turn that did not say in time whether it took it
+    /// (review 13 Dec 2026, E1): it may still take it at its next step, so it is never queued or started as well.
+    fn unconfirmed_reply(message_id: &str) -> ToolResult {
+        let mut r = ToolResult::ok("Locust handed your message to its running turn and heard nothing back in time, so it may still take it and it was not queued as well. read_reply before sending it again.");
+        r.structured = Some(json!({"message": r.text, "status": "unconfirmed", "message_id": message_id}));
+        r
+    }
+
+    /// A retry of a message `turn` was handed (locust-mcp-tools.ts `givenBefore`), answered from the turn's record so
+    /// it is never handed over, queued or started twice, while the turn runs or after it has ended.
+    fn given_before(turn: &Turn, message_id: &str) -> Option<ToolResult> {
+        if crate::mid_turn::steered_before(&turn.events, message_id) {
+            Some(Self::steered_reply(message_id))
+        } else if crate::mid_turn::unconfirmed_before(&turn.events, message_id) {
+            Some(Self::unconfirmed_reply(message_id))
+        } else {
+            None
+        }
+    }
+
     /// SENT WHILE IT WORKS (locust-mcp-tools.ts `whileWorking`): given to the running turn where its runtime takes a
     /// message at its next step; otherwise queued, to go as the next turn once this one completes. message_id makes a
     /// retry the same message: one already given is found in the turn's record, one already queued in the queue.
@@ -1733,11 +1760,6 @@ impl<L: Locust> Tools<L> {
         let message_id = text_arg(&args["message_id"], 200)
             .map(|m| m.trim().to_owned())
             .unwrap_or_else(|| format!("door_{}_{}", std::process::id(), crate::invariants::unique_nanos()));
-        let steered = |message_id: &str| {
-            let mut r = ToolResult::ok("It was working, so your message was given to its running turn: it sees it at its next step, without stopping. read_reply for the answer.");
-            r.structured = Some(json!({"message": r.text, "status": "steered", "message_id": message_id}));
-            r
-        };
         let queued = |position: usize, message_id: &str| {
             let place = if position > 1 { format!(" (number {position} in line)") } else { String::new() };
             let mut r = ToolResult::ok(format!("It is working and cannot take a message part-way through, so yours waits{place} and goes as its next turn when this one finishes. read_reply later."));
@@ -1746,8 +1768,8 @@ impl<L: Locust> Tools<L> {
         };
         if !args["message_id"].is_null() {
             // A retry: answered from what already happened, never sent twice.
-            if crate::mid_turn::steered_before(&turn.events, &message_id) {
-                return steered(&message_id);
+            if let Some(before) = Self::given_before(turn, &message_id) {
+                return before;
             }
             if let Ok(rows) = queue.list() {
                 let mine: Vec<_> = rows.iter().filter(|r| r.conversation_id == id).collect();
@@ -1757,17 +1779,23 @@ impl<L: Locust> Tools<L> {
             }
         }
         match self.locust.steer_message(&turn.mission_id, message, &message_id) {
-            crate::mid_turn::Given::Steered | crate::mid_turn::Given::Already => return steered(&message_id),
+            crate::mid_turn::Given::Steered | crate::mid_turn::Given::Already => return Self::steered_reply(&message_id),
             crate::mid_turn::Given::Refused => {}
             crate::mid_turn::Given::Unknown => {
                 // The engine may have given it: reconciled from the turn's record, which the run writes before it
-                // answers. A turn that ended without the record never took it (its end answers what waits no), so it
-                // is queued; one still running with no record after the wait is said as unconfirmed, never queued too.
+                // answers. One its runtime was asked about and did not answer on in time has a receipt that says so: it
+                // may yet be taken, so it is unconfirmed, never queued, even once the turn has ended (review 13 Dec,
+                // E1). A turn that ended with neither never took it (its end answers what waits no), so it is queued;
+                // one still running with neither after the wait is said as unconfirmed, never queued too.
                 let recorded = || self.locust.read(&turn.mission_id).is_some_and(|t| crate::mid_turn::steered_before(&t.events, &message_id));
+                let unanswered = || self.locust.read(&turn.mission_id).is_some_and(|t| crate::mid_turn::unconfirmed_before(&t.events, &message_id));
                 let mut ended = false;
                 for _ in 0..70 {
                     if recorded() {
-                        return steered(&message_id);
+                        return Self::steered_reply(&message_id);
+                    }
+                    if unanswered() {
+                        return Self::unconfirmed_reply(&message_id);
                     }
                     if !self.locust.live(&turn.mission_id) {
                         ended = true;
@@ -1776,12 +1804,10 @@ impl<L: Locust> Tools<L> {
                     self.locust.pause(500);
                 }
                 if recorded() {
-                    return steered(&message_id);
+                    return Self::steered_reply(&message_id);
                 }
-                if !ended {
-                    let mut r = ToolResult::ok("It is working, and Locust could not confirm whether your message reached its running turn. read_reply before sending it again.");
-                    r.structured = Some(json!({"message": r.text, "status": "unconfirmed", "message_id": message_id}));
-                    return r;
+                if !ended || unanswered() {
+                    return Self::unconfirmed_reply(&message_id);
                 }
             }
         }
@@ -1936,6 +1962,12 @@ impl<L: Locust> Tools<L> {
             let Some(message) = text_arg(&args["message"], 8000) else {
                 return ToolResult::refused("Give a message of up to 8,000 characters. Nothing was sent.");
             };
+            // A retry of a message the turn was handed before it ended -- an app that stopped waiting for the first
+            // answer, say -- is answered from that turn's record, never started as a new turn (review 13 Dec 2026, E1;
+            // Electron's locust-mcp-tools.ts, PR #208).
+            if let Some(before) = text_arg(&args["message_id"], 200).and_then(|m| Self::given_before(&turn, m.trim())) {
+                return before;
+            }
             // No teammate: the conversation's own agent and model, belonging to nobody.
             let teammate = match self.owner_of(&turn) {
                 Ok(t) => t,
