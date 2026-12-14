@@ -623,6 +623,33 @@ fn says_the_exact_command_with_what_it_is_for_so_allow_once_is_pressed_on_words_
     assert!(plain.contains("Run a command\ngit push --force origin main\nReplaces main on origin with this computer\u{2019}s version: commits there that are not on this computer are lost."), "{plain}");
 }
 
+// case: shows the whole of what Allow once allows, not its first line (13 Dec 2026, Colin: show it all)
+#[test]
+fn shows_the_whole_of_what_allow_once_allows_not_its_first_line() {
+    let h = Harness::paired(vec![ada(), wren()]);
+    h.tg.say("/wren tidy up", 77, 77, "private", None, h.now_secs());
+    wait_until(|| h.started.lock().unwrap().len() == 1, "turn");
+    let req = make_card("appr_two", "mission_1", "Run a command", "cd ~/work &&\n  rm -rf notes");
+    h.waiting.lock().unwrap().push((req.clone(), Some("mate_wren".into())));
+    h.link.card_raised(&req, Some("Wren"));
+    let card = |id: &str| h.tg.sent_list().into_iter().find(|m| m["text"].as_str().unwrap_or("").contains(id));
+    wait_until(|| card("Wren needs your approval").is_some(), "card");
+    let posted = card("Wren needs your approval").unwrap()["text"].as_str().unwrap().to_owned();
+    assert!(plain_of(&posted).contains("Run a command\ncd ~/work &&\n  rm -rf notes"), "{posted}");
+    assert!(posted.contains("<pre>cd ~/work &amp;&amp;\n  rm -rf notes</pre>"), "{posted}");
+    // A long one folds behind Telegram's own expand, and one longer than a message says how much more there is.
+    let script = (0..900).map(|index| format!("echo step {index}")).collect::<Vec<_>>().join("\n");
+    let long = make_card("appr_long", "mission_1", "Run a command", &script);
+    h.waiting.lock().unwrap().push((long.clone(), Some("mate_wren".into())));
+    h.link.card_raised(&long, Some("Wren"));
+    wait_until(|| card("echo step 0\n").is_some(), "long card");
+    let folded = card("echo step 0\n").unwrap()["text"].as_str().unwrap().to_owned();
+    assert!(folded.contains("<blockquote expandable>echo step 0\necho step 1\n"), "{folded}");
+    let said = regex::Regex::new(r"</blockquote>\n<i>\x{2026}\d+ more characters are in Locust on your computer\.</i>").unwrap();
+    assert!(said.is_match(&folded), "{folded}");
+    assert!(folded.encode_utf16().count() <= 4_000);
+}
+
 // case: tells the person here what needs them from any run, once they turn it on (0.837)
 #[test]
 fn tells_the_person_here_what_needs_them_from_any_run_once_they_turn_it_on() {

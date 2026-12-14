@@ -2,7 +2,9 @@
 //! `DIRECT_MESSAGES` intent (`1 << 12`), heartbeats + resume, slash commands, button components, and 8-digit pairing code.
 
 use crate::chat_apps::{ChatAppBot, ChatAppCode, ChatAppId, ChatAppLink, pairing_code_in};
-use crate::chat_discord_fmt::{DISCORD_MESSAGE_MAX, discord_escape, discord_invite, discord_messages, is_discord_token};
+use crate::chat_discord_fmt::{
+    DISCORD_MESSAGE_MAX, discord_escape, discord_invite, discord_messages, discord_whole, is_discord_token,
+};
 use crate::chat_http::{HttpClient, HttpRequest, WsCallbacks, WsClient, WsConnection};
 use crate::chat_link::{
     ButtonStyle, ChatApp, ChatBot, ChatButtons, ChatCommand, ChatEvents, ChatIncoming, ChatLink, ChatLinkOptions,
@@ -771,6 +773,12 @@ impl ChatApp for DiscordApp {
     }
     fn answer_parts(&self, name: &str, markdown: &str) -> Vec<String> {
         discord_messages(name, markdown, DISCORD_MESSAGE_MAX)
+    }
+    fn whole(&self, text: &str, room: usize) -> String {
+        discord_whole(text, room)
+    }
+    fn card_max(&self) -> usize {
+        DISCORD_MESSAGE_MAX
     }
     fn parse(&self, text: &str, _bot: &ChatBot) -> Option<ParsedCommand> {
         let trimmed = text.trim();

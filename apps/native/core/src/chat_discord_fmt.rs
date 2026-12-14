@@ -1,6 +1,6 @@
 //! Discord Markdown formatter and token/invite helpers (Electron `shared/discord.ts`, 0.832).
 
-use crate::chat_apps::{CHAT_MAX_PARTS, CHAT_REST_IN_LOCUST};
+use crate::chat_apps::{CHAT_MAX_PARTS, CHAT_REST_IN_LOCUST, chat_more_in_locust, whole_within};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -19,6 +19,17 @@ pub fn is_discord_token(s: &str) -> bool {
 pub fn discord_invite(application_id: &str) -> String {
     let encoded: String = url::form_urlencoded::byte_serialize(application_id.as_bytes()).collect();
     format!("https://discord.com/oauth2/authorize?client_id={encoded}&scope=bot%20applications.commands&permissions=0")
+}
+
+/// A card's action in Discord (Electron `discordWhole`, 13 Dec 2026): a block of code, whole within `room`, or cut
+/// between lines saying how much more there is. Discord folds nothing, so the card is as long as the action.
+pub fn discord_whole(text: &str, room: usize) -> String {
+    whole_within(
+        text,
+        room,
+        |part| format!("```\n{}\n```", part.replace("```", "`\u{200b}``")),
+        |more| format!("*{}*", discord_escape(&chat_more_in_locust(more))),
+    )
 }
 
 /// Plain text as Discord shows it: every mark Discord's Markdown reads is escaped, and a line's opening that would make

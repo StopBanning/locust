@@ -292,6 +292,27 @@ describe('teammates answer their person in Telegram', () => {
     expect(posted.text).toContain('Run a command\ngit push --force origin main\nReplaces main on origin with this computer’s version: commits there that are not on this computer are lost.')
   })
 
+  it('shows the whole of what Allow once allows, not its first line (13 Dec 2026, Colin: show it all)', async () => {
+    const self = await paired()
+    self.telegram.say('/wren tidy up')
+    await self.telegram.until(() => self.started.length === 1, 5_000, 'the turn')
+    const request = card('appr_two', 'mission_1', { summary: 'Run a command', detail: 'cd ~/work &&\n  rm -rf notes' })
+    self.waiting = [{ request, teammateId: 'mate_wren' }]
+    self.link.cardRaised(request, 'Wren')
+    const posted = await self.telegram.until((state) => state.sent.find((one) => one.text.startsWith('Wren needs your approval')), 5_000, 'the card')
+    expect(posted.text).toContain('Run a command\ncd ~/work &&\n  rm -rf notes\n')
+    expect(posted.html).toContain('<pre>cd ~/work &amp;&amp;\n  rm -rf notes</pre>')
+    // A long one folds behind Telegram's own expand, and one longer than a message says how much more there is.
+    const script = Array.from({ length: 900 }, (_, index) => `echo step ${String(index)}`).join('\n')
+    const long = card('appr_long', 'mission_1', { summary: 'Run a command', detail: script })
+    self.waiting = [{ request, teammateId: 'mate_wren' }, { request: long, teammateId: 'mate_wren' }]
+    self.link.cardRaised(long, 'Wren')
+    const folded = await self.telegram.until((state) => state.sent.find((one) => one.text.includes('echo step 0\n')), 5_000, 'the long card')
+    expect(folded.html).toContain('<blockquote expandable>echo step 0\necho step 1\n')
+    expect(folded.html).toMatch(/<\/blockquote>\n<i>…\d+ more characters are in Locust on your computer\.<\/i>/)
+    expect(folded.html.length).toBeLessThanOrEqual(4_000)
+  })
+
   it('tells the person here what needs them from any run, once they turn it on (0.837)', async () => {
     const self = await paired()
     const request = card('appr_away', 'mission_window')

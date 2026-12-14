@@ -48,6 +48,53 @@ pub const CHAT_LINK_MS: u64 = 10 * 60_000;
 pub const CHAT_MAX_PARTS: usize = 4;
 pub const CHAT_REST_IN_LOCUST: &str = "The rest is in Locust on your computer.";
 
+/// How much of a card's action a message could not hold, said where it was cut (Electron `chatMoreInLocust`).
+pub fn chat_more_in_locust(more: usize) -> String {
+    if more == 1 {
+        "\u{2026}1 more character is in Locust on your computer.".to_owned()
+    } else {
+        format!("\u{2026}{more} more characters are in Locust on your computer.")
+    }
+}
+
+/// What Allow once allows, whole (Electron `shared/chat-apps.ts` `wholeWithin`, 13 Dec 2026). `wrap` puts text in the
+/// app's own block, `note` says how much more there is in the app's markup. The whole goes when it fits in `room`;
+/// otherwise whole lines while they fit (a line too long on its own is cut inside it), then the note, so a card never
+/// shows less than it allows without saying so. Lengths are UTF-16 units and the count of what is left is characters,
+/// as JavaScript counts them there.
+pub fn whole_within(text: &str, room: usize, wrap: impl Fn(&str) -> String, note: impl Fn(usize) -> String) -> String {
+    let units = |s: &str| s.encode_utf16().count();
+    let all = wrap(text);
+    if units(&all) <= room {
+        return all;
+    }
+    let total = text.chars().count();
+    let fits = |part: &str| units(&wrap(part)) + 1 + units(&note(total - part.chars().count())) <= room;
+    let mut part = String::new();
+    for line in text.split('\n') {
+        let next = if part.is_empty() { line.to_owned() } else { format!("{part}\n{line}") };
+        if fits(&next) {
+            part = next;
+            continue;
+        }
+        if part.is_empty() {
+            let chars: Vec<char> = line.chars().collect();
+            let (mut low, mut high) = (0, chars.len());
+            while low < high {
+                let middle = (low + high).div_ceil(2);
+                if fits(&chars[..middle].iter().collect::<String>()) {
+                    low = middle;
+                } else {
+                    high = middle - 1;
+                }
+            }
+            part = chars[..low].iter().collect();
+        }
+        break;
+    }
+    format!("{}\n{}", wrap(&part), note(total - part.chars().count()))
+}
+
 /// Locust's own commands, which no teammate's name may take.
 pub const CHAT_OWN_COMMANDS: [&str; 5] = ["start", "help", "who", "new", "waiting"];
 const RESERVED: [&str; 9] = ["start", "help", "who", "new", "waiting", "settings", "stop", "cancel", "pair"];
@@ -309,3 +356,7 @@ mod tests {
         assert_eq!(vals, ["pair2", "waiting2"]);
     }
 }
+
+#[cfg(test)]
+#[path = "chat_whole_tests.rs"]
+mod chat_whole_tests;

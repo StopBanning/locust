@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto'
 
 import { pairingCodeIn } from '../shared/chat-apps.js'
-import { DISCORD_TOKEN, discordEscape, discordInvite, discordMessages } from '../shared/discord.js'
+import { DISCORD_MESSAGE_MAX, DISCORD_TOKEN, discordEscape, discordInvite, discordMessages, discordWhole } from '../shared/discord.js'
 import {
   createChatLink, type ChatApp, type ChatBot, type ChatButtons, type ChatEvents, type ChatLink, type ChatLinkOptions, type ChatTransport
 } from './chat-link.js'
@@ -361,6 +361,8 @@ export function discordApp(options: DiscordOptions): ChatApp {
     bold: (text) => `**${discordEscape(text)}**`,
     italic: (text) => `*${discordEscape(text)}*`,
     answerParts: discordMessages,
+    whole: discordWhole,
+    cardMax: DISCORD_MESSAGE_MAX,
     parse: (text) => {
       const match = /^\/([A-Za-z0-9_]{1,32})(?:\s+([\s\S]*))?$/.exec(text.trim())
       return match === null ? undefined : { command: match[1]!.toLowerCase(), rest: (match[2] ?? '').trim() }

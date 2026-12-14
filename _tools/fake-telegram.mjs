@@ -14,7 +14,8 @@ const ALLOWED = new Set(['b', 'strong', 'i', 'em', 'u', 'ins', 's', 'strike', 'd
 /** Why Telegram would refuse this HTML, or undefined when it would take it. */
 export function htmlProblem(html) {
   const open = []
-  const tag = /<(\/?)([a-z-]+)((?:\s+[a-z-]+="[^"<>]*")*)\s*>|<|&(?!(?:lt|gt|amp|quot|#\d{1,7});)/g
+  // Telegram's one bare attribute is a quote's `expandable` (https://core.telegram.org/bots/api#html-style).
+  const tag = /<(\/?)([a-z-]+)((?:\s+(?:[a-z-]+="[^"<>]*"|expandable))*)\s*>|<|&(?!(?:lt|gt|amp|quot|#\d{1,7});)/g
   let match
   while ((match = tag.exec(html)) !== null) {
     if (match[0] === '<') return `Can't find end of the entity starting at byte offset ${match.index}`
