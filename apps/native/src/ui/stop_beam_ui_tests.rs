@@ -57,16 +57,7 @@ fn window_runtime(state: State, reduced_motion: bool) -> Box<rune::Runtime<State
 }
 
 fn wedge_opacities(rt: &rune::Runtime<State>) -> Vec<f32> {
-    let all = rt.elements();
-    (0..59)
-        .map(|k| {
-            let key = format!("stop-beam-wedge-{k}");
-            all.iter()
-                .find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
-                .unwrap_or_else(|| panic!("missing {key}"))
-                .opacity
-        })
-        .collect()
+    crate::look::stop_beam::painted_wedge_opacities(rt)
 }
 
 fn peak_wedge(opacities: &[f32]) -> (usize, f32) {
@@ -117,12 +108,12 @@ fn wears_the_beam_while_a_run_goes() {
         assert!((send[1] - light.rect[1] - 1.5).abs() < 0.6, "top edge: light {:?} send {:?}", light.rect, send);
         assert!((light.rect[2] - 43.0).abs() < 0.6 && (light.rect[3] - 43.0).abs() < 0.6, "ring {:?}", light.rect);
 
-        // 59 active mono wedges with a single bright conic peak at step 0.
+        // One active canvas with the same 59 wedge samples and one bright conic peak.
         let wedges: Vec<_> = all
             .iter()
-            .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("stop-beam-wedge-")))
+            .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k == "stop-beam-canvas"))
             .collect();
-        assert_eq!(wedges.len(), 59);
+        assert_eq!(wedges.len(), 1);
         assert!(wedges.iter().all(|w| w.loop_phase.is_some()), "every wedge rides the frame clock");
         let opacities = wedge_opacities(&rt);
         let (peak, peak_alpha) = peak_wedge(&opacities);
@@ -217,7 +208,7 @@ fn reduced_motion_holds_a_still_stop_beam_and_requests_no_repaint() {
     assert!(
         rt.elements()
             .iter()
-            .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("stop-beam-wedge-")))
+            .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k == "stop-beam-canvas"))
             .all(|e| e.loop_phase.is_none()),
         "reduced motion attaches no frame-clock loop to stop-beam wedges"
     );
