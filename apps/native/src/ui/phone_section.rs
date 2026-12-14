@@ -223,6 +223,17 @@ impl ServeMcp {
 }
 
 impl McpCallbacks for ServeMcp {
+    fn answer_connection(&self, asked: RemoteMcpAsk, accepting: &dyn Fn() -> bool) -> RemoteMcpReply {
+        match self.remote() {
+            Some(remote) => remote.answer_connection(&asked, accepting),
+            None => RemoteMcpReply { status: 503, body: serde_json::json!({ "error": "pc-offline" }).to_string() },
+        }
+    }
+    fn deny_connections(&self) {
+        if let Some(remote) = self.remote() {
+            remote.dispose();
+        }
+    }
     fn answer(&self, asked: RemoteMcpAsk) -> RemoteMcpReply {
         match self.remote() {
             Some(remote) => remote.answer(&asked),

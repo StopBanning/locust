@@ -538,7 +538,7 @@ impl RemoteMcp {
     }
 
     /// A card the person answers: Allow makes a code the app trades for keys; Deny, or no answer, makes none.
-    fn connect(&self, body: &str) -> RemoteMcpReply {
+    fn connect(&self, body: &str, accepting: &dyn Fn() -> bool) -> RemoteMcpReply {
         let Ok(Value::Object(asked)) = serde_json::from_str::<Value>(body) else { return reply(400, json!({"error": "bad-ask"})) };
         let text = |key: &str| asked.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
         let client_id = text("client_id");
@@ -558,6 +558,11 @@ impl RemoteMcp {
         let decision: Decision = Arc::new((Mutex::new(None), Condvar::new()));
         {
             let mut inner = self.lock();
+            // The phone closes admission before draining this same lock. A queued worker cannot
+            // register a new card after the drain, even if it has not entered this function yet.
+            if !accepting() || !inner.enabled {
+                return reply(403, json!({"error": "denied"}));
+            }
             let until = self.now() + ASKING_MS;
             inner.asking.push(Asking { request: request.clone(), name: shown_name.clone(), host: host_of(&redirect), match_digits: digits, until, decision: decision.clone() });
         }
@@ -587,6 +592,9 @@ impl RemoteMcp {
         }
         let Ok(code) = random_base64url(32) else { return reply(500, json!({"error": "server_error"})) };
         let mut inner = self.lock();
+        if !accepting() || !inner.enabled {
+            return reply(403, json!({"error": "denied"}));
+        }
         let until = self.now() + CODE_MS;
         inner.codes.push(Code { hash: sha256_base64url(&code), client_id, redirect: redirect.clone(), challenge, name: shown_name, host: host_of(&redirect), until });
         drop(inner);
@@ -945,11 +953,16 @@ impl RemoteMcp {
 
     /// An app's request the relay passed on. A connect waits here for the person's answer on the card.
     pub fn answer(&self, asked: &RemoteMcpAsk) -> RemoteMcpReply {
+        self.answer_connection(asked, &|| true)
+    }
+
+    /// A phone session may stop admitting cards while an existing request is on its way here.
+    pub fn answer_connection(&self, asked: &RemoteMcpAsk, accepting: &dyn Fn() -> bool) -> RemoteMcpReply {
         if self.occupied(&self.lock()) {
             return reply(503, json!({"error": "mcp-already-open"}));
         }
         match asked.kind {
-            AskKind::Connect => self.connect(&asked.body),
+            AskKind::Connect => self.connect(&asked.body, accepting),
             AskKind::Token => self.token(&asked.body),
             AskKind::Call => self.call(asked.auth.as_deref(), &asked.body),
         }
