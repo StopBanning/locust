@@ -2426,12 +2426,25 @@ fn plural(list: &[String]) -> &'static str {
     if list.len() == 1 { "" } else { "s" }
 }
 
+/// Electron's `cut` (command-plain.ts:1051): over `most` UTF-16 units, keep the first `most - 1` and add an ellipsis.
+/// It counts the way Electron does, and cuts only between characters: cutting at a byte offset panicked when a path,
+/// argument or URL had an accented, CJK or emoji character at the cut, and the approval card draws these words
+/// (13 Dec 2026). Where Electron would split an emoji's surrogate pair, the whole emoji goes.
 fn cut(text: &str, most: usize) -> String {
-    if text.len() > most {
-        format!("{}{ELL}", text[..most - 1].trim_end(), ELL = '\u{2026}')
-    } else {
-        text.to_string()
+    if text.encode_utf16().count() <= most {
+        return text.to_string();
     }
+    let keep = most.saturating_sub(1);
+    let mut units = 0;
+    let mut end = 0;
+    for (at, ch) in text.char_indices() {
+        units += ch.len_utf16();
+        if units > keep {
+            break;
+        }
+        end = at + ch.len_utf8();
+    }
+    format!("{}{ELL}", text[..end].trim_end(), ELL = '\u{2026}')
 }
 
 fn lower_first(text: &str) -> String {
@@ -2676,6 +2689,37 @@ mod tests {
         assert_eq!(
             said("npx prettier --check .").as_deref(),
             Some("Runs prettier, downloading it first if this project does not have it.")
+        );
+    }
+
+    #[test]
+    fn a_cut_counts_like_electron_and_never_splits_a_character() {
+        // Electron: text.length > most ? `${text.slice(0, most - 1).trimEnd()}…` : text (command-plain.ts:1051).
+        assert_eq!(cut("abcdef", 6), "abcdef");
+        assert_eq!(cut("abcdefg", 6), "abcde\u{2026}");
+        assert_eq!(cut("abcd  fg", 6), "abcd\u{2026}");
+        // Forty "é" are 40 UTF-16 units but 80 bytes: Electron keeps them whole.
+        let accents = "é".repeat(40);
+        assert_eq!(cut(&accents, 40), accents);
+        assert_eq!(cut(&"é".repeat(41), 40), format!("{}\u{2026}", "é".repeat(39)));
+        // One byte in, the old byte cut landed inside a character.
+        assert_eq!(cut(&format!("a{}", "é".repeat(40)), 40), format!("a{}\u{2026}", "é".repeat(38)));
+        assert_eq!(cut(&"界".repeat(41), 40), format!("{}\u{2026}", "界".repeat(39)));
+        // An emoji is two UTF-16 units; where Electron would keep half of one, the whole emoji goes.
+        assert_eq!(cut(&"😀".repeat(30), 40), format!("{}\u{2026}", "😀".repeat(19)));
+    }
+
+    #[test]
+    fn a_download_with_accents_in_its_path_reads_without_a_crash() {
+        let path = "é".repeat(80);
+        assert_eq!(
+            said(&format!("wget https://example.com/{path}")),
+            Some(format!("Downloads example.com/{}\u{2026} into this folder.", "é".repeat(57)))
+        );
+        let short = "é".repeat(40);
+        assert_eq!(
+            said(&format!("wget https://example.com/{short}")),
+            Some(format!("Downloads example.com/{short} into this folder."))
         );
     }
 
