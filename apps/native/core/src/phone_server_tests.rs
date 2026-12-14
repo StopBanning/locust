@@ -191,3 +191,17 @@ fn keeps_a_header_value_as_its_bytes_and_names_in_lower_case() {
         HeadError::Malformed
     );
 }
+
+// Review 13 Dec (N1): a connection's place is counted until its thread ends, however it ends.
+#[test]
+fn a_connection_whose_handler_panics_still_gives_its_place_back() {
+    let open = Arc::new(AtomicUsize::new(0));
+    let slot = OpenSlot::take(&open);
+    assert_eq!(open.load(Ordering::Relaxed), 1);
+    let call = std::thread::spawn(move || {
+        let _slot = slot;
+        panic!("a handler bug");
+    });
+    assert!(call.join().is_err(), "the call panicked");
+    assert_eq!(open.load(Ordering::Relaxed), 0, "its place was given back");
+}

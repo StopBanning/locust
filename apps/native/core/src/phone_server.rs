@@ -251,6 +251,24 @@ impl Drop for TcpBound {
     }
 }
 
+/// One open phone connection, counted until it is dropped. A handler that panics still gives its place back: taken
+/// down after `serve` returned, the count leaked one place per panic, and `MAX_OPEN` of them would have shut every phone
+/// out until Locust restarted (review 13 Dec, N1).
+struct OpenSlot(Arc<AtomicUsize>);
+
+impl OpenSlot {
+    fn take(open: &Arc<AtomicUsize>) -> Self {
+        open.fetch_add(1, Ordering::Relaxed);
+        Self(open.clone())
+    }
+}
+
+impl Drop for OpenSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 impl PhoneListenerFactory for TcpPhoneListener {
     fn bind(&self, port: u16, handler: Arc<PhoneRequestHandler>) -> Result<Box<dyn PhoneBound>, String> {
         let failed = |_| "The phone listener could not start on this network.".to_owned();
@@ -274,21 +292,16 @@ impl PhoneListenerFactory for TcpPhoneListener {
                         if open.load(Ordering::Relaxed) >= MAX_OPEN || stream.set_nonblocking(false).is_err() {
                             return;
                         }
-                        open.fetch_add(1, Ordering::Relaxed);
-                        let (handler, open) = (handler.clone(), open.clone());
-                        let spawned = std::thread::Builder::new().name("locust-phone-call".into()).spawn({
-                            let open = open.clone();
-                            move || {
-                                let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
-                                let mut timed = Timed { stream, started: Instant::now() };
-                                serve(&mut timed, &from.ip().to_string(), &handler);
-                                let _ = timed.stream.shutdown(std::net::Shutdown::Both);
-                                open.fetch_sub(1, Ordering::Relaxed);
-                            }
+                        let slot = OpenSlot::take(&open);
+                        let handler = handler.clone();
+                        // A thread that cannot start drops this closure, and the slot with it.
+                        let _ = std::thread::Builder::new().name("locust-phone-call".into()).spawn(move || {
+                            let _slot = slot;
+                            let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
+                            let mut timed = Timed { stream, started: Instant::now() };
+                            serve(&mut timed, &from.ip().to_string(), &handler);
+                            let _ = timed.stream.shutdown(std::net::Shutdown::Both);
                         });
-                        if spawned.is_err() {
-                            open.fetch_sub(1, Ordering::Relaxed);
-                        }
                     },
                 );
             })
