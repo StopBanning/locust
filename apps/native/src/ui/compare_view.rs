@@ -148,7 +148,7 @@ impl Default for CompareScroll {
 pub(super) struct CompareState {
     #[cfg(test)]
     pub(super) file_work_test_gate: Option<Box<dyn FnOnce() + Send>>,
-    file_work: rune::Latest<Result<Option<Compare>, String>>,
+    file_work: rune::Latest<Result<Option<FileReceipt>, String>>,
     file_request: Option<FileRequest>,
     pub(super) composer_mode: CompareComposerMode,
     pub(super) mode_menu: bool,
@@ -676,8 +676,14 @@ fn keep_needs_bring_in(cmp: &Compare) -> bool {
 struct FileRequest {
     store: crate::store::Store,
     page_visit: u64,
+    draft_key: Option<String>,
     compare: Option<String>,
     action: FileAction,
+}
+
+struct FileReceipt {
+    compare: Compare,
+    initial_list: Option<Vec<Compare>>,
 }
 
 enum FileAction {
@@ -703,9 +709,17 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
         store.root() == request.store.root() && store.electron() == request.store.electron()
     });
     if !same_store { return true }
-    let still_here = request.page_visit == s.page_visit && request.compare == s.compare.active_id;
+    let still_here = request.page_visit == s.page_visit
+        && request.draft_key == crate::composer_wiring::conversation_draft_key(s)
+        && request.compare == s.compare.active_id;
     match answer {
-        Some(Ok(Some(compare))) => {
+        Some(Ok(Some(FileReceipt { compare, initial_list }))) => {
+            // The original poll does its initial file read only when the list is absent. Carry
+            // that first list with the worker receipt so landing cannot fall into its git scan.
+            if !s.compare.loaded && let Some(list) = initial_list {
+                s.compare.compares = list;
+                s.compare.loaded = true;
+            }
             if let Some(entry) = s.compare.compares.iter_mut().find(|old| old.compare_id == compare.compare_id) {
                 *entry = compare.clone();
             } else {
@@ -765,7 +779,9 @@ fn launch_compare(
     let teammates = routes.iter().map(|route| synthetic_teammate(s, teammate_id.as_deref(), route)).collect();
     let tune = if composer_auto.is_none() { s.tune_card.clone() } else { None };
     s.compare.file_request = Some(FileRequest {
-        store: store.clone(), page_visit: s.page_visit, compare: s.compare.active_id.clone(),
+        store: store.clone(), page_visit: s.page_visit,
+        draft_key: crate::composer_wiring::conversation_draft_key(s),
+        compare: s.compare.active_id.clone(),
         action: FileAction::Launch { tune },
     });
     s.compare.problem = None;
@@ -773,12 +789,13 @@ fn launch_compare(
     // happen in the main-process request, not on the rendering thread.
     #[cfg(test)]
     let gate = s.compare.file_work_test_gate.take();
+    let initial = !s.compare.loaded;
     s.compare.file_work.request((store, folder, CreateCompareInput {
         teammate_id, prompt, routes, changes, changes_in: None, blind, base: None, rerun_of: None,
     }, teammates, composer_auto), move |(store, folder, input, teammates, composer_auto)| {
         #[cfg(test)]
         if let Some(gate) = gate { gate(); }
-        create_and_start_columns(store, folder, input, teammates, composer_auto).map(Some)
+        create_and_start_columns(store, folder, input, teammates, composer_auto, initial).map(Some)
     });
     Ok(())
 }
@@ -789,7 +806,8 @@ fn create_and_start_columns(
     mut input: CreateCompareInput,
     teammates: Vec<locust_core::engine::Teammate>,
     composer_auto: Option<bool>,
-) -> Result<Compare, String> {
+    initial: bool,
+) -> Result<FileReceipt, String> {
     let auto_on = locust_core::workspace_settings::load(&store).is_ok_and(|w| w.auto_mode);
     if let Some(auto) = composer_auto {
         for route in &mut input.routes {
@@ -903,7 +921,7 @@ fn create_and_start_columns(
         }
     }
 
-    Ok(current)
+    Ok(FileReceipt { compare: current, initial_list: initial.then(|| cmp_store.list().ok()).flatten() })
 }
 
 fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
@@ -911,17 +929,20 @@ fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
     let Some(store) = s.data.clone() else { return };
     let folder = active_folder(s);
     s.compare.file_request = Some(FileRequest {
-        store: store.clone(), page_visit: s.page_visit, compare: Some(cmp_id.to_owned()),
+        store: store.clone(), page_visit: s.page_visit,
+        draft_key: crate::composer_wiring::conversation_draft_key(s),
+        compare: Some(cmp_id.to_owned()),
         action: FileAction::Keep(slot),
     });
     // Electron main/index.ts:8117–8145: await bring-in, keep, and then discard the worktrees
     // before removing the copies. Neither this press nor the result poll runs that work.
     #[cfg(test)]
     let gate = s.compare.file_work_test_gate.take();
+    let initial = !s.compare.loaded;
     s.compare.file_work.request((store, folder, cmp_id.to_owned(), slot), move |(store, folder, cmp_id, slot)| {
         #[cfg(test)]
         if let Some(gate) = gate { gate(); }
-        keep_files(store, folder, &cmp_id, slot)
+        keep_files(store, folder, &cmp_id, slot, initial)
     });
 }
 
@@ -930,7 +951,8 @@ fn keep_files(
     folder: Option<std::path::PathBuf>,
     cmp_id: &str,
     slot: CompareSlotId,
-) -> Result<Option<Compare>, String> {
+    initial: bool,
+) -> Result<Option<FileReceipt>, String> {
     let Ok(cmp_store) = locust_core::compare::CompareStore::from_store(&store) else { return Ok(None) };
     let Ok(Some(cmp)) = cmp_store.get(cmp_id) else { return Ok(None) };
     if cmp.kept.is_some() {
@@ -973,7 +995,7 @@ fn keep_files(
         discard_compare_worktrees(f, &cmp.compare_id, &slots, &copy_root);
     }
     let _ = remove_compare_copies(&cmp.compare_id, &copy_root);
-    Ok(Some(kept))
+    Ok(Some(FileReceipt { compare: kept, initial_list: initial.then(|| cmp_store.list().ok()).flatten() }))
 }
 
 /// What the chat box carries on with once a column is kept (status.ts `routeAfterKeep`, KEEP CARRIES THE WHOLE CHOICE,
