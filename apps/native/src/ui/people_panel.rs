@@ -4791,15 +4791,30 @@ mod teammate_redraw_tests {
             },
         }).unwrap();
         let key = format!("team-lesson-remove-{}", lesson.lesson_id);
-        let mut rt = form(true, |s| { s.data = Some(store.clone()); s.people_panel.team = team; edit(s, Some("tm_wren")); });
+        let mut rt = form(true, |s| {
+            s.data = Some(store.clone());
+            s.people_panel.team = team;
+            crate::pages::show(s, crate::pages::Page::Team);
+            edit(s, Some("tm_wren"));
+        });
         node(&rt, &key);
+        assert_eq!(rt.state.people_panel.lessons.reads, 1);
         assert!(locust_core::tune_lesson_store::remove(&store, &lesson.lesson_id).is_ok());
         for _ in 0..3 {
             rt.update(|_, _| {});
             rt.frame(0.05);
             assert!(rt.elements().iter().any(|n| !n.exiting && n.key.as_deref() == Some(key.as_str())),
                 "drawing must not reread tune lessons before refresh");
+            assert_eq!(rt.state.people_panel.lessons.reads, 1);
         }
+        rt.update(|s, _| { poll(s); });
+        rt.frame(0.05);
+        assert!(!rt.elements().iter().any(|n| !n.exiting && n.key.as_deref() == Some(key.as_str())),
+            "an external Remove is seen on poll");
+        assert_eq!(rt.state.people_panel.lessons.reads, 2);
+        rt.update(|s, _| { poll(s); });
+        rt.frame(0.05);
+        assert_eq!(rt.state.people_panel.lessons.reads, 2, "a stable poll does not read again");
         let _ = std::fs::remove_dir_all(root);
     }
 

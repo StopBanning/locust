@@ -132,3 +132,50 @@ fn pressing_page_on_a_file_that_is_not_a_web_page_says_so_and_makes_no_browser_t
     assert!(host.tabs.is_empty(), "no tab is made for a file that cannot run as a page");
     assert!(!host.open, "and the browser stays closed");
 }
+
+// case: App.tsx:2254–2258,2327–2343 requests a preview on opening the file,
+// not while drawing its control. Native's Page press performs that request.
+#[cfg(unix)]
+#[test]
+fn job131_page_waits_for_the_press_to_resolve_its_workspace() {
+    let t = temp("page-press");
+    let store = crate::store::Store::new(t.0.join("native"), t.0.join("electron")).unwrap();
+    let workspace = t.0.join("workspace");
+    let moved = t.0.join("moved");
+    let link = t.0.join("link");
+    std::fs::create_dir_all(&moved).unwrap();
+    std::fs::write(workspace.join("read.html"), "<h1>Old folder</h1>").unwrap();
+    std::fs::write(moved.join("read.html"), "<h1>Moved folder</h1>").unwrap();
+    std::os::unix::fs::symlink(&workspace, &link).unwrap();
+    let mut s = State::default();
+    s.data = Some(store);
+    s.home.folder_path = Some(link.to_string_lossy().into_owned());
+    let mut rt = rune::Runtime::new(
+        s,
+        |_, _| rune::col().w_full().h_full().child(page_control("page-run".into(), "read.html".into(), &Palette::new(true))),
+        (400.0, 200.0),
+        rune::Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    for _ in 0..3 {
+        rt.update(|_, _| {});
+        rt.frame(0.05);
+    }
+    {
+        let host = crate::invariants::lock(&rt.state.browser.host);
+        assert!(host.tabs.is_empty());
+        assert!(host.workspace.is_none(), "frames do not resolve a workspace");
+    }
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&moved, &link).unwrap();
+    let (x, y) = rt.find("page-run").expect("the Page control is drawn");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.05);
+    let url = loaded_url(&rt.state);
+    let host = crate::invariants::lock(&rt.state.browser.host);
+    assert_eq!(host.workspace.as_deref(), Some(moved.canonicalize().unwrap().as_path()), "the actual press resolves the current workspace");
+    let response = host.read_preview(&url);
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, b"<h1>Moved folder</h1>");
+}

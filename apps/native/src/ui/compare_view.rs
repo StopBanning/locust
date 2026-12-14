@@ -4874,6 +4874,11 @@ mod tests {
         let (root, s) = job97_kept_fixture();
         let store = s.data.clone().unwrap();
         let mut rt = kept_window(s, true, rune::FontSmoothing::Off, 960.0);
+        let reads = |s: &State| {
+            let cache = s.compare.kept_sources.as_ref().unwrap();
+            [cache.teammate.reads, cache.skills.reads, cache.lessons.reads]
+        };
+        assert_eq!(reads(&rt.state), [1, 1, 1]);
         assert_eq!(kept_node(&rt, "tune-use-instructions").label.as_deref(), Some("Use these instructions for Wren"));
         let mut team = locust_core::people::team(&store).unwrap();
         team["teammates"][0]["name"] = serde_json::json!("Reed");
@@ -4883,7 +4888,34 @@ mod tests {
             rt.frame(0.05);
             assert_eq!(kept_node(&rt, "tune-use-instructions").label.as_deref(), Some("Use these instructions for Wren"),
                 "drawing must not reread saved tune inputs before refresh");
+            assert_eq!(reads(&rt.state), [1, 1, 1]);
         }
+        rt.update(|s, _| { assert!(poll_kept_sources(s)); });
+        rt.frame(0.05);
+        assert_eq!(kept_node(&rt, "tune-use-instructions").label.as_deref(), Some("Use these instructions for Reed"));
+        assert_eq!(reads(&rt.state), [2, 1, 1]);
+        rt.update(|s, _| { assert!(!poll_kept_sources(s)); });
+        rt.frame(0.05);
+        assert_eq!(reads(&rt.state), [2, 1, 1], "a stable poll reads no body");
+
+        let skill = TuneSkill {
+            name: "verify-callers".into(), description: "When reviewing patches".into(), body: "Check the callers.".into(),
+        };
+        locust_core::teammate_skills::add(&store, "tm_1", &skill, Some("cmp_tune")).unwrap();
+        rt.update(|s, _| { assert!(poll_kept_sources(s)); });
+        rt.frame(0.05);
+        assert_eq!(reads(&rt.state), [2, 2, 1], "saving a skill refreshes only the affected input");
+        let lesson = locust_core::tune::TuneLessonDraft {
+            when: "reviewing patches".into(), r#do: "check the callers".into(), because: "the tune found an omitted caller".into(),
+            confidence: locust_core::tune::TuneLessonConfidence::Low,
+        };
+        locust_core::tune_lesson_store::add(&store, locust_core::tune_lesson_store::NewTuneLesson {
+            teammate_id: "tm_1", compare_id: "cmp_tune", lesson: &lesson,
+        }).unwrap();
+        rt.update(|s, _| { assert!(poll_kept_sources(s)); });
+        rt.frame(0.05);
+        assert_eq!(reads(&rt.state), [2, 2, 2], "saving a lesson refreshes only the affected input");
+        assert_eq!(kept_node(&rt, "tune-saved-lesson").text.as_deref(), Some("When reviewing patches, check the callers."));
         let _ = std::fs::remove_dir_all(root);
     }
 
