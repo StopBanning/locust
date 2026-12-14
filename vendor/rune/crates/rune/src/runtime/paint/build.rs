@@ -275,6 +275,7 @@ impl<S: 'static> Runtime<S> {
             let track = self.loops.get(&n.id);
             let (lnow, wall) = track.map_or((self.t, self.clock), |l| self.loop_times(n.id, l.while_unfocused()));
             let loop_value = track.map(|l| l.sample_at(lnow, wall, self.reduced_motion));
+            let shape_clock = (if track.is_some() { wall } else { 0.0 }, self.reduced_motion);
             if fades(n.looping.as_deref().copied()) && let Some(v) = loop_value {
                 own *= v;
                 hit_own *= v;
@@ -1145,7 +1146,7 @@ impl<S: 'static> Runtime<S> {
                         fade,
                         group: pinh.group,
                         loop_value,
-                        shape_clock: (track.map_or(0.0, |_| wall), self.reduced_motion),
+                        shape_clock,
                         cover,
                         scale_motion,
                         rest: pinh.still.0,
