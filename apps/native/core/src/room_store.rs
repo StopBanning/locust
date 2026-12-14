@@ -476,15 +476,67 @@ fn read_locked(store: &Store) -> Result<StoredRoomsFile, String> {
     parsed_file(&text)
 }
 
+/// The on-disk byte limit covers UTF-8, escaping, indentation, and the final newline.
+fn bounded_body(file: &StoredRoomsFile, limit: usize) -> Result<String, String> {
+    let encode = |f: &StoredRoomsFile| serde_json::to_string_pretty(&file_to_json(f)).map_err(|e| e.to_string());
+    let body = encode(file)?;
+    if body.len() < limit {
+        return Ok(body);
+    }
+    let mut oldest: Vec<_> = file.rooms.iter().enumerate().flat_map(|(room, entry)| {
+        entry.posts.iter().enumerate().map(move |(post, item)| (&item.at, room, post))
+    }).collect();
+    oldest.sort_unstable();
+    let candidate = |drop: usize| {
+        let removed: HashSet<_> = oldest[..drop].iter().map(|&(_, room, post)| (room, post)).collect();
+        let mut trimmed = file.clone();
+        for (room, entry) in trimmed.rooms.iter_mut().enumerate() {
+            let mut post = 0;
+            entry.posts.retain(|_| {
+                let keep = !removed.contains(&(room, post));
+                post += 1;
+                keep
+            });
+        }
+        encode(&trimmed)
+    };
+    // Most writes cross by one post. Find a fitting prefix exponentially, then
+    // narrow to the shortest one; do not reserialize once for every dropped post.
+    let mut lo = 0;
+    let mut hi = 1usize.min(oldest.len());
+    let mut fits = loop {
+        let trial = candidate(hi)?;
+        if trial.len() < limit {
+            break trial;
+        }
+        if hi == oldest.len() {
+            return Err("The rooms file would be too large, so nothing was changed.".into());
+        }
+        lo = hi;
+        hi = (hi * 2).min(oldest.len());
+    };
+    while hi - lo > 1 {
+        let mid = (hi + lo) / 2;
+        let trial = candidate(mid)?;
+        if trial.len() < limit {
+            hi = mid;
+            fits = trial;
+        } else {
+            lo = mid;
+        }
+    }
+    Ok(fits)
+}
+
 fn write_locked(store: &Store, file: &StoredRoomsFile) -> Result<(), String> {
     use std::io::Write;
+    let body = bounded_body(file, MAX_FILE_BYTES)?;
     let path = store.rooms_json_path().map_err(|e| e.to_string())?;
     let uuid = crate::native::uuid_v4().map_err(|e| e.to_string())?;
     let tmp = format!("rooms.json.{uuid}.tmp");
     let mut handle = store
         .create_new_file_in(store.root(), &tmp)
         .map_err(|e| e.to_string())?;
-    let body = serde_json::to_string_pretty(&file_to_json(file)).map_err(|e| e.to_string())?;
     let res = (|| -> std::io::Result<()> {
         handle.write_all(body.as_bytes())?;
         handle.write_all(b"\n")?;
