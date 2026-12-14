@@ -33,7 +33,7 @@ fn reading_the_running_count_does_not_copy_large_waiting_cards() {
 #[test]
 fn the_read_change_key_keeps_content_duplicates_and_ignores_list_order() {
     let first = response();
-    let key = |v| reads_from(v).0.fingerprint;
+    let key = |v: &Value| reads_from(v).0.fingerprint;
     let mut second = first.clone();
     for field in ["running", "running_checks", "waiting"] {
         second[field].as_array_mut().unwrap().reverse();
