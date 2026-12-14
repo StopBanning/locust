@@ -4752,6 +4752,33 @@ mod teammate_redraw_tests {
         rt.frame(0.0);
     }
 
+    // case: App.tsx:11744 supplies saved lessons to NewTeammateDialog.tsx:1010–1016.
+    #[test]
+    fn job131_teammate_form_draws_from_the_loaded_lessons() {
+        let root = std::env::temp_dir().join(format!("draw-lessons-{}", locust_core::invariants::unique_nanos()));
+        let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        let team = json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_wren","name":"Wren","role":"Coding"}]});
+        store.save_json("teammates.json", &team).unwrap();
+        let lesson = locust_core::tune_lesson_store::add(&store, locust_core::tune_lesson_store::NewTuneLesson {
+            teammate_id: "tm_wren", compare_id: "cmp_wren",
+            lesson: &locust_core::tune::TuneLessonDraft {
+                when: "reviewing patches".into(), r#do: "check the callers".into(), because: "the tune found an omitted caller".into(),
+                confidence: locust_core::tune::TuneLessonConfidence::Low,
+            },
+        }).unwrap();
+        let key = format!("team-lesson-remove-{}", lesson.lesson_id);
+        let mut rt = form(true, |s| { s.data = Some(store.clone()); s.people_panel.team = team; edit(s, Some("tm_wren")); });
+        node(&rt, &key);
+        assert!(locust_core::tune_lesson_store::remove(&store, &lesson.lesson_id).is_ok());
+        for _ in 0..3 {
+            rt.update(|_, _| {});
+            rt.frame(0.05);
+            assert!(rt.elements().iter().any(|n| !n.exiting && n.key.as_deref() == Some(key.as_str())),
+                "drawing must not reread tune lessons before refresh");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     // case: NewTeammateDialog.tsx:509–511; shell.css:11248–11254 — the first note has 1.5 leading.
     #[test]
     fn the_first_teammate_note_uses_the_electron_line_height() {

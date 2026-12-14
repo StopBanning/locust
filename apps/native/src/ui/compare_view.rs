@@ -4796,6 +4796,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    // case: App.tsx:10584–10595 and KeptInstructions.tsx:77–100 pass saved inputs, not disk reads.
+    #[test]
+    fn job131_compare_draws_from_the_loaded_kept_tune_inputs() {
+        let (root, s) = job97_kept_fixture();
+        let store = s.data.clone().unwrap();
+        let mut rt = kept_window(s, true, rune::FontSmoothing::Off, 960.0);
+        assert_eq!(kept_node(&rt, "tune-use-instructions").label.as_deref(), Some("Use these instructions for Wren"));
+        let mut team = locust_core::people::team(&store).unwrap();
+        team["teammates"][0]["name"] = serde_json::json!("Reed");
+        store.save_json("teammates.json", &team).unwrap();
+        for _ in 0..3 {
+            rt.update(|_, _| {});
+            rt.frame(0.05);
+            assert_eq!(kept_node(&rt, "tune-use-instructions").label.as_deref(), Some("Use these instructions for Wren"),
+                "drawing must not reread saved tune inputs before refresh");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     // Electron combining-a-tunes-two-edits.test.tsx:77–84 and main/index.ts's Tune Combine receipt handler.
     #[test]
     fn the_live_compare_poll_offers_valid_combined_text_without_saving_it() {

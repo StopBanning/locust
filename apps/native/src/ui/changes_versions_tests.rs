@@ -178,3 +178,20 @@ fn picking_an_earlier_turn_refuses_when_a_later_change_was_cut_short() {
         "expected cut-short refusal: {said:?}"
     );
 }
+
+// case: App.tsx:2327–2337 supplies saved file text to FileViewer.tsx:140–142.
+// A fresh frame is not a fresh read of the file's working bytes.
+#[test]
+fn job131_changes_history_draws_the_picked_version_without_reading_disk_again() {
+    let tmp = TempDir::new("no-frame-reads");
+    let mut rt = panel_with_turns(tmp.0.clone(), "# Plan\nShip on Tuesday\nTell the team\n", false);
+    click(&mut rt, "changes-version-0-0");
+    let ready = "The file as it was after turn 1.".to_owned();
+    assert!(texts(&rt).contains(&ready), "initial pick renders the rebuilt earlier turn");
+    std::fs::write(tmp.0.join("plan.md"), "External edit breaks the reverse patch.\n").unwrap();
+    for _ in 0..3 {
+        rt.update(|_, _| {});
+        rt.frame(0.05);
+        assert!(texts(&rt).contains(&ready), "drawing must not read changed bytes before the next poll");
+    }
+}
