@@ -2884,6 +2884,15 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     } else {
         s.band_wake = None;
     }
+    // Changing the displayed second is a visual update, not an engine refresh.
+    // Only the rollover rebuilds; the intervening frames use the same label.
+    if tx.shown() && let Some((shown, next)) = messages::live_clock_second(s) {
+        changed |= s.live_clock_shown.replace(shown).is_some_and(|was| was != shown);
+        if s.live_clock_wake != Some(shown + 1) {
+            s.live_clock_wake = Some(shown + 1);
+            tx.paint_after(next);
+        }
+    }
     changed
 }
 
@@ -3351,15 +3360,6 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= s.ages_minute.replace(minute).is_some_and(|was| was != minute);
         if let Some(wake) = working_shimmer::next_grid_wake(wall, 1.0 / 60.0, &mut s.minute_wake) {
             tx.wake_after(wake + MINUTE_LATE);
-        }
-    }
-    // The live line's clock ("· 12s") shows whole seconds: the window rebuilds when the second it shows turns, once a
-    // second, and asks one wake for the next. It rode on the band's rebuilds until those stopped.
-    if tx.shown() && let Some((shown, next)) = messages::live_clock_second(s) {
-        changed |= s.live_clock_shown.replace(shown).is_some_and(|was| was != shown);
-        if s.live_clock_wake != Some(shown + 1) {
-            s.live_clock_wake = Some(shown + 1);
-            tx.wake_after(next);
         }
     }
     phone_section::mirror_desk(s);
