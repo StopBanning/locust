@@ -1498,7 +1498,7 @@ mod tests {
 
         let started = runs.start(StartBackgroundRequest {
             prompt: "Fix the cart total.".into(),
-            folder: "C:/work/pebble".into(),
+            folder: dir.to_string_lossy().into_owned(),
             sandbox: BackgroundSandbox::WorkspaceWrite,
             ask_each: false,
             conversation: Some("mission_a".into()),
@@ -1590,7 +1590,7 @@ mod tests {
         let mut first = BackgroundRuns::new(path.clone(), &first_host);
         let started = first.start(StartBackgroundRequest {
             prompt: "Write the docs.".into(),
-            folder: "C:/work/pebble".into(),
+            folder: dir.to_string_lossy().into_owned(),
             sandbox: BackgroundSandbox::WorkspaceWrite,
             ask_each: false,
             conversation: None,
@@ -1674,7 +1674,7 @@ mod tests {
         let mut runs = BackgroundRuns::new(path.clone(), &host);
         runs.start(StartBackgroundRequest {
             prompt: "Go.".into(),
-            folder: "C:/work/pebble".into(),
+            folder: dir.to_string_lossy().into_owned(),
             sandbox: BackgroundSandbox::ReadOnly,
             ask_each: false,
             conversation: None,
