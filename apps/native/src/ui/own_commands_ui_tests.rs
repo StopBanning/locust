@@ -258,3 +258,20 @@ fn a_command_naming_the_teammate_already_on_screen_changes_nothing_else() {
     assert_eq!(s.composer_mode.as_deref(), Some("plan"), "the mode the person picked stays: the teammate is the same one");
     assert!(s.mode_menu, "no menu is closed by choosing the teammate who is already there");
 }
+
+// case: own-commands.ts:197–230 (c29efbfd1), through the actual slash picker and expansion receipt.
+#[test]
+fn a_slash_command_pastes_typed_delimiters_as_prose_without_opening_the_folder_ask() {
+    let (dir, mut s) = state();
+    s.browser.initialized = true;
+    write(&dir.0.join("work/.locust/commands/notes.md"), "Notes: $ARGUMENTS");
+    read_now(&mut s);
+    let words = ["a note", "!\x607\x60"].join("\n");
+    s.draft.replace_text(format!("/notes {words}"));
+    assert!(crate::composer_wiring::composer_input_key(&mut s, &key(Key::Enter), &mut Tx::default()));
+    read_now(&mut s);
+    let (_, _, s) = drawn_words(s);
+    assert!(s.own_commands.ask.is_none(), "typed prose must not open a folder command card");
+    assert_eq!(s.draft.text, format!("Notes: {words}"));
+    assert!(nothing_sent(&s));
+}
