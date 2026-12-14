@@ -668,7 +668,7 @@ fn only_reads(request: &Value) -> bool {
 
 /// What the window reads many times a second (running turns, their checks, the waiting cards), as the engine last said
 /// it, with the answer it came from to tell a change by.
-#[derive(Clone)]
+#[cfg_attr(not(test), derive(Clone))]
 struct Reads {
     running: Vec<String>,
     /// The running turns that take a message at their next step (mid_turn.rs).
@@ -677,6 +677,26 @@ struct Reads {
     waiting: Vec<Request>,
     said: Value,
 }
+
+#[cfg(test)]
+thread_local! {
+    static WHOLE_READ_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+impl Clone for Reads {
+    fn clone(&self) -> Self {
+        WHOLE_READ_COPIES.with(|n| n.set(n.get() + 1));
+        Self {
+            running: self.running.clone(), mid_turn: self.mid_turn.clone(),
+            checks: self.checks.clone(), waiting: self.waiting.clone(), said: self.said.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "engine_cached_fields_tests.rs"]
+mod cached_fields_tests;
 
 /// How often a client's reader asks the engine again: one round trip on the kept connection, slow and cheap.
 const READ_EVERY: Duration = Duration::from_millis(500);
