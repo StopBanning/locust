@@ -1407,7 +1407,11 @@ fn set_status(s: &mut State, id: &str, message: &str, ink: StatusTone) {
     s.status_tone = ink;
 }
 
-fn send(s: &mut State, _: &mut Tx) {
+fn send(s: &mut State, tx: &mut Tx) {
+    send_with_draft(s, tx, None);
+}
+
+fn send_with_draft(s: &mut State, _: &mut Tx, typed_draft: Option<String>) {
     if !can_send(s) {
         s.scout.pending_send_card_id = None;
         return;
@@ -1417,7 +1421,7 @@ fn send(s: &mut State, _: &mut Tx) {
     }
     if s.compare.composer_mode != compare_view::CompareComposerMode::Direct {
         s.scout.pending_send_card_id = None;
-        compare_view::start_comparison(s);
+        compare_view::start_comparison(s, typed_draft);
         return;
     }
     let Some(target) = composer_target(s) else {

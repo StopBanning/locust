@@ -570,7 +570,7 @@ fn synthetic_teammate(s: &State, teammate_id: Option<&str>, route: &CompareRoute
     }
 }
 
-pub(super) fn start_comparison(s: &mut State) {
+pub(super) fn start_comparison(s: &mut State, typed_draft: Option<String>) {
     if file_work_busy(s) { return }
     let prompt = s.draft.text.trim().to_owned();
     if prompt.is_empty() {
@@ -624,7 +624,8 @@ pub(super) fn start_comparison(s: &mut State) {
 
     let teammate_id = selected_conversation(s).map(|(t, _)| t.id.clone());
     // App.tsx send: a comparison that could not start returns its reason and the words stay in the box.
-    match launch_compare(s, teammate_id, prompt, routes, changes, blind, Some(mode_auto)) {
+    let draft_words = typed_draft.unwrap_or_else(|| s.draft.text.clone());
+    match launch_compare(s, teammate_id, prompt, routes, changes, blind, Some((mode_auto, &draft_words))) {
         Ok(()) => {
             if let Some(key) = crate::composer_wiring::conversation_draft_key(s) {
                 s.send_refusals.remove(&key);
@@ -633,6 +634,7 @@ pub(super) fn start_comparison(s: &mut State) {
             s.draft.clear();
         }
         Err(why) => {
+            s.draft.replace_text(draft_words);
             if let Some(key) = crate::composer_wiring::conversation_draft_key(s) {
                 s.send_refusals.insert(key, why.clone());
             } else {
@@ -804,7 +806,7 @@ fn launch_compare(
     routes: Vec<CompareRoute>,
     changes: bool,
     blind: bool,
-    composer_auto: Option<bool>,
+    composer: Option<(bool, &str)>,
 ) -> Result<(), String> {
     if file_work_busy(s) { return Ok(()) }
     let Some(store) = s.data.clone() else {
@@ -815,11 +817,11 @@ fn launch_compare(
     }
     let folder = active_folder(s);
     let teammates = routes.iter().map(|route| synthetic_teammate(s, teammate_id.as_deref(), route)).collect();
-    let tune = if composer_auto.is_none() { s.tune_card.clone() } else { None };
+    let tune = if composer.is_none() { s.tune_card.clone() } else { None };
     s.compare.file_request = Some(FileRequest {
         store: store.clone(), page_visit: s.page_visit,
         draft_key: crate::composer_wiring::conversation_draft_key(s),
-        draft_words: composer_auto.map(|_| s.draft.text.clone()),
+        draft_words: composer.map(|(_, words)| words.to_owned()),
         compare: s.compare.active_id.clone(),
         action: FileAction::Launch { tune },
     });
@@ -829,6 +831,7 @@ fn launch_compare(
     #[cfg(test)]
     let gate = s.compare.file_work_test_gate.take();
     let initial = !s.compare.loaded;
+    let composer_auto = composer.map(|(auto, _)| auto);
     s.compare.file_work.request((store, folder, CreateCompareInput {
         teammate_id, prompt, routes, changes, changes_in: None, blind, base: None, rerun_of: None,
     }, teammates, composer_auto), move |(store, folder, input, teammates, composer_auto)| {
