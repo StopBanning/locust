@@ -435,7 +435,9 @@ impl<S: 'static> Runtime<S> {
         let data_requested = std::mem::take(&mut self.data_poll_requested);
         let paint_only = !self.paint_deadlines.is_empty() && !data_due && !data_requested
             && !self.stale() && self.commits > 0;
-        let painted = self.paint_deadlines.partition_point(|t| *t <= self.clock + 1e-9);
+        // The data lane spends only deadlines actually reached. Apply the same rule to
+        // paint: spending a slightly later beat early can change the established cadence.
+        let painted = self.paint_deadlines.partition_point(|t| *t <= self.clock);
         self.paint_deadlines.drain(..painted);
         let polled = self.timer_wake.frame_polled(data_due || data_requested);
         let due = self.wake_deadlines.partition_point(|t| *t <= self.clock);
