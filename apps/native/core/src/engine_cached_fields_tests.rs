@@ -5,8 +5,8 @@ fn response() -> Value {
         "running": ["turn_a", "turn_b"], "mid_turn": ["turn_a"],
         "running_checks": [["turn_a", "check_a"], ["turn_b", "check_b"]],
         "waiting": [
-            {"approvalId": "card_a", "missionId": "turn_a", "runtime": "claude", "kind": "write", "detail": "x".repeat(300_000)},
-            {"approvalId": "card_b", "missionId": "turn_b", "runtime": "claude", "kind": "write", "detail": "short"},
+            {"approvalId": "card_a", "missionId": "turn_a", "runtime": "claude", "kind": "file-change", "detail": "x".repeat(300_000)},
+            {"approvalId": "card_b", "missionId": "turn_b", "runtime": "claude", "kind": "file-change", "detail": "short"},
         ],
     })
 }
@@ -44,7 +44,7 @@ fn the_read_change_key_keeps_content_duplicates_and_ignores_list_order() {
     for (field, replacement) in [
         ("running", json!(["turn_a", "turn_b", "turn_b"])),
         ("running_checks", json!([["turn_a", "new_check"], ["turn_b", "check_b"]])),
-        ("waiting", json!([{"approvalId": "card_a", "missionId": "turn_a", "runtime": "claude", "kind": "write", "detail": "edited"}])),
+        ("waiting", json!([{"approvalId": "card_a", "missionId": "turn_a", "runtime": "claude", "kind": "file-change", "detail": "edited"}])),
     ] {
         let mut second = first.clone();
         second[field] = replacement;
