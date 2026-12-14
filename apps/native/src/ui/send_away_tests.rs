@@ -95,7 +95,11 @@ fn switching_away_while_the_host_is_paused(started: bool, queued: bool, lost: bo
     assert!(rt.state.composer_note.as_deref().is_none_or(|n| !n.contains(REFUSAL)));
     assert!(rt.state.detached_sends.is_empty(), "poll consumed the old host receipt exactly once");
     assert!(!rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(REFUSAL)));
-    // Back through the actual Recent button. The synthetic record is always listed on this test window.
+    // The refresh was observed above. The fake host does not write a history file, so discard
+    // the real read's empty-store result (whether it landed before or after the send poll)
+    // before mounting the synthetic row. The real Recent press still opens that row.
+    rt.state.recents.cancel();
+    rt.state.recent_error = None;
     let title = "The conversation I just left";
     rt.state.recent = vec![ConversationRow {
         id: ORIGINAL.into(), teammate: "Codec".into(), title: title.into(), started_by: "native".into(),
