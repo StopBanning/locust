@@ -6,6 +6,7 @@ use std::time::Duration;
 const ORIGINAL: &str = "synthetic-ledger";
 const WORDS: &str = "Send this exactly once";
 const REFUSAL: &str = "The host declined before creating a turn.";
+const LOST: &str = "Locust's engine did not answer: fixture disconnected after the request.";
 
 fn press(rt: &mut Runtime<State>, key: &str) {
     for _ in 0..6 { rt.frame(0.05); }
@@ -15,7 +16,7 @@ fn press(rt: &mut Runtime<State>, key: &str) {
     rt.frame(0.05);
 }
 
-fn switching_away_while_the_host_is_paused(started: bool, queued: bool) {
+fn switching_away_while_the_host_is_paused(started: bool, queued: bool, lost: bool) {
     let mut s = State::default();
     ledger_transcript_scene(&mut s);
     seed_picture_agents(&mut s);
@@ -40,7 +41,7 @@ fn switching_away_while_the_host_is_paused(started: bool, queued: bool) {
             wrote.lock().unwrap().push((target, prompt));
             Ok(Started { conversation_id: ORIGINAL.into(), mode: "ask".into() })
         } else {
-            Err(REFUSAL.into())
+            Err(if lost { LOST } else { REFUSAL }.into())
         }
     }));
     let (landed, receipt) = mpsc::channel();
@@ -81,14 +82,14 @@ fn switching_away_while_the_host_is_paused(started: bool, queued: bool) {
     let count = accepted.lock().unwrap().len();
     assert_eq!(count, usize::from(started), "the fake host admitted one turn only on success");
     assert!(seen.try_recv().is_err(), "no second dispatch");
-    let returned = (!started && !queued).then_some(WORDS);
+    let returned = (!started && !queued && !lost).then_some(WORDS);
     assert_eq!(rt.state.drafts.get(ORIGINAL), returned);
     if queued {
         assert_eq!(rt.state.queue_rows.iter().map(|r| (r.id.as_str(), r.key.as_str(), r.text.as_str(), r.held.as_deref())).collect::<Vec<_>>(),
             vec![("first", ORIGINAL, "First held message", Some("not sent — press Send to try again")),
                  ("second", ORIGINAL, "Second held message", Some("not sent — press Send to try again"))]);
     }
-    if started {
+    if started || lost {
         listing.recv_timeout(Duration::from_secs(4)).expect("late success requests a fresh conversation list");
     }
     assert!(rt.state.composer_note.as_deref().is_none_or(|n| !n.contains(REFUSAL)));
@@ -107,23 +108,34 @@ fn switching_away_while_the_host_is_paused(started: bool, queued: bool) {
     press(&mut rt, "conversation-open-synthetic-ledger");
     assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some(ORIGINAL));
     assert_eq!(rt.state.draft.text, returned.unwrap_or(""));
-    assert_eq!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(REFUSAL)), !started);
+    let note = if lost {
+        format!("Send not confirmed. Check the conversation before sending again. {LOST}")
+    } else {
+        REFUSAL.to_owned()
+    };
+    assert_eq!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(&note)), !started);
 }
 
 // case: apps/desktop/src/renderer/src/components/Composer.tsx:1312–1333 clears at dispatch and never restores when started.
 #[test]
 fn a_send_that_started_while_home_is_shown_never_returns_to_either_box() {
-    switching_away_while_the_host_is_paused(true, false);
+    switching_away_while_the_host_is_paused(true, false, false);
 }
 
 // case: apps/desktop/src/renderer/src/components/Composer.tsx:1321–1327 restores only a refused send; Native scopes it to the original draft.
 #[test]
 fn refusal_after_going_home_keeps_the_words_only_in_the_original_draft() {
-    switching_away_while_the_host_is_paused(false, false);
+    switching_away_while_the_host_is_paused(false, false, false);
 }
 
 // case: apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts:129–137 restores the originals after refusal, not a merged draft.
 #[test]
 fn a_refused_queued_send_while_away_returns_the_original_held_rows() {
-    switching_away_while_the_host_is_paused(false, true);
+    switching_away_while_the_host_is_paused(false, true, false);
+}
+
+// case: apps/desktop/src/renderer/src/components/Composer.tsx:1312–1327. A lost Native transport receipt cannot certify that no turn started.
+#[test]
+fn an_unconfirmed_send_while_away_requests_the_record_not_a_second_send() {
+    switching_away_while_the_host_is_paused(false, false, true);
 }
