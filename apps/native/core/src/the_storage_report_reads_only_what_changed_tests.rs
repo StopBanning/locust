@@ -90,3 +90,23 @@ fn a_fresh_ledger_object_reads_everything_so_nothing_stale_outlives_the_app() {
     assert_eq!(says(&read_storage_report(&root).unwrap()), (2, 1, Some(RECENT)));
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn reading_another_folder_does_not_forget_this_ones_dates() {
+    // The app keeps one reader for every caller (read_storage_report_kept), and a run of tests shares it across many
+    // made-up history folders: reading one folder forgets only that folder's gone files, never another folder's dates.
+    // Before, the second folder's read dropped the first's, so the garbled file was read again (exec Mac CI, 14 Dec).
+    let first = seeded();
+    let second = seeded();
+    let mut ledger = StorageReader::default();
+    assert_eq!(says(&ledger.report(&first).unwrap()), (2, 0, Some(OLD)));
+    assert_eq!(says(&ledger.report(&second).unwrap()), (2, 0, Some(OLD)));
+    garble_keeping_stamp(&first.join("mission_old.jsonl"));
+    assert_eq!(says(&ledger.report(&first).unwrap()), (2, 0, Some(OLD)));
+    // A folder that is gone forgets only its own files.
+    fs::remove_dir_all(&second).unwrap();
+    assert_eq!(says(&ledger.report(&second).unwrap()), (0, 0, None));
+    assert_eq!(says(&ledger.report(&first).unwrap()), (2, 0, Some(OLD)));
+    assert_eq!(ledger.dates.len(), 2);
+    let _ = fs::remove_dir_all(first);
+}
