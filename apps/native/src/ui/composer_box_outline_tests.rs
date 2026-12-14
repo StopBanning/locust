@@ -76,3 +76,32 @@ fn idle_status_is_absent_but_an_error_still_gets_space() {
     let err = element(&rt,"messages").rect;
     near(y[3] - err[3], status[3], "only a nonempty status reserves the space");
 }
+
+// Composer.tsx:1822–1829 and shell.css:8624–8651 at c29efbfd1: the notice is
+// inside the same bounded composer inner as the text box.
+#[test]
+fn a_long_codex_refusal_stays_inside_the_composer_at_the_minimum_width() {
+    let mut s = state("");
+    s.status_tone = StatusTone::Red;
+    let error = format!(
+        "Codex CLI is not signed in. Sign in again, then send your message. {}",
+        "The account could not be loaded on this computer. ".repeat(4)
+    ) + &"account".repeat(20);
+    s.status = error.clone();
+    let width = locust_core::window_bounds::MIN_WINDOW_WIDTH as f32;
+    let mut rt = rune::Runtime::new(s, crate::view, (width, 800.0), rune::Env::new(true, 1.0));
+    settle(&mut rt);
+    let box_ = element(&rt, "composer-box").rect;
+    let notice = element(&rt, "composer-status");
+    let words = rt.elements().into_iter()
+        .find(|e| !e.exiting && e.text.as_deref() == Some(error.as_str()))
+        .expect("the complete refusal is present");
+    let edge = |r: [f32; 4]| r[0] + r[2];
+    assert!(notice.rect[0] >= box_[0] - 0.5 && edge(notice.rect) <= edge(box_) + 0.5,
+            "the notice must fit inside the composer edges: notice {:?}, box {box_:?}", notice.rect);
+    assert!(words.rect[0] >= notice.rect[0] - 0.5 && edge(words.rect) <= edge(notice.rect) + 0.5,
+            "the whole refusal must fit inside its notice");
+    assert!(words.rect[3] > 30.0, "the refusal must wrap rather than clip");
+    assert!(edge(words.rect) <= width + 0.5, "no refusal text can leave the window");
+    assert_eq!(notice.role, "status", "the mounted refusal is a status announcement");
+}
