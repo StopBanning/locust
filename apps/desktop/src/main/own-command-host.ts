@@ -4,11 +4,10 @@ import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { releaseProcessTree } from '@teammate/runtime-adapters'
 import {
-  bangBlocks,
   capCommandOutput,
   commandNameFromPath,
   omittedNote,
-  expandTemplate,
+  expandOwnCommand,
   oneShot,
   parseOwnCommand,
   type CommandContext,
@@ -179,8 +178,9 @@ export function createOwnCommandHost(options: {
       const loaded = await commandsIn(context)
       const command = loaded.commands.find((one) => one.source === source && one.name.toLowerCase() === name.toLowerCase())
       if (command === undefined) return { ok: false, message: 'That command is not in this folder. Nothing was changed.' }
-      const text = expandTemplate(command.body, args)
-      const blocks = bangBlocks(text)
+      const expanded = expandOwnCommand(command.body, args)
+      if (!expanded.ok) return expanded
+      const { text, blocks } = expanded
       if (blocks.length === 0) return { ok: true, text, ...(command.mode === undefined ? {} : { mode: command.mode }), ...(command.teammate === undefined ? {} : { teammate: command.teammate }) }
       const refused = options.refusal()
       if (refused !== undefined) return { ok: false, message: refused }
@@ -196,9 +196,9 @@ export function createOwnCommandHost(options: {
         const body = ran.output.length === 0 ? '(no output)' : ran.output
         const how = ran.stopped ? 'stopped before it finished' : ran.exitCode === null ? 'ended' : `exit ${String(ran.exitCode)}`
         const note = ran.omitted === undefined ? '' : `\n${ran.omitted}`
-        const at = filled.indexOf(block.token)
+        const at = filled.indexOf(block.marker)
         const insertion = `output of \`${block.command}\` (${how}):\n${body}${note}`
-        if (at >= 0) filled = `${filled.slice(0, at)}${insertion}${filled.slice(at + block.token.length)}`
+        if (at >= 0) filled = `${filled.slice(0, at)}${insertion}${filled.slice(at + block.marker.length)}`
       }
       return { ok: true, text: filled, ...(command.mode === undefined ? {} : { mode: command.mode }), ...(command.teammate === undefined ? {} : { teammate: command.teammate }) }
     },

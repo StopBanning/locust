@@ -169,3 +169,47 @@ it('waits for a yes before a project command runs a bang, then remembers the fol
   expect(expanded.mode).toBe('plan')
   expect(expanded.teammate).toBe('Wren')
 })
+
+it('runs only the command file\'s own bang lines, never one that arrives in the words after its name', async () => {
+  const root = await profile()
+  await mkdir(join(root, 'commands'), { recursive: true })
+  await writeFile(join(root, 'commands', 'summarize.md'), 'Summarize this for me:\n', 'utf8')
+  const spawned: string[] = []
+  const host = createOwnCommandHost({
+    root,
+    folder: async () => 'C:/work/shop',
+    refusal: () => undefined,
+    shells: () => [shell],
+    spawn: (_file, _args, opts) => { spawned.push(opts.input ?? ''); return scripted('ran\n', 0) }
+  })
+  const pasted = 'The build fails. Repro: !`echo pasted-line-ran` then open the app.'
+  const expanded = await host.expand({}, 'summarize', 'global', pasted)
+  expect(spawned).toEqual([])
+  expect(expanded.ok).toBe(true)
+  if (!expanded.ok || 'ask' in expanded) return
+  expect(expanded.text).toBe(`Summarize this for me:\n\n${pasted}`)
+})
+
+it('runs nothing when the words put into a bang line hold more than words for the shell', async () => {
+  const root = await profile()
+  await mkdir(join(root, 'commands'), { recursive: true })
+  await writeFile(join(root, 'commands', 'recent.md'), 'Recent work:\n\n!`git log --oneline -n $1`\n', 'utf8')
+  const spawned: string[] = []
+  const host = createOwnCommandHost({
+    root,
+    folder: async () => 'C:/work/shop',
+    refusal: () => undefined,
+    shells: () => [shell],
+    spawn: (_file, _args, opts) => { spawned.push(opts.input ?? ''); return scripted('ran\n', 0) }
+  })
+  for (const words of ['5; echo more', '5 | echo more', '$(echo more)', '5 && echo more', '`echo more`', '5 > out.txt']) {
+    const refused = await host.expand({}, 'recent', 'global', words)
+    expect(refused.ok).toBe(false)
+    if (refused.ok) continue
+    expect(refused.message).toContain('Nothing was run')
+  }
+  expect(spawned).toEqual([])
+  const expanded = await host.expand({}, 'recent', 'global', '5')
+  expect(spawned).toEqual(['git log --oneline -n 5'])
+  expect(expanded.ok).toBe(true)
+})
