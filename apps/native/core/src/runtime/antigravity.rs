@@ -1,5 +1,5 @@
 //! Antigravity CLI (agy) driver. Ports createAgyPrintCommand + agy-json stdin.
-use super::process::{Control, interrupt_process, kill_process};
+use super::process::Control;
 use super::{Event, Runtime, Turn, agy_events::AgyNormalizer};
 use crate::approval::Mode;
 use serde_json::{Value, json};
@@ -335,7 +335,7 @@ impl Antigravity {
         if self.exited {
             return;
         }
-        if let Ok(Some(status)) = self.child.try_wait() {
+        if let Ok(Some(status)) = self.control.try_wait(&mut self.child) {
             self.exited = true;
             self.exit_code = status.code();
             self.close_stdin();
@@ -390,7 +390,7 @@ impl Runtime for Antigravity {
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
         {
             self.queued.clear();
-            kill_process(self.child.id());
+            self.control.force(self.child.id());
             self.queued.extend(self.normal.finish(true, self.exit_code));
             return Ok(self.queued.pop_front());
         }
@@ -430,15 +430,14 @@ impl Runtime for Antigravity {
         let now = Instant::now();
         self.stopping = Some(now);
         self.control.cancel_at(now + Duration::from_secs(5));
-        interrupt_process(self.child.id());
+        self.control.interrupt(self.child.id());
         self.close_stdin();
         Ok(())
     }
 }
 impl Drop for Antigravity {
     fn drop(&mut self) {
-        self.control.close_and_kill(self.child.id());
-        super::process::kill_reap(&mut self.child);
+        self.control.close_and_reap(&mut self.child);
     }
 }
 

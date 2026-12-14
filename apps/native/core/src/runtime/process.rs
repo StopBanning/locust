@@ -1,7 +1,7 @@
 //! Shared child-process mechanics. Drivers retain protocol parsing and lifecycle policy.
 use std::{
     io::{self, BufRead, BufReader, Read},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -214,12 +214,65 @@ impl Control {
         crate::invariants::lock(&self.state).deadline = Some(deadline);
         self.wake.notify_one();
     }
-    /// Hold the same lock as the watchdog until it can no longer signal this PID.
-    pub fn close_and_kill(&self, pid: u32) {
+    /// Waitpid releases the PID. Serialize the reap itself, not just the notification after it.
+    pub fn try_wait(&self, child: &mut Child) -> io::Result<Option<ExitStatus>> {
         let mut state = crate::invariants::lock(&self.state);
+        let status = child.try_wait();
+        if Self::no_longer_owned(&status) {
+            self.close(&mut state);
+        }
+        status
+    }
+
+    fn no_longer_owned(status: &io::Result<Option<ExitStatus>>) -> bool {
+        if matches!(status, Ok(Some(_))) {
+            return true;
+        }
+        #[cfg(unix)]
+        if status.as_ref().is_err_and(|e| e.raw_os_error() == Some(libc::ECHILD)) {
+            return true;
+        }
+        false
+    }
+
+    fn close(&self, state: &mut ControlState) {
         state.closed = true;
         self.wake.notify_one();
-        kill_process(pid);
+    }
+
+    fn signal_if_live(&self, pid: u32, signal: impl FnOnce(u32)) {
+        let state = crate::invariants::lock(&self.state);
+        if !state.closed {
+            signal(pid);
+        }
+    }
+
+    pub fn interrupt(&self, pid: u32) {
+        self.signal_if_live(pid, interrupt_process);
+    }
+
+    pub fn force(&self, pid: u32) {
+        self.signal_if_live(pid, kill_process);
+    }
+
+    pub fn close_and_reap(&self, child: &mut Child) {
+        self.close_and_reap_with(child, |child| {
+            kill_process(child.id());
+            // Keep the Child fallback even where the process-group signal is unavailable.
+            let _ = child.kill();
+        });
+    }
+
+    fn close_and_reap_with(&self, child: &mut Child, signal: impl FnOnce(&mut Child)) {
+        let mut state = crate::invariants::lock(&self.state);
+        // Drop can also be the only reaper. Signal only while the PID still belongs to this child.
+        if !state.closed && !Self::no_longer_owned(&child.try_wait()) {
+            signal(child);
+        }
+        self.close(&mut state);
+        // No watchdog or foreground signal can now race a potentially blocking wait.
+        drop(state);
+        let _ = child.wait();
     }
     pub fn watch(self: &Arc<Self>, pid: u32) {
         self.watch_with(pid, kill_process);
@@ -753,3 +806,7 @@ pub fn release_terminal_tree(pid: u32) -> bool {
 #[cfg(test)]
 #[path = "split_characters_tests.rs"]
 mod split_characters_tests;
+
+#[cfg(all(test, unix))]
+#[path = "process_reap_case_tests.rs"]
+mod reap_case_tests;

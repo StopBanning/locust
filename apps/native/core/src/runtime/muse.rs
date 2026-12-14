@@ -1,5 +1,5 @@
 //! Muse Code exec driver. Ports createMuseExecCommand (prompt-file) + the-prompt-muse-cannot-be-told.
-use super::process::{Control, interrupt_process, kill_process};
+use super::process::Control;
 use super::{Event, Runtime, Turn, muse_events::MuseNormalizer};
 use crate::approval::Mode;
 use serde_json::Value;
@@ -251,7 +251,7 @@ impl Muse {
         if self.exited {
             return;
         }
-        if let Ok(Some(status)) = self.child.try_wait() {
+        if let Ok(Some(status)) = self.control.try_wait(&mut self.child) {
             self.exited = true;
             self.exit_code = status.code();
         }
@@ -308,7 +308,7 @@ impl Runtime for Muse {
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
         {
             self.queued.clear();
-            kill_process(self.child.id());
+            self.control.force(self.child.id());
             self.queued.extend(self.normal.finish(true, self.exit_code));
             return Ok(self.queued.pop_front());
         }
@@ -348,7 +348,7 @@ impl Runtime for Muse {
         let now = Instant::now();
         self.stopping = Some(now);
         self.control.cancel_at(now + Duration::from_secs(5));
-        interrupt_process(self.child.id());
+        self.control.interrupt(self.child.id());
         Ok(())
     }
 }
@@ -357,8 +357,7 @@ impl Drop for Muse {
         if let Some(path) = self.prompt_file.take() {
             let _ = std::fs::remove_file(path);
         }
-        self.control.close_and_kill(self.child.id());
-        super::process::kill_reap(&mut self.child);
+        self.control.close_and_reap(&mut self.child);
     }
 }
 

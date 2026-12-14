@@ -845,6 +845,11 @@ impl Runtime for Codex {
         if let Some(message) = self.control.failure() {
             return Ok(Some(self.transport_failure(&message)));
         }
+        if self.stopping.is_some() {
+            // A server may exit before the interrupt receipt arrives. Retire its watchdog on reap;
+            // receive still drains the queued protocol records before deciding how the turn ended.
+            let _ = self.control.try_wait(&mut self.child);
+        }
         if self
             .stopping
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
@@ -927,8 +932,7 @@ impl Codex {
 }
 impl Drop for Codex {
     fn drop(&mut self) {
-        self.control.close_and_kill(self.child.id());
-        super::process::kill_reap(&mut self.child);
+        self.control.close_and_reap(&mut self.child);
     }
 }
 /// commands.ts CODEX_PLAN_TOOL_FROM: from this release, Codex offers its `update_plan` tool only when its config
