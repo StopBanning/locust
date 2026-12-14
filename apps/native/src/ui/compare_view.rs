@@ -148,6 +148,8 @@ impl Default for CompareScroll {
 pub(super) struct CompareState {
     #[cfg(test)]
     pub(super) file_work_test_gate: Option<Box<dyn FnOnce() + Send>>,
+    file_work: rune::Latest<Result<Option<Compare>, String>>,
+    file_request: Option<FileRequest>,
     pub(super) composer_mode: CompareComposerMode,
     pub(super) mode_menu: bool,
     pub(super) picks: Vec<ComparePick>,
@@ -564,15 +566,16 @@ fn synthetic_teammate(s: &State, teammate_id: Option<&str>, route: &CompareRoute
 }
 
 pub(super) fn start_comparison(s: &mut State) {
+    if file_work_busy(s) { return }
     let prompt = s.draft.text.trim().to_owned();
     if prompt.is_empty() {
         s.compare.problem = Some("There is nothing to compare yet. Write the ask first.".into());
         return;
     }
-    let Some(store) = s.data.clone() else {
+    if s.data.is_none() {
         s.compare.problem = Some("Native data folder is not ready.".into());
         return;
-    };
+    }
     ensure_default_picks(s);
     if !(MIN_COMPARE_SLOTS..=MAX_COMPARE_SLOTS).contains(&s.compare.picks.len()) {
         s.compare.problem = Some(format!(
@@ -582,10 +585,7 @@ pub(super) fn start_comparison(s: &mut State) {
     }
     let blind = s.compare.composer_mode == CompareComposerMode::Blind;
     let changes = s.compare.changes;
-    let auto_on = locust_core::workspace_settings::load(&store)
-        .map(|ws| ws.auto_mode)
-        .unwrap_or(false);
-    let mode_auto = s.composer_mode.as_deref() == Some("auto") && auto_on;
+    let mode_auto = s.composer_mode.as_deref() == Some("auto");
 
     let mut routes: Vec<CompareRoute> = s
         .compare
@@ -619,7 +619,7 @@ pub(super) fn start_comparison(s: &mut State) {
 
     let teammate_id = selected_conversation(s).map(|(t, _)| t.id.clone());
     // App.tsx send: a comparison that could not start returns its reason and the words stay in the box.
-    match launch_compare(s, teammate_id, prompt, routes, changes, blind) {
+    match launch_compare(s, teammate_id, prompt, routes, changes, blind, Some(mode_auto)) {
         Ok(()) => s.draft.clear(),
         Err(e) => s.compare.problem = Some(e),
     }
@@ -638,6 +638,7 @@ pub(super) fn start_tune_comparison(
         routes,
         true,
         true,
+        None,
     )
 }
 
@@ -670,6 +671,80 @@ fn keep_needs_bring_in(cmp: &Compare) -> bool {
     cmp.changes && cmp.kept.is_none() && cmp.changes_in != Some(ChangesIn::Folder)
 }
 
+/// The press owns its operation until the reply has been taken, not just until the worker stops.
+/// Otherwise a fast second press can overwrite a completed but not-yet-landed reply.
+struct FileRequest {
+    store: crate::store::Store,
+    page_visit: u64,
+    compare: Option<String>,
+    action: FileAction,
+}
+
+enum FileAction {
+    Launch { tune: Option<crate::tune_teammate::TuneCardState> },
+    Keep(CompareSlotId),
+}
+
+pub(super) fn file_work_busy(s: &State) -> bool {
+    s.compare.file_request.is_some()
+}
+
+pub(super) fn set_file_work_waker(s: &State, waker: Waker) {
+    s.compare.file_work.set_waker(waker);
+}
+
+/// The app's existing Compare poll owns conversation updates and ledger reads. Only the new
+/// file-operation receipt lands here. The file work already has its exact store and folder.
+pub(super) fn poll_file_work(s: &mut State) -> bool {
+    if s.compare.file_work.is_pending() { return false }
+    let Some(request) = s.compare.file_request.take() else { return false };
+    let answer = s.compare.file_work.take();
+    let same_store = s.data.as_ref().is_some_and(|store| {
+        store.root() == request.store.root() && store.electron() == request.store.electron()
+    });
+    if !same_store { return true }
+    let still_here = request.page_visit == s.page_visit && request.compare == s.compare.active_id;
+    match answer {
+        Some(Ok(Some(compare))) => {
+            if let Some(entry) = s.compare.compares.iter_mut().find(|old| old.compare_id == compare.compare_id) {
+                *entry = compare.clone();
+            } else {
+                s.compare.compares.push(compare.clone());
+                let excess = s.compare.compares.len().saturating_sub(locust_core::compare::MAX_COMPARES);
+                s.compare.compares.drain(..excess);
+            }
+            // A kept answer no longer has a per-column copy to count.
+            if matches!(request.action, FileAction::Keep(_)) {
+                s.compare.changes_lines.retain(|(id, _), _| id != &compare.compare_id);
+            }
+            // Background work may finish after navigation. Keep its durable receipt without
+            // moving the person back into an older page or using the wrong chat box.
+            if still_here {
+                match request.action {
+                    FileAction::Launch { .. } => {
+                        crate::pages::show(s, crate::pages::Page::Compare);
+                        s.compare.active_id = Some(compare.compare_id);
+                    }
+                    FileAction::Keep(slot) => carry_kept_route(s, &compare, slot),
+                }
+                s.compare.problem = None;
+            }
+        }
+        Some(Err(why)) if still_here => {
+            if let FileAction::Launch { tune: Some(mut card) } = request.action
+                && s.tune_card.is_none()
+            {
+                card.problem = Some(why);
+                s.tune_card = Some(card);
+            } else {
+                s.compare.problem = Some(why);
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
 fn launch_compare(
     s: &mut State,
     teammate_id: Option<String>,
@@ -677,41 +752,59 @@ fn launch_compare(
     routes: Vec<CompareRoute>,
     changes: bool,
     blind: bool,
+    composer_auto: Option<bool>,
 ) -> Result<(), String> {
+    if file_work_busy(s) { return Ok(()) }
     let Some(store) = s.data.clone() else {
         return Err("Could not open comparisons store.".into());
     };
-    #[cfg(test)]
-    if let Some(gate) = s.compare.file_work_test_gate.take() { gate(); }
-    let folder = active_folder(s);
-    let (changes_in, base) = resolve_changes_in(folder.as_deref(), changes, None);
-
     if let Some(reason) = locust_core::compare::compare_launch_refusal(teammate_id.as_deref(), &routes) {
         return Err(reason);
     }
+    let folder = active_folder(s);
+    let teammates = routes.iter().map(|route| synthetic_teammate(s, teammate_id.as_deref(), route)).collect();
+    let tune = if composer_auto.is_none() { s.tune_card.clone() } else { None };
+    s.compare.file_request = Some(FileRequest {
+        store: store.clone(), page_visit: s.page_visit, compare: s.compare.active_id.clone(),
+        action: FileAction::Launch { tune },
+    });
+    s.compare.problem = None;
+    // Electron main/index.ts:7973–7991,8051–8105: the copy/worktree and engine admission
+    // happen in the main-process request, not on the rendering thread.
+    #[cfg(test)]
+    let gate = s.compare.file_work_test_gate.take();
+    s.compare.file_work.request((store, folder, CreateCompareInput {
+        teammate_id, prompt, routes, changes, changes_in: None, blind, base: None, rerun_of: None,
+    }, teammates, composer_auto), move |(store, folder, input, teammates, composer_auto)| {
+        #[cfg(test)]
+        if let Some(gate) = gate { gate(); }
+        create_and_start_columns(store, folder, input, teammates, composer_auto).map(Some)
+    });
+    Ok(())
+}
+
+fn create_and_start_columns(
+    store: crate::store::Store,
+    folder: Option<std::path::PathBuf>,
+    mut input: CreateCompareInput,
+    teammates: Vec<locust_core::engine::Teammate>,
+    composer_auto: Option<bool>,
+) -> Result<Compare, String> {
+    let auto_on = locust_core::workspace_settings::load(&store).is_ok_and(|w| w.auto_mode);
+    if let Some(auto) = composer_auto {
+        for route in &mut input.routes {
+            route.mode = (input.changes && auto && auto_on).then(|| "auto".into());
+        }
+    }
+    (input.changes_in, input.base) = resolve_changes_in(folder.as_deref(), input.changes, None);
+    let prompt = input.prompt.clone();
     let cmp_store = locust_core::compare::CompareStore::from_store(&store)
         .map_err(|_| "Could not open comparisons store.".to_owned())?;
-    let created = cmp_store.create(CreateCompareInput {
-        teammate_id,
-        prompt: prompt.clone(),
-        routes,
-        changes,
-        changes_in,
-        blind,
-        base,
-        rerun_of: None,
-    })?;
-
-    s.compare.problem = None;
+    let created = cmp_store.create(input)?;
     let copy_root = compare_root(&store);
-    let auto_on = s
-        .data
-        .as_ref()
-        .and_then(|st| locust_core::workspace_settings::load(st).ok())
-        .is_some_and(|w| w.auto_mode);
     let mut current = created;
 
-    for col in current.slots.clone() {
+    for (col, tm) in current.slots.clone().into_iter().zip(teammates) {
         if let Some(reason) = compare_refusal_of(&col.route.runtime, true) {
             if let Ok(updated) = cmp_store.refuse(&current.compare_id, col.slot, reason) {
                 current = updated;
@@ -767,7 +860,6 @@ fn launch_compare(
         };
 
         let slot_key = compare_slot_key(current.teammate_id.as_deref(), &current.compare_id, col.slot);
-        let tm = synthetic_teammate(s, current.teammate_id.as_deref(), &col.route);
         let model_opt = if col.route.model == "account-default" {
             None
         } else {
@@ -811,25 +903,40 @@ fn launch_compare(
         }
     }
 
-    crate::pages::show(s, crate::pages::Page::Compare);
-    s.compare.active_id = Some(current.compare_id.clone());
-    s.compare.loaded = false;
-    reload_compares(s);
-    Ok(())
+    Ok(current)
 }
 
-pub(super) fn keep_column(s: &mut State, slot: CompareSlotId) {
+fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
+    if s.compare.active_id.as_deref() != Some(cmp_id) || file_work_busy(s) { return }
     let Some(store) = s.data.clone() else { return };
-    let Some(cmp_id) = s.compare.active_id.clone() else { return };
+    let folder = active_folder(s);
+    s.compare.file_request = Some(FileRequest {
+        store: store.clone(), page_visit: s.page_visit, compare: Some(cmp_id.to_owned()),
+        action: FileAction::Keep(slot),
+    });
+    // Electron main/index.ts:8117–8145: await bring-in, keep, and then discard the worktrees
+    // before removing the copies. Neither this press nor the result poll runs that work.
     #[cfg(test)]
-    if let Some(gate) = s.compare.file_work_test_gate.take() { gate(); }
-    let Ok(cmp_store) = locust_core::compare::CompareStore::from_store(&store) else { return };
-    let Ok(Some(cmp)) = cmp_store.get(&cmp_id) else { return };
+    let gate = s.compare.file_work_test_gate.take();
+    s.compare.file_work.request((store, folder, cmp_id.to_owned(), slot), move |(store, folder, cmp_id, slot)| {
+        #[cfg(test)]
+        if let Some(gate) = gate { gate(); }
+        keep_files(store, folder, &cmp_id, slot)
+    });
+}
+
+fn keep_files(
+    store: crate::store::Store,
+    folder: Option<std::path::PathBuf>,
+    cmp_id: &str,
+    slot: CompareSlotId,
+) -> Result<Option<Compare>, String> {
+    let Ok(cmp_store) = locust_core::compare::CompareStore::from_store(&store) else { return Ok(None) };
+    let Ok(Some(cmp)) = cmp_store.get(cmp_id) else { return Ok(None) };
     if cmp.kept.is_some() {
-        return;
+        return Ok(None);
     }
     let copy_root = compare_root(&store);
-    let folder = active_folder(s);
     let mut brought: Option<Vec<String>> = None;
 
     if keep_needs_bring_in(&cmp)
@@ -843,28 +950,22 @@ pub(super) fn keep_column(s: &mut State, slot: CompareSlotId) {
         match res {
             Ok(BringIn::YourChanges(files)) => {
                 let list = files.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
-                s.compare.problem = Some(format!(
+                return Err(format!(
                     "You have changed {list} yourself, and this answer changes them too, so nothing was put into your folder. Save or undo your change first, then keep it again."
                 ));
-                return;
             }
             Ok(BringIn::Brought(files)) => brought = Some(files),
             Ok(BringIn::Nothing) => brought = Some(Vec::new()),
             Err(e) => {
                 let said: String = e.chars().take(200).collect();
-                s.compare.problem = Some(format!(
+                return Err(format!(
                     "Its changes no longer fit your folder, which has changed since the comparison began, so nothing was put in. ({said})"
                 ));
-                return;
             }
         }
     }
 
-    if let Err(e) = cmp_store.keep(&cmp.compare_id, slot, brought) {
-        s.compare.problem = Some(e);
-        return;
-    }
-    carry_kept_route(s, &cmp, slot);
+    let kept = cmp_store.keep(&cmp.compare_id, slot, brought)?;
     if cmp.changes && cmp.changes_in.is_none()
         && let Some(ref f) = folder
     {
@@ -872,8 +973,7 @@ pub(super) fn keep_column(s: &mut State, slot: CompareSlotId) {
         discard_compare_worktrees(f, &cmp.compare_id, &slots, &copy_root);
     }
     let _ = remove_compare_copies(&cmp.compare_id, &copy_root);
-    s.compare.problem = None;
-    reload_compares(s);
+    Ok(Some(kept))
 }
 
 /// What the chat box carries on with once a column is kept (status.ts `routeAfterKeep`, KEEP CARRIES THE WHOLE CHOICE,
@@ -3037,7 +3137,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         } else if !railed && cmp.kept.is_none() && cmp.rerun_of.is_none() {
             let slot_id = slot.slot;
             // CompareView.tsx:606-623: `.lc-primarybutton`.
-            let mut keep_btn = crate::look::controls::primary_button(&l, "Keep this one", !keepable)
+            let mut keep_btn = crate::look::controls::primary_button(&l, "Keep this one", !keepable || file_work_busy(s))
             .key(format!("compare-keep-{}", slot.slot.as_str()))
             // CompareView's Keep title: what keeping does to the folder, or why there is nothing to keep.
             .help(if !keepable {
@@ -3049,8 +3149,9 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             } else {
                 "Keep this one. The others stop, and the conversation carries on with it."
             });
-            if keepable {
-                keep_btn = keep_btn.on_press(move |s: &mut State| keep_column(s, slot_id));
+            if keepable && !file_work_busy(s) {
+                let id = cmp.compare_id.clone();
+                keep_btn = keep_btn.on_press(move |s: &mut State| keep_column(s, &id, slot_id));
             }
             foot = foot.child(keep_btn.shrink_weight(0.0));
         } else if !railed && cmp.rerun_of.is_none() && is_kept {
@@ -4927,7 +5028,7 @@ mod tests {
         s.data = Some(store.clone());
         crate::pages::show(&mut s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cmp.compare_id.clone());
-        keep_column(&mut s, CompareSlotId::A);
+        keep_column(&mut s, &cmp.compare_id, CompareSlotId::A);
         let saved = cmp_store.get(&cmp.compare_id).unwrap().unwrap();
         assert_eq!(saved.kept.as_ref().map(|k| k.slot), Some(CompareSlotId::A));
         assert!(s.compare.problem.is_none());

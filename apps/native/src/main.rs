@@ -1114,6 +1114,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.changes_repo_job.set_waker(waker.clone());
     s.team.set_waker(waker.clone());
     s.live_faces.job.set_waker(waker.clone());
+    compare_view::set_file_work_waker(s, waker.clone());
     s.sending.set_waker(waker.clone());
     s.send_waker = Some(waker.clone());
     s.queue_io.set_waker(waker.clone());
@@ -1334,7 +1335,8 @@ fn pick_composer_mode(s: &mut State, mode: String) {
 
 fn can_send(s: &State) -> bool {
     if s.compare.composer_mode != compare_view::CompareComposerMode::Direct {
-        return !s.demo
+        return !compare_view::file_work_busy(s)
+            && !s.demo
             && (s.load_error.is_none() || s.ledger.is_some())
             && !s.team.is_pending()
             && s.flight.is_none()
@@ -2907,6 +2909,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= terminal_panel::poll(s);
     changed |= side_chat::poll(s);
     changed |= review_changes::poll(s, tx);
+    changed |= compare_view::poll_file_work(s);
     changed |= compare_view::poll(s);
     changed |= tune_teammate::poll(s);
     changed |= setup_card::poll(s);
