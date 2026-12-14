@@ -1827,7 +1827,7 @@ fn compare_background_refusal_preserves_newer_words_and_the_original_owner() {
                 s.selected = s.teammates.iter().position(|tm| tm.id == "tm_other").unwrap();
                 crate::pages::show(s, crate::pages::Page::Team);
             }
-            s.draft.replace_text("New thought".into());
+            s.draft.replace_text("New thought");
         });
         let current = crate::composer_wiring::conversation_draft_key(&rt.state).unwrap();
         assert_eq!(current != original, switched);
