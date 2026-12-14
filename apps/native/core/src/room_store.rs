@@ -1087,6 +1087,55 @@ mod tests {
 
     // ---- main/room-store.test.ts (12 cases) ----
 
+    // Electron main/room-store.ts:357,366,462–467 has the read cap and per-room
+    // post tail, but no byte cap at the write; Native keeps its own writes readable.
+    #[test]
+    fn a_room_post_near_the_byte_cap_keeps_every_room_and_the_newest_posts() {
+        let t = TempStore::new("room-byte-cap");
+        let text = "界".repeat(MAX_POST_LENGTH);
+        let mut file = StoredRoomsFile { schema_version: SCHEMA_VERSION, rooms: Vec::new() };
+        for i in 0..MAX_ROOMS {
+            let mut room = create(&t.store, &format!("Room {i}"), &["tm_wren".into()]).unwrap();
+            for n in 0..5 {
+                let at = if i == MAX_ROOMS - 1 && n == 0 {
+                    "2000-01-01T00:00:00.000Z"
+                } else {
+                    "2001-01-01T00:00:00.000Z"
+                };
+                room.posts.push(RoomPost {
+                    post_id: format!("post_seed_{i:02}_{n:02}"),
+                    text: text.clone(), at: at.into(), missions: BTreeMap::new(),
+                    queued: Vec::new(), refused: BTreeMap::new(), to: Vec::new(),
+                });
+            }
+            file.rooms.push(room);
+        }
+        // Fill the remaining bytes with valid multibyte posts. Leave room for
+        // one newline but not for one more full post through the public writer.
+        for n in 5..30 {
+            let mut next = file.rooms[0].posts[0].clone();
+            next.post_id = format!("post_seed_00_{n:02}");
+            file.rooms[0].posts.push(next);
+            if serde_json::to_vec_pretty(&file_to_json(&file)).unwrap().len() + 1 > MAX_FILE_BYTES {
+                file.rooms[0].posts.pop();
+                break;
+            }
+        }
+        write_locked(&t.store, &file).unwrap();
+        let added = add_post(&t.store, &file.rooms[0].room_id, post_with_missions(&text, &[])).unwrap();
+        let read_back = list(&t.store).expect("the store must read its own write");
+        assert_eq!(read_back.len(), MAX_ROOMS, "keep every room");
+        for (i, (actual, original)) in read_back.iter().zip(&file.rooms).enumerate() {
+            let mut expected = original.clone();
+            if i == MAX_ROOMS - 1 { expected.posts.remove(0); }
+            if i == 0 { expected.posts.push(added.clone()); }
+            assert_eq!(actual.room_id, expected.room_id);
+            assert_eq!(actual.posts.iter().map(|p| &p.post_id).collect::<Vec<_>>(),
+                expected.posts.iter().map(|p| &p.post_id).collect::<Vec<_>>(),
+                "drop the globally oldest post and keep each newer post in room {i}");
+        }
+    }
+
     #[test]
     fn store_is_named_set_of_teammates_on_disk_with_no_posts_initially() {
         let t = TempStore::new("c1");
