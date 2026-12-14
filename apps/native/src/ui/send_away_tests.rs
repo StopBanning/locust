@@ -20,6 +20,8 @@ fn switching_away_while_the_host_is_paused(started: bool) {
     ledger_transcript_scene(&mut s);
     seed_picture_agents(&mut s);
     s.demo = false;
+    s.selected_ready = true;
+    s.route_can_run = true;
     s.browser.initialized = true;
     pages::show(&mut s, pages::Page::Conversation);
     sync_draft_key(&mut s);
@@ -67,6 +69,22 @@ fn switching_away_while_the_host_is_paused(started: bool) {
     assert!(seen.try_recv().is_err(), "no second dispatch");
     assert_eq!(rt.state.drafts.get(ORIGINAL), if started { None } else { Some(WORDS) });
     assert!(rt.state.composer_note.as_deref().is_none_or(|n| !n.contains(REFUSAL)));
+    assert!(rt.state.detached_sends.is_empty(), "poll consumed the old host receipt exactly once");
+    assert!(!rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(REFUSAL)));
+    // Back through the actual Recent button. The synthetic record is always listed on this test window.
+    let title = "The conversation I just left";
+    rt.state.recent = vec![ConversationRow {
+        id: ORIGINAL.into(), teammate: "Codec".into(), title: title.into(), started_by: "native".into(),
+        state: "completed".into(), updated: "2026-12-13T00:00:00Z".into(),
+    }];
+    rt.state.ledger_summaries.insert(ORIGINAL.into(), ledger::Summary {
+        mission_id: ORIGINAL.into(), title: title.into(), words: title.into(), runtime: "codex".into(),
+        ..Default::default()
+    });
+    press(&mut rt, "conversation-open-synthetic-ledger");
+    assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some(ORIGINAL));
+    assert_eq!(rt.state.draft.text, if started { "" } else { WORDS });
+    assert_eq!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(REFUSAL)), !started);
 }
 
 // case: apps/desktop/src/renderer/src/components/Composer.tsx:1312–1333 clears at dispatch and never restores when started.
