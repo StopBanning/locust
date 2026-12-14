@@ -1189,6 +1189,23 @@ mod tests {
     }
 
     #[test]
+    fn room_byte_budget_counts_the_final_newline_and_does_not_drop_room_metadata() {
+        let t = TempStore::new("room-byte-newline");
+        let room = create(&t.store, "Room", &["tm_wren".into()]).unwrap();
+        add_post(&t.store, &room.room_id, post_with_missions("A post", &[])).unwrap();
+        let file = read_locked(&t.store).unwrap();
+        let body_len = serde_json::to_vec_pretty(&file_to_json(&file)).unwrap().len();
+        let body = bounded_body(&file, body_len).unwrap();
+        let rooms = parsed_file(&body).unwrap().rooms;
+        assert_eq!(rooms, vec![room.clone()], "count the final newline and trim the post, not the room");
+        assert_eq!(
+            bounded_body(&file, 1).unwrap_err(),
+            "The rooms file would be too large, so nothing was changed."
+        );
+        assert_eq!(list(&t.store).unwrap(), file.rooms, "a refusal leaves the previous rooms on disk");
+    }
+
+    #[test]
     fn store_is_named_set_of_teammates_on_disk_with_no_posts_initially() {
         let t = TempStore::new("c1");
         let made = create(
