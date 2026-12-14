@@ -97,8 +97,8 @@ fn a_long_codex_refusal_stays_inside_the_composer_at_the_minimum_width() {
         .find(|e| !e.exiting && e.text.as_deref() == Some(error.as_str()))
         .expect("the complete refusal is present");
     let edge = |r: [f32; 4]| r[0] + r[2];
-    assert!(notice.rect[0] >= box_[0] - 0.5 && edge(notice.rect) <= edge(box_) + 0.5,
-            "the notice must fit inside the composer edges: notice {:?}, box {box_:?}", notice.rect);
+    assert!((notice.rect[0] - box_[0]).abs() <= 0.5 && (edge(notice.rect) - edge(box_)).abs() <= 0.5,
+            "the notice must fit both composer edges: notice {:?}, box {box_:?}", notice.rect);
     assert!(words.rect[0] >= notice.rect[0] - 0.5 && edge(words.rect) <= edge(notice.rect) + 0.5,
             "the whole refusal must fit inside its notice");
     assert!(words.rect[3] > 30.0, "the refusal must wrap rather than clip");

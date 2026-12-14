@@ -536,7 +536,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         // shell.css:8624–8625 and tokens.css:577–578: keep the clear 12px above the
         // composer as well as the 16px under the chip row.
-        let mut composer_stack = col().key("composer-column").w_full().gap(8.0).px(24.0).pt(12.0).pb(16.0);
+        let mut composer_stack = col().key("composer-column").w_full().gap(8.0).px(COMPOSER_GUTTER).pt(12.0).pb(16.0);
 
         composer_stack = composer_stack.children(crate::voice_panel::notices(s, p));
         if let Some(question) = crate::folder_confirmation::view(s, p) {
@@ -1263,10 +1263,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .children(crate::exchange_strip::view(s, p))
             .child(transcript_box)
             .child(terminal_panel::commands(s, p))
-            .children(status.map(|status| column(status, width)))
             .child(commit_panel::view(s, p).map_or_else(row, |panel| row().w_full().px(24.0).pb(8.0).child(panel)))
             .child(column(picker, width))
-            .child(column(composer_stack, width))
+            .child(column(composer_with_status(composer_stack, status), width))
             .children(overlays)
     } else {
         col()
@@ -1994,9 +1993,23 @@ fn composer_status(s: &State, p: &Palette) -> Option<El> {
     let said = (!s.status.trim().is_empty() && s.status != LOADING_CONVERSATION && s.status != "Ready" && s.status != working)
         .then_some(s.status.as_str())?;
     let color = p.status(s.status_tone);
-    Some(row().key("composer-status").w_full().center_y().gap(8.0).px(28.0).py(8.0)
+    Some(row().key("composer-status").role("status").live_region(rune::LiveRegion::Polite)
+        .w_full().min_w(0.0).center_y().px(4.0).py(8.0)
         .child(text(said.to_owned()).font(type_::LABEL).color(color)
-            .grow(1.0).shrink().wrap_anywhere().selectable(true)))
+            .grow(1.0).min_w(0.0).shrink().wrap_anywhere().selectable(true)))
+}
+
+// Composer.tsx:1822–1829 and shell.css:8624–8651 (c29efbfd1): the notice
+// and message box share one centered, bounded composer column.
+const COMPOSER_GUTTER: f32 = 24.0;
+fn composer_with_status(composer: El, status: Option<El>) -> El {
+    if let Some(status) = status {
+        col().key("composer-with-status").w_full().min_w(0.0).shrink()
+            .child(col().w_full().min_w(0.0).px(COMPOSER_GUTTER).child(status))
+            .child(composer)
+    } else {
+        composer
+    }
 }
 
 /// The CSS content width, before each column's 24-point gutters.
