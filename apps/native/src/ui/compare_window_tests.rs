@@ -45,6 +45,10 @@ fn window() -> (Dirs, Store, Runtime<State>) {
         .unwrap();
     let mut s = State::default();
     s.engine = Some(Kind::Native);
+    // The fake host runs no browser tools (Electron main/index.ts:8003–8025).
+    // Polling while async Compare starts must not install the real browser bridge,
+    // whose Unix-listener capability is not part of this window fixture.
+    s.browser.initialized = true;
     s.data = Some(store.clone());
     s.compare.picks = vec![
         crate::compare_view::ComparePick {
