@@ -1252,10 +1252,39 @@ fn file_badge(path: &str, p: &Palette) -> El {
 }
 
 fn foot_icon(l: &crate::look::controls::Look, key: String, label: String, icon: &'static rune::Icon) -> El {
+    // ActivityCard.tsx:620,644 — Open and Show use the 13px maximize and folder glyphs.
+    foot_action(l, key, label.clone(), label, icon, 13.0)
+}
+
+fn foot_action(l: &crate::look::controls::Look, key: String, label: String, help: String, icon: &'static rune::Icon, size: f32) -> El {
+    // shell.css:2168–2206 — the fixed file controls sit as one group at the right edge.
     row().size(26.0, 26.0).center().radius(l.t.px("radius-control"))
-        .key(key).role("button").label(label.clone()).help(label).focusable(true)
+        .key(key).role("button").label(label).help(help).focusable(true)
         .hover(l.c("hover-surface")).hover_group().focus_ring(2.0, -2.0, l.c("focus-ring"))
-        .child(crate::look::controls::glyph(l, icon, 13.0, Some(l.c("text-muted"))).group_color(l.c("text-secondary")))
+        .child(crate::look::controls::glyph(l, icon, size, Some(l.c("text-muted"))).group_color(l.c("text-secondary")))
+}
+
+fn foot_copy(s: &State, l: &crate::look::controls::Look, key: String, shown: &str) -> El {
+    use super::reply_actions::{CLIPBOARD_REFUSED, copy_accessible_name, copy_label, copy_receipt};
+    use crate::look::icons;
+    let word = copy_label(s.copy_feedback.as_ref(), &key, std::time::Instant::now());
+    let help = if word == "Not copied" {
+        s.copy_feedback.as_ref().and_then(|f| f.refusal.as_deref()).unwrap_or(CLIPBOARD_REFUSED)
+    } else {
+        word
+    };
+    let icon = if word == "Copied" { &icons::CHECK } else { &icons::COPY };
+    // CopyButton.tsx:44–50, shell.css:23117–23120: the 12px glyph and an inline receipt.
+    foot_action(l, key, copy_accessible_name(word, shown), help.to_owned(), icon, 12.0)
+        .children((word != "Copy").then(|| copy_receipt(l, word, l.c("text-secondary"))))
+}
+
+fn refuse_foot_copy(s: &mut State, tx: &mut Tx, key: &str, why: &str) {
+    use super::reply_actions::{copy_said, settle_copy_feedback};
+    let mut feedback = settle_copy_feedback(key, false, std::time::Instant::now());
+    feedback.refusal = Some(why.to_owned());
+    s.copy_feedback = Some(feedback);
+    tx.wake_after(copy_said(false).1);
 }
 
 /// ActivityCard.tsx:67 (`readWholeFile`): the words for a changed file this window cannot reach.
@@ -1364,17 +1393,14 @@ fn finished_file_row(
             let epoch = guard.clone();
             let path = path.to_owned();
             let root = guard.workspace.clone();
-            let scope = key.clone();
-            heading = heading.child(foot_icon(&l, format!("{key}/copy"), format!("Copy {shown}"), &icons::COPY)
+            let copy_key = format!("{key}/copy");
+            heading = heading.child(foot_copy(s, &l, copy_key.clone(), &shown)
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                     if !epoch.row_current(s) || !epoch.file_authority.files_on_disk_now(s) { return; }
-                    let Some(file) = root.as_deref().and_then(|root| foot_file(root, &path)) else { return refuse_unreachable(s, &scope) };
+                    let Some(file) = root.as_deref().and_then(|root| foot_file(root, &path)) else { return refuse_foot_copy(s, tx, &copy_key, UNREACHABLE_FILE) };
                     match locust_core::text_files::read_for_copy(&path, &file) {
-                        Ok(words) => super::reply_actions::request_copy(tx, words),
-                        Err(why) => {
-                            s.status = why;
-                            s.status_tone = StatusTone::Amber;
-                        }
+                        Ok(words) => super::reply_actions::request_copy_for(tx, words, copy_key.clone()),
+                        Err(why) => refuse_foot_copy(s, tx, &copy_key, &why),
                     }
                 }));
         }
@@ -1402,13 +1428,12 @@ fn reveal_finished_file(file: &Path) -> Result<(), String> {
 }
 
 /// ActivityCard.tsx:945–1013: a named edit with no diff is an informative line, not an empty disclosure.
-fn finished_unreported_row(item: &ledger::Item, path: &str, workspace: Option<&str>, p: &Palette, s: &State, ran_on_cloud: bool) -> El {
+fn finished_unreported_row(item: &ledger::Item, path: &str, workspace: Option<&str>, p: &Palette, runtime: Option<&str>, ran_on_cloud: bool) -> El {
     let ledger::Item::Tool { name, status, detail, .. } = item else { return el() };
     let l = crate::look::controls::Look::new(p.dark);
     let style = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING);
     let shown = locust_core::path_words::display_path(path, workspace);
-    let runtime = selected_conversation(s).and_then(|(t, _)| t.runtime.as_deref())
-        .map(locust_core::engine::runtime_name).unwrap_or("the runtime");
+    let runtime = runtime.map(locust_core::failure_words::runtime_display_name);
     let (outcome, ink) = if *status == ledger::Status::Running {
         ("not confirmed".into(), "amber-text")
     } else if detail.runtime_status == "result too large to keep" {
@@ -1416,7 +1441,7 @@ fn finished_unreported_row(item: &ledger::Item, path: &str, workspace: Option<&s
     } else if ran_on_cloud {
         ("changed on your cloud computer".into(), "text-muted")
     } else {
-        (format!("{runtime} did not report the change"), "text-muted")
+        (format!("{} did not report the change", runtime.unwrap_or("the runtime")), "text-muted")
     };
     let mut line = row().w_full().center_y().gap(l.t.px("space-5")).px(l.t.px("space-5")).py(l.t.px("space-4"))
         .child(crate::look::controls::glyph(&l, &crate::look::icons::FILE, 14.0, Some(l.c("text-muted"))))
@@ -1426,7 +1451,13 @@ fn finished_unreported_row(item: &ledger::Item, path: &str, workspace: Option<&s
     if !name.is_empty() && name != path {
         line = line.child(text(locust_core::activity_entries::file_tool_word(name).to_owned()).font(style).color(l.c("text-muted")));
     }
-    line.child(text(outcome).font(style).color(l.c(ink)).shrink().truncate())
+    let mut result = text(outcome).font(style).color(l.c(ink)).shrink().truncate();
+    if *status == ledger::Status::Running {
+        // ActivityCard.tsx:992–1001: a finished turn's unsettled edit is not confirmed,
+        // and its tooltip explains that it may have changed the file.
+        result = result.help(format!("{} started this change and never said it finished. The file may still have changed.", runtime.unwrap_or("The runtime")));
+    }
+    line.child(result)
 }
 
 /// ActivityCard.tsx:906-943: a file the host saw change and could not diff is a file row like the counted ones, padded
@@ -1523,6 +1554,12 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
         // Electron ActivityCard.tsx:479–489: exactly seven all show. Eight produces “Show 3 more”.
         let capped = !verbose(s) && !s.activity_open.get(&all_key).copied().unwrap_or(false) && foot.rows.len() > FILE_ROWS_SHOWN + 2;
         let shown = if capped { &foot.rows[..FILE_ROWS_SHOWN] } else { &foot.rows[..] };
+        // missionView.ts:4177 / Thread.tsx:687: the turn's first tool says what runtime
+        // reported it. Today's model picker may already be on another runtime.
+        let reported_by = turn.iter().find_map(|item| match item {
+            ledger::Item::Tool { detail, .. } if !detail.reported_by.is_empty() => Some(detail.reported_by.as_str()),
+            _ => None,
+        });
         let mut list = col().w_full().border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
         for row in shown {
             list = list.child(match row {
@@ -1530,7 +1567,7 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
                     let dup = named[&crate::file_menu::file_base_name(&entry.file.path).to_lowercase()] > 1;
                     finished_file_row(entry, page.as_deref(), dup, &guard, p, s, scope)
                 }
-                Row::Unreported { at, path, observed } if !observed => finished_unreported_row(&turn[*at], path, guard.workspace.as_deref(), p, s, guard.file_authority.here.is_some()),
+                Row::Unreported { at, path, observed } if !observed => finished_unreported_row(&turn[*at], path, guard.workspace.as_deref(), p, reported_by, guard.file_authority.here.is_some()),
                 Row::Unreported { at, path, .. } => {
                     let dup = named[&crate::file_menu::file_base_name(path).to_lowercase()] > 1;
                     finished_seen_row(&turn[*at], path, dup, &guard, p, scope)

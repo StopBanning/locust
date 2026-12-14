@@ -408,6 +408,14 @@ impl El {
         }
         self
     }
+    /// Report this byte range to [`El::on_link_secondary`] on a secondary press, without
+    /// making it a link, changing its paint/cursor, or intercepting primary text selection.
+    pub fn secondary_text_span(mut self, range: std::ops::Range<usize>, id: impl Into<String>) -> Self {
+        if let Some(t) = &mut self.text {
+            t.secondary_spans.push(Link::new(range, id));
+        }
+        self
+    }
     /// Called with a [`Link`]'s id when it is clicked, or pressed with Enter or Space while
     /// focused.
     pub fn on_link<S: 'static>(mut self, f: impl Fn(&mut S, &str, &mut Tx) + 'static) -> Self {

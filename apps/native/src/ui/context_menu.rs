@@ -249,6 +249,9 @@ pub(super) fn choose(s: &mut State, item: &Item, tx: &mut Tx) {
 }
 
 fn run(s: &mut State, target: &str, action: &str, tx: &mut Tx) {
+    if crate::reply_actions::run_inline_file_choice(s, target, action, tx) {
+        return;
+    }
     if crate::header_menu::run(s, action) {
         return;
     }

@@ -71,7 +71,7 @@ pub use style::{CodeCard, BlockFlow, MarkdownStyle};
 use crate::budget::Budget;
 use crate::syntax::{Highlighter, SyntaxTheme};
 pub use crate::syntax::Syntax;
-use links::{LinkHelp, LinkLook, LinkRing, LinkWire};
+use links::{LinkHelp, LinkLook, LinkRing, LinkWire, SecondaryWire};
 pub use cache::parse_cached;
 pub use highlight::{Highlight, HighlightItem};
 pub use parser::parse;
@@ -182,7 +182,7 @@ pub struct Markdown {
     reveal: f32,
     streaming: bool,
     on_link: Option<LinkWire>,
-    on_link_secondary: Option<LinkWire>,
+    on_link_secondary: Option<SecondaryWire>,
     link_look: Option<LinkLook>,
     link_help: Option<LinkHelp>,
     on_task: Option<TaskWire>,

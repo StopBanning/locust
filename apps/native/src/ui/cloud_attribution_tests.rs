@@ -132,7 +132,7 @@ fn file_thread(state: Option<&str>, outcome: Option<&str>, with_diff: bool) -> (
     let mut transcript = ledger::Transcript::default();
     transcript.apply([("run.started", json!({})), ("tool.started", started), ("tool.completed", tool), ("run.completed", json!({"process":{"exitCode":0}}))]
         .into_iter().enumerate().map(|(sequence, (kind, payload))|
-            json!({"recordType":"mission.event", "event":{"type":kind,"sequence":sequence+1,"occurredAt":"2026-09-30T05:00:00Z","payload":payload}}))
+            json!({"recordType":"mission.event", "event":{"type":kind,"sequence":sequence+1,"sourceAdapter":"opencode","occurredAt":"2026-09-30T05:00:00Z","payload":payload}}))
         .collect());
     pane.items = std::iter::once(ledger::Item::User("Write a greeting".into())).chain(transcript.items).collect();
     s.data = Some(store);

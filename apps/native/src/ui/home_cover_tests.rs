@@ -559,3 +559,45 @@ fn at_1209_by_782_two_rows_and_the_folded_home_fit_above_the_real_composer() {
         }
     }
 }
+
+// Electron af9822642 HomeCover.tsx:228–235,512–571; Bot.tsx:2212–2229,2259–2267,2316–2322,2384–2388.
+// shell.css:5161–5165,5183–5249 positions the paint and holds the three z's under reduced motion.
+// case: Home’s three ready bots keep their own faces and their sleeper’s settled pose
+#[test]
+fn the_mounted_home_cast_matches_terminal_faces_and_a_settled_sleeper() {
+    for (terminal_faces, screens) in [(false, [false, true, false]), (true, [true; 3])] {
+        let mut s = on();
+        s.settings_panel.settings.terminal_faces = terminal_faces;
+        s.reduced_motion.set(true);
+        let mut window = drawn(s, (1215.0, 1600.0));
+        let cast = cast();
+        assert_eq!(
+            cast.iter().map(|bot| (bot.key, bot.bot, bot.hue)).collect::<Vec<_>>(),
+            [("wren", "ghost", None), ("atlas", "prompt", Some("blue")), ("sable", "critter", Some("clay"))],
+            "the mounted Home cover has its three named, coloured bots"
+        );
+        for bot in &cast {
+            let prefix = format!("home-cover-bot-{}-", bot.key);
+            assert!(window.elements().iter().any(|e| e.key.as_deref().is_some_and(|key| key.starts_with(&prefix))
+                && !e.exiting && e.rect[2] > 0.0 && e.rect[3] > 0.0), "Home draws {} at a positive size", bot.key);
+        }
+        assert_eq!(cast.iter().map(|bot| bot.screen).collect::<Vec<_>>(), screens,
+            "Prompt’s built-in screen stays; only the ghost and critter follow Terminal faces");
+        assert_eq!(cast.iter().map(|bot| bot.eyes.is_some()).collect::<Vec<_>>(), screens,
+            "code glyphs only on the screens");
+        let sleeper = &cast[2];
+        assert_eq!((sleeper.state, sleeper.beat, sleeper.zzz), ("sleeping", "asleep", true));
+        assert_eq!((sleeper.pose.yaw, sleeper.pose.pitch, sleeper.pose.roll), (0.0, 0.0, 0.0),
+            "the reduced-motion sleeper is drawn square-on at rest");
+        assert_eq!(sleeper.pose.w, [0.0, 0.0, 1.0], "it is still a sleeping pose, not a default face");
+        let zs = |window: &rune::Runtime<State>| window.elements().into_iter()
+            .filter(|e| ["home-cover-z-0", "home-cover-z-1", "home-cover-z-2"]
+                .iter().any(|key| e.key.as_deref() == Some(*key)) && !e.exiting)
+            .filter_map(|e| e.text).collect::<Vec<_>>();
+        assert_eq!(zs(&window), ["z", "z", "z"], "the sleeper draws all three z’s");
+        window.state.home.cover_sleeper.awake = true;
+        window.invalidate();
+        window.frame(0.0);
+        assert!(zs(&window).is_empty(), "an awake critter has no sleeping z’s");
+    }
+}

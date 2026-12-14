@@ -73,6 +73,7 @@ pub fn text(content: impl Into<String>) -> El {
         justify: false,
         live: None,
         links: Vec::new(),
+        secondary_spans: Vec::new(),
         on_link: None,
         on_link_secondary: None,
         advance_in: None,

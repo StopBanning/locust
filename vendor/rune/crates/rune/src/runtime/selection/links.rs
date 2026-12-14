@@ -135,6 +135,10 @@ impl<S: 'static> Runtime<S> {
 
     /// Node `i`'s link line boxes in window points (x0, y0, x1, y1) for border box `rect`.
     pub(super) fn link_boxes(&self, i: usize, rect: [f32; 4]) -> Vec<(usize, [f32; 4])> {
+        self.span_boxes(i, rect, false)
+    }
+
+    fn span_boxes(&self, i: usize, rect: [f32; 4], secondary: bool) -> Vec<(usize, [f32; 4])> {
         let n = &self.nodes[i];
         let (Some(spec), Some(layout)) = (&n.text, &n.text_layout) else { return Vec::new() };
         let s = self.env.scale;
@@ -142,7 +146,9 @@ impl<S: 'static> Runtime<S> {
         let [ox, oy] = origin(n, spec, layout, rect, s, z);
         let px = s / z.max(1e-4);
         let mut out = Vec::new();
-        for (k, l) in spec.links.iter().enumerate() {
+        let (spans, offset) = if secondary { (&spec.secondary_spans, spec.links.len()) } else { (&spec.links, 0) };
+        for (index, l) in spans.iter().enumerate() {
+            let k = index + offset;
             let (a, b) = drawn(n, l.start, l.end);
             for (bb, _) in boxes(layout, layout_len(n, spec), a, b) {
                 out.push((k, [ox + bb.x0 as f32 / px, oy + bb.y0 as f32 / px, ox + bb.x1 as f32 / px, oy + bb.y1 as f32 / px]));
@@ -162,9 +168,9 @@ impl<S: 'static> Runtime<S> {
     /// Hit rects for node `i`: only its links' boxes, clipped like `clipped`. False when it
     /// has no links, or is selectable (it takes its whole box).
     pub(super) fn push_link_hits(&mut self, i: usize, rect: [f32; 4], clipped: [f32; 4]) -> bool {
-        if self.nodes[i].text.as_ref().is_none_or(|t| t.links.is_empty() || t.selectable) { return false; }
+        if self.nodes[i].text.as_ref().is_none_or(|t| (t.links.is_empty() && t.secondary_spans.is_empty()) || t.selectable) { return false; }
         let id = self.nodes[i].id;
-        for (_, r) in self.link_boxes(i, rect) {
+        for (_, r) in self.link_boxes(i, rect).into_iter().chain(self.span_boxes(i, rect, true)) {
             let c = [r[0].max(clipped[0]), r[1].max(clipped[1]), r[2].min(clipped[2]), r[3].min(clipped[3])];
             if c[2] > c[0] && c[3] > c[1] { self.hits.push((id, c)); }
         }
@@ -235,7 +241,14 @@ impl<S: 'static> Runtime<S> {
 
     /// Node `i`'s link under (x, y), if its text takes secondary presses on links.
     pub(super) fn secondary_link_at(&self, i: usize, x: f32, y: f32) -> Option<usize> {
-        self.nodes[i].text.as_ref()?.on_link_secondary.as_ref()?;
+        let spec = self.nodes[i].text.as_ref()?;
+        spec.on_link_secondary.as_ref()?;
+        if !spec.secondary_spans.is_empty() {
+            let (rect, x, y) = self.unturned_box_and_point(i, x, y);
+            if let Some((k, _)) = self.span_boxes(i, rect, true).into_iter().find(|(_, r)| contains(*r, x, y)) {
+                return Some(k);
+            }
+        }
         self.link_at(i, x, y)
     }
 
@@ -250,7 +263,8 @@ impl<S: 'static> Runtime<S> {
     pub(super) fn secondary_press_link(&mut self, path: &str, k: usize, point: PointerEvent, tx: &mut Tx) -> bool {
         let Some((f, id)) = self.node(path).and_then(|n| {
             let t = n.text.as_ref()?;
-            Some((t.on_link_secondary.clone()?, t.links.get(k)?.id.clone()))
+            let hit = if k < t.links.len() { t.links.get(k) } else { t.secondary_spans.get(k - t.links.len()) }?;
+            Some((t.on_link_secondary.clone()?, hit.id.clone()))
         }) else { return false };
         log_event!(self, "link secondary {path} {id}");
         (f.0)(states!(self), &id, point.window(), tx);

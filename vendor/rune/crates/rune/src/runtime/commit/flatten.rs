@@ -210,7 +210,7 @@ fn prepare_text(
     }
     if let Some(t) = text && t.fit_line.is_some() {
         assert!(input.is_none() && !t.redacted && !t.wrap && t.spans.is_empty()
-            && t.links.is_empty() && t.case.is_none() && t.blocks.is_empty()
+            && t.links.is_empty() && t.secondary_spans.is_empty() && t.case.is_none() && t.blocks.is_empty()
             && t.pills.is_empty() && t.rings.is_empty() && t.strikes.is_empty()
             && t.highlights.is_empty() && t.uncopied.is_empty() && t.reveal < 0.0
             && t.advance_in.is_none() && t.live.is_none(),

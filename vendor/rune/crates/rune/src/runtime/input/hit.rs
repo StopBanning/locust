@@ -199,7 +199,7 @@ impl<S: 'static> Runtime<S> {
         let n = &self.nodes[i];
         let hits_before = self.hits.len();
         if (n.vis.hit || n.handlers.get().is_some_and(crate::el::Handlers::takes_hit) || n.input.is_some() || n.role == "textbox" || n.window_drag != crate::el::WindowDrag::None || n.focus.get().is_some_and(|f| f.enabled)
-            || n.text.as_ref().is_some_and(|t| t.selectable))
+            || n.text.as_ref().is_some_and(|t| t.selectable || !t.secondary_spans.is_empty()))
             && !self.subtree_exiting(i)
             && self.allowed(i) && effective_opacity > 0.001 && visible
         {
