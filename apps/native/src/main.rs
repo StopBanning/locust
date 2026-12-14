@@ -300,6 +300,8 @@ mod boot_view;
 mod changelog;
 #[path = "ui/changes_panel.rs"]
 mod changes_panel;
+#[path = "ui/draw_cache.rs"]
+mod draw_cache;
 #[path = "ui/turn_undo.rs"]
 mod turn_undo;
 #[path = "ui/header_menu.rs"]
@@ -818,6 +820,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         }
                     }
                     pane.items = snapshot.items.clone();
+                    s.changes.invalidate_history_turns();
                     s.carry_offer = carry_offer_for(s, &snapshot);
                     let pane = s.ledger.as_mut().expect("the pane being updated");
                     pane.loading = false;
@@ -2911,6 +2914,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= review_changes::poll(s, tx);
     changed |= compare_view::poll_file_work(s);
     changed |= compare_view::poll(s);
+    changed |= compare_view::poll_kept_sources(s);
     changed |= tune_teammate::poll(s);
     changed |= setup_card::poll(s);
     changed |= room_screen::poll(s, tx);

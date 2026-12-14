@@ -194,6 +194,7 @@ pub(super) struct CompareState {
     pub(super) tune_combine_error: Option<String>,
     /// KeptInstructions.tsx's own state for the kept tune on screen.
     pub(super) kept_offer: KeptOfferState,
+    kept_sources: Option<KeptSources>,
     /// A judge asked while a copy's check still ran (0.811): this comparison's, asked again once every check has said.
     pub(super) judge_waiting: Option<String>,
     /// The column whose answer was just copied, and when: its tool shows the check for 1.6s (CompareView.tsx:284-288).
@@ -4308,30 +4309,91 @@ impl KeptStrip {
     }
 }
 
-/// KeptInstructions.tsx at 3f8b2e0b2: nothing unless the comparison is a kept tune of a teammate that is here.
-pub(super) fn kept_strip_now(s: &State, cmp: &Compare) -> Option<KeptStrip> {
+#[derive(PartialEq, Eq)]
+struct KeptSourceKey {
+    teammate: String,
+    profile: std::path::PathBuf,
+    electron: std::path::PathBuf,
+}
+
+type SavedTuneTeammate = (String, String, String);
+
+fn read_kept_teammate(store: &locust_core::store::Store, id: &str) -> Option<SavedTuneTeammate> {
+    crate::tune_teammate::read_teammate_saved(store, id).map(|(name, instructions, runtime, ..)| (name, instructions, runtime))
+}
+
+struct KeptSources {
+    key: KeptSourceKey,
+    teammate: crate::draw_cache::DiskValue<Option<SavedTuneTeammate>>,
+    skills: crate::draw_cache::DiskValue<Vec<locust_core::tune::PublicTeammateSkill>>,
+    lessons: crate::draw_cache::DiskValue<Vec<locust_core::tune::PublicTuneLesson>>,
+}
+
+impl KeptSourceKey {
+    fn for_teammate(store: &locust_core::store::Store, teammate: &str) -> Self {
+        Self { teammate: teammate.to_owned(), profile: store.root().to_owned(), electron: store.electron().to_owned() }
+    }
+
+    fn matches(&self, store: &locust_core::store::Store, teammate: &str) -> bool {
+        self.teammate == teammate && self.profile == store.root() && self.electron == store.electron()
+    }
+}
+
+/// App.tsx:2074–2080,10584–10595: the strip receives roster, skills and lesson state,
+/// refreshed independently. The poll samples only a currently displayed kept tune.
+pub(super) fn poll_kept_sources(s: &mut State) -> bool {
+    let active = crate::pages::is(s, crate::pages::Page::Compare)
+        .then(|| s.compare.active_id.as_deref()).flatten()
+        .and_then(|id| s.compare.compares.iter().find(|cmp| cmp.compare_id == id))
+        .filter(|cmp| locust_core::tune::is_kept_tune(cmp))
+        .and_then(|cmp| cmp.teammate_id.as_deref());
+    let Some((id, store)) = active.zip(s.data.as_ref()) else {
+        return s.compare.kept_sources.take().is_some();
+    };
+    if !s.compare.kept_sources.as_ref().is_some_and(|cache| cache.key.matches(store, id)) {
+        s.compare.kept_sources = Some(KeptSources {
+            key: KeptSourceKey::for_teammate(store, id),
+            teammate: Default::default(), skills: Default::default(), lessons: Default::default(),
+        });
+    }
+    let cache = s.compare.kept_sources.as_mut().expect("the currently displayed kept tune");
+    cache.teammate.refresh(&crate::draw_cache::profile_paths(store, "teammates.json"), || read_kept_teammate(store, id))
+        | cache.skills.refresh(&crate::draw_cache::profile_paths(store, "teammate-skills/skills.json"),
+            || locust_core::teammate_skills::list(store, Some(id)))
+        | cache.lessons.refresh(&crate::draw_cache::profile_paths(store, crate::draw_cache::LESSONS_FILE),
+            || locust_core::tune_lesson_store::list(store, Some(id)))
+}
+
+fn kept_strip_now(s: &State, cmp: &Compare) -> Option<KeptStrip> {
+    let id = cmp.teammate_id.as_deref()?;
+    let sources = s.compare.kept_sources.as_ref()?;
+    if !sources.key.matches(s.data.as_ref()?, id) { return None; }
+    kept_strip_from(s, cmp, sources.teammate.value().as_ref()?, sources.skills.value(), sources.lessons.value())
+}
+
+fn kept_strip_from(
+    s: &State, cmp: &Compare, (name, own_instructions, runtime): &SavedTuneTeammate,
+    skills: &[locust_core::tune::PublicTeammateSkill], lessons: &[locust_core::tune::PublicTuneLesson],
+) -> Option<KeptStrip> {
     let key = kept_offer_key(cmp)?;
     let teammate_id = cmp.teammate_id.clone()?;
-    let store = s.data.as_ref()?;
-    let (name, own_instructions, runtime, ..) = crate::tune_teammate::read_teammate_saved(store, &teammate_id)?;
     let combined = (s.compare.tune_combine_compare_id.as_deref() == Some(cmp.compare_id.as_str()))
         .then(|| s.compare.tune_combine_instructions.clone().map(|words| (words, s.compare.tune_combine_note.clone().unwrap_or_default())))
         .flatten();
-    let own_skills = locust_core::teammate_skills::list(store, Some(&teammate_id));
-    let offer = kept_tune_offer(cmp, &name, Some(&runtime), &own_instructions, combined.as_ref().map(|c| c.0.as_str()), &own_skills)?;
+    let offer = kept_tune_offer(cmp, name, Some(runtime), own_instructions, combined.as_ref().map(|c| c.0.as_str()), skills)?;
     let noted_here = s.compare.tune_note_compare_id.as_deref() == Some(cmp.compare_id.as_str());
     // App.tsx passes the stored lesson of this comparison; until it reads, the one the side turn just kept.
-    let lesson = locust_core::tune_lesson_store::list(store, Some(&teammate_id))
-        .into_iter()
+    let lesson = lessons.iter()
         .find(|one| one.compare_id == cmp.compare_id)
+        .cloned()
         .or_else(|| noted_here.then(|| s.compare.tune_note_saved.clone()).flatten());
     let combined_here = s.compare.tune_combine_compare_id.as_deref() == Some(cmp.compare_id.as_str());
     let state = if s.compare.kept_offer.for_key == key { s.compare.kept_offer.clone() } else { KeptOfferState::default() };
     Some(KeptStrip {
         key,
         teammate_id,
-        name,
-        own_instructions,
+        name: name.clone(),
+        own_instructions: own_instructions.clone(),
         offer,
         setups: tune_combine_names(cmp),
         combined,
@@ -4344,9 +4406,17 @@ pub(super) fn kept_strip_now(s: &State, cmp: &Compare) -> Option<KeptStrip> {
     })
 }
 
+/// A write guard checks the live records, not the cached display. A teammate,
+/// their route, a lesson or a saved skill may change after the button is drawn.
 fn kept_strip_of(s: &State, compare_id: &str) -> Option<KeptStrip> {
     let cmp = s.compare.compares.iter().find(|c| c.compare_id == compare_id)?;
-    kept_strip_now(s, cmp)
+    kept_offer_key(cmp)?;
+    let id = cmp.teammate_id.as_deref()?;
+    let store = s.data.as_ref()?;
+    let teammate = read_kept_teammate(store, id)?;
+    let skills = locust_core::teammate_skills::list(store, Some(id));
+    let lessons = locust_core::tune_lesson_store::list(store, Some(id));
+    kept_strip_from(s, cmp, &teammate, &skills, &lessons)
 }
 
 /// `.lc-ghostbutton` (shell.css:11272-11289 at 3f8b2e0b2): 32 high, padded 0/15, the strong edge round nothing, 14
@@ -4572,6 +4642,7 @@ fn render_kept_tune_strip(s: &State, cmp: &Compare, _p: &Palette, l: &crate::loo
                         s.compare.tune_note_status = None;
                         s.compare.tune_note_error = None;
                     }
+                    poll_kept_sources(s);
                 }
                 Err(_) => kept_offer_mut(s, &now.key).problem = Some("That tune lesson could not be removed. Your lessons are unchanged.".into()),
             }
