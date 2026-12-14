@@ -2852,6 +2852,59 @@ mod tests {
         assert_eq!(rt.state.rooms.draft.text, "Check this.");
     }
 
+    // case: RoomScreen.tsx:1568–1572,1645–1652, main/room-store.ts:350–366 (c29efbfd1).
+    #[test]
+    fn posting_from_the_room_window_keeps_the_capped_store_readable() {
+        let (_temp, store) = crate::org::tests::temp_store();
+        let roster = ["tm_job132_missing".into()];
+        let first = room_store::create(&store, "First room", &roster).unwrap();
+        let last = room_store::create(&store, "Last room", &roster).unwrap();
+        let path = store.rooms_json_path().unwrap();
+        let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let words = "界".repeat(room_store::MAX_POST_LENGTH);
+        let push = |doc: &mut serde_json::Value, n: usize| {
+            let room = n % 2;
+            doc["rooms"][room]["posts"].as_array_mut().unwrap().push(serde_json::json!({
+                "postId": format!("post_job132_{n:03}"),
+                "text": words,
+                "at": if n == 1 { "2000-01-01T00:00:00.000Z" } else { "2001-01-01T00:00:00.000Z" },
+                "missions": {},
+            }));
+        };
+        for i in 0..170 { push(&mut raw, i); }
+        let mut n = 170;
+        let bytes = loop {
+            let bytes = serde_json::to_vec_pretty(&raw).unwrap();
+            assert!(bytes.len() < room_store::MAX_FILE_BYTES, "seed fits the reader");
+            let mut next = raw.clone();
+            push(&mut next, n);
+            if serde_json::to_vec_pretty(&next).unwrap().len() >= room_store::MAX_FILE_BYTES {
+                break bytes;
+            }
+            raw = next;
+            n += 1;
+        };
+        std::fs::write(path, bytes).unwrap();
+
+        let mut rt = job107_room_window();
+        let (done, receipt) = std::sync::mpsc::channel();
+        rt.update(|s, _| {
+            s.data = Some(store.clone());
+            s.rooms.active = RoomView::Room(first.room_id.clone());
+            s.rooms.draft.replace_text(words.clone());
+            s.rooms.action_job.set_waker(Arc::new(move || { let _ = done.send(()); }));
+        });
+        rt.frame(0.016);
+        job107_press(&mut rt, "room-send");
+        receipt.recv_timeout(Duration::from_secs(8)).expect("the room post answered");
+        assert!(rt.state.rooms.action_job.take().unwrap().is_ok(), "the mounted post must be readable");
+        let read = room_store::list(&store).expect("the store must read its own write");
+        assert_eq!(read.iter().map(|room| &room.room_id).collect::<Vec<_>>(), vec![&first.room_id, &last.room_id]);
+        assert_eq!(read[0].posts.len() + read[1].posts.len(), n, "one oldest post was replaced by the newest");
+        assert!(!read[1].posts.iter().any(|post| post.post_id == "post_job132_001"));
+        assert_eq!(read[0].posts.last().map(|post| post.text.as_str()), Some(words.as_str()));
+    }
+
     // case: RoomScreen.tsx:646–677 — arrows wrap without moving the caret, Enter/Tab pick before posting or leaving the field.
     #[test]
     fn keyboard_room_mentions_wrap_pick_and_keep_focus_in_the_composer() {
