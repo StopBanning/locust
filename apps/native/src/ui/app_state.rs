@@ -471,6 +471,8 @@ pub(super) struct State {
     pub(super) opening: Latest<Result<Reply, String>>,
     pub(super) team: Latest<Result<(Kind, Vec<Teammate>), String>>,
     pub(super) sending: Latest<Result<Started, String>>,
+    #[cfg(test)]
+    pub(super) test_send: Option<Arc<dyn Fn(Option<String>, String) -> Result<Started, String> + Send + Sync>>,
     pub(super) waiting: Latest<Result<Reply, String>>,
     /// First card waiting on the person in this window (Approve each).
     pub(super) pending_approval: Option<approval::Request>,
@@ -854,6 +856,8 @@ impl Default for State {
             opening: Latest::default(),
             team: Latest::default(),
             sending: Latest::default(),
+            #[cfg(test)]
+            test_send: None,
             waiting: Latest::default(),
             pending_approval: None,
             approval_notice: None,

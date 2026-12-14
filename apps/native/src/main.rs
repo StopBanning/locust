@@ -1497,9 +1497,15 @@ fn send(s: &mut State, _: &mut Tx) {
     s.stop_when_named = None;
     let receipt = s.edit.receipt.clone();
     *invariants::lock(&receipt) = None;
+    #[cfg(test)]
+    let test_send = s.test_send.clone();
     s.sending.request(
         (teammate_id, conversation_id, message, pick, native_job),
         move |(id, conversation, message, pick, native_job)| {
+            #[cfg(test)]
+            if let Some(send) = test_send {
+                return send(conversation, message);
+            }
             let model = pick.as_ref().map(|p| p.model.as_str());
             let effort = pick.as_ref().and_then(|p| p.effort.as_deref());
             let runtime = pick.as_ref().and_then(|p| p.runtime.clone());
@@ -4819,6 +4825,10 @@ mod picture_tests;
 #[cfg(test)]
 #[path = "ui/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ui/send_away_tests.rs"]
+mod send_away_tests;
 
 #[cfg(test)]
 #[path = "ui/daily_controls_tests.rs"]
