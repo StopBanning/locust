@@ -139,3 +139,49 @@ fn a_refused_queued_send_while_away_returns_the_original_held_rows() {
 fn an_unconfirmed_send_while_away_requests_the_record_not_a_second_send() {
     switching_away_while_the_host_is_paused(false, false, true);
 }
+
+
+// case: apps/desktop/src/renderer/src/App.tsx:5669–5681 awaits the host; :9670–9671 covers the thread with Settings.
+#[test]
+fn a_send_acknowledged_under_settings_updates_the_list_without_returning_to_the_thread() {
+    let mut s = State::default();
+    ledger_transcript_scene(&mut s);
+    seed_picture_agents(&mut s);
+    s.demo = false;
+    s.selected_ready = true;
+    s.route_can_run = true;
+    s.browser.initialized = true;
+    pages::show(&mut s, pages::Page::Conversation);
+    sync_draft_key(&mut s);
+    let (release, hold) = mpsc::channel();
+    let hold = std::sync::Mutex::new(hold);
+    s.test_send = Some(Arc::new(move |target, prompt| {
+        assert_eq!(target.as_deref(), Some(ORIGINAL));
+        assert_eq!(prompt, WORDS);
+        hold.lock().unwrap().recv_timeout(Duration::from_secs(8)).unwrap();
+        Ok(Started { conversation_id: ORIGINAL.into(), mode: "ask".into() })
+    }));
+    let (land, landed) = mpsc::channel();
+    s.sending.set_waker(Arc::new(move || { let _ = land.send(()); }));
+    let (list, listed) = mpsc::channel();
+    s.recents.set_waker(Arc::new(move || { let _ = list.send(()); }));
+    s.draft.replace_text(WORDS);
+    let mut rt = Runtime::new(s, view, (1215.0, 800.0), Env::new(true, 1.0));
+    press(&mut rt, "send");
+    press(&mut rt, "sidebar-footer-settings");
+    rt.update_if(|s, tx| poll(s, 0.0, tx));
+    rt.frame(0.05);
+    assert!(pages::is(&rt.state, pages::Page::Settings));
+    assert!(rt.state.sending.is_pending(), "a covering page keeps the live flight until its receipt");
+    assert!(rt.find("titlebar-running").is_some());
+    release.send(()).unwrap();
+    landed.recv_timeout(Duration::from_secs(3)).expect("the Settings-covered send still wakes the window");
+    rt.update_if(|s, tx| poll(s, 0.0, tx));
+    rt.frame(0.05);
+    listed.recv_timeout(Duration::from_secs(4)).expect("a receipt under Settings refreshes the conversation list");
+    assert!(pages::is(&rt.state, pages::Page::Settings), "the send receipt cannot reopen its thread");
+    assert!(!rt.state.sending.is_pending());
+    assert!(rt.state.detached_sends.is_empty());
+    assert_eq!(rt.state.draft.text, "");
+    assert_eq!(rt.state.drafts.get(ORIGINAL), None);
+}

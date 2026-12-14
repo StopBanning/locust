@@ -3083,12 +3083,15 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    // A page can cover the thread without calling detach. Don't let a host receipt land into that page.
-    if s.send_origin.is_some() && !pages::is(s, pages::Page::Conversation) {
+    // A covering page (such as Settings) still shows the pending flight in the sidebar
+    // and running count. Only move its slot once settled, and never take it through
+    // the active branch while covered: a receipt may arrive just after is_pending.
+    let send_covered = s.send_origin.is_some() && !pages::is(s, pages::Page::Conversation);
+    if send_covered && !s.sending.is_pending() {
         detach(s);
     }
     changed |= send_away::poll(s);
-    if let Some(result) = s.sending.take() {
+    if !send_covered && let Some(result) = s.sending.take() {
         changed = true;
         let origin = s.send_origin.take();
         s.window_send_id = None;
