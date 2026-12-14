@@ -220,3 +220,21 @@ fn talking_or_finishing_does_not_supersede_the_last_group() {
     assert_eq!(positions(&[call("a.txt"), found_it(), call("b.txt"), found_it()], true), [Superseded, Ordinary]);
     assert_eq!(positions(&[call("a.txt"), found_it(), call("b.txt")], false), [Ordinary, Ordinary]);
 }
+
+// case (O161): folding an unchanged turn again works out no reply's shown text again (the thread folds its turns on
+// every rebuild; each shown text is six passes over the whole reply)
+#[test]
+fn folding_an_unchanged_turn_again_works_out_no_shown_text_again() {
+    let said = |id: &str, words: &str, done: bool| Item::Assistant { item_id: id.into(), text: words.into(), r#final: done };
+    let items = [
+        call("ls o161"),
+        said("o161-a", "The folder holds three files (o161).", true),
+        call("git status o161"),
+        said("o161-b", "Still reading them (o161).", false),
+    ];
+    let first = crate::steps_fold::thread_pieces(&items, true);
+    let made = crate::protocol_tags::shown_texts_made();
+    let again = crate::steps_fold::thread_pieces(&items, true);
+    assert_eq!(crate::protocol_tags::shown_texts_made(), made, "the same replies are not worked out again");
+    assert_eq!(first, again);
+}

@@ -579,8 +579,69 @@ pub fn strip_file_blocks(text: &str) -> String {
         .to_owned()
 }
 
+thread_local! {
+    static SHOWN_TEXTS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Each reply's shown text by the reply's text (O161): (length, a hash of its ends) picks the slot, and the whole
+    /// text is compared before a slot is used, so a slot can only be missed, never wrong.
+    static SHOWN: std::cell::RefCell<(u64, std::collections::HashMap<(usize, u64), Shown>)> =
+        std::cell::RefCell::new((0, std::collections::HashMap::new()));
+}
+
+struct Shown {
+    from: Box<str>,
+    shown: std::rc::Rc<str>,
+    used: u64,
+}
+
+/// Replies kept: a long thread shows at most 400 rows; past this, the least recently used half goes.
+const SHOWN_KEPT: usize = 2048;
+
+/// How many times [`shown_text`] worked a reply out on this thread: tests read it before and after a build.
+pub fn shown_texts_made() -> usize {
+    SHOWN_TEXTS_MADE.with(std::cell::Cell::get)
+}
+
+/// Forgets the replies [`shown_text_shared`] keeps on this thread, so a test can watch one build work them out: a
+/// scene's setup may already have asked for them (O161).
+pub fn forget_shown_texts() {
+    SHOWN.with(|cache| cache.borrow_mut().1.clear());
+}
+
+/// [`shown_text`], worked out once per reply text on this thread (O161). A thread asks for a reply's shown text three
+/// or four times a build (is it said, does it start a run of speech, is it the turn's last, its words), and every
+/// rebuild asks again: each answer was six passes over the whole reply. The same text gives the same shown text.
+pub fn shown_text_shared(text: &str) -> std::rc::Rc<str> {
+    use std::hash::{Hash, Hasher};
+    const ENDS: usize = 256;
+    let bytes = text.as_bytes();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes[..bytes.len().min(ENDS)].hash(&mut hasher);
+    bytes[bytes.len().saturating_sub(ENDS)..].hash(&mut hasher);
+    let slot = (bytes.len(), hasher.finish());
+    SHOWN.with(|cache| {
+        let (tick, held) = &mut *cache.borrow_mut();
+        *tick += 1;
+        if let Some(found) = held.get_mut(&slot)
+            && *found.from == *text
+        {
+            found.used = *tick;
+            return found.shown.clone();
+        }
+        let shown: std::rc::Rc<str> = shown_text(text).into();
+        if held.len() >= SHOWN_KEPT && !held.contains_key(&slot) {
+            let mut ages: Vec<u64> = held.values().map(|h| h.used).collect();
+            ages.sort_unstable();
+            let cut = ages[ages.len() / 2];
+            held.retain(|_, h| h.used > cut);
+        }
+        held.insert(slot, Shown { from: text.into(), shown: shown.clone(), used: *tick });
+        shown
+    })
+}
+
 /// The reply text as shown to the person in the thread (`missionView.ts` `shownText`).
 pub fn shown_text(text: &str) -> String {
+    SHOWN_TEXTS_MADE.with(|made| made.set(made.get() + 1));
     // Memory and tidy blocks were acted on (or proposed) by the host: their words are not the reply (stripMemoryBlocks).
     let s = crate::memory_tidy::strip_memory_blocks(text);
     let s = crate::peer_share::strip_share_blocks(&s);
@@ -1167,3 +1228,7 @@ mod decision_electron_tests;
 #[cfg(test)]
 #[path = "static_regex_tests.rs"]
 mod static_regex_tests;
+
+#[cfg(test)]
+#[path = "shown_text_shared_tests.rs"]
+mod shown_text_shared_tests;

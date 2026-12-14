@@ -389,7 +389,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     };
     messages = emit_turn_peers(messages, hidden_turns, true);
     // One face per run of speech, Copy once under the turn's last reply (Thread.tsx continuesSpeech, lastSpeech).
-    let said = |i: usize| matches!(&items[i], ledger::Item::Assistant { text, .. } if !locust_core::protocol_tags::shown_text(text).is_empty());
+    let said = |i: usize| matches!(&items[i], ledger::Item::Assistant { text, .. } if !locust_core::protocol_tags::shown_text_shared(text).is_empty());
     let last_speech = locust_core::speech_runs::last_speech(items, turn_running(s), said);
     let ends_turn = |item: &ledger::Item| matches!(item, ledger::Item::User(_) | ledger::Item::CheckFix { .. });
     let last_turn_start = items.iter().rposition(ends_turn).unwrap_or(0);
@@ -505,8 +505,8 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 // Thread.tsx:688: the finished turn's last reply offers Copy at the end of its trace.
                 if let Some(reply) = items[start..index].iter().rev().find_map(|item| match item {
                     ledger::Item::Assistant { text, .. } => {
-                        let words = locust_core::protocol_tags::shown_text(text);
-                        (!words.trim().is_empty()).then_some(words)
+                        let words = locust_core::protocol_tags::shown_text_shared(text);
+                        (!words.trim().is_empty()).then(|| words.to_string())
                     }
                     _ => None,
                 }) {
@@ -724,7 +724,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             } => {
                 let running = turn_running(s);
                 let finished = *r#final || !running;
-                let shown = locust_core::protocol_tags::shown_text(body);
+                let shown = locust_core::protocol_tags::shown_text_shared(body);
                 let files = if finished {
                     locust_core::protocol_tags::parse_file_blocks(body)
                 } else {
@@ -2634,3 +2634,7 @@ pub(crate) fn said_mid_turn_mark(from: &str, app: Option<&str>) -> String {
     let whose = if from == "app" { format!("From {} · ", app.unwrap_or("an app")) } else { String::new() };
     format!("{whose}Sent while it was working · it read this at its next step")
 }
+
+#[cfg(test)]
+#[path = "shown_text_rebuild_tests.rs"]
+mod shown_text_rebuild_tests;
