@@ -4932,7 +4932,8 @@ fn run_turn(
         if cancelled {
             let _ = runtime.stop();
         }
-        record_failure(&mut writer, cancelled, &e);
+        let failure = runtime.start_failure(cancelled, &e);
+        let _ = writer.append(&failure.kind, failure.payload, failure.thread.as_deref());
         return finish(&mut writer, &mut registered, &channel, &mission_id);
     }
     drive_runtime(
@@ -5255,3 +5256,7 @@ mod approval_order_tests;
 
 #[cfg(all(test, unix))]
 mod auto_compact_launch_tests;
+
+#[cfg(test)]
+#[path = "carry_reply_129_core_tests.rs"]
+mod carry_reply_129_core_tests;

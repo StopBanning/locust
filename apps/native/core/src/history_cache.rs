@@ -357,7 +357,7 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
                 completed = false;
                 cancelled = false;
             }
-            Some("route.limit_detected") => {
+            Some("route.limit_detected") if !ledger::codex_account_quota_meter(event) => {
                 running = false;
             }
             Some("run.failed") => {
@@ -397,24 +397,14 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
     } else {
         updated
     };
-    let first = m.prompt.lines().next().unwrap_or_default().trim();
-    let title: String = crate::path_title::path_only_title(first)
-        .as_deref()
-        .unwrap_or(first)
-        .chars()
-        .take(60)
-        .collect();
+    let title = ledger::stored_mission_title(&m.prompt);
     let summary = Summary {
         reported_model: crate::model_alias::reported_model(&ordered_events, &m.model),
         parent: m.parent,
         words: m.prompt,
         mission_id: m.mission_id,
         window_send_id,
-        title: if title.is_empty() {
-            "Untitled".into()
-        } else {
-            title
-        },
+        title,
         runtime: m.runtime,
         model: m.model,
         created_at: m.created_at,
@@ -760,3 +750,7 @@ mod first_list_tests;
 #[cfg(test)]
 #[path = "shelf_reader_tests.rs"]
 mod shelf_reader_tests;
+
+#[cfg(test)]
+#[path = "attachment_title_history_tests.rs"]
+mod attachment_title_history_tests;

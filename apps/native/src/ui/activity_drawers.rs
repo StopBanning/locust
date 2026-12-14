@@ -296,24 +296,11 @@ pub(super) fn is_shell_tool(name: &str) -> bool {
 }
 
 pub(super) fn thought_headline(text: &str) -> Option<&str> {
-    text.trim_start()
-        .strip_prefix("**")
-        .and_then(|rest| rest.split_once("**"))
-        .and_then(|(headline, _)| {
-            ((2..=80).contains(&headline.len()) && !headline.contains('\n')).then_some(headline)
-        })
+    locust_core::thread_words::split_thought_headline(text).map(|(headline, _)| headline)
 }
 
 pub(super) fn without_headline(text: &str) -> &str {
-    match thought_headline(text) {
-        Some(headline) => {
-            let marker = format!("**{headline}**");
-            text.find(&marker)
-                .map(|at| text[at + marker.len()..].trim_start())
-                .unwrap_or(text)
-        }
-        None => text,
-    }
+    locust_core::thread_words::split_thought_headline(text).map_or(text, |(_, body)| body)
 }
 
 pub(super) fn tool_row_label(
@@ -2489,3 +2476,7 @@ mod files_card_rows_tests;
 #[cfg(test)]
 #[path = "step_line_115_tests.rs"]
 mod step_line_115_tests;
+
+#[cfg(test)]
+#[path = "codex_public_thought_disclosure_tests.rs"]
+mod codex_public_thought_disclosure_tests;

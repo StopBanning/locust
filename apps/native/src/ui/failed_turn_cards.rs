@@ -403,3 +403,7 @@ mod ledger_usage_limit_tests;
 #[cfg(test)]
 #[path = "receipt_on_reopen_only_tests.rs"]
 mod receipt_on_reopen_only_tests;
+
+#[cfg(test)]
+#[path = "codex_live_quota_129_tests.rs"]
+mod codex_live_quota_129_tests;

@@ -798,6 +798,14 @@ pub(crate) fn host_failure(record: &Value) -> Option<(&str, &str)> {
         .then_some((message, when))
 }
 
+/// A Codex account-meter observation, not a runtime stopping on its quota.
+pub(crate) fn codex_account_quota_meter(event: &Value) -> bool {
+    event["type"] == "route.limit_detected"
+        && event["sourceAdapter"] == "codex"
+        && event["payload"]["kind"] == "quota-exhausted"
+        && event["payload"]["evidence"]["runtimeEventType"] == "account/rateLimits/updated"
+}
+
 fn decode_value(mut value: Value) -> Option<Record> {
     let version = value.get("schemaVersion")?.as_u64()?;
     if !(1..=28).contains(&version) {
@@ -817,13 +825,15 @@ fn decode_value(mut value: Value) -> Option<Record> {
             event.get("sequence")?.as_u64()?;
             event.get("type")?.as_str()?;
             let is_start = event["type"] == "run.started";
-            // Provenance is unnecessary for drawing; do not retain raw evidence.
+            // Keep only the fixed method tag for Codex's meter, not raw provider evidence.
+            let codex_meter = codex_account_quota_meter(event);
             if let Some(payload) = event.get_mut("payload").and_then(Value::as_object_mut) {
                 // Retain only the runtime's scrubbed model name before discarding evidence.
                 if is_start && let Some(model) = payload.get("evidence").and_then(|e| e.get("raw")).and_then(|r| r.get("model")).and_then(Value::as_str) {
                     payload.insert("reportedModel".into(), Value::String(scrub(model)));
                 }
                 payload.remove("evidence");
+                if codex_meter { payload.insert("evidence".into(), serde_json::json!({"runtimeEventType":"account/rateLimits/updated","redacted":true})); }
                 // Never interpret raw Codex reasoning or legacy exec reasoning items.
                 payload.remove("content");
                 payload.remove("raw");
@@ -1334,7 +1344,7 @@ impl Transcript {
             } else {
                 // What the bubble says (a button's brief as what it asked for); the turn's start stays when it says nothing.
                 let shown = crate::conversation_turns::turn_line(m).unwrap_or(std::borrow::Cow::Borrowed(crate::conversation_turns::shown_prompt(m)));
-                items.push(Item::User(scrub(if crate::conversation_turns::is_reply_switch(m) { crate::conversation_turns::handoff_instruction(&m.prompt).unwrap_or(&m.prompt) } else { &shown })));
+                items.push(Item::User(scrub(if crate::conversation_turns::is_reply_switch(m) { crate::conversation_turns::handoff_words(m).unwrap_or(&m.prompt) } else { &shown })));
             }
         }
         // Fix 8: store (item_index, utf16_units) so streaming deltas count UTF-16 units incrementally.
@@ -1667,6 +1677,16 @@ impl Transcript {
                     }
                 }
                 "route.limit_detected" => {
+                    // Both the account meter and a failed runtime share the quota kind. Only a
+                    // real quota failure of this attempt makes the meter its terminal receipt.
+                    if codex_account_quota_meter(event) {
+                        use std::ops::Bound::{Excluded, Unbounded};
+                        let terminal = self.events.range((Excluded(*sequence), Unbounded)).map(|(_, e)| e)
+                            .find(|e| matches!(e["type"].as_str(), Some("run.started" | "run.completed" | "run.cancelled" | "run.failed")));
+                        if !terminal.is_some_and(|e| e["type"] == "run.failed" && crate::connectors_off::failed_on_its_limit(&e["payload"])) {
+                            continue;
+                        }
+                    }
                     if !finished && p["kind"] != "temporary-rate-limit" {
                         carry = true;
                         // Typed readings can arrive while work is still under way (App.tsx:3288-3303).
@@ -2204,6 +2224,14 @@ pub fn mission_title(prompt: &str) -> String {
     crate::path_title::path_only_title(&trimmed).unwrap_or(trimmed)
 }
 
+/// The persisted-history title, shared by the cached and direct readers. An
+/// older attachment-only record has no typed title (Electron App.tsx:794–814,
+/// 8311); do not replace the empty result with the attachment name or preamble.
+/// Preserve Native's existing fallback when there is no recorded prompt at all.
+pub(crate) fn stored_mission_title(prompt: &str) -> String {
+    if prompt.trim().is_empty() { "Untitled".into() } else { mission_title(prompt) }
+}
+
 // Convenience API when an unreadable directory need not be distinguished from an empty one.
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn list_recent(dir: impl AsRef<Path>, limit: usize) -> Vec<Summary> {
@@ -2308,7 +2336,7 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
         let host = records.iter().rev().find_map(host_failure);
         let updated = last_activity_at(&m.created_at, events.values().copied());
         let updated = if let Some((_, when)) = host { updated.max(when.to_owned()) } else { updated };
-        let title = mission_title(&m.prompt);
+        let title = stored_mission_title(&m.prompt);
         let run_end = RunEnd::with_host_failure(RunEnd::latest(events.values().copied()), host.map(|(message, _)| message));
         if host.is_some() && matches!(run_end, Some(RunEnd::Failed { .. })) {
             running = false;
@@ -2325,11 +2353,7 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
             words: m.prompt,
             mission_id: m.mission_id,
             window_send_id,
-            title: if title.is_empty() {
-                "Untitled".into()
-            } else {
-                title
-            },
+            title,
             runtime: m.runtime,
             model: m.model,
             created_at: m.created_at,

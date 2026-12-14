@@ -725,7 +725,12 @@ pub fn discover_one(id: &str, seams: &Seams) -> Option<Found> {
         Readiness::AuthRequired
     } else if succeeded(&readiness_answer) && readiness_answer.as_ref().is_some_and(|a| (d.ready_when)(&a.text())) {
         Readiness::Ready
-    } else if readiness_answer.as_ref().is_some_and(|a| !a.timed_out && says_signed_out(d.id, a)) {
+    } else if readiness_answer.as_ref().is_some_and(|a| {
+        // A cut-off Codex process can still have printed the reason. Only its explicit
+        // auth receipt overrides a timeout (codex-events.ts:344–352); silence is not auth.
+        (!a.timed_out && says_signed_out(d.id, a))
+            || (a.timed_out && d.id == "codex" && crate::codex_failure::failure_kind(Some(&a.text())) == "authentication-failed")
+    }) {
         Readiness::AuthRequired
     } else {
         Readiness::Unhealthy

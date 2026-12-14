@@ -518,3 +518,127 @@ fn a_check_that_still_does_not_answer_is_said_as_electron_says_it() {
         "Claude Code did not answer in time when Locust checked whether it was ready, so nothing was sent. Try again in a moment."
     );
 }
+
+// Electron codex-mission.ts:1052–1056; codex-events.ts:344–352.
+fn codex_after_login_status(status: crate::agents::Answer) -> Found {
+    use crate::agents::{Answer, Seams};
+    crate::agents::discover_one("codex", &Seams {
+        find: &|id| (id == "codex").then(|| "/synthetic/codex".into()),
+        run: &|_, args| Some(match args {
+            ["--version"] => Answer { exit: Some(0), stdout: "codex-cli 0.174.0".into(), ..Answer::default() },
+            ["exec", "--help"] => Answer { exit: Some(0), stdout: "--json stdin --cd --sandbox read-only".into(), ..Answer::default() },
+            ["login", "status"] => status.clone(),
+            other => panic!("unexpected discovery request {other:?}"),
+        }),
+        exists: &|_| false,
+        home: None,
+        xdg_config_home: None,
+        recall: None,
+    }).unwrap()
+}
+
+fn codex_start_denied(status: crate::agents::Answer) -> String {
+    let t = Temp::new("login-check");
+    let _g = hooks::install(t.store(), fake_codex());
+    let h = install(harness(60_000));
+    h.set_held(vec![codex_after_login_status(status)]);
+    let words = send_to_codex(&t).unwrap_err();
+    assert_eq!(t.missions(), 0, "refusal before any turn is recorded");
+    words
+}
+
+#[test]
+fn an_explicit_codex_login_refusal_in_a_late_probe_is_not_a_service_outage() {
+    let words = codex_start_denied(crate::agents::Answer {
+        stderr: "Your access token could not be refreshed. Please log out and sign in again.".into(),
+        timed_out: true,
+        ..Default::default()
+    });
+    assert_eq!(words, "Codex CLI is signed out. Sign in to it, then retry discovery.",
+        "Codex's explicit expired sign-in must not be shown as an unreachable service");
+}
+
+// Electron codex-mission.ts:1056: a silent readiness check is not an auth receipt.
+#[test]
+fn a_codex_service_check_with_no_answer_does_not_offer_sign_in() {
+    let words = codex_start_denied(crate::agents::Answer { timed_out: true, ..Default::default() });
+    assert_eq!(words, "Codex CLI could not be reached just now: it did not answer when Locust checked on it, which usually means its own service is down. Try again in a minute, or pick another model.");
+}
+
+const EARLY_CODEX_FAILURE: &str = r#"
+import json, sys
+outcome = sys.argv[1]
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req:
+        continue
+    method = req['method']
+    if method == 'turn/start':
+        if outcome == 'expired':
+            print('Your access token could not be refreshed. Please log out and sign in again.', file=sys.stderr, flush=True)
+        if outcome == 'unauthorized':
+            print(json.dumps({'jsonrpc':'2.0', 'id':req['id'], 'error':{
+                'code':-32000, 'message':'The runtime refused the request.',
+                'data':{'codexErrorInfo':'unauthorized'}
+            }}), flush=True)
+        break
+    result = {'config':{}} if method == 'config/read' else (
+        {'thread':{'id':'thread_test'}} if method == 'thread/start' else {})
+    if method not in ('initialize', 'config/read', 'thread/start'):
+        raise AssertionError(method)
+    print(json.dumps({'jsonrpc':'2.0', 'id':req['id'], 'result':result}), flush=True)
+"#;
+
+/// Ordered synthetic handshake: saved sign-in, initialize/config/thread, then turn/start fails.
+fn codex_after_ready_login_fails_at_turn_start(outcome: &str) -> serde_json::Value {
+    let t = Temp::new(outcome);
+    let store = t.store();
+    let _g = hooks::install(store.clone(), Some(("python3".into(), vec![
+        "-c".into(), EARLY_CODEX_FAILURE.into(), outcome.into(),
+    ])));
+    let h = install(harness(60_000));
+    let found = codex_after_login_status(crate::agents::Answer {
+        exit: Some(0), stdout: "Logged in using ChatGPT".into(), ..Default::default()
+    });
+    assert!(found.ready, "this checks saved sign-in, not the provider: {found:?}");
+    h.set_held(vec![found]);
+    let started = send_to_codex(&t).unwrap();
+    let path = store.write_path(&started.conversation_id).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let record = std::fs::read_to_string(&path).unwrap();
+        let events: Vec<_> = record.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|record| record.get("event").cloned()).collect();
+        if let Some(failed) = events.iter().find(|e| e["type"] == "run.failed") {
+            assert!(!events.iter().any(|e| e["type"] == "run.started"), "the app server never started a turn");
+            assert_eq!(crate::failure_words::offers_sign_in(&events, false), failed["payload"]["kind"] == "authentication-failed");
+            return failed["payload"].clone();
+        }
+        assert!(std::time::Instant::now() < deadline, "the synthetic app server must record the early refusal: {record}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+// Electron App.tsx:6615–6627; packages/runtime-adapters/test/an-expired-sign-in-is-said.test.ts:12–14.
+#[test]
+fn a_saved_codex_login_then_expired_stderr_at_turn_start_records_sign_in_again() {
+    let failed = codex_after_ready_login_fails_at_turn_start("expired");
+    assert_eq!(failed["kind"], "authentication-failed", "do not discard the CLI's expired-login receipt when the handshake ends");
+    assert!(failed["process"]["stderr"].as_str().unwrap().contains("Your access token could not be refreshed."));
+    assert_eq!(crate::failure_words::signed_out_sentence("codex"), "Codex CLI is signed out. Sign in again, then send your message.");
+}
+
+// Electron packages/runtime-adapters/test/an-expired-sign-in-is-said.test.ts:8–9.
+#[test]
+fn a_saved_codex_login_then_a_structured_unauthorized_refusal_records_sign_in_again() {
+    let failed = codex_after_ready_login_fails_at_turn_start("unauthorized");
+    assert_eq!(failed["kind"], "authentication-failed", "keep structured unauthorized when its message does not mention sign-in");
+    assert_eq!(failed["message"], "The runtime refused the request.");
+}
+
+// Electron packages/runtime-adapters/test/an-expired-sign-in-is-said.test.ts:17–19.
+#[test]
+fn a_saved_codex_login_then_a_silent_disconnect_stays_a_transport_failure() {
+    let failed = codex_after_ready_login_fails_at_turn_start("disconnected");
+    assert_eq!(failed["kind"], "process-failed");
+}

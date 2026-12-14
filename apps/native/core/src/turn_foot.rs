@@ -75,6 +75,8 @@ pub fn turn_foot(items: &[Item], workspace: Option<&str>) -> Option<Foot> {
         .iter()
         .enumerate()
         .filter(|(_, item)| crate::activity_summary::is_edit(item) && !matches!(item, Item::Tool { status: Status::Failed, .. }))
+        // Late new runtime tools are not this finished turn’s work; the host can still record what it saw.
+        .filter(|(_, item)| !matches!(item, Item::Tool { detail, .. } if detail.after_end && !detail.observed_edit))
         .map(|(i, _)| i)
         .collect();
     let path_of = |i: usize| match &items[i] {
