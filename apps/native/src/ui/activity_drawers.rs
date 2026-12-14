@@ -1625,6 +1625,57 @@ fn step_thought_words(words: &str, p: &Palette, l: &crate::look::controls::Look)
     Markdown::new(without_headline(words).trim().to_owned()).selectable(true).render(&style).w_full()
 }
 
+/// What a group of steps works out from its steps alone (O36): its changed files, which parses every patch
+/// (`net_entries`), and its line (`steps_line`). A thread builds every shown group on every rebuild, and most groups
+/// never change after their turn, so each group keeps what it last worked out with the steps it came from, and works
+/// it out again only when those steps, the folder or the open state differ.
+struct GroupFacts {
+    items: Vec<ledger::Item>,
+    workspace: Option<String>,
+    open: bool,
+    entries: std::rc::Rc<Vec<(usize, locust_core::activity_entries::FileEntry)>>,
+    line: std::rc::Rc<locust_core::steps_line::StepsLine>,
+    used: u64,
+}
+
+/// Groups kept: a long thread shows at most `EARLIER_ROWS_SHOWN` (400) rows, so this holds every group on screen
+/// with room for the last thread; past it, the least recently used half goes.
+const GROUP_FACTS_KEPT: usize = 1024;
+
+thread_local! {
+    static GROUP_FACTS: std::cell::RefCell<(u64, HashMap<String, GroupFacts>)> = std::cell::RefCell::new((0, HashMap::new()));
+}
+
+fn group_facts(
+    key: &str, items: &[ledger::Item], finished: bool, workspace: Option<&str>, open: bool,
+) -> (std::rc::Rc<Vec<(usize, locust_core::activity_entries::FileEntry)>>, std::rc::Rc<locust_core::steps_line::StepsLine>) {
+    GROUP_FACTS.with(|kept| {
+        let (tick, groups) = &mut *kept.borrow_mut();
+        *tick += 1;
+        if let Some(held) = groups.get_mut(key)
+            && held.open == open
+            && held.workspace.as_deref() == workspace
+            && held.items.as_slice() == items
+        {
+            held.used = *tick;
+            return (held.entries.clone(), held.line.clone());
+        }
+        let entries = std::rc::Rc::new(locust_core::activity_entries::net_entries(items, workspace));
+        let line = std::rc::Rc::new(locust_core::steps_line::steps_line(items, finished, workspace, open));
+        if groups.len() >= GROUP_FACTS_KEPT && !groups.contains_key(key) {
+            let mut ages: Vec<u64> = groups.values().map(|g| g.used).collect();
+            ages.sort_unstable();
+            let cut = ages[ages.len() / 2];
+            groups.retain(|_, g| g.used > cut);
+        }
+        groups.insert(key.to_owned(), GroupFacts {
+            items: items.to_vec(), workspace: workspace.map(str::to_owned), open,
+            entries: entries.clone(), line: line.clone(), used: *tick,
+        });
+        (entries, line)
+    })
+}
+
 #[cfg(test)]
 pub(super) fn activity_group(items: &[ledger::Item], p: &Palette, s: &State, scope: &str) -> El {
     activity_group_for_thread(items, p, s, scope, locust_core::steps_fold::GroupPosition::Ordinary, None)
@@ -1647,12 +1698,12 @@ pub(super) fn activity_group_for_thread(
     };
     let finished = items.iter().filter_map(|i| if let ledger::Item::Tool { detail, .. } = i { Some(detail.finished) } else { None }).all(|f| f);
     let workspace = selected_conversation(s).and_then(|(t,_)| t.folder.as_deref());
-    let entries = locust_core::activity_entries::net_entries(items, workspace);
-    let counts = locust_core::activity_entries::header_counts_of(&entries);
     // The line is `stepsLine`'s (Thread.tsx: the closed line, or the open one, which drops a lone thought's preview):
     // ActivityCard.tsx:493–518 and shell.css:2050–2083: only the sentence gives way.
     // Outcomes, mono line counts and the disclosure chevron keep their own boxes.
-    let line = locust_core::steps_line::steps_line(items, finished, workspace, open);
+    // Both are worked out once while the group's steps stay the same (O36, `group_facts`).
+    let (entries, line) = group_facts(&key, items, finished, workspace, open);
+    let counts = locust_core::activity_entries::header_counts_of(&entries);
     let mut label = line.segments[0].text.clone();
     let rest: Vec<&locust_core::steps_line::Segment> = line.segments[1..].iter().collect();
     let l = crate::look::controls::Look::new(p.dark);
@@ -1668,7 +1719,7 @@ pub(super) fn activity_group_for_thread(
     // The line's place in the thread, kept as it grows (missionView's steps key).
     let group_key = key.clone();
     let words = step_words(&key, line.segments[0].text.clone(), amber, p)
-        .first_line_that_fits(line.shorter, Some(line.title));
+        .first_line_that_fits(line.shorter.clone(), Some(line.title.clone()));
     let heading = if listed.is_empty() {
         // `.lc-steps__line.is-static` (shell.css, 0.875): the same line as the button form, `padding: 2px 0` and the
         // control size, muted, on the reply's edge; only the chevron and the press are gone (Colin, 29 Nov: rows
