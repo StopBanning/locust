@@ -162,7 +162,7 @@ pub fn read_storage_report(ledger_dir: &Path) -> Result<StorageReport, String> {
 /// THE STORAGE REPORT READS ONLY WHAT CHANGED (mission-store storageReport): Settings asks every time it opens, and
 /// parsing every ledger for one date took half a second on a real history (measured 2026-09-22, 138 missions,
 /// 47.8 MB). Each file's date is kept by its size and modified time, and a file is read again only when either moved;
-/// one that is gone is forgotten. A fresh reader reads everything, so nothing stale outlives the app.
+/// one that is gone is forgotten. A folder's read forgets only that folder's files. A fresh reader reads everything, so nothing stale outlives the app.
 #[derive(Debug, Default)]
 pub struct StorageReader {
     dates: HashMap<PathBuf, (u64, Option<std::time::SystemTime>, Option<DateTime<Utc>>)>,
@@ -173,7 +173,7 @@ impl StorageReader {
         let entries = match fs::read_dir(ledger_dir) {
             Ok(e) => e,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                self.dates.clear();
+                self.dates.retain(|path, _| !path.starts_with(ledger_dir));
                 return Ok(StorageReport::default());
             }
             Err(_) => return Err("The local mission history could not be measured.".into()),
@@ -227,7 +227,8 @@ impl StorageReader {
                 }
             }
         }
-        self.dates.retain(|path, _| seen.contains(path));
+        // Only this folder's gone files are forgotten: one reader serves every folder it is asked about.
+        self.dates.retain(|path, _| seen.contains(path) || !path.starts_with(ledger_dir));
 
         report.oldest_updated_at =
             oldest.map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
