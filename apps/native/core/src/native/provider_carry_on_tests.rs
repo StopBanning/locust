@@ -40,14 +40,36 @@ pub(super) fn team(t: &Temp, plan: Value) {
         .unwrap();
 }
 
-/// The turns that continue `id`.
+/// The turns that continue `id`, read from each ledger's first record. A turn's ledger is on disk a moment before that
+/// record is (ledger_write.rs opens the file, then writes its first line), so a look while a turn is starting passes
+/// that ledger by until its first line is whole.
 pub(super) fn carried_from(t: &Temp, id: &str) -> Vec<Value> {
     ledgers(t)
         .into_iter()
-        .map(|p| records(&p))
-        .filter(|r| r[0]["metadata"]["continuesFrom"]["missionId"] == id)
-        .map(|r| r[0]["metadata"].clone())
+        .filter_map(|p| {
+            let text = fs::read_to_string(&p).unwrap();
+            let (first, _) = text.split_once('\n')?;
+            Some(serde_json::from_str::<Value>(first).unwrap())
+        })
+        .filter(|first| first["metadata"]["continuesFrom"]["missionId"] == id)
+        .map(|first| first["metadata"].clone())
         .collect()
+}
+
+#[test]
+fn a_look_while_a_turn_starts_passes_its_ledger_by_until_the_first_record_is_whole() {
+    // A wait polls for a carried-on turn while it starts: its ledger may be empty, or hold half a line, for a moment.
+    let t = Temp::new();
+    let dir = t.store().ledger_dir().unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    let created = json!({"recordType": "mission.created", "ledgerSequence": 1,
+        "metadata": {"missionId": "mission_next", "continuesFrom": {"missionId": "mission_first"}}});
+    fs::write(dir.join("mission_next.jsonl"), format!("{created}\n")).unwrap();
+    fs::write(dir.join("mission_empty.jsonl"), "").unwrap();
+    fs::write(dir.join("mission_half.jsonl"), r#"{"recordType":"mission.crea"#).unwrap();
+    let started = carried_from(&t, "mission_first");
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(started[0]["missionId"], "mission_next");
 }
 
 #[test]
