@@ -471,6 +471,10 @@ pub(super) struct State {
     pub(super) opening: Latest<Result<Reply, String>>,
     pub(super) team: Latest<Result<(Kind, Vec<Teammate>), String>>,
     pub(super) sending: Latest<Result<Started, String>>,
+    pub(super) send_waker: Option<Waker>,
+    pub(super) send_origin: Option<send_away::Origin>,
+    pub(super) detached_sends: Vec<send_away::Detached>,
+    pub(super) send_refusals: HashMap<String, String>,
     #[cfg(test)]
     pub(super) test_send: Option<Arc<dyn Fn(Option<String>, String) -> Result<Started, String> + Send + Sync>>,
     pub(super) waiting: Latest<Result<Reply, String>>,
@@ -856,6 +860,10 @@ impl Default for State {
             opening: Latest::default(),
             team: Latest::default(),
             sending: Latest::default(),
+            send_waker: None,
+            send_origin: None,
+            detached_sends: Vec::new(),
+            send_refusals: HashMap::new(),
             #[cfg(test)]
             test_send: None,
             waiting: Latest::default(),

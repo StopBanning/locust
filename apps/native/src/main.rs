@@ -658,7 +658,7 @@ fn leave_ledger(s: &mut State) {
     s.ledger_job.cancel();
     s.picks.remove(LEDGER_TARGET);
     s.model_menu = None;
-    // Detach whenever leaving an open ledger so in-flight requests are cancelled and unsent drafts restored.
+    // Leaving the ledger detaches observation, never a dispatched send awaiting the host.
     if s.ledger.is_some()
         || s.flight
             .as_ref()
@@ -685,7 +685,7 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
     s.mode_menu = false;
     // Choosing a teammate opens their conversation, whatever screen was open (Electron's onSelectTeammate).
     crate::pages::show(s, crate::pages::Page::Conversation);
-    // Cancel any in-flight request from the previous conversation when switching teammates.
+    // Keep any dispatched send alive when switching teammates.
     if s.selected != index || s.flight.is_some() || s.opening_teammate.is_some() {
         detach(s);
     }
@@ -1115,6 +1115,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.team.set_waker(waker.clone());
     s.live_faces.job.set_waker(waker.clone());
     s.sending.set_waker(waker.clone());
+    s.send_waker = Some(waker.clone());
     s.queue_io.set_waker(waker.clone());
     s.waiting.set_waker(waker.clone());
     s.recents.set_waker(waker.clone());
@@ -1347,6 +1348,7 @@ fn can_send(s: &State) -> bool {
         && (s.load_error.is_none() || target.ledger.is_some())
         && !s.team.is_pending()
         && s.flight.is_none()
+        && !send_away::pending_here(s)
         && (target.conversation.is_none() || s.opening_teammate.is_none())
         && !target.ledger.is_some_and(|pane| pane.loading)
         && !native_blocked(s)
@@ -1417,6 +1419,8 @@ fn send(s: &mut State, _: &mut Tx) {
         s.scout.pending_send_card_id = None;
         return;
     };
+    let draft_key = composer::draft_key(target.conversation_id(), &target.teammate.id);
+    let queue_key = queue_key_now(s);
     let mut header = target.teammate.clone();
     let teammate_id = header.id.clone();
     let conversation_id = target.conversation_id().map(str::to_owned);
@@ -1455,7 +1459,10 @@ fn send(s: &mut State, _: &mut Tx) {
     });
     s.scout.in_flight_comment_card =
         comment_card.map(|cid| (cid, teammate_id.clone(), conversation_id.clone()));
-    let message = terminal_panel::carry(s, s.draft.text.clone());
+    let words = s.draft.text.clone();
+    s.send_refusals.remove(&draft_key);
+    s.send_origin = Some(send_away::Origin { draft_key, queue_key, words: words.clone() });
+    let message = terminal_panel::carry(s, words);
     // The notes on the changes go with this message, as one block after the person's words.
     let message = diff_notes_ui::take_into(s, message);
     s.own_turn = None;
@@ -1948,13 +1955,15 @@ fn detach(s: &mut State) {
     s.exchange_stopping = false;
     s.find_show_earlier = false;
     s.find_pieces.clear();
-    s.sending.cancel();
+    let awaiting_host = send_away::detach(s);
+    if !awaiting_host { s.sending.cancel(); }
     s.window_send_id = None;
     s.waiting.cancel();
     s.opening.cancel();
     s.ledger_job.cancel();
-    // Restore unsent draft text if a send is cancelled before landing.
-    if let Some(message) = s.flight.take().and_then(|f| f.message) {
+    // A dispatched send is unknown until the host answers. Only untracked, never-dispatched text can come back now.
+    let flight = s.flight.take();
+    if !awaiting_host && let Some(message) = flight.and_then(|f| f.message) {
         restore_failed_draft(s, message);
     }
     if s.own_turn.as_ref().is_some_and(|o| o.tip.is_none()) || s.ledger.is_none() {
@@ -2150,6 +2159,8 @@ fn recent_run_owner<'a>(s: &'a State, mission_id: &str) -> Option<&'a str> {
 }
 
 fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
+    let previous_draft = conversation_draft_key(s);
+    let previous_text = s.draft.text.clone();
     crate::pages::show(s, crate::pages::Page::Conversation);
     home_panel::opened(s, &row.id);
     if let Some(title) =
@@ -2173,6 +2184,7 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
         // An unowned conversation must not leave the previous teammate selected.
         s.selected = s.teammates.iter().position(|mate| mate.id == header.id).unwrap_or(usize::MAX);
         begin_ledger(s, row.id, row.title, header, None, tx);
+        switch_recent_draft(s, previous_draft, &previous_text);
         return;
     }
 
@@ -2208,6 +2220,7 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
             turns: vec![("You".into(), row.title)],
         },
     );
+    switch_recent_draft(s, previous_draft, &previous_text);
     set_status(s, &id, "Loading…", StatusTone::Muted);
     tx.scroll_to_bottom("messages");
 
@@ -2218,6 +2231,12 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
         s.opening
             .request(row.id, |id| Engine::local()?.reply(&id, 0));
     }
+}
+
+fn switch_recent_draft(s: &mut State, previous: Option<String>, text: &str) {
+    let next = conversation_draft_key(s);
+    let fill = s.drafts.switch_page(previous, next, text);
+    s.draft.replace_text(fill);
 }
 
 fn fresh_conversation(s: &mut State) {
@@ -3057,8 +3076,14 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
+    // A page can cover the thread without calling detach. Don't let a host receipt land into that page.
+    if s.send_origin.is_some() && !pages::is(s, pages::Page::Conversation) {
+        detach(s);
+    }
+    changed |= send_away::poll(s);
     if let Some(result) = s.sending.take() {
         changed = true;
+        let origin = s.send_origin.take();
         s.window_send_id = None;
         // Drop a landed send result if its flight tag no longer matches the active conversation.
         let matches_active = s
@@ -3094,16 +3119,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     edit_message::sent(s, &started.conversation_id);
                     s.queue_in_flight = None;
                     s.queue_originals.clear();
-                    if let Some(from) = queue_key_now(s) {
-                        s.queue_rows = composer::queue::requeued_rows(
-                            &s.queue_rows,
-                            &from,
-                            &started.conversation_id,
-                        );
-                        if s.queue_send_now.as_deref() == Some(from.as_str()) {
-                            s.queue_send_now = Some(started.conversation_id.clone());
-                        }
-                        persist_queue(s);
+                    if let Some(from) = origin.as_ref().and_then(|o| o.queue_key.clone()).or_else(|| queue_key_now(s)) {
+                        send_away::queue_accepted(s, &from, &started.conversation_id);
                     }
                     let same_conv =
                         flight_conv.as_deref() == Some(started.conversation_id.as_str());
@@ -3426,6 +3443,9 @@ fn clear_closing_window(s: &mut State, save_attention: bool) {
     s.recents.cancel();
     s.flight = None;
     detach(s);
+    // Closing a window is not navigation. Preserve existing shutdown authority, not hidden pollers.
+    s.detached_sends.clear();
+    s.send_refusals.clear();
     s.ledger = None;
     s.thread_away = false;
     s.prompt_rail.reset();
@@ -4825,6 +4845,9 @@ mod picture_tests;
 #[cfg(test)]
 #[path = "ui/tests.rs"]
 mod tests;
+
+#[path = "ui/send_away.rs"]
+mod send_away;
 
 #[cfg(test)]
 #[path = "ui/send_away_tests.rs"]
