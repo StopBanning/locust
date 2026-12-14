@@ -260,6 +260,11 @@ try {
   check('Sign in with GitHub sends the person to the relay’s GitHub sign-in, with this computer’s link', /^http:\/\/127\.0\.0\.1:8790\/v1\/github\/start\?room=[A-Za-z0-9_-]{22}&link=[A-Za-z0-9_-]{43}$/.test(start ?? ''), start)
   browser = await aBrowser()
   await browser.navigate(start)
+  // Nothing is tied until the person says yes, on the page the relay shows this browser.
+  const asking = await browser.wait(/Tie Locust to octo on GitHub\?/)
+  await browser.capture('GitHub’s sign-in, from the computer: the relay asks before it ties')
+  check('the relay asks before it ties this computer, and says to close the page if the person did not start this', /close this page: nothing has changed/.test(asking), asking.slice(0, 300))
+  await browser.evaluate(`document.querySelector('a.go')?.click()`)
   const tiedPage = await browser.wait(/Signed in as octo/)
   await browser.capture('GitHub’s sign-in, from the computer: signed in as octo')
   check('GitHub signs the person in, and the page says what that now does', /Now any browser where you sign in to GitHub as octo opens Locust on /.test(tiedPage), tiedPage.slice(0, 300))

@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { Account, changeRooms, MAX_ACCOUNT_ROOMS, type AccountRoom } from '../src/account.js'
-import { githubBack, githubStart, type GithubEnv, type NotePage } from '../src/github.js'
+import { githubBack, githubStart, githubTie, type GithubEnv, type NotePage } from '../src/github.js'
 
 /**
  * GITHUB SIGN-IN CHECKS ITS STATE (0.838, src/github.ts). The Worker's two ways through GitHub's sign-in: from the PC,
@@ -97,6 +97,17 @@ async function signIn(env: GithubEnv, start: string, code = 'good', state?: stri
   return githubBack(new Request(back, { headers: { cookie } }), back, env, note)
 }
 
+/** From the PC: GitHub's sign-in, then Yes on the page that asks, in the same browser. */
+async function tie(env: GithubEnv, room: string, link = LINK): Promise<Response> {
+  const away = githubStart(new URL(`https://app.test/v1/github/start?room=${room}&link=${link}`), env, note)
+  const cookie = away.headers.get('set-cookie')!.split(';')[0]!
+  const back = new URL(`https://app.test/v1/github/back?code=good&state=${new URL(away.headers.get('location')!).searchParams.get('state')!}`)
+  const asking = await read(await githubBack(new Request(back, { headers: { cookie } }), back, env, note))
+  expect(asking.title).toBe('Tie Locust to octo on GitHub?')
+  const yes = new URL((asking.links as { href: string }[])[0]!.href, 'https://app.test')
+  return githubTie(new Request(yes, { headers: { cookie } }), yes, env, note)
+}
+
 describe('GitHub sign-in checks its state', () => {
   it('sends the browser to GitHub asking for no permissions, with a state only its cookie holds', () => {
     const { env } = anEnv({})
@@ -122,7 +133,7 @@ describe('GitHub sign-in checks its state', () => {
 
   it('from the PC, ties the room to the account and adds it to the account’s computers', async () => {
     const { env, calls, roomsOf } = anEnv({ [ROOM]: () => Response.json({ key: KEY, name: 'DESKTOP-1' }) })
-    const page = await read(await signIn(env, `https://app.test/v1/github/start?room=${ROOM}&link=${LINK}`))
+    const page = await read(await tie(env, ROOM))
     expect(page.title).toBe('Signed in as octo')
     expect(calls).toEqual([{ room: ROOM, path: '/github/linked', body: { room: ROOM, link: LINK, user: 42, login: 'octo' } }])
     expect(await roomsOf(42)).toMatchObject([{ room: ROOM, key: KEY, name: 'DESKTOP-1' }])
@@ -130,11 +141,43 @@ describe('GitHub sign-in checks its state', () => {
     expect((await read(githubStart(new URL(`https://app.test/v1/github/start?room=${ROOM}`), env, note))).title).toBe('That link is not whole')
   })
 
+  it('from a link, ties nothing until the person says yes on the page this browser was shown', async () => {
+    const { env, calls, roomsOf } = anEnv({ [ROOM]: () => Response.json({ key: KEY, name: 'DESKTOP-1' }) })
+    const away = githubStart(new URL(`https://app.test/v1/github/start?room=${ROOM}&link=${LINK}`), env, note)
+    const cookie = away.headers.get('set-cookie')!.split(';')[0]!
+    const back = new URL(`https://app.test/v1/github/back?code=good&state=${new URL(away.headers.get('location')!).searchParams.get('state')!}`)
+    const asking = await githubBack(new Request(back, { headers: { cookie } }), back, env, note)
+    const page = await read(asking)
+    // GitHub said who it is, and nothing is tied yet: the page asks, and says to close it if they did not start this.
+    expect(page.title).toBe('Tie Locust to octo on GitHub?')
+    expect(String(page.words)).toContain('close this page')
+    expect(calls).toEqual([])
+    expect(await roomsOf(42)).toEqual([])
+    // The cookie stays for the answer.
+    expect(asking.headers.get('set-cookie')).toBeNull()
+    const yes = new URL((page.links as { href: string }[])[0]!.href, 'https://app.test')
+    expect(yes.pathname).toBe('/v1/github/tie')
+    // Another browser, or the yes altered, ties nothing.
+    expect((await read(await githubTie(new Request(yes), yes, env, note))).title).toBe('GitHub sign-in did not finish')
+    const other = githubStart(new URL(`https://app.test/v1/github/start?room=${ROOM}&link=${LINK}`), env, note).headers.get('set-cookie')!.split(';')[0]!
+    expect((await read(await githubTie(new Request(yes, { headers: { cookie: other } }), yes, env, note))).title).toBe('GitHub sign-in did not finish')
+    const altered = new URL(yes)
+    altered.searchParams.set('t', yes.searchParams.get('t')!.replace(/^42\./, '43.'))
+    expect((await read(await githubTie(new Request(altered, { headers: { cookie } }), altered, env, note))).title).toBe('GitHub sign-in did not finish')
+    expect(calls).toEqual([])
+    // Yes, in the browser that was asked: tied, and the cookie is spent.
+    const done = await githubTie(new Request(yes, { headers: { cookie } }), yes, env, note)
+    expect((await read(done)).title).toBe('Signed in as octo')
+    expect(done.headers.get('set-cookie')).toContain('Max-Age=0')
+    expect(calls).toEqual([{ room: ROOM, path: '/github/linked', body: { room: ROOM, link: LINK, user: 42, login: 'octo' } }])
+    expect(await roomsOf(42)).toMatchObject([{ room: ROOM, key: KEY, name: 'DESKTOP-1' }])
+  })
+
   it('from any browser, hands it a ticket into its one computer and goes on to pair', async () => {
     const { env, roomsOf } = anEnv({
       [ROOM]: (path) => path === '/github/linked' ? Response.json({ key: KEY, name: 'DESKTOP-1' }) : Response.json({ ticket: TICKET, key: KEY, name: 'DESKTOP-1' })
     })
-    await signIn(env, `https://app.test/v1/github/start?room=${ROOM}&link=${LINK}`)
+    await tie(env, ROOM)
     expect(await roomsOf(42)).toHaveLength(1)
     const back = await signIn(env, 'https://app.test/v1/github/start')
     expect(back.status).toBe(302)
@@ -148,7 +191,7 @@ describe('GitHub sign-in checks its state', () => {
       [ROOM]: (path) => path === '/github/linked' ? Response.json({ key: KEY, name: 'DESKTOP-1' }) : new Response('{}', { status: 404 })
     })
     expect((await read(await signIn(env, 'https://app.test/v1/github/start'))).title).toBe('No computer is signed in yet')
-    await signIn(env, `https://app.test/v1/github/start?room=${ROOM}&link=${LINK}`)
+    await tie(env, ROOM)
     expect((await read(await signIn(env, 'https://app.test/v1/github/start'))).title).toBe('No computer is signed in yet')
     expect(await roomsOf(42)).toEqual([])
   })
@@ -156,8 +199,8 @@ describe('GitHub sign-in checks its state', () => {
   it('lets the person choose between computers, and says when GitHub is not on here', async () => {
     const answers = (name: string) => (path: string) => path === '/github/linked' ? Response.json({ key: KEY, name }) : Response.json({ ticket: TICKET, key: KEY, name })
     const { env } = anEnv({ [ROOM]: answers('DESKTOP-1'), [OTHER_ROOM]: answers('Laptop') })
-    await signIn(env, `https://app.test/v1/github/start?room=${ROOM}&link=${LINK}`)
-    await signIn(env, `https://app.test/v1/github/start?room=${OTHER_ROOM}&link=${LINK}`)
+    await tie(env, ROOM)
+    await tie(env, OTHER_ROOM)
     const page = await read(await signIn(env, 'https://app.test/v1/github/start'))
     expect(page.title).toBe('Which computer?')
     expect((page.links as { label: string }[]).map((link) => link.label)).toEqual(['DESKTOP-1', 'Laptop'])
