@@ -2322,6 +2322,7 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
                 .key("sidebar-faces-team-words"))
             .role("button")
             .label("Team")
+            .current_page(on_team)
             .help(team_title)
             .on_press(crate::people_panel::open),
     ));

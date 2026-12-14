@@ -16,6 +16,8 @@ fn start(id: &str, saved: Option<&TeammateRoute>, picked: &HashMap<String, Picke
     start_as(id, saved, &composer(), "accept-edits", Some("high"), picked)
 }
 
+// apps/desktop/src/shared/a-run-started-for-a-teammate-is-theirs.test.ts:19 (Electron af9822642)
+// case: their id, their route, their mode and effort -- not what the composer was showing
 #[test]
 fn a_run_started_for_a_teammate_goes_out_on_their_route_mode_and_effort() {
     assert_eq!(start("tm_rue", Some(&rue()), &HashMap::new()), StartAs {

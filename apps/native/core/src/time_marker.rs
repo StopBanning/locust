@@ -246,6 +246,8 @@ mod tests {
         assert_eq!(same_day[0].elapsed, "1h 30m in");
     }
 
+    // apps/desktop/src/renderer/src/959-minutes-is-not-a-duration.test.ts:84–89
+    // case: still says how long the silence was, which was never the broken part
     #[test]
     fn says_how_long_the_silence_was_and_skips_short_gaps() {
         // Electron's value (missionView.ts QUIET_GAP_MINUTES).

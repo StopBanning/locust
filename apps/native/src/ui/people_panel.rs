@@ -575,21 +575,23 @@ fn model_row(s: &State, p: &Palette) -> El {
             row_ = row_.child(crate::thread_view::model_picker(s, &l, LEDGER_TARGET, &mate, None, &route.model, route.effort.as_deref(), true));
         } else if let Some(model) = model.filter(|m| !m.efforts.is_empty()) {
             let levels = &model.efforts;
-            let shown = route.effort.as_deref().unwrap_or_else(|| if levels.iter().any(|e| e == "medium") { "medium" } else { &levels[levels.len()/2] });
-            let mut stops = row().key("team-effort").gap(6.0).child(text("Effort").color(p.secondary));
-            for (i, level) in levels.iter().enumerate() {
-                let mut title = level.clone();
-                if let Some(first) = title.get_mut(0..1) { first.make_ascii_uppercase(); }
-                let choice = level.clone();
-                stops = stops.child(crate::look::controls::chip(&l, &title, level == shown).key(format!("team-effort-{i}"))
-                    .role("radio").label(format!("{title}: {}", if level == shown { "selected" } else { "not selected" }))
-                    .on_press(move |s: &mut State| {
-                        let Some(r) = shown_route(s) else { return };
-                        pick_model(s, TurnPick { model: r.model, runtime: Some(r.runtime), effort: None, account: Some(r.account) });
-                        s.people_panel.fields[5] = field(&choice);
-                    }));
-            }
-            row_ = row_.child(stops);
+            let shown = locust_core::effort_levels::effort_after_route_change(route.effort.as_deref(), levels, None);
+            let pick: crate::effort_slider::PickLevel = std::rc::Rc::new({
+                let own_route = (route.runtime.clone(), route.model.clone(), route.account.clone());
+                let editing = s.people_panel.editing.clone();
+                move |s, level| {
+                    if !s.people_panel.form_open || s.people_panel.model_open || s.people_panel.editing != editing { return; }
+                    let Some(r) = shown_route(s) else { return };
+                    if (r.runtime.clone(), r.model.clone(), r.account.clone()) != own_route { return; }
+                    pick_model(s, TurnPick { model: r.model, runtime: Some(r.runtime), effort: None, account: Some(r.account) });
+                    s.people_panel.fields[5] = field(&level);
+                }
+            });
+            // NewTeammateDialog.tsx:606–617 mounts the very same EffortSlider as the composer.
+            // .lc-teammatemodel__effort, shell.css:11208–11211, gives it the control frame.
+            row_ = row_.child(col().key("team-effort").role("group").label("Reasoning effort")
+                .border(1.0, l.c("border-control")).border_layout().radius(l.t.px("radius-control"))
+                .child(crate::effort_slider::effort_panel(s, &l, levels, shown.as_deref(), &route.runtime, pick)));
         }
     }
     row_.child(
@@ -3771,17 +3773,34 @@ mod renderer_model_tests {
         let rt = render(form(None,false,LEVELS));
         assert!(rt.find("team-model-change").is_none());
     }
+    // apps/desktop/src/renderer/src/a-teammate-has-a-model-of-its-own.test.tsx:87–92
+    // case: states the teammate’s own level on the composer’s slider, with this model’s stops
+    #[test]
+    fn the_teammate_form_mounts_the_composer_slider_at_its_own_third_of_four_stops() {
+        fn slider(node: &Value) -> Option<&Value> {
+            if node["key"] == "effort-scale" { return Some(node); }
+            node["children"].as_array()?.iter().find_map(slider)
+        }
+        let rt = render(form(Some(own(Some("high"))),true,LEVELS));
+        let tree = rt.accessibility_json();
+        let control = slider(&tree).expect("the teammate form mounts the composer slider");
+        assert_eq!(control["role"], "slider");
+        assert_eq!(control["name"], "Reasoning effort");
+        assert_eq!(control["value"], "High");
+        assert_eq!(control["range"], json!([2.0, 0.0, 3.0, 1.0]));
+        assert_eq!(rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("effort-notch-"))).count(), 4);
+    }
     #[test]
     fn states_the_teammates_own_level_with_this_models_stops() {
         let rt = render(form(Some(own(Some("high"))),true,LEVELS));
-        for i in 0..4 { assert!(rt.find(&format!("team-effort-{i}")).is_some()); }
-        assert!(rt.find("team-effort-4").is_none());
-        assert!(rt.elements().iter().any(|e|e.label.as_deref()==Some("High: selected")));
+        for i in 0..4 { assert!(rt.find(&format!("effort-notch-passed-{i}")).or_else(|| rt.find(&format!("effort-notch-{i}"))).is_some()); }
+        assert!(rt.find("effort-notch-4").is_none() && rt.find("effort-notch-passed-4").is_none());
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("effort-now") && e.text.as_deref() == Some("High")));
     }
     #[test]
     fn says_the_models_default_when_the_teammate_has_no_level_of_its_own() {
         let rt = render(form(Some(own(None)),true,LEVELS));
-        assert!(rt.elements().iter().any(|e|e.label.as_deref()==Some("Medium: selected")));
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("effort-now") && e.text.as_deref() == Some("Medium")));
     }
     #[test]
     fn is_not_offered_for_a_model_that_reports_no_levels() {
@@ -3802,7 +3821,14 @@ mod renderer_model_tests {
         assert_eq!(rt.state.picks,before);
         assert_eq!(rt.state.teammates[0].runtime.as_deref(),Some("claude"));
         assert!(!rt.state.people_panel.model_open);
-        click(&mut rt,"team-effort-2");
+        let (x, y) = rt.find("effort-notch-2").expect("High on the effort slider");
+        let (start, _) = rt.find("effort-notch-passed-1").expect("the default Medium");
+        rt.pointer_down(start, y);
+        rt.frame(0.016);
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
         let saved = build_entry_from_form(&rt.state).unwrap();
         assert_eq!(saved["route"]["runtime"],"codex");
         assert_eq!(saved["route"]["model"],"gpt-6-luna");

@@ -53,6 +53,8 @@ pub(crate) struct A11yMore {
     pub href: Option<String>,
     /// This control opens a menu (native ARIA haspopup=menu equivalent).
     pub menu_popup: bool,
+    /// This control represents the page currently shown (native ARIA current=page equivalent).
+    pub current_page: bool,
 }
 
 /// Accessibility state beyond role and label (`El::level`, `El::expanded`, `El::secure`, and
@@ -112,6 +114,15 @@ impl El {
     /// `aria-haspopup="menu"`. Set its state separately with [`El::expanded`].
     pub fn menu_popup(mut self) -> Self {
         self.a11y.more().menu_popup = true;
+        self
+    }
+
+    /// Announces that this navigation control represents the current page.
+    /// False leaves the relation unset; neither value changes focus, role, or paint.
+    pub fn current_page(mut self, on: bool) -> Self {
+        if on || self.a11y.more.is_some() {
+            self.a11y.more().current_page = on;
+        }
         self
     }
 

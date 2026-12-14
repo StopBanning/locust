@@ -10,6 +10,8 @@ fn turn(t: &Temp, id: &str, events: &[(&str, Value)]) {
     }
 }
 
+// case: is none after a failure that ended the session
+// Electron: apps/desktop/src/main/a-session-that-ended-is-not-resumed.test.ts:17.
 #[test]
 fn a_failure_that_ended_the_session_leaves_none_to_resume_though_it_names_the_session() {
     let t = Temp::new();

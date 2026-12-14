@@ -140,3 +140,23 @@ fn the_thread_keeps_a_superseded_group_closed_without_a_manual_choice() {
     assert_eq!(expanded(&rt, "fold/m/group/c2"), Some(false), "the later live group is drawn");
     assert_eq!(expanded(&rt, first), Some(false), "the superseded group must remain folded");
 }
+
+// apps/desktop/src/renderer/src/the-newest-group-stays-folded.test.tsx:26–58;
+// components/Thread.tsx live group and shell.css .lc-steps__line.
+// case: is a line, folded until pressed, as Claude Code draws it
+#[test]
+fn the_latest_live_group_shows_one_folded_line_until_its_button_is_pressed() {
+    let mut rt = running_thread();
+    rt.frame(0.0);
+    start_later_group(&mut rt);
+    let key = "fold/m/group/c2";
+    assert_eq!(expanded(&rt, key), Some(false), "the newest live group exposes a folded line");
+    let expanded_list = "step-list/m/group/c2";
+    assert!(rt.find(expanded_list).is_none(), "no steps list is drawn before disclosure");
+    let (x, y) = rt.find(key).unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..25 { rt.frame(0.016); }
+    assert_eq!(expanded(&rt, key), Some(true));
+    assert!(rt.find(expanded_list).is_some(), "the actual disclosure press draws the list for the newest group");
+}

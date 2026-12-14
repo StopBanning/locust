@@ -69,6 +69,10 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
 
+- `El::current_page` opts a navigation control into AccessKit's `AriaCurrent::Page` property and clears the
+  property when the page is no longer current. This changes no rendering or focus; the real Team pill test
+  asserts it in the mounted accessibility tree (Sidebar.tsx:1313).
+
 - `El::secondary_text_span` opts only selected glyph ranges into secondary press, without creating a link,
   a keyboard stop, primary click paint, or changing drag selection. Rune Kit's
   `Markdown::on_inline_code_secondary` opts individual inline code spans into it. Held through

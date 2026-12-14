@@ -63,3 +63,37 @@ fn a_record_that_read_whole_says_nothing_of_the_kind() {
     let (texts, _) = shown(None, "Summarize the turns", false, false, false);
     assert!(!texts.contains("could not be read"), "{texts}");
 }
+
+// case: the app uses the origin-aware offer for the current run
+// Electron: apps/desktop/src/renderer/src/a-host-started-run-is-not-retried-as-your-message.test.tsx:79–81.
+#[test]
+fn the_mounted_retry_follows_the_current_turn_not_the_first_turns_origin() {
+    for (earlier, current) in [(None, Some("relay")), (Some("relay"), None)] {
+        let mut s = crate::messages::tests_live_state();
+        let pane = s.ledger.as_mut().unwrap();
+        pane.snapshot.failed = true;
+        pane.snapshot.running = false;
+        pane.snapshot.never_started = true;
+        pane.snapshot.live = None;
+        pane.snapshot.tip = "m_current".into();
+        pane.snapshot.turn_metas = vec![
+            ledger::Metadata { mission_id: "m_earlier".into(), prompt: "The earlier run.".into(),
+                started_by_kind: earlier.map(str::to_owned), ..Default::default() },
+            ledger::Metadata { mission_id: "m_current".into(), prompt: "Check the migration.".into(),
+                started_by_kind: current.map(str::to_owned), ..Default::default() },
+        ];
+        pane.items = vec![
+            ledger::Item::User("The earlier run.".into()), ledger::Item::User("Check the migration.".into()),
+            ledger::Item::Note { level: "error".into(), text: "The CLI refused its arguments.".into() },
+        ];
+        let mut rt = rune::Runtime::new(s, |s, _| message_column(&s.ledger.as_ref().unwrap().items, "Codec", &Palette::new(true), s),
+            (800.0, 1200.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let retry = elements.iter().any(|e| e.key.as_deref() == Some("run-again-button"));
+        let waiting = elements.iter().find(|e| e.key.as_deref() == Some("run-again-note")).and_then(|e| e.text.as_deref());
+        assert_eq!(retry, current.is_none(), "the retry belongs to the current turn's origin");
+        assert_eq!(waiting.is_some_and(|said| said.contains("The message is still waiting.")), current.is_some(),
+            "only the current relay has a waiting message");
+    }
+}

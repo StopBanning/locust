@@ -93,6 +93,9 @@ fn send_from(v: &Value) -> Result<Send, String> {
 pub(crate) fn origin_json(o: &Origin) -> Value {
     let mut obj = json!({"mode": o.mode.map(Mode::as_str), "folder": o.folder.as_ref().map(|f| f.to_string_lossy()),
         "startedBy": o.started_by, "runtime": o.runtime, "referenceIds": o.reference_ids});
+    if o.as_runtime_command {
+        obj["asRuntimeCommand"] = json!(true);
+    }
     if let Some(id) = &o.window_send_id {
         obj["windowSendId"] = json!(id);
     }
@@ -214,6 +217,7 @@ pub(crate) fn origin_from(v: &Value) -> Result<Origin, String> {
         room_history: v.get("roomHistory").and_then(room_history_from),
         rewind,
         allow_cut_off: v["allowCutOff"] == true,
+        as_runtime_command: v["asRuntimeCommand"] == true,
     })
 }
 

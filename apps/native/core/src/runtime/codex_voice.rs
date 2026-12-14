@@ -622,7 +622,13 @@ impl Session<'_> {
         };
         if !wire["id"].is_null() {
             if method != "mcpServer/elicitation/request" {
-                return self.result(wire["id"].clone(), json!({"decision":"decline"}));
+                // voice-call.ts sends every non-elicitation request the same typed refusal
+                // as the ordinary Codex transport. No answer carries a grant or a token.
+                let id = wire["id"].clone();
+                return match crate::approval::codex_refusal_for(method) {
+                    Ok(result) => self.result(id, result),
+                    Err(message) => self.client.send(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":message}})).map_err(wire_failure),
+                };
             }
             let is_tool = params["_meta"]["codex_approval_kind"] == "mcp_tool_call";
             if own_thread

@@ -811,6 +811,8 @@ mod tests {
         assert!(refused_file_lines("<locust-file>\npath/relative/to/the/folder.md\n</locust-file>").is_empty());
     }
 
+    // apps/desktop/src/shared/a-tag-quoted-in-code-swallows-nothing.test.ts:44 (Electron af9822642)
+    // case: the same for a share and an ask
     #[test]
     fn a_tag_quoted_in_code_swallows_nothing_for_a_share_and_an_ask_either() {
         let share = "I used `<locust-share to=\"Reviewer\">` once.\n\n<locust-share to=\"Reviewer\">\nThe tests pass.\n</locust-share>\n\nDone.";

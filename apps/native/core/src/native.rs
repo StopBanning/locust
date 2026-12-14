@@ -2441,6 +2441,8 @@ pub struct Rewind {
 /// named (already checked), and the `startedBy` the ledger records.
 #[derive(Default, Clone)]
 pub struct Origin {
+    /// The direct-person send may use a command the chosen runtime actually listed (Electron's asCommand).
+    pub as_runtime_command: bool,
     pub mode: Option<Mode>,
     pub folder: Option<PathBuf>,
     pub started_by: Option<Value>,
@@ -2987,7 +2989,7 @@ pub(crate) fn start_readiness_refusal(runtime: &str, account: Option<&str>) -> O
 
 /// Start (or continue) a turn the person asked for in the window.
 pub fn send(job: Send) -> Result<Started, String> {
-    send_from(job, Origin::default())
+    send_from(job, Origin { as_runtime_command: true, ..Origin::default() })
 }
 
 thread_local! {
@@ -3464,7 +3466,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     // what it is given, and a brief before it made `/compact` just words. Only the person's own message counts: never
     // words an app, a routine, a relay, a room or a comparison started, and never a reply on another agent (a brief of
     // the earlier turns starts that one cold, and there is no session of its own to act on).
-    let typed_command = !is_side
+    let typed_command = origin.as_runtime_command && !is_side
         && switched.is_none()
         && origin.started_by.is_none()
         && origin.relay.is_none()

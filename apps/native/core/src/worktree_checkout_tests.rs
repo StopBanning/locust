@@ -81,6 +81,8 @@ fn a_tree_whose_making_was_cut_short_is_finished_keeping_what_is_in_it_rather_th
 
 // "leaves a finished tree exactly as it is": no git at all for a tree that is already whole. Electron counts its
 // injected runGit's calls; here the manager runs a stand-in that writes down each call and then runs git.
+// case: leaves a finished tree exactly as it is
+// Electron: apps/desktop/src/main/a-half-made-worktree-is-finished-not-trusted.test.ts:77.
 #[test]
 fn a_finished_tree_is_left_exactly_as_it_is_with_no_git_at_all() {
     use std::os::unix::fs::PermissionsExt;
