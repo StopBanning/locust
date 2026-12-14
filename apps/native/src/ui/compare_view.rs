@@ -4807,6 +4807,7 @@ mod tests {
         crate::pages::show(&mut s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cmp.compare_id.clone());
         s.compare.compares.push(cmp);
+        poll_kept_sources(&mut s);
         (root, s)
     }
 
