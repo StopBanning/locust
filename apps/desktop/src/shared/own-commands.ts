@@ -164,19 +164,70 @@ export function splitCommandWords(input: string): readonly string[] {
  * highest one takes the rest. With neither, the arguments follow a blank line.
  */
 export function expandTemplate(body: string, args: string): string {
+  const { fill, appends } = placeholders(body, args)
+  const text = fill(body)
+  return appends ? `${text.replace(/\s+$/, '')}\n\n${args}` : text
+}
+
+/**
+ * The values a command file's placeholders take, worked out once from the whole file, so a piece of it is filled the
+ * same as the whole would be. `put` sees each value before it goes in.
+ */
+function placeholders(body: string, args: string): { readonly fill: (piece: string, put?: (value: string) => string) => string; readonly appends: boolean } {
   const words = splitCommandWords(args)
   const token = '\u0000'
   const hasArguments = body.includes('$ARGUMENTS')
-  let text = hasArguments ? body.replaceAll('$ARGUMENTS', token) : body
-  const numbers = [...new Set([...text.matchAll(/\$(\d+)/g)].map((match) => Number(match[1] ?? '0')))].filter((n) => n > 0).sort((a, b) => b - a)
+  const numbers = [...new Set([...(hasArguments ? body.replaceAll('$ARGUMENTS', token) : body).matchAll(/\$(\d+)/g)].map((match) => Number(match[1] ?? '0')))].filter((n) => n > 0).sort((a, b) => b - a)
   const last = numbers[0]
-  for (const n of numbers) {
-    const value = n === last ? words.slice(n - 1).join(' ') : (words[n - 1] ?? '')
-    text = text.replaceAll(`$${String(n)}`, value)
+  const fill = (piece: string, put: (value: string) => string = (value) => value): string => {
+    let text = hasArguments ? piece.replaceAll('$ARGUMENTS', token) : piece
+    for (const n of numbers) text = text.replaceAll(`$${String(n)}`, put(n === last ? words.slice(n - 1).join(' ') : (words[n - 1] ?? '')))
+    return hasArguments ? text.replaceAll(token, put(args)) : text
   }
-  if (hasArguments) text = text.replaceAll(token, args)
-  if (!hasArguments && numbers.length === 0 && args.trim().length > 0) text = `${text.replace(/\s+$/, '')}\n\n${args}`
-  return text
+  return { fill, appends: !hasArguments && numbers.length === 0 && args.trim().length > 0 }
+}
+
+/**
+ * What a shell reads as words and nothing more, in sh, PowerShell and cmd alike: letters, numbers, marks, spaces and
+ * `. _ / \ : = + , @ -`. No `;`, `|`, `&`, `$`, backtick, quote, bracket, `#`, `%` or new line.
+ */
+const SHELL_WORDS = /^[\p{L}\p{N}\p{M} ._/\\:=+,@-]*$/u
+
+/**
+ * A command file with the words after its name put in, and the `!` lines it runs (2026-12-13).
+ *
+ * Only the file's own `!` lines run. They are found in the file BEFORE the words go in, so a `!`...`` in the words is
+ * text, never a command: pasted text used to run in a shell, with no card. A word put INTO a `!` line must be words
+ * and nothing more (SHELL_WORDS); otherwise nothing runs, since `5; anything` after `!`git log -n $1`` was a second
+ * command. Each `!` line stands in `text` as its `marker` until its output takes its place.
+ */
+export function expandOwnCommand(body: string, args: string):
+  | { readonly ok: true; readonly text: string; readonly blocks: readonly { readonly command: string; readonly marker: string }[] }
+  | { readonly ok: false; readonly message: string } {
+  const words = args.replaceAll('\u0000', '')
+  const { fill, appends } = placeholders(body, words)
+  const blocks: { readonly command: string; readonly marker: string }[] = []
+  let unsafe = false
+  const checked = (value: string): string => {
+    if (!SHELL_WORDS.test(value)) unsafe = true
+    return value
+  }
+  let text = ''
+  let from = 0
+  const pattern = /!`([^`\n]+)`/g
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(body)) !== null) {
+    if ((match[1] ?? '').trim().length === 0) continue
+    const marker = `\u0000${String(blocks.length)}\u0000`
+    blocks.push({ command: fill(match[1] ?? '', checked).trim(), marker })
+    text += fill(body.slice(from, match.index)) + marker
+    from = match.index + match[0].length
+  }
+  text += fill(body.slice(from))
+  if (unsafe) {
+    return { ok: false, message: 'Those words would go into a command this one runs, and they hold characters a shell reads as more than words, such as ; | & $ or quotes. Use letters, numbers, spaces and . _ / \\ : = + , @ -. Nothing was run.' }
+  }
+  return { ok: true, text: appends ? `${text.replace(/\s+$/, '')}\n\n${words}` : text, blocks }
 }
 
 /** `!` followed by a command in backticks. The command is what is inside. */
