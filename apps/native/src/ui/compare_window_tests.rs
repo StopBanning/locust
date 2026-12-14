@@ -1784,3 +1784,25 @@ fn compare_launch_lands_durably_without_stealing_the_new_page() {
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].prompt, "The original comparison");
 }
+
+// Electron c29efbfd1 App.tsx:5181–5182 and Composer.tsx:1326–1337:
+// a late failed Compare request gives its words and the reason back to the composer.
+#[test]
+fn compare_background_refusal_puts_the_exact_draft_and_problem_back() {
+    let (_dirs, store, mut rt) = window();
+    let saved = store.root().join("compares.json");
+    click(&mut rt, "compare-mode-chip");
+    click(&mut rt, "compare-mode-compare");
+    let (entered, release) = hold_compare_io(&mut rt);
+    let words = "  First line\nSecond line.  ";
+    type_and_send(&mut rt, words);
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    std::fs::write(saved, "{bad JSON").unwrap();
+    release.send(()).unwrap();
+    pump(&mut rt, "the background Compare refusal", |s| !compare_view::file_work_busy(s));
+    assert_eq!(rt.state.draft.text, words, "a refused Compare must not lose the typed draft");
+    let why = locust_core::compare::UNREADABLE;
+    assert_eq!(rt.state.compare.problem.as_deref(), Some(why));
+    rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(why)), "the composer shows why the comparison did not start");
+}
