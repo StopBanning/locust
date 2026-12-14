@@ -465,7 +465,7 @@ fn the_real_unix_remote_launcher_owns_and_ends_its_process_group() {
 }
 
 fn setup_test_store() -> (std::path::PathBuf, crate::store::Store) {
-    let root = std::env::temp_dir().join(format!("locust-rc-terminal-{}", crate::invariants::unique_nanos()));
+    let root = std::env::temp_dir().join(format!("locust-rc-terminal-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
     let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
     (root, store)
 }

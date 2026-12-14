@@ -13,7 +13,7 @@ impl Drop for TestFolder {
 fn terminal_keeps_the_conversations_folder_when_its_first_message_is_long() {
     const TEST_ENV: &str = "LOCUST_TERMINAL_LONG_FIRST_MESSAGE_TEST";
     let Some(root) = std::env::var_os(TEST_ENV).map(PathBuf::from) else {
-        let temp = TestFolder(std::env::temp_dir().join(format!("locust-long-first-message-{}", locust_core::invariants::unique_nanos())));
+        let temp = TestFolder(std::env::temp_dir().join(format!("locust-long-first-message-{}-{}", std::process::id(), locust_core::invariants::unique_nanos())));
         fs::create_dir_all(&temp.0).unwrap();
         let output = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", concat!(module_path!(), "::terminal_keeps_the_conversations_folder_when_its_first_message_is_long").split_once("::").unwrap().1])

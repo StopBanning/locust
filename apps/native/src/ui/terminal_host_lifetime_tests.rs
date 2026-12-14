@@ -5,7 +5,7 @@ use std::{fs, path::{Path, PathBuf}, process::Command, sync::{Arc, Mutex, mpsc}}
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
-        let p = std::env::temp_dir().join(format!("locust-terminal-host-{}", locust_core::invariants::unique_nanos()));
+        let p = std::env::temp_dir().join(format!("locust-terminal-host-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
         fs::create_dir(&p).unwrap();
         Self(p)
     }
