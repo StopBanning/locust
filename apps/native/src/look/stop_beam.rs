@@ -159,6 +159,7 @@ pub fn wedge_cycle(wedge: usize) -> Cycle {
     }
 }
 
+#[cfg(test)]
 /// Annular wedge `wedge` (`0..STEPS`) around the circular Stop disc, centred in a canvas `size` wide: inner radius sits
 /// 1 pt inside the 20 pt button edge (hidden behind the disc) and the outer radius is the ring's own 21.5 pt rim, the
 /// shape's own edge, so no clip has to cut it.
@@ -166,7 +167,7 @@ pub fn wedge_shape(size: f32, wedge: usize, colour: Color) -> Shape {
     Shape::new().view_box(size, size).fill(wedge_points(size, wedge).to_vec(), colour)
 }
 
-/// The four corners of [`wedge_shape`]'s wedge `wedge` in its canvas `size` wide: inner edge, then outer.
+/// The four corners of a wedge `wedge` in its canvas `size` wide: inner edge, then outer.
 pub fn wedge_points(size: f32, wedge: usize) -> [[f32; 2]; 4] {
     let c = size / 2.0;
     let r_in = (SEND_SIZE / 2.0 - 1.0).max(0.0);
@@ -186,28 +187,62 @@ pub fn wrap(button: El, mode: Mode, dark: bool) -> El {
     if mode != Mode::Off {
         let colour = ink(dark);
         let radius = RING_SIZE / 2.0;
-        let mut ring = col()
+        let ring = col()
             .absolute(-RIM, -RIM)
             .size(RING_SIZE, RING_SIZE)
             .radius(radius)
             .key("stop-beam-light")
             .a11y_hidden();
+        let mut light = Shape::new().view_box(CANVAS_SIZE, CANVAS_SIZE);
         for k in 0..STEPS {
-            let mut wedge = rune::canvas(wedge_shape(CANVAS_SIZE, k, colour))
-                .size(CANVAS_SIZE, CANVAS_SIZE)
-                .absolute(-SLACK, -SLACK)
-                .key(format!("stop-beam-wedge-{k}"))
-                .a11y_hidden();
-            wedge = match mode {
-                Mode::Moving => wedge.cycle(wedge_cycle(k)),
-                Mode::Still => wedge.opacity(wedge_alpha(k, STILL_STEP)),
+            let points = wedge_points(CANVAS_SIZE, k).to_vec();
+            light = match mode {
+                Mode::Moving => light.fill_cycle(points, colour, wedge_cycle(k)),
+                Mode::Still => light.fill(points, colour.alpha(wedge_alpha(k, STILL_STEP))),
                 Mode::Off => unreachable!(),
             };
-            ring = ring.child(wedge);
         }
+        let canvas = rune::canvas(light)
+            .size(CANVAS_SIZE, CANVAS_SIZE)
+            .absolute(-SLACK, -SLACK)
+            .key("stop-beam-canvas")
+            .a11y_hidden();
+        // One unchanged cadence for the whole canvas. The individual fills still sample
+        // their old phases, geometry and opacity, in their original painter order.
+        let canvas = if mode == Mode::Moving {
+            canvas.cycle(Cycle { phase: 0.0, stops: &[(0.0, 1.0), (1.0, 1.0)], still: 1.0, ..wedge_cycle(0) })
+        } else {
+            canvas
+        };
+        let ring = ring.child(canvas);
         wrapper = wrapper.child(ring);
     }
     wrapper.child(button)
+}
+
+#[cfg(test)]
+pub(crate) fn painted_wedge_opacities<S: 'static>(rt: &rune::Runtime<S>) -> Vec<f32> {
+    let ring = rt.elements().into_iter()
+        .find(|e| e.key.as_deref() == Some("stop-beam-light") && !e.exiting)
+        .expect("beam rim");
+    let [x, y, w, h] = ring.rect;
+    let centre = [x + w / 2.0, y + h / 2.0];
+    let mut out = vec![0.0f32; STEPS];
+    for i in &rt.instances {
+        if i.params[1] != rune::render::KIND_TRIANGLE {
+            continue;
+        }
+        let mx = (i.radii[0] + i.radii[2] + i.uv[0]) / 3.0 - centre[0];
+        let my = (i.radii[1] + i.radii[3] + i.uv[1]) / 3.0 - centre[1];
+        // The wedge centroids are in this annulus; the Stop glyph and other UI
+        // triangles are outside it. Headless callers use one device pixel per point.
+        if !(19.0..=22.0).contains(&mx.hypot(my)) {
+            continue;
+        }
+        let wedge = ((mx.atan2(-my) / std::f32::consts::TAU).rem_euclid(1.0) * STEPS as f32) as usize % STEPS;
+        out[wedge] = out[wedge].max(i.fill[3]);
+    }
+    out
 }
 
 #[cfg(test)]

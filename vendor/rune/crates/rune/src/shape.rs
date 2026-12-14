@@ -32,6 +32,7 @@ pub(crate) enum Op {
     Fill {
         points: Vec<[f32; 2]>,
         color: Color,
+        cycle: Option<crate::Cycle>,
     },
 }
 
@@ -94,7 +95,18 @@ impl Shape {
     pub fn fill(mut self, points: impl Into<Vec<[f32; 2]>>, color: Color) -> Shape {
         let points = points.into();
         if points.len() >= 3 {
-            self.ops.push(Op::Fill { points, color });
+            self.ops.push(Op::Fill { points, color, cycle: None });
+        }
+        self
+    }
+
+    /// Fill one polygon with an opacity sampled on its canvas's presentation clock.
+    /// Attach a loop to the canvas to schedule frames and share the held/rebased clock
+    /// for all polygons. Without a loop, the initial time is sampled on each redraw.
+    pub fn fill_cycle(mut self, points: impl Into<Vec<[f32; 2]>>, color: Color, cycle: crate::Cycle) -> Self {
+        let points = points.into();
+        if points.len() >= 3 {
+            self.ops.push(Op::Fill { points, color, cycle: Some(cycle) });
         }
         self
     }
@@ -185,7 +197,7 @@ impl Shape {
                     }
                     done += l;
                 }
-                Op::Fill { points, color } => {
+                Op::Fill { points, color, cycle } => {
                     let a = if total <= 0.0 {
                         t
                     } else if done <= 0.0 {
@@ -195,7 +207,7 @@ impl Shape {
                         ((at - (done - ramp)) / ramp).clamp(0.0, 1.0)
                     };
                     if a > 0.0 {
-                        ops.push(Op::Fill { points: points.clone(), color: Color { a: color.a * a, ..*color } });
+                        ops.push(Op::Fill { points: points.clone(), color: Color { a: color.a * a, ..*color }, cycle: *cycle });
                     }
                 }
             }

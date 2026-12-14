@@ -68,6 +68,7 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- A canvas can paint multiple independently cycled polygon fills on one existing presentation loop, keeping painter order and the held/rebased clock without a layout node for every fill.
 
 - **Paint-only frame deadlines** (`Tx::paint_after`, `Tx::poll_for_data`): frame-clock writers
   can update Live paint without treating each step as an inbox or storage wake. The ordinary

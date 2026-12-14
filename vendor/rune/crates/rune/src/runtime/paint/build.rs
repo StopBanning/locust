@@ -1145,6 +1145,7 @@ impl<S: 'static> Runtime<S> {
                         fade,
                         group: pinh.group,
                         loop_value,
+                        shape_clock: (track.map_or(0.0, |_| wall), self.reduced_motion),
                         cover,
                         scale_motion,
                         rest: pinh.still.0,
