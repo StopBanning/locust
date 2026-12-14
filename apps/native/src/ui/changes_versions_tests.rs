@@ -192,7 +192,10 @@ fn job131_changes_history_draws_the_picked_version_without_reading_disk_again() 
     for _ in 0..3 {
         rt.update(|_, _| {});
         rt.frame(0.05);
-        assert!(texts(&rt).contains(&ready), "drawing must not read changed bytes before the next poll");
+        assert!(rt.find("changes-version-0-0").is_some(), "the version controls stayed mounted");
+        assert!(rt.find("changes-version-refused-0").is_none()
+            && rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(ready.as_str())),
+            "drawing must not read changed bytes before the next poll");
         assert_eq!(rt.state.changes.history["plan.md"].source.reads, 1);
     }
     rt.update(|s, _| { poll(s); });
