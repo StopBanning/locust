@@ -146,6 +146,8 @@ impl Default for CompareScroll {
 
 #[derive(Default)]
 pub(super) struct CompareState {
+    #[cfg(test)]
+    pub(super) file_work_test_gate: Option<Box<dyn FnOnce() + Send>>,
     pub(super) composer_mode: CompareComposerMode,
     pub(super) mode_menu: bool,
     pub(super) picks: Vec<ComparePick>,
@@ -679,6 +681,8 @@ fn launch_compare(
     let Some(store) = s.data.clone() else {
         return Err("Could not open comparisons store.".into());
     };
+    #[cfg(test)]
+    if let Some(gate) = s.compare.file_work_test_gate.take() { gate(); }
     let folder = active_folder(s);
     let (changes_in, base) = resolve_changes_in(folder.as_deref(), changes, None);
 
@@ -817,6 +821,8 @@ fn launch_compare(
 pub(super) fn keep_column(s: &mut State, slot: CompareSlotId) {
     let Some(store) = s.data.clone() else { return };
     let Some(cmp_id) = s.compare.active_id.clone() else { return };
+    #[cfg(test)]
+    if let Some(gate) = s.compare.file_work_test_gate.take() { gate(); }
     let Ok(cmp_store) = locust_core::compare::CompareStore::from_store(&store) else { return };
     let Ok(Some(cmp)) = cmp_store.get(&cmp_id) else { return };
     if cmp.kept.is_some() {
