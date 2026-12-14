@@ -27,7 +27,12 @@ fn a_repeating_job_may_ask_for_a_later_one() {
         Box::new(move || {
             if let Some(me) = me.upgrade() {
                 let tx = tx.clone();
-                me.later(1, Box::new(move || drop(tx.send(()))));
+                me.later(
+                    1,
+                    Box::new(move || {
+                        let _ = tx.send(());
+                    }),
+                );
             }
         }),
     );
@@ -55,7 +60,7 @@ fn a_repeating_job_that_clears_itself_runs_once() {
             if let Some(me) = me.upgrade() {
                 me.clear(own_in.load(Ordering::SeqCst));
             }
-            drop(tx.send(()));
+            let _ = tx.send(());
         }),
     );
     own.store(handle, Ordering::SeqCst);
@@ -78,7 +83,12 @@ fn a_repeating_job_that_clears_itself_runs_once() {
 fn a_repeating_job_keeps_repeating() {
     let scheduler = RealScheduler::new();
     let (tx, rx) = mpsc::channel();
-    scheduler.schedule(10, Box::new(move || drop(tx.send(()))));
+    scheduler.schedule(
+        10,
+        Box::new(move || {
+            let _ = tx.send(());
+        }),
+    );
     for run in 1..=3 {
         if rx.recv_timeout(PATIENCE).is_err() {
             fail_without_waiting(
