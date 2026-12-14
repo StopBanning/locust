@@ -578,13 +578,13 @@ mod tests {
             "python3",
             vec![fixture_script().to_string_lossy().into_owned()],
             vec![("CLAUDE_BG_AGENTS_JSON".into(),
-                  r#"[{"id":"bc123456","kind":"background","state":"done"}]"#.into())],
+                  r#"[{"id":"ad39859a","kind":"background","state":"working"},{"id":"bc123456","kind":"background","state":"done"}]"#.into())],
         );
         assert_eq!(watcher.resume(), vec!["ad39859a", "bc123456"]);
         std::fs::remove_dir(&gone).unwrap();
         let mut s = State::default();
         s.browser.initialized = true;
-        s.data = Some(store);
+        s.data = Some(store.clone());
         s.background_runs.open = true;
         s.background_runs.runs = watcher.list();
         s.background_runs.watcher = Some(watcher);
@@ -598,6 +598,12 @@ mod tests {
                 "the orphaned row must explain why it cannot be watched");
         assert_eq!(live_count(&rt.state.background_runs.runs), 0,
                    "the missing folder must not leave a phantom live row");
+        assert!(rt.state.background_runs.watcher.as_ref().unwrap().watching().is_empty(),
+                "the missing folder must not keep the poll armed");
+        let mut reopened = native::background_runs_for(&store);
+        assert!(reopened.resume().is_empty(), "a restart must not retry the missing folder");
+        assert_eq!(reopened.list()[0].not_brought_in.as_deref(),
+                   Some("The run's folder is no longer available."));
     }
 
     #[test]
