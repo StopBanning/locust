@@ -222,6 +222,11 @@ impl Control {
         kill_process(pid);
     }
     pub fn watch(self: &Arc<Self>, pid: u32) {
+        self.watch_with(pid, kill_process);
+    }
+    pub(super) fn watch_with(
+        self: &Arc<Self>, pid: u32, signal: impl FnOnce(u32) + Send + 'static,
+    ) -> std::thread::JoinHandle<()> {
         let watchdog = self.clone();
         std::thread::spawn(move || {
             let mut state = crate::invariants::lock(&watchdog.state);
@@ -232,7 +237,7 @@ impl Control {
                 let due = state.deadline.is_some_and(|d| Instant::now() >= d);
                 if state.failure.is_some() || due {
                     state.forced |= due;
-                    kill_process(pid);
+                    signal(pid);
                     break;
                 }
                 let wait = state
@@ -245,7 +250,7 @@ impl Control {
                     .expect("internal state mutation must not panic")
                     .0;
             }
-        });
+        })
     }
 }
 /// Bound allocation even when a child never writes a newline. Protocol parsing stays with the driver.
