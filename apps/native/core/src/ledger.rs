@@ -1046,14 +1046,14 @@ thread_local! {
     static REPLY_CLOSE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn retrying_note(events: &BTreeMap<u64, Value>, at: u64, code: &str, text: &str) -> Option<Option<String>> {
+fn retrying_note(ends: &[(u64, &Value)], last_reply_or_tool: Option<u64>, at: u64, code: &str, text: &str) -> Option<Option<String>> {
     let retrying = (code == "opencode.runtime_error" || code.ends_with(".provider_busy.runtime_error")) && text.contains("trying again on its own");
     if !retrying {
         return None;
     }
-    let later = || events.range(at + 1..).map(|(_, e)| e);
-    let answered = later().any(|e| matches!(e["type"].as_str(), Some("message.delta" | "tool.started")));
-    let ended = later().find(|e| matches!(e["type"].as_str(), Some("run.completed" | "run.failed" | "run.cancelled")));
+    let answered = last_reply_or_tool.is_some_and(|seq| seq > at);
+    let next = ends.partition_point(|(seq, _)| *seq <= at);
+    let ended = ends.get(next).map(|(_, event)| *event);
     let Some(end) = ended else {
         return Some((!answered).then(|| text.to_owned()));
     };
@@ -1444,6 +1444,8 @@ impl Transcript {
         let mut quota_sentences = Vec::new();
         let mut first_failure = None;
         let mut attempt_edges = Vec::new();
+        let mut attempt_ends = Vec::new();
+        let mut last_reply_or_tool = None;
         for (&seq, event) in &self.events {
             match event["type"].as_str() {
                 Some("route.limit_detected") if event["payload"]["kind"] == "quota-exhausted" => {
@@ -1451,10 +1453,14 @@ impl Transcript {
                 }
                 Some("run.started" | "run.completed" | "run.cancelled" | "run.failed") => {
                     attempt_edges.push((seq, event));
+                    if event["type"] != "run.started" {
+                        attempt_ends.push((seq, event));
+                    }
                     if event["type"] == "run.failed" && first_failure.is_none() {
                         first_failure = event.get("payload").or(Some(&Value::Null));
                     }
                 }
+                Some("message.delta" | "tool.started") => last_reply_or_tool = Some(seq),
                 _ => {}
             }
         }
@@ -1739,7 +1745,7 @@ impl Transcript {
                         });
                         continue;
                     }
-                    if let Some(shown) = retrying_note(&self.events, *sequence, &code, &string(p, "message")) {
+                    if let Some(shown) = retrying_note(&attempt_ends, last_reply_or_tool, *sequence, &code, &string(p, "message")) {
                         if let Some(text) = shown {
                             items.push(Item::Note { level, text: scrub(&text) });
                         }
@@ -1966,7 +1972,7 @@ impl Transcript {
                 let runtime = string(e, "sourceAdapter");
                 let text = scrub(&crate::provider_error::provider_error_sentence(&string(&e["payload"], "message"), Some(runtime.as_str()).filter(|r| !r.is_empty())));
                 // Decided where it stands in the turn, above: never promoted as it was.
-                if retrying_note(&self.events, *at, &code, &string(&e["payload"], "message")).is_some() {
+                if retrying_note(&attempt_ends, last_reply_or_tool, *at, &code, &string(&e["payload"], "message")).is_some() {
                     continue;
                 }
                 if code.starts_with("host.") || code.ends_with(".usage_window") || text.is_empty()
