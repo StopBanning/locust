@@ -51,7 +51,7 @@ type CardKey = (Option<String>, String);
 
 #[derive(Default)]
 pub(super) struct PdfCards {
-    scope: std::cell::RefCell<Option<(String, Option<String>)>>,
+    scope: std::cell::RefCell<Option<(u64, Option<(String, Option<String>)>)>>,
     files: std::cell::RefCell<HashMap<CardKey, CardFile>>,
     due: f64,
 }
@@ -66,16 +66,18 @@ fn read_card(key: &CardKey, stamp: Option<&SourceStamp>) -> CardReading {
     CardReading { pages, thumb: None }
 }
 
+fn card_scope(s: &State) -> (u64, Option<(String, Option<String>)>) {
+    (s.page_visit, selected_conversation(s).map(|(t, thread)| (t.id.clone(), thread.conversation_id.clone())))
+}
+
 fn card_reading(s: &State, path: &str) -> CardReading {
-    let (scope, folder) = match selected_conversation(s) {
-        Some((t, thread)) => (Some((t.id.clone(), thread.conversation_id.clone())), t.folder.clone()),
-        None => (None, None),
-    };
+    let scope = card_scope(s);
+    let folder = selected_conversation(s).and_then(|(t, _)| t.folder.clone());
     let mut previous = s.pdf_cards.scope.borrow_mut();
     let mut files = s.pdf_cards.files.borrow_mut();
-    if *previous != scope {
+    if previous.as_ref() != Some(&scope) {
         files.clear();
-        *previous = scope;
+        *previous = Some(scope);
     }
     let key = (folder, path.to_owned());
     if let Some(file) = files.get(&key) {
@@ -90,6 +92,11 @@ fn card_reading(s: &State, path: &str) -> CardReading {
 /// Check the files already drawn with the current thread on the data poll, not on paint.
 pub(super) fn poll_changed(s: &mut State, now: f64) -> bool {
     if now < s.pdf_cards.due { return false; }
+    let scope = card_scope(s);
+    if s.pdf_cards.scope.get_mut().as_ref() != Some(&scope) {
+        s.pdf_cards.files.get_mut().clear();
+        return false;
+    }
     let files = s.pdf_cards.files.get_mut();
     if files.is_empty() { return false; }
     s.pdf_cards.due = now + 1.0;
