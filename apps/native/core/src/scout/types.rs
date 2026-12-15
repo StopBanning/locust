@@ -1456,7 +1456,7 @@ pub fn scout_note_of(answer: &str) -> Option<String> {
     let plain = answer.replace("**", "");
     let cap = note_line_re().captures(&plain)?;
     let found = cap.get(1)?.as_str().trim();
-    if found.is_empty() || regex(r"(?i)^(?:none|nothing|n/a)\.?$").is_match(found) {
+    if found.is_empty() || crate::static_regex!(r"(?i)^(?:none|nothing|n/a)\.?$").is_match(found) {
         return None;
     }
     Some(clip(found, MAX_SCOUT_NOTE))
@@ -2180,7 +2180,7 @@ pub fn scout_answers(
 ) -> HashMap<usize, ScoutAnswer> {
     let mut answers = HashMap::new();
     let plain = text.replace("\r\n", "\n").replace('\r', "\n").replace("**", "");
-    let header_re = regex(r"(?im)^[ \t#>-]*ITEM[ \t]+(\d+)[ \t]*:?[ \t]*$");
+    let header_re = crate::static_regex!(r"(?im)^[ \t#>-]*ITEM[ \t]+(\d+)[ \t]*:?[ \t]*$");
     let headers: Vec<(usize, usize, usize)> = header_re
         .captures_iter(&plain)
         .filter_map(|cap| {
@@ -2189,10 +2189,10 @@ pub fn scout_answers(
             Some((num, full.start(), full.end()))
         })
         .collect();
-    let take_re = regex(r"(?im)^[ \t-]*TAKE[ \t]*:[ \t]*(.*)$");
-    let hand_re = regex(r"(?im)^[ \t-]*HAND TO[ \t]*:[ \t]*(.*)$");
-    let draft_re = regex(r"(?im)^[ \t-]*DRAFT[ \t]*:[ \t]*");
-    let none_re = regex(r"(?i)^none\b");
+    let take_re = crate::static_regex!(r"(?im)^[ \t-]*TAKE[ \t]*:[ \t]*(.*)$");
+    let hand_re = crate::static_regex!(r"(?im)^[ \t-]*HAND TO[ \t]*:[ \t]*(.*)$");
+    let draft_re = crate::static_regex!(r"(?im)^[ \t-]*DRAFT[ \t]*:[ \t]*");
+    let none_re = crate::static_regex!(r"(?i)^none\b");
 
     for (idx, &(item, _, end)) in headers.iter().enumerate() {
         if item < 1 || item > fact_count || answers.contains_key(&item) {
