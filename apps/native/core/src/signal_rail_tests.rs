@@ -239,3 +239,18 @@ fn helper_calls_belong_to_their_activity_row_and_refused_commands_never_ran() {
     assert!(rows[0].meta.ends_with("· refused"));
     assert_eq!(rows[0].tone, SignalTone::Red);
 }
+
+
+// case: apps/desktop/src/renderer/src/components/Inspector.tsx:91
+#[test]
+fn streaming_a_closed_inspector_formats_no_signal_rail_clocks() {
+    use super::CLOCK_READS;
+    let mut transcript = crate::ledger::Transcript::default();
+    CLOCK_READS.set(0);
+    for sequence in 1..=8 {
+        let mut e = event("run.started", json!({}));
+        e["sequence"] = json!(sequence);
+        transcript.apply(vec![json!({"event":e})]);
+    }
+    assert_eq!(CLOCK_READS.get(), 0, "closed inspector must not format rail clocks");
+}

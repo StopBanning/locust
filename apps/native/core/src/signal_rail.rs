@@ -123,6 +123,11 @@ pub fn tool_name(p: &Value) -> String {
     };
     label(&text, 72)
 }
+#[cfg(test)]
+thread_local! {
+    static CLOCK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn build(events: &[Value], running: bool) -> Vec<SignalRow> {
     let settled: HashMap<_, _> = events
         .iter()
@@ -139,6 +144,8 @@ pub fn build(events: &[Value], running: bool) -> Vec<SignalRow> {
         let p = &e["payload"];
         let ty = e["type"].as_str().unwrap_or("");
         let s = |k: &str| p[k].as_str().unwrap_or("");
+        #[cfg(test)]
+        CLOCK_READS.set(CLOCK_READS.get() + 1);
         let clock = crate::time_marker::clock_of(e["occurredAt"].as_str().unwrap_or(""));
         let mut meta = clock.clone();
         let mut tone = SignalTone::Muted;
