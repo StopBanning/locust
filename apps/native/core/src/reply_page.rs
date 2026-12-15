@@ -15,20 +15,30 @@ pub const REPLY_PAGES_FOLDER: &str = "reply-pages";
 
 /// Whether a code block is a whole web page, not a fragment of one.
 pub fn is_whole_page(code: &str, language: Option<&str>) -> bool {
-    if let Some(language) = language
-        && !matches!(language.trim().to_ascii_lowercase().as_str(), "html" | "htm" | "xhtml")
-    {
+    fn strip_prefix_ascii<'a>(source: &'a str, prefix: &str) -> Option<&'a str> {
+        source.as_bytes().get(..prefix.len())?
+            .eq_ignore_ascii_case(prefix.as_bytes())
+            .then(|| &source[prefix.len()..])
+    }
+
+    if language.is_some_and(|language| {
+        !["html", "htm", "xhtml"].iter().any(|name| language.trim().eq_ignore_ascii_case(name))
+    }) || code.len() > MAX_REPLY_PAGE_CHARS * 3 {
         return false;
     }
-    // Electron counts UTF-16 units.
-    let length = code.encode_utf16().count();
-    if length == 0 || length > MAX_REPLY_PAGE_CHARS {
+    let start = code.trim_start();
+    let opens = strip_prefix_ascii(start, "<!doctype").is_some_and(|rest| {
+        rest.starts_with(char::is_whitespace) && strip_prefix_ascii(rest.trim_start(), "html").is_some()
+    }) || strip_prefix_ascii(start, "<html").is_some_and(|rest| {
+        rest.starts_with(|c: char| c.is_whitespace() || c == '>')
+    });
+    let tail = code.trim_end().as_bytes();
+    if !opens || !tail.get(tail.len().saturating_sub(7)..).is_some_and(|end| end.eq_ignore_ascii_case(b"</html>")) {
         return false;
     }
-    let start = code.trim_start().to_ascii_lowercase();
-    let opens = start.strip_prefix("<!doctype").is_some_and(|rest| rest.trim_start().starts_with("html") && rest.starts_with(char::is_whitespace))
-        || start.strip_prefix("<html").is_some_and(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '>'));
-    opens && code.trim_end().to_ascii_lowercase().ends_with("</html>")
+    // ASCII-sized candidates necessarily fit; other otherwise-valid pages need exact UTF-16 units.
+    code.len() <= MAX_REPLY_PAGE_CHARS
+        || code.encode_utf16().take(MAX_REPLY_PAGE_CHARS + 1).count() <= MAX_REPLY_PAGE_CHARS
 }
 
 /// Writes a whole page where it is served: one folder per page, named by what it says, so a page's folder holds only
