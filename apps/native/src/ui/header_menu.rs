@@ -142,35 +142,30 @@ fn header_icon_button(
     crate::look::controls::head_glyph(l, icon, label, help, false, false).key(key)
 }
 
-/// The `⋯` button, at the end of the header's actions; it opens the menu under itself. No entries, no button.
-pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
-    if items(s).is_empty() {
-        return None;
-    }
+/// Every conversation offers Normal or Verbose, so knowing whether to draw More needs no menu contents.
+pub(super) fn control(p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     // App.tsx:10431-10453 at 3f8b2e0b2: aria-label="More actions", title="More actions", 15px dots glyph in .lc-headicon.
-    Some(
-        header_icon_button(&l, "thread-header-more", &crate::look::icons::DOTS, "More actions".into(), "More actions".into())
-            .on_press(|s: &mut State| {
-                let r = s.header_menu_at;
-                let target = latest_turn(s).unwrap_or_default();
-                s.row_menu = Some(MenuState {
-                    x: r[0] + r[2] - crate::context_menu::MENU_WIDTH,
-                    y: r[1] + r[3] + 4.0,
-                    title: "Conversation actions".into(),
-                    target,
-                    anchor: None,
-                    items: items(s),
-                    armed: None,
-                    open_sub: None,
-                });
-            })
-            .on_layout(|s: &mut State, r| {
-                if s.header_menu_at != r {
-                    s.header_menu_at = r;
-                }
-            }),
-    )
+    header_icon_button(&l, "thread-header-more", &crate::look::icons::DOTS, "More actions".into(), "More actions".into())
+        .on_press(|s: &mut State| {
+            let r = s.header_menu_at;
+            let target = latest_turn(s).unwrap_or_default();
+            s.row_menu = Some(MenuState {
+                x: r[0] + r[2] - crate::context_menu::MENU_WIDTH,
+                y: r[1] + r[3] + 4.0,
+                title: "Conversation actions".into(),
+                target,
+                anchor: None,
+                items: items(s),
+                armed: None,
+                open_sub: None,
+            });
+        })
+        .on_layout(|s: &mut State, r| {
+            if s.header_menu_at != r {
+                s.header_menu_at = r;
+            }
+        })
 }
 
 /// What the folder button says when the folder is gone (main/index.ts WORKSPACE_OPEN_CHANNEL).
