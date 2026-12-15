@@ -86,11 +86,18 @@ pub(super) fn failed_free_model(s: &State) -> Option<(&ledger::Metadata, LimitMo
     Some((turn, why))
 }
 
+#[cfg(test)]
+thread_local! { static LIMIT_HISTORY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 pub(super) fn limit_replacement(s: &State, now_ms: i64) -> Option<(LimitModelWhy, String)> {
     let (turn, why) = failed_free_model(s)?;
     let teammate = &s.ledger.as_ref()?.header.id;
     let mut models = opencode_models(s, teammate);
-    let history: Vec<_> = s.ledger_summaries.values().filter_map(RetiredMission::from_summary).collect();
+    let history: Vec<_> = s.ledger_summaries.values().filter_map(|summary| {
+        #[cfg(test)]
+        LIMIT_HISTORY_VISITS.with(|n| n.set(n.get() + 1));
+        RetiredMission::from_summary(summary)
+    }).collect();
     let down = connectors_off::down_free_models(&history, now_ms);
     let next = if why == LimitModelWhy::Retired {
         models.retain(|model| model.id != turn.model);

@@ -192,3 +192,21 @@ fn main_history_refresh_filters_app_state_catalogues_and_restores_a_model_that_a
     assert!(visible(&s, "opencode", BEAM));
     assert!(!visible(&s, "shelf", FLEDGE));
 }
+
+#[test]
+fn a_mounted_free_replacement_does_not_rewalk_conversation_history() {
+    let (_dir, mut rt) = case(json!({"message": "Model not found: opencode/beam-free"}), BEAM);
+    rt.update(|s, _| {
+        for i in 0..1000 {
+            s.ledger_summaries.insert(format!("history-{i}"), ledger::Summary {
+                runtime: "codex".into(), ..Default::default()
+            });
+        }
+    });
+    rt.frame(0.0);
+    LIMIT_HISTORY_VISITS.with(|n| n.set(0));
+    rt.update(|_, _| {});
+    rt.frame(0.0);
+    assert!(words(&rt).contains("Switch to Ling 3.0 Flash Fin Free"));
+    assert_eq!(LIMIT_HISTORY_VISITS.with(|n| n.replace(0)), 0, "redraw walked conversation history");
+}
