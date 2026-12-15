@@ -348,11 +348,16 @@ pub(super) fn poll(s: &mut State) -> bool {
 }
 
 /// Best OpenCode free model available in `s.models` (`connectors_off::free_models_best_first`).
+#[cfg(test)]
+thread_local! { static SCOUT_CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 pub(super) fn default_scout_route(s: &State) -> Option<(ScoutRoute, String)> {
     let mut candidates = Vec::new();
     for list in s.models.values() {
         for group in list {
             if group.runtime == "opencode" {
+                #[cfg(test)]
+                SCOUT_CANDIDATES.with(|n| n.set(n.get() + group.models.len()));
                 candidates.extend(group.models.iter().cloned());
             }
         }
@@ -2327,6 +2332,23 @@ pub(super) mod tests {
             let buttons: Vec<_> = els.iter().filter(|e| e.role == "button").filter_map(|e| e.label.as_deref()).collect();
             assert_eq!(buttons, ["Dismiss"]);
         }
+    }
+
+    #[test]
+    fn a_mounted_scout_invite_does_not_walk_the_catalogue_again() {
+        let mut s = State::default();
+        s.models.insert("opencode".into(), vec![engine::Models {
+            teammate: None, runtime: "opencode".into(), model: None, effort: None,
+            models: (0..1000).map(|i| Model {
+                id: format!("sample/{i}-free"), name: format!("Choice {i}"), efforts: vec![],
+            }).collect(),
+        }]);
+        let mut rt = render_state(s, invite_dlg_el);
+        SCOUT_CANDIDATES.with(|n| n.set(0));
+        rt.update(|_, _| {});
+        rt.frame(0.0);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("Choice 0"))));
+        assert_eq!(SCOUT_CANDIDATES.with(|n| n.replace(0)), 0, "redraw rescanned the Scout catalogue");
     }
 
     #[test]

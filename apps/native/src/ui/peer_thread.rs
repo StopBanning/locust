@@ -41,6 +41,9 @@ pub(super) fn open_mission_by_id(s: &mut State, mission_id: String, tx: &mut Tx)
     open_recent(s, row, tx);
 }
 
+#[cfg(test)]
+thread_local! { static PEER_LINK_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 fn received_in_map(s: &State) -> HashMap<String, String> {
     let mut map = HashMap::new();
     for sum in s.ledger_summaries.values() {
@@ -60,6 +63,8 @@ pub(super) fn messages_for_mission(s: &State, mission_id: &str) -> Vec<PeerMsgVi
     };
     let mut out = Vec::new();
     for (link_mission, link) in &pane.snapshot.peer_links {
+        #[cfg(test)]
+        PEER_LINK_VISITS.with(|n| n.set(n.get() + 1));
         if link_mission != mission_id {
             continue;
         }
@@ -377,3 +382,37 @@ mod tests;
 #[cfg(test)]
 #[path = "peer_history_tests.rs"]
 mod peer_history_tests;
+
+#[cfg(test)]
+#[test]
+fn mounting_peer_cards_visits_only_the_turns_own_links() {
+    fn view(s: &State, _: &mut Cx<State>) -> El {
+        let messages = messages_for_mission(s, "mine");
+        cards_for_mission(s, "self", "mine", &messages, &Palette::new(true))
+            .into_iter().fold(col(), |tree, child| tree.child(child))
+    }
+    for count in [10, 1000] {
+        let mut s = State::default();
+        let links = (0..count).map(|n| (format!("other-{n}"), ledger::PeerLink {
+            message_id: format!("other-msg-{n}"), direction: "posted".into(),
+            peer_teammate_id: "elsewhere".into(), occurred_at: String::new(),
+        })).chain(std::iter::once(("mine".into(), ledger::PeerLink {
+            message_id: "my-message".into(), direction: "posted".into(),
+            peer_teammate_id: "someone".into(), occurred_at: String::new(),
+        }))).collect();
+        s.ledger = Some(LedgerPane {
+            snapshot: ledger::Snapshot { peer_links: links, ..Default::default() },
+            header: Teammate { id: "self".into(), name: "Self".into(), role: String::new(),
+                model: None, runtime: None, folder: None, runs_in: "ask".into(), account: None, busy: false },
+            cold_tip: None, conversation: Conversation { conversation_id: Some("mine".into()), turns: Vec::new() }, items: Vec::new(),
+            dir: Default::default(), worker: None, due: 0., loading: false, after_tip: None,
+            after_tip_deadline: None, backoff: 0.,
+        });
+        let mut rt = rune::Runtime::new(s, view, (900., 700.), rune::Env::new(true, 1.));
+        rt.frame(0.);
+        PEER_LINK_VISITS.with(|n| n.set(0));
+        rt.update(|_, _| {});
+        rt.frame(0.);
+        assert_eq!(PEER_LINK_VISITS.with(|n| n.replace(0)), 1, "a frame visits just its own link");
+    }
+}
