@@ -232,6 +232,32 @@ fn to_public(base: &Path, sk: StoredTeammateSkill) -> PublicTeammateSkill {
     }
 }
 
+/// Resolved, validated index rows for the edit dialog's stamped drawing cache.
+pub struct EditIndex {
+    base: PathBuf,
+    skills: Vec<StoredTeammateSkill>,
+}
+
+impl EditIndex {
+    pub fn body_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.skills.iter().map(|skill| self.base.join(&skill.teammate_id).join(&skill.name).join("SKILL.md"))
+    }
+
+    pub fn read(&self) -> Vec<PublicTeammateSkill> {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        self.skills.iter().cloned().map(|skill| to_public(&self.base, skill)).collect()
+    }
+}
+
+pub const EDIT_INDEX_PATH: &str = "teammate-skills/skills.json";
+
+pub fn edit_index(store: &Store, teammate_id: &str) -> Result<EditIndex, String> {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let base = active_base_dir(store);
+    let skills = read_index_at(&base)?.into_iter().filter(|skill| skill.teammate_id == teammate_id).collect();
+    Ok(EditIndex { base, skills })
+}
+
 pub fn list_checked(store: &Store, teammate_id: Option<&str>) -> Result<Vec<PublicTeammateSkill>, String> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let base = active_base_dir(store);

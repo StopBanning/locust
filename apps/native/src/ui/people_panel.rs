@@ -20,6 +20,9 @@ pub(super) struct Panel {
     pub editing: Option<String>,
     lesson_teammate: Option<String>,
     lessons: crate::draw_cache::DiskValue<Vec<locust_core::tune::PublicTuneLesson>>,
+    skill_teammate: Option<String>,
+    skill_index: crate::draw_cache::DiskValue<Option<Result<locust_core::teammate_skills::EditIndex, String>>>,
+    skills: crate::draw_cache::DiskValue<Option<Result<Vec<locust_core::tune::PublicTeammateSkill>, String>>>,
     pub team: Value,
     pub memories: Value,
     pub rules: Vec<crate::approval_rules::ApprovalRule>,
@@ -159,6 +162,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = poll_rule_removals(s) | poll_share_card(s);
     if crate::pages::is(s, crate::pages::Page::Team) && s.people_panel.form_open {
         changed |= refresh_edit_lessons(s);
+        changed |= refresh_edit_skills(s);
     }
     // What a finished reply did to memory (memory-reader.ts `memory-changed`): the newest says the Memory screen's notice.
     for update in locust_core::native::take_memory_changes() {
@@ -315,6 +319,7 @@ pub(super) fn edit(s: &mut State, id: Option<&str>) {
     s.people_panel.entry = entry;
     s.people_panel.form_open = true;
     refresh_edit_lessons(s);
+    refresh_edit_skills(s);
     s.people_panel.home_form_visit = None;
     if s.engine.is_some() && !s.models.contains_key(LEDGER_TARGET) {
         crate::open_models(s, LEDGER_TARGET.into());
@@ -1468,10 +1473,9 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
     }
     if !creating
         && let Some(tm_id) = panel.entry["teammateId"].as_str().filter(|s| !s.is_empty())
-        && let Some(store) = s.data.as_ref()
     {
         if let Some(lessons) = lessons_field(panel, tm_id, &l) { body = body.child(lessons); }
-        if let Some(skills) = skills_field(s, store, tm_id, &l) { body = body.child(skills); }
+        if let Some(skills) = skills_field(s, tm_id, &l) { body = body.child(skills); }
     }
     body = body.child(voice_field(s, &l, &name_now));
     // `.lc-dialog__summary` / `.lc-summarycard` (1086-1099; shell.css:11218-11246): the mode the next run takes, and APPROVALS.
@@ -1779,12 +1783,40 @@ fn lessons_field(panel: &Panel, tm_id: &str, l: &crate::look::controls::Look) ->
     Some(col().key("team-tune-lessons").w_full().gap(l.t.px("space-3")).mt(l.t.px("space-5")).child(field_label(l, "Tune lessons")).child(list))
 }
 
+/// Sample the index on open and poll, then just the validated body paths.
+/// Both index paths are watched because the native index can replace the shared one.
+fn refresh_edit_skills(s: &mut State) -> bool {
+    use locust_core::teammate_skills::{EDIT_INDEX_PATH, edit_index};
+    let panel = &mut s.people_panel;
+    let Some((id, store)) = panel.entry["teammateId"].as_str().filter(|id| !id.is_empty()).zip(s.data.as_ref()) else {
+        let changed = panel.skill_teammate.take().is_some();
+        panel.skill_index = Default::default();
+        panel.skills = Default::default();
+        return changed;
+    };
+    if panel.skill_teammate.as_deref() != Some(id) {
+        panel.skill_teammate = Some(id.to_owned());
+        panel.skill_index = Default::default();
+        panel.skills = Default::default();
+    }
+    let indexes = crate::draw_cache::profile_paths(store, EDIT_INDEX_PATH);
+    let changed = panel.skill_index.refresh(&indexes, || Some(edit_index(store, id)));
+    let Some(index) = panel.skill_index.value().as_ref() else { return changed; };
+    let paths: Vec<_> = indexes.into_iter().chain(index.iter().flat_map(|index| index.body_paths())).collect();
+    if changed {
+        panel.skills = Default::default();
+    }
+    panel.skills.refresh(&paths, || Some(index.as_ref().map(|index| index.read()).map_err(Clone::clone))) || changed
+}
+
 /// Skills (NewTeammateDialog.tsx:1035-1068): each skill's name in mono and when to use it, a ghost Remove, then the note.
-fn skills_field(s: &State, store: &locust_core::store::Store, tm_id: &str, l: &crate::look::controls::Look) -> Option<El> {
-    let skills = match locust_core::teammate_skills::list_checked(store, Some(tm_id)) {
+fn skills_field(s: &State, tm_id: &str, l: &crate::look::controls::Look) -> Option<El> {
+    let panel = &s.people_panel;
+    let result = (panel.skill_teammate.as_deref() == Some(tm_id)).then(|| panel.skills.value().as_ref()).flatten()?;
+    let skills = match result {
         Ok(skills) => skills,
         Err(error) => return Some(col().key("team-tune-skills").w_full().gap(l.t.px("space-3")).mt(l.t.px("space-5"))
-            .child(field_label(l, "Skills")).child(field_hint(l, error))),
+            .child(field_label(l, "Skills")).child(field_hint(l, error.clone()))),
     };
     if skills.is_empty() {
         return None;
@@ -1809,6 +1841,7 @@ fn skills_field(s: &State, store: &locust_core::store::Store, tm_id: &str, l: &c
                     if let Some(st) = s.data.as_ref() {
                         let _ = locust_core::teammate_skills::remove(st, &sid);
                     }
+                    refresh_edit_skills(s);
                     reload(s);
                 })),
         );
