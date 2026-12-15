@@ -122,13 +122,20 @@ fn an_append_on_one_ledger_does_not_wait_for_an_append_on_another() {
 
 /// Two writers on the SAME ledger still go one at a time: with every one pausing between its tail and its write,
 /// none takes another's ledgerSequence (the gate's reason, B4), whichever ledger path spelling they were given.
+#[cfg(unix)]
 #[test]
 fn writers_on_one_ledger_still_go_one_at_a_time_however_its_path_is_spelt() {
     let (_t, path) = ledger("same", 10);
-    let dotted = path.parent().unwrap().join(".").join(path.file_name().unwrap());
+    // Through the folder above and back, and through a link to the folder: one file, three spellings.
+    let folder = path.parent().unwrap();
+    let around = folder.join("..").join(folder.file_name().unwrap()).join(path.file_name().unwrap());
+    let link = folder.parent().unwrap().join("linked-ledgers");
+    std::os::unix::fs::symlink(folder, &link).unwrap();
+    let linked = link.join(path.file_name().unwrap());
+    let spellings = [path.clone(), around, linked];
     let threads: Vec<_> = (0..6)
         .map(|i| {
-            let p = if i % 2 == 0 { path.clone() } else { dotted.clone() };
+            let p = spellings[i % 3].clone();
             std::thread::spawn(move || {
                 PAUSE_AFTER_TAIL.with(|pause| pause.set(20));
                 append_note(&p, "host.relay_ended", &format!("Note {i}.")).unwrap();
