@@ -2964,6 +2964,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= browser_panel::poll(s, tx);
     changed |= page_points_ui::poll(s);
     changed |= step_pictures::poll_changed(s, now);
+    changed |= pdf_pages_ui::poll_changed(s, now);
     changed |= changes_panel::poll(s);
     changed |= turn_undo::poll(s);
     changed |= edit_message::poll(s);
