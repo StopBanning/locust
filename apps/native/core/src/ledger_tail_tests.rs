@@ -258,3 +258,45 @@ fn a_ledger_replaced_under_its_name_is_read_afresh() {
     assert_eq!(all.len(), 1 + 7 + 1);
     assert_eq!(all[0]["metadata"]["missionId"], "mission_replacement");
 }
+
+/// O74: a turn's writer hands on what the reader would know at the end of what it wrote. A record it wrote that the
+/// reader stops at (a peer link in a direction nobody defined) is never handed on as a whole ledger: the next writer
+/// that refuses a broken ledger refuses it, and nothing is written past it.
+#[test]
+fn a_ledger_its_own_writer_broke_is_never_written_past() {
+    let root = std::env::temp_dir().join(format!("locust-ledger-tail-broke-{}", crate::invariants::unique_nanos()));
+    let _t = Temp(root.clone());
+    std::fs::create_dir_all(root.join("native")).unwrap();
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+    let mut w = LedgerWriter::create_runtime(&store, "mission_broke", "Do it.", "gpt-5.5", "codex", "codex", &[], None).unwrap();
+    w.append("run.started", json!({}), None).unwrap();
+    w.write_peer_link("sideways", "message_1", "teammate_1", &now()).unwrap();
+    w.append("run.completed", json!({}), None).unwrap();
+    let path = w.path.clone();
+    drop(w);
+    assert!(!crate::ledger::read_ledger(&path).unwrap().issues.is_empty(), "the reader keeps a link in no direction");
+    let size = std::fs::metadata(&path).unwrap().len();
+    assert_eq!(observed(&path, "host.after").unwrap_err().to_string(), "Mission ledger is unavailable");
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), size);
+}
+
+/// O74: a writer whose ledger was written beside it hands nothing on; the next writer reads the ledger whole, and
+/// refuses it when the reader stops at what was written beside.
+#[test]
+fn a_ledger_written_beside_its_writer_is_read_whole_after_it() {
+    let root = std::env::temp_dir().join(format!("locust-ledger-tail-beside-{}", crate::invariants::unique_nanos()));
+    let _t = Temp(root.clone());
+    std::fs::create_dir_all(root.join("native")).unwrap();
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+    let mut w = LedgerWriter::create_runtime(&store, "mission_beside", "Do it.", "gpt-5.5", "codex", "codex", &[], None).unwrap();
+    w.append("run.started", json!({}), None).unwrap();
+    w.append("run.completed", json!({}), None).unwrap();
+    let path = w.path.clone();
+    raw_append(&path, b"{\"not\": \"a record\"}\n");
+    drop(w);
+    let size = std::fs::metadata(&path).unwrap().len();
+    assert_eq!(observed(&path, "host.after").unwrap_err().to_string(), "Mission ledger is unavailable");
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), size);
+}
