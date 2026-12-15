@@ -53,6 +53,18 @@ pub struct Session {
     pub error: Option<String>,
     pub pid: Option<i32>,
     pub transcript: Option<PathBuf>,
+    /// When the last hook event from this session arrived: a transcript written with it is explained by it.
+    pub heard_ms: u64,
+}
+
+/// Whether a finished tool's ask is the one waiting. A question is answered by its own tool; a waiting reminder (no tool
+/// behind it) by anything.
+fn answers(done: &Ask, waiting: &Ask) -> bool {
+    match waiting.kind {
+        AskKind::Waiting => true,
+        AskKind::Question => done.kind == AskKind::Question,
+        _ => done == waiting,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -61,7 +73,9 @@ pub enum Change {
     TurnBegan { key: Key },
     Active { key: Key },
     Asked { key: Key, ask: Ask },
-    Answered { key: Key },
+    /// A tool finished, failed or was refused. `ask` is the ask it answers, when the payload says; another tool's event
+    /// (Claude runs some at once, and a subagent's tools share the session) leaves a different waiting ask in place.
+    Answered { key: Key, ask: Option<Ask> },
     /// The turn was refused or cancelled at a prompt: Claude Code says nothing more, so the sweep infers it.
     Interrupted { key: Key },
     /// Claude Code says it is waiting for the person (`idle_prompt`). On a Working session that means the turn ended
@@ -79,7 +93,7 @@ impl Change {
             | Change::TurnBegan { key }
             | Change::Active { key }
             | Change::Asked { key, .. }
-            | Change::Answered { key }
+            | Change::Answered { key, .. }
             | Change::Interrupted { key }
             | Change::WaitingForInput { key }
             | Change::Finished { key, .. }
@@ -137,6 +151,7 @@ impl Board {
                 error: None,
                 pid: None,
                 transcript: None,
+                heard_ms: now_ms,
             },
             over: false,
         });
@@ -162,6 +177,7 @@ impl Board {
         };
         match change {
             Change::Seen { folder, pid, transcript, .. } => {
+                session.heard_ms = now_ms;
                 if !folder.as_os_str().is_empty() {
                     session.folder = folder;
                 }
@@ -190,8 +206,14 @@ impl Board {
                 set_state(session, BuddyState::Working);
                 None
             }
-            Change::Answered { .. } => {
+            Change::Answered { ask, .. } => {
                 if entry.over {
+                    return None;
+                }
+                if session.state == BuddyState::NeedsYou
+                    && let (Some(waiting), Some(done)) = (&session.ask, &ask)
+                    && !answers(done, waiting)
+                {
                     return None;
                 }
                 session.ask = None;

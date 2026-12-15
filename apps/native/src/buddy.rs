@@ -138,6 +138,8 @@ pub struct Held {
     pub buttons: Buttons,
     event: Value,
     answer: Answer,
+    /// The ask as the board recorded it: the hold lasts while the session still waits on exactly this.
+    ask: Option<Ask>,
 }
 
 impl Held {
@@ -470,14 +472,8 @@ pub fn on_event(s: &mut State, body: Value, pid: Option<i32>, at: &Moment) -> Ef
 /// sends it as a tool starting, so it is raised here.
 pub fn on_event_held(s: &mut State, body: Value, pid: Option<i32>, at: &Moment, answer: Option<Answer>) -> Effects {
     let key = body.get("session_id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(|id| Key { source: locust_core::buddy::Source::ClaudeCode, id: id.to_owned() });
-    let repeats_the_ask = body.get("hook_event_name").and_then(Value::as_str) == Some("Notification");
-    if let Some(key) = &key
-        && !repeats_the_ask
-    {
-        s.holds.retain(|held| &held.key != key);
-    }
-    let held = match (key, answer, answer::buttons_for(&body)) {
-        (Some(key), Some(answer), Some(buttons)) => Some(Held { key, buttons, event: body.clone(), answer }),
+    let mut held = match (key, answer, answer::buttons_for(&body)) {
+        (Some(key), Some(answer), Some(buttons)) => Some(Held { key, buttons, event: body.clone(), answer, ask: None }),
         _ => None,
     };
     let mut changes = changes_from_hook(&body, pid);
@@ -485,9 +481,23 @@ pub fn on_event_held(s: &mut State, body: Value, pid: Option<i32>, at: &Moment, 
         changes.push(Change::Asked { key: key.clone(), ask: Ask { kind: AskKind::Question, what: question.clone() } });
     }
     let effects = on_changes(s, changes, pid, at);
+    if let Some(new) = &mut held {
+        // A newer held ask from the session takes the place of the one before it.
+        s.holds.retain(|old| old.key != new.key);
+        new.ask = s.board.get(&new.key).and_then(|session| session.ask.clone());
+    }
     // Held only while its bubble shows it: a quiet hour, or a bubble that did not pop, lets go at once.
     s.holds.extend(held.filter(|held| s.bubble.as_ref().is_some_and(|shown| shown.key == held.key)));
+    let_go_of_finished_asks(s);
     effects
+}
+
+/// Lets go of every hold whose session no longer waits on that very ask: it was answered in Claude Code, refused, a
+/// newer ask or turn took its place, or the session ended. What counts as an answer is the board's call (another tool
+/// finishing, or the question's second hook, is not one); Claude Code then asks as it always does.
+fn let_go_of_finished_asks(s: &mut State) {
+    let board = &s.board;
+    s.holds.retain(|held| board.get(&held.key).is_some_and(|session| session.state == BuddyState::NeedsYou && session.ask == held.ask));
 }
 
 fn on_changes(s: &mut State, changes: Vec<Change>, pid: Option<i32>, at: &Moment) -> Effects {
@@ -554,7 +564,7 @@ pub fn answer_pressed(s: &mut State, key: &Key, choice: Choice) {
     };
     let Some(reply) = reply else { return };
     held.answer.send(reply);
-    s.board.apply(Change::Answered { key: key.clone() }, s.now_ms);
+    s.board.apply(Change::Answered { key: key.clone(), ask: held.ask.clone() }, s.now_ms);
     if s.bubble.as_ref().is_some_and(|shown| &shown.key == key) {
         s.bubble = None;
     }
@@ -1047,6 +1057,7 @@ fn apply_sweep(s: &mut State, now_ms: u64, facts: &Facts) -> bool {
     let changed = sweep(&mut s.board, now_ms, &|pid| facts.alive.get(&pid).copied().unwrap_or(true), &|path| facts.modified.get(path).copied().flatten());
     if changed {
         keep_bubble_current(s);
+        let_go_of_finished_asks(s);
     }
     changed
 }

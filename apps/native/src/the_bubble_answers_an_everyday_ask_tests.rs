@@ -153,3 +153,35 @@ fn the_window_grows_for_the_card_and_back() {
     open_pressed(&mut s, &key());
     assert!(overlay_size(&s).1 < APPROVE_CARD_H + PET_HEADROOM);
 }
+
+#[test]
+fn a_parallel_tools_events_leave_a_waiting_ask_and_its_buttons() {
+    // /buggin F2 (14 Dec): Claude runs other tools while an ask waits; their events are not an answer to it.
+    let (mut s, rx) = holding(ask("npm test"));
+    let read = |name: &str| json!({ "hook_event_name": name, "session_id": SESSION, "cwd": HERE, "tool_name": "Read", "tool_input": { "file_path": "/Users/you/now-coding/a.rs" } });
+    on_event(&mut s, read("PreToolUse"), None, &at(T0 + 100));
+    on_event(&mut s, read("PostToolUse"), None, &at(T0 + 200));
+    assert_eq!(s.board.top(), BuddyState::NeedsYou, "still waiting on the person");
+    assert!(s.bubble.is_some() && s.holds.len() == 1, "the bubble and its buttons stay");
+    assert!(!let_go(&rx));
+    // Control: the asked tool finishing is the answer given in Claude Code.
+    let mut done = ask("npm test");
+    done["hook_event_name"] = json!("PostToolUse");
+    on_event(&mut s, done, None, &at(T0 + 9_000));
+    assert!(s.holds.is_empty() && let_go(&rx));
+    assert_eq!(s.board.top(), BuddyState::Working);
+}
+
+#[test]
+fn a_questions_second_hook_keeps_its_buttons() {
+    // /buggin F1 (14 Dec): Claude Code sends a question to both PreToolUse groups at once; the plain one may land last.
+    let (mut s, rx) = holding(question());
+    on_event(&mut s, question(), None, &at(T0 + 5));
+    assert!(s.holds.len() == 1 && !let_go(&rx), "the card keeps its options");
+    assert_eq!(s.board.top(), BuddyState::NeedsYou);
+    // Control: the question answered in Claude Code lets go.
+    let mut done = question();
+    done["hook_event_name"] = json!("PostToolUse");
+    on_event(&mut s, done, None, &at(T0 + 9_000));
+    assert!(s.holds.is_empty() && let_go(&rx));
+}
