@@ -2523,3 +2523,19 @@ pub fn comment_answer_fact(
         ..ScoutFact::simple("", ScoutUrgency::Now, "")
     }
 }
+
+#[cfg(test)]
+#[test]
+fn scout_look_parsers_do_not_take_regex_clones_on_warm_workers() {
+    let parse = || {
+        let answer = "ITEM 1:\nTAKE: Look at this.\nHAND TO: none\nDRAFT: none\nNOTE: None.";
+        assert!(scout_answers(answer, 1, &[]).contains_key(&1));
+        assert_eq!(scout_note_of(answer), None);
+    };
+    parse();
+    let first = crate::invariants::regexes_handed_out();
+    for _ in 0..16 {
+        parse();
+    }
+    assert_eq!(crate::invariants::regexes_handed_out() - first, 0, "warm Scout look must take no regex clones");
+}

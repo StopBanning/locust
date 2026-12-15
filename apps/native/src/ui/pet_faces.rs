@@ -86,6 +86,17 @@ thread_local! {
     static TEST_NOW: Cell<Option<f64>> = const { Cell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    static OWNED_SLOT_KEYS: Cell<usize> = const { Cell::new(0) };
+}
+
+fn owned_slot_key(key: &str) -> String {
+    #[cfg(test)]
+    OWNED_SLOT_KEYS.set(OWNED_SLOT_KEYS.get() + 1);
+    key.to_owned()
+}
+
 fn now() -> f64 {
     #[cfg(test)]
     if let Some(at) = TEST_NOW.get() {
@@ -173,7 +184,7 @@ pub(crate) fn pet_face(
     let at = now();
     let started = {
         let mut clocks = faces.clocks.borrow_mut();
-        let entry = clocks.entry(slot_key.to_owned()).or_insert((state, at));
+        let entry = clocks.entry(owned_slot_key(slot_key)).or_insert((state, at));
         if entry.0 != state {
             *entry = (state, at);
         }
@@ -199,7 +210,7 @@ pub(crate) fn pet_face(
     // for half a frame (petFadeMs, capped). Both use the same canvas box; no CSS transition.
     let fading = {
         let mut paint = faces.paint.borrow_mut();
-        let entry = paint.entry(slot_key.to_owned()).or_default();
+        let entry = paint.entry(owned_slot_key(slot_key)).or_default();
         if entry.sheet != key {
             *entry = PetPaint { sheet: key, ..PetPaint::default() };
         }
