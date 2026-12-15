@@ -408,7 +408,7 @@ fn mounting_peer_cards_visits_only_the_turns_own_links() {
         let record = |mission: &str, parent: Option<&str>, peers: Vec<String>| {
             let created = serde_json::json!({
                 "schemaVersion": 24, "recordType": "mission.created", "occurredAt": "2026-11-23T11:00:00Z",
-                "metadata": {"missionId": mission, "prompt": "Peer work", "runtime": "codex", "model": "gpt", "createdAt": "2026-11-23T11:00:00Z", "parent": parent}
+                "metadata": {"missionId": mission, "prompt": "Peer work", "runtime": "codex", "model": "gpt", "createdAt": "2026-11-23T11:00:00Z", "continuesFrom": parent.map(|id| serde_json::json!({"missionId": id}))}
             });
             let documents = std::iter::once(created).chain(peers.into_iter().map(|id| serde_json::json!({
                 "schemaVersion": 24, "recordType": "mission.peer", "occurredAt": "2026-11-23T11:00:00Z",
