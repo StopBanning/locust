@@ -256,17 +256,13 @@ fn sensitive_key(key: &str) -> bool {
     crate::secrets::sensitive_key(key)
 }
 
-fn scrub_secrets(text: &str) -> String {
-    crate::secrets::redact_secrets(text)
-}
-
 pub(crate) fn scrub(text: &str) -> String {
-    let safe = scrub_secrets(text);
+    let safe = crate::secrets::redacted_text(text);
     let (bounded, _) = capped(&safe, MAX_ASSISTANT);
     if bounded.len() < safe.len() {
         format!("{bounded}… [truncated]")
     } else {
-        safe
+        safe.into_owned()
     }
 }
 
@@ -284,7 +280,7 @@ fn scrub_json(value: &Value, depth: usize) -> Value {
                 Value::String(n.to_string())
             }
         }
-        Value::String(s) => Value::String(scrub_secrets(s)),
+        Value::String(s) => Value::String(crate::secrets::redact_secrets(s)),
         Value::Array(rows) => Value::Array(
             rows.iter()
                 .take(MAX_JSON_ARRAY)
@@ -1397,7 +1393,7 @@ impl Transcript {
                         (items.len() - 1, 0)
                     });
                     if let Some(Item::Assistant { text, r#final, .. }) = items.get_mut(*at) {
-                        let piece = scrub_secrets(&string(p, "text"));
+                        let piece = crate::secrets::redacted_text(p["text"].as_str().unwrap_or_default());
                         if string(p, "operation") == "replace" {
                             let (slice, count) = capped(&piece, MAX_ASSISTANT);
                             text.clear();

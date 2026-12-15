@@ -3,6 +3,7 @@
 
 use crate::invariants;
 use regex::Regex;
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 struct Shape {
@@ -263,6 +264,11 @@ fn count_scrub_buffer(bytes: usize) {
 /// Evidence/display scrub used by ledger and runtime events (`[redacted]`),
 /// using adapter-style shapes and key=value redaction.
 pub fn redact_secrets(text: &str) -> String {
+    redacted_text(text).into_owned()
+}
+
+/// A no-match regex pass can keep the exact input buffer, including a previous pass's result.
+pub(crate) fn redacted_text(text: &str) -> Cow<'_, str> {
     static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     let rules = RULES.get_or_init(|| {
         [
@@ -295,13 +301,20 @@ pub fn redact_secrets(text: &str) -> String {
         .map(|(p, r)| (invariants::regex(p), r))
         .collect()
     });
-    let mut safe = text.replace('\0', "");
-    #[cfg(test)]
-    count_scrub_buffer(safe.capacity());
-    for (re, replacement) in rules {
-        safe = re.replace_all(&safe, *replacement).into_owned();
+    let mut safe = if text.contains('\0') {
+        let without_nul = text.replace('\0', "");
         #[cfg(test)]
-        count_scrub_buffer(safe.capacity());
+        count_scrub_buffer(without_nul.capacity());
+        Cow::Owned(without_nul)
+    } else {
+        Cow::Borrowed(text)
+    };
+    for (re, replacement) in rules {
+        if let Cow::Owned(replaced) = re.replace_all(&safe, *replacement) {
+            #[cfg(test)]
+            count_scrub_buffer(replaced.capacity());
+            safe = Cow::Owned(replaced);
+        }
     }
     safe
 }
@@ -569,6 +582,6 @@ mod streaming_scrub_tests {
     #[test]
     fn display_scrub_keeps_later_replacements_and_drops_nul() {
         let text = "A\0 Bearer __FAKE_FIXTURE__ ; \"refreshToken\":\"synthetic-test-only\" ; Z";
-        assert_eq!(redact_secrets(text), "A Bearer [redacted] ; \"refreshToken\":\"[redacted]\" ; Z");
+        assert_eq!(crate::ledger::scrub(text), "A Bearer [redacted] ; \"refreshToken\":\"[redacted]\" ; Z");
     }
 }
