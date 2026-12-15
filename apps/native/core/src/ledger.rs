@@ -1497,8 +1497,9 @@ impl Transcript {
                 "message.delta" if !id.is_empty() => {
                     // A reply is held at its first piece; another one ended only if this one spoke after its last.
                     let this_last = last_piece(&id).max(*sequence);
+                    let this_end = last_piece(&id);
                     if let Some(&(at, _)) = messages.get(&id) {
-                        open_replies.remove(&(this_last, at));
+                        open_replies.remove(&(this_end, at));
                     }
                     close_replies_before(&mut open_replies, &mut items, this_last);
                     let (at, used) = messages.entry(id.clone()).or_insert_with(|| {
@@ -1524,7 +1525,7 @@ impl Transcript {
                         }
                         *r#final = p.get("final").and_then(Value::as_bool).unwrap_or(false);
                         if !*r#final {
-                            open_replies.insert((this_last, *at));
+                            open_replies.insert((this_end, *at));
                         }
 
                     }
@@ -3333,7 +3334,7 @@ mod tests {
         transcript
     }
 
-    // Electron missionView.ts:3114–3145: replies keep their item identity and terminal flag.
+    // Electron missionView.ts:3997–4022: a later reply or tool ends the caret, unless the reply resumes.
     #[test]
     fn streaming_reply_closure_does_not_revisit_the_drawn_prefix() {
         let tally = |past: usize| {
