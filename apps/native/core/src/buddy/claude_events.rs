@@ -19,7 +19,7 @@ pub fn changes_from_hook(body: &Value, pid: Option<i32>) -> Vec<Change> {
         "SessionStart" => Some(None),
         "UserPromptSubmit" => Some(Some(Change::TurnBegan { key })),
         "PreToolUse" => Some(Some(Change::Active { key })),
-        "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => Some(Some(Change::Answered { key })),
+        "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => Some(Some(Change::Answered { ask: answered(body), key })),
         "PermissionRequest" => Some(Some(Change::Asked { key, ask: permission_ask(body) })),
         // `idle_prompt` is never an ask: Claude Code sends it 60 s after every Stop, so an ask would nag after every turn.
         // It only lets a session stuck on Working (Esc mid-turn sends no Stop) fall back to Idle.
@@ -54,6 +54,16 @@ fn permission_ask(body: &Value) -> Ask {
         "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => Ask { kind: AskKind::Change, what: input("file_path") },
         other => Ask { kind: AskKind::Use, what: other.to_owned() },
     }
+}
+
+/// The ask a finished tool answers, as `Asked` would have named it; `None` when the payload does not say enough to tell.
+fn answered(body: &Value) -> Option<Ask> {
+    if text(body, "tool_name")? == "AskUserQuestion" {
+        let first = body.get("tool_input")?.get("questions")?.get(0)?.get("question")?.as_str()?;
+        return Some(Ask { kind: AskKind::Question, what: first.to_owned() });
+    }
+    let ask = permission_ask(body);
+    (ask.kind == AskKind::Use || !ask.what.is_empty()).then_some(ask)
 }
 
 /// What a failed run says: the person's words when Claude Code sent them, else its short error code.

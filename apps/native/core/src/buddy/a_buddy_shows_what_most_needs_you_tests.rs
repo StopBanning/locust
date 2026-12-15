@@ -116,7 +116,7 @@ fn a_late_tool_event_does_not_wake_a_finished_session() {
     b.apply(began(k("a")), 0);
     b.apply(finished(k("a")), 10);
     b.apply(Change::Active { key: k("a") }, 11);
-    b.apply(Change::Answered { key: k("a") }, 12);
+    b.apply(Change::Answered { key: k("a"), ask: None }, 12);
     assert_eq!(b.get(&k("a")).unwrap().state, Ready);
     // Control: a new TurnBegan gives Working, and then tools count again.
     b.apply(began(k("a")), 20);
@@ -146,9 +146,28 @@ fn a_tool_starting_does_not_clear_an_ask() {
     assert!(b.get(&k("a")).unwrap().ask.is_some());
     // Control: Asked then Answered is Working, with the ask gone.
     b.apply(asked(k("b")), 1);
-    b.apply(Change::Answered { key: k("b") }, 2);
+    b.apply(Change::Answered { key: k("b"), ask: None }, 2);
     assert_eq!(b.get(&k("b")).unwrap().state, Working);
     assert!(b.get(&k("b")).unwrap().ask.is_none());
+}
+
+#[test]
+fn another_tools_finish_does_not_answer_a_waiting_ask() {
+    // /buggin F2 (14 Dec): Claude runs other tools while an ask waits, and a subagent's tools share the session.
+    let run = |what: &str| Some(Ask { kind: AskKind::Run, what: what.into() });
+    let mut b = Board::new();
+    b.apply(Change::Asked { key: k("a"), ask: Ask { kind: AskKind::Run, what: "npm test".into() } }, 1);
+    b.apply(Change::Answered { key: k("a"), ask: Some(Ask { kind: AskKind::Use, what: "Read".into() }) }, 2);
+    b.apply(Change::Answered { key: k("a"), ask: run("ls") }, 3);
+    assert_eq!(b.get(&k("a")).unwrap().state, NeedsYou);
+    b.apply(Change::Answered { key: k("a"), ask: run("npm test") }, 4);
+    assert_eq!(b.get(&k("a")).unwrap().state, Working);
+    // A question waits for its own tool only.
+    b.apply(Change::Asked { key: k("q"), ask: Ask { kind: AskKind::Question, what: "Which?".into() } }, 1);
+    b.apply(Change::Answered { key: k("q"), ask: run("ls") }, 2);
+    assert_eq!(b.get(&k("q")).unwrap().state, NeedsYou);
+    b.apply(Change::Answered { key: k("q"), ask: Some(Ask { kind: AskKind::Question, what: "Which?".into() }) }, 3);
+    assert_eq!(b.get(&k("q")).unwrap().state, Working);
 }
 
 #[test]
@@ -230,12 +249,12 @@ fn an_ask_after_a_finish_makes_the_next_answer_count() {
     b.apply(began(k("a")), 0);
     b.apply(finished(k("a")), 5);
     b.apply(asked(k("a")), 10);
-    b.apply(Change::Answered { key: k("a") }, 20);
+    b.apply(Change::Answered { key: k("a"), ask: None }, 20);
     assert_eq!(b.get(&k("a")).unwrap().state, Working);
     // Control: with no ask in between, an answer after a finish is ignored.
     b.apply(began(k("c")), 0);
     b.apply(finished(k("c")), 5);
-    b.apply(Change::Answered { key: k("c") }, 20);
+    b.apply(Change::Answered { key: k("c"), ask: None }, 20);
     assert_eq!(b.get(&k("c")).unwrap().state, Ready);
 }
 

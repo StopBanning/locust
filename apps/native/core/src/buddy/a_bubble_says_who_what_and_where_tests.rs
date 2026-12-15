@@ -17,6 +17,7 @@ fn session(folder: &str, state: BuddyState, ask: Option<Ask>) -> Session {
         error: None,
         pid: None,
         transcript: None,
+        heard_ms: 0,
     }
 }
 fn asking(folder: &str, kind: AskKind, what: &str) -> Session {

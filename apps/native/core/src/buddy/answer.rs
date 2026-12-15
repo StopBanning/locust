@@ -50,7 +50,8 @@ pub fn buttons_for(event: &Value) -> Option<Buttons> {
         ("PermissionRequest", "Bash") => everyday_command(input_text(event, "command")?, cwd).then_some(Buttons::Approve),
         ("PermissionRequest", "Edit" | "Write" | "MultiEdit" | "NotebookEdit") => {
             let file = input_text(event, "file_path").or_else(|| input_text(event, "notebook_path"))?;
-            inside(Path::new(file), cwd).then_some(Buttons::Approve)
+            let file = Path::new(file);
+            (inside(file, cwd) && !reaches_what_runs(file, cwd)).then_some(Buttons::Approve)
         }
         ("PreToolUse", "AskUserQuestion") => single_choice(event),
         _ => None,
@@ -70,6 +71,20 @@ fn single_choice(event: &Value) -> Option<Buttons> {
 /// A path the person's change stays inside: absolute, under the conversation's folder, with no way back out of it.
 fn inside(path: &Path, cwd: &Path) -> bool {
     path.is_absolute() && !path.components().any(|c| c == Component::ParentDir) && path.starts_with(cwd) && path != cwd
+}
+
+/// Names inside the folder that change what runs or what Claude may do, or that hold secrets: git's hooks and config,
+/// Claude's settings and commands, MCP servers, CI, editor tasks, git hook managers, and `.env*` files. A change to one
+/// is never allowed from the bubble, and neither is a command that names one.
+const GUARDED_NAMES: &[&str] = &[".git", ".claude", ".mcp.json", ".github", ".gitlab-ci.yml", ".vscode", ".idea", ".husky", ".envrc"];
+
+/// Whether `path`, judged from inside `cwd` (relative words as they stand), runs through a guarded name.
+fn reaches_what_runs(path: &Path, cwd: &Path) -> bool {
+    let rest = path.strip_prefix(cwd).unwrap_or(path);
+    rest.components().any(|c| match c {
+        Component::Normal(name) => name.to_str().is_none_or(|name| GUARDED_NAMES.contains(&name) || name.starts_with(".env")),
+        _ => false,
+    })
 }
 
 const RISKY_PROGRAMS: &[&str] = &[
@@ -111,7 +126,7 @@ fn everyday_command(command: &str, cwd: &Path) -> bool {
     // Every word that names a place must stay inside the folder: no home, no root, no way up.
     let leaves = all.iter().any(|w| {
         let w = w.trim_start_matches(|c| c == '=' || c == '\'' || c == '"');
-        w.starts_with('~') || w.split('/').any(|part| part == "..") || (w.starts_with('/') && !inside(Path::new(w), cwd))
+        w.starts_with('~') || w.split('/').any(|part| part == "..") || (w.starts_with('/') && !inside(Path::new(w), cwd)) || reaches_what_runs(Path::new(w), cwd)
     });
     if leaves || all.iter().any(|w| w.starts_with("--force") || *w == "--amend" || *w == "-f" || *w == "--hard" || *w == "--delete") {
         return false;
@@ -123,8 +138,9 @@ fn everyday_command(command: &str, cwd: &Path) -> bool {
         if RISKY_PROGRAMS.contains(&first) {
             return false;
         }
-        let sub = part.iter().skip(1).find(|w| !w.starts_with('-')).copied().unwrap_or_default();
-        !RISKY_SUBCOMMANDS.iter().any(|(name, subs)| *name == first && subs.contains(&sub))
+        // Any later word, not only the first: an option's value (`git -c x=y push`, `npm --prefix web install`) would
+        // otherwise stand in for the subcommand. A word that only looks like one (`git log --grep push`) is refused too.
+        !RISKY_SUBCOMMANDS.iter().any(|(name, subs)| *name == first && part.iter().skip(1).any(|w| subs.contains(w)))
     })
 }
 

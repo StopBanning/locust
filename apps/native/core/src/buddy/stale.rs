@@ -15,6 +15,8 @@ pub const TRANSCRIPT_MOVED_MS: u64 = 2_000;
 /// than `TRANSCRIPT_MOVED_MS` after the ask was refused or cancelled: when the person says No or presses Esc Claude
 /// Code fires no hook at all but writes the transcript within 0.3 s, while an allowed tool writes it only when it
 /// finishes, together with `PostToolUse` (spike C in notes/BUDDY-NOTES.md). So that is `Interrupted`, not `Answered`.
+/// The time is counted from the last event heard from the session too: another tool Claude runs while the ask waits
+/// writes the transcript with its own `PostToolUse`, and that write is no answer.
 pub fn sweep(board: &mut Board, now_ms: u64, alive: &dyn Fn(i32) -> bool, modified_ms: &dyn Fn(&Path) -> Option<u64>) -> bool {
     let changes: Vec<Change> = board
         .rows()
@@ -25,7 +27,7 @@ pub fn sweep(board: &mut Board, now_ms: u64, alive: &dyn Fn(i32) -> bool, modifi
                 return Some(Change::Ended { key });
             }
             let moved = s.state == BuddyState::NeedsYou
-                && s.transcript.as_deref().and_then(modified_ms).is_some_and(|m| m > s.since_ms.saturating_add(TRANSCRIPT_MOVED_MS));
+                && s.transcript.as_deref().and_then(modified_ms).is_some_and(|m| m > s.since_ms.max(s.heard_ms).saturating_add(TRANSCRIPT_MOVED_MS));
             moved.then_some(Change::Interrupted { key })
         })
         .collect();
