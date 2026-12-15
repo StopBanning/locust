@@ -1118,6 +1118,7 @@ struct Message {
     text: String,
     r#final: Value,
     pieces: usize,
+    closed: bool,
 }
 
 /// messageFragments.ts `joinMessageFragments`: a reply's fragments, in order, joined into its messages. THE REPAIR for
@@ -1145,7 +1146,7 @@ fn split_restated(parts: &BTreeMap<u64, Value>) -> Vec<Message> {
         let r#final = payload.get("final").cloned().unwrap_or(Value::Bool(false));
         let held = out.last_mut().filter(|_| open);
         let Some(held) = held else {
-            out.push(Message { at: sequence, last: sequence, text: text.to_owned(), r#final, pieces: 1 });
+            out.push(Message { at: sequence, last: sequence, text: text.to_owned(), r#final, pieces: 1, closed: false });
             open = true;
             continue;
         };
@@ -1154,6 +1155,7 @@ fn split_restated(parts: &BTreeMap<u64, Value>) -> Vec<Message> {
             held.text = text.to_owned();
         } else if text.encode_utf16().count() > 1 && held.pieces > 1 && text == held.text {
             held.r#final = Value::Bool(true);
+            held.closed = true;
             open = false;
             continue;
         } else {
@@ -1190,6 +1192,10 @@ pub struct Transcript {
     /// Which held events carry each reply (each message's first fragment's sequence): more than one when an old record
     /// restated the reply and welded the next one on (`split_restated`).
     message_at: HashMap<String, Vec<u64>>,
+    /// Owners of held fragment starts, for constant-time lookup at window eviction.
+    message_owner: HashMap<u64, String>,
+    /// The last message's open tail, if every held event still reflects its fragments.
+    message_tail: HashMap<String, (u64, String, usize)>,
     /// Each message's last fragment's sequence, by the id the thread draws it under ("msg_0", "msg_0#2").
     message_end: HashMap<String, u64>,
     checkpoints: Vec<Value>,
@@ -1247,50 +1253,112 @@ impl Transcript {
         let item_id = payload.get("itemId").and_then(Value::as_str).filter(|id| !id.is_empty());
         match item_id.filter(|_| event["type"] == "message.delta") {
             None => {
+                if let Some(id) = self.message_owner.get(&sequence) {
+                    self.message_tail.remove(id);
+                }
                 self.events.insert(sequence, event.clone());
             }
             Some(id) => {
-                let id = id.to_owned();
-                let parts = self.fragments.entry(id.clone()).or_default();
-                if parts.insert(sequence, event.clone()).is_some() {
-                    return; // the same fragment again
-                }
-                for at in self.message_at.remove(&id).unwrap_or_default() {
-                    self.events.remove(&at);
-                }
-                let mut starts = Vec::new();
-                for (n, message) in split_restated(parts).into_iter().enumerate() {
-                    // The first keeps the id every other surface knows; one after a restatement is numbered.
-                    let key = if n == 0 { id.clone() } else { format!("{id}#{}", n + 1) };
-                    let first = &parts[&message.at];
-                    let held = if n == 0 && message.pieces == 1 {
-                        first.clone() // a reply that arrived whole is held as it came
-                    } else {
-                        let mut joined = first.clone();
-                        joined["payload"]["itemId"] = Value::from(key.as_str());
-                        joined["payload"]["operation"] = Value::from("replace");
-                        joined["payload"]["text"] = Value::from(message.text);
-                        joined["payload"]["final"] = message.r#final;
-                        joined
-                    };
-                    self.events.insert(message.at, held);
-                    self.message_end.insert(key, message.last);
-                    starts.push(message.at);
-                }
-                self.message_at.insert(id, starts);
+                self.hold_fragment(id, sequence, event);
             }
         }
         while self.events.len() > EVENT_WINDOW {
             let Some(at) = self.events.keys().nth(OPENING_EVENTS).copied() else { break };
             if self.events.remove(&at).is_some()
-                && let Some(id) = self.message_at.iter().find(|(_, starts)| starts.contains(&at)).map(|(id, _)| id.clone())
+                && let Some(id) = self.message_owner.remove(&at)
             {
                 // A reply out of view that speaks again starts a new event.
-                self.message_at.remove(&id);
+                for start in self.message_at.remove(&id).unwrap_or_default() {
+                    if self.message_owner.get(&start) == Some(&id) {
+                        self.message_owner.remove(&start);
+                    }
+                }
+                self.message_tail.remove(&id);
                 self.fragments.remove(&id);
             }
             self.trimmed = true;
         }
+    }
+
+    fn hold_fragment(&mut self, id: &str, sequence: u64, event: &Value) {
+        let parts = self.fragments.entry(id.to_owned()).or_default();
+        let in_order = parts.last_key_value().is_some_and(|(&last, _)| last < sequence);
+        if parts.insert(sequence, event.clone()).is_some() {
+            self.message_tail.remove(id);
+            return; // duplicate: keep the existing projection until the next genuine arrival
+        }
+        if in_order && self.append_open_fragment(id, sequence, event) {
+            return;
+        }
+        self.rejoin_fragments(id);
+    }
+
+    fn append_open_fragment(&mut self, id: &str, sequence: u64, event: &Value) -> bool {
+        let Some((at, key, pieces)) = self.message_tail.get_mut(id) else { return false };
+        let Some(held) = self.events.get_mut(at) else { return false };
+        let payload = event.get("payload").unwrap_or(&Value::Null);
+        let text = payload.get("text").and_then(Value::as_str).unwrap_or("");
+        let replace = payload.get("operation").and_then(Value::as_str) == Some("replace");
+        let existing = held["payload"]["text"].as_str().unwrap_or("");
+        if !replace && *pieces > 1 && text == existing && text.encode_utf16().count() > 1 {
+            return false; // the full join performs the legacy restatement repair
+        }
+        #[cfg(test)]
+        FRAGMENT_VISITS.with(|count| count.set(count.get() + 1));
+        let words = &mut held["payload"]["text"];
+        if replace {
+            *words = Value::from(text);
+        } else if let Value::String(existing) = words {
+            existing.push_str(text);
+        } else {
+            *words = Value::from(text);
+        }
+        held["payload"]["operation"] = Value::from("replace");
+        held["payload"]["final"] = payload.get("final").cloned().unwrap_or(Value::Bool(false));
+        *pieces += 1;
+        if let Some(end) = self.message_end.get_mut(key) {
+            *end = sequence;
+        }
+        true
+    }
+
+    fn rejoin_fragments(&mut self, id: &str) {
+        let parts = &self.fragments[id];
+        self.message_tail.remove(id);
+        for at in self.message_at.remove(id).unwrap_or_default() {
+            self.events.remove(&at);
+            if let Some(owner) = self.message_owner.remove(&at) {
+                self.message_tail.remove(&owner);
+            }
+        }
+        let mut starts = Vec::new();
+        let mut collided = false;
+        for (n, message) in split_restated(parts).into_iter().enumerate() {
+            // The first keeps the id every other surface knows; one after a restatement is numbered.
+            let key = if n == 0 { id.to_owned() } else { format!("{id}#{}", n + 1) };
+            let first = &parts[&message.at];
+            let held = if n == 0 && message.pieces == 1 {
+                first.clone() // a reply that arrived whole is held as it came
+            } else {
+                let mut joined = first.clone();
+                joined["payload"]["itemId"] = Value::from(key.as_str());
+                joined["payload"]["operation"] = Value::from("replace");
+                joined["payload"]["text"] = Value::from(message.text);
+                joined["payload"]["final"] = message.r#final;
+                joined
+            };
+            self.events.insert(message.at, held);
+            if let Some(owner) = self.message_owner.insert(message.at, id.to_owned()) {
+                self.message_tail.remove(&owner);
+                collided = true;
+            }
+            self.message_end.insert(key.clone(), message.last);
+            if !message.closed && !collided {
+                self.message_tail.insert(id.to_owned(), (message.at, key, message.pieces));
+            }
+            starts.push(message.at);
+        }
+        self.message_at.insert(id.to_owned(), starts);
     }
 
     /// How many events the record holds, whatever the window draws (mission-history.ts `eventCount`).
