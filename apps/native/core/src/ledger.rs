@@ -2055,7 +2055,7 @@ impl Transcript {
         }
         self.recovery =
             crate::recovery::offer(phase, &self.checkpoints, usize::from(self.error.is_some()));
-        let event_vec: Vec<Value> = self.events.values().cloned().collect();
+        let event_vec: Vec<Value> = self.events.values().map(clone_projection_event).collect();
         self.signal_rail.take();
         self.cost = crate::relay::mission_cost_from_events(&event_vec);
         self.refresh_live(&event_vec);
@@ -4681,3 +4681,28 @@ mod restated_reply_tests;
 #[cfg(test)]
 #[path = "mission_view_row_projection_sweep_tests.rs"]
 mod mission_view_row_projection_sweep_tests;
+
+#[inline]
+fn clone_projection_event(event: &Value) -> Value {
+    #[cfg(test)]
+    PROJECTION_CLONES.set(PROJECTION_CLONES.get() + 1);
+    event.clone()
+}
+
+#[cfg(test)]
+thread_local! {
+    static PROJECTION_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// case: apps/desktop/src/renderer/src/missionView.ts:1827
+#[test]
+fn applying_a_streamed_tool_turn_borrows_projection_event_payloads() {
+    let mut transcript = Transcript::default();
+    PROJECTION_CLONES.set(0);
+    transcript.apply((1..=32).map(|n| serde_json::json!({"event": {
+        "sequence":n, "type":"tool.started", "occurredAt":"2026-08-31T16:00:00.000Z",
+        "payload":{"itemId":format!("tool-{n}"), "name":"shell", "command":"pwd"}
+    }})).collect());
+    assert!(transcript.items.iter().any(|item| matches!(item, Item::Trace(_))));
+    assert_eq!(PROJECTION_CLONES.get(), 0, "projection readers must borrow all 32 held payloads");
+}
