@@ -1125,10 +1125,21 @@ struct Message {
 /// other fragment, so the reply said itself twice and the next reply was welded onto its end. A fragment that restates
 /// exactly what its message has said so far (more than one character, over more than one piece: a long message can
 /// arrive as two identical halves) is that message ENDING, and what follows starts a new one.
+#[cfg(test)]
+thread_local! {
+    static FRAGMENT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[path = "ledger_fragment_work_tests.rs"]
+mod ledger_fragment_work_tests;
+
 fn split_restated(parts: &BTreeMap<u64, Value>) -> Vec<Message> {
     let mut out: Vec<Message> = Vec::new();
     let mut open = false;
     for (&sequence, event) in parts {
+        #[cfg(test)]
+        FRAGMENT_VISITS.with(|count| count.set(count.get() + 1));
         let payload = event.get("payload").unwrap_or(&Value::Null);
         let text = payload.get("text").and_then(Value::as_str).unwrap_or("");
         let r#final = payload.get("final").cloned().unwrap_or(Value::Bool(false));
