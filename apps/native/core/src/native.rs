@@ -4124,8 +4124,10 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             #[cfg(any(test, feature = "test-hooks"))]
             let _counted = counted;
             // The folder as it is before the run, read with git while the checkpoint below reads it, not after it
-            // (O240); both are done before the runtime starts.
-            let disk_before_reading = (check_mode.sandbox() != "read-only").then(|| {
+            // (O240); both are done before the runtime starts. Not for Cursor: its guard below writes the folder's
+            // .cursor/cli.json first, and the folder is read after that, as it always was.
+            let reads_disk_early = check_mode.sandbox() != "read-only" && runtime_owned != "cursor";
+            let disk_before_reading = reads_disk_early.then(|| {
                 let folder = memory_folder.clone();
                 std::thread::Builder::new().name("turn-start-snapshot".into()).spawn(move || {
                     crate::disk_observation::snapshot_workspace(&folder, &crate::disk_observation::DefaultDiskHost::new())
@@ -4154,10 +4156,10 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             }
             let cursor_guard = crate::cursor_config::CursorRunGuard::begin(memory_store.root(), &runtime_owned, &memory_folder, check_mode, check_model.as_deref());
             let disk_before = match disk_before_reading {
-                None => None,
+                None if check_mode.sandbox() == "read-only" => None,
                 Some(Ok(reading)) => reading.join().ok().flatten(),
-                // No thread to read it on: read it here, as before.
-                Some(Err(_)) => crate::disk_observation::snapshot_workspace(
+                // Cursor's, or no thread to read it on: read it here, as before.
+                None | Some(Err(_)) => crate::disk_observation::snapshot_workspace(
                     &memory_folder,
                     &crate::disk_observation::DefaultDiskHost::new(),
                 ),
