@@ -539,3 +539,15 @@ fn history_116_converts_a_ledger_failure_into_a_generic_response_without_leaking
     assert!(!words.contains("sk-test"));
     assert!(dir.is_dir(), "the other source stayed available");
 }
+
+// case: apps/desktop/src/renderer/src/components/Inspector.tsx:91
+#[test]
+fn the_inspector_report_draws_the_streamed_tool_rail() {
+    let mut tool = step(1);
+    tool["type"] = json!("tool.started");
+    tool["payload"] = json!({"name":"Read","itemId":"read","command":"src/lib.rs"});
+    let (input, report) = inspected(vec![tool]);
+    let eager = crate::signal_rail::build(&input.events, input.running);
+    assert!(eager.iter().any(|row| row.name == "Read lib.rs"));
+    assert_eq!(report.signal_rail, eager, "inspector reports carry the ordered rail");
+}
