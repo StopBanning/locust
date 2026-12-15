@@ -1041,6 +1041,11 @@ impl Tail {
 /// true only while the run waits on it. None when `text` is no such note; otherwise what the thread shows: the note
 /// while nothing has come after it, nothing once the model answered or the run ended, and on a failure the provider's
 /// words alone, unless the failure already quotes them.
+#[cfg(test)]
+thread_local! {
+    static REPLY_CLOSE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn retrying_note(events: &BTreeMap<u64, Value>, at: u64, code: &str, text: &str) -> Option<Option<String>> {
     let retrying = (code == "opencode.runtime_error" || code.ends_with(".provider_busy.runtime_error")) && text.contains("trying again on its own");
     if !retrying {
@@ -1456,6 +1461,8 @@ impl Transcript {
                     // A reply is held at its first piece; another one ended only if this one spoke after its last.
                     let this_last = last_piece(&id).max(*sequence);
                     for item in &mut items {
+                        #[cfg(test)]
+                        REPLY_CLOSE_VISITS.set(REPLY_CLOSE_VISITS.get() + 1);
                         if let Item::Assistant { item_id, r#final, .. } = item
                             && item_id != &id
                             && last_piece(item_id) < this_last
@@ -1541,6 +1548,8 @@ impl Transcript {
                 "tool.started" | "tool.completed" | "tool.failed" => {
                     if kind == "tool.started" {
                         for item in &mut items {
+                            #[cfg(test)]
+                            REPLY_CLOSE_VISITS.set(REPLY_CLOSE_VISITS.get() + 1);
                             // A reply whose own text resumed after this call is still typing.
                             if let Item::Assistant { item_id, r#final, .. } = item
                                 && last_piece(item_id) < *sequence
@@ -3299,6 +3308,45 @@ mod tests {
         let mut transcript = Transcript::default();
         transcript.apply(records);
         transcript
+    }
+
+    // Electron missionView.ts:3114–3145: replies keep their item identity and terminal flag.
+    #[test]
+    fn streaming_reply_closure_does_not_revisit_the_drawn_prefix() {
+        let tally = |past: usize| {
+            let temp = Temp::new();
+            let path = temp.path("stream");
+            let mut rows = vec![created("stream", "Synthetic prompt")];
+            for i in 1..=past {
+                rows.push(event(i as u64, "tool.completed", json!({"itemId":format!("old-{i}"), "name":"Read"})));
+            }
+            write(&path, &rows);
+            let mut session = Session::new(temp.0.clone(), "stream".into());
+            session.poll().unwrap();
+            let n = past as u64;
+            let mut next = OpenOptions::new().append(true).open(&path).unwrap();
+            for row in [
+                event(n + 1, "message.delta", json!({"itemId":"first","text":"first"})),
+                event(n + 2, "tool.started", json!({"itemId":"call","name":"Read"})),
+                event(n + 3, "message.delta", json!({"itemId":"resumes","text":"left"})),
+                event(n + 4, "message.delta", json!({"itemId":"other","text":"other"})),
+                event(n + 5, "message.delta", json!({"itemId":"resumes","text":" right"})),
+            ] {
+                writeln!(next, "{row}").unwrap();
+            }
+            REPLY_CLOSE_VISITS.set(0);
+            let snapshot = session.poll().unwrap();
+            let replies = snapshot.items.iter().filter_map(|item| match item {
+                Item::Assistant { text, r#final, .. } => Some((text.as_str(), *r#final)),
+                _ => None,
+            }).collect::<Vec<_>>();
+            assert_eq!(replies, [("first", true), ("left right", false), ("other", true)]);
+            REPLY_CLOSE_VISITS.get()
+        };
+        let small = tally(10);
+        let large = tally(300);
+        assert_eq!(small, large, "reply closure visits must not depend on previous items");
+        assert_eq!(large, 2, "only the two replies made final are visited");
     }
 
     #[test]
