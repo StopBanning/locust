@@ -224,8 +224,8 @@ fn the_ledger_caches_local_rail_clocks_before_the_window_draws() {
     e["sequence"] = json!(1);
     let mut transcript = crate::ledger::Transcript::default();
     transcript.apply(vec![json!({"event":e.clone()})]);
-    assert_eq!(transcript.signal_rail, build(&[e], true));
-    assert_eq!(transcript.signal_rail[0].meta, crate::time_marker::clock_of("2026-08-31T16:00:00.000Z"));
+    assert_eq!(transcript.signal_rail(), build(&[e], true));
+    assert_eq!(transcript.signal_rail()[0].meta, crate::time_marker::clock_of("2026-08-31T16:00:00.000Z"));
 }
 #[test]
 fn helper_calls_belong_to_their_activity_row_and_refused_commands_never_ran() {

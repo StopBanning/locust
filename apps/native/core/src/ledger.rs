@@ -1232,6 +1232,10 @@ fn parse_peer_link(record: &Value) -> Option<PeerLink> {
 }
 
 impl Transcript {
+    pub fn signal_rail(&self) -> &[crate::inspector::SignalRow] {
+        &self.signal_rail
+    }
+
     /// The live line, from the held events, the start's phase the host sent and whether the turn is in Plan mode.
     fn refresh_live(&mut self, events: &[Value]) {
         self.live = crate::thread_view::live_line_in(events, self.running,
