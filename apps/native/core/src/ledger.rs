@@ -3348,22 +3348,28 @@ mod tests {
                 event(n + 3, "message.delta", json!({"itemId":"resumes","text":"left"})),
                 event(n + 4, "message.delta", json!({"itemId":"other","text":"other"})),
                 event(n + 5, "message.delta", json!({"itemId":"resumes","text":" right"})),
+
             ] {
                 writeln!(next, "{row}").unwrap();
             }
+            let partial = session.poll().unwrap();
+            assert!(partial.items.iter().any(|item| matches!(item,
+                Item::Assistant { text, r#final: false, .. } if text == "left right")));
+            writeln!(next, "{}", event(n + 6, "message.delta",
+                json!({"itemId":"close","text":"last"}))).unwrap();
             REPLY_CLOSE_VISITS.set(0);
             let snapshot = session.poll().unwrap();
             let replies = snapshot.items.iter().filter_map(|item| match item {
                 Item::Assistant { text, r#final, .. } => Some((text.as_str(), *r#final)),
                 _ => None,
             }).collect::<Vec<_>>();
-            assert_eq!(replies, [("first", true), ("left right", false), ("other", false)]);
+            assert_eq!(replies, [("first", true), ("left right", true), ("other", true), ("last", false)]);
             REPLY_CLOSE_VISITS.get()
         };
         let small = tally(10);
         let large = tally(300);
         assert_eq!(small, large, "reply closure visits must not depend on previous items");
-        assert_eq!(large, 1, "only the one reply closed by the tool is visited");
+        assert_eq!(large, 3, "only the three replies made final are visited");
     }
 
     #[test]
