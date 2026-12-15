@@ -1209,7 +1209,7 @@ impl BotStage {
             inner.stepped_ms = now_ms;
         }
         let next_ms = (inner.stepped_ms + step_ms as f64 - now_ms).clamp(1.0, step_ms as f64);
-        tx.wake_after(Duration::from_secs_f64(next_ms / 1000.0));
+        tx.paint_after(Duration::from_secs_f64(next_ms / 1000.0));
         inner.wake_count += 1;
 
         if !step_due {

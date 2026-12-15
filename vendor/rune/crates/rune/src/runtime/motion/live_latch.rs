@@ -16,7 +16,10 @@ impl<S: 'static> Runtime<S> {
         self.live_wake.visible(visible);
         self.surface_visible = visible;
         self.sync_ambient_presence();
-        if !visible { self.loop_wake = None; }
+        if !visible {
+            self.loop_wake = None;
+            self.paint_deadlines.clear();
+        }
     }
     pub(crate) fn live_visible(&self) -> bool { self.surface_visible }
     pub fn live_pending(&self) -> bool {

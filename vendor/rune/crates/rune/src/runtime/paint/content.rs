@@ -13,6 +13,7 @@ pub(super) struct LeafBox {
     pub fade: [f32; 4],
     pub group: f32,
     pub loop_value: Option<f32>,
+    pub shape_clock: (f64, bool),
     pub cover: Option<(f32, [f32; 2])>,
     pub scale_motion: ScaleMotion,
     /// The scale of the nearest still ancestor, which moving text rasterizes at.
@@ -44,6 +45,7 @@ impl<S: 'static> Runtime<S> {
             fade,
             group,
             loop_value,
+            shape_clock,
             cover,
             scale_motion,
             rest,
@@ -74,11 +76,11 @@ impl<S: 'static> Runtime<S> {
             if let Some(t) = self.scene.get(node_id, P_TRIM) {
                 // A presence draw traces the trimmed span on from its start.
                 let end = t.x + (t.y - t.x) * draw;
-                push_shape(&mut self.instances, &shape.trimmed(t.x, end), origin, k, k_px, o, srgb, clip, fade);
+                push_shape(&mut self.instances, &shape.trimmed(t.x, end), origin, k, k_px, o, srgb, clip, fade, shape_clock);
             } else if draw < 1.0 {
-                push_shape(&mut self.instances, &shape.drawn(draw), origin, k, k_px, o, srgb, clip, fade);
+                push_shape(&mut self.instances, &shape.drawn(draw), origin, k, k_px, o, srgb, clip, fade, shape_clock);
             } else {
-                push_shape(&mut self.instances, shape, origin, k, k_px, o, srgb, clip, fade);
+                push_shape(&mut self.instances, shape, origin, k, k_px, o, srgb, clip, fade, shape_clock);
             }
         }
         if let Some(&tuning) = n.vis.liquid.as_deref() {

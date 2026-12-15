@@ -953,6 +953,10 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         }
     }
     s.recall_at = -1;
+    // Compare may refuse after the prepared message replaced the text box. Keep what the
+    // person typed separately, before trimming the prompt and appending its context.
+    let compare_draft = (s.compare.composer_mode != compare_view::CompareComposerMode::Direct)
+        .then(|| s.draft.text.clone());
     // The parts pointed at in the browser go with this message, after the person's words (PagePointChips).
     let typed = crate::page_points_ui::take_into(s, &typed);
     s.draft
@@ -966,7 +970,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     // before the person's own send (as it did before queue I/O was managed).
     if !s.queue_io.managed() { s.queue_in_flight = None; }
     s.queue_originals.clear();
-    send(s, tx);
+    crate::send_with_draft(s, tx, compare_draft);
 }
 
 pub(super) fn queue_phase(s: &State) -> &'static str {

@@ -6,16 +6,7 @@ use super::*;
 use crate::look::controls::{Look, SendState, send_circle};
 
 fn wedge_opacities(rt: &rune::Runtime<(Mode, bool)>) -> Vec<f32> {
-    let all = rt.elements();
-    (0..59)
-        .map(|k| {
-            let key = format!("stop-beam-wedge-{k}");
-            all.iter()
-                .find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
-                .unwrap_or_else(|| panic!("missing {key}"))
-                .opacity
-        })
-        .collect()
+    painted_wedge_opacities(rt)
 }
 
 fn peak_wedge(opacities: &[f32]) -> (usize, f32) {
@@ -165,7 +156,7 @@ fn wrapped_stop_button_steps_at_30_hz_holds_still_under_reduced_motion_and_sleep
     assert_eq!(still.wake_deadline(), None);
     let still_op = wedge_opacities(&still);
     assert_eq!(peak_wedge(&still_op).0, 41);
-    assert!(still.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("stop-beam-wedge-"))).all(|e| e.loop_phase.is_none()));
+    assert!(still.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k == "stop-beam-canvas")).all(|e| e.loop_phase.is_none()));
     assert!(!still.frame(0.2));
     assert_eq!(still.wake_deadline(), None);
     assert_eq!(wedge_opacities(&still), still_op);
@@ -177,4 +168,57 @@ fn wrapped_stop_button_steps_at_30_hz_holds_still_under_reduced_motion_and_sleep
     assert_eq!(off.wake_deadline(), None);
     assert!(!off.frame(0.2));
     assert_eq!(off.wake_deadline(), None);
+}
+
+// CSS .lc-stopbeam (c29efbfd1 shell.css:5426–5453), Composer.tsx:2379.
+// Lock the actual antialiased painter inputs, not reconstructed expected angles.
+#[test]
+fn batched_stop_canvas_preserves_the_legacy_paint_stream() {
+    fn legacy(button: El, mode: Mode, dark: bool) -> El {
+        let mut ring = col().absolute(-RIM, -RIM).size(RING_SIZE, RING_SIZE)
+            .radius(RING_SIZE / 2.0).key("stop-beam-light").a11y_hidden();
+        for k in 0..STEPS {
+            let wedge = rune::canvas(wedge_shape(CANVAS_SIZE, k, ink(dark)))
+                .size(CANVAS_SIZE, CANVAS_SIZE).absolute(-SLACK, -SLACK)
+                .key(format!("stop-beam-legacy-{k}")).a11y_hidden();
+            ring = ring.child(match mode {
+                Mode::Moving => wedge.cycle(wedge_cycle(k)),
+                Mode::Still => wedge.opacity(wedge_alpha(k, STILL_STEP)),
+                Mode::Off => unreachable!(),
+            });
+        }
+        col().w(SEND_SIZE).h(SEND_SIZE).key("stop-beam").child(ring).child(button)
+    }
+    type Probe = (Mode, bool, bool);
+    fn draw(&(mode, dark, reference): &Probe, _: &mut rune::Cx<Probe>) -> El {
+        let button = send_circle(&Look::new(dark), SendState::Stop, "Stop").key("send");
+        let beam = if reference { legacy(button, mode, dark) } else { wrap(button, mode, dark) };
+        rune::row().padding(16.5).child(beam)
+    }
+    let triangles = |rt: &rune::Runtime<Probe>| rt.instances.iter()
+        .filter(|i| i.params[1] == rune::render::KIND_TRIANGLE)
+        .map(|i| (i.rect, i.radii, i.fill, i.params, i.uv, i.clip, i.fade))
+        .collect::<Vec<_>>();
+    for dark in [true, false] {
+        for scale in [1.0, 2.0] {
+            for mode in [Mode::Moving, Mode::Still] {
+                let env = || rune::Env::new(dark, scale);
+                let mut before = rune::Runtime::new((mode, dark, true), draw, (120.0, 120.0), env());
+                let mut after = rune::Runtime::new((mode, dark, false), draw, (120.0, 120.0), env());
+                for dt in [0.0, 0.008, 0.008, 0.018, 0.2, 0.4, 1.326] {
+                    before.frame(dt);
+                    after.frame(dt);
+                    let expected = triangles(&before);
+                    assert!(!expected.is_empty());
+                    assert_eq!(triangles(&after), expected, "same painter stream at {dt}, scale {scale}, dark {dark}, {mode:?}");
+                    assert_eq!(after.wake_deadline(), before.wake_deadline(), "same presentation cadence");
+                }
+                before.reduced_motion = true;
+                after.reduced_motion = true;
+                before.frame(0.0);
+                after.frame(0.0);
+                assert_eq!(triangles(&after), triangles(&before), "reduced motion paints the exact old still pose");
+            }
+        }
+    }
 }

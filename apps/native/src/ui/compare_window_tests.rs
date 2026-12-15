@@ -1583,7 +1583,7 @@ fn the_window_refuses_two_identical_columns_and_stores_nothing() {
         s.compare.picks[1].model = s.compare.picks[0].model.clone();
         s.compare.picks[1].label = s.compare.picks[0].label.clone();
         s.draft.replace_text("Which is faster?");
-        crate::compare_view::start_comparison(s);
+        crate::compare_view::start_comparison(s, None);
     });
     assert_eq!(
         rt.state.compare.problem.as_deref(),
@@ -1610,7 +1610,7 @@ fn a_comparison_that_is_refused_keeps_the_words_in_the_box() {
         s.compare.composer_mode = crate::compare_view::CompareComposerMode::Compare;
         s.compare.picks = vec![same.clone(), same.clone()];
         s.draft.replace_text("A long ask written with care");
-        crate::compare_view::start_comparison(s);
+        crate::compare_view::start_comparison(s, None);
     });
     assert_eq!(
         rt.state.compare.problem.as_deref(),
@@ -1783,4 +1783,64 @@ fn compare_launch_lands_durably_without_stealing_the_new_page() {
     let saved = locust_core::compare::CompareStore::from_store(&store).unwrap().list().unwrap();
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].prompt, "The original comparison");
+}
+
+// Electron c29efbfd1 App.tsx:5181–5182 and Composer.tsx:1326–1337:
+// a late failed Compare request gives its words and the reason back to the composer.
+#[test]
+fn compare_background_refusal_puts_the_exact_draft_and_problem_back() {
+    let (_dirs, store, mut rt) = window();
+    let saved = store.root().join("compares.json");
+    click(&mut rt, "compare-mode-chip");
+    click(&mut rt, "compare-mode-compare");
+    let (entered, release) = hold_compare_io(&mut rt);
+    let words = "  First line\nSecond line.  ";
+    type_and_send(&mut rt, words);
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    std::fs::write(saved, "{bad JSON").unwrap();
+    release.send(()).unwrap();
+    pump(&mut rt, "the background Compare refusal", |s| !compare_view::file_work_busy(s));
+    assert_eq!(rt.state.draft.text, words, "a refused Compare must not lose the typed draft");
+    let why = locust_core::compare::UNREADABLE;
+    assert_eq!(rt.state.compare.problem.as_deref(), Some(why));
+    rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(why)), "the composer shows why the comparison did not start");
+}
+
+// Electron c29efbfd1 Composer.tsx:1332–1340: a newer thought is never overwritten,
+// and another conversation never receives the refused comparison's words.
+#[test]
+fn compare_background_refusal_preserves_newer_words_and_the_original_owner() {
+    for switched in [false, true] {
+        let (dirs, store, mut rt) = window();
+        let mut other = teammate(&dirs.0);
+        other.id = "tm_other".into();
+        rt.state.teammates.push(other);
+        click(&mut rt, "compare-mode-chip");
+        click(&mut rt, "compare-mode-compare");
+        let original = crate::composer_wiring::conversation_draft_key(&rt.state).unwrap();
+        let (entered, release) = hold_compare_io(&mut rt);
+        type_and_send(&mut rt, "Original Compare draft");
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        rt.update(move |s, _| {
+            if switched {
+                s.selected = s.teammates.iter().position(|tm| tm.id == "tm_other").unwrap();
+                crate::pages::show(s, crate::pages::Page::Team);
+            }
+            s.draft.replace_text("New thought");
+        });
+        let current = crate::composer_wiring::conversation_draft_key(&rt.state).unwrap();
+        assert_eq!(current != original, switched);
+        std::fs::write(store.root().join("compares.json"), "{bad JSON").unwrap();
+        release.send(()).unwrap();
+        pump(&mut rt, "the background Compare refusal", |s| !compare_view::file_work_busy(s));
+        if switched {
+            assert_eq!(rt.state.draft.text, "New thought", "do not replace a different composer");
+            assert_eq!(rt.state.drafts.get(&original), Some("Original Compare draft"));
+            assert!(!rt.state.send_refusals.contains_key(&current));
+        } else {
+            assert_eq!(rt.state.draft.text, "Original Compare draft\n\nNew thought", "restore without overwriting new words");
+        }
+        assert_eq!(rt.state.send_refusals.get(&original).map(String::as_str), Some(locust_core::compare::UNREADABLE));
+    }
 }

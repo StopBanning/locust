@@ -311,9 +311,10 @@ pub(super) fn svg(shape: &crate::Shape, size: (f32, f32)) -> String {
     };
     for op in &shape.ops {
         match op {
-            crate::shape::Op::Fill { points: pts, color: c } => {
-                if fill.as_ref().is_some_and(|(fc, _)| fc != c) { flush(&mut out, &mut fill); }
-                let d = &mut fill.get_or_insert_with(|| (*c, String::new())).1;
+            crate::shape::Op::Fill { points: pts, color: c, cycle } => {
+                let c = c.alpha(c.a * cycle.map_or(1.0, |c| c.still));
+                if fill.as_ref().is_some_and(|(fc, _)| *fc != c) { flush(&mut out, &mut fill); }
+                let d = &mut fill.get_or_insert_with(|| (c, String::new())).1;
                 let _ = write!(d, "M{}Z", points(pts).replace(' ', "L"));
             }
             crate::shape::Op::Stroke { points: pts, closed, width, cap, color: c } => {

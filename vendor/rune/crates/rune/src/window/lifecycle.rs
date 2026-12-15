@@ -102,7 +102,10 @@ impl<S: 'static> Host<S> {
             && !self.rt.patch_pending() && (stale_before || !self.rt.needs_commit()) && !composing(self.comp.as_deref());
         self.clipboard.flush(&mut self.rt);
         // The next frame polls for the wake.
-        if wake && !quiet { self.rt.cancel_timer_frame(); }
+        if wake && !quiet {
+            self.rt.cancel_timer_frame();
+            self.rt.data_poll_requested |= requests.woken;
+        }
         if requests.quit {
             // A tracking menu holds the event loop until it ends.
             self.popup.cancel(&mut self.rt);
