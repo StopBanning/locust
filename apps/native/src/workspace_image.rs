@@ -7,6 +7,26 @@ use std::path::{Path, PathBuf};
 
 use locust_core::image_files::{MAX_PREVIEW_BYTES, image_media_type};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct PictureStamp {
+    len: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+pub(super) fn picture_stamp(path: &Path) -> Option<PictureStamp> {
+    let m = std::fs::symlink_metadata(path).ok()?;
+    if !m.is_file() { return None; }
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Some(PictureStamp {
+        len: m.len(), modified: m.modified().ok()?,
+        #[cfg(unix)]
+        identity: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+    })
+}
+
 /// The file `requested` names, when the window may draw it for a conversation in `folder`; `roots` are the folders the
 /// app knows conversations work in, and `folder` must be one of them or inside one. Refusals in Electron's words.
 pub fn workspace_image(requested: &str, folder: &Path, roots: &[PathBuf]) -> Result<PathBuf, &'static str> {

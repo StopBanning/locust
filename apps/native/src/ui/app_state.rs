@@ -587,6 +587,7 @@ pub(super) struct State {
     /// the link's hover; None while a teammate's records are still being asked about one outside the folder, off the
     /// frame (`step_pictures::link_picture`, 1 Dec 2026).
     pub(super) link_pictures: LinkPictures,
+    pub(super) picture_checks: step_pictures::PictureChecks,
     /// The last answer to whether the idle teammate's folder holds nothing yet: the folder, when it was asked, and the
     /// answer (idle_teammate::folder_holds_nothing_yet).
     pub(super) folder_empty_seen: std::cell::RefCell<Option<(std::path::PathBuf, std::time::Instant, bool)>>,
@@ -943,6 +944,7 @@ impl Default for State {
             image_cache: None,
             thread_pictures: std::cell::RefCell::new(HashMap::new()),
             link_pictures: LinkPictures::default(),
+            picture_checks: step_pictures::PictureChecks::default(),
             folder_empty_seen: std::cell::RefCell::new(None),
             next_steps_gone: std::collections::HashSet::new(),
             handed_file_refusal: None,
