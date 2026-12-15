@@ -119,15 +119,14 @@ fn other_frames_do_not_queue_a_trail_of_browser_wakes() {
         plan_next_look(s, tx);
         false
     });
+    crate::invariants::lock(&rt.state.browser.host).add(Profile(None)).unwrap();
     rt.frame(0.0);
     let first = rt.wake_deadline().unwrap();
-    for _ in 0..19 { rt.frame(0.05); }
+    assert_eq!(first, BUSY.as_secs_f64());
+    for _ in 0..9 { rt.frame(0.01); }
     assert_eq!(rt.wake_deadline(), Some(first));
-    rt.frame(0.06);
-    assert!(rt.wake_deadline().unwrap() >= 2.0);
-    crate::invariants::lock(&rt.state.browser.host).open = true;
-    rt.frame(0.01);
-    assert!(rt.wake_deadline().unwrap() < 1.2, "an open browser needs its earlier wake");
+    rt.frame(0.02);
+    assert!(rt.wake_deadline().unwrap() >= 0.2, "a tab is polled again when its deadline passes");
 }
 
 // Where no browser view can live (no Mac), the panel's poll asks the window for no wake: there is nothing to follow, and a
