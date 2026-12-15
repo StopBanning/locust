@@ -1035,17 +1035,17 @@ impl Tail {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static REPLY_CLOSE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// missionView: the diagnostics that may interrupt a thread before any work: the run itself in trouble, a runtime's
 /// notification, a compaction.
 /// a-limit-note-leaves-when-it-stops-being-true: a provider note saying the runtime "is trying again on its own" is
 /// true only while the run waits on it. None when `text` is no such note; otherwise what the thread shows: the note
 /// while nothing has come after it, nothing once the model answered or the run ended, and on a failure the provider's
 /// words alone, unless the failure already quotes them.
-#[cfg(test)]
-thread_local! {
-    static REPLY_CLOSE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 fn retrying_note(ends: &[(u64, &Value)], last_reply_or_tool: Option<u64>, at: u64, code: &str, text: &str) -> Option<Option<String>> {
     let retrying = (code == "opencode.runtime_error" || code.ends_with(".provider_busy.runtime_error")) && text.contains("trying again on its own");
     if !retrying {
@@ -1126,11 +1126,6 @@ struct Message {
     closed: bool,
 }
 
-/// messageFragments.ts `joinMessageFragments`: a reply's fragments, in order, joined into its messages. THE REPAIR for
-/// records already on disk: an old Cursor appended its closing message, the one carrying the WHOLE text, like any
-/// other fragment, so the reply said itself twice and the next reply was welded onto its end. A fragment that restates
-/// exactly what its message has said so far (more than one character, over more than one piece: a long message can
-/// arrive as two identical halves) is that message ENDING, and what follows starts a new one.
 #[cfg(test)]
 thread_local! {
     static FRAGMENT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -1140,6 +1135,11 @@ thread_local! {
 #[path = "ledger_fragment_work_tests.rs"]
 mod ledger_fragment_work_tests;
 
+/// messageFragments.ts `joinMessageFragments`: a reply's fragments, in order, joined into its messages. THE REPAIR for
+/// records already on disk: an old Cursor appended its closing message, the one carrying the WHOLE text, like any
+/// other fragment, so the reply said itself twice and the next reply was welded onto its end. A fragment that restates
+/// exactly what its message has said so far (more than one character, over more than one piece: a long message can
+/// arrive as two identical halves) is that message ENDING, and what follows starts a new one.
 fn split_restated(parts: &BTreeMap<u64, Value>) -> Vec<Message> {
     let mut out: Vec<Message> = Vec::new();
     let mut open = false;
