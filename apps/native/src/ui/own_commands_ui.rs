@@ -66,9 +66,21 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         s.own_commands.listed = listed;
         changed = true;
     }
+    // The job reads only the profile and folders. Busy/face/model changes neither change its
+    // destination nor warrant a fresh snapshot of a whole teammate to compare on every poll.
+    let fallback;
+    let store = match s.data.as_ref() {
+        Some(store) => store,
+        None => {
+            fallback = native::store();
+            let Some(store) = fallback.as_ref() else { return changed };
+            store
+        }
+    };
+    let profile = store.electron();
     let teammate = selected_conversation(s).map(|(t, _)| t);
     let already_read = s.own_commands.read_for.as_ref().is_some_and(|last| {
-        s.data.as_ref().is_some_and(|store| store.electron() == last.profile)
+        profile == last.profile.as_path()
             && last.open == s.home.folder_path
             && match (last.teammate.as_ref(), teammate) {
                 (None, None) => true,
@@ -76,7 +88,8 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 _ => false,
             }
     });
-    if !already_read && let Some(wanted) = context(s) {
+    if !already_read {
+        let wanted = Context { profile: profile.to_path_buf(), teammate: teammate.cloned(), open: s.home.folder_path.clone() };
         s.own_commands.read_for = Some(wanted.clone());
         s.own_commands_job.request(wanted, |context| own_commands::commands_in(&context.profile, context.folder().as_deref()));
     }
