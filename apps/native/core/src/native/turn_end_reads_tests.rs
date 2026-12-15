@@ -61,3 +61,56 @@ fn an_own_branch_turns_receipt_reads_the_ledger_no_more() {
     let read = crate::ledger::read_ledger(&path).unwrap();
     assert!(read.issues.is_empty() && !read.unreadable);
 }
+
+/// O240: a turn's end runs no git while it holds its ledger's turn: what it changed is diffed before, so another
+/// writer of that ledger never waits behind git. The changed file still has its row and its patch.
+#[test]
+fn a_turns_end_runs_no_git_while_it_holds_its_ledgers_turn() {
+    let t = Temp::new();
+    let (store, git) = branch_project(&t, false);
+    fs::write(t.0.join("work/notes.txt"), "fine\n").unwrap();
+    git(&["add", "notes.txt"]);
+    git(&["commit", "-q", "-m", "notes"]);
+    let _hook = hooks::install(store.clone(), fake("cards-edit-check"));
+    let held = crate::disk_observation::git_counts::runs(&t.0.join("work"), "<in a ledger's turn>");
+    let mate = Teammate { runs_in: "accept-edits".into(), ..codex(&t) };
+    let started = send(Send { teammate: mate, conversation: None, prompt: "Fix it".into(), model: None, effort: None }).unwrap();
+    finished(&started.conversation_id);
+    let path = path_of(&t, &started.conversation_id);
+    let in_turn = crate::disk_observation::git_counts::runs(&t.0.join("work"), "<in a ledger's turn>") - held;
+    assert_eq!(in_turn, 0, "git ran {in_turn} times while the ledger's turn was held");
+    let row = records(&path)
+        .into_iter()
+        .find(|r| r["event"]["type"] == "tool.completed" && r["event"]["payload"]["toolKind"] == "observed_edit")
+        .expect("the changed file's row");
+    assert_eq!(row["event"]["payload"]["command"], "notes.txt");
+    assert!(row["event"]["payload"]["patch"].is_object(), "{row}");
+}
+
+/// O240: a turn's start reads the folder with git while the checkpoint reads it, not after: by the time the
+/// checkpoint starts, the start's `git status` has run. Both finish before the runtime starts.
+#[test]
+fn a_turns_start_reads_the_folder_while_the_checkpoint_does() {
+    let t = Temp::new();
+    let (store, _git) = branch_project(&t, false);
+    let _hook = hooks::install(store.clone(), fake("cards-edit-check"));
+    let work = t.0.join("work");
+    let before = crate::disk_observation::git_counts::runs(&work, "status");
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
+    let seen_in_hook = seen.clone();
+    let folder = work.clone();
+    *crate::invariants::lock(&hooks::ON_BEFORE_CHECKPOINT) = Some(Box::new(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let ran = || crate::disk_observation::git_counts::runs(&folder, "status") - before;
+        while ran() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        seen_in_hook.store(ran(), std::sync::atomic::Ordering::SeqCst);
+    }));
+    let mate = Teammate { runs_in: "accept-edits".into(), ..codex(&t) };
+    let started = send(Send { teammate: mate, conversation: None, prompt: "Fix it".into(), model: None, effort: None }).unwrap();
+    finished(&started.conversation_id);
+    assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1, "the start's git status had not run when the checkpoint began");
+    // The start's snapshot still saw the folder before the run: the run's edit is the one change recorded.
+    assert_eq!(observed_rows(&path_of(&t, &started.conversation_id)), vec!["notes.txt".to_owned()]);
+}

@@ -97,6 +97,7 @@ impl Default for DefaultDiskHost<'_> {
 
 impl DiskObservationHost for DefaultDiskHost<'_> {
     fn run_git(&self, args: &[&str], cwd: &Path) -> Result<String, GitOutputError> {
+        git_counts::note(cwd, args.first().copied().unwrap_or_default());
         let mut cmd = Command::new("git");
         cmd.args([
             "-c",
@@ -791,6 +792,45 @@ pub fn observed_edit_events(
     }
     events
 }
+
+/// What a test counts of the git a turn runs (the 13 Dec sweep's O240): processes by folder and subcommand, and those
+/// run while a ledger's turn was held. Counting only.
+pub mod git_counts {
+    #[inline]
+    pub fn note(_folder: &std::path::Path, _command: &str) {
+        #[cfg(any(test, feature = "test-hooks"))]
+        counted::note(_folder, _command);
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub use counted::runs;
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    mod counted {
+        use std::collections::HashMap;
+        use std::path::{Path, PathBuf};
+        static RUNS: std::sync::Mutex<Option<HashMap<(PathBuf, String), u64>>> = std::sync::Mutex::new(None);
+
+        fn key(folder: &Path) -> PathBuf {
+            std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf())
+        }
+        pub(super) fn note(folder: &Path, command: &str) {
+            let mut runs = crate::invariants::lock(&RUNS);
+            let runs = runs.get_or_insert_with(HashMap::new);
+            *runs.entry((key(folder), command.to_owned())).or_default() += 1;
+            if crate::ledger_write::counts::in_ledger_turn() {
+                *runs.entry((key(folder), "<in a ledger's turn>".to_owned())).or_default() += 1;
+            }
+        }
+        /// `git <command>` processes run in this folder; `"<in a ledger's turn>"` counts any run while one was held.
+        pub fn runs(folder: &Path, command: &str) -> u64 {
+            crate::invariants::lock(&RUNS).as_ref().and_then(|r| r.get(&(key(folder), command.to_owned())).copied()).unwrap_or(0)
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "observed_patches_tests.rs"]
+mod observed_patches_tests;
 
 #[cfg(test)]
 #[path = "credential_file_tests.rs"]

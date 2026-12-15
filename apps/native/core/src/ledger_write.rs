@@ -105,7 +105,10 @@ pub(crate) fn ledger_turn<T>(path: &std::path::Path, work: impl FnOnce() -> T) -
         }
     }
     let _leave = Leave(key);
-    gate.run(work)
+    gate.run(|| {
+        let _holding = counts::Holding::begin();
+        work()
+    })
 }
 
 /// The turn of a writer outside this file that reads a ledger's tail and appends after it without naming the ledger
@@ -113,6 +116,7 @@ pub(crate) fn ledger_turn<T>(path: &std::path::Path, work: impl FnOnce() -> T) -
 /// waits for every ledger's writers and they wait for it, so it is one at a time with whichever file it writes.
 pub(crate) fn tail_writer_turn<T>(work: impl FnOnce() -> T) -> T {
     let _all = GATES.all.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _holding = counts::Holding::begin();
     work()
 }
 
@@ -488,6 +492,35 @@ pub mod counts {
     #[cfg(any(test, feature = "test-hooks"))]
     fn read(map: &Mutex<Option<HashMap<PathBuf, u64>>>, path: &Path) -> u64 {
         crate::invariants::lock(map).as_ref().and_then(|m| m.get(path).copied()).unwrap_or(0)
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    thread_local! {
+        static IN_TURN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    /// While this thread holds a ledger's turn (O240 counts the git run inside one).
+    pub(crate) struct Holding(());
+    impl Holding {
+        #[inline]
+        pub(crate) fn begin() -> Self {
+            #[cfg(any(test, feature = "test-hooks"))]
+            IN_TURN.with(|n| n.set(n.get() + 1));
+            Holding(())
+        }
+    }
+    impl Drop for Holding {
+        #[inline]
+        fn drop(&mut self) {
+            #[cfg(any(test, feature = "test-hooks"))]
+            IN_TURN.with(|n| n.set(n.get() - 1));
+        }
+    }
+    /// Whether this thread holds a ledger's turn now.
+    pub fn in_ledger_turn() -> bool {
+        #[cfg(any(test, feature = "test-hooks"))]
+        return IN_TURN.with(|n| n.get() > 0);
+        #[cfg(not(any(test, feature = "test-hooks")))]
+        false
     }
 
     /// One pass over this whole ledger.
