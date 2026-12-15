@@ -254,3 +254,25 @@ fn streaming_a_closed_inspector_formats_no_signal_rail_clocks() {
     }
     assert_eq!(CLOCK_READS.get(), 0, "closed inspector must not format rail clocks");
 }
+
+
+// case: apps/desktop/src/renderer/src/missionView.test.ts:1020-1026
+#[test]
+fn opening_the_inspector_reads_the_same_rail_and_tracks_streaming_changes() {
+    use super::CLOCK_READS;
+    let mut transcript = crate::ledger::Transcript::default();
+    let mut start = event("tool.started", json!({"itemId":"tool","name":"shell","command":"pnpm test"}));
+    start["sequence"] = json!(1);
+    transcript.apply(vec![json!({"event": start.clone()})]);
+    let rows = build(&[start.clone()], transcript.running);
+    CLOCK_READS.set(0);
+    assert_eq!(transcript.signal_rail(), rows, "inspector rows match eager projection");
+    assert_eq!(CLOCK_READS.get(), 1, "opening builds the rail once");
+    assert_eq!(transcript.signal_rail(), rows);
+    assert_eq!(CLOCK_READS.get(), 1, "redrawing reuses the same rail");
+    let mut end = event("tool.completed", json!({"itemId":"tool","name":"shell","command":"pnpm test"}));
+    end["sequence"] = json!(2);
+    transcript.apply(vec![json!({"event": end.clone()})]);
+    let rows = build(&[start, end], transcript.running);
+    assert_eq!(transcript.signal_rail(), rows, "inspector tracks newly closed tools");
+}

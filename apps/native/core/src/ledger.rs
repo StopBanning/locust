@@ -1174,7 +1174,7 @@ fn split_restated(parts: &BTreeMap<u64, Value>) -> Vec<Message> {
 
 #[derive(Clone, Debug, Default)]
 pub struct Transcript {
-    pub signal_rail: Vec<crate::inspector::SignalRow>,
+    signal_rail: std::sync::OnceLock<Vec<crate::inspector::SignalRow>>,
     pub live: Option<crate::thread_view::LiveLine>,
     pub metadata: Option<Metadata>,
     pub items: Vec<Item>,
@@ -1233,7 +1233,7 @@ fn parse_peer_link(record: &Value) -> Option<PeerLink> {
 
 impl Transcript {
     pub fn signal_rail(&self) -> &[crate::inspector::SignalRow] {
-        &self.signal_rail
+        self.signal_rail.get_or_init(|| crate::signal_rail::build_from(self.events.values(), self.running))
     }
 
     /// The live line, from the held events, the start's phase the host sent and whether the turn is in Plan mode.
@@ -2056,7 +2056,7 @@ impl Transcript {
         self.recovery =
             crate::recovery::offer(phase, &self.checkpoints, usize::from(self.error.is_some()));
         let event_vec: Vec<Value> = self.events.values().cloned().collect();
-        self.signal_rail = crate::signal_rail::build(&event_vec, self.running);
+        self.signal_rail.take();
         self.cost = crate::relay::mission_cost_from_events(&event_vec);
         self.refresh_live(&event_vec);
         if self.trimmed {
@@ -2760,6 +2760,12 @@ impl Session {
         &self.anchor
     }
 
+    /// The decision card needs event provenance, not the inspector's derived rows.
+    pub fn last_inspectable_events(&self) -> impl Iterator<Item = &Value> {
+        self.readers.iter().rev().find(|reader| reader.transcript.metadata.is_some())
+            .into_iter().flat_map(|reader| reader.transcript.events.values())
+    }
+
     pub fn inspector_inputs(&self) -> Vec<crate::inspector::TurnInput> {
         self.readers
             .iter()
@@ -2800,7 +2806,7 @@ impl Session {
                     events: t.events.values().cloned().collect(),
                     event_count: t.event_count(),
                     events_truncated: t.trimmed,
-                    signal_rail: t.signal_rail.clone(),
+                    signal_rail: t.signal_rail().to_vec(),
                     checkpoints_count: t.checkpoints.len(),
                     last_checkpoint_epoch,
                     integrity_issue_count: usize::from(t.error.is_some())

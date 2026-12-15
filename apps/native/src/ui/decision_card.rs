@@ -90,8 +90,7 @@ pub(super) fn decision_standing(s: &State) -> &'static str {
         return locust_core::decision_standing::decision_standing(None, &[]);
     };
     let sandbox = pane.snapshot.turn_metas.last().map(|m| m.sandbox.as_str());
-    let inputs = pane.worker.as_ref().map(|w| w.inspector_inputs()).unwrap_or_default();
-    let events = inputs.last().map(|input| input.events.as_slice()).unwrap_or(&[]);
+    let events = pane.worker.iter().flat_map(|worker| worker.last_inspectable_events());
     locust_core::decision_standing::decision_standing(sandbox, events)
 }
 
