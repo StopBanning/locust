@@ -4377,6 +4377,9 @@ mod quit_checkpoint;
 #[path = "qa_0365_concurrency_tests.rs"]
 mod qa_0365_concurrency;
 
+#[path = "turn_end_reads_tests.rs"]
+mod turn_end_reads;
+
 #[cfg(test)]
 #[path = "a_streamed_batch_is_written_tests.rs"]
 mod a_streamed_batch_is_written_tests;

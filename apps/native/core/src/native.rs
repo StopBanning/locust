@@ -772,6 +772,9 @@ fn record_disk_observation(
     let Ok(path) = store.write_path(mission_id) else {
         return Vec::new();
     };
+    // Two passes over the whole ledger: its text, then its records (counted for the 13 Dec sweep's O74).
+    crate::ledger_write::counts::note_whole_read(&path);
+    crate::ledger_write::counts::note_whole_read(&path);
     let existing_events: Vec<Value> = turn_records(mission_id).map(|t| t.events).unwrap_or_default();
     let shared = checkpoint.is_some_and(crate::checkpoints::Turn::is_shared);
     let _ = crate::ledger_write::append_events(&path, |run, mission, adapter, next_seq, at| {
@@ -809,6 +812,10 @@ fn record_disk_observation(
 fn checkpoint_turn(store: &Store, mission: &str, root: &Path, teammate: &Teammate, prompt: &str, runtime: &str, model: Option<&str>) {
     use crate::worktrees::{CHECKPOINT_CODE, Manager, checkpoint_message, checkpoint_sentence, turn_outcome_of};
     let Ok(path) = store.write_path(mission) else { return };
+    // Three passes over the whole ledger: the transcript, its text, its records parsed again (O74).
+    for _ in 0..3 {
+        crate::ledger_write::counts::note_whole_read(&path);
+    }
     let transcript = ledger::read_transcript(path.clone());
     let event_types: Vec<String> = std::fs::read_to_string(&path)
         .ok()
@@ -4186,6 +4193,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             // The run's end in order, each step on its own (run-end.ts): memory first and once, then the relay.
             let mut run_end = crate::run_end::RunEnd::new(memory_id.clone(), |line| eprintln!("{line}"));
             if let Ok(path) = memory_store.write_path(&memory_id) {
+                crate::ledger_write::counts::note_whole_read(&path);
                 let transcript = ledger::read_transcript(&path);
                 completed = !transcript.failed
                     && !transcript.running
