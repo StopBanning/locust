@@ -347,10 +347,10 @@ pub(super) fn poll(s: &mut State) -> bool {
     changed
 }
 
-/// Best OpenCode free model available in `s.models` (`connectors_off::free_models_best_first`).
 #[cfg(test)]
 thread_local! { static SCOUT_CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
+/// Best OpenCode free model available in `s.models` (`connectors_off::free_models_best_first`).
 pub(super) fn default_scout_route(s: &State) -> Option<(ScoutRoute, String)> {
     s.models.scout_route()
 }
