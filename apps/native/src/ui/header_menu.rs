@@ -57,6 +57,11 @@ fn phase_of(s: &State, mission_id: &str) -> Option<&'static str> {
     sum.map(|sum| if sum.running { "running" } else if sum.failed { "failed" } else if sum.cancelled { "cancelled" } else { "completed" })
 }
 
+#[cfg(test)]
+thread_local! {
+    static ROUTINE_METADATA_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The conversation on screen, when it can be saved as a routine right now (App.tsx `saveAsRoutineId`): its latest
 /// turn finished, nothing runs, and the person typed something in it. The draft is read from the turns the window
 /// already holds, the same check the shelf's Save makes, so the two entrances cannot disagree.
@@ -64,7 +69,11 @@ pub(super) fn save_as_routine_id(s: &State) -> Option<String> {
     let pane = s.ledger.as_ref()?;
     let latest = pane.snapshot.turn_metas.last()?;
     let by_id: std::collections::HashMap<String, ledger::Metadata> =
-        pane.snapshot.turn_metas.iter().map(|m| (m.mission_id.clone(), m.clone())).collect();
+        pane.snapshot.turn_metas.iter().map(|m| {
+            #[cfg(test)]
+            ROUTINE_METADATA_CLONES.with(|n| n.set(n.get() + 1));
+            (m.mission_id.clone(), m.clone())
+        }).collect();
     let has_draft = locust_core::routine_draft::routine_draft(latest, &by_id, |id| phase_of(s, id).map(str::to_owned)).is_some();
     locust_core::routine_draft::savable_mission_id(Some(&latest.mission_id), phase_of(s, &latest.mission_id), turn_running(s), has_draft)
         .map(str::to_owned)
