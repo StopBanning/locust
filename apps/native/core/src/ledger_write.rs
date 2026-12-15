@@ -78,7 +78,61 @@ thread_local! {
 
 pub(crate) fn after_tail() {
     #[cfg(test)]
-    std::thread::sleep(std::time::Duration::from_millis(PAUSE_AFTER_TAIL.with(std::cell::Cell::get)));
+    {
+        let pause = PAUSE_AFTER_TAIL.with(std::cell::Cell::get);
+        if pause > 0 {
+            counts::TAIL_PAUSES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(pause));
+    }
+}
+
+/// What a test counts of the disk work a ledger costs (the 13 Dec sweep's O88, O72, O74): each pass over a whole
+/// ledger (a read of every byte, or a parse of every line) and each sync, by the ledger's path. Counting only: what a
+/// writer does is the same with it or without it.
+pub mod counts {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    #[cfg(any(test, feature = "test-hooks"))]
+    use std::sync::Mutex;
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    static WHOLE: Mutex<Option<HashMap<PathBuf, u64>>> = Mutex::new(None);
+    #[cfg(any(test, feature = "test-hooks"))]
+    static SYNCS: Mutex<Option<HashMap<PathBuf, u64>>> = Mutex::new(None);
+    /// Writers that have paused between reading a tail and appending (a test's `PAUSE_AFTER_TAIL`).
+    #[cfg(test)]
+    pub(crate) static TAIL_PAUSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    fn bump(map: &Mutex<Option<HashMap<PathBuf, u64>>>, path: &Path) {
+        *crate::invariants::lock(map).get_or_insert_with(HashMap::new).entry(path.to_path_buf()).or_default() += 1;
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
+    fn read(map: &Mutex<Option<HashMap<PathBuf, u64>>>, path: &Path) -> u64 {
+        crate::invariants::lock(map).as_ref().and_then(|m| m.get(path).copied()).unwrap_or(0)
+    }
+
+    /// One pass over this whole ledger.
+    #[inline]
+    pub fn note_whole_read(_path: &Path) {
+        #[cfg(any(test, feature = "test-hooks"))]
+        bump(&WHOLE, _path);
+    }
+    /// One sync of this ledger to the drive.
+    #[inline]
+    pub fn note_sync(_path: &Path) {
+        #[cfg(any(test, feature = "test-hooks"))]
+        bump(&SYNCS, _path);
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn whole_reads(path: &Path) -> u64 {
+        read(&WHOLE, path)
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn syncs(path: &Path) -> u64 {
+        read(&SYNCS, path)
+    }
 }
 /// `continuesFrom` of a follow-up turn, as `codex-mission.ts` writes it: checkpointEpoch 1 (a follow-up reconciles
 /// nothing, so epoch 1 is the only one a reader could mean), reason `follow-up`, the resumed thread when there is one.
@@ -90,15 +144,18 @@ pub fn append_checkpoint(path: &std::path::Path, checkpoint: &Value) -> io::Resu
 
 fn append_checkpoint_after_tail(path: &std::path::Path, checkpoint: &Value) -> io::Result<()> {
     use std::io::Write;
+    counts::note_whole_read(path);
     let text = std::fs::read_to_string(path)?;
     // mission-store's createCheckpoint: an already-broken ledger cannot be checkpointed durably. Recovery stops at the
     // first record it cannot read, so anything appended past that break would be written, fsynced and unreachable.
     // An `unsafe` verdict (the history read short of its end) is the caller's answer, and it is not written either.
+    counts::note_whole_read(path);
     let read = crate::ledger::read_ledger(path)?;
     let broken = checkpoint["resumeSafety"] == "unsafe" || read.unreadable || !read.issues.is_empty();
     if broken {
         return Err(io::Error::other("The ledger has a record its reader stops at, so nothing is written past it"));
     }
+    counts::note_whole_read(path);
     let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let schema = records.first().and_then(|r| r["schemaVersion"].as_u64()).ok_or_else(|| io::Error::other("Ledger has no first record"))?;
     let next = records.iter().filter_map(|r| r["ledgerSequence"].as_u64()).max().unwrap_or(0) + 1;
@@ -128,14 +185,17 @@ where
     F: FnOnce(&str, &str, &str, u64, &str) -> Vec<Value>,
 {
     use std::io::Write;
+    counts::note_whole_read(path);
     let text = std::fs::read_to_string(path)?;
     if !text.is_empty() && !text.ends_with('\n') {
         return Err(io::Error::other("Mission ledger is unavailable"));
     }
+    counts::note_whole_read(path);
     let read = crate::ledger::read_ledger(path)?;
     if read.unreadable || !read.issues.is_empty() {
         return Err(io::Error::other("Mission ledger is unavailable"));
     }
+    counts::note_whole_read(path);
     let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let first = records.first().ok_or_else(|| io::Error::other("Ledger has no first record"))?;
     let meta = &first["metadata"];
@@ -207,10 +267,12 @@ pub fn append_note_with_level(path: &std::path::Path, level: &str, code: &str, m
 
 fn append_note_with_level_after_tail(path: &std::path::Path, level: &str, code: &str, message: &str) -> io::Result<()> {
     use std::io::Write;
+    counts::note_whole_read(path);
     let text = std::fs::read_to_string(path)?;
     if !text.is_empty() && !text.ends_with('\n') {
         return Err(io::Error::other("Ledger does not end on a whole record"));
     }
+    counts::note_whole_read(path);
     let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let first = records.first().ok_or_else(|| io::Error::other("Ledger has no first record"))?;
     let meta = &first["metadata"];
@@ -327,10 +389,12 @@ pub fn append_edit_check(path: &std::path::Path, check: &Value) -> io::Result<()
 fn append_edit_check_after_tail(path: &std::path::Path, check: &Value) -> io::Result<()> {
     use std::io::Write;
     validate_edit_check(check)?;
+    counts::note_whole_read(path);
     let text = std::fs::read_to_string(path)?;
     if !text.is_empty() && !text.ends_with('\n') {
         return Err(io::Error::other("Ledger does not end on a whole record"));
     }
+    counts::note_whole_read(path);
     let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let first = records.first().ok_or_else(|| io::Error::other("Ledger has no first record"))?;
     let schema = first["schemaVersion"].as_u64().ok_or_else(|| io::Error::other("Ledger has no schemaVersion"))?;
@@ -448,14 +512,17 @@ pub fn append_host_failure(path: &std::path::Path, code: &str, message: &str, oc
 
 fn append_host_failure_after_tail(path: &std::path::Path, code: &str, message: &str, occurred_at: &str) -> io::Result<()> {
     use std::io::Write;
+    counts::note_whole_read(path);
     let text = std::fs::read_to_string(path)?;
     if !text.is_empty() && !text.ends_with('\n') {
         return Err(io::Error::other("Mission ledger is unavailable"));
     }
+    counts::note_whole_read(path);
     let read = crate::ledger::read_ledger(path)?;
     if read.unreadable || !read.issues.is_empty() {
         return Err(io::Error::other("Mission ledger is unavailable"));
     }
+    counts::note_whole_read(path);
     let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let first = records.first().ok_or_else(|| io::Error::other("Ledger has no first record"))?;
     let schema = first["schemaVersion"].as_u64().ok_or_else(|| io::Error::other("Ledger has no schemaVersion"))?;
@@ -853,10 +920,12 @@ fn append_peer_links_after_tail(path: &std::path::Path, links: &[(&str, &str, &s
         require_timestamp(&json!(occurred_at), "Peer link timestamp")?;
     }
     use std::io::Write;
+    counts::note_whole_read(path);
     let text = std::fs::read_to_string(path)?;
     if !text.is_empty() && !text.ends_with('\n') {
         return Err(io::Error::other("Ledger does not end on a whole record"));
     }
+    counts::note_whole_read(path);
     let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let first = records.first().ok_or_else(|| io::Error::other("Ledger has no first record"))?;
     let schema = first["schemaVersion"].as_u64().unwrap_or(27);
@@ -1059,6 +1128,10 @@ mod long_answer_tests;
 #[cfg(test)]
 #[path = "command_record_tests.rs"]
 mod command_record_tests;
+
+#[cfg(test)]
+#[path = "ledger_tail_tests.rs"]
+mod ledger_tail_tests;
 
 #[cfg(test)]
 #[path = "one_at_a_time_tests.rs"]

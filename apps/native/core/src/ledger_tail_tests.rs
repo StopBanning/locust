@@ -1,0 +1,253 @@
+//! The 13 Dec sweep's O88: a writer that appends after a ledger's last record read the whole ledger three times to do
+//! it (every byte, the reader's whole check, then every line parsed again), all inside ONE gate for every ledger the
+//! app has. So a note on one conversation waited for another conversation's end-of-turn housekeeping on a 4 MB file.
+//! Each ledger now has its own queue, and its tail is known from the last time it was read, checked only past there.
+//! These count the work; they never time it.
+use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+struct Temp(PathBuf);
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A finished turn's ledger with `events` of the run's own records in it.
+fn ledger(tag: &str, events: usize) -> (Temp, PathBuf) {
+    let root = std::env::temp_dir().join(format!("locust-ledger-tail-{tag}-{}", crate::invariants::unique_nanos()));
+    std::fs::create_dir_all(root.join("native")).unwrap();
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+    let mut w = LedgerWriter::create_runtime(&store, &format!("mission_{tag}"), "Do the work.", "gpt-5.5", "codex", "codex", &[], None).unwrap();
+    let mut batch = vec![crate::runtime::Event { kind: "run.started".into(), payload: json!({}), thread: None }];
+    for i in 0..events {
+        batch.push(crate::runtime::Event {
+            kind: "message.delta".into(),
+            payload: json!({"itemId": "answer", "operation": "append", "delta": format!("word {i} of a long answer ")}),
+            thread: None,
+        });
+    }
+    batch.push(crate::runtime::Event { kind: "run.completed".into(), payload: json!({}), thread: None });
+    w.append_all(&batch).unwrap();
+    let path = w.path.clone();
+    drop(w);
+    (Temp(root), path)
+}
+
+fn records(path: &std::path::Path) -> Vec<Value> {
+    std::fs::read_to_string(path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+fn observed(p: &std::path::Path, code: &str) -> io::Result<()> {
+    let code = code.to_owned();
+    append_events(p, move |run, mission, adapter, next, at| {
+        vec![json!({"id": format!("{run}:observed:{next}"), "runId": run, "missionId": mission, "sequence": next,
+            "occurredAt": at, "sourceAdapter": adapter, "type": "adapter.diagnostic",
+            "payload": {"level": "info", "code": code, "message": "Seen.", "terminal": false, "evidence": {"redacted": true}}})]
+    })
+}
+
+/// Every kind of out-of-band append a turn's end makes, once each, as O74 counts them (8 to 10 a turn).
+fn housekeeping(path: &std::path::Path) {
+    observed(path, "host.observed").unwrap();
+    observed(path, "host.start-timing").unwrap();
+    append_peer_links(path, &[("posted", "message_1", "teammate_1", &now())]).unwrap();
+    append_edit_check(path, &json!({"outcome": "passed", "command": "npm test", "newLines": [], "unchanged": false, "first": true, "occurredAt": now()})).unwrap();
+    append_note(path, crate::worktrees::CHECKPOINT_CODE, "Saved on the branch.").unwrap();
+    append_note_with_level(path, "info", "host.carry_on", "Carried on.").unwrap();
+    append_host_failure(path, "runtime-transport-failed", "The connection dropped.", &now()).unwrap();
+    append_note(path, "host.relay_ended", "The relay ended.").unwrap();
+}
+
+/// The record is whole after them: one ledgerSequence each, in order, and every event its own sequence.
+fn assert_whole(path: &std::path::Path) {
+    let all = records(path);
+    let ledger: Vec<u64> = all.iter().map(|r| r["ledgerSequence"].as_u64().unwrap()).collect();
+    assert_eq!(ledger, (1..=all.len() as u64).collect::<Vec<_>>());
+    let events: Vec<u64> = all.iter().filter_map(|r| r.get("event")).map(|e| e["sequence"].as_u64().unwrap()).collect();
+    assert_eq!(events, (1..=events.len() as u64).collect::<Vec<_>>());
+    let read = crate::ledger::read_ledger(path).unwrap();
+    assert!(!read.unreadable && read.issues.is_empty(), "{:?}", read.issues);
+}
+
+/// O88: eight appends at a turn's end on a ledger of 2,000 records read it whole at most once between them (the
+/// first, when nothing is known of its tail yet), not two or three times each.
+#[test]
+fn a_turns_end_reads_its_ledger_whole_at_most_once_however_many_records_it_appends() {
+    let (_t, path) = ledger("once", 2_000);
+    let before = counts::whole_reads(&path);
+    housekeeping(&path);
+    let passes = counts::whole_reads(&path) - before;
+    assert!(passes <= 1, "eight appends made {passes} passes over the whole ledger");
+    assert_whole(&path);
+    // A second round knows the tail already: no pass at all.
+    let before = counts::whole_reads(&path);
+    housekeeping(&path);
+    assert_eq!(counts::whole_reads(&path) - before, 0);
+    assert_whole(&path);
+}
+
+/// O88: one conversation's append never waits for another conversation's. An append held between reading its tail
+/// and writing (as a 4 MB ledger's three passes held it) lets an append on another ledger finish meanwhile.
+#[test]
+fn an_append_on_one_ledger_does_not_wait_for_an_append_on_another() {
+    let (_a, first) = ledger("held", 10);
+    let (_b, second) = ledger("other", 10);
+    let held_done = Arc::new(AtomicBool::new(false));
+    let paused = counts::TAIL_PAUSES.load(Ordering::SeqCst);
+    let held = {
+        let (first, held_done) = (first.clone(), held_done.clone());
+        std::thread::spawn(move || {
+            PAUSE_AFTER_TAIL.with(|pause| pause.set(3_000));
+            append_note(&first, "host.relay_ended", "Held.").unwrap();
+            held_done.store(true, Ordering::SeqCst);
+        })
+    };
+    // The held append is inside its turn, between its tail and its write.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while counts::TAIL_PAUSES.load(Ordering::SeqCst) == paused {
+        assert!(Instant::now() < deadline, "the held append never reached its tail");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    append_note(&second, "host.relay_ended", "Not held.").unwrap();
+    let finished_while_held = !held_done.load(Ordering::SeqCst);
+    held.join().unwrap();
+    assert!(finished_while_held, "the other ledger's append waited for the held one");
+    assert_whole(&first);
+    assert_whole(&second);
+}
+
+/// Two writers on the SAME ledger still go one at a time: with every one pausing between its tail and its write,
+/// none takes another's ledgerSequence (the gate's reason, B4), whichever ledger path spelling they were given.
+#[test]
+fn writers_on_one_ledger_still_go_one_at_a_time_however_its_path_is_spelt() {
+    let (_t, path) = ledger("same", 10);
+    let dotted = path.parent().unwrap().join(".").join(path.file_name().unwrap());
+    let threads: Vec<_> = (0..6)
+        .map(|i| {
+            let p = if i % 2 == 0 { path.clone() } else { dotted.clone() };
+            std::thread::spawn(move || {
+                PAUSE_AFTER_TAIL.with(|pause| pause.set(20));
+                append_note(&p, "host.relay_ended", &format!("Note {i}.")).unwrap();
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    assert_whole(&path);
+    assert_eq!(records(&path).len(), 12 + 1 + 6);
+}
+
+fn raw_append(path: &std::path::Path, bytes: &[u8]) {
+    std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(bytes).unwrap();
+}
+
+fn line(value: Value) -> Vec<u8> {
+    let mut bytes = serde_json::to_vec(&value).unwrap();
+    bytes.push(b'\n');
+    bytes
+}
+
+/// What another writer may leave past the tail a writer already knows: each written as the next record, by hand,
+/// after the tail is known. Good ones are read and appended after; any the reader stops at is refused exactly as the
+/// reader refuses it, never written past.
+fn written_by_another(path: &std::path::Path, next: u64, case: &str) -> Vec<u8> {
+    let header = &records(path)[0];
+    let schema = header["schemaVersion"].clone();
+    let meta = &header["metadata"];
+    let last_event = records(path).iter().rev().find_map(|r| r["event"]["sequence"].as_u64()).unwrap_or(0);
+    let event = json!({"id": format!("{}:x:{}", meta["runId"].as_str().unwrap(), last_event + 1), "runId": meta["runId"],
+        "missionId": meta["missionId"], "sequence": last_event + 1, "occurredAt": now(), "sourceAdapter": "codex",
+        "type": "adapter.diagnostic", "payload": {"level": "info", "code": "host.other", "message": "Other.", "terminal": false, "evidence": {"redacted": true}}});
+    let peer = |direction: &str| json!({"schemaVersion": schema, "recordType": "mission.peer", "ledgerSequence": next, "occurredAt": now(),
+        "link": {"direction": direction, "messageId": "message_9", "peerTeammateId": "teammate_9", "occurredAt": now()}});
+    let at = now();
+    match case {
+        "event" => line(json!({"schemaVersion": schema, "recordType": "mission.event", "ledgerSequence": next, "occurredAt": now(), "event": event})),
+        "peer" => line(peer("received")),
+        "edit check" => line(json!({"schemaVersion": schema, "recordType": "mission.edit_check", "ledgerSequence": next, "occurredAt": now(),
+            "check": {"outcome": "passed", "command": "npm test", "newLines": [], "unchanged": false, "first": true, "occurredAt": now()}})),
+        "host failure" => line(json!({"schemaVersion": schema, "recordType": "mission.host_failure", "ledgerSequence": next, "occurredAt": at,
+            "failure": {"code": "runtime-start-failed", "message": "Could not start.", "occurredAt": at}})),
+        "approval" => line(json!({"schemaVersion": schema, "recordType": "mission.approval", "ledgerSequence": next, "occurredAt": now(),
+            "approval": {"approvalId": "ap_1", "kind": "command", "asked": "Run it", "answer": "allowed", "by": "card", "askedAt": now(), "occurredAt": now()}})),
+        "checkpoint" => {
+            let events: Vec<Value> = records(path).into_iter().filter_map(|r| r.get("event").cloned()).collect();
+            let checkpoint = crate::carry_on::reconcile(meta, &events, false, "manual", 1, &now());
+            line(json!({"schemaVersion": schema, "recordType": "mission.checkpoint", "ledgerSequence": next, "occurredAt": checkpoint["createdAt"], "checkpoint": checkpoint}))
+        }
+        // Each of these the reader stops at.
+        "skipped sequence" => line(json!({"schemaVersion": schema, "recordType": "mission.event", "ledgerSequence": next + 1, "occurredAt": now(), "event": event})),
+        "repeated sequence" => line(json!({"schemaVersion": schema, "recordType": "mission.event", "ledgerSequence": next - 1, "occurredAt": now(), "event": event})),
+        "other schema" => line(json!({"schemaVersion": 3, "recordType": "mission.event", "ledgerSequence": next, "occurredAt": now(), "event": event})),
+        "unknown record" => line(json!({"schemaVersion": schema, "recordType": "mission.gossip", "ledgerSequence": next, "occurredAt": now()})),
+        "bad peer" => line(peer("sideways")),
+        "bad host failure" => line(json!({"schemaVersion": schema, "recordType": "mission.host_failure", "ledgerSequence": next, "occurredAt": now(),
+            "failure": {"code": "runtime-sulked", "message": "No.", "occurredAt": now()}})),
+        "bad checkpoint" => line(json!({"schemaVersion": schema, "recordType": "mission.checkpoint", "ledgerSequence": next, "occurredAt": now(), "checkpoint": {"epoch": 7}})),
+        "not json" => b"{\"schemaVersion\": \n".to_vec(),
+        "empty line" => b"\n".to_vec(),
+        "array" => b"[1, 2]\n".to_vec(),
+        "too long" => line(json!({"schemaVersion": schema, "recordType": "mission.event", "ledgerSequence": next, "occurredAt": now(),
+            "event": {"payload": {"note": "x".repeat(crate::ledger::MAX_RECORD_BYTES)}}})),
+        "cut off" => {
+            let mut bytes = line(json!({"schemaVersion": schema, "recordType": "mission.event", "ledgerSequence": next, "occurredAt": now(), "event": event}));
+            bytes.pop();
+            bytes
+        }
+        other => panic!("no case {other}"),
+    }
+}
+
+const GOOD: [&str; 6] = ["event", "peer", "edit check", "host failure", "approval", "checkpoint"];
+const BAD: [&str; 12] = ["skipped sequence", "repeated sequence", "other schema", "unknown record", "bad peer", "bad host failure",
+    "bad checkpoint", "not json", "empty line", "array", "too long", "cut off"];
+
+/// O88's tail is checked past where it was last known as the reader checks a whole file: a record another writer put
+/// there that the reader keeps is appended after; one it stops at refuses every writer that refuses a broken ledger
+/// (the run's events, host failures, checkpoints), in their own words, and nothing is written past it.
+#[test]
+fn a_tail_known_from_before_is_checked_past_there_as_the_reader_checks_it_whole() {
+    for case in GOOD.into_iter().chain(BAD) {
+        let (_t, path) = ledger(&format!("past-{}", case.replace(' ', "-")), 50);
+        // The tail is known now.
+        observed(&path, "host.first").unwrap();
+        let next = records(&path).len() as u64 + 1;
+        raw_append(&path, &written_by_another(&path, next, case));
+        let read = crate::ledger::read_ledger(&path).unwrap();
+        let reader_keeps = !read.unreadable && read.issues.is_empty();
+        assert_eq!(reader_keeps, GOOD.contains(&case), "{case}: the reader's own verdict is not what the case means");
+        let size = std::fs::metadata(&path).unwrap().len();
+        let written = observed(&path, "host.after");
+        if reader_keeps {
+            written.unwrap_or_else(|e| panic!("{case}: refused a ledger the reader keeps: {e}"));
+            assert_whole(&path);
+            let last = records(&path).pop().unwrap();
+            assert_eq!(last["event"]["payload"]["code"], "host.after", "{case}");
+        } else {
+            assert_eq!(written.unwrap_err().to_string(), "Mission ledger is unavailable", "{case}");
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), size, "{case}: written past a record the reader stops at");
+            let error = append_host_failure(&path, "runtime-start-failed", "Could not start.", &now()).unwrap_err();
+            assert_eq!(error.to_string(), "Mission ledger is unavailable", "{case}");
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), size, "{case}");
+        }
+    }
+}
+
+/// A ledger replaced by another file under the same name is read afresh, never taken for the one whose tail is known.
+#[test]
+fn a_ledger_replaced_under_its_name_is_read_afresh() {
+    let (_t, path) = ledger("replaced", 20);
+    observed(&path, "host.first").unwrap();
+    let (_u, other) = ledger("replacement", 5);
+    std::fs::rename(&other, &path).unwrap();
+    observed(&path, "host.after").unwrap();
+    assert_whole(&path);
+    let all = records(&path);
+    assert_eq!(all.len(), 1 + 7 + 1);
+    assert_eq!(all[0]["metadata"]["missionId"], "mission_replacement");
+}
