@@ -889,7 +889,9 @@ pub struct Continuation {
     pub thread: Option<String>,
 }
 pub struct LedgerWriter {
-    file: File,
+    file: std::sync::Arc<File>,
+    /// What was written and not yet synced (O72): text and progress wait for the flusher, at most `SYNC_WITHIN`.
+    unsynced: std::sync::Arc<Unsynced>,
     pub path: PathBuf,
     pub mission: String,
     pub run: String,
@@ -1142,7 +1144,8 @@ impl LedgerWriter {
         // ancestor race closes: no file is ever created through a swapped component.
         let file = open_checked(store, &path)?;
         let mut writer = Self {
-            file,
+            file: std::sync::Arc::new(file),
+            unsynced: std::sync::Arc::default(),
             path,
             mission: id.into(),
             run,
@@ -1170,7 +1173,8 @@ impl LedgerWriter {
     fn line(&mut self, value: Value) -> io::Result<()> {
         self.lines(vec![value])
     }
-    /// Records in one write and one sync (a streamed batch, long_answer_batch.rs); each keeps the one-record limit.
+    /// Records in one write (a streamed batch, long_answer_batch.rs); each keeps the one-record limit. Synced before
+    /// it returns when any of them is one a turn cannot lose (`must_sync`); otherwise within `SYNC_WITHIN`.
     fn lines(&mut self, values: Vec<Value>) -> io::Result<()> {
         if self.poisoned {
             return Err(io::Error::other(
@@ -1178,6 +1182,7 @@ impl LedgerWriter {
                 "Mission ledger is unavailable",
             ));
         }
+        let durable = values.iter().any(must_sync);
         let mut bytes = Vec::new();
         for value in values {
             let value = if self.keys.is_empty() { value } else { crate::teammate_keys::scrub_key_values(&value, &self.keys) };
@@ -1194,10 +1199,15 @@ impl LedgerWriter {
             self.poisoned = true;
             return Err(io::Error::other("Mission ledger changed outside the active writer"));
         }
-        let result = self
-            .file
-            .write_all(&bytes)
-            .and_then(|_| sync_ledger(&self.file, &self.path));
+        let result = (&*self.file).write_all(&bytes).and_then(|()| {
+            if durable {
+                self.sync_now()
+            } else {
+                self.unsynced.written.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                sync_later(&self.file, &self.path, &self.unsynced);
+                Ok(())
+            }
+        });
         if result.is_err() {
             self.poisoned = true;
         }
@@ -1205,6 +1215,13 @@ impl LedgerWriter {
             self.bytes += bytes.len() as u64;
         }
         result
+    }
+    /// Sync what this writer has written: whatever waited goes to the drive with it.
+    fn sync_now(&self) -> io::Result<()> {
+        let written = self.unsynced.written.load(std::sync::atomic::Ordering::SeqCst);
+        sync_ledger(&self.file, &self.path)?;
+        self.unsynced.synced.fetch_max(written, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
     pub fn append(
         &mut self,
@@ -1312,6 +1329,117 @@ impl LedgerWriter {
         }))?;
         self.ledger_seq = ledger + 1;
         Ok(())
+    }
+}
+
+/// A writer letting go of its ledger syncs what waited, so nothing it wrote is left for the flusher alone.
+impl Drop for LedgerWriter {
+    fn drop(&mut self) {
+        if self.unsynced.waits() && !self.poisoned {
+            let _ = self.sync_now();
+        }
+    }
+}
+
+/// How long a running turn's text and ordinary progress may stay unsynced (the 13 Dec sweep's O72).
+pub const SYNC_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The events a running turn writes many of, that may wait up to `SYNC_WITHIN` to reach the drive: streamed text and
+/// thinking (`message.delta`), tool and step rows, and the plan as it changes. Everything else -- the header, an ending,
+/// an answered card, a receipt or note, a peer link, a limit, the run's start -- is synced before its write returns.
+const MAY_WAIT: [&str; 8] =
+    ["message.delta", "tool.started", "tool.completed", "tool.failed", "step.started", "step.completed", "step.failed", "plan.updated"];
+
+/// Whether a record is synced before the write that holds it returns.
+pub fn must_sync(record: &Value) -> bool {
+    record["recordType"] != "mission.event" || !record["event"]["type"].as_str().is_some_and(|kind| MAY_WAIT.contains(&kind))
+}
+
+/// A writer's writes not yet synced: `written` counts writes that waited, `synced` how many of them a sync covered.
+#[derive(Default)]
+struct Unsynced {
+    written: std::sync::atomic::AtomicU64,
+    synced: std::sync::atomic::AtomicU64,
+    queued: std::sync::atomic::AtomicBool,
+}
+
+impl Unsynced {
+    fn waits(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.written.load(SeqCst) > self.synced.load(SeqCst)
+    }
+}
+
+type Waiting = (std::time::Instant, std::sync::Arc<File>, PathBuf, std::sync::Arc<Unsynced>);
+
+/// The one thread that syncs what waited, each ledger `SYNC_WITHIN` after it first waited.
+struct Flusher {
+    due: std::sync::Mutex<Vec<Waiting>>,
+    wake: std::sync::Condvar,
+}
+
+static FLUSHER: std::sync::LazyLock<Option<&'static Flusher>> = std::sync::LazyLock::new(|| {
+    let flusher: &'static Flusher = Box::leak(Box::new(Flusher { due: std::sync::Mutex::default(), wake: std::sync::Condvar::new() }));
+    std::thread::Builder::new().name("ledger-sync".into()).spawn(move || flusher.run()).ok().map(|_| flusher)
+});
+
+/// Have the flusher sync this ledger within `SYNC_WITHIN`, unless it already will. With no flusher, sync now.
+fn sync_later(file: &std::sync::Arc<File>, path: &std::path::Path, unsynced: &std::sync::Arc<Unsynced>) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if unsynced.queued.compare_exchange(false, true, SeqCst, SeqCst).is_err() {
+        return;
+    }
+    match *FLUSHER {
+        Some(flusher) => {
+            let at = std::time::Instant::now() + SYNC_WITHIN;
+            crate::invariants::lock(&flusher.due).push((at, file.clone(), path.to_path_buf(), unsynced.clone()));
+            flusher.wake.notify_all();
+        }
+        None => {
+            unsynced.queued.store(false, SeqCst);
+            let written = unsynced.written.load(SeqCst);
+            if sync_ledger(file, path).is_ok() {
+                unsynced.synced.fetch_max(written, SeqCst);
+            }
+        }
+    }
+}
+
+impl Flusher {
+    fn run(&'static self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let mut due = crate::invariants::lock(&self.due);
+        loop {
+            let now = std::time::Instant::now();
+            let (ready, later): (Vec<Waiting>, Vec<Waiting>) = std::mem::take(&mut *due).into_iter().partition(|w| w.0 <= now);
+            *due = later;
+            if ready.is_empty() {
+                due = match due.iter().map(|w| w.0).min() {
+                    Some(next) => self.wake.wait_timeout(due, next - now).unwrap_or_else(std::sync::PoisonError::into_inner).0,
+                    None => self.wake.wait(due).unwrap_or_else(std::sync::PoisonError::into_inner),
+                };
+                continue;
+            }
+            drop(due);
+            for (_, file, path, unsynced) in ready {
+                // Let a write after this point queue itself again, then sync everything written before it.
+                unsynced.queued.store(false, SeqCst);
+                let written = unsynced.written.load(SeqCst);
+                if written > unsynced.synced.load(SeqCst) {
+                    match sync_ledger(&file, &path) {
+                        Ok(()) => {
+                            unsynced.synced.fetch_max(written, SeqCst);
+                        }
+                        Err(error) => eprintln!("A turn's record was not synced to the drive: {error}"),
+                    }
+                }
+                // A write that landed while it synced, and found it still queued, waits for the next round.
+                if unsynced.waits() {
+                    sync_later(&file, &path, &unsynced);
+                }
+            }
+            due = crate::invariants::lock(&self.due);
+        }
     }
 }
 
