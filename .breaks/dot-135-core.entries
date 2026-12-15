@@ -1,0 +1,2 @@
+core/src/call_log.rs|||r.path == path && r.stamp == before ==> r.path == path
+core/src/reply_page.rs|||.take(MAX_REPLY_PAGE_CHARS + 1) ==> .take(MAX_REPLY_PAGE_CHARS)

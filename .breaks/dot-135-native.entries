@@ -1,0 +1,19 @@
+src/main.rs|||    changed |= step_pictures::poll_changed(s, now);
+ ==> 
+src/ui/step_pictures.rs|||        if previous.is_some() {
+            s.thread_pictures.borrow_mut().clear(); ==>         if false {
+            s.thread_pictures.borrow_mut().clear();
+src/ui/step_pictures.rs|||    if invalid.is_empty() { return false; }
+    let mut kept = s.link_pictures ==>     if true { return false; }
+    let mut kept = s.link_pictures
+src/main.rs|||    changed |= pdf_pages_ui::poll_changed(s, now);
+ ==> 
+src/ui/people_panel.rs|||    if panel.skill_teammate.as_deref() != Some(id) { ==>     if false {
+src/ui/browser_panel.rs|||    if crate::invariants::lock(&s.browser.host).tabs.is_empty() {
+        s.browser.look_at = None;
+        return;
+    }
+ ==> 
+core/src/ledger.rs|||        snapshot.index_peer_links();
+ ==> 
+src/ui/peer_thread.rs|||let received_in = s.ledger_summaries.received_in.get_or_init(|| received_in_map(s)); ==> let received_in = &received_in_map(s);
