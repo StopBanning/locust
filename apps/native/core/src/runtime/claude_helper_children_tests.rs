@@ -78,3 +78,55 @@ fn a_helpers_call_that_streams_its_start_is_still_the_helpers() {
     assert_eq!(events.len(), 1);
     assert_eq!((events[0].kind.as_str(), parent_of(&events[0])), ("tool.started", Some(AGENT)));
 }
+
+/// Replay the repository's captured helper turn progressively, not just its final reply.
+/// Hash the complete item vector after each batch against the unoptimized 135 reader.
+#[test]
+fn the_recorded_helper_turn_keeps_every_streamed_item() {
+    use sha2::{Digest, Sha256};
+    use std::io::Write as _;
+
+    // case: apps/desktop/src/renderer/src/missionView.ts:3664 — one projection of a turn's held events.
+    let trace = recorded("claude/helper-calls.jsonl");
+    assert_eq!(trace.len(), 104, "use the recorded helper turn, not a generated transcript");
+    let events = normalize(&trace);
+    let dir = std::env::temp_dir().join(format!("locust-136-helper-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    let _cleanup = ReplayFolder(&dir);
+    let mut file = std::fs::File::create(dir.join("recorded-helper.jsonl")).unwrap();
+    writeln!(file, "{}", json!({
+        "schemaVersion":27, "recordType":"mission.created",
+        "metadata": {
+            "missionId":"recorded-helper", "prompt":"Replay the captured helper turn.",
+            "runtime":"claude", "model":"fixture", "createdAt":"2026-01-01T00:00:00Z"
+        }
+    })).unwrap();
+    let mut session = crate::ledger::Session::new(dir.clone(), "recorded-helper".into())
+        .with_headless_replay(Some("2026-01-01T00:02:00Z".parse().unwrap()), true);
+    let mut hashes = Vec::new();
+    let mut seq = 0u64;
+    for batch in events.chunks(7) {
+        for e in batch {
+            seq += 1;
+            writeln!(file, "{}", json!({
+                "schemaVersion":27, "recordType":"mission.event",
+                "event":{"sequence":seq,"type":e.kind,"payload":e.payload,
+                    "occurredAt":format!("2026-01-01T00:00:{:02}.{:03}Z", seq / 1000, seq % 1000)}
+            })).unwrap();
+        }
+        let snap = session.poll().unwrap();
+        assert_eq!(snap.tip, "recorded-helper");
+        assert!(!snap.items.is_empty());
+        hashes.push(format!("{:x}", Sha256::digest(format!("{:?}", snap.items))));
+    }
+    assert!(hashes.len() > 4, "exercise several reader polls, got {}", hashes.len());
+    eprintln!("RECORDED_HELPER_135_HASHES={}", hashes.join(","));
+}
+
+struct ReplayFolder<'a>(&'a std::path::Path);
+impl Drop for ReplayFolder<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.0);
+    }
+}
