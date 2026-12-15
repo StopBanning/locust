@@ -3387,6 +3387,39 @@ mod tests {
         assert_eq!(large, 3, "only the three replies made final are visited");
     }
 
+    // Electron missionView.ts:3997–4022: a tool that starts after a reply switches off its caret.
+    #[test]
+    fn a_tool_start_on_its_own_closes_the_preceding_reply() {
+        let temp = Temp::new();
+        let path = temp.path("stream");
+        write(
+            &path,
+            &[
+                created("stream", "Synthetic prompt"),
+                event(1, "run.started", json!({})),
+                event(2, "message.delta", json!({"itemId":"first","text":"First reply"})),
+            ],
+        );
+        let mut session = Session::new(temp.0.clone(), "stream".into());
+        let current = session.poll().unwrap();
+        assert!(current.items.iter().any(|item| matches!(
+            item, Item::Assistant { text, r#final: false, .. } if text == "First reply"
+        )));
+
+        writeln!(
+            OpenOptions::new().append(true).open(&path).unwrap(),
+            "{}",
+            event(3, "tool.started", json!({"itemId":"call","name":"Read"}))
+        ).unwrap();
+        let current = session.poll().unwrap();
+        assert!(current.items.iter().any(|item| matches!(
+            item, Item::Tool { detail, status: Status::Running, .. } if detail.id == "stream:call" && !detail.finished
+        )));
+        assert!(current.items.iter().any(|item| matches!(
+            item, Item::Assistant { text, r#final: true, .. } if text == "First reply"
+        )), "a tool start on its own closes the preceding reply");
+    }
+
     #[test]
     fn rich_tool_preserves_arguments_output_and_clock() {
         let mut end = event(
