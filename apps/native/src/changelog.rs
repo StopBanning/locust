@@ -45,14 +45,18 @@ pub struct ChangelogEntry {
 }
 
 fn is_big_line(line: &str) -> bool {
-    regex::Regex::new(r"(?i)^\s*<!--\s*big\s*-->\s*$")
-        .expect("big marker regex")
-        .is_match(line)
+    static BIG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^\s*<!--\s*big\s*-->\s*$").expect("big marker regex")
+    });
+    BIG.is_match(line)
 }
 
 fn parse_heading(line: &str) -> Option<(String, Option<String>)> {
-    let re = regex::Regex::new(r"^##\s+([0-9]+\.[0-9]+\.[0-9]+)\s*(?:[-–—]\s*(\S+))?\s*$")
-        .expect("release heading regex");
+    static HEADING: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^##\s+([0-9]+\.[0-9]+\.[0-9]+)\s*(?:[-–—]\s*(\S+))?\s*$")
+            .expect("release heading regex")
+    });
+    let re = &*HEADING;
     let found = re.captures(line)?;
     Some((
         found.get(1)?.as_str().to_owned(),
@@ -142,6 +146,7 @@ pub fn splash_entries<'a>(
     all[from..to].iter().filter(|e| e.big).collect()
 }
 
+#[cfg(test)]
 pub fn entry_for(text: &str, version: &str) -> Option<ChangelogEntry> {
     entries(text).into_iter().find(|e| e.version == version)
 }

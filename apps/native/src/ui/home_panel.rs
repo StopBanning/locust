@@ -224,7 +224,6 @@ fn refresh_changelog(s: &mut State) {
         // do not carry lists every entry still and shows no splash (`splash_entries` finds no running entry).
         s.home.current_version = env!("CARGO_PKG_VERSION").to_owned();
     }
-    let _ = changelog::entry_for(&text, &s.home.current_version);
     let splash = changelog::splash_entries(
         &s.home.changelog,
         s.home.seen_version.as_deref(),
