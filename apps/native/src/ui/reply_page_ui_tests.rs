@@ -224,10 +224,10 @@ fn mounting_a_large_fragment_does_not_copy_it_to_check_for_a_page() {
 
 #[test]
 fn only_a_finished_whole_html_block_gets_the_mounted_page_control() {
-    let page = "<!DOCTYPE html><html><body>hi</body></html>";
     let mut rt = rune::Runtime::new(
         State::default(),
-        move |_, _| {
+        |_, _| {
+            let page = "<!DOCTYPE html><html><body>hi</body></html>";
             let p = Palette::new(true);
             col().children(super::control(page, Some("HTML"), false, 0, &p))
                 .children(super::control(page, Some("HTML"), true, 1, &p))
