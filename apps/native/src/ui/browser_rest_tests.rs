@@ -171,3 +171,33 @@ fn a_mounted_tabless_browser_requests_no_timed_poll() {
     rt.frame(1.0);
     assert_eq!(rt.wake_deadline(), None, "the last tab's wake must not recur");
 }
+
+// Electron browser-host.ts:398–426 applies bounds to the native child view.
+#[test]
+fn a_native_browser_frame_is_only_pushed_when_it_changes() {
+    let mut frame = NativeFrame::default();
+    let mut sent = Vec::new();
+    let unchanged = [1.0, 5.0, 10.0, 20.0];
+    let moved = [1.0, 6.0, 10.0, 20.0];
+    for next in [unchanged, unchanged, moved, moved] {
+        frame.apply(next, |f| sent.push(f));
+    }
+    assert_eq!(sent, [unchanged, moved], "no redundant native frame writes; a moved tab still receives its new bounds");
+}
+
+// Electron browser-host.ts:654–664 notifies state immediately on a new tab.
+#[test]
+fn the_host_wakes_once_on_the_first_tab_and_again_after_the_last_closes() {
+    let mut host = crate::browser::Host::default();
+    let wakes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = wakes.clone();
+    host.wake_first_tab = Some(std::sync::Arc::new(move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }));
+    host.add(Profile(None)).unwrap();
+    host.add(Profile(None)).unwrap();
+    assert_eq!(wakes.load(std::sync::atomic::Ordering::Relaxed), 1);
+    host.tabs.clear();
+    host.add(Profile(None)).unwrap();
+    assert_eq!(wakes.load(std::sync::atomic::Ordering::Relaxed), 2);
+}
