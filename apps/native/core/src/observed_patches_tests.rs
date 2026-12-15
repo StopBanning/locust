@@ -111,3 +111,32 @@ fn each_file_gets_the_patch_its_own_diff_gives() {
     }
     assert!(patches.contains_key("staged.txt") && patches.contains_key("with space.txt") && patches.contains_key("gone.txt"));
 }
+
+/// A change only in the index is diffed from the index in the same batch (one `--cached` for every such file), with
+/// the patch its own `git diff --cached` gives, and no file diffed alone.
+#[test]
+fn a_change_only_in_the_index_is_diffed_from_the_index_in_one_batch() {
+    let (t, git) = repo("index");
+    for name in ["plain.txt", "staged.txt", "also staged.txt"] {
+        std::fs::write(t.0.join(name), format!("first line of {name}\n")).unwrap();
+    }
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "first"]);
+    let (patches, changed, _, cost) = observe(&t.0, || {
+        std::fs::write(t.0.join("plain.txt"), "first line of plain.txt, changed\n").unwrap();
+        for name in ["staged.txt", "also staged.txt"] {
+            std::fs::write(t.0.join(name), format!("first line of {name}, staged\n")).unwrap();
+            git(&["add", name]);
+        }
+    });
+    assert_eq!(changed.len(), 3, "{changed:?}");
+    assert!(cost <= 2, "{cost} git diff processes for 3 files");
+    let host = DefaultDiskHost::new();
+    for name in ["staged.txt", "also staged.txt"] {
+        let own = host.run_git(&["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--cached", "--", name], &t.0).unwrap();
+        let expected = tool_patch_from(&scrub_secrets(&own).0);
+        assert!(expected.is_some(), "{name}");
+        assert_eq!(patches.get(name), expected.as_ref(), "{name}");
+    }
+    assert!(patches.contains_key("plain.txt"));
+}
