@@ -1237,8 +1237,8 @@ impl Transcript {
     }
 
     /// The live line, from the held events, the start's phase the host sent and whether the turn is in Plan mode.
-    fn refresh_live(&mut self, events: &[Value]) {
-        self.live = crate::thread_view::live_line_in(events, self.running,
+    fn refresh_live(&mut self) {
+        self.live = crate::thread_view::live_line_from_events(self.events.values(), self.running,
             self.metadata.as_ref().map(|m| m.created_at.as_str()).unwrap_or(""), false, self.starting_label.as_deref(),
             self.metadata.as_ref().is_some_and(|m| m.mode.as_deref() == Some("plan")));
     }
@@ -1246,8 +1246,7 @@ impl Transcript {
     /// The host's phase for a run that is starting ("Reading the folder"); the live line says it in place of "Starting".
     pub fn set_starting_label(&mut self, label: Option<String>) {
         self.starting_label = label;
-        let events: Vec<Value> = self.events.values().cloned().collect();
-        self.refresh_live(&events);
+        self.refresh_live();
     }
 
     /// The events this turn draws from: its opening and its newest, a reply folded into one.
@@ -2055,17 +2054,16 @@ impl Transcript {
         }
         self.recovery =
             crate::recovery::offer(phase, &self.checkpoints, usize::from(self.error.is_some()));
-        let event_vec: Vec<Value> = self.events.values().map(clone_projection_event).collect();
         self.signal_rail.take();
-        self.cost = crate::relay::mission_cost_from_events(&event_vec);
-        self.refresh_live(&event_vec);
+        self.cost = crate::relay::mission_cost_from_borrowed_events(self.events.values());
+        self.refresh_live();
         if self.trimmed {
             // missionView buildThread: the notice heads the turn's items, which draw below its prompt.
             let at = usize::from(matches!(items.first(), Some(Item::User(_) | Item::CheckFix { .. })));
             items.insert(at, Item::Note { level: "info".into(), text: TRIMMED_TURN_LINE.into() });
         }
         if items.iter().any(|i| matches!(i, Item::Tool { .. } | Item::Thought { .. })) {
-            let mut trace = crate::activity_trace::activity_trace_of(&items, &event_vec, crate::activity_trace::outcome(&event_vec, self.running), self.metadata.as_ref().and_then(|m| match m.sandbox.as_str() { "read-only" => Some(false), "workspace-write" | "full-access" => Some(true), _ => None }), None, self.trimmed);
+            let mut trace = crate::activity_trace::activity_trace_from(&items, self.events.values(), crate::activity_trace::outcome_from(self.events.values(), self.running), self.metadata.as_ref().and_then(|m| match m.sandbox.as_str() { "read-only" => Some(false), "workspace-write" | "full-access" => Some(true), _ => None }), None, self.trimmed);
             trace.notices.retain(|n| !items.iter().any(|i| matches!(i, Item::Note { text, .. } if crate::failure_words::same_sentence(text, &n.message))));
             items.push(Item::Trace(trace));
         }
@@ -4682,7 +4680,8 @@ mod restated_reply_tests;
 #[path = "mission_view_row_projection_sweep_tests.rs"]
 mod mission_view_row_projection_sweep_tests;
 
-#[inline]
+#[cfg(test)]
+#[allow(dead_code, reason = "Used by the eager projection regression break")]
 fn clone_projection_event(event: &Value) -> Value {
     #[cfg(test)]
     PROJECTION_CLONES.set(PROJECTION_CLONES.get() + 1);

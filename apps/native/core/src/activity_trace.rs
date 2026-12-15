@@ -98,7 +98,11 @@ pub fn notice_places<'a>(events: impl IntoIterator<Item = &'a Value>) -> Vec<Not
 /// The notices drawn under a finished turn's foot line (missionView.ts:4162 `notices: foldNotices`). The host's own
 /// notes stay out (Rust says them as cards and rows of their own), and an empty sentence says nothing.
 pub fn foot_notices(events: &[Value]) -> Vec<Notice> {
-    events.iter().zip(notice_places(events)).filter(|(_, place)| *place == NoticePlace::Foot).filter_map(|(e, _)| {
+    foot_notices_from(events.iter())
+}
+
+fn foot_notices_from<'a>(events: impl Iterator<Item = &'a Value> + Clone) -> Vec<Notice> {
+    events.clone().zip(notice_places(events)).filter(|(_, place)| *place == NoticePlace::Foot).filter_map(|(e, _)| {
         let p = &e["payload"];
         let message = p["message"].as_str().filter(|m| !m.is_empty())?;
         (!p["code"].as_str().unwrap_or("").starts_with("host.")).then(|| Notice {
@@ -109,14 +113,21 @@ pub fn foot_notices(events: &[Value]) -> Vec<Notice> {
     }).collect()
 }
 pub fn outcome(events: &[Value], running: bool) -> &'static str {
-    if events.iter().any(|e|e["type"]=="run.failed") {"failed"} else if events.iter().any(|e|e["type"]=="run.cancelled") {"cancelled"} else if running {"running"} else {"completed"}
+    outcome_from(events.iter(), running)
+}
+
+pub(crate) fn outcome_from<'a>(events: impl Iterator<Item = &'a Value> + Clone, running: bool) -> &'static str {
+    if events.clone().any(|e|e["type"]=="run.failed") {"failed"} else if events.clone().any(|e|e["type"]=="run.cancelled") {"cancelled"} else if running {"running"} else {"completed"}
 }
 fn stamp(e:&Value)->Option<i64> { chrono::DateTime::parse_from_rfc3339(e["occurredAt"].as_str()?).ok().map(|t|t.timestamp_millis()) }
 /// A run's duration (missionView's `runSpanMs`): its earliest event to its latest, or None with fewer than two times
 /// to read. One clock for a run: the closing line says this, never the time from the record's creation to its last
 /// write (Yurt's beta report, 2026-09-23, #14: 37s on the fold and 43s on the row for one mission).
 pub fn run_span_ms(events:&[Value])->Option<u64> {
-    let times=events.iter().filter_map(stamp).collect::<Vec<_>>();
+    run_span_from(events.iter())
+}
+fn run_span_from<'a>(events: impl Iterator<Item = &'a Value>)->Option<u64> {
+    let times=events.filter_map(stamp).collect::<Vec<_>>();
     if times.len()<2 {return None;}
     Some((times.iter().max()?-times.iter().min()?).max(0) as u64)
 }
@@ -130,15 +141,19 @@ pub fn activity_trace_in(items:&[Item],events:&[Value],outcome:&str,may_edit:Opt
 /// Its counts then say "at least", a lone command is counted rather than named, and "no files changed" is never said
 /// (missionView's activityTrace, review 2026-10-15 C4: a 600-call turn read "596 tool calls").
 pub fn activity_trace_of(items:&[Item],events:&[Value],outcome:&str,may_edit:Option<bool>,workspace:Option<&str>,trimmed:bool)->Trace {
+    activity_trace_from(items, events.iter(), outcome, may_edit, workspace, trimmed)
+}
+
+pub(crate) fn activity_trace_from<'a>(items:&[Item],events:impl Iterator<Item = &'a Value> + Clone,outcome:&str,may_edit:Option<bool>,workspace:Option<&str>,trimmed:bool)->Trace {
     let mut out=Trace { changed_paths: crate::activity_entries::changed_paths(items), ..Default::default() };
     let mut push=|key:&str,text:String,amber:bool| out.segments.push(Segment{key:key.into(),text,tone:amber.then(||"amber".into())});
-    let ms=run_span_ms(events).unwrap_or(0);
+    let ms=run_span_from(events.clone()).unwrap_or(0);
     let stopped=matches!(outcome,"failed"|"cancelled");
     push("duration",format!("{}{}",if stopped{"stopped at "}else{""},crate::ledger::duration_text(ms)),false);
     let edits=crate::activity_entries::file_count(&out.changed_paths, workspace);
     if outcome=="cancelled" && edits==0 {push("nothing","nothing was changed".into(),false);out.segments.last_mut().unwrap().tone=Some("muted".into());}
     let mut thought=0;let mut open=std::collections::HashMap::new();
-    for e in events {let p=&e["payload"];let id=p["itemId"].as_str().unwrap_or("reasoning");
+    for e in events.clone() {let p=&e["payload"];let id=p["itemId"].as_str().unwrap_or("reasoning");
         if p["stepKind"]=="reasoning" {if e["type"]=="step.started" {if let Some(t)=stamp(e){open.insert(id,t);}} else if matches!(e["type"].as_str(),Some("step.completed"|"step.failed")) {if let (Some(a),Some(b))=(open.remove(id),stamp(e)){thought+=(b-a).max(0) as u64;}}}
     }
     // A fresh closure keeps mutations local and leaves the optional muted segment intact.
@@ -155,11 +170,11 @@ pub fn activity_trace_of(items:&[Item],events:&[Value],outcome:&str,may_edit:Opt
     let at_least=if trimmed{"at least "}else{""};
     if calls>0 {push("calls",format!("{at_least}{calls} {}tool call{}",if shells.is_empty(){""}else{"other "},if calls==1{""}else{"s"}),false);}
     if edits>0 {push("files",format!("{at_least}{edits} file{}",if edits==1{""}else{"s"}),false);}
-    else if outcome=="completed" && may_edit==Some(true) && !trimmed && !events.iter().any(|e|e["type"]=="adapter.diagnostic" && e["payload"]["code"]=="host.shared_workspace") {
+    else if outcome=="completed" && may_edit==Some(true) && !trimmed && !events.clone().any(|e|e["type"]=="adapter.diagnostic" && e["payload"]["code"]=="host.shared_workspace") {
         push("files","no files changed".into(),false);
     }
     for state in ["refused","declined"] {let count=items.iter().filter(|i|matches!(i,Item::Tool{detail,..} if detail.runtime_status==state)).count();if count>0 {push(state,format!("{count} {state}"),true);}}
-    out.notices=foot_notices(events);
+    out.notices=foot_notices_from(events);
     out
 }
 #[cfg(test)] #[path="activity_trace_tests.rs"] mod tests;
