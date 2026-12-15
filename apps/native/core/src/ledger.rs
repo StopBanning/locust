@@ -1427,6 +1427,37 @@ impl Transcript {
                 items.push(Item::User(scrub(if crate::conversation_turns::is_reply_switch(m) { crate::conversation_turns::handoff_words(m).unwrap_or(&m.prompt) } else { &shown })));
             }
         }
+        // Only unfinished replies can change. The sorted key also ensures an interleaved
+        // reply with a later last fragment is not inspected again for every tool.
+        let mut open_replies = std::collections::BTreeSet::<(u64, usize)>::new();
+        let close_replies_before = |open: &mut std::collections::BTreeSet<(u64, usize)>,
+                                    items: &mut [Item], before| {
+            while open.first().is_some_and(|(last, _)| *last < before) {
+                let (_, row) = open.pop_first().expect("a checked open reply");
+                #[cfg(test)]
+                REPLY_CLOSE_VISITS.set(REPLY_CLOSE_VISITS.get() + 1);
+                if let Item::Assistant { r#final, .. } = &mut items[row] {
+                    *r#final = true;
+                }
+            }
+        };
+        let mut quota_sentences = Vec::new();
+        let mut first_failure = None;
+        let mut attempt_edges = Vec::new();
+        for (&seq, event) in &self.events {
+            match event["type"].as_str() {
+                Some("route.limit_detected") if event["payload"]["kind"] == "quota-exhausted" => {
+                    quota_sentences.push(event["payload"]["message"].as_str().unwrap_or(""));
+                }
+                Some("run.started" | "run.completed" | "run.cancelled" | "run.failed") => {
+                    attempt_edges.push((seq, event));
+                    if event["type"] == "run.failed" && first_failure.is_none() {
+                        first_failure = event.get("payload").or(Some(&Value::Null));
+                    }
+                }
+                _ => {}
+            }
+        }
         // Fix 8: store (item_index, utf16_units) so streaming deltas count UTF-16 units incrementally.
         let mut messages = HashMap::<String, (usize, usize)>::new();
         let mut tools = HashMap::<String, usize>::new();
@@ -1460,16 +1491,10 @@ impl Transcript {
                 "message.delta" if !id.is_empty() => {
                     // A reply is held at its first piece; another one ended only if this one spoke after its last.
                     let this_last = last_piece(&id).max(*sequence);
-                    for item in &mut items {
-                        #[cfg(test)]
-                        REPLY_CLOSE_VISITS.set(REPLY_CLOSE_VISITS.get() + 1);
-                        if let Item::Assistant { item_id, r#final, .. } = item
-                            && item_id != &id
-                            && last_piece(item_id) < this_last
-                        {
-                            *r#final = true;
-                        }
+                    if let Some(&(at, _)) = messages.get(&id) {
+                        open_replies.remove(&(this_last, at));
                     }
+                    close_replies_before(&mut open_replies, &mut items, this_last);
                     let (at, used) = messages.entry(id.clone()).or_insert_with(|| {
                         items.push(Item::Assistant {
                             item_id: id,
@@ -1492,6 +1517,10 @@ impl Transcript {
                             *used += count;
                         }
                         *r#final = p.get("final").and_then(Value::as_bool).unwrap_or(false);
+                        if !*r#final {
+                            open_replies.insert((this_last, *at));
+                        }
+
                     }
                 }
                 "step.started" | "step.completed" | "step.failed" => {
@@ -1547,16 +1576,7 @@ impl Transcript {
                 }
                 "tool.started" | "tool.completed" | "tool.failed" => {
                     if kind == "tool.started" {
-                        for item in &mut items {
-                            #[cfg(test)]
-                            REPLY_CLOSE_VISITS.set(REPLY_CLOSE_VISITS.get() + 1);
-                            // A reply whose own text resumed after this call is still typing.
-                            if let Item::Assistant { item_id, r#final, .. } = item
-                                && last_piece(item_id) < *sequence
-                            {
-                                *r#final = true;
-                            }
-                        }
+                        close_replies_before(&mut open_replies, &mut items, *sequence);
                     }
                     let key = if id.is_empty() {
                         sequence.to_string()
@@ -1725,9 +1745,8 @@ impl Transcript {
                         }
                         continue;
                     }
-                    if self.events.values().any(|e| e["type"] == "route.limit_detected"
-                        && e["payload"]["kind"] == "quota-exhausted"
-                        && crate::failure_words::same_sentence(&string(p, "message"), &string(&e["payload"], "message"))) { continue; }
+                    if quota_sentences.iter().any(|said| crate::failure_words::same_sentence(
+                        p["message"].as_str().unwrap_or(""), said)) { continue; }
                     if code.ends_with(".context_compacted") {
                         self.context = None;
                         items.push(Item::Note {
@@ -1769,9 +1788,8 @@ impl Transcript {
                     // Both the account meter and a failed runtime share the quota kind. Only a
                     // real quota failure of this attempt makes the meter its terminal receipt.
                     if codex_account_quota_meter(event) {
-                        use std::ops::Bound::{Excluded, Unbounded};
-                        let terminal = self.events.range((Excluded(*sequence), Unbounded)).map(|(_, e)| e)
-                            .find(|e| matches!(e["type"].as_str(), Some("run.started" | "run.completed" | "run.cancelled" | "run.failed")));
+                        let next = attempt_edges.partition_point(|(at, _)| at <= sequence);
+                        let terminal = attempt_edges.get(next).map(|(_, event)| *event);
                         if !terminal.is_some_and(|e| e["type"] == "run.failed" && crate::connectors_off::failed_on_its_limit(&e["payload"])) {
                             continue;
                         }
@@ -1786,8 +1804,7 @@ impl Transcript {
                     let text = scrub(&crate::provider_error::provider_error_sentence(&string(p, "message"), runtime));
                     let kind = string(p, "kind");
                     // A temporary warning that became the final failure is said by that error (buildThread's endedOn).
-                    let ended_on = self.events.values().find(|e| e["type"] == "run.failed").map(|e| {
-                        let failed = e.get("payload").unwrap_or(&Value::Null);
+                    let ended_on = first_failure.map(|failed| {
                         crate::failure_words::failure_message(&string(failed, "message"), failed["process"]["stderr"].as_str(), runtime)
                     });
                     if kind == "temporary-rate-limit"
@@ -3340,13 +3357,13 @@ mod tests {
                 Item::Assistant { text, r#final, .. } => Some((text.as_str(), *r#final)),
                 _ => None,
             }).collect::<Vec<_>>();
-            assert_eq!(replies, [("first", true), ("left right", false), ("other", true)]);
+            assert_eq!(replies, [("first", true), ("left right", false), ("other", false)]);
             REPLY_CLOSE_VISITS.get()
         };
         let small = tally(10);
         let large = tally(300);
         assert_eq!(small, large, "reply closure visits must not depend on previous items");
-        assert_eq!(large, 2, "only the two replies made final are visited");
+        assert_eq!(large, 1, "only the one reply closed by the tool is visited");
     }
 
     #[test]
