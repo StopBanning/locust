@@ -147,3 +147,28 @@ fn with_no_browser_view_to_follow_the_poll_asks_no_wake() {
     // It still kept the host up to date (keep_up), which a page reads its folder through.
     assert_eq!(rt.state.browser.look_again, RESTING, "the poll looked, it only asked no wake");
 }
+
+// Job 135 D: no native view needs a follow-up poll before a tab exists.
+#[test]
+fn a_mounted_tabless_browser_requests_no_timed_poll() {
+    let mut rt = rune::Runtime::new(State::default(), |_, _| col(), (300.0, 200.0), rune::Env::new(true, 1.0));
+    rt.poll = Some(|s, now, tx| {
+        s.frame_clock = now;
+        plan_next_look(s, tx);
+        false
+    });
+    rt.frame(0.0);
+    assert_eq!(rt.wake_deadline(), None, "tabless browser must not request a timed poll");
+    crate::invariants::lock(&rt.state.browser.host).open = true;
+    rt.frame(0.01);
+    assert_eq!(rt.wake_deadline(), None, "open but tabless also needs no timed poll");
+    let id = crate::invariants::lock(&rt.state.browser.host).add(Profile(None)).unwrap();
+    rt.frame(0.01);
+    assert!(rt.wake_deadline().is_some(), "a new tab must be followed");
+    {
+        let mut h = crate::invariants::lock(&rt.state.browser.host);
+        h.tabs.retain(|tab| tab.id != id);
+    }
+    rt.frame(1.0);
+    assert_eq!(rt.wake_deadline(), None, "the last tab's wake must not recur");
+}
