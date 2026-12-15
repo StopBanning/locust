@@ -79,14 +79,14 @@ fn a_helpers_call_that_streams_its_start_is_still_the_helpers() {
     assert_eq!((events[0].kind.as_str(), parent_of(&events[0])), ("tool.started", Some(AGENT)));
 }
 
-/// Replay the repository's captured helper turn progressively, not just its final reply.
-/// Hash the complete item vector after each batch against the unoptimized 135 reader.
+// Replay the repository's captured helper turn progressively, not just its final reply.
+// Hash the complete item vector after each batch against the unoptimized 135 reader.
 #[test]
 fn the_recorded_helper_turn_keeps_every_streamed_item() {
     use sha2::{Digest, Sha256};
     use std::io::Write as _;
 
-    // case: apps/desktop/src/renderer/src/missionView.ts:3664 — one projection of a turn's held events.
+    // case: apps/desktop/src/renderer/src/missionView.ts:3227 — one projection of a turn's held events.
     let trace = recorded("claude/helper-calls.jsonl");
     assert_eq!(trace.len(), 104, "use the recorded helper turn, not a generated transcript");
     let events = normalize(&trace);
@@ -121,7 +121,15 @@ fn the_recorded_helper_turn_keeps_every_streamed_item() {
         hashes.push(format!("{:x}", Sha256::digest(format!("{:?}", snap.items))));
     }
     assert!(hashes.len() > 4, "exercise several reader polls, got {}", hashes.len());
-    eprintln!("RECORDED_HELPER_135_HASHES={}", hashes.join(","));
+    assert_eq!(hashes, [
+        "52a74dd288dfe8d1763ffeb2291772898efa6135c5143d091c6b88bb2143447b",
+        "a090008d0f0c67d48e5a998efef7cf5912790d975a0bbbfe3bb22190ec9aef4c",
+        "e3c2015f7c3526c8a5f996a5ff471d002cafb41644c36b90adfaa073defa8050",
+        "789612c67e5d7fe3e0e46c55a97f2b1c015e191d3232961507f961dc1c6dc232",
+        "e15dd9e17042af38feb186fa7c33777ee251a2f5c43da3507a2c4ddfcccb2229",
+        "65a1c27528e5cdfbdbda9700ff4a183bfadfcd6932d59217771d8bd091744c50",
+        "9e324d6e59c28b8ed19dbe3f25825202fe85d53a44b148d4e9717f80253d4dd7",
+    ], "every streamed Item must match the original reader after each poll");
 }
 
 struct ReplayFolder<'a>(&'a std::path::Path);
