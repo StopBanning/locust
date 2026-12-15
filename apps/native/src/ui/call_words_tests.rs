@@ -276,3 +276,64 @@ fn b09_call_words_live_phase_and_waiting_override_the_record() {
     assert!(words(&rt).contains("Needs you"));
     assert!(!words(&rt).contains("Stopped"));
 }
+
+// Electron App.tsx:9151–9169 supplies the complete thread's IDs; main/call-log.ts:57–59
+// used to discard the entire result above one thousand, including both pieces of this call.
+#[test]
+fn a_long_thread_still_mounts_both_pieces_of_its_last_call() {
+    let root = std::env::temp_dir().join(format!("long-call-{}", crate::composer::new_queue_id()));
+    let store = locust_core::store::Store::with_codex(root.join("native"), root.join("electron"), Vec::new()).unwrap();
+    std::fs::create_dir_all(store.root()).unwrap();
+    for n in [1000, 1001, 1002] {
+        let mut s = state(&[false, true]);
+        let pane = s.ledger.as_mut().unwrap();
+        let mut filler = pane.snapshot.turn_metas[0].clone();
+        pane.snapshot.turn_metas = (0..n-1).map(|i| {
+            filler.mission_id = format!("m_filler_{i}");
+            filler.prompt = format!("Filler turn {i}.");
+            filler.clone()
+        }).chain(std::iter::once(pane.snapshot.turn_metas[1].clone())).collect();
+        pane.items = pane.snapshot.turn_metas.iter().flat_map(|meta| [
+            ledger::Item::User(meta.prompt.clone()),
+            ledger::Item::Assistant { item_id: meta.mission_id.clone(), text: "The answer.".into(), r#final: true },
+        ]).collect();
+        locust_core::call_log::save(&store, &saved_call()).unwrap();
+        s.calls.saved = super::read(&store, &pane.snapshot.turn_metas);
+        s.calls.open.insert("call_1".into());
+        let mut rt = Runtime::new(s, view, (960.0, 16000.0), Env::new(true, 1.0));
+        settle(&mut rt);
+        let drawn = words(&rt);
+        let before = drawn.find("Let me check.").unwrap_or_else(|| panic!("before placement missing for {n} turns"));
+        let turn = drawn.find("Turn m_asked.").unwrap();
+        let after = drawn.find("It is cardamom.").expect("after placement");
+        assert!(before < turn && turn < after, "pieces straddle the final turn");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn mounted_call_polls_read_and_parse_once_until_the_file_changes() {
+    let root = std::env::temp_dir().join(format!("call-polls-{}", crate::composer::new_queue_id()));
+    let store = locust_core::store::Store::with_codex(root.join("native"), root.join("electron"), Vec::new()).unwrap();
+    std::fs::create_dir_all(store.root()).unwrap();
+    let mut call = saved_call();
+    locust_core::call_log::save(&store, &call).unwrap();
+    let mut s = state(&[false, true]);
+    s.calls.open.insert("call_1".into());
+    let mut rt = thread(s);
+    let before = locust_core::call_log::test_parse_count();
+    for _ in 0..16 {
+        rt.update(|s, _| s.calls.saved = super::read(&store, &s.ledger.as_ref().unwrap().snapshot.turn_metas));
+        settle(&mut rt);
+    }
+    assert!(words(&rt).contains("It is cardamom."));
+    assert_eq!(locust_core::call_log::test_parse_count() - before, 1, "mounted unchanged polls parse once");
+    call["lines"][3]["text"] = json!("It is cinnamon.");
+    locust_core::call_log::save(&store, &call).unwrap();
+    rt.update(|s, _| s.calls.saved = super::read(&store, &s.ledger.as_ref().unwrap().snapshot.turn_metas));
+    settle(&mut rt);
+    assert!(words(&rt).contains("It is cinnamon."));
+    assert!(!words(&rt).contains("It is cardamom."));
+    std::fs::remove_dir_all(root).unwrap();
+}

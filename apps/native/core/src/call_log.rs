@@ -73,12 +73,23 @@ fn read(store: &Store) -> Result<Vec<Value>, String> {
     read_file(&path)
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub fn test_parse_count() -> usize { PARSES.with(std::cell::Cell::get) }
+
 fn read_file(path: &Path) -> Result<Vec<Value>, String> {
     let body = match std::fs::read(path) {
         Ok(body) => body,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.to_string()),
     };
+    #[cfg(any(test, feature = "test-hooks"))]
+    PARSES.with(|n| n.set(n.get() + 1));
     let value: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
     let calls = value["calls"]
         .as_array()

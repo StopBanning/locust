@@ -7,6 +7,20 @@ use std::path::{Path, PathBuf};
 
 use locust_core::image_files::{MAX_PREVIEW_BYTES, image_media_type};
 
+#[cfg(test)]
+thread_local! {
+    static DISK_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn take_disk_checks() -> usize { DISK_CHECKS.with(|n| n.replace(0)) }
+
+fn disk<T>(f: impl FnOnce() -> T) -> T {
+    #[cfg(test)]
+    DISK_CHECKS.with(|n| n.set(n.get() + 1));
+    f()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct PictureStamp {
     len: u64,
@@ -16,7 +30,7 @@ pub(super) struct PictureStamp {
 }
 
 pub(super) fn picture_stamp(path: &Path) -> Option<PictureStamp> {
-    let m = std::fs::symlink_metadata(path).ok()?;
+    let m = disk(|| std::fs::symlink_metadata(path)).ok()?;
     if !m.is_file() { return None; }
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
@@ -51,17 +65,17 @@ pub fn workspace_image(requested: &str, folder: &Path, roots: &[PathBuf]) -> Res
     }
     // Said as missing, not as unreadable (1 Dec 2026): a reply's link to a render it never made says why on hover.
     // Asked only of a path the check above already allowed, so it tells nothing about anywhere else.
-    if std::fs::symlink_metadata(&wanted).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+    if disk(|| std::fs::symlink_metadata(&wanted)).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
         return Err("No such file.");
     }
-    let (Ok(real_folder), Ok(real)) = (folder.canonicalize(), wanted.canonicalize()) else {
+    let (Ok(real_folder), Ok(real)) = (disk(|| folder.canonicalize()), disk(|| wanted.canonicalize())) else {
         return Err("Could not be read.");
     };
-    let real_roots: Vec<PathBuf> = roots.iter().filter_map(|root| root.canonicalize().ok()).collect();
+    let real_roots: Vec<PathBuf> = roots.iter().filter_map(|root| disk(|| root.canonicalize()).ok()).collect();
     if !real_roots.iter().any(|root| crate::file_menu::contains(root, &real_folder)) || !crate::file_menu::contains(&real_folder, &real) {
         return Err("Outside the workspace.");
     }
-    let Ok(measured) = std::fs::metadata(&real) else { return Err("Could not be read.") };
+    let Ok(measured) = disk(|| std::fs::metadata(&real)) else { return Err("Could not be read.") };
     if !measured.is_file() {
         return Err("Not a file.");
     }

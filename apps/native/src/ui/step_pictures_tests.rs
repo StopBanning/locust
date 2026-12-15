@@ -302,3 +302,90 @@ fn reads_through_the_host_reader_only_never_the_network_and_drops_a_late_answer(
     assert_eq!(links, [("rounds/a.png".to_owned(), Some("rounds/a.png\n\nPicture not shown: No such file.".to_owned()))]);
     assert!(asked.lock().unwrap().contains_key(&(other.0.clone(), "rounds/a.png".to_owned())));
 }
+
+#[test]
+fn a_second_build_of_a_hundred_step_pictures_does_no_workspace_disk_work() {
+    let (s, dir) = state_in_folder();
+    let items: Vec<_> = (0..100).map(|n| {
+        let path = format!("step-{n}.png");
+        std::fs::write(dir.0.join(&path), tiny_png()).unwrap();
+        tool(&format!("picture-tool-{n}"), "Read", &path)
+    }).collect();
+    let mut rt = rune::Runtime::new(
+        (s, items),
+        |(s, items), _| col().children(items.iter().enumerate().map(|(n,item)| {
+            activity_group(std::slice::from_ref(item), &Palette::new(true), s, &format!("conv-{n}"))
+        })),
+        (700.0, 16000.0), rune::Env::new(true, 1.0),
+    );
+    let picture_count = |rt: &rune::Runtime<(State, Vec<ledger::Item>)>| {
+        rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("picture:"))).count()
+    };
+    crate::workspace_image::take_disk_checks();
+    rt.frame(0.0);
+    assert_eq!(picture_count(&rt), 100);
+    assert!(crate::workspace_image::take_disk_checks() >= 100);
+    rt.invalidate();
+    rt.frame(0.0);
+    assert_eq!(picture_count(&rt), 100);
+    assert_eq!(crate::workspace_image::take_disk_checks(), 0, "a redraw reread picture paths");
+}
+
+#[test]
+fn a_picture_changed_on_disk_gets_a_new_decode_after_the_data_poll() {
+    let (mut s, dir) = state_in_folder();
+    s.browser.initialized = true;
+    let path = dir.0.join("chart.png");
+    let mut rt = rune::Runtime::new(
+        s, |s, _| activity_group(&[tool("picture", "Read", "chart.png")], &Palette::new(true), s, "conv"),
+        (700.0,700.0), rune::Env::new(true,1.0),
+    );
+    rt.frame(0.0);
+    let mut before = None;
+    rt.update(|s,_| before = thread_picture(s, "chart.png"));
+    let before = before.unwrap();
+    assert_eq!(before.size(), Some([4,2]));
+    rt.update_if(|s,_| poll_changed(s, 1.0));
+    crate::workspace_image::take_disk_checks();
+    rt.update_if(|s,_| poll_changed(s, 1.25));
+    assert_eq!(crate::workspace_image::take_disk_checks(), 0, "stamp polling is bounded separately from data polling");
+    ::image::RgbaImage::from_pixel(17,8,::image::Rgba([255,0,0,255])).save(&path).unwrap();
+    rt.update_if(|s,tx| crate::poll_data(s, 2.0, tx));
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("picture:chart.png")));
+    let mut after = None;
+    rt.update(|s,_| after = thread_picture(s, "chart.png"));
+    assert_eq!(after.unwrap().size(), Some([17,8]), "the changed file needs a new decode while the old handle is live");
+    assert_eq!(before.size(), Some([4,2]));
+}
+
+#[test]
+fn a_second_build_of_a_hundred_linked_pictures_does_no_workspace_disk_work() {
+    let (s, dir) = state_in_folder();
+    // Electron renderer/src/replyPictures.ts:31,39 caps each reply at twelve, not the entire thread.
+    let bodies: Vec<String> = (0..10).map(|reply| {
+        (reply*10..reply*10+10).map(|n| {
+            let path = format!("link-{n}.png");
+            std::fs::write(dir.0.join(&path), tiny_png()).unwrap();
+            format!("[{n}]({path}) ")
+        }).collect()
+    }).collect();
+    let mut rt = rune::Runtime::new(
+        (s,bodies),
+        |(s,bodies),_| col().children(bodies.iter().enumerate().map(|(n, body)| {
+            reply_link_strip(&format!("reply-{n}"), &link_pictures(s,body), &Palette::new(true)).unwrap()
+        })),
+        (700.0,16000.0), rune::Env::new(true,1.0),
+    );
+    let picture_count = |rt: &rune::Runtime<(State, Vec<String>)>| {
+        rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.contains("/link-picture:"))).count()
+    };
+    crate::workspace_image::take_disk_checks();
+    rt.frame(0.0);
+    assert_eq!(picture_count(&rt), 100);
+    assert!(crate::workspace_image::take_disk_checks() >= 100);
+    rt.invalidate();
+    rt.frame(0.0);
+    assert_eq!(picture_count(&rt), 100);
+    assert_eq!(crate::workspace_image::take_disk_checks(), 0, "a redraw reread linked picture paths");
+}
