@@ -1197,7 +1197,7 @@ impl LedgerWriter {
         let result = self
             .file
             .write_all(&bytes)
-            .and_then(|_| self.file.sync_all());
+            .and_then(|_| sync_ledger(&self.file, &self.path));
         if result.is_err() {
             self.poisoned = true;
         }
@@ -1536,6 +1536,10 @@ mod long_answer_tests;
 #[cfg(test)]
 #[path = "command_record_tests.rs"]
 mod command_record_tests;
+
+#[cfg(test)]
+#[path = "ledger_sync_tests.rs"]
+mod ledger_sync_tests;
 
 #[cfg(test)]
 #[path = "ledger_tail_tests.rs"]
