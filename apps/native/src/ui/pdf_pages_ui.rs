@@ -25,6 +25,17 @@ pub(super) fn more_said(drawn: usize, pages: usize) -> Option<String> {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static FILE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn check_file<T>(f: impl FnOnce() -> T) -> T {
+    #[cfg(test)]
+    FILE_CHECKS.with(|n| n.set(n.get() + 1));
+    f()
+}
+
 /// A file's size and time, so a PDF changed on disk is counted again.
 type Seen = (u64, Option<std::time::SystemTime>);
 
@@ -33,7 +44,7 @@ static COUNTS: LazyLock<Mutex<HashMap<String, (Seen, Option<usize>)>>> = LazyLoc
 
 /// How many pages the PDF at `path` has, or `None` when it cannot be read.
 fn page_count(path: &str) -> Option<usize> {
-    let meta = std::fs::metadata(path).ok()?;
+    let meta = check_file(|| std::fs::metadata(path)).ok()?;
     let seen = (meta.len(), meta.modified().ok());
     let mut counts = COUNTS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((was, count)) = counts.get(path)
@@ -42,7 +53,7 @@ fn page_count(path: &str) -> Option<usize> {
         return *count;
     }
     let count = if meta.is_file() && meta.len() > 0 && meta.len() <= crate::pdf::MAX_PDF_BYTES {
-        std::fs::read(path).ok().and_then(|bytes| crate::pdf::page_count(&bytes))
+        check_file(|| std::fs::read(path)).ok().and_then(|bytes| crate::pdf::page_count(&bytes))
     } else {
         None
     };
@@ -97,8 +108,8 @@ struct SourceStamp {
 
 fn source_stamp(folder: &std::path::Path, path: &str) -> Option<SourceStamp> {
     let rooted = crate::file_menu::rooted_path(path, folder.to_str());
-    let path = std::fs::canonicalize(rooted).ok()?;
-    let meta = std::fs::metadata(&path).ok()?;
+    let path = check_file(|| std::fs::canonicalize(rooted)).ok()?;
+    let meta = check_file(|| std::fs::metadata(&path)).ok()?;
     if !meta.is_file() {
         return None;
     }
