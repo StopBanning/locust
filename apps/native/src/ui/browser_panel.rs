@@ -211,6 +211,10 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn plan_next_look(s: &mut State, tx: &mut Tx) {
     s.browser.look_again = keep_up(s);
+    if crate::invariants::lock(&s.browser.host).tabs.is_empty() {
+        s.browser.look_at = None;
+        return;
+    }
     schedule_look(s, tx);
 }
 
@@ -228,7 +232,7 @@ fn schedule_look(s: &mut State, tx: &mut Tx) {
 
 /// How soon the browser looks again: while it shows or holds tabs, often enough to follow its pages.
 const BUSY: Duration = Duration::from_millis(100);
-/// Closed with no tabs: a tab an agent opens shows within a second.
+/// Host refresh cadence hint when there is nothing to follow, not an idle wake.
 const RESTING: Duration = Duration::from_secs(1);
 
 #[cfg(test)]
@@ -243,7 +247,7 @@ thread_local! {
 fn keep_up(s: &mut State) -> Duration {
     let mut h = crate::invariants::lock(&s.browser.host);
     // Closed with no tabs, with no sign-ins list to keep up with: no page needs the folder or the sign-ins, so a resting
-    // window reads nothing for the browser, and looks again only once a second for a tab an agent opened (speed-1).
+    // window reads nothing for the browser. A first tab wakes the window on arrival.
     if !h.open && h.tabs.is_empty() && h.profiles.is_empty() {
         return RESTING;
     }
@@ -932,3 +936,18 @@ mod browser_panel_parity_tests;
 #[cfg(test)]
 #[path = "browser_panel_port_tests.rs"]
 mod browser_panel_port_tests;
+
+/// The frame last applied to one attached native view, in its parent's coordinates.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+pub(super) struct NativeFrame(Option<[f64; 4]>);
+
+#[cfg(any(target_os = "macos", test))]
+impl NativeFrame {
+    pub(super) fn apply(&mut self, next: [f64; 4], set: impl FnOnce([f64; 4])) {
+        if self.0 != Some(next) {
+            set(next);
+            self.0 = Some(next);
+        }
+    }
+}

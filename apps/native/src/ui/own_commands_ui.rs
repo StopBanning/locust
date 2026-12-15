@@ -66,10 +66,17 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         s.own_commands.listed = listed;
         changed = true;
     }
-    let Some(wanted) = context(s) else {
-        return changed;
-    };
-    if s.own_commands.read_for.as_ref() != Some(&wanted) {
+    let teammate = selected_conversation(s).map(|(t, _)| t);
+    let already_read = s.own_commands.read_for.as_ref().is_some_and(|last| {
+        s.data.as_ref().is_some_and(|store| store.electron() == last.profile)
+            && last.open == s.home.folder_path
+            && match (last.teammate.as_ref(), teammate) {
+                (None, None) => true,
+                (Some(old), Some(new)) => old.id == new.id && old.folder == new.folder,
+                _ => false,
+            }
+    });
+    if !already_read && let Some(wanted) = context(s) {
         s.own_commands.read_for = Some(wanted.clone());
         s.own_commands_job.request(wanted, |context| own_commands::commands_in(&context.profile, context.folder().as_deref()));
     }

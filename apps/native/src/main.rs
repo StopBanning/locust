@@ -1096,6 +1096,8 @@ fn setup(s: &mut State, waker: Waker) {
 /// Wire jobs and reread the profile. Recovering only the view must not repeat startup-only host work.
 fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.window_fallback.set_waker(waker.clone());
+    #[cfg(target_os = "macos")]
+    crate::invariants::lock(&s.browser.host).wake_first_tab = Some(waker.clone());
     s.mac_glass = window_glass::marks_glass(std::env::consts::OS, HEADLESS.load(std::sync::atomic::Ordering::Relaxed));
     s.settings_panel.liquid_offered = window_glass::liquid_offered(
         std::env::consts::OS,
