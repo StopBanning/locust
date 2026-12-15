@@ -12,6 +12,8 @@ fn a_pdf_card_shows_a_kept_first_page_but_falls_back_when_it_cannot_be_read() {
     std::fs::create_dir_all(&folder.0).unwrap();
     let mut s = State::default();
     crate::scenes::composer_base_scene(&mut s, false);
+    // Keep the painted composer fixture, but run the real (not demo) data poll.
+    s.demo = false;
     s.teammates[s.selected].folder = Some(folder.0.to_string_lossy().into_owned());
     s.browser.initialized = true;
     s.image_cache = Some(std::sync::Arc::new(rune::ImageCache::new(std::sync::Arc::new(|| {}))));
@@ -62,6 +64,8 @@ fn pdf_attachments_do_not_check_files_on_redraw_but_notice_replacements_on_poll(
     std::fs::create_dir_all(&folder.0).unwrap();
     let mut s = State::default();
     crate::scenes::composer_base_scene(&mut s, false);
+    // Keep the painted composer fixture, but run the real (not demo) data poll.
+    s.demo = false;
     s.browser.initialized = true;
     s.teammates[s.selected].folder = Some(folder.0.to_string_lossy().into_owned());
     s.attached = vec!["First.pdf".into(), "Second.pdf".into()];
