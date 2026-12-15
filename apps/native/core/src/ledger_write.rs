@@ -116,6 +116,13 @@ pub(crate) fn tail_writer_turn<T>(work: impl FnOnce() -> T) -> T {
     work()
 }
 
+/// How the run this ledger records ended, as `worktrees::turn_outcome_of` reads its event types (the last of
+/// run.completed, run.cancelled and run.failed; `None` inside when there is none), from the ledger's known tail.
+/// `None` when the reader stops short of the ledger's end: the caller then reads the file as it always did.
+pub(crate) fn run_end_of(path: &std::path::Path) -> io::Result<Option<Option<&'static str>>> {
+    ledger_turn(path, || Ok(known_tail(path)?.map(|tail| tail.state.run_end)))
+}
+
 /// One sync of a ledger, counted.
 fn sync_ledger(file: &File, path: &std::path::Path) -> io::Result<()> {
     counts::note_sync(path);
@@ -177,6 +184,12 @@ impl TailState {
         let numbered = header.get("ledgerSequence").is_some();
         let max_ledger = header["ledgerSequence"].as_u64().unwrap_or(0);
         Self { header, numbered, expected: 2, checkpoints: 0, last_event_max: 0, max_ledger, last_event: None, run_end: None }
+    }
+
+    /// A ledger of this header alone, if the reader keeps the header.
+    pub(crate) fn of_header(header: &Value) -> Option<Self> {
+        let read = crate::ledger::recover(&line_of(header)?);
+        (!read.unreadable && read.issues.is_empty()).then(|| Self::new(header.clone()))
     }
 
     /// The tail of records the reader kept whole (`recover`'s records, header first).
@@ -903,6 +916,11 @@ pub struct LedgerWriter {
     /// Next `ledgerSequence` (created is 1; next record is 2).
     ledger_seq: u64,
     poisoned: bool,
+    /// What the reader would know at the end of what this writer wrote, and its last bytes: handed on as the
+    /// ledger's known tail when the writer lets go, so the turn's end appends without reading it whole (O74).
+    /// `None` once a record was written that the reader would stop at.
+    tail: Option<TailState>,
+    tail_end: Vec<u8>,
     bytes: u64,
     /// A teammate's keys given to this run: their values are taken out of every record before it is written.
     keys: Vec<crate::teammate_keys::RunKey>,
@@ -1155,6 +1173,8 @@ impl LedgerWriter {
             sequence: 0,
             ledger_seq: 2,
             poisoned: false,
+            tail: None,
+            tail_end: Vec::new(),
             bytes: 0,
             keys: Vec::new(),
             on_began: Vec::new(),
@@ -1183,6 +1203,8 @@ impl LedgerWriter {
             ));
         }
         let durable = values.iter().any(must_sync);
+        let first = self.bytes == 0;
+        let mut kept = Vec::new();
         let mut bytes = Vec::new();
         for value in values {
             let value = if self.keys.is_empty() { value } else { crate::teammate_keys::scrub_key_values(&value, &self.keys) };
@@ -1192,6 +1214,9 @@ impl LedgerWriter {
                 return Err(io::Error::other(
                     "Ledger exceeds Electron's record/file safety limit",
                 ));
+            }
+            if first || self.tail.is_some() {
+                kept.push((value, one.len() - 1));
             }
             bytes.extend(one);
         }
@@ -1213,8 +1238,31 @@ impl LedgerWriter {
         }
         if result.is_ok() {
             self.bytes += bytes.len() as u64;
+            self.follow_tail(first, kept, &bytes);
         }
         result
+    }
+    /// Carry the reader's view of the ledger past records just written: the header starts it, and every record after
+    /// must be one the reader keeps next, or the tail is no longer known.
+    fn follow_tail(&mut self, mut first: bool, kept: Vec<(Value, usize)>, bytes: &[u8]) {
+        for (value, size) in kept {
+            self.tail = match self.tail.take() {
+                None if first => TailState::of_header(&value),
+                Some(mut state) if state.reads(&value, size) => {
+                    state.take(&value);
+                    Some(state)
+                }
+                _ => None,
+            };
+            first = false;
+        }
+        if self.tail.is_some() {
+            self.tail_end.extend_from_slice(bytes);
+            let over = self.tail_end.len().saturating_sub(KNOWN_END);
+            self.tail_end.drain(..over);
+        } else {
+            self.tail_end = Vec::new();
+        }
     }
     /// Sync what this writer has written: whatever waited goes to the drive with it.
     fn sync_now(&self) -> io::Result<()> {
@@ -1337,6 +1385,15 @@ impl Drop for LedgerWriter {
     fn drop(&mut self) {
         if self.unsynced.waits() && !self.poisoned {
             let _ = self.sync_now();
+        }
+        // The ledger's tail, for whoever appends next: known only when the file is exactly what this writer wrote.
+        if !self.poisoned
+            && let Some(state) = self.tail.take()
+            && let Ok(meta) = self.file.metadata()
+            && meta.len() == self.bytes
+        {
+            let end = std::mem::take(&mut self.tail_end);
+            remember(ledger_key(&self.path), Known { id: file_id(&meta), len: meta.len(), modified: meta.modified().ok(), end, state });
         }
     }
 }

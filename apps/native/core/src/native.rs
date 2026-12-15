@@ -772,10 +772,7 @@ fn record_disk_observation(
     let Ok(path) = store.write_path(mission_id) else {
         return Vec::new();
     };
-    // Two passes over the whole ledger: its text, then its records (counted for the 13 Dec sweep's O74).
-    crate::ledger_write::counts::note_whole_read(&path);
-    crate::ledger_write::counts::note_whole_read(&path);
-    let existing_events: Vec<Value> = turn_records(mission_id).map(|t| t.events).unwrap_or_default();
+    let existing_events = turn_events(mission_id, &path);
     let shared = checkpoint.is_some_and(crate::checkpoints::Turn::is_shared);
     let _ = crate::ledger_write::append_events(&path, |run, mission, adapter, next_seq, at| {
         if shared {
@@ -807,27 +804,56 @@ fn record_disk_observation(
     changed
 }
 
+/// The run's own events, in sequence, as `turn_records` gives them, from one pass over its ledger (O74: two before).
+fn turn_events(mission: &str, path: &Path) -> Vec<Value> {
+    let Some(found) = find_ledger(mission) else { return Vec::new() };
+    crate::ledger_write::counts::note_whole_read(path);
+    let records = Tail::new(&found, 0).poll();
+    if !records.iter().any(|r| r["recordType"] == "mission.created") {
+        return Vec::new();
+    }
+    let mut events: Vec<Value> = records.into_iter().filter_map(|mut r| r.as_object_mut().and_then(|r| r.remove("event"))).collect();
+    events.sort_by_key(|e| e["sequence"].as_u64().unwrap_or(0));
+    events.dedup_by_key(|e| e["sequence"].as_u64());
+    events
+}
+
 /// Commit a turn in a teammate's own copy on its branch, and record the receipt in the turn's stream: what was saved,
 /// what was left out for being too big, or why nothing could be saved (the files then stay in the copy).
-fn checkpoint_turn(store: &Store, mission: &str, root: &Path, teammate: &Teammate, prompt: &str, runtime: &str, model: Option<&str>) {
+/// `read` is the transcript the turn's end already read (only records that are not events, a peer link or a check
+/// result, were written since); how the run ended comes from the ledger's known tail, read whole only when the
+/// reader stops short of its end (O74).
+#[allow(clippy::too_many_arguments)]
+fn checkpoint_turn(store: &Store, mission: &str, root: &Path, teammate: &Teammate, prompt: &str, runtime: &str, model: Option<&str>, read: Option<&ledger::Transcript>) {
     use crate::worktrees::{CHECKPOINT_CODE, Manager, checkpoint_message, checkpoint_sentence, turn_outcome_of};
     let Ok(path) = store.write_path(mission) else { return };
-    // Three passes over the whole ledger: the transcript, its text, its records parsed again (O74).
-    for _ in 0..3 {
-        crate::ledger_write::counts::note_whole_read(&path);
-    }
-    let transcript = ledger::read_transcript(path.clone());
-    let event_types: Vec<String> = std::fs::read_to_string(&path)
-        .ok()
-        .map(|text| {
-            text.lines()
-                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                .filter_map(|v| v.get("event").and_then(|e| e.get("type")).and_then(Value::as_str).map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
-    let kind_refs: Vec<&str> = event_types.iter().map(String::as_str).collect();
-    let outcome = turn_outcome_of(&kind_refs);
+    let read_here;
+    let transcript = match read {
+        Some(transcript) => transcript,
+        None => {
+            crate::ledger_write::counts::note_whole_read(&path);
+            read_here = ledger::read_transcript(path.clone());
+            &read_here
+        }
+    };
+    let outcome = match crate::ledger_write::run_end_of(&path) {
+        Ok(Some(end)) => turn_outcome_of(&end.into_iter().collect::<Vec<_>>()),
+        _ => {
+            crate::ledger_write::counts::note_whole_read(&path);
+            crate::ledger_write::counts::note_whole_read(&path);
+            let event_types: Vec<String> = std::fs::read_to_string(&path)
+                .ok()
+                .map(|text| {
+                    text.lines()
+                        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                        .filter_map(|v| v.get("event").and_then(|e| e.get("type")).and_then(Value::as_str).map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let kind_refs: Vec<&str> = event_types.iter().map(String::as_str).collect();
+            turn_outcome_of(&kind_refs)
+        }
+    };
     let answer = transcript.items.iter().filter_map(|i| match i {
         ledger::Item::Assistant { text, .. } => Some(text.as_str()),
         _ => None,
@@ -4192,6 +4218,8 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             let mut posted_relayed = Vec::new();
             // The run's end in order, each step on its own (run-end.ts): memory first and once, then the relay.
             let mut run_end = crate::run_end::RunEnd::new(memory_id.clone(), |line| eprintln!("{line}"));
+            // Read once, and kept for the own-branch receipt below (O74).
+            let mut ended_transcript = None;
             if let Ok(path) = memory_store.write_path(&memory_id) {
                 crate::ledger_write::counts::note_whole_read(&path);
                 let transcript = ledger::read_transcript(&path);
@@ -4250,6 +4278,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
                         eprintln!("{said}");
                     }
                 }
+                ended_transcript = Some(transcript);
             }
             // Run the post-edit check and record its result before releasing the turn slot, so a reader
             // waiting on the slot sees the check, then release the slot so a fix turn can start.
@@ -4300,7 +4329,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             // commits to a teammate's branch, with a folder of its own or without (Electron codex-mission.ts
             // `mission.slot === undefined`).
             if !is_side && !is_slot && let Some(root) = &checkpoint_root {
-                checkpoint_turn(&memory_store, &memory_id, root, &check_teammate, &checkpoint_prompt, &check_runtime, check_model.as_deref());
+                checkpoint_turn(&memory_store, &memory_id, root, &check_teammate, &checkpoint_prompt, &check_runtime, check_model.as_deref(), ended_transcript.as_ref());
             }
             // The turn is no longer this window's: a carry-on or check-fix may now continue its conversation,
             // and the relay may hand off posted messages or return unanswered questions.
