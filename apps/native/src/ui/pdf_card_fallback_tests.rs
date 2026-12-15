@@ -99,4 +99,12 @@ fn pdf_attachments_do_not_check_files_on_redraw_but_notice_replacements_on_poll(
     rt.frame(0.064);
     assert!(!has(&rt, "PDF · 2 pages"), "the data poll must drop a replaced source");
     assert!(has(&rt, "PDF · 3 pages") && has(&rt, "PDF · 4 pages"), "unmodified attachments remain");
+    FILE_CHECKS.with(|n| n.set(0));
+    rt.update_if(|s, tx| crate::poll_data(s, 2.25, tx));
+    assert_eq!(FILE_CHECKS.with(|n| n.replace(0)), 0, "PDF stamp checks must not follow every data wake");
+    rt.update_if(|s, tx| {
+        crate::pages::show(s, crate::pages::Page::Settings);
+        crate::poll_data(s, 3.25, tx)
+    });
+    assert_eq!(FILE_CHECKS.with(|n| n.replace(0)), 0, "a hidden thread's PDF files are not polled");
 }
