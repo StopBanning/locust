@@ -101,7 +101,7 @@ pub fn save(store: &Store, call: &Value) -> Result<(), String> {
 }
 
 pub fn list(store: &Store, mission_ids: &[&str]) -> Vec<Value> {
-    if mission_ids.len() > 1_000 || !mission_ids.iter().all(|id| valid_id(id)) {
+    if !mission_ids.iter().all(|id| valid_id(id)) {
         return Vec::new();
     }
     let here: HashSet<_> = mission_ids.iter().copied().collect();
