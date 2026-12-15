@@ -1583,7 +1583,7 @@ fn the_window_refuses_two_identical_columns_and_stores_nothing() {
         s.compare.picks[1].model = s.compare.picks[0].model.clone();
         s.compare.picks[1].label = s.compare.picks[0].label.clone();
         s.draft.replace_text("Which is faster?");
-        crate::compare_view::start_comparison(s);
+        crate::compare_view::start_comparison(s, None);
     });
     assert_eq!(
         rt.state.compare.problem.as_deref(),
@@ -1610,7 +1610,7 @@ fn a_comparison_that_is_refused_keeps_the_words_in_the_box() {
         s.compare.composer_mode = crate::compare_view::CompareComposerMode::Compare;
         s.compare.picks = vec![same.clone(), same.clone()];
         s.draft.replace_text("A long ask written with care");
-        crate::compare_view::start_comparison(s);
+        crate::compare_view::start_comparison(s, None);
     });
     assert_eq!(
         rt.state.compare.problem.as_deref(),
