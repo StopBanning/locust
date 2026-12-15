@@ -352,15 +352,15 @@ pub(super) fn poll(s: &mut State) -> bool {
 thread_local! { static SCOUT_CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 pub(super) fn default_scout_route(s: &State) -> Option<(ScoutRoute, String)> {
+    s.models.scout_route()
+}
+
+pub(super) fn compute_scout_route<'a>(groups: impl Iterator<Item = &'a engine::Models>) -> Option<(ScoutRoute, String)> {
     let mut candidates = Vec::new();
-    for list in s.models.values() {
-        for group in list {
-            if group.runtime == "opencode" {
-                #[cfg(test)]
-                SCOUT_CANDIDATES.with(|n| n.set(n.get() + group.models.len()));
-                candidates.extend(group.models.iter().cloned());
-            }
-        }
+    for group in groups.filter(|group| group.runtime == "opencode") {
+        #[cfg(test)]
+        SCOUT_CANDIDATES.with(|n| n.set(n.get() + group.models.len()));
+        candidates.extend(group.models.iter().cloned());
     }
     let best = free_models_best_first(&candidates).into_iter().next()?;
     let label = if best.name.trim().is_empty() {
@@ -2349,6 +2349,16 @@ pub(super) mod tests {
         rt.frame(0.0);
         assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("Choice 0"))));
         assert_eq!(SCOUT_CANDIDATES.with(|n| n.replace(0)), 0, "redraw rescanned the Scout catalogue");
+        rt.update(|s, _| {
+            s.models.remove("opencode");
+            s.models.insert("opencode".into(), vec![engine::Models {
+                teammate: None, runtime: "opencode".into(), model: None, effort: None,
+                models: vec![Model { id: "sample/updated-free".into(), name: "New choice".into(), efforts: vec![] }],
+            }]);
+        });
+        rt.frame(0.0);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("New choice"))));
+        assert_eq!(SCOUT_CANDIDATES.with(|n| n.replace(0)), 1, "catalogue edit did not refresh the route");
     }
 
     #[test]

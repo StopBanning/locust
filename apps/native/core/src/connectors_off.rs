@@ -251,7 +251,15 @@ pub fn retired_free_models(missions: &[RetiredMission<'_>]) -> HashSet<String> {
 
 /// Pass over an unavailable free model for six hours, unless a later run has answered on it.
 pub fn down_free_models(missions: &[RetiredMission<'_>], now_ms: i64) -> HashSet<String> {
-    const DOWN_FOR_MS: i64 = 6 * 60 * 60 * 1_000;
+    unavailable_free_models(missions).into_iter().filter(|(_, at)| free_model_is_still_down(*at, now_ms)).map(|(model, _)| model).collect()
+}
+
+pub fn free_model_is_still_down(at: i64, now_ms: i64) -> bool {
+    now_ms - at < 6 * 60 * 60 * 1_000
+}
+
+/// Latest unavailable times not superseded by a successful answer.
+pub fn unavailable_free_models(missions: &[RetiredMission<'_>]) -> HashMap<String, i64> {
     let mut down_at: HashMap<&str, i64> = HashMap::new();
     let mut answered_at: HashMap<&str, i64> = HashMap::new();
     for mission in missions {
@@ -270,8 +278,8 @@ pub fn down_free_models(missions: &[RetiredMission<'_>], now_ms: i64) -> HashSet
         latest.entry(mission.model).and_modify(|at| *at = (*at).max(stamp)).or_insert(stamp);
     }
     down_at.into_iter().filter(|(model, at)| {
-        now_ms - at < DOWN_FOR_MS && answered_at.get(model).is_none_or(|answer| answer <= at)
-    }).map(|(model, _)| model.to_owned()).collect()
+        answered_at.get(model).is_none_or(|answer| answer <= at)
+    }).map(|(model, at)| (model.to_owned(), at)).collect()
 }
 
 /// `failedOnItsLimit` uses the exhaustion patterns on the runtime's last stderr line.

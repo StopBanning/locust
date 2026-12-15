@@ -123,11 +123,39 @@ pub(super) struct OwnTurn {
     pub(super) before: Option<String>,
 }
 
+/// Derived lookups are invalidated whenever the underlying history changes.
+#[derive(Default)]
+pub(super) struct LedgerSummaries {
+    rows: HashMap<String, ledger::Summary>,
+    pub(super) received_in: std::cell::OnceCell<HashMap<String, String>>,
+    pub(super) unavailable_free: std::cell::OnceCell<HashMap<String, i64>>,
+}
+
+impl From<HashMap<String, ledger::Summary>> for LedgerSummaries {
+    fn from(rows: HashMap<String, ledger::Summary>) -> Self {
+        Self { rows, ..Self::default() }
+    }
+}
+
+impl std::ops::Deref for LedgerSummaries {
+    type Target = HashMap<String, ledger::Summary>;
+    fn deref(&self) -> &Self::Target { &self.rows }
+}
+
+impl std::ops::DerefMut for LedgerSummaries {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.received_in.take();
+        self.unavailable_free.take();
+        &mut self.rows
+    }
+}
+
 /// Runtime catalogues are kept as listed so a model can return after a later successful run.
 pub(super) struct ModelCatalogues {
     listed: HashMap<String, Vec<engine::Models>>,
     visible: HashMap<String, Vec<engine::Models>>,
     retired: std::collections::HashSet<String>,
+    scout_route: std::cell::OnceCell<Option<(locust_core::scout::ScoutRoute, String)>>,
 }
 
 impl Default for ModelCatalogues {
@@ -135,6 +163,7 @@ impl Default for ModelCatalogues {
         Self {
             listed: HashMap::new(),
             visible: HashMap::new(),
+            scout_route: std::cell::OnceCell::new(),
             retired: locust_core::connectors_off::retired_free_models(&[]),
         }
     }
@@ -150,6 +179,7 @@ impl std::ops::Deref for ModelCatalogues {
 
 impl ModelCatalogues {
     pub(super) fn insert(&mut self, id: String, models: Vec<engine::Models>) {
+        self.scout_route.take();
         self.visible.insert(id.clone(), self.visible_models(models.clone()));
         self.listed.insert(id, models);
         self.remember_names();
@@ -163,6 +193,7 @@ impl ModelCatalogues {
     }
 
     pub(super) fn remove(&mut self, id: &str) {
+        self.scout_route.take();
         self.visible.remove(id);
         self.listed.remove(id);
         self.remember_names();
@@ -170,11 +201,16 @@ impl ModelCatalogues {
 
     pub(super) fn update_retired(&mut self, retired: std::collections::HashSet<String>) {
         if self.retired != retired {
+            self.scout_route.take();
             self.retired = retired;
             self.visible = self.listed.iter().map(|(id, models)| {
                 (id.clone(), self.visible_models(models.clone()))
             }).collect();
         }
+    }
+
+    pub(super) fn scout_route(&self) -> Option<(locust_core::scout::ScoutRoute, String)> {
+        self.scout_route.get_or_init(|| super::scout_cards::compute_scout_route(self.values().flatten())).clone()
     }
 
     fn visible_models(&self, mut models: Vec<engine::Models>) -> Vec<engine::Models> {
@@ -188,6 +224,7 @@ impl ModelCatalogues {
 
     #[cfg(test)]
     pub(super) fn get_mut(&mut self, id: &str) -> Option<&mut Vec<engine::Models>> {
+        self.scout_route.take();
         self.visible.get_mut(id)
     }
 }
@@ -457,7 +494,7 @@ pub(super) struct State {
     pub(super) recents: crate::ledger_warming::RecentReads,
     pub(super) recent_route_keys: Vec<String>,
     pub(super) resolved_model_names: HashMap<String, String>,
-    pub(super) ledger_summaries: HashMap<String, ledger::Summary>,
+    pub(super) ledger_summaries: LedgerSummaries,
     pub(super) ledger_available: bool,
     pub(super) ledger: Option<LedgerPane>,
     /// Conversations shown earlier and left, newest last, so opening one again draws it at once while its reader
@@ -847,7 +884,7 @@ impl Default for State {
             opening_conversation: None,
             waiting_target: None,
             recents: Default::default(),
-            ledger_summaries: HashMap::new(),
+            ledger_summaries: LedgerSummaries::default(),
             resolved_model_names: HashMap::new(),
             recent_route_keys: Vec::new(),
             ledger_available: false,

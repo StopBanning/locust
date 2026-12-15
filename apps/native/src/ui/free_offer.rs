@@ -93,12 +93,17 @@ pub(super) fn limit_replacement(s: &State, now_ms: i64) -> Option<(LimitModelWhy
     let (turn, why) = failed_free_model(s)?;
     let teammate = &s.ledger.as_ref()?.header.id;
     let mut models = opencode_models(s, teammate);
-    let history: Vec<_> = s.ledger_summaries.values().filter_map(|summary| {
-        #[cfg(test)]
-        LIMIT_HISTORY_VISITS.with(|n| n.set(n.get() + 1));
-        RetiredMission::from_summary(summary)
-    }).collect();
-    let down = connectors_off::down_free_models(&history, now_ms);
+    let unavailable = s.ledger_summaries.unavailable_free.get_or_init(|| {
+        let history: Vec<_> = s.ledger_summaries.values().filter_map(|summary| {
+            #[cfg(test)]
+            LIMIT_HISTORY_VISITS.with(|n| n.set(n.get() + 1));
+            RetiredMission::from_summary(summary)
+        }).collect();
+        connectors_off::unavailable_free_models(&history)
+    });
+    let down: std::collections::HashSet<_> = models.iter()
+        .filter(|model| unavailable.get(&model.id).is_some_and(|&at| connectors_off::free_model_is_still_down(at, now_ms)))
+        .map(|model| model.id.clone()).collect();
     let next = if why == LimitModelWhy::Retired {
         models.retain(|model| model.id != turn.model);
         connectors_off::free_start_model(

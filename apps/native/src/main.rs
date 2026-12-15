@@ -2799,7 +2799,7 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
                 s.recent = batch.rows;
                 s.resolved_model_names = locust_core::model_alias::resolved_model_names(batch.summaries.values());
                 s.recent_route_keys = locust_core::recent_routes::recently_used_routes(&batch.summaries.values().cloned().collect::<Vec<_>>());
-                s.ledger_summaries = batch.summaries;
+                s.ledger_summaries = batch.summaries.into();
                 let model_runs: Vec<_> = s.ledger_summaries.values()
                     .filter_map(locust_core::connectors_off::RetiredMission::from_summary)
                     .collect();
