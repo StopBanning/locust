@@ -774,6 +774,8 @@ fn record_disk_observation(
     };
     let existing_events = turn_events(mission_id, &path);
     let shared = checkpoint.is_some_and(crate::checkpoints::Turn::is_shared);
+    // Diffed before the ledger's turn is taken, so its other writers never wait behind git (O240).
+    let patches = (!shared).then(|| crate::disk_observation::observed_patches(folder, &after, &changed, &host, Some(&before)));
     let _ = crate::ledger_write::append_events(&path, |run, mission, adapter, next_seq, at| {
         if shared {
             vec![crate::disk_observation::shared_tree_notice(
@@ -789,13 +791,7 @@ fn record_disk_observation(
                 .filter(|p| !unreported.contains(*p))
                 .cloned()
                 .collect();
-            let patches = crate::disk_observation::observed_patches(
-                folder,
-                &after,
-                &changed,
-                &host,
-                Some(&before),
-            );
+            let patches = patches.unwrap_or_default();
             crate::disk_observation::observed_edit_events(
                 run, mission, adapter, next_seq, &changed, at, &patches, &reported,
             )
@@ -4127,6 +4123,14 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             // Dropped last of all, when the closure's whole ending is done.
             #[cfg(any(test, feature = "test-hooks"))]
             let _counted = counted;
+            // The folder as it is before the run, read with git while the checkpoint below reads it, not after it
+            // (O240); both are done before the runtime starts.
+            let disk_before_reading = (check_mode.sandbox() != "read-only").then(|| {
+                let folder = memory_folder.clone();
+                std::thread::Builder::new().name("turn-start-snapshot".into()).spawn(move || {
+                    crate::disk_observation::snapshot_workspace(&folder, &crate::disk_observation::DefaultDiskHost::new())
+                })
+            });
             // Keep ownership through the final memory write so shutdown/continuation cannot race it.
             let memory_completion = registered;
             let _reference_lease = reference_lease;
@@ -4149,13 +4153,14 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
                 }), None);
             }
             let cursor_guard = crate::cursor_config::CursorRunGuard::begin(memory_store.root(), &runtime_owned, &memory_folder, check_mode, check_model.as_deref());
-            let disk_before = if check_mode.sandbox() == "read-only" {
-                None
-            } else {
-                crate::disk_observation::snapshot_workspace(
+            let disk_before = match disk_before_reading {
+                None => None,
+                Some(Ok(reading)) => reading.join().ok().flatten(),
+                // No thread to read it on: read it here, as before.
+                Some(Err(_)) => crate::disk_observation::snapshot_workspace(
                     &memory_folder,
                     &crate::disk_observation::DefaultDiskHost::new(),
-                )
+                ),
             };
             drop(reading_folder);
             clock.mark(crate::start_timing::Phase::StartingRuntime);
