@@ -13,6 +13,7 @@ fn a_pdf_card_shows_a_kept_first_page_but_falls_back_when_it_cannot_be_read() {
     let mut s = State::default();
     crate::scenes::composer_base_scene(&mut s, false);
     s.teammates[s.selected].folder = Some(folder.0.to_string_lossy().into_owned());
+    s.browser.initialized = true;
     s.image_cache = Some(std::sync::Arc::new(rune::ImageCache::new(std::sync::Arc::new(|| {}))));
     s.attached = vec!["Homework 5.pdf".into(), "Unreadable.pdf".into()];
     let homework = folder.0.join("Homework 5.pdf");
@@ -43,7 +44,7 @@ fn a_pdf_card_shows_a_kept_first_page_but_falls_back_when_it_cannot_be_read() {
     // replaced file may no longer be a readable PDF at all.
     std::fs::write(&homework, b"replacement is not a readable PDF").unwrap();
     std::fs::remove_file(&unreadable).unwrap();
-    rt.update(|_, _| {});
+    rt.update_if(|s, tx| crate::poll_data(s, 2.0, tx));
     rt.frame(0.016);
     let words: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect();
     assert!(rt.find("pdf-card-thumbnail").is_none(), "replaced source must not show its former first page");
