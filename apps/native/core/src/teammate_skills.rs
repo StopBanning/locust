@@ -153,11 +153,21 @@ fn save_index_at(base: &Path, skills: &[StoredTeammateSkill]) -> Result<(), Stri
     fs::rename(&tmp, base.join(INDEX_FILE)).map_err(|e| e.to_string())
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    static SKILL_BODY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn take_skill_body_reads() -> usize { SKILL_BODY_READS.with(|reads| reads.replace(0)) }
+
 fn read_skill_body_at(base: &Path, teammate_id: &str, name: &str) -> Option<String> {
     if !is_safe_segment(teammate_id) || !is_valid_skill_name(name) {
         return None;
     }
     let path = base.join(teammate_id).join(name).join("SKILL.md");
+    #[cfg(any(test, feature = "test-hooks"))]
+    SKILL_BODY_READS.with(|reads| reads.set(reads.get() + 1));
     let raw = fs::read_to_string(path).ok()?;
     let trimmed = raw.trim();
     if let Some(after_open) = trimmed.strip_prefix("---\n")

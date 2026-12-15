@@ -269,6 +269,28 @@ fn with_skill(runtime: &str, model: &str) -> (Temp, State) {
     (root, s)
 }
 
+#[test]
+fn editing_a_teammate_reads_each_skill_once_across_redraws() {
+    use locust_core::teammate_skills::take_skill_body_reads;
+    let (_root, mut s) = with_skill("claude", "sonnet");
+    let second = locust_core::tune::TuneSkill {
+        name: "follow-the-evidence".into(),
+        description: "When a check needs an explanation".into(),
+        body: "Follow the evidence.".into(),
+    };
+    locust_core::teammate_skills::add(s.data.as_ref().unwrap(), "tm_wren", &second, None).unwrap();
+    take_skill_body_reads();
+    edit(&mut s, Some("tm_wren"));
+    let mut rt = draw(s);
+    for _ in 0..8 {
+        rt.invalidate();
+        rt.frame(0.016);
+    }
+    assert!(texts(&rt).iter().any(|t| t == "check-the-cause"));
+    assert!(texts(&rt).iter().any(|t| t == "follow-the-evidence"));
+    assert_eq!(take_skill_body_reads(), 2, "each SKILL.md reads once across redraws");
+}
+
 // case: lists the skills a teammate keeps, each with Remove
 #[test]
 fn the_skills_a_teammate_keeps_are_listed_with_a_ghost_remove() {
