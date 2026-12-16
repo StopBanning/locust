@@ -179,3 +179,64 @@ fn job131_page_waits_for_the_press_to_resolve_its_workspace() {
     assert_eq!(response.status, 200);
     assert_eq!(response.body, b"<h1>Moved folder</h1>");
 }
+
+thread_local! {
+    static PAGE_ALLOCATIONS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+struct PageAllocationCount;
+unsafe impl std::alloc::GlobalAlloc for PageAllocationCount {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        if layout.size() >= 128 * 1024 {
+            let _ = PAGE_ALLOCATIONS.try_with(|count| {
+                if let Some(n) = count.get() { count.set(Some(n + 1)); }
+            });
+        }
+        unsafe { std::alloc::GlobalAlloc::alloc(&std::alloc::System, layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        unsafe { std::alloc::GlobalAlloc::dealloc(&std::alloc::System, ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static PAGE_ALLOCATOR: PageAllocationCount = PageAllocationCount;
+
+#[test]
+fn mounting_a_large_fragment_does_not_copy_it_to_check_for_a_page() {
+    let fragment = format!("<div>{}</div>", "x".repeat(300_000));
+    let mut rt = rune::Runtime::new(
+        (State::default(), fragment),
+        |(_, fragment), _| {
+            PAGE_ALLOCATIONS.with(|count| count.set(Some(0)));
+            let page = super::control(fragment, Some("HTML"), false, 0, &Palette::new(true));
+            let copies = PAGE_ALLOCATIONS.with(|count| count.replace(None).unwrap());
+            assert_eq!(copies, 0, "mounting the reply control must not copy the fragment");
+            col().key("fragment").children(page)
+        },
+        (700.0,700.0), rune::Env::new(true,1.0),
+    );
+    rt.frame(0.0);
+    assert!(rt.find("fragment").is_some());
+    assert!(rt.find("reply-page-0").is_none(), "fragments stay code");
+}
+
+#[test]
+fn only_a_finished_whole_html_block_gets_the_mounted_page_control() {
+    let mut rt = rune::Runtime::new(
+        State::default(),
+        |_, _| {
+            let page = "<!DOCTYPE html><html><body>hi</body></html>";
+            let p = Palette::new(true);
+            col().children(super::control(page, Some("HTML"), false, 0, &p))
+                .children(super::control(page, Some("HTML"), true, 1, &p))
+                .children(super::control(page, Some("js"), false, 2, &p))
+                .children(super::control("<p>fragment</p>", None, false, 3, &p))
+        },
+        (700.0,700.0), rune::Env::new(true,1.0),
+    );
+    rt.frame(0.0);
+    assert!(rt.find("reply-page-0").is_some());
+    for n in 1..=3 { assert!(rt.find(&format!("reply-page-{n}")).is_none()); }
+}

@@ -68,8 +68,66 @@ pub(super) fn zoom_around(view: ImageView, factor: f64, px: f64, py: f64, min_sc
 }
 /// How many pictures a step shows; the rest stay as their rows.
 pub(super) const STEP_PICTURES_SHOWN: usize = 6;
-/// Pictures remembered across frames before the oldest are let go.
-const PICTURES_KEPT: usize = 64;
+type PictureKey = (std::path::PathBuf, String);
+type Stamp = crate::workspace_image::PictureStamp;
+type Stamps = std::sync::Arc<std::sync::Mutex<HashMap<PictureKey, (std::path::PathBuf, Option<Stamp>)>>>;
+
+/// Keep pictures from the active thread; the cache never evicts half of a drawn reply.
+#[derive(Default)]
+pub(super) struct PictureChecks {
+    scope: std::cell::RefCell<Option<(String, Option<String>, std::path::PathBuf)>>,
+    stamps: Stamps,
+    due: f64,
+    epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+fn scope(s: &State, folder: &std::path::Path) {
+    let Some((teammate, thread)) = selected_conversation(s) else { return };
+    let next = (teammate.id.clone(), thread.conversation_id.clone(), folder.to_owned());
+    let mut previous = s.picture_checks.scope.borrow_mut();
+    if previous.as_ref() != Some(&next) {
+        if previous.is_some() {
+            s.thread_pictures.borrow_mut().clear();
+            let mut linked = s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            s.picture_checks.epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            linked.clear();
+            s.picture_checks.stamps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        }
+        *previous = Some(next);
+    }
+}
+
+fn stamped_image(cache: &rune::ImageCache, stamps: &Stamps, key: &PictureKey, path: std::path::PathBuf) -> rune::Image {
+    use std::hash::{Hash, Hasher};
+    let stamp = crate::workspace_image::picture_stamp(&path);
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    stamp.hash(&mut hash);
+    let image = cache.file_revision(&path, PICTURE_MAX_HEIGHT, 2.0, hash.finish());
+    stamps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(key.clone()).or_insert((path, stamp));
+    image
+}
+
+/// Stamp checks use existing data polls, separately from paint, and never hold the cache lock while checking disk.
+pub(super) fn poll_changed(s: &mut State, now: f64) -> bool {
+    if now < s.picture_checks.due { return false; }
+    s.picture_checks.due = now + 1.0;
+    let previous = s.picture_checks.stamps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    let invalid: Vec<_> = previous.into_iter().filter_map(|(key, (path, was))| {
+        (crate::workspace_image::picture_stamp(&path) != was).then_some((key, path, was))
+    }).collect();
+    if invalid.is_empty() { return false; }
+    let mut kept = s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut stamps = s.picture_checks.stamps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut changed = false;
+    for (key, path, was) in invalid {
+        if stamps.get(&key) != Some(&(path, was)) { continue; }
+        stamps.remove(&key);
+        s.thread_pictures.borrow_mut().remove(&key);
+        kept.remove(&key);
+        changed = true;
+    }
+    changed
+}
 
 /// Fit a picture of `size` pixels inside `max_w` by `max_h` points, keeping its shape, never enlarging it.
 pub(super) fn fitted(size: [u32; 2], max_w: f32, max_h: f32) -> (f32, f32) {
@@ -82,15 +140,13 @@ pub(super) fn fitted(size: [u32; 2], max_w: f32, max_h: f32) -> (f32, f32) {
 pub(super) fn thread_picture(s: &State, path: &str) -> Option<rune::Image> {
     let folder = std::path::PathBuf::from(selected_conversation(s)?.0.folder.as_deref()?);
     let cache = s.image_cache.as_ref()?;
+    scope(s, &folder);
     let key = (folder.clone(), path.to_owned());
     let mut kept = s.thread_pictures.borrow_mut();
     if !kept.contains_key(&key) {
-        if kept.len() >= PICTURES_KEPT {
-            kept.clear();
-        }
         let picture = crate::workspace_image::workspace_image(path, &folder, std::slice::from_ref(&folder))
             .ok()
-            .map(|real| cache.file(real, PICTURE_MAX_HEIGHT, 2.0));
+            .map(|real| stamped_image(cache, &s.picture_checks.stamps, &key, real));
         kept.insert(key.clone(), picture);
     }
     let image = kept.get(&key)?.clone()?;
@@ -415,6 +471,7 @@ pub(super) fn link_picture(s: &State, path: &str) -> LinkPicture {
     };
     let Some(cache) = s.image_cache.clone() else { return LinkPicture::Decoding };
     let folder = std::path::PathBuf::from(folder);
+    scope(s, &folder);
     let key = (folder.clone(), path.to_owned());
     let known = s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).cloned();
     let answer = match known {
@@ -422,11 +479,8 @@ pub(super) fn link_picture(s: &State, path: &str) -> LinkPicture {
         None => {
             let quick = crate::workspace_image::workspace_image(path, &folder, std::slice::from_ref(&folder));
             let mut kept = s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if kept.len() >= PICTURES_KEPT {
-                kept.clear();
-            }
             if quick != Err("Outside the workspace.") {
-                let answer = Some(quick.map(|real| cache.file(real, PICTURE_MAX_HEIGHT, 2.0)));
+                let answer = Some(quick.map(|real| stamped_image(&cache, &s.picture_checks.stamps, &key, real)));
                 kept.insert(key, answer.clone());
                 answer
             } else {
@@ -436,11 +490,18 @@ pub(super) fn link_picture(s: &State, path: &str) -> LinkPicture {
                 let mut folders: Vec<String> = s.teammates.iter().filter_map(|t| t.folder.clone()).filter(|f| !f.is_empty()).collect();
                 folders.push(folder.to_string_lossy().into_owned());
                 let shared = s.link_pictures.clone();
+                let stamps = s.picture_checks.stamps.clone();
+                let epoch = s.picture_checks.epoch.clone();
+                let requested_epoch = epoch.load(std::sync::atomic::Ordering::Relaxed);
                 let asked = path.to_owned();
                 let ask = move || {
                     let named = |file: &std::path::Path| locust_core::named_files::named_by_a_teammate(&locust_core::named_files::ledger_dirs(), &file.to_string_lossy(), &folders);
-                    let answer = crate::workspace_image::reply_picture(&asked, &folder, named).map(|real| cache.file(real, PICTURE_MAX_HEIGHT, 2.0));
-                    shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, Some(answer));
+                    let answer = crate::workspace_image::reply_picture(&asked, &folder, named);
+                    let mut linked = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if epoch.load(std::sync::atomic::Ordering::Relaxed) == requested_epoch {
+                        let answer = answer.map(|real| stamped_image(&cache, &stamps, &key, real));
+                        linked.insert(key, Some(answer));
+                    }
                 };
                 // A snapshot, a video or a test draws one frame: it asks before paint, then reads its own answer.
                 if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) || cfg!(test) {

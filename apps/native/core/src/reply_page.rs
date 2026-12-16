@@ -15,20 +15,30 @@ pub const REPLY_PAGES_FOLDER: &str = "reply-pages";
 
 /// Whether a code block is a whole web page, not a fragment of one.
 pub fn is_whole_page(code: &str, language: Option<&str>) -> bool {
-    if let Some(language) = language
-        && !matches!(language.trim().to_ascii_lowercase().as_str(), "html" | "htm" | "xhtml")
-    {
+    fn strip_prefix_ascii<'a>(source: &'a str, prefix: &str) -> Option<&'a str> {
+        source.as_bytes().get(..prefix.len())?
+            .eq_ignore_ascii_case(prefix.as_bytes())
+            .then(|| &source[prefix.len()..])
+    }
+
+    if language.is_some_and(|language| {
+        !["html", "htm", "xhtml"].iter().any(|name| language.trim().eq_ignore_ascii_case(name))
+    }) || code.len() > MAX_REPLY_PAGE_CHARS * 3 {
         return false;
     }
-    // Electron counts UTF-16 units.
-    let length = code.encode_utf16().count();
-    if length == 0 || length > MAX_REPLY_PAGE_CHARS {
+    let start = code.trim_start();
+    let opens = strip_prefix_ascii(start, "<!doctype").is_some_and(|rest| {
+        rest.starts_with(char::is_whitespace) && strip_prefix_ascii(rest.trim_start(), "html").is_some()
+    }) || strip_prefix_ascii(start, "<html").is_some_and(|rest| {
+        rest.starts_with(|c: char| c.is_whitespace() || c == '>')
+    });
+    let tail = code.trim_end().as_bytes();
+    if !opens || !tail.get(tail.len().saturating_sub(7)..).is_some_and(|end| end.eq_ignore_ascii_case(b"</html>")) {
         return false;
     }
-    let start = code.trim_start().to_ascii_lowercase();
-    let opens = start.strip_prefix("<!doctype").is_some_and(|rest| rest.trim_start().starts_with("html") && rest.starts_with(char::is_whitespace))
-        || start.strip_prefix("<html").is_some_and(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '>'));
-    opens && code.trim_end().to_ascii_lowercase().ends_with("</html>")
+    // ASCII-sized candidates necessarily fit; other otherwise-valid pages need exact UTF-16 units.
+    code.len() <= MAX_REPLY_PAGE_CHARS
+        || code.encode_utf16().take(MAX_REPLY_PAGE_CHARS + 1).count() <= MAX_REPLY_PAGE_CHARS
 }
 
 /// Writes a whole page where it is served: one folder per page, named by what it says, so a page's folder holds only
@@ -50,7 +60,48 @@ pub fn write_reply_page(html: &str, root: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    fn original_whole_page(code: &str, language: Option<&str>) -> bool {
+        if let Some(language) = language
+            && !matches!(language.trim().to_ascii_lowercase().as_str(), "html" | "htm" | "xhtml")
+        {
+            return false;
+        }
+        // Electron counts UTF-16 units.
+        let length = code.encode_utf16().count();
+        if length == 0 || length > MAX_REPLY_PAGE_CHARS {
+            return false;
+        }
+        let start = code.trim_start().to_ascii_lowercase();
+        let opens = start.strip_prefix("<!doctype").is_some_and(|rest| rest.trim_start().starts_with("html") && rest.starts_with(char::is_whitespace))
+            || start.strip_prefix("<html").is_some_and(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '>'));
+        opens && code.trim_end().to_ascii_lowercase().ends_with("</html>")
+    }
+
     const PAGE: &str = "<!DOCTYPE html>\n<html><body><canvas></canvas></body></html>";
+
+    #[test]
+    fn borrowed_page_check_matches_the_old_classifier_at_the_edges_and_limit() {
+        let exact = format!("<html>{}</html>", "a".repeat(MAX_REPLY_PAGE_CHARS - 13));
+        let exact_nonascii = format!("<html>{}</html>", "界".repeat(MAX_REPLY_PAGE_CHARS - 13));
+        let past = format!(" {exact}");
+        let past_nonascii = format!("{exact_nonascii} ");
+        let cases = [
+            "", "<html>", "<html>yes</html>", "<htmlish></html>", "<!DOCTYPE HTML></html>",
+            "  \n\t\n<HTmL lang=en>é 😀</HtMl>  ", "\u{feff}<html>yes</html>",
+            "<!doctype\u{2003}html><HTmL>words</HtMl>", "<!DOCTYPEhtml>never</html>",
+            &exact, &past, &exact_nonascii, &past_nonascii,
+        ];
+        assert!(original_whole_page(&exact, None));
+        assert!(original_whole_page(&exact_nonascii, None));
+        assert!(!original_whole_page(&past, None));
+        assert!(!original_whole_page(&past_nonascii, None));
+        for code in cases {
+            for lang in [None, Some(" html "), Some("HTML"), Some("htm"), Some("XHTML"), Some("js"), Some("")] {
+                assert_eq!(is_whole_page(code, lang), original_whole_page(code, lang),
+                    "classification changed ({} bytes, {lang:?})", code.len());
+            }
+        }
+    }
 
     // Electron's a-reply-page-is-a-whole-page.test.ts.
     #[test]

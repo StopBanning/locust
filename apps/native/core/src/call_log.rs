@@ -4,7 +4,8 @@ use crate::{invariants::lock, store::Store};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::io;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 const FILE: &str = "calls.json";
 const MAX_KEPT_CALLS: usize = 500;
@@ -69,11 +70,26 @@ fn read(store: &Store) -> Result<Vec<Value>, String> {
     let path = store
         .check(&store.root().join(FILE))
         .map_err(|e| e.to_string())?;
+    read_file(&path)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub fn test_parse_count() -> usize { PARSES.with(std::cell::Cell::get) }
+
+fn read_file(path: &Path) -> Result<Vec<Value>, String> {
     let body = match std::fs::read(path) {
         Ok(body) => body,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.to_string()),
     };
+    #[cfg(any(test, feature = "test-hooks"))]
+    PARSES.with(|n| n.set(n.get() + 1));
     let value: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
     let calls = value["calls"]
         .as_array()
@@ -100,20 +116,74 @@ pub fn save(store: &Store, call: &Value) -> Result<(), String> {
     store.save_json(FILE, &json!({ "calls": calls }))
 }
 
+// Other apps and sync tools can replace calls.json. A generation local to this
+// process would miss those writes. ctime and inode catch same-length rewrites
+// and replacements even when the writer preserves the old modification time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: std::time::SystemTime,
+    identity: (u64, u64, i64, i64),
+}
+
+#[cfg(unix)]
+fn stamp(path: &Path) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).ok()?;
+    Some(Stamp {
+        len: m.len(), modified: m.modified().ok()?,
+        identity: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+    })
+}
+
+#[cfg(not(unix))]
+fn stamp(_: &Path) -> Option<Stamp> { None }
+
+struct CallRead {
+    path: PathBuf,
+    stamp: Stamp,
+    calls: Arc<Vec<Value>>,
+}
+
+static READS: Mutex<Vec<CallRead>> = Mutex::new(Vec::new());
+
+fn read_for_list(store: &Store) -> Result<Arc<Vec<Value>>, String> {
+    let path = store.check(&store.root().join(FILE)).map_err(|e| e.to_string())?;
+    let Some(before) = stamp(&path) else { return read_file(&path).map(Arc::new) };
+    {
+        let mut saved = lock(&READS);
+        if let Some(at) = saved.iter().position(|r| r.path == path && r.stamp == before) {
+            let found = saved.remove(at);
+            let calls = Arc::clone(&found.calls);
+            saved.push(found);
+            return Ok(calls);
+        }
+    }
+    let calls = Arc::new(read_file(&path)?);
+    if stamp(&path) == Some(before) {
+        let mut saved = lock(&READS);
+        saved.retain(|r| r.path != path);
+        if saved.len() == 4 { saved.remove(0); }
+        saved.push(CallRead { path, stamp: before, calls: Arc::clone(&calls) });
+    }
+    Ok(calls)
+}
+
 pub fn list(store: &Store, mission_ids: &[&str]) -> Vec<Value> {
-    if mission_ids.len() > 1_000 || !mission_ids.iter().all(|id| valid_id(id)) {
+    if !mission_ids.iter().all(|id| valid_id(id)) {
         return Vec::new();
     }
     let here: HashSet<_> = mission_ids.iter().copied().collect();
-    read(store)
+    read_for_list(store)
         .unwrap_or_default()
-        .into_iter()
+        .iter()
         .filter(|call| {
             in_thread(&call["afterMissionId"], &here)
                 || items(call, "turns")
                     .iter()
                     .any(|turn| in_thread(&turn["missionId"], &here))
         })
+        .cloned()
         .collect()
 }
 

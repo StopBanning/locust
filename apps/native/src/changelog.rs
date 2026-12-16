@@ -44,15 +44,40 @@ pub struct ChangelogEntry {
     pub groups: Vec<ChangelogGroup>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    static TEST_NOTES: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn work_counts() -> (usize, usize) { WORK.with(std::cell::Cell::get) }
+
+#[cfg(test)]
+pub(crate) fn test_notes(notes: String) { TEST_NOTES.with(|cell| *cell.borrow_mut() = Some(notes)); }
+
+fn compile_pattern(pattern: &str) -> Result<regex::Regex, regex::Error> {
+    #[cfg(test)]
+    WORK.with(|work| {
+        let (parses, regexes) = work.get();
+        work.set((parses, regexes + 1));
+    });
+    regex::Regex::new(pattern)
+}
+
 fn is_big_line(line: &str) -> bool {
-    regex::Regex::new(r"(?i)^\s*<!--\s*big\s*-->\s*$")
-        .expect("big marker regex")
-        .is_match(line)
+    static BIG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        compile_pattern(r"(?i)^\s*<!--\s*big\s*-->\s*$").expect("big marker regex")
+    });
+    BIG.is_match(line)
 }
 
 fn parse_heading(line: &str) -> Option<(String, Option<String>)> {
-    let re = regex::Regex::new(r"^##\s+([0-9]+\.[0-9]+\.[0-9]+)\s*(?:[-–—]\s*(\S+))?\s*$")
-        .expect("release heading regex");
+    static HEADING: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        compile_pattern(r"^##\s+([0-9]+\.[0-9]+\.[0-9]+)\s*(?:[-–—]\s*(\S+))?\s*$")
+            .expect("release heading regex")
+    });
+    let re = &*HEADING;
     let found = re.captures(line)?;
     Some((
         found.get(1)?.as_str().to_owned(),
@@ -100,6 +125,11 @@ fn closed(version: String, date: Option<String>, body: Vec<String>) -> Changelog
 
 /// Every entry in the file, newest first (file order preserved).
 pub fn entries(text: &str) -> Vec<ChangelogEntry> {
+    #[cfg(test)]
+    WORK.with(|work| {
+        let (parses, regexes) = work.get();
+        work.set((parses + 1, regexes));
+    });
     let mut found = Vec::new();
     let mut open: Option<(String, Option<String>, Vec<String>)> = None;
     for line in text.split('\n') {
@@ -142,6 +172,7 @@ pub fn splash_entries<'a>(
     all[from..to].iter().filter(|e| e.big).collect()
 }
 
+#[cfg(test)]
 pub fn entry_for(text: &str, version: &str) -> Option<ChangelogEntry> {
     entries(text).into_iter().find(|e| e.version == version)
 }
@@ -154,6 +185,10 @@ pub fn changelog_paths(resources: &Path, app: &Path) -> Vec<PathBuf> {
 }
 
 pub fn read_changelog(paths: &[PathBuf]) -> Option<String> {
+    #[cfg(test)]
+    if let Some(notes) = TEST_NOTES.with(|cell| cell.borrow_mut().take()) {
+        return Some(notes);
+    }
     for path in paths {
         if let Ok(text) = std::fs::read_to_string(path) {
             return Some(text);

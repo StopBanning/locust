@@ -209,6 +209,11 @@ impl ImageCache {
     /// once the old ones drop. On web the path is a URL relative to the page, fetched as
     /// [`ImageCache::url`] does, so `cache.file("assets/logo.webp", ..)` works in both builds.
     pub fn file(&self, path: impl AsRef<std::path::Path>, size_pt: f32, scale: f32) -> Image {
+        self.file_revision(path, size_pt, scale, 0)
+    }
+
+    /// As `file`, with an identity supplied by a host that has observed the backing file change.
+    pub fn file_revision(&self, path: impl AsRef<std::path::Path>, size_pt: f32, scale: f32, revision: u64) -> Image {
         let path = path.as_ref().to_path_buf();
         let px = icon_pixels(size_pt, scale);
         let mut hash = blake3::Hasher::new();
@@ -216,6 +221,7 @@ impl ImageCache {
         hash.update(path.as_os_str().as_encoded_bytes());
         hash.update(&[0]);
         hash.update(&px.to_le_bytes());
+        if revision != 0 { hash.update(&revision.to_le_bytes()); }
         #[cfg(target_arch = "wasm32")]
         let input = Input::Url(path.to_string_lossy().into_owned(), px);
         #[cfg(not(target_arch = "wasm32"))]
