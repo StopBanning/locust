@@ -33,24 +33,24 @@ fn says(rt: &rune::Runtime<State>, expected: &str) {
     assert_eq!(box_.placeholder(), Some(expected), "the actual composer placeholder");
 }
 
-// case: Composer.tsx:407,1178; App.tsx:11153 gives the mounted composer its picked teammate.
+// case: Composer.tsx:407,1178; App.tsx:4222–4233,9544–9551,11153 distinguishes a fallback route from a picked teammate.
 #[test]
-fn fresh_home_names_the_teammate_its_send_targets() {
+fn fresh_home_does_not_show_the_fallback_route_as_a_picked_teammate() {
     let rt = home(|s| {
         s.conversations.get_mut("codec").unwrap().conversation_id = Some("earlier_codec".into());
         s.conversations.get_mut("scout").unwrap().conversation_id = Some("earlier_scout".into());
     });
     let target = composer_target(&rt.state).unwrap();
     assert_eq!((target.teammate.id.as_str(), target.conversation_id()), ("codec", None));
-    says(&rt, "Message Codec…");
+    says(&rt, "Write a message…");
 }
 
-// case: Composer.tsx:1178; changing the addressed teammate changes the next message, not the old thread.
+// case: App.tsx:4222–4233; the workroom can have a fallback route without an addressed teammate.
 #[test]
-fn home_uses_the_named_target_not_the_first_teammate_in_the_roster() {
+fn home_keeps_its_route_without_addressing_the_roster_selection() {
     let rt = home(|s| s.selected = 2);
     assert_eq!(composer_target(&rt.state).unwrap().teammate.id, "scout");
-    says(&rt, "Message Scout…");
+    says(&rt, "Write a message…");
 }
 
 // case: Composer.tsx:1178; an unnamed conversation uses the generic invitation.
@@ -92,7 +92,7 @@ fn the_home_invitation_offers_to_edit_when_its_target_already_has_words() {
 fn the_home_invitation_does_not_queue_for_someone_elses_run() {
     let rt = home(|s| { codec_busy(s); s.selected = 2; });
     assert!(!composer_queue_waiting(&rt.state));
-    says(&rt, "Message Scout…");
+    says(&rt, "Write a message…");
 }
 
 // case: Composer.tsx:1164; Codex Cloud overrides the named or busy invitation.
@@ -268,4 +268,26 @@ fn the_home_invitation_reports_an_actual_discovery_failure() {
     rt.frame(0.4);
     says(&rt, "Locust could not look for AI agents on this machine…");
     assert!(rt.state.settings_panel.agents.is_none(), "failure is not a successful empty list");
+}
+
+// case: Electron main c29efbfd1 App.tsx:2982,742–746,4224–4235,9550–9557,11159; Composer.tsx:1184.
+#[test]
+fn fresh_home_does_not_address_the_first_teammate_in_the_composer() {
+    let mut rt = home(|_| {});
+    let component = include_str!("../../../desktop/src/renderer/src/components/Composer.tsx");
+    let generic = component.split_once("teammateName === undefined ? '").unwrap().1.split('\'').next().unwrap();
+    says(&rt, generic);
+    let (x, y) = rt.find("home-card-codec").expect("the visible teammate card");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..12 { rt.frame(0.1); }
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Conversation));
+    let addressed = component.split_once("`Message ${teammateName}").unwrap().1.split('`').next().unwrap();
+    says(&rt, &format!("Message Codec{addressed}"));
+    let (x, y) = rt.find("sidebar-home-button").or_else(|| rt.find("rail-home-button")).expect("the Home control");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..12 { rt.frame(0.1); }
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Home));
+    says(&rt, generic);
 }
