@@ -4685,17 +4685,17 @@ apps/desktop/src/renderer/src/a-select-moves-and-chooses-by-the-keyboard.test.ts
 apps/desktop/src/renderer/src/a-select-moves-and-chooses-by-the-keyboard.test.tsx	skips a disabled row, and a letter jumps, then the same letter walks	yes
 apps/desktop/src/renderer/src/a-select-moves-and-chooses-by-the-keyboard.test.tsx	is a combobox whose list names the chosen row, a description, and a disabled row	yes
 apps/desktop/src/renderer/src/a-select-moves-and-chooses-by-the-keyboard.test.tsx	draws a disabled control as a disabled combobox	yes
-apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	goes back to the conversation it was typed in, never into the box of the one on screen	no
-apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	from a new conversation, waits in the new conversation box when another one was opened meanwhile	no
-apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	comes back into the box while the box is still on its conversation, a new one included	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	goes back to the conversation it was typed in, never into the box of the one on screen	yes
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	from a new conversation, waits in the new conversation box when another one was opened meanwhile	yes
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	comes back into the box while the box is still on its conversation, a new one included	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	never writes over what was typed in its conversation since	yes
-apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	is not taken for the box of another conversation that is starting, and is there when A is again	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	is not taken for the box of another conversation that is starting, and is there when A is again	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	is not taken for the box of a later send from the same place	no
-apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	gives its files and reason back once, and only to its own conversation	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	gives its files and reason back once, and only to its own conversation	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	counts a starting row as the conversation it replaced, however often the box comes back to it	no
-apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	leaves each conversation its own unsent words, as before	no
-apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	asks where a refused send belongs before it puts the words back in the box	no
-apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	moves the box between conversations through the drafts, giving back what waited there	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	leaves each conversation its own unsent words, as before	yes
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	asks where a refused send belongs before it puts the words back in the box	yes
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	moves the box between conversations through the drafts, giving back what waited there	yes
 apps/desktop/src/renderer/src/a-side-question-can-be-approved-and-stopped.test.tsx	shows the approval its run is waiting on, with its buttons	yes
 apps/desktop/src/renderer/src/a-side-question-can-be-approved-and-stopped.test.tsx	offers Stop while it answers, and Ask when it is done	yes
 apps/desktop/src/renderer/src/a-signed-out-teammate-is-not-idle.test.ts	is judged by the route it is set to use	yes
@@ -5057,6 +5057,13 @@ apps/desktop/src/renderer/src/an-approval-card-goes-with-its-run.test.ts	stay wh
 apps/desktop/src/renderer/src/an-approval-card-goes-with-its-run.test.ts	keeps the same list when nothing changes, so the state does not churn	yes
 apps/desktop/src/renderer/src/an-approval-names-whose-change-it-is.test.tsx	is headed by the runtime asking, not by Codex	yes
 apps/desktop/src/renderer/src/an-approval-names-whose-change-it-is.test.tsx	still says Codex for a request recorded before runtimes were named on it	yes
+apps/desktop/src/renderer/src/an-attached-file-stays-with-its-conversation.test.ts	stay with the conversation they were attached in	yes
+apps/desktop/src/renderer/src/an-attached-file-stays-with-its-conversation.test.ts	stay even with no words beside them	yes
+apps/desktop/src/renderer/src/an-attached-file-stays-with-its-conversation.test.ts	are forgotten once taken off before leaving	yes
+apps/desktop/src/renderer/src/an-attached-file-stays-with-its-conversation.test.ts	stay in the box when a new conversation takes its id while starting	yes
+apps/desktop/src/renderer/src/an-attached-file-stays-with-its-conversation.test.ts	come back beside the files of a send from there that did not start	yes
+apps/desktop/src/renderer/src/an-attached-file-stays-with-its-conversation.test.ts	takes the place of the files that were attached there, as of its words	yes
+apps/desktop/src/renderer/src/an-attached-file-stays-with-its-conversation.test.ts	tells the drafts what is attached as it moves, and shows what the conversation it arrives at had	yes
 apps/desktop/src/renderer/src/an-earlier-message-can-be-edited.test.tsx	offers Edit on every message the person typed, inside its bubble	yes
 apps/desktop/src/renderer/src/an-earlier-message-can-be-edited.test.tsx	offers nothing while a turn runs, or where editing is not offered	yes
 apps/desktop/src/renderer/src/an-earlier-message-can-be-edited.test.tsx	offers nothing on a turn the person did not type	yes
@@ -5109,6 +5116,13 @@ apps/desktop/src/renderer/src/an-issue-link-wears-its-state.test.tsx	wears open,
 apps/desktop/src/renderer/src/an-issue-link-wears-its-state.test.tsx	makes a bare issue in the person's message a link, as a pull request is	yes
 apps/desktop/src/renderer/src/an-issue-link-wears-its-state.test.tsx	reads on show, again on focus after a minute, and never on a timer	yes
 apps/desktop/src/renderer/src/an-issue-link-wears-its-state.test.tsx	says nothing and wears nothing when gh cannot answer	yes
+apps/desktop/src/renderer/src/an-issue-or-command-fills-the-box-it-was-asked-from.test.ts	goes into the box while it is still on the conversation it was asked from	yes
+apps/desktop/src/renderer/src/an-issue-or-command-fills-the-box-it-was-asked-from.test.ts	waits in the conversation it was asked from when another one is on screen, with its files	yes
+apps/desktop/src/renderer/src/an-issue-or-command-fills-the-box-it-was-asked-from.test.ts	goes into the box when it was asked from a starting row, which is gone once its run takes an id	yes
+apps/desktop/src/renderer/src/an-issue-or-command-fills-the-box-it-was-asked-from.test.ts	takes the place of what was in that box, as it does in the box on screen	yes
+apps/desktop/src/renderer/src/an-issue-or-command-fills-the-box-it-was-asked-from.test.ts	fills an issue into the box of the conversation it was chosen in	yes
+apps/desktop/src/renderer/src/an-issue-or-command-fills-the-box-it-was-asked-from.test.ts	fills a command into the box of the conversation it was chosen in, a yes asked on the way included	yes
+apps/desktop/src/renderer/src/an-issue-or-command-fills-the-box-it-was-asked-from.test.ts	has the box ask the drafts where filled text goes before it puts it in	yes
 apps/desktop/src/renderer/src/an-opencode-run-that-edited-is-not-run-again.test.ts	is not taken for one that never started	yes
 apps/desktop/src/renderer/src/an-orb-needs-a-runtime-that-streams.test.ts	shows the working orb through an OpenCode tool call, because the tool is never open	yes
 apps/desktop/src/renderer/src/an-orb-needs-a-runtime-that-streams.test.ts	shows the tool orb on Antigravity, where the start and the result are apart	yes
