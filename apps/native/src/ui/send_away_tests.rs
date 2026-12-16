@@ -443,3 +443,45 @@ fn job142_refusal_cannot_land_in_a_different_box_with_its_own_pending_send() {
     assert_eq!(rt.state.draft.text, "another send");
     assert_eq!(rt.state.attached, ["other.md"]);
 }
+
+// The real button must dispatch the assembled prompt, but hand back only the
+// typed words and attachment chips (Composer.tsx:1323–1336).
+#[test]
+fn job142_clicked_send_returns_the_attachment_chip_not_its_prompt_encoding() {
+    let mut rt = refusal_fixture();
+    rt.state.selected_ready = true;
+    rt.state.route_can_run = true;
+    rt.state.draft.replace_text(WORDS);
+    rt.state.attached = vec!["notes.md".into()];
+    let (sent, sent_prompt) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let wait = std::sync::Mutex::new(wait);
+    rt.state.test_send = Some(Arc::new(move |target, prompt| {
+        sent.send((target, prompt)).unwrap();
+        wait.lock().unwrap().recv_timeout(Duration::from_secs(8)).unwrap();
+        Err(REFUSAL.into())
+    }));
+    let (wake, landed) = mpsc::channel();
+    rt.state.sending.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    press(&mut rt, "send");
+    let prompt = composer::with_attachments(WORDS, &["notes.md".into()]);
+    assert_ne!(prompt, WORDS);
+    assert_eq!(sent_prompt.recv_timeout(Duration::from_secs(3)).unwrap(), (Some(ORIGINAL.into()), prompt));
+    assert!(rt.state.attached.is_empty(), "attachment leaves the actual box immediately");
+    press(&mut rt, "sidebar-home-button");
+    finish_refusal(&mut rt, (release, landed));
+    assert!(rt.state.attached.is_empty());
+    let title = "The conversation I just left";
+    rt.state.recent = vec![ConversationRow {
+        id: ORIGINAL.into(), teammate: "Codec".into(), title: title.into(), started_by: "native".into(),
+        state: "completed".into(), updated: "2026-12-13T00:00:00Z".into(),
+    }];
+    rt.state.ledger_summaries.insert(ORIGINAL.into(), ledger::Summary {
+        mission_id: ORIGINAL.into(), title: title.into(), words: title.into(), runtime: "codex".into(),
+        ..Default::default()
+    });
+    press(&mut rt, "conversation-open-synthetic-ledger");
+    assert_eq!(rt.state.draft.text, WORDS);
+    assert_eq!(rt.state.attached, ["notes.md"]);
+    assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
+}
