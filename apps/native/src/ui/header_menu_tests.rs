@@ -397,3 +397,19 @@ fn header_more_and_folder_buttons_match_electron_headicon_in_dark_and_light() {
         }
     }
 }
+
+// case: App.tsx:10504–10507 — the More button takes its title and accessible name from the conversation header.
+#[test]
+fn conversation_more_uses_electrons_title_word_for_word() {
+    const APP: &str = include_str!("../../../desktop/src/renderer/src/App.tsx");
+    let (_, more) = APP.split_once("aria-label=\"More actions\"").expect("Electron's conversation More button");
+    let source = more.split("</button>").next().unwrap();
+    let (_, title) = source.split_once("title=\"").expect("the same button's title");
+    let title = title.split('"').next().unwrap();
+
+    let rt = window(false);
+    let drawn = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("thread-header-more"))
+        .expect("the conversation header draws its More button");
+    assert_eq!(drawn.label.as_deref(), Some("More actions"));
+    assert_eq!(drawn.help.as_deref(), Some(title));
+}

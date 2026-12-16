@@ -1919,6 +1919,25 @@ fn over_fill(under: Color, want: Color) -> Color {
     Color { r: ch(want.r, under.r), g: ch(want.g, under.g), b: ch(want.b, under.b), a }
 }
 
+/// HomeTeam.tsx:123–125 and BoardScreen.tsx:193–196 use the same pet-aware TeammateBot as the sidebar.
+fn card_face(
+    s: &State,
+    mate: &Teammate,
+    slot: impl FnOnce() -> String,
+    size: f32,
+    activity: locust_core::bot_rig::FaceActivity,
+    l: &crate::look::controls::Look,
+) -> El {
+    let look = s.looks.get(&mate.id);
+    if look.is_some_and(|look| look.pet.is_some()) {
+        crate::look::faces::bot_face_with_look(s, &slot(), &mate.id, look, size,
+            crate::look::faces::BotFaceOpts { activity, ..Default::default() }, l)
+    } else {
+        // The existing vector drawing for plain cards stays untouched.
+        crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, look, size, s.settings_panel.settings.terminal_faces, l)
+    }
+}
+
 /// One teammate's card (`.lc-hometeam__card`): the tile, the name with its state pill, what they do (or wait on), and
 /// the model they run on, with the way-in chevron at the right; pressing it is talking to them.
 fn home_team_card(
@@ -2057,7 +2076,9 @@ fn home_team_card(
                 s.home.hovered_card = None;
             }
         })
-        .child(crate::look::faces::tile(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), s.settings_panel.settings.terminal_faces, l))
+        .child(crate::look::faces::tile(&mate.id, s.looks.get(&mate.id), l,
+            card_face(s, mate, || format!("home-card-face-{}", mate.id), 34.0,
+                if mate.busy { locust_core::bot_rig::FaceActivity::Working } else { locust_core::bot_rig::FaceActivity::Idle }, l)))
         .child(col().gap(2.0).grow(1.0).shrink().min_w(0.0).child(name_row)
             // Electron's card has no presence dot (HomeTeam.tsx:139-141): kept here because renderer_runtime_tests pins
             // its "blocked" label on Home.
@@ -2646,7 +2667,8 @@ fn board_card(
     };
     let who = s.recent.iter().find(|r| r.id == mission_id).map(|r| r.teammate.clone()).filter(|name| !name.is_empty());
     let mate = who.as_ref().and_then(|name| s.teammates.iter().find(|t| &t.name == name));
-    let face = mate.map(|mate| crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), 20.0, s.settings_panel.settings.terminal_faces, l));
+    // BoardScreen.tsx:195 and botSizes.ts:41: conversationOwner's face, with its own slot per row.
+    let face = mate.map(|mate| card_face(s, mate, || format!("board-card-face-{mission_id}"), 20.0, locust_core::bot_rig::FaceActivity::Idle, l));
     // BoardScreen.tsx:186-192: no teammate, but a runtime and a model not of your own: its RuntimeMark (13, named), by the
     // sidebar's own rule (`row_runtime`), in the face's 20.
     let face = face.or_else(|| {
@@ -3970,3 +3992,7 @@ mod home_cover_size_tests;
 #[cfg(test)]
 #[path = "home_team_template_126_cases.rs"]
 mod home_team_template_126_cases;
+
+#[cfg(test)]
+#[path = "home_board_pet_tests.rs"]
+mod home_board_pet_tests;

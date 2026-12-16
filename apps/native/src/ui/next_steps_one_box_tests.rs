@@ -206,3 +206,61 @@ fn start_button_includes_its_two_pixel_border_and_draws_at_full_opacity_in_threa
     near(here.rect[3], height, "Do it here height");
     assert_eq!(here.opacity, 1.0, "Do it here renders enabled (full opacity) in thread-next");
 }
+
+// case: NextSteps.tsx:58–61; shell.css:686–713 — Start's ring at rest, hover, press and disabled.
+#[test]
+fn start_draws_electrons_border_in_each_state() {
+    let css = |selector, property: &str| {
+        rule(selector).lines().find_map(|line| line.trim().strip_prefix(property))
+            .unwrap().trim().trim_end_matches(';')
+    };
+    fn token(value: &str) -> &str { value.split("var(--lc-").nth(1).unwrap().split(')').next().unwrap() }
+    let border = px(".lc-button", "border")[0];
+    let rest = token(css(".lc-button", "border:"));
+    let hover = token(css(".lc-button:hover:not(:disabled)", "border-color:"));
+    let opacity: f32 = css(".lc-button:disabled", "opacity:").parse().unwrap();
+    let scale: f32 = css(".lc-button:active:not(:disabled)", "transform:")
+        .strip_prefix("scale(").unwrap().strip_suffix(')').unwrap().parse().unwrap();
+    for dark in [true, false] {
+        let mut s = State::default();
+        crate::scenes::thread_next_scene(&mut s);
+        s.appearance = Some(dark);
+        let mut rt = Runtime::new(s, crate::view, (1200.0, 900.0), Env::new(dark, 1.0));
+        let settle = |rt: &mut Runtime<State>| {
+            for _ in 0..20 { rt.frame(0.025); }
+        };
+        let button = |rt: &Runtime<State>| keyed(&rt.elements(), "next-step-start-", Some(0)).clone();
+        let color = |name| crate::look::tokens(dark).color(name);
+        settle(&mut rt);
+        let initial = button(&rt);
+        assert!(initial.focusable);
+        assert_eq!((initial.border_width, initial.border, initial.opacity), (border, color(rest), 1.0), "resting Start");
+        let (x, y) = rt.find(initial.key.as_ref().unwrap()).unwrap();
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        let over = button(&rt);
+        assert_eq!(over.border_width, border, "hover width");
+        assert!((over.border.a - color(hover).a).abs() < 0.001
+            && (over.border.r - color(hover).r).abs() < 0.001
+            && (over.border.g - color(hover).g).abs() < 0.001
+            && (over.border.b - color(hover).b).abs() < 0.001, "hover border {:?}, expected {:?}", over.border, color(hover));
+        rt.pointer_down(x, y);
+        settle(&mut rt);
+        let down = button(&rt);
+        assert_eq!((down.border_width, down.border), (border, over.border), "pressed keeps the hover border");
+        assert!((down.scale - scale).abs() < 0.002, "pressed scale {}", down.scale);
+
+        // Go outside before releasing: dark/light paint checks never start a conversation.
+        rt.pointer_move(2.0, 300.0);
+        rt.pointer_up(2.0, 300.0);
+        rt.update(|s, _| { s.demo = false; s.route_can_run = false; });
+        settle(&mut rt);
+        let disabled = button(&rt);
+        assert!(!disabled.focusable);
+        let (x, y) = rt.find(disabled.key.as_ref().unwrap()).unwrap();
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        let disabled = button(&rt);
+        assert_eq!((disabled.border_width, disabled.border, disabled.opacity), (border, color(rest), opacity), "disabled Start cannot acquire a hover border");
+    }
+}
