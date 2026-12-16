@@ -296,3 +296,41 @@ fn a_busy_flip_does_not_read_commands_again() {
     super::poll(&mut s, &mut Tx::default());
     assert_ne!(s.own_commands.read_for, before, "a real folder change requests a new read");
 }
+
+
+// case: fills a command into the box of the conversation it was chosen in, a yes asked on the way included
+// Electron an-issue-or-command-fills-the-box-it-was-asked-from.test.ts:69–78.
+#[test]
+fn own_command_and_its_approval_keep_the_requested_draft_and_folder() {
+    let (dir, mut s) = state();
+    crate::scenes::ledger_scene(&mut s, false, false);
+    s.ledger.as_mut().unwrap().conversation.conversation_id = Some("command-origin".into());
+    s.ledger.as_mut().unwrap().header.folder = s.home.folder_path.clone();
+    crate::composer_wiring::sync_draft_key(&mut s);
+    s.draft.replace_text("Original draft");
+    s.attached = vec!["original.png".into()];
+    write(&dir.0.join("work/.locust/commands/status.md"), "Status:\n\n!`echo project-bang`\n");
+    read_now(&mut s);
+    let status = crate::composer_wiring::slash_choices_now(&s).into_iter().find(|c| c.name == "status").unwrap();
+    crate::composer_wiring::run_slash_command(&mut s, &status);
+    read_now(&mut s);
+    assert!(s.own_commands.ask.is_some());
+    let other = dir.0.join("other");
+    std::fs::create_dir(&other).unwrap();
+    s.ledger.as_mut().unwrap().conversation.conversation_id = Some("other-command-draft".into());
+    s.ledger.as_mut().unwrap().header.folder = Some(other.to_string_lossy().into_owned());
+    crate::composer_wiring::sync_draft_key(&mut s);
+    s.draft.replace_text("Other draft");
+    s.attached = vec!["other.png".into()];
+    super::allow_ask(&mut s);
+    read_now(&mut s);
+    assert!(locust_core::own_commands::allowed(&dir.0.join("electron"), &dir.0.join("work")));
+    assert!(!locust_core::own_commands::allowed(&dir.0.join("electron"), &other));
+    assert_eq!(s.draft.text, "Other draft");
+    assert_eq!(s.attached, ["other.png"]);
+    s.ledger.as_mut().unwrap().conversation.conversation_id = Some("command-origin".into());
+    crate::composer_wiring::sync_draft_key(&mut s);
+    assert_eq!(s.draft.text, "Status:\n\noutput of `echo project-bang` (exit 0):\nproject-bang\n\n");
+    assert!(s.attached.is_empty());
+    assert!(nothing_sent(&s));
+}
