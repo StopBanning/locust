@@ -307,7 +307,8 @@ fn own_command_and_its_approval_keep_the_requested_draft_and_folder() {
     s.ledger.as_mut().unwrap().conversation.conversation_id = Some("command-origin".into());
     s.ledger.as_mut().unwrap().header.folder = s.home.folder_path.clone();
     crate::composer_wiring::sync_draft_key(&mut s);
-    s.draft.replace_text("Original draft");
+    s.browser.initialized = true;
+    s.draft.replace_text("/status");
     s.attached = vec!["original.png".into()];
     write(&dir.0.join("work/.locust/commands/status.md"), "Status:\n\n!`echo project-bang`\n");
     read_now(&mut s);
@@ -322,7 +323,13 @@ fn own_command_and_its_approval_keep_the_requested_draft_and_folder() {
     crate::composer_wiring::sync_draft_key(&mut s);
     s.draft.replace_text("Other draft");
     s.attached = vec!["other.png".into()];
-    super::allow_ask(&mut s);
+    let mut rt = Runtime::new(s, |s, _| super::ask_card(s, &Palette::new(true)).unwrap_or_else(el), (700.0, 400.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let (x, y) = rt.find("command-ask-allow").expect("the real Allow button");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    let mut s = rt.state;
     read_now(&mut s);
     assert!(locust_core::own_commands::allowed(&dir.0.join("electron"), &dir.0.join("work")));
     assert!(!locust_core::own_commands::allowed(&dir.0.join("electron"), &other));

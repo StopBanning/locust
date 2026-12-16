@@ -13,6 +13,7 @@ pub mod workspace_files;
 
 pub use attachments::{MAX_PASTED_BYTES, attach_paths, attachment_label, with_attachments};
 pub use drafts::{Drafts, draft_key};
+pub(crate) use drafts::{BoxDraft, DraftTarget};
 pub use file_mentions::{at_query, file_matches, without_at_query};
 pub use keys::{ComposerKey, KeyAction, KeyMods, handle_key, shift_tab_mode};
 pub use placeholder::{PlaceholderInput, asking_placeholder, placeholder};

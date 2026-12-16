@@ -212,7 +212,7 @@ fn a_refused_send_keeps_newer_words_without_inventing_blank_lines() {
         assert_eq!(conversation_draft_key(&s).as_deref(), Some(ORIGINAL));
         s.draft.replace_text(since);
         s.send_origin = Some(send_away::Origin {
-            draft_key: ORIGINAL.into(), queue_key: None, words: WORDS.into(), files: vec![],
+            draft_key: ORIGINAL.into(), queue_key: None, words: WORDS.into(), files: Some(vec![]),
         });
         let (land, landed) = mpsc::channel();
         s.sending.set_waker(Arc::new(move || { let _ = land.send(()); }));
@@ -252,7 +252,7 @@ fn schedule_refusal(rt: &mut Runtime<State>, words: &str, files: &[&str]) -> (mp
     let draft_key = conversation_draft_key(&rt.state).expect("originating conversation");
     rt.state.send_origin = Some(send_away::Origin {
         draft_key, queue_key: None, words: words.into(),
-        files: files.iter().map(|p| (*p).into()).collect(),
+        files: Some(files.iter().map(|p| (*p).into()).collect()),
     });
     let (go, wait) = mpsc::channel();
     let (land, landed) = mpsc::channel();
@@ -451,7 +451,7 @@ fn job142_clicked_send_returns_the_attachment_chip_not_its_prompt_encoding() {
     let mut rt = refusal_fixture();
     rt.state.selected_ready = true;
     rt.state.route_can_run = true;
-    rt.state.draft.replace_text(WORDS);
+    rt.state.draft.replace_text(format!("  {WORDS}  "));
     rt.state.attached = vec!["notes.md".into()];
     let (sent, sent_prompt) = mpsc::channel();
     let (release, wait) = mpsc::channel();

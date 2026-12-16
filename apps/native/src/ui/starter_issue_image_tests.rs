@@ -223,5 +223,5 @@ fn a_kept_issue_fill_notifies_without_touching_the_shown_box() {
     land(&mut rt);
     assert_eq!(rt.state.draft.text, "My other draft.");
     assert_eq!(rt.state.attached, ["my-other.png"]);
-    assert_eq!(rt.state.composer_note.as_deref(), Some("The issue or command you chose is in the box of the conversation you chose it in."));
+    assert_eq!(rt.state.draft_return_note.as_deref(), Some("The issue or command you chose is in the box of the conversation you chose it in."));
 }

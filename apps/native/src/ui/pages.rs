@@ -20,21 +20,24 @@ pub(crate) enum Page {
 
 /// Change the page and finish the page-specific close work.
 pub(crate) fn show(s: &mut State, page: Page) {
+    let previous = conversation_draft_key(s);
+    show_without_draft(s, page);
+    let next = conversation_draft_key(s);
+    switch_draft_box(s, previous, next);
+}
+
+/// For a navigation that is still resolving its conversation (select teammate,
+/// open recent), do not mount a transient draft before the final key is known.
+pub(super) fn show_without_draft(s: &mut State, page: Page) {
     if is(s, Page::Rooms) {
         crate::room_screen::close(s);
     }
     crate::missions_screen::close(s);
     s.compare.active_id = None;
-    let previous_draft = conversation_draft_key(s);
     if s.page != page {
         s.page_visit = s.page_visit.wrapping_add(1);
     }
     s.page = page;
-    let next_draft = conversation_draft_key(s);
-    if next_draft != previous_draft {
-        let fill = s.drafts.switch_page(previous_draft, next_draft, &s.draft.text);
-        s.draft.replace_text(fill);
-    }
 }
 
 /// App.tsx:7275–7280: accept the host's successful workspace change before dropping the shown

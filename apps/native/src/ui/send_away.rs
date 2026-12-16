@@ -6,7 +6,8 @@ pub(super) struct Origin {
     pub(super) draft_key: String,
     pub(super) queue_key: Option<String>,
     pub(super) words: String,
-    pub(super) files: Vec<String>,
+    // A queue or a card may send a different message without owning the box's chips.
+    pub(super) files: Option<Vec<String>>,
 }
 
 pub(super) struct Detached {
@@ -112,10 +113,10 @@ pub(super) fn return_draft(s: &mut State, origin: &Origin, why: &str) {
         let text = composer::Drafts::restored_text(&origin.words, &s.draft.text);
         s.draft.replace_text(text);
         // The live box gets the same attachment list that was cleared on Send.
-        s.attached.clone_from(&origin.files);
+        if let Some(files) = &origin.files { s.attached.clone_from(files); }
         s.draft_return_note = Some(why.to_owned());
     } else {
-        s.drafts.return_to(&origin.draft_key, &origin.words, &origin.files, Some(why));
+        s.drafts.return_to(&origin.draft_key, &origin.words, origin.files.as_deref().unwrap_or_default(), Some(why));
         if matches!(s.page, pages::Page::Home | pages::Page::Conversation) {
             s.draft_return_note = Some(RETURNED_ELSEWHERE.to_owned());
         }

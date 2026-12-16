@@ -686,21 +686,18 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
     s.composer_mode = None;
     s.mode_menu = false;
     // Choosing a teammate opens their conversation, whatever screen was open (Electron's onSelectTeammate).
-    crate::pages::show(s, crate::pages::Page::Conversation);
+    crate::pages::show_without_draft(s, crate::pages::Page::Conversation);
     // Keep any dispatched send alive when switching teammates.
     if s.selected != index || s.flight.is_some() || s.opening_teammate.is_some() {
         detach(s);
     }
-    // Restored unsent text and waiting diff notes belong to the conversation we left.
+    // Waiting diff notes belong to the conversation we left.
     if let Some(key) = &previous_key {
-        s.drafts.put(key, &s.draft.text);
         s.diff_notes.put(key);
     }
     s.selected = index;
     // Looking at a teammate clears their unseen finishes (App.tsx finishedUnseen).
     s.home.teammates_unseen.remove(id);
-    let fill = s.drafts.switch(conversation_draft_key(s), "");
-    s.draft.replace_text(fill);
     s.tagged.clear();
     s.at_dismissed = None;
     if s.ledger_available {
@@ -711,13 +708,13 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
             .and_then(|c| c.conversation_id.clone());
         if let (Some(header), Some(conversation)) = (header, conversation) {
             begin_ledger(s, conversation, String::new(), header, None, tx);
-            let fill = s.drafts.switch(conversation_draft_key(s), &s.draft.text);
-            s.draft.replace_text(fill);
+            switch_recent_draft(s, previous_key);
             s.diff_notes.switch(conversation_draft_key(s));
             tx.scroll_to_bottom("messages");
             return;
         }
     }
+    switch_recent_draft(s, previous_key);
     s.diff_notes.switch(conversation_draft_key(s));
     // Reset status when switching from a ledger to a teammate without a ledger.
     set_status(s, id, "Ready", StatusTone::Muted);
@@ -1415,7 +1412,7 @@ fn send(s: &mut State, tx: &mut Tx) {
     send_with_draft(s, tx, None);
 }
 
-fn send_with_draft(s: &mut State, _: &mut Tx, typed_draft: Option<String>) {
+fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraft>) {
     if !can_send(s) {
         s.scout.pending_send_card_id = None;
         return;
@@ -1425,7 +1422,9 @@ fn send_with_draft(s: &mut State, _: &mut Tx, typed_draft: Option<String>) {
     }
     if s.compare.composer_mode != compare_view::CompareComposerMode::Direct {
         s.scout.pending_send_card_id = None;
-        compare_view::start_comparison(s, typed_draft);
+        // Only the interactive composer prepared a prompt with these attachments.
+        if original.is_some() { s.attached.clear(); }
+        compare_view::start_comparison(s, original.map(|draft| draft.words));
         return;
     }
     let Some(target) = composer_target(s) else {
@@ -1474,7 +1473,12 @@ fn send_with_draft(s: &mut State, _: &mut Tx, typed_draft: Option<String>) {
         comment_card.map(|cid| (cid, teammate_id.clone(), conversation_id.clone()));
     let words = s.draft.text.clone();
     s.send_refusals.remove(&draft_key);
-    s.send_origin = Some(send_away::Origin { draft_key, queue_key, words: words.clone() });
+    s.draft_return_note = None;
+    let (original_words, files) = original.map_or_else(
+        || (words.clone(), None), |draft| (draft.words, Some(draft.files)),
+    );
+    let consumes_files = files.is_some();
+    s.send_origin = Some(send_away::Origin { draft_key, queue_key, words: original_words, files });
     let message = terminal_panel::carry(s, words);
     // The notes on the changes go with this message, as one block after the person's words.
     let message = diff_notes_ui::take_into(s, message);
@@ -1498,6 +1502,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, typed_draft: Option<String>) {
         s.ledger_job.cancel();
     }
     s.draft.clear();
+    if consumes_files { s.attached.clear(); }
     if from_page {
         pages::show(s, pages::Page::Conversation);
     }
@@ -2173,8 +2178,7 @@ fn recent_run_owner<'a>(s: &'a State, mission_id: &str) -> Option<&'a str> {
 
 fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
     let previous_draft = conversation_draft_key(s);
-    let previous_text = s.draft.text.clone();
-    crate::pages::show(s, crate::pages::Page::Conversation);
+    crate::pages::show_without_draft(s, crate::pages::Page::Conversation);
     home_panel::opened(s, &row.id);
     if let Some(title) =
         crate::conversation_list::conversation_title_for(&recent_as_missions(s), Some(&row.id))
@@ -2197,11 +2201,12 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
         // An unowned conversation must not leave the previous teammate selected.
         s.selected = s.teammates.iter().position(|mate| mate.id == header.id).unwrap_or(usize::MAX);
         begin_ledger(s, row.id, row.title, header, None, tx);
-        switch_recent_draft(s, previous_draft, &previous_text);
+        switch_recent_draft(s, previous_draft);
         return;
     }
 
     if s.team.is_pending() {
+        switch_recent_draft(s, previous_draft);
         return;
     }
     let Some(index) = s
@@ -2209,6 +2214,7 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
         .iter()
         .position(|t| t.name.eq_ignore_ascii_case(&row.teammate))
     else {
+        switch_recent_draft(s, previous_draft);
         s.status = format!("{} is not in the current team.", row.teammate);
         s.status_tone = StatusTone::Muted;
         return;
@@ -2233,7 +2239,7 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
             turns: vec![("You".into(), row.title)],
         },
     );
-    switch_recent_draft(s, previous_draft, &previous_text);
+    switch_recent_draft(s, previous_draft);
     set_status(s, &id, "Loading…", StatusTone::Muted);
     tx.scroll_to_bottom("messages");
 
@@ -2246,13 +2252,13 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
     }
 }
 
-fn switch_recent_draft(s: &mut State, previous: Option<String>, text: &str) {
+fn switch_recent_draft(s: &mut State, previous: Option<String>) {
     let next = conversation_draft_key(s);
-    let fill = s.drafts.switch_page(previous, next, text);
-    s.draft.replace_text(fill);
+    switch_draft_box(s, previous, next);
 }
 
 fn fresh_conversation(s: &mut State) {
+    let previous = conversation_draft_key(s);
     // Close any open ledger on Cmd+N, and do not wipe a teammate's conversation when closing a Recent ledger.
     let ledger_owner = s.ledger.as_ref().map(|p| p.header.id.clone());
     detach_keeping_reader(s);
@@ -2277,8 +2283,7 @@ fn fresh_conversation(s: &mut State) {
         s.status = "Ready".into();
         s.status_tone = StatusTone::Muted;
     }
-    sync_draft_key(s);
-    s.attached.clear();
+    switch_recent_draft(s, previous);
     s.tagged.clear();
     s.handed_file_refusal = None;
 }
@@ -3201,6 +3206,12 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     }
                     let same_conv =
                         flight_conv.as_deref() == Some(started.conversation_id.as_str());
+                    if flight_conv.is_none()
+                        && let Some(origin) = &origin
+                        && conversation_draft_key(s).as_ref() == Some(&origin.draft_key)
+                    {
+                        promote_draft(s, &origin.draft_key, &started.conversation_id);
+                    }
                     let use_ledger =
                         s.ledger_available || s.ledger.is_some() || s.engine == Some(Kind::Native);
                     s.own_turn = if !same_conv {
@@ -3284,7 +3295,11 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         if let Some(message) = message
                             && !requeued_after_busy(s, &error)
                         {
-                            restore_failed_draft(s, message);
+                            if let Some(origin) = &origin {
+                                send_away::return_draft(s, origin, &error);
+                            } else {
+                                restore_failed_draft(s, message);
+                            }
                         }
                         set_status(s, &id, &error, StatusTone::Red);
                     }
@@ -3494,6 +3509,7 @@ fn clear_closing_window(s: &mut State, save_attention: bool) {
     // Closing a window is not navigation. Preserve existing shutdown authority, not hidden pollers.
     s.detached_sends.clear();
     s.send_refusals.clear();
+    s.draft_return_note = None;
     s.ledger = None;
     s.thread_away = false;
     s.prompt_rail.reset();
