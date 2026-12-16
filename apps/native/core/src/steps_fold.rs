@@ -72,7 +72,7 @@ pub enum Piece {
 pub fn says_nothing_on_screen(item: &Item, running: bool) -> bool {
     let Item::Assistant { text, r#final, .. } = item else { return false };
     let settled = *r#final || !running;
-    crate::protocol_tags::shown_text(text).trim().is_empty()
+    crate::protocol_tags::shown_text_shared(text).trim().is_empty()
         && !(settled && !crate::protocol_tags::parse_file_blocks(text).is_empty())
         && !(settled && !crate::protocol_tags::refused_file_lines(text).is_empty())
 }
@@ -116,7 +116,7 @@ pub fn thread_pieces(items: &[Item], running: bool) -> Vec<Piece> {
         let in_current_turn = |piece: &Piece| matches!(piece, Piece::Steps { group, .. } if group.items[0] >= start);
         if let Some(last) = out.iter().rposition(in_current_turn) {
             let talking = out[last + 1..].iter().any(|piece| match piece {
-                Piece::Item(i) => matches!(&items[*i], Item::Assistant { text, .. } if !crate::protocol_tags::shown_text(text).is_empty()),
+                Piece::Item(i) => matches!(&items[*i], Item::Assistant { text, .. } if !crate::protocol_tags::shown_text_shared(text).is_empty()),
                 _ => false,
             });
             for (at, piece) in out.iter_mut().enumerate().take(last + 1) {
