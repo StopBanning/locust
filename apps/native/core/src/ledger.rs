@@ -1982,8 +1982,10 @@ impl Transcript {
                 if retrying_note(&attempt_ends, last_reply_or_tool, *at, &code, &string(&e["payload"], "message")).is_some() {
                     continue;
                 }
-                if code.starts_with("host.") || code.ends_with(".usage_window") || text.is_empty()
-                    || crate::setup_notes::is_setup_note(&text) { continue; }
+                // A compaction is placed where it stands, said once by noticeKey (missionView.ts:3900-3906); a
+                // repeat it dropped is never promoted here.
+                if code.starts_with("host.") || code.ends_with(".usage_window") || code.ends_with(".context_compacted")
+                    || text.is_empty() || crate::setup_notes::is_setup_note(&text) { continue; }
                 if !items.iter().any(|i| matches!(i, Item::Note { text: held, .. } | Item::Limit { text: held, .. } if crate::failure_words::same_sentence(held, &text))) {
                     items.push(Item::Note { level: string(&e["payload"], "level"), text });
                 }
