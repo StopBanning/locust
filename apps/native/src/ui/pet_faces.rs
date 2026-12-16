@@ -86,6 +86,25 @@ thread_local! {
     static TEST_NOW: Cell<Option<f64>> = const { Cell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    static OWNED_SLOT_KEYS: Cell<usize> = const { Cell::new(0) };
+}
+
+fn owned_slot_key(key: &str) -> String {
+    #[cfg(test)]
+    OWNED_SLOT_KEYS.set(OWNED_SLOT_KEYS.get() + 1);
+    key.to_owned()
+}
+
+/// Allocate a slot key only when its clock or paint record first appears.
+fn slot_record<'a, V>(slots: &'a mut HashMap<String, V>, key: &str, initial: impl FnOnce() -> V) -> &'a mut V {
+    if !slots.contains_key(key) {
+        slots.insert(owned_slot_key(key), initial());
+    }
+    slots.get_mut(key).expect("slot was present or just inserted")
+}
+
 fn now() -> f64 {
     #[cfg(test)]
     if let Some(at) = TEST_NOW.get() {
@@ -173,7 +192,7 @@ pub(crate) fn pet_face(
     let at = now();
     let started = {
         let mut clocks = faces.clocks.borrow_mut();
-        let entry = clocks.entry(slot_key.to_owned()).or_insert((state, at));
+        let entry = slot_record(&mut clocks, slot_key, || (state, at));
         if entry.0 != state {
             *entry = (state, at);
         }
@@ -199,7 +218,7 @@ pub(crate) fn pet_face(
     // for half a frame (petFadeMs, capped). Both use the same canvas box; no CSS transition.
     let fading = {
         let mut paint = faces.paint.borrow_mut();
-        let entry = paint.entry(slot_key.to_owned()).or_default();
+        let entry = slot_record(&mut paint, slot_key, PetPaint::default);
         if entry.sheet != key {
             *entry = PetPaint { sheet: key, ..PetPaint::default() };
         }

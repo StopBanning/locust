@@ -266,7 +266,55 @@ fn with_skill(runtime: &str, model: &str) -> (Temp, State) {
     locust_core::teammate_skills::add(&store, "tm_wren", &skill, None).unwrap();
     let mut s = state(Some(mate));
     s.data = Some(store);
+    edit(&mut s, Some("tm_wren"));
     (root, s)
+}
+
+#[test]
+fn editing_a_teammate_reads_each_skill_once_across_redraws() {
+    use locust_core::teammate_skills::take_skill_body_reads;
+    let (_root, mut s) = with_skill("claude", "sonnet");
+    let second = locust_core::tune::TuneSkill {
+        name: "follow-the-evidence".into(),
+        description: "When a check needs an explanation".into(),
+        body: "Follow the evidence.".into(),
+    };
+    locust_core::teammate_skills::add(s.data.as_ref().unwrap(), "tm_wren", &second, None).unwrap();
+    take_skill_body_reads();
+    edit(&mut s, Some("tm_wren"));
+    let mut rt = draw(s);
+    for _ in 0..8 {
+        rt.invalidate();
+        rt.frame(0.016);
+    }
+    assert!(texts(&rt).iter().any(|t| t == "check-the-cause"));
+    assert!(texts(&rt).iter().any(|t| t == "follow-the-evidence"));
+    assert_eq!(take_skill_body_reads(), 2, "each SKILL.md reads once across redraws");
+}
+
+#[test]
+fn polling_an_open_skill_dialog_notices_an_external_body_edit_and_remove() {
+    use locust_core::teammate_skills::take_skill_body_reads;
+    let (_root, mut s) = with_skill("claude", "sonnet");
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    let path = s.data.as_ref().unwrap().root().join("teammate-skills/tm_wren/check-the-cause/SKILL.md");
+    let body = |s: &State| -> Option<String> {
+        s.people_panel.skills.value().as_ref()?.as_ref().ok()?.first()?.body.clone()
+    };
+    let mut rt = draw(s);
+    assert_eq!(body(&rt.state).as_deref(), Some("Read the failure first."));
+    take_skill_body_reads();
+    super::poll(&mut rt.state);
+    assert_eq!(take_skill_body_reads(), 0, "an unchanged poll reads no skill bodies");
+    std::fs::write(path, "Read the edited failure instead.").unwrap();
+    assert!(super::poll(&mut rt.state), "body edit changes the dialog snapshot");
+    assert_eq!(take_skill_body_reads(), 1, "a changed body is read once");
+    assert_eq!(body(&rt.state).as_deref(), Some("Read the edited failure instead."));
+    rt.invalidate();
+    rt.frame(0.016);
+    let remove = rt.elements().into_iter().find_map(|e| e.key.filter(|k| k.starts_with("team-skill-remove-"))).unwrap();
+    press(&mut rt, &remove);
+    assert!(!has(&rt, "team-tune-skills"), "Remove refreshes the dialog immediately");
 }
 
 // case: lists the skills a teammate keeps, each with Remove

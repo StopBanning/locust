@@ -247,3 +247,16 @@ fn each_pet_cell_keeps_the_old_drawing_only_until_its_fade_ends() {
     assert_eq!(opacity(&rt), None, "rest changes without a fade");
     assert!(rt.state.pet_faces.next_change.get().is_none(), "rest asks for no frame");
 }
+
+#[test]
+fn a_mounted_pet_reuses_both_slot_map_keys_on_redraw() {
+    let mut rt = draw(with_sheet(Some(())), look(None), FaceActivity::Idle, None);
+    assert!(rt.presented("pet-pet-test").is_some());
+    OWNED_SLOT_KEYS.set(0);
+    for i in 1..=16 {
+        rt.invalidate();
+        rt.frame(i as f64 / 60.0);
+        assert!(rt.presented("pet-pet-test").is_some());
+    }
+    assert_eq!(OWNED_SLOT_KEYS.get(), 0, "already mounted pet slot map keys must be borrowed");
+}

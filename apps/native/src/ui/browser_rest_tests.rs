@@ -119,15 +119,14 @@ fn other_frames_do_not_queue_a_trail_of_browser_wakes() {
         plan_next_look(s, tx);
         false
     });
+    crate::invariants::lock(&rt.state.browser.host).add(Profile(None)).unwrap();
     rt.frame(0.0);
     let first = rt.wake_deadline().unwrap();
-    for _ in 0..19 { rt.frame(0.05); }
+    assert_eq!(first, BUSY.as_secs_f64());
+    for _ in 0..9 { rt.frame(0.01); }
     assert_eq!(rt.wake_deadline(), Some(first));
-    rt.frame(0.06);
-    assert!(rt.wake_deadline().unwrap() >= 2.0);
-    crate::invariants::lock(&rt.state.browser.host).open = true;
-    rt.frame(0.01);
-    assert!(rt.wake_deadline().unwrap() < 1.2, "an open browser needs its earlier wake");
+    rt.frame(0.02);
+    assert!(rt.wake_deadline().unwrap() >= 0.2, "a tab is polled again when its deadline passes");
 }
 
 // Where no browser view can live (no Mac), the panel's poll asks the window for no wake: there is nothing to follow, and a
@@ -146,4 +145,59 @@ fn with_no_browser_view_to_follow_the_poll_asks_no_wake() {
     assert_eq!(rt.wake_deadline(), None, "no wake asked for a browser with no view");
     // It still kept the host up to date (keep_up), which a page reads its folder through.
     assert_eq!(rt.state.browser.look_again, RESTING, "the poll looked, it only asked no wake");
+}
+
+// Job 135 D: no native view needs a follow-up poll before a tab exists.
+#[test]
+fn a_mounted_tabless_browser_requests_no_timed_poll() {
+    let mut rt = rune::Runtime::new(State::default(), |_, _| col(), (300.0, 200.0), rune::Env::new(true, 1.0));
+    rt.poll = Some(|s, now, tx| {
+        s.frame_clock = now;
+        plan_next_look(s, tx);
+        false
+    });
+    rt.frame(0.0);
+    assert_eq!(rt.wake_deadline(), None, "tabless browser must not request a timed poll");
+    crate::invariants::lock(&rt.state.browser.host).open = true;
+    rt.frame(0.01);
+    assert_eq!(rt.wake_deadline(), None, "open but tabless also needs no timed poll");
+    let id = crate::invariants::lock(&rt.state.browser.host).add(Profile(None)).unwrap();
+    rt.frame(0.01);
+    assert!(rt.wake_deadline().is_some(), "a new tab must be followed");
+    {
+        let mut h = crate::invariants::lock(&rt.state.browser.host);
+        h.tabs.retain(|tab| tab.id != id);
+    }
+    rt.frame(1.0);
+    assert_eq!(rt.wake_deadline(), None, "the last tab's wake must not recur");
+}
+
+// Electron browser-host.ts:398–426 applies bounds to the native child view.
+#[test]
+fn a_native_browser_frame_is_only_pushed_when_it_changes() {
+    let mut frame = NativeFrame::default();
+    let mut sent = Vec::new();
+    let unchanged = [1.0, 5.0, 10.0, 20.0];
+    let moved = [1.0, 6.0, 10.0, 20.0];
+    for next in [unchanged, unchanged, moved, moved] {
+        frame.apply(next, |f| sent.push(f));
+    }
+    assert_eq!(sent, [unchanged, moved], "no redundant native frame writes; a moved tab still receives its new bounds");
+}
+
+// Electron browser-host.ts:654–664 notifies state immediately on a new tab.
+#[test]
+fn the_host_wakes_once_on_the_first_tab_and_again_after_the_last_closes() {
+    let mut host = crate::browser::Host::default();
+    let wakes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = wakes.clone();
+    host.wake_first_tab = Some(std::sync::Arc::new(move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }));
+    host.add(Profile(None)).unwrap();
+    host.add(Profile(None)).unwrap();
+    assert_eq!(wakes.load(std::sync::atomic::Ordering::Relaxed), 1);
+    host.tabs.clear();
+    host.add(Profile(None)).unwrap();
+    assert_eq!(wakes.load(std::sync::atomic::Ordering::Relaxed), 2);
 }

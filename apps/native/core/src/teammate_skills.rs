@@ -153,11 +153,21 @@ fn save_index_at(base: &Path, skills: &[StoredTeammateSkill]) -> Result<(), Stri
     fs::rename(&tmp, base.join(INDEX_FILE)).map_err(|e| e.to_string())
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    static SKILL_BODY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn take_skill_body_reads() -> usize { SKILL_BODY_READS.with(|reads| reads.replace(0)) }
+
 fn read_skill_body_at(base: &Path, teammate_id: &str, name: &str) -> Option<String> {
     if !is_safe_segment(teammate_id) || !is_valid_skill_name(name) {
         return None;
     }
     let path = base.join(teammate_id).join(name).join("SKILL.md");
+    #[cfg(any(test, feature = "test-hooks"))]
+    SKILL_BODY_READS.with(|reads| reads.set(reads.get() + 1));
     let raw = fs::read_to_string(path).ok()?;
     let trimmed = raw.trim();
     if let Some(after_open) = trimmed.strip_prefix("---\n")
@@ -220,6 +230,32 @@ fn to_public(base: &Path, sk: StoredTeammateSkill) -> PublicTeammateSkill {
         compare_id: sk.compare_id,
         file: file_path.exists().then(|| file_path.to_string_lossy().into_owned()),
     }
+}
+
+/// Resolved, validated index rows for the edit dialog's stamped drawing cache.
+pub struct EditIndex {
+    base: PathBuf,
+    skills: Vec<StoredTeammateSkill>,
+}
+
+impl EditIndex {
+    pub fn body_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.skills.iter().map(|skill| self.base.join(&skill.teammate_id).join(&skill.name).join("SKILL.md"))
+    }
+
+    pub fn read(&self) -> Vec<PublicTeammateSkill> {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        self.skills.iter().cloned().map(|skill| to_public(&self.base, skill)).collect()
+    }
+}
+
+pub const EDIT_INDEX_PATH: &str = "teammate-skills/skills.json";
+
+pub fn edit_index(store: &Store, teammate_id: &str) -> Result<EditIndex, String> {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let base = active_base_dir(store);
+    let skills = read_index_at(&base)?.into_iter().filter(|skill| skill.teammate_id == teammate_id).collect();
+    Ok(EditIndex { base, skills })
 }
 
 pub fn list_checked(store: &Store, teammate_id: Option<&str>) -> Result<Vec<PublicTeammateSkill>, String> {

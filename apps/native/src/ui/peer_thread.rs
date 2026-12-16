@@ -41,9 +41,15 @@ pub(super) fn open_mission_by_id(s: &mut State, mission_id: String, tx: &mut Tx)
     open_recent(s, row, tx);
 }
 
+#[cfg(test)]
+thread_local! { static PEER_LINK_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PEER_SUMMARY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 fn received_in_map(s: &State) -> HashMap<String, String> {
     let mut map = HashMap::new();
     for sum in s.ledger_summaries.values() {
+        #[cfg(test)]
+        PEER_SUMMARY_VISITS.with(|n| n.set(n.get() + 1));
         for link in &sum.peer_links {
             if locust_core::thread_view::received_message(&link.message_id, std::slice::from_ref(link)).is_some() {
                 map.entry(link.message_id.clone())
@@ -59,7 +65,14 @@ pub(super) fn messages_for_mission(s: &State, mission_id: &str) -> Vec<PeerMsgVi
         return Vec::new();
     };
     let mut out = Vec::new();
-    for (link_mission, link) in &pane.snapshot.peer_links {
+    let links = &pane.snapshot.peer_links;
+    let indices = pane.snapshot.peer_link_index.as_ref().map(|index| index.get(mission_id).map_or(&[][..], Vec::as_slice));
+    let indexed = indices.into_iter().flatten().map(|&i| &links[i]);
+    // Hand-built snapshots in tooling and tests have not come through the ledger reader.
+    let legacy = indices.is_none().then_some(links.iter()).into_iter().flatten();
+    for (link_mission, link) in indexed.chain(legacy) {
+        #[cfg(test)]
+        PEER_LINK_VISITS.with(|n| n.set(n.get() + 1));
         if link_mission != mission_id {
             continue;
         }
@@ -174,7 +187,7 @@ fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msg
         return Vec::new();
     }
     let l = crate::look::controls::Look::new(p.dark);
-    let received_in = received_in_map(s);
+    let received_in = s.ledger_summaries.received_in.get_or_init(|| received_in_map(s));
     let mut groups: Vec<(String, String, Vec<&PeerMsgView>)> = Vec::new();
     for msg in msgs {
         let (peer_id, peer_name) = if msg.direction == "received" {
@@ -377,3 +390,52 @@ mod tests;
 #[cfg(test)]
 #[path = "peer_history_tests.rs"]
 mod peer_history_tests;
+
+#[cfg(test)]
+#[test]
+fn mounting_peer_cards_visits_only_the_turns_own_links() {
+    fn view(s: &State, _: &mut Cx<State>) -> El {
+        let messages = messages_for_mission(s, "mine");
+        cards_for_mission(s, "self", "mine", &messages, &Palette::new(true))
+            .into_iter().fold(col(), |tree, child| tree.child(child))
+    }
+    for count in [10, 1000] {
+        let mut s = State::default();
+        for i in 0..count {
+            s.ledger_summaries.insert(format!("history-{i}"), ledger::Summary::default());
+        }
+        let dir = crate::tests::TempDir::new();
+        let record = |mission: &str, parent: Option<&str>, peers: Vec<String>| {
+            let created = serde_json::json!({
+                "schemaVersion": 24, "recordType": "mission.created", "occurredAt": "2026-11-23T11:00:00Z",
+                "metadata": {"missionId": mission, "prompt": "Peer work", "runtime": "codex", "model": "gpt", "createdAt": "2026-11-23T11:00:00Z", "continuesFrom": parent.map(|id| serde_json::json!({"missionId": id}))}
+            });
+            let documents = std::iter::once(created).chain(peers.into_iter().map(|id| serde_json::json!({
+                "schemaVersion": 24, "recordType": "mission.peer", "occurredAt": "2026-11-23T11:00:00Z",
+                "link": {"messageId": id, "direction": "posted", "peerTeammateId": "someone"}
+            })));
+            std::fs::write(dir.0.join(format!("{mission}.jsonl")), documents.map(|doc| format!("{doc}\n")).collect::<String>()).unwrap();
+        };
+        record("other", None, (0..count).map(|n| format!("other-msg-{n}")).collect());
+        record("mine", Some("other"), vec!["my-message".into()]);
+        let mut session = ledger::Session::new(dir.0.clone(), "mine".into());
+        let snapshot = session.poll().unwrap();
+        assert_eq!(snapshot.peer_links.len(), count + 1);
+        s.ledger = Some(LedgerPane {
+            snapshot,
+            header: Teammate { id: "self".into(), name: "Self".into(), role: String::new(),
+                model: None, runtime: None, folder: None, runs_in: "ask".into(), account: None, busy: false },
+            cold_tip: None, conversation: Conversation { conversation_id: Some("mine".into()), turns: Vec::new() }, items: Vec::new(),
+            dir: Default::default(), worker: None, due: 0., loading: false, after_tip: None,
+            after_tip_deadline: None, backoff: 0.,
+        });
+        let mut rt = rune::Runtime::new(s, view, (900., 700.), rune::Env::new(true, 1.));
+        rt.frame(0.);
+        PEER_LINK_VISITS.with(|n| n.set(0));
+        PEER_SUMMARY_VISITS.with(|n| n.set(0));
+        rt.update(|_, _| {});
+        rt.frame(0.);
+        assert_eq!(PEER_LINK_VISITS.with(|n| n.replace(0)), 1, "a frame visits just its own link");
+        assert_eq!(PEER_SUMMARY_VISITS.with(|n| n.replace(0)), 0, "redraw rescanned receiving missions");
+    }
+}

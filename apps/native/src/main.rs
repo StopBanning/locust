@@ -1096,6 +1096,10 @@ fn setup(s: &mut State, waker: Waker) {
 /// Wire jobs and reread the profile. Recovering only the view must not repeat startup-only host work.
 fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.window_fallback.set_waker(waker.clone());
+    #[cfg(target_os = "macos")]
+    {
+        crate::invariants::lock(&s.browser.host).wake_first_tab = Some(waker.clone());
+    }
     s.mac_glass = window_glass::marks_glass(std::env::consts::OS, HEADLESS.load(std::sync::atomic::Ordering::Relaxed));
     s.settings_panel.liquid_offered = window_glass::liquid_offered(
         std::env::consts::OS,
@@ -2797,7 +2801,7 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
                 s.recent = batch.rows;
                 s.resolved_model_names = locust_core::model_alias::resolved_model_names(batch.summaries.values());
                 s.recent_route_keys = locust_core::recent_routes::recently_used_routes(&batch.summaries.values().cloned().collect::<Vec<_>>());
-                s.ledger_summaries = batch.summaries;
+                s.ledger_summaries = batch.summaries.into();
                 let model_runs: Vec<_> = s.ledger_summaries.values()
                     .filter_map(locust_core::connectors_off::RetiredMission::from_summary)
                     .collect();
@@ -2964,6 +2968,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= browser_panel::poll(s, tx);
     changed |= page_points_ui::poll(s);
     changed |= step_pictures::poll_changed(s, now);
+    changed |= pdf_pages_ui::poll_changed(s, now);
     changed |= changes_panel::poll(s);
     changed |= turn_undo::poll(s);
     changed |= edit_message::poll(s);

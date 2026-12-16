@@ -275,3 +275,24 @@ fn a_slash_command_pastes_typed_delimiters_as_prose_without_opening_the_folder_a
     assert_eq!(s.draft.text, format!("Notes: {words}"));
     assert!(nothing_sent(&s));
 }
+
+#[test]
+fn a_busy_flip_does_not_read_commands_again() {
+    let (_dir, mut s) = state();
+    s.teammates.push(Teammate {
+        id: "command-reader".into(), name: "Reader".into(), role: String::new(),
+        runtime: None, model: None, account: None, busy: false, runs_in: String::new(), folder: None,
+    });
+    s.conversations.insert("command-reader".into(), Default::default());
+    assert!(selected_conversation(&s).is_some());
+    super::poll(&mut s, &mut Tx::default());
+    let before = s.own_commands.read_for.clone();
+    for i in 0..10 {
+        s.teammates[0].busy = i % 2 == 0;
+        super::poll(&mut s, &mut Tx::default());
+        assert_eq!(s.own_commands.read_for, before, "no new directory read requested by a busy flip");
+    }
+    s.teammates[0].folder = s.home.folder_path.clone();
+    super::poll(&mut s, &mut Tx::default());
+    assert_ne!(s.own_commands.read_for, before, "a real folder change requests a new read");
+}

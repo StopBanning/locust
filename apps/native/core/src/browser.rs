@@ -54,6 +54,7 @@ pub struct Tab {
 }
 pub struct Host {
     pub tabs: Vec<Tab>,
+    pub wake_first_tab: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     pub active: Option<u64>,
     pub next: u64,
     pub open: bool,
@@ -74,6 +75,7 @@ impl Default for Host {
     fn default() -> Self {
         Self {
             tabs: vec![],
+            wake_first_tab: None,
             active: None,
             next: 0,
             open: false,
@@ -130,6 +132,7 @@ impl Host {
         });
         self.active = Some(self.next);
         self.open = true;
+        if self.tabs.len() == 1 && let Some(wake) = &self.wake_first_tab { wake(); }
         Ok(self.next)
     }
     pub fn forget(&mut self, profile: Profile) {

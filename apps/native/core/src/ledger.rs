@@ -2406,6 +2406,7 @@ pub struct Snapshot {
     pub items: Vec<Item>,
     pub timings: Vec<crate::time_marker::TurnTiming>,
     pub peer_links: Vec<(String, PeerLink)>,
+    pub peer_link_index: Option<HashMap<String, Vec<usize>>>,
     pub turn_metas: Vec<Metadata>,
     pub turn_edits: BTreeMap<String, Option<Vec<crate::changes::File>>>,
     pub cost: Option<crate::benchmark::RunCost>,
@@ -2433,6 +2434,21 @@ pub struct Snapshot {
     /// Part of the tip's record could not be read: the same fact the inspector counts as an integrity issue.
     pub damaged: bool,
 }
+impl Snapshot {
+    /// Index the assembled projection, without cloning link text or changing event order.
+    pub fn index_peer_links(&mut self) {
+        let mut by_mission = HashMap::<String, Vec<usize>>::new();
+        for (i, (mission, _)) in self.peer_links.iter().enumerate() {
+            if let Some(indices) = by_mission.get_mut(mission) {
+                indices.push(i);
+            } else {
+                by_mission.insert(mission.clone(), vec![i]);
+            }
+        }
+        self.peer_link_index = Some(by_mission);
+    }
+}
+
 
 /// Electron missionView.ts:3110–3122,4434–4443 uses the last message *the provider*
 /// marked final in the current mission. The transcript marks additional messages
@@ -2964,6 +2980,7 @@ impl Session {
                 _ => None,
             };
         }
+        snapshot.index_peer_links();
         self.last = Some(snapshot.clone());
         Ok(snapshot)
     }
