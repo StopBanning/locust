@@ -9,6 +9,9 @@ fn a_link_names_the_path_of_a_local_picture_and_nothing_else() {
     assert_eq!(local_image_path(PNG).as_deref(), Some("/Users/locust/work/locust-wt/style-anything-logos/experiments/retro-logos/rounds/lineup-2.png"));
     assert_eq!(local_image_path("file://localhost/tmp/My%20Shot.PNG").as_deref(), Some("/tmp/My Shot.PNG"));
     assert_eq!(local_image_path("file:///C:/work/shot.jpg").as_deref(), Some("C:/work/shot.jpg"));
+    // The drive's backslash form too: a `\` left raw is read as `/` by the URL parser, so `%5C` is the one that reaches
+    // the drive pattern, as `/C:\work\shot.jpg` (dot 139's break: `[\\/]` narrowed to `[/]` was caught by nothing).
+    assert_eq!(local_image_path("file:///C:%5Cwork%5Cshot.jpg").as_deref(), Some("C:\\work\\shot.jpg"));
     assert_eq!(local_image_path("rounds/round-4.png").as_deref(), Some("rounds/round-4.png"));
     assert_eq!(local_image_path("/abs/round-5.webp").as_deref(), Some("/abs/round-5.webp"));
     assert_eq!(local_image_path("C:\\work\\shot.gif").as_deref(), Some("C:\\work\\shot.gif"));

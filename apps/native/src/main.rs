@@ -2958,7 +2958,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= issue_list::poll(s);
     changed |= attention_watch::poll(s);
     changed |= scout_cards::poll(s);
-    changed |= background_runs::poll(s, now);
+    changed |= background_runs::poll(s, now, tx);
     changed |= claude_cloud_panel::poll(s, now);
     changed |= tag_send::poll(s);
     changed |= next_steps::poll(s, tx);
