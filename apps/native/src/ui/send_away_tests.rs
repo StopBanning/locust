@@ -289,7 +289,7 @@ fn job142_refusal_restores_its_own_words_file_and_reason_without_touching_the_ot
     finish_refusal(&mut rt, receipt);
     assert_eq!(rt.state.draft.text, "a thought for Home");
     assert_eq!(rt.state.attached, ["home.md"]);
-    assert_eq!(rt.state.draft_return_note, None);
+    assert_eq!(rt.state.draft_return_note.as_deref(), Some(send_away::RETURNED_ELSEWHERE));
     move_box(&mut rt, pages::Page::Conversation);
     assert_eq!(rt.state.draft.text, WORDS);
     assert_eq!(rt.state.attached, ["notes.md"]);
@@ -328,8 +328,7 @@ fn job142_refused_dispatch_returns_to_its_visible_existing_or_new_box() {
         rt.state.attached = vec!["newer.md".into()];
         finish_refusal(&mut rt, receipt);
         assert_eq!(rt.state.draft.text, format!("{WORDS}\n\nand another thought"));
-        assert!(rt.state.attached.iter().any(|a| a == "notes.md"));
-        assert!(rt.state.attached.iter().any(|a| a == "newer.md"));
+        assert_eq!(rt.state.attached, ["notes.md"], "the live box restores the attachment list that was cleared");
         assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
     }
 }
@@ -343,7 +342,7 @@ fn job142_refusal_receipt_appears_once_and_removed_returned_attachments_stay_rem
     move_box(&mut rt, pages::Page::Home);
     finish_refusal(&mut rt, receipt);
     assert!(rt.state.attached.is_empty());
-    assert_eq!(rt.state.draft_return_note, None);
+    assert_eq!(rt.state.draft_return_note.as_deref(), Some(send_away::RETURNED_ELSEWHERE));
     move_box(&mut rt, pages::Page::Conversation);
     assert_eq!(rt.state.attached, ["notes.md"]);
     assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
@@ -390,6 +389,9 @@ fn job142_transition_draws_the_waiting_refusal_on_arrival() {
     move_box(&mut rt, pages::Page::Home);
     finish_refusal(&mut rt, receipt);
     assert!(rt.elements().iter().all(|el| el.text.as_deref() != Some(REFUSAL)));
+    assert!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(
+        "Your last message was not sent. It is back in the box of the conversation you wrote it in."
+    )), "Composer.tsx:1340 says only that the words went back elsewhere");
     move_box(&mut rt, pages::Page::Conversation);
     assert_eq!(rt.state.draft.text, WORDS);
     assert_eq!(rt.state.attached, ["notes.md"]);
@@ -430,7 +432,7 @@ fn job142_refusal_cannot_land_in_a_different_box_with_its_own_pending_send() {
     assert!(send_away::pending_here(&rt.state));
     assert!(rt.state.draft.text.is_empty());
     assert!(rt.state.attached.is_empty());
-    assert_eq!(rt.state.draft_return_note, None);
+    assert_eq!(rt.state.draft_return_note.as_deref(), Some(send_away::RETURNED_ELSEWHERE));
     move_box(&mut rt, pages::Page::Conversation);
     assert_eq!(rt.state.draft.text, WORDS);
     assert_eq!(rt.state.attached, ["notes.md"]);

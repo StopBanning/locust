@@ -103,19 +103,22 @@ pub(super) fn poll(s: &mut State) -> bool {
     changed
 }
 
-/// Composer.tsx receives the send's original words and files, not the assembled host prompt.
+pub(super) const RETURNED_ELSEWHERE: &str =
+    "Your last message was not sent. It is back in the box of the conversation you wrote it in.";
+
+/// Composer.tsx:1323–1340 receives the send's original words and files, not the assembled host prompt.
 pub(super) fn return_draft(s: &mut State, origin: &Origin, why: &str) {
     if conversation_draft_key(s).as_ref() == Some(&origin.draft_key) {
         let text = composer::Drafts::restored_text(&origin.words, &s.draft.text);
         s.draft.replace_text(text);
-        for file in &origin.files {
-            if !s.attached.contains(file) {
-                s.attached.push(file.clone());
-            }
-        }
+        // The live box gets the same attachment list that was cleared on Send.
+        s.attached.clone_from(&origin.files);
         s.draft_return_note = Some(why.to_owned());
     } else {
         s.drafts.return_to(&origin.draft_key, &origin.words, &origin.files, Some(why));
+        if matches!(s.page, pages::Page::Home | pages::Page::Conversation) {
+            s.draft_return_note = Some(RETURNED_ELSEWHERE.to_owned());
+        }
     }
 }
 
