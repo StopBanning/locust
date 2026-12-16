@@ -110,3 +110,31 @@ fn every_row_has_a_compare_that_fills_the_box_and_sends_nothing() {
     assert_eq!(rt.state.draft.text, debug.prompt);
     assert!(rt.state.flight.is_none());
 }
+
+// case: StarterList.tsx:143–152; shell.css:25587–25596 (fine pointer).
+#[test]
+fn each_home_compare_waits_for_its_own_row_to_be_hovered() {
+    let mut rt = home();
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let fine = CSS.split_once("@media (hover: hover) and (pointer: fine) {\n  .lc-homestart__compare {").unwrap().1;
+    let opacity = |rule: &str| rule.split_once("opacity: ").unwrap().1.split(';').next().unwrap().parse::<f32>().unwrap();
+    let rest = opacity(fine);
+    let shown = opacity(fine.split_once(".lc-homestart:focus-within .lc-homestart__compare {").unwrap().1);
+    fn button(rt: &rune::Runtime<State>, id: &str) -> rune::ElementInfo {
+        let key = format!("starter-compare-{id}");
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(&key)).unwrap()
+    }
+    for id in ["plan", "debug", "review", "page"] {
+        let compare = button(&rt, id);
+        assert_eq!(compare.opacity, rest, "only the row under the pointer shows its Compare: {id}");
+        assert!(compare.focusable, "keyboard access stays, even at rest");
+    }
+    let (x, y) = rt.find("home-start-button-plan").unwrap();
+    rt.pointer_move(x, y);
+    for _ in 0..8 { rt.frame(0.1); }
+    assert_eq!(button(&rt, "plan").opacity, shown, "hovering the lead action reveals its sibling");
+    assert_eq!(button(&rt, "debug").opacity, rest, "a nearby row stays quiet");
+    rt.pointer_move(10.0, 10.0);
+    for _ in 0..8 { rt.frame(0.1); }
+    assert_eq!(button(&rt, "plan").opacity, rest, "leaving the row hides its Compare again");
+}
