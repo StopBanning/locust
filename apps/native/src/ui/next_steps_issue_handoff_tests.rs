@@ -135,7 +135,13 @@ fn issue_handoff_only_puts_the_chosen_issue_in_the_same_untouched_draft() {
         let kept = rt.state.draft.text.clone();
         release.store(true, Ordering::SeqCst);
         settle(&mut rt);
-        assert_eq!(rt.state.draft.text, kept, "a late issue must not overwrite another draft");
-        assert!(rt.find("issue-draft-5").is_none() && rt.state.flight.is_none());
+        if switched {
+            assert_eq!(rt.state.draft.text, kept, "a late issue must not overwrite another draft");
+            assert!(rt.find("issue-draft-5").is_none());
+        } else {
+            assert!(rt.state.draft.text.starts_with("Fix #5:"), "a late issue replaces the draft it was asked from");
+            assert!(rt.find("issue-draft-5").is_some());
+        }
+        assert!(rt.state.flight.is_none());
     }
 }
