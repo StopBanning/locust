@@ -55,8 +55,13 @@ impl Drafts {
     }
 
     pub(crate) fn restored_text(message: &str, current: &str) -> String {
-        if current.is_empty() {
+        // Electron boxDrafts.ts:65–69: trim only to test for an empty newer draft,
+        // and never insert a separator without words on both sides. JS considers a
+        // BOM whitespace, but not the NEL character (which Rust's trim drops).
+        if current.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}').is_empty() {
             message.to_owned()
+        } else if message.is_empty() {
+            current.to_owned()
         } else {
             format!("{message}\n\n{current}")
         }
