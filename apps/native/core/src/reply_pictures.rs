@@ -30,8 +30,8 @@ pub fn local_image_path(href: &str) -> Option<String> {
     if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(char::is_control) {
         return None;
     }
-    let drive = crate::invariants::regex(r"(?i)^[a-z]:[\\/]");
-    let scheme = crate::invariants::regex(r"(?i)^[a-z][a-z\d+.-]*:");
+    let drive = crate::static_regex!(r"(?i)^[a-z]:[\\/]");
+    let scheme = crate::static_regex!(r"(?i)^[a-z][a-z\d+.-]*:");
     let path = if scheme.is_match(trimmed) && !drive.is_match(trimmed) {
         if !trimmed.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
             return None;
@@ -52,7 +52,7 @@ pub fn local_image_path(href: &str) -> Option<String> {
         }
         let mut path = url.to_file_path().ok()?.to_str()?.to_owned();
         // `file:///C:/x.png` names `C:/x.png`, wherever this runs.
-        if crate::invariants::regex(r"(?i)^/[a-z]:[\\/]").is_match(&path) {
+        if crate::static_regex!(r"(?i)^/[a-z]:[\\/]").is_match(&path) {
             path.remove(0);
         }
         path
@@ -68,12 +68,15 @@ pub fn local_image_path(href: &str) -> Option<String> {
 /// The local pictures a reply's links name, in the order written, each path once, at most [`MAX_REPLY_PICTURES`]. A
 /// link in code -- a fenced block or a `span` -- is never one, and neither is `![]()` image syntax, which the reply
 /// already draws where it stands.
+/// Run for every reply on every rebuild of the thread, so its patterns are built once for the process and keep their
+/// search caches (`static_regex!`), not handed out as fresh clones with empty ones (optimisation sweep O38); so are
+/// [`local_image_path`]'s, which runs once per link.
 pub fn reply_picture_links(body: &str) -> Vec<ReplyPictureLink> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let fence = crate::invariants::regex(r"^[ \t]{0,3}(`{3,}|~{3,})");
-    let code_span = crate::invariants::regex(r"`[^`\n]+`");
-    let link = crate::invariants::regex(r"(!?)\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?\s*\)");
+    let fence = crate::static_regex!(r"^[ \t]{0,3}(`{3,}|~{3,})");
+    let code_span = crate::static_regex!(r"`[^`\n]+`");
+    let link = crate::static_regex!(r"(!?)\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?\s*\)");
     let mut open_fence: Option<String> = None;
     for line in body.lines() {
         if let Some(marker) = fence.captures(line).map(|c| c[1].to_owned()) {
