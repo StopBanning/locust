@@ -1759,10 +1759,13 @@ impl Transcript {
                         p["message"].as_str().unwrap_or(""), said)) { continue; }
                     if code.ends_with(".context_compacted") {
                         self.context = None;
-                        items.push(Item::Note {
-                            level: String::new(),
-                            text: scrub(&string(p, "message")),
-                        });
+                        // Electron main c29efbfd1 missionView.ts:3900–3906,3932–3938: this stays a diagnostic
+                        // even before any work, and the same sentence is only drawn once.
+                        let text = scrub(&string(p, "message"));
+                        let key = notice_key(&text);
+                        if !items.iter().any(|item| matches!(item, Item::Note { text, .. } if notice_key(text) == key)) {
+                            items.push(Item::Note { level, text });
+                        }
                     } else if code == crate::worktrees::CHECKPOINT_CODE {
                         // What the host saved on the teammate's branch is said when the turn is over: after its work
                         // and its answer, never above them (missionView's receipts, 0.439).
