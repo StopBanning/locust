@@ -389,3 +389,114 @@ fn a_second_build_of_a_hundred_linked_pictures_does_no_workspace_disk_work() {
     assert_eq!(picture_count(&rt), 100);
     assert_eq!(crate::workspace_image::take_disk_checks(), 0, "a redraw reread linked picture paths");
 }
+
+#[test]
+fn switching_conversations_releases_picture_caches_and_reopening_shows_the_picture() {
+    // Electron AttachedImage.tsx:7–14,37–52: an image belongs to its mounted thread, not a global cache.
+    use serde_json::json;
+
+    let (mut s, dir) = state_in_folder();
+    std::fs::write(dir.0.join("linked.png"), tiny_png()).unwrap();
+    let store = crate::store::Store::new(dir.0.join("native"), dir.0.join("electron")).unwrap();
+    let ledgers = store.ledger_dir().unwrap();
+    std::fs::create_dir_all(&ledgers).unwrap();
+    let _host = native::hooks::install(store.clone(), None);
+    store.save_json("teammates.json", &json!({
+        "schemaVersion": 1,
+        "teammates": [{"teammateId": "tm_codec", "name": "Codec", "folder": dir.0}],
+        "missionOwners": {"m_pictures_a": "tm_codec", "m_pictures_b": "tm_codec"},
+        "settings": {},
+    })).unwrap();
+    for (id, prompt, reply) in [
+        ("m_pictures_a", "First picture thread", "![First chart](chart.png)\n\n[Linked chart](linked.png)"),
+        ("m_pictures_b", "Second picture thread", "![Other chart](after.png)"),
+    ] {
+        let time = "2026-10-02T09:00:00.000Z";
+        let rows = [
+            json!({"schemaVersion":27, "recordType":"mission.created", "ledgerSequence":1,
+                "occurredAt":time, "metadata":{"missionId":id, "runId":id, "prompt":prompt,
+                "runtime":"codex", "workspaceId":"native", "createdAt":time}}),
+            json!({"schemaVersion":27, "recordType":"mission.event", "ledgerSequence":2,
+                "occurredAt":time, "event":{"id":format!("{id}:1"), "missionId":id, "runId":id,
+                "sequence":1, "occurredAt":time, "sourceAdapter":"codex", "type":"message.delta",
+                "payload":{"itemId":"reply", "operation":"append", "text":reply, "final":true}}}),
+            json!({"schemaVersion":27, "recordType":"mission.event", "ledgerSequence":3,
+                "occurredAt":time, "event":{"id":format!("{id}:2"), "missionId":id, "runId":id,
+                "sequence":2, "occurredAt":time, "sourceAdapter":"codex", "type":"run.completed",
+                "payload":{}}}),
+        ];
+        let mut file = std::fs::File::create(ledgers.join(format!("{id}.jsonl"))).unwrap();
+        for row in rows {
+            use std::io::Write;
+            writeln!(file, "{row}").unwrap();
+        }
+    }
+
+    s.engine = Some(native::Kind::Native);
+    s.data = Some(store);
+    s.browser.initialized = true;
+    s.layout_pref = "wide".into();
+    crate::refresh_recent(&mut s);
+    let mut rt = rune::Runtime::new(s, crate::view, (1100.0, 780.0), rune::Env::new(true, 1.0));
+    let mut now = 0.0;
+    let mut wait_for = |rt: &mut rune::Runtime<State>, what: &str, done: &dyn Fn(&State) -> bool| {
+        for _ in 0..600 {
+            rt.update(|s, tx| { crate::poll(s, now, tx); });
+            rt.frame(0.05);
+            now += 0.05;
+            if done(&rt.state) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the window did not finish {what}: {}", rt.state.status);
+    };
+    wait_for(&mut rt, "listing both conversations", &|s| {
+        ["m_pictures_a", "m_pictures_b"].iter().all(|id| s.recent.iter().any(|row| row.id == *id))
+    });
+    let mut open = |rt: &mut rune::Runtime<State>, id: &str| {
+        for _ in 0..24 {
+            rt.frame(0.05);
+        }
+        let (x, y) = rt.find(&format!("recent-{id}")).unwrap_or_else(|| panic!("no row for {id}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        wait_for(rt, id, &|s| s.ledger.as_ref().is_some_and(|pane| {
+            pane.conversation.conversation_id.as_deref() == Some(id) && !pane.loading
+        }));
+        for _ in 0..24 {
+            rt.frame(0.05);
+        }
+    };
+    let key = |path: &str| (dir.0.clone(), path.to_owned());
+    let shown = |rt: &rune::Runtime<State>, label: &str| {
+        rt.elements().iter().any(|e| e.label.as_deref() == Some(label))
+    };
+
+    open(&mut rt, "m_pictures_a");
+    assert!(shown(&rt, "Open chart.png"), "the first reply's embedded picture is drawn");
+    assert!(shown(&rt, "Open Linked chart"), "the first reply's linked picture is drawn");
+    assert!(rt.state.thread_pictures.borrow().get(&key("chart.png")).is_some_and(Option::is_some));
+    assert!(matches!(rt.state.link_pictures.lock().unwrap().get(&key("linked.png")), Some(Some(Ok(_)))));
+    for path in ["chart.png", "linked.png"] {
+        assert!(rt.state.picture_checks.stamps.lock().unwrap().contains_key(&key(path)));
+    }
+
+    // Both rows are owned by the same teammate in the same folder: only the conversation changes.
+    open(&mut rt, "m_pictures_b");
+    assert!(shown(&rt, "Open after.png"), "the second conversation has drawn its own picture");
+    let old = [key("chart.png"), key("linked.png")];
+    assert_eq!(
+        (
+            old.iter().any(|key| rt.state.thread_pictures.borrow().contains_key(key)),
+            old.iter().any(|key| rt.state.link_pictures.lock().unwrap().contains_key(key)),
+            old.iter().any(|key| rt.state.picture_checks.stamps.lock().unwrap().contains_key(key)),
+        ),
+        (false, false, false),
+        "the old conversation must leave thread_pictures, link_pictures and picture_checks.stamps",
+    );
+
+    open(&mut rt, "m_pictures_a");
+    assert!(shown(&rt, "Open chart.png"), "reopening draws the original embedded picture again");
+    assert!(shown(&rt, "Open Linked chart"), "reopening draws the original linked picture again");
+}
