@@ -362,9 +362,19 @@ struct Held {
     names: Vec<String>,
 }
 
+thread_local! {
+    static STEPS_LINES_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times [`steps_line`] ran on this thread: tests read it before and after a build, as `net_entries_made`.
+pub fn steps_lines_made() -> usize {
+    STEPS_LINES_MADE.with(std::cell::Cell::get)
+}
+
 /// A steps line's words for its thoughts and calls (`stepsLine`). `open` drops a lone thought's preview: its words are
 /// underneath (0.594).
 pub fn steps_line(items: &[Item], finished: bool, workspace: Option<&str>, open: bool) -> StepsLine {
+    STEPS_LINES_MADE.with(|made| made.set(made.get() + 1));
     static ING: OnceLock<Regex> = OnceLock::new();
     static INLINE: OnceLock<Regex> = OnceLock::new();
     static NAMED_SEARCH: OnceLock<Regex> = OnceLock::new();
