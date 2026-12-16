@@ -212,7 +212,7 @@ fn a_refused_send_keeps_newer_words_without_inventing_blank_lines() {
         assert_eq!(conversation_draft_key(&s).as_deref(), Some(ORIGINAL));
         s.draft.replace_text(since);
         s.send_origin = Some(send_away::Origin {
-            draft_key: ORIGINAL.into(), queue_key: None, words: WORDS.into(),
+            draft_key: ORIGINAL.into(), queue_key: None, words: WORDS.into(), files: vec![],
         });
         let (land, landed) = mpsc::channel();
         s.sending.set_waker(Arc::new(move || { let _ = land.send(()); }));
@@ -229,4 +229,215 @@ fn a_refused_send_keeps_newer_words_without_inventing_blank_lines() {
     }
     // The same merge is used when the dispatch had files but no old text.
     assert_eq!(composer::Drafts::restored_text("", later), later, "a file-only send adds no separator");
+}
+
+const REFUSED_SEND_CASE_PROGRAM: &str = "Electron main c29efbfd1, a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts";
+const REFUSED_FILES: &[&str] = &["notes.md"];
+
+fn refusal_fixture() -> Runtime<State> {
+    let mut s = State::default();
+    ledger_transcript_scene(&mut s);
+    seed_picture_agents(&mut s);
+    s.demo = false;
+    s.browser.initialized = true;
+    pages::show(&mut s, pages::Page::Conversation);
+    sync_draft_key(&mut s);
+    assert_eq!(conversation_draft_key(&s).as_deref(), Some(ORIGINAL), "{REFUSED_SEND_CASE_PROGRAM}");
+    let mut rt = Runtime::new(s, view, (1215.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn schedule_refusal(rt: &mut Runtime<State>, words: &str, files: &[&str]) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
+    let draft_key = conversation_draft_key(&rt.state).expect("originating conversation");
+    rt.state.send_origin = Some(send_away::Origin {
+        draft_key, queue_key: None, words: words.into(),
+        files: files.iter().map(|p| (*p).into()).collect(),
+    });
+    let (go, wait) = mpsc::channel();
+    let (land, landed) = mpsc::channel();
+    rt.state.sending.set_waker(Arc::new(move || { let _ = land.send(()); }));
+    rt.state.sending.request(wait, |wait| {
+        wait.recv_timeout(Duration::from_secs(4)).unwrap();
+        Err(REFUSAL.into())
+    });
+    assert!(send_away::detach(&mut rt.state));
+    (go, landed)
+}
+
+fn finish_refusal(rt: &mut Runtime<State>, (go, landed): (mpsc::Sender<()>, mpsc::Receiver<()>)) {
+    go.send(()).unwrap();
+    landed.recv_timeout(Duration::from_secs(3)).expect("host delivered its refusal");
+    rt.update_if(|s, tx| poll(s, 0.0, tx));
+    rt.frame(0.05);
+}
+
+fn move_box(rt: &mut Runtime<State>, page: pages::Page) {
+    rt.update(|s, _| pages::show(s, page));
+    rt.frame(0.05);
+}
+
+// case: goes back to the conversation it was typed in, never into the box of the one on screen
+// Electron main c29efbfd1 a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts:22–33.
+#[test]
+fn job142_refusal_restores_its_own_words_file_and_reason_without_touching_the_other_box() {
+    let mut rt = refusal_fixture();
+    let receipt = schedule_refusal(&mut rt, WORDS, REFUSED_FILES);
+    move_box(&mut rt, pages::Page::Home);
+    rt.state.draft.replace_text("a thought for Home");
+    rt.state.attached = vec!["home.md".into()];
+    finish_refusal(&mut rt, receipt);
+    assert_eq!(rt.state.draft.text, "a thought for Home");
+    assert_eq!(rt.state.attached, ["home.md"]);
+    assert_eq!(rt.state.draft_return_note, None);
+    move_box(&mut rt, pages::Page::Conversation);
+    assert_eq!(rt.state.draft.text, WORDS);
+    assert_eq!(rt.state.attached, ["notes.md"]);
+    assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
+    move_box(&mut rt, pages::Page::Home);
+    assert_eq!(rt.state.draft.text, "a thought for Home");
+    assert_eq!(rt.state.attached, ["home.md"]);
+}
+
+// case: from a new conversation, waits in the new conversation box when another one was opened meanwhile
+// Electron main c29efbfd1 a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts:35–44.
+#[test]
+fn job142_refused_first_send_returns_to_the_fresh_box_not_the_opened_record() {
+    let mut rt = refusal_fixture();
+    move_box(&mut rt, pages::Page::Home);
+    assert_ne!(conversation_draft_key(&rt.state).as_deref(), Some(ORIGINAL));
+    let receipt = schedule_refusal(&mut rt, WORDS, &[]);
+    move_box(&mut rt, pages::Page::Conversation);
+    rt.state.draft.replace_text("a thought for B");
+    finish_refusal(&mut rt, receipt);
+    assert_eq!(rt.state.draft.text, "a thought for B");
+    move_box(&mut rt, pages::Page::Home);
+    assert_eq!(rt.state.draft.text, WORDS);
+    assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
+}
+
+// case: comes back into the box while the box is still on its conversation, a new one included
+// Electron main c29efbfd1 a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts:46–69.
+#[test]
+fn job142_refused_dispatch_returns_to_its_visible_existing_or_new_box() {
+    for page in [pages::Page::Conversation, pages::Page::Home] {
+        let mut rt = refusal_fixture();
+        move_box(&mut rt, page);
+        let receipt = schedule_refusal(&mut rt, WORDS, REFUSED_FILES);
+        rt.state.draft.replace_text("and another thought");
+        rt.state.attached = vec!["newer.md".into()];
+        finish_refusal(&mut rt, receipt);
+        assert_eq!(rt.state.draft.text, format!("{WORDS}\n\nand another thought"));
+        assert!(rt.state.attached.iter().any(|a| a == "notes.md"));
+        assert!(rt.state.attached.iter().any(|a| a == "newer.md"));
+        assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
+    }
+}
+
+// case: gives its files and reason back once, and only to its own conversation
+// Electron main c29efbfd1 a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts:113–122.
+#[test]
+fn job142_refusal_receipt_appears_once_and_removed_returned_attachments_stay_removed() {
+    let mut rt = refusal_fixture();
+    let receipt = schedule_refusal(&mut rt, WORDS, REFUSED_FILES);
+    move_box(&mut rt, pages::Page::Home);
+    finish_refusal(&mut rt, receipt);
+    assert!(rt.state.attached.is_empty());
+    assert_eq!(rt.state.draft_return_note, None);
+    move_box(&mut rt, pages::Page::Conversation);
+    assert_eq!(rt.state.attached, ["notes.md"]);
+    assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
+    rt.state.attached.clear();
+    move_box(&mut rt, pages::Page::Home);
+    move_box(&mut rt, pages::Page::Conversation);
+    assert_eq!(rt.state.draft.text, WORDS);
+    assert!(rt.state.attached.is_empty(), "the receipt does not replace a later removal");
+    assert_eq!(rt.state.draft_return_note, None);
+}
+
+// case: leaves each conversation its own unsent words, as before
+// Electron main c29efbfd1 a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts:135–150.
+#[test]
+fn job142_ordinary_draft_transition_keeps_distinct_unsent_words_and_forgets_blanks() {
+    let mut rt = refusal_fixture();
+    rt.state.draft.replace_text("for A");
+    move_box(&mut rt, pages::Page::Home);
+    assert!(rt.state.draft.text.is_empty());
+    rt.state.draft.replace_text("for Home");
+    move_box(&mut rt, pages::Page::Conversation);
+    assert_eq!(rt.state.draft.text, "for A");
+    rt.state.draft.replace_text("  ");
+    move_box(&mut rt, pages::Page::Home);
+    assert_eq!(rt.state.draft.text, "for Home");
+    move_box(&mut rt, pages::Page::Conversation);
+    assert!(rt.state.draft.text.is_empty());
+}
+
+// case: asks where a refused send belongs before it puts the words back in the box
+// Electron main c29efbfd1 a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts:155–173.
+// Verify the equivalent ordering through the actual Send, sidebar Home, and host receipt.
+#[test]
+fn job142_click_dispatch_captures_the_destination_before_the_async_host_answers() {
+    switching_away_while_the_host_is_paused(false, false, false);
+}
+
+// case: moves the box between conversations through the drafts, giving back what waited there
+// Electron main c29efbfd1 a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts:175–181.
+#[test]
+fn job142_transition_draws_the_waiting_refusal_on_arrival() {
+    let mut rt = refusal_fixture();
+    let receipt = schedule_refusal(&mut rt, WORDS, REFUSED_FILES);
+    move_box(&mut rt, pages::Page::Home);
+    finish_refusal(&mut rt, receipt);
+    assert!(rt.elements().iter().all(|el| el.text.as_deref() != Some(REFUSAL)));
+    move_box(&mut rt, pages::Page::Conversation);
+    assert_eq!(rt.state.draft.text, WORDS);
+    assert_eq!(rt.state.attached, ["notes.md"]);
+    assert!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(REFUSAL)));
+}
+
+// case: never writes over what was typed in its conversation since
+// Electron main c29efbfd1 a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts:71–84.
+#[test]
+fn job142_refusal_prepends_original_words_to_a_newer_offscreen_draft() {
+    for (original, newer, expected) in [
+        (WORDS, "and the signup page", format!("{WORDS}\n\nand the signup page")),
+        (WORDS, "  ", WORDS.to_string()),
+        ("", "and the signup page", "and the signup page".to_string()),
+    ] {
+        let mut rt = refusal_fixture();
+        let receipt = schedule_refusal(&mut rt, original, REFUSED_FILES);
+        rt.state.draft.replace_text(newer);
+        move_box(&mut rt, pages::Page::Home);
+        finish_refusal(&mut rt, receipt);
+        move_box(&mut rt, pages::Page::Conversation);
+        assert_eq!(rt.state.draft.text, expected);
+        assert_eq!(rt.state.attached, ["notes.md"]);
+    }
+}
+
+// case: is not taken for the box of another conversation that is starting, and is there when A is again
+// Electron main c29efbfd1 a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts:86–96.
+// Native keeps the fresh box mounted while its first host request is pending.
+#[test]
+fn job142_refusal_cannot_land_in_a_different_box_with_its_own_pending_send() {
+    let mut rt = refusal_fixture();
+    let first = schedule_refusal(&mut rt, WORDS, REFUSED_FILES);
+    move_box(&mut rt, pages::Page::Home);
+    let second = schedule_refusal(&mut rt, "another send", &["other.md"]);
+    assert!(send_away::pending_here(&rt.state));
+    finish_refusal(&mut rt, first);
+    assert!(send_away::pending_here(&rt.state));
+    assert!(rt.state.draft.text.is_empty());
+    assert!(rt.state.attached.is_empty());
+    assert_eq!(rt.state.draft_return_note, None);
+    move_box(&mut rt, pages::Page::Conversation);
+    assert_eq!(rt.state.draft.text, WORDS);
+    assert_eq!(rt.state.attached, ["notes.md"]);
+    assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
+    finish_refusal(&mut rt, second);
+    assert_eq!(rt.state.draft.text, WORDS);
+    move_box(&mut rt, pages::Page::Home);
+    assert_eq!(rt.state.draft.text, "another send");
+    assert_eq!(rt.state.attached, ["other.md"]);
 }

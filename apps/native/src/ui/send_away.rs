@@ -6,6 +6,7 @@ pub(super) struct Origin {
     pub(super) draft_key: String,
     pub(super) queue_key: Option<String>,
     pub(super) words: String,
+    pub(super) files: Vec<String>,
 }
 
 pub(super) struct Detached {
@@ -85,17 +86,11 @@ pub(super) fn poll(s: &mut State) -> bool {
                     }
                 });
                 let key = &send.origin.draft_key;
-                if !unconfirmed && !held && !send.from_card && !send.origin.words.is_empty() {
-                    if conversation_draft_key(s).as_ref() == Some(key) {
-                        let text = composer::Drafts::restored_text(&send.origin.words, &s.draft.text);
-                        s.draft.replace_text(text);
-                    } else {
-                        s.drafts.restore_at(key, &send.origin.words);
-                    }
-                }
                 if unconfirmed {
                     refresh_recent(s);
                     s.send_refusals.insert(key.clone(), unconfirmed_note(&error));
+                } else if !held && !send.from_card {
+                    return_draft(s, &send.origin, &error);
                 } else {
                     s.send_refusals.insert(key.clone(), error);
                 }
@@ -106,6 +101,22 @@ pub(super) fn poll(s: &mut State) -> bool {
     changed |= before != old.len();
     s.detached_sends = old;
     changed
+}
+
+/// Composer.tsx receives the send's original words and files, not the assembled host prompt.
+pub(super) fn return_draft(s: &mut State, origin: &Origin, why: &str) {
+    if conversation_draft_key(s).as_ref() == Some(&origin.draft_key) {
+        let text = composer::Drafts::restored_text(&origin.words, &s.draft.text);
+        s.draft.replace_text(text);
+        for file in &origin.files {
+            if !s.attached.contains(file) {
+                s.attached.push(file.clone());
+            }
+        }
+        s.draft_return_note = Some(why.to_owned());
+    } else {
+        s.drafts.return_to(&origin.draft_key, &origin.words, &origin.files, Some(why));
+    }
 }
 
 pub(super) fn queue_accepted(s: &mut State, from: &str, to: &str) {
