@@ -304,6 +304,7 @@ fn a_busy_flip_does_not_read_commands_again() {
 fn own_command_and_its_approval_keep_the_requested_draft_and_folder() {
     let (dir, mut s) = state();
     crate::scenes::ledger_scene(&mut s, false, false);
+    s.demo = false; // Use the real data poll, not the scene-only poll.
     s.ledger.as_mut().unwrap().conversation.conversation_id = Some("command-origin".into());
     s.ledger.as_mut().unwrap().header.folder = s.home.folder_path.clone();
     crate::composer_wiring::sync_draft_key(&mut s);
@@ -312,6 +313,7 @@ fn own_command_and_its_approval_keep_the_requested_draft_and_folder() {
     s.attached = vec!["original.png".into()];
     write(&dir.0.join("work/.locust/commands/status.md"), "Status:\n\n!`echo project-bang`\n");
     read_now(&mut s);
+    assert_eq!(listed(&s), vec![("status".into(), Source::Project)]);
     let status = crate::composer_wiring::slash_choices_now(&s).into_iter().find(|c| c.name == "status").unwrap();
     crate::composer_wiring::run_slash_command(&mut s, &status);
     read_now(&mut s);
