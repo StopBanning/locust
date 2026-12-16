@@ -1252,8 +1252,19 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         let plain = crate::messages::plain_chat_look();
                         crate::look::faces::face(s.image_cache.as_deref(), LEDGER_TARGET, "", Some(&plain), 32.0, s.settings_panel.settings.terminal_faces, &l)
                             .key("thread-header-plain-face")
+                    } else if crate::decision_card::waits_for_completed_decision(s) {
+                        // App.tsx:9149,9405–9419,10236–10259: the shown decision puts its owner in the waiting
+                        // pose with the same amber presence and ring as the other faces (TeammateBot.tsx:445,521).
+                        crate::look::faces::bot_face(s, "thread-header-face", &teammate.id, 40.0,
+                            crate::look::faces::BotFaceOpts {
+                                activity: locust_core::bot_rig::FaceActivity::Waiting,
+                                presence: Some(crate::look::bot_stage::PresenceDot::Waiting),
+                                hears: true,
+                                ..Default::default()
+                            }, &l)
+                            .key("thread-header-face")
                     } else {
-                        // App.tsx:10166–10169 uses botSizes.ts's workroomHeader (40px).
+                        // App.tsx:10239 uses botSizes.ts's workroomHeader (40px).
                         crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name, s.looks.get(&teammate.id), 40.0, s.settings_panel.settings.terminal_faces, &l)
                             .key("thread-header-face")
                     })

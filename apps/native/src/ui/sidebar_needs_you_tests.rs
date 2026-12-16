@@ -68,7 +68,12 @@ fn stands_above_a_running_row_with_an_amber_mark_and_words_even_when_nested() {
     assert_eq!(drawn(&rt, "conversation-needs-you-dot-waiting"), 1, "the amber mark");
     let words = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("conversation-needs-you-waiting")).unwrap();
     assert_eq!(words.text.as_deref(), Some("needs you"));
-    assert_eq!(words.text_color, Some(Palette::new(true).amber));
+    // Sidebar.tsx:1033 uses lc-tone-amber for the words as well as the dot.
+    // shell.css:19019–19021 gives both the amber-text token, not the palette's solid amber.
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let tone = css.split_once(".lc-tone-amber.lc-tone-amber {").unwrap().1;
+    let ink = tone.split_once("color: var(--lc-").unwrap().1.split(')').next().unwrap();
+    assert_eq!(words.text_color, Some(crate::look::controls::Look::new(true).c(ink)));
     let dot = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("conversation-needs-you-dot-waiting")).unwrap();
     // Electron's `lc-dot lc-tone-amber`: `--lc-amber-text`.
     assert_eq!(dot.fill, crate::look::controls::Look::new(true).c("amber-text"));
