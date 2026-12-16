@@ -918,7 +918,10 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
     let plan = cover_lighting(s);
     // Full relights 7 to 10 s after each lighting ends, while someone can see it: a resting cover starts none, and the
     // wait starts again when it wakes. Between lightings the cover asks for one wake, at the relight, never a frame.
-    if plan == LightingPlan::Repeat && s.home.cover_lit_count > 0 && cover_lighting_now(s, now).is_none() && s.window_focused {
+    // Resting is the cover's own rule (PoweredLockup.tsx `resting`, HomeCover's `!awake`): behind other windows, or 45 s
+    // with no input or work. Gated on focus alone, a Home nobody touched relit for good (O108: 7.4% of a core).
+    let resting = crate::cover_watch::away(s, s.frame_clock);
+    if plan == LightingPlan::Repeat && s.home.cover_lit_count > 0 && cover_lighting_now(s, now).is_none() && s.window_focused && !resting {
         let due = *s.home.cover_relight_at.get_or_insert_with(|| {
             now + crate::look::lockup::next_lighting_delay(crate::look::lockup::clock_draw()) as f64 / 1_000.0
         });
@@ -928,7 +931,7 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
         } else {
             tx.wake_after(Duration::from_secs_f64(due - now));
         }
-    } else if !s.window_focused || plan != LightingPlan::Repeat {
+    } else if !s.window_focused || plan != LightingPlan::Repeat || resting {
         s.home.cover_relight_at = None;
     }
     let frame = cover_lighting_now(s, now)
@@ -3515,6 +3518,10 @@ mod cover_lighting_wake_tests;
 #[cfg(test)]
 #[path = "home_lockup_power_tests.rs"]
 mod home_lockup_power_tests;
+
+#[cfg(test)]
+#[path = "home_cover_rest_tests.rs"]
+mod home_cover_rest_tests;
 
 #[cfg(test)]
 #[path = "home_beam_tests.rs"]
