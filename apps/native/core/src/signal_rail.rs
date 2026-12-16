@@ -123,22 +123,33 @@ pub fn tool_name(p: &Value) -> String {
     };
     label(&text, 72)
 }
+#[cfg(test)]
+thread_local! {
+    static CLOCK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn build(events: &[Value], running: bool) -> Vec<SignalRow> {
+    build_from(events.iter(), running)
+}
+
+pub(crate) fn build_from<'a>(events: impl Iterator<Item = &'a Value> + Clone, running: bool) -> Vec<SignalRow> {
     let settled: HashMap<_, _> = events
-        .iter()
+        .clone()
         .filter(|e| matches!(e["type"].as_str(), Some("tool.completed" | "tool.failed")))
         .map(|e| (e["payload"]["itemId"].as_str().unwrap_or(""), e))
         .collect();
     let started: HashSet<_> = events
-        .iter()
+        .clone()
         .filter(|e| e["type"] == "tool.started")
         .map(|e| e["payload"]["itemId"].as_str().unwrap_or(""))
         .collect();
     let mut rows = Vec::new();
-    for (i, e) in events.iter().enumerate() {
+    for (i, e) in events.enumerate() {
         let p = &e["payload"];
         let ty = e["type"].as_str().unwrap_or("");
         let s = |k: &str| p[k].as_str().unwrap_or("");
+        #[cfg(test)]
+        CLOCK_READS.set(CLOCK_READS.get() + 1);
         let clock = crate::time_marker::clock_of(e["occurredAt"].as_str().unwrap_or(""));
         let mut meta = clock.clone();
         let mut tone = SignalTone::Muted;

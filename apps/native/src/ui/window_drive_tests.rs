@@ -2629,6 +2629,10 @@ fn inspector_opens_on_two_turn_conversation_and_shows_route_provenance_and_recov
     settle(&mut rt);
     let rec = text_in(&rt, "inspector-recovery").join(" ");
     assert!(rec.contains("Carried on to Claude Code"), "{rec}");
+    // case: apps/desktop/src/renderer/src/components/Inspector.tsx:91
+    let rail = text_in(&rt, "inspector-signal-rail").join(" ");
+    assert!(rail.contains("Started on Codex CLI"), "{rail}");
+
 
     click(&mut rt, "inspector-tab-details");
     settle(&mut rt);

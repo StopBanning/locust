@@ -57,6 +57,11 @@ fn phase_of(s: &State, mission_id: &str) -> Option<&'static str> {
     sum.map(|sum| if sum.running { "running" } else if sum.failed { "failed" } else if sum.cancelled { "cancelled" } else { "completed" })
 }
 
+#[cfg(test)]
+thread_local! {
+    static ROUTINE_METADATA_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The conversation on screen, when it can be saved as a routine right now (App.tsx `saveAsRoutineId`): its latest
 /// turn finished, nothing runs, and the person typed something in it. The draft is read from the turns the window
 /// already holds, the same check the shelf's Save makes, so the two entrances cannot disagree.
@@ -64,7 +69,11 @@ pub(super) fn save_as_routine_id(s: &State) -> Option<String> {
     let pane = s.ledger.as_ref()?;
     let latest = pane.snapshot.turn_metas.last()?;
     let by_id: std::collections::HashMap<String, ledger::Metadata> =
-        pane.snapshot.turn_metas.iter().map(|m| (m.mission_id.clone(), m.clone())).collect();
+        pane.snapshot.turn_metas.iter().map(|m| {
+            #[cfg(test)]
+            ROUTINE_METADATA_CLONES.with(|n| n.set(n.get() + 1));
+            (m.mission_id.clone(), m.clone())
+        }).collect();
     let has_draft = locust_core::routine_draft::routine_draft(latest, &by_id, |id| phase_of(s, id).map(str::to_owned)).is_some();
     locust_core::routine_draft::savable_mission_id(Some(&latest.mission_id), phase_of(s, &latest.mission_id), turn_running(s), has_draft)
         .map(str::to_owned)
@@ -133,35 +142,30 @@ fn header_icon_button(
     crate::look::controls::head_glyph(l, icon, label, help, false, false).key(key)
 }
 
-/// The `⋯` button, at the end of the header's actions; it opens the menu under itself. No entries, no button.
-pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
-    if items(s).is_empty() {
-        return None;
-    }
+/// Every conversation offers Normal or Verbose, so knowing whether to draw More needs no menu contents.
+pub(super) fn control(p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     // App.tsx:10431-10453 at 3f8b2e0b2: aria-label="More actions", title="More actions", 15px dots glyph in .lc-headicon.
-    Some(
-        header_icon_button(&l, "thread-header-more", &crate::look::icons::DOTS, "More actions".into(), "More actions".into())
-            .on_press(|s: &mut State| {
-                let r = s.header_menu_at;
-                let target = latest_turn(s).unwrap_or_default();
-                s.row_menu = Some(MenuState {
-                    x: r[0] + r[2] - crate::context_menu::MENU_WIDTH,
-                    y: r[1] + r[3] + 4.0,
-                    title: "Conversation actions".into(),
-                    target,
-                    anchor: None,
-                    items: items(s),
-                    armed: None,
-                    open_sub: None,
-                });
-            })
-            .on_layout(|s: &mut State, r| {
-                if s.header_menu_at != r {
-                    s.header_menu_at = r;
-                }
-            }),
-    )
+    header_icon_button(&l, "thread-header-more", &crate::look::icons::DOTS, "More actions".into(), "More actions".into())
+        .on_press(|s: &mut State| {
+            let r = s.header_menu_at;
+            let target = latest_turn(s).unwrap_or_default();
+            s.row_menu = Some(MenuState {
+                x: r[0] + r[2] - crate::context_menu::MENU_WIDTH,
+                y: r[1] + r[3] + 4.0,
+                title: "Conversation actions".into(),
+                target,
+                anchor: None,
+                items: items(s),
+                armed: None,
+                open_sub: None,
+            });
+        })
+        .on_layout(|s: &mut State, r| {
+            if s.header_menu_at != r {
+                s.header_menu_at = r;
+            }
+        })
 }
 
 /// What the folder button says when the folder is gone (main/index.ts WORKSPACE_OPEN_CHANNEL).

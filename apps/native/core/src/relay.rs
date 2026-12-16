@@ -1840,6 +1840,10 @@ fn token_count(usage: &Value, camel: &str, snake: &str) -> Option<u64> {
 
 /// Extract a mission's RunCost from its normalized events (`missionCost`).
 pub fn mission_cost_from_events(events: &[Value]) -> Option<RunCost> {
+    mission_cost_from_borrowed_events(events.iter())
+}
+
+pub(crate) fn mission_cost_from_borrowed_events<'a>(events: impl Iterator<Item = &'a Value>) -> Option<RunCost> {
     let mut cost: Option<RunCost> = None;
     for ev in events {
         if ev.get("type").and_then(Value::as_str) != Some("run.completed") {

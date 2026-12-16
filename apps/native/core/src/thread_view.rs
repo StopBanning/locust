@@ -309,11 +309,22 @@ pub fn live_line_in(
     starting_label: Option<&str>,
     plan_mode: bool,
 ) -> Option<LiveLine> {
+    live_line_from_events(events.iter(), running, started_at, awaiting_decision, starting_label, plan_mode)
+}
+
+pub(crate) fn live_line_from_events<'a>(
+    events: impl Iterator<Item = &'a Value> + Clone,
+    running: bool,
+    started_at: &str,
+    awaiting_decision: bool,
+    starting_label: Option<&str>,
+    plan_mode: bool,
+) -> Option<LiveLine> {
     if !live_visible(running, awaiting_decision) {
         return None;
     }
     let at = if started_at.is_empty() {
-        events.first()?.get("occurredAt")?.as_str()?
+        events.clone().next()?.get("occurredAt")?.as_str()?
     } else {
         started_at
     };
@@ -324,7 +335,7 @@ pub fn live_line_in(
     let mut plan: Option<(String, String)> = None;
     let mut plan_list: Vec<PlanStepView> = Vec::new();
     let mut open_orbs: Vec<(String, &'static str)> = Vec::new();
-    for e in events {
+    for e in events.clone() {
         let p = &e["payload"];
         let s = |key: &str| p[key].as_str().unwrap_or("");
         match e["type"].as_str().unwrap_or("") {
@@ -426,14 +437,14 @@ pub fn live_line_in(
     } else if messages.values().any(|f| !f) {
         ("Writing".into(), "writing".into(), false)
     } else {
-        let spoken = events.iter().any(|e| {
+        let spoken = events.clone().any(|e| {
             !matches!(
                 e["type"].as_str(),
                 Some("run.started" | "adapter.diagnostic")
             )
         });
         (
-            if spoken { "Working" } else if events.iter().any(|e| {
+            if spoken { "Working" } else if events.clone().any(|e| {
                 e["type"] == "adapter.diagnostic" && e["payload"]["code"].as_str().is_some_and(|c| c == "opencode.runtime_error" || c.ends_with(".provider_busy.runtime_error"))
             }) { "Trying the model again" } else { starting_label.filter(|l| !l.is_empty()).unwrap_or("Starting") }.into(),
             if spoken { "working" } else { "starting" }.into(),

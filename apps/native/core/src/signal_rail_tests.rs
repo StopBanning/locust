@@ -224,8 +224,8 @@ fn the_ledger_caches_local_rail_clocks_before_the_window_draws() {
     e["sequence"] = json!(1);
     let mut transcript = crate::ledger::Transcript::default();
     transcript.apply(vec![json!({"event":e.clone()})]);
-    assert_eq!(transcript.signal_rail, build(&[e], true));
-    assert_eq!(transcript.signal_rail[0].meta, crate::time_marker::clock_of("2026-08-31T16:00:00.000Z"));
+    assert_eq!(transcript.signal_rail(), build(&[e], true));
+    assert_eq!(transcript.signal_rail()[0].meta, crate::time_marker::clock_of("2026-08-31T16:00:00.000Z"));
 }
 #[test]
 fn helper_calls_belong_to_their_activity_row_and_refused_commands_never_ran() {
@@ -238,4 +238,41 @@ fn helper_calls_belong_to_their_activity_row_and_refused_commands_never_ran() {
     assert_eq!(rows[0].name, "Did not run pnpm test");
     assert!(rows[0].meta.ends_with("· refused"));
     assert_eq!(rows[0].tone, SignalTone::Red);
+}
+
+
+// case: apps/desktop/src/renderer/src/components/Inspector.tsx:91
+#[test]
+fn streaming_a_closed_inspector_formats_no_signal_rail_clocks() {
+    use super::CLOCK_READS;
+    let mut transcript = crate::ledger::Transcript::default();
+    CLOCK_READS.set(0);
+    for sequence in 1..=8 {
+        let mut e = event("run.started", json!({}));
+        e["sequence"] = json!(sequence);
+        transcript.apply(vec![json!({"event":e})]);
+    }
+    assert_eq!(CLOCK_READS.get(), 0, "closed inspector must not format rail clocks");
+}
+
+
+// case: apps/desktop/src/renderer/src/missionView.test.ts:1020-1026
+#[test]
+fn opening_the_inspector_reads_the_same_rail_and_tracks_streaming_changes() {
+    use super::CLOCK_READS;
+    let mut transcript = crate::ledger::Transcript::default();
+    let mut start = event("tool.started", json!({"itemId":"tool","name":"shell","command":"pnpm test"}));
+    start["sequence"] = json!(1);
+    transcript.apply(vec![json!({"event": start.clone()})]);
+    let rows = build(&[start.clone()], transcript.running);
+    CLOCK_READS.set(0);
+    assert_eq!(transcript.signal_rail(), rows, "inspector rows match eager projection");
+    assert_eq!(CLOCK_READS.get(), 1, "opening builds the rail once");
+    assert_eq!(transcript.signal_rail(), rows);
+    assert_eq!(CLOCK_READS.get(), 1, "redrawing reuses the same rail");
+    let mut end = event("tool.completed", json!({"itemId":"tool","name":"shell","command":"pnpm test"}));
+    end["sequence"] = json!(2);
+    transcript.apply(vec![json!({"event": end.clone()})]);
+    let rows = build(&[start, end], transcript.running);
+    assert_eq!(transcript.signal_rail(), rows, "inspector tracks newly closed tools");
 }

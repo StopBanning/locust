@@ -1,8 +1,8 @@
 //! The decision card states guarantees and observed work, never guesses from tool names.
 use serde_json::Value;
-pub fn decision_standing(sandbox: Option<&str>, events: &[Value]) -> &'static str {
+pub fn decision_standing<'a>(sandbox: Option<&str>, events: impl IntoIterator<Item = &'a Value>) -> &'static str {
     if sandbox == Some("read-only") { return "stopped here · nothing was changed"; }
-    let wrote = events.iter().any(|e| matches!(e["type"].as_str(), Some("tool.completed" | "tool.failed")) && e["payload"].get("patch").is_some());
+    let wrote = events.into_iter().any(|e| matches!(e["type"].as_str(), Some("tool.completed" | "tool.failed")) && e["payload"].get("patch").is_some());
     if wrote { "stopped here · work already done is kept" } else { "stopped here · this run could edit files" }
 }
 #[cfg(test)]

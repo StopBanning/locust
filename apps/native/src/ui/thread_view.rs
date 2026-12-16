@@ -276,7 +276,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .children(teammate.folder.is_some().then(|| changes_panel::controls(s, p)))
             .child(head_icon_box(browser_panel::toggle(s, p)))
             .children(crate::header_menu::folder_control(s, p).map(head_icon_box))
-            .children(crate::header_menu::control(s, p));
+            .child(crate::header_menu::control(p));
         // Electron has no row above the box at rest; a real status or the activity dot may still use it.
         let status = composer_status(s, p);
 

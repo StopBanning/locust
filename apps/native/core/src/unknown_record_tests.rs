@@ -58,7 +58,7 @@ fn is_still_said_in_the_fold_with_the_turns_other_remarks() {
         }),
     ));
     assert!(
-        t.signal_rail
+        t.signal_rail()
             .iter()
             .any(|row| row.name.contains("Unhandled Codex record: something_new"))
     );
