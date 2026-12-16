@@ -610,6 +610,84 @@ mod tests {
         watchdog.join().unwrap();
     }
 
+    // case (O52, dot 139's breaks): a poll while claude's answer is due asks to look again within
+    // AGENTS_ANSWER_CHECK, so a window nobody touches takes the answer then, not at some unrelated later wake.
+    #[test]
+    fn a_poll_while_the_answer_is_due_asks_to_look_again_soon() {
+        let (_dir, store) = crate::org::tests::temp_store();
+        let mut s = State::default();
+        s.data = Some(store.clone());
+        s.background_runs.watcher = Some(native::background_runs_for_with_program(
+            &store, "python3", vec![fixture_script().to_string_lossy().into_owned()], vec![]));
+        let (send, answer) = std::sync::mpsc::channel();
+        s.background_runs.agents_answer = Some(answer);
+        let mut rt = rune::Runtime::new(s, |_, _| rune::el(), (100.0, 100.0), rune::Env::new(true, 1.0));
+        rt.poll = Some(|s, now, tx| poll(s, now, tx));
+        rt.frame(1.0);
+        assert!(rt.state.background_runs.agents_answer.is_some(), "nothing answered yet");
+        let due = rt.wake_deadline().expect("a poll while the answer is due asks for a wake");
+        assert!(due <= 1.0 + AGENTS_ANSWER_CHECK.as_secs_f64() + 1e-6,
+                "the next look is at {due:.3} s, not within {AGENTS_ANSWER_CHECK:?} of 1.0 s");
+        send.send(Vec::new()).unwrap();
+        rt.frame(due);
+        assert!(rt.state.background_runs.agents_answer.is_none(), "the woken poll takes the answer");
+    }
+
+    // case (O52, dot 139's breaks): a thread that dies without answering ends its look at the next poll, marks no
+    // run over, and the next look is asked at its usual time.
+    #[test]
+    fn a_look_whose_thread_died_ends_and_the_next_one_is_asked() {
+        let (_dir, store) = crate::org::tests::temp_store();
+        let folder = store.root().join("o52-folder");
+        std::fs::create_dir(&folder).unwrap();
+        let gate = store.root().join("o52-gate");
+        let runs = [serde_json::json!({
+            "id": "0b52a1fe", "folder": folder, "prompt": "measure", "startedAt": "2026-12-16T05:00:00Z", "state": "working",
+        })];
+        std::fs::write(store.root().join("claude-background.json"), serde_json::to_vec(&runs).unwrap()).unwrap();
+        let mut watcher = native::background_runs_for_with_program(
+            &store,
+            "python3",
+            vec![fixture_script().to_string_lossy().into_owned()],
+            vec![
+                ("CLAUDE_BG_AGENTS_JSON".into(), r#"[{"id":"0b52a1fe","kind":"background","state":"done"}]"#.into()),
+                ("CLAUDE_BG_AGENTS_GATE".into(), gate.to_string_lossy().into_owned()),
+            ],
+        );
+        assert_eq!(watcher.resume(), vec!["0b52a1fe"]);
+        let locust_core::claude_background::PollStart::Ask(_) = watcher.begin_poll() else { panic!("something to ask") };
+        let mut s = State::default();
+        s.data = Some(store.clone());
+        s.background_runs.runs = watcher.list();
+        s.background_runs.watcher = Some(watcher);
+        s.background_runs.next_poll_at = 5.0;
+        let (send, answer) = std::sync::mpsc::channel::<Vec<ClaudeCliOutput>>();
+        drop(send);
+        s.background_runs.agents_answer = Some(answer);
+        assert!(s.background_runs.watcher.as_ref().unwrap().looking());
+
+        poll(&mut s, 0.1, &mut Tx::default());
+        assert!(s.background_runs.agents_answer.is_none(), "the dead thread's answer is no longer waited for");
+        let watcher = s.background_runs.watcher.as_ref().unwrap();
+        assert!(!watcher.looking(), "its look is over");
+        assert_eq!(watcher.watching(), vec!["0b52a1fe"], "and no run is marked over");
+        assert_eq!(s.background_runs.runs[0].state, BackgroundState::Working);
+
+        poll(&mut s, 0.2, &mut Tx::default());
+        assert!(s.background_runs.agents_answer.is_none(), "no new look before its time");
+        poll(&mut s, 5.0, &mut Tx::default());
+        assert!(s.background_runs.agents_answer.is_some(), "the next look is asked at its time");
+        assert!(s.background_runs.watcher.as_ref().unwrap().looking());
+
+        std::fs::write(&gate, "").unwrap();
+        for _ in 0..1000 {
+            poll(&mut s, 5.1, &mut Tx::default());
+            if s.background_runs.agents_answer.is_none() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(s.background_runs.runs[0].state, BackgroundState::Done, "and its answer lands");
+    }
+
     fn fixture_script() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("scripts")

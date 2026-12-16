@@ -872,6 +872,12 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
         }
     }
 
+    /// True while a look's answers are due: from [`Self::begin_poll`]'s `Ask` until [`Self::finish_poll`] or
+    /// [`Self::abandon_poll`] ends it.
+    pub fn looking(&self) -> bool {
+        self.watch.ticking
+    }
+
     /// The host this list asks `claude` through, for a caller that runs [`ask_agents`] elsewhere.
     pub fn host(&self) -> &H {
         &self.host

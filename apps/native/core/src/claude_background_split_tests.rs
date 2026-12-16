@@ -105,7 +105,9 @@ fn no_answers_at_all_mark_nothing_over() {
     assert!(runs.finish_poll(&[]).is_err());
     assert_eq!(runs.watching().len(), 2, "both runs are still watched");
     let PollStart::Ask(_) = runs.begin_poll() else { panic!("asked again") };
+    assert!(runs.looking(), "a look is in flight until its answers come");
     runs.abandon_poll();
+    assert!(!runs.looking(), "an abandoned look is over");
     assert_eq!(runs.watching().len(), 2, "an abandoned look marks nothing over either");
     assert!(runs.list().iter().all(|r| r.state == BackgroundState::Working));
     let _ = fs::remove_dir_all(&dir);
