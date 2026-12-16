@@ -97,6 +97,7 @@ impl Default for DefaultDiskHost<'_> {
 
 impl DiskObservationHost for DefaultDiskHost<'_> {
     fn run_git(&self, args: &[&str], cwd: &Path) -> Result<String, GitOutputError> {
+        git_counts::note(cwd, args.first().copied().unwrap_or_default());
         let mut cmd = Command::new("git");
         cmd.args([
             "-c",
@@ -601,10 +602,16 @@ pub fn observed_patches(
     before: Option<&WorkspaceSnapshot>,
 ) -> BTreeMap<String, Value> {
     let mut patches = BTreeMap::new();
+    let mut tracked = Vec::new();
+    let mut given = 0;
     for path in paths {
         if holds_secrets(path) {
             continue;
         }
+        if given == MAX_OBSERVED_PATCHES {
+            break;
+        }
+        given += 1;
         let entry = after.entries.get(path).map(String::as_str);
         if status_of(entry) == Some(UNTRACKED) {
             let mut read = text_of(entry)
@@ -649,42 +656,133 @@ pub fn observed_patches(
             }
             continue;
         }
-        let Ok(mut unified) = host.run_git(
-            &[
-                "diff",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--",
-                path,
-            ],
-            workspace_path,
-        ) else {
-            continue;
-        };
-        if unified.trim().is_empty() {
-            let Ok(cached) = host.run_git(
-                &[
-                    "diff",
-                    "--no-color",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--cached",
-                    "--",
-                    path,
-                ],
-                workspace_path,
-            ) else {
-                continue;
-            };
-            unified = cached;
-        }
+        tracked.push(path.as_str());
+    }
+    for (path, unified) in tracked_diffs(host, workspace_path, &tracked) {
         let scrubbed = scrub_secrets(&unified).0;
         if let Some(patch) = tool_patch_from(&scrubbed) {
-            patches.insert(path.clone(), patch);
+            patches.insert(path, patch);
         }
     }
     patches
+}
+
+/// The most changed files a turn's end gives a patch (the 13 Dec sweep's O240): every changed file keeps its row, and
+/// past these the row says the file changed on disk, as it says for a file whose diff cannot be read.
+pub const MAX_OBSERVED_PATCHES: usize = 50;
+
+const DIFF: [&str; 7] = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/"];
+
+/// Each tracked path's diff as `git diff -- <path>` prints it alone (the worktree's, else the index's), from one
+/// `git diff` for them all and one `--cached` for those it left empty. A path whose section cannot be told apart (a
+/// name git quotes) or a batch git refused is diffed alone, as every path was before.
+fn tracked_diffs(host: &dyn DiskObservationHost, workspace_path: &Path, paths: &[&str]) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    if paths.is_empty() {
+        return found;
+    }
+    let mut alone = Vec::new();
+    let mut empty = Vec::new();
+    match diffs_by_file(host, workspace_path, paths, false) {
+        None => alone.extend_from_slice(paths),
+        Some((sections, unmatched)) => {
+            for path in paths {
+                match sections.get(*path) {
+                    Some(text) if !text.trim().is_empty() => {
+                        found.insert((*path).to_owned(), text.clone());
+                    }
+                    _ if unmatched => alone.push(*path),
+                    _ => empty.push(*path),
+                }
+            }
+        }
+    }
+    if !empty.is_empty() {
+        match diffs_by_file(host, workspace_path, &empty, true) {
+            None => alone.extend(empty),
+            Some((sections, unmatched)) => {
+                for path in empty {
+                    match sections.get(path) {
+                        Some(text) => {
+                            found.insert(path.to_owned(), text.clone());
+                        }
+                        None if unmatched => alone.push(path),
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+    for path in alone {
+        if let Some(text) = diff_alone(host, workspace_path, path) {
+            found.insert(path.to_owned(), text);
+        }
+    }
+    found
+}
+
+/// One path's diff on its own: the worktree's, else the index's (the way every path was diffed before O240).
+fn diff_alone(host: &dyn DiskObservationHost, workspace_path: &Path, path: &str) -> Option<String> {
+    let run = |cached: bool| {
+        let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
+        if cached {
+            args.push("--cached");
+        }
+        args.extend(["--", path]);
+        host.run_git(&args, workspace_path).ok()
+    };
+    let unified = run(false)?;
+    if unified.trim().is_empty() { run(true) } else { Some(unified) }
+}
+
+/// One `git diff` for these paths, split into each path's sections, and whether any section named a path that is not
+/// one of them as written (git quoted it, or names it from elsewhere). `None` when git refused.
+fn diffs_by_file(
+    host: &dyn DiskObservationHost,
+    workspace_path: &Path,
+    paths: &[&str],
+    cached: bool,
+) -> Option<(BTreeMap<String, String>, bool)> {
+    let mut args = DIFF.to_vec();
+    if cached {
+        args.push("--cached");
+    }
+    args.push("--");
+    args.extend_from_slice(paths);
+    let out = host.run_git(&args, workspace_path).ok()?;
+    let wanted: BTreeSet<&str> = paths.iter().copied().collect();
+    let mut sections: BTreeMap<String, String> = BTreeMap::new();
+    let mut unmatched = false;
+    for section in diff_sections(&out) {
+        match section_path(section).filter(|path| wanted.contains(path)) {
+            Some(path) => sections.entry(path.to_owned()).or_default().push_str(section),
+            None => unmatched = true,
+        }
+    }
+    Some((sections, unmatched))
+}
+
+/// A `git diff`'s output cut where each file's section starts (`diff --git ` at the start of a line; no line of a
+/// hunk can start so, every one starting with a space, `+`, `-` or `\`).
+fn diff_sections(out: &str) -> Vec<&str> {
+    let mut starts: Vec<usize> = out.match_indices("\ndiff --git ").map(|(at, _)| at + 1).collect();
+    if out.starts_with("diff --git ") {
+        starts.insert(0, 0);
+    }
+    starts.iter().enumerate().map(|(i, &at)| &out[at..starts.get(i + 1).copied().unwrap_or(out.len())]).collect()
+}
+
+/// The path a section is about, from its `diff --git a/<path> b/<path>` line (no renames, so both are the same);
+/// `None` for a name git quoted.
+fn section_path(section: &str) -> Option<&str> {
+    let header = section.lines().next()?.strip_prefix("diff --git ")?;
+    let bytes = header.as_bytes();
+    if bytes.len() < 5 || (bytes.len() - 5) % 2 != 0 {
+        return None;
+    }
+    let half = (bytes.len() - 5) / 2;
+    let (old, new) = (&bytes[2..2 + half], &bytes[half + 5..]);
+    (bytes.starts_with(b"a/") && &bytes[2 + half..half + 5] == b" b/" && old == new).then(|| std::str::from_utf8(old).ok()).flatten()
 }
 
 pub fn shared_tree_notice(
@@ -791,6 +889,45 @@ pub fn observed_edit_events(
     }
     events
 }
+
+/// What a test counts of the git a turn runs (the 13 Dec sweep's O240): processes by folder and subcommand, and those
+/// run while a ledger's turn was held. Counting only.
+pub mod git_counts {
+    #[inline]
+    pub fn note(_folder: &std::path::Path, _command: &str) {
+        #[cfg(any(test, feature = "test-hooks"))]
+        counted::note(_folder, _command);
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub use counted::runs;
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    mod counted {
+        use std::collections::HashMap;
+        use std::path::{Path, PathBuf};
+        static RUNS: std::sync::Mutex<Option<HashMap<(PathBuf, String), u64>>> = std::sync::Mutex::new(None);
+
+        fn key(folder: &Path) -> PathBuf {
+            std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf())
+        }
+        pub(super) fn note(folder: &Path, command: &str) {
+            let mut runs = crate::invariants::lock(&RUNS);
+            let runs = runs.get_or_insert_with(HashMap::new);
+            *runs.entry((key(folder), command.to_owned())).or_default() += 1;
+            if crate::ledger_write::counts::in_ledger_turn() {
+                *runs.entry((key(folder), "<in a ledger's turn>".to_owned())).or_default() += 1;
+            }
+        }
+        /// `git <command>` processes run in this folder; `"<in a ledger's turn>"` counts any run while one was held.
+        pub fn runs(folder: &Path, command: &str) -> u64 {
+            crate::invariants::lock(&RUNS).as_ref().and_then(|r| r.get(&(key(folder), command.to_owned())).copied()).unwrap_or(0)
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "observed_patches_tests.rs"]
+mod observed_patches_tests;
 
 #[cfg(test)]
 #[path = "credential_file_tests.rs"]
