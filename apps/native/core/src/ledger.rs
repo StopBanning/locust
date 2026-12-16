@@ -1759,10 +1759,13 @@ impl Transcript {
                         p["message"].as_str().unwrap_or(""), said)) { continue; }
                     if code.ends_with(".context_compacted") {
                         self.context = None;
-                        items.push(Item::Note {
-                            level: String::new(),
-                            text: scrub(&string(p, "message")),
-                        });
+                        // Electron main c29efbfd1 missionView.ts:3900–3906,3932–3938: this stays a diagnostic
+                        // even before any work, and the same sentence is only drawn once.
+                        let text = scrub(&string(p, "message"));
+                        let key = notice_key(&text);
+                        if !items.iter().any(|item| matches!(item, Item::Note { text, .. } if notice_key(text) == key)) {
+                            items.push(Item::Note { level, text });
+                        }
                     } else if code == crate::worktrees::CHECKPOINT_CODE {
                         // What the host saved on the teammate's branch is said when the turn is over: after its work
                         // and its answer, never above them (missionView's receipts, 0.439).
@@ -1979,8 +1982,10 @@ impl Transcript {
                 if retrying_note(&attempt_ends, last_reply_or_tool, *at, &code, &string(&e["payload"], "message")).is_some() {
                     continue;
                 }
-                if code.starts_with("host.") || code.ends_with(".usage_window") || text.is_empty()
-                    || crate::setup_notes::is_setup_note(&text) { continue; }
+                // A compaction is placed where it stands, said once by noticeKey (missionView.ts:3900-3906); a
+                // repeat it dropped is never promoted here.
+                if code.starts_with("host.") || code.ends_with(".usage_window") || code.ends_with(".context_compacted")
+                    || text.is_empty() || crate::setup_notes::is_setup_note(&text) { continue; }
                 if !items.iter().any(|i| matches!(i, Item::Note { text: held, .. } | Item::Limit { text: held, .. } if crate::failure_words::same_sentence(held, &text))) {
                     items.push(Item::Note { level: string(&e["payload"], "level"), text });
                 }

@@ -601,3 +601,54 @@ fn the_mounted_home_cast_matches_terminal_faces_and_a_settled_sleeper() {
         assert!(zs(&window).is_empty(), "an awake critter has no sleeping z’s");
     }
 }
+
+// case: HomeCover.tsx:49–50,127,276,435–453; shell.css:23992–23999,7339–7354.
+#[test]
+fn mounted_home_gives_the_cover_cast_and_cards_their_electron_sizes() {
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    const COVER: &str = include_str!("../../../desktop/src/renderer/src/components/HomeCover.tsx");
+    let number = |src: &str, before: &str| {
+        let rest = src.split_once(before).unwrap().1;
+        rest.split(|c: char| !(c.is_ascii_digit() || c == '.')).next().unwrap().parse::<f64>().unwrap()
+    };
+    let face = number(COVER, "const FACE = ");
+    let width = number(COVER, "COVER_WIDTH = ");
+    let height = number(COVER, "COVER_HEIGHT = ");
+    let home_scale = number(COVER, "COVER_HOME_SCALE = ");
+    let short_fit = number(CSS, "--lc-cover-fit: ");
+    let min_card = number(CSS.split_once("\n.lc-hometeam__card {").unwrap().1, "min-height: ");
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    for short in [false, true] {
+        let mut s = State::default();
+        super::home_reference_scene(&mut s);
+        s.browser.initialized = true;
+        s.scene_live_now_ms = Some(1_700_000_000_000);
+        if !short {
+            // HomeTeam.tsx:154: without a fixed route there are two text rows,
+            // so the CSS min-height actually binds, unlike a three-line card.
+            s.teammates.retain(|mate| mate.id == "codec");
+            s.teammates[0].runtime = None;
+            s.teammates[0].model = None;
+            s.selected = 0;
+        }
+        let window = if short { (1209.0, 782.0) } else { (1209.0, 1040.0) };
+        let mut rt = rune::Runtime::new(s, crate::view, window, rune::Env::new(true, 1.0));
+        for _ in 0..16 { rt.frame(0.25); }
+        let [_, _, w, h] = rect(&rt, "home-cover");
+        let round = |x: f64| (x * 1000.0).round() / 1000.0;
+        let scale = round(f64::from(w) / width);
+        let grown = round(scale * rt.state.home.fit.grow.unwrap() * home_scale);
+        let fit = if short { short_fit } else { 1.0 };
+        assert!((f64::from(h) - height * grown * fit).abs() <= 1.0,
+            "the mounted cover uses Electron’s own canvas and short-window scale");
+        for key in ["wren", "atlas", "sable"] {
+            let box_ = rect(&rt, &format!("home-cover-face-{key}"));
+            let expect = if short { (face * grown * fit).round() } else { (face * grown).round() } as f32;
+            assert_eq!(box_[2..], [expect, expect], "{key}: same face square as Electron");
+        }
+        let card = rect(&rt, "home-card-codec");
+        if !short {
+            assert!((f64::from(card[3]) - min_card).abs() <= 0.5, "roomy Home keeps Electron’s card height: {card:?}");
+        }
+    }
+}

@@ -309,10 +309,12 @@ pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'
     if s.cloud.codex.on {
         return "Describe a task for Codex Cloud…".into();
     }
-    // App.tsx:4233,11153: pass the address of the NEXT message, not an old thread's owner.
-    // The mounted Home composer uses the very same target as a new send; an anonymous record
-    // has a display heading but does not give that heading as a teammate name.
-    let teammate_name = target.map(|target| target.teammate).filter(|t| t.id != LEDGER_TARGET).map(|t| t.name.as_str());
+    // Electron main c29efbfd1 App.tsx:4224–4235,9550–9557,11159: Home does not address the fallback
+    // roster entry. Keep the actual route and queue destination below; only
+    // the invitation (Composer.tsx:1184) omits the unchosen name.
+    let home = crate::pages::is(s, crate::pages::Page::Home);
+    let target_name = target.map(|target| target.teammate).filter(|t| t.id != LEDGER_TARGET).map(|t| t.name.as_str());
+    let teammate_name = if home { None } else { target_name };
     let agents = s.settings_panel.agents.as_deref().unwrap_or(&[]);
     let routed = target.map(|t| t.pick(s).and_then(|pick| pick.runtime.as_deref())
         .or(t.teammate.runtime.as_deref()).unwrap_or_else(|| default_composer_runtime(s)));
@@ -321,9 +323,8 @@ pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'
     let shown_running = composer_running(s);
     // On Home an addressed teammate may already be busy in ANOTHER conversation.
     // In a mounted conversation, a ledger that is merely loading is not a running turn.
-    let working_now = shown_running || (page_shown(s) == crate::pages::Page::Home
-        && teammate_name.is_some() && composer_queue_waiting(s));
-    let working_name = teammate_name.unwrap_or_else(|| {
+    let working_now = shown_running || (home && target_name.is_some() && composer_queue_waiting(s));
+    let working_name = target_name.unwrap_or_else(|| {
         if shown_running {
             routed.map(locust_core::carry_on::display_name).unwrap_or("this mission")
         } else {

@@ -2673,7 +2673,10 @@ mod home_composer_tests {
             model: "gemini-4-neon".into(), effort: Some("medium".into()), runtime: Some("cursor".into()), account: None,
         });
         pages::show(&mut s, pages::Page::Home);
-        assert!(composer_placeholder(&s).contains("Scout"));
+        const COMPOSER: &str = include_str!("../../../desktop/src/renderer/src/components/Composer.tsx");
+        let invitation = COMPOSER.split_once("teammateName === undefined ? '").unwrap().1
+            .split(char::from(39)).next().unwrap();
+        assert_eq!(composer_placeholder(&s), invitation);
         let mut rt = rune::Runtime::new(s, view, (1215.0, 800.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         let chip = |rt: &rune::Runtime<State>| {
