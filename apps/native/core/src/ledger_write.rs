@@ -472,8 +472,11 @@ pub(crate) fn after_tail() {
 /// ledger (a read of every byte, or a parse of every line) and each sync, by the ledger's path. Counting only: what a
 /// writer does is the same with it or without it.
 pub mod counts {
+    #[cfg(any(test, feature = "test-hooks"))]
     use std::collections::HashMap;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
+    #[cfg(any(test, feature = "test-hooks"))]
+    use std::path::PathBuf;
     #[cfg(any(test, feature = "test-hooks"))]
     use std::sync::Mutex;
 
