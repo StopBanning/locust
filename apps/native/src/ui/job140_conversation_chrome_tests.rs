@@ -227,3 +227,34 @@ fn the_header_uses_the_waiting_face_for_its_own_decision_only() {
     // drawn. The mounted header should no longer contain the waiting face.
     assert!(!has(&rt, "bot-thread-header-face"), "the waiting face dismounts");
 }
+
+// case: Electron main c29efbfd1 needsYou.ts:154–160: only a completed turn's decision is an ask. A failed or interrupted
+// reply that ends in a question puts nobody under Needs you and gives the header no waiting face.
+#[test]
+fn a_failed_or_interrupted_turns_question_is_not_waiting() {
+    for (failed, interrupted) in [(true, false), (false, true)] {
+        let mut s = state(true, false, true);
+        let snap = &mut s.ledger.as_mut().unwrap().snapshot;
+        snap.failed = failed;
+        snap.interrupted = interrupted;
+        let rt = window(s, true);
+        assert!(!has(&rt, "bot-thread-header-face"), "failed {failed} interrupted {interrupted}: no waiting face");
+        assert!(!has(&rt, "sidebar-needs-you"), "failed {failed} interrupted {interrupted}: no Needs you heading");
+        assert!(!has(&rt, &format!("conversation-needs-you-{TIP}")), "failed {failed} interrupted {interrupted}: no tag");
+    }
+}
+
+// case: Electron main c29efbfd1 Thread.tsx:757–758: only a routine receipt folds to Details, and a cancelled record is never
+// routine. Rust also folds a receipt under a usage limit (review change 2); a stopped run that hit the limit still shows its
+// whole receipt under the stopped card.
+#[test]
+fn a_stopped_run_that_hit_the_limit_keeps_its_whole_receipt() {
+    let mut s = state(false, true, false);
+    let limit = ledger::Item::Limit { kind: "quota-exhausted".into(), text: "You've reached your usage limit.".into() };
+    let pane = s.ledger.as_mut().unwrap();
+    pane.items.push(limit.clone());
+    pane.snapshot.items.push(limit);
+    let rt = window(s, true);
+    assert!(has(&rt, "durable-receipt"), "the cancelled record's receipt is drawn whole");
+    assert!(!has(&rt, "receipt-details"), "not folded to Details by the limit");
+}
