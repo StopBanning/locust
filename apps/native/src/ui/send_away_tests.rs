@@ -396,7 +396,7 @@ fn job142_transition_draws_the_waiting_refusal_on_arrival() {
     assert!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(REFUSAL)));
 }
 
-// case: never writes over what was typed in its conversation since
+// Also exercise the offscreen half of the existing named case above.
 // Electron main c29efbfd1 a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts:71–84.
 #[test]
 fn job142_refusal_prepends_original_words_to_a_newer_offscreen_draft() {
