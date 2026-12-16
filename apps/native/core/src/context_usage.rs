@@ -126,7 +126,7 @@ mod ledger_tests {
         t.apply(vec![event(2,"adapter.diagnostic",json!({"code":"opencode.context_compacted","level":"info","message":"The conversation outgrew the model's context, so OpenCode summarized it and carried on from the summary."}))]);
         assert!(t.context.is_none());
         assert!(
-            matches!(&t.items[..],[ledger::Item::Note {level,text}] if level.is_empty() && text.contains("OpenCode summarized"))
+            matches!(&t.items[..],[ledger::Item::Note {level,text}] if level == "info" && text.contains("OpenCode summarized"))
         );
         t.apply(vec![event(
             3,
