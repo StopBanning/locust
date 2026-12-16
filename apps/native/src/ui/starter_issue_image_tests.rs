@@ -134,8 +134,18 @@ fn a_late_issue_paste_replaces_only_the_box_it_was_asked_from() {
     choosing(&mut rt, &answers);
     land(&mut rt);
     answers.recv_timeout(Duration::from_secs(4)).expect("the image paste worker did not finish");
-    rt.update(|s, _| s.attached.push("new.txt".into()));
+    rt.update(|s, _| {
+        s.draft.replace_text("Half a sentence");
+        s.attached.push("new.txt".into());
+        s.ledger.as_mut().unwrap().conversation.conversation_id = Some("looked-away".into());
+        sync_draft_key(s);
+    });
     land(&mut rt);
+    assert!(rt.state.draft.text.is_empty());
+    rt.update(|s, _| {
+        s.ledger.as_mut().unwrap().conversation.conversation_id = Some("issue-fixture".into());
+        sync_draft_key(s);
+    });
     assert_eq!(rt.state.attached, [FILE]);
     assert!(rt.state.draft.text.starts_with("Fix #5: Crashes on start"));
     assert_eq!(rt.state.issues.pending.as_ref().map(|issue| issue.number), Some(5));
