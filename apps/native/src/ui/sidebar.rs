@@ -363,13 +363,28 @@ fn build_recent_missions(s: &State) -> Vec<SidebarMission> {
             .or_else(|| summary.relay.as_ref().and_then(|r| r.root_mission_id.clone()))
     });
     drop(row_of);
+    let shown = s.ledger.as_ref().filter(|pane| !pane.loading && !pane.snapshot.tip.is_empty());
+    // The just-drawn turn can settle before the history job publishes its next list.
+    // Read that event only for the matching tip, never for an older turn or another row.
+    let shown_cancelled = shown.is_some_and(|pane| !turn_running(s)
+        && matches!(pane.snapshot.run_end, Some(ledger::RunEnd::Cancelled)));
+    let shown_decision = shown.is_some_and(|_| crate::decision_card::waits_for_completed_decision(s));
     for m in &mut list {
         if let Some(parent) = parents.get(&m.mission_id) {
             m.nested_under = Some(parent.clone());
         }
-        // Any turn of it with a question, an approval or a decision open (`home.waiting_for`, the Board's asks).
-        m.needs_you = conversation_keys(m).iter().any(|key| s.home.waiting_for.contains_key(key))
-            || recorded_waiting_question(s, m).is_some();
+        let shown_tip = shown.filter(|pane| pane.snapshot.tip == m.mission_id);
+        if shown_tip.is_some() && shown_cancelled {
+            m.phase = "cancelled".into();
+        }
+        // The pane can already be drawing a decision even though the history projection has not caught up.
+        // With a real projected tip, let the same guard as the mounted card decide whether that question is open.
+        let decision = if shown_tip.is_some_and(|p| p.snapshot.tip_decision.is_some()) {
+            shown_decision
+        } else {
+            recorded_waiting_question(s, m).is_some()
+        };
+        m.needs_you = conversation_keys(m).iter().any(|key| s.home.waiting_for.contains_key(key)) || decision;
     }
     list
 }
@@ -676,7 +691,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     if item.needs_you {
         // Waiting on the person: amber words where the age goes (Sidebar.tsx `lc-conv__age lc-tone-amber` "needs you");
         // its amber dot is the row's left one.
-        tail.push(text("needs you").font(rune::TextStyle::new(crate::look::type_::SIDEBAR_NEEDS_YOU_PX, 400.0)).color(p.amber).key(format!("conversation-needs-you-{}", item.mission_id)));
+        tail.push(text("needs you").font(rune::TextStyle::new(crate::look::type_::SIDEBAR_NEEDS_YOU_PX, 400.0)).color(l.c("amber-text")).key(format!("conversation-needs-you-{}", item.mission_id)));
     } else if conversation_keys(item).iter().any(|id| crate::voice_panel::calling(s, id)) {
         // `lc-conv__age lc-mono lc-conv__oncall`: an 11 waveform, then the words, 4 apart, mono caption, muted.
         tail.push(on_a_call(&l, &item.mission_id));

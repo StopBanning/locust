@@ -4911,6 +4911,10 @@ mod native_window_tests;
 #[cfg(test)]
 #[path = "ui/window_drive_tests.rs"]
 mod window_drive_tests;
+
+#[cfg(test)]
+#[path = "ui/job140_conversation_chrome_tests.rs"]
+mod job140_conversation_chrome_tests;
 #[cfg(test)]
 #[path = "ui/modal_keyboard_tests.rs"]
 mod modal_keyboard_tests;

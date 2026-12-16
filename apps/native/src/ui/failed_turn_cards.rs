@@ -234,14 +234,17 @@ pub(super) struct Receipt {
 
 /// The receipt of the newest turn once it has finished. One that carries news (a run that failed or was cut off, a
 /// record that did not read to its end, an action that never reported back) is a card at rest; a routine one
-/// (Electron's `routine`) is the quiet "Details" link until pressed. A stopped run already has its own receipt (the
-/// stopped card).
+/// (Electron's `routine`) is the quiet "Details" link until pressed. A cancelled record is exceptional too:
+/// the stopped card says what the stop did; the receipt says what was recovered (Thread.tsx:738–775).
 pub(super) fn receipt_of(snap: &locust_core::ledger::Snapshot) -> Option<Receipt> {
     if snap.running {
         return None;
     }
     let meta = snap.turn_metas.last()?;
-    let phase = if snap.interrupted { "interrupted" } else if snap.failed { "failed" } else { "completed" };
+    let phase = if snap.interrupted { "interrupted" }
+        else if snap.failed { "failed" }
+        else if matches!(snap.run_end, Some(ledger::RunEnd::Cancelled)) { "cancelled" }
+        else { "completed" };
     let view = crate::missions_screen::mission_phase_view(phase, snap.damaged);
     let last_checkpoint = meta.checkpoint_unsettled.keys().next_back().copied();
     let unsettled = last_checkpoint.and_then(|epoch| meta.checkpoint_unsettled.get(&epoch).copied()).unwrap_or(0);
@@ -289,10 +292,12 @@ pub(super) fn note_live(s: &mut State) {
 /// finished turn's does); the press brings the card up under it.
 pub(super) fn receipt(s: &State, items: &[Item], p: &Palette) -> Option<El> {
     let snap = &s.ledger.as_ref()?.snapshot;
-    let routine = receipt_of(snap)?.routine;
-    let card = receipt_card(s, p)?;
+    let r = receipt_of(snap)?;
+    let routine = r.routine;
+    let cancelled = r.tone == "muted";
+    let card = receipt_card(s, p, r)?;
     let newest = items.iter().rposition(|i| matches!(i, Item::User(_))).map_or(0, |at| at + 1);
-    let limit = items[newest..].iter().any(is_the_limit);
+    let limit = !cancelled && items[newest..].iter().any(is_the_limit);
     if !routine && !limit {
         return Some(card);
     }
@@ -329,19 +334,32 @@ pub(super) fn receipt(s: &State, items: &[Item], p: &Palette) -> Option<El> {
 }
 
 /// The durable receipt card (`ReceiptCard`), at rest: its head and its line; the line opens the rest.
-fn receipt_card(s: &State, p: &Palette) -> Option<El> {
+fn receipt_card(s: &State, p: &Palette, r: Receipt) -> Option<El> {
     let snap = &s.ledger.as_ref()?.snapshot;
-    let r = receipt_of(snap)?;
     let l = crate::look::controls::Look::new(p.dark);
     let (border, tag_ink) = match r.tone {
         "red" => (l.c("red-border"), l.c("red-text")),
         "amber" => (l.c("amber-border"), l.c("amber-text")),
+        // Thread.tsx:769,773: the terminal card's edge is amber but the cancelled tag is muted.
+        "muted" => (l.c("amber-border"), l.c("text-muted")),
         _ => (l.c("blue-border"), l.c("text-muted")),
     };
     let open_key = format!("receipt:{}", snap.tip);
     let open = s.activity_open.get(&open_key).copied().unwrap_or(false);
     let toggle = open_key.clone();
     let chevron = if open { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
+    let summary = receipt_line(&r);
+    let mut summary_ink = Vec::new();
+    if r.tone == "muted" {
+        // Thread.tsx:800–805: verification remains coloured when the receipt is folded.
+        if let Some(at) = summary.rfind(r.ledger) {
+            summary_ink.push(rune::Span::new(at, at + r.ledger.len())
+                .color(l.c(if r.ledger == "record readable" { "green-text" } else { "amber-text" })));
+            if r.unsettled > 0 && let Some(tail) = summary.rfind('·') {
+                summary_ink.push(rune::Span::new(tail + '·'.len_utf8(), summary.len()).color(l.c("amber-text")));
+            }
+        }
+    }
     let mut card = col()
         .key("durable-receipt")
         .w_full()
@@ -362,9 +380,13 @@ fn receipt_card(s: &State, p: &Palette) -> Option<El> {
                     let now = s.activity_open.get(&toggle).copied().unwrap_or(false);
                     s.activity_open.insert(toggle.clone(), !now);
                 })
-                .child(text(receipt_line(&r)).key("receipt-line").font(type_::LABEL.mono()).color(l.c("text-muted")).grow(1.0).shrink().wrap_anywhere())
+                .child(text(summary).spans(summary_ink).key("receipt-line").font(type_::LABEL.mono()).color(l.c("text-muted")).grow(1.0).shrink().wrap_anywhere())
                 .child(crate::look::controls::glyph(&l, chevron, 12.0, Some(l.c("text-muted")))),
         );
+    if r.tone == "muted" {
+        // shell.css:1934–1937: the stopped record sits in the terminal recess.
+        card = l.t.shadows("shadow-terminal").into_iter().fold(card.fill(l.c("bg-terminal")), El::box_shadow);
+    }
     if open {
         let line = |label: &str, value: String| {
             row().w_full().px(12.0).gap(10.0)
