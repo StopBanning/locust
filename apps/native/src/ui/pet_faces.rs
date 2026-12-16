@@ -55,6 +55,14 @@ pub(crate) struct PetFaces {
     pub(crate) waker: RefCell<Option<rune::Waker>>,
 }
 
+impl PetFaces {
+    /// The state the pet face in `slot_key` was last drawn in, for the window's own tests.
+    #[cfg(test)]
+    pub(crate) fn drawn_state(&self, slot_key: &str) -> Option<PetState> {
+        self.clocks.borrow().get(slot_key).map(|(state, _)| *state)
+    }
+}
+
 impl Default for PetFaces {
     fn default() -> Self {
         let (tx, rx) = channel();

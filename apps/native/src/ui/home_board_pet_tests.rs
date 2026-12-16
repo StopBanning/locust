@@ -57,3 +57,20 @@ fn the_board_conversation_card_draws_its_owners_worn_pet() {
     let (rt, _) = mount(board_scene, "Codec");
     assert_pet(&rt, "board-card-m_done", "board-card-face-m_done", size);
 }
+
+// case: HomeTeam.tsx:124 — the Home tile's face works while its teammate works (`activity={mate.working ? 'working' : 'idle'}`), worn pet or not.
+#[test]
+fn the_home_teammates_card_face_works_while_its_teammate_works() {
+    assert!(HOME_TEAM.lines().any(|line| line.contains("<TeammateBot") && line.contains("activity={mate.working ? 'working' : 'idle'}")));
+    let (mut rt, id) = mount(home_reference_scene, "Argon");
+    let slot = format!("home-card-face-{id}");
+    let face = |rt: &rune::Runtime<State>| rt.state.pet_faces.drawn_state(&slot);
+    use locust_core::{bot_rig::FaceActivity, pet_motion::pet_state_for};
+    assert_ne!(pet_state_for(FaceActivity::Idle), pet_state_for(FaceActivity::Working), "a working pet looks different");
+    rt.update(|s, _| s.teammates.iter_mut().for_each(|mate| mate.busy = false));
+    for _ in 0..4 { rt.frame(0.025); }
+    assert_eq!(face(&rt), Some(pet_state_for(FaceActivity::Idle)), "a resting teammate's card face rests");
+    rt.update(|s, _| s.teammates.iter_mut().filter(|mate| mate.name == "Argon").for_each(|mate| mate.busy = true));
+    for _ in 0..4 { rt.frame(0.025); }
+    assert_eq!(face(&rt), Some(pet_state_for(FaceActivity::Working)), "a working teammate's card face works");
+}
