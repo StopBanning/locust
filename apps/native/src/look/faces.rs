@@ -203,14 +203,11 @@ pub fn is_codex_buddy(look: Option<&FaceLook>) -> bool {
 /// `.lc-hometeam__tile`: 46 square, radius 10, the teammate's hue at 11% over the raised fill, edged at 20%, its bot
 /// 34 high inside.
 pub fn tile(
-    cache: Option<&ImageCache>,
     id: &str,
-    name: &str,
     look: Option<&FaceLook>,
-    terminal_faces: bool,
     l: &super::controls::Look,
+    face: El,
 ) -> El {
-    let _ = cache;
     let (_, _, hue) = bot_of(id, look);
     let tint = l.t.color(&format!("hue-{hue}"));
     row()
@@ -220,7 +217,7 @@ pub fn tile(
         .radius(crate::look::shape::FACES_TILE_CORNER)
         .fill(l.c("bg-raised").mix(tint, 0.11))
         .border(1.0, tint.alpha(0.2))
-        .child(face(None, id, name, look, 34.0, terminal_faces, l))
+        .child(face)
 }
 
 /// Static vector rig face at `size` points (draws all 23 shapes and Codex Buddy).
