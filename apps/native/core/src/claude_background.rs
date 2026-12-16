@@ -630,6 +630,40 @@ pub(crate) fn launch_spend_refusal(
 }
 
 /// Manages `claude-background.json`, watches live runs, and brings finished runs back into their conversation.
+/// What one look at the watched runs asks `claude` (O52): `agents --json --all` in `folder`, once per account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentsAsk {
+    pub args: Vec<String>,
+    pub folder: PathBuf,
+    pub accounts: Vec<Option<String>>,
+}
+
+/// How [`BackgroundRuns::begin_poll`] left a look: something to ask, or already done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PollStart {
+    Ask(AgentsAsk),
+    Done(WatchTickOutcome),
+}
+
+fn agents_args() -> Vec<String> {
+    vec!["agents".to_string(), "--json".to_string(), "--all".to_string()]
+}
+
+/// Runs a look's asks, one `claude` per account, and stops at the first that gives no list (the look ends there).
+/// It waits on processes: the window calls it on a thread of its own, never its own (O52).
+pub fn ask_agents<H: BackgroundHost>(host: &H, ask: &AgentsAsk) -> Vec<ClaudeCliOutput> {
+    let mut answers = Vec::new();
+    for account in &ask.accounts {
+        let answer = host.run_claude(&ask.args, &ask.folder, account.as_deref());
+        let listed = answer.code == 0 && parse_background_agents(&answer.stdout).is_some();
+        answers.push(answer);
+        if !listed {
+            break;
+        }
+    }
+    answers
+}
+
 pub struct BackgroundRuns<H: BackgroundHost> {
     file: PathBuf,
     host: H,
@@ -825,7 +859,28 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
     }
 
     /// Queries `claude agents --json --all` across active accounts and applies any changes.
+    /// One look at the watched runs, start to end, on this thread: [`Self::begin_poll`], [`ask_agents`] and
+    /// [`Self::finish_poll`]. The window does the middle step on a thread of its own (O52); this keeps it whole for
+    /// callers that may wait.
     pub fn poll_once(&mut self) -> Result<WatchTickOutcome, String> {
+        match self.begin_poll() {
+            PollStart::Done(outcome) => Ok(outcome),
+            PollStart::Ask(ask) => {
+                let answers = ask_agents(&self.host, &ask);
+                self.finish_poll(&answers)
+            }
+        }
+    }
+
+    /// The host this list asks `claude` through, for a caller that runs [`ask_agents`] elsewhere.
+    pub fn host(&self) -> &H {
+        &self.host
+    }
+
+    /// The first half of a look: drops runs whose folder is gone and marks the look in flight. It returns what to
+    /// ask `claude agents` (nothing waits on a process here), or the finished look when no folder is left to ask in.
+    /// Every `Ask` is ended by [`Self::finish_poll`] or [`Self::abandon_poll`].
+    pub fn begin_poll(&mut self) -> PollStart {
         let watched: HashSet<String> = self.watch.watching().into_iter().collect();
         let (where_folder, accounts, orphaned) = {
             let all = self.load();
@@ -860,18 +915,21 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
         }
         self.watch.begin_tick();
         let Some(where_folder) = where_folder else {
-            return Ok(self.watch.finish_tick(None));
+            return PollStart::Done(self.watch.finish_tick(None));
         };
+        PollStart::Ask(AgentsAsk { args: agents_args(), folder: where_folder, accounts })
+    }
+
+    /// The second half of a look: the answers [`ask_agents`] gave, in the asks' order. A missing or failed answer
+    /// ends the look with no list, as a `claude` that gave none always did.
+    pub fn finish_poll(&mut self, answers: &[ClaudeCliOutput]) -> Result<WatchTickOutcome, String> {
+        if answers.is_empty() {
+            // No answer is not "no runs": a look with nothing back must not mark every watched run stopped.
+            self.watch.finish_tick(None);
+            return Err("claude agents gave no answer".to_string());
+        }
         let mut combined = Vec::new();
-        let args = vec![
-            "agents".to_string(),
-            "--json".to_string(),
-            "--all".to_string(),
-        ];
-        for account in &accounts {
-            let answer = self
-                .host
-                .run_claude(&args, &where_folder, account.as_deref());
+        for answer in answers {
             let parsed = if answer.code == 0 {
                 parse_background_agents(&answer.stdout)
             } else {
@@ -889,6 +947,11 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
             self.apply_seen(changed);
         }
         Ok(outcome)
+    }
+
+    /// Ends a look whose answers never came (the asking thread is gone): as a `claude` that gave no answer.
+    pub fn abandon_poll(&mut self) {
+        self.watch.finish_tick(None);
     }
 
     fn apply_seen(&mut self, agents: &[BackgroundAgent]) {
@@ -1006,6 +1069,10 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
         self.watch.stop();
     }
 }
+
+#[cfg(test)]
+#[path = "claude_background_split_tests.rs"]
+mod split_tests;
 
 #[cfg(test)]
 mod tests {

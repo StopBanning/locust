@@ -5165,7 +5165,8 @@ pub fn background_runs_path(store: &Store) -> PathBuf {
 }
 
 /// Host adapter connecting `claude_background::BackgroundRuns` to Locust's native store,
-/// Claude CLI runner, and terminal catch-up.
+/// Claude CLI runner, and terminal catch-up. Cloned for the window's `claude agents` thread (O52).
+#[derive(Clone)]
 pub struct NativeBackgroundHost {
     store: Store,
     program: Option<String>,

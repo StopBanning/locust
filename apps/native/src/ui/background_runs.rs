@@ -6,8 +6,8 @@
 use super::*;
 use crate::look::{controls::{self, Look, Tone}, icons};
 use locust_core::claude_background::{
-    BACKGROUND_TRADE, BackgroundRun, BackgroundRuns, BackgroundState, background_is_live,
-    background_state_words,
+    BACKGROUND_TRADE, BackgroundRun, BackgroundRuns, BackgroundState, ClaudeCliOutput, PollStart,
+    background_is_live, background_state_words,
 };
 
 pub(super) const TITLE: &str = "In the background";
@@ -21,6 +21,8 @@ pub(super) const STOP_LABEL: &str = "Stop";
 pub(super) const SHOW_IN_CONVERSATION_LABEL: &str = "Show in the conversation";
 pub(super) const REMOVE_LABEL: &str = "Remove from this list";
 const POLL_INTERVAL_SECS: f64 = 5.0;
+/// How soon the poll looks again for a `claude agents` answer it handed to its thread (O52): the CLI takes ~100-170 ms.
+const AGENTS_ANSWER_CHECK: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BackgroundNote {
@@ -39,6 +41,8 @@ pub(crate) struct Panel {
     pub(super) last_stopped_id: Option<String>,
     pub(super) last_shown_mission_id: Option<String>,
     pub(super) setup_requested: bool,
+    /// The look's `claude agents` answers, on their way from the thread that asks (O52: the window never waits on it).
+    pub(super) agents_answer: Option<std::sync::mpsc::Receiver<Vec<ClaudeCliOutput>>>,
     stopping: std::collections::HashSet<RunIdentity>,
     #[cfg(test)]
     terminal_fixture: Option<Vec<TerminalRequest>>,
@@ -94,21 +98,54 @@ pub(super) fn setup(s: &mut State) {
 }
 
 /// Polls active background runs from the window's main poll (every 5s while any run is live; idle at rest).
-pub(super) fn poll(s: &mut State, now: f64) -> bool {
+/// `claude agents` runs on a thread of its own and the poll takes its answer when it is there: waiting for it here
+/// froze the window for the CLI's whole run, ~100-170 ms every 5 s while a run was watched (O52).
+pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.background_runs.watcher.is_none() {
         setup(s);
     }
-    let Some(watcher) = s.background_runs.watcher.as_mut() else {
+    let panel = &mut s.background_runs;
+    let Some(watcher) = panel.watcher.as_mut() else {
         return false;
     };
-    if watcher.watching().is_empty() {
-        return false;
+    if let Some(answer) = &panel.agents_answer {
+        match answer.try_recv() {
+            Ok(answers) => {
+                panel.agents_answer = None;
+                let _ = watcher.finish_poll(&answers);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                tx.wake_after(AGENTS_ANSWER_CHECK);
+                return false;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                panel.agents_answer = None;
+                watcher.abandon_poll();
+            }
+        }
+    } else {
+        if watcher.watching().is_empty() {
+            return false;
+        }
+        if now < panel.next_poll_at {
+            return false;
+        }
+        panel.next_poll_at = now + POLL_INTERVAL_SECS;
+        if let PollStart::Ask(ask) = watcher.begin_poll() {
+            let host = watcher.host().clone();
+            let (send, answer) = std::sync::mpsc::channel();
+            let asked = std::thread::Builder::new().name("locust-claude-agents".into()).spawn(move || {
+                let _ = send.send(locust_core::claude_background::ask_agents(&host, &ask));
+            });
+            if asked.is_ok() {
+                panel.agents_answer = Some(answer);
+                tx.wake_after(AGENTS_ANSWER_CHECK);
+            } else {
+                watcher.abandon_poll();
+            }
+        }
     }
-    if now < s.background_runs.next_poll_at {
-        return false;
-    }
-    s.background_runs.next_poll_at = now + POLL_INTERVAL_SECS;
-    let _ = watcher.poll_once();
+    let watcher = s.background_runs.watcher.as_mut().expect("the watcher above");
     let latest = watcher.list();
     s.background_runs.stopping.retain(|key| {
         latest.iter().any(|run| background_is_live(run.state) && RunIdentity::from(run) == *key)
@@ -506,6 +543,73 @@ mod tests {
         }
     }
 
+    /// Polls through the window's main poll until the look's `claude agents` answer, asked on its own thread (O52),
+    /// has been taken. Says whether any poll changed what is shown.
+    fn take_agents_answer(s: &mut State) -> bool {
+        let mut changed = false;
+        for _ in 0..1000 {
+            changed |= crate::poll(s, 0.0, &mut Tx::default());
+            if s.background_runs.agents_answer.is_none() {
+                return changed;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no claude agents answer in 10 s");
+    }
+
+    // case (O52): the window's poll never waits on `claude agents`: it asks on a thread of its own and takes the
+    // answer at a later poll. The fake claude holds its answer until a gate file appears; a poll that waited would
+    // come back only once the watchdog opened it.
+    #[test]
+    fn the_poll_never_waits_on_claude_agents() {
+        let (_dir, store) = crate::org::tests::temp_store();
+        let folder = store.root().join("o52-folder");
+        std::fs::create_dir(&folder).unwrap();
+        let gate = store.root().join("o52-gate");
+        let runs = [serde_json::json!({
+            "id": "0b52a1fe", "folder": folder, "prompt": "measure", "startedAt": "2026-12-16T05:00:00Z", "state": "working",
+        })];
+        std::fs::write(store.root().join("claude-background.json"), serde_json::to_vec(&runs).unwrap()).unwrap();
+        let mut watcher = native::background_runs_for_with_program(
+            &store,
+            "python3",
+            vec![fixture_script().to_string_lossy().into_owned()],
+            vec![
+                ("CLAUDE_BG_AGENTS_JSON".into(), r#"[{"id":"0b52a1fe","kind":"background","state":"done"}]"#.into()),
+                ("CLAUDE_BG_AGENTS_GATE".into(), gate.to_string_lossy().into_owned()),
+            ],
+        );
+        assert_eq!(watcher.resume(), vec!["0b52a1fe"]);
+        let mut s = State::default();
+        s.data = Some(store.clone());
+        s.background_runs.runs = watcher.list();
+        s.background_runs.watcher = Some(watcher);
+        let opener = gate.clone();
+        let watchdog = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(8));
+            let _ = std::fs::write(opener, "");
+        });
+
+        let mut tx = Tx::default();
+        poll(&mut s, 0.0, &mut tx);
+        assert!(!gate.exists(), "the poll came back before claude could answer");
+        assert!(s.background_runs.agents_answer.is_some(), "the look is asked on its own thread");
+        assert!(!poll(&mut s, 0.5, &mut Tx::default()), "nothing answered yet, nothing changed");
+        assert!(!gate.exists(), "a poll while the answer is due does not wait for it either");
+        assert_eq!(s.background_runs.runs[0].state, BackgroundState::Working);
+
+        std::fs::write(&gate, "").unwrap();
+        let mut changed = false;
+        for _ in 0..1000 {
+            changed |= poll(&mut s, 0.5, &mut Tx::default());
+            if s.background_runs.agents_answer.is_none() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(changed, "the answer, once there, changes what is shown");
+        assert_eq!(s.background_runs.runs[0].state, BackgroundState::Done);
+        watchdog.join().unwrap();
+    }
+
     fn fixture_script() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("scripts")
@@ -591,9 +695,15 @@ mod tests {
         let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         rt.update_if(|s, tx| crate::poll(s, 0.0, tx));
+        // `claude agents` answers on its own thread (O52): the look ends at the poll that takes its answer.
+        for _ in 0..1000 {
+            if rt.state.background_runs.agents_answer.is_none() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            rt.update_if(|s, tx| crate::poll(s, 0.0, tx));
+        }
         rt.frame(0.05);
         assert_eq!(rt.state.background_runs.runs[1].state, BackgroundState::Done,
-                   "the other run must turn Done at the first poll");
+                   "the other run must turn Done at the first look");
         assert!(words(&rt).contains("The run's folder is no longer available."),
                 "the orphaned row must explain why it cannot be watched");
         assert_eq!(live_count(&rt.state.background_runs.runs), 0,
@@ -660,7 +770,7 @@ mod tests {
         let mut s = State::default();
         s.data = Some(store.clone());
         s.background_runs.watcher = Some(watcher);
-        assert!(crate::poll(&mut s, 0.0, &mut Tx::default()));
+        assert!(take_agents_answer(&mut s));
         // Calling setup() or poll() again must NOT recreate the watcher or reload from disk.
         std::fs::write(store.root().join("claude-background.json"), "[]").expect("clear file");
         setup(&mut s);
