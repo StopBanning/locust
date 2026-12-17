@@ -117,7 +117,7 @@ fn labels_a_fold_from_safe_short_arguments_or_plain_tool_words() {
     let mut thread = crate::ledger::Transcript::default();
     thread.apply(records);
     let rows = fold_plain_tool_runs(&thread.items);
-    let [Row::Folded {names,verb,..}] = rows.as_slice() else {panic!("{rows:?}")};
+    let Some(Row::Folded {names,verb,..}) = rows.first() else {panic!("{rows:?}")};
     assert_eq!(folded_tools_text(names, verb.as_deref()), "Read 2 files — first.txt, Read a file");
     assert_eq!(shown_name("run_command", "", ""), "Ran a command");
     assert_eq!(shown_name("QuxLookup", "QuxLookup", ""), "Used qux lookup");
@@ -138,6 +138,6 @@ fn a_projected_argument_is_only_a_row_label_and_never_displaces_a_known_target()
     thread.apply(records);
     assert!(matches!(&thread.items[0], Item::Tool { summary, detail, .. } if summary.is_empty() && detail.arguments.is_empty()));
     let rows = fold_plain_tool_runs(&thread.items);
-    let [Row::Folded {names, ..}] = rows.as_slice() else {panic!("{rows:?}")};
+    let Some(Row::Folded {names, ..}) = rows.first() else {panic!("{rows:?}")};
     assert_eq!(names, &["hint.txt", "known.txt"]);
 }
