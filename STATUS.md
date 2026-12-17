@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-17T11:36Z): pieces done on duet/files-card-1: merge 6db911ddf, limit above steps dac7bcb8d, scenes registered 25d204b2e. Running 25 breaks (round 35's 15 after the merge + 10 new), then full nextest, gates, report.
+- Duet Track A (2026-12-17T15:25Z): round 36 done. Head duet/files-card-1 25d204b2e (merge 6db911ddf of exec 03e79bd04, limit card above steps dac7bcb8d, scenes registered 25d204b2e). 25 breaks all caught; no head-only nextest failure; guard 0, warnings gate 0. Report from-duet/2026-12-17-1525-round36-track-a.md.
 - Duet Track B duet/electron-since-2 c4bdd1e22 and duet/partial-rows-10 f8d5c9384 (exec 8b472b983 merged). All breaks caught (6 Piece 1, 6 tune, 6 antigravity). Running the final full nextest, then gates and report.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
