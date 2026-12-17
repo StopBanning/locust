@@ -124,9 +124,9 @@ fn the_regular_sign_in_action_and_machine_account_follow_electrons_row() {
     assert!(end(meter.rect, 1) < own.rect[1] && end(own.rect, 1) < add.rect[1]);
     assert!(own.path.starts_with(&accounts.path) && add.path.starts_with(&accounts.path));
     let machine = locust_core::machine_words::this_machine().computer;
-    let name = ACCOUNTS.split_once("`This ${windowWords().computer}'s sign-in`").unwrap().0;
-    assert!(name.ends_with("{"));
-    says(&all, own, &format!("This {machine}'s sign-in"));
+    let name = ACCOUNTS.lines().find(|line| line.contains("lc-agentaccounts__name")).unwrap()
+        .split_once('`').unwrap().1.split_once('`').unwrap().0;
+    says(&all, own, &name.replace("${windowWords().computer}", machine));
     let lede = ACCOUNTS.split_once("onMac ? '").unwrap().1.split_once('\'').unwrap().0;
     says(&all, own, lede);
     let add_words = ACCOUNTS.split_once("<Icon name=\"plus\" size={13} />").unwrap().1
@@ -134,9 +134,9 @@ fn the_regular_sign_in_action_and_machine_account_follow_electrons_row() {
     assert_eq!(add.label.as_deref(), Some(add_words));
     assert!(end(element(&all, "account-add-another-codex-plus").rect, 0) < says(&all, add, add_words).rect[0]);
 
-    let sign_words = SIGN_IN.split_once("again ? 'Sign in again'").unwrap().0;
-    assert!(sign_words.ends_with('{'));
-    let words = "Sign in again";
+    let words = SIGN_IN.lines().map(str::trim)
+        .find_map(|line| line.strip_prefix("{again ? '"))
+        .unwrap().split_once(''').unwrap().0;
     assert_eq!((sign.role, sign.label.as_deref(), sign.focusable), ("button", Some(words), true));
     assert_eq!(sign.border_width, 0.0, "the quiet action has no border");
     assert_eq!(sign.fill, Color::TRANSPARENT, "the quiet action has no fill");
@@ -146,7 +146,10 @@ fn the_regular_sign_in_action_and_machine_account_follow_electrons_row() {
     let ty = type_::BODY;
     near(label.rect[0] - sign.rect[0], pad[1], "sign-in horizontal padding");
     near(label.rect[1] - sign.rect[1], pad[0], "sign-in vertical padding");
-    near(ty.size, px(tokens(rule, "font-size")), "font-size token");
+    let font_size = px(tokens(rule, "font-size"));
+    near(ty.size, font_size, "font-size token");
+    let leading: f32 = prop(TOKENS, "--lc-leading-prose").parse().unwrap();
+    near(sign.rect[3], font_size * leading + pad[0] * 2.0, "quiet action's natural height");
     let l = crate::look::controls::Look::new(true);
     let color_token = |rule: &str| -> String {
         prop(rule, "color").strip_prefix("var(--lc-").unwrap().trim_end_matches(')').to_owned()

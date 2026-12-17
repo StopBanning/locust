@@ -1270,8 +1270,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
         } else {
             settings_runtime_tag(&l, &f.id, tag_words)
         };
-        let runtime_row = row().gap(l.t.px("space-5")).w_full().items_start()
-            .child(words).child(tag)
+        let runtime_row = row().gap(l.t.px("space-5")).w_full().child(words).child(tag)
             .children((!for_home && again).then(|| sign_in_part(s, &l, &f, true, for_home)))
             .key(format!("agents-row-{}", f.id));
         if for_home {
@@ -1282,7 +1281,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
             if i > 0 {
                 list = list.child(el().w_full().h(1.0).fill(l.c("text-primary").alpha(0.08)).a11y_hidden());
             }
-            list = list.child(runtime_row.py(11.0));
+            list = list.child(runtime_row.items_start().py(11.0));
         }
     }
     if let Some(said) = &s.agents_sign_in_said {
