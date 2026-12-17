@@ -955,6 +955,10 @@ impl Locust for Engine {
             Some(_) => crate::native::real_tip(&started.conversation_id)?,
             None => started.conversation_id,
         };
+        if follow_up.is_none() {
+            // Electron's start: announce after the start was accepted, never on a refused request.
+            crate::engine_api::conversation_started(self.store.root());
+        }
         Ok(begun(mission_id, started.mode, route))
     }
 

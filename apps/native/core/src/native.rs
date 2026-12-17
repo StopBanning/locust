@@ -2930,7 +2930,12 @@ impl crate::relay::RelayHost for NativeRelayHost {
             crate::relay::RelayUpdate::StartSettled { teammate_id } => {
                 crate::invariants::lock(&RELAY_STARTING).retain(|s| s.teammate_id != teammate_id);
             }
-            crate::relay::RelayUpdate::MissionStarted { .. } => {}
+            crate::relay::RelayUpdate::MissionStarted { .. } => {
+                // Relay has assigned the owner and saved the hub before sending MissionStarted (Electron relay.ts).
+                if let Some(store) = store() {
+                    crate::engine_api::conversation_started(store.root());
+                }
+            }
         }
     }
 

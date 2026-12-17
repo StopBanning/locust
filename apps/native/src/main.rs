@@ -1049,6 +1049,7 @@ pub(crate) fn join_engine() {
     let (Some(store), Ok(exe)) = (native::store(), std::env::current_exe()) else { return };
     match locust_core::engine_process::join_or_start(store.root(), &exe) {
         Ok(engine) => {
+            engine.watch_conversation_starts();
             let _ = locust_core::engine_api::install(engine);
         }
         Err(why) => eprintln!("{why} Turns run in this process instead."),
@@ -3011,11 +3012,15 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     live.extend(locust_core::engine_api::api().waiting().into_iter().map(|card| card.mission_id));
     live.sort();
     live.dedup();
-    if live != s.seen_live {
+    let live_changed = live != s.seen_live;
+    let started = locust_core::engine_api::take_conversation_starts();
+    if started || live_changed {
         s.seen_live = live;
         refresh_recent(s);
-        wake_ledger_pane(s, now, tx);
-        room_screen::refresh(s);
+        if live_changed {
+            wake_ledger_pane(s, now, tx);
+            room_screen::refresh(s);
+        }
         changed = true;
     } else if s.unlisted_runs.read_again(&s.seen_live, &s.mission_owners, s.recents.is_pending(), now) {
         // A live run the last read was too early to know (live_list.rs): read the list again.
