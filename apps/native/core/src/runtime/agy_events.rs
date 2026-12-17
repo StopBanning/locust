@@ -25,6 +25,7 @@ pub fn tool_target(parameters: &Value) -> Option<String> {
     for key in [
         "CommandLine",
         "AbsolutePath",
+        "Path",
         "TargetFile",
         "Url",
         "Query",
