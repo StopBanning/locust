@@ -72,7 +72,15 @@ pub fn shown_name_with_target(name: &str, summary: &str, arguments: &str, displa
             safe_display_target(name, arguments)
         }
     };
+    let shell = crate::mission_export::is_shell_tool(name, None)
+        || matches!(name.to_ascii_lowercase().as_str(), "exec_command" | "commandexecution" | "command_execution");
+    // Older shell records already use this scalar field for the actual
+    // command. Do not truncate it or promote a structured argument into it.
+    let recorded_shell = shell && useful(arguments)
+        && !(matches!(arguments.trim_start().chars().next(), Some('{' | '['))
+            && serde_json::from_str::<serde_json::Value>(arguments).is_ok());
     let raw = if useful(summary) { Some(summary.trim().to_owned()) }
+        else if recorded_shell { Some(arguments.trim().to_owned()) }
         else { safe_display_target(name, display_target).or_else(argument) };
     if let Some(skill) = crate::signal_rail::skill_called(name, raw.as_deref().unwrap_or("")) {
         return crate::signal_rail::skill_words(&skill, false);
@@ -88,8 +96,7 @@ pub fn shown_name_with_target(name: &str, summary: &str, arguments: &str, displa
         "search" => "Searched".into(),
         "websearch" => "Searched the web".into(),
         "fetch" => "Opened a page".into(),
-        _ if crate::mission_export::is_shell_tool(name, None)
-            || matches!(name.to_ascii_lowercase().as_str(), "exec_command" | "commandexecution" | "command_execution") => "Ran a command".into(),
+        _ if shell => "Ran a command".into(),
         _ if crate::mission_export::edit_tool_name(name) || name.eq_ignore_ascii_case("file_change") => "Changed a file".into(),
         _ => {
             let spaced = crate::invariants::regex(r"([a-z0-9])([A-Z])").replace_all(name, "$1 $2").to_lowercase();

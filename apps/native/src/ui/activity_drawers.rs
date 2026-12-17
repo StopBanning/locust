@@ -2071,7 +2071,13 @@ mod tests {
             let mut rt = rune::Runtime::new((State::default(), item), |(s, item), _| activity_item(item, &Palette::new(true), s, "conv"), (600.0, 200.0), rune::Env::new(true, 1.0));
             rt.frame(0.0);
             let texts: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
-            assert!(texts.iter().any(|text| text.starts_with(&format!("{said} · "))), "{texts:?}");
+            if tool == "run_command" {
+                // ActivityCard.tsx places the command and status in separate elements.
+                assert!(texts.iter().any(|text| text == said), "{texts:?}");
+                assert!(texts.iter().any(|text| text == "exit 0"), "{texts:?}");
+            } else {
+                assert!(texts.iter().any(|text| text.starts_with(&format!("{said} · "))), "{texts:?}");
+            }
             assert!(!texts.iter().any(|text| text.contains(tool) || text.contains("Ran Ran")), "{texts:?}");
         }
     }
