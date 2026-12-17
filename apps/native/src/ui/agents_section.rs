@@ -1156,6 +1156,14 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
             let id = f.id.clone();
             words = words.child(crate::look::controls::button(&l, "Update", crate::look::controls::Tone::Neutral, s.agent_updates_job.is_pending()).key(format!("agents-update-{}", f.id)).label(format!("Update {}", f.display_name)).self_start().on_press(move |s: &mut State| press_update(s, id.clone())));
         }
+        // Screens.tsx:2407–2411: the regular Settings row reads the current
+        // runtime's own sign-in, not any account added under that row.
+        if !for_home && let Some(said) = s.usage_readings.get(&f.id) {
+            let now = s.scene_live_now_ms.and_then(chrono::DateTime::from_timestamp_millis)
+                .unwrap_or_else(chrono::Utc::now);
+            words = words.child(crate::agent_card_ui::settings_meters(&l, said, now)
+                .key(format!("agents-inline-usage-{}", f.id)));
+        }
         // What an Agent Client Protocol agent told Locust it can do, at its last run (W12): read as the row is drawn,
         // never by asking the CLI again.
         if let Some(said) = locust_core::acp_capabilities::said_by(&f.id) {
@@ -1659,3 +1667,7 @@ mod agents_first_hour_updates_tests;
 #[cfg(test)]
 #[path = "agent_runtime_tag_geometry_tests.rs"]
 mod agent_runtime_tag_geometry_tests;
+
+#[cfg(test)]
+#[path = "agents_inline_usage_tests.rs"]
+mod agents_inline_usage_tests;

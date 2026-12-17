@@ -41,7 +41,34 @@ pub(crate) fn highlight_reply_code(
         Vec::new()
     } else {
         use rune_kit::syntax::{Paint, Syntax};
+        let is = |names: &[&str]| language.is_some_and(|lang| names.iter().any(|name| lang.eq_ignore_ascii_case(name)));
+        // The measured Shiki shellscript light and dark colors (codeColors.ts:34,65–70,
+        // 136–143; shell.css:1544–1561): the command is a function, and bare flags and
+        // arguments use the same string ink as quoted arguments.
+        if is(&["bash", "sh", "shell", "zsh", "console", "shellscript"]) {
+            return rune_kit::syntax::shell_with_arguments(code);
+        }
         let highlighted = rune_kit::syntax::highlight(language, code);
+        if is(&["json", "jsonc"]) {
+            // The Shiki JSON grammars make keys keywords, colon/comma punctuation, and
+            // leave the enclosing braces/brackets in the code block's foreground.
+            let mut tokens = Vec::with_capacity(highlighted.len());
+            for (range, paint) in highlighted.iter() {
+                match paint {
+                    Paint::Kind(Syntax::Property) => tokens.push((range.clone(), Paint::Kind(Syntax::Keyword))),
+                    Paint::Kind(Syntax::Punctuation) => {
+                        for (offset, byte) in code.as_bytes()[range.clone()].iter().enumerate() {
+                            if matches!(byte, b':' | b',') {
+                                let start = range.start + offset;
+                                tokens.push((start..start + 1, *paint));
+                            }
+                        }
+                    }
+                    _ => tokens.push((range.clone(), *paint)),
+                }
+            }
+            return tokens;
+        }
         // Shiki's TypeScript grammar scopes these built-ins as constants, as in the diff renderer
         // (codeColors.ts:26–27,59–63,140–143 and shell.css:1552).
         if !matches!(language, Some("ts" | "tsx" | "mts" | "cts" | "typescript")) {
@@ -862,13 +889,13 @@ pub(super) fn inline_markdown_spans(
     p: &Palette,
     font: rune::TextStyle,
 ) -> Vec<rune::Span> {
-    let style = markdown_style(p);
+    let style = markdown_style(p).emphasis_weight(REPLY_EMPHASIS_WEIGHT);
     let mut spans = Vec::new();
     for &(a, b, st) in &inl.spans {
         let mut sp = rune::Span::new(a, b);
         match st {
             rune_kit::markdown::Style::Strong => sp.weight = Some(600.0),
-            rune_kit::markdown::Style::Em => sp.italic = true,
+            rune_kit::markdown::Style::Em => sp = style.emphasis_span_drawn(a, b),
             rune_kit::markdown::Style::Code => sp = style.inline_code_span_drawn(a, b, font.size),
             // The spaces either side of the code, as wide as its chip's room, as rune-kit sizes them.
             rune_kit::markdown::Style::CodePad => {
@@ -885,8 +912,8 @@ pub(super) fn inline_markdown_spans(
                     .iter()
                     .find(|l| (l.0, l.1) == (a, b))
                     .map(|l| l.2.as_str());
-                if let Some((own, _)) =
-                    url.and_then(|u| crate::markdown_prep::reply_link_look(u, p.dark))
+                if let Some(own) = url.and_then(|u| file_label(u, font.size, p.secondary)
+                    .or_else(|| crate::markdown_prep::reply_link_look(u, p.dark).map(|(span, _)| span)))
                 {
                     sp = rune::Span {
                         start: a as u32,
@@ -957,16 +984,48 @@ pub(super) fn reply_link_hover(p: &Palette) -> rune::LinkPaint {
     rune::LinkPaint::new().color(ink).underline(ink)
 }
 
+// Electron's local labels are words, not primary links (ThreadItems.tsx:306–312).
+// shell.css:16356–16362 uses secondary mono at 0.92 of the surrounding text, without a rule.
+const FILE_LABEL_EM: f32 = 0.92;
+
+fn file_label_path(url: &str) -> Option<&str> {
+    url.strip_prefix("file://").filter(|path| path.starts_with('/'))
+}
+
+fn file_label(url: &str, base: f32, secondary: Color) -> Option<rune::Span> {
+    file_label_path(url)?;
+    Some(rune::Span::new(0, 0).mono().size(base * FILE_LABEL_EM).color(secondary))
+}
+
+fn file_label_menu(s: &mut State, owner: Option<&inline_file_menu::Owner>, id: &str, at: rune::PointerPress) {
+    if let Some(path) = file_label_path(id) {
+        // Editor/reveal offers still go through the same location and draft checks as inline code.
+        if let Some(id) = inline_file_menu::span_id(path.split('#').next().unwrap_or(path)) {
+            inline_file_menu::open(s, owner, &id, at);
+        }
+    } else {
+        inline_file_menu::open(s, owner, id, at);
+    }
+}
+
 fn wire_inline_links(
     mut item: El,
     links: &[(usize, usize, String)],
     p: &Palette,
     can_draft: bool,
     chip_reply: u64,
+    owner: Option<&inline_file_menu::Owner>,
 ) -> El {
     // Hover keeps the ink and draws the underline full (shell.css:16497 `.lc-link:hover`).
     let default_hover = reply_link_hover(p);
+    let mut has_file_label = false;
     for (a, b, url) in links {
+        if let Some(path) = file_label_path(url) {
+            let id = inline_file_menu::span_id(path.split('#').next().unwrap_or(path)).unwrap_or_else(|| url.clone());
+            item = item.secondary_text_span_with_help(*a..*b, id, url.clone());
+            has_file_label = true;
+            continue;
+        }
         let hover = crate::markdown_prep::reply_link_look(url, p.dark)
             .map_or(default_hover, |(_, h)| h);
         let mut link = rune::Link::new(*a..*b, url.clone()).hover(hover);
@@ -975,7 +1034,12 @@ fn wire_inline_links(
         }
         item = item.link(link);
     }
-    item.on_link(move |s: &mut State, url, _tx| handle_reply_link(s, url, can_draft, chip_reply))
+    item = item.on_link(move |s: &mut State, url, _tx| handle_reply_link(s, url, can_draft, chip_reply));
+    if has_file_label {
+        let owner = owner.cloned();
+        item = item.on_link_secondary(move |s: &mut State, id, at, _| inline_file_menu::open(s, owner.as_ref(), id, at));
+    }
+    item
 }
 
 fn prose_flex_items(
@@ -1023,7 +1087,7 @@ fn prose_flex_items(
             item = item.strike(a, b, None);
         }
         if !links.is_empty() {
-            item = wire_inline_links(item, &links, p, can_draft, chip_reply);
+            item = wire_inline_links(item, &links, p, can_draft, chip_reply, file_menu_owner);
         }
         item = inline_file_menu::wire(item, &file_spans, 0..total, file_menu_owner);
         if trail_space {
@@ -1091,7 +1155,7 @@ fn prose_flex_items(
                 })
                 .collect();
             if !word_links.is_empty() {
-                item = wire_inline_links(item, &word_links, p, can_draft, chip_reply);
+                item = wire_inline_links(item, &word_links, p, can_draft, chip_reply, file_menu_owner);
             }
             item = inline_file_menu::wire(item, &file_spans, start..end, file_menu_owner);
             if k + 1 < count || trail_space {
@@ -1227,6 +1291,10 @@ fn without_bare_header(body: &str) -> &str {
     if (at > 0 && piped(above_line)) || in_fence { body } else { &body[..at] }
 }
 
+// The reply's p, li and blockquote emphasis is upright at weight 500, without
+// synthetic slant (Electron shell.css:1504–1518).
+const REPLY_EMPHASIS_WEIGHT: f32 = 500.0;
+
 /// A reply's Markdown in the thread's own type (Electron's `.lc-agentline` rules, shell.css; rows 26 and 39 of the 28
 /// Nov look): the app's Markdown colours (`markdown_style`), with
 /// - paragraphs and list items at `--lc-text-prose` on a 1.7 line (`.lc-agentline p`), by the person's reply size;
@@ -1255,6 +1323,7 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .syntax(Syntax::Property, t.color("text-secondary"))
         .syntax(Syntax::Type, t.color("violet-text"))
         .body_font(type_::prose(reply_size))
+        .emphasis_weight(REPLY_EMPHASIS_WEIGHT)
         .table_unwrapped()
         .table_font(type_::reply_table(reply_size))
         .table_cell_padding(6.0, 4.0)
@@ -1331,6 +1400,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
     let framed: std::collections::HashSet<String> = pictures.keys().cloned().collect();
     let style = reply_style(p, &s.settings_panel.settings.reply_size);
     let dark = p.dark;
+    let secondary = p.secondary;
 
     let file_menu_owner = inline_file_menu::owner(s);
     let render_md_chunk = |chunk: String| -> El {
@@ -1350,8 +1420,9 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
             .streaming(live)
             .selectable(true)
             .on_inline_code_secondary(inline_file_menu::span_id, move |s: &mut State, id, at, _| {
-                inline_file_menu::open(s, file_menu_owner.as_ref(), id, at);
+                file_label_menu(s, file_menu_owner.as_ref(), id, at);
             })
+            .passive_links(move |url, base| file_label(url, base, secondary))
             .on_link(move |s: &mut State, url| {
                 if crate::markdown_prep::status_of_link(url).is_some() {
                     status_pressed(s, url, can_draft, chip_reply);
@@ -1369,6 +1440,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
             .link_help(move |url| {
                 status_help(url, can_draft)
                     .or_else(|| link_refusals.get(url).cloned())
+                    .or_else(|| file_label_path(url).map(|_| url.to_owned()))
                     .or_else(|| crate::markdown_prep::link_host(url))
             })
             // A table's status as a chip, a colour code's swatch (statusChips.ts, hexColourOf).
@@ -1938,3 +2010,7 @@ mod reply_coloured_code_tests;
 #[cfg(test)]
 #[path = "inline_file_menu_130_tests.rs"]
 mod inline_file_menu_130_tests;
+
+#[cfg(test)]
+#[path = "gemini_local_link_tests.rs"]
+mod gemini_local_link_tests;

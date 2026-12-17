@@ -7664,3 +7664,7 @@ fn a_regular_reply_composer_draws_no_editing_receipt() {
     assert!(!rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|words| words.contains("Editing an earlier message"))));
     assert!(rt.find("edit-cancel").is_none());
 }
+
+#[cfg(unix)]
+#[path = "outside_sidebar_start_tests.rs"]
+mod outside_sidebar_start_tests;

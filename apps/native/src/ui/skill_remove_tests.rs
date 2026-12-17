@@ -133,3 +133,49 @@ fn skill_remove_is_unarmed_when_settings_is_reopened() {
     click(&mut rt, REMOVE);
     assert_present(&rt, &file);
 }
+
+#[test]
+fn skill_remove_confirms_only_at_electrons_boundary_after_a_fresh_arm() {
+    // case: apps/desktop/src/renderer/src/components/ArmedButton.tsx:17,54–69 — a stray press
+    // changes neither the armed state nor its clock; blur and Escape each withdraw the question.
+    const ELECTRON: &str = include_str!("../../../desktop/src/renderer/src/components/ArmedButton.tsx");
+    let (settle, _) = ELECTRON
+        .split_once("export const SETTLE_MS = ")
+        .unwrap()
+        .1
+        .split_once('\n')
+        .unwrap();
+    let settle_ms: u64 = settle.trim().trim_end_matches(';').parse().unwrap();
+
+    let (_dir, file, mut rt) = page();
+    rt.on_key = Some(crate::on_key);
+    click(&mut rt, REMOVE);
+    clock(&mut rt, settle_ms - 1);
+    click(&mut rt, REMOVE);
+    assert_present(&rt, &file);
+    assert!(words(&rt).contains("Remove 1 skill?"), "an early press leaves the question armed");
+
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(0.0);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Settings));
+    assert!(!words(&rt).contains("Remove 1 skill?"), "Escape withdraws the question");
+    clock(&mut rt, settle_ms);
+    click(&mut rt, REMOVE);
+    assert_present(&rt, &file);
+    assert!(words(&rt).contains("Remove 1 skill?"));
+
+    click(&mut rt, "skills-link");
+    assert!(!words(&rt).contains("Remove 1 skill?"), "blur withdraws the question");
+    clock(&mut rt, settle_ms);
+    click(&mut rt, REMOVE);
+    assert_present(&rt, &file);
+    assert!(words(&rt).contains("Remove 1 skill?"));
+
+    clock(&mut rt, settle_ms - 1);
+    click(&mut rt, REMOVE);
+    assert_present(&rt, &file);
+    clock(&mut rt, 1);
+    click(&mut rt, REMOVE);
+    assert!(!file.exists(), "the exact Electron boundary confirms; an early press did not reset it");
+    assert!(rt.find(REMOVE).is_none());
+}

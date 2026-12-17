@@ -196,6 +196,12 @@ fn side_engine(s: &State) -> &dyn locust_core::engine_api::EngineApi {
     api()
 }
 
+/// App.tsx:2109 hides the panel without invoking SideChat's explicit Close and Stop (:11443–11449).
+pub(super) fn hide(s: &mut State) {
+    s.side_question_answers.clear();
+    s.side_chat = None;
+}
+
 pub(super) fn close(s: &mut State) {
     s.side_question_answers.clear();
     let Some(side) = s.side_chat.take() else {

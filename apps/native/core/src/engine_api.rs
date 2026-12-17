@@ -18,6 +18,8 @@ use std::sync::{Arc, OnceLock};
 
 /// Turns, cards and endings: what a window, Quick Ask or `--ask` asks of the engine.
 pub trait EngineApi: std::marker::Send + Sync {
+    /// Opt the window, not Quick Ask or the MCP bridge, into the engine's push feed of admitted starts.
+    fn watch_conversation_starts(&self) {}
     /// Start or continue a turn. Returns once its ledger exists; the window follows the ledger file.
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String>;
     /// Switch a live mission by its exact writer and preserve its conversation.
@@ -49,6 +51,10 @@ pub trait EngineApi: std::marker::Send + Sync {
     }
     /// The conversations with a running turn.
     fn running(&self) -> Vec<String>;
+    /// An authoritative reading for destructive actions, not a cached rendering snapshot.
+    fn running_now(&self) -> Result<Vec<String>, String> {
+        Ok(self.running())
+    }
     /// Post-edit checks currently running: `(mission_id, command)`.
     fn running_checks(&self) -> Vec<(String, String)> {
         Vec::new()
@@ -220,6 +226,29 @@ pub fn install(engine: Arc<dyn EngineApi>) -> Result<(), String> {
 pub type Wake = Arc<dyn Fn() + std::marker::Send + Sync>;
 
 static ON_CHANGE: std::sync::Mutex<Option<Wake>> = std::sync::Mutex::new(None);
+static CONVERSATION_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// An admitted host start has a readable ledger and its owner. Announce the start separately from the running IDs:
+/// a brief turn can come and go without ever appearing in a window's next live snapshot.
+pub(crate) fn conversation_started(root: &std::path::Path) {
+    crate::engine_process::announce_conversation_started(root);
+    conversation_starts_changed();
+}
+
+/// The local engine (or the shared engine's private feed) tells the same window.
+pub(crate) fn conversation_starts_changed() {
+    CONVERSATION_STARTED.store(true, std::sync::atomic::Ordering::Release);
+    changed();
+}
+
+/// The window has one list to refresh, even when several starts landed before it drew.
+pub fn take_conversation_starts() -> bool {
+    CONVERSATION_STARTED.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+
+/// Tests that read the one start flag hold this, so one cannot take a start another is waiting for.
+#[cfg(test)]
+pub(crate) static STARTS_FLAG: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The window's wake, for an engine in another process whose answers change (a card raised, a turn ended): the client
 /// keeping those answers calls it, and only when they change, so the window shows it on its next frame.

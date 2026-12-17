@@ -54,6 +54,7 @@ pub struct MarkdownStyle {
     pub(super) bullet_dot: Option<[f32; 2]>,
     pub(super) small_heading_ink: Option<Color>,
     pub(super) strong_weight: f32,
+    pub(super) emphasis_weight: Option<f32>,
     pub(super) table_outline: Option<Color>,
     pub(super) table_rule: Color,
     pub(super) table_unwrapped: bool,
@@ -245,6 +246,7 @@ impl MarkdownStyle {
             bullet_dot: None,
             small_heading_ink: None,
             strong_weight: 670.0,
+            emphasis_weight: None,
             table_outline: Some(c.border_muted),
             table_rule: c.border_muted,
             table_unwrapped: false,
@@ -467,6 +469,21 @@ impl MarkdownStyle {
     pub fn small_heading(mut self, ink: Color) -> Self {
         self.small_heading_ink = Some(ink);
         self
+    }
+
+    /// Draw emphasis by weight instead of synthesizing italics, leaving its font size inherited.
+    /// Locust's upright-only reply typography opt-in; other Markdown retains italics.
+    pub fn emphasis_weight(mut self, weight: f32) -> Self {
+        self.emphasis_weight = Some(weight);
+        self
+    }
+
+    /// The span used in a rendered emphasis range, also usable by hosts for mixed inline content.
+    pub fn emphasis_span_drawn(&self, start: usize, end: usize) -> Span {
+        let mut span = Span::new(start, end);
+        span.weight = self.emphasis_weight;
+        span.italic = self.emphasis_weight.is_none();
+        span
     }
 
     /// Blocks outside list items (at the top level and inside quotes) laid out as a flex column (see
@@ -721,6 +738,7 @@ impl std::hash::Hash for MarkdownStyle {
             bullet_dot,
             small_heading_ink,
             strong_weight,
+            emphasis_weight,
             table_outline,
             table_rule,
             table_unwrapped,
@@ -767,7 +785,7 @@ impl std::hash::Hash for MarkdownStyle {
         f32_bits(rule_width).hash(state);
         flow.map(|BlockFlow { gap, para, heading, code, list, quote, table, rule, media }|
             (f32_bits(gap), [para, heading, code, list, quote, table, rule, media].map(|m| m.map(f32_bits)))).hash(state);
-        (list_body, marker_font, small_heading_ink).hash(state);
+        (list_body, marker_font, small_heading_ink, emphasis_weight.map(f32_bits)).hash(state);
         (inline_code_text, inline_code_ring.map(|(c, w)| (c, f32_bits(w))), bullet_dot.map(|b| b.map(f32_bits))).hash(state);
         [inline_code_scale, inline_code_weight, inline_code_pad, code_block_pad[0], code_block_pad[1], list_indent, list_gap, strong_weight, table_min_column]
             .map(f32_bits)

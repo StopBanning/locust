@@ -24,6 +24,8 @@ pub(super) struct OwnCopies {
     pub answers: std::collections::HashMap<String, Answer>,
     #[cfg(test)]
     live_fixture: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
+    #[cfg(test)]
+    fresh_fixture: Option<std::sync::Arc<std::sync::Mutex<Result<Vec<String>, String>>>>,
 }
 
 /// Tests elsewhere name a running mission (as the row tests do) without a fake engine for the whole process.
@@ -44,18 +46,24 @@ pub(super) fn reload(s: &mut State, folder: Option<String>) {
             folder,
             #[cfg(test)]
             live_fixture: None,
+            #[cfg(test)]
+            fresh_fixture: None,
         }
     });
 }
 
 fn remove(s: &mut State, teammate_id: &str, discard: Option<Vec<String>>) {
-    // A run may start after the row was drawn or after we asked about uncommitted changes.
-    if busy(s, teammate_id) {
+    // Like WORKTREE_REMOVE_CHANNEL (index.ts:9768–9778), ask again at the destructive press.
+    // The shared engine's rendering snapshot can still be missing a turn admitted in another process.
+    let refusal = match running_missions(s, true) {
+        Ok(missions) if owns_running_mission(s, teammate_id, &missions) =>
+            Some("A run is live in that worktree. Stop it first.".into()),
+        Ok(_) => None,
+        Err(_) => Some("That worktree could not be removed.".into()),
+    };
+    if let Some(message) = refusal {
         if let Some(copies) = &mut s.settings_panel.own_copies {
-            copies.answers.insert(
-                teammate_id.to_owned(),
-                Answer { message: "A run is live in that worktree. Stop it first.".into(), changes: None },
-            );
+            copies.answers.insert(teammate_id.to_owned(), Answer { message, changes: None });
         }
         return;
     }
@@ -94,25 +102,26 @@ fn name_of(s: &State, teammate_id: &str) -> String {
 
 /// A run is live in this copy: its teammate owns a running turn.
 pub(super) fn busy(s: &State, teammate_id: &str) -> bool {
+    running_missions(s, false).is_ok_and(|missions| owns_running_mission(s, teammate_id, &missions))
+}
+
+fn owns_running_mission(s: &State, teammate_id: &str, missions: &[String]) -> bool {
     let Some(store) = &s.data else { return false };
-    running_missions(s)
-        .iter()
-        .any(|mission| locust_core::people::owner_of(store, mission).as_deref() == Some(teammate_id))
+    missions.iter().any(|mission| locust_core::people::owner_of(store, mission).as_deref() == Some(teammate_id))
 }
 
-#[cfg(not(test))]
-fn running_missions(_: &State) -> Vec<String> {
-    locust_core::engine_api::api().running()
-}
-
-/// Tests name the running missions on the state instead of installing a fake engine, which would hold for the whole
-/// test process.
-#[cfg(test)]
-fn running_missions(s: &State) -> Vec<String> {
-    match s.settings_panel.own_copies.as_ref().and_then(|c| c.live_fixture.as_ref()) {
-        Some(live) => live.lock().unwrap().clone(),
-        None => locust_core::engine_api::api().running(),
+fn running_missions(_s: &State, fresh: bool) -> Result<Vec<String>, String> {
+    #[cfg(test)]
+    if let Some(copies) = &_s.settings_panel.own_copies {
+        if fresh && let Some(live) = &copies.fresh_fixture {
+            return live.lock().unwrap().clone();
+        }
+        if let Some(live) = &copies.live_fixture {
+            return Ok(live.lock().unwrap().clone());
+        }
     }
+    let engine = locust_core::engine_api::api();
+    if fresh { engine.running_now() } else { Ok(engine.running()) }
 }
 
 /// The note under a row whose Remove found uncommitted work (Electron's WorktreeRow, word for word).

@@ -138,7 +138,7 @@ impl<S: 'static> Runtime<S> {
         self.span_boxes(i, rect, false)
     }
 
-    fn span_boxes(&self, i: usize, rect: [f32; 4], secondary: bool) -> Vec<(usize, [f32; 4])> {
+    pub(super) fn span_boxes(&self, i: usize, rect: [f32; 4], secondary: bool) -> Vec<(usize, [f32; 4])> {
         let n = &self.nodes[i];
         let (Some(spec), Some(layout)) = (&n.text, &n.text_layout) else { return Vec::new() };
         let s = self.env.scale;

@@ -317,3 +317,84 @@ fn the_pane_says_the_files_name_and_its_percentage_and_the_picture_its_name() {
     assert_eq!(info(&rt, "viewer-picture:shots/after.png").label.as_deref(), Some("after.png"));
 }
 
+
+/// ZoomableImage.tsx:23–25,80–95,122–148 and shell.css:21641–21652: the
+/// mounted viewer retains the pointer's image point on both axes, pans the
+/// painted image without exposing empty space, and keeps Zoom above the pane.
+#[test]
+fn mounted_zoom_pan_and_toolbar_follow_the_electron_viewport() {
+    const SHELL: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    const COMPONENT: &str = include_str!("../../../desktop/src/renderer/src/components/ZoomableImage.tsx");
+    let token = |name: &str| {
+        TOKENS.split_once(&format!("--lc-{name}: ")).unwrap().1
+            .split_once("px;").unwrap().0.parse::<f32>().unwrap()
+    };
+    let tools_rule = SHELL.split_once(".lc-zoomimage__tools {").unwrap().1.split_once('}').unwrap().0;
+    assert!(tools_rule.contains("position: absolute;"));
+    assert!(tools_rule.contains("right: var(--lc-space-3);"));
+    assert!(tools_rule.contains("bottom: var(--lc-space-3);"));
+    let inset = token("space-3");
+    let wheel_gain = COMPONENT.split_once("Math.exp(-event.deltaY * ").unwrap().1
+        .split_once(')').unwrap().0.parse::<f32>().unwrap();
+
+    // Match the fixture’s aspect to the actual pane. An image that is still
+    // smaller on one axis after zoom must be centred, not pointer-anchored.
+    let pane_aspect = {
+        let (fixture, _dir) = open("measure.png", 40, 30, 800.0);
+        info(&fixture, "viewer-picture-pane:measure.png").rect
+    };
+    let (mut rt, _dir) = open("audit.png", (pane_aspect[2] * 2.0).round() as u32,
+        (pane_aspect[3] * 2.0).round() as u32, 800.0);
+    let pane = info(&rt, "viewer-picture-pane:audit.png").rect;
+    let painted = |rt: &rune::Runtime<State>| info(rt, "viewer-picture:audit.png").rect;
+    let close = |got: f32, expected: f32, what: &str| {
+        assert!((got - expected).abs() < 0.75, "{what}: got {got}, expected {expected}");
+    };
+    let toolbar_is_fixed = |rt: &rune::Runtime<State>| {
+        let tools = info(rt, "viewer-zoom-tools").rect;
+        close(tools[0] + tools[2], pane[0] + pane[2] - inset, "toolbar right");
+        close(tools[1] + tools[3], pane[1] + pane[3] - inset, "toolbar bottom");
+    };
+    toolbar_is_fixed(&rt);
+
+    let before = painted(&rt);
+    let xy = [pane[0] + pane[2] * 0.32, pane[1] + pane[3] * 0.27];
+    let delta = 60.0;
+    rt.wheel_event(rune::WheelEvent::new(0.0, delta).at(xy[0], xy[1])
+        .mods(rune::Mods { ctrl: true, ..Default::default() }));
+    settle(&mut rt);
+    let zoomed = painted(&rt);
+    let gain = (delta * wheel_gain).exp();
+    for axis in 0..2 {
+        close(zoomed[axis + 2], before[axis + 2] * gain, "wheel zoom size");
+        let unit = (xy[axis] - before[axis]) / before[axis + 2];
+        close(zoomed[axis] + unit * zoomed[axis + 2], xy[axis], "wheel zoom anchor");
+    }
+    toolbar_is_fixed(&rt);
+
+    // Take the grab seat inside the pane, then move both axes without reaching
+    // an edge. Later moves carry the same grab outside the pane to both limits.
+    rt.pointer_move(xy[0], xy[1]);
+    rt.pointer_down(xy[0], xy[1]);
+    rt.pointer_move(xy[0] - 16.0, xy[1] - 24.0);
+    settle(&mut rt);
+    let dragged = painted(&rt);
+    close(dragged[0], zoomed[0] - 16.0, "drag x");
+    close(dragged[1], zoomed[1] - 24.0, "drag y");
+    let far = (xy[0] - pane[2] * 4.0, xy[1] - pane[3] * 4.0);
+    rt.pointer_move(far.0, far.1);
+    settle(&mut rt);
+    let low = painted(&rt);
+    close(low[0] + low[2], pane[0] + pane[2], "drag clamps to right edge");
+    close(low[1] + low[3], pane[1] + pane[3], "drag clamps to bottom edge");
+    let far = (xy[0] + pane[2] * 4.0, xy[1] + pane[3] * 4.0);
+    rt.pointer_move(far.0, far.1);
+    rt.pointer_up(far.0, far.1);
+    settle(&mut rt);
+    let high = painted(&rt);
+    close(high[0], pane[0], "drag clamps to left edge");
+    close(high[1], pane[1], "drag clamps to top edge");
+    assert!(rt.state.viewer_grab.is_none(), "pointer release clears capture");
+    toolbar_is_fixed(&rt);
+}

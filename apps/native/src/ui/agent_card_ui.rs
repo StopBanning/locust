@@ -208,6 +208,62 @@ pub(crate) fn usage_meters<'a>(
     }))
 }
 
+// UsageMeters.tsx:16–41; shell.css:24563–24634. This is the three-column
+// Settings-row presentation. The named-account cards keep their existing flow.
+const SETTINGS_METER_TOP: f32 = 3.0;
+const SETTINGS_METER_ROW_GAP: f32 = 3.0;
+const SETTINGS_METER_COLUMN_GAP: f32 = 10.0;
+const SETTINGS_METER_BAR_WIDTH: f32 = 44.0;
+const SETTINGS_METER_BAR_HEIGHT: f32 = 4.0;
+
+pub(super) fn settings_meters(l: &crate::look::controls::Look, said: &str, now: chrono::DateTime<chrono::Utc>) -> El {
+    use locust_core::usage_words::{ReadOf, usage_read_of, usage_window_label, usage_window_sentence, usage_windows_of};
+
+    let windows = usage_windows_of(said, now);
+    let windows: Vec<_> = windows.iter().map(|w| (card_label(&w.name), w)).collect();
+    let leading = crate::look::type_::LEADING;
+    let name_font = l.ty.body.lh(l.ty.body.size * leading);
+    let mono = l.ty.mono.lh(l.ty.mono.size * leading);
+    let figure_font = mono.features("'tnum' 1");
+    let name_width = windows.iter().map(|(label, _)| rune::text::measure(label, &[], name_font, None).0).fold(0.0f32, f32::max);
+    let mut meters = col().mt(SETTINGS_METER_TOP).gap(SETTINGS_METER_ROW_GAP)
+        .help(usage_window_sentence(said, now));
+    for (i, (label, window)) in windows.into_iter().enumerate() {
+        let key = format!("settings-meter-{i}");
+        let name = text(label).key(format!("{key}-name")).font(name_font)
+            .color(l.c("text-secondary")).w(name_width);
+        let row = row().gap(SETTINGS_METER_COLUMN_GAP).center_y().child(name).key(&key);
+        if window.expired {
+            meters = meters.child(row.child(
+                text("reset since").key(format!("{key}-figure")).font(figure_font).color(l.c("text-secondary"))
+            ));
+            continue;
+        }
+        let tone = locust_core::agent_card::tone_of(window.percent);
+        let figure_ink = l.c(match tone {
+            Tone::Calm => "text-muted",
+            Tone::Pressing => "amber-text",
+            Tone::Spent => "red-text",
+        });
+        let bar = el().key(format!("{key}-track")).size(SETTINGS_METER_BAR_WIDTH, SETTINGS_METER_BAR_HEIGHT)
+            .radius(crate::look::shape::USAGE_METER_TRACK).fill(l.c("border-card")).a11y_hidden()
+            .child(el().key(format!("{key}-fill"))
+                .w_frac(window.percent.min(100) as f32 / 100.0).h(SETTINGS_METER_BAR_HEIGHT)
+                .radius(crate::look::shape::USAGE_METER_FILL).fill(bar_colour(l, tone)));
+        let remaining = window.remaining.unwrap_or(100u32.saturating_sub(window.percent));
+        meters = meters.child(row.child(bar).child(
+            text(format!("{remaining}% left")).key(format!("{key}-figure")).font(figure_font).color(figure_ink)
+        ));
+    }
+    meters.children(usage_read_of(said).map(|read| {
+        let at = match read {
+            ReadOf::Run(at) | ReadOf::Account(at) => at,
+        };
+        text(format!("as of {}", usage_window_label(&at, now)))
+            .key("settings-meters-read").font(mono).color(l.c("text-muted"))
+    }))
+}
+
 /// AgentMark.tsx's `cardLabel`: a window on the card is named without a trailing " window", first letter capital, so
 /// "5-hour window" reads "5-hour" and "weekly window" reads "Weekly".
 pub(crate) fn card_label(name: &str) -> String {

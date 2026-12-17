@@ -21,6 +21,8 @@ pub struct Span {
     pub underline: Option<Color>,
     /// The family's italic face, or a synthetic oblique when it has none.
     pub italic: bool,
+    /// Extra horizontal tracking (points per character) without changing the font or line metrics.
+    pub tracking: Option<f32>,
 }
 
 impl Span {
@@ -51,6 +53,11 @@ impl Span {
 
     pub fn size(mut self, size: f32) -> Span {
         self.size = Some(size);
+        self
+    }
+
+    pub fn tracking(mut self, points: f32) -> Span {
+        self.tracking = points.is_finite().then_some(points);
         self
     }
 

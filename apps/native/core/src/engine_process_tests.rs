@@ -401,3 +401,47 @@ fn command_intent_survives_the_window_to_host_wire_but_is_never_inferred() {
     assert!(!origin_from(&origin_json(&Origin::default())).unwrap().as_runtime_command);
     assert!(!origin_from(&json!({"asRuntimeCommand": "true"})).unwrap().as_runtime_command);
 }
+
+// case: apps/desktop/src/main/index.ts:10445–10449 and relay.ts:1011–1028 (mission-started reaches the window), over the
+// shared engine's own Unix socket: the path a Mac window uses when it joins an engine already running.
+#[test]
+fn a_window_joined_over_the_socket_hears_a_start_and_one_that_came_before_it() {
+    let _flag = crate::invariants::lock(&crate::engine_api::STARTS_FLAG);
+    let t = Temp::new();
+    let store = t.store();
+    let server = Server::start(store.root()).unwrap();
+    // A start the engine admitted before the window joined is still heard once it does.
+    announce_conversation_started(store.root());
+    // Reads every hour, not every half second: the feed is joined with the first read, not left for the next one.
+    let window = Client::with(server.socket().to_path_buf(), None, Duration::from_secs(3600));
+    window.watch_conversation_starts();
+    let _ = window.running();
+    until("the start that came before the window", crate::engine_api::take_conversation_starts);
+    // A start while the window rests is pushed to it, with no request of its own.
+    announce_conversation_started(store.root());
+    until("the start pushed to a resting window", crate::engine_api::take_conversation_starts);
+}
+
+// case: apps/desktop/src/main/index.ts:9768–9784 (the remove handler reads a fresh list before removing a worktree), over
+// the shared engine's own Unix socket: a turn admitted after the window's last read is in the fresh answer, and an
+// engine that has gone answers with a refusal at once, so the copy stays.
+#[test]
+fn a_removal_check_over_the_socket_sees_a_turn_the_cached_read_missed_and_refuses_when_the_engine_is_gone() {
+    let t = crate::soak_tests::Temp::new("fresh-running");
+    let store = t.store();
+    let _engine = native::hooks::install(store.clone(), crate::soak_tests::fake("long"));
+    let server = Server::start(store.root()).unwrap();
+    // Reads every hour: what `running` says stays the snapshot taken before the turn began.
+    let window = Client::with(server.socket().to_path_buf(), None, Duration::from_secs(3600));
+    let _ = window.running();
+    let started = native::send(crate::soak_tests::job(&t, None, "A long turn")).unwrap();
+    let id = started.conversation_id;
+    assert!(!window.running().contains(&id), "the cached read is the one taken before the turn began");
+    let fresh = window.running_now().expect("the engine answers the removal check");
+    assert!(fresh.contains(&id), "the removal check sees the turn the cached read missed: {fresh:?}");
+    crate::soak_tests::finished(&id);
+    drop(server);
+    let asked = Instant::now();
+    assert!(window.running_now().is_err(), "a gone engine cannot say no run is live");
+    assert!(asked.elapsed() < Duration::from_secs(2), "the refusal comes at once: {:?}", asked.elapsed());
+}

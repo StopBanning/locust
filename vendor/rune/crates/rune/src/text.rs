@@ -620,12 +620,13 @@ impl TextSystem {
         let span_spacing: Vec<Option<f32>> = spans
             .iter()
             .map(|s| {
-                if !(s.mono || s.italic || s.weight.is_some() || s.size.is_some()) {
+                if !(s.mono || s.italic || s.weight.is_some() || s.size.is_some() || s.tracking.is_some()) {
                     return None;
                 }
                 let family = if s.mono { Family::Mono } else { style.family };
                 let trak = self.primary_trak(family, s.weight.unwrap_or(style.weight), s.italic || style.italic);
-                Some(spacing(trak, s.size.unwrap_or(style.size))).filter(|&v| v != base_spacing)
+                Some(spacing(trak, s.size.unwrap_or(style.size)) + s.tracking.unwrap_or_default())
+                    .filter(|&v| v != base_spacing)
             })
             .collect();
         // Each style range's predicted first font at its weight, drawn at its named instance.
@@ -795,14 +796,20 @@ impl TextSystem {
         let given = |at: usize| {
             spans.iter().zip(&span_spacing).rev().find_map(|(s, v)| v.filter(|_| span_range(s).contains(&at))).unwrap_or(base_spacing)
         };
+        let has_span_tracking = spans.iter().any(|s| s.tracking.is_some());
         let mut exact: Vec<(std::ops::Range<usize>, f32)> = Vec::new();
         let mut mismatch = false;
         for line in layout.lines() {
             for run in line.runs() {
                 let font = run.font();
                 let trak = font_trak(&mut self.traks, &font.data, font.index);
-                let needed = spacing(trak, run.font_size() / scale);
                 let range = run.text_range();
+                let added = if has_span_tracking {
+                    spans.iter().rev().find_map(|s| s.tracking.filter(|_| span_range(s).contains(&range.start))).unwrap_or_default()
+                } else {
+                    0.0
+                };
+                let needed = spacing(trak, run.font_size() / scale) + added;
                 if range.is_empty() {
                     continue;
                 }

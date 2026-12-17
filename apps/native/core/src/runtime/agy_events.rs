@@ -41,6 +41,17 @@ pub fn tool_target(parameters: &Value) -> Option<String> {
     None
 }
 
+/// agy 1.5.32's command receipt. Like Codex, keep the exit status separately from stdout.
+fn command_result(output: &str) -> Option<(i64, String)> {
+    let header = crate::static_regex!(r"^Command exited with code (-?[0-9]+)\.\r?\n\r?\nCommand output:\r?\n").captures(output)?;
+    let code = header[1].parse::<i64>().ok()?;
+    if !(-9_007_199_254_740_991..=9_007_199_254_740_991).contains(&code) {
+        return None;
+    }
+    let body = &output[header.get(0)?.end()..];
+    Some((code, body.replace("\r\n", "\n")))
+}
+
 /// agyHelpersIn: the helpers a `manage_subagents` answer lists, read from the JSON after its first line, each as
 /// `{role, state, lastStepAt?}` (role "helper" and state "unknown" when the list leaves them out); none when it is not one.
 pub fn helpers_in(output: &str) -> Vec<Value> {
@@ -735,7 +746,9 @@ impl AgyNormalizer {
                 events.push(self.event("tool.started", p));
             }
             self.open_tools.remove(&index);
-            let output = info["output"].as_str().map(str::to_owned);
+            let raw_output = info["output"].as_str();
+            let command = raw_output.filter(|_| Self::is_command(&name)).and_then(command_result);
+            let output = command.as_ref().map(|(_, body)| body.as_str()).or(raw_output);
             if state == "DONE"
                 && name == "manage_subagents"
                 && let Some(output) = &output
@@ -772,13 +785,17 @@ impl AgyNormalizer {
             }
             let mut p = json!({"itemId":item_id,"toolKind":name,"name":name,"phase":"completed","evidence":evidence});
             give_target(&mut p);
-            if let Some(o) = &output {
+            if let Some(o) = output {
                 p["output"] = json!(text(o, 16384));
+            }
+            let exit_code = command.as_ref().map(|(code, _)| *code);
+            if let Some(code) = exit_code {
+                p["exitCode"] = json!(code);
             }
             if let Some(d) = duration_ms {
                 p["durationMs"] = json!(d);
             }
-            if state == "DONE" {
+            if state == "DONE" && exit_code.is_none_or(|code| code == 0) {
                 events.push(self.event("tool.completed", p));
             } else {
                 if let Some(e) = &error_text

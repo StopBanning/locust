@@ -119,3 +119,50 @@ fn discard_refuses_a_run_that_started_after_confirmation_was_drawn() {
 
 #[path = "own_copies_action_tests.rs"]
 mod action_tests;
+
+impl Fixture {
+    fn host_now(&mut self, current: Result<Vec<String>, String>) {
+        self.rt.update(|s, _| {
+            s.settings_panel.own_copies.as_mut().unwrap().fresh_fixture = Some(Arc::new(Mutex::new(current)));
+        });
+        self.rt.frame(0.0);
+    }
+}
+
+// apps/desktop/src/main/index.ts:9773–9778 reads a fresh worktree list in the handler, not the old button's snapshot.
+#[test]
+fn removal_checks_the_host_even_while_the_drawn_running_list_is_empty() {
+    let mut f = Fixture::new();
+    assert!(f.says("Remove"));
+    f.host_now(Ok(vec!["m_codec".into()]));
+    assert!(!f.says("In use"), "the last background snapshot is still empty");
+    f.press("remove");
+    assert!(f.tree.exists(), "the live host owner, not the former drawing, controls removal");
+    assert!(f.says(REFUSAL));
+}
+
+// apps/desktop/src/main/index.ts:9773–9784 and WorktreeRow.tsx:63–75: agreeing to discard is not an exemption.
+#[test]
+fn confirmed_discard_checks_the_host_even_while_the_drawn_running_list_is_empty() {
+    let mut f = Fixture::new();
+    let file = f.tree.join("draft.md");
+    std::fs::write(&file, "work in progress\n").unwrap();
+    f.press("remove");
+    assert!(f.says("Delete the changes and remove"), "a real dirty worktree produced the confirmation");
+    f.host_now(Ok(vec!["m_codec".into()]));
+    assert!(!f.says("In use"), "the last background snapshot is still empty");
+    f.press("delete");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "work in progress\n");
+    assert!(f.says(REFUSAL));
+    assert!(!f.says("Delete the changes and remove"), "the obsolete confirmation is gone");
+}
+
+// apps/desktop/src/main/index.ts:9771 has the generic removal refusal; an unavailable shared host is not an empty list.
+#[test]
+fn removal_keeps_the_copy_when_the_host_cannot_check_its_runs() {
+    let mut f = Fixture::new();
+    f.host_now(Err("The engine did not answer.".into()));
+    f.press("remove");
+    assert!(f.tree.exists());
+    assert!(f.says("That worktree could not be removed."));
+}
