@@ -7,7 +7,7 @@ const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
 
 fn rule(selector: &str) -> &'static str {
     let start = format!("\n{selector} {{");
-    CSS.split(&start).next_back().filter(|body| *body != CSS)
+    CSS.rsplit_once(&start).map(|(_, body)| body)
         .and_then(|body| body.split_once('}').map(|(body, _)| body))
         .unwrap_or_else(|| panic!("Electron rule: {selector}"))
 }
@@ -26,8 +26,10 @@ fn near(actual: f32, expected: f32, label: &str) {
     assert!((actual - expected).abs() < 0.1, "{label}: {actual} != {expected}");
 }
 
+fn fixed_clock() -> chrono::DateTime<Utc> { Utc.with_ymd_and_hms(2026, 10, 9, 18, 0, 0).unwrap() }
+
 fn shown(dark: bool) -> Runtime<State> {
-    let now = Utc.with_ymd_and_hms(2026, 10, 9, 18, 0, 0).unwrap();
+    let now = fixed_clock();
     let mut s = State::default();
     scene(&mut s);
     let mut summary = usage_summary(&[], UsageRange::Days30, now.with_timezone(&chrono::Local));
@@ -38,7 +40,8 @@ fn shown(dark: bool) -> Runtime<State> {
         day.turns = turns;
     }
     s.usage_panel.summary = Some(Ok(summary));
-    let mut rt = Runtime::new(s, move |s, _| view_at(s, &Palette::new(dark), now),
+    s.appearance = Some(dark);
+    let mut rt = Runtime::new(s, |s, _| view_at(s, &Palette::new(s.appearance.unwrap()), fixed_clock()),
         (1215.0, 950.0), Env::new(dark, 1.0));
     rt.frame(0.0);
     rt
