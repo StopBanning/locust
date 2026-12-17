@@ -132,8 +132,14 @@ fn group_label(name: &Value) -> Option<String> {
         "Gemini Models" => Some("Gemini".into()),
         "Claude and GPT models" => Some("Claude and GPT".into()),
         _ => {
-            let trimmed = raw.trim();
-            let len = trimmed.chars().count();
+            // Electron's String.trim and length (antigravity-usage.ts:45–46):
+            // keep JS whitespace and the UTF-16 width of a displayed label.
+            let trimmed = raw.trim_matches(|c: char| {
+                matches!(c,
+                    '\t'..='\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
+                    | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+            });
+            let len = trimmed.encode_utf16().count();
             if len > 0
                 && len <= 40
                 && !trimmed
@@ -159,7 +165,7 @@ struct Bucket {
 pub fn antigravity_usage_text(answer: &Value) -> Option<String> {
     let obj = answer.as_object()?;
     if obj.get("status").and_then(Value::as_str) != Some("SUCCESS")
-        || obj.get("num_turns").and_then(Value::as_u64) != Some(0)
+        || obj.get("num_turns").and_then(Value::as_f64) != Some(0.0)
     {
         return None;
     }
@@ -465,6 +471,54 @@ mod tests {
             .unwrap()
             .push(json!({ "name": "Gemini Models", "buckets": [bucket("weekly", 0.5), bucket("5h", 0.5)] }));
         assert_eq!(antigravity_usage_text(&dup_group), None);
+    }
+
+    #[test]
+    fn skips_an_unshowable_usage_group_but_keeps_the_reading() {
+        // Electron main: apps/desktop/src/main/an-antigravity-model-with-its-own-limit-is-shown.test.ts:40–43.
+        // case: skips a group whose name cannot be shown (%j) and keeps the rest
+        let reading = answer(0.9);
+        let gemini = reading["command"]["data"]["groups"][0].clone();
+        let expected = "Gemini: 5-hour window 95% left · resets 2099-10-10T20:49:36.000Z · Gemini: weekly window 67% left · resets 2099-10-10T20:49:36.000Z";
+        for bad in [
+            json!(42), json!(""), json!(" "), json!("x".repeat(41)),
+            json!("Gemini · Pro"), json!("50% Pro"), json!("line\nbreak"),
+            json!("🦋".repeat(21)), json!("\u{feff}"),
+        ] {
+            let mut reading = reading.clone();
+            reading["command"]["data"]["groups"] = json!([
+                gemini, {"name": bad, "buckets": [bucket("weekly", 0.1)]}
+            ]);
+            assert_eq!(antigravity_usage_text(&reading).as_deref(), Some(expected), "group name {bad}");
+        }
+        // An exactly 40-code-unit name still reads as one; the bound is inclusive.
+        let name = "🦋".repeat(20);
+        let mut reading = reading;
+        reading["command"]["data"]["groups"] = json!([
+            gemini, {"name": name, "buckets": [bucket("weekly", 0.1)]}
+        ]);
+        assert!(antigravity_usage_text(&reading).unwrap().contains(&format!("{name}: weekly window 10% left")));
+    }
+
+    #[test]
+    fn usage_refuses_malformed_answers_without_hiding_a_valid_one() {
+        // Electron main: apps/desktop/src/main/antigravity-usage-is-read-without-a-turn.test.ts:76–81.
+        // case: ignores a malformed answer or refusal (%j)
+        let valid = answer(0.2);
+        let expected = antigravity_usage_text(&valid).expect("a valid reading");
+        let mut after_turn = valid.clone();
+        after_turn["num_turns"] = json!(1);
+        let mut wrong_command = valid.clone();
+        wrong_command["command"]["name"] = json!("credits");
+        let mut malformed_groups = valid.clone();
+        malformed_groups["command"]["data"]["groups"] = json!([null]);
+        for bad in [Value::Null, json!({}), json!({"status": "ERROR"}), after_turn, wrong_command, malformed_groups] {
+            assert_eq!(antigravity_usage_text(&bad), None, "{bad}");
+        }
+        // JavaScript reads all JSON number spellings of zero as the same number.
+        let mut zero = valid;
+        zero["num_turns"] = json!(0.0);
+        assert_eq!(antigravity_usage_text(&zero).as_deref(), Some(expected.as_str()));
     }
 
     #[test]
