@@ -126,6 +126,8 @@ fn main_window_a_modal_dialog_is_found_where_this_test_looks() {
 #[test]
 fn main_window_every_dialog_over_it_closes_on_escape_and_keeps_tab_inside() {
     // case: closes on Escape and keeps Tab inside
+    // Electron main: apps/desktop/src/renderer/src/every-modal-dialog-holds-the-keyboard.test.tsx:25–27.
+    // case: %s closes on Escape and keeps Tab inside
     for d in dialogs() {
         let mut rt = window();
         rt.update(|s, _| (d.open)(s));

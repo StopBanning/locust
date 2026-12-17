@@ -437,6 +437,43 @@ fn is_off_by_default_with_no_connection_file_or_listening_socket() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Electron: apps/desktop/src/main/other-apps-need-a-current-local-token.test.ts:72–80.
+// case: rejects unauthorized headers without invoking any body reader (%s)
+#[test]
+fn rejects_unauthorized_headers_before_reading_any_body_or_calling_a_tool() {
+    let dir = temp("unauthorized-headers");
+    let called = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = called.clone();
+    let door = Door::with(
+        dir.clone(),
+        "/Applications/Locust.app/x",
+        Arc::new(Mutex::new(Settings::default())),
+        Arc::new(move |_, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            crate::door_tools::ToolResult::ok("called").to_json()
+        }),
+    );
+    assert!(door.set_enabled(true).settings.enabled);
+    let connection: Value = serde_json::from_str(&std::fs::read_to_string(door.connection_path()).unwrap()).unwrap();
+    let url = connection["url"].as_str().unwrap();
+    let current = connection["token"].as_str().unwrap();
+    let wrong = if current == "b".repeat(64) { "c".repeat(64) } else { "b".repeat(64) };
+    for (label, token) in [("missing", None), ("wrong", Some(wrong.as_str())), ("stale", Some("old-token"))] {
+        // The socket supplies no body bytes and remains open while awaiting the reply.
+        // A read-before-authorization would block here instead of returning 401.
+        let reply = headers_only(url, "POST", token, "");
+        assert!(reply.starts_with("HTTP/1.1 401 Unauthorized\r\n"), "{label}: no immediate 401: {reply:?}");
+        let (headers, _) = reply.split_once("\r\n\r\n").unwrap();
+        assert!(headers.lines().any(|line| line.eq_ignore_ascii_case("connection: close")), "{label}: no connection close receipt");
+        assert_eq!(called.load(Ordering::SeqCst), 0, "{label}: reached the tool");
+    }
+    let good = post(url, Some(current), "", r#"{"name":"list_teammates","arguments":{}}"#);
+    assert!(good.starts_with("HTTP/1.1 200"), "{good}");
+    assert_eq!(called.load(Ordering::SeqCst), 1, "the control request must actually reach the tool");
+    door.dispose();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // case: binds only loopback, rejects no/wrong/stale tokens before an unfinished body, and closes while off
 #[test]
 fn binds_only_loopback_rejects_no_wrong_stale_tokens_before_an_unfinished_body_and_closes_while_off()

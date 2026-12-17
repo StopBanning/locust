@@ -220,3 +220,62 @@ fn a_separate_send_leaves_the_current_composers_files_in_place() {
     rt.frame(0.15);
     shows(&rt, "prepared by the queue", &["unsent-notes.md"]);
 }
+
+// Electron main c29efbfd1: a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts:135–151.
+// case: leaves each conversation its own unsent words, as before
+// "leaves each conversation its own unsent words, as before": an emptied box forgets its draft,
+// and what is typed during a first send belongs to the conversation that takes its real id.
+#[test]
+fn accepting_the_first_send_does_not_revive_a_saved_starting_draft() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+
+    let mut rt = window(None, "start here", &[]);
+    rt.on_key = Some(crate::on_key);
+    let pending = conversation_draft_key(&rt.state).expect("the fresh teammate has a draft");
+    assert!(pending.starts_with("pending:"));
+    let (go, wait) = mpsc::channel();
+    let wait = Mutex::new(wait);
+    let (done, receipt) = mpsc::channel();
+    rt.update(|s, _| {
+        s.demo = false;
+        s.route_can_run = true;
+        s.selected_ready = true;
+        s.test_send = Some(Arc::new(move |conversation, words| {
+            assert_eq!(conversation, None, "this is the teammate's first send");
+            assert_eq!(words, "start here");
+            wait.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
+            Ok(crate::Started { conversation_id: CA.into(), mode: "ask".into() })
+        }));
+        s.sending.set_waker(Arc::new(move || { let _ = done.send(()); }));
+    });
+    rt.frame(0.15);
+    let (x, y) = rt.find("send").expect("the mounted Send button");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.15);
+    assert!(rt.state.sending.is_pending(), "the start is still with the host");
+    shows(&rt, "", &[]);
+    rt.update(|s, _| {
+        // A saved copy for the old starting key must not come back on the next New.
+        s.drafts.fill_at(&pending, "stale starting copy".into(), vec!["stale.md".into()]);
+        s.draft.replace_text("typed while it started");
+        s.attached.push("current.md".into());
+    });
+    assert_eq!(rt.state.drafts.get(&pending), Some("stale starting copy"));
+
+    go.send(()).unwrap();
+    receipt.recv_timeout(Duration::from_secs(10)).expect("the first-send receipt reached the window");
+    rt.update_if(|s, tx| crate::poll(s, 0.0, tx));
+    rt.frame(0.15);
+    assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some(CA));
+    shows(&rt, "typed while it started", &["current.md"]);
+
+    // Open a new box for the same teammate through the window's real New shortcut.
+    rt.key(rune::Key::Command('n').into());
+    for _ in 0..5 { rt.frame(0.1); }
+    assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some(pending.as_str()));
+    assert_eq!(rt.state.draft.text, "", "New must not revive a saved copy under the old starting key");
+    shows(&rt, "", &[]);
+    assert_eq!(rt.state.drafts.get(CA), Some("typed while it started"), "newer words belong to the accepted conversation");
+}
