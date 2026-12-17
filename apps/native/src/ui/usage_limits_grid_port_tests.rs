@@ -156,3 +156,25 @@ fn usage_limits_show_usage_fills_left_figures_reset_and_reading_ink() {
     near(read.border_width, number(rule(".lc-usage__read"), "border-top"));
     assert!(els.iter().all(|e| e.key.as_deref() != Some("usage-limit-antigravity-read")));
 }
+
+// case: shell.css:24076–24081 — auto-fill reflows at the minimum card size; an empty column still owns its slot.
+#[test]
+fn usage_limits_reflow_at_electrons_minimum_width() {
+    let min: f32 = rule(".lc-usage__limits").split_once("minmax(").unwrap().1.split_once("px").unwrap().0.parse().unwrap();
+    let gap: f32 = rule(".lc-usage__limits").split_once("gap: ").unwrap().1.split_once("px ").unwrap().1.split_once("px").unwrap().0.parse().unwrap();
+    let three = 3.0 * min + 2.0 * gap;
+    let mut rt = Runtime::new(fixture(), |s, _| limits(s, &Palette::new(true), chrono::Utc::now()), (three - 1., 900.0), Env::new(true, 1.0));
+    for _ in 0..4 { rt.frame(0.1); }
+    let els = rt.elements();
+    assert!(keyed(&els, "usage-limit-claude").rect[1] > keyed(&els, "usage-limit-codex").rect[1]);
+    rt.set_viewport((three, 900.0), 1.0);
+    for _ in 0..4 { rt.frame(0.1); }
+    let els = rt.elements();
+    let (codex, claude) = (keyed(&els, "usage-limit-codex"), keyed(&els, "usage-limit-claude"));
+    near(codex.rect[1], claude.rect[1]);
+    near(codex.rect[2], min);
+
+    rt.update(|s, _| s.usage_panel.readings.retain(|(key, _)| key == "codex"));
+    rt.frame(0.1);
+    near(keyed(&rt.elements(), "usage-limit-codex").rect[2], min);
+}
