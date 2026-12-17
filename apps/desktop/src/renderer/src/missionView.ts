@@ -627,7 +627,7 @@ export function pathInWorkspace(path: string, workspacePath: string | undefined)
 export function netFileEntries(entries: readonly ActivityEntry[], workspacePath?: string): readonly ActivityEntry[] {
   const key = (path: string): string => relativePath(path, workspacePath).replace(/[\\/]+/g, '/').toLowerCase()
   const pathOf = (entry: ActivityEntry): string | undefined =>
-    entry.kind === 'file' ? key(entry.file.path) : entry.kind === 'unreported' ? key(entry.name) : undefined
+    entry.kind === 'file' ? key(entry.file.path) : entry.kind === 'unreported' && !entry.displayOnly ? key(entry.name) : undefined
   const netPaths = new Set(entries.flatMap((entry) => (entry.kind === 'file' && entry.net === true ? [key(entry.file.path)] : [])))
   /*
    * A FILE THE HOST SAW CHANGE BUT COULD NOT READ (0.672): over 64 KB, or in
@@ -640,13 +640,13 @@ export function netFileEntries(entries: readonly ActivityEntry[], workspacePath?
   for (const entry of entries) {
     if (entry.kind === 'file' && entry.net !== true) stepsOf.set(key(entry.file.path), (stepsOf.get(key(entry.file.path)) ?? 0) + 1)
   }
-  const unreadPaths = new Set(entries.flatMap((entry) => (entry.kind === 'unreported' && entry.observed === true ? [key(entry.name)] : [])))
+  const unreadPaths = new Set(entries.flatMap((entry) => (entry.kind === 'unreported' && !entry.displayOnly && entry.observed === true ? [key(entry.name)] : [])))
   const withoutSteps = entries.filter((entry) => {
     const path = pathOf(entry)
     if (path === undefined) return true
     if (netPaths.has(path)) return entry.kind === 'file' && entry.net === true
     if (unreadPaths.has(path) && (stepsOf.get(path) ?? 0) > 0) {
-      return stepsOf.get(path) === 1 ? entry.kind === 'file' : entry.kind === 'unreported' && entry.observed === true
+      return stepsOf.get(path) === 1 ? entry.kind === 'file' : entry.kind === 'unreported' && !entry.displayOnly && entry.observed === true
     }
     return true
   })
@@ -727,7 +727,7 @@ export function laterFileChanges(
           const held = at(entry.file.path)
           held.changes.push(entry.file)
           if (entry.truncated) held.cannot ??= 'its recorded change was cut short'
-        } else if (entry.kind === 'unreported' && !entry.failed && entry.neverRan === undefined) {
+        } else if (entry.kind === 'unreported' && !entry.displayOnly && !entry.failed && entry.neverRan === undefined) {
           at(entry.name).cannot ??= 'its change was recorded without the lines'
         }
       }
@@ -1944,7 +1944,7 @@ export function activityTrace(
     // A parsed diff is a change that landed, by definition -- it is the change.
     if (entry.kind === 'file') changedPaths.add(pathKey(entry.file.path))
     // An edit the runtime named but did not diff counts only if it succeeded.
-    else if (entry.kind === 'unreported' && entry.failed !== true) changedPaths.add(pathKey(entry.name))
+    else if (entry.kind === 'unreported' && !entry.displayOnly && entry.failed !== true) changedPaths.add(pathKey(entry.name))
   }
   const files = changedPaths.size
   const helpers = entries.filter((entry) => entry.kind === 'helper')
@@ -2294,7 +2294,7 @@ export function liveActionLine(detail: ActivityDetail, workspacePath?: string): 
   if (detail.kind === 'helper') return `Asking a helper${detail.name.trim().length === 0 ? '' : `: ${clip(detail.name.trim(), 40)}`}`
   if (detail.kind === 'edit') {
     const entry = activityEntries([detail], workspacePath)[0]
-    const path = entry === undefined ? undefined : entry.kind === 'file' ? entry.file.path : entry.kind === 'unreported' ? entry.name : undefined
+    const path = entry === undefined ? undefined : entry.kind === 'file' ? entry.file.path : entry.kind === 'unreported' && !entry.displayOnly ? entry.name : undefined
     const name = path === undefined ? undefined : fileName(path) ?? path
     const verb = entry?.kind === 'file' && entry.file.status === 'ADDED' ? 'Creating' : entry?.kind === 'file' && entry.file.status === 'DELETED' ? 'Deleting' : 'Editing'
     return name === undefined ? 'Editing a file' : `${verb} ${clip(name, 40)}`
@@ -2434,7 +2434,7 @@ export function stepsLine(details: readonly ActivityDetail[], finished: boolean,
       const entries = activityEntries([detail], workspacePath)
       for (const entry of entries) {
         if (entry.kind === 'file') note(entry.file.status === 'ADDED' ? 'created' : entry.file.status === 'DELETED' ? 'deleted' : 'edited', fileName(entry.file.path) ?? entry.file.path)
-        else if (entry.kind === 'unreported') note('edited', fileName(entry.name) ?? entry.name)
+        else if (entry.kind === 'unreported') note('edited', entry.displayOnly ? undefined : fileName(entry.name) ?? entry.name)
       }
       continue
     }
@@ -6187,7 +6187,7 @@ export function producedFiles(
   const seen = new Set<string>()
   const rows: { path: string; shown: string; status: string | undefined }[] = []
   for (const entry of entries) {
-    const path = entry.kind === 'file' ? entry.file.path : entry.kind === 'unreported' && entry.failed !== true ? entry.name : undefined
+    const path = entry.kind === 'file' ? entry.file.path : entry.kind === 'unreported' && !entry.displayOnly && entry.failed !== true ? entry.name : undefined
     if (path === undefined) continue
     const id = key(path)
     if (seen.has(id)) continue

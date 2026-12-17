@@ -9,6 +9,7 @@ import { netFileEntries,
   activityCounts,
   readPlan,
   activityEntries,
+  producedFiles,
   activitySummary,
   assistantMessages,
   turnText,
@@ -3457,6 +3458,17 @@ describe('tool rows name the target instead of the tool id', () => {
     const entries = work?.type === 'activity' ? activityEntries(work.details) : []
     const fold = entries.find((row) => row.kind === 'tools')
     expect(fold?.names).toEqual(['/repo/a.txt', '/repo/b.txt', 'Read a file'])
+  })
+
+  it('does not claim a file was produced based on a display-only argument', () => {
+    const thread = buildThread([
+      event('tool.started', { itemId: 'e', name: 'edit_file', toolKind: 'edit_file', displayTarget: '/repo/guess.md' }),
+      event('tool.completed', { itemId: 'e', name: 'edit_file', toolKind: 'edit_file' })
+    ], { running: false })
+    const work = thread.find((item) => item.type === 'activity')
+    const details = work?.type === 'activity' ? work.details : []
+    expect(activityEntries(details)[0]).toMatchObject({ name: '/repo/guess.md', displayOnly: true })
+    expect(producedFiles(details, '/repo')).toEqual([])
   })
 
   it('uses readable words for an unknown tool with no target', () => {
