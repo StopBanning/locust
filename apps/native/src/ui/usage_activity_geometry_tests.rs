@@ -119,7 +119,9 @@ fn usage_heatmap_matches_electrons_five_shades_ring_labels_and_day_title() {
             near(label.rect[0] + label.rect[2], week.rect[0] - px(property(".lc-heat__body", "gap")), "right-aligned weekday track");
         }
         let today = keyed(&all, "heat-today");
-        let pose = rt.presented_pose(&today.path).expect("today's ring");
+        let date = keyed(&all, "heat-cell-2026-10-09");
+        assert_eq!(today.rect, date.rect, "the ring belongs to today's square");
+        let pose = rt.presented_pose("heat-today").expect("today's ring");
         let ring = pose.shadows().first().expect("outer CSS ring");
         let css_ring = property(".lc-heat__cell.is-today", "box-shadow");
         near(ring.spread, px(css_ring.split_whitespace().nth(3).unwrap()), "one-point outside ring");
