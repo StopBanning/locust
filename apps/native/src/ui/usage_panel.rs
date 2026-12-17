@@ -306,7 +306,7 @@ fn models(summary: &UsageSummary, p: &Palette) -> El {
         let tokens = total_tokens(&model.tokens);
         let share = share_of(model, summary);
         let runtime = locust_core::carry_on::display_name(&model.runtime);
-        let mark = agent_mark(&l, &model.runtime, MARK, l.c("text-secondary"));
+        let mark = agent_mark(&l, &model.runtime, MARK, l.c("text-secondary")).map(|mark| mark.key("usage-model-mark"));
         let words = [
             locust_core::teammate_tooltip::model_display_name(&model.runtime, &model.model),
             format!("{share}%"),

@@ -99,7 +99,10 @@ fn the_mounted_models_table_has_electrons_rules_and_share_track() {
         let cells = columns(rows[1], "cell");
         assert_eq!(th.len(), 6);
         assert_eq!(cells.len(), 6);
-        assert_eq!(th.iter().filter_map(|el| el.text.as_deref()).collect::<Vec<_>>(), MODEL_HEADERS);
+        let expected = COMPONENT.split_once("<thead>").unwrap().1.split_once("</thead>").unwrap().0
+            .lines().filter_map(|line| line.trim().strip_prefix("<th "))
+            .map(|line| line.split_once('>').unwrap().1.strip_suffix("</th>").unwrap()).collect::<Vec<_>>();
+        assert_eq!(th.iter().filter_map(|el| el.text.as_deref()).collect::<Vec<_>>(), expected);
         for (i, (th, td)) in th.into_iter().zip(&cells).enumerate() {
             near(th.rect[0], td.rect[0], &format!("column {i} starts in the same place in every row"));
             near(th.rect[2], td.rect[2], &format!("column {i} keeps its width in every row"));
@@ -109,10 +112,16 @@ fn the_mounted_models_table_has_electrons_rules_and_share_track() {
         let numeric = rule(".lc-usage__models .is-number");
         assert_eq!(value(numeric, "text-align"), "right");
         assert_eq!(value(numeric, "font-variant-numeric"), "tabular-nums");
-        // Center the content of the 20px row pad around the cell's text, not inside its text box.
+        // The line’s padding sits outside its cell’s text box.
         let padding = value(body, "padding").split_whitespace().collect::<Vec<_>>();
         let vertical = px(padding[0]);
         near(rows[2].rect[3], cells[2].rect[3] + vertical * 2.0, "bottom row padding");
+
+        let mark = find(&elements, "usage-model-mark");
+        let (_, size) = COMPONENT.split_once("<RuntimeMark runtime={model.runtime} size={").unwrap();
+        let size: f32 = size.split_once('}').unwrap().0.parse().unwrap();
+        near(mark.rect[2], size, "runtime mark width");
+        near(mark.rect[3], size, "runtime mark height");
 
         let track_css = rule(".lc-usage__sharebar");
         let track = find(&elements, "usage-model-share-track");
@@ -151,13 +160,13 @@ fn the_mounted_loading_and_loaded_footer_uses_electrons_surface_insets_and_help(
             near(right(foot) - right(button), padding[1], "right Close inset");
             near(button.rect[1] - foot.rect[1], padding[0] + px(border.0), "Close top inset");
             near(button.rect[3], px(value(rule(".lc-button"), "height")), "Close hit target height");
-            let counted = COMPONENT.split_once("Counted from Locust's record on this machine.").unwrap();
+            let counted = COMPONENT.split_once("className=\"lc-usage__note\"").unwrap().1.lines()
+                .find(|line| line.trim_start().starts_with("Counted from")).unwrap().trim();
             let expected = if loading {
-                USAGE_COUNTED.to_owned()
+                counted.to_owned()
             } else {
-                format!("Nothing spent beyond your plans and free models. {USAGE_COUNTED}")
+                format!("Nothing spent beyond your plans and free models. {counted}")
             };
-            assert!(counted.0.ends_with("            "));
             assert_eq!(note.text.as_deref(), Some(expected.as_str()));
             let scope = COMPONENT.split_once("className=\"lc-usage__note\" title=\"").unwrap().1.split_once('"').unwrap().0;
             assert_eq!(note.help.as_deref(), Some(scope));
