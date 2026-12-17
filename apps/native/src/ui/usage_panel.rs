@@ -631,3 +631,7 @@ mod usage_activity_geometry_tests;
 #[cfg(test)]
 #[path = "usage_dialog_table_tests.rs"]
 mod usage_dialog_table_tests;
+
+#[cfg(test)]
+#[path = "usage_limits_grid_port_tests.rs"]
+mod usage_limits_grid_port_tests;
