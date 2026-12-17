@@ -178,3 +178,37 @@ fn usage_limits_reflow_at_electrons_minimum_width() {
     rt.frame(0.1);
     near(keyed(&rt.elements(), "usage-limit-codex").rect[2], min);
 }
+
+// case: antigravity-usage-is-read-without-a-turn.test.ts:64; UsageDialog.tsx:142–176.
+// The real catalog format includes multiple model groups, mixed reset suffixes and a final provenance instant.
+#[test]
+fn usage_limits_keep_a_real_antigravity_readings_model_groups_and_reset_times() {
+    const CATALOG_CASE: &str = include_str!("../../../desktop/src/main/antigravity-usage-is-read-without-a-turn.test.ts");
+    let said = CATALOG_CASE.split_once("expect(antigravityUsageText(answer())).toBe('").unwrap().1.split_once("')").unwrap().0;
+    let mut rt = window(true);
+    rt.update(|s, _| {
+        s.usage_panel.readings = vec![("antigravity".to_owned(), format!("{said} · as of 2026-09-27T05:00:00.000Z"))];
+    });
+    for _ in 0..4 { rt.frame(0.1); }
+    let els = rt.elements();
+    let card = keyed(&els, "usage-limit-antigravity");
+    let meters = els.iter().filter(|e| e.path.starts_with(&card.path) && e.role == "meter" && !e.exiting)
+        .map(|e| e.label.as_deref().unwrap()).collect::<Vec<_>>();
+    assert_eq!(meters, [
+        "Gemini: 5-hour window used", "Gemini: weekly window used", "Claude and GPT: 5-hour window used", "Claude and GPT: weekly window used",
+    ]);
+    for (window, figure, has_reset) in [
+        ("Gemini: 5-hour window", "95% left", true),
+        ("Gemini: weekly window", "67% left", true),
+        ("Claude and GPT: 5-hour window", "100% left", false),
+        ("Claude and GPT: weekly window", "20% left", true),
+    ] {
+        let prefix = format!("usage-limit-antigravity-{window}");
+        let head = keyed(&els, &format!("{prefix}-head"));
+        assert!(words(&els, figure).path.starts_with(&head.path));
+        let reset_key = format!("{prefix}-resets");
+        assert_eq!(els.iter().any(|e| e.key.as_deref() == Some(reset_key.as_str())), has_reset);
+    }
+    let read = keyed(&els, "usage-limit-antigravity-read");
+    assert!(read.text.as_deref().unwrap().starts_with("Read from your account at "));
+}
