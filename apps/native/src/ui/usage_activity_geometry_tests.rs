@@ -57,8 +57,8 @@ fn word<'a>(all: &'a [ElementInfo], said: &str) -> &'a ElementInfo {
 fn usage_activity_has_electrons_section_and_fact_grid_geometry() {
     let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let all = shown(true).elements();
-    let head = keyed(&all, "usage-section-head-Activity");
     let title = word(&all, "Activity");
+    let head = &all[title.parent.expect("the shared section head")];
     let note = word(&all, "the last 30 days");
     near(note.rect[0] - title.rect[0] - title.rect[2], px(property(".lc-usage__sectionhead", "gap")), "section head gap");
     let heat = keyed(&all, "usage-heatmap");

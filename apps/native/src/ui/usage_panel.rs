@@ -211,11 +211,15 @@ fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
         .child(foot)
 }
 
+// UsageDialog.tsx:113–116,133–136,182–185; the heading and note share a baseline (shell.css:24045–24069).
 fn section(p: &Palette, title: &str, note: &str) -> El {
-    col().key(format!("usage-section-{title}")).role("region").label(title.to_owned()).w_full().gap(10.0)
-        .child(row().w_full().center_y().gap(8.0).flex_wrap()
-            .child(text(title.to_owned()).role("heading").level(3).font(type_::TITLE).color(p.text))
-            .child(text(note.to_owned()).font(type_::LABEL).color(p.muted)))
+    let l = crate::look::controls::Look::new(p.dark);
+    let px = l.t.px("text-body");
+    let heading = TextStyle { size: px, weight: 600.0, ..type_::BODY }.lh(px * type_::LEADING);
+    col().key(format!("usage-section-{title}")).role("region").label(title.to_owned()).w_full().gap(14.0)
+        .child(row().w_full().items_baseline().gap(8.0)
+            .child(text(title.to_owned()).role("heading").level(3).font(heading).color(l.c("text-name")))
+            .child(text(note.to_owned()).font(type_::BODY).color(l.c("text-muted")).shrink().wrap()))
 }
 
 fn activity(summary: &UsageSummary, p: &Palette) -> El {
@@ -234,11 +238,14 @@ fn activity(summary: &UsageSummary, p: &Palette) -> El {
         ("From the cache", usage::cached_percent(&summary.tokens)
             .map(|n| format!("{n}%")).unwrap_or_else(|| "—".into())),
     ];
-    let stats = col().key("usage-activity-facts").grow(1.0).shrink().min_w(0.0).gap(6.0)
+    // shell.css:24175–24180,24283–24316: the heatmap does not shrink. A 400px-basis, two-column
+    // grid follows it, flowing below on narrow viewports.
+    let stats = col().key("usage-activity-facts").grow(1.0).shrink().flex_basis(400.0).min_w(300.0)
+        .equal_columns(2).gaps(16.0, 28.0)
         .children(facts.into_iter().map(|(label, value)| stat_row(label, &value, p)));
     // UsageDialog.tsx:113–130: the named heatmap comes before the facts in reading order.
     section(p, USAGE_ACTIVITY, &range_phrase(summary.range))
-        .child(row().w_full().gap(10.0).items_start().flex_wrap().child(heatmap(summary, p)).child(stats))
+        .child(row().w_full().gaps(22.0, 40.0).items_start().flex_wrap().child(heatmap(summary, p)).child(stats))
 }
 
 fn limits(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
@@ -378,31 +385,41 @@ fn plan_meter(l: &crate::look::controls::Look, account: &str, window: UsageWindo
 /// beside the rows, a cell one of five shades by steps of the busiest day, today ringed, the days to come left out
 /// (an empty cell), and a Less-to-More key under it.
 pub(super) fn heatmap(summary: &usage::UsageSummary, p: &Palette) -> El {
-    const CELL: f32 = 11.0;
+    // shell.css:24182–24281, tokens.css:323–327,886–890. Month labels may overflow
+    // their column because heat_columns reserves enough following columns for the name.
+    const CELL: f32 = 13.0;
     const GAP: f32 = 3.0;
+    const LABEL_TRACK: f32 = 24.0;
+    const LABEL_GAP: f32 = 6.0;
+    const OFFSET: f32 = LABEL_TRACK + LABEL_GAP;
+    let l = crate::look::controls::Look::new(p.dark);
+    let muted = l.c("text-muted");
+    let month_face = TextStyle { size: 10.5, ..type_::BODY }.lh(12.0);
+    let weekday_face = TextStyle { size: 10.0, ..type_::BODY }.lh(CELL);
+    let legend_face = month_face.lh(10.5 * type_::LEADING);
     let columns = usage::heat_columns(&summary.heatmap);
     let busiest = summary.heatmap.iter().map(|d| d.turns).max().unwrap_or(0);
-    let shade = |level: u8| match level {
-        0 => p.hairline,
-        1 => p.text.alpha(0.25),
-        2 => p.text.alpha(0.45),
-        3 => p.text.alpha(0.7),
-        _ => p.text,
-    };
-    let cell = |level: u8| el().size(CELL, CELL).radius(crate::look::shape::USAGE_PANEL_HEATMAP_MONTHS).fill(shade(level));
-    let mut months = row().gap(GAP).child(el().w(26.0));
+    let shades = ["heat-0", "heat-1", "heat-2", "heat-3", "heat-4"].map(|token| l.c(token));
+    let cell = |level: u8| el().size(CELL, CELL)
+        .radius(crate::look::shape::USAGE_PANEL_HEATMAP_MONTHS).fill(shades[usize::from(level)]);
+    let mut months = row().gap(GAP).ml(OFFSET).h(12.0).a11y_hidden();
     let mut grid = row().gap(GAP);
     for (index, column) in columns.iter().enumerate() {
-        months = months.child(el().w(CELL).child(text(column.month.clone().unwrap_or_default()).font(type_::LABEL).color(p.muted)));
+        months = months.child(el().w(CELL).children(column.month.as_ref().map(|month|
+            text(month.clone()).font(month_face).color(muted))));
         let mut week = col().gap(GAP).key(format!("heat-week-{index}"));
         for (at, day) in column.days.iter().enumerate() {
             week = week.child(match day {
                 None => el().size(CELL, CELL).key(format!("heat-future-{index}-{at}")),
                 Some(day) => {
                     let said = if day.turns == 0 { "nothing".to_owned() } else { usage::plural(day.turns, "turn") };
-                    let mut c = cell(usage::heat_level(day.turns, busiest)).key(format!("heat-cell-{}", day.date)).label(format!("{}: {said}", usage::day_label(&day.date)));
+                    let title = format!("{}: {said}", usage::day_label(&day.date));
+                    let mut c = cell(usage::heat_level(day.turns, busiest))
+                        .key(format!("heat-cell-{}", day.date)).label(title.clone()).help(title);
                     if day.date == summary.today {
-                        c = c.child(el().key("heat-today").size(CELL, CELL).radius(crate::look::shape::USAGE_PANEL_HEATMAP_HEAT_TODAY).border(1.5, p.text));
+                        c = c.child(el().key("heat-today").size(CELL, CELL)
+                            .radius(crate::look::shape::USAGE_PANEL_HEATMAP_MONTHS)
+                            .box_shadow(rune::Shadow { spread: 1.0, color: l.c("focus-edge-box"), ..Default::default() }));
                     }
                     c
                 }
@@ -410,32 +427,34 @@ pub(super) fn heatmap(summary: &usage::UsageSummary, p: &Palette) -> El {
         }
         grid = grid.child(week);
     }
-    let weekdays = col().gap(GAP).w(26.0).children(["", "Mon", "", "Wed", "", "Fri", ""].into_iter().map(|d| el().h(CELL).child(text(d.to_owned()).font(type_::LABEL).color(p.muted))));
-    let mut legend = row().gap(GAP).center_y().child(text("Less".to_owned()).font(type_::LABEL).color(p.muted));
+    let weekdays = col().gap(GAP).w(LABEL_TRACK).a11y_hidden()
+        .children(["", "Mon", "", "Wed", "", "Fri", ""].into_iter().map(|day|
+            text(day).w_full().h(CELL).align(Align::End).font(weekday_face).color(muted)));
+    let mut legend = row().gap(GAP).ml(OFFSET).center_y().a11y_hidden()
+        .child(text("Less").mr(4.0).font(legend_face).color(muted));
     for level in 0..=4u8 {
         legend = legend.child(cell(level).key(format!("heat-legend-{level}")));
     }
-    legend = legend.child(text("More".to_owned()).font(type_::LABEL).color(p.muted));
+    legend = legend.child(text("More").ml(4.0).font(legend_face).color(muted));
     col()
         .gap(6.0)
         .key("usage-heatmap")
         .role("img")
         .label(format!("Turns a day over the last twelve weeks; the busiest day had {}.", usage::plural(busiest, "turn")))
         .child(months)
-        .child(row().gap(0.0).child(weekdays).child(grid))
+        .child(row().gap(LABEL_GAP).child(weekdays).child(grid))
         .child(legend)
 }
 
 fn stat_row(label: &str, value: &str, p: &Palette) -> El {
-    row()
-        .w_full()
-        .child(
-            text(label.to_owned())
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .grow(1.0),
-        )
-        .child(text(value.to_owned()).font(type_::LABEL).color(p.text))
+    let l = crate::look::controls::Look::new(p.dark);
+    // shell.css:24305–24316: 17px, semibold, tighter tabular figures on a 1.2× line.
+    const VALUE_PX: f32 = 17.0;
+    let figures = TextStyle { size: VALUE_PX, weight: 600.0, ..type_::BODY }
+        .lh(VALUE_PX * 1.2).tracking(-0.01 * VALUE_PX).features("'tnum' 1");
+    col().min_w(0.0).gap(3.0)
+        .child(text(label.to_owned()).font(type_::BODY).color(l.c("text-muted")))
+        .child(text(value.to_owned()).w_full().truncate().font(figures).color(l.c("text-name")))
 }
 
 #[cfg(any(test, feature = "tooling"))]
