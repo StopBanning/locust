@@ -1639,8 +1639,10 @@ mod tests {
         ]);
         assert_eq!(drawn_order(&rt), ["codex", "antigravity", "claude", "muse", "gemini", "omniroute"]);
         let tags: Vec<String> = drawn_order(&rt).iter().map(|id| row_words(&rt, id)).collect();
-        for (words, tag) in tags.iter().zip(["Ready", "Experimental", "Sign in", "Not installed", "Planned", "Planned"]) {
-            assert!(words.ends_with(tag), "{words} should carry {tag}");
+        // Screens.tsx:2472–2483: READY precedes the signed-in action in Settings.
+        // Rows without that action still end with the tag.
+        for (words, suffix) in tags.iter().zip(["Ready | Sign in again", "Experimental", "Sign in", "Not installed", "Planned", "Planned"]) {
+            assert!(words.ends_with(suffix), "{words} should end with {suffix}");
         }
     }
 
@@ -1664,9 +1666,9 @@ mod tests {
         ]);
         recheck(&mut rt, vec![agents::pending_found("claude", "Claude Code"), agent("codex", "Codex CLI", None, Auth::Authenticated, Probe::Ready)]);
         let claude = row_words(&rt, "claude");
-        // A signed-in row carries Sign in again, to change accounts (SignInButton `again`).
-        assert_eq!(claude, "Claude Code | 2.1.270 | Sign in again | Ready");
-        assert_eq!(row_words(&rt, "codex"), "Codex CLI | 0.153.0 | Sign in again | Ready");
+        // Screens.tsx:2472–2483: a signed-in row's tag comes before Sign in again.
+        assert_eq!(claude, "Claude Code | 2.1.270 | Ready | Sign in again");
+        assert_eq!(row_words(&rt, "codex"), "Codex CLI | 0.153.0 | Ready | Sign in again");
     }
 
     // case: takes every DEFINITE answer at once, including the unwelcome ones
@@ -1689,7 +1691,7 @@ mod tests {
         assert!(row_words(&rt, "cursor").ends_with("Not installed"), "{}", row_words(&rt, "cursor"));
         assert!(!row_words(&rt, "cursor").contains("1.0"), "{}", row_words(&rt, "cursor"));
         assert_eq!(row_words(&rt, "opencode"), "OpenCode | 1.18.27 | Ready");
-        assert_eq!(row_words(&rt, "codex"), "Codex CLI | 0.58.0 | Sign in again | Ready");
+        assert_eq!(row_words(&rt, "codex"), "Codex CLI | 0.58.0 | Ready | Sign in again");
     }
 }
 
