@@ -137,3 +137,26 @@ fn the_hello_is_spoken_by_say_on_a_mac_and_powershell_on_windows() {
     assert_eq!(windows.get_program(), "powershell.exe");
     assert!(speak_command("linux", Path::new("/tmp/hello.wav")).is_none());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_macs_say_produces_the_preview_wave() {
+    // Electron main: apps/desktop/src/main/talk-runs-on-a-mac.test.ts:41–56.
+    // case: gets a WAV from the Mac's say, as the preview checks it
+    let profile = Profile::new();
+    let bytes = trigger(&profile.1, |path| {
+        let mut command = speak_command("darwin", path).expect("a Mac preview command");
+        let result = crate::github_account::run_bounded(&mut command, std::time::Duration::from_secs(20));
+        if result.exit == crate::github_account::Exit::Code(0) {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!("Mac preview: {:?}", result)))
+        }
+    })
+    .expect("the Mac's own say returns a WAV");
+    assert_eq!(&bytes[..4], b"RIFF");
+    assert_eq!(&bytes[8..12], b"WAVE");
+    assert_eq!(u16::from_le_bytes(bytes[22..24].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()), 24_000);
+    assert_eq!(u16::from_le_bytes(bytes[34..36].try_into().unwrap()), 16);
+}

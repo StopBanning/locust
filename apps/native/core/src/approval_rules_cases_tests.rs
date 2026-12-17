@@ -204,6 +204,8 @@ fn is_allowed_by_an_exact_rule_or_a_whole_word_prefix_and_nothing_else() {
 #[test]
 fn a_command_joined_by_any_operator_asks_and_the_card_says_why() {
     // Electron's it.each "with %s is never allowed by a rule, and says why": the card's note carries the rules' why.
+    // Electron main: apps/desktop/src/shared/approval-rules.test.ts:30–44.
+    // case: with %s is never allowed by a rule, and says why
     let h = host();
     command_rules(&h);
     for text in [
