@@ -3468,6 +3468,9 @@ fn draw_share_card(picture: &ShareCardPicture, path: &std::path::Path) -> std::i
     let (w, h) = (TEAM_CARD_WIDTH as u32, height as u32);
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let target = Offscreen::new(&gpu.device, w, h);
+    // Electron photographs the fully painted card (main/index.ts:5224), including
+    // the bots’ image-backed bodies below the vector faces. Upload those too.
+    renderer.upload_images(&gpu.device, &gpu.queue, &mut rt.images);
     renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (w, h));
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     renderer.draw(&mut encoder, &target.view, rt.clear_color());

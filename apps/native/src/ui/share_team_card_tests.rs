@@ -360,6 +360,18 @@ fn save_image_exports_the_team_cards_real_art_at_electrons_size_and_order() {
             .count();
         assert!(ink > 5, "{word:?} must have visible glyph pixels in its own exported slot");
     }
+    for key in faces {
+        let [x, y, w, h] = elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+        let body = (y.ceil() as u32..((y+h).floor() as u32).min(image.height()))
+            .flat_map(|row| (x.ceil() as u32..((x+w).floor() as u32).min(image.width()))
+                .map(move |col| (col, row)))
+            .filter(|&(col, row)| {
+                let rgba = image.get_pixel(col, row);
+                let rgb = &rgba.0[..3];
+                rgb.iter().max().unwrap().abs_diff(*rgb.iter().min().unwrap()) > 35
+            }).count();
+        assert!(body > 15, "{key} must show the painted bot body, not only its eyes");
+    }
     if let Some(path) = std::env::var_os("LOCUST_TEAM_CARD_TEST_PICTURE") {
         std::fs::copy(&output.0, path).unwrap();
     }
