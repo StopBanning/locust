@@ -681,8 +681,10 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
         }
         // `.lc-agentaccounts__usage`: the account's own plan, when its windows are known (accountUsageKey).
         if let Some(said) = s.usage_readings.get(&locust_core::agent_accounts::usage_key(a, Some(&account.id))) {
+            let now = s.scene_live_now_ms.and_then(chrono::DateTime::from_timestamp_millis)
+                .unwrap_or_else(chrono::Utc::now);
             one = one.child(col().w_full().key(format!("account-usage-{short}"))
-                .child(crate::agent_card_ui::usage_meters(l, said.as_str(), chrono::Utc::now())));
+                .child(crate::agent_card_ui::settings_meters(l, said, now)));
         }
         block = block.child(one).child(rule(l, format!("account-rule-{short}")));
     }
