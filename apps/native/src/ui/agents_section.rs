@@ -1671,3 +1671,7 @@ mod agent_runtime_tag_geometry_tests;
 #[cfg(test)]
 #[path = "agents_inline_usage_tests.rs"]
 mod agents_inline_usage_tests;
+
+#[cfg(test)]
+#[path = "agents_regular_account_tests.rs"]
+mod agents_regular_account_tests;
