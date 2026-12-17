@@ -3441,3 +3441,27 @@ describe('Locust’s git tool and OpenCode’s failed tool call, in words (0.818
     expect(activityEntries([call('invalid')]).map((entry) => entry.kind === 'tool' ? entry.name : '')).toEqual(['Made a tool call that did not work'])
   })
 })
+
+describe('tool rows name the target instead of the tool id', () => {
+  it('folds projected targets, prefers a known command, and describes a targetless call in words', () => {
+    const names = [
+      { name: 'read_file', displayTarget: '/repo/a.txt' },
+      { name: 'read_file', command: '/repo/b.txt', displayTarget: '/repo/unused.txt' },
+      { name: 'read_file', displayTarget: 'read_file' }
+    ]
+    const thread = buildThread(names.flatMap((tool, i) => {
+      const payload = { ...tool, itemId: String(i), toolKind: 'read_file' }
+      return [event('tool.started', payload), event('tool.completed', payload)]
+    }), { running: false })
+    const work = thread.find((item) => item.type === 'activity')
+    const entries = work?.type === 'activity' ? activityEntries(work.details) : []
+    const fold = entries.find((row) => row.kind === 'tools')
+    expect(fold?.names).toEqual(['/repo/a.txt', '/repo/b.txt', 'Read a file'])
+  })
+
+  it('uses readable words for an unknown tool with no target', () => {
+    const thread = buildThread([event('tool.started', { itemId: 'empty', name: 'scanShape_v2', toolKind: 'tool' })], { running: true })
+    const work = thread.find((item) => item.type === 'activity')
+    expect(work?.type === 'activity' && activityEntries(work.details)[0]).toMatchObject({ name: 'Used scan shape v2' })
+  })
+})

@@ -1,3 +1,4 @@
+import { toolDisplayTarget } from "./tool-display-target.js";
 import {
   boundedAnswerText,
   boundedMessageText,
@@ -497,6 +498,7 @@ export function createCursorEventNormalizer(
         ?? stringValue(args.prompt)
         ?? globTarget(args);
       const subtype = stringValue(parsed.subtype);
+      const displayTarget = target === undefined ? toolDisplayTarget(args, kind) : undefined;
 
       /*
        * Cursor keeps a plan, and Locust threw it away for ninety missions.
@@ -559,6 +561,7 @@ export function createCursorEventNormalizer(
             toolKind: kind,
             name: kind,
             ...(target === undefined ? {} : { command: boundedMessageText(target) }),
+            ...(displayTarget === undefined ? {} : { displayTarget }),
             phase: "started",
             evidence,
           }),

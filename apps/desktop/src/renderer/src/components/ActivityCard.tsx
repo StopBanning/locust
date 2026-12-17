@@ -32,7 +32,7 @@ const CLAUDE_TOOL_WORDS: readonly (readonly [RegExp, string])[] = [
 
 export function fileToolWord(tool: string): string {
   if (tool === 'file_change') return 'changed'
-  return CLAUDE_TOOL_WORDS.find(([pattern]) => pattern.test(tool))?.[1] ?? tool
+  return CLAUDE_TOOL_WORDS.find(([pattern]) => pattern.test(tool))?.[1] ?? tool.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ')
 }
 
 export function thoughtLine(durationMs: number | undefined): string {
@@ -472,7 +472,7 @@ export function ActivityCard({
    */
   const named = new Map<string, number>()
   for (const entry of entries) {
-    const path = entry.kind === 'file' ? entry.file.path : entry.kind === 'unreported' ? entry.name : undefined
+    const path = entry.kind === 'file' ? entry.file.path : entry.kind === 'unreported' && !entry.displayOnly ? entry.name : undefined
     if (path !== undefined) named.set(fileName(path).toLowerCase(), (named.get(fileName(path).toLowerCase()) ?? 0) + 1)
   }
   const twice = (path: string): string | undefined => ((named.get(fileName(path).toLowerCase()) ?? 0) > 1 ? folderName(relativePath(path, workspacePath)) : undefined)
@@ -903,7 +903,7 @@ export function ActivityCard({
                   <span className="lc-filerow__path">{foldedToolsNames(entry.names)}</span>
                   <span className="lc-filerow__result is-muted">done</span>
                 </div>
-              ) : entry.kind === 'unreported' && entry.observed === true ? (
+              ) : entry.kind === 'unreported' && !entry.displayOnly && entry.observed === true ? (
                 /*
                  * A FILE THE HOST SAW CHANGE (0.364): written by a command, or
                  * with no text to diff -- Penny's budget workbook, made by a
@@ -963,7 +963,7 @@ export function ActivityCard({
                     className={`lc-filerow__path${entry.settled || finished ? '' : ' lc-sweep'}`}
                     data-text={displayPath(entry.name, workspacePath)}
                     title={entry.name}
-                    {...(looksLikeFilePath(entry.name) ? { onContextMenu: fileMenuEvent(entry.name) } : {})}
+                    {...(!entry.displayOnly && looksLikeFilePath(entry.name) ? { onContextMenu: fileMenuEvent(entry.name) } : {})}
                   >
                     {displayPath(entry.name, workspacePath)}
                   </span>
@@ -1014,8 +1014,8 @@ export function ActivityCard({
                 </div>
               )}
               {entry.kind === 'file' && entry.file.status !== 'DELETED' && <ThreadImage path={entry.file.path} />}
-              {entry.kind === 'unreported' && !entry.failed && entry.neverRan === undefined && <ThreadImage path={entry.name} />}
-              {entry.kind === 'tool' && !entry.failed && entry.neverRan === undefined && fileToolWord(entry.tool ?? '') === 'Read' && <ThreadImage path={entry.name} />}
+              {entry.kind === 'unreported' && !entry.displayOnly && !entry.failed && entry.neverRan === undefined && <ThreadImage path={entry.name} />}
+              {entry.kind === 'tool' && !entry.displayOnly && !entry.failed && entry.neverRan === undefined && fileToolWord(entry.tool ?? '') === 'Read' && <ThreadImage path={entry.name} />}
             </Fragment>
           ))}
           {capped && (
@@ -1135,7 +1135,7 @@ export function HelperCalls({
           return (
             <div key={call.key} role="listitem" className="lc-filerow is-static">
               <Icon name={call.kind === 'tool' ? 'activity' : 'file'} size={14} />
-              <span className="lc-filerow__path" title={call.name} {...(looksLikeFilePath(call.name) ? { onContextMenu: fileMenuEvent(call.name) } : {})}>{displayPath(call.name, workspacePath)}</span>
+              <span className="lc-filerow__path" title={call.name} {...(!call.displayOnly && looksLikeFilePath(call.name) ? { onContextMenu: fileMenuEvent(call.name) } : {})}>{displayPath(call.name, workspacePath)}</span>
               {call.tool !== undefined && <span className="lc-filerow__status">{fileToolWord(call.tool)}</span>}
               <span className={`lc-filerow__result ${result.tone}`}>{result.word}</span>
             </div>

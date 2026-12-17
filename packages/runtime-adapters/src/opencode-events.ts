@@ -1,3 +1,4 @@
+import { toolDisplayTarget } from "./tool-display-target.js";
 import {
   boundedAnswerText,
   boundedMessageText,
@@ -543,6 +544,7 @@ export function createOpenCodeEventNormalizer(
         }
       }
       const target = openCodeToolTarget(input, metadata);
+      const displayTarget = target === undefined ? toolDisplayTarget(input, kind) : undefined;
       const verdict = openCodeToolOutcome(state);
       const filePath = stringValue(input.filePath) ?? stringValue(metadata.filepath);
       const content = stringValue(input.content);
@@ -564,6 +566,7 @@ export function createOpenCodeEventNormalizer(
         toolKind: kind,
         name: kind,
         ...(target === undefined ? {} : { command: boundedMessageText(target) }),
+        ...(displayTarget === undefined ? {} : { displayTarget }),
         ...(title === undefined ? {} : { title: boundedMessageText(title) }),
       };
       if (!verdict.failed && /^(bash|edit|write|patch|multiedit)$/i.test(kind)) changedBeforeStop = true;
