@@ -316,17 +316,12 @@ pub(super) fn tool_row_label(
     let result = if result == "running" && !d.helper && !shell_like { "still running".to_owned() } else { result };
     // A connector call names the server as its tool and the tool as its name (mcpToolParts).
     let mcp = locust_core::mcp_names::mcp_tool_parts(name);
-    let title = if !summary.is_empty() {
-        summary
-    } else if let Some(parts) = &mcp {
-        &parts.tool
-    } else if !d.arguments.is_empty() {
-        &d.arguments
-    } else if name == "manage_task" {
-        "Checked on a command"
+    let title = if summary.trim().is_empty() && let Some(parts) = &mcp {
+        parts.tool.clone()
     } else {
-        name
+        locust_core::tool_fold::shown_name_with_target(name, summary, &d.arguments, &d.display_target)
     };
+    let title = title.as_str();
     // A shell row names what ran, with the host and its quoting stripped (shellCommandText, withoutShellWrapper).
     let shell_title;
     let title = if locust_core::mission_export::is_shell_tool(name, None)
@@ -1863,6 +1858,7 @@ mod tests {
                 reported_by: String::new(),
                 parent: String::new(),
                 arguments: String::new(),
+                display_target: String::new(),
                 output: String::new(),
                 output_reported: false,
                 runtime_status: String::new(),

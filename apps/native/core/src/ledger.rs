@@ -230,6 +230,7 @@ pub struct ToolDetail {
     pub id: String,
     pub parent: String,
     pub arguments: String,
+    pub display_target: String,
     pub output: String,
     pub output_reported: bool,
     pub runtime_status: String,
@@ -1664,6 +1665,9 @@ impl Transcript {
                             if let Some(value) = p.get(field) {
                                 detail.arguments = display_value(value);
                             }
+                        }
+                        if let Some(target) = p["displayTarget"].as_str().and_then(|raw| crate::tool_fold::safe_display_target(name, raw)) {
+                            detail.display_target = target;
                         }
                         if let Some(output) = p.get("output").and_then(Value::as_str) {
                             detail.output = scrub(output);

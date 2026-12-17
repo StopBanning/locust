@@ -14,6 +14,7 @@ fn shell(id: &str, command: &str) -> ledger::Item {
             reported_by: String::new(),
             parent: String::new(),
             arguments: String::new(),
+            display_target: String::new(),
             output: String::new(),
             output_reported: false,
             runtime_status: String::new(),

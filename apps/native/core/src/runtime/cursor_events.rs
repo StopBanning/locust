@@ -763,6 +763,8 @@ impl CursorNormalizer {
             });
             if let Some(t) = target {
                 p["command"] = json!(text(&t, 16384));
+            } else if let Some(hint) = crate::tool_fold::short_tool_argument(p["name"].as_str().unwrap_or(""), args) {
+                p["displayTarget"] = json!(hint);
             }
             return vec![self.event("tool.started", p)];
         }
@@ -785,6 +787,8 @@ impl CursorNormalizer {
             });
             if let Some(t) = target {
                 p["command"] = json!(text(&t, 16384));
+            } else if let Some(hint) = crate::tool_fold::short_tool_argument(p["name"].as_str().unwrap_or(""), args) {
+                p["displayTarget"] = json!(hint);
             }
             if let Some(st) = status {
                 p["status"] = json!(st);

@@ -1194,6 +1194,8 @@ impl ClaudeNormalizer {
                     });
                     if let Some(t) = &target {
                         p["command"] = json!(text(t, 16384));
+                    } else if let Some(hint) = crate::tool_fold::short_tool_argument(&name, &block["input"]) {
+                        p["displayTarget"] = json!(hint);
                     }
                     if let Some(t) = &title {
                         p["title"] = json!(text(t, 16384));
@@ -1307,6 +1309,8 @@ impl ClaudeNormalizer {
                 });
                 if let Some(t) = &target {
                     payload["command"] = json!(text(t, 16384));
+                } else if let Some(hint) = crate::tool_fold::short_tool_argument(&open.name, &block["input"]) {
+                    payload["displayTarget"] = json!(hint);
                 }
                 if let Some(t) = &title {
                     payload["title"] = json!(text(t, 16384));

@@ -26,17 +26,73 @@ fn is_image_path(path: &str) -> bool {
     IMAGE_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
 }
 
-/// What the row shows as the call's name: its target when the runtime gave one, else the tool's own name.
+/// Project a display-only hint. Unknown argument objects never enter the ledger wholesale.
+pub fn short_tool_argument(name: &str, arguments: &serde_json::Value) -> Option<String> {
+    arguments.as_object()?.iter().find_map(|(key, value)| {
+        let split = crate::invariants::regex(r"([a-z0-9])([A-Z])").replace_all(key, "$1 $2").to_ascii_lowercase();
+        if split.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| matches!(word,
+            "prompt" | "body" | "content" | "text" | "input" | "output" | "message" | "description"
+            | "patch" | "code" | "script" | "password" | "passphrase" | "secret" | "token" | "key"
+            | "auth" | "authorization" | "credential" | "credentials" | "cookie" | "headers" | "bearer"
+        )) {
+            return None;
+        }
+        safe_display_target(name, value.as_str()?)
+    })
+}
+
+pub(crate) fn safe_display_target(name: &str, raw: &str) -> Option<String> {
+    let target = raw.trim();
+    if target.is_empty() || target.eq_ignore_ascii_case(name.trim())
+        || target.starts_with("[redacted") || target.encode_utf16().take(201).count() > 200 || raw.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let safe = crate::ledger::scrub(target);
+    (safe == target).then_some(safe)
+}
+
 pub fn shown_name(name: &str, summary: &str, arguments: &str) -> String {
-    let raw = [summary, arguments, name].into_iter().map(str::trim).find(|s| !s.is_empty()).unwrap_or_default();
-    // A skill reads as the skill used, never as the tool id (activityEntries, 0.679).
-    if let Some(skill) = crate::signal_rail::skill_called(name, if raw == name.trim() { "" } else { raw }) {
+    shown_name_with_target(name, summary, arguments, "")
+}
+
+/// Row label selection, not command/file interpretation. A runtime's actual target takes precedence.
+pub fn shown_name_with_target(name: &str, summary: &str, arguments: &str, display_target: &str) -> String {
+    let useful = |raw: &str| !raw.trim().is_empty() && !raw.trim().eq_ignore_ascii_case(name.trim());
+    let argument = || {
+        let raw = arguments.trim();
+        if matches!(raw.chars().next(), Some('{' | '[')) {
+            let parsed = serde_json::from_str(raw).ok()?;
+            short_tool_argument(name, &parsed)
+        } else if useful(raw) {
+            Some(raw.to_owned())
+        } else {
+            None
+        }
+    };
+    let raw = if useful(summary) { Some(summary.trim().to_owned()) }
+        else { safe_display_target(name, display_target).or_else(argument) };
+    if let Some(skill) = crate::signal_rail::skill_called(name, raw.as_deref().unwrap_or("")) {
         return crate::signal_rail::skill_words(&skill, false);
     }
-    if raw == "manage_task" {
-        "Checked on a command".to_owned()
-    } else {
-        raw.to_owned()
+    if let Some(raw) = raw {
+        return raw;
+    }
+    if name.eq_ignore_ascii_case("manage_task") {
+        return "Checked on a command".into();
+    }
+    match tool_kind(name).as_str() {
+        "read" => "Read a file".into(),
+        "search" => "Searched".into(),
+        "websearch" => "Searched the web".into(),
+        "fetch" => "Opened a page".into(),
+        _ if crate::mission_export::is_shell_tool(name, None)
+            || matches!(name.to_ascii_lowercase().as_str(), "exec_command" | "commandexecution" | "command_execution") => "Ran a command".into(),
+        _ => {
+            let spaced = crate::invariants::regex(r"([a-z0-9])([A-Z])").replace_all(name, "$1 $2").to_lowercase();
+            let words = spaced.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+            if words.is_empty() { "Used a tool".into() } else { format!("Used {words}") }
+        }
     }
 }
 
@@ -67,8 +123,9 @@ fn foldable(item: &Item) -> Option<String> {
         && !matches!(name.to_lowercase().as_str(), "exec_command" | "commandexecution" | "command_execution")
         && name != "file_change"
         && !crate::mission_export::edit_tool_name(name);
-    let shown = shown_name(name, summary, &detail.arguments);
-    (plain && !is_image_path(&shown)).then_some(shown)
+    let shown = shown_name_with_target(name, summary, &detail.arguments, &detail.display_target);
+    let recorded = if summary.trim().is_empty() { &detail.arguments } else { summary };
+    (plain && !is_image_path(recorded)).then_some(shown)
 }
 
 /// Fold runs of two or more consecutive plain tool calls; everything else keeps its own row, in order.
