@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { agyUserLine } from "../src/process-runner.js";
 import { assertSafeRuntimeCommand, createAgyEventNormalizer, createAgyPrintCommand, parseAgyModelList } from "../src/index.js";
-import { ANTIGRAVITY_QUOTA_SENTENCE, antigravityQuotaLimit } from "../src/agy-events.js";
+import { ANTIGRAVITY_QUOTA_SENTENCE, agyToolTarget, antigravityQuotaLimit } from "../src/agy-events.js";
 import type { NormalizedRuntimeEvent } from "../src/codex-events.js";
 
 /**
@@ -42,6 +42,24 @@ describe("Antigravity CLI's stream", () => {
     const done = events.at(-1)!;
     expect(done.type).toBe("run.completed");
     expect(payload<{ usage: unknown }>(done).usage).toEqual({ inputTokens: 20836, outputTokens: 173 });
+  });
+
+  it("keeps all three read_file Path targets from agy 1.5.32", () => {
+    const capture = readFileSync(new URL("./fixtures/agy-2026-12-16/reads-three-files.jsonl", import.meta.url), "utf8");
+    const normalizer = createAgyEventNormalizer({ runId: "run_1", missionId: "mission_1", now: () => new Date("2026-12-16T00:00:00Z") });
+    const started = capture.trim().split("\n").flatMap((raw, index) => normalizer.accept({ sequence: index + 1, raw } as never))
+      .filter((event) => event.type === "tool.started");
+    expect(started.map((event) => payload<{ name: string; command?: string }>(event).name)).toEqual(["read_file", "read_file", "read_file"]);
+    expect(started.map((event) => payload<{ command?: string }>(event).command)).toEqual([
+      "/Users/person/agy-probe/a.txt", "/Users/person/agy-probe/b.txt", "/Users/person/agy-probe/c.txt",
+    ]);
+  });
+
+  it("keeps command and AbsolutePath priority, and takes Path before TargetFile", () => {
+    expect(agyToolTarget({ CommandLine: "pwd", AbsolutePath: "/absolute", Path: "/path" })).toBe("pwd");
+    expect(agyToolTarget({ AbsolutePath: "/absolute", Path: "/path" })).toBe("/absolute");
+    expect(agyToolTarget({ AbsolutePath: " ", Path: "/path", TargetFile: "/target" })).toBe("/path");
+    expect(agyToolTarget({ Path: { value: "/path" }, TargetFile: "/target" })).toBe("/target");
   });
 
   it("the answer arrived whole, then the service was unavailable: finished, with a line saying so (0.657)", () => {

@@ -121,6 +121,19 @@ fn reads_a_file_one_tool_row_the_answer_whole_the_conversation_to_carry_on_and_u
 }
 
 #[test]
+fn keeps_all_three_read_file_path_targets_from_agy_1_5_32() {
+    // case: keeps all three read_file Path targets from agy 1.5.32
+    let capture = include_str!("../../../../../packages/runtime-adapters/test/fixtures/agy-2026-12-16/reads-three-files.jsonl");
+    let events = turn_of(&capture.lines().map(str::to_owned).collect::<Vec<_>>(), 0, Mode::Ask);
+    let started: Vec<_> = events.iter().filter(|e| e.kind == "tool.started").collect();
+    assert_eq!(started.iter().map(|e| e.payload["name"].as_str()).collect::<Vec<_>>(), [Some("read_file"); 3]);
+    assert_eq!(
+        started.iter().map(|e| e.payload["command"].as_str()).collect::<Vec<_>>(),
+        [Some("/Users/person/agy-probe/a.txt"), Some("/Users/person/agy-probe/b.txt"), Some("/Users/person/agy-probe/c.txt")],
+    );
+}
+
+#[test]
 fn the_answer_arrived_whole_then_the_service_was_unavailable_finished_with_a_line_saying_so() {
     // case: the answer arrived whole, then the service was unavailable: finished, with a line saying so (0.657)
     let events = run("answered-then-unavailable", 1);
