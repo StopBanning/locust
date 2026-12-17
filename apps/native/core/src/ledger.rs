@@ -221,7 +221,7 @@ pub enum Item {
     },
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct ToolDetail {
     /// The host read the file after the run: this patch is its net change.
     pub observed_edit: bool,
@@ -230,6 +230,7 @@ pub struct ToolDetail {
     pub id: String,
     pub parent: String,
     pub arguments: String,
+    pub display_target: String,
     pub output: String,
     pub output_reported: bool,
     pub runtime_status: String,
@@ -246,6 +247,35 @@ pub struct ToolDetail {
     /// no step the runtime took, so it is in no steps line, only in the turn's files at its foot.
     pub after_end: bool,
 }
+
+// The hint affects only the words on screen; the recorded activity trace has
+// the same diagnostic representation as before this presentation field.
+impl std::fmt::Debug for ToolDetail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolDetail")
+            .field("observed_edit", &self.observed_edit)
+            .field("patch", &self.patch)
+            .field("reported_by", &self.reported_by)
+            .field("id", &self.id)
+            .field("parent", &self.parent)
+            .field("arguments", &self.arguments)
+            .field("output", &self.output)
+            .field("output_reported", &self.output_reported)
+            .field("runtime_status", &self.runtime_status)
+            .field("duration_ms", &self.duration_ms)
+            .field("exit_code", &self.exit_code)
+            .field("helper", &self.helper)
+            .field("helper_type", &self.helper_type)
+            .field("background", &self.background)
+            .field("finished", &self.finished)
+            .field("progress", &self.progress)
+            .field("background_ended", &self.background_ended)
+            .field("children", &self.children)
+            .field("after_end", &self.after_end)
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanStep {
     pub text: String,
@@ -1664,6 +1694,9 @@ impl Transcript {
                             if let Some(value) = p.get(field) {
                                 detail.arguments = display_value(value);
                             }
+                        }
+                        if let Some(target) = p["displayTarget"].as_str().and_then(|raw| crate::tool_fold::safe_display_target(name, raw)) {
+                            detail.display_target = target;
                         }
                         if let Some(output) = p.get("output").and_then(Value::as_str) {
                             detail.output = scrub(output);

@@ -121,6 +121,62 @@ fn reads_a_file_one_tool_row_the_answer_whole_the_conversation_to_carry_on_and_u
 }
 
 #[test]
+fn keeps_all_three_read_file_path_targets_from_agy_1_5_32() {
+    // case: keeps all three read_file Path targets from agy 1.5.32
+    // case: binds all three captured agy 1.5.32 Path arguments before the row fallback
+    let capture = include_str!("../../../../../packages/runtime-adapters/test/fixtures/agy-2026-12-16/reads-three-files.jsonl");
+    let events = turn_of(&capture.lines().map(str::to_owned).collect::<Vec<_>>(), 0, Mode::Ask);
+    let started: Vec<_> = events.iter().filter(|e| e.kind == "tool.started").collect();
+    assert_eq!(started.iter().map(|e| e.payload["name"].as_str()).collect::<Vec<_>>(), [Some("read_file"); 3]);
+    assert_eq!(
+        started.iter().map(|e| e.payload["command"].as_str()).collect::<Vec<_>>(),
+        [Some("/Users/person/agy-probe/a.txt"), Some("/Users/person/agy-probe/b.txt"), Some("/Users/person/agy-probe/c.txt")],
+    );
+
+    // The same normalized records go through the Native ledger and its actual row fold.
+    let mut transcript = crate::ledger::Transcript::default();
+    transcript.apply(events.iter().enumerate().map(|(i, event)| json!({
+        "recordType": "mission.event",
+        "event": {"sequence": i + 1, "type": event.kind, "payload": event.payload},
+    })).collect());
+    let rows = crate::tool_fold::fold_plain_tool_runs(&transcript.items);
+    let descriptions: Vec<_> = rows.iter().filter_map(|row| match row {
+        crate::tool_fold::Row::Folded { names, verb, .. } =>
+            Some(crate::tool_fold::folded_tools_text(names, verb.as_deref())),
+        _ => None,
+    }).collect();
+    assert_eq!(descriptions, ["Read 3 files — /Users/person/agy-probe/a.txt, /Users/person/agy-probe/b.txt, /Users/person/agy-probe/c.txt"]);
+}
+
+#[test]
+fn keeps_unfamiliar_antigravity_arguments_only_as_a_display_target() {
+    // case: keeps unfamiliar Antigravity arguments only as a display target
+    let lines = [
+        step(2, json!({"state": "ACTIVE", "step_type": "tool", "tool_name": "read_file",
+          "tool_info": {"parameters": {"Prompt": "do not display", "Filename": "/example/src.txt"}} })),
+        r#"{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS"}}"#.to_owned(),
+    ];
+    let events = turn_of(&lines, 0, Mode::Ask);
+    let opened = events.iter().find(|event| event.kind == "tool.started").unwrap();
+    assert_eq!(opened.payload["displayTarget"], "/example/src.txt");
+    assert!(opened.payload.get("command").is_none());
+}
+
+#[test]
+fn keeps_command_and_absolute_path_priority_and_takes_path_before_target_file() {
+    // case: keeps command and AbsolutePath priority, and takes Path before TargetFile
+    use crate::runtime::agy_events::tool_target;
+    for (args, expected) in [
+        (json!({"CommandLine": "pwd", "AbsolutePath": "/absolute", "Path": "/path"}), "pwd"),
+        (json!({"AbsolutePath": "/absolute", "Path": "/path"}), "/absolute"),
+        (json!({"AbsolutePath": " ", "Path": "/path", "TargetFile": "/target"}), "/path"),
+        (json!({"Path": {"value": "/path"}, "TargetFile": "/target"}), "/target"),
+    ] {
+        assert_eq!(tool_target(&args).as_deref(), Some(expected));
+    }
+}
+
+#[test]
 fn the_answer_arrived_whole_then_the_service_was_unavailable_finished_with_a_line_saying_so() {
     // case: the answer arrived whole, then the service was unavailable: finished, with a line saying so (0.657)
     let events = run("answered-then-unavailable", 1);

@@ -529,7 +529,8 @@ fn electron_events() -> HashMap<String, Vec<Value>> {
 fn every_recording_has_a_reader_and_is_replayed() {
     // The control: a walk that found nothing would pass every case below.
     let all = finished();
-    assert_eq!(all.len(), 44, "{:?}", all.iter().map(|f| &f.name).collect::<Vec<_>>());
+    assert_eq!(all.len(), 45, "{:?}", all.iter().map(|f| &f.name).collect::<Vec<_>>());
+    assert!(all.iter().any(|f| f.name == "agy-2026-12-16/reads-three-files.jsonl"), "replay the added agy 1.5.32 capture");
     for f in all {
         assert!(!f.events.is_empty(), "{}: the reader made nothing of it", f.name);
         assert!(!f.items.is_empty(), "{}: the window holds nothing of it", f.name);

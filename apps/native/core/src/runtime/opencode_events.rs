@@ -363,8 +363,10 @@ impl Normalizer {
                 .into_iter()
                 .find_map(Value::as_str);
                 let mut common = json!({"itemId":id,"toolKind":tool,"name":tool});
-                if let Some(t) = target {
+                if let Some(t) = target.filter(|t| !t.is_empty()) {
                     common["command"] = json!(text(t, 16384));
+                } else if let Some(hint) = crate::tool_fold::short_tool_argument(tool, input) {
+                    common["displayTarget"] = json!(hint);
                 }
                 if let Some(title) = opencode_tool_title(&tool, input) {
                     common["title"] = json!(text(&title, 16384));

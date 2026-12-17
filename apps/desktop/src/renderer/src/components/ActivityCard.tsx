@@ -32,7 +32,7 @@ const CLAUDE_TOOL_WORDS: readonly (readonly [RegExp, string])[] = [
 
 export function fileToolWord(tool: string): string {
   if (tool === 'file_change') return 'changed'
-  return CLAUDE_TOOL_WORDS.find(([pattern]) => pattern.test(tool))?.[1] ?? tool
+  return CLAUDE_TOOL_WORDS.find(([pattern]) => pattern.test(tool))?.[1] ?? tool.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ')
 }
 
 export function thoughtLine(durationMs: number | undefined): string {
@@ -472,7 +472,7 @@ export function ActivityCard({
    */
   const named = new Map<string, number>()
   for (const entry of entries) {
-    const path = entry.kind === 'file' ? entry.file.path : entry.kind === 'unreported' ? entry.name : undefined
+    const path = entry.kind === 'file' ? entry.file.path : entry.kind === 'unreported' && !entry.displayOnly ? entry.name : undefined
     if (path !== undefined) named.set(fileName(path).toLowerCase(), (named.get(fileName(path).toLowerCase()) ?? 0) + 1)
   }
   const twice = (path: string): string | undefined => ((named.get(fileName(path).toLowerCase()) ?? 0) > 1 ? folderName(relativePath(path, workspacePath)) : undefined)
@@ -745,7 +745,7 @@ export function ActivityCard({
                  * here (fixed 2026-09-22); Claude reports no output at all,
                  * so every Claude command would have lost its command.
                  */
-                (entry.output === undefined || entry.output.trim() === '') && entry.title === undefined ? (
+                (entry.output === undefined || entry.output.trim() === '') && (entry.title === undefined || entry.displayOnly === true) ? (
                   <div className="lc-filerow is-shell is-static">
                     <Icon name="terminal" size={14} />
                     {/* Nothing printed and nothing said about it, so nothing
@@ -754,9 +754,9 @@ export function ActivityCard({
                       className={`lc-filerow__path${shellSweeping(entry, finished) ? ' lc-sweep' : ''}`}
                       // The highlight is drawn from this, not from the child
                       // text -- see `.lc-sweep`. Harmless when not sweeping.
-                      data-text={entry.command}
+                      data-text={entry.title ?? entry.command}
                     >
-                      {entry.command}
+                      {entry.title ?? entry.command}
                     </span>
                     <BackgroundBadge entry={entry} />
                     <ReachBadge entry={entry} />
@@ -819,7 +819,7 @@ export function ActivityCard({
                     </button>
                     {isOpen(entry) && (
                       <>
-                        {entry.title !== undefined && <pre className="lc-shellcommand lc-mono">{entry.command}</pre>}
+                        {entry.title !== undefined && entry.displayOnly !== true && <pre className="lc-shellcommand lc-mono">{entry.command}</pre>}
                         {entry.failed === true && codexSandboxDidNotStart(entry.output) && <div className="lc-shellwhy">{CODEX_SANDBOX_DID_NOT_START}</div>}
                         {entry.output !== undefined && entry.output.trim() !== '' && (
                           <ShellOutput output={entry.output} failed={entry.failed === true} />
@@ -903,7 +903,7 @@ export function ActivityCard({
                   <span className="lc-filerow__path">{foldedToolsNames(entry.names)}</span>
                   <span className="lc-filerow__result is-muted">done</span>
                 </div>
-              ) : entry.kind === 'unreported' && entry.observed === true ? (
+              ) : entry.kind === 'unreported' && !entry.displayOnly && entry.observed === true ? (
                 /*
                  * A FILE THE HOST SAW CHANGE (0.364): written by a command, or
                  * with no text to diff -- Penny's budget workbook, made by a
@@ -963,7 +963,7 @@ export function ActivityCard({
                     className={`lc-filerow__path${entry.settled || finished ? '' : ' lc-sweep'}`}
                     data-text={displayPath(entry.name, workspacePath)}
                     title={entry.name}
-                    {...(looksLikeFilePath(entry.name) ? { onContextMenu: fileMenuEvent(entry.name) } : {})}
+                    {...(!entry.displayOnly && looksLikeFilePath(entry.name) ? { onContextMenu: fileMenuEvent(entry.name) } : {})}
                   >
                     {displayPath(entry.name, workspacePath)}
                   </span>
@@ -1014,8 +1014,8 @@ export function ActivityCard({
                 </div>
               )}
               {entry.kind === 'file' && entry.file.status !== 'DELETED' && <ThreadImage path={entry.file.path} />}
-              {entry.kind === 'unreported' && !entry.failed && entry.neverRan === undefined && <ThreadImage path={entry.name} />}
-              {entry.kind === 'tool' && !entry.failed && entry.neverRan === undefined && fileToolWord(entry.tool ?? '') === 'Read' && <ThreadImage path={entry.name} />}
+              {entry.kind === 'unreported' && !entry.displayOnly && !entry.failed && entry.neverRan === undefined && <ThreadImage path={entry.name} />}
+              {entry.kind === 'tool' && !entry.displayOnly && !entry.failed && entry.neverRan === undefined && fileToolWord(entry.tool ?? '') === 'Read' && <ThreadImage path={entry.name} />}
             </Fragment>
           ))}
           {capped && (
@@ -1135,7 +1135,7 @@ export function HelperCalls({
           return (
             <div key={call.key} role="listitem" className="lc-filerow is-static">
               <Icon name={call.kind === 'tool' ? 'activity' : 'file'} size={14} />
-              <span className="lc-filerow__path" title={call.name} {...(looksLikeFilePath(call.name) ? { onContextMenu: fileMenuEvent(call.name) } : {})}>{displayPath(call.name, workspacePath)}</span>
+              <span className="lc-filerow__path" title={call.name} {...(!call.displayOnly && looksLikeFilePath(call.name) ? { onContextMenu: fileMenuEvent(call.name) } : {})}>{displayPath(call.name, workspacePath)}</span>
               {call.tool !== undefined && <span className="lc-filerow__status">{fileToolWord(call.tool)}</span>}
               <span className={`lc-filerow__result ${result.tone}`}>{result.word}</span>
             </div>
@@ -1292,7 +1292,7 @@ function shellResultClass(entry: Extract<ActivityEntry, { kind: 'shell' }>, fini
  * computer. Not on a refused command: it never ran.
  */
 function ReachBadge({ entry }: { readonly entry: Extract<ActivityEntry, { kind: 'shell' }> }) {
-  if (entry.refused !== undefined) return null
+  if (entry.refused !== undefined || entry.displayOnly === true) return null
   const reach = commandReach(entry.command)
   if (reach === undefined) return null
   return (

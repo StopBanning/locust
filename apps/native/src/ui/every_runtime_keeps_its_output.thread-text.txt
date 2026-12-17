@@ -37,6 +37,9 @@ Replay the recorded run. Antigravity could not run it: invalid model selection (
 ## agy-2026-10-02/write-denied.jsonl
 Replay the recorded run. 1 step · 1 refused It stopped there. Antigravity was not allowed to change files in this mode. Choose Edit or Auto to let it. (time) · 1 tool call · 1 refused Details
 
+## agy-2026-12-16/reads-three-files.jsonl
+Replay the recorded run. Read 3 files alpha beta gamma DONE (time) · 3 tool calls Details
+
 ## antigravity/transcript-plain-reply.jsonl
 Replay the recorded run. OK Details
 

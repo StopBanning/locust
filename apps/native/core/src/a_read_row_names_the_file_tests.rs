@@ -42,6 +42,6 @@ fn fold_under_names_relative_to_the_folder() {
 }
 
 #[test]
-fn leave_a_name_that_is_not_a_path_as_it_was() {
-    assert_eq!(entry_name(&tool("web search", ""), Some(WORKSPACE)), "web search");
+fn leave_plain_tool_words_that_are_not_a_path_as_they_are() {
+    assert_eq!(entry_name(&tool("web search", ""), Some(WORKSPACE)), "Searched the web");
 }
