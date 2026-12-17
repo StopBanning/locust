@@ -725,3 +725,29 @@ fn the_doors_engine_gives_an_apps_message_to_the_running_turn() {
     assert_eq!(given, crate::mid_turn::Given::Steered);
     assert_eq!(seen, Some(("Stop at 100.".to_owned(), "app".to_owned())), "the run's loop got it, marked as the app's");
 }
+
+// case: apps/desktop/src/main/index.ts:10445–10449 (an app's start through the door sends mission-started once the start
+// was accepted). The door's own engine on the in-process engine with a fake agent: the window's start flag is raised by
+// the door's start itself, not only by the relay's.
+#[test]
+fn an_apps_accepted_start_through_the_door_reaches_the_windows_list() {
+    let _flag = crate::invariants::lock(&crate::engine_api::STARTS_FLAG);
+    let t = crate::soak_tests::Temp::new("door-start");
+    let _engine = crate::native::hooks::install(t.store(), crate::soak_tests::fake("quick"));
+    let engine = Engine { store: t.store(), settings: Arc::new(Mutex::new(Settings { own_mode: true, ..Settings::default() })), voice: false };
+    let _ = crate::engine_api::take_conversation_starts();
+    let request = StartRequest {
+        teammate: crate::soak_tests::codex(&t),
+        prompt: "Review the notes.".into(),
+        follow_up_of: None,
+        mode: crate::approval::Mode::Ask,
+        folder: None,
+        runtime: None,
+        model: None,
+        effort: None,
+        account: None,
+    };
+    let begun = engine.start(request).expect("the fake agent's start is accepted");
+    assert!(crate::engine_api::take_conversation_starts(), "the door's accepted start tells the window to refresh its list");
+    crate::soak_tests::finished(&begun.mission_id);
+}

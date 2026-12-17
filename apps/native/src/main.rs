@@ -1029,7 +1029,7 @@ fn choose_engine() -> Result<(Kind, Vec<Teammate>), String> {
         native::load_roster,
     )?;
     if chosen.0 == Kind::Native {
-        join_engine();
+        join_engine(true);
         open_door();
         open_phone();
     }
@@ -1042,13 +1042,17 @@ fn choose_engine() -> Result<(Kind, Vec<Teammate>), String> {
 /// it started outlived it (`--engine`, orphaned to launchd), one per capture, 29 Nov. With no engine it has nothing to
 /// end, however the run stops (`exit` skips drops, and rune's own errors exit inside the vendored crate).
 #[cfg(not(test))]
-pub(crate) fn join_engine() {
+/// `window`: the window alone joins the engine's feed of admitted starts; Quick Ask (`--quick`) joins for its turns only.
+pub(crate) fn join_engine(window: bool) {
     if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) || locust_core::engine_api::shared() {
         return;
     }
     let (Some(store), Ok(exe)) = (native::store(), std::env::current_exe()) else { return };
     match locust_core::engine_process::join_or_start(store.root(), &exe) {
         Ok(engine) => {
+            if window {
+                engine.watch_conversation_starts();
+            }
             let _ = locust_core::engine_api::install(engine);
         }
         Err(why) => eprintln!("{why} Turns run in this process instead."),
@@ -1057,7 +1061,7 @@ pub(crate) fn join_engine() {
 
 /// Tests keep the engine in their own process, with its fakes.
 #[cfg(test)]
-pub(crate) fn join_engine() {}
+pub(crate) fn join_engine(_window: bool) {}
 
 fn load_team(s: &mut State) {
     load_team_for(s, None);
@@ -3014,11 +3018,15 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     live.extend(locust_core::engine_api::api().waiting().into_iter().map(|card| card.mission_id));
     live.sort();
     live.dedup();
-    if live != s.seen_live {
+    let live_changed = live != s.seen_live;
+    let started = locust_core::engine_api::take_conversation_starts();
+    if started || live_changed {
         s.seen_live = live;
         refresh_recent(s);
-        wake_ledger_pane(s, now, tx);
-        room_screen::refresh(s);
+        if live_changed {
+            wake_ledger_pane(s, now, tx);
+            room_screen::refresh(s);
+        }
         changed = true;
     } else if s.unlisted_runs.read_again(&s.seen_live, &s.mission_owners, s.recents.is_pending(), now) {
         // A live run the last read was too early to know (live_list.rs): read the list again.

@@ -356,7 +356,7 @@ pub(crate) fn reach() -> Result<(Engine, bool, Vec<Teammate>), String> {
     // Joined to the one engine, a turn this panel starts runs there: its card shows in the window and is answered
     // there, in the teammate's own mode. Only when the engine cannot be joined does a turn run in this process, where
     // nothing can show a card: then it runs in Ask, and a card it still raises is refused at once (deny_own_cards).
-    crate::join_engine();
+    crate::join_engine(false);
     let shared = locust_core::engine_api::shared();
     let engine = Engine::direct(Door::native_tools(!shared)?);
     let team = engine.teammates()?;
