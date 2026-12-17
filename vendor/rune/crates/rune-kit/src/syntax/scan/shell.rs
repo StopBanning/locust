@@ -113,6 +113,9 @@ pub(super) fn shell(s: &[u8], mut i: usize, end: usize, out: &mut Out, depth: u8
                     out.push(start, i, Keyword);
                 } else if w.iter().all(u8::is_ascii_digit) {
                     out.push(start, i, Number);
+                } else if out.shell_arguments {
+                    // Reply fences use the same string colour for bare and quoted arguments.
+                    out.push(start, i, String);
                 }
                 if w.is_empty() {
                     i += 1;

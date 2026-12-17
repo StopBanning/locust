@@ -11,6 +11,7 @@ pub(super) struct Renderer {
     pub(super) on_link: Option<LinkWire>,
     pub(super) on_link_secondary: Option<SecondaryWire>,
     pub(super) link_look: Option<LinkLook>,
+    pub(super) passive_link: Option<PassiveLinkLook>,
     pub(super) link_help: Option<LinkHelp>,
     pub(super) on_task: Option<TaskWire>,
     pub(super) tasks_read_only: bool,
@@ -136,23 +137,20 @@ pub(super) fn margins(b: &Block, s: &MarkdownStyle) -> (f32, f32) {
 }
 
 thread_local! {
-    static PAD_SIZES: RefCell<std::collections::HashMap<u64, f32>> = RefCell::new(std::collections::HashMap::new());
+    static PAD_WIDTHS: RefCell<std::collections::HashMap<u64, f32>> = RefCell::new(std::collections::HashMap::new());
 }
 
-/// The size that sets inline code's padding spaces (`PAD`, in the text's own `font`) to `pad`
-/// points a side, so the text beside the chip sits where a page's `padding: 0 4px` puts it.
-/// Solved twice: a variable font's optical size moves its spaces' widths with the size.
-fn pad_size(font: TextStyle, pad: f32) -> f32 {
-    let key = hash_of((font, pad.to_bits(), rune::text::font_epoch()));
-    if let Some(size) = PAD_SIZES.with_borrow(|m| m.get(&key).copied()) {
-        return size;
-    }
-    let probe = PAD.repeat(64);
-    let wide = |size: f32| (rune::text::measure(&probe, &[], TextStyle { size, ..font }, None).0 / 64.0).max(0.1);
-    let first = font.size * pad / wide(font.size);
-    let size = first * pad / wide(first);
-    PAD_SIZES.with_borrow_mut(|m| m.insert(key, size));
-    size
+/// Keep the code chip's horizontal padding without giving its invisible spaces a larger
+/// font. Their line strut must remain the item's own strut, as for CSS inline padding.
+fn pad_tracking(font: TextStyle, pad: f32) -> f32 {
+    let key = hash_of((font, rune::text::font_epoch()));
+    let normal = PAD_WIDTHS.with_borrow(|m| m.get(&key).copied()).unwrap_or_else(|| {
+        let probe = PAD.repeat(64);
+        let wide = rune::text::measure(&probe, &[], font, None).0 / 64.0;
+        PAD_WIDTHS.with_borrow_mut(|m| m.insert(key, wide));
+        wide
+    });
+    (pad - normal) / PAD.chars().count() as f32
 }
 
 /// Code as rich text with `spans` and `highlights` (byte ranges of `code`). Text layout widens
@@ -196,12 +194,16 @@ fn tabbed(code: &str, mut spans: Vec<Span>, mut highlights: Vec<TextHighlight>, 
 
 impl Renderer {
     pub(super) fn spans(&self, inl: &Inline, font: TextStyle) -> Vec<Span> {
+        self.inline_spans(inl, font, false)
+    }
+
+    fn inline_spans(&self, inl: &Inline, font: TextStyle, prose: bool) -> Vec<Span> {
         let s = &self.s;
         let base = font.size;
         let links: Vec<Span> = if inl.links.is_empty() {
             Vec::new()
         } else {
-            inl.spans.iter().filter(|s| matches!(s.2, Style::Link)).map(|&(a, b, _)| self.link_span(a, b, inl)).collect()
+            inl.spans.iter().filter(|s| matches!(s.2, Style::Link)).map(|&(a, b, _)| self.link_span(a, b, inl, base)).collect()
         };
         let mut next_link = 0;
         let mut out = Vec::with_capacity(inl.spans.len());
@@ -234,10 +236,11 @@ impl Renderer {
                     }
                 }
                 Style::CodePad => {
-                    sp.size = Some(pad_size(font, s.inline_code_pad));
+                    sp = sp.tracking(pad_tracking(font, s.inline_code_pad));
                     sp.underline = no_line;
                 }
                 Style::Strong => sp.weight = Some(s.strong_weight),
+                Style::Em if prose => sp = s.emphasis_span_drawn(a, b),
                 Style::Em => sp.italic = true,
                 Style::Strike | Style::Link => unreachable!(),
             }
@@ -290,7 +293,7 @@ impl Renderer {
         // The ring goes on the chips `spans` draws: not on code in a link with a chip of its own.
         if let Some((c, w)) = self.s.inline_code_ring {
             let link_chip = |a: usize, b: usize| {
-                inl.links.iter().any(|&(la, lb, _)| la <= a && b <= lb && self.link_span(la, lb, inl).bg.is_some())
+                inl.links.iter().any(|&(la, lb, _)| la <= a && b <= lb && self.link_span(la, lb, inl, self.s.body.size).bg.is_some())
             };
             for &(a, b, st) in &inl.spans {
                 if matches!(st, Style::Code) && !link_chip(a, b) {
@@ -315,9 +318,13 @@ impl Renderer {
     }
 
     pub(super) fn para(&self, inl: &Inline, map: Option<&SpanMap>, style: TextStyle, color: Color) -> El {
+        self.inline_line(inl, map, style, color, true)
+    }
+
+    fn inline_line(&self, inl: &Inline, map: Option<&SpanMap>, style: TextStyle, color: Color, prose: bool) -> El {
         // Lines keep their own 22.4 points, as a page's do, so a long list doesn't drift a
         // point per item.
-        let e = self.with_reveal(rich(inl.text.clone(), self.spans(inl, style)).font(style).color(color).exact_lines()).w_full();
+        let e = self.with_reveal(rich(inl.text.clone(), self.inline_spans(inl, style, prose)).font(style).color(color).exact_lines()).w_full();
         self.select_inline(e, inl, map)
     }
 
@@ -569,7 +576,7 @@ impl Renderer {
             Block::Heading(l, inl) => {
                 let secondary = s.small_heading_ink.filter(|_| *l == 3);
                 let ink = secondary.unwrap_or(if *l >= 4 { s.muted } else { s.text });
-                let heading = self.para(inl, inl_map, s.headings[(*l as usize).clamp(1, 4) - 1], ink)
+                let heading = self.inline_line(inl, inl_map, s.headings[(*l as usize).clamp(1, 4) - 1], ink, false)
                     .role("heading").level(u32::from(*l));
                 if secondary.is_some() { heading.balance_lines() } else { heading }
             }

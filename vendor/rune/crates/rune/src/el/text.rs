@@ -410,9 +410,13 @@ impl El {
     }
     /// Report this byte range to [`El::on_link_secondary`] on a secondary press, without
     /// making it a link, changing its paint/cursor, or intercepting primary text selection.
-    pub fn secondary_text_span(mut self, range: std::ops::Range<usize>, id: impl Into<String>) -> Self {
+    pub fn secondary_text_span(self, range: std::ops::Range<usize>, id: impl Into<String>) -> Self {
+        self.secondary_text_span_with_help(range, id, "")
+    }
+    /// A secondary-only text range with a tooltip over its shaped glyphs.
+    pub fn secondary_text_span_with_help(mut self, range: std::ops::Range<usize>, id: impl Into<String>, help: impl Into<String>) -> Self {
         if let Some(t) = &mut self.text {
-            t.secondary_spans.push(Link::new(range, id));
+            t.secondary_spans.push(Link::new(range, id).help(help));
         }
         self
     }

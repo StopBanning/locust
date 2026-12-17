@@ -3,6 +3,7 @@
 // drawn headless in the same made-up state as each Rust scene, beside the Rust render and their difference.
 //
 //   node scripts/electron-refs.mjs [--only empty,people] [--deps <node_modules>] [--rust-bin <locust-native>]
+//   node scripts/electron-refs.mjs --gemini-reply --out <folder> --sheets <folder> [--gemini-width 1215] [--gemini-height 2050]
 //        [--sheets <folder>] [--no-sheets] [--keep]
 //   --settings-sections: match Settings sections at their own bounds.
 //   --referee <checkout at REFEREE>: draw from that checkout instead of an archive of REFEREE (below).
@@ -40,6 +41,7 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { KEYED, REGISTER_PATH, compareFolder, deadRowWarnings, readRegister } from './parity-compare.mjs'
+import { GEMINI_REFEREE, GEMINI_SCENES } from './electron-gemini-referee.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const NATIVE = resolve(here, '..')
@@ -66,6 +68,23 @@ if (replayFile) {
 }
 const work = await mkdtemp(join(tmpdir(), 'locust-electron-refs-'))
 const settingsSections = args.includes('--settings-sections')
+const geminiReply = args.includes('--gemini-reply')
+if (geminiReply && (settingsSections || replayFile || args.includes('--register') || args.includes('--elements'))) {
+  throw new Error('--gemini-reply is a standalone reference, not an input to the picture lock or parity register')
+}
+const geminiWidthOption = option('--gemini-width')
+const geminiWidth = Number(geminiWidthOption ?? '1215')
+if (geminiWidthOption && (!geminiReply || !Number.isInteger(geminiWidth) || geminiWidth < 720 || geminiWidth > 1920)) {
+  throw new Error('--gemini-width needs --gemini-reply and a width from 720 to 1920')
+}
+const geminiHeightOption = option('--gemini-height')
+const geminiHeight = Number(geminiHeightOption ?? '2050')
+if (geminiHeightOption && (!geminiReply || !Number.isInteger(geminiHeight) || geminiHeight < 800 || geminiHeight > 3800)) {
+  throw new Error('--gemini-height needs --gemini-reply and a height from 800 to 3800')
+}
+if (geminiReply && (!option('--out') || (!args.includes('--no-sheets') && !option('--sheets')))) {
+  throw new Error('--gemini-reply needs --out and (unless --no-sheets) --sheets, away from the pinned pictures')
+}
 /*
  * THE REFEREE: every Electron picture, crop and element dump is drawn from apps/desktop at this one commit of main, never
  * from this checkout's own apps/desktop (which follows whatever branch it is on) and never from a moving main. Bumping it
@@ -74,18 +93,22 @@ const settingsSections = args.includes('--settings-sections')
  * --referee <checkout> may stand in for the archive when that checkout is at exactly this commit.
  */
 const REFEREE = '3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f'
-const referee = option('--referee')
-if (referee && execFileSync('git', ['rev-parse', 'HEAD'], { cwd: referee, encoding: 'utf8' }).trim() !== REFEREE) {
-  throw new Error('--referee must be a checkout at ' + REFEREE.slice(0, 9))
+async function loadReferee(REFEREE, referee) {
+  if (referee && execFileSync('git', ['rev-parse', 'HEAD'], { cwd: referee, encoding: 'utf8' }).trim() !== REFEREE) {
+    throw new Error('--referee must be a checkout at ' + REFEREE.slice(0, 9))
+  }
+  const REPO = referee ? resolve(referee) : join(work, 'referee')
+  if (!referee) {
+    await mkdir(REPO)
+    const archive = execFileSync('git', ['archive', REFEREE, 'apps/desktop', 'packages', 'tsconfig.base.json'], {
+      cwd: WORKTREE, maxBuffer: 128 * 1024 * 1024
+    })
+    execFileSync('tar', ['-xf', '-', '-C', REPO], { input: archive })
+  }
+  return REPO
 }
-const REPO = referee ? resolve(referee) : join(work, 'referee')
-if (!referee) {
-  await mkdir(REPO)
-  const archive = execFileSync('git', ['archive', REFEREE, 'apps/desktop', 'packages', 'tsconfig.base.json'], {
-    cwd: WORKTREE, maxBuffer: 128 * 1024 * 1024
-  })
-  execFileSync('tar', ['-xf', '-', '-C', REPO], { input: archive })
-}
+const sourceCommit = geminiReply ? GEMINI_REFEREE : REFEREE
+const REPO = await loadReferee(sourceCommit, option('--referee'))
 const DESKTOP = join(REPO, 'apps', 'desktop')
 
 const depsCandidates = [option('--deps'), process.env.LOCUST_ELECTRON_DEPS, join(WORKTREE, 'apps', 'desktop', 'node_modules'), join(homedir(), 'work', 'locust', 'apps', 'desktop', 'node_modules')]
@@ -98,8 +121,8 @@ const electron = require('electron')
 const OUT = resolve(option('--out', join(NATIVE, 'pictures', 'electron')))
 const SHEETS = option('--sheets', join(homedir(), 'work', 'scratch', 'evidence', 'electron-refs'))
 const RUST_BIN = option('--rust-bin', process.env.LOCUST_NATIVE_BIN ?? join(process.env.CARGO_TARGET_DIR ?? join(homedir(), 'work', 'scratch', 'native-target'), 'release', 'locust-native'))
-const WIDTH = replayFile ? 1100 : 1215
-const HEIGHT = settingsSections ? 3800 : replayFile ? 780 : 800
+const WIDTH = geminiReply ? geminiWidth : replayFile ? 1100 : 1215
+const HEIGHT = geminiReply ? geminiHeight : settingsSections ? 3800 : replayFile ? 780 : 800
 
 /*
  * THE MADE-UP STATE, as the Rust scenes build it (src/ui/scenes.rs team_scene, empty_scene, thread_rich_scene,
@@ -348,6 +371,32 @@ const TURNS = {
   }
 }
 
+if (geminiReply) {
+  // Exactly the same text and prompt as thread_gemini_reply_scene. The fixture
+  // is data, not a command or a set of links for this harness to open.
+  const text = await readFile(join(NATIVE, 'tests', 'fixtures', 'gemini-reply-fixture.md'), 'utf8')
+  TURNS['gemini-reply'] = {
+    at: '2026-12-06T21:00:00.000Z',
+    sourceAdapter: 'antigravity',
+    prompt: 'How much time does Antigravity add?',
+    events: [
+      ['run.started', {}],
+      [...reply('reply-gemini', text), '2026-12-06T21:04:12Z'],
+      ['run.completed', { process: { exitCode: 0 } }, '2026-12-06T21:04:12Z']
+    ]
+  }
+  const short = await readFile(join(NATIVE, 'tests', 'fixtures', 'gemini-inline-code-list.md'), 'utf8')
+  TURNS['gemini-inline-list'] = {
+    ...TURNS['gemini-reply'],
+    prompt: 'What is the leanest Gemini route?',
+    events: [
+      ['run.started', {}],
+      [...reply('reply-gemini-inline-list', short), '2026-12-06T21:04:12Z'],
+      ['run.completed', { process: { exitCode: 0 } }, '2026-12-06T21:04:12Z']
+    ]
+  }
+}
+
 /*
  * THE SCENES: each Rust scene's name, its theme, and where the Electron window is put. `go` is run in the page once
  * it has drawn, as a person's clicks would be; `note` says how close the two made-up states are.
@@ -403,6 +452,12 @@ const SCENES = {
   'menu-mode': { theme: 'dark', turn: 'next', go: ['open-next', 'open-menu-mode'] },
   'menu-folder': { theme: 'dark', turn: 'next', go: ['open-next', 'open-menu-folder'] },
   'menu-plus': { theme: 'dark', turn: 'next', go: ['open-next', 'open-menu-plus'] }
+}
+if (geminiReply) {
+  SCENES[GEMINI_SCENES[0]] = { theme: 'dark', turn: 'gemini-reply', go: ['open-gemini-reply'] }
+  SCENES[GEMINI_SCENES[1]] = { theme: 'light', appearance: 'light', turn: 'gemini-reply', go: ['open-gemini-reply'] }
+  SCENES[GEMINI_SCENES[2]] = { theme: 'dark', turn: 'gemini-inline-list', go: ['open-gemini-inline-list'] }
+  SCENES[GEMINI_SCENES[3]] = { theme: 'light', appearance: 'light', turn: 'gemini-inline-list', go: ['open-gemini-inline-list'] }
 }
 if (settingsSections) {
   // Resolve each crop in the real app after navigating to its Settings page.
@@ -480,8 +535,11 @@ async function readReplay() {
 const replay = replayFile ? await readReplay() : null
 if (replay) SCENES.replay = { theme: 'dark', go: [] }
 const only = replay ? ['replay'] : option('--only')?.split(',') ??
-  (settingsSections ? Object.keys(SCENES).filter((name) => SCENES[name].crop) : undefined)
+  (geminiReply ? GEMINI_SCENES : settingsSections ? Object.keys(SCENES).filter((name) => SCENES[name].crop) : undefined)
 const wanted = Object.keys(SCENES).filter((name) => only === undefined || only.includes(name))
+if (geminiReply && wanted.some((name) => !GEMINI_SCENES.includes(name))) {
+  throw new Error('the Gemini referee may only draw the four Gemini scenes')
+}
 for (const name of only ?? []) if (!(name in SCENES)) throw new Error(`no scene ${name}: one of ${Object.keys(SCENES).join(', ')}`)
 
 const src = (path) => JSON.stringify(join(DESKTOP, 'src', path).split('\\').join('/'))
@@ -511,7 +569,8 @@ const hueFor = (id) => { const s = seedAvatar(id + '#hue'); return HUES[(s.headw
 const CREATED = '2026-11-01T09:00:00.000Z'
 const teammates = TEAM.map((t) => ({
   ...t, hue: hueFor(t.teammateId), avatar: seedAvatar(t.teammateId), createdAt: CREATED,
-  ...(['context', 'end', 'files', 'files-seen'].includes(scene.turn) ? (t.teammateId === 'codec' ? { route: { runtime: 'claude', model: 'sonnet', mode: 'ask' } } : {}) : {})
+  ...(['context', 'end', 'files', 'files-seen'].includes(scene.turn) ? (t.teammateId === 'codec' ? { route: { runtime: 'claude', model: 'sonnet', mode: 'ask' } } : {}) : {}),
+  ...(scene.turn?.startsWith('gemini-') && t.teammateId === 'codec' ? { route: { runtime: 'antigravity', model: 'gemini-4-neon', mode: 'ask' } } : {})
 }))
 
 /* Errors the page logs, with their stacks, for REF_DEBUG='window.__refErrors.join("\\n")'. */
@@ -659,6 +718,7 @@ Object.assign(window.__refAnswers, {
 // The preload theme paints the window; ThemeSetting.tsx reads the saved choice separately.
 // A scene on a project folder (settings-own-copies): the Project folder page draws its rows only with one open.
 if (scene.workspace) Object.assign(window.__refAnswers['app:info'], { workspacePath: scene.workspace, workspaceName: 'shop', workspaceMade: true })
+if (scene.turn?.startsWith('gemini-')) window.__refAnswers['app-queue:read'] = []
 if (scene.appearance) window.__refAnswers['appearance:get'] = { theme: scene.appearance, resolved: scene.theme, liquid: false }
 if (${settingsSections}) Object.assign(window.__refAnswers, {
   'appearance:get': { theme: 'dark', resolved: 'dark', liquid: false },
@@ -745,6 +805,7 @@ if (sheets) {
   for (const scene of wanted) {
     const { rustScene, rustKey } = SCENES[scene]
     const crop = rustKey ? ['--size', WIDTH + 'x' + (SCENES[scene].command ? 800 : HEIGHT), '--fps', '10', '--crop', rustKey] : []
+    if (geminiReply && !rustKey) crop.push('--size', WIDTH + 'x' + HEIGHT)
     const tree = rustKey ? [] : ['--tree', join(RUST_DIR, scene + '.tree.json')]
     const run = spawnSync('python3', [join(NATIVE, 'scripts', 'isolated-test-runner.py'), RUST_BIN, '--scene', rustScene ?? scene, '--snap', join(RUST_DIR, scene + '.png'), ...tree, '--at', '1', '--scale', '1', ...crop], { cwd: NATIVE, stdio: ['ignore', 'ignore', 'inherit'] })
     if (run.status !== 0) {
@@ -810,6 +871,8 @@ const STEPS = {
   'open-folder': ['Check the build in Codex.'],
   'open-files': ['Tidy the receipt module and write down the plan.'],
   'open-code-path': ['Show me the receipt total change.'],
+  'open-gemini-reply': ['How much time does Antigravity add?'],
+  'open-gemini-inline-list': ['What is the leanest Gemini route?'],
   home: ['Home'],
   'open-menu-model': ['GPT-6.1 Sol'],
   'open-menu-mode': ['Permission mode'],
@@ -1060,7 +1123,7 @@ async function main() {
   const report = {}
   for (const name of Object.keys(SCENES)) {
     const scene = SCENES[name]
-    const win = new BrowserWindow({ show: false, width: W, height: scene.command ? 800 : H, useContentSize: true, paintWhenInitiallyHidden: true, backgroundColor: scene.theme === 'light' ? '#f3f2ee' : '#090a0c', webPreferences: { backgroundThrottling: false } })
+    const win = new BrowserWindow({ show: false, width: W, height: scene.command ? 800 : H, useContentSize: true, paintWhenInitiallyHidden: true, backgroundColor: scene.theme === 'light' ? '#f3f2ee' : '#090a0c', webPreferences: { backgroundThrottling: false, ...(${geminiReply} && process.platform === 'linux' ? { offscreen: true } : {}) } })
     win.webContents.on('console-message', (e) => { if (e.level === 'error') process.stderr.write('[' + name + '] ' + String(e.message).slice(0, process.env.REF_LONG ? 4000 : 300) + '\\n') })
     await win.loadFile(${JSON.stringify(join(work, 'page', 'index.html'))}, { query: { scene: name } })
     await sleep(2500)
@@ -1093,6 +1156,34 @@ async function main() {
     )) throw new Error(name + ': the context menu did not draw its /context breakdown')
     writeFileSync(join(${JSON.stringify(work)}, name + '.asked.json'), await win.webContents.executeJavaScript('JSON.stringify([...window.__refAsked])'))
     writeFileSync(join(${JSON.stringify(work)}, name + '.txt'), await win.webContents.executeJavaScript('document.body.innerText'))
+
+    if (scene.turn?.startsWith('gemini-')) {
+      const drawn = await win.webContents.executeJavaScript(\`(() => {
+        const root = document.querySelector('.lc-thread__column')
+        if (!root) return null
+        const styles = el => {
+          const css = getComputedStyle(el)
+          return { text: el.textContent, tag: el.tagName, fontSize: css.fontSize, lineHeight: css.lineHeight,
+            fontWeight: css.fontWeight, fontStyle: css.fontStyle, color: css.color, top: el.getBoundingClientRect().y }
+        }
+        const measure = selector => [...root.querySelectorAll(selector)].map(styles)
+        return { headings: measure('.lc-heading'), emphasis: measure('em'), lists: measure('.lc-list li'),
+          colors: measure('.lc-code__coloured span'), codeRuns: measure('.lc-code'),
+          tables: root.querySelectorAll('.lc-table').length, rows: root.querySelectorAll('.lc-table tbody tr').length,
+          code: [...root.querySelectorAll('.lc-code__lang')].map(el => el.textContent),
+          links: [...root.querySelectorAll('.lc-linklabel')].map(el => el.textContent),
+          rules: root.querySelectorAll('.lc-hr').length,
+          viewport: [innerWidth, innerHeight], theme: document.documentElement.dataset.theme }
+      })()\`)
+      if (!drawn || drawn.viewport[0] !== W || drawn.viewport[1] !== H || drawn.theme !== scene.theme || (scene.turn === 'gemini-reply' && (
+        drawn.headings.length !== 7 || drawn.tables !== 1 || drawn.rows !== 4 || drawn.rules !== 2 ||
+        drawn.code.join(',') !== 'markdown,bash,json' || !drawn.links.includes('wire.log') || drawn.colors.length === 0
+      )) || (scene.turn === 'gemini-inline-list' && drawn.lists.length !== 4)) {
+        const errors = await win.webContents.executeJavaScript('window.__refErrors')
+        throw new Error(name + ': the renderer did not draw the Gemini fixture in the requested theme: ' + JSON.stringify({ drawn, errors }))
+      }
+      writeFileSync(join(OUT, name + '.typography.json'), JSON.stringify(drawn, null, 2))
+    }
     if (name === 'settings-light') {
       // ThemeSetting.tsx's Light case must have finished reading the fake saved choice before this is a reference.
       const theme = await win.webContents.executeJavaScript(\`(() => {
@@ -1137,7 +1228,7 @@ async function main() {
     if (ELEMENTS_DIR && !scene.crop) {
       const ground = JSON.stringify(scene.theme === 'light' ? '#f3f2ee' : '#090a0c')
       const dump = await win.webContents.executeJavaScript('(' + domElements.toString() + ')(' + JSON.stringify(KEYED) + ', ' + ground + ')')
-      writeFileSync(join(ELEMENTS_DIR, name + '.dom.json'), JSON.stringify({ scene: name, referee: ${JSON.stringify(REFEREE)}, ...dump }, null, 1))
+      writeFileSync(join(ELEMENTS_DIR, name + '.dom.json'), JSON.stringify({ scene: name, referee: ${JSON.stringify(sourceCommit)}, ...dump }, null, 1))
     }
     if (scene.command) {
       const command = JSON.stringify('!' + scene.command)
@@ -1187,12 +1278,15 @@ const check = spawnSync(process.execPath, ['--check', mainPath], { stdio: 'inher
 if (check.status !== 0) throw new Error(`main.cjs failed node --check (${mainPath}): Electron not started`)
 
 const code = await new Promise((done) => {
-  const flags = settingsSections && process.platform === 'linux' && process.env.DISPLAY ? ['--ozone-platform=x11', '--disable-gpu'] : []
+  const flags = geminiReply && process.platform === 'linux' && !process.env.DISPLAY
+    ? ['--ozone-platform=headless', '--screen-info={1920x' + String(Math.max(2400, HEIGHT)) + '}', '--disable-gpu']
+    : settingsSections && process.platform === 'linux' && process.env.DISPLAY ? ['--ozone-platform=x11', '--disable-gpu'] : []
   const child = spawn(electron, [mainPath, '--force-device-scale-factor=1', ...flags], { stdio: ['ignore', 'inherit', 'inherit'] })
   child.on('close', done)
 })
 /* The element compare: each full scene's Rust tree against its Electron dump, mismatches into SHEETS/compare. */
-if (code === 0 && sheets) {
+// Gemini is a case-specific comparison on a newer referee, not a picture-ratchet input.
+if (code === 0 && sheets && !geminiReply) {
   const compared = compareFolder(SHEETS, wanted.filter((name) => !SCENES[name].crop), option('--register'))
   for (const [name, { counts }] of Object.entries(compared)) {
     console.log(`compare: ${name} ${counts.open} open, ${counts.approved} approved ${JSON.stringify(counts.byKind)}`)

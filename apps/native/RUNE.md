@@ -84,6 +84,18 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
   a keyboard stop, primary click paint, or changing drag selection. Rune Kit's
   `Markdown::on_inline_code_secondary` opts individual inline code spans into it. Held through
   `tests/rune_inline_code_secondary.rs` and the mounted reply file menu.
+  `El::secondary_text_span_with_help` can also expose a tooltip over that glyph range.
+  Rune Kit's `Markdown::passive_links` combines it with a relative span style and no primary link or Tab stop.
+  The Gemini reply fixture checks the local path label and keeps web links interactive.
+
+- `Span::tracking` changes a text range's horizontal advance without changing its font or line metrics.
+  Rune Kit uses this for inline-code padding, so a padded chip cannot raise a wrapped list's leading.
+  Held by the mounted Gemini inline-code list.
+
+- Rune Kit's reply Markdown can opt into upright emphasis at a specified weight. Its unwrapped
+  tables consequently keep the first text baseline since inline chips no longer raise it.
+  The reply highlight hook can opt into shell arguments as string tokens; the normal scanner
+  default is unchanged. The mounted Gemini fixture checks those reply choices.
 
 - `El::menu_popup` opts a control into AccessKit’s menu-popup property, independently of its expanded state. The Room task action test exercises the property through the mounted button.
 - Rune-kit keeps the most recently shown closed diagram artwork (64 entries; source, colours, hover and font generation are part of the key). Live diagrams continue through Rune's streaming layout. Verified through the mounted reply in `src/diagram_drawn_tests.rs`.

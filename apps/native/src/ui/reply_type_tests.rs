@@ -200,3 +200,172 @@ fn a_paragraph_with_inline_maths_sets_its_words_in_the_replys_paragraph_type() {
         assert!((plain.rect[3] - font.line_px()).abs() < 0.05, "{size}: the reply's paragraph line, {} vs {}", plain.rect[3], font.line_px());
     }
 }
+
+const GEMINI_REPLY: &str = include_str!("../../tests/fixtures/gemini-reply-fixture.md");
+
+#[test]
+fn gemini_emphasis_uses_the_same_size_and_upright_weight_as_electron() {
+    // case: ThreadItems.tsx:345–350; shell.css:1504–1508 (upright emphasis at weight 500).
+    let italic = css(".lc-agentline blockquote em", "font-style").unwrap_or_else(|| {
+        SHELL_CSS.split(".lc-agentline blockquote em {").nth(1).unwrap().split('}').next().unwrap()
+            .lines().find_map(|line| line.trim().strip_prefix("font-style: ")).unwrap().trim_end_matches(';').into()
+    });
+    let weight: f32 = css(".lc-agentline blockquote em", "font-weight").unwrap().parse().unwrap();
+    assert_eq!(italic, "normal");
+    let p = Palette::new(true);
+    let body = GEMINI_REPLY.lines().find(|line| line.starts_with("*(No existing")).unwrap();
+    let clean = rune_kit::markdown::parse(body);
+    let Some(rune_kit::markdown::Block::Para(inl)) = clean.first() else { panic!("not emphasis prose: {clean:?}") };
+    let font = type_::prose("standard");
+    let (a, b, _) = inl.spans.iter().find(|(_,_,mark)| *mark == rune_kit::markdown::Style::Em).unwrap();
+    let span = inline_markdown_spans(inl, &p, font).into_iter().find(|mark| mark.start == *a as u32 && mark.end == *b as u32).unwrap();
+    assert_eq!((span.italic,span.weight,span.size), (false,Some(weight),None), "upright emphasis inherits the full prose size");
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let draw = draw(body, true, "standard");
+    let els = draw.elements();
+    let line = with_text(&els, &inl.text);
+    eprintln!("Gemini upright note: CSS prose {} pt, Native line height {} pt", font.size, line.rect[3]);
+    assert!((line.rect[3] - font.line_px()).abs() < 0.6, "{:?} vs {}", line.rect, font.line_px());
+}
+
+#[test]
+fn gemini_h3_and_h4_use_the_same_electron_heading_depth_ink_and_height() {
+    // case: agentText.ts:309–315; ThreadItems.tsx:469–478; shell.css:17172–17190.
+    let expected = crate::look::tokens(true).color(var(&css(".lc-heading--3","color").unwrap()));
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let base_px = tokens.lines().find_map(|line| line.trim().strip_prefix("--lc-text-body: ")).unwrap();
+    let size = px(base_px.trim_end_matches(';'));
+    let lead: f32 = css(".lc-heading", "line-height").unwrap().parse().unwrap();
+    let em: f32 = css(".lc-heading--3", "font-size").unwrap().strip_suffix("em").unwrap().parse().unwrap();
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let rt = draw(GEMINI_REPLY, true, "standard");
+    let els = rt.elements();
+    for words in ["1. Where Antigravity's ~2.3 s goes","Existing Systems That Would Now Fall Short"] {
+        let h = with_text(&els, words);
+        assert_eq!(h.role, "heading");
+        eprintln!("Gemini {words}: CSS font {} pt; Native line height {} pt, ink {:?}", size*em, h.rect[3], h.text_color);
+        assert!((h.rect[3] - size*em*lead).abs() < 0.6, "{:?} vs {}", h.rect, size*em*lead);
+        assert_eq!(h.text_color, Some(expected), "{words}");
+    }
+}
+
+#[test]
+fn gemini_fence_badges_and_rules_already_match_their_electron_tokens() {
+    // case: ThreadItems.tsx:462–466,534; shell.css:16284–16307,19095–19099.
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    for dark in [false,true] {
+        let rt = draw(GEMINI_REPLY, dark,"standard");
+        let els = rt.elements();
+        let t = crate::look::tokens(dark);
+        for name in ["MARKDOWN","BASH","JSON"] {
+            let label = with_text(&els, name);
+            let shell = els.iter().find(|e| e.role == "code" && label.path.starts_with(&format!("{}/", e.path))).unwrap();
+            let badge = &els[label.parent.unwrap()];
+            let top = t.px(var(&css(".lc-code__lang", "top").unwrap())) + shell.border_width;
+            let right = t.px(var(&css(".lc-code__lang", "right").unwrap())) + shell.border_width;
+            assert!((badge.rect[1]-shell.rect[1]-top).abs()<0.6, "{name}: {:?} {:?}", badge.rect, shell.rect);
+            assert!((shell.rect[0]+shell.rect[2]-badge.rect[0]-badge.rect[2]-right).abs()<0.6, "{name}");
+            assert_eq!(badge.fill,t.color(var(&css(".lc-code__lang", "background").unwrap())));
+        }
+        let rules: Vec<_> = els.iter().filter(|e| e.role == "separator").collect();
+        let border = css(".lc-hr","border-top").unwrap();
+        let spec: Vec<_> = border.split_whitespace().collect();
+        assert_eq!(rules.len(),2);
+        for hr in rules {
+            assert_eq!(hr.rect[3], px(spec[0]));
+            // Native's palette keeps the CSS rgba alpha, the token reader quantizes to one byte.
+            assert!(same(hr.fill.premul(1.0),t.color(var(spec[2])).premul(1.0)), "rule uses the hairline token");
+        }
+    }
+}
+
+#[test]
+fn the_mounted_reply_applies_electrons_emphasis_not_synthetic_slant() {
+    // case: shell.css:1504–1518 and ThreadItems.tsx:348–349, through the actual reply style.
+    let words = "(No existing system was modified.)";
+    let weight: f32 = css(".lc-agentline blockquote em", "font-weight").unwrap().parse().unwrap();
+    let fonts = crate::look::FAMILIES;
+    let _scope = rune::text::with_families(fonts.0,fonts.1);
+    let mut actual = Runtime::with_text(
+        (State::default(), format!("*{words}*"), true),
+        |(s, body, dark), _| reply_markdown_for_tests(s, body, &Palette::new(*dark)),
+        (720.0,120.0), Env::new(true,1.0), rune::text::TextSystem::new(crate::look::FONTS, fonts),
+    );
+    let mut expected = Runtime::with_text(
+        (State::default(), words.to_owned(), true),
+        |(_,words,dark), _| {
+            let mut span = rune::Span::new(0,words.len());
+            span.weight = Some(css(".lc-agentline blockquote em", "font-weight").unwrap().parse().unwrap());
+            rune::rich(words.clone(), vec![span]).font(type_::prose("standard")).color(Palette::new(*dark).text).exact_lines().w_full()
+        }, (720.0,120.0), Env::new(true,1.0), rune::text::TextSystem::new(crate::look::FONTS, fonts),
+    );
+    actual.frame(0.0);
+    expected.frame(0.0);
+    // Ignore parent offsets and keep each glyph's geometry, not just the element's fixed-width rect.
+    let glyphs = |instances: &[rune::render::Instance]| {
+        let mut rects: Vec<_> = instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH).map(|i| i.rect).collect();
+        let [x,y,_,_] = *rects.first().expect("emphasis paints text");
+        for r in &mut rects { r[0] -= x; r[1] -= y; }
+        rects
+    };
+    let (a,b)=(glyphs(&actual.instances),glyphs(&expected.instances));
+    // Subpixel rasterization later in the phrase can differ with the enclosing layout. The
+    // opening "(No" already distinguishes both the bare weight and a synthesized italic.
+    assert!(actual.elements().iter().any(|e| e.text.as_deref() == Some(words)), "the entire note is drawn");
+    assert_eq!(a.get(..3).expect("the reply paints the opening"), b.get(..3).expect("the probe paints the opening"),
+        "the actual reply's opening has the glyph shapes and spacing of upright {weight}");
+}
+
+#[test]
+fn gemini_json_and_bash_use_electrons_measured_token_categories() {
+    // case: ThreadItems.tsx:462–465; codeColors.ts:136–144; shell.css:1544–1561.
+    use rune_kit::syntax::{Paint, Syntax};
+    let code = |lang: &str| {
+        let (_, after) = GEMINI_REPLY.split_once(&format!("```{lang}\n")).expect("fixture language");
+        after.split_once("```").unwrap().0
+    };
+    let expect = |lang: &str, word: &str, paint: Option<Syntax>| {
+        let src = code(lang);
+        let at = src.find(word).unwrap();
+        let tokens = highlight_reply_code(false, Some(lang), src);
+        for i in at..at+word.len() {
+            assert_eq!(tokens.iter().find(|(range,_)| range.contains(&i)).map(|(_,t)| *t), paint.map(Paint::Kind), "{lang} {word:?}, byte {i}");
+        }
+    };
+    expect("json","\"tools\"",Some(Syntax::Keyword));
+    expect("json",":",Some(Syntax::Punctuation));
+    expect("json",",",Some(Syntax::Punctuation));
+    expect("json","{",None);
+    expect("json","[]",None);
+    expect("json","true",Some(Syntax::Number));
+    expect("json","\"chat-base\"",Some(Syntax::String));
+    expect("bash","agy",Some(Syntax::Function));
+    for part in ["acp","--agent","voice-drive","--disable-telemetry"] {
+        expect("bash",part,Some(Syntax::String));
+    }
+    expect("bash","\\\n",None);
+    assert!(highlight_reply_code(false, Some("markdown"), code("markdown")).is_empty(), "the referee left this Markdown sample plain");
+    assert!(highlight_reply_code(true, Some("json"), code("json")).is_empty(), "live code is not highlighted");
+}
+
+#[test]
+fn recorded_reply_fences_paint_the_measured_json_and_bash_colors() {
+    // case: codeColors.ts:136–166; ColouredCode.tsx:31–48; shell.css:1544–1561.
+    let _scope = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let rt = draw(GEMINI_REPLY, true, "standard");
+    let t = crate::look::tokens(true);
+    let els = rt.elements();
+    for (needle, colors) in [
+        ("skipNextSpeakerCheck", ["violet-text","green-text","amber-text"]),
+        ("--disable-telemetry", ["blue-text","green-text","text-secondary"]),
+    ] {
+        let node = els.iter().find(|e| e.text.as_deref().is_some_and(|s| s.contains(needle))).expect(needle);
+        for key in colors {
+            let ink = t.color(key);
+            let actual = rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_GLYPH
+                && i.rect[1] >= node.rect[1] && i.rect[1] < node.rect[1]+node.rect[3]
+                && painted(ink).into_iter().any(|c| same(i.fill,c)));
+            assert!(actual,"{needle}: the actual code block should paint {key}");
+        }
+    }
+}

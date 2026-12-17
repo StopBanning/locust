@@ -10,6 +10,7 @@ pub(super) struct SecondaryWire {
     code: Option<SecondaryCode>,
 }
 
+pub(super) type PassiveLinkLook = Rc<dyn Fn(&str, f32) -> Option<Span>>;
 pub(super) type LinkLook = Rc<dyn Fn(&str) -> Option<(Span, LinkPaint)>>;
 pub(super) type LinkRing = Rc<dyn Fn(&str) -> Option<(Color, f32)>>;
 pub(super) type LinkHelp = Rc<dyn Fn(&str) -> Option<String>>;
@@ -68,6 +69,14 @@ impl Markdown {
         self.link_look = Some(Rc::new(f));
         self
     }
+    /// Treat selected destinations as labels rather than primary links. The callback receives
+    /// the surrounding text's size, so labels can scale relative to the list or paragraph.
+    /// `None` preserves the ordinary link. Labels have no Tab stop or hand cursor; they can
+    /// still use the secondary handler and link tooltip.
+    pub fn passive_links(mut self, f: impl Fn(&str, f32) -> Option<Span> + 'static) -> Self {
+        self.passive_link = Some(Rc::new(f));
+        self
+    }
     /// An inset border ring `(color, width_pt)` inside the rounded [`Span::bg`] of chosen links
     /// by destination (`None`: no ring). Stays on hover unless the link's hover [`LinkPaint`]
     /// sets its own [`LinkPaint::ring`]. Applies with or without a handler.
@@ -86,9 +95,12 @@ impl Markdown {
 }
 
 impl Renderer {
-    pub(super) fn link_span(&self, a: usize, b: usize, inl: &Inline) -> Span {
+    pub(super) fn link_span(&self, a: usize, b: usize, inl: &Inline, base: f32) -> Span {
         let s = &self.s;
         let url = inl.links.iter().find(|l| (l.0, l.1) == (a, b)).map(|l| l.2.as_str());
+        if let Some(own) = self.passive_link.as_ref().and_then(|look| url.and_then(|u| look(u, base))) {
+            return Span { start: a as u32, end: b as u32, ..own };
+        }
         if let Some((own, _)) = self.link_look.as_ref().and_then(|look| url.and_then(|u| look(u))) {
             Span { start: a as u32, end: b as u32, ..own }
         } else {
@@ -117,14 +129,22 @@ impl Renderer {
                 }
             }
         }
-        if !has_secondary_code && (inl.links.is_empty() || (self.on_link.is_none() && self.on_link_secondary.is_none())) { return e; }
+        if !has_secondary_code && (inl.links.is_empty() || (self.on_link.is_none() && self.on_link_secondary.is_none() && self.passive_link.is_none())) { return e; }
         let default = match self.s.link_hover {
             Some(c) => LinkPaint::new().color(c).underline(c),
             None => LinkPaint::new().underline(self.s.accent),
         };
         let hover = |url: &str| self.link_look.as_ref().and_then(|f| f(url)).map_or(default, |l| l.1);
         let help = |url: &str| self.link_help.as_ref().and_then(|f| f(url)).unwrap_or_default();
-        let e = inl.links.iter().fold(e, |e, (a, b, url)| e.link(Link::new(*a..*b, url.clone()).hover(hover(url)).help(help(url))));
+        let e = inl.links.iter().fold(e, |e, (a, b, url)| {
+            if self.passive_link.as_ref().is_some_and(|label| label(url, self.s.body.size).is_some()) {
+                e.secondary_text_span_with_help(*a..*b, url.clone(), help(url))
+            } else if self.on_link.is_some() || self.on_link_secondary.is_some() {
+                e.link(Link::new(*a..*b, url.clone()).hover(hover(url)).help(help(url)))
+            } else {
+                e
+            }
+        });
         let e = match &self.on_link { Some(f) => f(e), None => e };
         match &self.on_link_secondary { Some(wire) => (wire.install)(e), None => e }
     }
