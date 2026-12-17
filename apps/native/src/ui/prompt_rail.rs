@@ -419,6 +419,8 @@ mod tests {
         }
     }
 
+    // apps/desktop/src/renderer/src/a-long-conversation-has-a-rail-of-your-messages.test.tsx:35
+    // case: gives a rail to four of your messages when the thread scrolls, and withholds it otherwise
     #[test]
     fn gives_rail_to_four_messages_when_scrollable_and_room_suffices() {
         // Electron's values (promptRail.ts): its own test reads them back symbolically, so pin them here.
@@ -434,6 +436,8 @@ mod tests {
         assert_eq!(prompt_rail_room(1000.0, 12.0, 6.0, 900.0), 82.0);
     }
 
+    // apps/desktop/src/renderer/src/a-long-conversation-has-a-rail-of-your-messages.test.tsx:51
+    // case: keeps the marks in the order you sent them, and the current one is the message nearest the top
     #[test]
     fn keeps_marks_in_order_and_current_is_nearest_top() {
         let tops = [0.0, 400.0, 900.0, 1500.0];
@@ -446,6 +450,8 @@ mod tests {
         assert_eq!(current_prompt_mark(&[0.0, 100.0], 50.0), 0);
     }
 
+    // apps/desktop/src/renderer/src/a-long-conversation-has-a-rail-of-your-messages.test.tsx:61
+    // case: jumps with Ctrl+Alt+Up and Ctrl+Alt+Down, which the other shortcuts do not use
     #[test]
     fn jumps_with_ctrl_alt_up_and_down_only() {
         assert_eq!(prompt_rail_step(&key(true, true, false, false, Key::Down)), Some(1));
@@ -480,6 +486,8 @@ mod tests {
         );
     }
 
+    // apps/desktop/src/renderer/src/a-long-conversation-has-a-rail-of-your-messages.test.tsx:85
+    // case: takes the hover line from that message
     #[test]
     fn takes_hover_line_from_message() {
         assert_eq!(

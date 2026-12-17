@@ -240,10 +240,12 @@ pub(super) fn chips(s: &State, p: &Palette) -> Option<El> {
             // AttachedImage.tsx:54–66 and shell.css:24912–24913: a blank reserved slot until decoded;
             // always cover the box rather than shrinking it to the image aspect ratio.
             let mut shot = el().key(format!("{id}/picture")).size(SHOT_WIDTH, SHOT_HEIGHT)
-                .radius(radius).fill(l.c("bg-chrome")).role("img")
-                .label(format!("Picture of {}", point.selector())).help(picture.clone());
+                .radius(radius).fill(l.c("bg-chrome"));
             if let Some(image) = chip_picture(s, picture) {
-                shot = shot.pixels_fit(image.pixels(), rune::SurfaceFit::Fill);
+                shot = shot.role("img").label(picture.clone()).help(picture.clone())
+                    .pixels_fit(image.pixels(), rune::SurfaceFit::Fill);
+            } else {
+                shot = shot.a11y_hidden();
             }
             row_el = row_el.child(shot);
         }

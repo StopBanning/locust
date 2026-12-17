@@ -48,12 +48,21 @@ fn a_pass_after_a_fix_is_the_fixs_after_the_persons_own_turn_it_is_the_turns() {
 }
 
 fn fix_line_window(dark: bool, smoothing: rune::FontSmoothing) -> Runtime<State> {
-    let mut rt = Runtime::new(State::default(), |s, cx| {
+    fixture(dark, smoothing, (900.0, 600.0), false)
+}
+
+fn fixture(dark: bool, smoothing: rune::FontSmoothing, size: (f32, f32), long: bool) -> Runtime<State> {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    fonts.set_font_smoothing(smoothing);
+    let mut initial = State::default();
+    initial.demo = long;
+    let mut rt = Runtime::with_text(initial, |s, cx| {
+        let command = if s.demo { "npm test -- --test-name-pattern=check ".repeat(6) } else { "npm test".into() };
         let prompt = "npm test says the checks failed.\n".repeat(80);
-        col().w_full().child(check_fix_line("npm test", 2, 4, &prompt, Some("Wren"),
+        col().w_full().child(check_fix_line(&command, 2, 4, &prompt, Some("Wren"),
             &Palette::new(cx.system_dark()), s, "fix"))
-    }, (900.0, 600.0), Env::new(dark, 1.0));
-    rt.set_font_smoothing(smoothing);
+    }, size, Env::new(dark, 1.0), fonts);
     rt.frame(0.0);
     rt
 }
@@ -63,6 +72,7 @@ fn fix_part(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
 }
 
 fn press_fix_summary(rt: &mut Runtime<State>) {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let (x, y) = rt.find("check-fix-toggle-fix").expect("the send disclosure");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -73,7 +83,9 @@ fn press_fix_summary(rt: &mut Runtime<State>) {
 #[test]
 fn the_check_fix_line_is_a_narrow_note_with_a_left_edge() {
     for dark in [true, false] {
-        let rt = fix_line_window(dark, rune::FontSmoothing::Off);
+        // Keep the exact cap assertion, but use content wide enough to hit it.
+        // Electron shell.css:10509–10510 uses a cap, not a forced width.
+        let rt = fixture(dark, rune::FontSmoothing::Off, (900.0, 600.0), true);
         let card = fix_part(&rt, "check-fix-line-fix");
         let toggle = fix_part(&rt, "check-fix-toggle-fix");
         let l = crate::look::controls::Look::new(dark);
@@ -110,6 +122,7 @@ fn the_check_fix_sentence_keeps_both_inks_in_one_line() {
 // case: CheckFixLine.tsx:37–39 and shell.css:10537–10545; the summary's name is its words, with muted resting ink.
 #[test]
 fn the_check_fix_summary_is_a_muted_disclosure_named_by_its_words() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     for dark in [true, false] {
         let l = crate::look::controls::Look::new(dark);
         let mut rt = fix_line_window(dark, rune::FontSmoothing::Off);
@@ -140,6 +153,7 @@ fn the_check_fix_summary_is_a_muted_disclosure_named_by_its_words() {
 // case: CheckFixLine.tsx:37–39, shell.css:10547–10554 puts the full prompt behind a disclosure in a bare capped scroller.
 #[test]
 fn what_locust_sent_opens_a_capped_plain_scroller_and_closes_it_again() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     for dark in [true, false] {
         let mut rt = fix_line_window(dark, rune::FontSmoothing::Off);
         assert!(rt.find("check-fix-prompt-fix").is_none());
@@ -171,4 +185,77 @@ fn what_locust_sent_opens_a_capped_plain_scroller_and_closes_it_again() {
         assert!(rt.find("check-fix-prompt-fix").is_none());
         assert!(rt.state.draft.text.is_empty() && rt.state.flight.is_none());
     }
+}
+
+// case: shell.css:10509–10516 (align-self: flex-start, max-width: 640px); a compact note fits its text,
+// but the 640px maximum still bites once the words need it.
+#[test]
+fn the_check_fix_note_fits_its_contents_instead_of_filling_the_thread() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    for dark in [true, false] {
+        for mode in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            let rt = fixture(dark, mode, (900.0, 600.0), false);
+            let card = fix_part(&rt, "check-fix-line-fix").rect;
+            let said = fix_part(&rt, "check-fix-said-fix").rect;
+            let count = fix_part(&rt, "check-fix-count-fix").rect;
+            assert!(card[2] < 600.0, "short content must not fill the 640px cap: {card:?}");
+            assert!((said[0] - card[0] - 12.0).abs() < 0.5, "2px rule plus 10px inset");
+            assert!((card[0] + card[2] - count[0] - count[2]).abs() < 0.5,
+                "the note should end at the count, not add a right inset");
+            assert!((said[1] - card[1] - 2.0).abs() < 0.5, "2px top inset");
+
+            let narrow = fixture(dark, mode, (380.0, 600.0), true);
+            let wrapped = fix_part(&narrow, "check-fix-line-fix").rect;
+            let words = fix_part(&narrow, "check-fix-sentence-fix").rect;
+            assert!(wrapped[2] <= 380.5, "the long note must not spill past its column: {wrapped:?}");
+            assert!(words[3] > 13.0 * 1.55, "the capped sentence wraps: {words:?}");
+        }
+    }
+}
+
+// case: CheckFixLine.tsx:37–39 and shell.css:10547–10554 (pre has 4px before it and
+// fills the intrinsic note width; it does not expand the note to the width cap).
+#[test]
+fn what_locust_sent_fills_the_short_note_with_the_browser_disclosure_gap() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    for dark in [true, false] {
+        for mode in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            let mut rt = fix_line_window(dark, mode);
+            let before = fix_part(&rt, "check-fix-line-fix").rect;
+            press_fix_summary(&mut rt);
+            let card = fix_part(&rt, "check-fix-line-fix").rect;
+            let summary = fix_part(&rt, "check-fix-toggle-fix").rect;
+            let prompt = fix_part(&rt, "check-fix-prompt-fix").rect;
+            assert!((before[2] - card[2]).abs() < 0.5, "a shorter pre must not widen the note");
+            assert!((prompt[0] - summary[0]).abs() < 0.5, "pre and disclosure begin at the same inset");
+            assert!((prompt[1] - summary[1] - summary[3] - 4.0).abs() < 0.5, "space-2 before the pre");
+            assert!((card[0] + card[2] - prompt[0] - prompt[2]).abs() < 0.5,
+                "pre fills the width already set by the short explanation");
+        }
+    }
+}
+
+// case: Thread.tsx:1740–1744 mounts the note at the automatic turn, instead of rendering a person's bubble.
+#[test]
+fn a_rendered_check_fix_turn_reaches_the_note_and_its_disclosure() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut rt = Runtime::with_text(State::default(), |s, _| {
+        crate::messages::message_column(
+            &[ledger::Item::CheckFix {
+                command: "npm test".into(), fix: 2, of: 4, prompt: "Fix the check.".into(),
+            }],
+            "Wren", &Palette::new(true), s,
+        )
+    }, (900.0, 600.0), Env::new(true, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+    rt.frame(0.0);
+    assert_eq!(fix_part(&rt, "check-fix-line-preview/ledger-item-0").role, "note");
+    let toggle = "check-fix-toggle-preview/ledger-item-0";
+    let (x, y) = rt.find(toggle).expect("the mounted turn offers its own disclosure");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    assert_eq!(fix_part(&rt, toggle).label.as_deref(), Some("What Locust sent"));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Fix the check.")));
+    assert!(rt.state.draft.text.is_empty() && rt.state.flight.is_none(), "disclosing never sends");
 }

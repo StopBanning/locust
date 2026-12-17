@@ -52,7 +52,15 @@ fn clip_goal(text: &str) -> String {
     text.chars().take(MAX_SCOUT_GOAL).collect()
 }
 
+fn goal_draft(s: &mut State) -> &mut TextEdit {
+    let saved = s.scout.goal_pending.as_deref()
+        .or_else(|| s.scout.state.as_ref().and_then(|st| st.settings.goal.as_deref()))
+        .unwrap_or("");
+    s.scout.goal_draft.get_or_insert_with(|| TextEdit::new(saved).html_input_max_length(MAX_SCOUT_GOAL))
+}
+
 fn save_goal(s: &mut State) {
+    if s.scout.setting_busy { return; }
     let Some(raw) = s.scout.goal_draft.as_ref().map(|e| e.text.clone()) else {
         return;
     };
@@ -241,7 +249,7 @@ fn toggle_line(
     setting_line(heading, lede, sw, l)
 }
 
-fn scout_saw_section(s: &State, p: &Palette, l: &Look, tz: FixedOffset) -> El {
+fn scout_saw_section(s: &State, l: &Look, tz: FixedOffset) -> El {
     let mut sec = col().w_full().gap(1.0).key("scout-saw")
         .child(scout_heading(l, SCOUT_SAW_HEADING))
         .child(scout_note(l, SCOUT_SAW_LEDE));
@@ -286,7 +294,7 @@ fn scout_saw_section(s: &State, p: &Palette, l: &Look, tz: FixedOffset) -> El {
                     }),
             )
             .child(
-                controls::button(l, "Refresh", Tone::Neutral, s.scout.log_loading)
+                controls::button(l, "Refresh", Tone::Neutral, false)
                     .role("button")
                     .label("Refresh")
                     .key("scout-saw-refresh")
@@ -297,19 +305,14 @@ fn scout_saw_section(s: &State, p: &Palette, l: &Look, tz: FixedOffset) -> El {
 
     if s.scout.log_loading && s.scout.log.is_none() {
         return sec.child(
-            text("Reading what Scout saw…")
-                .font(type_::LABEL)
-                .color(p.muted),
+            scout_note(l, "Reading what Scout saw…").key("scout-log-loading").role("status"),
         );
     }
 
     match &s.scout.log {
         None => sec,
         Some(Err(_)) => sec.child(
-            text("What Scout saw could not be read. Try Refresh.")
-                .font(type_::LABEL)
-                .color(l.c("amber-text"))
-                .wrap(),
+            scout_note(l, "What Scout saw could not be read. Try Refresh.").key("scout-log-refused").role("status"),
         ),
         Some(Ok(snap)) => {
             let entries = view::saw_entries(&snap.entries, s.scout.log_aside_only);
@@ -319,11 +322,11 @@ fn scout_saw_section(s: &State, p: &Palette, l: &Look, tz: FixedOffset) -> El {
                 } else {
                     "No looks yet in these 14 days."
                 };
-                return sec.child(text(empty).font(type_::LABEL).color(p.muted));
+                return sec.child(scout_note(l, empty).key("scout-log-empty").role("status"));
             }
             let total = entries.len();
             let shown = s.scout.log_shown.min(total);
-            let mut list = col().w_full().gap(8.0).key("scout-saw-list");
+            let mut list = col().w_full().gap(8.0).key("scout-saw-list").role("list").label("What Scout saw");
             for (idx, entry) in entries.iter().take(shown).enumerate() {
                 let mut item = col()
                     .w_full()
@@ -332,7 +335,7 @@ fn scout_saw_section(s: &State, p: &Palette, l: &Look, tz: FixedOffset) -> El {
                     .radius(crate::look::shape::SCOUT_SETTING_SCOUT_SAW_SECTION_ITEM)
                     .fill(l.c("bg-raised"))
                     .border(1.0, l.c("border-card"))
-                    .key(format!("scout-saw-entry-{idx}"))
+                    .key(format!("scout-saw-entry-{idx}")).role("listitem")
                     .child(
                         text(look_name(entry, tz))
                             .font(rune::TextStyle::new(crate::look::type_::SCOUT_SETTINGS_NOTE_LABEL_PX, 600.0))
@@ -479,11 +482,7 @@ pub(super) fn section_at(
 
     let mut header_keys = row().gap(8.0).center_y();
     if on {
-        let look_label = if s.scout.looking {
-            "Looking…"
-        } else {
-            "Look now"
-        };
+        let look_label = "Look now";
         let mut look_btn = controls::button(l_ref(&l), look_label, Tone::Neutral, s.scout.looking || busy)
             .role("button")
             .label(look_label)
@@ -546,7 +545,7 @@ pub(super) fn section_at(
     if let Some(st) = st {
         if st.settings.on {
             if let Some(status) = view::setting_status_line(st, model_name.as_deref(), now) {
-                head_text = head_text.child(text(status).font(type_::LABEL).color(p.muted).wrap());
+                head_text = head_text.child(scout_note(&l, &status).key("scout-last-look").role("status"));
             }
             if let Some(why) = st
                 .model_said
@@ -555,10 +554,7 @@ pub(super) fn section_at(
                 .filter(|w| !w.is_empty())
             {
                 head_text = head_text.child(
-                    text(format!("Last look: {why}"))
-                        .font(type_::LABEL)
-                        .color(l.c("amber-text"))
-                        .wrap(),
+                    scout_note(&l, &format!("Last look: {why}")).key("scout-model-said").role("status"),
                 );
             }
         }
@@ -597,7 +593,7 @@ pub(super) fn section_at(
     let goal_edit = match &s.scout.goal_draft {
         Some(edit) => edit,
         None => {
-            goal_fallback = TextEdit::new(&saved_goal);
+            goal_fallback = TextEdit::new(&saved_goal).html_input_max_length(MAX_SCOUT_GOAL);
             &goal_fallback
         }
     };
@@ -606,47 +602,49 @@ pub(super) fn section_at(
         .goal_draft
         .as_ref()
         .is_some_and(|e| e.text.trim() != saved_goal);
+    let goal_field = text_input(goal_edit, type_::BODY.lh(l.t.px("text-body") * 1.5))
+        .key("scout-goal-input")
+        .w_full()
+        .min_h((l.t.px("text-body") * 1.5 * 2.0 + 18.0).max(64.0))
+        .mt(l.t.px("space-2"))
+        .px(11.0)
+        .py(8.0)
+        .radius(l.t.px("radius-button"))
+        .border(1.0, l.c("border-card"))
+        .border_layout()
+        .fill(l.c("bg-raised"))
+        .color(l.c("text-primary"))
+        .placeholder(SCOUT_GOAL_PLACEHOLDER, p.muted)
+        .role("textbox")
+        .label("What Scout keeps watch for")
+        .disabled(busy)
+        .read_only(busy)
+        .focusable(!busy);
+    let goal_field = if !busy {
+        goal_field
+            .on_edit(goal_draft)
+            .on_input_key(|s: &mut State, event, _tx| {
+                if event.key == Key::Enter && (event.mods.ctrl || event.mods.cmd) {
+                    save_goal(s);
+                    true
+                } else if event.key == Key::Enter {
+                    // ScoutSetting.tsx:257–261 leaves plain Return to its textarea.
+                    // Rune treats Return in a paragraph as submit unless this field takes it.
+                    if !s.scout.setting_busy {
+                        goal_draft(s).insert("\n");
+                    }
+                    true
+                } else {
+                    false
+                }
+            })
+    } else {
+        goal_field
+    };
     let mut goal_col = col().w_full().gap(1.0)
         .child(scout_heading(&l, SCOUT_GOAL_HEADING))
         .child(scout_note(&l, SCOUT_GOAL_LEDE))
-        .child(
-            text_input(goal_edit, type_::BODY.lh(l.t.px("text-body") * 1.5))
-                .key("scout-goal-input")
-                .w_full()
-                .min_h((l.t.px("text-body") * 1.5 * 2.0 + 18.0).max(64.0))
-                .mt(l.t.px("space-2"))
-                .px(11.0)
-                .py(8.0)
-                .radius(l.t.px("radius-button"))
-                .border(1.0, l.c("border-card"))
-                .border_layout()
-                .fill(l.c("bg-raised"))
-                .color(l.c("text-primary"))
-                .placeholder(SCOUT_GOAL_PLACEHOLDER, p.muted)
-                .role("textbox")
-                .label(if saved_goal.is_empty() {
-                    SCOUT_GOAL_PLACEHOLDER
-                } else {
-                    "What Scout keeps watch for"
-                })
-                .on_edit(|s: &mut State| {
-                    let saved = s
-                        .scout
-                        .goal_pending
-                        .as_deref()
-                        .or_else(|| {
-                            s.scout
-                                .state
-                                .as_ref()
-                                .and_then(|st| st.settings.goal.as_deref())
-                        })
-                        .unwrap_or("");
-                    s.scout
-                        .goal_draft
-                        .get_or_insert_with(|| TextEdit::new(saved))
-                })
-                .on_submit(|s: &mut State, _tx: &mut Tx| save_goal(s)),
-        );
+        .child(goal_field);
     if goal_dirty {
         goal_col = goal_col.child(
             row()
@@ -753,7 +751,7 @@ pub(super) fn section_at(
     root = root.child(scout_text_subline(&l, notes_col));
 
     // 3. What Scout saw (read lazily on press)
-    root = root.child(scout_text_subline(&l, scout_saw_section(s, p, &l, *now.offset())));
+    root = root.child(scout_text_subline(&l, scout_saw_section(s, &l, *now.offset())));
 
     // 4. Watches (GitHub, Your /locust comments, Teammates, Folder check)
     let watches = st.settings.watches;
@@ -1212,7 +1210,12 @@ mod tests {
         let mut empty = State::default();
         empty.scout.state = Some(on_state(|_| {}, |_| {}));
         let empty_rt = render_state(empty, draw_no_cmd);
-        assert!(collect_rt_text(&empty_rt).contains(SCOUT_GOAL_PLACEHOLDER));
+        // ScoutSetting.tsx:257–259: the example stays visible as a placeholder, not the field's name.
+        let tree = empty_rt.accessibility_tree();
+        let goal = tree.nodes.iter().find(|(_, node)| node.author_id() == Some("scout-goal-input"))
+            .map(|(_, node)| node).expect("Scout goal in the accessibility tree");
+        assert_eq!(goal.placeholder(), Some(SCOUT_GOAL_PLACEHOLDER));
+        assert_eq!(goal.label(), Some("What Scout keeps watch for"));
     }
 
     // case: show Scout’s notes as lines the person can read and change, and how many

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 pub const MIN_RETENTION_DAYS: i64 = 1;
 pub const MAX_RETENTION_DAYS: i64 = 3650;
-pub const MAX_KNOWN_SCHEMA_VERSION: u64 = 27;
+pub const MAX_KNOWN_SCHEMA_VERSION: u64 = 28;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StorageReport {
@@ -101,7 +101,7 @@ fn inspect_ledger_file(path: &Path) -> ParsedHeader {
     let schema_ok = first_val
         .get("schemaVersion")
         .and_then(Value::as_u64)
-        .is_some_and(|v| v <= MAX_KNOWN_SCHEMA_VERSION);
+        .is_some_and(|v| (1..=MAX_KNOWN_SCHEMA_VERSION).contains(&v));
     let created_ok = first_val.get("recordType").and_then(Value::as_str) == Some("mission.created");
 
     if !schema_ok || !created_ok {
@@ -162,7 +162,7 @@ pub fn read_storage_report(ledger_dir: &Path) -> Result<StorageReport, String> {
 /// THE STORAGE REPORT READS ONLY WHAT CHANGED (mission-store storageReport): Settings asks every time it opens, and
 /// parsing every ledger for one date took half a second on a real history (measured 2026-09-22, 138 missions,
 /// 47.8 MB). Each file's date is kept by its size and modified time, and a file is read again only when either moved;
-/// one that is gone is forgotten. A fresh reader reads everything, so nothing stale outlives the app.
+/// one that is gone is forgotten. A folder's read forgets only that folder's files. A fresh reader reads everything, so nothing stale outlives the app.
 #[derive(Debug, Default)]
 pub struct StorageReader {
     dates: HashMap<PathBuf, (u64, Option<std::time::SystemTime>, Option<DateTime<Utc>>)>,
@@ -173,7 +173,7 @@ impl StorageReader {
         let entries = match fs::read_dir(ledger_dir) {
             Ok(e) => e,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                self.dates.clear();
+                self.dates.retain(|path, _| !path.starts_with(ledger_dir));
                 return Ok(StorageReport::default());
             }
             Err(_) => return Err("The local mission history could not be measured.".into()),
@@ -227,7 +227,8 @@ impl StorageReader {
                 }
             }
         }
-        self.dates.retain(|path, _| seen.contains(path));
+        // Only this folder's gone files are forgotten: one reader serves every folder it is asked about.
+        self.dates.retain(|path, _| seen.contains(path) || !path.starts_with(ledger_dir));
 
         report.oldest_updated_at =
             oldest.map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
@@ -297,8 +298,10 @@ where
     let only_set: Option<HashSet<&str>> = if dry_run {
         None
     } else {
-        only.filter(|list| list.len() <= 10_000)
-            .map(|list| list.iter().map(String::as_str).collect())
+        if only.is_some_and(|list| list.len() > 10_000) {
+            return Err("Review fewer than 10,001 turns at a time.".into());
+        }
+        only.map(|list| list.iter().map(String::as_str).collect())
     };
     let running: HashSet<&str> = protect_mission_ids.iter().map(String::as_str).collect();
 
@@ -478,15 +481,15 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn now() -> DateTime<Utc> {
+    pub(super) fn now() -> DateTime<Utc> {
         parse_rfc3339("2026-09-02T12:00:00.000Z").unwrap()
     }
 
-    fn at(days_ago: i64) -> String {
+    pub(super) fn at(days_ago: i64) -> String {
         (now() - Duration::days(days_ago)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
     }
 
-    fn temp_root() -> PathBuf {
+    pub(super) fn temp_root() -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "locust-prune-{}-{}",
             std::process::id(),
@@ -496,7 +499,7 @@ mod tests {
         dir
     }
 
-    fn seed(root: &Path, specs: &[(&str, i64, Option<&str>)]) {
+    pub(super) fn seed(root: &Path, specs: &[(&str, i64, Option<&str>)]) {
         for &(id, days_ago, parent) in specs {
             let created = at(days_ago);
             let mut meta = json!({
@@ -521,7 +524,7 @@ mod tests {
         }
     }
 
-    fn remaining(root: &Path) -> Vec<String> {
+    pub(super) fn remaining(root: &Path) -> Vec<String> {
         let mut out: Vec<String> = fs::read_dir(root)
             .unwrap()
             .flatten()
@@ -530,6 +533,26 @@ mod tests {
             .collect();
         out.sort();
         out
+    }
+
+    // packages/mission-store/src/deleting-is-reversible.test.ts:127
+    // case: keeps what a bulk prune takes, the same way
+    #[test]
+    fn bulk_prune_keeps_the_original_bytes_until_restored() {
+        let root = temp_root();
+        seed(&root, &[("mission_old", 240, None)]);
+        let path = root.join("mission_old.jsonl");
+        let bytes = fs::read(&path).unwrap();
+
+        let result = prune_missions(&root, Some(93.0), false, None, &[], now()).unwrap();
+        assert_eq!(result.deleted, ["mission_old"], "the prune moves the old record");
+        assert!(!path.exists());
+        let held = crate::trash::list_trashed_missions(&root).unwrap();
+        assert_eq!(held.iter().map(|m| m.mission_id.as_str()).collect::<Vec<_>>(), ["mission_old"]);
+        assert!(crate::trash::restore_mission(&root, "mission_old").unwrap());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(crate::trash::list_trashed_missions(&root).unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -578,6 +601,8 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    // packages/mission-store/test/retention.test.ts:107–117
+    // case: deletes a whole conversation when every turn of it is old
     #[test]
     fn deletes_whole_conversation_when_every_turn_is_old() {
         let root = temp_root();
@@ -756,3 +781,7 @@ mod tests {
 #[cfg(test)]
 #[path = "the_storage_report_reads_only_what_changed_tests.rs"]
 mod the_storage_report_reads_only_what_changed_tests;
+
+#[cfg(test)]
+#[path = "retention_case_tests.rs"]
+mod retention_case_tests;

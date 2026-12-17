@@ -1083,8 +1083,14 @@ impl<H: RelayHost> Relay<H> {
         }
         match outcome {
             StartOutcome::Busy { .. } => {
+                // A question queued for this teammate while this try was under way (review 13 Dec, E5): this one was
+                // first and keeps its place; the newer one waits with it, as `defer` does when one is already queued.
                 let mut st = self.state.lock().unwrap();
-                st.deferred.insert(teammate_id.to_owned(), entry);
+                if let Some(newer) = st.deferred.insert(teammate_id.to_owned(), entry)
+                    && let Some(ex) = newer.exchange
+                {
+                    st.held_also.entry(teammate_id.to_owned()).or_default().push(ex);
+                }
             }
             StartOutcome::Started { mission_id } => {
                 let mut st = self.state.lock().unwrap();
@@ -1834,6 +1840,10 @@ fn token_count(usage: &Value, camel: &str, snake: &str) -> Option<u64> {
 
 /// Extract a mission's RunCost from its normalized events (`missionCost`).
 pub fn mission_cost_from_events(events: &[Value]) -> Option<RunCost> {
+    mission_cost_from_borrowed_events(events.iter())
+}
+
+pub(crate) fn mission_cost_from_borrowed_events<'a>(events: impl Iterator<Item = &'a Value>) -> Option<RunCost> {
     let mut cost: Option<RunCost> = None;
     for ev in events {
         if ev.get("type").and_then(Value::as_str) != Some("run.completed") {

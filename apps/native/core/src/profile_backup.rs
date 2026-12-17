@@ -650,9 +650,8 @@ pub fn apply_pending_restore_alone(
         .ok()?;
     let end = std::time::Instant::now() + wait;
     loop {
-        // SAFETY: flock on a descriptor this function owns; it only reads the descriptor.
-        let taken = unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX | libc::LOCK_NB) };
-        if taken == 0 {
+        // flock(LOCK_EX | LOCK_NB) on Unix, LockFileEx on Windows; let go when `lock` closes.
+        if lock.try_lock().is_ok() {
             break;
         }
         if std::time::Instant::now() >= end {
@@ -941,6 +940,8 @@ mod tests {
 
     #[test]
     fn backup_creates_folder_with_manifest_and_hashes() {
+        // a-profile-backs-up-and-restores.test.ts:81
+        // case: is a new folder holding the person's stores and conversations, each named in its manifest with its hash
         let root = make_profile(&["Wren", "Atlas"]);
         let parent = temp_dir("locust-backup-to");
         let written = write_backup(&root, &parent, "0.614.0", at()).unwrap();
@@ -969,6 +970,13 @@ mod tests {
             .map(|f| f["path"].as_str().unwrap().to_owned())
             .collect();
         paths.sort();
+        for entry in manifest["files"].as_array().unwrap() {
+            let relative = entry["path"].as_str().unwrap();
+            let copy = fs::read(written.folder.join("profile").join(relative)).unwrap();
+            assert_eq!(copy, fs::read(root.join(relative)).unwrap(), "copied {relative}");
+            assert_eq!(entry["bytes"].as_u64(), Some(copy.len() as u64), "bytes for {relative}");
+            assert_eq!(entry["sha256"], format!("{:x}", Sha256::digest(&copy)), "hash for {relative}");
+        }
         assert_eq!(
             paths,
             vec![
@@ -999,6 +1007,8 @@ mod tests {
 
     #[test]
     fn backup_never_carries_keys_signin_or_machine_files() {
+        // a-profile-backs-up-and-restores.test.ts:101
+        // case: never carries a key, a sign-in or the machine's own files: not in the manifest, not in the folder
         let root = make_profile(&["Wren", "Atlas"]);
         let folder = do_backup(&root);
         let mut everything = String::new();
@@ -1034,10 +1044,17 @@ mod tests {
 
     #[test]
     fn backup_refuses_existing_folder_for_same_minute() {
+        // a-profile-backs-up-and-restores.test.ts:118
+        // case: is never written into a folder already there: the same minute twice is refused, not overwritten
         let root = make_profile(&["Wren", "Atlas"]);
         let parent = temp_dir("locust-backup-to");
         assert!(write_backup(&root, &parent, "0.614.0", at()).is_ok());
         assert!(write_backup(&root, &parent, "0.614.0", at()).is_err());
+        let manifest = parent.join(backup_folder_name(at())).join(BACKUP_MANIFEST);
+        let before = fs::read(&manifest).unwrap();
+        let again = write_backup(&root, &parent, "0.615.0", at()).unwrap_err();
+        assert_eq!(again, "A backup named \"Locust backup 2026-10-04 2015\" is already there. Try again in a minute.", "the collision is named without overwriting the backup");
+        assert_eq!(fs::read(manifest).unwrap(), before, "the existing backup was not overwritten");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&parent);
     }
@@ -1069,6 +1086,103 @@ mod tests {
         let parts: Vec<u64> = env!("CARGO_PKG_VERSION").split('.').map(|p| p.parse().unwrap()).collect();
         assert_eq!(parts.len(), 3);
         assert!(parts >= vec![0, 883, 0], "{}", env!("CARGO_PKG_VERSION"));
+    }
+
+    struct ReaderFixture {
+        root: PathBuf,
+        folder: PathBuf,
+    }
+
+    impl ReaderFixture {
+        fn new() -> Self {
+            let root = make_profile(&["Wren", "Atlas"]);
+            let folder = do_backup(&root);
+            Self { root, folder }
+        }
+
+        fn edit_manifest(&self, edit: impl FnOnce(&mut Value)) {
+            let path = self.folder.join(BACKUP_MANIFEST);
+            let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            edit(&mut manifest);
+            fs::write(path, manifest.to_string()).unwrap();
+        }
+    }
+
+    impl Drop for ReaderFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+            let _ = fs::remove_dir_all(self.folder.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn reads_a_whole_backup_for_preview() {
+        // a-profile-backs-up-and-restores.test.ts:128
+        // case: reads a whole backup
+        let fixture = ReaderFixture::new();
+        let reading = read_backup(&fixture.folder, "0.614.0").unwrap();
+        assert_eq!(reading.manifest.counts.teammates, 2);
+        assert_eq!(reading.manifest.counts.conversations, 2);
+        assert_eq!(reading.folder, fixture.folder);
+    }
+
+    #[test]
+    fn refuses_a_folder_with_no_manifest() {
+        // a-profile-backs-up-and-restores.test.ts:133
+        // case: refuses a folder with no manifest: not a backup, or one that did not finish
+        let fixture = ReaderFixture::new();
+        fs::remove_file(fixture.folder.join(BACKUP_MANIFEST)).unwrap();
+        assert_eq!(
+            read_backup(&fixture.folder, "0.614.0").unwrap_err(),
+            "This folder is not a Locust backup, or the backup did not finish: it has no locust-backup.json."
+        );
+    }
+
+    #[test]
+    fn refuses_a_file_changed_without_changing_its_length() {
+        // a-profile-backs-up-and-restores.test.ts:139
+        // case: refuses a backup with a file changed since it was made
+        let fixture = ReaderFixture::new();
+        let path = fixture.folder.join("profile/teammates.json");
+        let original = fs::read_to_string(&path).unwrap();
+        let changed = original.replace("Wren", "Juno");
+        assert_ne!(original, changed);
+        assert_eq!(original.len(), changed.len());
+        fs::write(path, changed).unwrap();
+        assert_eq!(
+            read_backup(&fixture.folder, "0.614.0").unwrap_err(),
+            "teammates.json has changed since the backup was made, so the backup cannot be trusted."
+        );
+    }
+
+    #[test]
+    fn refuses_newer_locust_or_newer_schema_with_update_words() {
+        // a-profile-backs-up-and-restores.test.ts:146
+        // case: refuses a backup from a newer Locust, and a newer schema, and says to update
+        let fixture = ReaderFixture::new();
+        assert_eq!(
+            read_backup(&fixture.folder, "0.613.0").unwrap_err(),
+            "This backup was made by Locust 0.614.0, newer than this one (0.613.0). Update Locust, then restore it."
+        );
+        fixture.edit_manifest(|m| m["schema"] = json!(2));
+        assert_eq!(
+            read_backup(&fixture.folder, "0.614.0").unwrap_err(),
+            "This backup was made by a newer Locust (0.614.0). Update Locust, then restore it."
+        );
+    }
+
+    #[test]
+    fn refuses_a_manifest_path_the_backup_must_not_carry() {
+        // a-profile-backs-up-and-restores.test.ts:154
+        // case: refuses a manifest that names a file a backup never carries, or one outside the profile
+        let fixture = ReaderFixture::new();
+        for bad in ["own-models.json", "../teammates.json", "mission-ledger/../../x"] {
+            fixture.edit_manifest(|m| m["files"][0]["path"] = json!(bad));
+            assert_eq!(
+                read_backup(&fixture.folder, "0.614.0").unwrap_err(),
+                format!("The backup names a file it should not carry: {bad}.")
+            );
+        }
     }
 
     #[test]
@@ -1122,14 +1236,18 @@ mod tests {
 
     #[test]
     fn compare_versions_and_folder_name() {
+        // a-profile-backs-up-and-restores.test.ts:164
+        // case: orders versions as numbers, part by part
         assert_eq!(compare_versions("0.614.0", "0.99.0"), Ordering::Greater);
-        assert_eq!(compare_versions("0.614.0", "0.614.0"), Ordering::Equal);
+        assert_eq!(compare_versions("0.614.0", "0.614.0"), Ordering::Equal, "identical versions compare equal");
         assert_eq!(compare_versions("0.613.9", "0.614.0"), Ordering::Less);
         assert_eq!(backup_folder_name(at()), "Locust backup 2026-10-04 2015");
     }
 
     #[test]
     fn restore_refused_while_run_is_going() {
+        // a-profile-backs-up-and-restores.test.ts:173
+        // case: is refused while a run is going, and nothing is written down
         let root = make_profile(&["Wren", "Atlas"]);
         let folder = do_backup(&root);
         let err = request_restore(&folder, &root, "0.614.0", 1, Utc::now()).unwrap_err();
@@ -1141,6 +1259,8 @@ mod tests {
 
     #[test]
     fn restore_applies_at_next_start_moves_aside_and_leaves_keys_untouched() {
+        // a-profile-backs-up-and-restores.test.ts:180
+        // case: is written down when asked, and applied at the next start: the backup in, what it replaced moved aside, the keys untouched
         let source = make_profile(&["Wren", "Atlas"]);
         let folder = do_backup(&source);
         let here = make_profile(&["Juno"]);
@@ -1150,9 +1270,12 @@ mod tests {
         )
         .unwrap();
 
-        assert!(request_restore(&folder, &here, "0.614.0", 0, Utc::now()).is_ok());
-        let outcome = apply_pending_restore(&here, "0.614.0", at()).unwrap();
-        assert!(outcome.ok);
+        assert!(request_restore(&folder, &here, "0.614.0", 0, at().with_timezone(&Utc)).is_ok());
+        assert!(here.join(PENDING_RESTORE_FILE).is_file(), "the restore request is persisted before startup");
+        assert!(fs::read_to_string(here.join("teammates.json")).unwrap().contains("Juno"), "asking does not apply the restore");
+        // The same locked startup path used by the window and Quick Ask (main.rs).
+        let outcome = apply_pending_restore_alone(&here, "0.614.0", at(), std::time::Duration::ZERO).unwrap();
+        assert!(outcome.ok, "the queued restore applies at startup: {outcome:?}");
         assert_eq!(outcome.counts.as_ref().unwrap().teammates, 2);
         assert_eq!(outcome.counts.as_ref().unwrap().conversations, 2);
 
@@ -1231,6 +1354,53 @@ mod tests {
     }
 
     #[test]
+    fn reads_again_at_start_and_refuses_a_changed_backup_before_moving_anything() {
+        // a-profile-backs-up-and-restores.test.ts:204
+        // case: read again at the start: a backup changed since it was asked for is refused, and nothing here moves
+        let fixture = ReaderFixture::new();
+        let here = make_profile(&["Juno"]);
+        let before = fs::read(here.join("teammates.json")).unwrap();
+        request_restore(&fixture.folder, &here, "0.614.0", 0, at().with_timezone(&Utc)).unwrap();
+        assert!(here.join(PENDING_RESTORE_FILE).is_file());
+        fs::write(fixture.folder.join("profile/routines.json"), b"{\"routines\":[]}\n").unwrap();
+
+        let outcome = apply_pending_restore(&here, "0.614.0", at()).unwrap();
+        assert!(!outcome.ok);
+        assert_eq!(outcome.reason.as_deref(), Some("routines.json has changed since the backup was made, so the backup cannot be trusted."));
+        assert_eq!(fs::read(here.join("teammates.json")).unwrap(), before);
+        assert!(!fs::read_dir(&here).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("before-restore-")));
+        assert!(here.join(LAST_RESTORE_FILE).is_file());
+        let _ = fs::remove_dir_all(&here);
+    }
+
+    #[test]
+    fn failed_fourth_copy_restores_the_original_ledger_and_profile() {
+        // a-profile-backs-up-and-restores.test.ts:216
+        // case: that fails part-way puts everything back as it was
+        let fixture = ReaderFixture::new();
+        let here = make_profile(&["Juno"]);
+        let before = fs::read(here.join("teammates.json")).unwrap();
+        request_restore(&fixture.folder, &here, "0.614.0", 0, at().with_timezone(&Utc)).unwrap();
+        let mut copies = 0;
+        let outcome = apply_pending_restore_with_copy(&here, "0.614.0", at(), |from, to| {
+            copies += 1;
+            if copies == 4 {
+                return Err(io::Error::other("the disk is full"));
+            }
+            fs::copy(from, to).map(|_| ())
+        }).unwrap();
+        assert_eq!(copies, 4);
+        assert!(!outcome.ok);
+        assert_eq!(outcome.reason.as_deref(), Some("The restore could not be finished, and nothing was changed: the disk is full"));
+        assert_eq!(fs::read(here.join("teammates.json")).unwrap(), before);
+        let mut names: Vec<_> = fs::read_dir(here.join("mission-ledger")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, [".trash", ".writable", "checkpoints", "mission_a.jsonl", "mission_b.jsonl"].map(std::ffi::OsString::from));
+        assert!(!fs::read_dir(&here).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("before-restore-")));
+        let _ = fs::remove_dir_all(&here);
+    }
+
+    #[test]
     fn restore_revalidates_at_start_and_rolls_back_on_partial_copy_failure() {
         let source = make_profile(&["Wren"]);
         let folder = do_backup(&source);
@@ -1287,6 +1457,91 @@ mod tests {
         let _ = fs::remove_dir_all(&here);
         let _ = fs::remove_dir_all(folder.parent().unwrap());
         let _ = fs::remove_dir_all(folder2.parent().unwrap());
+    }
+
+    // case: says what a restore did after the restart, or that it changed nothing
+    // Electron: apps/desktop/src/renderer/src/backupWords.test.ts:21
+    #[test]
+    fn restore_says_what_happened_or_that_nothing_changed() {
+        let none = BackupCounts::default();
+        assert_eq!(
+            restore_notice_line(&RestoreOutcome {
+                ok: true,
+                folder: "C:\\b\\Locust backup 2026-10-04 2015".into(),
+                at: String::new(),
+                aside: Some("C:\\p\\before-restore-20261004-201500".into()),
+                counts: Some(BackupCounts {
+                    teammates: 2,
+                    ..none
+                }),
+                reason: None,
+            }),
+            "Restored 2 teammates from \"Locust backup 2026-10-04 2015\". What was here before is kept in \"before-restore-20261004-201500\", in Locust's profile folder."
+        );
+        assert_eq!(
+            restore_notice_line(&RestoreOutcome {
+                ok: false,
+                folder: "C:\\b".into(),
+                at: String::new(),
+                aside: None,
+                counts: None,
+                reason: Some("The backup is missing teammates.json.".into()),
+            }),
+            "The restore was not applied, and nothing here changed. The backup is missing teammates.json."
+        );
+    }
+
+    // case: says what a backup did and where, by the folder's own name
+    // Electron: apps/desktop/src/renderer/src/backupWords.test.ts:15
+    #[test]
+    fn backup_says_what_and_where_by_the_folders_own_name() {
+        let none = BackupCounts::default();
+        assert_eq!(
+            backed_up_line(
+                "C:\\Users\\me\\Backups\\Locust backup 2026-10-04 2015",
+                &BackupCounts {
+                    teammates: 2,
+                    conversations: 3,
+                    ..none.clone()
+                },
+                "1.2 MB"
+            ),
+            "Backed up 2 teammates and 3 conversations (1.2 MB) to \"Locust backup 2026-10-04 2015\"."
+        );
+        assert_eq!(folder_name("D:/x/y/"), "y");
+    }
+
+    // case: names what has something in it, in the person's own nouns, one and many
+    // Electron: apps/desktop/src/renderer/src/backupWords.test.ts:8
+    #[test]
+    fn backup_names_only_what_is_there_in_the_persons_nouns() {
+        let none = BackupCounts::default();
+        assert_eq!(
+            counts_line(&BackupCounts {
+                teammates: 6,
+                routines: 1,
+                memories: 106,
+                conversations: 186,
+                ..none.clone()
+            }),
+            "6 teammates, 1 routine, 106 memories and 186 conversations"
+        );
+        assert_eq!(
+            counts_line(&BackupCounts {
+                rules: 1,
+                conversations: 1,
+                ..none.clone()
+            }),
+            "1 saved approval and 1 conversation"
+        );
+        assert_eq!(
+            counts_line(&BackupCounts {
+                teammates: 1,
+                ..none.clone()
+            }),
+            "1 teammate"
+        );
+        assert_eq!(counts_line(&none), "nothing yet");
     }
 
     #[test]
@@ -1360,6 +1615,8 @@ mod tests {
 
     #[test]
     fn every_file_the_native_app_keeps_in_its_profile_is_classified() {
+        // a-profile-backs-up-and-restores.test.ts:244
+        // case: backed up, or left out with a reason
         let core_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let ui_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src");
         let re_join = regex::Regex::new(r#"(?:store|s)\.root\(\)\.join\("([^"]+)"\)"#).unwrap();

@@ -1,6 +1,6 @@
 import { accountUsageKey } from '../../../shared/agent-accounts.js'
-import { accountName, routeAccount, useAgentAccounts } from '../agentAccounts.js'
-import mark from '../assets/locust-mark.svg'
+import { useAccountOnChip } from '../accountOnChip.js'
+import { chipAccountName, routeAccount, useAgentAccounts } from '../agentAccounts.js'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { usagePercent, usageWindowSentence } from '../missionView.js'
 import { useDismissOnOutsidePress } from '../useDismissOnOutsidePress.js'
@@ -12,7 +12,7 @@ import type {
   PublicModel,
   PublicRuntimeStatus
 } from '../../../shared/ipc.js'
-import type { PublicTeammate, RuntimeCommandsResponse } from '../../../shared/ipc.js'
+import type { AppQueuedRow, PublicTeammate, RuntimeCommandsResponse } from '../../../shared/ipc.js'
 import { hostCanRunMission, isMissionRuntime, runtimeDisplayName } from '../../../shared/runtimes.js'
 import type { ModeFacts } from '../status.js'
 import {
@@ -300,8 +300,6 @@ export interface ComposerProps {
   readonly metalBend?: boolean
   readonly effort: string | undefined
   readonly onEffortChange: (effort: string | undefined) => void
-  readonly swarm: boolean
-  readonly onSwarmChange: (swarm: boolean) => void
   /** True when it started; false, or the words saying why not (M27), when it did not. */
   /** `leaveOut`: a reply on another runtime, the brief sections the person left out (0.527). */
   readonly onStart: (prompt: string, options?: { readonly leaveOut?: readonly string[]; readonly referenceIds?: readonly string[] }) => Promise<boolean | string>
@@ -445,6 +443,14 @@ export interface ComposerProps {
   readonly onQueue: (text: string, attachments: readonly string[], now?: boolean) => void | Promise<boolean>
   /** Stop the run on screen and send the queued message now; absent where that is not the run on screen. */
   readonly onSendQueuedNow?: () => void
+  /**
+   * Give the queued message to the run on screen at its next step, without stopping it (main/mid-turn.ts); absent
+   * where that run cannot take one. The card's main action when present.
+   */
+  readonly onSteerQueuedNow?: () => void
+  /** What apps queued in this conversation (main/app-message-queue.ts), shown as from the app. */
+  readonly appQueued?: readonly AppQueuedRow[]
+  readonly onDiscardAppQueued?: (id: string) => void
   readonly onUnqueue: () => void | Promise<boolean>
   readonly onSendQueued: () => void
   /** The queued message belongs to a conversation that is NOT the one on screen. */
@@ -479,8 +485,8 @@ export interface ComposerProps {
 /**
  * The composer: one field, one border, controls underneath.
  *
- * The design puts mode, add, route, effort and swarm on this row. Mode, add,
- * effort and swarm are drawn as disabled here on purpose -- each needs a
+ * The design puts mode, add, route and effort on this row. Mode, add and
+ * effort are drawn as disabled here on purpose -- each needs a
  * capability that does not exist yet, and a control that silently does nothing
  * is worse than one that says it is not ready. The route control is real: it
  * opens the picker, and what it displays comes from the running mission or from
@@ -582,8 +588,6 @@ export function Composer({
   metalBend,
   effort,
   onEffortChange,
-  swarm,
-  onSwarmChange,
   onStart,
   team,
   currentTeammateId,
@@ -612,6 +616,9 @@ export function Composer({
   onUnqueue,
   onSendQueued,
   onSendQueuedNow,
+  onSteerQueuedNow,
+  appQueued = [],
+  onDiscardAppQueued,
   queuedElsewhere,
   draftKey,
   ownCommands,
@@ -889,7 +896,6 @@ export function Composer({
         ...availableCommands({
           modes: modesFor(route.runtime, platform).filter((value) => policyModeAllowed(policy, value)),
           running,
-          canSwarm: !running,
           issues,
           tune: canTune,
           setup: canSetup
@@ -1033,17 +1039,18 @@ export function Composer({
       case 'stop':
         onCancel()
         break
-      case 'swarm':
-        onSwarmChange(!swarm)
-        break
     }
   }
   const accounts = useAgentAccounts()
+  const accountShown = useAccountOnChip()
   const selected = runtimes.find((runtime) => runtime.id === route.runtime)
   // The account's window, from the latest reading (SURFACES-0.22 §3): a
   // sentence in the tooltip always; a dot on the chip only from 80%, when a
   // long run might not finish.
-  const usageReading = usageWindows?.get(accountUsageKey(route.runtime, route.account))
+  // A route that names no account runs on the one new conversations use (0.876, Settings > AI agents): said on the chip and
+  // read for its usage, so the box never shows one account while the message goes to another.
+  const routeAccountNow = route.account ?? accounts.find(a => a.runtime === route.runtime && a.forNew === true && a.state === 'ready')?.id
+  const usageReading = usageWindows?.get(accountUsageKey(route.runtime, routeAccountNow))
   const usagePercentNow = usageReading === undefined ? undefined : usagePercent(usageReading)
   const usageSentence = usageReading === undefined
     ? undefined
@@ -1156,7 +1163,7 @@ export function Composer({
   // One column left answering (the others could not start) is asked as one.
   const placeholder = background?.on === true && asking === undefined ? 'Say what Claude should keep working on…' : cloud?.computer?.on === true && asking === undefined ? 'Describe a task for your cloud computer…' : cloud?.on === true && asking === undefined ? (cloud.where === 'claude' ? 'Describe a task for Claude’s cloud…' : cloud.where === 'computer' ? 'Describe a task for your cloud computer…' : 'Describe a task for Codex Cloud…') : asking !== undefined ? (asking.columns <= 1 ? 'Ask a follow-up…' : `Ask ${asking.columns === 2 ? 'both' : `all ${String(asking.columns)}`}…`) : workingNow
     ? queued === undefined
-      ? `Say what is next — it goes to ${workingName} when this finishes…`
+      ? `Queue a message for ${workingName}…`
       : 'Edit the queued message to change it…'
     : !routeCanRun
       ? `Locust cannot run ${selected?.displayName ?? 'that AI agent'} fully yet — pick another model to start…`
@@ -1640,11 +1647,7 @@ export function Composer({
   const supportedEfforts = shownFamily?.supportedEfforts ?? []
   /** Only true once the catalog has actually answered for THIS model. */
   const effortIsGenuinelyFixed = shownFamily !== undefined && shownFamily.supportedEfforts.length === 0
-  // Swarm means "this model's maximum", and the catalog orders efforts lowest
-  // to highest, so the maximum is the last one THIS model reported -- not a
-  // fixed name that some models do not have.
-  const swarmEffort = supportedEfforts[supportedEfforts.length - 1]
-  // What the chip states. Swarm overrides it, and otherwise an unchosen
+  // What the chip states: an unchosen
   // level shows the model's default rather than nothing -- the same value
   // App.tsx sets on a route change, so the chip says what the run gets.
   /*
@@ -1660,7 +1663,7 @@ export function Composer({
    */
   const effortOfShownId = Object.entries(shownFamily?.variants ?? {})
     .find(([, id]) => id === shownModel)?.[0]
-  const shownEffort = swarm ? swarmEffort : effort ?? effortOfShownId ?? defaultEffort(supportedEfforts, shownFamily?.defaultEffort)
+  const shownEffort = effort ?? effortOfShownId ?? defaultEffort(supportedEfforts, shownFamily?.defaultEffort)
   // The scale this model actually offers, and where the current level sits on
   // it. Four stops and a switch rather than eight rows; see `effortScale.ts`.
   const { bases: effortBases, hasFast: effortHasFast } = effortScale(supportedEfforts)
@@ -1943,6 +1946,12 @@ export function Composer({
                   ? `Sends when ${workingName} finishes`
                   : `${queuedNote.charAt(0).toUpperCase()}${queuedNote.slice(1)}`}
               </span>
+              {workingNow && onSteerQueuedNow !== undefined && (
+                /* Claude Code's and Codex's own way: the run reads it at its next step and carries on (mid-turn.ts). */
+                <button type="button" className="lc-queued__action" title={`Gives this to ${workingName} now; it reads it at its next step without stopping`} onClick={onSteerQueuedNow}>
+                  Send now
+                </button>
+              )}
               {workingNow && onSendQueuedNow !== undefined && (
                 /* Claude Code's ctrl+enter, as a button: the run stops and
                    this goes now, rather than when it finishes (0.485). */
@@ -1985,6 +1994,26 @@ export function Composer({
             </div>
           </div>
         )}
+        {appQueued.map((row) => (
+          /* An app's message (main/app-message-queue.ts): it goes on its own when the turn finishes; the person may drop it. */
+          <div key={row.id} className="lc-queued" role="status" aria-live="polite">
+            <div className="lc-queued__bubble">
+              <span className="lc-queued__text">{row.text}</span>
+            </div>
+            <div className="lc-queued__meta">
+              <Icon name="clock" size={12} />
+              <span className={`lc-queued__note${row.held === undefined ? '' : ' is-held'}`}>
+                {`From ${row.from ?? 'an app'} · `}
+                {row.held === undefined ? `Sends when ${workingName} finishes` : `${row.held.charAt(0).toUpperCase()}${row.held.slice(1)}`}
+              </span>
+              {onDiscardAppQueued !== undefined && (
+                <button type="button" className="lc-queued__action" onClick={() => onDiscardAppQueued(row.id)} aria-label="Discard the app's queued message">
+                  Discard
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
         {continuationNote !== undefined && (
           <div className="lc-continuation lc-mono" role="status">
             <Icon name="route" size={12} />
@@ -2638,8 +2667,9 @@ export function Composer({
                 * it just looks cool, its our logo"), and let it go on
                 * 2026-09-23: "its going to cause a cache reread for most
                 * models, and is very very niche. we can leave it as a
-                * command maybe?" So it is `/swarm` and Settings, and while
-                * it is on, the effort chip it holds wears the mark.
+                * command maybe?" So it was `/swarm` and Settings, until it
+                * was cut in 0.880 (Colin, 2026-11-18): nobody turned it on,
+                * and the effort chip says Max in one click.
                 */}
               {/*
                 * Which folder this message runs in. Stated on the bar that
@@ -2914,9 +2944,6 @@ export function Composer({
                     {...(comparing || effortIsGenuinelyFixed || supportedEfforts.length === 0 ? {} : {
                       effort: (
                         <div data-effort-focus="true">
-                          {swarm ? (
-                            <p className="lc-picker__effortnote">Swarm holds this at {effortName(effortBase)}.</p>
-                          ) : (
                             <EffortSlider
                               bases={effortBases}
                               index={effortIndex}
@@ -2932,7 +2959,6 @@ export function Composer({
                                 if (level !== undefined) onEffortChange(level)
                               }}
                             />
-                          )}
                         </div>
                       )
                     })}
@@ -3023,9 +3049,9 @@ export function Composer({
                     // the account when one was picked (0.797), and otherwise with the model it turned out to be once a run
                     // has said (0.797, above). That reading is the machine's own sign-in's, so never beside another account.
                     (() => {
-                      const account = running ? routeAccount(activeRoute ?? {}) : route.account
-                      if (account !== undefined) return <>{runtimeLabel}{` · ${accountName(account)}`}</>
-                      return defaultModelName === undefined ? runtimeLabel : (
+                      const account = running ? routeAccount(activeRoute ?? {}) : routeAccountNow
+                      if (account !== undefined) return accountShown ? <>{runtimeLabel}{` · ${chipAccountName(account, accounts)}`}</> : <>{runtimeLabel}</>
+                      return defaultModelName === undefined ? <>{runtimeLabel}</> : (
                         <>
                           <span className="lc-control__runtime">{runtimeLabel}</span>
                           <span className="lc-separator">/</span>
@@ -3035,12 +3061,11 @@ export function Composer({
                     })()
                   ) : (
                     <>
-                      <span className="lc-control__mono lc-control__model">{modelName}{(running ? routeAccount(activeRoute ?? {}) : route.account) !== undefined ? ` \u00b7 ${accountName(running ? routeAccount(activeRoute ?? {}) : route.account)}` : ''}</span>
+                      <span className="lc-control__mono lc-control__model">{modelName}{accountShown && (() => { const named = chipAccountName(running ? routeAccount(activeRoute ?? {}) : routeAccountNow, accounts); return named === undefined ? '' : ` \u00b7 ${named}` })()}</span>
                       {freeModel && <span className="lc-control__free">Free</span>}
                     </>
                   )}
                   {!comparing && effortPhrase !== undefined && <span className="lc-control__effort">· {effortPhrase}</span>}
-                  {swarm && !comparing && <img className="lc-control__swarmmark" src={mark} alt="" aria-hidden="true" />}
                   {/*
                     * One control: the model and its effort, as `Haiku 5.5 · Medium`,
                     * with the agent's mark in front. The list and the effort

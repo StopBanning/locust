@@ -610,3 +610,31 @@ fn offers_no_send_on_any_other_transport() {
     assert!(!copilot.steer("take this too"));
     let _ = copilot.stop();
 }
+
+// Review 13 Dec (E2). Electron closes input in the stdout handler the moment the result line arrives
+// (process-runner.ts:841 emitRecord -> closeInputAfterResult), so `send` (:1124, inputOpen) refuses from then on. Native
+// closed it only when the app read that record, so a steer in between was written to a finished turn, said "Steered",
+// and was lost.
+#[test]
+fn a_steer_after_the_result_arrives_but_before_it_is_read_is_refused_and_never_written() {
+    let dir = scratch("result-unread");
+    let (printed, seen) = (dir.join("printed"), dir.join("rest"));
+    let script = format!(
+        "import sys\nsys.stdin.readline()\nprint({RESULT:?},flush=True)\nopen({:?},'w').write('1')\nrest=sys.stdin.read()\nopen({:?},'w').write('eof:'+rest)",
+        printed.to_string_lossy(),
+        seen.to_string_lossy()
+    );
+    let mut runtime = started(&script, Limits::default());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !printed.exists() {
+        assert!(Instant::now() < deadline, "the fake printed its result");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The reader thread takes the line off the pipe; the app has not read it yet.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!runtime.steer("one more thing"), "a finished turn takes no steer");
+    let events = run_out(&mut runtime);
+    assert_eq!(last(&events).kind, "run.completed");
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), "eof:", "nothing was written after the result");
+    let _ = std::fs::remove_dir_all(dir);
+}

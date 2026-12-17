@@ -21,9 +21,10 @@ fn guesses_at_nothing_it_does_not_recognise() {
 
 #[test]
 fn carries_claude_codes_own_alias_table_2_1_293_haiku_5_5() {
+    // Electron main shared/claude-models.ts:39–49 (Claude Code 2.1.334 Fable fallback).
     assert_eq!(
         crate::models::CLAUDE_ALIAS_DEFAULTS,
-        [("fable", "claude-fable-5-1"), ("opus", "claude-opus-5-5"), ("sonnet", "claude-sonnet-5-5"), ("haiku", "claude-haiku-5-5")]
+        [("fable", "claude-fable-5-2"), ("opus", "claude-opus-5-5"), ("sonnet", "claude-sonnet-5-5"), ("haiku", "claude-haiku-5-5")]
     );
 }
 
@@ -53,7 +54,8 @@ fn takes_claude_codes_own_name_for_it_over_the_copied_table_and_a_runs_report_ov
 #[test]
 fn names_the_version_on_the_controls_that_pick_a_route_and_nothing_else_changes() {
     use crate::teammate_tooltip::{model_display_name, route_model_name, route_model_name_earned};
-    assert_eq!(route_model_name("claude", "fable"), "Fable 5.1");
+    // Electron main: a-claude-route-names-its-version.test.tsx:61.
+    assert_eq!(route_model_name("claude", "fable"), "Fable 5.2");
     assert_eq!(route_model_name_earned("claude", "opus", Some("claude-opus-5-5-20260901")), "Opus 5.5");
     assert_eq!(route_model_name("cursor", "cursor-grok-4.6"), "Grok 4.6");
     // A past mission's row keeps the alias it ran on: what "opus" meant in August is not today's version.

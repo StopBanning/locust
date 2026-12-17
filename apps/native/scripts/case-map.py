@@ -25,6 +25,87 @@ ROOT = HERE.parent.parent
 LEDGER = HERE / "parity" / "tests.tsv"
 
 CASE_RE = re.compile(r"""\b(?:it|test)(?:\.(?:each|skip|only|todo)\b[^(]*\([^)]*\))?\s*\(\s*(['"`])((?:\\.|(?!\1).)*)\1""", re.S)
+CASE_START_RE = re.compile(r"(?<![.\w$])(?:(?:it|test)\b)((?:\s*\.\s*[a-zA-Z]+)*)\s*\(")
+TITLE_RE = re.compile(r"""\s*(['"`])((?:\\.|(?!\1).)*)\1""", re.S)
+# A static conditional title can name two different cases under the
+# surrounding per-runtime loop (every-runtime-keeps-its-output.test.tsx).
+CONDITIONAL_TITLE_RE = re.compile(r"\s*[A-Za-z_$][\w$]*\s*(?:===|!==)\s*")
+OPEN_PAREN_RE = re.compile(r"\s*\(")
+CASE_WRAPPERS = {"each", "runIf", "skipIf"}
+CASE_FLAGS = {"skip", "only", "todo", "concurrent", "sequential", "fails"}
+# Protect quoted text before masking TypeScript comments. A description of a
+# case (or a quoted git path) in a comment is not a Vitest registration.
+TS_COMMENT_OR_LITERAL_RE = re.compile(
+    r"""(?P<comment>/\*[\s\S]*?\*/|//[^\n]*)|(?P<literal>"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`)"""
+)
+TITLE_ESCAPE_RE = re.compile(r"\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([^\n]))")
+
+
+def unescape_title(raw):
+    def decode(match):
+        for hex_digits in match.groups()[:3]:
+            if hex_digits is not None:
+                point = int(hex_digits, 16)
+                if point > 0x10FFFF or 0xD800 <= point <= 0xDFFF:
+                    return match.group(0)
+                return chr(point)
+        return match.group(4)
+    return TITLE_ESCAPE_RE.sub(decode, raw)
+
+
+def ts_case_titles(text):
+    # Only look for registration names in code. Keep the literals so we can read
+    # the title, and offsets so balancing a wrapper skips its quoted arguments.
+    literals = {}
+    def clean(match):
+        if match["literal"] is not None:
+            literals[match.start()] = match.end()
+            return match[0]
+        return re.sub(r"[^\n]", " ", match[0])
+    code = TS_COMMENT_OR_LITERAL_RE.sub(clean, text)
+    masked = list(code)
+    for left, right in literals.items():
+        masked[left:right] = [c if c == "\n" else "\0" for c in code[left:right]]
+    # Keep the existing titles, even in files whose TS (notably regex
+    # literals or JSX) needs more than a lightweight quote scanner.
+    titles = {match.start(): [unescape_title(match[2])] for match in CASE_RE.finditer(code)}
+    for match in CASE_START_RE.finditer("".join(masked)):
+        modifiers = re.findall(r"[a-zA-Z]+", match[1])
+        if any(mod not in CASE_WRAPPERS and mod not in CASE_FLAGS for mod in modifiers):
+            continue
+        at = match.end()
+        if modifiers and modifiers[-1] in CASE_WRAPPERS:
+            # it.each(table.map(...))('title', ...) and it.skipIf(probe(...))(...)
+            # have real nested calls before the title. Keep one template title
+            # per declaration; runtime-expanded cases belong to Vitest.
+            depth = 1
+            while at < len(code) and depth:
+                if at in literals:
+                    at = literals[at]
+                    continue
+                depth += (code[at] == "(") - (code[at] == ")")
+                at += 1
+            rest = OPEN_PAREN_RE.match(code, at)
+            if depth or rest is None:
+                continue
+            at = rest.end()
+        title = TITLE_RE.match(code, at)
+        if title is not None:
+            titles.setdefault(match.start(), [unescape_title(title[2])])
+            continue
+        guard = CONDITIONAL_TITLE_RE.match(code, at)
+        value = TITLE_RE.match(code, guard.end()) if guard else None
+        if value is not None:
+            question = re.match(r"\s*\?", code[value.end():])
+            yes = TITLE_RE.match(code, value.end() + question.end()) if question else None
+            if yes is not None:
+                colon = re.match(r"\s*:", code[yes.end():])
+                no = TITLE_RE.match(code, yes.end() + colon.end()) if colon else None
+                if no is not None and code[no.end():].lstrip().startswith(","):
+                    titles.setdefault(match.start(), [unescape_title(t[2]) for t in (yes, no)])
+    return [title for at in sorted(titles) for title in titles[at]]
+
+
 FN_RE = re.compile(r"\bfn\s+([a-z0-9_]+)\s*\(")
 CASE_NOTE_RE = re.compile(r"//\s*case:\s*(.+)")
 MIN_PREFIX = 24
@@ -41,7 +122,7 @@ def cases(path):
         text = path.read_text(encoding="utf-8")
     except OSError:
         return None
-    return [re.sub(r"\\(.)", r"\1", m.group(2)) for m in CASE_RE.finditer(text)]
+    return ts_case_titles(text)
 
 
 def rust_names():
@@ -59,6 +140,11 @@ def carried(title, names, noted):
     if not key:
         return True
     if key in names or key in noted:
+        return True
+    # Existing explicit Rust markers written against the old escape reader can
+    # contain the visible spelling "u2019". Preserve their coverage without
+    # rewriting any old case marker or reintroducing the misspelled ledger title.
+    if "’" in title and words(title.replace("’", "u2019")) in noted:
         return True
     if len(key) >= MIN_PREFIX and any(n.startswith(key) for n in names):
         return True

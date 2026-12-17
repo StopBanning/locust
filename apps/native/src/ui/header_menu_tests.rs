@@ -122,6 +122,31 @@ fn finished(phase: &str, typed: &str) -> Runtime<State> {
 }
 
 #[test]
+fn a_long_thread_builds_header_actions_only_when_opened() {
+    // Electron App.tsx:7760–7766,8878–8882,8931–8932,10501–10519 at c29efbfd1.
+    // The menu must still offer the same actions; unlike Electron, Native does not compute these while drawing.
+    let mut rt = finished("completed", "Check the migration.");
+    ROUTINE_METADATA_CLONES.with(|n| n.set(0));
+    rt.update(|s, _| {
+        let turns = &mut s.ledger.as_mut().unwrap().snapshot.turn_metas;
+        turns.splice(..0, (1..300).map(|i| ledger::Metadata {
+            mission_id: format!("older_{i}"),
+            ..Default::default()
+        }));
+    });
+    rt.frame(0.05);
+    assert!(rt.find("thread-header-more").is_some(), "More stays visible");
+    assert!(rt.state.row_menu.is_none());
+    assert_eq!(ROUTINE_METADATA_CLONES.with(|n| n.get()), 0, "drawing More must not clone any turn metadata");
+    press(&mut rt, "thread-header-more");
+    assert_eq!(ROUTINE_METADATA_CLONES.with(|n| n.get()), 300, "only opening More should build the routine draft");
+    assert_eq!(labels(&rt), ["Verbose", "Ask on the side", "Save conversation as routine", "Send feedback", "Delete conversation"]);
+    let menu = rt.state.row_menu.as_ref().expect("More opened");
+    assert_eq!(menu.target, "mission_1");
+    assert_eq!(menu.items[2].action, "header:save-routine");
+}
+
+#[test]
 fn save_as_routine_is_there_on_a_finished_conversation_with_turns_of_yours_in_it() {
     // case: is there on a finished conversation with turns of yours in it
     let mut rt = finished("completed", "Check the migration.");
@@ -371,4 +396,20 @@ fn header_more_and_folder_buttons_match_electron_headicon_in_dark_and_light() {
             assert_eq!(icon.text_color, Some(l.c("text-muted")), "{key} icon must rest in text-muted (shell.css:15866)");
         }
     }
+}
+
+// case: App.tsx:10504–10507 — the More button takes its title and accessible name from the conversation header.
+#[test]
+fn conversation_more_uses_electrons_title_word_for_word() {
+    const APP: &str = include_str!("../../../desktop/src/renderer/src/App.tsx");
+    let (_, more) = APP.split_once("aria-label=\"More actions\"").expect("Electron's conversation More button");
+    let source = more.split("</button>").next().unwrap();
+    let (_, title) = source.split_once("title=\"").expect("the same button's title");
+    let title = title.split('"').next().unwrap();
+
+    let rt = window(false);
+    let drawn = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("thread-header-more"))
+        .expect("the conversation header draws its More button");
+    assert_eq!(drawn.label.as_deref(), Some("More actions"));
+    assert_eq!(drawn.help.as_deref(), Some(title));
 }

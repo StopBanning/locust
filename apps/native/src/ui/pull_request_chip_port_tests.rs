@@ -14,7 +14,8 @@ pub(super) fn chip_state() -> State {
         account: None, busy: false, runs_in: "ask".into(), folder: Some("/fixture/notes".into()),
     }];
     state.selected = 0;
-    state.conversations.insert("tm_pr".into(), Conversation::default());
+    state.conversations.insert("tm_pr".into(), Conversation { conversation_id: Some("m-pr".into()), ..Default::default() });
+    crate::pages::show(&mut state, crate::pages::Page::Conversation);
     state.pr.current = Some((PathBuf::from("/fixture/notes"), Some(FolderPullRequest {
         number: 42, title: "Update the notes".into(), url: URL.into(), state: PullRequestState::Open,
         checks: PullRequestChecks::Pending, check_count: 2, not_passed: 1, review: None,
@@ -160,4 +161,53 @@ fn a_closed_or_replaced_pull_request_never_receives_the_old_watch_press() {
         assert!(rt.state.pr.watched_urls.is_empty());
         assert_eq!(rt.find("pr-watch-toggle").is_none(), closed);
     }
+}
+
+// case: App.tsx:10330 — only a current turn with a workspace and no own worktree gets the header chip or Watch.
+#[test]
+fn the_cached_header_pr_requires_the_current_turn_its_workspace_and_no_own_worktree() {
+    let mut state = chip_state();
+    state.conversations.get_mut("tm_pr").unwrap().conversation_id = None;
+    let rt = draw(state);
+    assert!(rt.find("pr-chip").is_none() && rt.find("pr-watch-toggle").is_none(), "a cached PR alone does not make a turn");
+
+    let mut state = chip_state();
+    state.teammates[0].folder = None;
+    let rt = draw(state);
+    assert!(rt.find("pr-chip").is_none() && rt.find("pr-watch-toggle").is_none(), "a cached PR from the prior workspace cannot carry over");
+
+    let mut state = chip_state();
+    let different = PathBuf::from("/fixture/other");
+    state.pr.current.as_mut().unwrap().0 = different;
+    let rt = draw(state);
+    assert!(rt.find("pr-chip").is_none() && rt.find("pr-watch-toggle").is_none(), "a PR from another workspace is never shown");
+
+    struct Clean(PathBuf);
+    impl Drop for Clean { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    let root = Clean(std::env::temp_dir().join(format!("locust-pr-{}", native::uuid_v4().unwrap())));
+    let store = store::Store::new(root.0.join("native"), root.0.join("electron")).unwrap();
+    let set_roster = |own: bool| store.save_json("teammates.json", &serde_json::json!({
+        "schemaVersion": 1,
+        "teammates": [{"teammateId":"tm_pr","worktree":own}]
+    })).unwrap();
+    let mut state = chip_state();
+    state.data = Some(store.clone());
+    set_roster(false);
+    let mut rt = draw(state);
+    assert_eq!(el(&rt, "pr-chip-number").text.as_deref(), Some("#42"));
+    assert_eq!(el(&rt, "pr-watch-toggle").label.as_deref(), Some("Watch"));
+    press(&mut rt, "pr-chip", |_| set_roster(true));
+    assert!(rt.state.pr.opened_urls.is_empty(), "a held press does not open after own copy is enabled");
+    assert!(rt.find("pr-chip").is_none() && rt.find("pr-watch-toggle").is_none(), "an own-worktree turn suppresses both controls");
+}
+
+// case: App.tsx:10330 — the header can draw on a live turn before the record arrives.
+#[test]
+fn the_header_pr_can_draw_while_the_first_turn_is_still_being_opened() {
+    let mut state = chip_state();
+    state.conversations.get_mut("tm_pr").unwrap().conversation_id = None;
+    state.opening_teammate = Some("tm_pr".into());
+    let rt = draw(state);
+    assert_eq!(el(&rt, "pr-chip-number").text.as_deref(), Some("#42"));
+    assert!(rt.find("pr-watch-toggle").is_some());
 }

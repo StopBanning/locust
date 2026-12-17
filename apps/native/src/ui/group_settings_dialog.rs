@@ -66,7 +66,8 @@ pub(super) fn current_composer_route(s: &State) -> Option<GroupRoute> {
     let pick = composer_pick_for(s, &teammate.id);
     let runtime = pick
         .and_then(|p| p.runtime.clone())
-        .or_else(|| teammate.runtime.clone())?;
+        .or_else(|| teammate.runtime.clone())
+        .unwrap_or_else(|| crate::default_composer_runtime(s).to_owned());
     let model = pick
         .map(|p| p.model.clone())
         .filter(|m| !m.trim().is_empty())

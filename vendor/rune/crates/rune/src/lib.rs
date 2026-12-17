@@ -313,7 +313,7 @@ pub use shortcuts::ShortcutError;
 pub use shortcuts::ShortcutId;
 pub use shortcuts::modifier_keycaps;
 pub use system_material::MAX_NATIVE_MATERIALS;
-pub use system_material::SystemMaterial;
+pub use system_material::{MaterialImage, SystemMaterial};
 pub use text::FontSmoothing;
 pub use text::Icon;
 pub use text::Link;

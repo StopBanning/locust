@@ -26,6 +26,8 @@ mod host_tests;
 mod fix_tests;
 #[cfg(test)]
 mod comment_tests;
+#[cfg(test)]
+mod scheduler_tests;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;

@@ -119,15 +119,50 @@ pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, senten
     body
 }
 
-/// A limit the run ended on: `temporary-rate-limit` is only a warning line; anything else is the ONE amber card, with
-/// the carry-on offer inside it when the turn can be carried on. A limit is a wait, not a fault: red stays for errors.
+/// Electron's live quota card, including the runtime's usage reading and its reset in local time (Thread.tsx:557-562).
+fn live_limit(kind: &str, reading: &str, now: chrono::DateTime<chrono::Utc>, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let border = l.c("red-border");
+    let pad_x = l.t.px("space-5");
+    let radius = l.t.px("radius-card");
+    // `.lc-card.is-terminal` (shell.css:1931-1942, tokens.css:340,892).
+    let shadow = if p.dark {
+        Color::BLACK.alpha(0.35)
+    } else {
+        rune::color::hex("#1c1e1d").unwrap().alpha(0.06)
+    };
+    let tag = el()
+        .px(l.t.px("space-3")).py(1.0) // shell.css:2843-2853
+        .radius(l.t.px("radius-control"))
+        .border(1.0, border) // shell.css:2848,2881-2883
+        .child(text(kind.to_ascii_uppercase()).font(l.ty.label).color(l.c("red-text")));
+    col().w_full()
+        .fill(l.c("red-tint"))
+        .border(1.0, border) // shell.css:1888-1892
+        .radius(radius).clip_rounded(radius)
+        .box_shadow(rune::Shadow { y: 1.0, color: shadow, inset: true, ..Default::default() }) // tokens.css:340,892
+        .child(row().w_full().center_y().justify_between().gap(pad_x).px(pad_x).py(l.t.px("space-4")) // shell.css:1895-1901
+            .child(text("Usage limit reached").font(l.ty.control).color(l.c("text-primary")).shrink().wrap())
+            .child(tag))
+        .child(col().w_full().px(pad_x).pb(pad_x) // shell.css:1904-1907
+            .child(text(locust_core::usage_words::usage_window_label(reading, now))
+                .font(l.ty.body).color(l.c("text-secondary")).wrap_anywhere()))
+}
+
+/// A temporary warning stays a line. A quota reading stays visible alongside live work, and a stopped turn shows
+/// its amber card with the carry-on offer inside when available.
 pub(super) fn limit(s: &State, items: &[Item], index: usize, key: &str, p: &Palette) -> El {
     let Item::Limit { kind, text: said } = &items[index] else { return el() };
-    let l = crate::look::controls::Look::new(p.dark);
     let now = chrono::Utc::now();
     if kind == "temporary-rate-limit" {
         return diagnostic("warning", &locust_core::usage_words::usage_window_label(said, now), p);
     }
+    if s.ledger.as_ref().is_some_and(|pane| pane.snapshot.running)
+        && !items[index + 1..].iter().any(|item| matches!(item, Item::User(_) | Item::CheckFix { .. } | Item::Handoff { .. }))
+    {
+        return live_limit(kind, said, now, p);
+    }
+    let l = crate::look::controls::Look::new(p.dark);
     let mut card = col()
         .key("limit-card")
         .w_full()
@@ -199,14 +234,17 @@ pub(super) struct Receipt {
 
 /// The receipt of the newest turn once it has finished. One that carries news (a run that failed or was cut off, a
 /// record that did not read to its end, an action that never reported back) is a card at rest; a routine one
-/// (Electron's `routine`) is the quiet "Details" link until pressed. A stopped run already has its own receipt (the
-/// stopped card).
+/// (Electron's `routine`) is the quiet "Details" link until pressed. A cancelled record is exceptional too:
+/// the stopped card says what the stop did; the receipt says what was recovered (Thread.tsx:738–775).
 pub(super) fn receipt_of(snap: &locust_core::ledger::Snapshot) -> Option<Receipt> {
     if snap.running {
         return None;
     }
     let meta = snap.turn_metas.last()?;
-    let phase = if snap.interrupted { "interrupted" } else if snap.failed { "failed" } else { "completed" };
+    let phase = if snap.interrupted { "interrupted" }
+        else if snap.failed { "failed" }
+        else if matches!(snap.run_end, Some(ledger::RunEnd::Cancelled)) { "cancelled" }
+        else { "completed" };
     let view = crate::missions_screen::mission_phase_view(phase, snap.damaged);
     let last_checkpoint = meta.checkpoint_unsettled.keys().next_back().copied();
     let unsettled = last_checkpoint.and_then(|epoch| meta.checkpoint_unsettled.get(&epoch).copied()).unwrap_or(0);
@@ -254,10 +292,12 @@ pub(super) fn note_live(s: &mut State) {
 /// finished turn's does); the press brings the card up under it.
 pub(super) fn receipt(s: &State, items: &[Item], p: &Palette) -> Option<El> {
     let snap = &s.ledger.as_ref()?.snapshot;
-    let routine = receipt_of(snap)?.routine;
-    let card = receipt_card(s, p)?;
+    let r = receipt_of(snap)?;
+    let routine = r.routine;
+    let cancelled = r.tone == "muted";
+    let card = receipt_card(s, p, r)?;
     let newest = items.iter().rposition(|i| matches!(i, Item::User(_))).map_or(0, |at| at + 1);
-    let limit = items[newest..].iter().any(is_the_limit);
+    let limit = !cancelled && items[newest..].iter().any(is_the_limit);
     if !routine && !limit {
         return Some(card);
     }
@@ -294,19 +334,32 @@ pub(super) fn receipt(s: &State, items: &[Item], p: &Palette) -> Option<El> {
 }
 
 /// The durable receipt card (`ReceiptCard`), at rest: its head and its line; the line opens the rest.
-fn receipt_card(s: &State, p: &Palette) -> Option<El> {
+fn receipt_card(s: &State, p: &Palette, r: Receipt) -> Option<El> {
     let snap = &s.ledger.as_ref()?.snapshot;
-    let r = receipt_of(snap)?;
     let l = crate::look::controls::Look::new(p.dark);
     let (border, tag_ink) = match r.tone {
         "red" => (l.c("red-border"), l.c("red-text")),
         "amber" => (l.c("amber-border"), l.c("amber-text")),
+        // Thread.tsx:769,773: the terminal card's edge is amber but the cancelled tag is muted.
+        "muted" => (l.c("amber-border"), l.c("text-muted")),
         _ => (l.c("blue-border"), l.c("text-muted")),
     };
     let open_key = format!("receipt:{}", snap.tip);
     let open = s.activity_open.get(&open_key).copied().unwrap_or(false);
     let toggle = open_key.clone();
     let chevron = if open { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
+    let summary = receipt_line(&r);
+    let mut summary_ink = Vec::new();
+    if r.tone == "muted" {
+        // Thread.tsx:800–805: verification remains coloured when the receipt is folded.
+        if let Some(at) = summary.rfind(r.ledger) {
+            summary_ink.push(rune::Span::new(at, at + r.ledger.len())
+                .color(l.c(if r.ledger == "record readable" { "green-text" } else { "amber-text" })));
+            if r.unsettled > 0 && let Some(tail) = summary.rfind('·') {
+                summary_ink.push(rune::Span::new(tail + '·'.len_utf8(), summary.len()).color(l.c("amber-text")));
+            }
+        }
+    }
     let mut card = col()
         .key("durable-receipt")
         .w_full()
@@ -327,9 +380,13 @@ fn receipt_card(s: &State, p: &Palette) -> Option<El> {
                     let now = s.activity_open.get(&toggle).copied().unwrap_or(false);
                     s.activity_open.insert(toggle.clone(), !now);
                 })
-                .child(text(receipt_line(&r)).key("receipt-line").font(type_::LABEL.mono()).color(l.c("text-muted")).grow(1.0).shrink().wrap_anywhere())
+                .child(text(summary).spans(summary_ink).key("receipt-line").font(type_::LABEL.mono()).color(l.c("text-muted")).grow(1.0).shrink().wrap_anywhere())
                 .child(crate::look::controls::glyph(&l, chevron, 12.0, Some(l.c("text-muted")))),
         );
+    if r.tone == "muted" {
+        // shell.css:1934–1937: the stopped record sits in the terminal recess.
+        card = l.t.shadows("shadow-terminal").into_iter().fold(card.fill(l.c("bg-terminal")), El::box_shadow);
+    }
     if open {
         let line = |label: &str, value: String| {
             row().w_full().px(12.0).gap(10.0)
@@ -362,5 +419,13 @@ fn receipt_card(s: &State, p: &Palette) -> Option<El> {
 mod failed_turn_cards_tests;
 
 #[cfg(test)]
+#[path = "ledger_usage_limit_tests.rs"]
+mod ledger_usage_limit_tests;
+
+#[cfg(test)]
 #[path = "receipt_on_reopen_only_tests.rs"]
 mod receipt_on_reopen_only_tests;
+
+#[cfg(test)]
+#[path = "codex_live_quota_129_tests.rs"]
+mod codex_live_quota_129_tests;

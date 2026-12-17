@@ -2,13 +2,16 @@
 use crate::runtime::process;
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
 use std::{
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
+
+#[path = "terminal_frames.rs"]
+mod terminal_frames;
 
 pub fn shell() -> PathBuf {
     std::env::var_os("SHELL")
@@ -43,7 +46,7 @@ impl Terminal {
             .openpty(size(80, 24))
             .map_err(|e| e.to_string())?;
         // Acquire handles before starting, so a failed setup cannot orphan a shell.
-        let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+        let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
         let mut cmd = CommandBuilder::new(file);
         cmd.args(args);
@@ -55,16 +58,9 @@ impl Terminal {
         let drawn = screen.clone();
         let eof = Arc::new(AtomicBool::new(false));
         let ended = eof.clone();
-        std::thread::spawn(move || {
-            let mut bytes = [0; 8192];
-            while let Ok(n) = reader.read(&mut bytes) {
-                if n == 0 {
-                    break;
-                }
-                crate::invariants::lock(&drawn).process(&bytes[..n]);
-            }
-            ended.store(true, Ordering::Release);
-        });
+        terminal_frames::read(reader, move |bytes| {
+            crate::invariants::lock(&drawn).process(bytes);
+        }, move || ended.store(true, Ordering::Release));
         Ok(Self {
             folder: folder.into(),
             screen,
@@ -77,12 +73,14 @@ impl Terminal {
         })
     }
     pub fn input(&mut self, bytes: &[u8]) -> Result<(), String> {
+        if !self.live() { return Ok(()); }
         self.writer
             .write_all(bytes)
             .and_then(|_| self.writer.flush())
             .map_err(|e| e.to_string())
     }
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), String> {
+        if !self.live() { return Ok(()); }
         let cols = cols.clamp(2, 400);
         let rows = rows.clamp(2, 200);
         if self.size != (cols, rows) {
@@ -93,6 +91,9 @@ impl Terminal {
             self.size = (cols, rows);
         }
         Ok(())
+    }
+    fn live(&self) -> bool {
+        self.exit.is_none() && !self.eof.load(Ordering::Acquire)
     }
     pub fn poll(&mut self) -> Result<(), String> {
         if self.exit.is_none()
@@ -116,9 +117,13 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         if self.exit.is_none() {
             if let Some(pid) = self.child.process_id() {
-                process::end_terminal_tree(pid);
+                #[cfg(unix)]
+                process::end_unix_terminal_with_fallback(pid, || { let _ = self.child.kill(); });
+                #[cfg(not(unix))]
+                { process::end_terminal_tree(pid); let _ = self.child.kill(); }
+            } else {
+                let _ = self.child.kill();
             }
-            let _ = self.child.kill();
             let _ = self.child.wait();
         }
     }

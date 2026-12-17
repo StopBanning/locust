@@ -92,3 +92,12 @@ fn the_memory_file_is_nothing_when_the_folder_cannot_be_written() {
     assert_eq!(write_memory_file(&root, &text), None);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Review 13 Dec: the date is the stamp's first ten bytes; a stamp whose tenth byte falls inside a letter (written by
+/// hand, or by another app) cut it in half and the brief panicked. Such a stamp is left off.
+#[test]
+fn a_stamp_that_is_not_a_date_is_left_off_rather_than_cut_mid_letter() {
+    let text = memory_file_text(&[line("Uses tabs.", "2026-09-0é1T00:00:00Z", "workspace", "Wembley")], now());
+    assert!(text.contains("Uses tabs."), "{text}");
+    assert!(!text.contains("2026-09-0"), "{text}");
+}

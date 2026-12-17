@@ -76,7 +76,6 @@ pub(crate) const COMPARE_VIEW_COMPARE_FOLLOWUP_BOX: f32 = 8.0;
 pub(crate) const COMPARE_VIEW_COMPARE_JUDGEBADGE: f32 = 999.0;
 pub(crate) const COMPARE_VIEW_COMPARE_KEPT: f32 = 6.0;
 pub(crate) const COMPARE_VIEW_COMPARE_STATE: f32 = 999.0;
-pub(crate) const COMPARE_VIEW_COMPOSER_MODE_MENU_COMPARE_MODE_MENU: f32 = 11.0;
 pub(crate) const COMPARE_VIEW_COPY_ANSWER_BUTTON: f32 = 6.0;
 pub(crate) const COMPARE_VIEW_CRITERION_INPUT: f32 = 6.0;
 // Existing Electron reference: shell.css:18270-18275.
@@ -106,12 +105,10 @@ pub(crate) const DIFF_NOTES_UI_ROW_EXTRAS_DIFF_NOTE_ADD: f32 = 4.0;
 pub(crate) const DIFF_NOTES_UI_SENT_NOTES_CORNER: f32 = 4.0;
 pub(crate) const DIFF_NOTES_UI_TILE_PILL: f32 = 999.0;
 pub(crate) const DIFF_VIEW_CODE_ROW_CORNER: f32 = 2.0;
-pub(crate) const EDIT_CHECK_CARD_CHECK_FIX_LINE_CORNER: f32 = 6.0;
 pub(crate) const EDIT_MESSAGE_LINE_EDIT_LINE: f32 = 9.0;
 // Existing Electron reference: shell.css:18330–18340.
 pub(crate) const EFFORT_SLIDER_EFFORT_PANEL_EFFORT_WHAT: f32 = 8.0;
 pub(crate) const EFFORT_SLIDER_EFFORT_PANEL_MARK: f32 = 1.0;
-pub(crate) const ELSEWHERE_COVER_ELSEWHERE_BOX: f32 = 12.0;
 pub(crate) const EXCHANGE_STRIP_MARK: f32 = 3.0;
 pub(crate) const FACES_TILE_CORNER: f32 = 10.0;
 // Existing Electron reference: shell.css:20560–20570.
@@ -126,7 +123,6 @@ pub(crate) const HOME_PANEL_CHIP_BUTTON_PILL: f32 = 50.0;
 pub(crate) const HOME_PANEL_COVER_GLASS: f32 = 10.0;
 pub(crate) const HOME_PANEL_COVER_HOME_COVER_GLASS: f32 = 10.0;
 pub(crate) const HOME_PANEL_COVER_MACHINE: f32 = 18.0;
-pub(crate) const HOME_PANEL_HOME_CORNER: f32 = 8.0;
 pub(crate) const HOME_PANEL_HOME_TEAM_CARD_EYE: f32 = 6.0;
 pub(crate) const HOME_PANEL_PRIMARY_CORNER: f32 = 6.0;
 // Existing Electron reference: shell.css:6112–6114.
@@ -238,7 +234,6 @@ pub(crate) const RUNTIME_COMMANDS_UI_AUTO_COMPACT_SECTION_AUTO_COMPACT_RECOMMEND
 // Existing Electron reference: shell.css:18270–18275.
 pub(crate) const RUNTIME_COMMANDS_UI_MENU_CONTEXT_RING_MENU: f32 = 11.0;
 pub(crate) const SAVE_RECORD_DIALOG: f32 = 12.0;
-pub(crate) const SCOUT_CARDS_BOARD_WAIT_CARD_CORNER: f32 = 8.0;
 pub(crate) const SCOUT_CARDS_HOME_SECTION_MODEL_NOTICE: f32 = 8.0;
 pub(crate) const SCOUT_CARDS_HOME_SECTION_WATCHING_RECEIPT: f32 = 8.0;
 pub(crate) const SCOUT_CARDS_INVITE_DIALOG_CORNER: f32 = 12.0;
@@ -259,7 +254,8 @@ pub(crate) const SEND_STOP_MARK: f32 = 3.0;
 pub(crate) const SETTINGS_COMPONENTS_SELECT_MENU_SURFACE: f32 = 11.0;
 // Existing Electron reference: shell.css:25606–25623.
 pub(crate) const SETTINGS_COMPONENTS_SETTINGS_BOX_CORNER: f32 = 12.0;
-pub(crate) const SETTINGS_PANEL_ACTIVE_BUTTON_CORNER: f32 = 6.0;
+// The measured 4px UA list disc in organizationPolicy.tsx:30.
+pub(crate) const ORGANIZATION_POLICY_LIST_MARKER: f32 = 2.0;
 // Existing Electron reference: shell.css:25620–25624.
 pub(crate) const SETTINGS_PANEL_BETWEEN_TEAMMATES_SETTINGS_RELAY_BOX: f32 = 12.0;
 pub(crate) const SETTINGS_PANEL_BETWEEN_TEAMMATES_SETTINGS_RELAY_CAP: f32 = 7.0;
@@ -267,7 +263,6 @@ pub(crate) const SETTINGS_PANEL_BY_HAND_FOLD_BUTTON: f32 = 4.0;
 pub(crate) const SETTINGS_PANEL_CARRY_POLICY_MORE_POLICIES: f32 = 3.0;
 // Existing Electron reference: shell.css:13096–13123.
 pub(crate) const SETTINGS_PANEL_FACE_LEGEND_BUTTON: f32 = 8.0;
-pub(crate) const SETTINGS_PANEL_ORG_POLICY_SECTION_ORG_POLICY_ALERT: f32 = 6.0;
 // Existing Electron reference: shell.css:5974–5988.
 pub(crate) const SETTINGS_PANEL_SETTINGS_NAV: f32 = 9.0;
 pub(crate) const SETUP_CARD: f32 = 14.0;
@@ -281,7 +276,6 @@ pub(crate) const SIDEBAR_FOOTER_ROW: f32 = 7.0;
 pub(crate) const SIDEBAR_FOOTER_SIDEBAR_READY_DOT: f32 = 3.0;
 pub(crate) const SIDEBAR_GROUP_MENU: f32 = 4.0;
 pub(crate) const SIDEBAR_GROUP_MENU_PANEL: f32 = 8.0;
-pub(crate) const SIDEBAR_LIST_MORE: f32 = 8.0;
 pub(crate) const SIDEBAR_MISSION_ROW_CONVERSATION_RUNTIME: f32 = 4.0;
 pub(crate) const SIDEBAR_PLACE_ROW: f32 = 7.0;
 pub(crate) const SIDEBAR_ROOMS_ROOM_ROW_CORNER: f32 = 8.0;
@@ -292,10 +286,8 @@ pub(crate) const SIDE_CHAT_RENDER_PANEL_BTN: f32 = 999.0;
 pub(crate) const SIDE_CHAT_RENDER_PANEL_CARD: f32 = 8.0;
 pub(crate) const SIDE_CHAT_RENDER_PANEL_CORNER: f32 = 8.0;
 pub(crate) const SIDE_CHAT_RENDER_PANEL_CORNER_BG_RAISED: f32 = 10.0;
-pub(crate) const SIDE_CHAT_RENDER_PANEL_SIDE_APPROVE: f32 = 6.0;
 pub(crate) const SIDE_CHAT_RENDER_PANEL_SIDE_CHAT_STOP: f32 = 999.0;
 pub(crate) const SIDE_CHAT_RENDER_PANEL_SIDE_CHAT_STOP_SQUARE: f32 = 2.0;
-pub(crate) const SIDE_CHAT_RENDER_PANEL_SIDE_DENY: f32 = 6.0;
 pub(crate) const SIDE_CHAT_SELECTION_ASK_CHIP_SELECTION_ASK: f32 = 999.0;
 pub(crate) const SKILLS_FROM_GITHUB_LOOK_BOX_SURFACE: f32 = 8.0;
 pub(crate) const SKILLS_FROM_GITHUB_SECTION_LIST: f32 = 10.0;
@@ -308,7 +300,7 @@ pub(crate) const THREAD_VIEW_ATTACHMENT_CHIP: f32 = 4.0;
 pub(crate) const THREAD_VIEW_COMPLETION_ITEM: f32 = 6.0;
 pub(crate) const THREAD_VIEW_COMPLETION_MENU: f32 = 9.0;
 pub(crate) const THREAD_VIEW_COMPOSER_NOTE: f32 = 9.0;
-pub(crate) const THREAD_VIEW_MENTION_CHIP: f32 = 4.0;
+pub(crate) const COMPOSER_TAGGED_CHIP: f32 = 999.0;
 pub(crate) const THREAD_VIEW_MODEL_PICKER_MODEL_MENU: f32 = 4.0;
 pub(crate) const THREAD_VIEW_REPLACEMENT_MODEL_BUTTON: f32 = 6.0;
 pub(crate) const THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_APP_QUEUED: f32 = 9.0;

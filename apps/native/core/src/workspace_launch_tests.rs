@@ -3,7 +3,7 @@
 
 use crate::workspace_launch::{
     ResolveOptions, WorkspaceResolution, WorkspaceSource, is_inside_directory,
-    not_a_teammate_folder, read_remembered_workspace, resolve_workspace_path, startup_install_directory, workspace_id_for,
+    not_a_teammate_folder, prepare_startup_workspace, read_remembered_workspace, resolve_workspace_path, startup_install_directory, workspace_id_for,
     write_remembered_workspace,
 };
 use serde_json::Value;
@@ -13,6 +13,8 @@ const INSTALL: &str = "C:\\Users\\colin\\AppData\\Local\\Programs\\Locust";
 
 #[test]
 fn is_the_folder_the_app_was_launched_from() {
+    // case: is the folder the app was launched from, as it always was
+    // Electron: apps/desktop/src/main/workspace.test.ts:17–27.
     let argv = vec!["Locust.exe".into()];
     assert_eq!(
         resolve_workspace_path(&ResolveOptions {
@@ -34,6 +36,8 @@ fn is_the_folder_the_app_was_launched_from() {
 
 #[test]
 fn is_never_the_install_folder() {
+    // case: is NEVER the install folder -- the Start menu launches the app from there
+    // Electron: apps/desktop/src/main/workspace.test.ts:29–41.
     let argv = vec!["Locust.exe".into()];
     assert_eq!(
         resolve_workspace_path(&ResolveOptions {
@@ -55,6 +59,8 @@ fn is_never_the_install_folder() {
 
 #[test]
 fn treats_a_folder_under_the_install_folder_the_same_whatever_its_case() {
+    // case: treats a folder UNDER the install folder the same, whatever its case
+    // Electron: apps/desktop/src/main/workspace.test.ts:43–58.
     assert_eq!(
         resolve_workspace_path(&ResolveOptions {
             argv: &[],
@@ -80,6 +86,8 @@ fn treats_a_folder_under_the_install_folder_the_same_whatever_its_case() {
 
 #[test]
 fn falls_back_to_the_remembered_folder_when_launched_from_install_folder() {
+    // case: falls back to the folder chosen last time when launched from the install folder
+    // Electron: apps/desktop/src/main/workspace.test.ts:60–70.
     assert_eq!(
         resolve_workspace_path(&ResolveOptions {
             argv: &[],
@@ -100,6 +108,8 @@ fn falls_back_to_the_remembered_folder_when_launched_from_install_folder() {
 
 #[test]
 fn launch_from_a_real_folder_beats_remembered() {
+    // case: but a launch from a real folder beats the remembered one -- the person went there on purpose
+    // Electron: apps/desktop/src/main/workspace.test.ts:72–82.
     assert_eq!(
         resolve_workspace_path(&ResolveOptions {
             argv: &[],
@@ -120,6 +130,8 @@ fn launch_from_a_real_folder_beats_remembered() {
 
 #[test]
 fn explicit_workspace_argument_wins_over_everything() {
+    // case: takes an explicit --workspace argument over everything: that is how the app reopens in a chosen folder
+    // Electron: apps/desktop/src/main/workspace.test.ts:84–94.
     let argv = vec!["Locust.exe".into(), "--workspace=C:\\work\\pebble".into()];
     assert_eq!(
         resolve_workspace_path(&ResolveOptions {
@@ -141,6 +153,8 @@ fn explicit_workspace_argument_wins_over_everything() {
 
 #[test]
 fn ignores_relative_or_empty_workspace_argument_and_remembered_inside_install() {
+    // case: ignores a relative or empty --workspace and a remembered path inside the install folder
+    // Electron: apps/desktop/src/main/workspace.test.ts:96–115.
     let rel = vec!["--workspace=pebble".into()];
     assert_eq!(
         resolve_workspace_path(&ResolveOptions {
@@ -180,6 +194,8 @@ fn ignores_relative_or_empty_workspace_argument_and_remembered_inside_install() 
 
 #[test]
 fn development_build_with_no_install_dir_takes_any_launch_folder() {
+    // case: has no install folder to avoid in a development build, so any launch folder is the workspace
+    // Electron: apps/desktop/src/main/workspace.test.ts:117–127.
     let argv = vec!["electron".into(), ".".into()];
     assert_eq!(
         resolve_workspace_path(&ResolveOptions {
@@ -201,6 +217,8 @@ fn development_build_with_no_install_dir_takes_any_launch_folder() {
 
 #[test]
 fn makes_do_with_default_folder_when_nothing_chosen_and_precedence_holds() {
+    // case: makes do with the default folder when nothing is chosen -- the way a terminal always has a cwd (Colin, 2026-09-05)
+    // Electron: apps/desktop/src/main/workspace.test.ts:129–140.
     let argv = vec!["Locust.exe".into()];
     assert_eq!(
         resolve_workspace_path(&ResolveOptions {
@@ -218,6 +236,13 @@ fn makes_do_with_default_folder_when_nothing_chosen_and_precedence_holds() {
             source: WorkspaceSource::Default,
         }
     );
+}
+
+#[test]
+fn a_remembered_folder_beats_the_default_and_a_real_launch_beats_both() {
+    // case: but a remembered folder beats the default, and a real launch folder beats both
+    // Electron: apps/desktop/src/main/workspace.test.ts:142–161.
+    let argv = vec!["Locust.exe".into()];
     assert_eq!(
         resolve_workspace_path(&ResolveOptions {
             argv: &argv,
@@ -234,10 +259,26 @@ fn makes_do_with_default_folder_when_nothing_chosen_and_precedence_holds() {
             source: WorkspaceSource::Remembered,
         }
     );
+    assert_eq!(
+        resolve_workspace_path(&ResolveOptions {
+            argv: &argv,
+            cwd: r"C:\work\other",
+            install_directory: Some(INSTALL),
+            remembered: Some(r"C:\work\pebble"),
+            default_workspace: Some(r"C:\Users\colin\Documents\Locust"),
+            win32: true,
+            home_directory: None,
+            system_directory: None,
+        }),
+        WorkspaceResolution { path: Some(r"C:\work\other".into()), source: WorkspaceSource::LaunchFolder },
+        "a real launch folder beats both remembered and default"
+    );
 }
 
 #[test]
 fn never_defaults_into_install_folder_and_ignores_relative_default() {
+    // case: never defaults INTO the install folder, and a relative default is ignored
+    // Electron: apps/desktop/src/main/workspace.test.ts:163–176.
     let argv = vec!["Locust.exe".into()];
     let inside = format!("{INSTALL}\\workspace");
     for bad in [&inside, "Documents\\Locust"] {
@@ -262,25 +303,58 @@ fn never_defaults_into_install_folder_and_ignores_relative_default() {
 
 #[test]
 fn workspace_id_is_deterministic_and_hex32() {
+    // case: gives the same folder the same id, and a different folder a different one
+    // Electron: apps/desktop/src/main/workspace.test.ts:178–182.
     let a = workspace_id_for("C:\\work\\pebble");
     assert_eq!(a, workspace_id_for("C:\\work\\pebble"));
     assert_ne!(a, workspace_id_for("C:\\work\\otter"));
+    assert_eq!(crate::workspace_settings::workspace_id_for(Path::new(r"C:\work\pebble")), a, "the actual ledger calls the same hash");
     assert!(a.starts_with("ws_"));
     assert_eq!(a.len(), 35);
     assert!(a[3..].chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
 }
 
+struct WorkspaceFixture(std::path::PathBuf);
+impl WorkspaceFixture {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("locust-ws-launch-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+impl Drop for WorkspaceFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
-fn remembered_folder_round_trips_and_handles_missing_or_malformed() {
-    let dir = std::env::temp_dir().join(format!("locust-ws-launch-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("workspace.json");
+fn remembered_folder_round_trips_through_its_file() {
+    // case: round-trips through its file
+    // Electron: apps/desktop/src/main/workspace.test.ts:194–199.
+    let dir = WorkspaceFixture::new();
+    let file = dir.0.join("workspace.json");
     write_remembered_workspace(&file, "C:\\work\\pebble").unwrap();
     assert_eq!(read_remembered_workspace(&file).as_deref(), Some("C:\\work\\pebble"));
     let parsed: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(parsed, serde_json::json!({ "schemaVersion": 1, "path": "C:\\work\\pebble" }));
 
+    std::fs::create_dir_all(dir.0.join("electron")).unwrap();
+    let store = crate::store::Store::new(dir.0.join("native"), dir.0.join("electron")).unwrap();
+    crate::native::set_open_folder(&store, &dir.0).unwrap();
+    let actual = store.root().join("workspace.json");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&actual).unwrap()).unwrap();
+    assert_eq!(saved, serde_json::json!({ "schemaVersion": 1, "path": dir.0.to_string_lossy() }), "the live Native writer preserves Electron's exact receipt");
+    assert_eq!(read_remembered_workspace(&actual).as_deref(), dir.0.to_str());
+    assert!(!store.electron().join("workspace.json").exists());
+}
+
+#[test]
+fn missing_malformed_or_empty_workspace_receipts_never_crash_at_startup() {
+    // case: is nothing when the file is missing, malformed, or empty -- never a crash at start-up
+    // Electron: apps/desktop/src/main/workspace.test.ts:201–207.
+    let fixture = WorkspaceFixture::new();
+    let dir = &fixture.0;
     assert_eq!(read_remembered_workspace(&dir.join("missing.json")), None);
     let bad = dir.join("bad.json");
     std::fs::write(&bad, "{not json").unwrap();
@@ -288,11 +362,12 @@ fn remembered_folder_round_trips_and_handles_missing_or_malformed() {
     let empty = dir.join("empty.json");
     std::fs::write(&empty, r#"{"schemaVersion":1,"path":""}"#).unwrap();
     assert_eq!(read_remembered_workspace(&empty), None);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn launch_folder_no_teammate_should_work_in_falls_back() {
+    // case: %s falls back to the folder chosen last time
+    // Electron: apps/desktop/src/main/a-launch-from-an-agents-settings-folder-is-not-a-workspace.test.ts:26–39.
     let home = "C:\\Users\\person";
     let install = "C:\\Users\\person\\AppData\\Local\\Programs\\Locust";
     let remembered = "C:\\Users\\person\\Documents\\Codex\\project";
@@ -329,24 +404,42 @@ fn launch_folder_no_teammate_should_work_in_falls_back() {
             "expected fallback for {cwd}"
         );
     }
+}
 
-    assert_eq!(
-        resolve_workspace_path(&ResolveOptions {
-            argv: &[],
-            cwd: "C:\\Users\\person\\.claude",
-            install_directory: Some(install),
-            remembered: None,
-            default_workspace: Some(default_ws),
-            win32: true,
-            home_directory: Some(home),
-            system_directory: Some(sys),
-        }),
-        WorkspaceResolution {
-            path: Some(default_ws.into()),
-            source: WorkspaceSource::Default,
-        }
-    );
+#[test]
+fn with_none_chosen_falls_back_to_the_folder_locust_makes() {
+    // case: with none chosen, falls back to the folder Locust makes
+    // Electron: apps/desktop/src/main/a-launch-from-an-agents-settings-folder-is-not-a-workspace.test.ts:41–43; main/index.ts:2034–2042.
+    let home = r"C:\Users\person";
+    let install = r"C:\Users\person\AppData\Local\Programs\Locust";
+    let default_ws = r"C:\Users\person\Documents\Locust";
+    let sys = r"C:\Windows";
+    let options = ResolveOptions {
+        argv: &[],
+        cwd: r"C:\Users\person\.claude",
+        install_directory: Some(install),
+        remembered: None,
+        default_workspace: Some(default_ws),
+        win32: true,
+        home_directory: Some(home),
+        system_directory: Some(sys),
+    };
+    let mut made = Vec::new();
+    let chosen = prepare_startup_workspace(&options, |path| {
+        made.push(path.to_path_buf());
+        Ok(())
+    });
+    assert_eq!(made, [std::path::PathBuf::from(default_ws)], "startup must make the default before accepting it");
+    assert_eq!(chosen, WorkspaceResolution { path: Some(default_ws.into()), source: WorkspaceSource::Default });
+    let failed = prepare_startup_workspace(&options, |_| Err(std::io::Error::other("offline fixture refusal")));
+    assert_eq!(failed, WorkspaceResolution { path: None, source: WorkspaceSource::None });
+}
 
+#[test]
+fn names_why_for_a_person() {
+    // case: names why, for a person
+    // Electron: apps/desktop/src/main/a-launch-from-an-agents-settings-folder-is-not-a-workspace.test.ts:45–48.
+    let home = r"C:\Users\person";
     assert_eq!(
         not_a_teammate_folder("C:\\Users\\person\\.claude", Some(home), true, None).as_deref(),
         Some(".claude, where the agents keep their own settings")
@@ -359,6 +452,8 @@ fn launch_folder_no_teammate_should_work_in_falls_back() {
 
 #[test]
 fn launch_folder_that_is_a_project_is_still_the_workspace_and_arg_wins() {
+    // case: %s is still the workspace
+    // Electron: apps/desktop/src/main/a-launch-from-an-agents-settings-folder-is-not-a-workspace.test.ts:52–59.
     let home = "C:\\Users\\person";
     let install = "C:\\Users\\person\\AppData\\Local\\Programs\\Locust";
     let remembered = "C:\\Users\\person\\Documents\\Codex\\project";
@@ -388,7 +483,17 @@ fn launch_folder_that_is_a_project_is_still_the_workspace_and_arg_wins() {
             }
         );
     }
+}
 
+#[test]
+fn an_explicit_folder_argument_still_wins_whatever_it_is() {
+    // case: an explicit folder argument still wins, whatever it is
+    // Electron: apps/desktop/src/main/a-launch-from-an-agents-settings-folder-is-not-a-workspace.test.ts:61–63.
+    let home = r"C:\Users\person";
+    let install = r"C:\Users\person\AppData\Local\Programs\Locust";
+    let remembered = r"C:\Users\person\Documents\Codex\project";
+    let default_ws = r"C:\Users\person\Documents\Locust";
+    let sys = r"C:\Windows";
     let argv = vec!["--workspace=C:\\Users\\person\\.claude".into()];
     assert_eq!(
         resolve_workspace_path(&ResolveOptions {

@@ -29,7 +29,7 @@ pub fn files(item: &Item) -> Vec<FileEntry> {
 /// File identity uses the displayed path, status and every hunk/row. Restatements fold;
 /// a later real edit to the same path has different hunks and stays visible.
 pub fn path_key(path: &str, workspace: Option<&str>) -> String {
-    crate::invariants::regex(r"[\\/]+").replace_all(&crate::path_words::relative_path(path, workspace), "/").trim_start_matches("./").to_lowercase()
+    crate::static_regex!(r"[\\/]+").replace_all(&crate::path_words::relative_path(path, workspace), "/").trim_start_matches("./").to_lowercase()
 }
 pub fn entries(items: &[Item], workspace: Option<&str>) -> Vec<(usize, FileEntry)> {
     let mut seen = std::collections::HashSet::new();
@@ -45,7 +45,10 @@ pub fn counts_in(items: &[Item], workspace: Option<&str>) -> (usize, usize) {
 /// ActivityCard.tsx: the card's line counts are its file rows' own (`row_counts`) added up, and none when any row has
 /// none (a cut excerpt), so a header never says what its rows could not.
 pub fn header_counts(items: &[Item], workspace: Option<&str>) -> Option<(usize, usize)> {
-    let entries = net_entries(items, workspace);
+    header_counts_of(&net_entries(items, workspace))
+}
+/// [`header_counts`] from a group's [`net_entries`] already made: a window builds them once per group of steps.
+pub fn header_counts_of(entries: &[(usize, FileEntry)]) -> Option<(usize, usize)> {
     if entries.is_empty() {
         return None;
     }
@@ -89,17 +92,17 @@ pub fn file_tool_word(tool: &str) -> &str {
     if tool == "file_change" {
         return "changed";
     }
-    const WORDS: [(&str, &str); 8] = [
-        (r"(?i)^(read|read_?file|readfile|view|view_?file|view_?file_?outline|view_?code_?item|open_?file|readtoolcall)$", "Read"),
-        (r"(?i)^(write_?to_?file)$", "Write"),
-        (r"(?i)^(replace_file_content|multi_replace_file_content)$", "Edit"),
-        (r"(?i)^(grep|grep_?search|ripgrep|codebase_?search|semsearch)$", "Grep"),
-        (r"(?i)^(glob|find_?by_?name|file_?search|list_?dir|list_?directory|listdir|ls)$", "Glob"),
-        (r"(?i)^(web_?search|search_?web|websearch)$", "WebSearch"),
-        (r"(?i)^(fetch|web_?fetch|read_?url(_?content)?|url_?content)$", "WebFetch"),
-        (r"(?i)^(image_?generation|image_?gen|generate_?image)$", "Image"),
+    let words: [(&regex::Regex, &str); 8] = [
+        (crate::static_regex!(r"(?i)^(read|read_?file|readfile|view|view_?file|view_?file_?outline|view_?code_?item|open_?file|readtoolcall)$"), "Read"),
+        (crate::static_regex!(r"(?i)^(write_?to_?file)$"), "Write"),
+        (crate::static_regex!(r"(?i)^(replace_file_content|multi_replace_file_content)$"), "Edit"),
+        (crate::static_regex!(r"(?i)^(grep|grep_?search|ripgrep|codebase_?search|semsearch)$"), "Grep"),
+        (crate::static_regex!(r"(?i)^(glob|find_?by_?name|file_?search|list_?dir|list_?directory|listdir|ls)$"), "Glob"),
+        (crate::static_regex!(r"(?i)^(web_?search|search_?web|websearch)$"), "WebSearch"),
+        (crate::static_regex!(r"(?i)^(fetch|web_?fetch|read_?url(_?content)?|url_?content)$"), "WebFetch"),
+        (crate::static_regex!(r"(?i)^(image_?generation|image_?gen|generate_?image)$"), "Image"),
     ];
-    WORDS.iter().find(|(pattern, _)| crate::invariants::regex(*pattern).is_match(tool)).map_or(tool, |(_, word)| word)
+    words.iter().find(|(pattern, _)| pattern.is_match(tool)).map_or(tool, |(_, word)| *word)
 }
 #[cfg(test)]
 #[path = "activity_entries_tests.rs"] mod tests;
@@ -115,9 +118,20 @@ pub fn helper_description<'a>(tool: &str, target: &'a str) -> &'a str {
     }
 }
 
+thread_local! {
+    static NET_ENTRIES_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times [`net_entries`] ran on this thread. Each run parses every patch of its items again, so a build of
+/// the window makes them once per group of steps: tests read this before and after a build.
+pub fn net_entries_made() -> usize {
+    NET_ENTRIES_MADE.with(std::cell::Cell::get)
+}
+
 /// The host's net patch replaces step patches on the files card, while the
 /// steps keep their own evidence. Without an observation, every real edit stays.
 pub fn net_entries(items: &[Item], workspace: Option<&str>) -> Vec<(usize, FileEntry)> {
+    NET_ENTRIES_MADE.with(|made| made.set(made.get() + 1));
     let rows: Vec<_> = items.iter().enumerate().flat_map(|(i,item)| files(item).into_iter().map(move |f|(i,f))).collect();
     let observed = rows.iter().filter(|(i,_)| matches!(&items[*i], Item::Tool {detail,..} if detail.observed_edit))
         .map(|(_,f)| path_key(&f.file.path, workspace)).collect::<std::collections::HashSet<_>>();

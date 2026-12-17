@@ -21,7 +21,7 @@ fn label_at(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
 
 /// The runtime's words with each ISO instant turned into a local clock time ("resets 22:10", "resets Sun 03:00").
 pub fn usage_window_label(said: &str, now: DateTime<Utc>) -> String {
-    crate::invariants::regex(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z")
+    crate::static_regex!(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z")
         .replace_all(said, |c: &regex::Captures| iso(&c[0]).map(|at| label_at(at, now)).unwrap_or_else(|| c[0].to_owned()))
         .into_owned()
 }
@@ -43,7 +43,7 @@ pub struct UsageWindow {
 /// instant, so whether it has passed can be compared.
 pub fn usage_windows_of(said: &str, now: DateTime<Utc>) -> Vec<UsageWindow> {
     // Electron's lookahead `(?= · |$)` is expressed by matching the separator or the end and not consuming it.
-    let re = crate::invariants::regex(r"([^·]+?) window (\d{1,3})% (used|left)(?: · resets ([^·]+?))?(?: · |$)");
+    let re = crate::static_regex!(r"([^·]+?) window (\d{1,3})% (used|left)(?: · resets ([^·]+?))?(?: · |$)");
     let mut out = Vec::new();
     let mut at = 0;
     while let Some(c) = re.captures_at(said, at) {
@@ -83,10 +83,10 @@ pub enum ReadOf {
 }
 
 pub fn usage_read_of(said: &str) -> Option<ReadOf> {
-    if let Some(c) = crate::invariants::regex(r" · from a run at (\d{4}-\d{2}-\d{2}T[\d:.]+Z)").captures(said) {
+    if let Some(c) = crate::static_regex!(r" · from a run at (\d{4}-\d{2}-\d{2}T[\d:.]+Z)").captures(said) {
         return Some(ReadOf::Run(c[1].to_owned()));
     }
-    crate::invariants::regex(r" · as of (\d{4}-\d{2}-\d{2}T[\d:.]+Z)").captures(said).map(|c| ReadOf::Account(c[1].to_owned()))
+    crate::static_regex!(r" · as of (\d{4}-\d{2}-\d{2}T[\d:.]+Z)").captures(said).map(|c| ReadOf::Account(c[1].to_owned()))
 }
 
 /// "From Locust's last run on it, Sat 21:23. Use outside Locust since then isn't counted." / "Read from your account

@@ -1,64 +1,171 @@
-//! Per-conversation drafts — window-local Map, as Electron (`Composer.tsx`).
-//! Electron does **not** persist drafts across restarts; only the queue does.
+//! Window-local conversation drafts; the queue alone survives a restart.
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock, Weak};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BoxDraft {
+    pub words: String,
+    pub files: Vec<String>,
+    pub why: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct Saved {
+    words: String,
+    files: Vec<String>,
+    returned_files: Vec<String>,
+    why: Option<String>,
+}
+
+/// Address captured before an asynchronous fill. A fresh draft can gain its
+/// conversation id while the work is outstanding, without reusing its identity.
+#[derive(Clone, Debug)]
+pub(crate) struct DraftTarget {
+    key: String,
+    starting: Option<Arc<OnceLock<String>>>,
+}
+
+impl PartialEq for DraftTarget {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && match (&self.starting, &other.starting) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+impl Eq for DraftTarget {}
 
 #[derive(Default, Debug)]
 pub struct Drafts {
-    map: HashMap<String, String>,
+    map: HashMap<String, Saved>,
     current: Option<String>,
+    starting: HashMap<String, Weak<OnceLock<String>>>,
+}
+
+/// Electron boxDrafts.ts:135–139 and Composer.tsx arrival: stable set union.
+pub(crate) fn add_unique_files(files: &mut Vec<String>, incoming: impl IntoIterator<Item = String>) {
+    for file in incoming {
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
 }
 
 impl Drafts {
-    /// Switch draft key. Returns the text that should fill the box.
-    /// A `pending…` key that gains a real id keeps the in-box text (Electron).
+    pub(crate) fn destination(&mut self, key: String) -> DraftTarget {
+        let starting = if key.starts_with("pending:") {
+            // The in-flight users own the alias; the window only needs a weak
+            // reference while this pending slot can still take its real id.
+            self.starting.retain(|_, identity| identity.strong_count() != 0);
+            let identity = self.starting.get(&key).and_then(Weak::upgrade).unwrap_or_else(|| {
+                let identity = Arc::new(OnceLock::new());
+                self.starting.insert(key.clone(), Arc::downgrade(&identity));
+                identity
+            });
+            Some(identity)
+        } else {
+            None
+        };
+        DraftTarget { key, starting }
+    }
+
+    pub(crate) fn resolved(&self, target: &DraftTarget) -> String {
+        target.starting.as_deref().and_then(OnceLock::get).unwrap_or(&target.key).clone()
+    }
+
+    /// A known first-send acknowledgement is a rename, not navigation.
+    /// Never infer it merely from the spelling of the previous key.
+    pub(crate) fn promote(&mut self, from: &str, to: &str) {
+        if from == to { return; }
+        if let Some(identity) = self.starting.remove(from).and_then(|w| w.upgrade()) {
+            let _ = identity.set(to.to_owned());
+        }
+        // The current box already has its words/files. Remove any stale saved copy
+        // so coming back to Home can't revive the just-promoted draft.
+        self.map.remove(from);
+        self.current = Some(to.to_owned());
+    }
+
+    pub(crate) fn current(&self) -> Option<String> { self.current.clone() }
+
+    /// boxDrafts.ts:109–140. Save the departing text AND its attached files;
+    /// reopening takes any pending handback once and never inherits a neighbor.
+    pub(crate) fn switch_box(&mut self, previous: Option<String>, next: Option<String>,
+        words: &str, files: &[String]) -> Option<BoxDraft>
+    {
+        self.current = next.clone();
+        if previous == next { return None; }
+        if let Some(key) = previous {
+            let saved = self.map.entry(key.clone()).or_default();
+            saved.words = if words.trim().is_empty() { String::new() } else { words.to_owned() };
+            saved.files = files.to_vec();
+            if saved.words.is_empty() && saved.files.is_empty() && saved.returned_files.is_empty() && saved.why.is_none() {
+                self.map.remove(&key);
+            }
+        }
+        Some(next.map_or_else(BoxDraft::default, |key| {
+            let saved = self.map.entry(key).or_default();
+            let mut files = saved.files.clone();
+            add_unique_files(&mut files, std::mem::take(&mut saved.returned_files));
+            BoxDraft { words: saved.words.clone(), files, why: saved.why.take() }
+        }))
+    }
+
+    /// Finished issue/command fill replaces the old draft packet, not the live
+    /// box of whichever conversation happens to be on screen.
+    pub(crate) fn fill_at(&mut self, key: &str, words: String, files: Vec<String>) {
+        let saved = self.map.entry(key.to_owned()).or_default();
+        saved.words = if words.trim().is_empty() { String::new() } else { words };
+        saved.files = files;
+        saved.returned_files.clear();
+    }
+
+    /// Refused sends preserve newer unsent files and words. A reason and the
+    /// returned files are consumed together on the conversation's next arrival.
+    pub(crate) fn return_to(&mut self, key: &str, words: &str, files: &[String], why: Option<&str>) {
+        let saved = self.map.entry(key.to_owned()).or_default();
+        if !words.is_empty() { saved.words = Self::restored_text(words, &saved.words); }
+        add_unique_files(&mut saved.returned_files, files.iter().cloned());
+        if let Some(why) = why { saved.why = Some(why.to_owned()); }
+    }
+
+    pub(crate) fn restore_at(&mut self, key: &str, message: &str) {
+        self.return_to(key, message, &[], None);
+    }
+
+    // Text-only probes predating attachment ownership. Product navigation uses
+    // switch_box with explicit origin; only a confirmed launch calls promote.
+    #[cfg(test)]
     pub fn switch(&mut self, next: Option<String>, value_now: &str) -> String {
-        self.switch_key(next, value_now, true)
-    }
-
-    pub(crate) fn switch_page(&mut self, previous: Option<String>, next: Option<String>, value_now: &str) -> String {
-        self.current = previous;
-        self.switch_key(next, value_now, false)
-    }
-
-    fn switch_key(&mut self, next: Option<String>, value_now: &str, carry_pending: bool) -> String {
-        let before = self.current.clone();
-        if before.as_deref() == next.as_deref() {
+        if let Some(from) = self.current().filter(|key| key.starts_with("pending:"))
+            && let Some(to) = next.as_deref() && from != to
+        {
+            self.promote(&from, to);
             return value_now.to_owned();
         }
-        if let Some(before) = before {
-            if value_now.trim().is_empty() {
-                self.map.remove(&before);
-            } else {
-                self.map.insert(before.clone(), value_now.to_owned());
-            }
-            self.current = next.clone();
-            if carry_pending && before.starts_with("pending") {
-                return value_now.to_owned();
-            }
-        } else {
-            self.current = next.clone();
-        }
-        match next {
-            None => String::new(),
-            Some(key) => self.map.get(&key).cloned().unwrap_or_default(),
-        }
+        self.switch_box(self.current(), next, value_now, &[]).map_or_else(|| value_now.to_owned(), |d| d.words)
     }
 
-    /// Store `value` under `key` (empty clears). Does not change the current key.
-    pub fn put(&mut self, key: &str, value: &str) {
-        if value.trim().is_empty() {
-            self.map.remove(key);
-        } else {
-            self.map.insert(key.to_owned(), value.to_owned());
-        }
-    }
-
-    #[cfg(test)]
     #[cfg(test)]
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.map.get(key).map(String::as_str)
+        self.map.get(key).map(|draft| draft.words.as_str()).filter(|words| !words.is_empty())
     }
+
+    pub(crate) fn restored_text(message: &str, current: &str) -> String {
+        // Electron boxDrafts.ts:65–69: trim only to test for an empty newer draft,
+        // and never insert a separator without words on both sides. JS considers a
+        // BOM whitespace, but not the NEL character (which Rust's trim drops).
+        if current.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}').is_empty() {
+            message.to_owned()
+        } else if message.is_empty() {
+            current.to_owned()
+        } else {
+            format!("{message}\n\n{current}")
+        }
+    }
+
 }
 
 /// Draft key for the open conversation (Electron: root/mission id, else `"new"`).

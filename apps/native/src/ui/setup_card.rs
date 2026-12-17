@@ -5,19 +5,14 @@
 //! one press away.
 
 use super::*;
-use locust_core::store::Store;
 use locust_core::teammate_setup::{
-    TeammateSetup, read_teammate_setup_with_group, setup_sections,
+    TeammateSetup, read_teammate_setup_in_conversation, setup_sections,
 };
-use serde_json::Value;
 
 #[derive(Clone, Debug)]
 pub(super) struct SetupCard {
     opening: std::sync::Arc<()>,
     pub(super) teammate_id: String,
-    pub(super) name: String,
-    pub(super) runtime_display: String,
-    pub(super) model_line: String,
     pub(super) setup: Option<TeammateSetup>,
     pub(super) problem: Option<String>,
 }
@@ -48,117 +43,70 @@ fn project_dir(s: &State) -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
-fn last_turn_events(s: &State, teammate_id: &str) -> Vec<Value> {
-    let Some(store) = &s.data else {
-        return Vec::new();
-    };
-    let Some(pane) = &s.ledger else {
-        return Vec::new();
-    };
-    let tip = &pane.snapshot.tip;
-    if tip.is_empty() {
-        return Vec::new();
+pub(super) type SetupAnswer = (std::sync::Arc<()>, Result<TeammateSetup, String>);
+
+/// Only the opening that asked can display these facts (App.tsx:4933–4935).
+pub(super) fn poll(s: &mut State) -> bool {
+    let Some((opening, result)) = s.setup_card_job.take() else { return false };
+    let Some(card) = s.setup_card.as_mut() else { return false };
+    if !std::sync::Arc::ptr_eq(&card.opening, &opening) {
+        return false;
     }
-    let belongs = s
-        .teammates
-        .get(s.selected)
-        .is_some_and(|t| t.id == teammate_id);
-    if !belongs {
-        return Vec::new();
+    if !s.teammates.iter().any(|mate| mate.id == card.teammate_id) {
+        s.setup_card = None;
+        return true;
     }
-    let path = store.root().join("mission-ledger").join(format!("{tip}.jsonl"));
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    text.lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .collect()
+    match result {
+        Ok(setup) => card.setup = Some(setup),
+        Err(problem) => card.problem = Some(problem),
+    }
+    true
 }
 
-fn active_group_brief(s: &State, store: &Store, teammate_id: &str) -> Option<(String, String)> {
-    let listed = locust_core::groups::load_groups(store).ok()?;
-    let tip = s
-        .ledger
-        .as_ref()
-        .filter(|_| s.teammates.get(s.selected).is_some_and(|t| t.id == teammate_id))
-        .and_then(|pane| {
-            (!pane.snapshot.tip.is_empty())
-                .then_some(pane.snapshot.tip.as_str())
-                .or(pane.conversation.conversation_id.as_deref())
-        })
-        .or_else(|| {
-            s.conversations
-                .get(teammate_id)
-                .and_then(|c| c.conversation_id.as_deref())
-        });
-    let mut keys = locust_core::groups::keys_before(store, tip);
-    if let Some(tip_id) = tip
-        && let Some(row) = crate::sidebar::recent_as_missions(s)
-            .into_iter()
-            .find(|m| conversation_list::conversation_keys(m).iter().any(|k| k == tip_id))
+// App.tsx:11614–11621: only a real saved route earns a mode suffix. A teammate
+// without one reads the same route the conversation's composer can offer now.
+fn setup_route(s: &State, teammate: &Teammate) -> (String, String) {
+    use locust_core::{carry_on::display_name, teammate_tooltip::route_model_name};
+    if let Some((runtime, model)) = teammate.runtime.as_deref().zip(teammate.model.as_deref())
+        .filter(|(runtime, model)| !runtime.is_empty() && !model.is_empty())
     {
-        for k in conversation_list::conversation_keys(&row) {
-            if !keys.contains(&k) {
-                keys.push(k);
-            }
-        }
+        let runtime = runtime.to_owned();
+        let named = route_model_name(&runtime, model);
+        let mode = (!teammate.runs_in.is_empty()).then(|| format!(" · {}", locust_core::mode_facts::fact(&teammate.runs_in).name)).unwrap_or_default();
+        return (display_name(&runtime).to_owned(), format!("{} / {named}{mode}", display_name(&runtime)));
     }
-    locust_core::groups::group_brief_for(&keys, &listed)
-        .map(|g| (g.group_name, g.instructions))
+
+    let fallback = crate::group_settings_dialog::current_composer_route(s);
+    let (runtime, model) = fallback.as_ref()
+        .map(|route| (route.runtime.as_str(), route.model.as_str()))
+        .unwrap_or(("codex", "account-default"));
+    let runtime_display = display_name(runtime);
+    (
+        runtime_display.to_owned(),
+        format!("{runtime_display} / {} — the chat box’s, as it has none of its own", route_model_name(runtime, model)),
+    )
 }
 
 pub(super) fn open_for_teammate(s: &mut State, teammate_id: &str) {
-    let Some(mate) = s.teammates.iter().find(|t| t.id == teammate_id) else {
+    if !s.teammates.iter().any(|t| t.id == teammate_id) {
         s.composer_note = Some("Open a teammate’s conversation to see its setup.".into());
         return;
-    };
-    let runtime_id = mate.runtime.as_deref().unwrap_or("codex");
-    let runtime_display = locust_core::carry_on::display_name(runtime_id).to_owned();
-    let model = mate
-        .model
-        .as_deref()
-        .filter(|m| !m.is_empty())
-        .unwrap_or("account-default");
-    let mode_label = locust_core::mode_facts::fact(&mate.runs_in).name;
-    let model_line = format!("{runtime_display} / {model} · {mode_label}");
-    let name = mate.name.clone();
+    }
 
-    let result = s
-        .data
-        .as_ref()
-        .ok_or_else(|| "This teammate’s setup could not be read. Nothing was changed.".to_owned())
-        .and_then(|store| {
-            let events = last_turn_events(s, teammate_id);
-            let group = active_group_brief(s, store, teammate_id);
-            read_teammate_setup_with_group(
-                store,
-                group,
-                &home_dir(),
-                &project_dir(s),
-                teammate_id,
-                &events,
-            )
-        });
+    // Capture only the facts already on the window. The host reads the ledger, groups and
+    // setup off-frame, after the dialog has its reachable reading state (App.tsx:4931–4935).
+    let event_tip = s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()).filter(|tip| !tip.is_empty());
+    let opening = std::sync::Arc::new(());
+    s.setup_card = Some(SetupCard {
+        opening: opening.clone(), teammate_id: teammate_id.to_owned(),
+        setup: None, problem: None,
+    });
 
-    s.setup_card = Some(match result {
-        Ok(setup) => SetupCard {
-            opening: std::sync::Arc::new(()),
-            teammate_id: teammate_id.to_owned(),
-            name,
-            runtime_display,
-            model_line,
-            setup: Some(setup),
-            problem: None,
-        },
-        Err(problem) => SetupCard {
-            opening: std::sync::Arc::new(()),
-            teammate_id: teammate_id.to_owned(),
-            name,
-            runtime_display,
-            model_line,
-            setup: None,
-            problem: Some(problem),
-        },
+    let input = (s.data.clone(), project_dir(s), teammate_id.to_owned(), event_tip);
+    s.setup_card_job.request(input, move |(store, project, teammate_id, event_tip)| {
+        let result = store.ok_or_else(|| "This teammate’s setup could not be read. Nothing was changed.".to_owned())
+            .and_then(|store| read_teammate_setup_in_conversation(&store, &home_dir(), &project, &teammate_id, event_tip.as_deref()));
+        (opening, result)
     });
 }
 
@@ -219,7 +167,7 @@ fn facts(l: &crate::look::controls::Look, key: &str, rows: impl IntoIterator<Ite
             .py(l.t.px("space-2"))
             .child(text(label).key(format!("{key}-label-{i}"))
                 .font(style).color(l.c("text-secondary")).w_frac(0.34).min_w(120.0).wrap())
-            .child(text(value).font(style).color(l.c("text-primary")).grow(1.0).shrink().min_w(0.0).wrap_anywhere());
+            .child(text(value).key(format!("{key}-value-{i}")).font(style).color(l.c("text-primary")).grow(1.0).shrink().min_w(0.0).wrap_anywhere());
         if i > 0 {
             fact = fact.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
         }
@@ -230,16 +178,19 @@ fn facts(l: &crate::look::controls::Look, key: &str, rows: impl IntoIterator<Ite
 
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let card = s.setup_card.as_ref()?;
+    // App.tsx:11614–11621 reads the roster on each render, not the answer's old name.
+    let teammate = s.teammates.iter().find(|mate| mate.id == card.teammate_id)?;
+    let (runtime_display, model_line) = setup_route(s, teammate);
     let l = crate::look::controls::Look::new(p.dark);
     // .lc-dialog__body padding at 10784–10793; .lc-setup__body supplies its own 12px gap at 25079.
     let mut body = col().key("setup-body").w_full().padding(18.0).gap(l.t.px("space-5"))
-        .child(facts(&l, "setup-model", [("Model".to_owned(), card.model_line.clone())]));
+        .child(facts(&l, "setup-model", [("Model".to_owned(), model_line)]));
     let note_style = l.ty.body.lh(l.t.px("text-description") * 1.5);
     if let Some(problem) = &card.problem {
         body = body.child(text(problem.clone()).key("setup-error").role("alert")
             .font(l.ty.body).color(l.c("red-text")).wrap());
     } else if let Some(setup) = &card.setup {
-        for (i, section) in setup_sections(setup, &card.name, &card.runtime_display).into_iter().enumerate() {
+        for (i, section) in setup_sections(setup, &teammate.name, &runtime_display).into_iter().enumerate() {
             // .lc-fieldlabel and .lc-dialog__note with .lc-setup__title/section overrides, shell.css:10815–10819,
             // 11248–11254,25080–25082. Pretty applies to the note, not to the fact value (25087).
             let key = format!("setup-facts-{i}");
@@ -251,7 +202,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             );
         }
     } else {
-        body = body.child(text(format!("Reading what shapes {}’s turns…", card.name))
+        body = body.child(text(format!("Reading what shapes {}’s turns…", teammate.name))
             .key("setup-reading").role("status").font(note_style).color(l.c("text-muted")).pretty_lines());
     }
 
@@ -259,8 +210,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let footer_opening = card.opening.clone();
     let edit_opening = card.opening.clone();
     let modal_opening = card.opening.clone();
-    // The right-hand mount itself is owned by main.rs. Bring its local frame, focus and reading
-    // order over without changing that mount. Electron shell.css:10705–10783,11262–11288.
+    // The shared scrim mounts this dialog above the window. Electron shell.css:10670–10748.
     let title = rune::TextStyle {
         tracking: -0.15, line_height: 15.0 * type_::LEADING, ..crate::people_panel::dialog_title_style(&l)
     };
@@ -268,7 +218,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         .pl(20.0).pr(12.0).py(12.0).center_y().gap(10.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
         .child(text("Setup").font(title).color(l.c("text-name")))
-        .child(text(card.name.clone()).font(l.ty.body.lh(l.t.px("text-description") * type_::LEADING))
+        .child(text(teammate.name.clone()).font(l.ty.body.lh(l.t.px("text-description") * type_::LEADING))
             .color(l.c("text-muted")).grow(1.0).shrink().min_w(0.0).truncate())
         .child(
             row().key("setup-close").size(28.0, 28.0).center().radius(l.t.px("radius-button"))
@@ -293,7 +243,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     for shadow in l.t.shadows("shadow-palette") {
         frame = frame.box_shadow(shadow);
     }
-    Some(frame.role("dialog").label(format!("{}’s setup", card.name))
+    Some(frame.role("dialog").label(format!("{}’s setup", teammate.name))
         .child(head)
         .child(body.grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }))
         .child(foot)
@@ -307,6 +257,7 @@ mod port_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use locust_core::store::Store;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TICK: AtomicU64 = AtomicU64::new(0);
@@ -334,7 +285,7 @@ mod tests {
                         "role": "Engineer",
                         "createdAt": "2026-09-16T08:00:00.000Z"
                     }],
-                    "missionOwners": {},
+                    "missionOwners": {"m_follow": "tm_codec"},
                     "settings": {}
                 }),
             )
@@ -348,14 +299,14 @@ mod tests {
         std::fs::create_dir_all(&ledger).unwrap();
         std::fs::write(
             ledger.join("m_root.jsonl"),
-            serde_json::json!({"missionId": "m_root"}).to_string() + "\n",
+            serde_json::json!({"recordType": "mission.created", "metadata": {"missionId": "m_root"}}).to_string() + "\n",
         )
         .unwrap();
         std::fs::write(
             ledger.join("m_follow.jsonl"),
             serde_json::json!({
-                "missionId": "m_follow",
-                "continuesFrom": {"missionId": "m_root"}
+                "recordType": "mission.created",
+                "metadata": {"missionId": "m_follow", "continuesFrom": {"missionId": "m_root"}}
             })
             .to_string()
                 + "\n",
@@ -376,15 +327,22 @@ mod tests {
             folder: None,
         });
         s.selected = 0;
-        s.conversations.insert(
-            "tm_codec".into(),
-            Conversation {
-                conversation_id: Some("m_follow".into()),
-                turns: Vec::new(),
-            },
-        );
+        // Electron main/index.ts:5795–5799: the shown turn is owned by Codec and
+        // inherits its standing instructions through its previous turn.
+        s.ledger = Some(crate::LedgerPane {
+            header: s.teammates[0].clone(),
+            conversation: Conversation { conversation_id: Some("m_follow".into()), turns: Vec::new() },
+            items: Vec::new(), dir: ledger, worker: None,
+            snapshot: locust_core::ledger::Snapshot { tip: "m_follow".into(), ..Default::default() },
+            cold_tip: None, due: f64::INFINITY, loading: false,
+            after_tip: None, after_tip_deadline: None, backoff: 0.0,
+        });
 
+        let (wake, landed) = std::sync::mpsc::channel();
+        s.setup_card_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
         open_for_teammate(&mut s, "tm_codec");
+        landed.recv_timeout(std::time::Duration::from_secs(5)).expect("Setup facts did not arrive");
+        assert!(poll(&mut s));
         let setup = s
             .setup_card
             .as_ref()

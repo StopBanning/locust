@@ -1,6 +1,6 @@
 type ApprovalLifecycle = Arc<Mutex<Option<(Arc<Channel>, String, Option<String>)>>>;
 use super::process::Control;
-use super::{Event, Runtime, Turn, events::Normalizer};
+use super::{Event, Runtime, Steer, Turn, events::Normalizer};
 use crate::approval::{Channel, Mode};
 use serde_json::{Value, json};
 use std::{
@@ -79,7 +79,8 @@ pub struct Codex {
     owed_reasons: Vec<String>,
     /// Our `turn/steer` requests still unanswered: a refusal of one is said, so the reason does not vanish.
     steer_ids: HashSet<u64>,
-    /// Requests sent without waiting (`turn/interrupt`): their answers are expected, not unknown.
+    /// Requests whose answers are no longer waited for (`turn/interrupt`, sent without waiting; a steer not answered in
+    /// time): their answers are expected, not unknown.
     fired: HashSet<u64>,
     /// How long a request may go unanswered before the run gives up on it.
     answer_within: Duration,
@@ -87,6 +88,16 @@ pub struct Codex {
     /// the ask block, for an app server that refuses `collaborationMode`.
     plan_fallback: Option<String>,
 }
+
+/// A typed sign-in refusal from the app server; the body of the RPC error never enters the ledger.
+#[derive(Debug)]
+struct SignInRefusal(String);
+
+impl std::fmt::Display for SignInRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
+}
+
+impl std::error::Error for SignInRefusal {}
 
 fn err(message: impl ToString) -> io::Error {
     io::Error::other(message.to_string())
@@ -141,7 +152,7 @@ impl Codex {
                 let mut line = Vec::new();
                 let result = super::process::read_line(&mut reader, &mut line);
                 let value = match result {
-                    Ok(0) => Err(err("Codex stdout closed before the turn completed")),
+                    Ok(0) => Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Codex stdout closed before the turn completed")),
                     Ok(_) if line.len() as u64 > MAX_LINE => {
                         Err(err(LINE_TOO_LONG))
                     }
@@ -276,7 +287,7 @@ impl Codex {
             }
             Ok(Err(e)) => Err(e),
             Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(_) => Err(err("Codex transport disconnected")),
+            Err(_) => Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Codex transport disconnected")),
         }
     }
     pub(super) fn try_receive(&mut self) -> io::Result<Option<Value>> {
@@ -516,12 +527,41 @@ impl Codex {
     }
     fn request_within(&mut self, method: &str, params: Value, within: Duration) -> io::Result<Value> {
         self.answer_within_or_refusal(method, params, within)?.map_err(|refused| {
-            err(refused["message"].as_str().unwrap_or("Codex refused request"))
+            let said = refused["message"].as_str().unwrap_or("Codex refused request");
+            let info = refused.get("codexErrorInfo").or_else(|| refused.pointer("/data/codexErrorInfo"));
+            let unauthorized = info.is_some_and(|kind| kind == "unauthorized" || kind.get("unauthorized").is_some());
+            if unauthorized {
+                io::Error::other(SignInRefusal(super::events::text(said, 16384)))
+            } else {
+                err(said)
+            }
         })
     }
+
+    /// Finishes a rejected handshake through the same normalizer as the rest of the run.
+    /// Electron's codex-app-server-run.ts:284–296 keeps the CLI's own last words on loss.
+    pub(crate) fn start_failure(&mut self, cancelled: bool, error: &io::Error) -> Event {
+        let why = error.to_string();
+        let said = if !cancelled && error.kind() == io::ErrorKind::UnexpectedEof {
+            self.last_words(&why)
+        } else {
+            why
+        };
+        let mut event = self.normal.finish(cancelled, &said);
+        if !cancelled && error.get_ref().is_some_and(|e| e.is::<SignInRefusal>()) {
+            event.payload["kind"] = json!("authentication-failed");
+        }
+        event
+    }
+
     /// The server's answer to a request: its result, or its refusal (`error`, code and words) as it sent it.
     fn answer_within_or_refusal(&mut self, method: &str, params: Value, within: Duration) -> io::Result<Result<Value, Value>> {
         let id = self.begin_request(method, params)?;
+        self.answer_to(id, method, within)
+    }
+    /// The answer to request `id`, read off the stream until it comes or `within` has passed; what else arrives
+    /// meanwhile is handled as usual.
+    fn answer_to(&mut self, id: u64, method: &str, within: Duration) -> io::Result<Result<Value, Value>> {
         let deadline = Instant::now() + within;
         loop {
             if Instant::now() >= deadline {
@@ -811,6 +851,11 @@ impl Runtime for Codex {
         if let Some(message) = self.control.failure() {
             return Ok(Some(self.transport_failure(&message)));
         }
+        if self.stopping.is_some() {
+            // A server may exit before the interrupt receipt arrives. Retire its watchdog on reap;
+            // receive still drains the queued protocol records before deciding how the turn ended.
+            let _ = self.control.try_wait(&mut self.child);
+        }
         if self
             .stopping
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
@@ -857,24 +902,36 @@ impl Runtime for Codex {
     fn steers_mid_turn(&self) -> bool {
         true
     }
-    /// Taken only when the server says so; before a turn has started, once it is over, or while stopping, no is said
-    /// without asking.
     fn goal(&mut self, ask: super::goal::GoalAsk) -> super::goal::GoalAnswer {
         self.ask_goal(ask)
     }
     fn steer(&mut self, text: &str) -> bool {
+        self.steer_outcome(text) == Steer::Taken
+    }
+    /// Taken only when the server says so; before a turn has started, once it is over, or while stopping, no is said
+    /// without asking, as when the request could not be written. One asked and not answered within its wait may still
+    /// be taken at the turn's next step, so it is said as unanswered, never as no (a no queues the message as well, and
+    /// one taken late would then be sent twice); its late answer is expected, not unknown (review 13 Dec, E1).
+    fn steer_outcome(&mut self, text: &str) -> Steer {
         let (Some(thread), Some(turn)) = (self.normal.thread.clone(), self.normal.turn.clone()) else {
-            return false;
+            return Steer::Refused;
         };
         if self.normal.ended || self.stopping.is_some() || text.trim().is_empty() {
-            return false;
+            return Steer::Refused;
         }
-        self.request_within(
-            "turn/steer",
-            json!({"threadId":thread,"expectedTurnId":turn,"input":[{"type":"text","text":text}]}),
-            STEER_ANSWER_WITHIN,
-        )
-        .is_ok()
+        let params = json!({"threadId":thread,"expectedTurnId":turn,"input":[{"type":"text","text":text}]});
+        let Ok(id) = self.begin_request("turn/steer", params) else {
+            return Steer::Refused;
+        };
+        let within = self.answer_within.min(STEER_ANSWER_WITHIN);
+        match self.answer_to(id, "turn/steer", within) {
+            Ok(Ok(_)) => Steer::Taken,
+            Ok(Err(_)) => Steer::Refused,
+            Err(_) => {
+                self.fired.insert(id);
+                Steer::Unanswered
+            }
+        }
     }
 }
 impl Codex {
@@ -893,8 +950,7 @@ impl Codex {
 }
 impl Drop for Codex {
     fn drop(&mut self) {
-        self.control.close_and_kill(self.child.id());
-        super::process::kill_reap(&mut self.child);
+        self.control.close_and_reap(&mut self.child);
     }
 }
 /// commands.ts CODEX_PLAN_TOOL_FROM: from this release, Codex offers its `update_plan` tool only when its config
@@ -986,6 +1042,71 @@ mod tests {
         assert_eq!(runtime.stopping, first, "the second stop changes nothing");
         drop(runtime);
     }
+    // apps/desktop/src/main/stopping-app-server-holds-nothing.test.ts:59
+    // case: returns before the walk finishes -- the walk never has to finish for kill() to return
+    #[test]
+    fn codex_stop_returns_with_the_child_alive_and_watchdog_armed() {
+        let mut command = Command::new("python3");
+        command.args(["-c", "import time; time.sleep(30)"]);
+        let mut runtime = Codex::spawn(&mut command).unwrap();
+        runtime.stop().unwrap();
+        let stopped = runtime.stopping.unwrap();
+        assert_eq!(
+            runtime.control.state.lock().unwrap().deadline,
+            Some(stopped + Duration::from_secs(5)),
+            "stop must arm the real watchdog instead of waiting for tree release"
+        );
+        assert!(runtime.child.try_wait().unwrap().is_none(), "stop already returned while the owned server was live");
+        assert!(!runtime.control.forced());
+    }
+
+    // apps/desktop/src/main/stopping-app-server-holds-nothing.test.ts:90
+    // case: off Windows, ends the process group, and kills the process only when that could not be done
+    #[test]
+    fn codex_watchdog_ends_its_process_group_and_can_end_a_pid_without_a_group() {
+        use std::os::unix::process::ExitStatusExt;
+
+        // This owned server and its child inherit the same stdout. Seeing the terminal EOF
+        // after SIGKILL proves that ending the server did not leave the child holding the pipe.
+        let mut command = Command::new("python3");
+        command.args(["-c", concat!(
+            "import subprocess, sys, time
+",
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(12)'])
+",
+            "print('{\"ready\":true}', flush=True)
+",
+            "time.sleep(12)",
+        )]);
+        let mut runtime = Codex::spawn(&mut command).unwrap();
+        let ready = runtime.lines.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert!(matches!(ready, Wire::Message(value) if value["ready"] == true));
+        runtime.stop().unwrap();
+        // Bring the already-armed deadline forward. No event consumer asks the server to close.
+        runtime.control.cancel_at(runtime.stopping.unwrap());
+        assert!(super::super::process::confirm_exit(&mut runtime.child, Duration::from_secs(3)));
+        let end = runtime.lines.recv_timeout(Duration::from_secs(3)).expect("the entire group closes stdout");
+        assert!(matches!(end, Err(e) if e.to_string().contains("Codex stdout closed")));
+        assert_eq!(runtime.child.wait().unwrap().signal(), Some(libc::SIGKILL));
+        assert!(runtime.control.forced());
+
+        // A Child outside its own group has no group at -id. Use precisely this child
+        // as the authority for the real watchdog's direct-process fallback.
+        let mut child = Command::new("python3").args(["-c", "import time; time.sleep(12)"])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let pid = child.id();
+        assert_ne!(unsafe { libc::getpgid(pid as i32) }, pid as i32);
+        let control = Arc::new(Control::default());
+        control.watch(pid);
+        control.cancel_at(Instant::now());
+        let exited = super::super::process::confirm_exit(&mut child, Duration::from_secs(3));
+        if !exited {
+            super::super::process::kill_reap(&mut child);
+        }
+        assert!(exited, "a missing group must not leave the owned child live");
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
+    }
+
     #[test]
     fn stdout_overflow_terminates_without_consumer_draining() {
         let mut command = Command::new("python3");
@@ -1137,6 +1258,9 @@ mod codex_app_server_run_case_tests;
 #[cfg(all(test, unix))]
 #[path = "codex_steer_case_tests.rs"]
 mod codex_steer_case_tests;
+#[cfg(all(test, unix))]
+#[path = "codex_steer_unanswered_tests.rs"]
+mod codex_steer_unanswered_tests;
 
 #[cfg(all(test, unix))]
 #[path = "codex_app_server_case_tests.rs"]

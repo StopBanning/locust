@@ -62,7 +62,9 @@ pub(super) struct Panel {
     pub carry_choices: Vec<String>,
     /// "AI agents & accounts": what discovery found (None until the first check lands), and the check itself.
     pub agents: Option<Vec<locust_core::agents::Found>>,
-    pub agents_job: Latest<Vec<locust_core::agents::Found>>,
+    pub agents_job: Latest<locust_core::discovery_service::Answered>,
+    /// An actual discovery failure, distinct from a completed list with no usable agent.
+    pub(crate) agents_discovery_error: bool,
     /// The re-asks after the first check (App.tsx's give-up budget): sweeps answered so far, whether the window has
     /// stopped asking an agent that will not answer, and the wait before the next ask.
     pub agent_sweeps: u8,
@@ -102,13 +104,6 @@ pub(super) struct Panel {
     pub select: components::SelectState,
 }
 
-fn button(label: impl Into<String>, p: &Palette) -> El {
-    text(label.into())
-        .font(type_::LABEL)
-        .color(p.secondary)
-        .padding(7.0)
-}
-
 /// A radio's name to a screen reader, with ", chosen" on the one picked (Electron's aria-checked).
 fn chosen_label(label: &str, chosen: bool) -> String {
     format!("{label}{}", if chosen { ", chosen" } else { "" })
@@ -124,15 +119,6 @@ pub(super) fn check_fix_note(has_check: bool, fix_tries: Option<u32>) -> String 
             if tries == 1 { "" } else { "s" }
         ),
     }
-}
-
-fn active_button(label: impl Into<String>, p: &Palette, on: bool) -> El {
-    text(label.into())
-        .font(type_::LABEL)
-        .color(if on { p.text } else { p.secondary })
-        .padding(7.0)
-        .fill(if on { p.selected } else { p.field })
-        .radius(crate::look::shape::SETTINGS_PANEL_ACTIVE_BUTTON_CORNER)
 }
 
 /// Reads whether Locust starts when the person logs in (the Startup switch), for Settings and the routines screen.
@@ -647,7 +633,8 @@ fn auto_mode_section(s: &State, p: &Palette, first: bool) -> El {
         .gap(4.0)
         .child(text("Auto mode").role("heading").level(2).font(l.ty.control).color(l.c("text-primary")));
     if managed {
-        words = words.child(text("Set by your organization.").font(l.ty.body).color(l.c("text-muted")));
+        // ManagedPolicyNote in organizationPolicy.tsx:7–9 is a Settings note, without punctuation.
+        words = words.child(components::note(&l, "Set by your organization"));
     }
     words = words
         .child(text(AUTO_LINE).font(l.ty.body).color(l.c("text-secondary")).wrap())
@@ -706,12 +693,6 @@ pub(crate) fn switch_more(s: &State, l: &crate::look::controls::Look, key: &str,
         body = body.child(words);
     }
     body
-}
-
-/// The words of a switch's old paragraph with its first word gone when that word only said the switch's state
-/// ("On. ", "Off. "), as the switch already shows it. Core's words (Scout, Remote Control) still open with it.
-pub(crate) fn without_state(words: &str) -> &str {
-    words.strip_prefix("On. ").or_else(|| words.strip_prefix("Off. ")).unwrap_or(words)
 }
 
 /// The door's four switches (LocustMcpSettings.tsx:56, :66, :80, :90), each in one line of what it does (review change
@@ -1056,51 +1037,65 @@ fn plan_runs_out_section(s: &State, p: &Palette) -> El {
 
 fn org_policy_section(p: &Palette) -> Option<El> {
     let policy = locust_core::org_policy::current();
-    if !policy.present && policy.error.is_none() {
+    // organizationPolicy.tsx:23–29: even an error keeps its heading and its file path.
+    if !policy.present {
         return None;
     }
-    if let Some(err) = &policy.error {
-        return Some(
-            col()
-                .key("org-policy-alert")
-                .role("alert")
-                .w_full()
-                .gap(4.0)
-                .padding(10.0)
-                .radius(crate::look::shape::SETTINGS_PANEL_ORG_POLICY_SECTION_ORG_POLICY_ALERT)
-                .fill(p.raised)
-                .border(1.0, p.red)
-                .child(text("Managed by your organization").role("heading").level(2).font(type_::LABEL).color(p.red))
-                .child(text(err.clone()).font(type_::BODY).color(p.text).wrap()),
-        );
-    }
-    let labels = [
-        ("allowedAgents", "Allowed AI agents"),
-        ("allowedModels", "Allowed models"),
-        ("highestMode", "Highest permission mode"),
-        ("monthlyLimitUsd", "Maximum monthly limit"),
-        ("phone", "Phone pairing"),
-        ("cloud", "Cloud computers and tasks"),
-        ("otherApps", "Access from other AI apps"),
-        ("chatApps", "Chat apps"),
-        ("terminal", "Terminal"),
-        ("browser", "Browser"),
-        ("accounts", "Accounts"),
-    ];
-    let mut box_el = col()
-        .key("org-policy-section")
-        .w_full()
-        .gap(4.0)
-        .padding(10.0)
-        .child(text("Managed by your organization").role("heading").level(2).font(type_::LABEL).color(p.text))
-        .child(text(policy.path.clone()).font(type_::LABEL).color(p.muted).wrap());
-    for (key, title) in labels {
-        if let Some(val) = policy.policy.get(key) {
+    let l = crate::look::controls::Look::new(p.dark);
+    let note = |key, words: String| components::setting_lede(&l, key, words).pretty_lines();
+    let mut content = col().w_full()
+        .child(text("Managed by your organization").key("org-policy-heading").role("heading").level(2)
+            .font(type_::TITLE.lh(type_::TITLE.size * type_::LEADING)).color(l.c("text-primary")))
+        // shell.css:25808–25829: the heading's 4px margin collapses with the paragraph's 1em top.
+        .child(note("org-policy-path", policy.path).mt(type_::SETTINGS_NOTE_PX));
+    if let Some(err) = policy.error {
+        // shell.css:19128–19130. The alert role belongs to the amber note, not to the section.
+        content = content.child(note("org-policy-alert", err).role("alert").color(l.c("amber-text")).mt(type_::SETTINGS_NOTE_PX));
+    } else {
+        // organizationPolicy.tsx:16–25,30. Use the validated settings that arrived, not the title table;
+        // a setting without a title (including chatApps) is labelled with its key.
+        let body = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING);
+        // Electron's main parser fixes the order of the known settings (main/organization-policy.ts:75–81).
+        // Native's policy map does not preserve insertion order.
+        let order = ["allowedAgents", "allowedModels", "highestMode", "monthlyLimitUsd",
+            "otherApps", "phone", "chatApps", "cloud", "terminal", "browser", "accounts"];
+        let mut settings: Vec<_> = policy.policy.iter().filter(|(key, _)| key.as_str() != "version").collect();
+        settings.sort_by_key(|(key, _)| order.iter().position(|known| *known == key.as_str()).unwrap_or(order.len()));
+        let empty = settings.is_empty();
+        // organizationPolicy.tsx:30 is an unstyled ul: Chromium gives it a 40px start inset,
+        // a 1em block margin and outside disc markers. Its item words inherit shell.css:24–30.
+        let list = col().key("org-policy-list").role("list").w_full().mt(body.size).pl(40.0);
+        content = content.child(settings.into_iter().fold(list, |list, (key, val)| {
+            let title = match key.as_str() {
+                "allowedAgents" => "Allowed AI agents",
+                "allowedModels" => "Allowed models",
+                "highestMode" => "Highest permission mode",
+                "monthlyLimitUsd" => "Maximum monthly limit per teammate (USD)",
+                "otherApps" => "Access from other AI apps, the locust command and editors",
+                "phone" => "Phone pairing",
+                "cloud" => "Cloud computers and tasks",
+                "terminal" => "Terminal panel",
+                "browser" => "Browser panel",
+                "accounts" => "Added agent accounts",
+                _ => key.as_str(),
+            };
             let words = locust_core::org_policy::setting_words(key, val);
-            box_el = box_el.child(text(format!("{title}: {words}")).font(type_::BODY).color(p.secondary).wrap());
+            list.child(row().key(format!("org-policy-setting-{key}")).role("listitem").w_full()
+                // Chromium's disc at this inherited body size occupies 4px (x=41 in the paired section).
+                .child(el().key(format!("org-policy-marker-{key}")).pin(Some(-15.0), Some(9.0), None, None)
+                    .w(4.0).h(4.0).radius(crate::look::shape::ORGANIZATION_POLICY_LIST_MARKER).fill(l.c("text-primary")).a11y_hidden())
+                .child(text(format!("{title}: {words}")).font(body).color(l.c("text-primary")).self_start()
+                    .min_w(0.0).shrink().wrap().spans(vec![rune::Span::new(0, title.len()).weight(700.0)])))
+        }));
+        if empty {
+            content = content.child(note("org-policy-empty", "This policy sets no restrictions.".into()));
         }
+        content = content.child(note("org-policy-restart",
+            "Your choices can be more restrictive. Policy changes take effect when Locust restarts.".into())
+            .mt(if empty { type_::SETTINGS_NOTE_PX } else { body.size }));
     }
-    Some(box_el)
+    // shell.css:25707–25716 supplies the shared section surface; page_body already adds 8px of gap.
+    Some(components::settings_box(&l, "org-policy-section", content).mb(12.0))
 }
 
 /// Commit a ready install once. A stale display without an updater cannot request a restart.
@@ -1384,7 +1379,6 @@ fn face_legend(s: &State, l: &crate::look::controls::Look, first: bool) -> El {
         s,
         "settings-face-legend",
         "settings-face-legend",
-        &name,
         Some(&look),
         LEGEND_SIZE,
         crate::look::faces::BotFaceOpts {
@@ -1495,8 +1489,8 @@ fn appearance_preview(s: &State, l: &crate::look::controls::Look, terminal: bool
         let face_kind = locust_core::bot_spec::preset_of(shape).map_or(BotFace::Eyes, |preset| preset.face);
         let snap = BotSnapshot {
             pose: rest_pose(BotAvatarState::Default), eyes: screen.then(|| eyes.map(str::to_owned)), tone: Phosphor::Cyan,
-            flash: None, flash_progress: 1.0, power_on: None, shut: 0.0, lag_x: 0.0, lag_y: 0.0, hop: false, blinking: false,
-            screen, plush, s_seconds: 0.0, hovered: false,
+            flash: None, flash_progress: 1.0, power_on: None, shut: 0.0, lag_x: 0.0, lag_y: 0.0, hop: false, 
+            screen, plush, s_seconds: 0.0, 
         };
         let light_theme = !l.k.dark;
         let body = static_bot_body(shape, hue, 40.0, plush, light_theme, BODY_SCALE);
@@ -3028,3 +3022,7 @@ mod settings_privacy_port_tests;
 #[cfg(test)]
 #[path = "content_scrollbar_tests.rs"]
 mod content_scrollbar_tests;
+
+#[cfg(test)]
+#[path = "settings_organization_policy_tests.rs"]
+mod settings_organization_policy_tests;

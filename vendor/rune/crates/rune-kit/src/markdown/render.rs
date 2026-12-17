@@ -9,7 +9,7 @@ pub(super) struct Renderer {
     pub(super) reveal: f32,
     pub(super) streaming: bool,
     pub(super) on_link: Option<LinkWire>,
-    pub(super) on_link_secondary: Option<LinkWire>,
+    pub(super) on_link_secondary: Option<SecondaryWire>,
     pub(super) link_look: Option<LinkLook>,
     pub(super) link_help: Option<LinkHelp>,
     pub(super) on_task: Option<TaskWire>,
@@ -35,6 +35,7 @@ pub(super) struct Renderer {
     pub(super) link_favicon: Option<link_icon::FaviconWire>,
     /// `Markdown::images` and `Markdown::on_image`.
     pub(super) images: Option<image::ImageWire>,
+    pub(super) omit_unavailable_images: bool,
     pub(super) on_image: Option<image::ImagePress>,
     /// Where the blocks being drawn sit: list depth and a quote's text colour.
     pub(super) flow: Cell<Flow>,
@@ -367,6 +368,10 @@ impl Renderer {
             }
             // Locust patch: a list item's first paragraph in the list font, where one is set.
             let shown = match (b, self.s.list_body) {
+                (Block::Image { src, alt, title }, _) => {
+                    let Some(shown) = self.image(src, alt, title) else { continue };
+                    shown
+                }
                 (Block::Para(inl), Some(font)) if in_item && i == 0 => {
                     let inl_map = match maps.get(i) {
                         Some(BlockMap::Inline(m)) => Some(m),
@@ -669,7 +674,7 @@ impl Renderer {
                     .child(inner.grow(1.0).shrink().pl(q.pad))
             }
             // A clear rule is spacing only (`hr { border: none; height: 0 }`).
-            Block::Image { src, alt, title } => self.image(src, alt, title),
+            Block::Image { src, alt, title } => self.image(src, alt, title).unwrap_or_else(el),
             Block::Rule if s.rule.a <= 0.0 => el().w_full().h(0.0),
             Block::Rule => el().role("separator").w_full().h(s.rule_width).fill(s.rule),
         }

@@ -36,6 +36,21 @@ thread_local! {
     static DRAWN_SHAPE: std::cell::RefCell<std::collections::HashMap<String, rune::Shape>> = Default::default();
 }
 
+thread_local! {
+    /// botLook.ts `plush`: the one switch every bot reads, set from the stored settings once a frame (main.rs `view`).
+    static PLUSH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// botLook.ts `setPlush`: every bot drawn after this, still or live, takes the plush finish (Settings > Appearance).
+pub fn set_plush(on: bool) {
+    PLUSH.with(|plush| plush.set(on));
+}
+
+/// botLook.ts `plushOn`.
+pub fn plush_on() -> bool {
+    PLUSH.with(std::cell::Cell::get)
+}
+
 /// TeammateBot.tsx `MARKED_FACE_MIN`: below this a runtime's mark is too small to be a mark, so a face wears none.
 pub const MARKED_FACE_MIN: f32 = 24.0;
 
@@ -130,7 +145,7 @@ impl Default for BotFaceOpts<'_> {
             glance: None,
             presence: None,
             runtime: None,
-            motion: BotMotionLevel::Full,
+            motion: BotMotionLevel::Subtle,
             a11y_label: None,
             hears: false,
         }
@@ -188,14 +203,11 @@ pub fn is_codex_buddy(look: Option<&FaceLook>) -> bool {
 /// `.lc-hometeam__tile`: 46 square, radius 10, the teammate's hue at 11% over the raised fill, edged at 20%, its bot
 /// 34 high inside.
 pub fn tile(
-    cache: Option<&ImageCache>,
     id: &str,
-    name: &str,
     look: Option<&FaceLook>,
-    terminal_faces: bool,
     l: &super::controls::Look,
+    face: El,
 ) -> El {
-    let _ = cache;
     let (_, _, hue) = bot_of(id, look);
     let tint = l.t.color(&format!("hue-{hue}"));
     row()
@@ -205,7 +217,7 @@ pub fn tile(
         .radius(crate::look::shape::FACES_TILE_CORNER)
         .fill(l.c("bg-raised").mix(tint, 0.11))
         .border(1.0, tint.alpha(0.2))
-        .child(face(None, id, name, look, 34.0, terminal_faces, l))
+        .child(face)
 }
 
 /// Static vector rig face at `size` points (draws all 23 shapes and Codex Buddy).
@@ -221,9 +233,11 @@ pub fn face(
     let _ = cache;
     let (shape, face_str, hue) = bot_of(id, look);
     let screen = wears_screen(look, &shape, terminal_faces);
+    // botLook.ts: a still bot reads the plush switch as a live one does (Bot.tsx `usePlush`); it was always plastic.
+    let plush = plush_on();
     let key = format!("bot-static-{id}-{}", size.round() as i32);
     if is_codex_buddy(look) {
-        return canvas(static_buddy_shape(&hue, size, screen, false, !l.k.dark)).key(key).size(size, size).a11y_hidden();
+        return canvas(static_buddy_shape(&hue, size, screen, !l.k.dark)).key(key).size(size, size).a11y_hidden();
     }
     let face_kind = BotFace::from_str(face_str).unwrap_or(BotFace::Eyes);
     let draw_shape = if BOT_SHAPES.contains(&shape.as_str()) {
@@ -232,10 +246,10 @@ pub fn face(
         "circle"
     };
     // The face over its lit body, both drawn once and shared (`static_bot_body`): a still face costs nothing a frame.
-    let body = static_bot_body(draw_shape, &hue, size, false, !l.k.dark, BODY_SCALE);
+    let body = static_bot_body(draw_shape, &hue, size, plush, !l.k.dark, BODY_SCALE);
     #[cfg(test)]
     DRAWN_STILL_BODY.with(|drawn| drawn.borrow_mut().insert(id.to_owned(), body.clone()));
-    let drawn = canvas(static_bot_face_shape(draw_shape, face_kind, &hue, size, screen, false, !l.k.dark)).size(size, size);
+    let drawn = canvas(static_bot_face_shape(draw_shape, face_kind, &hue, size, screen, plush, !l.k.dark)).size(size, size);
     lit_bot(&body, drawn, size).key(key).a11y_hidden()
 }
 
@@ -244,13 +258,12 @@ pub fn bot_face(
     s: &crate::State,
     slot_key: &str,
     id: &str,
-    name: &str,
     size: f32,
     opts: BotFaceOpts<'_>,
     l: &super::controls::Look,
 ) -> El {
     let look = s.looks.get(id);
-    bot_face_with_look(s, slot_key, id, name, look, size, opts, l)
+    bot_face_with_look(s, slot_key, id, look, size, opts, l)
 }
 
 /// Live animated vector rig face using an explicit `FaceLook` (used by the Teammate look picker preview).
@@ -259,13 +272,14 @@ pub fn bot_face_with_look(
     s: &crate::State,
     slot_key: &str,
     id: &str,
-    name: &str,
     look: Option<&FaceLook>,
     size: f32,
     opts: BotFaceOpts<'_>,
     l: &super::controls::Look,
 ) -> El {
     let (shape_name, face_str, hue) = bot_of(id, look);
+    #[cfg(test)]
+    DRAWN_MOTION.with(|drawn| drawn.borrow_mut().insert(slot_key.to_owned(), opts.motion));
     #[cfg(test)]
     DRAWN_PRESENCE.with(|drawn| drawn.borrow_mut().insert(slot_key.to_owned(), opts.presence));
     #[cfg(test)]
@@ -293,8 +307,8 @@ pub fn bot_face_with_look(
     }
     // A worn pet is drawn where the bot was, with a bot's marks; until its sheet is ready, or when it cannot be drawn,
     // the bot stands in (a-teammate-can-be-a-pet.test.tsx).
-    if !is_codex_buddy(look)
-        && let Some(pet) = look.and_then(|l| l.pet.as_ref())
+    if let Some(pet) = look.and_then(|l| l.pet.as_ref())
+        && (!is_codex_buddy(look) || crate::pet_faces::buddy_uses_own_sheet(s, pet))
         && let Some(drawn) = crate::pet_faces::pet_face(s, slot_key, pet, opts.activity, size, opts.presence, !l.k.dark)
     {
         #[cfg(test)]
@@ -412,7 +426,7 @@ pub fn bot_face_with_look(
     DRAWN_MARK.with(|d| {
         d.borrow_mut().insert(slot_key.to_owned(), badge.as_ref().map(|(runtime, _, _)| (*runtime).to_owned()));
     });
-    match badge {
+    let wrapped = match badge {
         Some((runtime, mark, icon)) => {
             let disc = mark + 4.0;
             rune::el().size(size, size).child(el).child(
@@ -429,7 +443,19 @@ pub fn bot_face_with_look(
             )
         }
         None => el,
-    }
+    };
+    bounce_face(wrapped, s.bot_stage.bounces(slot_key), reduced)
+}
+
+/// TeammateBot.tsx:432–446 and shell.css:5466–5520. The body, marks and hit region ride together.
+pub(super) fn bounce_face(face: El, bounces: bool, reduced: bool) -> El {
+    if !bounces || reduced { return face; }
+    use super::motion::{TEAMMATE_BOUNCE_FPS, TEAMMATE_BOUNCE_SECONDS, TEAMMATE_BOUNCE_STEPS};
+    let cycle = rune::Cycle { period: TEAMMATE_BOUNCE_SECONDS, phase: 0.0,
+        stops: &[(0.0, 0.0), (0.0575, -0.0103), (0.115, -0.035), (0.1725, -0.0597),
+            (0.23, -0.07), (0.2875, -0.0597), (0.345, -0.035), (0.4025, -0.0103), (0.46, 0.0), (1.0, 0.0)],
+        still: 0.0, fps: TEAMMATE_BOUNCE_FPS };
+    face.looping(rune::LoopSpec::vertical_cycle(cycle, rune::Easing::Steps(TEAMMATE_BOUNCE_STEPS, rune::StepPosition::End)))
 }
 
 #[cfg(test)]
@@ -505,9 +531,9 @@ mod tests {
             }
         }
         for hue in HUES {
-            let buddy_drawn = static_buddy_shape(hue, 34.0, false, false, false);
+            let buddy_drawn = static_buddy_shape(hue, 34.0, false, false);
             assert!(!buddy_drawn.is_empty(), "buddy drawn {hue}");
-            let buddy_screen = static_buddy_shape(hue, 34.0, true, true, true);
+            let buddy_screen = static_buddy_shape(hue, 34.0, true, true);
             assert!(!buddy_screen.is_empty(), "buddy screen {hue}");
         }
     }
@@ -635,6 +661,11 @@ mod renderer_screen_tests {
         assert!(!wears_screen(Some(&look("droid", Some(true))), "droid", false));
         assert!(wears_screen(Some(&look("prompt", Some(false))), "prompt", false));
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static DRAWN_MOTION: std::cell::RefCell<std::collections::HashMap<String, BotMotionLevel>> = Default::default();
 }
 
 #[cfg(test)]

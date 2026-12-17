@@ -214,10 +214,17 @@ fn account_paragraph(content: El) -> El {
     col().w_full().py(12.0).child(content)
 }
 
-fn code_text(words: &str, l: &crate::look::controls::Look) -> El {
-    // Electron shell.css:25330 .lc-account__codetext.
-    text(words.to_owned()).font(TextStyle { size: crate::look::type_::ACCOUNT_RECEIPT_CODE_PX, line_height: crate::look::type_::ACCOUNT_RECEIPT_CODE_PX * 1.55, tracking: crate::look::type_::ACCOUNT_RECEIPT_CODE_PX * 0.06, ..l.ty.mono })
+fn code_text(words: &str, key: impl Into<String>, l: &crate::look::controls::Look) -> El {
+    // shell.css:25424: user-select: all. A gesture on part of the code always selects that
+    // code, not the surrounding receipt or another room's code.
+    let key = key.into();
+    text(words.to_owned()).key(key.clone()).font(TextStyle { size: crate::look::type_::ACCOUNT_RECEIPT_CODE_PX, line_height: crate::look::type_::ACCOUNT_RECEIPT_CODE_PX * 1.55, tracking: crate::look::type_::ACCOUNT_RECEIPT_CODE_PX * 0.06, ..l.ty.mono })
         .py(l.t.px("space-2")).color(l.c("text-primary")).wrap_anywhere().selectable(true)
+        .on_drag_any(move |drag, tx| {
+            if !drag.cancelled() {
+                tx.select_all_text(key.clone());
+            }
+        })
 }
 
 fn boxed_button(label: &str, l: &crate::look::controls::Look) -> El {
@@ -314,7 +321,7 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
                             note(&l, "Write down your recovery code. It is shown only now."),
                         )
                         .child(
-                            code_text(code, &l).key("account-recovery-code"),
+                            code_text(code, "account-recovery-code", &l),
                         )
                         .child(
                             note(&l, "A new computer opens your copy with this code, or with an OK from a computer already signed in. Lose every computer and this code, and the copy cannot be opened by anyone, Locust included."),
@@ -358,19 +365,38 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
                             note(&l, "Locust restarts once. What it replaces on this computer is moved aside first, not deleted."),
                         )
                         .child(
-                            col().pt(l.t.px("space-2")).child(
-                                text_input(&acct.recovery_input, l.ty.control.mono())
+                            col().pt(l.t.px("space-2")).child({
+                                let field = text_input(&acct.recovery_input, l.ty.control.mono())
                                     .key("account-code-input").label("Recovery code")
+                                    .single_line().spellcheck(false)
                                     .w_full().max_w(560.0).h(34.0).px(11.0)
                                     .radius(l.t.px("radius-button")).border(1.0, l.c("border-card"))
                                     .fill(l.c("bg-raised")).color(l.c("text-primary"))
                                     .placeholder("XXXXX-XXXXX-…", p.muted)
-                                    .disabled(input_disabled).focusable(!input_disabled)
-                                    .on_edit(|s: &mut State| &mut s.settings_panel.account.recovery_input)
+                                    .disabled(input_disabled);
+                                // Rune grants focus to an edit binding even with focusable(false).
+                                if input_disabled { field } else {
+                                    field.on_edit(|s: &mut State| &mut s.settings_panel.account.recovery_input)
+                                    .on_input_paste(|s: &mut State, clipboard, _| {
+                                        // Chromium's plain input flattens a pasted CR/LF to spaces,
+                                        // discarding trailing line breaks. Rune's default strips them.
+                                        if s.settings_panel.account.bringing.is_some() {
+                                            return true;
+                                        }
+                                        let pasted = clipboard.text();
+                                        if !pasted.contains(['\r', '\n']) {
+                                            return false;
+                                        }
+                                        let one_line = pasted.trim_end_matches(['\r', '\n'])
+                                            .replace("\r\n", "\n").replace(['\r', '\n'], " ");
+                                        s.settings_panel.account.recovery_input.paste(&one_line);
+                                        true
+                                    })
                                     .on_input_change(|s: &mut State, _| {
                                         armed::drop_disabled_bring(s);
-                                    }),
-                            ),
+                                    })
+                                }
+                            }),
                         ),
                 )
                 .child(
@@ -395,7 +421,7 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
                                 note(&l, "Asking. On your other computer, open Settings \u{203a} General \u{203a} Your account, and approve there only if it shows this code:"),
                             )
                             .child(
-                                code_text(&asking.match_code, &l).key("account-asking-match"),
+                                code_text(&asking.match_code, "account-asking-match", &l),
                             )
                             .child(
                                 note(&l, "If the codes differ, choose Not mine there. Locust restarts here once it is approved."),
@@ -471,7 +497,7 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
                             note(&l, format!("{} asks for your Locust. Approve only if its screen shows this code:", ask.name)),
                         )
                         .child(
-                            code_text(&ask.match_code, &l),
+                            code_text(&ask.match_code, format!("account-approval-match-{}", ask.room), &l),
                         )
                         .child(
                             note(&l, "Approving hands that computer the key to your copy, sealed so only it can open it. If the codes differ, or it is not your computer, choose Not mine."),
@@ -807,3 +833,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "your_account_input_tests.rs"]
+mod input_tests;

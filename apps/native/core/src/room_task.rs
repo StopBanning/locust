@@ -633,6 +633,21 @@ mod tests {
         assert!(out.contains("(unassigned)"));
     }
 
+    // case: tells every member never to hand a task back to whoever handed it over
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:107–110.
+    #[test]
+    fn admission_briefs_every_room_member_on_the_no_bounce_rule() {
+        for name in ["Booty", "Wren"] {
+            let out = fitted_task_section(&TaskSectionInput {
+                room_name: "Release",
+                self_name: name,
+                member_names: &["Wren", "Booty"],
+                tasks: &[],
+            }, usize::MAX);
+            assert!(out.contains("Never hand a task back to the teammate who handed it to you"), "{name} is told not to bounce a task");
+        }
+    }
+
     // ---- qa-0365-rooms.test.ts (4 cases) ----
 
     fn example_briefing() -> String {

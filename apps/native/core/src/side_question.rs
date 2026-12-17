@@ -346,6 +346,8 @@ mod tests {
         assert!(asked.contains("Why two tests?"), "{asked}");
     }
 
+    // case: is told only what it is: the copy holds the brief and the conversation already
+    // Electron: apps/desktop/src/main/a-side-question-forks-its-conversation.test.ts:127.
     #[test]
     fn preface_tells_it_only_what_it_is() {
         assert!(SIDE_QUESTION_PREFACE.contains("copy of this conversation"));

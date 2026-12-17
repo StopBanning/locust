@@ -9,6 +9,9 @@ fn a_link_names_the_path_of_a_local_picture_and_nothing_else() {
     assert_eq!(local_image_path(PNG).as_deref(), Some("/Users/locust/work/locust-wt/style-anything-logos/experiments/retro-logos/rounds/lineup-2.png"));
     assert_eq!(local_image_path("file://localhost/tmp/My%20Shot.PNG").as_deref(), Some("/tmp/My Shot.PNG"));
     assert_eq!(local_image_path("file:///C:/work/shot.jpg").as_deref(), Some("C:/work/shot.jpg"));
+    // The drive's backslash form too: a `\` left raw is read as `/` by the URL parser, so `%5C` is the one that reaches
+    // the drive pattern, as `/C:\work\shot.jpg` (dot 139's break: `[\\/]` narrowed to `[/]` was caught by nothing).
+    assert_eq!(local_image_path("file:///C:%5Cwork%5Cshot.jpg").as_deref(), Some("C:\\work\\shot.jpg"));
     assert_eq!(local_image_path("rounds/round-4.png").as_deref(), Some("rounds/round-4.png"));
     assert_eq!(local_image_path("/abs/round-5.webp").as_deref(), Some("/abs/round-5.webp"));
     assert_eq!(local_image_path("C:\\work\\shot.gif").as_deref(), Some("C:\\work\\shot.gif"));
@@ -60,4 +63,17 @@ fn a_reply_names_each_linked_local_picture_once_in_order_never_in_code_or_an_ima
 fn a_reply_with_many_renders_draws_at_most_twelve() {
     let body: String = (0..20).map(|n| format!("[r{n}](rounds/r{n}.png) ")).collect();
     assert_eq!(reply_picture_links(&body).len(), MAX_REPLY_PICTURES);
+}
+
+// case (O38): reading a reply's picture links, done for every reply on every rebuild, hands out no regex clone (each
+// clone starts with an empty search cache; with the longest conversation open they were 2.8% of a rebuild)
+#[test]
+fn reading_a_replys_picture_links_hands_out_no_regex() {
+    let body = "See [the shot](file:///tmp/o38-shot.png) and `[not this](file:///tmp/o38-code.png)`.\n```\n[nor this](file:///tmp/o38-fenced.png)\n```\nand ![drawn](file:///tmp/o38-drawn.png).";
+    let before = crate::invariants::regexes_handed_out();
+    let links = reply_picture_links(body);
+    let again = reply_picture_links(body);
+    assert_eq!(crate::invariants::regexes_handed_out(), before, "no regex handed out for a reply's picture links");
+    assert_eq!(links.iter().map(|l| l.path.as_str()).collect::<Vec<_>>(), ["/tmp/o38-shot.png"], "code, fences and drawn images are not links");
+    assert_eq!(links.len(), again.len());
 }

@@ -20,7 +20,7 @@ pub(super) fn thread_find_bar(s: &State, p: &Palette) -> Option<El> {
     let count_words = find_count_words(hits.len(), index, &s.find_query.text);
     let hits_empty = hits.is_empty();
     // `.lc-threadfind__count` (shell.css:7072): mono 11.5 muted, right-aligned in at least 64, always in its place.
-    let mut count = row().key("find-count").min_w(64.0).justify_end();
+    let mut count = row().key("find-count").min_w(64.0).justify_end().live_region(rune::LiveRegion::Polite);
     if !count_words.is_empty() {
         count = count.child(text(count_words).font(l.ty.mono).color(l.c("text-muted")).no_wrap());
     }
@@ -45,14 +45,15 @@ pub(super) fn thread_find_bar(s: &State, p: &Palette) -> Option<El> {
                 .single_line()
                 .key("find-query")
                 .label("Find in this conversation")
-                .on_input_key(on_key)
+                .on_input_key(find_input_key)
                 .w(180.0)
                 .color(l.c("text-primary"))
                 .placeholder("Find in this conversation", l.c("text-faint"))
                 // Only the field: this runs on every touch of the field (a blur included), so resetting the hit
                 // here undid the press on Next match that took focus from it. refresh_find_hits resets it once
                 // the query has changed.
-                .on_edit(|s: &mut State| &mut s.find_query),
+                .on_edit(|s: &mut State| &mut s.find_query)
+                .on_input_change(|s: &mut State, _| refresh_find_hits(s)),
         )
         .child(count);
     for shadow in l.t.shadows("shadow-menu") {
@@ -79,7 +80,7 @@ pub(super) fn thread_find_bar(s: &State, p: &Palette) -> Option<El> {
         }))
         .child(step(&l, "find-close", &crate::look::icons::CLOSE, false, "Close find", "Close (Esc)", false).map_press(|e| {
             e.on_press(|s: &mut State| {
-                close_find(s);
+                hide_find(s);
             })
         }));
     // `.lc-threadfind__box` (shell.css:7064): the bar, and under it at its right edge the button for earlier turns.
@@ -158,6 +159,24 @@ fn step(l: &crate::look::controls::Look, key: &str, icon: &'static rune::Icon, u
     Step { el, disabled }
 }
 
+fn find_input_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if event.key == Key::Escape {
+        hide_find(s);
+        return true;
+    }
+    on_key(s, event, tx)
+}
+
+fn hide_find(s: &mut State) {
+    // ThreadFind.tsx:109–131: closing the bar is not leaving the thread.
+    // Keep the query selected for the next Cmd+F in this conversation.
+    s.find_open = false;
+    s.find_query.focused = false;
+    s.find_hits.clear();
+    s.find_hits_query.clear();
+    s.find_index = 0;
+}
+
 pub(super) fn refresh_find_hits(s: &mut State) {
     let current = find_pieces_now(s);
     let pieces: Vec<&str> = current.iter().map(String::as_str).collect();
@@ -182,11 +201,8 @@ pub(super) fn open_find(s: &mut State) {
 }
 
 pub(super) fn close_find(s: &mut State) {
-    s.find_open = false;
+    hide_find(s);
     s.find_query.clear();
-    s.find_hits.clear();
-    s.find_hits_query.clear();
-    s.find_index = 0;
 }
 
 #[cfg(test)]
@@ -225,3 +241,7 @@ mod thread_find_tests;
 #[cfg(test)]
 #[path = "thread_find_port_tests.rs"]
 mod thread_find_port_tests;
+
+#[cfg(test)]
+#[path = "thread_find_conversation_tests.rs"]
+mod thread_find_conversation_tests;

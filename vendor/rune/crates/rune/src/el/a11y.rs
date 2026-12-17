@@ -51,6 +51,10 @@ pub(crate) struct A11yMore {
     pub sorted: Option<bool>,
     /// `El::href`: the URL this element links to.
     pub href: Option<String>,
+    /// This control opens a menu (native ARIA haspopup=menu equivalent).
+    pub menu_popup: bool,
+    /// This control represents the page currently shown (native ARIA current=page equivalent).
+    pub current_page: bool,
 }
 
 /// Accessibility state beyond role and label (`El::level`, `El::expanded`, `El::secure`, and
@@ -106,6 +110,22 @@ impl El {
         self.a11y.more().description = Some(text.into());
         self
     }
+    /// Announces to native assistive technology that this control opens a menu, like
+    /// `aria-haspopup="menu"`. Set its state separately with [`El::expanded`].
+    pub fn menu_popup(mut self) -> Self {
+        self.a11y.more().menu_popup = true;
+        self
+    }
+
+    /// Announces that this navigation control represents the current page.
+    /// False leaves the relation unset; neither value changes focus, role, or paint.
+    pub fn current_page(mut self, on: bool) -> Self {
+        if on || self.a11y.more.is_some() {
+            self.a11y.more().current_page = on;
+        }
+        self
+    }
+
     /// The element whose content is active while this one keeps keyboard focus (ARIA
     /// `aria-activedescendant`): the highlighted row of a tree, table or suggestion list whose
     /// container or search field holds focus. `key` names it as `Cx::layout` does.

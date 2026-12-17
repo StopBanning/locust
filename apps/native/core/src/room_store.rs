@@ -476,15 +476,67 @@ fn read_locked(store: &Store) -> Result<StoredRoomsFile, String> {
     parsed_file(&text)
 }
 
+/// The on-disk byte limit covers UTF-8, escaping, indentation, and the final newline.
+fn bounded_body(file: &StoredRoomsFile, limit: usize) -> Result<String, String> {
+    let encode = |f: &StoredRoomsFile| serde_json::to_string_pretty(&file_to_json(f)).map_err(|e| e.to_string());
+    let body = encode(file)?;
+    if body.len() < limit {
+        return Ok(body);
+    }
+    let mut oldest: Vec<_> = file.rooms.iter().enumerate().flat_map(|(room, entry)| {
+        entry.posts.iter().enumerate().map(move |(post, item)| (&item.at, room, post))
+    }).collect();
+    oldest.sort_unstable();
+    let candidate = |drop: usize| {
+        let removed: HashSet<_> = oldest[..drop].iter().map(|&(_, room, post)| (room, post)).collect();
+        let mut trimmed = file.clone();
+        for (room, entry) in trimmed.rooms.iter_mut().enumerate() {
+            let mut post = 0;
+            entry.posts.retain(|_| {
+                let keep = !removed.contains(&(room, post));
+                post += 1;
+                keep
+            });
+        }
+        encode(&trimmed)
+    };
+    // Most writes cross by one post. Find a fitting prefix exponentially, then
+    // narrow to the shortest one; do not reserialize once for every dropped post.
+    let mut lo = 0;
+    let mut hi = 1usize.min(oldest.len());
+    let mut fits = loop {
+        let trial = candidate(hi)?;
+        if trial.len() < limit {
+            break trial;
+        }
+        if hi == oldest.len() {
+            return Err("The rooms file would be too large, so nothing was changed.".into());
+        }
+        lo = hi;
+        hi = (hi * 2).min(oldest.len());
+    };
+    while hi - lo > 1 {
+        let mid = (hi + lo) / 2;
+        let trial = candidate(mid)?;
+        if trial.len() < limit {
+            hi = mid;
+            fits = trial;
+        } else {
+            lo = mid;
+        }
+    }
+    Ok(fits)
+}
+
 fn write_locked(store: &Store, file: &StoredRoomsFile) -> Result<(), String> {
     use std::io::Write;
+    let body = bounded_body(file, MAX_FILE_BYTES)?;
     let path = store.rooms_json_path().map_err(|e| e.to_string())?;
     let uuid = crate::native::uuid_v4().map_err(|e| e.to_string())?;
     let tmp = format!("rooms.json.{uuid}.tmp");
     let mut handle = store
         .create_new_file_in(store.root(), &tmp)
         .map_err(|e| e.to_string())?;
-    let body = serde_json::to_string_pretty(&file_to_json(file)).map_err(|e| e.to_string())?;
     let res = (|| -> std::io::Result<()> {
         handle.write_all(body.as_bytes())?;
         handle.write_all(b"\n")?;
@@ -1087,6 +1139,72 @@ mod tests {
 
     // ---- main/room-store.test.ts (12 cases) ----
 
+    // Electron main/room-store.ts:357,366,462–467 has the read cap and per-room
+    // post tail, but no byte cap at the write; Native keeps its own writes readable.
+    #[test]
+    fn a_room_post_near_the_byte_cap_keeps_every_room_and_the_newest_posts() {
+        let t = TempStore::new("room-byte-cap");
+        let text = "界".repeat(MAX_POST_LENGTH);
+        let mut file = StoredRoomsFile { schema_version: SCHEMA_VERSION, rooms: Vec::new() };
+        for i in 0..MAX_ROOMS {
+            let mut room = create(&t.store, &format!("Room {i}"), &["tm_wren".into()]).unwrap();
+            for n in 0..5 {
+                let at = if i == MAX_ROOMS - 1 && n == 0 {
+                    "2000-01-01T00:00:00.000Z"
+                } else {
+                    "2001-01-01T00:00:00.000Z"
+                };
+                room.posts.push(RoomPost {
+                    post_id: format!("post_seed_{i:02}_{n:02}"),
+                    text: text.clone(), at: at.into(), missions: BTreeMap::new(),
+                    queued: Vec::new(), refused: BTreeMap::new(), to: Vec::new(),
+                });
+            }
+            file.rooms.push(room);
+        }
+        // Fill the remaining bytes with valid multibyte posts. Leave room for
+        // one newline but not for one more full post through the public writer.
+        for n in 5..30 {
+            let mut next = file.rooms[0].posts[0].clone();
+            next.post_id = format!("post_seed_00_{n:02}");
+            file.rooms[0].posts.push(next);
+            if serde_json::to_vec_pretty(&file_to_json(&file)).unwrap().len() + 1 > MAX_FILE_BYTES {
+                file.rooms[0].posts.pop();
+                break;
+            }
+        }
+        write_locked(&t.store, &file).unwrap();
+        let added = add_post(&t.store, &file.rooms[0].room_id, post_with_missions(&text, &[])).unwrap();
+        let read_back = list(&t.store).expect("the store must read its own write");
+        assert_eq!(read_back.len(), MAX_ROOMS, "keep every room");
+        for (i, (actual, original)) in read_back.iter().zip(&file.rooms).enumerate() {
+            let mut expected = original.clone();
+            if i == MAX_ROOMS - 1 { expected.posts.remove(0); }
+            if i == 0 { expected.posts.push(added.clone()); }
+            assert_eq!(actual.room_id, expected.room_id);
+            assert_eq!(actual.posts.iter().map(|p| &p.post_id).collect::<Vec<_>>(),
+                expected.posts.iter().map(|p| &p.post_id).collect::<Vec<_>>(),
+                "drop the globally oldest post and keep each newer post in room {i}");
+        }
+    }
+
+    #[test]
+    fn room_byte_budget_counts_the_final_newline_and_does_not_drop_room_metadata() {
+        let t = TempStore::new("room-byte-newline");
+        let room = create(&t.store, "Room", &["tm_wren".into()]).unwrap();
+        add_post(&t.store, &room.room_id, post_with_missions("A post", &[])).unwrap();
+        let file = read_locked(&t.store).unwrap();
+        let body_len = serde_json::to_vec_pretty(&file_to_json(&file)).unwrap().len();
+        let body = bounded_body(&file, body_len).unwrap();
+        let rooms = parsed_file(&body).unwrap().rooms;
+        assert_eq!(rooms, vec![room.clone()], "count the final newline and trim the post, not the room");
+        assert_eq!(
+            bounded_body(&file, 1).unwrap_err(),
+            "The rooms file would be too large, so nothing was changed."
+        );
+        assert_eq!(list(&t.store).unwrap(), file.rooms, "a refusal leaves the previous rooms on disk");
+    }
+
     #[test]
     fn store_is_named_set_of_teammates_on_disk_with_no_posts_initially() {
         let t = TempStore::new("c1");
@@ -1126,6 +1244,8 @@ mod tests {
         assert_eq!(err, format!("Locust keeps at most {MAX_ROOMS} rooms."));
     }
 
+    // case: records a post with the missions it started, newest last, and keeps the last two hundred
+    // Electron apps/desktop/src/main/room-store.test.ts:45–72.
     #[test]
     fn store_records_post_newest_last_and_keeps_last_200() {
         let t = TempStore::new("c3");
@@ -1193,6 +1313,8 @@ mod tests {
         assert!(list(&t.store).unwrap().is_empty());
     }
 
+    // case: treats a file that does not parse as unreadable, refuses to write over it, and skips a bad room but keeps the good ones
+    // Electron apps/desktop/src/main/room-store.test.ts:102–121.
     #[test]
     fn store_treats_corrupt_file_as_unreadable_refuses_overwrite_and_skips_bad_room() {
         let t = TempStore::new("c7");
@@ -1226,6 +1348,8 @@ mod tests {
         assert_eq!(rooms[0].room_id, "good_1");
     }
 
+    // case: moves as a teammate’s block says: claim creates or takes, done finishes, handoff gives, new adds
+    // Electron apps/desktop/src/main/room-store.test.ts:127–158.
     #[test]
     fn store_apply_task_ops_moves_claim_done_handoff_new() {
         let t = TempStore::new("c8");
@@ -1302,6 +1426,8 @@ mod tests {
         assert_eq!(r3.changed, vec!["Booty took on \"Write notes\"."]);
     }
 
+    // case: refuses what it cannot honour, by name, without dropping the rest
+    // Electron apps/desktop/src/main/room-store.test.ts:160–186.
     #[test]
     fn store_apply_task_ops_refuses_invalid_ops_by_name_without_dropping_rest() {
         let t = TempStore::new("c9");
@@ -1502,6 +1628,8 @@ mod tests {
 
     // ---- main/a-room-task-is-never-bounced-back.test.ts (6 store cases; brief rule in room_task) ----
 
+    // case: keeps the room and its other tasks through the next write
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:36–49.
     #[test]
     fn bounce_keeps_room_and_other_tasks_when_one_task_has_unknown_state() {
         let t = TempStore::new("b1");
@@ -1539,6 +1667,8 @@ mod tests {
         assert_eq!(texts, vec!["Sign the installer"]);
     }
 
+    // case: cannot be handed straight back to the teammate who handed it over
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:52–60.
     #[test]
     fn bounce_cannot_hand_task_straight_back_to_sender() {
         let t = TempStore::new("b2");
@@ -1595,6 +1725,8 @@ mod tests {
         assert_eq!(task.handed_by.as_deref(), Some("tm_wren"));
     }
 
+    // case: can still go on to a third member, and the bounce rule follows the latest hand
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:62–71.
     #[test]
     fn bounce_can_go_to_third_member_and_rule_follows_latest_hand() {
         let t = TempStore::new("b3");
@@ -1680,6 +1812,8 @@ mod tests {
         );
     }
 
+    // case: is free again once someone claims it or a person reassigns it
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:73–87.
     #[test]
     fn bounce_clears_after_claim_or_person_reassign() {
         let t = TempStore::new("b4");
@@ -1777,6 +1911,8 @@ mod tests {
         );
     }
 
+    // case: is not handed to yourself: that is a claim
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:89–95.
     #[test]
     fn bounce_is_not_handed_to_yourself() {
         let t = TempStore::new("b5");
@@ -1806,6 +1942,8 @@ mod tests {
         assert!(get(&t.store, &room.room_id).unwrap().unwrap().tasks.is_empty());
     }
 
+    // case: is remembered across a restart: who handed it is on disk
+    // Electron apps/desktop/src/main/a-room-task-is-never-bounced-back.test.ts:97–104.
     #[test]
     fn bounce_handed_by_persists_across_reread_from_disk() {
         let t = TempStore::new("b6");
@@ -1998,12 +2136,16 @@ mod tests {
 
     // ---- main/room-and-mission-caps-agree.test.ts (2 cases) ----
 
+    // apps/desktop/src/main/room-and-mission-caps-agree.test.ts:28
+    // case: are both real numbers, not a shape this test can read past
     #[test]
     fn room_limit_and_live_mission_cap_are_real_numbers() {
         assert!(MAX_ROOM_TEAMMATES > 1);
         assert!(crate::native::MAX_LIVE_TURNS > 1);
     }
 
+    // apps/desktop/src/main/room-and-mission-caps-agree.test.ts:36
+    // case: agree, so a full room can always answer a post
     #[test]
     fn room_limit_and_live_mission_cap_agree() {
         assert!(MAX_ROOM_TEAMMATES <= crate::native::MAX_LIVE_TURNS);

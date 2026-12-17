@@ -21,6 +21,7 @@ pub struct TextSpec {
     pub reveal: f32,
     /// One line, cut with an ellipsis when wider than the element.
     pub truncate: bool,
+    pub(crate) fit_line: Option<Box<FitLine>>,
     /// Which part `truncate` cuts (see [`El::truncate_middle`](crate::El::truncate_middle)).
     pub(crate) elide: Elide,
     /// Wrapped lines shown before "…" ends the last (see [`El::max_lines`](crate::El::max_lines)); 0 for all.
@@ -34,6 +35,7 @@ pub struct TextSpec {
     /// Plain live run. Layout is measured from the authored placeholder before latching it.
     pub live: Option<crate::LiveText>,
     pub(crate) links: Vec<Link>,
+    pub(crate) secondary_spans: Vec<Link>,
     pub(crate) on_link: Option<LinkFn>,
     pub(crate) on_link_secondary: Option<LinkSecondaryFn>,
     /// Measured as its slice at this byte of the run (see [`El::advance_in`](crate::El::advance_in)).
@@ -76,6 +78,14 @@ pub struct TextSpec {
     /// The scale's bits and [`crate::text::shape_key`] at it, once the content is final (see
     /// [`TextSpec::key_shape`]).
     pub(crate) shape: Option<(u32, u64)>,
+}
+
+/// Authored forms, kept apart from whichever text the current layout shows.
+#[derive(Clone)]
+pub(crate) struct FitLine {
+    pub primary: String,
+    pub shorter: Vec<String>,
+    pub whole_title: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -192,6 +202,7 @@ impl TextSpec {
         self.case = None;
         self.spans.clear();
         self.links.clear();
+        self.secondary_spans.clear();
         self.rings.clear();
         self.strikes.clear();
         self.blocks.clear();
@@ -231,7 +242,7 @@ impl TextSpec {
         for span in &mut self.spans {
             (span.start, span.end) = (source.shown(span.start, false), source.shown(span.end, true));
         }
-        for link in &mut self.links {
+        for link in self.links.iter_mut().chain(&mut self.secondary_spans) {
             (link.start, link.end) = (source.shown(link.start, false), source.shown(link.end, true));
         }
         for r in &mut self.uncopied {

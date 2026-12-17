@@ -15,7 +15,11 @@ impl<S: 'static> Runtime<S> {
     pub fn set_live_visible(&mut self, visible: bool) {
         self.live_wake.visible(visible);
         self.surface_visible = visible;
-        if !visible { self.loop_wake = None; }
+        self.sync_ambient_presence();
+        if !visible {
+            self.loop_wake = None;
+            self.paint_deadlines.clear();
+        }
     }
     pub(crate) fn live_visible(&self) -> bool { self.surface_visible }
     pub fn live_pending(&self) -> bool {
@@ -143,6 +147,11 @@ impl<S: 'static> Runtime<S> {
                     Property::Trim => apply(
                         &mut self.scene, node.id, P_TRIM, enter, leave,
                         |b| { let [s, e] = <[f32; 2]>::decode(b); rune_motion::Vec2::new(s, e) }, op,
+                        |_, _| false,
+                    ),
+                    Property::BandPeak => apply(
+                        &mut self.scene, node.id, P_BAND_PEAK, enter, leave,
+                        f32::decode, op,
                         |_, _| false,
                     ),
                     Property::Fill | Property::TextColor | Property::Border | Property::Shadow | Property::GradientTop | Property::GradientBottom => {

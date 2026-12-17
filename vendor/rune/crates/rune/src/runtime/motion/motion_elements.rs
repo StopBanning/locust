@@ -67,7 +67,7 @@ fn text_hash(text: &str) -> u64 {
 }
 
 fn intent(n: &Node) -> bool {
-    n.live.iter().any(|b| b.spring.is_none() && !b.property.is_color() && !matches!(b.property, crate::live::Property::Blur | crate::live::Property::Trim))
+    n.live.iter().any(|b| b.spring.is_none() && !b.property.is_color() && !matches!(b.property, crate::live::Property::Blur | crate::live::Property::Trim | crate::live::Property::BandPeak))
 }
 
 impl<S: 'static> Runtime<S> {
@@ -132,7 +132,7 @@ impl<S: 'static> Runtime<S> {
             let loop_phase = self.loops.get(&node.id).map_or(f32::NAN, |l| {
                 flags |= MotionElement::LOOP;
                 if self.reduced_motion && !matches!(node.looping.as_ref().map(|s| s.kind), Some(rune_motion::LoopKind::Sequence(_))) { 0.0 }
-                else { l.phase(self.scene.store().node_time(node.id)) as f32 }
+                else { l.phase(self.loop_times(node.id, l.while_unfocused()).0) as f32 }
             });
             let inh = self.inh_scratch.get(i);
             down[i].0 = out.len() as u32;

@@ -4,30 +4,62 @@
 //! thread, since ending the server waits for it to close.
 
 use super::*;
-use locust_core::remote_control::{NEEDS_SIGN_IN, ONLY_THE_START, Phase, REMOTE_CONTROL_LABEL, RealLauncher, RemoteControl, says};
+use locust_core::remote_control::{NEEDS_SIGN_IN, ONLY_THE_START, Phase, REMOTE_CONTROL_LABEL, RemoteControl, says};
 #[cfg(test)]
 use locust_core::remote_control::RemoteControlState;
-use std::{path::PathBuf, sync::{Arc, Mutex}};
+use std::{path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicU8, Ordering}}};
 
-static SERVICE: Mutex<Option<RemoteControl>> = Mutex::new(None);
+#[derive(Clone)]
+struct Service {
+    control: RemoteControl,
+    folder: Arc<Mutex<PathBuf>>,
+    pending: Arc<AtomicU8>,
+}
+
+#[cfg(not(test))]
+static SERVICE: Mutex<Option<Service>> = Mutex::new(None);
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SERVICE: std::cell::RefCell<Option<Service>> = const { std::cell::RefCell::new(None) };
+}
+
+fn held_service() -> Option<Service> {
+    #[cfg(test)]
+    { TEST_SERVICE.with(|slot| slot.borrow().clone()) }
+    #[cfg(not(test))]
+    { SERVICE.lock().unwrap_or_else(|e| e.into_inner()).clone() }
+}
+
+fn launch_folder(s: &State) -> PathBuf {
+    // Electron main/index.ts:6265 and claude-remote-control.ts:88 pick the current workspace, not the teammate's folder.
+    s.home.folder_path.as_deref().map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+}
 
 /// This computer's server, in the folder on screen when it starts. Tests never run Claude Code: without a stand-in of
 /// their own there is no switch.
-fn service(s: &State) -> Option<RemoteControl> {
+fn service(s: &State) -> Option<Service> {
+    #[cfg(test)]
+    { let _ = s; held_service() }
+    #[cfg(not(test))]
+    {
     let mut held = SERVICE.lock().unwrap_or_else(|e| e.into_inner());
-    if cfg!(test) {
-        return held.clone();
-    }
     if held.is_none() {
-        let folder = s.teammates.get(s.selected).and_then(|t| t.folder.clone()).map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir());
-        *held = Some(RemoteControl::new(Arc::new(RealLauncher { store: s.data.clone() }), Box::new(move || folder.clone())));
+        let folder = Arc::new(Mutex::new(launch_folder(s)));
+        let on_launch = folder.clone();
+        let control = RemoteControl::new(Arc::new(locust_core::remote_control::RealLauncher { store: s.data.clone() }),
+            Box::new(move || on_launch.lock().unwrap_or_else(|e| e.into_inner()).clone()));
+        *held = Some(Service { control, folder, pending: Arc::new(AtomicU8::new(0)) });
     }
     held.clone()
+    }
 }
 
 #[cfg(test)]
 pub(super) fn use_service(service: RemoteControl) {
-    *SERVICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(service);
+    TEST_SERVICE.with(|slot| slot.replace(Some(Service {
+        control: service, folder: Arc::new(Mutex::new(PathBuf::new())), pending: Arc::new(AtomicU8::new(0)),
+    })));
 }
 
 /// Locust is quitting: the server ends with it, waited for.
@@ -37,9 +69,9 @@ pub(super) fn dispose() {
     if cfg!(test) {
         return;
     }
-    let held = SERVICE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let held = held_service();
     if let Some(service) = held {
-        service.dispose();
+        service.control.dispose();
     }
 }
 
@@ -49,9 +81,10 @@ pub(super) fn poll(s: &mut State) -> bool {
         return false;
     }
     let Some(service) = service(s) else { return false };
-    let now = service.snapshot();
+    let finished = service.pending.compare_exchange(2, 0, Ordering::AcqRel, Ordering::Acquire).is_ok();
+    let now = service.control.snapshot();
     if s.remote_control.as_ref() == Some(&now) {
-        return false;
+        return finished;
     }
     s.remote_control = Some(now);
     true
@@ -63,10 +96,18 @@ pub(super) fn toggle(s: &mut State) {
     if state.phase == Phase::Stopping || managed() {
         return;
     }
-    let on = !state.enabled;
+    start_request(service, launch_folder(s), !state.enabled);
+}
+
+// RemoteControlSetting.tsx:26–31,73: the window refuses another press until this request returns.
+fn start_request(service: Service, folder: PathBuf, on: bool) -> bool {
+    if service.pending.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() { return false; }
+    *service.folder.lock().unwrap_or_else(|e| e.into_inner()) = folder;
     std::thread::spawn(move || {
-        service.set_enabled(on);
+        service.control.set_enabled(on);
+        service.pending.store(2, Ordering::Release);
     });
+    true
 }
 
 /// Shell.css:12607–12620 and 25781–25798: no inner box or hover; split exact, selectable output into <pre>-like
@@ -95,6 +136,8 @@ pub(super) fn section(s: &State, p: &Palette) -> Option<El> {
     let state = s.remote_control.as_ref();
     let l = crate::look::controls::Look::new(p.dark);
     let managed = managed();
+    let pending = held_service().as_ref()
+        .is_some_and(|service| service.pending.load(Ordering::Acquire) != 0);
     let lede = state.map_or_else(|| NEEDS_SIGN_IN.to_owned(), |state| format!("{} {NEEDS_SIGN_IN}", says(state)));
     let note_font = type_::LABEL.lh(12.0 * 1.42);
     let note = |words: &str| text(words.to_owned()).font(note_font).color(l.c("text-secondary"))
@@ -102,7 +145,7 @@ pub(super) fn section(s: &State, p: &Palette) -> Option<El> {
         .max_w(58.0 * rune::text::advance("0", note_font)).shrink().wrap();
     let switch = crate::look::controls::switch(
         &l, !managed && state.is_some_and(|state| state.enabled), REMOTE_CONTROL_LABEL,
-        managed || state.is_none_or(|state| state.phase == Phase::Stopping),
+        managed || pending || state.is_none_or(|state| state.phase == Phase::Stopping),
     ).key("remote-control-switch").on_press(toggle);
     // Screens.tsx:2337–2345 is the first, titled section of the AI agents pane. The first section gets a box of its own
     // around its setting rows (shell.css:25876–25892), not the older nested raised box.

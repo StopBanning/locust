@@ -340,3 +340,31 @@ fn a_refused_reference_index_save_keeps_its_conversations_copy() {
     assert_eq!(std::fs::read_to_string(std::path::Path::new(&item.path).join("README.md")).unwrap(), "reference");
     assert_eq!(entries(store.root().join("reference-trash")), 0, "nothing was collected");
 }
+
+#[test]
+fn reference_clones_use_the_persons_gh_and_only_a_fixed_github_https_fallback() {
+    // case: reference clones use the person's gh and only a fixed GitHub HTTPS fallback
+    // Electron: apps/desktop/src/main/the-network-is-written-down.test.ts:100–107.
+    let (_dir, store, _) = fixture();
+    let (copies, calls) = copies(
+        |program, args, _| {
+            if program == "gh" { Err("offline fake gh".into()) }
+            else { write_copy(clone_target(program, args), "README.md", "public") }
+        },
+        clock(0),
+    );
+    assert!(github(&store, &copies, "https://unrelated.invalid/owner/repo").is_err());
+    assert!(calls.lock().unwrap().is_empty(), "a non-GitHub source never reaches the launcher");
+    github(&store, &copies, "owner/repo").unwrap();
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(&*calls[0].0, "gh");
+    assert_eq!(calls[0].1[..3], ["repo", "clone", "owner/repo"]);
+    assert_eq!(&*calls[1].0, "git");
+    assert_eq!(calls[1].1[calls[1].1.len() - 3..calls[1].1.len() - 1], ["--", "https://github.com/owner/repo.git"], "the clone's fallback is fixed GitHub HTTPS");
+    assert_eq!(SIZE_CAP, 500 * 1024 * 1024);
+    let doc = include_str!("../../../../docs/NETWORK.md");
+    for words in ["Conversation references from GitHub", "reference-trash", "500 MB"] {
+        assert!(doc.contains(words), "reference disclosure is missing: {words}");
+    }
+}

@@ -725,7 +725,12 @@ pub fn discover_one(id: &str, seams: &Seams) -> Option<Found> {
         Readiness::AuthRequired
     } else if succeeded(&readiness_answer) && readiness_answer.as_ref().is_some_and(|a| (d.ready_when)(&a.text())) {
         Readiness::Ready
-    } else if readiness_answer.as_ref().is_some_and(|a| !a.timed_out && says_signed_out(d.id, a)) {
+    } else if readiness_answer.as_ref().is_some_and(|a| {
+        // A cut-off Codex process can still have printed the reason. Only its explicit
+        // auth receipt overrides a timeout (codex-events.ts:344–352); silence is not auth.
+        (!a.timed_out && says_signed_out(d.id, a))
+            || (a.timed_out && d.id == "codex" && crate::codex_failure::failure_kind(Some(&a.text())) == "authentication-failed")
+    }) {
         Readiness::AuthRequired
     } else {
         Readiness::Unhealthy
@@ -975,7 +980,6 @@ pub fn settle_within(
     struct EntryState {
         id: String,
         pending: Box<dyn Fn() -> Found + Send + Sync>,
-        done: AtomicBool,
         gone: AtomicBool,
         located: Arc<(Mutex<bool>, Condvar)>,
         result: Arc<(Mutex<Option<Option<Found>>>, Condvar)>,
@@ -990,7 +994,6 @@ pub fn settle_within(
         let state = Arc::new(EntryState {
             id: check.id,
             pending: check.pending,
-            done: AtomicBool::new(false),
             gone: AtomicBool::new(false),
             located: Arc::new((Mutex::new(false), Condvar::new())),
             result: Arc::new((Mutex::new(None), Condvar::new())),
@@ -1019,13 +1022,15 @@ pub fn settle_within(
                     cv.notify_all();
                 }
             }
-            {
+            // Classifying a check as late and publishing its answer share this lock. Two independent
+            // flags allowed both sides to deliver the crossing answer, or neither one.
+            let was_left = {
                 let (lock, cv) = &*entry.result;
                 let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
                 *g = Some(answer.clone());
                 cv.notify_all();
-            }
-            entry.done.store(true, Ordering::Release);
+                entry.gone.load(Ordering::Acquire)
+            };
             {
                 let (lock, cv) = &*all_done;
                 let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1034,7 +1039,7 @@ pub fn settle_within(
                     cv.notify_all();
                 }
             }
-            if entry.gone.load(Ordering::Acquire) {
+            if was_left {
                 late(&entry.id, answer.as_ref());
             }
         });
@@ -1060,7 +1065,7 @@ pub fn settle_within(
 
     // Wait only for PATH lookups of checks that have not finished yet.
     for entry in &entries {
-        if !entry.done.load(Ordering::Acquire) {
+        if crate::invariants::lock(&entry.result.0).is_none() {
             let (lock, cv) = &*entry.located;
             let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
             while !*g {
@@ -1072,30 +1077,20 @@ pub fn settle_within(
     let mut answers = Vec::with_capacity(total);
     let mut left = std::collections::HashMap::new();
     for entry in entries {
-        if entry.done.load(Ordering::Acquire) {
-            let answer = entry.result.0.lock().unwrap_or_else(|e| e.into_inner()).clone().flatten();
-            if let Some(found) = answer {
-                answers.push(found);
-            }
-        } else {
+        let answer = crate::invariants::lock(&entry.result.0);
+        if let Some(found) = answer.as_ref().and_then(Option::as_ref) {
+            answers.push(found.clone());
+        } else if answer.is_none() {
             entry.gone.store(true, Ordering::Release);
-            // If it finished in the small window between `done` check and `gone` store, deliver `late` once.
-            if entry.done.load(Ordering::Acquire) {
-                let answer = entry.result.0.lock().unwrap_or_else(|e| e.into_inner()).clone().flatten();
-                late(&entry.id, answer.as_ref());
-                if let Some(found) = answer {
-                    answers.push(found);
-                }
-            } else {
-                answers.push((entry.pending)());
-                left.insert(
-                    entry.id.clone(),
-                    CheckHandle {
-                        id: entry.id.clone(),
-                        rx: Arc::clone(&entry.result),
-                    },
-                );
-            }
+            drop(answer);
+            answers.push((entry.pending)());
+            left.insert(
+                entry.id.clone(),
+                CheckHandle {
+                    id: entry.id.clone(),
+                    rx: Arc::clone(&entry.result),
+                },
+            );
         }
     }
 
@@ -1162,45 +1157,31 @@ impl OutstandingChecks {
         let Some(checking) = self.held.get(runtime_id) else {
             return found.to_vec();
         };
-        if let Some(shown) = found.iter().find(|entry| entry.id == runtime_id)
-            && !shown.checking
-        {
-            return found.to_vec();
-        }
-        let Some(answer) = checking.wait() else {
-            return found.to_vec();
-        };
-        found
-            .iter()
-            .map(|entry| if entry.id == runtime_id { answer.clone() } else { entry.clone() })
-            .collect()
+        answer_for_held_start(runtime_id, found.to_vec(), checking)
     }
 }
 
-/// Run a check, bounded: its output, or a timed-out answer once `limit` passes (the check is then ended).
-fn run_bounded(path: &std::path::Path, args: &[&str], limit: std::time::Duration) -> Option<Answer> {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new(path).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
-    let (mut out, mut err) = (child.stdout.take()?, child.stderr.take()?);
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let (mut o, mut e) = (String::new(), String::new());
-        let _ = out.read_to_string(&mut o);
-        let _ = err.read_to_string(&mut e);
-        let _ = tx.send((o, e));
-    });
-    match rx.recv_timeout(limit) {
-        Ok((stdout, stderr)) => {
-            let exit = child.wait().ok().and_then(|s| s.code());
-            Some(Answer { exit, stdout, stderr, timed_out: false })
-        }
-        Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            Some(Answer { exit: None, stdout: String::new(), stderr: String::new(), timed_out: true })
-        }
+/// Use the exact running check only if its previous state is undecided (outstanding-checks.ts:38–46).
+fn answer_for_held_start(id: &str, found: Vec<Found>, checking: &CheckHandle) -> Vec<Found> {
+    if found.iter().any(|entry| entry.id == id && !entry.checking) {
+        return found;
     }
+    let Some(answer) = checking.wait() else { return found };
+    found.into_iter().map(|entry| if entry.id == id { answer.clone() } else { entry }).collect()
+}
+
+#[path = "agent_probe_runner.rs"]
+mod probe_runner;
+static PROBES: std::sync::LazyLock<probe_runner::Runner> = std::sync::LazyLock::new(Default::default);
+
+/// Quit owns discovery's child processes as well as turns (Electron before-quit).
+pub fn dispose_probes() {
+    PROBES.dispose();
+}
+
+/// Run a check, bounded: its output, or a timed-out answer once the limit passes.
+fn run_bounded(path: &std::path::Path, args: &[&str], limit: std::time::Duration) -> Option<Answer> {
+    PROBES.run(std::process::Command::new(path).args(args), limit).ok()
 }
 
 /// One sweep's watcher (RuntimeProbeWatcher), told as each agent's check begins and ends so a screen can show the
@@ -1428,15 +1409,19 @@ pub fn sweep(machine: &Machine, extra: Vec<SweepCheck>, plan: &SweepPlan) -> Set
     checks.extend(extra.into_iter().filter(|c| !going_ids.contains(&c.id)));
     let outstanding = plan.outstanding.clone();
     let late = plan.late.clone();
+    let joined = going_ids.clone();
     let mut settled = settle_within(checks, plan.deadline, move |id, found| {
-        // Only one check per agent is ever outstanding, so this is that one.
-        crate::invariants::lock(&outstanding).remove(id);
+        // A joined check has the original worker already publishing its answer.
+        if joined.contains(id) { return; }
         late(id, found);
+        crate::invariants::lock(&outstanding).remove(id);
     });
     {
         let mut held = crate::invariants::lock(&plan.outstanding);
         for (id, handle) in &settled.left {
-            held.insert(id.clone(), handle.clone());
+            if !going_ids.contains(id) && crate::invariants::lock(&handle.rx.0).is_none() {
+                held.insert(id.clone(), handle.clone());
+            }
         }
     }
     settled.answers.sort_by_key(|f| list_rank(&f.id));
@@ -1501,11 +1486,17 @@ pub fn discover_with_deadline(deadline: std::time::Duration) -> Vec<Found> {
         }),
         pending: Box::new(|| pending_found(crate::runtime::apple::APPLE_RUNTIME, crate::runtime::apple::APPLE_DISPLAY_NAME)),
     });
+    // Like index.ts:813–829, publish the sweep before allowing its late checks to patch it.
+    let published = Gate::new(false);
+    let _publish_on_drop = OpensOnDrop(published.clone());
     let plan = SweepPlan {
         deadline,
         each: EachOptions { stagger: SWEEP_STAGGER, ..Default::default() },
         outstanding: outstanding(),
-        late: std::sync::Arc::new(answered_late),
+        late: std::sync::Arc::new(move |id, found| {
+            published.wait();
+            answered_late(id, found);
+        }),
     };
     let before = crate::invariants::lock(&HELD_DISCOVERY).as_ref().map(|h| h.value.clone()).unwrap_or_default();
     let settled = sweep(&machine, extra, &plan);
@@ -1592,8 +1583,37 @@ fn start_readiness() -> &'static StartReadiness {
 /// index.ts `discoverForStart`: a stale answer is refreshed for the starting runtime alone. A start ON an agent the
 /// sweep went on without waits for THAT agent's own check, asked alone; a start on any other agent never does.
 pub fn discover_for_start(runtime_id: Option<&str>) -> Vec<Found> {
-    let found = start_readiness().for_start(runtime_id);
-    waits_for_its_own_check(runtime_id, found, discover_one_now)
+    discover_for_start_over(
+        runtime_id,
+        held_answer(),
+        |id| crate::invariants::lock(&outstanding()).get(id).cloned(),
+        |runtime| start_readiness().for_start(runtime),
+        discover_one_now,
+    )
+}
+
+/// The send's readiness read over the same outstanding checks the window sweep created. Only its own runtime can
+/// hold it. With no runtime, a held answer is enough; with no answer yet, use the bounded first-screen read.
+pub(crate) fn discover_for_start_over(
+    runtime_id: Option<&str>,
+    held: Option<Vec<Found>>,
+    checking: impl Fn(&str) -> Option<CheckHandle>,
+    refresh: impl FnOnce(Option<&str>) -> Vec<Found>,
+    ask_one: impl Fn(&str) -> Option<Found>,
+) -> Vec<Found> {
+    if let Some(found) = held {
+        let Some(id) = runtime_id else { return found };
+        if let Some(check) = checking(id) {
+            return answer_for_held_start(id, found, &check);
+        }
+    }
+    let found = refresh(runtime_id);
+    if let Some(id) = runtime_id
+        && let Some(check) = checking(id)
+    {
+        return answer_for_held_start(id, found, &check);
+    }
+    waits_for_its_own_check(runtime_id, found, ask_one)
 }
 
 /// The start's own agent, when the answer still has it being checked: its own check, asked alone (sweep-settle.ts

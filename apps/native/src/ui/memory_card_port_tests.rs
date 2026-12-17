@@ -301,3 +301,18 @@ fn a_release_after_the_last_memory_is_gone_does_not_open_the_old_disclosure() {
     assert_eq!(rt.state.people_panel.memories, json!({"memories": []}));
     assert!(node(&rt, HEAD).is_none());
 }
+
+#[test]
+fn a_long_memory_list_draws_only_this_conversations_lines_and_is_left_as_it_was() {
+    // The card reads the Memory screen's list by reference on every build: another conversation's memories are not drawn
+    // and not touched, however many there are.
+    let mut all: Vec<Value> = (0..200).map(|i| json!({"missionId": format!("mission_other_{i}"), "by": {"name": "Wren"}, "text": format!("Other {i}"), "status": "kept"})).collect();
+    all.push(line("Tests run with pnpm test.", "Yurt", "kept"));
+    let before = json!({"memories": all.clone()});
+    let mut rt = card(all, 720.0);
+    assert_eq!(summary(&rt), "Yurt remembered 1 thing");
+    click(&mut rt, HEAD);
+    assert_eq!(shown(&rt, FIRST).text.as_deref(), Some("Tests run with pnpm test."));
+    assert!(node(&rt, SECOND).is_none());
+    assert_eq!(rt.state.people_panel.memories, before);
+}

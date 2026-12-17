@@ -6,7 +6,7 @@
 use crate::thread_view::folder_caution;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{io::Read, path::Path};
 
 pub const WORKSPACE_ARGUMENT: &str = "--workspace=";
 
@@ -190,17 +190,20 @@ pub fn resolve_workspace_path(options: &ResolveOptions<'_>) -> WorkspaceResoluti
 
 /// The folder chosen last time, or `None` when there is none or the file is unreadable.
 pub fn read_remembered_workspace(file: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(file).ok()?;
+    let mut text = String::new();
+    std::fs::File::open(file).ok()?.take(64 * 1024).read_to_string(&mut text).ok()?;
     let parsed: Value = serde_json::from_str(&text).ok()?;
     let path = parsed.get("path")?.as_str()?;
     (!path.is_empty()).then(|| path.to_owned())
 }
 
+/// Record shared by the atomic Native store writer and Electron's receipt format.
+pub(crate) fn remembered_workspace_record(path: &str) -> Value {
+    json!({ "schemaVersion": 1, "path": path })
+}
+
 pub fn write_remembered_workspace(file: &Path, path: &str) -> Result<(), String> {
-    let record = json!({
-        "schemaVersion": 1,
-        "path": path,
-    });
+    let record = remembered_workspace_record(path);
     let json = serde_json::to_string_pretty(&record)
         .map_err(|e| format!("Could not serialize workspace.json: {e}"))?;
     std::fs::write(file, format!("{json}\n"))
@@ -213,6 +216,22 @@ pub fn write_remembered_workspace(file: &Path, path: &str) -> Result<(), String>
 pub fn startup_install_directory(exe: Option<&Path>) -> Option<String> {
     let dir = exe?.parent()?;
     (dir.parent().is_some()).then(|| dir.to_string_lossy().into_owned())
+}
+
+/// A default is not a workspace until it can be made (Electron index.ts:2034–2042).
+/// Never create an explicitly named, remembered, or launch folder here.
+pub(crate) fn prepare_startup_workspace(
+    options: &ResolveOptions<'_>,
+    make_default: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> WorkspaceResolution {
+    let chosen = resolve_workspace_path(options);
+    if chosen.source == WorkspaceSource::Default
+        && let Some(path) = chosen.path.as_deref()
+        && make_default(Path::new(path)).is_err()
+    {
+        return WorkspaceResolution { path: None, source: WorkspaceSource::None };
+    }
+    chosen
 }
 
 pub fn resolve_startup_workspace(remembered: Option<&str>) -> Option<String> {
@@ -232,7 +251,7 @@ pub fn resolve_startup_workspace(remembered: Option<&str>) -> Option<String> {
     // .app launched from Finder starts in "/", which folder_caution already refuses as a launch folder; "/" must never
     // be the install folder, or every remembered folder sits inside it and is thrown away (live hour, 26 Nov).
     let install_dir = startup_install_directory(std::env::current_exe().ok().as_deref());
-    resolve_workspace_path(&ResolveOptions {
+    prepare_startup_workspace(&ResolveOptions {
         argv: &argv,
         cwd: &cwd,
         install_directory: install_dir.as_deref(),
@@ -241,6 +260,6 @@ pub fn resolve_startup_workspace(remembered: Option<&str>) -> Option<String> {
         win32: cfg!(windows),
         home_directory: home.as_deref(),
         system_directory: system_dir.as_deref(),
-    })
+    }, |path| std::fs::create_dir_all(path))
     .path
 }

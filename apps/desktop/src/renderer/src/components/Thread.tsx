@@ -78,6 +78,7 @@ import type { LiveCallAsk } from '../liveCall.js'
 import { WORKSPACE_REVEAL_CHANNEL, WORKSPACE_SAVE_COPY_CHANNEL } from '../../../shared/ipc.js'
 import { failureSaid, onTheComputer } from '../onTheComputer.js'
 import { downloadCopy } from '../saveHere.js'
+import { clock } from '../../../shared/clock.js'
 
 /**
  * The files a teammate handed over, and what the host said when a press
@@ -279,7 +280,7 @@ export function ThreadItems({
   readonly workspaceId?: string | undefined
   /** How to answer a question the run ended on. Absent on earlier turns. */
   readonly decision:
-    | { readonly onChoose: (option: DecisionOption) => void; readonly busy: boolean; readonly standing: string }
+    | { readonly onChoose: (option: DecisionOption) => void; readonly busy: boolean; readonly standing: string; readonly refusal?: string }
     | undefined
 }): ReactElement {
   /*
@@ -334,7 +335,7 @@ export function ThreadItems({
             <div className="lc-agentline" key={item.key}>
               {face(index)}
               <div className="lc-agentline__body">
-                <AgentText text={item.text} streaming={item.streaming === true} />
+                <AgentText text={item.text} streaming={item.streaming === true} pictures />
                 {/* What it published elsewhere, as cards, once the reply is whole (0.727). */}
                 {item.streaming !== true && <PublishedCards text={item.text} />}
                 {index === lastSpeech && replyText !== undefined && !footTakesCopy && (
@@ -563,6 +564,17 @@ export function ThreadItems({
             </div>
           )
         }
+        if (item.type === 'said-mid-turn') {
+          // The person's words, as their own bubble, marked as given while it worked (main/mid-turn.ts).
+          return (
+            <div key={item.key} className="lc-midturn">
+              <div className="lc-bubble"><LinkedWords text={item.text} /></div>
+              <div className="lc-midturn__mark">
+                {item.from === 'app' ? `From ${item.app ?? 'an app'} · ` : ''}Sent while it was working · it read this at its next step
+              </div>
+            </div>
+          )
+        }
         if (item.type === 'decision') {
           // Only where an answer can actually be given. buildThread already
           // withholds the item on earlier turns; this is the second half of
@@ -576,6 +588,7 @@ export function ThreadItems({
               standing={decision.standing}
               busy={decision.busy}
               onChoose={decision.onChoose}
+              {...(decision.refusal === undefined ? {} : { refusal: decision.refusal })}
             />
           )
         }
@@ -944,7 +957,7 @@ export interface ThreadProps {
   /** The provider's servers were busy (0.511): carry the same conversation on. */
   readonly onContinueAfterBusy?: () => void
   /** The agent's plan ran out (0.774): carry the work on with another agent, briefed with what was done. */
-  readonly carryOn?: { readonly label: string; readonly from: MissionRuntimeId; readonly why: 'plan' | 'provider'; readonly busy: boolean; readonly refused?: string; readonly onPress: () => void }
+  readonly carryOn?: { readonly label: string; readonly from: MissionRuntimeId; readonly why: 'plan' | 'provider' | 'process'; readonly busy: boolean; readonly refused?: string; readonly onPress: () => void }
   /** A run that failed because its runtime is signed out: that runtime's sign-in. */
   readonly signInRuntime?: MissionRuntimeId
   /** Open the conversation a received message was written in. */
@@ -957,6 +970,8 @@ export interface ThreadProps {
    * with no way to answer it.
    */
   readonly onAnswer?: (option: DecisionOption) => void
+  /** Why the last choice on the decision card was not sent, shown on that card (session-lock.ts, 2 Dec 2026). */
+  readonly answerRefusal?: string
   /** A suggested task, as this conversation's next turn (2026-10-30, NextSteps.tsx); absent while it cannot be sent. */
   readonly onNextHere?: (step: NextStep) => void
   /** A suggested task, as a new conversation with the same teammate. */
@@ -1170,6 +1185,7 @@ export function Thread({
   onOpenSenderRun,
   wasPlan,
   onAnswer,
+  answerRefusal,
   onNextHere,
   onNextStart,
   busyModel,
@@ -1611,10 +1627,7 @@ onResume,
     .at(-1) ?? 0
   const stopped = cancelled ? cancellationSummary(events, plannedSteps, workspacePath) : undefined
   const stoppedAt = cancelled
-    ? new Date(events.at(-1)?.occurredAt ?? Date.now()).toLocaleTimeString(undefined, {
-        hour: '2-digit',
-        minute: '2-digit'
-      })
+    ? clock(new Date(events.at(-1)?.occurredAt ?? Date.now()))
     : undefined
   // Follow the newest line while the person is at the bottom, and stop the
   // moment they scroll up to read something. See `stickToBottom.ts` for why
@@ -1863,7 +1876,7 @@ onResume,
           decision={
             onAnswer === undefined
               ? undefined
-              : { onChoose: onAnswer, busy: running, standing: decisionStanding({ sandbox: sandbox ?? restoredMission?.sandbox, events }) }
+              : { onChoose: onAnswer, busy: running, standing: decisionStanding({ sandbox: sandbox ?? restoredMission?.sandbox, events }), ...(answerRefusal === undefined ? {} : { refusal: answerRefusal }) }
           }
           {...(busyModel === undefined || !running ? {} : { busyModel })}
           {...(onStopRun === undefined || !running ? {} : { onStop: onStopRun })}
@@ -2124,6 +2137,7 @@ onResume,
             <span>
               {carryOn.why === 'provider'
                 ? `${runtimeDisplayName(carryOn.from)} stopped on an error before it did anything, so another agent can do the task from the start.`
+                : carryOn.why === 'process' ? `${runtimeDisplayName(carryOn.from)} stopped because its process failed. The next agent is told to reconcile unfinished actions before carrying on.`
                 : `${runtimeDisplayName(carryOn.from)} ran out of its plan. What it did is kept, and the next agent is told what was done and what is left.`}
             </span>
             <button type="button" className="lc-button" onClick={carryOn.onPress} disabled={carryOn.busy}>

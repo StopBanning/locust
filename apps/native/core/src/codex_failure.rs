@@ -3,42 +3,60 @@
 //! Codex's words for a sign-in that can no longer be refreshed named no pattern, so the failure read as "unknown" and
 //! the card offered no sign-in (QA-2026-09-29 round 2, N11).
 
-use crate::invariants::regex;
+use regex::Regex;
 
-const QUOTA: &[&str] = &[
-    r"(?i)\byou(?:'ve| have) hit your usage limit\b",
-    r"(?i)\b(?:usage|quota) limit (?:has been )?(?:reached|exceeded)\b",
-    r"(?i)\b(?:quota|usage allowance) (?:is )?exhausted\b",
-    r"(?i)\binsufficient_quota\b",
-];
-const RATE_LIMIT: &[&str] = &[r"(?i)\brate[_ -]?limit(?:ed| exceeded)?\b", r"(?i)\btoo many requests\b", r"(?i)\bhttp\s*429\b"];
-const AUTHENTICATION: &[&str] = &[
-    r"(?i)\bauthentication (?:failed|required)\b",
-    r"(?i)\bunauthorized\b",
-    r"(?i)\binvalid api key\b",
-    r"(?i)\blogin (?:required|expired)\b",
-    r"(?i)\baccess token could not be refreshed\b",
-    r"(?i)\bsign in again\b",
-];
-const SAFETY: &[&str] = &[r"(?i)\bsafety (?:policy|refusal|block)\b", r"(?i)\bblocked by policy\b", r"(?i)\bcontent policy\b"];
+// Each list is a function of `static_regex!`s, built once for the process: the failure card asks on every rebuild of the
+// window, and `invariants::regex` hands out a clone with an empty search cache on every call.
+fn quota() -> [&'static Regex; 4] {
+    [
+        crate::static_regex!(r"(?i)\byou(?:'ve| have) hit your usage limit\b"),
+        crate::static_regex!(r"(?i)\b(?:usage|quota) limit (?:has been )?(?:reached|exceeded)\b"),
+        crate::static_regex!(r"(?i)\b(?:quota|usage allowance) (?:is )?exhausted\b"),
+        crate::static_regex!(r"(?i)\binsufficient_quota\b"),
+    ]
+}
+fn rate_limit() -> [&'static Regex; 3] {
+    [
+        crate::static_regex!(r"(?i)\brate[_ -]?limit(?:ed| exceeded)?\b"),
+        crate::static_regex!(r"(?i)\btoo many requests\b"),
+        crate::static_regex!(r"(?i)\bhttp\s*429\b"),
+    ]
+}
+fn authentication() -> [&'static Regex; 6] {
+    [
+        crate::static_regex!(r"(?i)\bauthentication (?:failed|required)\b"),
+        crate::static_regex!(r"(?i)\bunauthorized\b"),
+        crate::static_regex!(r"(?i)\binvalid api key\b"),
+        crate::static_regex!(r"(?i)\blogin (?:required|expired)\b"),
+        crate::static_regex!(r"(?i)\baccess token could not be refreshed\b"),
+        crate::static_regex!(r"(?i)\bsign in again\b"),
+    ]
+}
+fn safety() -> [&'static Regex; 3] {
+    [
+        crate::static_regex!(r"(?i)\bsafety (?:policy|refusal|block)\b"),
+        crate::static_regex!(r"(?i)\bblocked by policy\b"),
+        crate::static_regex!(r"(?i)\bcontent policy\b"),
+    ]
+}
 
-fn any(patterns: &[&'static str], message: &str) -> bool {
-    patterns.iter().any(|p| regex(p).is_match(message))
+fn any(patterns: &[&Regex], message: &str) -> bool {
+    patterns.iter().any(|p| p.is_match(message))
 }
 
 /// The kind a Codex failure message names: a route limit first, then a failed sign-in, then a safety block.
 pub fn failure_kind(message: Option<&str>) -> &'static str {
     let Some(message) = message else { return "unknown" };
-    if any(QUOTA, message) {
+    if any(&quota(), message) {
         return "quota-exhausted";
     }
-    if any(RATE_LIMIT, message) {
+    if any(&rate_limit(), message) {
         return "temporary-rate-limit";
     }
-    if any(AUTHENTICATION, message) {
+    if any(&authentication(), message) {
         return "authentication-failed";
     }
-    if any(SAFETY, message) {
+    if any(&safety(), message) {
         return "safety-blocked";
     }
     "unknown"
@@ -60,7 +78,7 @@ pub fn app_server_failure_kind(info: &str, message: &str) -> &'static str {
 /// output. Another process held one of the sandbox's files, usually a Codex app process still running in the
 /// background; Auto skips the sandbox. The row said only "failed".
 pub fn sandbox_did_not_start(output: Option<&str>) -> bool {
-    output.is_some_and(|output| regex(r"(?i)helper_unknown_error|setup refresh had errors").is_match(output))
+    output.is_some_and(|output| crate::static_regex!(r"(?i)helper_unknown_error|setup refresh had errors").is_match(output))
 }
 
 /// What the row says when `sandbox_did_not_start` (`CODEX_SANDBOX_DID_NOT_START`).

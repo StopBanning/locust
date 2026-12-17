@@ -12,7 +12,7 @@ fn approval_remote_setup_on_an_unsupported_terminal_shows_manual_guidance() {
     let store = crate::store::Store::new(temp.0.join("native"), temp.0.join("electron")).unwrap();
     let folder = temp.0.join("workspace");
     std::fs::create_dir_all(&folder).unwrap();
-    let launcher = RealLauncher { store: Some(store.clone()) };
+    let launcher = locust_core::remote_control::RealLauncher { store: Some(store.clone()) };
     let refusal = launcher.open_setup(&folder.join("not-a-real-agent"), &folder).unwrap_err();
     let expected = "Open Claude Code in a terminal in this folder to complete setup, then enable this switch again.";
     assert_eq!(refusal, expected);

@@ -259,6 +259,14 @@ fn a_room_whose_answer_is_working_works_and_stands_where_that_live_answer_does()
     assert_eq!(rect(&rt, "sidebar-room-title-room_release")[0] - row[0], 6.0 + 6.0 + 6.0 + 20.0 + 6.0);
 }
 
+// case: speed pass (view_memo.rs `drew_shimmer`): a room whose answer works says, as its shimmering name is drawn, that
+// the window has motion to keep, so the poll asks no list of its own; a room with nothing working says nothing
+#[test]
+fn a_working_rooms_shimmering_name_tells_the_window_it_drew_motion() {
+    assert_eq!(release_sidebar("running").state.view_memo.shimmer(), Some(true), "the room's working name was drawn");
+    assert_eq!(release_sidebar("completed").state.view_memo.shimmer(), None, "nothing in the list works");
+}
+
 #[test]
 fn a_room_holding_the_open_conversation_is_drawn_however_far_down_the_list_it_is() {
     // Sidebar.tsx: `openAt` finds a room by any of its answers, and the list draws at least that far.

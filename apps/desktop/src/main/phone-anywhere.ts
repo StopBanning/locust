@@ -968,6 +968,8 @@ export function createPhoneAnywhere(options: {
     mcpAddress: (): string | undefined => (saved === undefined || saved.closing === true ? undefined : `${saved.relay}/v1/room/${saved.room}/mcp`),
     /** The relay takes apps for this room, or no longer: off forgets every app it registered. */
     mcpOpen: (on: boolean): Promise<boolean> => (saved === undefined || saved.closing === true ? Promise.resolve(!on) : command({ t: on ? 'mcp-open' : 'mcp-close' })),
+    /** The apps' live keys, by hash (remote-mcp.ts share): the relay answers their hello while this computer is off. */
+    mcpKeys: (keys: readonly { readonly h: string; readonly until: number }[]): Promise<boolean> => (saved === undefined || saved.closing === true ? Promise.resolve(false) : command({ t: 'mcp-keys', keys })),
 
     /** This PC's room on the relay, for Scout's away look; nothing while phones are off. */
     room: (): { readonly relay: string; readonly room: string } | undefined => (saved === undefined || saved.closing === true ? undefined : { relay: saved.relay, room: saved.room }),

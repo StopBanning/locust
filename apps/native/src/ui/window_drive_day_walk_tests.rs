@@ -207,6 +207,16 @@ fn a_send_still_pending_keeps_its_sidebar_row_and_running_count_under_settings()
     s.nothing_installed = false;
     let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);
+    // Keep the ordinary-picker and Escape assertions on the idle side of the same send.
+    click(&mut rt, "model-chip");
+    assert!(rt.find("model-menu").is_some(), "the model chip opens the picker at rest");
+    rt.update(|s, tx| {
+        assert!(on_key(s, &KeyEvent::from(Key::Escape), tx), "Escape is taken");
+    });
+    for _ in 0..4 {
+        rt.frame(0.05);
+    }
+    assert!(rt.find("model-menu").is_none(), "Escape closes the idle picker");
     let (x, y) = rt.find("composer").expect("Home composer");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -218,19 +228,10 @@ fn a_send_still_pending_keeps_its_sidebar_row_and_running_count_under_settings()
     assert!(rt.state.sending.is_pending(), "the send's answer is held");
     assert!(rt.find("conversation-open-pending:codec").is_some(), "before Settings: the starting row is drawn in the sidebar");
     assert!(rt.find("titlebar-running").is_some(), "before Settings: the title bar says it is running. On screen: {:?}", drawn(&rt));
-    // Big Brother's recipe (~/work/scratch/evidence/day-walk-1206/w1.json, release 5ed759d2a, `--script` on the virtual
-    // clock): the model chip is opened ("Reading the models…") and put away with Escape, then Settings opens from the
-    // sidebar's footer. Its queued follow-up ("Sends when Codec finishes") is not reachable here: `can_queue` needs a
-    // running turn with a conversation, which a send held before the engine answers never has. Not reproduced with
-    // the rest of the recipe; Big Brother's read is that the sighting came from the script's clock racing a real child.
+    // Electron Composer.tsx:3003 (af9822642): the model chip is disabled during handoff's starting phase.
+    // No conversation/run receipt exists in this intentionally held send, so the same press does not open it yet.
     click(&mut rt, "model-chip");
-    assert!(rt.find("model-menu").is_some(), "the model chip opens the picker");
-    rt.update(|s, tx| {
-        assert!(on_key(s, &KeyEvent::from(Key::Escape), tx), "Escape is taken");
-    });
-    for _ in 0..4 {
-        rt.frame(0.05);
-    }
+    assert!(rt.find("model-menu").is_none(), "a send without a run receipt cannot open the handoff picker");
     click(&mut rt, "sidebar-footer-settings");
     for _ in 0..10 {
         rt.frame(0.05);

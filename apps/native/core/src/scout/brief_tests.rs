@@ -251,6 +251,8 @@ impl Harness {
 // Part A: scout-brings-a-morning-brief.test.ts (8 tests)
 // =================================================================================================
 
+// apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:59
+// case: says each count in Locust’s words, and one sentence when nothing happened
 #[test]
 fn brief_fact_says_each_count_in_locusts_words_and_one_sentence_when_quiet() {
     let full = brief_fact(
@@ -304,6 +306,8 @@ fn brief_fact_says_each_count_in_locusts_words_and_one_sentence_when_quiet() {
     assert_eq!(quiet.lines, None);
 }
 
+// apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:80
+// case: is kept as an hour Settings offers, and turned off with null
 #[test]
 fn brief_at_is_kept_as_an_hour_settings_offers_and_cleared_with_null() {
     let base = ScoutSettings::default();
@@ -325,6 +329,8 @@ fn brief_at_is_kept_as_an_hour_settings_offers_and_cleared_with_null() {
     );
 }
 
+// apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:86
+// case: comes with the first look from its hour on, once a day, counting since the last
 #[test]
 fn brief_comes_once_a_day_from_its_hour_on_counting_since_last() {
     let h = Harness::new("brief-daily", local_dt(2026, 10, 22, 6, 30, 0));
@@ -379,6 +385,8 @@ fn brief_comes_once_a_day_from_its_hour_on_counting_since_last() {
     );
 }
 
+// apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:119
+// case: names the span it counts, says "at least" past its cut, and says when a check is out of date
 #[test]
 fn brief_names_the_span_it_counts_says_at_least_when_capped_and_marks_stale_check() {
     assert_eq!(
@@ -438,6 +446,8 @@ fn brief_names_the_span_it_counts_says_at_least_when_capped_and_marks_stale_chec
     );
 }
 
+// apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:128
+// case: after a weekend asleep, Monday’s brief says since Friday, and leaves out GitHub it could not read
 #[test]
 fn brief_after_weekend_says_since_friday_and_leaves_out_unread_github() {
     let h = Harness::new("brief-weekend", local_dt(2026, 10, 22, 6, 30, 0));
@@ -483,6 +493,8 @@ fn brief_after_weekend_says_since_friday_and_leaves_out_unread_github() {
     );
 }
 
+// apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:154
+// case: says what it checked and found quiet, what it set aside, and what it held back from the phone
 #[test]
 fn brief_says_what_it_checked_quiet_set_aside_and_held_from_phone() {
     let brief = brief_fact(
@@ -548,6 +560,8 @@ fn brief_says_what_it_checked_quiet_set_aside_and_held_from_phone() {
     );
 }
 
+// apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:179
+// case: counts from the looks since the last brief, and starts again after it
 #[test]
 fn brief_counts_from_looks_since_last_brief_and_resets_after_it() {
     let h = Harness::new("brief-counts", local_dt(2026, 10, 22, 6, 30, 0));
@@ -624,6 +638,8 @@ fn brief_counts_from_looks_since_last_brief_and_resets_after_it() {
     );
 }
 
+// apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:215
+// case: waits for quiet hours to end
 #[test]
 fn brief_waits_for_quiet_hours_to_end() {
     let h = Harness::new("brief-quiet", local_dt(2026, 10, 22, 6, 30, 0));
@@ -646,6 +662,8 @@ fn brief_waits_for_quiet_hours_to_end() {
 // Part B: scout-brings-a-weekly-tune-up.test.ts (7 tests)
 // =================================================================================================
 
+// apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts:58
+// case: counts a week, and the first look seven days on brings it as one card; the next week starts with that look
 #[test]
 fn week_counts_and_first_look_seven_days_on_brings_one_card_and_resets() {
     let h = Harness::new("week-basic", local_dt(2026, 10, 22, 14, 0, 0));
@@ -702,6 +720,8 @@ fn week_counts_and_first_look_seven_days_on_brings_one_card_and_resets() {
     assert_eq!(week_cards.len(), 1);
 }
 
+// apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts:88
+// case: offers to stop watching GitHub when its cards were dismissed three times and never used, and the press does it
 #[test]
 fn week_offers_to_stop_watching_github_after_three_dismissals_and_tune_applies_it() {
     let h = Harness::new("week-tune-github", local_dt(2026, 10, 22, 14, 0, 0));
@@ -743,6 +763,8 @@ fn week_offers_to_stop_watching_github_after_three_dismissals_and_tune_applies_i
     assert!(!after.cards.iter().any(|c| c.fact.key.starts_with("week:")));
 }
 
+// apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts:105
+// case: does not offer it when one card was used, sent on or changed first
 #[test]
 fn week_does_not_offer_watch_off_when_one_card_was_used_sent_or_changed() {
     let h = Harness::new("week-used", local_dt(2026, 10, 22, 14, 0, 0));
@@ -769,6 +791,8 @@ fn week_does_not_offer_watch_off_when_one_card_was_used_sent_or_changed() {
     assert_eq!(week[0].fact.tune, None);
 }
 
+// apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts:120
+// case: is never put to Scout’s model: beside other news it is left out of the look’s prompt
 #[test]
 fn week_is_never_put_to_scouts_model_even_beside_other_news() {
     let h = Harness::new("week-not-asked", local_dt(2026, 10, 22, 14, 0, 0));
@@ -787,6 +811,8 @@ fn week_is_never_put_to_scouts_model_even_beside_other_news() {
     assert!(h.cards_of("pr:")[0].reading);
 }
 
+// apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts:135
+// case: offers looking every 30 minutes after a week that needed nothing
 #[test]
 fn week_offers_looking_every_30_minutes_after_quiet_week() {
     let h = Harness::new("week-quiet", local_dt(2026, 10, 22, 14, 0, 0));
@@ -811,6 +837,8 @@ fn week_offers_looking_every_30_minutes_after_quiet_week() {
     assert_eq!(after.settings.every_minutes, 30);
 }
 
+// apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts:146
+// case: counts only the cards a week raised, and lets a tally two weeks old go without a card
 #[test]
 fn week_counts_only_cards_it_raised_and_drops_stale_two_week_tally() {
     let h = Harness::new("week-stale", local_dt(2026, 10, 22, 14, 0, 0));
@@ -843,6 +871,8 @@ fn week_counts_only_cards_it_raised_and_drops_stale_two_week_tally() {
     assert_eq!(disk2["week"]["looks"], 1);
 }
 
+// apps/desktop/src/main/scout-brings-a-weekly-tune-up.test.ts:163
+// case: keeps its tally whole or not at all, and counts days by the calendar
 #[test]
 fn week_tally_validates_whole_object_and_counts_calendar_days() {
     let w = empty_week("2026-10-22");
@@ -891,6 +921,8 @@ fn issue(number: u64, created_at: DateTime<FixedOffset>) -> IssueOpened {
     }
 }
 
+// apps/desktop/src/main/scout-says-what-it-saw.test.ts:60
+// case: writes each reason as it happens: told already, past the three new issues, a watch off, GitHub unread, quiet hours
 #[test]
 fn log_writes_each_reason_as_it_happens() {
     let h = Harness::new("saw-reasons", local_dt(2026, 10, 22, 14, 0, 0));
@@ -1015,6 +1047,8 @@ fn log_writes_each_reason_as_it_happens() {
     );
 }
 
+// apps/desktop/src/main/scout-says-what-it-saw.test.ts:110
+// case: says why GitHub was not read: a folder not on GitHub is no failure; a signed-out CLI says how to sign in (0.835)
 #[test]
 fn github_unread_reason_is_classified_and_not_on_github_is_no_failure() {
     assert_eq!(
@@ -1095,6 +1129,8 @@ fn plain_entry(
     })
 }
 
+// apps/desktop/src/main/scout-says-what-it-saw.test.ts:138
+// case: says a card that was raised but kept off the phone, and why
 #[test]
 fn log_lines_says_card_raised_but_held_off_phone_and_why() {
     let at = local_dt(2026, 10, 22, 23, 5, 0);
@@ -1118,6 +1154,8 @@ fn log_lines_says_card_raised_but_held_off_phone_and_why() {
     );
 }
 
+// apps/desktop/src/main/scout-says-what-it-saw.test.ts:144
+// case: keeps looks that found the same as one, and nothing older than fourteen days
 #[test]
 fn log_merges_same_quiet_looks_prunes_past_fourteen_days_and_persists_to_disk() {
     let at = |day: u32, hour: u32| local_dt(2026, 10, day, hour, 0, 0);
@@ -1169,6 +1207,8 @@ fn log_merges_same_quiet_looks_prunes_past_fourteen_days_and_persists_to_disk() 
     assert_eq!(again.log().entries.len(), 1);
 }
 
+// apps/desktop/src/main/scout-says-what-it-saw.test.ts:166
+// case: gives a question to Scout the record, newest first, each look by the name its answer must use
 #[test]
 fn why_brief_lists_looks_newest_first_each_by_name_and_handles_empty() {
     let log = vec![
@@ -1205,12 +1245,22 @@ fn why_brief_lists_looks_newest_first_each_by_name_and_handles_empty() {
         scout_log_brief(&[], &[], local_dt(2026, 10, 22, 12, 0, 0))
             .contains("The record is empty")
     );
+
+    // Send the same two persisted look records through the live question-brief
+    // selector, not only through the formatter in isolation.
+    let now = local_dt(2026, 10, 22, 12, 0, 0);
+    let h = Harness::new("saw-question-history", now);
+    let records = Value::Array(log.iter().map(super::log::ScoutLogEntry::to_json).collect());
+    fs::write(h.dir.0.join("scout-looks.json"), records.to_string()).unwrap();
+    assert_eq!(h.scout.why_brief(), brief, "Scout's question handoff must use its exact saved look brief");
 }
 
 // =================================================================================================
 // Part D: scout-keeps-notes-you-can-read.test.ts (5 tests)
 // =================================================================================================
 
+// apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts:54
+// case: are read as plain lines, list marks and blank lines dropped, the newest kept
 #[test]
 fn notes_drop_list_marks_and_blanks_cap_at_max_and_extract_only_scout_note() {
     assert_eq!(
@@ -1225,6 +1275,8 @@ fn notes_drop_list_marks_and_blanks_cap_at_max_and_extract_only_scout_note() {
         .collect::<Vec<_>>()
         .join("\n");
     assert_eq!(notes_from(&fifty).len(), MAX_SCOUT_NOTES);
+    assert_eq!(notes_from(&fifty).first(), Some(&format!("note {}", 50 - MAX_SCOUT_NOTES)));
+    assert_eq!(notes_from(&fifty).last().map(String::as_str), Some("note 49"));
     assert_eq!(
         scout_note_of("ITEM 1\nTAKE: x\nNOTE: Wren owns the Mac build."),
         Some("Wren owns the Mac build.".into())
@@ -1237,6 +1289,8 @@ fn notes_drop_list_marks_and_blanks_cap_at_max_and_extract_only_scout_note() {
     );
 }
 
+// apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts:64
+// case: never go out inside a draft: the draft stops where the note starts
 #[test]
 fn notes_never_leak_into_a_draft() {
     let team = vec![AnswerTeammate {
@@ -1267,6 +1321,8 @@ fn notes_never_leak_into_a_draft() {
     );
 }
 
+// apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts:73
+// case: are read into a look, which may add one, dated, said once
 #[test]
 fn notes_are_read_into_look_dated_when_added_and_deduped() {
     let h = Harness::new("notes-look", local_dt(2026, 10, 22, 14, 0, 0));
@@ -1322,6 +1378,8 @@ fn notes_are_read_into_look_dated_when_added_and_deduped() {
     assert_eq!(h.scout.state().notes.len(), 2);
 }
 
+// apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts:93
+// case: are what the person keeps: changed or cleared in Settings, and kept on disk
 #[test]
 fn notes_are_kept_changed_and_cleared_across_restarts() {
     let h = Harness::new("notes-disk", local_dt(2026, 10, 22, 14, 0, 0));
@@ -1335,6 +1393,7 @@ fn notes_are_kept_changed_and_cleared_across_restarts() {
 
     h.scout.save_notes("");
     assert!(h.scout.state().notes.is_empty());
+    assert!(h.on_disk().get("notes").is_none(), "clearing removes the persisted notes");
 
     h.scout.save_notes("kept");
     let sched2 = FakeScheduler::new(local_dt(2026, 10, 22, 14, 0, 0).timestamp_millis());
@@ -1342,8 +1401,73 @@ fn notes_are_kept_changed_and_cleared_across_restarts() {
     assert_eq!(again.state().notes, vec!["kept".to_owned()]);
 }
 
+// apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts:108
+// case: leave a look’s prompt as it was when there are none
 #[test]
 fn prompt_omits_notes_section_when_empty() {
     let prompt = scout_prompt(&[ScoutFact::simple("k", ScoutUrgency::Now, "A fact.")], &[], None, &[]);
     assert!(!prompt.contains("Your notes from earlier looks"));
+}
+
+// apps/desktop/src/main/a-scout-file-it-cannot-read-is-never-overwritten.test.ts:48
+// case: missing, is a first start, and the first save writes it
+#[test]
+fn first_scout_save_writes_a_missing_file() {
+    let h = Harness::new("first-save", local_dt(2026, 10, 22, 14, 0, 0));
+    assert!(!h.dir.0.join("scout.json").exists());
+    assert!(!h.scout.state().settings.on);
+    let changed = h.scout.set(&ScoutChange {
+        goal: Some("Watch the Mac build.".into()),
+        ..Default::default()
+    });
+    assert_eq!(changed.settings.goal.as_deref(), Some("Watch the Mac build."));
+    assert!(h.dir.0.join("scout.json").is_file(), "a missing Scout file must be created on first save");
+    assert_eq!(h.on_disk()["settings"]["goal"], "Watch the Mac build.");
+}
+
+// apps/desktop/src/main/a-scout-file-it-cannot-read-is-never-overwritten.test.ts:55
+// case: that does not parse, is kept beside it, and Scout starts fresh
+#[test]
+fn real_scout_preserves_corrupt_bytes_before_starting_fresh() {
+    let h = Harness::new("save-after-corruption", local_dt(2026, 10, 22, 14, 0, 0));
+    let broken = br#"{"settings": {"on": true, "goal": "half a fi"#;
+    fs::write(h.dir.0.join("scout.json"), broken).unwrap();
+    assert!(!h.scout.state().settings.on);
+    let backups = fs::read_dir(&h.dir.0).unwrap().map(Result::unwrap)
+        .filter(|e| e.file_name().to_string_lossy().starts_with("scout.json.unreadable-"))
+        .collect::<Vec<_>>();
+    assert_eq!(backups.len(), 1, "Scout must keep one unreadable copy beside the new file");
+    assert_eq!(fs::read(backups[0].path()).unwrap(), broken);
+    h.scout.set(&ScoutChange {
+        goal: Some("Watch the Mac build.".into()),
+        ..Default::default()
+    });
+    assert_eq!(h.on_disk()["settings"]["goal"], "Watch the Mac build.");
+    assert_eq!(fs::read(backups[0].path()).unwrap(), broken);
+}
+
+// apps/desktop/src/main/a-scout-file-it-cannot-read-is-never-overwritten.test.ts:65
+// case: that cannot be read at all, is left as it is: Scout works from memory and writes nothing over it
+#[test]
+fn unreadable_scout_path_keeps_the_in_memory_change_only() {
+    let h = Harness::new("save-unreadable-path", local_dt(2026, 10, 22, 14, 0, 0));
+    let file = h.dir.0.join("scout.json");
+    fs::create_dir(&file).unwrap();
+    fs::write(file.join("inside.txt"), b"kept").unwrap();
+    assert!(!h.scout.state().settings.on);
+    let changed = h.scout.set(&ScoutChange {
+        goal: Some("Watch the Mac build.".into()),
+        ..Default::default()
+    });
+    assert_eq!(changed.settings.goal.as_deref(), Some("Watch the Mac build."));
+    assert_eq!(h.scout.state().settings.goal.as_deref(), Some("Watch the Mac build."));
+    assert!(file.is_dir());
+    assert_eq!(fs::read(file.join("inside.txt")).unwrap(), b"kept");
+    let state = h.scout.set_from_settings(&ScoutChange {
+        goal: Some("Do not claim this was saved.".into()),
+        ..Default::default()
+    });
+    assert!(state.is_err(), "the window must not report writing an unreadable Scout file");
+    assert_eq!(h.scout.state().settings.goal.as_deref(), Some("Watch the Mac build."));
+    assert_eq!(fs::read(file.join("inside.txt")).unwrap(), b"kept");
 }

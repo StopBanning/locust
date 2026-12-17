@@ -33,6 +33,7 @@ fn long_file_label_yields_to_open_and_copy_at_narrow_width() {
         |(s, file), _| {
             col().w_full().key("card").child(file_rows(
                 std::slice::from_ref(file), None, &Palette::new(true), s, "turn",
+                &CloudFileAuthority::of(s, None),
             ))
         },
         (220.0, 240.0),

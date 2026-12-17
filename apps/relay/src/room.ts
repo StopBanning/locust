@@ -140,11 +140,11 @@ export class Room {
   }
 
   /** A request for the PC to answer, held until it does or MCP_ASK_MS passes. Registered before it is sent. */
-  private async held(kind: 'token' | 'call', body: string, auth?: string): Promise<McpReply> {
+  private async held(kind: 'token' | 'call', body: string, auth?: string, wait: number = MCP_ASK_MS): Promise<McpReply> {
     const ask = base64url(crypto.getRandomValues(new Uint8Array(12)))
     let settle: (reply: McpReply) => void = () => undefined
     const answered = new Promise<McpReply>((resolve) => { settle = resolve })
-    const timer = setTimeout(() => settle({ status: 504, body: JSON.stringify({ error: 'pc-timeout' }) }), MCP_ASK_MS)
+    const timer = setTimeout(() => settle({ status: 504, body: JSON.stringify({ error: 'pc-timeout' }) }), wait)
     this.waiting.set(ask, (reply) => settle(reply))
     try {
       const refused = await this.serial(() => this.core.mcp.forward(ask, kind, body, auth))
@@ -218,7 +218,9 @@ export class Room {
       const body = await hookBody(request)
       if (body === undefined || body.length > MAX_MCP_BODY) return json(413, { error: 'too-big' })
       const reply = await this.held('token', body)
-      return new Response(reply.body, { status: reply.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', pragma: 'no-cache' } })
+      // The computer off or slow is for now, never a refused key: a 5xx with a time to come back, so the app keeps its sign-in.
+      const later = reply.status === 503 || reply.status === 504 ? { 'retry-after': '30' } : {}
+      return new Response(reply.body, { status: reply.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', pragma: 'no-cache', ...later } })
     }
     // what === 'mcp'. Answered as JSON, one request at a time; there is no stream to open (GET) or session to end.
     if (request.method !== 'POST') return json(405, { error: 'method' }, { allow: 'POST' })
@@ -227,7 +229,15 @@ export class Room {
     if (bearer === undefined) return json(401, { error: 'invalid_token' }, { 'www-authenticate': mcpChallenge(url, room) })
     const body = await hookBody(request)
     if (body === undefined || body.length > MAX_MCP_BODY) return json(413, { error: 'too-big' })
-    const reply = await this.held('call', body, bearer)
+    // A hello for a key the PC listed waits only a few seconds: an app gives up on it sooner than on a tool call (30 Nov).
+    const wait = await this.serial(() => this.core.mcp.waitFor(bearer, body)).catch(() => MCP_ASK_MS)
+    const reply = await this.held('call', body, bearer, wait)
+    await this.serial(() => this.core.mcp.noteAnswer(body, reply.status, reply.body)).catch(() => undefined)
+    if (reply.status === 503 || reply.status === 504) {
+      // The computer off: the app's hello is still answered, so it keeps Locust connected for when it is back (30 Nov).
+      const stood = await this.serial(() => this.core.mcp.standIn(bearer, body)).catch(() => undefined)
+      if (stood !== undefined) return stood.status === 202 ? new Response(null, { status: 202, headers: { 'cache-control': 'no-store' } }) : new Response(stood.body, { status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
+    }
     if (reply.status === 401) return new Response(reply.body, { status: 401, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'www-authenticate': mcpChallenge(url, room) } })
     // The computer off, or slow: the app is told in its own terms, so its person reads why.
     if (reply.status === 503 || reply.status === 504) {

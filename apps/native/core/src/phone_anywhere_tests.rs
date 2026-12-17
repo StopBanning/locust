@@ -1463,6 +1463,90 @@ impl McpCallbacks for Apps {
     }
 }
 
+/// An app's sign-in that is already being answered when From anywhere closes: `deny_connections` lets it go on, and it
+/// must then find that connections are no longer accepted, so it is refused, and that refusal reaches the relay before
+/// the line closes. Without the switch turned off, it would be let in after the cards were settled.
+struct SignInHeldOpen {
+    entered: Mutex<Option<mpsc::Sender<()>>>,
+    release: Mutex<Option<mpsc::Receiver<()>>>,
+    let_go: Mutex<Option<mpsc::Sender<()>>>,
+}
+impl McpCallbacks for SignInHeldOpen {
+    fn answer(&self, _: crate::remote_mcp::RemoteMcpAsk) -> crate::remote_mcp::RemoteMcpReply {
+        crate::remote_mcp::RemoteMcpReply { status: 500, body: "{}".to_owned() }
+    }
+    fn answer_connection(&self, _: crate::remote_mcp::RemoteMcpAsk, accepting: &dyn Fn() -> bool) -> crate::remote_mcp::RemoteMcpReply {
+        if let Some(entered) = self.entered.lock().unwrap().take() {
+            let _ = entered.send(());
+        }
+        let release = self.release.lock().unwrap().take().expect("one sign-in");
+        // A broken teardown never lets it go: give up rather than hang the test.
+        let _ = release.recv_timeout(Duration::from_secs(3));
+        let status = if accepting() { 200 } else { 403 };
+        crate::remote_mcp::RemoteMcpReply { status, body: "{}".to_owned() }
+    }
+    fn deny_connections(&self) {
+        if let Some(let_go) = self.let_go.lock().unwrap().take() {
+            let _ = let_go.send(());
+        }
+    }
+    fn sync(&self) {}
+}
+
+fn a_sign_in_being_answered_while_leaving_is_refused(turn_off: bool) {
+    let relay = MemoryRelay::new(None);
+    let dir = TempDir::new("locust-mcp-leaving");
+    let (entered_tx, entered) = mpsc::channel();
+    let (let_go, release) = mpsc::channel();
+    let apps = Arc::new(SignInHeldOpen {
+        entered: Mutex::new(Some(entered_tx)),
+        release: Mutex::new(Some(release)),
+        let_go: Mutex::new(Some(let_go)),
+    });
+    let pc = PhoneAnywhere::new(PhoneAnywhereOptions {
+        directory: dir.path().clone(),
+        calls: FakeCalls::new(),
+        relay: Arc::new(|| "https://relay.test".to_owned()),
+        refusal: None,
+        changed: None,
+        connect: relay.connector(),
+        now: None,
+        protect_file: Some(Arc::new(|_| Ok(()))),
+        retry_ms: Some(Arc::new(|_| 20)),
+        away: None,
+        hooks: None,
+        desk: None,
+        notes: None,
+        github_user: None,
+        computer_name: None,
+        mcp: Some(apps),
+    });
+    pc.set_enabled(true);
+    until(3_000, || pc.connected());
+    relay.mcp_ask(json!({ "t": "mcp-ask", "ask": "Ask_hold-16-char", "kind": "connect", "body": "{}" }));
+    entered.recv_timeout(Duration::from_secs(3)).expect("the sign-in is being answered");
+    if turn_off {
+        pc.set_enabled(false);
+    } else {
+        pc.dispose();
+    }
+    until(3_000, || relay.room.lock().unwrap().mcp_answers.len() == 1);
+    assert_eq!(
+        relay.room.lock().unwrap().mcp_answers[0],
+        json!({ "t": "mcp-answer", "ask": "Ask_hold-16-char", "status": 403, "body": "{}" })
+    );
+}
+
+#[test]
+fn a_sign_in_being_answered_when_the_window_closes_is_refused() {
+    a_sign_in_being_answered_while_leaving_is_refused(false);
+}
+
+#[test]
+fn a_sign_in_being_answered_when_anywhere_is_turned_off_is_refused() {
+    a_sign_in_being_answered_while_leaving_is_refused(true);
+}
+
 #[test]
 fn answers_an_apps_request_the_relay_passed_on_and_tells_the_relay_again_whether_it_may_take_apps_each_time_it_connects() {
     use crate::remote_mcp::AskKind;

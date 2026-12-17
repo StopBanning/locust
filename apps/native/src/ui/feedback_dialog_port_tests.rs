@@ -359,3 +359,23 @@ fn feedback_the_drawn_claim_avoids_a_one_word_last_line() {
         }
     }
 }
+
+#[test]
+fn feedback_button_hands_over_report_words_not_an_address() {
+    // apps/desktop/src/main/report-problem.test.ts:66–69
+    // case: hands over the words, never a URL
+    let mut rt = window(None, true);
+    let words = "https://example.invalid/custom?subject=other&body=words";
+    paste(&mut rt, words);
+    assert!(rt.state.feedback_dialog.last_sent.is_none(), "typing never opens a report");
+    press(&mut rt, "feedback-send");
+    let Some(FeedbackSent::Issue(issue)) = &rt.state.feedback_dialog.last_sent else {
+        panic!("the actual Send button reaches the issue preview");
+    };
+    let url = url::Url::parse(issue).unwrap();
+    assert_eq!(format!("{}{}", url.origin().ascii_serialization(), url.path()), report_problem::REPORT_DESTINATION);
+    let pairs: Vec<_> = url.query_pairs().collect();
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0].0, "body");
+    assert!(pairs[0].1.starts_with(words), "an authored URL is just report text");
+}

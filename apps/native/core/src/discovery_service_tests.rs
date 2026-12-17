@@ -152,3 +152,67 @@ fn an_invalidation_while_a_sweep_runs_asks_again_and_keeps_nothing() {
     assert!(svc.take_finished().is_empty(), "told once");
     *crate::invariants::lock(&holder) = None;
 }
+
+fn checking(id: &str) -> Found {
+    crate::agents::pending_found(id, id)
+}
+
+fn while_first_answer_is_building() -> (
+    Arc<DiscoveryService>, Arc<Mutex<Vec<Found>>>, Arc<AtomicUsize>,
+    std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>,
+) {
+    let state = Arc::new(Mutex::new(vec![checking("opencode")]));
+    let (begun, entered) = std::sync::mpsc::channel();
+    let (release, keep_building) = std::sync::mpsc::channel();
+    let keep_building = Mutex::new(keep_building);
+    let (held, probe_state) = (state.clone(), state.clone());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    let svc = Arc::new(DiscoveryService::new(Seams {
+        probe: Box::new(move || {
+            let snapshot = crate::invariants::lock(&probe_state).clone();
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                begun.send(()).unwrap();
+                keep_building.lock().unwrap().recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+            }
+            snapshot
+        }),
+        now: Box::new(|| 1),
+        ttl_ms: 10_000,
+        held: Box::new(move || Some(crate::invariants::lock(&held).clone())),
+    }));
+    (svc, state, calls, entered, release)
+}
+
+// case: is rebuilt when a late answer lands in the middle of building it, and is not kept as the stale list
+// Electron: apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts:200–216, runtime-discovery.ts:144–160.
+#[test]
+fn the_windows_in_flight_discovery_rebuilds_with_the_landed_answer() {
+    let (svc, held, calls, entered, release) = while_first_answer_is_building();
+    let worker = svc.clone();
+    let pending = std::thread::spawn(move || worker.get());
+    entered.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    *held.lock().unwrap() = vec![ready("opencode")];
+    svc.answered_late("opencode");
+    release.send(()).unwrap();
+    assert_eq!(pending.join().unwrap(), Ok(vec![ready("opencode")]), "the in-flight answer uses the late agent, not checking");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the held answer takes no second executable probe");
+}
+
+// case: is not served from a cache that was built before the late answer
+// Electron: apps/desktop/src/main/a-slow-agent-holds-nothing-up.test.ts:219–236, runtime-discovery.ts:171–188.
+#[test]
+fn a_later_window_discovery_does_not_reuse_the_answer_invalidated_during_build() {
+    let (svc, held, calls, entered, release) = while_first_answer_is_building();
+    let worker = svc.clone();
+    let first = std::thread::spawn(move || worker.get());
+    entered.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    *held.lock().unwrap() = vec![ready("opencode")];
+    svc.answered_late("opencode");
+    release.send(()).unwrap();
+    assert_eq!(first.join().unwrap(), Ok(vec![ready("opencode")]));
+    assert_eq!(svc.get(), Ok(vec![ready("opencode")]));
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "a build during an invalidation is never the cached answer");
+    assert_eq!(svc.get(), Ok(vec![ready("opencode")]));
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "an answer from the new generation can be cached");
+}

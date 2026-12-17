@@ -51,8 +51,14 @@ fn text_edit(val: &str) -> TextEdit {
     t
 }
 
+fn resizable_edit(value: &str, limit: usize) -> TextEdit {
+    let mut edit = text_edit(value).max_utf16(limit);
+    edit.begin_textarea_resize();
+    edit
+}
+
 fn instruction_edit(value: &str) -> TextEdit {
-    text_edit(value).max_utf16(MAX_TEAMMATE_INSTRUCTIONS)
+    resizable_edit(value, MAX_TEAMMATE_INSTRUCTIONS)
 }
 
 pub(super) fn read_teammate_saved(
@@ -197,17 +203,24 @@ pub(super) fn active_folder_path(s: &State, teammate: &Teammate) -> Option<std::
 }
 
 pub(super) fn open_from_composer(s: &mut State) {
-    let mate = s.teammates.get(s.selected).cloned();
+    // App.tsx:4932–4940: Tune is tied to the shown finished turn and its owner.
+    let mate = selected_conversation(s)
+        .filter(|(mate, _)| s.teammates.iter().any(|saved| saved.id == mate.id))
+        .map(|(mate, _)| mate.clone());
     let turn_running = s.status_tone == StatusTone::Amber
         || s.ledger.as_ref().is_some_and(|l| l.snapshot.running);
     let busy = s.flight.is_some();
     let has_compare = s.compare.active_id.is_some();
 
-    if let Some(why) = tune_refusal(mate.is_some(), !turn_running, busy, has_compare) {
+    if let Some(why) = tune_refusal(mate.is_some(), crate::active_record_mission_id(s).is_some() && !turn_running, busy, has_compare) {
         s.composer_note = Some(why.to_owned());
         return;
     }
     let Some(mate) = mate else { return };
+    if mate.runtime.as_deref().is_none_or(str::is_empty) || mate.model.as_deref().is_none_or(str::is_empty) {
+        s.composer_note = Some("Choose this teammate’s model in Edit teammate first. Nothing was started.".into());
+        return;
+    }
     let Some(store) = s.data.clone() else {
         s.composer_note = Some("Native data folder could not be read.".into());
         return;
@@ -313,7 +326,7 @@ pub(super) fn open_from_composer(s: &mut State) {
         know_skill_mode: false,
         skill_name: text_edit("").max_utf16(locust_core::tune::MAX_SKILL_NAME),
         skill_desc: text_edit("").max_utf16(locust_core::tune::MAX_SKILL_DESCRIPTION),
-        skill_body: text_edit("").max_utf16(locust_core::tune::MAX_SKILL_BODY),
+        skill_body: resizable_edit("", locust_core::tune::MAX_SKILL_BODY),
         skill_aside: None,
         drafting,
         draft_mission_id,
@@ -380,6 +393,9 @@ pub(super) fn poll(s: &mut State) -> bool {
         // Electron's fallback copies the current value, even if it was edited during drafting.
         card.work_inst.replace_text(&card.current_instructions.text);
         card.know_inst.replace_text(&card.current_instructions.text);
+        card.know_skill_mode = false;
+        card.work_why = TUNE_FALLBACK.to_owned();
+        card.know_why = TUNE_FALLBACK.to_owned();
         card.draft_note = Some(TUNE_FALLBACK.to_owned());
     }
     card.drafting = false;
@@ -392,27 +408,19 @@ pub(super) fn toggle_skill_mode(card: &mut TuneCardState) {
         return;
     }
     if card.know_skill_mode {
-        let stashed = TuneSkill {
-            name: card.skill_name.text.trim().to_owned(),
-            description: card.skill_desc.text.trim().to_owned(),
-            body: card.skill_body.text.trim().to_owned(),
-        };
-        if !stashed.name.is_empty() || !stashed.description.is_empty() || !stashed.body.is_empty() {
-            card.skill_aside = Some(stashed);
-        }
+        card.skill_aside = Some(TuneSkill {
+            name: card.skill_name.text.clone(),
+            description: card.skill_desc.text.clone(),
+            body: card.skill_body.text.clone(),
+        });
         card.know_skill_mode = false;
     } else {
-        if let Some(prev) = card.skill_aside.take() {
-            if card.skill_name.text.trim().is_empty() {
-                card.skill_name.replace_text(prev.name);
-            }
-            if card.skill_desc.text.trim().is_empty() {
-                card.skill_desc.replace_text(prev.description);
-            }
-            if card.skill_body.text.trim().is_empty() {
-                card.skill_body.replace_text(prev.body);
-            }
-        }
+        let restored = card.skill_aside.take().unwrap_or_else(|| TuneSkill {
+            name: String::new(), description: String::new(), body: String::new(),
+        });
+        card.skill_name.replace_text(restored.name);
+        card.skill_desc.replace_text(restored.description);
+        card.skill_body.replace_text(restored.body);
         card.know_skill_mode = true;
     }
     card.problem = None;
@@ -483,6 +491,7 @@ impl TuneCardState {
 }
 
 fn run_all_three(s: &mut State) {
+    if crate::compare_view::file_work_busy(s) { return }
     let Some(card) = s.tune_card.clone() else {
         return;
     };
@@ -558,6 +567,67 @@ fn cancel_tune(s: &mut State, opening: u128) {
             let _ = api().stop(&run);
         }
     }
+}
+
+// TuneTeammate.tsx:31–32. Collapse the whole run of JS whitespace or
+// underscores before removing other punctuation.
+fn skill_name_typed(value: &str) -> String {
+    let mut result = String::new();
+    let mut in_separator = false;
+    for letter in value.to_lowercase().chars() {
+        if letter == '_' || letter == '\u{feff}' || letter.is_whitespace() && letter != '\u{0085}' {
+            if !in_separator { result.push('-'); }
+            in_separator = true;
+        } else {
+            if letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '-' { result.push(letter); }
+            in_separator = false;
+        }
+    }
+    result.truncate(locust_core::tune::MAX_SKILL_NAME);
+    result
+}
+
+fn skill_when_typed(value: &str) -> String {
+    let mut result = String::new();
+    let mut in_line_break = false;
+    for letter in value.chars() {
+        if matches!(letter, '\r' | '\n') {
+            if !in_line_break { result.push(' '); }
+            in_line_break = true;
+        } else {
+            result.push(letter);
+            in_line_break = false;
+        }
+    }
+    result
+}
+
+fn normalize_field(field: &mut TextEdit, normalize: fn(&str) -> String) {
+    let words = normalize(&field.text);
+    if words != field.text {
+        let (lo, hi) = field.range();
+        let caret = normalize(&field.text[..if field.focus >= field.anchor { hi } else { lo }]).len();
+        field.replace_text(words);
+        field.set_caret(caret);
+    }
+}
+
+fn resize_instructions(
+    field: El,
+    edit: &TextEdit,
+    opening: u128,
+    handle: &str,
+    skill: bool,
+    edit_now: impl Fn(&mut TuneCardState) -> Option<&mut TextEdit> + 'static,
+) -> El {
+    // shell.css:25137,25148 sets different minimum outer heights. Retain the
+    // review form's existing regular used height before the first drag.
+    let (initial_height, min_height) = if skill { (120.0, 120.0) } else { (184.0, 180.0) };
+    rune::resize_textarea_vertical(field, edit, rune::VerticalTextarea {
+        initial_height, min_height, handle_key: handle.into(),
+    }, move |s: &mut State| {
+        edit_now(s.tune_card.as_mut().filter(|c| c.opening == opening)?)
+    })
 }
 
 fn count_line(l: &crate::look::controls::Look, words: &TextEdit, limit: usize, same: Option<&str>) -> El {
@@ -662,12 +732,12 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                     .color(p.muted)
                     .wrap(),
             )
-            .child(rune::auto_grow(
+            .child(resize_instructions(
                 text_input(&card.current_instructions, l.ty.control.lh(21.0))
                     .key("tune-current-input")
                     .label("Current instructions")
                     .w_full()
-                    .min_h(184.0).px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_CURRENT_INPUT)
+                    .px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_CURRENT_INPUT)
                     .border(1.0, l.c("border-card")).fill(p.raised)
                     .color(p.text)
                     .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").current_instructions)
@@ -677,9 +747,9 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                         }
                     })
                     .wrap_anywhere(),
-                2,
-                8,
-            ).max_h(184.0))
+                &card.current_instructions, opening, "tune-current-resize", false,
+                |c| Some(&mut c.current_instructions),
+            ))
             .child(instruction_count(&l, &card.current_instructions, MAX_TEAMMATE_INSTRUCTIONS)),
     );
 
@@ -702,16 +772,18 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         .child(work_hdr);
     work_col = work_col.child(text(card.work_why.clone()).font(l.ty.body.lh(19.5)).min_h(39.0).color(p.muted).wrap());
     work_col = work_col.child(
-        rune::auto_grow(text_input(&card.work_inst, l.ty.control.lh(21.0))
+        resize_instructions(text_input(&card.work_inst, l.ty.control.lh(21.0))
             .key("tune-work-input")
             .label("How it works instructions")
             .disabled(card.drafting)
             .w_full()
-            .min_h(184.0).px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_WORK_INPUT)
+            .px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_WORK_INPUT)
             .border(1.0, l.c("border-card")).fill(p.raised)
             .color(p.text)
             .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").work_inst)
-            .wrap_anywhere(), 2, 8).max_h(184.0),
+            .wrap_anywhere(),
+            &card.work_inst, opening, "tune-work-resize", false,
+            |c| (!c.drafting).then_some(&mut c.work_inst)),
     );
     cols = cols.child(work_col.child(count_line(&l, &card.work_inst, MAX_TEAMMATE_INSTRUCTIONS, repeats.get(&1).copied())));
 
@@ -747,7 +819,12 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                     .padding(6.0)
                     .fill(p.field)
                     .color(p.text)
-                    .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").skill_name),
+                    .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").skill_name)
+                    .on_input_change(move |s: &mut State, _| {
+                        if let Some(card) = s.tune_card.as_mut().filter(|c| c.opening == opening && c.know_skill_mode) {
+                            normalize_field(&mut card.skill_name, skill_name_typed);
+                        }
+                    }),
             )
             .child(text("When to use it").font(l.ty.label).color(p.muted))
             .child(
@@ -758,11 +835,16 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                     .padding(6.0)
                     .fill(p.field)
                     .color(p.text)
-                    .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").skill_desc),
+                    .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").skill_desc)
+                    .on_input_change(move |s: &mut State, _| {
+                        if let Some(card) = s.tune_card.as_mut().filter(|c| c.opening == opening && c.know_skill_mode) {
+                            normalize_field(&mut card.skill_desc, skill_when_typed);
+                        }
+                    }),
             )
             .child(text("What it says").font(l.ty.label).color(p.muted))
             .child(
-                text_input(&card.skill_body, type_::BODY)
+                resize_instructions(text_input(&card.skill_body, type_::BODY)
                     .key("tune-skill-body")
                     .label("What it knows skill: what it says")
                     .w_full()
@@ -770,19 +852,30 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                     .fill(p.field)
                     .color(p.text)
                     .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").skill_body),
+                &card.skill_body, opening, "tune-skill-resize", true,
+                |c| c.know_skill_mode.then_some(&mut c.skill_body)),
             );
+        if !skill_ready {
+            know_col = know_col.child(text(TUNE_SKILL_HINT).key("tune-skill-incomplete").role("status")
+                .font(l.ty.body).color(l.c("red-text")).wrap());
+        }
     } else {
+        if card.takes_skills && !card.drafting {
+            know_col = know_col.role("group").label("What it knows");
+        }
         know_col = know_col.child(
-            rune::auto_grow(text_input(&card.know_inst, l.ty.control.lh(21.0))
+            resize_instructions(text_input(&card.know_inst, l.ty.control.lh(21.0))
                 .key("tune-know-input")
                 .label("What it knows instructions")
                 .disabled(card.drafting)
                 .w_full()
-                .min_h(184.0).px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_KNOW_INPUT)
+                .px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_KNOW_INPUT)
                 .border(1.0, l.c("border-card")).fill(p.raised)
                 .color(p.text)
                 .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").know_inst)
-                .wrap_anywhere(), 2, 8).max_h(184.0),
+                .wrap_anywhere(),
+                &card.know_inst, opening, "tune-know-resize", false,
+                |c| (!c.drafting && !c.know_skill_mode).then_some(&mut c.know_inst)),
         );
     }
     let (counted, limit) = if card.know_skill_mode && card.takes_skills {
@@ -790,21 +883,19 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     } else {
         (&card.know_inst, MAX_TEAMMATE_INSTRUCTIONS)
     };
-    let mut know_foot = count_line(&l, counted, limit, repeats.get(&2).copied()).key("tune-know-foot");
+    let repeat = if card.know_skill_mode && card.takes_skills { None } else { repeats.get(&2).copied() };
+    let mut know_foot = count_line(&l, counted, limit, repeat).key("tune-know-foot");
     if card.takes_skills && !card.drafting {
         let words = if card.know_skill_mode { "Use instructions instead" } else { "Write a skill instead" };
         know_foot = know_foot.child(row().key("tune-skill-toggle").role("button").label(words)
             .focusable(true).child(text(words).font(l.ty.body.lh(20.925)).color(l.c("text-primary")))
-            .on_press(|s: &mut State| {
-                if let Some(c) = s.tune_card.as_mut().filter(|c| !c.drafting && c.takes_skills) {
+            .on_press(move |s: &mut State| {
+                if let Some(c) = s.tune_card.as_mut().filter(|c| c.opening == opening && !c.drafting && c.takes_skills) {
                     toggle_skill_mode(c);
                 }
             }));
     }
     know_col = know_col.child(know_foot);
-    if !skill_ready {
-        know_col = know_col.child(text(TUNE_SKILL_HINT).role("status").font(l.ty.body).color(l.c("red-text")).wrap());
-    }
     cols = cols.child(know_col);
     body = body.child(cols).child(text(trial_warning(card)).font(l.ty.control.lh(21.0)).color(p.secondary).wrap());
     if !card.drafting && repeats.len() > 0 {
@@ -873,7 +964,7 @@ pub(super) fn sample_card(runtime: &str) -> TuneCardState {
         know_skill_mode: false,
         skill_name: text_edit("").max_utf16(locust_core::tune::MAX_SKILL_NAME),
         skill_desc: text_edit("").max_utf16(locust_core::tune::MAX_SKILL_DESCRIPTION),
-        skill_body: text_edit("").max_utf16(locust_core::tune::MAX_SKILL_BODY),
+        skill_body: resizable_edit("", locust_core::tune::MAX_SKILL_BODY),
         skill_aside: None,
         drafting: false,
         draft_mission_id: None,
@@ -975,3 +1066,7 @@ mod current_tests;
 #[cfg(test)]
 #[path = "tune_dialog_port_tests.rs"]
 mod port_tests;
+
+#[cfg(test)]
+#[path = "tune_editing_tests.rs"]
+mod editing_tests;

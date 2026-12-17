@@ -48,11 +48,9 @@ pub struct BotSnapshot {
     pub lag_x: f64,
     pub lag_y: f64,
     pub hop: bool,
-    pub blinking: bool,
     pub screen: bool,
     pub plush: bool,
     pub s_seconds: f64,
-    pub hovered: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -67,9 +65,7 @@ pub struct BuddySnapshot {
     pub shut: f64,
     pub glass: Option<ScreenRectF>,
     pub screen: bool,
-    pub plush: bool,
     pub s_seconds: f64,
-    pub hovered: bool,
 }
 
 /// The parts of a face's drawing the view chooses: `BotDrawSpec` or `BuddyDrawSpec` without the pose, which the stage
@@ -278,6 +274,7 @@ struct BotSlot {
     seen_this_frame: bool,
     settled: bool,
     cached: BotSnapshot,
+    bounces: bool,
     drawn: Drawn,
     /// Hops flattened to a gentle bob (`set_grounded`).
     grounded: bool,
@@ -552,6 +549,7 @@ fn build_bot_frame(
     let motion = bot_motion(worn, desired.motion);
     // A beat eases the body off the hop (TeammateBot.tsx 327-335: its state is the rig's default).
     let beat = face.key.starts_with("working:");
+    slot.bounces = motion.bounces && !beat && !still;
     let body_wants = BodyWants {
         mood,
         hop: !still && !beat && (motion.hops || desired.motion == BotMotionLevel::Full),
@@ -611,11 +609,9 @@ fn build_bot_frame(
         lag_x: slot.lag.x,
         lag_y: slot.lag.y,
         hop,
-        blinking: frame.blink,
         screen: desired.screen,
         plush: desired.plush,
         s_seconds: sample_s,
-        hovered: slot.hovered,
     }
 }
 
@@ -684,9 +680,7 @@ fn build_buddy_snapshot(
         shut: frame.squash,
         glass: frame.glass,
         screen: desired.screen,
-        plush: desired.plush,
         s_seconds: rel_s,
-        hovered: slot.hovered,
     }
 }
 
@@ -887,11 +881,9 @@ impl BotStage {
                 lag_x: 0.0,
                 lag_y: 0.0,
                 hop: false,
-                blinking: false,
                 screen,
                 plush,
                 s_seconds: 0.0,
-                hovered: false,
             };
             let mut slot = BotSlot {
                 seed,
@@ -918,6 +910,7 @@ impl BotStage {
                 cached,
                 drawn: Drawn::default(),
                 grounded: false,
+                bounces: false,
             };
             if slot.glance.give(glance, now_s) {
                 slot.settled = false;
@@ -1010,9 +1003,7 @@ impl BotStage {
                 shut: 0.0,
                 glass: None,
                 screen,
-                plush,
                 s_seconds: 0.0,
-                hovered: false,
             };
             let mut slot = BuddySlot {
                 seed,
@@ -1218,7 +1209,7 @@ impl BotStage {
             inner.stepped_ms = now_ms;
         }
         let next_ms = (inner.stepped_ms + step_ms as f64 - now_ms).clamp(1.0, step_ms as f64);
-        tx.wake_after(Duration::from_secs_f64(next_ms / 1000.0));
+        tx.paint_after(Duration::from_secs_f64(next_ms / 1000.0));
         inner.wake_count += 1;
 
         if !step_due {
@@ -1239,7 +1230,9 @@ impl BotStage {
             }
             let dt = (now_s - slot.last_step_s).clamp(0.0, 0.1);
             slot.last_step_s = now_s;
+            let was_bouncing = slot.bounces;
             slot.cached = build_bot_snapshot(slot, now_s, dt, false, hover_notice);
+            redrawn |= was_bouncing != slot.bounces;
             redrawn |= !slot.drawn.publish_bot(key, &slot.cached);
         }
         for (key, slot) in inner.buddies.iter_mut() {
@@ -1262,6 +1255,11 @@ impl BotStage {
     #[cfg(test)]
     pub fn wake_count(&self) -> u64 {
         self.inner.borrow().wake_count
+    }
+
+    /// Whether the snapshot wants a working wrapper's bounce, not the body rig's hop.
+    pub(super) fn bounces(&self, slot_key: &str) -> bool {
+        self.inner.borrow().bots.get(slot_key).is_some_and(|slot| slot.bounces)
     }
 
     pub fn active_count(&self) -> usize {
@@ -1341,6 +1339,8 @@ mod renderer_eye_tests {
     use super::*;
 
     // a-teammates-eyes-say-what-it-is-doing.test.ts, through the actual stage face projection.
+    // apps/desktop/src/renderer/src/a-teammates-eyes-say-what-it-is-doing.test.ts:28
+    // case: is a prompt and a block cursor at work, round eyes in thought, carets when done, `> <` when stuck, `o o` on you
     #[test]
     fn is_a_prompt_and_a_block_cursor_at_work_round_eyes_in_thought_carets_when_done_and_eyes_on_you() {
         use FaceActivity::*;
@@ -1351,6 +1351,8 @@ mod renderer_eye_tests {
         assert_eq!(shown, ["••", ">▮", ">▮", "oo", "oo", "oo", "><", "^^", "own"]);
     }
 
+    // apps/desktop/src/renderer/src/a-teammates-eyes-say-what-it-is-doing.test.ts:43
+    // case: is drawn on a screen only (0.562): a face with no screen keeps its own eyes
     #[test]
     fn is_drawn_on_a_screen_only_a_face_with_no_screen_keeps_its_own_eyes() {
         assert_eq!(shown_face_for(FaceActivity::Working, true).pair, Some([">".into(), "▮".into()]));

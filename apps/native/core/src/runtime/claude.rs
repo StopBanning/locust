@@ -1,6 +1,6 @@
 type ApprovalLifecycle = Arc<Mutex<Option<(Arc<Channel>, String)>>>;
 // Claude Code print/stream-json driver. Ports createClaudePrintCommand + process-runner stream-json path.
-use super::process::{Control, interrupt_process};
+use super::process::Control;
 use super::records::{self, BoundedStderr, Limits, Lines, Piece, Stopping, Termination};
 use super::{Event, Runtime, Turn, claude_events::ClaudeNormalizer};
 use crate::approval::{Channel, Mode};
@@ -43,6 +43,9 @@ pub struct Claude {
     dropped: Arc<AtomicUsize>,
     output_limit: Arc<AtomicBool>,
     input_failed: Arc<AtomicBool>,
+    /// Set by the reader thread the moment the turn's result comes off the pipe, before the app reads it: from then on
+    /// nothing more is sent (process-runner.ts:841 closes input in its stdout handler; `send` :1124 checks inputOpen).
+    result_arrived: Arc<AtomicBool>,
     /// The prompt, kept only to redact it from stderr.
     prompt: String,
     /// When the turn's result closed input; past `linger_after_result` a run still alive is ended.
@@ -86,6 +89,11 @@ pub const OWN_ASK_TOOLS: &str = "AskUserQuestion,ExitPlanMode";
 /// Claude Code's own to-do tools, which replaced TodoWrite and stay in every mode; their steps are the turn's plan
 /// (claude_events.rs).
 pub const OWN_TASK_TOOLS: &str = "TaskCreate,TaskUpdate";
+/// The plan file's tools, in Plan beside the bridge only. Measured 9 Dec 2026 on 2.1.336: Plan writes its plan to
+/// `<config>/plans/<name>.md` before ExitPlanMode, and with no Write says to the person it could not save the plan. The
+/// bridge answers these in Plan with no card: inside the plans folder allowed, anywhere else refused
+/// (permission_bridge::plan_write_answer).
+pub const PLAN_FILE_TOOLS: &str = "Write,Edit";
 /// The permission bridge's tool, as `permission_bridge` serves it.
 pub const BRIDGE_TOOL: &str = "mcp__locust__approve";
 
@@ -226,6 +234,9 @@ pub fn print_args(o: &PrintOptions) -> Result<Vec<String>, String> {
         listed.push(OWN_ASK_TOOLS);
     }
     listed.push(OWN_TASK_TOOLS);
+    if plan && bridge.is_some() {
+        listed.push(PLAN_FILE_TOOLS);
+    }
     args.push(listed.join(","));
     if !auto {
         args.extend(connector_rules(o.connectors, o.browser.is_some()));
@@ -534,6 +545,13 @@ impl Claude {
     /// command's own variables on top, stderr captured and bounded, stdout read as records within their caps (a record
     /// too large is skipped for a stand-in and the run carries on), and at most `max_queued_records` waiting unread.
     pub fn spawn_with(command: &mut Command, limits: Limits) -> io::Result<Self> {
+        // An account's run keeps its plans under its own config folder, not ~/.claude (agent_accounts::env_for).
+        let plans_dir = command
+            .get_envs()
+            .find(|(key, _)| *key == "CLAUDE_CONFIG_DIR")
+            .and_then(|(_, value)| value)
+            .filter(|value| !value.is_empty())
+            .map(|value| std::path::Path::new(value).join("plans").to_string_lossy().into_owned());
         records::keep_allowlisted_environment(command);
         let mut child = super::process::spawn(command, Stdio::piped(), Stdio::piped())
             .map_err(|e| records::launch_error(&e))?;
@@ -585,6 +603,8 @@ impl Claude {
         let dropped = Arc::new(AtomicUsize::new(0));
         let output_limit = Arc::new(AtomicBool::new(false));
         let (reader_dropped, reader_limit) = (dropped.clone(), output_limit.clone());
+        let result_arrived = Arc::new(AtomicBool::new(false));
+        let reader_result = result_arrived.clone();
         std::thread::spawn(move || {
             let mut split = Lines::new(&limits);
             let mut bytes = vec![0u8; 64 * 1024];
@@ -613,6 +633,9 @@ impl Claude {
                 }
                 for value in values {
                     let terminal = value.is_err();
+                    if value.as_ref().is_ok_and(ends_turn) {
+                        reader_result.store(true, Ordering::Release);
+                    }
                     if (terminal || value.as_ref().is_ok_and(ends_turn))
                         && let Some((channel, mission)) = crate::invariants::lock(&lifecycle).as_ref()
                     {
@@ -639,7 +662,8 @@ impl Claude {
             input,
             control,
             lines,
-            normal: ClaudeNormalizer::default(),
+            result_arrived,
+            normal: ClaudeNormalizer::with_plans_dir(plans_dir),
             queued: VecDeque::new(),
             stopping: None,
             user_stopped: false,
@@ -755,7 +779,7 @@ impl Claude {
         let now = Instant::now();
         self.stopping = Some(Stopping::new(now));
         self.control.cancel_at(now + self.limits.cancellation_grace);
-        interrupt_process(self.child.id());
+        self.control.interrupt(self.child.id());
         self.close_stdin();
     }
 
@@ -847,7 +871,7 @@ impl Claude {
         if self.exited {
             return;
         }
-        if let Ok(Some(status)) = self.child.try_wait() {
+        if let Ok(Some(status)) = self.control.try_wait(&mut self.child) {
             self.exited = true;
             self.exit_code = status.code();
             self.close_stdin();
@@ -892,7 +916,11 @@ impl Runtime for Claude {
     }
 
     fn steer(&mut self, text: &str) -> bool {
-        self.stdin_open && self.stopping.is_none() && !text.trim().is_empty() && self.send(user_line(text)).is_ok()
+        self.stdin_open
+            && !self.result_arrived.load(Ordering::Acquire)
+            && self.stopping.is_none()
+            && !text.trim().is_empty()
+            && self.send(user_line(text)).is_ok()
     }
 
     fn next_event(&mut self) -> io::Result<Option<Event>> {
@@ -992,8 +1020,7 @@ impl Runtime for Claude {
 
 impl Drop for Claude {
     fn drop(&mut self) {
-        self.control.close_and_kill(self.child.id());
-        super::process::kill_reap(&mut self.child);
+        self.control.close_and_reap(&mut self.child);
     }
 }
 
@@ -1018,6 +1045,18 @@ mod tests {
     }
 
     #[test]
+    fn plan_writes_only_beside_the_bridge_that_confines_them() {
+        let tools = |bridge: Option<&'static str>| {
+            let a = print_args(&PrintOptions { mode: Mode::Plan, bridge, ..Default::default() }).unwrap();
+            a[a.iter().position(|s| s == "--tools").unwrap() + 1].split(',').map(str::to_owned).collect::<Vec<_>>()
+        };
+        assert!(tools(Some("/b/mcp.json")).iter().any(|t| t == "Write"));
+        assert!(tools(Some("/b/mcp.json")).iter().any(|t| t == "Edit"));
+        // With no bridge nothing would refuse a write outside the plans folder: no Write at all.
+        assert!(!tools(None).iter().any(|t| t == "Write" || t == "Edit"));
+    }
+
+    #[test]
     fn the_mode_decides_tools_and_permissions_and_keeps_the_guard() {
         let guard_settings = "/some folder/command-guard.json";
         let pair = |a: &[String], flag: &str| a[a.iter().position(|s| s == flag).unwrap() + 1].clone();
@@ -1038,7 +1077,12 @@ mod tests {
             assert_eq!(pair(&a, "--permission-mode"), permission, "{mode:?}");
             // Colin's ask 50: Claude Code's own ask and plan tools beside the bridge (every mode but Auto), and its
             // own to-do tools in every mode.
-            let own = if mode == Mode::Auto { ",TaskCreate,TaskUpdate" } else { ",AskUserQuestion,ExitPlanMode,TaskCreate,TaskUpdate" };
+            // Plan beside the bridge also gets its plan file's tools (PLAN_FILE_TOOLS), which the bridge confines.
+            let own = match mode {
+                Mode::Auto => ",TaskCreate,TaskUpdate",
+                Mode::Plan => ",AskUserQuestion,ExitPlanMode,TaskCreate,TaskUpdate,Write,Edit",
+                _ => ",AskUserQuestion,ExitPlanMode,TaskCreate,TaskUpdate",
+            };
             assert_eq!(pair(&a, "--tools"), format!("{tools}{own}"), "{mode:?}");
             assert_eq!(pair(&a, "--settings"), guard_settings, "{mode:?}");
             // bypassPermissions cannot be combined with --restricted, and Auto asks nothing, so it has no bridge.
@@ -1193,3 +1237,7 @@ mod run_skill_lifetime_tests;
 #[cfg(test)]
 #[path = "claude_context_compaction_tests.rs"]
 mod context_compaction_tests;
+
+#[cfg(test)]
+#[path = "claude_account_plan_tests.rs"]
+mod account_plan_tests;

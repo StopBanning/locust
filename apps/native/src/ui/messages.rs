@@ -74,18 +74,33 @@ pub(crate) fn thread_note(words: &str, p: &Palette) -> El {
         .child(text(words.to_owned()).font(l.ty.body).color(l.c("text-muted")).wrap())
 }
 
-/// Electron's `.lc-thread__marker lc-mono` (shell.css): a boundary between turns, centred across the column in
-/// muted mono capitals, tracked (`--lc-text-mono-label`, `--lc-tracking-label`, `text-transform: uppercase`). The
-/// words stay as said in the element's label; only the drawing is in capitals. The row is keyed `key`, its words
-/// `<key>-words`.
-pub(crate) fn thread_marker(words: &str, key: &str, p: &Palette) -> El {
+/// First turn's origin, displayed with the shown run's own mode. Electron
+/// Thread.tsx:876–881,1362,1718–1724 and App.tsx:10608.
+fn other_app_origin(snapshot: &ledger::Snapshot, p: &Palette) -> Option<El> {
+    let first = snapshot.turn_metas.first()?;
+    if first.started_by_kind.as_deref() != Some("mcp") {
+        return None;
+    }
+    let (from, key) = if first.started_by_voice {
+        ("Started from a voice call", "started-from-a-voice-call")
+    } else {
+        ("Started from another app", "started-from-another-app")
+    };
+    let words = match snapshot.turn_metas.last().and_then(|turn| turn.mode.as_deref()) {
+        None => from.to_owned(),
+        Some("ask") => format!("{from} · Ask mode (read only)"),
+        Some(mode) => format!("{from} · {}", locust_core::mode_facts::fact(mode).name),
+    };
+    Some(sentence_case_thread_marker(&words, key, p))
+}
+
+/// The origin and start date share Electron's centered marker. The shell.css
+/// :25928,25961–25966 cascade wins over :940–947 and :54–56's lc-mono.
+fn sentence_case_thread_marker(words: &str, key: &str, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    row()
-        .w_full()
-        .justify_center()
-        .key(key.to_owned())
-        .label(words.to_owned())
-        .child(text(words.to_uppercase()).key(format!("{key}-words")).font(l.ty.label).color(l.c("text-muted")))
+    row().w_full().justify_center().key(key.to_owned()).label(words.to_owned())
+        .child(text(words.to_owned()).key(format!("{key}-words"))
+            .font(type_::FACT_LABEL.lh(12.0 * type_::LEADING)).color(l.c("text-secondary")))
 }
 
 type CloudPlaces = std::sync::Arc<std::collections::BTreeMap<String, locust_core::cloud_turns::CloudPlace>>;
@@ -142,6 +157,10 @@ fn cloud_places(s: &State) -> CloudPlaces {
 
 #[path = "cloud_turn.rs"]
 mod cloud_turn;
+
+pub(super) fn cloud_files_here(s: &State, mission: &str) -> Option<bool> {
+    cloud_turn::files_here(s, mission)
+}
 
 fn cloud_marker(place: &locust_core::cloud_turns::CloudPlace, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
@@ -273,12 +292,8 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     // puts it above the first message. A live turn can have a known timestamp without this marker.
     if s.ledger_restored && let Some(label) = s.ledger.as_ref().and_then(|pane| pane.snapshot.started_label.as_ref()) {
         column_opened = true;
-        let l = crate::look::controls::Look::new(p.dark);
         let words = format!("Started {label}");
-        // The later shell.css:25913–25953 rule wins over the uppercase mono rule at :940–947.
-        messages = messages.child(row().w_full().justify_center().key("mission-started").label(words.clone())
-            .child(text(words).key("mission-started-words").font(type_::FACT_LABEL.lh(12.0 * type_::LEADING))
-                .color(l.c("text-secondary"))));
+        messages = messages.child(sentence_case_thread_marker(&words, "mission-started", p));
     }
     if let Some(pane) = &s.ledger {
         let mut ids: Vec<_> = pane.snapshot.turn_metas.iter().map(|meta| meta.mission_id.clone()).collect();
@@ -288,25 +303,27 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             let id = compare.compare_id.clone();
             let l = crate::look::controls::Look::new(p.dark);
             column_opened = true;
-            messages = messages.child(crate::look::controls::button(
-                &l, "Open the comparison", crate::look::controls::Tone::Neutral, false,
-            ).key("open-thread-comparison").on_press(move |s: &mut State| sidebar::open_comparison(s, &id)));
+            if let Some(words) = crate::compare_view::kept_tune_banner(compare) {
+                // App.tsx:10563–10576; shell.css:15167–15187, tokens.css:545 (.lc-compared).
+                let link = "Open the comparison";
+                messages = messages.child(row().key("thread-kept-tune").w_full().center_y()
+                    .px(l.t.px("space-6")).py(l.t.px("space-4")).gap(l.t.px("space-3"))
+                    .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
+                    .child(text(words).key("thread-kept-tune-said").font(type_::BODY).color(l.c("text-muted")).grow(1.0).wrap())
+                    .child(row().key("open-thread-comparison").role("button").label(link).focusable(true)
+                        .child(text(link).font(type_::BODY).color(l.c("text-primary"))
+                            .spans(vec![rune::Span::new(0, link.len()).underline(l.c("lime-border"))]).a11y_hidden())
+                        .on_press(move |s: &mut State| sidebar::open_comparison(s, &id))));
+            } else {
+                messages = messages.child(crate::look::controls::button(
+                    &l, "Open the comparison", crate::look::controls::Tone::Neutral, false,
+                ).key("open-thread-comparison").on_press(move |s: &mut State| sidebar::open_comparison(s, &id)));
+            }
         }
     }
-    if s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.first()).is_some_and(|turn| turn.started_by_voice) {
+    if let Some(marker) = s.ledger.as_ref().and_then(|pane| other_app_origin(&pane.snapshot, p)) {
         column_opened = true;
-        messages = messages.child(thread_marker("Started from a voice call", "started-from-a-voice-call", p));
-    } else if let Some(start) = s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.first())
-        && start.started_by_kind.as_deref() == Some("mcp")
-    {
-        let from = "Started from another app";
-        let words = match start.mode.as_deref() {
-            None => from.to_owned(),
-            Some("ask") => format!("{from} · Ask mode (read only)"),
-            mode => format!("{from} · {}", locust_core::mode_facts::mode_label(mode)),
-        };
-        column_opened = true;
-        messages = messages.child(thread_marker(&words, "started-from-another-app", p));
+        messages = messages.child(marker);
     }
     use locust_core::call_log::Place;
     let calls = crate::call_words::pieces(s);
@@ -372,7 +389,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     };
     messages = emit_turn_peers(messages, hidden_turns, true);
     // One face per run of speech, Copy once under the turn's last reply (Thread.tsx continuesSpeech, lastSpeech).
-    let said = |i: usize| matches!(&items[i], ledger::Item::Assistant { text, .. } if !locust_core::protocol_tags::shown_text(text).is_empty());
+    let said = |i: usize| matches!(&items[i], ledger::Item::Assistant { text, .. } if !locust_core::protocol_tags::shown_text_shared(text).is_empty());
     let last_speech = locust_core::speech_runs::last_speech(items, turn_running(s), said);
     let ends_turn = |item: &ledger::Item| matches!(item, ledger::Item::User(_) | ledger::Item::CheckFix { .. });
     let last_turn_start = items.iter().rposition(ends_turn).unwrap_or(0);
@@ -451,7 +468,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 let held: Vec<ledger::Item> = line.items.iter().map(|&i| items[i].clone()).collect();
                 // Under the words, at their indent: a run's steps are part of the reply (Thread.tsx `item.type === 'steps'`).
                 column_opened = true;
-                messages = messages.child(agentline(None, activity_group(&held, p, s, conversation)));
+                messages = messages.child(agentline(None, crate::activity_drawers::activity_group_for_thread(&held, p, s, conversation, line.position, memory_mission)));
             }
             continue;
         }
@@ -488,8 +505,8 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 // Thread.tsx:688: the finished turn's last reply offers Copy at the end of its trace.
                 if let Some(reply) = items[start..index].iter().rev().find_map(|item| match item {
                     ledger::Item::Assistant { text, .. } => {
-                        let words = locust_core::protocol_tags::shown_text(text);
-                        (!words.trim().is_empty()).then_some(words)
+                        let words = locust_core::protocol_tags::shown_text_shared(text);
+                        (!words.trim().is_empty()).then(|| words.to_string())
                     }
                     _ => None,
                 }) {
@@ -626,8 +643,20 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 } else {
                     // `.lc-bubble` is set in `--lc-text-said`, which grows with the reply size, on the body's leading.
                     let said = locust_core::workspace_settings::ask_sizes(&s.settings_panel.settings.reply_size).said;
-                    let mut bubble = pull_request_chip::linked_words(&own_words, type_::said(said), p)
-                    .py(12.0)
+                    let words = pull_request_chip::linked_words(&own_words, type_::said(said), p);
+                    // Thread.tsx:1505–1529: the pencil belongs to this bubble, even though
+                    // shell.css:972–995 draws it outside the left edge and out of flow.
+                    let mut bubble = if let Some(edit) = edit {
+                        let space = crate::look::controls::Look::new(p.dark).t.px("space-3");
+                        row().shrink().hover_group_focus()
+                            .child(words)
+                            .child(row().key("earlier-message-pencil-pocket")
+                                .pin(Some(-crate::edit_message::PENCIL_BOX - space), Some(0.0), None, Some(0.0))
+                                .w(crate::edit_message::PENCIL_BOX + space).center_y().child(edit))
+                    } else {
+                        words
+                    };
+                    bubble = bubble.key(format!("{key}-person-bubble")).py(12.0)
                     .px(16.0)
                     .radius(crate::look::shape::MESSAGES_MESSAGE_COLUMN_CORNER)
                     .fill(p.your_bubble);
@@ -639,7 +668,6 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                             .w_full()
                             .justify_end()
                             .on_layout_tx(layout_track)
-                            .children(edit)
                             .child(row().w_frac(BUBBLE_MAX).justify_end().child(bubble)),
                     )
                 };
@@ -696,7 +724,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             } => {
                 let running = turn_running(s);
                 let finished = *r#final || !running;
-                let shown = locust_core::protocol_tags::shown_text(body);
+                let shown = locust_core::protocol_tags::shown_text_shared(body);
                 let files = if finished {
                     locust_core::protocol_tags::parse_file_blocks(body)
                 } else {
@@ -988,7 +1016,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             ).map(|orb| orb.mr(6.0)))
             // The headline is the label's hover title too, for a row that ellipsizes (lc-livestep__label's `title`).
             // The word sweeps (`.lc-sweep`): a painted word with a highlight passing over it, so it is never stale text.
-            .child(crate::working_shimmer::live_word(&words, s.frame_clock, p.muted, crate::look::controls::Look::new(p.dark).c("text-name"), s.reduced_motion.get() || stopping)
+            .child(crate::working_shimmer::live_word(&words, s.frame_clock, p.muted, crate::look::controls::Look::new(p.dark).c("text-name"), s.reduced_motion.get() || stopping, &s.peaks)
                 .key("live-step-label").shrink().truncate().help(headline));
         // ThreadItems.tsx (0.631): the clock sits right after the words, before the plan's "step N of M";
         // `.lc-rail__meta.lc-livestep__clock` (shell.css:9470, 10166): mono caption, muted, "· " before it, never cut.
@@ -1038,7 +1066,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                         // Rune owns Escape and click-away while this disclosure is mounted. Its
                         // focus and dismissal handlers go away with it, including on a turn change.
                         messages = messages.child(col().w_full().gap(4.0).child(line)
-                            .child(live_plan_card(steps, &look))
+                            .child(crate::window_glass::frosted_surface(s, p.dark, live_plan_card(steps, &look)))
                             .modal(true, move |s: &mut State| { s.activity_open.remove(&state_key); }));
                     } else {
                         messages = messages.child(line);
@@ -1296,8 +1324,6 @@ const STOP_GAP: f32 = 4.0;
 /// `.lc-rail__meta` (shell.css:9470): the mono face at `--lc-text-mono-caption` (11.5), on the inherited prose leading.
 const RAIL_META: rune::TextStyle = type_::REPLY_CODE.lh(type_::REPLY_CODE.size * type_::LEADING);
 
-/// The live line's clock (ThreadItems.tsx `elapsedLabel`): seconds to the nearest, "42s" under a minute, else
-/// "71m 3s": whole minutes and unpadded seconds, never hours (a tool's own duration is `ledger::duration_text`).
 #[cfg(test)]
 thread_local! {
     /// A test that measures the window on its own clock pins the live line's wall time here: the seconds clock
@@ -1314,6 +1340,8 @@ pub(crate) fn wall_now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+/// The live line's clock (ThreadItems.tsx `elapsedLabel`): seconds to the nearest, "42s" under a minute, else
+/// "71m 3s": whole minutes and unpadded seconds, never hours (a tool's own duration is `ledger::duration_text`).
 pub(super) fn live_clock(ms: u64) -> String {
     let seconds = (ms + 500) / 1000;
     if seconds < 60 {
@@ -1349,6 +1377,20 @@ fn live_for_thread(s: &State) -> Option<locust_core::thread_view::LiveLine> {
 }
 
 /// Whether the live line is on screen. The window refreshes its orb and sweeping word while it is.
+/// The whole second the running turn's live line shows on its clock (`live_clock`), and how long until it shows the
+/// next; `None` with no live line drawn.
+pub(super) fn live_clock_second(s: &State) -> Option<(u64, std::time::Duration)> {
+    if !live_sweeping(s) {
+        return None;
+    }
+    let live = live_for_thread(s)?;
+    let now = s.scene_live_now_ms.unwrap_or_else(wall_now_ms);
+    let at = chrono::DateTime::parse_from_rfc3339(&live.started_at).ok()?.timestamp_millis();
+    let ms = (now - at).max(0) as u64;
+    let shown = (ms + 500) / 1000;
+    Some((shown, std::time::Duration::from_millis((shown * 1000 + 500).saturating_sub(ms).max(1))))
+}
+
 pub(super) fn live_sweeping(s: &State) -> bool {
     locust_core::thread_view::live_visible(turn_running(s), s.pending_approval.is_some())
         && live_for_thread(s).is_some()
@@ -1456,11 +1498,11 @@ fn thread_group_lines(
     {
         push_key(id);
     }
-    let matched = recent_as_missions(s).into_iter().find(|m| {
+    let matched = recent_missions(s).iter().find(|m| {
         conversation_list::conversation_keys(m)
             .iter()
             .any(|k| conv_keys.contains(k))
-    });
+    }).cloned();
     if let Some(row) = matched {
         for k in conversation_list::conversation_keys(&row) {
             if !k.is_empty() && !conv_keys.iter().any(|x| x == &k) {
@@ -2010,6 +2052,8 @@ mod tests {
         assert!(owned.iter().any(|k| k.ends_with("droid-blue")), "{owned:?}");
         assert!(!owned.iter().any(|k| k.contains("ghost")));
     }
+    // apps/desktop/src/renderer/src/a-plain-conversation-wears-the-ghost.test.tsx:33
+    // case: wears the ghost's own white, as the cover's ghost does (0.624), on the reply and the live row alike
     #[test]
     fn wears_the_ghosts_own_white_as_the_covers_ghost_does_on_the_reply_and_the_live_row_alike() {
         let keys = face_keys(false, true);
@@ -2590,3 +2634,7 @@ pub(crate) fn said_mid_turn_mark(from: &str, app: Option<&str>) -> String {
     let whose = if from == "app" { format!("From {} · ", app.unwrap_or("an app")) } else { String::new() };
     format!("{whose}Sent while it was working · it read this at its next step")
 }
+
+#[cfg(test)]
+#[path = "shown_text_rebuild_tests.rs"]
+mod shown_text_rebuild_tests;

@@ -66,19 +66,24 @@ pub fn remote_mcp_tools() -> Value {
     let flag = json!({"type": "boolean"});
     let mode = json!({"type": "string", "enum": ["ask", "plan", "accept-edits", "approve-each", "auto"]});
     let folder = json!({"type": "string", "minLength": 1, "maxLength": 1000});
-    let tools: [(&str, &str, Value, bool); 12] = [
+    let tools: [(&str, &str, Value, bool); 15] = [
         ("list_teammates", r#"List Locust teammates: id, name, role, the folder Locust has open (every turn works there; the person changes it in Locust), runtime, model, whether busy, and runs_in: the mode a turn started from here would use. Read only."#, schema(json!({}), &[]), true),
-        ("start_conversation", r#"Ask a Locust teammate by name or id. Ask mode (read only), unless the person has turned on "Use each teammate's own mode" in Locust; then the mode the teammate is set to there, or the mode you name: ask, plan, accept-edits, approve-each or auto (Auto only if Locust's Settings allow it). With that switch on you may also name a folder, a full path: one Locust knows, a folder inside one, or a worktree of one of their repositories; the turn works there instead of the open folder, and the conversation stays there. Any approval is answered by the person in Locust's window, never from here. Optionally a model and effort for this turn alone, from list_models; left out, the teammate's own. read_only true runs it in Ask whatever else is named. The reply says the mode and folder used. No automatic teammate handoffs. Shares remain visible in Locust. API/account usage and Locust monthly limits apply. Returns a conversation id; use read_reply to poll."#,
-            schema(json!({"teammate": name, "message": message, "model": name, "effort": effort, "read_only": flag, "mode": mode, "folder": folder}), &["teammate", "message"]), false),
-        ("send_message", r#"Continue a conversation started by this server, with no automatic teammate handoffs: in the conversation's own mode and folder, unless you name others as start_conversation takes them. Optionally a model, effort and read_only for this turn, as start_conversation takes them. While it is working, the message is given to its running turn, which sees it at its next step without stopping (status steered), where its AI agent can take one; otherwise it waits and goes as the next turn once this one finishes (status queued, with its place in line). Give message_id, an id of your own, so a retried call is the same message, steered or queued once."#,
+        ("start_conversation", r#"Ask a Locust teammate by name or id, or start a conversation with no teammate on an AI agent you name as runtime, from list_models with no teammate, as the person can in Locust's window. Ask mode (read only), unless the person has turned on "Use each teammate's own mode" in Locust; then the mode the teammate is set to there, or the mode you name: ask, plan, accept-edits, approve-each or auto (Auto only if Locust's Settings allow it). With that switch on you may also name a folder, a full path: one Locust knows, a folder inside one, or a worktree of one of their repositories; the turn works there instead of the open folder, and the conversation stays there. Any approval is answered by the person in Locust's window, never from here. Optionally a model and effort for this turn alone, from list_models; left out, the teammate's own, or with no teammate the account's default model. read_only true runs it in Ask whatever else is named. The reply says the mode and folder used. No automatic teammate handoffs. Shares remain visible in Locust. API/account usage and Locust monthly limits apply. Returns a conversation id; use read_reply to poll."#,
+            schema(json!({"teammate": name, "runtime": effort, "message": message, "model": name, "effort": effort, "read_only": flag, "mode": mode, "folder": folder}), &["message"]), false),
+        ("send_message", r#"Continue a conversation started by this server, or, while the person lets apps see their conversations, any of theirs, a teammate's or one with no teammate, with no automatic teammate handoffs: in the conversation's own mode and folder, unless you name others as start_conversation takes them. Optionally a model, effort and read_only for this turn, as start_conversation takes them. While it is working, the message is given to its running turn, which sees it at its next step without stopping (status steered), where its AI agent can take one; otherwise it waits and goes as the next turn once this one finishes (status queued, with its place in line). Give message_id, an id of your own, so a retried call is the same message, steered or queued once."#,
             schema(json!({"conversation_id": name, "message": message, "model": name, "effort": effort, "read_only": flag, "mode": mode, "folder": folder, "message_id": name}), &["conversation_id", "message"]), false),
-        ("read_reply", r#"Read the newest finished answer, current activity while still working (including a wait for the person to approve an action in Locust), or Locust's own failure words. Optionally wait_seconds, up to 20, to wait for the turn to finish first. Read only."#,
+        ("read_reply", r#"Read the newest finished answer, current activity while still working (including a wait for the person to approve an action in Locust), or Locust's own failure words. An answer that asks the person to choose also gives the question and its numbered options, for answer_question. Optionally wait_seconds, up to 20, to wait for the turn to finish first. Read only."#,
             schema(json!({"conversation_id": name, "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 20}}), &["conversation_id"]), true),
+        ("answer_question", r#"Answer the question a finished turn asked with choices (its card in Locust), by the option's number or label from read_reply: the next turn is sent exactly what pressing that option in Locust sends, in the conversation's own mode and folder. Approvals of an action are never answered from here."#,
+            schema(json!({"conversation_id": name, "choice": {"oneOf": [{"type": "integer", "minimum": 1, "maximum": 4}, {"type": "string", "minLength": 1, "maxLength": 90}]}}), &["conversation_id", "choice"]), false),
         ("stop_turn", r#"Stop a turn started from here that is still working, by its conversation id. What it already changed stays, and the person can undo it in Locust. Never stops a turn the person started, unless they let apps see their conversations."#,
             schema(json!({"conversation_id": name}), &["conversation_id"]), false),
-        ("list_conversations", r#"List the recent conversations in the folder Locust has open, the person's own too, newest first: id, teammate, title, who started it, AI agent, model, and state, including a turn stopped because its plan ran out, which carry_on can move to another agent. Only while the person has turned on "Let apps see your conversations" in Locust. Read only."#, schema(json!({}), &[]), true),
-        ("carry_on", r#"Carry a conversation whose turn stopped because its plan ran out, or its provider failed first, on to another AI agent and model from list_models, as that turn's card in Locust does: the new turn is told what was already done. It runs in the stopped turn's own mode, and only an Ask turn unless the person has turned on "Use each teammate's own mode" in Locust."#,
-            schema(json!({"conversation_id": name, "runtime": name, "model": name}), &["conversation_id", "runtime"]), false),
+        ("list_conversations", r#"List the recent conversations in the folder Locust has open, the person's own too, newest first: id, teammate, title, who started it, AI agent, model, and state, including a turn stopped because its plan ran out or because Locust closed while it worked, which carry_on can pick up. Only while the person has turned on "Let apps see your conversations" in Locust. Read only."#, schema(json!({}), &[]), true),
+        ("carry_on", r#"Carry a conversation whose turn stopped because its plan ran out, or its provider failed first, on to another AI agent and model from list_models, as that turn's card in Locust does: the new turn is told what was already done. A turn Locust closed under while it worked is carried on too, on its own agent or another. A finished turn moves to another agent with a message for its next turn; a message also follows the carry-on words of a stopped turn. It runs in the stopped turn's own mode, and only an Ask turn unless the person has turned on "Use each teammate's own mode" in Locust."#,
+            schema(json!({"conversation_id": name, "runtime": name, "model": name, "message": message}), &["conversation_id", "runtime"]), false),
+        ("read_usage", r#"What Locust last read of each AI agent's usage: how much of each window is used and when it resets, from that agent's newest run here and dated by it, and which agents are at their limit now. Read only."#, schema(json!({}), &[]), true),
+        ("set_teammate_model", r#"Set the model, and optionally the effort, a teammate runs on from now on, from list_models: its agent, account and mode stay. Only while the person has turned on both "Let apps see your conversations" and "Use each teammate's own mode" in Locust."#,
+            schema(json!({"teammate": name, "model": name, "effort": name}), &["teammate", "model"]), false),
         ("list_models", r#"List the models a teammate's AI agent offers in this Locust, with the efforts each takes, and the model and effort it runs on now. With no teammate, every AI agent this Locust can run and its models, for carry_on. Read only."#, schema(json!({"teammate": name}), &[]), true),
         ("list_background_runs", r#"List Claude turns running in the background. Read only; never starts or stops them."#, schema(json!({}), &[]), true),
         ("list_routines", r#"List Locust routines (saved multi-step workflows): each step's teammate and mode, the inputs a run asks for, whether it changes files, and whether run_routine can start it from here. Read only."#, schema(json!({}), &[]), true),
@@ -533,7 +538,7 @@ impl RemoteMcp {
     }
 
     /// A card the person answers: Allow makes a code the app trades for keys; Deny, or no answer, makes none.
-    fn connect(&self, body: &str) -> RemoteMcpReply {
+    fn connect(&self, body: &str, accepting: &dyn Fn() -> bool) -> RemoteMcpReply {
         let Ok(Value::Object(asked)) = serde_json::from_str::<Value>(body) else { return reply(400, json!({"error": "bad-ask"})) };
         let text = |key: &str| asked.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
         let client_id = text("client_id");
@@ -553,6 +558,11 @@ impl RemoteMcp {
         let decision: Decision = Arc::new((Mutex::new(None), Condvar::new()));
         {
             let mut inner = self.lock();
+            // The phone closes admission before draining this same lock. A queued worker cannot
+            // register a new card after the drain, even if it has not entered this function yet.
+            if !accepting() || !inner.enabled {
+                return reply(403, json!({"error": "denied"}));
+            }
             let until = self.now() + ASKING_MS;
             inner.asking.push(Asking { request: request.clone(), name: shown_name.clone(), host: host_of(&redirect), match_digits: digits, until, decision: decision.clone() });
         }
@@ -582,6 +592,9 @@ impl RemoteMcp {
         }
         let Ok(code) = random_base64url(32) else { return reply(500, json!({"error": "server_error"})) };
         let mut inner = self.lock();
+        if !accepting() || !inner.enabled {
+            return reply(403, json!({"error": "denied"}));
+        }
         let until = self.now() + CODE_MS;
         inner.codes.push(Code { hash: sha256_base64url(&code), client_id, redirect: redirect.clone(), challenge, name: shown_name, host: host_of(&redirect), until });
         drop(inner);
@@ -940,11 +953,16 @@ impl RemoteMcp {
 
     /// An app's request the relay passed on. A connect waits here for the person's answer on the card.
     pub fn answer(&self, asked: &RemoteMcpAsk) -> RemoteMcpReply {
+        self.answer_connection(asked, &|| true)
+    }
+
+    /// A phone session may stop admitting cards while an existing request is on its way here.
+    pub fn answer_connection(&self, asked: &RemoteMcpAsk, accepting: &dyn Fn() -> bool) -> RemoteMcpReply {
         if self.occupied(&self.lock()) {
             return reply(503, json!({"error": "mcp-already-open"}));
         }
         match asked.kind {
-            AskKind::Connect => self.connect(&asked.body),
+            AskKind::Connect => self.connect(&asked.body, accepting),
             AskKind::Token => self.token(&asked.body),
             AskKind::Call => self.call(asked.auth.as_deref(), &asked.body),
         }

@@ -103,9 +103,9 @@ fn click_into_view(rt: &mut Runtime<State>, key: &str) {
             dy = -dy;
         }
         last_y = y;
-        // Home: wheel just under its close row. Elsewhere (Settings) the top is a fixed header that does not scroll, so
-        // wheel over the element's own column, halfway down the window.
-        let (hx, hy) = rt.find("home-close-row").map_or((x, 360.0), |(hx, hy)| (hx, hy + 40.0));
+        // Home: wheel just under the top of its cover. Elsewhere (Settings) the top is a fixed header that does not
+        // scroll, so wheel over the element's own column, halfway down the window.
+        let (hx, hy) = rt.find("home-cover").map_or((x, 360.0), |(hx, hy)| (hx, hy + 40.0));
         rt.wheel(hx, hy, dy);
         rt.frame(0.3);
     }
@@ -437,6 +437,37 @@ fn a_pressed_notification_opens_its_conversation() {
         !crate::pages::is(s, crate::pages::Page::Board) && s.ledger.as_ref().is_some_and(|p| !p.loading && p.conversation.conversation_id.as_deref() == Some(mission.as_str()))
     });
     assert_eq!(rt.state.ledger.as_ref().unwrap().header.name, "Codec");
+}
+
+/// Review 13 Dec: a Board card (and an Away row, and Answer/Review) only set `opening_conversation`, which is read
+/// only when an open request lands; the page flipped to the conversation view and showed whatever was open before.
+/// ConversationBoard.tsx / AwayList.tsx:63: the card is the button that opens its own conversation.
+#[test]
+fn pressing_a_board_card_opens_that_conversation_not_the_one_open_before() {
+    let (_dirs, store, mut rt) = window();
+    let _g = native::hooks::install(store.clone(), fake("m1-app-server.py", "success"));
+    type_and_send(&mut rt, "Synthetic prompt");
+    pump(&mut rt, "the first answer", answered);
+    let first = rt.state.ledger.as_ref().unwrap().conversation.conversation_id.clone().unwrap();
+    rt.update(|s, _| fresh_conversation(s));
+    settle(&mut rt);
+    // m1-app-server.py answers only its own prompt (PROMPT, line 40); a fresh conversation starts a new thread.
+    type_and_send(&mut rt, "Synthetic prompt");
+    let other = first.clone();
+    pump(&mut rt, "the second answer", |s| {
+        answered(s) && s.ledger.as_ref().is_some_and(|p| p.conversation.conversation_id.as_deref() != Some(other.as_str()))
+    });
+    let second = rt.state.ledger.as_ref().unwrap().conversation.conversation_id.clone().unwrap();
+    let (a, b) = (first.clone(), second.clone());
+    pump(&mut rt, "both rows listed", |s| s.recent.iter().any(|r| r.id == a) && s.recent.iter().any(|r| r.id == b));
+    rt.update(|s, _| home_panel::open_board(s));
+    settle(&mut rt);
+    click(&mut rt, &format!("board-card-{first}"));
+    let wanted = first.clone();
+    pump(&mut rt, "the pressed card's conversation open", |s| {
+        !crate::pages::is(s, crate::pages::Page::Board)
+            && s.ledger.as_ref().is_some_and(|p| !p.loading && p.conversation.conversation_id.as_deref() == Some(wanted.as_str()))
+    });
 }
 
 #[test]
@@ -1365,6 +1396,7 @@ fn the_ai_agents_page_lists_each_agent_usable_first_with_what_to_do() {
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
         s.settings_panel.agents = Some(found);
     });
+    crate::agents_section::set_npm_stand_in(Some(true));
     settle(&mut rt);
     let words = text_in(&rt, "agents-section").join("\n");
     assert!(words.contains("AI agents & accounts") && words.contains(&format!("Each AI agent starts with this {}'s sign-in.", locust_core::machine_words::this_machine().computer)), "{words}");
@@ -1388,7 +1420,9 @@ fn the_ai_agents_page_lists_each_agent_usable_first_with_what_to_do() {
     rt.window_focus(true);
     settle(&mut rt);
     assert!(rt.find("agents-sign-in-opened-claude").is_none() && rt.find("agents-sign-in-claude").is_some());
-    assert!(words.contains("npm install -g opencode-ai") && rt.find("agents-copy-install-opencode").is_some(), "the install line, with Copy");
+    // Electron Screens.tsx:2434–2440 hides npm with a working Install button.
+    assert!(!words.contains("npm install -g opencode-ai") && rt.find("agents-copy-install-opencode").is_none(), "working Install needs no command or Copy");
+    crate::agents_section::set_npm_stand_in(None);
     // Install is on the row, so the sentence says to press it, as Electron's does.
     assert!(words.contains("OpenCode was not found on this machine. Press Install.") && rt.find("agents-install-opencode").is_some(), "{words}");
     assert!(words.contains("Not built yet. Shown so the roadmap is visible, not because it works."), "{words}");
@@ -1458,6 +1492,7 @@ fn a_failing_check_shows_its_card_and_sends_back_to_fix() {
     assert!(msg_text.contains("passed after fix 1."), "{msg_text}");
 }
 
+// case: apps/desktop/src/renderer/src/App.tsx:10805–10810 — Ask consumes the notice; Open does not, and a later notice can be dismissed.
 #[test]
 fn a_branch_pull_request_shows_its_chip_watches_and_shows_the_news_banner() {
     use locust_core::folder_commit::{FolderCommits, Network};
@@ -1480,10 +1515,10 @@ fn a_branch_pull_request_shows_its_chip_watches_and_shows_the_news_banner() {
                 && args.get(1).map(String::as_str) == Some("view")
             {
                 let call = self.0.fetch_add(1, Ordering::SeqCst);
-                let check = if call == 0 {
-                    json!({ "__typename": "CheckRun", "conclusion": "", "status": "IN_PROGRESS", "name": "CI" })
-                } else {
-                    json!({ "__typename": "CheckRun", "conclusion": "FAILURE", "status": "COMPLETED", "name": "CI" })
+                let check = match call {
+                    0 => json!({ "__typename": "CheckRun", "conclusion": "", "status": "IN_PROGRESS", "name": "CI" }),
+                    1 => json!({ "__typename": "CheckRun", "conclusion": "FAILURE", "status": "COMPLETED", "name": "CI" }),
+                    _ => json!({ "__typename": "CheckRun", "conclusion": "SUCCESS", "status": "COMPLETED", "name": "CI" }),
                 };
                 return Ok(json!({
                     "isDraft": false,
@@ -1559,18 +1594,32 @@ fn a_branch_pull_request_shows_its_chip_watches_and_shows_the_news_banner() {
     );
     assert!(banner_words.contains("Ask Codec to fix it"), "{banner_words}");
 
-    click(&mut rt, "pr-news-ask");
-    assert_eq!(
-        rt.state.draft.text,
-        "Pull request #17 (https://github.com/someone/pebble/pull/17): 1 of 1 checks did not pass. Look at what is wrong, fix it on this branch, and push the fix."
-    );
-
     click(&mut rt, "pr-news-open");
     assert_eq!(
         rt.state.pr.opened_urls,
         vec!["https://github.com/someone/pebble/pull/17"]
     );
 
+    assert!(rt.find("pr-news-banner").is_some(), "Open does not consume the notice");
+
+    click(&mut rt, "pr-news-ask");
+    assert_eq!(
+        rt.state.draft.text,
+        "Pull request #17 (https://github.com/someone/pebble/pull/17): 1 of 1 checks did not pass. Look at what is wrong, fix it on this branch, and push the fix."
+    );
+
+    assert!(rt.find("pr-news-banner").is_none(), "Ask consumes the notice after filling the draft");
+    assert!(rt.find("pr-news-open").is_none());
+    assert!(rt.find("pr-news-dismiss").is_none());
+
+    // Dismiss still has to be exercised, on a later actual watch result rather than the consumed notice.
+    rt.update(|s, _| crate::pull_request_chip::watch_look_now(s));
+    pump(&mut rt, "the later passing-check notice", |s| s.pr.news.is_some());
+    settle(&mut rt);
+    assert!(
+        text_in(&rt, "pr-news-banner").join(" ").contains("Pull request #17: Its check passed."),
+        "Dismiss belongs to the later notice"
+    );
     click(&mut rt, "pr-news-dismiss");
     assert!(rt.find("pr-news-banner").is_none());
 }
@@ -1832,6 +1881,42 @@ fn own_copy_is_turned_on_in_the_card_and_a_copy_is_removed_only_after_its_change
     assert!(!tree.exists(), "the copy is gone");
     let branches = std::process::Command::new("git").args(["branch", "--list", "locust/codec"]).current_dir(&work).output().unwrap();
     assert!(String::from_utf8_lossy(&branches.stdout).contains("locust/codec"), "its branch stays");
+}
+
+/// A person's click has frames between its press and its release (the helper `click` has none). The selection chip
+/// must still quote after one: Mac CI 10 Dec (run 48668816524) left the draft empty once in the test below.
+#[test]
+fn ask_about_this_quotes_with_frames_between_the_press_and_the_release() {
+    let (_dirs, _store, mut rt) = window();
+    let _hook = native::hooks::install(_store.clone(), fake("m1-app-server.py", "success"));
+    type_and_send(&mut rt, "Synthetic prompt");
+    pump(&mut rt, "main reply", answered);
+    settle(&mut rt);
+    for _ in 0..3 {
+        let reply = rt.elements().into_iter()
+            .find(|e| e.text.as_deref() == Some("Hello world") && e.path.contains("/messages/"))
+            .expect("Hello world reply element in the thread");
+        let [rx, ry, rw, rh] = reply.rect;
+        let y = ry + rh / 2.0;
+        rt.pointer_down(rx + 2.0, y);
+        rt.pointer_move(rx + rw - 2.0, y);
+        rt.pointer_up(rx + rw - 2.0, y);
+        settle(&mut rt);
+        if rt.find("selection-ask").is_some() {
+            break;
+        }
+    }
+    let (x, y) = rt.find("selection-ask").expect("expected Ask about this chip");
+    let hit = rt.element_at(x, y).map(|e| e.path().to_owned());
+    assert!(hit.as_deref().is_some_and(|p| p.contains("selection-ask")), "the chip is what is under the pointer: {hit:?}");
+    rt.pointer_down(x, y);
+    for _ in 0..3 {
+        rt.frame(0.05);
+    }
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert!(rt.state.draft.text.starts_with("> Hello world"), "{:?}", rt.state.draft.text);
+    assert!(rt.find("selection-ask").is_none(), "the chip goes once used");
 }
 
 #[test]
@@ -2544,6 +2629,10 @@ fn inspector_opens_on_two_turn_conversation_and_shows_route_provenance_and_recov
     settle(&mut rt);
     let rec = text_in(&rt, "inspector-recovery").join(" ");
     assert!(rec.contains("Carried on to Claude Code"), "{rec}");
+    // case: apps/desktop/src/renderer/src/components/Inspector.tsx:91
+    let rail = text_in(&rt, "inspector-signal-rail").join(" ");
+    assert!(rail.contains("Started on Codex CLI"), "{rail}");
+
 
     click(&mut rt, "inspector-tab-details");
     settle(&mut rt);
@@ -2554,7 +2643,7 @@ fn inspector_opens_on_two_turn_conversation_and_shows_route_provenance_and_recov
     settle(&mut rt);
     let details_t2 = text_in(&rt, "inspector-panel").join(" ");
     assert!(details_t2.contains("Claude Code"), "{details_t2}");
-    assert!(details_t2.contains("$0.0125"), "{details_t2}");
+    assert!(details_t2.contains("$0.01"), "{details_t2}");
 
     on_quit(&mut rt.state, &mut Tx::default());
 }
@@ -2765,6 +2854,8 @@ fn a_copy_runs_changes_are_kept_into_the_folder_or_discarded() {
     click(&mut rt, &format!("routine-discard-{id}"));
     assert!(text_in(&rt, &format!("routine-changes-{id}")).join("\n").contains("Discard for good?"), "Discard asks first");
     assert!(rt.state.routines.file["routines"][0].get("staged").is_some(), "one press discards nothing");
+    // ArmedButton.tsx:17,66–69: these are two decisions, not clicks in one settle interval.
+    rt.state.routines.discard_test_ms = 400;
     click(&mut rt, &format!("routine-discard-{id}"));
     pump(&mut rt, "Discard", |s| s.routines.file["routines"][0].get("staged").is_none() && s.routines.said.starts_with("Discarded"));
     assert_eq!(rt.state.routines.said, "Discarded. Nothing from that run of \"Notes\" reached the folder.");
@@ -2898,11 +2989,17 @@ fn a_teammates_setup_opens_from_its_card() {
     settle(&mut rt);
 
     // Screens.tsx:724–759 offers Message, Edit and Remove; Setup has no Team control. The composer path is still driven below.
+    // App.tsx:4931–4935: the dialog opens first and reads the facts off the window thread.
+    let (wake, landed) = std::sync::mpsc::channel();
+    rt.state.setup_card_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
     rt.update(|s, _| crate::setup_card::open_for_teammate(s, "tm_ada"));
+    landed.recv_timeout(Duration::from_secs(5)).expect("Setup facts did not arrive");
+    rt.update(|s, _| { crate::setup_card::poll(s); });
     settle(&mut rt);
 
     let setup = text_in(&rt, "setup-card").join(" ");
-    assert!(setup.contains("Claude Code / haiku"), "{setup}");
+    // App.tsx:11617–11620 names the saved route and its mode; a-claude-route-names-its-version.test.tsx:57 pins Haiku 5.5.
+    assert!(setup.contains("Claude Code / Haiku 5.5 · Edit"), "{setup}");
     assert!(setup.contains("Every turn"), "{setup}");
     assert!(setup.contains("1 line, read by Claude Code itself"), "{setup}");
     assert!(setup.contains("1 skill in .claude/skills"), "{setup}");
@@ -2968,6 +3065,8 @@ fn a_send_with_the_connectors_off_says_so_first() {
     on_quit(&mut rt.state, &mut Tx::default());
 }
 
+// apps/desktop/src/renderer/src/a-dropped-free-model-is-said-before-the-send.test.tsx:55
+// case: is said over the chat box, with the one press off it
 #[test]
 fn a_dropped_free_model_is_said_before_the_send() {
     let (_dirs, store, mut rt) = window();
@@ -3015,6 +3114,14 @@ fn a_dropped_free_model_is_said_before_the_send() {
     });
     settle(&mut rt);
 
+    let elements = rt.elements();
+    let notice = elements.iter().find(|e| e.key.as_deref() == Some("model-dropped-offer")).unwrap();
+    let switch = elements.iter().find(|e| e.key.as_deref() == Some("model-dropped-switch")).unwrap();
+    let composer = elements.iter().find(|e| e.key.as_deref() == Some("composer-box")).unwrap();
+    assert_eq!(notice.role, "status", "the real composer announces the dropped model as a status");
+    assert_eq!(switch.role, "button", "the single switch is an exposed button");
+    assert!(notice.rect[1] < composer.rect[1], "the offer sits before the box");
+    assert!(switch.path.starts_with(&format!("{}/", notice.path)));
     let offer = text_in(&rt, "model-dropped-offer").join(" ");
     assert!(
         offer.contains("OpenCode no longer offers Longcat 2.5 Preview Free."),
@@ -3085,10 +3192,17 @@ fn starter_team_makes_its_teammates() {
     s.data = Some(store.clone());
     crate::pages::show(&mut s, crate::pages::Page::Home);
     s.home.folder_path = Some(root.join("work").to_string_lossy().into());
-    let mut rt = Runtime::new(s, view, (1100.0, 780.0), Env::new(true, 1.0));
+    // FirstLaunch.tsx:309,430–432 waits for discovery and the empty roster;
+    // App.tsx:6649–6676 waits for creation and then reads the persisted team.
+    crate::scenes::seed_picture_agents(&mut s);
+    let mut rt = Runtime::new(s, view, (1100.0, 1100.0), Env::new(true, 1.0));
+    rt.state.browser.initialized = true;
     rt.frame(0.0);
 
-    click(&mut rt, "home-template-software");
+    click_into_view(&mut rt, "home-template-software");
+    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("Adding the team…")),
+        "the whole template row starts creation");
+    pump(&mut rt, "the starter team's asynchronous create receipt", |s| !s.teammates.is_empty());
     let team_file = people::team(&store).unwrap();
     let mates = team_file["teammates"].as_array().unwrap();
     assert_eq!(mates.len(), 3, "software starter team should create 3 teammates");
@@ -3121,11 +3235,20 @@ fn team_card_exported_and_imported_brings_routines_and_auto_arrives_in_edit() {
     });
     settle(&mut rt);
 
+    // Exercise the real capture where Rune has a device (including macOS).
+    // The Electron persistence test supplies capture pixels itself.
+    #[cfg(target_os = "linux")]
+    crate::people_panel::supply_capture_if_unavailable_for_test(&mut rt.state);
     click(&mut rt, "team-share");
     click(&mut rt, "team-card-save");
     let (_kind, _opts) = rt.file_dialog().expect("team card save dialog");
     let card_path = dirs.0.join("team-card.png");
+    // TeamCard.tsx:69–76 waits on the export receipt before the picture is ready.
+    let (wake, saved) = std::sync::mpsc::channel();
+    rt.state.people_panel.share_card_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
     rt.resolve_file_dialog(Some(card_path.clone())).unwrap();
+    rt.frame(0.016);
+    saved.recv_timeout(Duration::from_secs(60)).expect("the actual team-card PNG export worker did not settle");
     settle(&mut rt);
     assert!(card_path.is_file(), "team card PNG should be written");
 
@@ -3145,10 +3268,12 @@ fn team_card_exported_and_imported_brings_routines_and_auto_arrives_in_edit() {
     dst_state.data = Some(dst_store.clone());
     crate::pages::show(&mut dst_state, crate::pages::Page::Home);
     dst_state.home.folder_path = Some(dst_root.join("work").to_string_lossy().into());
+    // FirstLaunch.tsx:309,430–432: the import button in this empty Home mounts after discovery.
+    crate::scenes::seed_picture_agents(&mut dst_state);
     let mut dst_rt = Runtime::new(dst_state, view, (1100.0, 780.0), Env::new(true, 1.0));
     dst_rt.frame(0.0);
 
-    click(&mut dst_rt, "home-team-from-image");
+    click_into_view(&mut dst_rt, "home-team-from-image");
     let (_kind, _opts) = dst_rt.file_dialog().expect("team card open dialog");
     dst_rt.resolve_file_dialog(Some(card_path)).unwrap();
     settle(&mut dst_rt);
@@ -3756,6 +3881,69 @@ fn a_link_opens_a_new_conversation_with_its_message_ready_and_never_sends_it() {
     assert!(!rt.state.from_link && rt.find("from-a-link").is_none());
 }
 
+// case: is taken once, and let go after a minute nobody took it
+// apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts:50.
+#[test]
+fn newest_link_waits_for_window_poll_and_expires_after_a_minute() {
+    let (_dirs, _store, mut rt) = window_without_browser_bridge("ask");
+    rt.update(|s, _| s.draft.replace_text("already here"));
+    // On an empty inbox the real window poll leaves the person's own draft alone.
+    rt.update(|s, tx| { poll(s, 0.0, tx); });
+    assert_eq!(rt.state.draft.text, "already here", "an empty inbox does not alter the draft");
+
+    let at = std::time::Instant::now();
+    rt.update(move |s, tx| {
+        crate::link_open::opened(s, "locust://new?prompt=first", at, tx);
+        crate::link_open::opened(s, "locust://new?prompt=newest", at, tx);
+        crate::link_open::opened(s, "locust://other?prompt=invalid", at, tx);
+    });
+    assert_eq!(rt.state.draft.text, "already here", "the callback waits for the window to take it");
+    rt.update(|s, tx| { poll(s, 0.0, tx); });
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "newest", "the real window poll takes the newest valid link");
+    assert!(rt.find("from-a-link").is_some());
+    assert!(rt.state.flight.is_none(), "taking a link never sends");
+
+    rt.update(|s, tx| {
+        s.draft.replace_text("my edits");
+        poll(s, 0.0, tx);
+    });
+    assert_eq!(rt.state.draft.text, "my edits", "a second poll must not take the link again");
+
+    rt.update(move |s, tx| {
+        crate::link_open::opened(s, "locust://new?prompt=expired", at, tx);
+        assert!(!crate::link_open::poll_at(s, at + Duration::from_secs(61)), "an unread link expires after one minute");
+    });
+    assert_eq!(rt.state.draft.text, "my edits", "an expired link leaves the draft alone");
+    assert!(rt.state.pending_link.is_none(), "expiration also consumes the pending link");
+
+    rt.update(move |s, tx| {
+        crate::link_open::opened(s, "locust://new?prompt=at-the-limit", at, tx);
+        assert!(crate::link_open::poll_at(s, at + Duration::from_secs(60)), "a link exactly one minute old is still eligible");
+    });
+    assert_eq!(rt.state.draft.text, "at-the-limit");
+}
+
+// Electron: apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts:50–66;
+// apps/desktop/src/main/locust-links.ts:43–53.
+#[test]
+fn fix_116_the_real_app_builder_delivers_a_launch_link_to_the_composer() {
+    let (_dirs, _store, mut rt) = window_without_browser_bridge("ask");
+    let placement = crate::launch_placement(None, &[]);
+    let app = crate::main_window_app(&placement, "geist-mono");
+    rt.update(|s, _| s.draft.replace_text("already here"));
+    app.test_deliver_open_url(
+        &mut rt, "locust://new?prompt=from%20the%20app%20builder", std::time::Instant::now(),
+    );
+    assert_eq!(rt.state.draft.text, "already here", "link delivery stages the next poll, not a send");
+    rt.update(|s, tx| { poll(s, 0.0, tx); });
+    settle(&mut rt);
+
+    assert_eq!(rt.state.draft.text, "from the app builder", "the production app's incoming-link hook stages the draft");
+    assert!(rt.find("from-a-link").is_some());
+    assert!(rt.state.flight.is_none(), "an incoming link never sends");
+}
+
 /// ReplyPage (0.553): a reply's whole page gets Open the page, which writes it to a folder of its own and runs it in
 /// the browser panel; a fragment, and a page still arriving, stay code.
 #[test]
@@ -3940,19 +4128,22 @@ for line in sys.stdin:
     elif method == 'thread/start':
         send(dict(id=msg['id'], result={'thread': {'id': 'thread_fake'}}))
         notify('thread/started', thread={'id': 'thread_fake'})
+    elif method == 'thread/resume':
+        # A follow-up reopens its thread (core/src/runtime/codex.rs, codex-app-server-run.ts); Codex answers it.
+        send(dict(id=msg['id'], result={'thread': {'id': p.get('threadId', 'thread_fake')}}))
     elif method == 'turn/start':
         prompt = p['input'][0]['text']
         with open(log_path, 'a', encoding='utf-8') as f:
             f.write(json.dumps({'prompt': prompt}) + '\n')
         send(dict(id=msg['id'], result={'turn': {'id': 'turn_fake'}}))
         notify('turn/started', turn={'id': 'turn_fake'})
-        if 'helping tune a teammate' in prompt:
+        if 'Suggest two short alternatives to this teammate' in prompt:
             reply = json.dumps({
                 'summary': 'Tried workflow and knowledge edits.',
-                'work': {'instructions': 'Check tests first.', 'why': 'Catches regressions early.'},
-                'know': {'instructions': 'Quote file paths.', 'why': 'Helps verify edits.'}
+                'how': {'instructions': 'Check tests first.', 'why': 'Catches regressions early.'},
+                'knows': {'instructions': 'Quote file paths.', 'why': 'Helps verify edits.'}
             })
-        elif 'Combine the kept tune edit' in prompt:
+        elif 'Combine two edits to a teammate' in prompt:
             reply = json.dumps({
                 'instructions': 'Check tests first and quote file paths.',
                 'note': 'Merged workflow and knowledge.'
@@ -3970,6 +4161,11 @@ for line in sys.stdin:
         notify('item/agentMessage/delta', itemId='answer', operation='replace', delta=reply)
         notify('item/completed', item={'id': 'answer', 'type': 'agentMessage', 'text': reply})
         notify('turn/completed', turn={'id': 'turn_fake', 'status': 'completed'})
+    elif method is not None and 'id' in msg:
+        # Any other request is answered, as Codex answers every one. A reopened thread asks after its standing goal
+        # (`thread/goal/get`, core/src/runtime/codex.rs) before its turn: unanswered, each follow-up here waited out
+        # GOAL_ANSWER_WITHIN (10 s) first.
+        send(dict(id=msg['id'], result={}))
 "#;
     std::fs::write(&script, py).unwrap();
     Some((
@@ -4019,6 +4215,13 @@ fn setup_tune_window() -> (Dirs, Store, Runtime<State>, PathBuf, native::hooks::
         apply_team(s, team);
     });
     settle(&mut rt);
+    // Electron App.tsx:4932–4940: Tune starts only after a finished teammate turn.
+    type_and_send(&mut rt, "Finish one turn before tuning.");
+    pump(&mut rt, "teammate turn finished before tuning", |s| {
+        crate::active_record_mission_id(s).is_some()
+            && s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running
+                && pane.snapshot.items.iter().any(|item| matches!(item, ledger::Item::Assistant { text, .. } if text == "Done.")))
+    });
     (dirs, store, rt, log_path, guard)
 }
 
@@ -4050,7 +4253,7 @@ fn run_tune_and_keep_how_it_works(rt: &mut Runtime<State>, store: &Store, ask: &
     let how_slot = cmp
         .slots
         .iter()
-        .find(|sl| sl.route.label.as_deref() == Some("How it works"))
+        .find(|sl| locust_core::compare::setup_name(sl) == "How it works")
         .expect("How it works column")
         .slot;
     click(rt, &format!("compare-keep-{}", how_slot.as_str()));
@@ -4161,8 +4364,15 @@ fn tune_note_lesson_stores_lesson_and_next_tune_draft_prompt_includes_it() {
     click(&mut rt, "compare-back");
     std::fs::write(&log_path, "").unwrap();
     type_and_send(&mut rt, "Regular question");
-    pump(&mut rt, "ordinary turn done", |s| s.flight.is_none());
+    // Sent and answered, with the conversation idle again for the next command. Typed as the note's run ends, the
+    // message can wait a poll in the queue first, so "nothing in flight" alone was true before it had gone (2 runs in
+    // 5 on the Mac, 13 Dec).
+    let reached = |p: &Path| std::fs::read_to_string(p).unwrap_or_default().contains("Regular question");
+    pump(&mut rt, "ordinary turn sent and done", |s| {
+        s.queue_rows.is_empty() && !crate::composer_wiring::turn_running(s) && reached(&log_path)
+    });
     let ordinary_logged = std::fs::read_to_string(&log_path).unwrap();
+    assert!(ordinary_logged.contains("Regular question"), "the ordinary turn reached Codex: {ordinary_logged}");
     assert!(
         !ordinary_logged.contains("check tests before replying"),
         "ordinary turn must not receive tune lesson: {ordinary_logged}"
@@ -4549,6 +4759,8 @@ fn a_model_of_your_own_is_added_with_its_key_kept_out_of_sight_and_removed() {
     assert_eq!(endpoint.0.lock().unwrap()[0], "https://llm.acme.example/v1/models Bearer unused", "the kept key, opened by the box, goes as a bearer token");
     click(&mut rt, &format!("own-model-tools-{id}"));
     assert!(!rt.state.own_models.models[0].chat_only);
+    click(&mut rt, &format!("own-model-remove-{id}"));
+    rt.state.own_models.remove_milliseconds = 400;
     click(&mut rt, &format!("own-model-remove-{id}"));
     assert!(rt.state.own_models.models.is_empty());
 }
@@ -5018,6 +5230,26 @@ fn create_two_member_room(rt: &mut Runtime<State>, store: &Store, name: &str) {
             && locust_core::room_store::list(store).is_ok_and(|list| list.len() == 1)
     });
     settle(rt);
+}
+
+// apps/desktop/src/main/rooms-are-reachable.test.ts:41
+// case: is not hidden behind already having one
+#[test]
+fn the_sidebar_can_open_a_first_room_with_no_rooms_saved() {
+    // Sidebar.tsx:1069–1093 and :1393–1433 always offer a first-room action.
+    // .lc-sidebar__add and .lc-roomrow--new (shell.css:9754,4915) govern presentation,
+    // not gating. Native routes the same action from sidebar +.
+    let (_dirs, store, mut rt) = two_teammate_window(6);
+    assert!(locust_core::room_store::list(&store).unwrap().is_empty());
+    rt.update(|s, _| s.layout_pref = "wide".into());
+    settle(&mut rt);
+    assert!(rt.state.rooms.rooms.is_empty());
+    click(&mut rt, "sidebar-add-button");
+    click(&mut rt, "row-menu-item-new-room");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Rooms));
+    assert!(matches!(&rt.state.rooms.active, crate::room_screen::RoomView::New));
+    assert!(rt.find("room-create-name").is_some());
+    on_quit(&mut rt.state, &mut Tx::default());
 }
 
 #[test]
@@ -7318,3 +7550,86 @@ mod text_attachment_drive_tests;
 
 #[path = "window_drive_day_walk_tests.rs"]
 mod window_drive_day_walk_tests;
+
+// apps/desktop/src/renderer/src/an-earlier-message-can-be-edited.test.tsx:43
+// case: offers Edit on every message the person typed, inside its bubble
+#[test]
+fn each_person_bubble_owns_its_edit_button() {
+    let (_dirs, _store, rt, _guard, first, second) = two_turns_in(window_without_browser_bridge("ask"));
+    assert_eq!(edit_buttons(&rt, &[&first, &second]), 2, "both person bubbles render their real Edit controls");
+    let elements = rt.elements();
+    for (turn, words) in [(first, "Synthetic prompt"), (second, "Synthetic follow-up")] {
+        let key = format!("edit-message-{turn}");
+        let button = elements.iter().find(|e| e.key.as_deref() == Some(key.as_str())).unwrap();
+        assert_eq!((button.role, button.label.as_deref()), ("button", Some("Edit this message")));
+        let bubble = elements.iter().find(|e|
+            e.key.as_deref().is_some_and(|k| k.ends_with("-person-bubble"))
+                && button.path.starts_with(&format!("{}/", e.path))
+        ).expect("the Edit button is inside its person bubble in the tree");
+        assert!(elements.iter().any(|e| e.text.as_deref() == Some(words)
+            && e.path.starts_with(&format!("{}/", bubble.path))));
+        assert!(button.rect[0] + button.rect[2] <= bubble.rect[0] + 0.5, "the pencil draws just outside the bubble's left edge");
+    }
+}
+
+// apps/desktop/src/renderer/src/an-earlier-message-can-be-edited.test.tsx:49
+// case: offers nothing while a turn runs, or where editing is not offered
+#[test]
+fn the_live_window_does_not_offer_edit_while_the_turn_runs_or_the_engine_cannot_rewind() {
+    let (_dirs, _store, mut rt, _guard, first, second) = two_turns_in(window_without_browser_bridge("ask"));
+    assert_eq!(edit_buttons(&rt, &[&first, &second]), 2);
+    rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.running = true);
+    settle(&mut rt);
+    assert_eq!(edit_buttons(&rt, &[&first, &second]), 0);
+    rt.update(|s, _| {
+        s.ledger.as_mut().unwrap().snapshot.running = false;
+        s.demo = true;
+    });
+    settle(&mut rt);
+    assert_eq!(edit_buttons(&rt, &[&first, &second]), 0);
+}
+
+// apps/desktop/src/renderer/src/an-earlier-message-can-be-edited.test.tsx:55
+// case: offers nothing on a turn the person did not type
+#[test]
+fn a_terminal_turn_has_no_edit_button_but_the_next_window_turn_does() {
+    let (_dirs, _store, mut rt, _guard, first, second) = two_turns_in(window_without_browser_bridge("ask"));
+    let terminal = first.clone();
+    rt.update(move |s, _| s.ledger.as_mut().unwrap().snapshot.turn_metas.iter_mut()
+        .find(|m| m.mission_id == terminal).unwrap().started_by_kind = Some("terminal".into()));
+    settle(&mut rt);
+    assert!(rt.find(&format!("edit-message-{first}")).is_none());
+    assert!(rt.find(&format!("edit-message-{second}")).is_some());
+}
+
+// apps/desktop/src/renderer/src/an-earlier-message-can-be-edited.test.tsx:92
+// case: says what sending will do, and offers Cancel
+#[test]
+fn editing_an_earlier_message_announces_files_stay_and_cancel_releases_the_real_draft() {
+    let (_dirs, _store, mut rt, _guard, _first, second) = two_turns_in(window_without_browser_bridge("ask"));
+    click(&mut rt, &format!("edit-message-{second}"));
+    pump(&mut rt, "the edit offer read", |s| !s.edit.offer_job.is_pending());
+    settle(&mut rt);
+    assert_eq!(text_in(&rt, "edit-line").join(" "),
+        "Editing an earlier message — sending starts again from there. Files stay as they are. Cancel",
+        "the real composer draws the edit status and Cancel");
+    let elements = rt.elements();
+    let strip = elements.iter().find(|e| e.key.as_deref() == Some("edit-line")).unwrap();
+    assert_eq!(strip.role, "status");
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("edit-cancel") && e.role == "button"
+        && e.path.starts_with(&format!("{}/", strip.path))));
+    click(&mut rt, "edit-cancel");
+    assert!(rt.state.draft.text.is_empty());
+    assert!(rt.find("edit-line").is_none());
+}
+
+// apps/desktop/src/renderer/src/an-earlier-message-can-be-edited.test.tsx:99
+// case: says nothing of the kind otherwise
+#[test]
+fn a_regular_reply_composer_draws_no_editing_receipt() {
+    let (_dirs, _store, rt, _guard, _first, second) = two_turns_in(window_without_browser_bridge("ask"));
+    assert!(rt.find("composer-box").is_some());
+    assert!(rt.find(&format!("edit-message-{second}")).is_some());
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|words| words.contains("Editing an earlier message"))));
+    assert!(rt.find("edit-cancel").is_none());
+}

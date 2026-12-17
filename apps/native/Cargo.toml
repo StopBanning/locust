@@ -55,7 +55,11 @@ webm-iterable = "0.7"
 tooling = ["rune/thread-fonts"]
 
 [dev-dependencies]
+# Reuse Rune's package with a private incoming-inbox fixture, never in a shipped build.
+rune = { git = "https://github.com/anomalyco/rune", rev = "39301f6793266450a057f270da06b048a689be96", features = ["test-open-url"] }
 locust-core = { path = "core", features = ["test-hooks"] }
+# Observe the real Rune diagram builds through the mounted reply; not enabled in the shipped app.
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "39301f6793266450a057f270da06b048a689be96", features = ["test-mermaid-cache"] }
 
 [profile.release]
 codegen-units = 16
@@ -97,6 +101,20 @@ rune-kit = { path = "../../vendor/rune/crates/rune-kit" }
 rune-motion = { path = "../../vendor/rune/crates/rune-motion" }
 rune-staging = { path = "../../vendor/rune/crates/rune-staging" }
 rune-taffy = { path = "../../vendor/rune/crates/rune-taffy" }
+
+# No incremental cache for the vendored Rune crates (9 Dec). They are patched in from ../../vendor, outside this
+# workspace's root, so Cargo hashes their absolute path: every worktree building into a shared CARGO_TARGET_DIR got its
+# own ~1.07 GB incremental copy of them (45 copies in one folder). Our own two crates keep incremental.
+[profile.dev.package.rune]
+incremental = false
+[profile.dev.package.rune-kit]
+incremental = false
+[profile.dev.package.rune-taffy]
+incremental = false
+[profile.dev.package.rune-staging]
+incremental = false
+[profile.dev.package.rune-motion]
+incremental = false
 
 [profile.test.package.locust-native]
 debug = "line-tables-only"

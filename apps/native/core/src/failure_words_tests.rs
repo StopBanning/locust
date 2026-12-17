@@ -246,3 +246,25 @@ fn names_the_runtime_when_it_stopped_rather_than_failed_to_start() {
         "Codex CLI stopped unexpectedly, before it said it had finished."
     );
 }
+
+// case: is said as its error, not as the line
+// Electron: apps/desktop/src/renderer/src/a-limit-note-leaves-when-it-stops-being-true.test.ts:63
+#[test]
+fn an_opencode_log_says_its_error_without_the_log_fields() {
+    let line = r#"timestamp=2026-09-29T03:40:47.596Z level=ERROR run=2a5ca609 message="stream error" providerID=opencode modelID=ling-3.0-flash-fin-free session.id=ses_1 small=false agent=build mode=primary error.error="AI_APICallError: Rate limit exceeded. Please retry after a brief wait.""#;
+    assert_eq!(
+        message_of_log_line(line),
+        "AI_APICallError: Rate limit exceeded. Please retry after a brief wait."
+    );
+    let card = failure_message("OpenCode stopped.", Some(line), None);
+    assert!(!card.contains("timestamp="), "the failure card must not expose the log fields: {card}");
+    assert!(card.contains("Rate limit exceeded"), "the failure card keeps the provider error: {card}");
+}
+
+// case: leaves a plain line as it is
+// Electron: apps/desktop/src/renderer/src/a-limit-note-leaves-when-it-stops-being-true.test.ts:70
+#[test]
+fn an_ordinary_stderr_line_keeps_its_words() {
+    let line = "error: the folder is not a git repository";
+    assert_eq!(message_of_log_line(line), line);
+}

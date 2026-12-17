@@ -182,6 +182,8 @@ fn missing_claude_code_leaves_the_switch_off_with_installation_help() {
     assert!(fake.spawned.lock().unwrap().is_empty());
 }
 
+// case: A spawn exception is preserved verbatim.
+// Electron: apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts:76.
 #[test]
 fn a_spawn_failure_is_kept_verbatim() {
     let (service, _) = world_with(Fake { spawn_fails: Some("spawn EPERM: exact".into()), ..Default::default() }, Duration::from_millis(4000));
@@ -255,6 +257,35 @@ fn stops_for_a_trust_question_without_answering_and_opens_setup_only_after_close
     }
 }
 
+// case: Electron apps/desktop/src/main/claude-remote-control.ts:104–108 opens trust setup with the server's launch and cwd.
+#[test]
+fn trust_setup_uses_the_spawned_program_and_folder_even_after_settings_change() {
+    let folder = Arc::new(Mutex::new(PathBuf::from("/original/project")));
+    let fake = Arc::new(Fake::default());
+    let service = RemoteControl::with_deadline(
+        Arc::new(Launch(fake.clone())),
+        Box::new({
+            let folder = folder.clone();
+            move || folder.lock().unwrap().clone()
+        }),
+        Duration::from_secs(4),
+    );
+    service.set_enabled(true);
+    let server = events(&fake);
+    server.output(Stream::Stderr, b"Workspace not trusted");
+    until("the owned server to receive its trust stop", || *fake.kills.lock().unwrap() == 1);
+    *folder.lock().unwrap() = PathBuf::from("/new/project");
+    *fake.found.lock().unwrap() = Some(Ok(Some(PathBuf::from("/new/claude"))));
+    assert!(fake.setups.lock().unwrap().is_empty(), "must wait for server close");
+    server.closed(None);
+    until("the setup terminal", || !fake.setups.lock().unwrap().is_empty());
+    assert_eq!(fake.setups.lock().unwrap().as_slice(), &[(PathBuf::from("/fake/claude"), PathBuf::from("/original/project"))], "setup must use the exact server launch and folder");
+    assert_eq!(*fake.discovers.lock().unwrap(), 1);
+    assert_eq!(service.snapshot().phase, Phase::NeedsPerson);
+}
+
+// case: Does not open a setup window if %s happens while ending for trust.
+// Electron: apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts:112.
 #[test]
 fn no_setup_terminal_opens_when_off_or_quit_happens_while_ending_for_trust() {
     for quit in [false, true] {
@@ -263,7 +294,7 @@ fn no_setup_terminal_opens_when_off_or_quit_happens_while_ending_for_trust() {
         events(&fake).output(Stream::Stderr, b"Workspace not trusted");
         until("the kill", || *fake.kills.lock().unwrap() == 1);
         let ending = { let service = service.clone(); std::thread::spawn(move || if quit { service.dispose() } else { service.set_enabled(false); }) };
-        std::thread::sleep(Duration::from_millis(20));
+        until("off or quit to supersede trust setup", || service.lock().generation > 1);
         events(&fake).closed(None);
         ending.join().unwrap();
         std::thread::sleep(Duration::from_millis(50));
@@ -281,6 +312,8 @@ fn a_setup_terminal_failure_is_kept_verbatim_and_leaves_the_server_off() {
     assert_eq!((state.enabled, state.error.as_deref(), state.phase), (false, Some("terminal failed: exact"), Phase::Error));
 }
 
+// case: Retains bounded first output independently for both streams and still detects a later trust error.
+// Electron: apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts:123.
 #[test]
 fn keeps_bounded_first_output_for_each_stream_and_still_sees_a_later_trust_question() {
     let (service, fake) = world(true);
@@ -288,11 +321,14 @@ fn keeps_bounded_first_output_for_each_stream_and_still_sees_a_later_trust_quest
     events(&fake).output(Stream::Stdout, "x".repeat(70_000).as_bytes());
     events(&fake).output(Stream::Stderr, "y".repeat(70_000).as_bytes());
     let state = service.snapshot();
+    assert_eq!((state.stdout.len(), state.stderr.len(), state.truncated), (65536, 65536, true), "retains only the first 65,536 bytes of each stream");
     assert_eq!((state.stdout, state.stderr, state.truncated), ("x".repeat(65536), "y".repeat(65536), true));
     events(&fake).output(Stream::Stderr, b"Workspace not trusted");
     until("the setup terminal", || fake.setups.lock().unwrap().len() == 1);
 }
 
+// case: A termination timeout is an error and does not pretend the process ended or start another one.
+// Electron: apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts:130.
 #[test]
 fn a_termination_timeout_is_an_error_and_starts_no_other_server() {
     let (service, fake) = world_with(Fake::default(), Duration::from_millis(5));
@@ -300,18 +336,31 @@ fn a_termination_timeout_is_an_error_and_starts_no_other_server() {
     let state = service.set_enabled(false);
     assert_eq!((state.phase, state.enabled, state.error.as_deref()), (Phase::Error, false, Some(DID_NOT_END)));
     service.set_enabled(true);
-    assert_eq!(fake.spawned.lock().unwrap().len(), 1);
+    assert_eq!(fake.spawned.lock().unwrap().len(), 1, "a child without a close receipt still owns the slot");
     events(&fake).closed(None);
 }
 
+// case: An older off request cannot overwrite a newer startup.
+// Electron: apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts:149.
 #[test]
 fn an_earlier_off_cannot_overwrite_a_later_start() {
     let (service, fake) = world(true);
-    service.set_enabled(false);
-    service.set_enabled(true);
+    let (paused, at_stop) = mpsc::channel();
+    let (resume, released) = mpsc::channel();
+    service.shared.before_off_stop.lock().unwrap().replace(Box::new(move || {
+        paused.send(()).unwrap();
+        released.recv_timeout(Duration::from_secs(5)).unwrap();
+    }));
+    let old_off = { let service = service.clone(); std::thread::spawn(move || service.set_enabled(false)) };
+    at_stop.recv_timeout(Duration::from_secs(5)).unwrap();
+    let startup = service.set_enabled(true);
     events(&fake).spawned();
-    let state = service.snapshot();
-    assert_eq!((state.enabled, state.phase), (true, Phase::Running));
+    resume.send(()).unwrap();
+    let state = old_off.join().unwrap();
+    assert_eq!(startup.phase, Phase::Starting);
+    assert_eq!((state.enabled, state.phase), (true, Phase::Running), "the earlier off leaves the newer child running");
+    assert_eq!(state, service.snapshot());
+    assert_eq!(*fake.kills.lock().unwrap(), 0);
     service.dispose();
 }
 
@@ -351,4 +400,111 @@ fn the_switch_says_where_it_stands_first() {
     assert_eq!(says(&state(Phase::Error, Some(None))), "Claude Code reported a problem (exit unknown).");
     assert_eq!(says(&state(Phase::Error, None)), "Claude Code reported a problem.");
     assert_eq!(says(&state(Phase::Stopping, None)), "Waiting for Claude Code to end\u{2026}");
+}
+
+// case: A cmd shim uses the existing launcher quoting instead of enabling a shell.
+// Electron: apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts:136–142.
+#[test]
+fn a_cmd_shim_gets_one_verbatim_line_from_the_shared_launcher() {
+    let system = Path::new(r"C:\Windows");
+    let shim = Path::new(r"C:\a b\claude.cmd");
+    let (host, line) = cmd_launch(shim, &REMOTE_CONTROL_ARGS, system).unwrap().unwrap();
+    assert_eq!(host, system.join("System32").join("cmd.exe"), "uses the system command host");
+    assert_eq!(line, r#"/d /s /c "C:\a^ b\claude.cmd ^"remote-control^" ^"--spawn^" ^"worktree^" ^"--name^" ^"Locust^"""#,
+        "one already-quoted remote-control argument");
+    assert!(!REMOTE_CONTROL_ARGS.contains(&"-p"));
+    assert!(cmd_launch(shim, &["line\nbreak"], system).is_err(), "the shared launcher still refuses unrepresentable arguments");
+    assert!(cmd_launch(Path::new(r"C:\a b\claude.exe"), &REMOTE_CONTROL_ARGS, system).unwrap().is_none(),
+        "a native executable does not get a command interpreter");
+}
+
+// case: Off Windows the owned server has its own process group for ending the tree.
+// Electron: apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts:144–147.
+#[cfg(unix)]
+#[test]
+fn the_real_unix_remote_launcher_owns_and_ends_its_process_group() {
+    use std::os::unix::fs::PermissionsExt;
+    struct LocalExecutable(PathBuf);
+    impl Drop for LocalExecutable {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    const LOCAL_CLAUDE: &str = "LOCUST_TEST_REMOTE_GROUP_CLAUDE";
+    if let Some(expected) = std::env::var_os(LOCAL_CLAUDE).map(PathBuf::from) {
+        let launcher = RealLauncher { store: None };
+        assert_eq!(launcher.discover().unwrap().as_ref(), Some(&expected), "the real launcher discovers Claude Code, not Codex");
+        let cwd = expected.parent().unwrap().to_path_buf();
+        let service = RemoteControl::new(Arc::new(launcher), Box::new(move || cwd.clone()));
+        let start = service.set_enabled(true);
+        let pid = service.lock().child.as_ref().map(|child| child.pid()).unwrap_or_else(|| panic!("{start:?}"));
+        let group = unsafe { libc::getpgid(pid as i32) };
+        service.dispose();
+        assert_eq!(group, pid as i32, "the launched server needs its own process group");
+        assert!(service.lock().child.is_none(), "disposal waits for the owned process to close");
+        assert!(!service.snapshot().enabled);
+        return;
+    }
+    let folder = LocalExecutable(std::env::temp_dir().join(format!("locust-remote-group-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())));
+    std::fs::create_dir(&folder.0).unwrap();
+    for file in ["claude", "codex"] {
+        let script = folder.0.join(file);
+        // Bounded idle process, no real CLI, endpoint or prompt. Exec keeps the PID even if group creation is broken.
+        std::fs::write(&script, "#!/bin/sh\nexec /bin/sleep 20\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    // Discovery reads PATH; contain the fixture to a fresh process instead of mutating shared test state.
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = format!("{module}::the_real_unix_remote_launcher_owns_and_ends_its_process_group");
+    let tested = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test, "--nocapture"])
+        .env("PATH", &folder.0).env(LOCAL_CLAUDE, folder.0.join("claude"))
+        .output().unwrap();
+    assert!(tested.status.success(), "isolated launcher failed:\n{}\n{}",
+        String::from_utf8_lossy(&tested.stdout), String::from_utf8_lossy(&tested.stderr));
+    assert!(String::from_utf8_lossy(&tested.stdout).contains("1 passed"), "the actual Unix launcher test ran in the child");
+}
+
+fn setup_test_store() -> (std::path::PathBuf, crate::store::Store) {
+    let root = std::env::temp_dir().join(format!("locust-rc-terminal-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
+    let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    (root, store)
+}
+
+// apps/desktop/src/main/a-remote-control-setup-question-belongs-to-the-person.test.ts:27
+// case: macOS opens the same normal Claude setup command with its environment, not a server.
+#[test]
+fn mac_setup_passes_the_captured_ordinary_command_to_the_terminal() {
+    let (root, store) = setup_test_store();
+    let program = Path::new("/fake folder/node");
+    let cwd = Path::new("/project");
+    let prefix = vec!["/fake folder/claude.js".to_owned()];
+    let env = [("ELECTRON_RUN_AS_NODE", "1")];
+    let mut opens = 0;
+    let result = open_mac_setup_with(&store, cwd, program, &prefix, &env, |file, args, folder, script, _, vars| {
+        opens += 1;
+        assert_eq!(file, program, "setup uses the captured executable, not another launcher");
+        assert_eq!(args, prefix.as_slice(), "setup must open the ordinary command without server arguments");
+        assert_eq!(folder, cwd);
+        assert_eq!(vars, env.as_slice());
+        assert_eq!(script.extension().and_then(|s| s.to_str()), Some("command"));
+        assert_eq!(crate::runtime_terminal::mac_script_with_env(file, args, folder, vars),
+            "#!/bin/zsh -l\nrm -f -- \"$0\"\ncd '/project' || exit 1\nexport ELECTRON_RUN_AS_NODE='1'\nexec '/fake folder/node' '/fake folder/claude.js'\n");
+        Ok(())
+    });
+    assert!(result.is_ok());
+    assert_eq!(opens, 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// apps/desktop/src/main/a-remote-control-setup-question-belongs-to-the-person.test.ts:33
+// case: macOS terminal failures are shown verbatim.
+#[test]
+fn mac_setup_reports_the_terminal_refusal_without_rewording_it() {
+    let (root, store) = setup_test_store();
+    let mut opens = 0;
+    let result = open_mac_setup_with(&store, Path::new("/project"), Path::new("/fake/claude"), &[], &[],
+        |_, _, _, _, _, _| { opens += 1; Err("exact mac error".into()) });
+    assert_eq!(opens, 1);
+    assert_eq!(result, Err("exact mac error".to_owned()), "backend refusal must reach the setup state verbatim");
+    let _ = std::fs::remove_dir_all(root);
 }

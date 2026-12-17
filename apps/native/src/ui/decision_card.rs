@@ -12,6 +12,19 @@ pub(super) fn active_decision(
     Some((decision.teammate_name, decision_standing(s), decision.request))
 }
 
+/// Only a completed turn can put its conversation in Needs you for a decision
+/// (needsYou.ts:154–160). A cancelled or interrupted reply is not an ask.
+pub(super) fn waits_for_completed_decision(s: &State) -> bool {
+    if s.ledger.as_ref().is_some_and(|pane| {
+        let snap = &pane.snapshot;
+        snap.failed || snap.interrupted
+            || snap.run_end.as_ref().is_some_and(|end| !matches!(end, ledger::RunEnd::Completed))
+    }) {
+        return false;
+    }
+    current_decision(s).is_some()
+}
+
 /// The identity captured by a drawn button. The same words may appear in another thread or on a later turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct DecisionSource {
@@ -90,8 +103,7 @@ pub(super) fn decision_standing(s: &State) -> &'static str {
         return locust_core::decision_standing::decision_standing(None, &[]);
     };
     let sandbox = pane.snapshot.turn_metas.last().map(|m| m.sandbox.as_str());
-    let inputs = pane.worker.as_ref().map(|w| w.inspector_inputs()).unwrap_or_default();
-    let events = inputs.last().map(|input| input.events.as_slice()).unwrap_or(&[]);
+    let events = pane.worker.iter().flat_map(|worker| worker.last_inspectable_events());
     locust_core::decision_standing::decision_standing(sandbox, events)
 }
 

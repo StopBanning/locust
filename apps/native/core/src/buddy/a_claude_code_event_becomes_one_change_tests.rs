@@ -90,19 +90,26 @@ fn a_tool_about_to_run_marks_the_session_active() {
 #[test]
 fn a_finished_tool_answers_the_ask() {
     let body = fixture("PostToolUse");
-    assert_eq!(second(&body), Change::Answered { key: key_of(&body) });
+    let ask = Some(Ask { kind: AskKind::Run, what: "touch made-allow.txt".into() });
+    assert_eq!(second(&body), Change::Answered { key: key_of(&body), ask });
 }
 
 #[test]
 fn a_failed_tool_answers_the_ask() {
     let body = fixture("PostToolUseFailure");
-    assert_eq!(second(&body), Change::Answered { key: key_of(&body) });
+    let ask = Some(Ask { kind: AskKind::Run, what: "ls /definitely-not-here-buddy".into() });
+    assert_eq!(second(&body), Change::Answered { key: key_of(&body), ask });
 }
 
 #[test]
 fn a_denied_permission_answers_the_ask() {
     let body = written("PermissionDenied", json!({"tool_name": "Bash", "tool_input": {"command": "rm x"}}));
-    assert_eq!(second(&body), Change::Answered { key: key_of(&body) });
+    assert_eq!(second(&body), Change::Answered { key: key_of(&body), ask: Some(Ask { kind: AskKind::Run, what: "rm x".into() }) });
+    // A question's tool names its first question; a payload that says too little answers whatever waits.
+    let q = written("PostToolUse", json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Which?"}]}}));
+    assert_eq!(second(&q), Change::Answered { key: key_of(&q), ask: Some(Ask { kind: AskKind::Question, what: "Which?".into() }) });
+    let bare = written("PostToolUse", json!({"tool_name": "Bash"}));
+    assert_eq!(second(&bare), Change::Answered { key: key_of(&bare), ask: None });
 }
 
 #[test]

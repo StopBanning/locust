@@ -24,9 +24,11 @@ fn plan_starts_claude_code_in_its_own_plan_mode_reading_only() {
     for reads in ["Read", "Glob", "Grep"] {
         assert!(tools.contains(&reads), "{tools:?}");
     }
-    for writes in ["Edit", "Write", "NotebookEdit", "Bash"] {
-        assert!(!tools.contains(&writes), "Plan stays read-only underneath: {tools:?}");
+    for writes in ["NotebookEdit", "Bash", "MultiEdit"] {
+        assert!(!tools.contains(&writes), "Plan changes nothing but its plan file: {tools:?}");
     }
+    // Its plan file's Write and Edit, beside the bridge that refuses them anywhere else (claude_plan_write_tests).
+    assert!(tools.contains(&"Write") && tools.contains(&"Edit"), "{tools:?}");
     // The bridge still answers the plan run's questions (the tool Claude Code needs to keep its ask and plan tools).
     assert_eq!(after(&plan, "--permission-prompt-tool"), BRIDGE_TOOL);
     assert!(plan.iter().any(|a| a == "--restricted"), "{plan:?}");

@@ -347,15 +347,20 @@ pub(super) fn poll(s: &mut State) -> bool {
     changed
 }
 
+#[cfg(test)]
+thread_local! { static SCOUT_CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 /// Best OpenCode free model available in `s.models` (`connectors_off::free_models_best_first`).
 pub(super) fn default_scout_route(s: &State) -> Option<(ScoutRoute, String)> {
+    s.models.scout_route()
+}
+
+pub(super) fn compute_scout_route<'a>(groups: impl Iterator<Item = &'a engine::Models>) -> Option<(ScoutRoute, String)> {
     let mut candidates = Vec::new();
-    for list in s.models.values() {
-        for group in list {
-            if group.runtime == "opencode" {
-                candidates.extend(group.models.iter().cloned());
-            }
-        }
+    for group in groups.filter(|group| group.runtime == "opencode") {
+        #[cfg(test)]
+        SCOUT_CANDIDATES.with(|n| n.set(n.get() + group.models.len()));
+        candidates.extend(group.models.iter().cloned());
     }
     let best = free_models_best_first(&candidates).into_iter().next()?;
     let label = if best.name.trim().is_empty() {
@@ -839,6 +844,7 @@ fn render_card(
     focused: bool,
     now_ms: i64,
     panel: &Panel,
+    name: &str,
     l: &Look,
 ) -> El {
     let urgent = card.fact.urgency == ScoutUrgency::Now;
@@ -859,9 +865,9 @@ fn render_card(
     };
     let time = view::ago(&card.at, now_ms);
     let stamp = if time.is_empty() {
-        "Scout".to_owned()
+        name.to_owned()
     } else {
-        format!("Scout · {time}")
+        format!("{name} · {time}")
     };
 
     let mut box_el = col()
@@ -913,14 +919,16 @@ fn render_card(
     if let Some(lines) = &card.fact.lines
         && !lines.is_empty()
     {
-        let mut lines_col = col().w_full().gap(3.0);
+        // ScoutCards.tsx:119–123; shell.css:25123: a list under the sentence,
+        // body text on 1.5 leading, space-1 between items and 16+2 inset.
+        let evidence = crate::look::type_::BODY_INHERITED;
+        let mut lines_col = col().w_full().role("list").key(format!("scout-lines-{}", card.card_id))
+            .gap(l.t.px("space-1")).pl(l.t.px("space-6") + l.t.px("space-1"));
         for line in lines {
-            lines_col = lines_col.child(
-                text(line.clone())
-                    .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_EVIDENCE_PX, 400.0))
-                    .color(l.c("text-secondary"))
-                    .wrap(),
-            );
+            lines_col = lines_col.child(row().w_full().role("listitem").gap(l.t.px("space-2"))
+                .child(text("•").font(evidence).color(l.c("text-primary")).a11y_hidden())
+                .child(text(line.clone()).font(evidence.lh(evidence.size * crate::look::type_::LEADING))
+                    .color(l.c("text-primary")).shrink().wrap()));
         }
         box_el = box_el.child(lines_col);
     }
@@ -977,14 +985,15 @@ fn render_card(
         .filter(|t| !t.is_empty())
     {
         box_el = box_el.child(
-            text(format!("Scout: {take}"))
+            text(format!("{name}: {take}"))
                 .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_REVIEW_PX, 400.0))
                 .color(l.c("text-primary"))
                 .wrap(),
         );
-    } else if card.reading {
+    }
+    if card.reading {
         box_el = box_el.child(
-            text("Scout is reading it…")
+            text(format!("{name} is reading it…"))
                 .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_READING_PX, 400.0))
                 .color(l.c("text-muted"))
                 .wrap(),
@@ -1198,7 +1207,7 @@ fn render_card(
         let tune_label = tune.label.clone();
         let id_tune = card.card_id.clone();
         actions = actions.child(
-            controls::button(l, &tune_label, Tone::Neutral, false)
+            controls::primary_button(l, &tune_label, false)
                 .role("button")
                 .label(tune_label)
                 .key(format!("scout-tune-{}", card.card_id))
@@ -1221,12 +1230,23 @@ fn render_card(
     box_el.child(actions)
 }
 
+// ScoutCards.tsx:191,222 uses the same decorative eye for both headings.
+fn scout_heading_eye(l: &Look) -> El {
+    let glyph = &icons::EYE;
+    controls::glyph(l, glyph, l.t.px("text-description"), Some(l.c("text-muted")))
+        .key("scout-heading-eye").trace_name(glyph.name)
+}
+
 /// Home Scout cards section, or watching fallback when Scout is off the team and clear.
 pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
     let st = s.scout.state.as_ref()?;
     if !st.settings.on {
         return None;
     }
+    // ScoutCards.tsx:188,219: resolve the configured teammate by ID, not the name “Scout”.
+    let name = st.settings.teammate_id.as_deref()
+        .and_then(|id| s.teammates.iter().find(|teammate| teammate.id == id))
+        .map_or("Scout", |teammate| teammate.name.as_str());
     let now_ms = effective_now_ms(s);
     // A limit notice is gone once that limit has reset, and repeats are one row (`noticed_rows`).
     let now = chrono::DateTime::from_timestamp_millis(now_ms).unwrap_or_else(chrono::Utc::now);
@@ -1257,12 +1277,18 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
                 .radius(crate::look::shape::SCOUT_CARDS_HOME_SECTION_WATCHING_RECEIPT)
                 .fill(l.c("bg-raised"))
                 .border(1.0, l.c("border-card"))
-                .key("scout-watching")
+                .key("scout-watching").role("region").label("Scout keeps watch")
+                .child(scout_heading_eye(l))
                 .child(
-                    text(format!("Scout is watching · {line}"))
-                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_WATCH_STATUS_PX, 400.0))
+                    text(format!("{name} keeps watch")).key("scout-watching-heading")
+                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_INBOX_HEADING_PX, 600.0))
+                        .color(l.c("text-muted"))
+                        .grow(1.0),
+                )
+                .child(
+                    text(line).key("scout-watching-receipt")
+                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_WATCH_STATUS_PX, 400.0).mono())
                         .color(l.c("text-secondary"))
-                        .grow(1.0)
                         .wrap(),
                 )
                 .child(look_btn),
@@ -1278,8 +1304,9 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
         .w_full()
         .center_y()
         .gap(8.0)
+        .child(scout_heading_eye(l))
         .child(
-            text(view::cards_heading(total))
+            text(format!("{name} noticed · {total}")).key("scout-inbox-heading")
                 .font(rune::TextStyle::new(crate::look::type_::SCOUT_INBOX_HEADING_PX, 600.0))
                 .color(l.c("text-muted"))
                 .grow(1.0),
@@ -1302,7 +1329,8 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
         );
     }
 
-    let mut sec = col().w_full().gap(10.0).key("scout-cards").child(header);
+    let mut sec = col().w_full().gap(10.0).key("scout-cards")
+        .role("region").label(format!("{name} noticed")).child(header);
     if let Some(why) = st
         .model_said
         .as_deref()
@@ -1314,13 +1342,13 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
                 .w_full()
                 .padding(10.0)
                 .radius(crate::look::shape::SCOUT_CARDS_HOME_SECTION_MODEL_NOTICE)
-                .fill(l.c("amber-tint"))
-                .border(1.0, l.c("amber-border"))
+                .fill(l.c("bg-raised"))
+                .border(1.0, l.c("border-card"))
                 .key("scout-model-said")
                 .child(
-                    text(view::model_said_banner(why))
-                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_MODEL_NOTE_PX, 400.0))
-                        .color(l.c("amber-text"))
+                    text(view::model_said_banner(why)).key("scout-model-said-text")
+                        .font(crate::look::type_::SCOUT_MODEL_NOTE)
+                        .color(l.c("text-muted"))
                         .wrap(),
                 ),
         );
@@ -1330,7 +1358,7 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
     for entry in shown {
         let focused = s.scout.focus_card_id.as_deref().is_some_and(|id| entry.holds(id));
         list = list.child(match entry {
-            noticed_rows::Entry::Card(card) => render_card(card, focused, now_ms, &s.scout, l),
+            noticed_rows::Entry::Card(card) => render_card(card, focused, now_ms, &s.scout, name, l),
             noticed_rows::Entry::Row(notice) => noticed_rows::row_view(&notice, focused, now_ms, l),
         });
     }
@@ -1379,23 +1407,35 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
         l,
     );
 
-    let mut content = col()
-        .grow(1.0)
-        .shrink()
-        .gap(6.0)
+    // BoardScreen.tsx:210–217: the card's open button contains the fact, face and status.
+    let focus_id = card.card_id.clone();
+    let open = row()
+        .w_full()
+        .gap(l.t.px("space-7"))
+        .center_y()
+        .key(format!("board-scout-{}", card.card_id))
+        .role("button")
+        .label(format!("{} {face_name} Needs you", card.fact.said))
+        .focusable(true)
+        .child(face)
         .child(
-            text(card.fact.said.clone())
-                .font(type_::BODY)
-                .color(l.c("text-primary"))
-                .wrap(),
+            col().grow(1.0).min_w(0.0).gap(l.t.px("space-2")).child(
+                text(card.fact.said.clone())
+                    .font(type_::BODY)
+                    .color(l.c("text-primary"))
+                    .wrap(),
+            ).child(
+                row().gap(l.t.px("space-2")).flex_wrap()
+                    .child(text(face_name.to_owned()).font(type_::LABEL.mono()).color(l.c("text-muted")))
+                    .child(text("Needs you").font(type_::LABEL.mono()).color(l.c("amber-text"))),
+            ),
         )
-        .child(
-            text(face_name.to_owned())
-                .font(type_::LABEL)
-                .color(l.c("amber-text")),
-        );
+        .on_press(move |s: &mut State| {
+            s.scout.focus_card_id = Some(focus_id.clone());
+            crate::home_panel::open_home(s);
+        });
 
-    let mut actions = row().w_full().gap(8.0).flex_wrap();
+    let mut actions = row().w_full().min_w(0.0).gap(l.t.px("space-3")).flex_wrap();
     if view::card_shows_draft(card)
         && let Some(draft) = &card.fact.draft
     {
@@ -1403,7 +1443,7 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
         let d_send = draft.clone();
         let id_send = card.card_id.clone();
         actions = actions.child(
-            controls::button(l, &send_label, Tone::Active, false)
+            controls::primary_button(l, &send_label, false)
                 .role("button")
                 .label(send_label)
                 .key(format!("board-scout-send-{}", card.card_id))
@@ -1442,26 +1482,19 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
             }),
     );
 
-    content = content.child(actions);
-
-    let focus_id = card.card_id.clone();
-    row()
+    // .lc-boardwait (shell.css:12055–12067) is raised with an amber-tint edge in both themes.
+    col()
         .w_full()
-        .gap(12.0)
-        .padding(10.0)
-        .radius(crate::look::shape::SCOUT_CARDS_BOARD_WAIT_CARD_CORNER)
-        .fill(l.c("amber-tint"))
-        .border(1.0, l.c("amber-border"))
-        .key(format!("board-scout-{}", card.card_id))
-        .child(face)
-        .child(content)
-        .on_press(move |s: &mut State| {
-            if crate::pages::is(s, crate::pages::Page::Board) {
-                crate::pages::show(s, crate::pages::Page::Conversation);
-            }
-            s.scout.focus_card_id = Some(focus_id.clone());
-            crate::home_panel::open_home(s);
-        })
+        .min_w(0.0)
+        .gap(l.t.px("space-4"))
+        .px(l.t.px("space-6"))
+        .py(l.t.px("space-5"))
+        .radius(l.t.px("radius-card"))
+        .fill(l.c("bg-raised"))
+        .border(1.0, l.c("amber-tint"))
+        .key(format!("board-scout-panel-{}", card.card_id))
+        .child(open)
+        .child(actions)
 }
 
 /// Home team grid invite tile ("Meet Scout") with separate Not now button (`HomeTeam.tsx`).
@@ -1694,6 +1727,105 @@ pub(super) mod tests {
             take: None,
             fix: None,
             fact: ScoutFact::simple(id, urgency, said),
+        }
+    }
+
+    fn home_sec_el_in_theme(s: &State, cx: &mut Cx<State>) -> El {
+        col().w_full().h_full().child(home_section(s, &Look::new(cx.system_dark())).unwrap_or_else(el))
+    }
+
+    fn scout_element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+    }
+
+    // case: ScoutCards.tsx:117,128–129,195 — the card's byline, take and reading words all credit the configured teammate.
+    #[test]
+    fn the_home_scout_card_credits_the_renamed_teammate_for_its_take_and_reading() {
+        let mut notice = make_card("check-seven", ScoutUrgency::Now, "PR #7 needs you.");
+        notice.take = Some("Two checks failed.".into());
+        notice.reading = true;
+        let mut s = board_test_state(vec![notice], false);
+        // The configured Scout is renamed without changing its ID.
+        s.teammates.iter_mut().find(|mate| mate.id == "tm_scout").unwrap().name = "Wren's watch".into();
+        s.scout.now_ms = Some(chrono::DateTime::parse_from_rfc3339("2026-04-12T10:06:00Z").unwrap().timestamp_millis());
+        let rt = render_state(s, home_sec_el);
+        let card = scout_element(&rt, "scout-card-check-seven");
+        let card_words: Vec<_> = rt.elements().into_iter().filter(|e| e.path.starts_with(&format!("{}/", card.path)))
+            .filter_map(|e| e.text).collect();
+        let take = card_words.iter().position(|line| line == "Wren's watch: Two checks failed.").expect("the take credits the configured Scout");
+        let reading = card_words.iter().position(|line| line == "Wren's watch is reading it…").expect("the reading note also credits them");
+        assert!(take < reading);
+        assert!(card_words.iter().any(|line| line == "Wren's watch · 6 min ago"), "the byline credits the same teammate");
+    }
+
+    // case: ScoutCards.tsx:188–192 — a named region headed by the counted notices and a decorative eye.
+    #[test]
+    fn scout_inbox_names_its_region_and_uses_the_renamed_scout_in_its_eyed_heading() {
+        let mut s = board_test_state(vec![make_card("c1", ScoutUrgency::Soon, "PR ready")], false);
+        s.teammates.iter_mut().find(|mate| mate.id == "tm_scout").unwrap().name = "Watchkeeper".into();
+        let rt = render_state(s, home_sec_el);
+        let region = scout_element(&rt, "scout-cards");
+        assert_eq!((region.role, region.label.as_deref()), ("region", Some("Watchkeeper noticed")));
+        let heading = scout_element(&rt, "scout-inbox-heading");
+        assert_eq!(heading.text.as_deref(), Some("Watchkeeper noticed · 1"));
+        let eye = scout_element(&rt, "scout-heading-eye");
+        assert_eq!((eye.role, eye.trace_name), ("icon", Some("eye")));
+        assert_eq!(eye.parent, heading.parent, "the eye and count belong to the same header");
+        let tree = rt.accessibility_tree();
+        let (_, named_region) = tree.nodes.iter().find(|(_, node)| node.author_id() == Some("scout-cards"))
+            .expect("the named region reaches accessibility");
+        assert_eq!(named_region.label(), Some("Watchkeeper noticed"));
+        assert!(tree.nodes.iter().all(|(_, node)| node.author_id() != Some("scout-heading-eye")));
+    }
+
+    // case: ScoutCards.tsx:220–225 — watching shows the decorative eye, statement and separate last-look receipt before Look now.
+    #[test]
+    fn the_watching_region_says_keeps_watch_separately_from_the_last_look() {
+        let mut s = base_state(true);
+        s.scout.now_ms = Some(chrono::DateTime::parse_from_rfc3339("2026-04-12T10:12:00Z").unwrap().timestamp_millis());
+        s.scout.state.as_mut().unwrap().last_look_at = Some("2026-04-12T10:00:00.000Z".into());
+        let mut rt = render_state(s, home_sec_el);
+        let watching = scout_element(&rt, "scout-watching");
+        assert_eq!((watching.role, watching.label.as_deref()), ("region", Some("Scout keeps watch")));
+        let heading = scout_element(&rt, "scout-watching-heading");
+        let receipt = scout_element(&rt, "scout-watching-receipt");
+        let eye = scout_element(&rt, "scout-heading-eye");
+        let look = scout_element(&rt, "scout-watching-look-now");
+        assert_eq!(heading.text.as_deref(), Some("Scout keeps watch"));
+        assert_eq!(receipt.text.as_deref(), Some("looked 12 min ago · nothing needs you"));
+        assert_eq!(eye.trace_name, Some("eye"));
+        assert_eq!(look.label.as_deref(), Some("Look now"));
+        assert_eq!(eye.parent, heading.parent);
+        assert_eq!(heading.parent, receipt.parent);
+        assert!(eye.rect[0] < heading.rect[0] && heading.rect[0] < receipt.rect[0] && receipt.rect[0] < look.rect[0]);
+        rt.update(|s, _| s.scout.looking = true);
+        rt.frame(0.0);
+        let tree = rt.accessibility_tree();
+        let (_, look) = tree.nodes.iter().find(|(_, n)| n.author_id() == Some("scout-watching-look-now")).unwrap();
+        assert!(look.is_disabled(), "Looking… holds the watch action");
+        assert_eq!(scout_element(&rt, "scout-watching-look-now").label.as_deref(), Some("Looking…"));
+    }
+
+    // case: ScoutCards.tsx:194–195; shell.css:7069 — the model fallback is muted normal text, before the notice.
+    #[test]
+    fn scout_model_failure_is_a_muted_receipt_above_the_notice_in_both_themes() {
+        for dark in [true, false] {
+            let mut s = base_state(true);
+            let st = s.scout.state.as_mut().unwrap();
+            st.cards = vec![make_card("c1", ScoutUrgency::Now, "Review PR #7.")];
+            st.model_said = Some("OpenCode free limit reached.".into());
+            let mut rt = Runtime::new(s, home_sec_el_in_theme, (960.0, 900.0), Env::new(dark, 1.0));
+            rt.frame(0.0);
+            let banner = scout_element(&rt, "scout-model-said");
+            let words = scout_element(&rt, "scout-model-said-text");
+            let look = Look::new(dark);
+            assert_eq!(words.text.as_deref(), Some("OpenCode free limit reached. The cards below are in Locust’s words."));
+            assert_eq!(words.text_color.unwrap().hex(), look.c("text-muted").hex());
+            assert_ne!(banner.fill.hex(), look.c("amber-tint").hex(), "a provider fallback is not an amber warning surface");
+            assert_ne!(banner.border.hex(), look.c("amber-border").hex(), "a provider fallback is not an amber warning border");
+            assert!(scout_element(&rt, "scout-inbox-heading").rect[1] < words.rect[1]);
+            assert!(words.rect[1] < scout_element(&rt, "scout-card-c1").rect[1]);
         }
     }
 
@@ -2129,6 +2261,106 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    fn job127_draw_week(week: &locust_core::scout::types::ScoutWeek, every_minutes: u32, dark: bool) -> Runtime<State> {
+        let mut s = base_state(true);
+        let state = s.scout.state.as_mut().unwrap();
+        state.cards.push(locust_core::scout::types::card_of(
+            locust_core::scout::types::week_fact(week, every_minutes, state.settings.watches),
+            "card_week",
+            chrono::DateTime::parse_from_rfc3339("2026-10-29T13:00:00Z").unwrap(),
+            false,
+        ));
+        let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+        let mut rt = Runtime::new(s, home_sec_el_in_theme, (960.0, 900.0), Env::new(dark, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    // apps/desktop/src/renderer/src/a-week-with-scout-is-one-card.test.tsx:20
+    // case: is one card, its lines under its sentence, its one suggestion as its button
+    #[test]
+    fn a_week_draws_one_card_with_its_two_ordered_bullets_and_primary_tune() {
+        use locust_core::scout::types::{ScoutWeekWatch, empty_week};
+        let mut week = empty_week("2026-10-22");
+        week.looks = 410;
+        week.asked = 6;
+        week.dismissed = 4;
+        week.github = ScoutWeekWatch { raised: 4, used: 0, dismissed: 4 };
+        for dark in [true, false] {
+            let rt = job127_draw_week(&week, 10, dark);
+            let els = rt.elements();
+            let line = |words: &str| {
+                let matches: Vec<_> = els.iter().filter(|e| e.text.as_deref() == Some(words)).collect();
+                assert_eq!(matches.len(), 1, "expected one visible {words}");
+                assert!(matches[0].visible[3] > 0.0, "the card must not be clipped");
+                matches[0]
+            };
+            let title = line("Your week");
+            let summary = line("This week: 410 looks, 6 of them read by its model.");
+            let first = line("It raised 4 cards. You dismissed 4.");
+            let second = line("You dismissed all 4 GitHub cards and sent none on.");
+            assert!(title.rect[1] < summary.rect[1] && summary.rect[1] < first.rect[1] && first.rect[1] < second.rect[1]);
+            let first_item = &els[first.parent.expect("first evidence item")];
+            let second_item = &els[second.parent.expect("second evidence item")];
+            let list = &els[first_item.parent.expect("common evidence list")];
+            assert_eq!((first_item.role, second_item.role, list.role), ("listitem", "listitem", "list"));
+            assert_eq!(first_item.parent, second_item.parent);
+            assert_eq!(first.text_color, Some(Look::new(dark).c("text-primary")));
+            assert_eq!(second.text_color, first.text_color);
+            let tune = scout_element(&rt, "scout-tune-card_week");
+            let dismiss = scout_element(&rt, "scout-dismiss-card_week");
+            assert_eq!(tune.label.as_deref(), Some("Stop watching GitHub"));
+            assert_eq!(dismiss.label.as_deref(), Some("Dismiss"));
+            assert_eq!(tune.fill, Look::new(dark).c("primary-bg"));
+            assert!(second.rect[1] < tune.rect[1] && tune.rect[0] < dismiss.rect[0]);
+        }
+    }
+
+    // apps/desktop/src/renderer/src/a-week-with-scout-is-one-card.test.tsx:29
+    // case: has no button but Dismiss when there is nothing to change
+    #[test]
+    fn a_week_that_needs_no_change_draws_the_receipt_and_only_dismiss() {
+        use locust_core::scout::types::{ScoutWeekWatch, empty_week};
+        let mut week = empty_week("2026-10-22");
+        week.looks = 40;
+        week.sent = 2;
+        week.teammates = ScoutWeekWatch { raised: 2, used: 2, dismissed: 0 };
+        for dark in [true, false] {
+            let rt = job127_draw_week(&week, 30, dark);
+            let els = rt.elements();
+            assert!(els.iter().any(|e| e.text.as_deref() == Some("It raised 2 cards. You sent 2 on.") && e.visible[3] > 0.0));
+            let buttons: Vec<_> = els.iter().filter(|e| e.role == "button").filter_map(|e| e.label.as_deref()).collect();
+            assert_eq!(buttons, ["Dismiss"]);
+        }
+    }
+
+    #[test]
+    fn a_mounted_scout_invite_does_not_walk_the_catalogue_again() {
+        let mut s = State::default();
+        s.models.insert("opencode".into(), vec![engine::Models {
+            teammate: None, runtime: "opencode".into(), model: None, effort: None,
+            models: (0..1000).map(|i| Model {
+                id: format!("sample/{i}-free"), name: format!("Choice {i}"), efforts: vec![],
+            }).collect(),
+        }]);
+        let mut rt = render_state(s, invite_dlg_el);
+        SCOUT_CANDIDATES.with(|n| n.set(0));
+        rt.update(|_, _| {});
+        rt.frame(0.0);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("Choice 0"))));
+        assert_eq!(SCOUT_CANDIDATES.with(|n| n.replace(0)), 0, "redraw rescanned the Scout catalogue");
+        rt.update(|s, _| {
+            s.models.remove("opencode");
+            s.models.insert("opencode".into(), vec![engine::Models {
+                teammate: None, runtime: "opencode".into(), model: None, effort: None,
+                models: vec![Model { id: "sample/updated-free".into(), name: "New choice".into(), efforts: vec![] }],
+            }]);
+        });
+        rt.frame(0.0);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("New choice"))));
+        assert_eq!(SCOUT_CANDIDATES.with(|n| n.replace(0)), 1, "catalogue edit did not refresh the route");
+    }
+
     #[test]
     fn free_model_selection_prefers_ranked_opencode_free_models() {
         let mut s = State::default();
@@ -2242,6 +2474,8 @@ pub(super) mod tests {
         card
     }
 
+    // apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx:55
+    // case: sits above the conversation that is waiting, with Scout’s face and the actions Home gives a draft
     #[test]
     fn board_scout_card_sits_above_waiting_conversation_with_actions_and_count() {
         let s = board_test_state(vec![board_wait_card_now(true)], true);
@@ -2260,8 +2494,22 @@ pub(super) mod tests {
         assert!(all.contains("Dismiss"));
         assert!(all.contains("2 waiting on you"));
         assert!(rt.find("board-needs-you-count").is_some());
+        let nodes = rt.elements();
+        let open = nodes.iter().find(|e| e.key.as_deref() == Some("board-scout-card_now")).unwrap();
+        assert_eq!(open.role, "button");
+        assert_eq!(open.label.as_deref(), Some("Atlas has waited 25 minutes for your OK. Scout Needs you"));
+        for (key, name) in [
+            ("board-scout-send-card_now", "Send to Atlas"),
+            ("board-scout-change-card_now", "Change it first"),
+            ("board-scout-dismiss-card_now", "Dismiss"),
+        ] {
+            let button = nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+            assert_eq!(button.label.as_deref(), Some(name));
+        }
     }
 
+    // apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx:67
+    // case: offers Dismiss alone when the card has no draft, which is what Home does
     #[test]
     fn board_scout_card_offers_dismiss_alone_without_draft() {
         let s = board_test_state(vec![board_wait_card_now(false)], true);
@@ -2275,6 +2523,8 @@ pub(super) mod tests {
         assert!(rt.find("board-scout-change-card_now").is_none());
     }
 
+    // apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx:75
+    // case: is a Needs you column of its own when no conversation is waiting, and the board is not quiet
     #[test]
     fn board_scout_card_forms_needs_you_column_when_no_conversation_waits() {
         let s = board_test_state(vec![board_wait_card_now(false)], false);
@@ -2287,6 +2537,8 @@ pub(super) mod tests {
         assert!(all.contains("Yesterday"));
     }
 
+    // apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx:87
+    // case: leaves the board as it was when nothing of Scout’s is waiting (control)
     #[test]
     fn board_leaves_column_as_before_when_no_urgent_scout_card_waits() {
         let soon = make_card("card_soon", ScoutUrgency::Soon, "FYI notice");
@@ -2308,8 +2560,43 @@ pub(super) mod tests {
         assert!(collect_rt_text(&rt).contains("1 waiting on you"), "the conversation waiting still counts, Scout's card does not");
     }
 
+    // apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx:100
+    // case: wraps its actions inside the column and takes its colour from both themes
     #[test]
     fn board_scout_card_uses_theme_tokens_in_both_dark_and_light_modes() {
+        let _families = rune::text::with_families("Figtree", "Geist Mono");
+        fn narrow(s: &State, dark: bool) -> El {
+            let l = Look::new(dark);
+            let card = board_waiting_cards(s)[0];
+            // Runtime assigns its root the window box. Bound a child, as a Board column does.
+            col().w_full().items_start().child(
+                col().w(180.0).child(board_wait_card(s, card, &l)),
+            )
+        }
+        let narrow_dark = render_state(board_test_state(vec![board_wait_card_now(true)], false),
+            |s, _| narrow(s, true));
+        let narrow_light = render_state(board_test_state(vec![board_wait_card_now(true)], false),
+            |s, _| narrow(s, false));
+        for (rt, dark) in [(&narrow_dark, true), (&narrow_light, false)] {
+            let nodes = rt.elements();
+            let elem = |key| nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+            let panel = elem("board-scout-panel-card_now");
+            assert!((panel.rect[2] - 180.0).abs() < 0.5, "actual narrow card: {:?}", panel.rect);
+            let look = Look::new(dark);
+            assert_eq!(panel.fill, look.c("bg-raised"), "shell.css:12066");
+            assert_eq!(panel.border, look.c("amber-tint"), "shell.css:12065");
+            assert_eq!(panel.border_width, 1.0);
+            let send = elem("board-scout-send-card_now");
+            let change = elem("board-scout-change-card_now");
+            let dismiss = elem("board-scout-dismiss-card_now");
+            assert!(dismiss.rect[1] > send.rect[1],
+                "at 180pt action buttons wrap: panel {:?}, send {:?}, change {:?}, dismiss {:?}",
+                panel.rect, send.rect, change.rect, dismiss.rect);
+            for action in [send, change, dismiss] {
+                assert!(action.rect[0] >= panel.rect[0] - 0.5);
+                assert!(action.rect[0] + action.rect[2] <= panel.rect[0] + panel.rect[2] + 0.5);
+            }
+        }
         let dark_rt = render_state(
             board_test_state(vec![board_wait_card_now(true)], true),
             draw_board_dark,
@@ -2324,6 +2611,45 @@ pub(super) mod tests {
         );
         assert!(dark_rt.find("board-scout-card_now").is_some());
         assert!(light_rt.find("board-scout-card_now").is_some());
+    }
+
+    // apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx:113
+    // case: sends a title-bar row to Home with that card in view, and the Board’s buttons are Home’s
+    #[test]
+    fn title_bar_scout_menu_opens_home_at_the_requested_card() {
+        let mut s = board_test_state(vec![board_wait_card_now(false)], false);
+        crate::pages::show(&mut s, crate::pages::Page::Board);
+        let mut rt = render_state(s, crate::view);
+        // Match window_drive_tests::click: let the anchored menu and its hit tree settle.
+        let click_wait = |rt: &mut Runtime<State>, key: &str| {
+            for _ in 0..40 {
+                rt.frame(0.05);
+            }
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key} to press"));
+            let hit = rt.element_at(x, y).expect("pointer reaches a laid-out target");
+            assert!(hit.key() == Some(key) || hit.path().contains(&format!("/{key}")),
+                "{key} is covered by {}", hit.path());
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for _ in 0..40 {
+                rt.frame(0.05);
+            }
+        };
+        click_wait(&mut rt, "titlebar-needs-you");
+        let label = "Scout noticed: Atlas has waited 25 minutes for your OK.";
+        let menu_row = rt.elements().into_iter()
+            .find(|e| e.role == "menuitem" && e.label.as_deref() == Some(label))
+            .expect("the title bar exposes this specific Scout card");
+        click_wait(&mut rt, &menu_row.key.unwrap());
+        assert!(
+            crate::pages::is(&rt.state, crate::pages::Page::Home),
+            "the actual menu route enters Home, not only closing its context menu"
+        );
+        assert_eq!(rt.state.scout.focus_card_id.as_deref(), Some("card_now"));
+        assert!(rt.state.row_menu.is_none());
+        let card = scout_element(&rt, "scout-card-card_now");
+        assert!(card.visible[2] > 0.0 && card.visible[3] > 0.0);
+        assert_eq!(card.border_width, 1.5, "Home marks the requested Scout card");
     }
 
     #[test]

@@ -58,19 +58,23 @@ fn queue_stays_a_dark_disc_and_says_when_it_will_send() {
         "Queue takes its own tint and edge under the pointer");
 }
 
-// CSS-only: ready is the only state that takes the solid foreground.
+// CSS-only: ready is the only state whose arrow takes the full ink; the disc stays the plain one.
 #[test]
-fn only_an_enabled_send_gets_the_solid_foreground() {
+fn only_an_enabled_send_gets_the_full_ink_arrow() {
     let mut ready = state("Send now");
     ready.demo = false;
     ready.selected_ready = true;
     ready.route_can_run = true;
     ready.nothing_installed = false;
+    ready.settings_panel.settings.metal = "off".to_owned();
     let rt = window(ready);
     let b = element(&rt,"send");
     assert_eq!(b.label.as_deref(), Some("Send"));
     assert!(b.focusable, "a prepared route takes the message");
-    assert_eq!(b.fill, color(SOLID,"background"));
+    assert_eq!(b.fill, color(DISC,"background"), "the dark disc stays");
+    assert_eq!((b.border_width, b.border), (1.0, color(DISC, "border")), "and its ring");
+    assert_eq!(b.opacity, 1.0, "not dimmed");
+    assert_eq!(element(&rt, "send-arrow").text_color, Some(color(SOLID, "color")));
     let mut idle = state("");
     idle.demo = false;
     // The MetalSend.tsx:272 plain path retains the CSS disc on the control itself.
@@ -171,7 +175,8 @@ fn typing_or_running_replaces_the_idle_metal_look_without_changing_the_action() 
         ready.nothing_installed = false;
         let rt = drawn_send(ready, size, dark, smoothing);
         let send = element(&rt, "send");
-        assert_eq!(send.fill, theme_color(dark, SOLID, "background"), "typed Send is solid");
+        let dimmed: f32 = value(css(".lc-send:disabled"), "opacity").parse().unwrap();
+        assert_ne!(send.opacity, dimmed, "typed Send is not dimmed");
         assert!(send.focusable);
         assert_eq!(element(&rt, "send-arrow").text_color, Some(theme_color(dark, SOLID, "color")));
 
@@ -244,18 +249,22 @@ fn typed_send_wears_the_metal() {
     wears_the_metal("typed", ready());
 }
 
-// shell.css:26185 `.lc-send:not(:disabled)...{background: text-primary !important}` beats metal-fx's clear button, and
-// metal-fx lifts the button above its ring: Big Brother's render of the real rule (metal-frames/ready-check/ready.png)
-// is a whole ivory disc, the ring hidden, the halo outside it under the pointer.
+// shell.css `.lc-send:not(:disabled):not(.is-stop):not(.is-queue)` sets only the arrow's colour (Colin, 10 Dec 2026:
+// the sheen came off a white blob): metal-fx's clear button keeps the metal's own dark disc, and the arrow turns the
+// full ink at full strength.
 #[test]
-fn a_ready_send_is_a_whole_solid_disc_over_the_metal() {
+fn a_ready_send_keeps_the_metal_disc_and_lights_its_arrow() {
     let rt = metal(ready(), "silver", "standard", "hover");
     let send = element(&rt, "send");
-    assert_eq!(send.fill, color(SOLID, "background"));
+    assert_eq!(send.fill, rune::Color::TRANSPARENT, "the metal's own disc shows");
     assert_eq!(send.rect, element(&rt, "send-metal-host").rect, "over the whole disc");
-    assert!(metal_frame(&rt).is_some(), "the metal under it, for the halo");
+    assert!(metal_frame(&rt).is_some(), "the metal under it, for the sheen");
+    assert_eq!(send.opacity, 1.0);
+    assert_eq!(element(&rt, "send-arrow").text_color, Some(color(SOLID, "color")));
     let empty = metal(state(""), "silver", "standard", "hover");
     assert_eq!(element(&empty, "send").fill, rune::Color::TRANSPARENT, "an empty Send shows the metal's own disc");
+    let dimmed: f32 = value(css(".lc-send:disabled"), "opacity").parse().unwrap();
+    assert_eq!(element(&empty, "send").opacity, dimmed, "and only the empty one is dimmed");
 }
 
 #[test]

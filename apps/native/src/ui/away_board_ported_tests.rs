@@ -300,7 +300,7 @@ fn away_rows_keep_their_dots_words_and_times_in_three_columns() {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.0);
-    assert_eq!(rt.state.opening_conversation.as_deref(), Some("m3"));
+    assert_eq!(rt.state.open_when_listed.as_ref().map(|(id, _)| id.as_str()), Some("m3"));
 }
 
 // case: AwayList.tsx:77–78 — a missed routine's row is the button that opens Routines (onOpenRoutines), not a run.
@@ -312,7 +312,7 @@ fn a_missed_routines_row_opens_routines() {
     rt.pointer_up(x, y);
     rt.frame(0.0);
     assert!(crate::pages::is(&rt.state, crate::pages::Page::Routines), "the press opened Routines");
-    assert_eq!(rt.state.opening_conversation, None, "a missed slot has no run to open");
+    assert_eq!(rt.state.open_when_listed, None, "a missed slot has no run to open");
 }
 
 // case: shell.css:7196–7200 — just the pointed-to row takes the selected ground.

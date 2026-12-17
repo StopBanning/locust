@@ -1328,6 +1328,8 @@ mod tests {
         );
     }
 
+    // apps/desktop/src/main/a-codex-teammate-is-guarded-too.test.ts:113
+    // case: finds none where there are none, and none in what Codex ships itself or never installed
     #[test]
     fn codex_guard_finds_none_where_there_are_none_or_bundled_or_uninstalled() {
         let root = std::env::temp_dir().join(format!("lcg-none-{}-{}", std::process::id(), crate::invariants::unique_nanos()));

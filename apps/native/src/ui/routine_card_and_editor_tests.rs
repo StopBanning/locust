@@ -261,6 +261,50 @@ fn the_routines_screen_draws_a_held_attempt_from_its_saved_record_with_run_off()
     assert!(run.opacity < 0.5, "Run is drawn off while the attempt waits");
 }
 
+// Electron: apps/desktop/src/renderer/src/routine-recovery.test.tsx:23–40.
+// case: both routine surfaces render a held attempt from persisted data, with no notification event
+#[test]
+fn both_mounted_routine_surfaces_restore_the_held_attempt_without_a_notice() {
+    let f = folder("held-on-both");
+    let store = crate::store::Store::new(f.0.join("native"), f.0.join("electron")).unwrap();
+    let saved = held();
+    store.save_json("routines.json", &json!({"schemaVersion": 1, "routines": [saved]})).unwrap();
+    for (surface, team) in [("Team", true), ("Routines", false)] {
+        let mut s = State::default();
+        crate::scenes::people_scene(&mut s);
+        s.people_panel.roster_now = Some("2026-11-25T12:00:00Z".parse().unwrap());
+        store.save_json("teammates.json", &s.people_panel.team).unwrap();
+        s.data = Some(store.clone());
+        // The real page entries read the file. Seed no in-memory routine or notification.
+        if team { crate::people_panel::open(&mut s); } else { super::open(&mut s); }
+        assert!(s.routines.notices.is_empty());
+        let elements = draw(s);
+        let cards = elements.iter().filter(|e| e.key.as_deref() == Some("routine-recovery-rt_one")).collect::<Vec<_>>();
+        assert!(!cards.is_empty(), "{surface}: persisted hold has its own card");
+        assert_eq!(cards.len(), 1, "{surface}: the held attempt appears exactly once");
+        let card_prefix = format!("{}/", cards[0].path);
+        let beneath = |e: &&rune::ElementInfo| e.path.starts_with(&card_prefix);
+        assert!(elements.iter().filter(beneath).any(|e| e.text.as_deref()
+            .is_some_and(|t| t.starts_with("Waiting for your review · Step 2 of 3 · Attempt started "))), "{surface}: saved step and start");
+        assert!(elements.iter().filter(beneath).any(|e| e.text.as_deref() == Some("The dispatch outcome is uncertain.")),
+            "{surface}: the review says its saved reason");
+        assert!(elements.iter().filter(beneath).any(|e| e.role == "button"
+            && e.label.as_deref() == Some("Open the saved conversation") && e.help.as_deref() == Some("mission_two")),
+            "{surface}: the recovery link addresses the saved mission");
+        let when = if team { "team-routine-when-rt_one" } else { "routine-when-rt_one" };
+        assert!(shown(&elements, when).is_some_and(|t| t.ends_with("no automatic retry")), "{surface}: no automatic retry");
+        assert!(!any_text(&elements, "not run yet") && !any_text(&elements, "due now"), "{surface}: not idle or due");
+        let run = if team { "team-routine-run-rt_one" } else { "routine-run-rt_one" };
+        let run = elements.iter().find(|e| e.key.as_deref() == Some(run)).expect("Run is drawn");
+        assert_eq!((run.role, run.label.as_deref()), ("button", Some("Run")));
+        assert!(!run.focusable && run.opacity < 0.5, "{surface}: Run is disabled for the saved attempt");
+        if team {
+            let owner = elements.iter().find(|e| e.key.as_deref() == Some("team-card-codec")).unwrap();
+            assert!(cards[0].path.starts_with(&format!("{}/", owner.path)), "Team: only the owning teammate gets the attempt");
+        }
+    }
+}
+
 #[test]
 fn run_is_off_while_changes_wait_or_the_teammate_is_gone_and_says_why() {
     let s = screen(vec![], None);
@@ -377,10 +421,22 @@ fn names_what_changed_says_nothing_has_reached_the_folder_and_offers_keep_discar
     for key in ["routine-keep-rt_inbox", "routine-discard-rt_inbox", "routine-open-copy-rt_inbox"] {
         assert!(all.iter().any(|e| e.key.as_deref() == Some(key)), "{key}");
     }
-    // Draws nothing when nothing waits.
-    r.as_object_mut().unwrap().remove("staged");
+}
+
+// apps/desktop/src/renderer/src/a-routine-keeps-what-you-keep.test.tsx:109
+// case: draws nothing when nothing waits
+#[test]
+fn a_copy_routine_with_no_waiting_changes_draws_no_changes_card() {
+    // RoutineChanges.tsx:24–31 exits before mounting the group; shell.css:17719–17735
+    // would otherwise draw the card with --lc-bg-raised and --lc-border-button.
+    let mut r = routine(None);
+    r["routineId"] = json!("rt_inbox");
+    r["inCopy"] = json!(true);
     let quiet = draw(screen(vec![r], None));
-    assert!(!quiet.iter().any(|e| e.key.as_deref() == Some("routine-changes-rt_inbox")));
+    assert!(any_text(&quiet, "Run the tests"), "the routine itself was drawn");
+    for key in ["routine-changes-rt_inbox", "routine-keep-rt_inbox", "routine-discard-rt_inbox", "routine-open-copy-rt_inbox"] {
+        assert!(!quiet.iter().any(|e| e.key.as_deref() == Some(key)), "not waiting: {key}");
+    }
 }
 
 // ---- a-routine-previews-its-inputs-and-file.test.tsx ------------------------------------------------------------

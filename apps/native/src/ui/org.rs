@@ -516,21 +516,26 @@ pub(crate) mod tests {
         (dir, store)
     }
 
-    // main/a-conversation-can-be-pinned.test.ts
+    // Electron: apps/desktop/src/main/a-conversation-can-be-pinned.test.ts:24
     // case: is kept, newest pin first, and still there after Locust opens again
     #[test]
     fn a_conversation_can_be_pinned_persists() {
         let (_dir, store) = temp_store();
-        let mut state = OrgState::default();
-        pin_mission(&store, &mut state, "m_1", true).unwrap();
-        pin_mission(&store, &mut state, "m_2", true).unwrap();
-        pin_mission(&store, &mut state, "m_1", true).unwrap();
-        assert_eq!(state.pins, vec!["m_1", "m_2"]);
-        pin_mission(&store, &mut state, "m_2", false).unwrap();
+        let mut window = crate::State::default();
+        window.data = Some(store.clone());
+        crate::sidebar::apply_org_action(&mut window, "m_1", "pin");
+        assert_eq!(window.org.pins, vec!["m_1"], "Sidebar Pin writes the selected conversation");
+        crate::sidebar::apply_org_action(&mut window, "m_2", "pin");
+        assert_eq!(window.org.pins, vec!["m_2", "m_1"], "the newest pin comes first");
+        // A store request can set `true` for an already pinned ID (a window press toggles).
+        pin_mission(&store, &mut window.org, "m_1", true).unwrap();
+        assert_eq!(window.org.pins, vec!["m_1", "m_2"]);
+        crate::sidebar::apply_org_action(&mut window, "m_2", "pin");
         let again = load_org(&store);
         assert_eq!(again.pins, vec!["m_1".to_string()]);
     }
 
+    // Electron: apps/desktop/src/main/a-conversation-can-be-pinned.test.ts:35
     // case: takes no id it would not take for a name, and stops at the cap with a reason
     #[test]
     fn pin_rejects_bad_id_and_caps_at_fifty() {
@@ -547,19 +552,16 @@ pub(crate) mod tests {
         assert_eq!(state.pins[0], "m_one_more");
     }
 
+    // Electron: apps/desktop/src/main/a-conversation-can-be-put-away.test.ts:24
     // case: keeps a settle and a snooze, after Locust opens again, until it is brought back
     #[test]
     fn keeps_a_settle_and_a_snooze_after_locust_opens_again_until_it_is_brought_back() {
         let (_dir, store) = temp_store();
-        let mut state = OrgState::default();
-        settle_mission(&store, &mut state, "m_1", Some(None)).unwrap();
-        settle_mission(
-            &store,
-            &mut state,
-            "m_2",
-            Some(Some("2026-10-11T13:00:00.000Z".into())),
-        )
-        .unwrap();
+        let mut window = crate::State::default();
+        window.data = Some(store.clone());
+        crate::sidebar::apply_org_action(&mut window, "m_1", "settle");
+        assert!(window.org.settled.contains_key("m_1"), "Sidebar Settle puts its conversation away");
+        crate::sidebar::apply_org_action(&mut window, "m_2", "snooze:2026-10-11T13:00:00.000Z");
         let again = load_org(&store);
         let mut keys: Vec<_> = again.settled.keys().cloned().collect();
         keys.sort();
@@ -570,13 +572,18 @@ pub(crate) mod tests {
             Some("2026-10-11T13:00:00.000Z")
         );
         assert!(chrono::DateTime::parse_from_rfc3339(&again.settled["m_1"].at).is_ok());
-        settle_mission(&store, &mut state, "m_1", None).unwrap();
+        let mut reopened = crate::State::default();
+        reopened.data = Some(store.clone());
+        reopened.org = again;
+        crate::sidebar::apply_org_action(&mut reopened, "m_1", "settle");
         assert_eq!(
             load_org(&store).settled.keys().collect::<Vec<_>>(),
-            vec!["m_2"]
+            vec!["m_2"],
+            "Bring back clears only the selected mark after reopening"
         );
     }
 
+    // Electron: apps/desktop/src/main/a-conversation-can-be-put-away.test.ts:38
     // case: takes no id it would not take for a name, and no time that is not one
     #[test]
     fn takes_no_id_it_would_not_take_for_a_name_and_no_time_that_is_not_one() {
@@ -588,6 +595,13 @@ pub(crate) mod tests {
             Err("Snooze time is invalid".into())
         );
         assert!(state.settled.is_empty() && load_org(&store).settled.is_empty());
+        let mut window = crate::State::default();
+        window.data = Some(store.clone());
+        crate::sidebar::apply_org_action(&mut window, "../escape", "settle");
+        assert_eq!(window.status, "Mission id is invalid");
+        crate::sidebar::apply_org_action(&mut window, "m_1", "snooze:tomorrow-ish");
+        assert_eq!(window.status, "Snooze time is invalid");
+        assert!(window.org.settled.is_empty() && load_org(&store).settled.is_empty());
     }
 
     #[test]
@@ -921,6 +935,29 @@ pub fn assign_conversation(
 #[cfg(test)]
 mod identity_review_tests {
     use super::*;
+    // Electron main/group-store.ts records the words and join date before dropping membership.
+    // apps/desktop/src/main/groups-remember-leaving.test.ts:32–44
+    #[test]
+    fn the_sidebar_leave_writes_the_standing_words_to_the_conversation_root() {
+        let (_dir, store) = super::tests::temp_store();
+        let mut state = OrgState::default();
+        let group = create_group(&store, &mut state, "Trading").unwrap();
+        locust_core::groups::set_group_instructions(&store, &group, "Analysis only.").unwrap();
+        // An existing membership under a turn's key is still part of this conversation.
+        assign_to_group(&store, &mut state, "leaf", Some(&group)).unwrap();
+        let joined = state.members["leaf"].at.clone();
+        assert!(joined.is_some());
+        let keys = vec!["leaf".into(), "root".into()];
+        assign_conversation(&store, &mut state, "root", &keys, None).unwrap();
+
+        let listed = locust_core::groups::load_groups(&store).unwrap();
+        assert!(listed.members.is_empty(), "leaving in the sidebar removes the existing membership");
+        let [left] = &listed.left["root"][..] else { panic!("expected exactly one leave under the root") };
+        assert_eq!((left.group_id.as_str(), left.name.as_str(), left.instructions.as_str(), &left.at),
+            (group.as_str(), "Trading", "Analysis only.", &joined));
+        assert!(!listed.left.contains_key("leaf"));
+    }
+
     #[test]
     fn clearing_names_groups_pins_and_settled_marks_clears_old_turn_keys() {
         let (_dir, store) = super::tests::temp_store();

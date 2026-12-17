@@ -577,6 +577,8 @@ mod tests {
         assert!(inputs_refusal(&arr, Some(&["Read {{}}".into()])).unwrap().contains("not declared"));
     }
 
+    // apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts:57–68
+    // case: uses defaults, refuses missing required values and substitutes text only once
     #[test]
     fn uses_defaults_refuses_missing_required_and_substitutes_once() {
         let inputs = sample_inputs();

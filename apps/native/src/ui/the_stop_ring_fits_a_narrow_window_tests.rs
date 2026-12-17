@@ -36,8 +36,8 @@ fn the_stop_rings_rect_is_inside_the_window_at_760_wide() {
         assert!(inside(ring.rect, find("composer-box").rect), "scale {scale}: and inside the message box");
         assert_eq!(ring.visible, ring.rect, "scale {scale}: nothing round it clips the ring");
         assert!((stop.rect[0] - ring.rect[0] - 1.5).abs() < 1e-3, "scale {scale}: 1.5 points outside the disc");
-        let wedges: Vec<_> = all.iter().filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("stop-beam-wedge-"))).collect();
-        assert_eq!(wedges.len(), STEPS);
+        let wedges: Vec<_> = all.iter().filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k == "stop-beam-canvas")).collect();
+        assert_eq!(wedges.len(), 1);
         for w in &wedges {
             assert_eq!(w.visible, w.rect, "scale {scale}: nothing clips {:?}", w.key);
             assert!(inside(w.rect, [0.0, 0.0, 760.0, 800.0]), "scale {scale}: {:?} is inside the window", w.key);

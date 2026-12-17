@@ -16,6 +16,10 @@ pub const BOOT_LINE_APPEAR_SECONDS: f32 = 0.18;
 pub const BOOT_SCAN_SWEEP_SECONDS: f64 = 7.0;
 /// shell.css:19801.
 pub const BOOT_WAIT_PULSE_SECONDS: f32 = 0.9;
+/// shell.css:5467; steps(3) applies between every pair of authored bounce keyframes.
+pub const TEAMMATE_BOUNCE_SECONDS: f32 = 1.5;
+pub const TEAMMATE_BOUNCE_STEPS: u16 = 3;
+pub const TEAMMATE_BOUNCE_FPS: f32 = TEAMMATE_BOUNCE_STEPS as f32 / (0.0575 * TEAMMATE_BOUNCE_SECONDS);
 pub const BOT_STAGE_FULL_FRAME_MS: u64 = 33;
 pub const BOT_STAGE_HOVER_PEEK_SECONDS: f64 = 2.6;
 pub const BOT_STAGE_SUBTLE_FRAME_MS: u64 = 66;
@@ -157,6 +161,9 @@ pub const COMPOSER_FOCUS_FADE_SECONDS: f32 = 0.14;
 pub const COMPOSER_CHIP_HOVER_IN_SECONDS: f32 = 0.08;
 /// Big Brother M2: the same chips' fade out.
 pub const COMPOSER_CHIP_HOVER_OUT_SECONDS: f32 = 0.15;
+
+/// Chat menu item background transition (shell.css:13413, tokens.css:600).
+pub const CHAT_MODE_ITEM_HOVER_SECONDS: f32 = 0.14;
 /// shell.css:8867-8869 (`.lc-send:not(:disabled):active { transform: scale(0.94) }`).
 pub const SEND_PRESS_SCALE: f32 = 0.94;
 /// shell.css:706-708 (`.lc-button:active:not(:disabled) { transform: scale(0.98) }`), which a segment inherits

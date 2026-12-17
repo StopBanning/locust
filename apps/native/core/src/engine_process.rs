@@ -21,10 +21,11 @@ use crate::{
     approval_rules::RuleEffect,
     engine::{Started, Teammate},
     engine_api::{DoorChange, EngineApi, InProcess},
-    native::{Origin, Send},
+    native::{self, Origin, Send},
 };
 use serde_json::{Value, json};
 use std::{
+    hash::{DefaultHasher, Hash, Hasher},
     io::{BufRead, BufReader, Write},
     os::unix::{
         fs::PermissionsExt,
@@ -93,6 +94,9 @@ fn send_from(v: &Value) -> Result<Send, String> {
 pub(crate) fn origin_json(o: &Origin) -> Value {
     let mut obj = json!({"mode": o.mode.map(Mode::as_str), "folder": o.folder.as_ref().map(|f| f.to_string_lossy()),
         "startedBy": o.started_by, "runtime": o.runtime, "referenceIds": o.reference_ids});
+    if o.as_runtime_command {
+        obj["asRuntimeCommand"] = json!(true);
+    }
     if let Some(id) = &o.window_send_id {
         obj["windowSendId"] = json!(id);
     }
@@ -214,6 +218,7 @@ pub(crate) fn origin_from(v: &Value) -> Result<Origin, String> {
         room_history: v.get("roomHistory").and_then(room_history_from),
         rewind,
         allow_cut_off: v["allowCutOff"] == true,
+        as_runtime_command: v["asRuntimeCommand"] == true,
     })
 }
 
@@ -386,6 +391,16 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             let started = engine.send(send_from(&request["job"])?, origin_from(&request["origin"])?)?;
             Ok(json!({"conversationId": started.conversation_id, "mode": started.mode}))
         }
+        "handoff" => {
+            let wire = &request["route"];
+            let route = native::live_handoff::Request {
+                anchor: needed(wire, "anchor")?, mission: needed(wire, "mission")?, run: needed(wire, "run")?,
+                runtime: needed(wire, "runtime")?, mode: needed(wire, "mode")?,
+                model: text(wire, "model"), effort: text(wire, "effort"), account: text(wire, "account"),
+            };
+            let answer = engine.handoff(route)?;
+            Ok(json!({"conversationId": answer.started.conversation_id, "missionId": answer.mission, "mode": answer.started.mode}))
+        }
         "stop" => engine.stop(&needed(request, "conversation")?).map(Value::from),
         "owns" => Ok(Value::from(engine.owns(&needed(request, "conversation")?))),
         "steer" => Ok(Value::from(
@@ -535,9 +550,8 @@ impl Server {
             .write(true)
             .open(dir.join(LOCK))
             .map_err(|e| format!("The engine's lock could not be opened: {e}"))?;
-        // SAFETY: flock on a descriptor this function owns; it only reads the descriptor.
-        let taken = unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX | libc::LOCK_NB) };
-        if taken != 0 {
+        // flock(LOCK_EX | LOCK_NB) on Unix, LockFileEx on Windows; let go when `lock` closes.
+        if lock.try_lock().is_err() {
             return Err("Another Locust engine is already running.".into());
         }
         // A restore asked for at the last Restore and restart is applied here, holding the lock, before the engine reads
@@ -639,6 +653,9 @@ impl Line {
         out.write_all(format!("{request}\n").as_bytes())
             .map_err(|e| format!("The request could not reach Locust's engine: {e}"))?;
         let mut line = String::new();
+        if request["op"] == "handoff" {
+            let _ = self.stream.set_read_timeout(Some(native::live_handoff::IPC_WAIT));
+        }
         self.reader.read_line(&mut line).map_err(|e| format!("Locust's engine did not answer: {e}"))?;
         self.used = std::time::Instant::now();
         serde_json::from_str(&line).map_err(|_| "Locust's engine gave an answer that could not be read.".to_string())
@@ -652,15 +669,34 @@ fn only_reads(request: &Value) -> bool {
 
 /// What the window reads many times a second (running turns, their checks, the waiting cards), as the engine last said
 /// it, with the answer it came from to tell a change by.
-#[derive(Clone)]
 struct Reads {
     running: Vec<String>,
     /// The running turns that take a message at their next step (mid_turn.rs).
     mid_turn: Vec<String>,
     checks: Vec<(String, String)>,
     waiting: Vec<Request>,
-    said: Value,
+    fingerprint: u64,
 }
+
+#[cfg(test)]
+thread_local! {
+    static WHOLE_READ_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+impl Clone for Reads {
+    fn clone(&self) -> Self {
+        WHOLE_READ_COPIES.with(|n| n.set(n.get() + 1));
+        Self {
+            running: self.running.clone(), mid_turn: self.mid_turn.clone(),
+            checks: self.checks.clone(), waiting: self.waiting.clone(), fingerprint: self.fingerprint,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "engine_cached_fields_tests.rs"]
+mod cached_fields_tests;
 
 /// How often a client's reader asks the engine again: one round trip on the kept connection, slow and cheap.
 const READ_EVERY: Duration = Duration::from_millis(500);
@@ -702,13 +738,17 @@ fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
         items.sort();
         items
     };
-    let said = json!({"running": sorted(&v["running"]), "running_checks": sorted(&v["running_checks"]), "waiting": sorted(&v["waiting"])});
+    let mut fingerprint = DefaultHasher::new();
+    for field in ["running", "running_checks", "waiting"] {
+        sorted(&v[field]).hash(&mut fingerprint);
+    }
+    let fingerprint = fingerprint.finish();
     let reads = Reads {
         running: strings(&v["running"]),
         mid_turn: strings(&v["mid_turn"]),
         checks: checks_from(&v["running_checks"]),
         waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|c| card_from(c).ok()).collect(),
-        said,
+        fingerprint,
     };
     (reads, notices_from(&v["room_notices"]))
 }
@@ -725,7 +765,7 @@ struct Inner {
     kept: std::sync::Mutex<Vec<Line>>,
     /// The last reads, kept up to date by the reader thread. None before the first and after anything this client asked
     /// to change, so the next read asks the engine itself.
-    reads: std::sync::Mutex<Option<Reads>>,
+    reads: std::sync::Mutex<Option<Arc<Reads>>>,
     /// Room notices the engine handed over, until the window takes them.
     notices: std::sync::Mutex<Vec<crate::room_tasks::RoomNotice>>,
     reader: AtomicBool,
@@ -782,12 +822,13 @@ impl Client {
     }
 
     /// The last reads; the engine's own answer when there are none yet or this client just changed something.
-    fn reads(&self) -> Option<Reads> {
+    fn reads(&self) -> Option<Arc<Reads>> {
         if let Some(reads) = crate::invariants::lock(&self.inner.reads).clone() {
             return Some(reads);
         }
         let asked_after = self.inner.changes.load(Ordering::Relaxed);
         let (reads, notices) = reads_from(&self.inner.fetch().ok()?);
+        let reads = Arc::new(reads);
         crate::invariants::lock(&self.inner.notices).extend(notices);
         let mut held = crate::invariants::lock(&self.inner.reads);
         // Kept only if no change was asked meanwhile (on another thread); either way this caller gets what it asked.
@@ -916,7 +957,11 @@ impl Inner {
             *crate::invariants::lock(&self.reads) = None;
             return;
         };
-        let (reads, notices) = reads_from(&said);
+        self.accept_reads(asked_after, &said);
+    }
+
+    fn accept_reads(&self, asked_after: u64, said: &Value) {
+        let (reads, notices) = reads_from(said);
         // Notices are handed over once by the engine, so they are kept whatever happens to the rest of the answer.
         let heard = !notices.is_empty();
         crate::invariants::lock(&self.notices).extend(notices);
@@ -928,8 +973,8 @@ impl Inner {
                 *held = None;
                 false
             } else {
-                let changed = held.as_ref().is_none_or(|was| was.said != reads.said);
-                *held = Some(reads);
+                let changed = held.as_ref().is_none_or(|was| was.fingerprint != reads.fingerprint);
+                *held = Some(Arc::new(reads));
                 changed
             }
         };
@@ -942,7 +987,36 @@ impl Inner {
     }
 }
 
+fn handoff_request(route: native::live_handoff::Request) -> Value {
+    json!({"op": "handoff", "route": {
+        "anchor": route.anchor, "mission": route.mission, "run": route.run,
+        "runtime": route.runtime, "mode": route.mode, "model": route.model,
+        "effort": route.effort, "account": route.account
+    }})
+}
+
+fn handoff_response(v: Value) -> Result<native::live_handoff::Accepted, String> {
+    Ok(native::live_handoff::Accepted {
+        started: Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default() },
+        mission: needed(&v, "missionId")?,
+    })
+}
+
+// Use the same request/reply and host dispatch in a sandbox that cannot open Unix sockets.
+#[cfg(test)]
+pub(crate) fn local_handoff_request(route: native::live_handoff::Request) -> Result<native::live_handoff::Accepted, String> {
+    let request = serde_json::from_slice(&serde_json::to_vec(&handoff_request(route)).unwrap()).unwrap();
+    let reply = answer(&InProcess, &request);
+    let reply: Value = serde_json::from_slice(&serde_json::to_vec(&reply).unwrap()).unwrap();
+    if let Some(error) = text(&reply, "error") { return Err(error); }
+    handoff_response(reply["ok"].clone())
+}
+
 impl EngineApi for Client {
+    fn handoff(&self, route: native::live_handoff::Request) -> Result<native::live_handoff::Accepted, String> {
+        handoff_response(self.changing(self.call(handoff_request(route)))?)
+    }
+
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
         let v = self.changing(self.call(json!({"op": "send", "job": send_json(&job), "origin": origin_json(&origin)})))?;
         Ok(Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default() })
@@ -961,16 +1035,16 @@ impl EngineApi for Client {
         }
     }
     fn taking_mid_turn(&self) -> Vec<String> {
-        self.reads().map(|r| r.mid_turn).unwrap_or_default()
+        self.reads().map(|r| r.mid_turn.clone()).unwrap_or_default()
     }
     fn running(&self) -> Vec<String> {
-        self.reads().map(|r| r.running).unwrap_or_default()
+        self.reads().map(|r| r.running.clone()).unwrap_or_default()
     }
     fn running_checks(&self) -> Vec<(String, String)> {
-        self.reads().map(|r| r.checks).unwrap_or_default()
+        self.reads().map(|r| r.checks.clone()).unwrap_or_default()
     }
     fn waiting(&self) -> Vec<Request> {
-        self.reads().map(|r| r.waiting).unwrap_or_default()
+        self.reads().map(|r| r.waiting.clone()).unwrap_or_default()
     }
     fn decide(&self, approval_id: &str, decision: Decision, reason: Option<String>) -> Result<(), String> {
         self.changing(self.call(json!({"op": "decide", "approvalId": approval_id, "decision": decision_word(&decision), "reason": reason})))

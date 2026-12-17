@@ -64,7 +64,7 @@ fn anything_it_cannot_show_whole_opens_the_conversation() {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.05);
-    assert_eq!(rt.state.opening_conversation.as_deref(), Some("m_edit"));
+    assert_eq!(rt.state.open_when_listed.as_ref().map(|(id, _)| id.as_str()), Some("m_edit"));
     assert!(!crate::pages::is(&rt.state, crate::pages::Page::Board));
 }
 

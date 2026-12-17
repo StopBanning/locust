@@ -191,6 +191,7 @@ fn strip_of(store: &locust_core::store::Store, cmp: Compare, smoothing: rune::Fo
     crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(cmp.compare_id.clone());
     s.compare.compares = vec![cmp];
+    poll_kept_sources(&mut s);
     let mut rt = Runtime::with_text(
         s,
         |s, _| {
@@ -216,6 +217,7 @@ fn the_compare_page_offers_the_kept_instructions_without_saving_them() {
     crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(cmp.compare_id.clone());
     s.compare.compares = vec![cmp];
+    poll_kept_sources(&mut s);
     let mut rt = Runtime::with_text(
         s,
         |s, _| view(s, &Palette::new(true)),

@@ -148,6 +148,8 @@ fn a_runtimes_own_commands_sit_under_the_runtime_after_locusts_own_with_what_goe
     assert!(matches!(offered.iter().find(|c| c.name == "plan").unwrap().action, SlashAction::Mode(_)));
 }
 
+// apps/desktop/src/renderer/src/slashCommands.test.ts:123
+// case: are not offered while a run is going, since one is sent as a message
 #[test]
 fn a_runtimes_own_commands_are_not_offered_while_a_run_is_going() {
     let theirs = claude();

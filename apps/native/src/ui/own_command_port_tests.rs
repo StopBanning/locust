@@ -39,6 +39,8 @@ fn drawing(ask: bool, result: Option<own_command::ResultRow>) -> Runtime<State> 
             source: locust_core::own_commands::Source::Project,
             args: String::new(),
             lines: vec!["echo project-bang".into(), "git status".into()],
+            target: None,
+            context: None,
         });
     } else {
         s.terminal.commands.push(Entry { key: key(&s), command: "echo hello".into(), running: None, result, carried: false });

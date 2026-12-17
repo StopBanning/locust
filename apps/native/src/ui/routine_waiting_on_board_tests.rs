@@ -75,7 +75,14 @@ fn the_boards_keep_is_the_routines_screens_keep() {
     let card = &card[..card.find("\n}\n").unwrap()];
     // The Board settles through the screen's own settle, and opens the screen on that routine.
     assert!(card.contains("settle(s, &keep, locust_core::routine_recovery::Settle::Keep)"));
-    assert!(card.contains("settle(s, &discard, locust_core::routine_recovery::Settle::Discard)"));
+    // BoardScreen.tsx:248–255 uses ArmedButton: the target goes through shared confirmation
+    // before the same authoritative settle call; the Board does not settle bare Discard.
+    assert!(!card.contains("Settle::Discard"), "the Board must not bypass ArmedButton");
+    assert!(card.contains("DiscardTarget::from_row(r, true)"));
+    assert!(card.contains(r#"discard_button(s, l, name, format!("board-routine-discard-{id}"), target)"#));
+    let press = &panel[panel.find("fn press_discard(").unwrap()..];
+    let press = &press[..press.find("\n}\n").unwrap()];
+    assert!(press.contains("settle(s, &target.id, locust_core::routine_recovery::Settle::Discard)"));
     assert!(card.contains("show_routine(s, &open, tx)"));
     assert!(panel.contains("on_press(move |s: &mut State| settle(s, &keep, locust_core::routine_recovery::Settle::Keep))"), "the screen's Keep");
     // Waiting for you's routine row opens the same place.

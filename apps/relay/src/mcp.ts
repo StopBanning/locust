@@ -1,5 +1,5 @@
 import type { Peer, RoomHost } from './room-core.js'
-import { TOKEN, type RelayFrame } from './protocol.js'
+import { TOKEN, type McpKey, type RelayFrame } from './protocol.js'
 
 /**
  * OTHER APPS, FROM ANYWHERE (0.841). Claude on the web, Claude Duet, and any app that takes a remote MCP server, reach
@@ -17,6 +17,11 @@ import { TOKEN, type RelayFrame } from './protocol.js'
  *   - What the relay can read: these requests are an app's plain HTTPS, so their words reach it the way a called
  *     link's do. They are never kept: a request waits in memory for its answer, at most MCP_ASK_MS.
  *   - Off is off: a room the PC has not opened answers nothing but 404, and turning it off forgets every app.
+ *   - While the computer is off (30 Nov 2026): an app's hello (initialize, tools/list, ping, a notification) is answered
+ *     here with what the PC last answered it, so the app keeps Locust connected instead of giving up on it for good;
+ *     a tool call still says the computer is off. Kept for that: the PC's last two answers, which name the computer and
+ *     the tools, and the list of live keys the PC sends (`mcp-keys`): their SHA-256 and when each runs out, never a
+ *     key. Only a key on that list is answered, so Remove, a renewal or Off on the PC ends it here at once.
  */
 
 /** An ask the PC answers by name: 12 random bytes. */
@@ -39,6 +44,23 @@ export const REGISTERS_PER_HOUR = 30
 export const MCP_CALLS_PER_HOUR = 1_200
 const HOUR_MS = 60 * 60_000
 const KEY = 'mcp'
+/** The PC's last hello answers and the keys it accepted, by hash: what stands in for it while it is off. */
+const HELLO = 'mcp-hello'
+/** How long an app's hello waits for the PC before the relay answers it, for a key the PC listed: an app gives up on a
+ * hello well before a tool call's MCP_ASK_MS, and a frozen Locust would cost it the connector. */
+export const HELLO_WAIT_MS = 4_000
+/** The methods of an app's hello: what the relay may answer for the PC. */
+export const HELLO_METHODS: readonly string[] = ['initialize', 'tools/list', 'ping']
+interface McpHello { readonly keys: readonly McpKey[]; readonly initialize?: unknown; readonly tools?: unknown }
+
+/** A JSON-RPC request's method and id, or undefined when it is not one. */
+function rpcOf(body: string): { readonly method: string; readonly id: unknown } | undefined {
+  try {
+    const value = JSON.parse(body) as Record<string, unknown>
+    if (typeof value !== 'object' || value === null || Array.isArray(value) || typeof value.method !== 'string') return undefined
+    return { method: value.method, id: value.id }
+  } catch { return undefined }
+}
 
 export interface McpClient { readonly id: string; readonly name: string; readonly redirects: readonly string[]; readonly at: number }
 export interface McpConnect {
@@ -109,6 +131,8 @@ export function mcpRoom(host: RoomHost & { readonly exists: () => Promise<boolea
   const ask = (peer: Peer, frame: Extract<RelayFrame, { readonly t: 'mcp-ask' }>): void => peer.send(frame)
   const on = async (): Promise<boolean> => (await host.exists()) && (await read()) !== undefined
 
+  const readHello = async (): Promise<McpHello> => (await host.store.get<McpHello>(HELLO)) ?? { keys: [] }
+
   return {
     /** The PC turned it on: the room answers apps from now. */
     async open(): Promise<void> {
@@ -116,7 +140,58 @@ export function mcpRoom(host: RoomHost & { readonly exists: () => Promise<boolea
     },
     /** Off forgets every app and every card. The PC forgets their keys. */
     async close(): Promise<void> {
-      await host.store.delete([KEY])
+      await host.store.delete([KEY, HELLO])
+    },
+
+    /** The PC's list of live keys: the only ones the relay answers a hello for. Kept only while it is on. */
+    async keys(keys: readonly McpKey[]): Promise<void> {
+      if ((await read()) === undefined) return
+      const held = await readHello()
+      await host.store.put(HELLO, { ...held, keys })
+    },
+
+    /**
+     * How long a request waits for the PC: a hello (initialize, tools/list, ping, a notification) for a key the PC listed
+     * waits HELLO_WAIT_MS, since an app gives up on it sooner than on a tool call and the relay can answer it; anything
+     * else waits MCP_ASK_MS.
+     */
+    async waitFor(auth: string, body: string): Promise<number> {
+      const method = rpcOf(body)?.method ?? ''
+      if (!HELLO_METHODS.includes(method) && !method.startsWith('notifications/')) return MCP_ASK_MS
+      const hash = await host.sha256(auth)
+      return (await readHello()).keys.some((key) => key.h === hash && key.until > host.now()) ? HELLO_WAIT_MS : MCP_ASK_MS
+    },
+
+
+    /**
+     * The PC's answer to an app's hello, seen on its way back: kept, to answer the next one while the PC is off. Written
+     * only when it changed, so a call is not a storage write.
+     */
+    async noteAnswer(body: string, status: number, answer: string): Promise<void> {
+      const method = rpcOf(body)?.method
+      if (status !== 200 || (method !== 'initialize' && method !== 'tools/list') || (await read()) === undefined) return
+      let result: unknown
+      try { result = (JSON.parse(answer) as Record<string, unknown>).result } catch { result = undefined }
+      if (result === undefined) return
+      const held = await readHello()
+      const field = method === 'initialize' ? 'initialize' : 'tools'
+      if (JSON.stringify(held[field]) !== JSON.stringify(result)) await host.store.put(HELLO, { ...held, [field]: result })
+    },
+
+    /**
+     * The computer is off or did not answer: an app's hello is answered with what the PC last said, for a key the PC
+     * listed. Anything else, and any other key, is left to be told the computer is off.
+     */
+    async standIn(auth: string, body: string): Promise<{ readonly status: number; readonly body: string } | undefined> {
+      const request = rpcOf(body)
+      if (request === undefined) return undefined
+      const hash = await host.sha256(auth)
+      const held = await readHello()
+      if (!held.keys.some((key) => key.h === hash && key.until > host.now())) return undefined
+      if (request.id === undefined) return request.method.startsWith('notifications/') ? { status: 202, body: '' } : undefined
+      const result = request.method === 'initialize' ? held.initialize : request.method === 'tools/list' ? held.tools : request.method === 'ping' ? {} : undefined
+      if (result === undefined) return undefined
+      return { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) }
     },
     on,
 

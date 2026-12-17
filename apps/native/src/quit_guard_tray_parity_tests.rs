@@ -16,6 +16,7 @@ impl TrayHost for RecordingTray {
     }
 }
 
+// Electron: apps/desktop/src/main/quit-guard.test.ts:54.
 // case: the tray says who is working while the window is closed, and when nobody is
 #[test]
 fn the_tray_updates_live_names_even_when_the_routine_menu_does_not_change() {

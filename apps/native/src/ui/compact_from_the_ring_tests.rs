@@ -95,7 +95,7 @@ fn shows_the_reason_in_place_of_what_it_does_when_it_waits() {
     // A message already waits behind the running turn, as the box queues one.
     s.queue_rows.push(composer::QueuedRow {
         id: "q1".into(), key: "m".into(), text: "Then run the tests".into(), origin: composer::Origin::Person, attachments: vec![],
-        issue: None, restored: false, held: None, retry_at: None, tries: None,
+        issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None,
     });
     let mut rt = ring(s);
     press_ring(&mut rt);
@@ -233,4 +233,50 @@ fn and_reads_again_from_the_next_turn_that_reports() {
     turn_file(&dir.0, "m2", Some("m1"), &compacted());
     turn_file(&dir.0, "m3", Some("m2"), &[reported(18_000)]);
     assert_eq!(ring_after(&dir, "m3").as_deref(), Some("Context: 18k of 200k used, 9%"));
+}
+
+// case: Electron main c29efbfd1 missionView.ts:3900–3906,3932–3938; Thread.tsx:595–601; ThreadItems.tsx:1484–1489.
+#[test]
+fn a_compaction_is_one_ruled_notice_in_the_mounted_thread() {
+    // Check both the live turn and the completed one. Once completed the
+    // general final-turn fallback can otherwise hide a missed live receipt.
+    for completed in [false, true] {
+        assert_compaction_notice(completed);
+    }
+}
+
+fn assert_compaction_notice(completed: bool) {
+    let dir = dir();
+    let mut events = compacted();
+    if !completed {
+        events.pop();
+    }
+    let said = events[0].1["message"].as_str().unwrap().to_owned();
+    events.insert(1, events[0].clone());
+    turn_file(&dir.0, "m", None, &events);
+    let snapshot = ledger::Session::new(dir.0.clone(), "m".into()).poll().unwrap();
+    let mut s = conversation("claude");
+    let pane = s.ledger.as_mut().unwrap();
+    pane.items = snapshot.items.clone();
+    pane.snapshot = snapshot;
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    let mut rt = window(s);
+    for _ in 0..8 { rt.frame(0.1); }
+    let all = rt.elements();
+    let notices = all.iter().filter(|el| !el.exiting && el.text.as_deref() == Some(&said)).collect::<Vec<_>>();
+    assert_eq!(notices.len(), 1, "Electron shows the compaction sentence once in its own turn: projected {:?}; mounted {:?}",
+        rt.state.ledger.as_ref().unwrap().items, notices.iter().map(|el| (&el.path, el.parent)).collect::<Vec<_>>());
+    let notice = notices[0];
+    let row = notice.parent.expect("the sentence is in a diagnostic row");
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let rule = CSS.split_once("\n.lc-diagnostic {").unwrap().1.split('}').next().unwrap();
+    let edge = rule.split_once("border-left: ").unwrap().1.split("px").next().unwrap().parse::<f32>().unwrap();
+    assert_eq!(all[row].border_width, edge, "the compaction is a ruled notice, not plain text");
+    assert_eq!(all[row].border, crate::look::tokens(true).color("border-card"));
+    let component = include_str!("../../../desktop/src/renderer/src/components/ThreadItems.tsx");
+    let shield = component.split_once("export function DiagnosticLine(").unwrap().1
+        .split_once("<Icon name=\"shield\" size={").unwrap().1.split('}').next().unwrap().parse::<f32>().unwrap();
+    assert!(all.iter().any(|el| el.parent == Some(row) && el.rect[2..] == [shield, shield]),
+        "Electron puts a shield beside the compaction sentence");
+    assert_eq!(notice.text_color, Some(crate::look::tokens(true).color("text-muted")));
 }

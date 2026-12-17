@@ -72,12 +72,16 @@ fn plan_item(states: &[&str]) -> Item {
 }
 
 // case: a turn that only planned is marked as having touched nothing
+// case: is marked as having touched nothing, so it draws as an answer
+// Electron: apps/desktop/src/renderer/src/a-plan-shows-what-happened-to-it.test.ts:48
 #[test]
 fn a_turn_that_only_planned_touched_nothing() {
     assert!(crate::steps_fold::touched_nothing(&[plan_item(&["TODO_STATUS_PENDING", "TODO_STATUS_PENDING"])]));
 }
 
 // case: a turn that carried its plan out is not marked as having touched nothing
+// case: is NOT marked as having touched nothing, so its outcomes are drawn
+// Electron: apps/desktop/src/renderer/src/a-plan-shows-what-happened-to-it.test.ts:55
 #[test]
 fn a_turn_that_carried_its_plan_out_touched_something() {
     assert!(!crate::steps_fold::touched_nothing(&[plan_item(&["TODO_STATUS_COMPLETED", "TODO_STATUS_COMPLETED"]), call("read")]));
@@ -167,4 +171,70 @@ fn draws_the_step_as_a_group_finished_or_not_earlier_turn_or_latest() {
     // An earlier turn is folded from its own record the same way as the latest: there is no flag to tell them apart.
     assert_eq!(read_turn(false), ["steps:true", "foot:true"]);
     assert_eq!(read_turn(true), ["steps:false", "foot:false"]);
+}
+
+fn positions(items: &[Item], running: bool) -> Vec<crate::steps_fold::GroupPosition> {
+    use crate::steps_fold::{Piece, thread_pieces};
+    thread_pieces(items, running).into_iter().filter_map(|piece| match piece {
+        Piece::Steps { group, .. } => Some(group.position),
+        Piece::Item(_) => None,
+    }).collect()
+}
+
+fn found_it() -> Item {
+    Item::Assistant { item_id: "m1".into(), text: "Found it.".into(), r#final: true }
+}
+
+// case: is live
+// missionView.test.ts:3221–3226
+#[test]
+fn the_group_still_growing_at_the_end_of_a_running_turn_is_live() {
+    use crate::steps_fold::GroupPosition::Live;
+    assert_eq!(positions(&[call("a.txt"), call("b.txt")], true), [Live]);
+}
+
+// case: is not live once the model is talking after it, nor when the turn is over (controls)
+// missionView.test.ts:3227–3234
+#[test]
+fn a_reply_or_finished_turn_removes_the_live_flag() {
+    use crate::steps_fold::GroupPosition::Ordinary;
+    assert_eq!(positions(&[call("a.txt"), found_it()], true), [Ordinary]);
+    assert_eq!(positions(&[call("a.txt")], false), [Ordinary]);
+}
+
+// case: is superseded once a later group is live, and the live one is not
+// missionView.test.ts:3241–3252
+#[test]
+fn an_older_group_in_the_same_turn_is_superseded_by_a_new_live_group() {
+    use crate::steps_fold::GroupPosition::{Live, Ordinary, Superseded};
+    assert_eq!(positions(&[call("a.txt"), found_it(), call("b.txt")], true), [Superseded, Live]);
+    assert_eq!(positions(&[call("old.txt"), Item::User("again".into()), call("a.txt"), found_it(), call("b.txt")], true), [Ordinary, Superseded, Live]);
+}
+
+// case: is not superseded by the model talking after it (the reply is not a step), nor once the turn is over (controls)
+// missionView.test.ts:3253–3265
+#[test]
+fn talking_or_finishing_does_not_supersede_the_last_group() {
+    use crate::steps_fold::GroupPosition::{Ordinary, Superseded};
+    assert_eq!(positions(&[call("a.txt"), found_it()], true), [Ordinary]);
+    assert_eq!(positions(&[call("a.txt"), found_it(), call("b.txt"), found_it()], true), [Superseded, Ordinary]);
+    assert_eq!(positions(&[call("a.txt"), found_it(), call("b.txt")], false), [Ordinary, Ordinary]);
+}
+
+// case (O161): folding an unchanged turn again works out no reply's shown text again (the thread folds its turns on
+// every rebuild; each shown text is six passes over the whole reply)
+#[test]
+fn folding_an_unchanged_turn_again_works_out_no_shown_text_again() {
+    let said = |id: &str, words: &str, done: bool| Item::Assistant { item_id: id.into(), text: words.into(), r#final: done };
+    let items = [
+        call("ls o161"),
+        said("o161-a", "The folder holds three files (o161).", true),
+        call("git status o161"),
+        said("o161-b", "Still reading them (o161).", false),
+    ];
+    let first = crate::steps_fold::thread_pieces(&items, true);
+    let made = crate::protocol_tags::shown_texts_made();
+    let again = crate::steps_fold::thread_pieces(&items, true);
+    assert_eq!(crate::protocol_tags::shown_texts_made(), made, "the same replies are not worked out again");
+    assert_eq!(first, again);
 }

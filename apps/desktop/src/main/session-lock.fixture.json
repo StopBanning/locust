@@ -1,0 +1,14 @@
+{
+  "runtime": "claude",
+  "sessionId": "784d63d2-d9ba-4ae8-a987-7c9d60584c31",
+  "fileName": "a535094b119425cd9b63630805ba642e.json",
+  "body": {
+    "runtime": "claude",
+    "sessionId": "784d63d2-d9ba-4ae8-a987-7c9d60584c31",
+    "pid": 60050,
+    "app": "native",
+    "missionId": "mission_native_60050_1796193490254806000",
+    "takenAt": "2026-12-02T06:38:10.315Z",
+    "beatAt": "2026-12-02T06:38:10.315Z"
+  }
+}

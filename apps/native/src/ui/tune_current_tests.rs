@@ -165,12 +165,13 @@ fn tune_runs_the_edited_current_on_the_same_route_and_keeping_it_does_not_save_i
     assert!(rt.state.compare.active_id.is_none(), "editing a draft doesn't launch a trial");
     assert!(!store.root().join("compares.json").exists());
     click(&mut rt, "tune-run-all");
+    crate::compare_window_tests::wait_for_compare_file_work(&mut rt);
 
     let cmp_store = locust_core::compare::CompareStore::from_store(&store).unwrap();
     let id = rt.state.compare.active_id.as_deref().expect("comparison opened").to_owned();
     let cmp = cmp_store.get(&id).unwrap().unwrap();
     assert!(cmp.blind && cmp.changes);
-    let current = cmp.slots.iter().find(|slot| slot.route.label.as_deref() == Some("Current")).unwrap();
+    let current = cmp.slots.iter().find(|slot| slot.route.label.as_deref() == Some("Same · Current")).unwrap();
     assert_eq!(current.route.instructions.as_deref(), Some("A comparison-only baseline."));
     assert_eq!(cmp.prompt, "Check this patch.");
     assert_eq!(cmp.slots.len(), 3);
@@ -203,9 +204,279 @@ fn tune_runs_the_edited_current_on_the_same_route_and_keeping_it_does_not_save_i
         rt.update(|_, tx| tx.scroll_to_instant("compare-scroll", 0.0, button[1] - scroller[1]));
     }
     click(&mut rt, &key);
+    crate::compare_window_tests::wait_for_compare_file_work(&mut rt);
     let kept = cmp_store.get(&id).unwrap().unwrap();
     assert_eq!(kept.kept.as_ref().map(|k| k.slot), Some(slot), "Keep should settle the chosen column: {:?}", rt.state.compare.problem);
     assert_eq!(read_teammate_saved(&store, "tm_1").unwrap().1, "Be concise.");
     assert!(rt.find("compare-kept-tune").is_some(), "the kept tune is drawn");
     assert_eq!(rt.find("tune-use-instructions"), None, "keeping Current never offers to write it back");
+}
+
+// a-tune-can-give-a-claude-teammate-a-skill.test.ts:84–98.
+// case: take "knows" as a skill beside Current, and nothing but a skill there
+#[test]
+fn a_tune_draft_receipt_keeps_the_whole_skill_beside_current_or_falls_back_without_an_edit() {
+    use serde_json::json;
+    const CURRENT: &str = "Be concise.";
+    let skill = json!({"name":"check-the-cause","description":"Use when explaining why something failed: name the evidence before the cause.","body":"- Quote the line that shows the failure.\n- Say which assumption the cause rests on."});
+    let how = json!({"instructions":"Be concise. Check your work before you finish.","why":"The answer stopped before checking."});
+    let knows = json!({"skill":skill,"why":"The answer named a cause with no evidence."});
+    let valid = json!({"how":how,"knows":knows});
+    let receive = |raw: String, enabled: bool| {
+        let dir = Temp(std::env::temp_dir().join(format!("locust-tune-receipt-{}", locust_core::invariants::unique_nanos())));
+        std::fs::create_dir_all(dir.0.join("electron/mission-ledger")).unwrap();
+        let store = locust_core::store::Store::new(dir.0.join("native"), dir.0.join("electron")).unwrap();
+        let draft = "m_tune_draft";
+        let ledger = store.ledger_dir().unwrap();
+        std::fs::create_dir_all(&ledger).unwrap();
+        let rows = [
+            json!({"schemaVersion":27,"recordType":"mission.created","metadata":{"missionId":draft,"runtime":"claude","model":"claude-haiku-5-5","prompt":"Draft","createdAt":"2026-10-21T12:00:00Z"}}),
+            json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":1,"occurredAt":"2026-10-21T12:00:01Z","type":"message.delta","payload":{"itemId":"draft","text":raw,"operation":"replace","final":true}}}),
+            json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":2,"occurredAt":"2026-10-21T12:00:02Z","type":"run.completed","payload":{}}}),
+        ];
+        std::fs::write(ledger.join(format!("{draft}.jsonl")), rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+        let mut state = State::default();
+        let mut card = sample_card(if enabled { "claude" } else { "gemini" });
+        card.draft_mission_id = Some(draft.into());
+        card.drafting = true;
+        card.takes_skills = enabled;
+        card.current_instructions.replace_text(CURRENT);
+        state.data = Some(store);
+        state.tune_card = Some(card);
+        assert!(poll(&mut state), "the real tune receipt is consumed");
+        state.tune_card.take().unwrap()
+    };
+    for raw in [valid.to_string(), format!("Here are the drafts: {valid}"), format!("<think>{{not JSON}}</think>Here are the drafts:\n```json\n{valid}\n```")] {
+        let card = receive(raw, true);
+        assert!(card.know_skill_mode, "the addressed draft must keep the skill");
+        assert_eq!(card.know_inst.text, CURRENT);
+        assert_eq!(card.work_inst.text, how["instructions"].as_str().unwrap());
+        assert_eq!(card.work_why, how["why"].as_str().unwrap());
+        assert_eq!(card.know_why, knows["why"].as_str().unwrap());
+        for (field, key) in [(&card.skill_name, "name"), (&card.skill_desc, "description"), (&card.skill_body, "body")] {
+            assert_eq!(field.text, skill[key].as_str().unwrap());
+        }
+        assert_eq!(card.draft_note, None);
+    }
+    let mut wrong = valid.clone();
+    wrong["knows"]["skill"]["name"] = json!("Bad Name");
+    for (raw, enabled) in [(valid.to_string(), false), (wrong.to_string(), true), (json!({"how":knows,"knows":knows}).to_string(), true)] {
+        let card = receive(raw, enabled);
+        assert!(!card.know_skill_mode);
+        assert_eq!(card.know_inst.text, CURRENT);
+        assert_eq!(card.work_inst.text, CURRENT);
+        const FALLBACK: &str = "The drafts could not be written. These are copies of Current; you can write your own.";
+        assert_eq!(card.draft_note.as_deref(), Some(FALLBACK));
+        assert_eq!(card.work_why, FALLBACK);
+        assert_eq!(card.know_why, FALLBACK);
+    }
+    let unchanged = receive(json!({"how":how,"knows":{"instructions":CURRENT,"why":"Nothing to add."}}).to_string(), true);
+    assert!(!unchanged.know_skill_mode);
+    assert_eq!(unchanged.know_inst.text, CURRENT);
+    assert_eq!(unchanged.know_why, "Nothing to add.");
+}
+
+// apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx:25
+// case: explains why tuning needs a finished teammate conversation and a model
+#[test]
+fn tune_admission_reaches_only_a_finished_teammate_turn_with_a_model() {
+    let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    open_from_composer(&mut s);
+    assert_eq!(s.composer_note.as_deref(), Some("Open a teammate’s conversation to tune its instructions. Nothing was started."));
+    assert!(s.tune_card.is_none());
+
+    s.teammates.push(Teammate { id: "tm_wren".into(), name: "Wren".into(), role: "Code & Migrations".into(),
+        runtime: Some("codex".into()), model: None, account: None, busy: false, runs_in: "local".into(), folder: None });
+    s.selected = 0;
+    s.conversations.insert("tm_wren".into(), Conversation::default());
+    open_from_composer(&mut s);
+    assert_eq!(s.composer_note.as_deref(), Some("Finish a turn in this teammate’s conversation first. Nothing was started."));
+
+    s.conversations.get_mut("tm_wren").unwrap().conversation_id = Some("m_1".into());
+    s.status_tone = StatusTone::Amber;
+    open_from_composer(&mut s);
+    assert_eq!(s.composer_note.as_deref(), Some("Finish a turn in this teammate’s conversation first. Nothing was started."));
+    s.status_tone = StatusTone::Green;
+    open_from_composer(&mut s);
+    assert_eq!(s.composer_note.as_deref(), Some("Choose this teammate’s model in Edit teammate first. Nothing was started."));
+    assert!(s.tune_card.is_none());
+
+    s.teammates[0].model = Some("gpt-6".into());
+    open_from_composer(&mut s);
+    assert_eq!(s.composer_note.as_deref(), Some("Native data folder could not be read."), "the valid route reaches the real store boundary");
+}
+
+fn tuning_receipt(raw: &str, current: &str) -> (Temp, State) {
+    use serde_json::json;
+    let dir = Temp(std::env::temp_dir().join(format!("tune-parity-{}", locust_core::invariants::unique_nanos())));
+    let store = locust_core::store::Store::new(dir.0.join("native"), dir.0.join("electron")).unwrap();
+    let ledger = store.ledger_dir().unwrap();
+    std::fs::create_dir_all(&ledger).unwrap();
+    let draft = "m_tune_parity_draft";
+    let rows = [
+        json!({"schemaVersion":27,"recordType":"mission.created","metadata":{"missionId":draft,"runtime":"claude","model":"haiku","prompt":"Draft","createdAt":"2026-10-21T12:00:00Z"}}),
+        json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":1,"occurredAt":"2026-10-21T12:00:01Z","type":"message.delta","payload":{"itemId":"draft","text":raw,"operation":"replace","final":true}}}),
+        json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":2,"occurredAt":"2026-10-21T12:00:02Z","type":"run.completed","payload":{}}}),
+    ];
+    std::fs::write(ledger.join(format!("{draft}.jsonl")), rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+    let mut state = State::default();
+    let mut card = sample_card("claude");
+    card.current_instructions.replace_text(current);
+    card.draft_mission_id = Some(draft.into());
+    card.drafting = true;
+    state.data = Some(store);
+    state.tune_card = Some(card);
+    (dir, state)
+}
+
+const DRAFTS: &str = r#"{"how":{"instructions":"Check your work.","why":"The previous answer stopped before checking its result."},"knows":{"instructions":"Name the assumptions behind each conclusion.","why":"The previous answer treated an assumption as a fact."}}"#;
+
+// apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx:54
+// case: does not lose a completed draft when the person edits the ask at the same moment
+#[test]
+fn an_ask_edit_preserves_the_completed_drafts_on_the_mounted_tune_card() {
+    let (_dir, s) = tuning_receipt(DRAFTS, "Be concise.");
+    let mut rt = window(s);
+    replace(&mut rt, "tune-ask", "A revised ask.");
+    rt.update(|s, _| assert!(poll(s)));
+    settle(&mut rt);
+    let card = rt.state.tune_card.as_ref().unwrap();
+    assert_eq!(card.ask.text, "A revised ask.", "the draft receipt never replaces the person’s ask");
+    assert_eq!(card.work_inst.text, "Check your work.");
+    assert_eq!(card.work_why, "The previous answer stopped before checking its result.");
+    assert_eq!(card.know_inst.text, "Name the assumptions behind each conclusion.");
+    assert_eq!(card.know_why, "The previous answer treated an assumption as a fact.");
+    assert!(!card.drafting);
+}
+
+// apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx:70
+// case: bounds JSON drafts and leaves copies of Current on missing, malformed or untrusted shapes
+#[test]
+fn the_real_tune_receipt_rejects_untrusted_drafts_as_copies_of_current() {
+    use serde_json::json;
+    let good: serde_json::Value = serde_json::from_str(DRAFTS).unwrap();
+    let current = "Be concise.";
+    for raw in [DRAFTS.to_owned(), format!("```json\n{DRAFTS}\n```")] {
+        let (_dir, mut s) = tuning_receipt(&raw, current);
+        assert!(poll(&mut s));
+        let card = s.tune_card.unwrap();
+        assert_eq!(card.work_inst.text, "Check your work.");
+        assert_eq!(card.know_inst.text, "Name the assumptions behind each conclusion.");
+        assert!(card.draft_note.is_none());
+    }
+    for raw in ["".into(), "not JSON".into(), "null".into(), "[]".into(), r#"{"how":{}}"#.into(),
+        json!({"how":good["how"],"knows":{"instructions":4,"why":"Wrong type."}}).to_string(),
+        json!({"how":{"instructions":"x".repeat(4001),"why":"Long."},"knows":good["knows"]}).to_string(),
+        json!({"how":{"instructions":"a\0b","why":"Null."},"knows":good["knows"]}).to_string(), "x".repeat(32_001),
+    ] {
+        let (_dir, mut s) = tuning_receipt(&raw, current);
+        assert!(poll(&mut s));
+        let card = s.tune_card.unwrap();
+        assert_eq!(card.work_inst.text, current);
+        assert_eq!(card.know_inst.text, current);
+        assert_eq!((card.work_why.as_str(), card.know_why.as_str()), (TUNE_FALLBACK, TUNE_FALLBACK));
+        assert_eq!(card.draft_note.as_deref(), Some(TUNE_FALLBACK));
+    }
+    let initial = current_drafts("");
+    let (_dir, mut s) = tuning_receipt(&json!({
+        "how":{"instructions":"","why":TUNE_FALLBACK}, "knows":{"instructions":"","why":TUNE_FALLBACK}
+    }).to_string(), "");
+    assert!(poll(&mut s));
+    let card = s.tune_card.unwrap();
+    assert_eq!((&card.work_inst.text, &card.know_inst.text), (&initial.work.instructions, &initial.know.instructions));
+    assert_eq!((card.work_why.as_str(), card.know_why.as_str()), (TUNE_FALLBACK, TUNE_FALLBACK));
+    assert!(card.draft_note.is_none(), "valid empty instructions are not a malformed draft");
+}
+
+fn skill_card(runtime: &str) -> TuneCardState {
+    let mut card = sample_card(runtime);
+    card.know_skill_mode = true;
+    card.know_inst.replace_text("Be concise.");
+    card.know_why = "The answer named a cause with no evidence.".into();
+    card.skill_name.replace_text("check-the-cause");
+    card.skill_desc.replace_text("Use when explaining why something failed: name the evidence before the cause.");
+    card.skill_body.replace_text("- Quote the line that shows the failure.");
+    card
+}
+
+fn rendered_tune_field(rt: &Runtime<State>, key: &str, label: &str) {
+    let el = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing tune field {key}"));
+    assert_eq!(el.label.as_deref(), Some(label));
+}
+
+// apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx:66
+// case: shows What it knows as a skill beside Current’s instructions: its name, when to use it, and what it says
+#[test]
+fn the_skill_card_draws_the_three_skill_fields_beside_the_two_instruction_fields() {
+    let mut s = State::default();
+    s.tune_card = Some(skill_card("claude"));
+    let mut rt = window(s);
+    settle(&mut rt);
+    for (key, label) in [("tune-current-input", "Current instructions"), ("tune-work-input", "How it works instructions"),
+        ("tune-know-box", "What it knows skill"), ("tune-skill-name", "What it knows skill name"),
+        ("tune-skill-desc", "What it knows skill: when to use it"), ("tune-skill-body", "What it knows skill: what it says")] {
+        rendered_tune_field(&rt, key, label);
+    }
+    assert!(rt.find("tune-know-input").is_none());
+    let words = card_words(&rt);
+    assert!(words.contains("A skill beside Current’s instructions: Claude Code loads it only when the work matches when to use it."));
+    assert!(rt.find("tune-skill-incomplete").is_none());
+    let card = rt.state.tune_card.as_ref().unwrap();
+    assert_eq!(card.skill_name.text, "check-the-cause");
+    assert_eq!(card.skill_body.text, "- Quote the line that shows the failure.");
+}
+
+// apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx:89
+// case: stays instructions for a teammate whose draft brought no skill, with a switch to write one
+#[test]
+fn a_plain_tune_offers_write_skill_only_to_runtimes_that_take_it() {
+    for (runtime, takes) in [("claude", true), ("opencode", true), ("gemini", false)] {
+        let mut s = State::default();
+        s.tune_card = Some(sample_card(runtime));
+        let mut rt = window(s);
+        settle(&mut rt);
+        rendered_tune_field(&rt, "tune-know-input", "What it knows instructions");
+        assert!(rt.find("tune-skill-name").is_none());
+        if takes {
+            rendered_tune_field(&rt, "tune-skill-toggle", "Write a skill instead");
+        } else {
+            assert!(rt.find("tune-skill-toggle").is_none());
+        }
+    }
+}
+
+// apps/desktop/src/renderer/src/a-tune-can-give-a-claude-teammate-a-skill.test.tsx:99
+// case: switches either way round, setting a skill aside rather than losing it
+#[test]
+fn both_skill_toggle_presses_preserve_the_skill_and_the_separate_instruction_edit() {
+    let mut s = State::default();
+    s.tune_card = Some(skill_card("claude"));
+    let press_toggle = |rt: &mut Runtime<State>| {
+        // In skill mode this button follows the three fields and can start below the viewport.
+        rt.update(|_, tx| tx.scroll_into_view_in("tune-body", "tune-skill-toggle"));
+        click(rt, "tune-skill-toggle");
+    };
+    let mut rt = window(s);
+    press_toggle(&mut rt);
+    let plain = rt.state.tune_card.as_ref().unwrap();
+    assert!(!plain.know_skill_mode);
+    assert_eq!(plain.know_inst.text, "Be concise.");
+    assert_eq!(plain.know_why, "The answer named a cause with no evidence.");
+    let original = plain.skill_aside.clone().expect("skill set aside by the actual button");
+    assert_eq!((&*original.name, &*original.description, &*original.body),
+        ("check-the-cause", "Use when explaining why something failed: name the evidence before the cause.", "- Quote the line that shows the failure."));
+    press_toggle(&mut rt);
+    let again = rt.state.tune_card.as_ref().unwrap();
+    assert!(again.know_skill_mode);
+    assert!(again.skill_aside.is_none());
+    assert_eq!((&again.skill_name.text, &again.skill_desc.text, &again.skill_body.text), (&original.name, &original.description, &original.body));
+
+    rt.update(|s, _| s.tune_card = Some(sample_card("claude")));
+    press_toggle(&mut rt);
+    let fresh = rt.state.tune_card.as_ref().unwrap();
+    assert!(fresh.know_skill_mode);
+    assert!(fresh.skill_name.text.is_empty() && fresh.skill_desc.text.is_empty() && fresh.skill_body.text.is_empty());
+    assert!(!rt.elements().iter().find(|e| !e.exiting && e.key.as_deref() == Some("tune-run-all")).unwrap().focusable);
 }

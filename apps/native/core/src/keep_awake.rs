@@ -97,6 +97,12 @@ impl<B: PowerBlocker> KeepAwake<B> {
         self.hold.is_some()
     }
 
+    /// The host's power sample applies only to the opted-in standing reason.
+    /// A live run holds on battery as well (Electron main/index.ts:3222).
+    pub fn update_for_supply(&mut self, live_runs: usize, opted_in: bool, plugged_in: impl FnOnce() -> bool) {
+        self.update(live_runs, opted_in && plugged_in());
+    }
+
     pub fn update(&mut self, live_runs: usize, standing: bool) {
         if self.disposed {
             return;
@@ -193,6 +199,8 @@ mod tests {
         assert_eq!(awake.blocker().calls, vec!["start", "stop 7", "start"]);
     }
 
+    // apps/desktop/src/main/keep-awake.test.ts:44
+    // case: lets go for good when the app quits, whatever is running
     #[test]
     fn dispose_releases_for_good() {
         let mut awake = KeepAwake::new(FakeBlocker::new(7, false));
@@ -203,6 +211,8 @@ mod tests {
         assert_eq!(awake.blocker().calls, vec!["start", "stop 7"]);
     }
 
+    // apps/desktop/src/main/keep-awake.test.ts:54
+    // case: a machine that will not be held is left as it is, and asked again on the next beat
     #[test]
     fn failure_to_start_leaves_unheld_and_retries_next_beat() {
         let mut awake = KeepAwake::new(FakeBlocker::new(7, true));
@@ -212,32 +222,44 @@ mod tests {
         assert_eq!(awake.blocker().calls, vec!["start", "start"]);
     }
 
+    // apps/desktop/src/main/a-plugged-in-computer-stays-awake-for-what-is-scheduled.test.ts:30
+    // case: holds with nothing running while plugged in and asked to, and lets go on battery
     #[test]
     fn plugged_in_standing_holds_without_runs_and_releases_on_battery() {
         let mut awake = KeepAwake::new(FakeBlocker::new(1, false));
-        awake.update(0, true);
-        assert!(awake.holding());
-        awake.update(0, false);
+        awake.update_for_supply(0, false, || panic!("opted-out must not request a standing power hold"));
+        assert!(!awake.holding());
+        awake.update_for_supply(0, true, || true);
+        assert!(awake.holding(), "plugged in, asked to, and no runs still holds");
+        awake.update_for_supply(0, true, || false);
         assert!(!awake.holding());
         assert_eq!(awake.blocker().calls, vec!["start", "stop 1"]);
-
-        // One hold covers both a live run and standing plugged-in.
-        let mut awake2 = KeepAwake::new(FakeBlocker::new(1, false));
-        awake2.update(1, false);
-        awake2.update(1, true);
-        awake2.update(0, true);
-        assert!(awake2.holding());
-        assert_eq!(awake2.blocker().calls, vec!["start"]);
-        awake2.update(0, false);
-        assert!(!awake2.holding());
     }
 
+    // apps/desktop/src/main/a-plugged-in-computer-stays-awake-for-what-is-scheduled.test.ts:41
+    // case: a live run still holds on battery, and one hold covers both reasons
     #[test]
-    fn stay_awake_and_keep_running_files_default_false_and_persist() {
+    fn live_run_and_standing_power_share_a_single_blocker() {
+        let mut awake = KeepAwake::new(FakeBlocker::new(1, false));
+        awake.update_for_supply(1, true, || false);
+        assert!(awake.holding());
+        awake.update_for_supply(1, true, || true);
+        awake.update_for_supply(0, true, || true);
+        assert!(awake.holding());
+        assert_eq!(awake.blocker().calls, vec!["start"]);
+        awake.update_for_supply(0, true, || false);
+        assert!(!awake.holding());
+        assert_eq!(awake.blocker().calls, vec!["start", "stop 1"]);
+    }
+
+    // apps/desktop/src/main/a-plugged-in-computer-stays-awake-for-what-is-scheduled.test.ts:53
+    // case: is off until it is turned on, and remembers what was chosen
+    #[test]
+    fn stay_awake_file_defaults_false_and_persists() {
         let (_dir, file) = temp_file("awake.json");
         assert!(!read_stay_awake(&file));
         write_stay_awake(&file, true).unwrap();
-        assert!(read_stay_awake(&file));
+        assert!(read_stay_awake(&file), "the real preference writer records stayAwake");
         assert_eq!(
             serde_json::from_str::<Value>(&fs::read_to_string(&file).unwrap()).unwrap(),
             json!({ "stayAwake": true })
@@ -248,7 +270,10 @@ mod tests {
         assert!(!read_stay_awake(&file));
         fs::write(&file, "not json").unwrap();
         assert!(!read_stay_awake(&file));
+    }
 
+    #[test]
+    fn keep_running_file_defaults_false_and_persists() {
         let (_dir2, bg) = temp_file("background.json");
         assert!(!read_keep_running(&bg));
         write_keep_running(&bg, true).unwrap();

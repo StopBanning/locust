@@ -9,6 +9,7 @@ impl Drop for Data {
 }
 
 #[test]
+// case: apps/desktop/src/main/the-code-font-can-be-paper-mono.test.ts:61
 // case: may be changed from a browser, like the reply size: it grants nothing
 fn a_browser_changes_the_code_face_without_changing_what_agents_may_do() {
     let root = Data(std::env::temp_dir().join(format!("locust-desk-codefont-{}", std::process::id())));

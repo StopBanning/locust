@@ -42,6 +42,8 @@ fn a_briefing_carries_the_persons_next_instruction_last_as_the_latest_word() {
     assert!(prompt.find("I read the README").unwrap() < prompt.find("The person now asks").unwrap(), "{prompt}");
 }
 
+// case: is unchanged when there is no next instruction -- the live handoff’s own case
+// Electron: apps/desktop/src/main/handoff.test.ts:34.
 #[test]
 fn a_briefing_with_no_next_instruction_is_the_live_handoffs_own_and_a_blank_one_counts_as_none() {
     let rescue = brief("check the google stock price", &checkpoint(), "Codex CLI", None).expect("a briefing");

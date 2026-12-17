@@ -186,3 +186,27 @@ fn a_running_build_the_changelog_does_not_carry_still_lists_every_entry_and_show
     assert_eq!(changelog::splash_entries(&all, Some("0.1.0"), "0.2.0").len(), 1, "the file does mark 0.2.0 big");
     assert!(changelog::splash_entries(&all, Some("0.1.0"), own).is_empty());
 }
+
+#[test]
+fn home_press_parses_notes_once_and_reuses_the_patterns() {
+    let mut s = State::default();
+    s.engine = Some(Kind::Native);
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let mut notes = String::from("## 1.2.3\n<!-- big -->\n");
+    notes.push_str(&"A new line.\n".repeat(256));
+    for (press, allowed) in [2, 0].into_iter().enumerate() {
+        rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Settings));
+        rt.frame(0.0);
+        changelog::test_notes(notes.clone());
+        let previous = changelog::work_counts();
+        let (x,y) = rt.find("sidebar-home-button").expect("Home is mounted");
+        rt.pointer_down(x,y);
+        rt.pointer_up(x,y);
+        rt.frame(0.0);
+        let actual = changelog::work_counts();
+        assert_eq!(actual.0 - previous.0, 1, "one changelog parse per Home press");
+        assert!(actual.1 - previous.1 <= allowed, "press {press} rebuilt too many regexes");
+    }
+}

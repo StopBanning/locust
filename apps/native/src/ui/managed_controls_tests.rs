@@ -78,10 +78,11 @@ fn names_the_file_and_every_setting_in_settings_and_shows_broken_policy_alert() 
         "Allowed AI agents: Codex CLI",
         "Allowed models: Codex CLI: safe",
         "Highest permission mode: Plan",
-        "Maximum monthly limit: $10 a month",
+        // organizationPolicy.tsx:18 names what the limit covers and its unit.
+        "Maximum monthly limit per teammate (USD): $10 a month",
         "Phone pairing: Off",
         "Cloud computers and tasks: Off",
-        "Access from other AI apps: Off",
+        "Access from other AI apps, the locust command and editors: Off",
     ] {
         assert!(all.contains(phrase), "missing {phrase} in {all}");
     }
@@ -208,3 +209,6 @@ fn the_mode_menu_greys_a_mode_the_agent_cannot_run_and_says_why() {
     rt.frame(0.05);
     assert_ne!(rt.state.composer_mode.as_deref(), Some("approve-each"), "a greyed mode is not taken");
 }
+
+#[path = "managed_controls_electron_tests.rs"]
+mod electron_tests;

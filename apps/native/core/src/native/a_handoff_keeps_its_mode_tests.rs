@@ -11,6 +11,12 @@ fn started_ev() -> Value {
     json!({"type": "run.started", "payload": {}})
 }
 
+/// The run's own end after the plan ran out: Electron's fixture states it as the mission's `phase: 'failed'`
+/// (an-app-picks-up-a-turn-locust-closed-under.test.ts:96, a-plan-that-runs-out-is-carried-on.test.ts:53).
+fn failed_ev() -> Value {
+    json!({"type": "run.failed", "payload": {"kind": "quota-exhausted", "message": "5-hour window 100% used"}})
+}
+
 fn quota_ev() -> Value {
     json!({"type": "route.limit_detected", "payload": {"kind": "quota-exhausted"}})
 }
@@ -64,7 +70,7 @@ fn is_read_the_same_way_by_start_handoff_and_resume() {
 
     // A mode Locust knows travels as itself on all three, not as the teammate's own Accept edits.
     assert_eq!(start_with_own_mode(&t, "plan"), "plan", "a start");
-    stopped_in(&t, "mission_mode_handoff", "codex", "plan", &[quota_ev()]);
+    stopped_in(&t, "mission_mode_handoff", "codex", "plan", &[quota_ev(), failed_ev()]);
     let (id, _, mode) = carry("mission_mode_handoff", "claude", None).unwrap();
     finished(&id);
     assert_eq!((mode.as_str(), &carried_from(&t, "mission_mode_handoff")[0]["mode"]), ("plan", &json!("plan")), "a handoff");
@@ -96,7 +102,7 @@ fn a_turn_recorded_before_modes_is_read_by_its_sandbox() {
     let _g = hooks::install(t.store(), fake("success"));
     team(&t, Value::Null);
     for (id, sandbox, want) in [("mission_old_read_only", "read-only", "ask"), ("mission_old_writes", "workspace-write", "accept-edits")] {
-        stopped_in(&t, id, "codex", "plan", &[quota_ev()]);
+        stopped_in(&t, id, "codex", "plan", &[quota_ev(), failed_ev()]);
         let path = path_of(&t, id);
         let text = fs::read_to_string(&path).unwrap();
         let (first, rest) = text.split_once('\n').unwrap();

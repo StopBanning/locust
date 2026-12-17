@@ -422,6 +422,8 @@ impl Harness {
 // Part A: scout-keeps-its-goal-hours-and-word.test.ts (17 tests)
 // =================================================================================================
 
+// apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:90
+// case: is kept in the person’s words, trimmed, at most 600 characters, and cleared by an empty one
 #[test]
 fn goal_is_kept_in_persons_words_trimmed_capped_at_600_and_cleared_by_empty() {
     let base = ScoutSettings::default();
@@ -442,6 +444,8 @@ fn goal_is_kept_in_persons_words_trimmed_capped_at_600_and_cleared_by_empty() {
     assert_eq!(cleared.goal, None);
 }
 
+// apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:98
+// case: is read into a look’s prompt, and only when there is one
 #[test]
 fn goal_is_read_into_looks_prompt_and_only_when_there_is_one() {
     let facts = vec![ScoutFact::simple("k", ScoutUrgency::Now, "A fact.")];
@@ -461,6 +465,8 @@ fn goal_is_read_into_looks_prompt_and_only_when_there_is_one() {
     assert!(h.asked()[0].contains("The person asked you to keep watch for this: Keep main green."));
 }
 
+// apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:111
+// case: cross midnight, and are none when from and to are the same hour
 #[test]
 fn quiet_hours_cross_midnight_and_are_none_when_from_equals_to() {
     let quiet = ScoutQuietHours { from: 22, to: 7 };
@@ -484,6 +490,8 @@ fn quiet_hours_cross_midnight_and_are_none_when_from_equals_to() {
     assert_eq!(cleared.quiet, None);
 }
 
+// apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:121
+// case: keep its own timer from looking, while Look now still looks, and nothing goes to Windows then
 #[test]
 fn quiet_hours_keep_timer_from_looking_while_look_now_looks_with_no_notify() {
     let h = Harness::new("quiet-timer", local_dt(2026, 10, 22, 14, 0, 0));
@@ -502,6 +510,8 @@ fn quiet_hours_keep_timer_from_looking_while_look_now_looks_with_no_notify() {
     assert!(h.notified().is_empty());
 }
 
+// apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:138
+// case: holds a due look while their own turn runs, and looks once it has ended
 #[test]
 fn holds_due_look_while_person_works_and_looks_once_it_ends() {
     let h = Harness::new("wait-person", local_dt(2026, 10, 22, 14, 0, 0));
@@ -517,6 +527,8 @@ fn holds_due_look_while_person_works_and_looks_once_it_ends() {
     assert_eq!(h.asked().len(), 1);
 }
 
+// apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:154
+// case: looks anyway after half an hour, so a long run never silences it
 #[test]
 fn looks_anyway_after_half_an_hour_so_a_long_run_never_silences_it() {
     let h = Harness::new("wait-most", local_dt(2026, 10, 22, 14, 0, 0));
@@ -535,6 +547,8 @@ fn looks_anyway_after_half_an_hour_so_a_long_run_never_silences_it() {
     assert_eq!(SCOUT_WAIT_MOST_MS, 30 * 60_000);
 }
 
+// apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:171
+// case: does not wait when told not to
 #[test]
 fn does_not_wait_when_wait_while_working_is_false() {
     let h = Harness::new("no-wait", local_dt(2026, 10, 22, 14, 0, 0));
@@ -547,8 +561,11 @@ fn does_not_wait_when_wait_while_working_is_false() {
     h.set_person(true);
     h.tick_timer();
     assert_eq!(h.asked().len(), 1);
+    assert!(h.scout.state.lock().unwrap().deferred_handle.is_none(), "the immediate look schedules no idle retry");
 }
 
+// apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:185
+// case: is told when it turns, and only then
 #[test]
 fn check_facts_are_told_when_check_turns_and_only_then() {
     let green = green_check();
@@ -573,6 +590,8 @@ fn check_facts_are_told_when_check_turns_and_only_then() {
     assert_eq!(f3[0].said, "The check npm test passes again.");
 }
 
+// apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:193
+// case: runs only when chosen, only when the folder moved, and never while a turn works there
 #[test]
 fn folder_check_runs_only_when_chosen_only_when_moved_and_never_while_busy() {
     let h = Harness::new("check-runs", local_dt(2026, 10, 22, 14, 0, 0));
@@ -627,6 +646,8 @@ fn folder_check_runs_only_when_chosen_only_when_moved_and_never_while_busy() {
     assert!(!check_cards[0].reading);
 }
 
+// apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:223
+// case: is one card in the brief when it turns on the brief’s own look
 #[test]
 fn folder_check_is_one_card_in_brief_when_it_turns_on_briefs_own_look() {
     let h = Harness::new("check-brief", local_dt(2026, 10, 22, 14, 0, 0));
@@ -671,6 +692,8 @@ fn folder_check_is_one_card_in_brief_when_it_turns_on_briefs_own_look() {
     );
 }
 
+// apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:238
+// case: drops a result from a check a turn began beside, and runs it again when the folder is quiet
 #[test]
 fn drops_check_result_when_turn_began_beside_it_and_reruns_when_quiet() {
     let h = Harness::new("check-raced", local_dt(2026, 10, 22, 14, 0, 0));
@@ -716,6 +739,8 @@ fn drops_check_result_when_turn_began_beside_it_and_reruns_when_quiet() {
     assert_eq!(saids, vec!["The check npm test fails: FAIL cart.test.js"]);
 }
 
+// apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:254
+// case: stops a look already under way, and its cards stay in Locust’s words
 #[test]
 fn off_stops_a_look_already_under_way_and_cards_stay_in_locusts_words() {
     let h = Harness::new("off-stops", local_dt(2026, 10, 22, 14, 0, 0));
@@ -730,6 +755,8 @@ fn off_stops_a_look_already_under_way_and_cards_stay_in_locusts_words() {
     assert!(!state.cards[0].reading);
 }
 
+// apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:268
+// case: keeps nothing from a look turned off while it waited on the folder’s check
 #[test]
 fn off_while_waiting_on_folder_check_keeps_nothing() {
     let h = Harness::new("off-during-check", local_dt(2026, 10, 22, 14, 0, 0));
@@ -763,6 +790,7 @@ fn off_while_waiting_on_folder_check_keeps_nothing() {
         ..Default::default()
     });
     h.set_mark("mark_2");
+    let checks_before = h.checks();
     let asked_before = h.asked().len();
 
     let scout_ref = h.scout.clone();
@@ -773,6 +801,7 @@ fn off_while_waiting_on_folder_check_keeps_nothing() {
         });
     }));
     h.scout.look();
+    assert_eq!(h.checks(), checks_before + 1, "the unattended check did run");
     assert_eq!(h.asked().len(), asked_before);
     assert!(h.notified().is_empty());
     assert!(
@@ -784,6 +813,8 @@ fn off_while_waiting_on_folder_check_keeps_nothing() {
     );
 }
 
+// apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:284
+// case: keeps nothing from a timer look whose quiet hours began while it waited, and tells Windows nothing
 #[test]
 fn quiet_hours_beginning_during_folder_check_keeps_nothing_and_notifies_nothing() {
     let h = Harness::new("quiet-during-check", local_dt(2026, 10, 22, 14, 0, 0));
@@ -809,6 +840,7 @@ fn quiet_hours_beginning_during_folder_check_keeps_nothing_and_notifies_nothing(
     });
     h.at(21, 59);
     h.set_mark("mark_9");
+    let checks_before = h.checks();
     let asked_before = h.asked().len();
 
     let st_ref = h.st.clone();
@@ -816,6 +848,7 @@ fn quiet_hours_beginning_during_folder_check_keeps_nothing_and_notifies_nothing(
         st_ref.lock().unwrap().clock = local_dt(2026, 10, 22, 22, 4, 0);
     }));
     h.tick_timer();
+    assert_eq!(h.checks(), checks_before + 1, "the unattended check did run");
     assert_eq!(h.asked().len(), asked_before);
     assert!(h.notified().is_empty());
     assert!(
@@ -827,6 +860,8 @@ fn quiet_hours_beginning_during_folder_check_keeps_nothing_and_notifies_nothing(
     );
 }
 
+// apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:300
+// case: stops a look’s turn that was starting as Scout was turned off
 #[test]
 fn stops_a_looks_turn_that_was_starting_as_scout_was_turned_off() {
     let h = Harness::new("off-during-ask", local_dt(2026, 10, 22, 14, 0, 0));
@@ -852,6 +887,8 @@ fn stops_a_looks_turn_that_was_starting_as_scout_was_turned_off() {
     assert!(!h.scout.state().cards.iter().any(|c| c.reading));
 }
 
+// apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:314
+// case: counts the looks and how many asked its model, and starts again the next day
 #[test]
 fn counts_todays_looks_and_asked_and_resets_next_day() {
     let h = Harness::new("today-count", local_dt(2026, 10, 22, 14, 0, 0));
@@ -873,6 +910,8 @@ fn counts_todays_looks_and_asked_and_resets_next_day() {
     assert_eq!((t3.looks, t3.asked), (1, 0));
 }
 
+// apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:330
+// case: counts a look’s model turn on the day the look began, when its turn starts after midnight (0.824)
 #[test]
 fn counts_looks_model_turn_on_the_day_look_began_across_midnight() {
     let h = Harness::new("today-midnight", local_dt(2026, 10, 22, 14, 0, 0));
@@ -912,6 +951,8 @@ fn counts_looks_model_turn_on_the_day_look_began_across_midnight() {
 // Part B: scout-keeps-watch.test.ts (16 tests)
 // =================================================================================================
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:69
+// case: joins the team on the route it was given, once, and looks at once
 #[test]
 fn joins_the_team_on_given_route_once_and_looks_at_once() {
     let h = Harness::new("join-once", local_dt(2026, 10, 12, 6, 0, 0));
@@ -947,6 +988,8 @@ fn says_why_when_it_cannot_join_the_team() {
     );
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:90
+// case: makes cards in Locust’s words at once, then fills them in from its model’s answer
 #[test]
 fn makes_cards_in_locusts_words_at_once_then_fills_in_from_models_answer() {
     let h = Harness::new("look-fill", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1020,6 +1063,8 @@ fn asks_no_model_when_nothing_is_new_and_tells_a_fact_once() {
     );
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:125
+// case: tries the next free models when its own does not answer, then leaves the cards in Locust’s words and says why
 #[test]
 fn tries_next_free_models_then_leaves_cards_in_locusts_words_and_says_why() {
     let h = Harness::new("free-fallbacks", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1058,6 +1103,8 @@ fn tries_next_free_models_then_leaves_cards_in_locusts_words_and_says_why() {
     );
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:142
+// case: on a model that is not free, never moves to another: the cards say why at once
 #[test]
 fn non_free_model_never_moves_to_another_and_says_why_at_once() {
     let h = Harness::new("paid-no-fallback", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1079,6 +1126,8 @@ fn non_free_model_never_moves_to_another_and_says_why_at_once() {
     );
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:151
+// case: stops a look whose provider will not answer while the runtime keeps trying, and asks the next free model at once
 #[test]
 fn provider_refused_stops_run_and_asks_next_free_model_at_once() {
     let h = Harness::new("provider-refused", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1106,6 +1155,8 @@ fn provider_refused_stops_run_and_asks_next_free_model_at_once() {
     assert_eq!(h.stopped(), vec!["run_1"]);
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:168
+// case: does not wait for ever on a model that never ends its turn
 #[test]
 fn does_not_wait_forever_on_a_model_that_never_ends_its_turn() {
     let h = Harness::new("answer-timeout", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1127,6 +1178,8 @@ fn does_not_wait_forever_on_a_model_that_never_ends_its_turn() {
     assert!(state.model_said.unwrap().contains("took too long"));
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:188
+// case: says why when its model could not be asked, and keeps the cards
 #[test]
 fn says_why_when_model_could_not_be_asked_and_keeps_cards() {
     let h = Harness::new("ask-refused", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1144,6 +1197,8 @@ fn says_why_when_model_could_not_be_asked_and_keeps_cards() {
     assert!(state.look_ids.is_empty());
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:199
+// case: tells the person in Windows only about a card that needs them now, and only if they want that
 #[test]
 fn tells_windows_only_about_now_cards_and_only_when_notify_is_on() {
     let now = DateTime::parse_from_rfc3339("2026-10-12T06:00:00.000Z").unwrap();
@@ -1183,6 +1238,8 @@ fn tells_windows_only_about_now_cards_and_only_when_notify_is_on() {
     assert_eq!(h.notified().len(), 1);
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:212
+// case: hears a teammate’s failed turn as it ends, and tells it at the next look -- never its own looks
 #[test]
 fn hears_teammates_failed_turn_and_tells_on_next_look_never_its_own_looks() {
     let h = Harness::new("failed-turn", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1200,6 +1257,8 @@ fn hears_teammates_failed_turn_and_tells_on_next_look_never_its_own_looks() {
     assert_eq!(saids, vec!["Wren's turn failed: The model is overloaded."]);
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:221
+// case: drops a failed turn whose conversation went on, from its next look and from a card it already showed
 #[test]
 fn drops_failed_turn_whose_conversation_went_on_before_and_after_card() {
     let h = Harness::new("failed-continued", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1267,6 +1326,8 @@ fn stops_when_scout_is_taken_off_the_team() {
     assert!(!state.settings.on);
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:258
+// case: lasts across a restart, and a card that was waiting on a look waits on nothing after it
 #[test]
 fn lasts_across_restart_and_reading_card_waits_on_nothing() {
     let h = Harness::new("restart", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1294,6 +1355,8 @@ fn lasts_across_restart_and_reading_card_waits_on_nothing() {
     again.dispose();
 }
 
+// apps/desktop/src/main/scout-keeps-watch.test.ts:272
+// case: forgets a card the person dismissed, and does not bring it back
 #[test]
 fn forgets_dismissed_card_and_does_not_bring_it_back() {
     let h = Harness::new("dismiss", local_dt(2026, 10, 12, 6, 0, 0));
@@ -1345,6 +1408,8 @@ fn run_git(args: &[&str], cwd: &std::path::Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+// apps/desktop/src/main/scout-runs-the-check-only-when-the-folder-moved.test.ts:19
+// case: stays put while nothing changes, and moves on a commit, a save to a changed file, and a new file
 #[test]
 fn folder_mark_moves_on_commit_edited_save_with_new_mtime_and_new_file() {
     let dir = TempDir::new("folder-mark");
@@ -1368,7 +1433,7 @@ fn folder_mark_moves_on_commit_edited_save_with_new_mtime_and_new_file() {
     );
 
     fs::write(folder.join("app.js"), "export const total = 3\n").unwrap();
-    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    let future = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_750_000_000);
     fs::OpenOptions::new()
         .write(true)
         .open(folder.join("app.js"))
@@ -1389,6 +1454,8 @@ fn folder_mark_moves_on_commit_edited_save_with_new_mtime_and_new_file() {
     assert_ne!(committed, clean);
 }
 
+// apps/desktop/src/main/scout-runs-the-check-only-when-the-folder-moved.test.ts:51
+// case: has no mark outside a git checkout, so Scout runs no check there
 #[test]
 fn folder_mark_is_none_outside_a_git_checkout() {
     let dir = TempDir::new("loose-folder");

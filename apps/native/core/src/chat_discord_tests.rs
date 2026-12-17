@@ -834,7 +834,7 @@ fn says_which_file_or_command_a_card_allows_and_posts_a_card_once_when_its_turn_
     h.link.alert(ChatAlert { cards: vec![(req, Some("Wren".into()))], lines: vec![] });
     wait_until(|| h.dc.sent.lock().unwrap().iter().any(|m| m.content.starts_with("**Wren needs your approval**")), "card");
     let posted = h.dc.sent.lock().unwrap().iter().find(|m| m.content.starts_with("**Wren needs your approval**")).unwrap().clone();
-    assert!(shown(&posted.content).contains("Change 1 file\nnotes/plan.md"));
+    assert!(posted.content.contains("Change 1 file\n```\nnotes/plan.md\n```"), "{}", posted.content);
     std::thread::sleep(Duration::from_millis(60));
     assert_eq!(h.dc.sent.lock().unwrap().iter().filter(|m| m.content.starts_with("**Wren needs your approval**")).count(), 1);
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(h.dir.join(DISCORD_FILE)).unwrap()).unwrap();

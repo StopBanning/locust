@@ -4,8 +4,13 @@
 //! are. The page lets the glass through the sidebar and the title bar under a light wash of its own ground, and every
 //! other pane keeps a ground of its own. Off a Mac, and in a headless run, nothing changes.
 use super::*;
-use locust_core::workspace_settings::LookChoice;
-use rune::SystemMaterial;
+use locust_core::workspace_settings::{GlassGround, LookChoice};
+use rune::{MaterialImage, SystemMaterial};
+
+// Bundle the identical Electron resource into the executable. Native needs no
+// unpacked Node addon or dev-environment path to show the installed artwork.
+static RAINBOW_GROUND: MaterialImage =
+    MaterialImage::new(include_bytes!("../../../desktop/resources/glass-rainbow.jpg"));
 
 /// The wash over the glass in the sidebar and the title bar (tokens.css `--lc-glass-tint`): a wash, not a fill, so the
 /// glass comes through in both themes.
@@ -32,7 +37,12 @@ pub(crate) fn window_ground(app: El, s: &State, p: &Palette) -> El {
     let app = app.fill(p.bg);
     if liquid(s) {
         // Liquid glass in place of the sidebar material, never over it (mac-glass.ts takes the vibrancy off first).
-        app.system_material(SystemMaterial::Glass)
+        let material = if s.settings_panel.glass_ground == GlassGround::Rainbow {
+            SystemMaterial::GlassOverImage(&RAINBOW_GROUND)
+        } else {
+            SystemMaterial::Glass
+        };
+        app.system_material(material)
     } else if s.mac_glass {
         app.system_material(SystemMaterial::Sidebar)
     } else {
@@ -181,6 +191,14 @@ pub(crate) fn liquid_washes(dark: bool) -> (Color, Color, Color) {
     } else {
         (color("#faf9f6").alpha(0.62), Color::WHITE.alpha(0.38), Color::WHITE.alpha(0.55))
     }
+}
+
+/// The in-window glass of raised surfaces, not a blur of the desktop.
+pub(crate) fn frosted_surface(s: &State, dark: bool, surface: El) -> El {
+    if !liquid(s) { return surface; }
+    // shell.css:25402–25403,25423,25493–25509 at af9822642.
+    let tint = if dark { color("#1e2122").alpha(0.68) } else { color("#fcfbf9").alpha(0.74) };
+    surface.fill(tint).border(1.0, liquid_washes(dark).2).backdrop_blur_saturated(26.0, 1.7)
 }
 
 /// The message box in Liquid glass (shell.css `:root[data-look='liquid'] .lc-composer__box`): a half-point rim in

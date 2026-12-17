@@ -70,7 +70,8 @@ fn draws_a_card_each_with_open_and_nothing_for_a_reply_that_names_none() {
         .find(|e| !e.exiting && e.key.as_deref() == Some("published-0"))
         .expect("published-0 card drawn");
     assert_eq!(card_el.role, "button");
-    assert_eq!(card_el.label.as_deref(), Some(url));
+    // PublishedCards.tsx:28–53: the three readable spans name the button, not its title attribute.
+    assert_eq!(card_el.label.as_deref(), Some("Pricing page Claude artifact · claude.ai Open"));
     assert_eq!(card_el.help.as_deref(), Some(url));
 
     let card_texts = texts_under(&after, "published-0");

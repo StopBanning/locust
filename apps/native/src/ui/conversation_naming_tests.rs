@@ -3,7 +3,7 @@ use crate::{ConversationRow, Palette, State, sidebar};
 use rune::{Env, Runtime};
 
 fn name(store: &Store, id: &str, title: &str) -> Result<(), String> {
-    rename_mission(store, &mut load_org(store), id, title)
+    rename_conversation(store, &mut load_org(store), id, &[id.to_owned()], title)
 }
 
 fn saved(store: &Store, titles: Value) {
@@ -29,16 +29,14 @@ fn row() -> ConversationRow {
     }
 }
 
-#[test]
-// case: keeps the name
-fn keeps_the_name() {
-    let (_dir, store) = temp_store();
+fn rename_from_sidebar(store: &Store, title: &str) -> State {
     let mut s = State::default();
     s.data = Some(store.clone());
+    s.org = load_org(store);
     s.recent.push(row());
     sidebar::apply_org_action(&mut s, "m_1", "rename");
     assert_eq!(s.rename_id.as_deref(), Some("m_1"));
-    s.rename_draft.replace_text("LOCUST.md — what it is for");
+    s.rename_draft.replace_text(title);
     let mut rt = Runtime::new(
         s,
         |s, _| sidebar::sidebar(s, &Palette::new(true)),
@@ -50,10 +48,21 @@ fn keeps_the_name() {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.05);
+    rt.state
+}
+
+#[test]
+// Electron: apps/desktop/src/main/a-conversation-can-be-named.test.ts:55
+// case: keeps the name
+fn keeps_the_name() {
+    let (_dir, store) = temp_store();
+    let after = rename_from_sidebar(&store, "LOCUST.md — what it is for");
+    assert_eq!(sidebar::recent_as_missions(&after)[0].title, "LOCUST.md — what it is for");
     assert_eq!(load_org(&store).titles["m_1"], "LOCUST.md — what it is for");
 }
 
 #[test]
+// Electron: apps/desktop/src/main/a-conversation-can-be-named.test.ts:61
 // case: does not touch the mission ledger
 fn does_not_touch_the_mission_ledger() {
     let (_dir, store) = temp_store();
@@ -62,11 +71,13 @@ fn does_not_touch_the_mission_ledger() {
     let ledger = dir.join("m_1.jsonl");
     let kept = b"{\"recordType\":\"mission.created\",\"metadata\":{\"missionId\":\"m_1\",\"prompt\":\"Original words\"}}\n";
     std::fs::write(&ledger, kept).unwrap();
-    name(&store, "m_1", "Something else").unwrap();
+    let renamed = rename_from_sidebar(&store, "Something else");
+    assert_eq!(renamed.org.titles["m_1"], "Something else");
     assert_eq!(std::fs::read(ledger).unwrap(), kept);
 }
 
 #[test]
+// Electron: apps/desktop/src/main/a-conversation-can-be-named.test.ts:73
 // case: trims, because a name that is only spaces is not a name
 fn trims_because_a_name_that_is_only_spaces_is_not_a_name() {
     let (_dir, store) = temp_store();
@@ -75,20 +86,19 @@ fn trims_because_a_name_that_is_only_spaces_is_not_a_name() {
 }
 
 #[test]
+// Electron: apps/desktop/src/main/a-conversation-can-be-named.test.ts:79
 // case: clears with an empty name, which is how you get the typed words back
 fn clears_with_an_empty_name_which_is_how_you_get_the_typed_words_back() {
     let (_dir, store) = temp_store();
     name(&store, "m_1", "Named").unwrap();
     assert_eq!(load_org(&store).titles["m_1"], "Named");
-    name(&store, "m_1", "").unwrap();
-    let mut s = State::default();
-    s.org = load_org(&store);
-    s.recent.push(row());
-    assert!(!s.org.titles.contains_key("m_1"));
-    assert_eq!(sidebar::recent_as_missions(&s)[0].title, "Original prompt");
+    let saved = rename_from_sidebar(&store, "");
+    assert!(!load_org(&store).titles.contains_key("m_1"));
+    assert_eq!(sidebar::recent_as_missions(&saved)[0].title, "Original prompt");
 }
 
 #[test]
+// Electron: apps/desktop/src/main/a-conversation-can-be-named.test.ts:88
 // case: treats blank as empty
 fn treats_blank_as_empty() {
     let (_dir, store) = temp_store();
@@ -98,6 +108,7 @@ fn treats_blank_as_empty() {
 }
 
 #[test]
+// Electron: apps/desktop/src/main/a-conversation-can-be-named.test.ts:95
 // case: clearing a name that was never set is not an error
 fn clearing_a_name_that_was_never_set_is_not_an_error() {
     let (_dir, store) = temp_store();
@@ -106,6 +117,7 @@ fn clearing_a_name_that_was_never_set_is_not_an_error() {
 }
 
 #[test]
+// Electron: apps/desktop/src/main/a-conversation-can-be-named.test.ts:100
 // case: refuses an id that is not one
 fn refuses_an_id_that_is_not_one() {
     let (_dir, store) = temp_store();
@@ -117,6 +129,7 @@ fn refuses_an_id_that_is_not_one() {
 }
 
 #[test]
+// Electron: apps/desktop/src/main/a-conversation-can-be-named.test.ts:114
 // case: caps how long one name may be
 fn caps_how_long_one_name_may_be() {
     let (_dir, store) = temp_store();
@@ -135,6 +148,7 @@ fn almost_full(store: &Store, title: &str) {
 }
 
 #[test]
+// Electron: apps/desktop/src/main/a-conversation-can-be-named.test.ts:143
 // case: caps how many conversations may carry one
 fn caps_how_many_conversations_may_carry_one() {
     let (_dir, store) = temp_store();
@@ -151,6 +165,7 @@ fn caps_how_many_conversations_may_carry_one() {
 }
 
 #[test]
+// Electron: apps/desktop/src/main/a-conversation-can-be-named.test.ts:154
 // case: still lets an existing one be renamed at the cap
 fn still_lets_an_existing_one_be_renamed_at_the_cap() {
     let (_dir, store) = temp_store();
@@ -162,6 +177,7 @@ fn still_lets_an_existing_one_be_renamed_at_the_cap() {
 }
 
 #[test]
+// Electron: apps/desktop/src/main/a-conversation-can-be-named.test.ts:168
 // case: drops a title that is not a string
 fn drops_a_title_that_is_not_a_string() {
     let (_dir, store) = temp_store();
@@ -172,6 +188,7 @@ fn drops_a_title_that_is_not_a_string() {
 }
 
 #[test]
+// Electron: apps/desktop/src/main/a-conversation-can-be-named.test.ts:180
 // case: drops one whose id could not be an id
 fn drops_one_whose_id_could_not_be_an_id() {
     let (_dir, store) = temp_store();
@@ -182,6 +199,7 @@ fn drops_one_whose_id_could_not_be_an_id() {
 }
 
 #[test]
+// Electron: apps/desktop/src/main/a-conversation-can-be-named.test.ts:192
 // case: survives the field being absent, which every file written before today is
 fn survives_the_field_being_absent_which_every_file_written_before_today_is() {
     let (_dir, store) = temp_store();
@@ -196,6 +214,7 @@ fn survives_the_field_being_absent_which_every_file_written_before_today_is() {
 }
 
 #[test]
+// Electron: apps/desktop/src/main/a-conversation-can-be-named.test.ts:226
 // case: never applies ownership from a roster read without applying titles too
 fn never_applies_ownership_from_a_roster_read_without_applying_titles_too() {
     // Native reads owners and organization separately; the invariant is that the same row
@@ -212,6 +231,7 @@ fn never_applies_ownership_from_a_roster_read_without_applying_titles_too() {
 }
 
 #[test]
+// Electron: apps/desktop/src/main/a-conversation-can-be-named.test.ts:248
 // case: reads them in the load that runs at startup, not only on a refresh
 fn reads_them_in_the_load_that_runs_at_startup_not_only_on_a_refresh() {
     const CHILD: &str = "LOCUST_TEST_STARTUP_CONVERSATION_NAME";

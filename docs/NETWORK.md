@@ -354,12 +354,20 @@ reads of your folder stays on this machine.
   a code. The keys the app trades it for are made on this computer, kept here
   only as hashes, and checked here on every call; the relay passes them on and
   holds none. An app's requests and Locust's answers are its own plain HTTPS,
-  so the relay can read them, as an app's own servers can, and keeps none of
-  them: each waits in memory for its answer, at most thirty seconds. The tools
+  so the relay can read them, as an app's own servers can. It keeps one thing
+  of them: Locust's last answer to an app's hello (the computer's name and the
+  list of tools), with the list of live keys this computer sends it as hashes
+  and when each runs out, never a key. That is so an app stays connected while
+  this computer is off or frozen: the relay answers its hello for a listed key,
+  and a tool call is still told Locust is not running. Everything else waits in
+  memory for its answer, at most thirty seconds. A key lasts thirty days and is
+  renewed by the app; the refresh key a renewal replaced still renews for ten
+  minutes, so an answer lost on the way does not cost the app its sign-in. The tools
   and rules are the ones an app on this computer gets: Ask mode unless you
   turned on each teammate's own mode, and every approval answered only in
-  Locust's window. Remove takes an app's keys away at once; turning this off,
-  or turning off From anywhere, takes every app's, and the relay forgets them.
+  Locust's window. Remove takes an app's keys away at once, and the relay is
+  told; turning this off, or turning off From anywhere, takes every app's, and
+  the relay forgets them and the answers it kept.
 - **Your teammates in Discord** (Settings > General > Chat apps) listens to
   nothing. With the token of a bot you make in Discord's Developer Portal,
   Locust keeps one WebSocket open to Discord's gateway at `gateway.discord.gg`
@@ -463,3 +471,21 @@ reports on this machine as it works, and nothing of its network traffic. It
 never sees the agents' sign-ins: each agent keeps its own. A key you give Locust for one of
 your own models is kept on this machine, encrypted by the system, sent by Test
 to that model's address, and handed only to OpenCode, for that model.
+
+### Rust preview: native transport notes
+
+The Settings link **Every connection, listed** opens this document in your
+browser when pressed. The Rust app uses **Native's shared HTTPS transport**
+for the explicitly requested services above. It does not automatically follow
+redirects; callers that allow redirects check each destination themselves.
+
+**Native's local CLI bridge** and **Native's local engine bridge** use
+loopback for their local HTTP handshakes. **Codex Buddy's loopback listener**
+accepts local reports about the CLI it watches. No listening address for those
+bridges is on the public internet. The Rust app can also ask **OpenCode's local server** for its commands or keep a turn's event stream from it; the separate
+agent, not the bridge, talks to its model.
+
+The Rust preview on the Mac currently blocks **all network subresources**
+from a locally previewed page. Electron's eight-library exception is not an
+exception in the Rust app. The preview still serves its own local assets
+through `locust-page` without giving the page an address for your files.

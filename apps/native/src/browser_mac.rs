@@ -229,6 +229,7 @@ struct Page {
     delegate: Retained<BrowserDelegate>,
     preview: bool,
     ready: Rc<Cell<bool>>,
+    layout: crate::browser_panel::NativeFrame,
 }
 #[derive(Default)]
 struct Native {
@@ -385,6 +386,7 @@ fn page(
             delegate,
             preview,
             ready,
+            layout: Default::default(),
         })
     }
 }
@@ -530,12 +532,14 @@ pub fn sync(shared: &Shared) -> Result<bool, String> {
             // Borrow parent only inside with_raw_handle, as Rune requires.
             let parent=unsafe {&*handle.ns_view.as_ptr().cast::<NSView>()};
             let mut h=crate::invariants::lock(shared);
-            for (id,p) in &n.pages {unsafe {
+            for (id,p) in &mut n.pages {unsafe {
                 let visible=p.ready.get()&&!h.occluded&&h.open&&h.refusal.is_none()&&h.active==Some(*id)&&h.rect[2]>0.&&h.rect[3]>0.;
-                if p.view.superview().is_none(){parent.addSubview(&p.view);}
+                if p.view.superview().is_none() { parent.addSubview(&p.view); p.layout = Default::default(); }
                 let [x,y,w,height]=h.rect;
                 let y=if parent.isFlipped(){y as f64}else{parent.bounds().size.height-y as f64-height as f64};
-                p.view.setFrame(NSRect::new(NSPoint::new(x as f64,y),NSSize::new(w.max(0.)as f64,height.max(0.)as f64)));
+                p.layout.apply([x as f64,y,w.max(0.) as f64,height.max(0.) as f64], |[x,y,w,height]| {
+                    p.view.setFrame(NSRect::new(NSPoint::new(x,y),NSSize::new(w,height)));
+                });
                 if !visible&& let Some(window)=parent.window()&& window.firstResponder().and_then(|r|r.downcast::<NSView>().ok()).is_some_and(|v|v.isDescendantOf(&p.view)){window.makeFirstResponder(Some(parent));}
                 p.view.setHidden(!visible);
                 if let Some(t)=h.tabs.iter_mut().find(|t|t.id==*id){

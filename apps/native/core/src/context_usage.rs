@@ -126,7 +126,7 @@ mod ledger_tests {
         t.apply(vec![event(2,"adapter.diagnostic",json!({"code":"opencode.context_compacted","level":"info","message":"The conversation outgrew the model's context, so OpenCode summarized it and carried on from the summary."}))]);
         assert!(t.context.is_none());
         assert!(
-            matches!(&t.items[..],[ledger::Item::Note {level,text}] if level.is_empty() && text.contains("OpenCode summarized"))
+            matches!(&t.items[..],[ledger::Item::Note {level,text}] if level == "info" && text.contains("OpenCode summarized"))
         );
         t.apply(vec![event(
             3,
@@ -134,6 +134,20 @@ mod ledger_tests {
             json!({"usage":{"contextTokens":10,"contextWindow":100}}),
         )]);
         assert_eq!(t.context.as_ref().unwrap().percent, 10);
+    }
+
+    // case: missionView.ts:3900-3902 (SAID ONCE A TURN): a second compaction notice whose sentence matches an
+    // earlier one by noticeKey (case and spacing ignored) is not drawn again.
+    #[test]
+    fn a_repeated_compaction_sentence_is_drawn_once() {
+        let mut t = ledger::Transcript::default();
+        let event = |n, message: &str| json!({"recordType":"mission.event","event":{"sequence":n,"type":"adapter.diagnostic",
+            "payload":{"code":"opencode.context_compacted","level":"info","message":message}}});
+        t.apply(vec![event(1, "OpenCode summarized the conversation and carried on.")]);
+        t.apply(vec![event(2, "  opencode SUMMARIZED the   conversation and carried on.")]);
+        assert_eq!(t.items.iter().filter(|item| matches!(item, ledger::Item::Note { .. })).count(), 1);
+        t.apply(vec![event(3, "A different sentence about the summary.")]);
+        assert_eq!(t.items.iter().filter(|item| matches!(item, ledger::Item::Note { .. })).count(), 2);
     }
 }
 

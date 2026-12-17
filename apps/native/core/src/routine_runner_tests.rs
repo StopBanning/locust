@@ -499,6 +499,8 @@ mod routine_runner_ts {
         assert_eq!(host.starts()[1].prompt, "Report entered $& {{topic}}");
     }
 
+    // apps/desktop/src/main/routine-runner.test.ts:29
+    // case: an automatic run sends defaults and required inputs without defaults emit a refusal with no dispatch
     #[test]
     fn w7_automatic_run_sends_defaults_and_missing_required_emits_blocked() {
         let input = json!({"key": "topic", "label": "Topic", "kind": "text", "required": true, "default": "default topic"});
@@ -639,6 +641,8 @@ mod routine_runner_ts {
         assert!(at(retry_at) > at(NOON));
     }
 
+    // apps/desktop/src/main/routine-runner.test.ts:447
+    // case: says it once per attempt, not once per tick, because the hold-off holds
     #[test]
     fn a_refused_scheduled_start_is_said_once_per_attempt_not_once_per_tick() {
         let (mem, host) = failing(vec![routine(json!({"routineId": "rt_due", "teammateId": "tm_a", "schedule": {"kind": "every", "hours": 2}, "createdAt": "2026-09-05T09:00:00.000Z"}))]);

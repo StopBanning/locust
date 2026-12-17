@@ -1,5 +1,5 @@
 //! Cursor Agent print/stream-json driver. Ports createCursorPrintCommand + process-runner prompt-on-stdin path.
-use super::process::{Control, interrupt_process, kill_process};
+use super::process::Control;
 use super::{Event, Runtime, Turn, cursor_events::CursorNormalizer};
 use crate::approval::Mode;
 use serde_json::Value;
@@ -576,7 +576,7 @@ impl Cursor {
         if self.exited {
             return;
         }
-        if let Ok(Some(status)) = self.child.try_wait() {
+        if let Ok(Some(status)) = self.control.try_wait(&mut self.child) {
             self.exited = true;
             self.exit_code = status.code();
             self.close_stdin();
@@ -621,7 +621,7 @@ impl Runtime for Cursor {
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
         {
             self.queued.clear();
-            kill_process(self.child.id());
+            self.control.force(self.child.id());
             return Ok(Some(self.normal.finish(true, self.exit_code)));
         }
         if let Some(e) = self.queued.pop_front() {
@@ -664,7 +664,7 @@ impl Runtime for Cursor {
         let now = Instant::now();
         self.stopping = Some(now);
         self.control.cancel_at(now + Duration::from_secs(5));
-        interrupt_process(self.child.id());
+        self.control.interrupt(self.child.id());
         self.close_stdin();
         Ok(())
     }
@@ -672,14 +672,47 @@ impl Runtime for Cursor {
 
 impl Drop for Cursor {
     fn drop(&mut self) {
-        self.control.close_and_kill(self.child.id());
-        super::process::kill_reap(&mut self.child);
+        self.control.close_and_reap(&mut self.child);
     }
 }
 
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    // case: packages/runtime-adapters/src/process-runner.ts:888-901,976-988
+    #[cfg(unix)]
+    #[test]
+    fn a_cursor_that_exits_on_stop_is_reaped_before_its_watchdog_can_signal_it() {
+        use std::sync::atomic::AtomicUsize;
+        let mut command = Command::new("sh");
+        command.args(["-c", "read -r _ || :"]);
+        let child = super::super::process::spawn(&mut command, Stdio::piped(), Stdio::null()).unwrap();
+        let pid = child.id();
+        let (input, _) = mpsc::sync_channel(1);
+        let (_, lines) = mpsc::sync_channel(1);
+        let control = Arc::new(Control::default());
+        // Watch only through the recording hook. Do not run Cursor's real Drop even with the regression.
+        let mut driver = std::mem::ManuallyDrop::new(Cursor {
+            child, input, control: control.clone(), lines, normal: CursorNormalizer::default(),
+            queued: VecDeque::new(), stopping: Some(Instant::now()), cancel: None, stdin_open: false,
+            exited: false, exit_code: None,
+        });
+        control.cancel_at(Instant::now() + Duration::from_secs(5));
+        // The fake child obeys Stop at once: close its one input, then run Cursor's own reap.
+        drop(driver.child.stdin.take());
+        driver.await_exit(Duration::from_secs(2));
+        assert!(driver.exited, "the driver must actually observe and reap the child");
+        assert_eq!(driver.exit_code, Some(0));
+        // Jump the deadline forward after the reap, without relying on a five-second sleep.
+        control.cancel_at(Instant::now());
+        let signals = Arc::new(AtomicUsize::new(0));
+        let calls = signals.clone();
+        control.watch_with(pid, move |_| { calls.fetch_add(1, Ordering::Relaxed); }).join().unwrap();
+        assert_eq!(signals.load(Ordering::Relaxed), 0, "the reaped child must never be signalled by the watchdog");
+        assert!(!control.forced(), "the child exited itself, not by force");
+    }
+
 
     #[test]
     fn ask_mode_is_read_only_without_force_or_approve_mcps() {

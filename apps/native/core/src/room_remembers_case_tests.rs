@@ -140,3 +140,23 @@ fn the_room_never_takes_more_than_its_own_budget() {
     let got = room_history_section(&history(posts), WREN, 50_000).unwrap_or_default();
     assert!(units(&got) <= 4_000, "{}", units(&got));
 }
+
+// apps/desktop/src/main/a-room-post-asks-who-was-named.test.ts:90
+// case: says who it was put to, from the reader’s side
+#[test]
+fn the_room_addresses_posts_from_each_readers_side() {
+    let wren = RoomHistoryRecipient { teammate_id: WREN.into(), name: "Wren".into() };
+    let pip = RoomHistoryRecipient { teammate_id: "tm_pip".into(), name: "Pip".into() };
+    let history = history(vec![
+        RoomHistoryPost { to: vec![wren.clone()], ..post("Say more.", vec![answer(WREN, "Wren", "More.")]) },
+        RoomHistoryPost { to: vec![wren, pip], ..post("You two?", vec![]) },
+        post("Everyone.", vec![]),
+    ]);
+    let pip_text = room_history_section(&history, "tm_pip", ROOM_HISTORY_BUDGET).unwrap();
+    assert!(pip_text.contains("The person wrote to Wren: Say more."));
+    assert!(pip_text.contains("The person wrote to Wren and you: You two?"));
+    assert!(pip_text.contains("The person wrote: Everyone."));
+    let wren_text = told(&history).unwrap();
+    assert!(wren_text.contains("The person wrote to you: Say more."));
+    assert!(wren_text.contains("You answered: More."));
+}

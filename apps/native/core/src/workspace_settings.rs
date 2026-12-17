@@ -101,14 +101,7 @@ fn hop_cap(value: &Value) -> u32 {
 }
 
 fn check_command(value: &Value) -> Option<String> {
-    let command = value.as_str()?.trim();
-    if command.is_empty()
-        || command.len() > 500
-        || command.chars().any(|c| c == '\r' || c == '\n' || c == '\0')
-    {
-        return None;
-    }
-    Some(command.to_owned())
+    crate::edit_check::parsed_check_command(value.as_str()?)
 }
 
 fn parse_check_commands(value: &Value) -> BTreeMap<String, String> {
@@ -308,6 +301,8 @@ fn keep_settings_key(key: &str) -> bool {
 }
 
 pub fn save(store: &Store, settings: &WorkspaceSettings) -> Result<(), String> {
+    // teammates.json is shared with every teammate write (owners, titles, about-you): one writer at a time.
+    let _lock = crate::people::hold_writes()?;
     let mut file = crate::people::team(store)?;
     let mut merged = settings_to_json(settings);
     // Keep keys we do not model yet (aboutYouSuggestions, newChatRoute, planRunsOut).
@@ -330,6 +325,7 @@ pub fn write_settings(store: &Store, patch: &Value) -> Result<WorkspaceSettings,
     {
         return Err(crate::secrets::about_you_secret_refusal(kind, None));
     }
+    let _lock = crate::people::hold_writes()?;
     let mut file = crate::people::team(store)?;
     let mut combined = file["settings"]
         .as_object()
@@ -668,6 +664,32 @@ mod tests {
         (DropDir(root), store)
     }
 
+    /// Review 13 Dec: a settings write read teammates.json, changed its settings and wrote the whole file back with
+    /// no lock, while a turn's end recorded its owner in the same file under people.rs's lock. The later write won
+    /// and the other change was gone (a conversation that lost its teammate). Both now hold the one lock.
+    #[test]
+    fn a_settings_write_never_drops_an_owner_recorded_at_the_same_time() {
+        let (_dir, store) = temp_store();
+        crate::people::team(&store).unwrap();
+        let owners = {
+            let store = store.clone();
+            std::thread::spawn(move || {
+                for i in 0..120 {
+                    crate::people::record_owner(&store, &format!("mission_{i}"), "tm_codec").unwrap();
+                }
+            })
+        };
+        for i in 0..120 {
+            let mode = if i % 2 == 0 { "ask" } else { "auto" };
+            write_settings(&store, &json!({ "memoryMode": mode })).unwrap();
+            save(&store, &load(&store).unwrap()).unwrap();
+        }
+        owners.join().unwrap();
+        let file = crate::people::team(&store).unwrap();
+        let kept = file["missionOwners"].as_object().map_or(0, |o| o.len());
+        assert_eq!(kept, 120, "every owner recorded while settings were written is still there");
+    }
+
     #[test]
     fn the_app_starts_with_the_saved_code_font_and_falls_back_to_geist_when_nothing_reads() {
         let (_dir, store) = temp_store();
@@ -890,3 +912,7 @@ mod tests {
 #[cfg(test)]
 #[path = "workspace_settings_reply_size_tests.rs"]
 mod workspace_settings_reply_size_tests;
+
+#[cfg(test)]
+#[path = "check_command_127_cases.rs"]
+mod check_command_127_cases;

@@ -701,6 +701,23 @@ describe('Codex mission service', () => {
     expect(response.ok ? '' : response.error.message).not.toContain('sign in')
   })
 
+  it("says a runtime whose check did not answer in time was not confirmed, not to install or sign in (12 Nov 2026)", async () => {
+    // A turn sent while Locust was still starting: Antigravity's check missed its cap, and the refusal sent the
+    // person to install or sign in to a CLI that was both.
+    const start = vi.fn() satisfies RuntimeProcessRunner['start']
+    const service = createCodexMissionService({
+      workspacePath: WORKSPACE,
+      discover: async () => [codexRuntime('unknown')],
+      runner: { start },
+      ledger: fakeLedger()
+    })
+    const response = await service.start('Do safe work.', 'codex', 'ask', {}, () => undefined)
+    const message = response.ok ? '' : response.error.message
+    expect(message).toBe('Codex CLI did not answer in time when Locust checked whether it was ready, so nothing was sent. Try again in a moment.')
+    expect(message).not.toMatch(/install|sign in/i)
+    expect(start).not.toHaveBeenCalled()
+  })
+
   it('returns an actionable generic error when Codex is not ready', async () => {
     const start = vi.fn() satisfies RuntimeProcessRunner['start']
     const service = createCodexMissionService({
@@ -1321,6 +1338,75 @@ describe('runtime selection', () => {
     const other = await plain.start('Count to 200.', 'claude', 'accept-edits', {}, () => undefined)
     expect(await plain.steer(other.ok ? other.data.runId : '', 'Stop at 100.')).toBe(false)
   }, 15_000)
+
+  /*
+   * A PERSON'S OR AN APP'S MESSAGE MID-TURN (mid-turn.ts): handed to the running turn, recorded in its own stream
+   * between the runtime's events with the sequence kept contiguous, and never handed over twice for one id.
+   */
+  it('gives a running Claude turn a message, records it mid-stream, and gives one id once', async () => {
+    const sent: string[] = []
+    const queue: string[] = []
+    let wake: (() => void) | undefined
+    let ended = false
+    const push = (value: Record<string, unknown>): void => { queue.push(JSON.stringify(value)); wake?.() }
+    const live: RuntimeProcessRecordStream = {
+      async *[Symbol.asyncIterator]() {
+        let sequence = 0
+        for (;;) {
+          while (queue.length > 0) yield { sequence: ++sequence, raw: queue.shift()! }
+          if (ended) return
+          await new Promise<void>((resolve) => { wake = resolve })
+        }
+      },
+      drainAvailable: () => []
+    }
+    let finish: ((value: RuntimeProcessCompletion) => void) | undefined
+    const start = vi.fn((): RuntimeProcessRun => ({
+      records: live,
+      completion: new Promise<RuntimeProcessCompletion>((resolve) => { finish = resolve }),
+      send: (text: string) => { sent.push(text); return true }
+    })) satisfies RuntimeProcessRunner['start']
+    const appended: NormalizedRuntimeEvent[] = []
+    const service = createCodexMissionService({
+      workspacePath: WORKSPACE,
+      discover: async () => [codexRuntime(), claudeRuntime()],
+      runner: { start },
+      ledger: fakeLedger({ appendEvents: async (_id, events) => { appended.push(...events) } }),
+      createId: (() => { let n = 0; return () => String(++n) })(),
+      now: () => new Date(NOW),
+      schedule: (work) => { setTimeout(work, 0) }
+    })
+    const response = await service.start('Count to 200.', 'claude', 'accept-edits', {}, () => undefined)
+    if (!response.ok) throw new Error('not started')
+    const { missionId } = response.data
+    expect(service.steerKindOf(missionId)).toBe('next-step')
+    push({ type: 'system', subtype: 'init', session_id: 'session-1', model: 'claude-x', tools: [] })
+    const message = { text: 'Stop at 100.', from: { kind: 'person' } as const, messageId: 'm-1' }
+    // Taken once the run's events are being read; refused, sending nothing, before then.
+    await vi.waitFor(async () => expect(await service.steerMessage(missionId, message)).toBe('steered'))
+    expect(await service.steerMessage(missionId, message)).toBe('already')
+    expect(sent).toEqual(['Stop at 100.'])
+    push({ type: 'result', subtype: 'success', result: 'Stopped at 100.', session_id: 'session-1', is_error: false })
+    ended = true
+    wake?.()
+    finish?.(completion())
+    await vi.waitFor(() => expect(appended.some((event) => event.type === 'run.completed')).toBe(true))
+    expect(appended.map((event) => event.sequence)).toEqual(appended.map((_, index) => index + 1))
+    const steered = appended.findIndex((event) => event.type === 'adapter.diagnostic' && (event.payload as { code?: string }).code === 'host.steered')
+    expect(steered).toBeGreaterThan(0)
+    expect(steered).toBeLessThan(appended.findIndex((event) => event.type === 'run.completed'))
+    expect(appended[steered]?.payload).toMatchObject({ said: 'Stop at 100.', from: 'person', messageId: 'm-1' })
+    // Over: nothing more is handed over, and the caller is told so it can queue.
+    expect(await service.steerMessage(missionId, { ...message, messageId: 'm-2' })).toBe('refused')
+  }, 15_000)
+
+  it('does not give a message mid-turn to a run that cannot take one', async () => {
+    const { service } = serviceWith([codexRuntime(), claudeRuntime()])
+    const response = await service.start('Count to 200.', 'claude', 'accept-edits', {}, () => undefined)
+    if (!response.ok) throw new Error('not started')
+    expect(service.steerKindOf(response.data.missionId)).toBeUndefined()
+    expect(await service.steerMessage(response.data.missionId, { text: 'Stop.', from: { kind: 'app' }, messageId: 'x' })).toBe('refused')
+  })
 
   it('launches Claude with its own restricted argv when Claude is chosen', async () => {
     const { start, service } = serviceWith([codexRuntime(), claudeRuntime()])

@@ -868,8 +868,12 @@ fn a_running_turn_moves_behind_another_window_and_holds_only_when_the_window_is_
     assert!(motion(soonest(turn(), true, true)), "in front during a turn: the sweep's next frame");
     assert!(motion(soonest(turn(), false, true)), "behind another window, still on screen: it keeps moving");
     assert!(!motion(soonest(turn(), false, false)), "covered, hidden or minimised: no motion frames");
-    let calm = turn();
+    let mut calm = turn();
     calm.reduced_motion.set(true);
+    // The live line's clock ("· 12s") wakes the window once a second whatever the motion setting (6600e7451), and that
+    // wake falls inside 60 ms whenever the second is about to turn: the clock is pinned to the turn's start, its next
+    // second 500 ms off, so this reads the sweep's frames alone.
+    calm.scene_live_now_ms = Some(chrono::DateTime::parse_from_rfc3339("2026-09-04T21:47:00.000Z").unwrap().timestamp_millis());
     assert!(!motion(soonest(calm, false, true)), "less motion asked for: none");
     let mut rest = turn();
     rest.ledger = None;

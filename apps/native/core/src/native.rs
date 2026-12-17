@@ -20,7 +20,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    io::{self, Read},
+    io,
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -280,6 +280,39 @@ pub fn electron_ledger_dir() -> Option<PathBuf> {
     electron_dir().map(|d| d.join("mission-ledger"))
 }
 
+fn acp_launch_profile() -> io::Result<PathBuf> {
+    store()
+        .filter(|s| s.root().join(crate::acp_agents::ACP_AGENTS_FILE).is_file())
+        .map(|s| s.root().to_path_buf())
+        .or_else(electron_dir)
+        .ok_or_else(|| io::Error::other("Locust profile not found"))
+}
+
+/// Preflight the destinations whose availability comes from an executable/configured transport rather than
+/// the generic dispatch. Merely build their already guarded commands; nothing is spawned while the source is live.
+fn preflight_handoff_command(runtime: &str, folder: Option<&Path>, mode: Mode, model: Option<&str>, effort: Option<&str>) -> Result<(), String> {
+    if !matches!(runtime, "acp" | "antigravity") { return Ok(()); }
+    let folder = folder.filter(|path| path.is_dir()).ok_or("The live conversation's folder could not be found.")?;
+    let command = if runtime == "acp" {
+        acp_launch_profile().and_then(|profile| crate::runtime::acp::command(&profile, folder, model))
+    } else {
+        crate::runtime::antigravity::command(folder, mode, model, effort, None, &[], None)
+    }.map_err(|error| error.to_string())?;
+    let executable = Path::new(command.get_program());
+    let found = executable.metadata().map_err(|_| "The destination's configured program could not be found.")?;
+    #[cfg(unix)]
+    let can_execute = {
+        use std::os::unix::fs::PermissionsExt;
+        found.permissions().mode() & 0o111 != 0
+    };
+    #[cfg(not(unix))]
+    let can_execute = true;
+    if !found.is_file() || !can_execute {
+        return Err("The destination's configured program cannot be run.".into());
+    }
+    Ok(())
+}
+
 fn command_for_turn(
     runtime: &str,
     folder: &Path,
@@ -321,14 +354,7 @@ fn command_for_turn(
         "antigravity" => crate::runtime::antigravity::command(folder, mode, model, effort, resume, references, skills),
         "muse" => crate::runtime::muse::command(folder, mode, model, effort, resume),
         "apple" => crate::runtime::apple::command(mode),
-        "acp" => {
-            let profile = store()
-                .filter(|s| s.root().join(crate::acp_agents::ACP_AGENTS_FILE).is_file())
-                .map(|s| s.root().to_path_buf())
-                .or_else(electron_dir)
-                .ok_or_else(|| io::Error::other("Locust profile not found"))?;
-            crate::runtime::acp::command(&profile, folder, model)
-        }
+        "acp" => crate::runtime::acp::command(&acp_launch_profile()?, folder, model),
         "opencode" => {
             let store = store()
                 .ok_or_else(|| io::Error::other("Native data folder could not be determined"))?;
@@ -566,6 +592,7 @@ pub fn parse_roster(text: &str) -> Result<Vec<Teammate>, String> {
 /// Electron's roster. The file is opened for reading only; a missing file is an empty roster, as in Electron.
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn roster(electron: &Path) -> Result<Vec<Teammate>, String> {
+    use std::io::Read;
     let path = electron.join("teammates.json");
     let file = match std::fs::File::open(&path) {
         Ok(f) => f,
@@ -679,11 +706,7 @@ pub fn roster_in(store: &Store) -> Result<Vec<Teammate>, String> {
 
 /// The folder a `workspace.json` names, when it is a folder that exists.
 fn workspace_in(file: &Path) -> Option<PathBuf> {
-    let file = std::fs::File::open(file).ok()?;
-    let mut text = String::new();
-    file.take(64 * 1024).read_to_string(&mut text).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    let path = PathBuf::from(value["path"].as_str()?);
+    let path = PathBuf::from(crate::workspace_launch::read_remembered_workspace(file)?);
     path.is_absolute().then_some(path).filter(|p| p.is_dir())
 }
 
@@ -696,7 +719,7 @@ fn workspace_folder(electron: &Path) -> Option<PathBuf> {
 /// Opens a folder in the native app (Home's Choose folder, a project named in a message): its own `workspace.json`,
 /// in Electron's shape. Electron's is never written.
 pub fn set_open_folder(store: &Store, path: &Path) -> Result<(), String> {
-    store.save_json("workspace.json", &json!({"schemaVersion": 1, "path": path.to_string_lossy()}))
+    store.save_json("workspace.json", &crate::workspace_launch::remembered_workspace_record(&path.to_string_lossy()))
 }
 
 /// Where a turn of this teammate runs, and the project it belongs to when that is the teammate's own copy: a teammate
@@ -749,8 +772,10 @@ fn record_disk_observation(
     let Ok(path) = store.write_path(mission_id) else {
         return Vec::new();
     };
-    let existing_events: Vec<Value> = turn_records(mission_id).map(|t| t.events).unwrap_or_default();
+    let existing_events = turn_events(mission_id, &path);
     let shared = checkpoint.is_some_and(crate::checkpoints::Turn::is_shared);
+    // Diffed before the ledger's turn is taken, so its other writers never wait behind git (O240).
+    let patches = (!shared).then(|| crate::disk_observation::observed_patches(folder, &after, &changed, &host, Some(&before)));
     let _ = crate::ledger_write::append_events(&path, |run, mission, adapter, next_seq, at| {
         if shared {
             vec![crate::disk_observation::shared_tree_notice(
@@ -766,13 +791,7 @@ fn record_disk_observation(
                 .filter(|p| !unreported.contains(*p))
                 .cloned()
                 .collect();
-            let patches = crate::disk_observation::observed_patches(
-                folder,
-                &after,
-                &changed,
-                &host,
-                Some(&before),
-            );
+            let patches = patches.unwrap_or_default();
             crate::disk_observation::observed_edit_events(
                 run, mission, adapter, next_seq, &changed, at, &patches, &reported,
             )
@@ -781,23 +800,56 @@ fn record_disk_observation(
     changed
 }
 
+/// The run's own events, in sequence, as `turn_records` gives them, from one pass over its ledger (O74: two before).
+fn turn_events(mission: &str, path: &Path) -> Vec<Value> {
+    let Some(found) = find_ledger(mission) else { return Vec::new() };
+    crate::ledger_write::counts::note_whole_read(path);
+    let records = Tail::new(&found, 0).poll();
+    if !records.iter().any(|r| r["recordType"] == "mission.created") {
+        return Vec::new();
+    }
+    let mut events: Vec<Value> = records.into_iter().filter_map(|mut r| r.as_object_mut().and_then(|r| r.remove("event"))).collect();
+    events.sort_by_key(|e| e["sequence"].as_u64().unwrap_or(0));
+    events.dedup_by_key(|e| e["sequence"].as_u64());
+    events
+}
+
 /// Commit a turn in a teammate's own copy on its branch, and record the receipt in the turn's stream: what was saved,
 /// what was left out for being too big, or why nothing could be saved (the files then stay in the copy).
-fn checkpoint_turn(store: &Store, mission: &str, root: &Path, teammate: &Teammate, prompt: &str, runtime: &str, model: Option<&str>) {
+/// `read` is the transcript the turn's end already read (only records that are not events, a peer link or a check
+/// result, were written since); how the run ended comes from the ledger's known tail, read whole only when the
+/// reader stops short of its end (O74).
+#[allow(clippy::too_many_arguments)]
+fn checkpoint_turn(store: &Store, mission: &str, root: &Path, teammate: &Teammate, prompt: &str, runtime: &str, model: Option<&str>, read: Option<&ledger::Transcript>) {
     use crate::worktrees::{CHECKPOINT_CODE, Manager, checkpoint_message, checkpoint_sentence, turn_outcome_of};
     let Ok(path) = store.write_path(mission) else { return };
-    let transcript = ledger::read_transcript(path.clone());
-    let event_types: Vec<String> = std::fs::read_to_string(&path)
-        .ok()
-        .map(|text| {
-            text.lines()
-                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                .filter_map(|v| v.get("event").and_then(|e| e.get("type")).and_then(Value::as_str).map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
-    let kind_refs: Vec<&str> = event_types.iter().map(String::as_str).collect();
-    let outcome = turn_outcome_of(&kind_refs);
+    let read_here;
+    let transcript = match read {
+        Some(transcript) => transcript,
+        None => {
+            crate::ledger_write::counts::note_whole_read(&path);
+            read_here = ledger::read_transcript(path.clone());
+            &read_here
+        }
+    };
+    let outcome = match crate::ledger_write::run_end_of(&path) {
+        Ok(Some(end)) => turn_outcome_of(&end.into_iter().collect::<Vec<_>>()),
+        _ => {
+            crate::ledger_write::counts::note_whole_read(&path);
+            crate::ledger_write::counts::note_whole_read(&path);
+            let event_types: Vec<String> = std::fs::read_to_string(&path)
+                .ok()
+                .map(|text| {
+                    text.lines()
+                        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                        .filter_map(|v| v.get("event").and_then(|e| e.get("type")).and_then(Value::as_str).map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let kind_refs: Vec<&str> = event_types.iter().map(String::as_str).collect();
+            turn_outcome_of(&kind_refs)
+        }
+    };
     let answer = transcript.items.iter().filter_map(|i| match i {
         ledger::Item::Assistant { text, .. } => Some(text.as_str()),
         _ => None,
@@ -1484,6 +1536,8 @@ pub fn prior_from_records(records: &[Value], fresh: bool) -> Result<Prior, Strin
     })
 }
 
+pub mod live_handoff;
+
 // ---- running turns, stop ------------------------------------------------------------------------------------------
 static RUNNING: Mutex<Option<HashMap<String, Arc<AtomicBool>>>> = Mutex::new(None);
 
@@ -1561,7 +1615,10 @@ pub fn account_launch_env(
 struct Registered(Vec<String>, Option<String>, Option<(String, String)>);
 impl Drop for Registered {
     fn drop(&mut self) {
-        with_running(|m| self.0.iter().for_each(|k| drop(m.remove(k))));
+        with_running(|m| {
+            self.0.iter().for_each(|k| drop(m.remove(k)));
+            if let Some((_, mission)) = &self.2 { live_handoff::unregistered(mission); }
+        });
         if let Some(id) = &self.1 {
             with_running_accounts(|m| drop(m.remove(id)));
         }
@@ -1633,7 +1690,7 @@ pub fn open_folder() -> Option<PathBuf> {
 
 /// Did this process start a turn in this conversation that is still running? (Stop shows only for those.)
 pub fn owns(conversation: &str) -> bool {
-    with_running(|m| m.contains_key(conversation))
+    with_running(|m| m.contains_key(conversation) || live_handoff::blocks(conversation, None))
 }
 
 /// What a press of Stop means for a run that may not have a name yet (Electron's `stopPress`).
@@ -1665,6 +1722,10 @@ pub fn shutdown_failed() -> Option<String> {
 /// write its terminal record (the runtime's own watchdog kills an unresponsive server after five seconds). The UI
 /// thread never waits here; `wait_for_shutdown` runs after the window is gone.
 pub fn shutdown_in_background() {
+    // The sidecar owns probes begun during its own route admission. The window quit also disposes
+    // its separate discovery service. Like the window, don't dispose the other in-process tests.
+    #[cfg(not(test))]
+    crate::agents::dispose_probes();
     shutdown_in_background_for(Duration::from_secs(8));
 }
 
@@ -1996,6 +2057,10 @@ fn earlier_turns(metadata: &Value) -> Vec<crate::carry_on::EarlierTurn> {
 /// `write`: a send writes a long task's file; a preview only names where it would go (`longTaskFilePath`).
 fn route_switch(store: &Store, tip: &str, reply: &str, left_out_by_you: &[String], write: bool) -> Result<RouteSwitch, String> {
     let prior = turn_records(tip).ok_or("That conversation cannot be continued: its earlier mission is not in the ledger.")?;
+    route_switch_from(store, tip, prior, Some(reply), left_out_by_you, None, write)
+}
+
+fn route_switch_from(store: &Store, tip: &str, prior: TurnRecords, reply: Option<&str>, left_out_by_you: &[String], source_folder: Option<&Path>, write: bool) -> Result<RouteSwitch, String> {
     let epoch = prior.checkpoints as u64 + 1;
     let checkpoint = crate::carry_on::reconcile(&prior.metadata, &prior.events, prior.incomplete, "route-switch", epoch, &crate::ledger_write::now());
     if checkpoint["resumeSafety"] == "unsafe" {
@@ -2008,8 +2073,8 @@ fn route_switch(store: &Store, tip: &str, reply: &str, left_out_by_you: &[String
     let original = prior.metadata["prompt"].as_str().unwrap_or_default();
     // A long task goes by file (long-task-file.ts, 0.513), into the project the conversation worked in.
     let task_file = if write {
-        crate::door_tools::conversation_folder(&prior.metadata["startedBy"])
-            .map(PathBuf::from)
+        source_folder.map(Path::to_path_buf)
+            .or_else(|| crate::door_tools::conversation_folder(&prior.metadata["startedBy"]).map(PathBuf::from))
             .or_else(|| workspace_folder(store.electron()))
             .and_then(|project| crate::carry_on::long_task_file(original, &project, tip))
     } else {
@@ -2019,7 +2084,7 @@ fn route_switch(store: &Store, tip: &str, reply: &str, left_out_by_you: &[String
         original,
         &checkpoint,
         crate::carry_on::display_name(from),
-        Some(reply),
+        reply,
         &earlier_turns(&prior.metadata),
         crate::carry_on::how_turn_ended(&prior.events),
         left_out_by_you,
@@ -2405,6 +2470,8 @@ pub struct Rewind {
 /// named (already checked), and the `startedBy` the ledger records.
 #[derive(Default, Clone)]
 pub struct Origin {
+    /// The direct-person send may use a command the chosen runtime actually listed (Electron's asCommand).
+    pub as_runtime_command: bool,
     pub mode: Option<Mode>,
     pub folder: Option<PathBuf>,
     pub started_by: Option<Value>,
@@ -2951,7 +3018,7 @@ pub(crate) fn start_readiness_refusal(runtime: &str, account: Option<&str>) -> O
 
 /// Start (or continue) a turn the person asked for in the window.
 pub fn send(job: Send) -> Result<Started, String> {
-    send_from(job, Origin::default())
+    send_from(job, Origin { as_runtime_command: true, ..Origin::default() })
 }
 
 thread_local! {
@@ -3003,7 +3070,11 @@ fn route_id_at_start(runtime: &str, model: Option<&str>, account: Option<&str>) 
 /// Start (or continue) a Codex/Claude turn natively. Returns once the ledger exists and the turn is running on its own thread;
 /// the window follows the ledger file. Approvals raise cards answered through `decide_approval`.
 /// Never retried: a failure after the ledger exists is recorded in it, not tried again.
-pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
+pub fn send_from(job: Send, origin: Origin) -> Result<Started, String> {
+    send_inner(job, origin, None)
+}
+
+fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>) -> Result<Started, String> {
     // codex-mission.ts validPrompt: refused before anything is read, started or recorded.
     if !valid_prompt(&job.prompt) {
         return Err(INVALID_PROMPT.into());
@@ -3141,17 +3212,19 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
         if owns(&slot.key) {
             return Err("A turn is already running in this conversation.".into());
         }
-    } else if !is_side && job.conversation.as_deref().is_some_and(owns) {
-        return Err("A turn is already running in this conversation.".into());
+    } else if !is_side && let Some(anchor) = job.conversation.as_deref() {
+        if with_running(|m| live_handoff::blocks(anchor, handoff.as_deref()) || handoff.is_none() && m.contains_key(anchor)) {
+            return Err("A turn is already running in this conversation.".into());
+        }
     }
     // An edit replaces the conversation's newest turn: that one must not be running either.
     if let Some(rewind) = &origin.rewind
-        && owns(&rewind.tip)
+        && with_running(|m| m.contains_key(&rewind.tip) || live_handoff::blocks(&rewind.tip, None))
     {
         return Err("A turn is still running in that conversation. Wait for it or stop it first.".into());
     }
     // And no more than eight at once (checked again where the turn registers, so two sends cannot both slip in).
-    if with_running(|m| live_turns(m)) >= MAX_LIVE_TURNS {
+    if handoff.is_none() && with_running(|m| live_turns(m)) >= MAX_LIVE_TURNS {
         return Err(too_many_live());
     }
     let is_room = origin
@@ -3238,6 +3311,9 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
         return Err(why.into());
     }
     let launch_env = account_launch_env(&store, runtime_name, effective_account.as_deref())?;
+    if handoff.is_some() {
+        preflight_handoff_command(runtime_name, origin.folder.as_deref(), mode, model.as_deref(), job.effort.as_deref())?;
+    }
     let electron = store.electron().to_path_buf();
     // A reply on ANOTHER agent or account (codex-mission.ts, the route switch): the conversation is reconciled, and a
     // brief of what was done starts the new agent/account cold, with the reply as the latest word.
@@ -3249,7 +3325,12 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     let mut rewind_link: Option<Value> = None;
     // A2.5: whether the session a reply resumes compacted during its last turn.
     let mut resumed_compacted = false;
-    let (mut continues, mut resume, continues_folder_mission) = if let Some(side) = &side_req {
+    let (mut continues, mut resume, continues_folder_mission) = if let Some(ticket) = handoff.as_deref_mut() {
+        let prior = ticket.stop_and_read(&store)?;
+        let tip = prior.metadata["missionId"].as_str().ok_or(live_handoff::NOT_ACTIVE)?.to_owned();
+        switched = Some(route_switch_from(&store, &tip, prior, None, &origin.left_out_by_you, origin.folder.as_deref(), true)?);
+        (None, None, Some(tip))
+    } else if let Some(side) = &side_req {
         let prepared = crate::side_question::prepare(&side.of, runtime_name, mode, &job.prompt)?;
         side_prompt = Some(prepared.runtime_prompt);
         (None, Some(prepared.resume_thread), Some(side.of.clone()))
@@ -3352,7 +3433,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     )?;
     let checkpoint_prompt = job.prompt.clone();
     // A switch starts the new agent with the brief, not the bare reply, and records the brief as the turn's words.
-    if let Some(switch) = &switched {
+    if handoff.is_none() && let Some(switch) = &switched {
         job.prompt = switch.prompt.clone();
     }
     // M16 (attachments-for-run.ts): the files the message attached, placed where this run reads them when it runs
@@ -3363,7 +3444,8 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
         .clone()
         .or_else(|| origin.slot.as_ref().and_then(|s| s.cwd.as_ref()).and_then(|_| origin.folder.clone()))
         .or_else(|| workspace_folder(&electron));
-    let sent_words = crate::attachments_for_run::attachments_for_run(&job.prompt, project_folder.as_deref().unwrap_or(&folder), &folder);
+    let as_sent = switched.as_ref().map_or(job.prompt.as_str(), |carry| carry.prompt.as_str());
+    let sent_words = crate::attachments_for_run::attachments_for_run(as_sent, project_folder.as_deref().unwrap_or(&folder), &folder);
     // The references this turn may read without its mode changing (referenceAccess), named in its prompt and handed
     // to the agents that take a folder.
     let folder_text = folder.to_string_lossy().into_owned();
@@ -3413,7 +3495,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     // what it is given, and a brief before it made `/compact` just words. Only the person's own message counts: never
     // words an app, a routine, a relay, a room or a comparison started, and never a reply on another agent (a brief of
     // the earlier turns starts that one cold, and there is no session of its own to act on).
-    let typed_command = !is_side
+    let typed_command = origin.as_runtime_command && !is_side
         && switched.is_none()
         && origin.started_by.is_none()
         && origin.relay.is_none()
@@ -3726,7 +3808,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             if m.contains_key(slot) {
                 return Err("A turn is already running in this conversation.".to_owned());
             }
-        } else if m.contains_key(&anchor) {
+        } else if m.contains_key(&anchor) || live_handoff::blocks(&anchor, handoff.as_deref()) {
             return Err("A turn is already running in this conversation.".to_owned());
         }
         if live_turns(m) >= MAX_LIVE_TURNS {
@@ -3756,6 +3838,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             None
         };
         let teammate_key = if register_teammate {
+            live_handoff::registered(&id, &anchor);
             crate::invariants::lock(&ACTIVE_TEAMMATES).push((
                 job.teammate.id.clone(),
                 id.clone(),
@@ -3772,12 +3855,13 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     // or a command outside Accept edits' reach becomes a card instead of a refusal nobody sees.
     let bridge = if runtime_name == "claude" && mode != Mode::Auto {
         Some(
-            crate::runtime::permission_bridge::Bridge::prepare(
+            crate::runtime::permission_bridge::Bridge::prepare_in(
                 channel.clone(),
                 &id,
                 &format!("run_{id}"),
                 &folder.to_string_lossy(),
                 flag.clone(),
+                (mode == Mode::Plan).then(|| crate::runtime::permission_bridge::claude_plans_dir(&launch_env)).flatten(),
             )
             .map_err(|e| e.to_string())?,
         )
@@ -3863,7 +3947,6 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     let mut extra = json!({
         "mode": mode.as_str(),
         "sandbox": mode.sandbox(),
-        "cwd": folder.to_string_lossy(),
         "workspaceId": turn_workspace_id,
         "resolvedRouteId": resolved_route_id,
     });
@@ -3902,14 +3985,13 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     if job.conversation.is_none() && let Some(marker) = origin.window_send_id.as_deref().filter(|id| crate::ledger::safe_id(id)) {
         extra["windowSendId"] = json!(marker);
     }
-    let mut writer = LedgerWriter::create_runtime_with(
+    let mut writer = LedgerWriter::create_for_command(
         &store,
         &id,
         &job.prompt,
         model.as_deref().unwrap_or("account-default"),
-        &command.get_program().to_string_lossy(),
         runtime_name,
-        &args,
+        &command,
         continues.as_ref(),
         &extra,
     )
@@ -4041,6 +4123,16 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             // Dropped last of all, when the closure's whole ending is done.
             #[cfg(any(test, feature = "test-hooks"))]
             let _counted = counted;
+            // The folder as it is before the run, read with git while the checkpoint below reads it, not after it
+            // (O240); both are done before the runtime starts. Not for Cursor: its guard below writes the folder's
+            // .cursor/cli.json first, and the folder is read after that, as it always was.
+            let reads_disk_early = check_mode.sandbox() != "read-only" && runtime_owned != "cursor";
+            let disk_before_reading = reads_disk_early.then(|| {
+                let folder = memory_folder.clone();
+                std::thread::Builder::new().name("turn-start-snapshot".into()).spawn(move || {
+                    crate::disk_observation::snapshot_workspace(&folder, &crate::disk_observation::DefaultDiskHost::new())
+                })
+            });
             // Keep ownership through the final memory write so shutdown/continuation cannot race it.
             let memory_completion = registered;
             let _reference_lease = reference_lease;
@@ -4063,13 +4155,14 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
                 }), None);
             }
             let cursor_guard = crate::cursor_config::CursorRunGuard::begin(memory_store.root(), &runtime_owned, &memory_folder, check_mode, check_model.as_deref());
-            let disk_before = if check_mode.sandbox() == "read-only" {
-                None
-            } else {
-                crate::disk_observation::snapshot_workspace(
+            let disk_before = match disk_before_reading {
+                None if check_mode.sandbox() == "read-only" => None,
+                Some(Ok(reading)) => reading.join().ok().flatten(),
+                // Cursor's, or no thread to read it on: read it here, as before.
+                None | Some(Err(_)) => crate::disk_observation::snapshot_workspace(
                     &memory_folder,
                     &crate::disk_observation::DefaultDiskHost::new(),
-                )
+                ),
             };
             drop(reading_folder);
             clock.mark(crate::start_timing::Phase::StartingRuntime);
@@ -4132,7 +4225,10 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             let mut posted_relayed = Vec::new();
             // The run's end in order, each step on its own (run-end.ts): memory first and once, then the relay.
             let mut run_end = crate::run_end::RunEnd::new(memory_id.clone(), |line| eprintln!("{line}"));
+            // Read once, and kept for the own-branch receipt below (O74).
+            let mut ended_transcript = None;
             if let Ok(path) = memory_store.write_path(&memory_id) {
+                crate::ledger_write::counts::note_whole_read(&path);
                 let transcript = ledger::read_transcript(&path);
                 completed = !transcript.failed
                     && !transcript.running
@@ -4189,6 +4285,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
                         eprintln!("{said}");
                     }
                 }
+                ended_transcript = Some(transcript);
             }
             // Run the post-edit check and record its result before releasing the turn slot, so a reader
             // waiting on the slot sees the check, then release the slot so a fix turn can start.
@@ -4239,7 +4336,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             // commits to a teammate's branch, with a folder of its own or without (Electron codex-mission.ts
             // `mission.slot === undefined`).
             if !is_side && !is_slot && let Some(root) = &checkpoint_root {
-                checkpoint_turn(&memory_store, &memory_id, root, &check_teammate, &checkpoint_prompt, &check_runtime, check_model.as_deref());
+                checkpoint_turn(&memory_store, &memory_id, root, &check_teammate, &checkpoint_prompt, &check_runtime, check_model.as_deref(), ended_transcript.as_ref());
             }
             // The turn is no longer this window's: a carry-on or check-fix may now continue its conversation,
             // and the relay may hand off posted messages or return unanswered questions.
@@ -4258,6 +4355,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             // Said before the turn leaves `RUNNING`, so the window never sees it ended and not yet carried on.
             let unsaid = Unsaid::begin(&memory_id);
             drop(memory_completion);
+            let switching = live_handoff::writer_finished(&memory_id);
             if !posted_relayed.is_empty()
                 && let Some(peer) = relay_teammate.clone()
             {
@@ -4299,7 +4397,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
             crate::scout::host::on_run_ended(&memory_store, &memory_id);
             crate::chat_host::on_run_ended(&memory_id);
             // Last of the hosts' steps: a message an app queued behind this turn starts the next one (app_queue.rs).
-            crate::app_queue::on_run_ended(&memory_id);
+            if !switching { crate::app_queue::on_run_ended(&memory_id); }
             #[cfg(any(test, feature = "test-hooks"))]
             {
                 let hold = crate::invariants::lock(&hooks::BEFORE_CARRY_ON).take();
@@ -4307,7 +4405,7 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
                     hold(&memory_id);
                 }
             }
-            if person_sent {
+            if person_sent && !switching {
                 carry_on_without_asking(&memory_store, &memory_id);
             }
             // The window may tell of this turn now (main/index.ts: 'attention' runs after 'carry on').
@@ -4344,6 +4442,9 @@ pub fn send_from(mut job: Send, mut origin: Origin) -> Result<Started, String> {
     // The receipt's `peerDeliveryFailed`, said beside the turn as Electron's window says it (App.tsx peerNotices).
     if let Some(turn) = unreadable_workroom_of {
         push_relay_notice(&turn, WORKROOM_UNREADABLE, "warning");
+    }
+    if let Some(ticket) = handoff {
+        ticket.successor = Some(id);
     }
     Ok(Started {
         conversation_id: anchor,
@@ -4453,16 +4554,15 @@ pub fn run_once(teammate: &Teammate, folder: &Path, prompt: &str) -> Result<Stri
         .find(|(k, _)| *k == "CODEX_HOME")
         .map(|(_, v)| PathBuf::from(v));
     let id = new_id();
-    let args: Vec<String> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-    let writer = LedgerWriter::create_runtime(
+    let writer = LedgerWriter::create_for_command(
         &panel,
         &id,
         prompt,
         model.as_deref().unwrap_or("account-default"),
-        &command.get_program().to_string_lossy(),
         runtime_name,
-        &args,
+        &command,
         None,
+        &Value::Null,
     )
     .map_err(|e| e.to_string())?;
     let turn = Turn {
@@ -4571,6 +4671,33 @@ fn write_approvals(writer: &mut LedgerWriter, mission_id: &str, recorded: Vec<cr
             crate::invariants::lock(&crate::approval_record_note::UNWRITTEN).remember(mission_id, approval, &why);
         }
     }
+}
+
+/// mid_turn.rs: each message offered to the running turn is handed over, and recorded where it was given once taken.
+/// Returns the callers to answer, yes or no, once the records are written. A message the runtime asked about and heard
+/// nothing back on in time may still be taken, so its caller is never told no (which would queue it as well): its
+/// receipt says so, and it is let go unanswered (`None`) once that is written, so the caller hears unknown and finds the
+/// receipt (`mid_turn::steer_message`, the door's send_message; review 13 Dec, E1).
+fn give_offered(
+    runtime: &mut dyn Runtime,
+    offered: Vec<crate::mid_turn::Offered>,
+    records: &mut Vec<crate::runtime::Event>,
+) -> Vec<(crate::mid_turn::Offered, Option<bool>)> {
+    use crate::mid_turn::{steered_payload, unconfirmed_payload};
+    use crate::runtime::Steer;
+    let mut answers = Vec::new();
+    for one in offered {
+        let (payload, taken) = match runtime.steer_outcome(&one.text) {
+            Steer::Taken => (Some(steered_payload(&one.text, &one.from, &one.message_id)), Some(true)),
+            Steer::Refused => (None, Some(false)),
+            Steer::Unanswered => (Some(unconfirmed_payload(&one.text, &one.from, &one.message_id)), None),
+        };
+        if let Some(payload) = payload {
+            records.push(crate::runtime::Event { kind: "adapter.diagnostic".into(), payload, thread: None });
+        }
+        answers.push((one, taken));
+    }
+    answers
 }
 
 /// index.ts `onDeniedSaying`: a denial the person explained reaches the run as its next input, in their words; a run
@@ -4878,7 +5005,8 @@ fn run_turn(
         if cancelled {
             let _ = runtime.stop();
         }
-        record_failure(&mut writer, cancelled, &e);
+        let failure = runtime.start_failure(cancelled, &e);
+        let _ = writer.append(&failure.kind, failure.payload, failure.thread.as_deref());
         return finish(&mut writer, &mut registered, &channel, &mission_id);
     }
     drive_runtime(
@@ -4973,23 +5101,15 @@ fn drive_runtime(
                 .into_iter()
                 .map(|payload| crate::runtime::Event { kind: "adapter.diagnostic".into(), payload, thread: None })
                 .collect();
-            let mut answers = Vec::new();
-            for one in offered {
-                let taken = runtime.steer(&one.text);
-                if taken {
-                    records.push(crate::runtime::Event {
-                        kind: "adapter.diagnostic".into(),
-                        payload: crate::mid_turn::steered_payload(&one.text, &one.from, &one.message_id),
-                        thread: None,
-                    });
-                }
-                answers.push((one, taken));
-            }
+            let answers = give_offered(runtime, offered, &mut records);
             if !records.is_empty() {
                 let _ = text.push(records, std::time::Instant::now(), |batch| write_text(writer, batch));
             }
             for (one, taken) in answers {
-                one.answer(taken);
+                // None: asked and not answered in time; let go now its receipt is written, so its caller hears unknown.
+                if let Some(taken) = taken {
+                    one.answer(taken);
+                }
             }
         }
         let event = match ahead {
@@ -5045,7 +5165,8 @@ pub fn background_runs_path(store: &Store) -> PathBuf {
 }
 
 /// Host adapter connecting `claude_background::BackgroundRuns` to Locust's native store,
-/// Claude CLI runner, and terminal catch-up.
+/// Claude CLI runner, and terminal catch-up. Cloned for the window's `claude agents` thread (O52).
+#[derive(Clone)]
 pub struct NativeBackgroundHost {
     store: Store,
     program: Option<String>,
@@ -5201,3 +5322,7 @@ mod approval_order_tests;
 
 #[cfg(all(test, unix))]
 mod auto_compact_launch_tests;
+
+#[cfg(test)]
+#[path = "carry_reply_129_core_tests.rs"]
+mod carry_reply_129_core_tests;

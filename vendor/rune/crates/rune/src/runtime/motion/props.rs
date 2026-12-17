@@ -54,6 +54,7 @@ pub(super) fn prop_name(id: u16) -> &'static str {
         90..=93 => "shadow",
         94 => "group-rest",
         95 => "trim",
+        97 => "band-peak",
         96 => "focus-within",
         _ => "custom",
     }
@@ -67,6 +68,8 @@ pub(super) const P_SCALE: Prop<f32> = Prop::custom(89, PropClass::Scale);
 pub(super) const P_GROUP_REST: Prop<f32> = Prop::custom(94, PropClass::Opacity);
 /// `El::live_trim`'s presented span of a shape's strokes, start and end as 0…1 fractions.
 pub(super) const P_TRIM: Prop<rune_motion::Vec2> = Prop::custom(95, PropClass::Other);
+/// `El::text_gradient_band_live`'s presented band peak, a fraction of the text's content box.
+pub(super) const P_BAND_PEAK: Prop<f32> = Prop::custom(97, PropClass::Other);
 /// The first four shadows' geometry: x, y, blur and spread in a rect's lanes.
 pub(super) const P_SHADOW_GEO: [Prop<rune_motion::Rect>; 4] = [
     Prop::custom(90, PropClass::Shape),

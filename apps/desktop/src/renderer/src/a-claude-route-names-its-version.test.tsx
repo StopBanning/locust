@@ -33,7 +33,7 @@ describe('how a Claude model id reads', () => {
 
   it("carries Claude Code's own alias table (2.1.293: Haiku 5.5)", () => {
     expect(CLAUDE_ALIAS_DEFAULTS).toEqual({
-      fable: 'claude-fable-5-1',
+      fable: 'claude-fable-5-2',
       opus: 'claude-opus-5-5',
       sonnet: 'claude-sonnet-5-5',
       haiku: 'claude-haiku-5-5'
@@ -58,7 +58,7 @@ describe('what a route reads as', () => {
   })
 
   it('names the version on the controls that pick a route, and nothing else changes', () => {
-    expect(routeModelName('claude', 'fable')).toBe('Fable 5.1')
+    expect(routeModelName('claude', 'fable')).toBe('Fable 5.2')
     expect(routeModelName('claude', 'opus', 'claude-opus-5-5-20260901')).toBe('Opus 5.5')
     expect(routeModelName('cursor', 'cursor-grok-4.6')).toBe('Grok 4.6')
     // A past mission's row keeps the alias it ran on: what "opus" meant in

@@ -9,9 +9,10 @@ use crate::conversation_board::{
     ConversationBoardKey, DENY, REVIEW, WAITING_ON_YOU, WANTS_TO_RUN, WORKING,
 };
 use crate::folders::{self, CHOOSE_FOLDER, FOLDER_LEDE, MADE_FOLDER, NO_FOLDER_CHOSEN};
-use crate::named_folder::{self, NamedFolderContext, RealFiles};
+#[cfg(test)]
+use locust_core::named_folder::{self, NamedFolderContext, RealFiles};
 use crate::starters::{
-    self, COMPARE, COMPARE_MODELS, CONNECT_RUNTIME, COVER_CLAIM, NEW_TEAMMATE, PICK_ONE,
+    self, COMPARE, COMPARE_MODELS, COVER_CLAIM, NEW_TEAMMATE,
     START_A_CONVERSATION, START_FROM_ISSUE, START_WITH_A_TEAM, TEAM_FROM_IMAGE, TEAM_TEMPLATES,
     YOUR_TEAM,
 };
@@ -51,9 +52,22 @@ pub(super) struct Panel {
     pub fit: HomeMeasure,
     /// Show all, pressed on the folded accounts line: the whole list stays open (FirstLaunch.tsx `agentsOpen`).
     pub agents_open: bool,
+    /// StarterList shows the brief only in its single-column window mode (shell.css:6554–6561).
+    pub(super) starter_single_column: std::cell::Cell<bool>,
+    /// Whole-window short Home rules (shell.css:23992–24026), not measured from the scroll pane itself.
+    pub(super) short_window: std::cell::Cell<bool>,
+    hovered_agent_mark: Option<String>,
+    focused_agent_mark: Option<String>,
     /// The cover's sleeping Hopper wakefulness (HomeCover.tsx `hopperWakes`).
     pub cover_sleeper: locust_core::home_cover::Wakefulness,
     cover_sleeper_box: Option<locust_core::home_cover::CoverBox>,
+    cover_face_boxes: [Option<locust_core::home_cover::CoverBox>; 3],
+    cover_pointer_at: Option<[f64; 2]>,
+    // Boxed: a rig is large, and Home's State is copied by value in tests.
+    cover_bots: std::cell::RefCell<[Option<Box<crate::look::cover_bots::CoverBotMotion>>; 3]>,
+    cover_bot_wake: Option<i64>,
+    cover_last_beats: std::cell::Cell<Option<(&'static str, &'static str)>>,
+    cover_was_playing: bool,
     cover_pleased_at: Option<f64>,
     cover_pane_origin: [f32; 2],
     cover_had_focus: bool,
@@ -75,6 +89,10 @@ pub(super) struct Panel {
     pub others_open: bool,
     /// The team card under the pointer (`.lc-hometeam__card:hover`), whose way-in chevron slides in.
     pub hovered_card: Option<String>,
+    template_job: Option<(&'static str, std::path::PathBuf, Latest<TemplateReceipt>)>,
+    template_problem: Option<String>,
+    #[cfg(test)]
+    template_test_save: Option<std::sync::Arc<TemplateSave>>,
 }
 
 /// The sleeper's three z's as drawn: each one's opacity and offset in points, on live values the poll sets from the
@@ -148,7 +166,7 @@ pub(super) fn open_home(s: &mut State) {
     // Electron's Home press deselects the teammate and the shown conversation (App.tsx onHome: setSelectedTeammateId and
     // setShownKey to undefined), so Home's message box starts a new conversation. Leaving the conversation open behind
     // Home sent a message typed there into it as a follow-up (Colin, 4 Dec: it went to an old lane's conversation).
-    if s.flight.is_none() {
+    if s.flight.is_none() || s.send_origin.is_some() {
         fresh_conversation(s);
     }
     crate::pages::show(s, crate::pages::Page::Home);
@@ -206,7 +224,6 @@ fn refresh_changelog(s: &mut State) {
         // do not carry lists every entry still and shows no splash (`splash_entries` finds no running entry).
         s.home.current_version = env!("CARGO_PKG_VERSION").to_owned();
     }
-    let _ = changelog::entry_for(&text, &s.home.current_version);
     let splash = changelog::splash_entries(
         &s.home.changelog,
         s.home.seen_version.as_deref(),
@@ -466,60 +483,42 @@ fn mark_away_seen(s: &mut State) {
     s.home.away = None;
 }
 
-/// App.tsx `onCompareStarter`: comparison on, the work (each model in its own copy) or the answers as the starter asks,
-/// two models already chosen where there are two to offer, and the words in the box -- Send is the next press.
+/// App.tsx:10104–10107. Open the picker for the person's own comparison without filling the box.
+fn compare_own_words(s: &mut State) {
+    if !home_starters_shown(s) { return; }
+    s.compare.composer_mode = crate::compare_view::CompareComposerMode::Compare;
+    s.compare.model_menu = Some(0);
+}
+
+/// App.tsx:10118–10129. Stage the words and picks on Home; nothing sends here.
 fn compare_starter(s: &mut State, prompt: &str, changes: bool) {
-    use crate::compare_view::CompareComposerMode;
-    s.compare.composer_mode = CompareComposerMode::Compare;
+    if !home_starters_shown(s) { return; }
+    s.compare.composer_mode = crate::compare_view::CompareComposerMode::Compare;
     s.compare.changes = changes;
     crate::compare_view::ensure_default_picks(s);
-    if s.compare.picks.len() < 2 {
+    if s.compare.picks.len() < locust_core::compare::MIN_COMPARE_SLOTS {
         s.compare.model_menu = Some(0);
     }
-    s.draft = TextEdit::new(prompt);
-    if crate::pages::is(s, crate::pages::Page::Home) {
-        crate::pages::show(s, crate::pages::Page::Conversation);
-    }
+    s.draft.replace_text(prompt.to_owned());
 }
 
 fn apply_starter(s: &mut State, starter_id: &str, prompt: &str, mode: Option<&str>, tx: &mut Tx) {
-    // A starter is one teammate's work, not a comparison (App.tsx `setCompareOn(false)`).
+    if !home_starters_shown(s) { return; }
+    // App.tsx:10108–10116: select through the full teammate route before filling that box.
     s.compare.composer_mode = crate::compare_view::CompareComposerMode::Direct;
-    let team: Vec<(String, String)> = s
-        .teammates
-        .iter()
-        .map(|t| (t.id.clone(), t.role.clone()))
-        .collect();
-    if let Some(teammate_id) = starters::teammate_for_starter(starter_id, &team)
-        && let Some(idx) = s.teammates.iter().position(|t| t.id == teammate_id)
-    {
-        s.selected = idx;
+    let team = s.teammates.iter().map(|t| (t.id.clone(), t.role.clone())).collect::<Vec<_>>();
+    if let Some(id) = starters::teammate_for_starter(starter_id, &team) {
+        crate::select_teammate(s, &id, tx);
     }
-    let prompt = if s.home.folder_invented {
-        let held: Vec<&str> = s
-            .teammates
-            .get(s.selected)
-            .map(|_| Vec::new())
-            .unwrap_or_default();
-        if let Some(fresh) = starters::fresh_starters_for(&held) {
-            fresh.first().copied().unwrap_or(prompt)
-        } else {
-            prompt
-        }
-    } else {
-        prompt
-    };
-    maybe_switch_named_folder(s, prompt, tx);
     if let Some(mode) = mode {
-        s.composer_mode = Some(mode.into());
+        crate::pick_composer_mode(s, mode.to_owned());
     }
-    s.draft = TextEdit::new(prompt);
-    if crate::pages::is(s, crate::pages::Page::Home) {
-        crate::pages::show(s, crate::pages::Page::Conversation);
-    }
+    s.draft.replace_text(prompt.to_owned());
 }
 
-/// When the composer sends from Home, switch to a project the message names.
+/// Retain the legacy folder-recognition probe for its existing regression test.
+/// Starting from an Electron starter now only stages the prompt and its route.
+#[cfg(test)]
 pub(super) fn maybe_switch_named_folder(s: &mut State, text: &str, tx: &mut Tx) {
     let Some(store) = s.data.clone() else {
         return;
@@ -563,15 +562,39 @@ pub(super) fn maybe_switch_named_folder(s: &mut State, text: &str, tx: &mut Tx) 
     let _ = named_folder::repository_of(&current_path, &files);
 }
 
-fn apply_template(s: &mut State, template_id: &str) {
-    let Some(template) = starters::template_by_id(template_id) else {
-        return;
-    };
-    let Some(store) = s.data.clone() else {
-        s.status = "No native data folder for the starter team.".into();
-        s.status_tone = StatusTone::Amber;
-        return;
-    };
+/// FirstLaunch.tsx:309,430–432: don't offer a new team until discovery and the empty roster are known.
+fn templates_reachable(s: &State) -> bool {
+    s.settings_panel.agents.is_some()
+        && s.teammates.is_empty()
+        && !s.org.teammates_org_unreadable
+}
+
+type TemplateSave = dyn Fn(&store::Store, serde_json::Value) -> Result<(), String> + Send + Sync;
+struct TemplateReceipt {
+    roster: Option<(Vec<Teammate>, serde_json::Value)>,
+    problem: Option<String>,
+}
+
+fn template_avatar(id: &str, mate: &starters::TemplateTeammate) -> locust_core::bot_spec::AvatarSpec {
+    use locust_core::bot_spec::{BotFace, BotSpec, seed_avatar};
+    let mut avatar = seed_avatar(&format!("template_{id}_{}", mate.name));
+    avatar.bot = Some(BotSpec {
+        shape: mate.bot.0.into(),
+        face: BotFace::from_str(mate.bot.1).unwrap_or(BotFace::Eyes),
+        screen: None,
+    });
+    avatar
+}
+
+/// App.tsx:6643–6676: make ordinary teammates in order; there is no rollback or retry on a refusal.
+fn make_template(store: &store::Store, template: &starters::TeamTemplate, save: &TemplateSave) -> TemplateReceipt {
+    let parse = |raw: serde_json::Value| native::parse_roster(&raw.to_string()).map(|team| (team, raw));
+    match people::team(store).and_then(parse) {
+        Ok((team, raw)) if !team.is_empty() => return TemplateReceipt { roster: Some((team, raw)), problem: None },
+        Ok(_) => {}
+        Err(why) => return TemplateReceipt { roster: None, problem: Some(why) },
+    }
+    let mut problem = None;
     for mate in template.teammates {
         let mut entry = serde_json::json!({
             "name": mate.name,
@@ -579,20 +602,149 @@ fn apply_template(s: &mut State, template_id: &str) {
             "instructions": "",
             "hue": mate.hue,
             "starters": mate.starters,
+            "avatar": locust_core::look_picker::avatar_json(&template_avatar(template.template_id, mate)),
         });
         if let Some(title) = mate.role_title {
             entry["roleTitle"] = serde_json::json!(title);
         }
-        if let Err(e) = people::save_teammate(&store, entry) {
-            s.status = e;
-            s.status_tone = StatusTone::Amber;
-            return;
+        if let Err(why) = save(store, entry) {
+            problem = Some(why);
+            break;
         }
     }
-    s.home.first_launch_done = true;
-    s.status = format!("Added the {} team.", template.title);
-    s.status_tone = StatusTone::Green;
-    s.team = Latest::default();
+    let roster = match people::team(store).and_then(parse) {
+        Ok(roster) => Some(roster),
+        Err(why) => {
+            if problem.is_none() { problem = Some(why); }
+            None
+        }
+    };
+    TemplateReceipt { roster, problem }
+}
+
+fn apply_template(s: &mut State, template_id: &str) {
+    // A press painted just before another press, discovery change or roster refresh has to ask again.
+    if !crate::pages::is(s, crate::pages::Page::Home) || !templates_reachable(s) || s.home.template_job.is_some() {
+        return;
+    }
+    let Some(template) = starters::template_by_id(template_id) else { return };
+    s.home.template_problem = None;
+    let Some(store) = s.data.clone() else {
+        s.home.template_problem = Some("That team could not be made here.".into());
+        return;
+    };
+    let root = store.root().to_path_buf();
+    let job = s.team.sibling();
+    #[cfg(test)]
+    let test_save = s.home.template_test_save.clone();
+    job.request(store, move |store| {
+        #[cfg(test)]
+        if let Some(save) = test_save { return make_template(&store, template, save.as_ref()); }
+        make_template(&store, template, &people::save_teammate)
+    });
+    s.home.template_job = Some((template.template_id, root, job));
+}
+
+pub(super) fn poll_templates(s: &mut State) -> bool {
+    let Some((_, root, job)) = s.home.template_job.as_ref() else { return false };
+    let Some(receipt) = job.take() else { return false };
+    let same_store = s.data.as_ref().is_some_and(|store| store.root() == root.as_path());
+    s.home.template_job = None;
+    if same_store {
+        s.home.template_problem = receipt.problem;
+        if let Some((team, raw)) = receipt.roster {
+            if !team.is_empty() {
+                let status = (s.status.clone(), s.status_tone);
+                s.home.first_launch_done = true;
+                s.engine = Some(Kind::Native);
+                crate::apply_team_loaded(s, team, raw);
+                (s.status, s.status_tone) = status;
+            }
+        }
+    }
+    true
+}
+
+/// TeamTemplates.tsx:40–101: the three choices share a section, and each whole card is one button.
+fn team_templates(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
+    let make = s.home.template_job.as_ref().map(|(id, _, _)| *id);
+    let boxed = || row().gap(l.t.px("space-2")).center_y().px(l.t.px("space-3"))
+        .h(26.0).radius(l.t.px("radius-control")).border(1.0, l.c("border-card"))
+        .hover(l.c("hover-surface")).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).role("button");
+    let header = row().key("home-templates-top").w_full().gap(l.t.px("space-3")).center_y()
+        .child(text(START_WITH_A_TEAM.to_owned()).font(type_::TITLE).color(p.text).grow(1.0))
+        .child(boxed().key("home-team-from-image").label(TEAM_FROM_IMAGE)
+            .child(text(TEAM_FROM_IMAGE.to_owned()).font(type_::LABEL).color(p.text))
+            .on_press_tx(|s: &mut State, tx: &mut Tx| {
+                if crate::pages::is(s, crate::pages::Page::Home) && templates_reachable(s) {
+                    crate::people_panel::import_team_from_image(tx);
+                }
+            }))
+        .child(boxed().key("home-templates-new-teammate").label(NEW_TEAMMATE)
+            // TeamTemplates.tsx:48–50: the PLUS glyph is not part of the button's name.
+            .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 13.0, Some(p.text))
+                .key("home-templates-new-plus").a11y_hidden())
+            .child(text(NEW_TEAMMATE.to_owned()).font(type_::LABEL).color(p.text))
+            .on_press(|s: &mut State| {
+                if crate::pages::is(s, crate::pages::Page::Home) && templates_reachable(s) {
+                    crate::people_panel::open_home_new(s);
+                }
+            }));
+    let choices = row().w_full().gap(l.t.px("space-3")).children(TEAM_TEMPLATES.iter().map(|template| {
+        use crate::look::faces::{BotFaceOpts, bot_face_with_look};
+        use locust_core::bot_rig::{BotMotionLevel, FaceActivity};
+        let id = template.template_id;
+        let working = make == Some(id);
+        let disabled = make.is_some();
+        let names = || template.teammates.iter().map(|mate| mate.name);
+        let activity = if working { FaceActivity::Working } else { FaceActivity::Idle };
+        let faces = row().key(format!("home-template-faces-{id}")).gap(l.t.px("space-3")).center_y()
+            .a11y_hidden().children(template.teammates.iter().map(|mate| {
+                let avatar = template_avatar(id, mate);
+                let look = native::FaceLook {
+                    hue: mate.hue.to_owned(),
+                    parts: Some([avatar.headwear, avatar.accessory, avatar.mouth]),
+                    bot: Some((mate.bot.0.to_owned(), mate.bot.1.to_owned())),
+                    ..Default::default()
+                };
+                let face_key = format!("home-template-{id}-{}", mate.name);
+                bot_face_with_look(s, &face_key, &face_key, Some(&look), 30.0,
+                    BotFaceOpts { activity, motion: BotMotionLevel::Subtle, ..Default::default() }, l)
+            }));
+        let title = text(if working { "Adding the team…" } else { template.title })
+            .key(format!("home-template-title-{id}"))
+            .font(type_::TEAMMATE_NAME).color(l.c("text-name")).wrap();
+        let title = if working { title.live_region(rune::LiveRegion::Polite) } else { title };
+        let card = col().grow(1.0).min_w(0.0).gap(l.t.px("space-4")).padding(l.t.px("space-5"))
+            .radius(l.t.px("radius-card")).fill(l.c("bg-raised")).border(1.0, l.c("border-card"))
+            .key(format!("home-template-{id}")).role("button")
+            .label(format!("Start with the {} team: {}", template.title, names().collect::<Vec<_>>().join(", ")))
+            .focusable(!disabled).disabled(disabled)
+            .child(faces)
+            .child(col().gap(l.t.px("space-2")).child(title)
+                .child(text(template.line.to_owned()).font(type_::LABEL).color(l.c("text-secondary")).wrap())
+                .child(text(names().collect::<Vec<_>>().join(" · ")).key(format!("home-template-names-{id}"))
+                    .font(type_::LABEL).color(l.c("text-muted")).wrap()));
+        if disabled {
+            // shell.css:7443–7444: keep the working card undimmed; the other two cannot be used.
+            if working { card } else { card.opacity(0.55) }
+        } else {
+            card.hover(l.c("hover-surface")).hover_border(l.c("hover-border"))
+                .focus_ring(2.0, 2.0, l.c("lime-border-strong"))
+                .on_press(move |s: &mut State| apply_template(s, id))
+                .on_key(move |s: &mut State, event, tx| {
+                    if event.key != rune::Key::Enter || event.mods != rune::Mods::default() { return false; }
+                    if !tx.key_repeat() { apply_template(s, id); }
+                    true
+                })
+        }
+    }));
+    col().w_full().gap(l.t.px("space-3")).key("home-templates").role("region").label(START_WITH_A_TEAM)
+        .child(header).child(choices)
+        .children(s.home.template_problem.as_ref().map(|why|
+            text(why.clone()).key("home-templates-problem").role("alert")
+                .font(type_::LABEL).color(l.c("amber-text")).wrap()))
+        .child(text(TEMPLATES_NOTE.to_owned()).key("home-templates-note").font(type_::LABEL).color(p.muted).wrap())
 }
 
 /// The icon StarterList.tsx gives each starter.
@@ -626,7 +778,6 @@ fn cover_status(s: &State) -> Option<String> {
     locust_core::home_cover::glass_status(&working, &waiting)
 }
 
-/// Seconds on the cover's own clock: from the first time Home asked, so every reading shares one origin.
 #[cfg(test)]
 thread_local! {
     /// A test's frozen cover clock: the age a test sets is the age the next frame draws, however long the machine
@@ -648,6 +799,7 @@ thread_local! {
     pub(super) static COVER_FRAME_WAKES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// Seconds on the cover's own clock: from the first time Home asked, so every reading shares one origin.
 fn cover_now() -> f64 {
     #[cfg(test)]
     if let Some(frozen) = COVER_CLOCK.with(std::cell::Cell::get) {
@@ -664,7 +816,7 @@ fn cover_ready(s: &State) -> bool {
 
 /// The parts' clock runs only while the cover is on, in front, and not asked to hold still.
 fn cover_playing(s: &State) -> bool {
-    cover_ready(s) && s.window_focused && !s.reduced_motion.get()
+    cover_ready(s) && s.window_focused && !s.reduced_motion.get() && !crate::cover_watch::away(s, s.frame_clock)
 }
 
 #[cfg(test)]
@@ -711,10 +863,12 @@ fn cover_pointer(s: &mut State, pointer: Option<rune::PointerEvent>, tx: &mut Tx
     if lit {
         tx.wake_after(Duration::ZERO);
     }
-    let distance = pointer.zip(s.home.cover_sleeper_box).map(|(at, sleeper)| {
+    s.home.cover_pointer_at = pointer.map(|at| {
         let [x, y] = s.home.cover_pane_origin;
-        widths_from(sleeper, f64::from(x + at.x), f64::from(y + at.y))
+        [f64::from(x + at.x), f64::from(y + at.y)]
     });
+    let distance = s.home.cover_pointer_at.zip(s.home.cover_sleeper_box)
+        .map(|([x, y], sleeper)| widths_from(sleeper, x, y));
     let held = s.home.cover_sleeper;
     let next = hopper_wakes(held, distance, (now * 1_000.0) as u64);
     if next == held && !lit {
@@ -732,9 +886,16 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
     use locust_core::home_cover::{DOZE_AFTER_MS, LightingPlan, hopper_wakes};
 
     if !crate::pages::is(s, crate::pages::Page::Home) || crate::pages::is(s, crate::pages::Page::Boot) || crate::pages::is(s, crate::pages::Page::Board) || !cover_ready(s) {
+        s.home.cover_clock.set_playing(false, cover_now());
+        s.home.cover_pointer_at = None;
         return false;
     }
     let now = cover_now();
+    crate::cover_watch::observe(s, s.frame_clock, rune::last_input());
+    let playing = cover_playing(s);
+    let presence_changed = s.home.cover_was_playing != playing;
+    s.home.cover_was_playing = playing;
+    s.home.cover_clock.set_playing(playing, now);
     let now_ms = (now * 1_000.0) as u64;
     if s.window_focused {
         light_cover_first(s, now);
@@ -757,7 +918,10 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
     let plan = cover_lighting(s);
     // Full relights 7 to 10 s after each lighting ends, while someone can see it: a resting cover starts none, and the
     // wait starts again when it wakes. Between lightings the cover asks for one wake, at the relight, never a frame.
-    if plan == LightingPlan::Repeat && s.home.cover_lit_count > 0 && cover_lighting_now(s, now).is_none() && s.window_focused {
+    // Resting is the cover's own rule (PoweredLockup.tsx `resting`, HomeCover's `!awake`): behind other windows, or 45 s
+    // with no input or work. Gated on focus alone, a Home nobody touched relit for good (O108: 7.4% of a core).
+    let resting = crate::cover_watch::away(s, s.frame_clock);
+    if plan == LightingPlan::Repeat && s.home.cover_lit_count > 0 && cover_lighting_now(s, now).is_none() && s.window_focused && !resting {
         let due = *s.home.cover_relight_at.get_or_insert_with(|| {
             now + crate::look::lockup::next_lighting_delay(crate::look::lockup::clock_draw()) as f64 / 1_000.0
         });
@@ -767,7 +931,7 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
         } else {
             tx.wake_after(Duration::from_secs_f64(due - now));
         }
-    } else if !s.window_focused || plan != LightingPlan::Repeat {
+    } else if !s.window_focused || plan != LightingPlan::Repeat || resting {
         s.home.cover_relight_at = None;
     }
     let frame = cover_lighting_now(s, now)
@@ -779,20 +943,50 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
     if frame.is_some()
         && let Some(wake) = crate::working_shimmer::next_grid_wake(now, crate::look::motion::HOME_COVER_LIGHTING_FRAME_FPS, &mut s.home.cover_frame_wake)
     {
-        tx.wake_after(wake);
+        tx.paint_after(wake);
         #[cfg(test)]
         COVER_FRAME_WAKES.with(|n| n.set(n.get() + 1));
     }
-    let changed = frame != s.home.cover_power_frame || previous != s.home.cover_sleeper || previous_pleased != s.home.cover_pleased_at;
+    let changed = presence_changed || frame != s.home.cover_power_frame || previous != s.home.cover_sleeper || previous_pleased != s.home.cover_pleased_at;
     s.home.cover_power_frame = frame;
     step_zzz(s, now, tx);
+    changed | step_cover_bots(s, now, tx)
+}
+
+/// Bot.tsx steps the rigs and paints at most 30 times a second while they are visible.
+/// A beat change rebuilds the view once to hand the new expression or hop to the same rig.
+fn step_cover_bots(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    use locust_core::bot_rig::{BOT_AVATAR_RISE, BOT_FRAMES_PER_SECOND, face_box, pointer_pull};
+    if !cover_playing(s) {
+        return false;
+    }
+    let elapsed = s.home.cover_clock.elapsed(now);
+    let (worker, thinker, _) = locust_core::cover_script::cover_beats(elapsed);
+    let changed = s.home.cover_last_beats.get() != Some((worker.name, thinker.name));
+    let Some(wake) = crate::working_shimmer::next_grid_wake(elapsed, BOT_FRAMES_PER_SECOND, &mut s.home.cover_bot_wake) else {
+        return changed;
+    };
+    tx.wake_after(wake);
+    let pane_top = f64::from(s.home.cover_pane_origin[1]);
+    let pane_bottom = s.home.fit.pane_height.map_or(f64::INFINITY, |height| pane_top + height);
+    for (motion, box_) in s.home.cover_bots.get_mut().iter_mut().zip(s.home.cover_face_boxes) {
+        if let (Some(motion), Some(box_)) = (motion, box_) {
+            let mut canvas = face_box(box_.width);
+            canvas.left += box_.x;
+            canvas.top += box_.y - BOT_AVATAR_RISE * box_.width;
+            if canvas.top + canvas.height >= pane_top && canvas.top <= pane_bottom {
+                let pull = s.home.cover_pointer_at.map(|[x, y]| pointer_pull(canvas, x, y));
+                motion.step(elapsed, pull);
+            }
+        }
+    }
     changed
 }
 
 /// Puts the sleeper's z's where `lcCoverZzz` has them on the cover's clock, and asks for the next step at the faces' 30
 /// a second while the cover plays. The clock is held while the cover rests, so the z's hold too (`.is-resting`).
 fn step_zzz(s: &mut State, now: f64, tx: &mut Tx) {
-    use locust_core::home_cover::{cover_place, zzz_frame};
+    use locust_core::home_cover::zzz_frame;
     // The z's are drawn only over a ready cover's sleeper (`asleep` in `cover`): while the cover lights, nothing moves.
     if s.home.cover_sleeper.awake || !cover_ready(s) {
         s.home.cover_zzz.since = None;
@@ -800,7 +994,7 @@ fn step_zzz(s: &mut State, now: f64, tx: &mut Tx) {
     }
     let elapsed = s.home.cover_clock.elapsed(now);
     let age = elapsed - *s.home.cover_zzz.since.get_or_insert(elapsed);
-    let k = cover_place(s.home.fit.card_width.unwrap_or(0.0), s.home.fit.grow.unwrap_or(1.0)).drawn;
+    let k = cover_placed(s).0.drawn;
     let reduced = s.reduced_motion.get();
     for i in 0..3 {
         let z = zzz_frame(i, age, reduced);
@@ -824,6 +1018,8 @@ pub(super) struct CoverDrawn {
     pub state: &'static str,
     pub beat: &'static str,
     pub eyes: Option<[String; 2]>,
+    pub screen: bool,
+    pub pose: locust_core::bot_rig::BotAvatarPose,
     pub tone: locust_core::bot_spec::Phosphor,
     pub floating: bool,
     pub zzz: bool,
@@ -848,12 +1044,6 @@ thread_local! {
 thread_local! {
     pub(super) static DRAWN_COVER: std::cell::RefCell<Vec<CoverDrawn>> = const { std::cell::RefCell::new(Vec::new()) };
 }
-
-/// lcBotFloat: up 6% of the bot's height and back, on a curve, over 3.8 s. Electron steps it in 11; this is smooth.
-const FLOAT_CURVE: &[[f32; 2]] = &[
-    [0.0, 0.0], [0.1, 0.095], [0.2, 0.345], [0.3, 0.655], [0.4, 0.905], [0.5, 1.0],
-    [0.6, 0.905], [0.7, 0.655], [0.8, 0.345], [0.9, 0.095], [1.0, 0.0],
-];
 
 /// The sleeper's z's (`.lc-cover__zzz`, shell.css:5183-5234 at 3f8b2e0b2): a box `right:-4%; top:6%`, 34% by 40% of
 /// the face, its three z's standing on its bottom-left corner at 12, 15 and 18 cover pixels in mono 700 cyan, each with
@@ -886,9 +1076,8 @@ fn cover_zzz(s: &State, size: f32, k: f32) -> El {
 /// own grid and drawn at the card's width's scale, grown into the room Home measured (`home_cover::cover_place`).
 fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> El {
     use locust_core::cover_script::{self as script, CoverBeat};
-    use locust_core::home_cover::{cover_place, claim_size, CoverPart, COVER_CAST};
-    let card_width = s.home.fit.card_width.unwrap_or(0.0);
-    let at = cover_place(card_width, s.home.fit.grow.unwrap_or(1.0));
+    use locust_core::home_cover::{claim_size, CoverPart, COVER_CAST};
+    let (at, fit) = cover_placed(s);
     let k = at.drawn as f32;
     let ready = cover_ready(s);
     let playing = cover_playing(s);
@@ -903,6 +1092,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         .filter(|_| ready)
         .and_then(|(kind, frame)| crate::look::lockup::lockup_frame(kind, f64::from(frame) / 30.0));
     let (worker, thinker, _) = script::cover_beats(elapsed);
+    s.home.cover_last_beats.set(Some((worker.name, thinker.name)));
     let beat_of = |part: CoverPart| -> CoverBeat {
         match part {
             CoverPart::Worker if still => script::STILL_WORKER,
@@ -926,7 +1116,8 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
     // only when even the tightest spacing would not (`home_cover::claim_tracking`). Measured as it will be set, with the
     // window's own fonts, so it never runs into the bezel as Electron's stale measure lets it.
     let glass_w = m.width as f32 - 2.0 * 9.0 * k - 2.0;
-    let claim_px = claim_size(at.drawn) as f32;
+    // The 10.5 floor is the stylesheet's, and the scale takes it down with the rest.
+    let claim_px = (claim_size(at.drawn / fit) * fit) as f32;
     let shout = line.to_uppercase();
     let claim_at = |em: f64| rune::TextStyle::new(claim_px, 400.0).mono().tracking(em as f32 * claim_px);
     let room = f64::from(glass_w) - 2.0 * locust_core::home_cover::CLAIM_INSET * at.drawn;
@@ -1066,89 +1257,102 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         .child(machine);
     #[cfg(test)]
     DRAWN_COVER.with(|d| d.borrow_mut().clear());
-    for (mate, place) in COVER_CAST.iter().zip(at.faces) {
+    for (index, (mate, place)) in COVER_CAST.iter().zip(at.faces).enumerate() {
         let beat = beat_of(mate.part);
         let size = place.width as f32;
         let sleeper = mate.part == CoverPart::Sleeper;
         let state = if ready && !(sleeper && s.home.cover_sleeper.awake) { mate.state } else { "default" };
         let pose_state = locust_core::bot_rig::BotAvatarState::from_str(state);
-        let eyes = beat.eyes.map(|e| [e[0].to_owned(), e[1].to_owned()]).unwrap_or_else(|| locust_core::bot_rig::SCREEN_RESTING_EYES.map(str::to_owned));
-        let snap = crate::look::bot_stage::BotSnapshot {
-            pose: locust_core::bot_rig::rest_pose(pose_state),
-            eyes: Some(eyes.clone()),
-            tone: beat.phosphor,
-            flash: None,
-            flash_progress: 1.0,
-            power_on: None,
-            shut: 0.0,
-            lag_x: 0.0,
-            lag_y: 0.0,
-            // Not drawn: the hop. The rig's lift would hold for the whole beat, which reads as a float, not a hop.
-            hop: false,
-            blinking: false,
-            screen: true,
-            plush: s.settings_panel.settings.plush,
-            s_seconds: 0.0,
-            hovered: false,
-        };
-        let face = locust_core::bot_spec::preset_of(mate.bot).map_or(locust_core::bot_spec::BotFace::Eyes, |p| p.face);
-        // No presence dot and no waiting ring on a character (0.610): who is really working is said on the glass.
-        let spec = crate::look::bots::BotDrawSpec {
-            shape: mate.bot,
-            face,
-            hue: mate.hue.unwrap_or(""),
-            size,
-            light_theme: !l.k.dark,
-            presence: None,
-            ring: false,
-            snap: &snap,
-        };
-        // The face over its lit body, as everywhere else a bot is drawn (Bot.tsx: "one material from the sidebar to
-        // the cover"): bot-avatars' plastic, or its fabric under Plush, not the vector body's outline and tufts.
-        let body = crate::look::bots::bot_body::posed_bot_body(&spec, crate::look::bots::bot_body::BODY_SCALE);
+        let outline = locust_core::bot_spec::outline_of(mate.bot);
+        // HomeCover asks for screens. Bot.tsx gives that choice to Terminal faces, except on a built-in screen.
+        let screen = outline.screen || s.settings_panel.settings.terminal_faces;
+        let eyes = screen.then(|| beat.eyes.unwrap_or(locust_core::bot_rig::SCREEN_RESTING_EYES).map(str::to_owned));
+        let seed = 0.2 + index as f64 * 0.3;
+        let mut motions = s.home.cover_bots.borrow_mut();
+        let held = &mut motions[index];
+        if !held.as_ref().is_some_and(|motion| motion.matches(screen, s.settings_panel.settings.plush, still, size)) {
+            let snap = crate::look::bot_stage::BotSnapshot {
+                pose: locust_core::bot_rig::BotAvatarSim::new(seed, pose_state).pose,
+                eyes: eyes.clone(),
+                tone: beat.phosphor,
+                flash: None,
+                flash_progress: 1.0,
+                power_on: None,
+                shut: 0.0,
+                lag_x: 0.0,
+                lag_y: 0.0,
+                hop: false,
+                screen,
+                plush: s.settings_panel.settings.plush,
+                s_seconds: 0.0,
+            };
+            let mut next = crate::look::cover_bots::CoverBotMotion::new(seed, outline.turn, pose_state, snap, elapsed, still, size);
+            if let Some(old) = held.take() {
+                next.adopt(*old);
+            }
+            *held = Some(Box::new(next));
+        }
+        let motion = held.as_mut().expect("the cover bot has a rig");
+        motion.ask(pose_state, beat, locust_core::bot_rig::ShownFace { pair: eyes.clone(), tone: beat.phosphor, key: None }, playing, elapsed);
+        let face = if screen { locust_core::bot_spec::BotFace::Eyes } else { outline.face };
+        let (body, live, rect, _shape) = motion.paint(crate::look::bot_stage::FaceDrawing::Bot {
+            shape: mate.bot.to_owned(), face, hue: mate.hue.unwrap_or("").to_owned(), size, light_theme: !l.k.dark,
+            presence: None, ring: false,
+        });
         #[cfg(test)]
-        COVER_LIT_BODIES.with(|d| d.borrow_mut().push((mate.key, snap.plush)));
-        let shape = crate::look::bots::draw_bot_face_shape(&spec);
+        COVER_LIT_BODIES.with(|d| d.borrow_mut().push((mate.key, motion.snapshot().plush)));
         #[cfg(test)]
-        COVER_FACE_SHAPES.with(|d| d.borrow_mut().push((mate.key, shape == crate::look::bots::draw_bot_face_shape(&spec))));
+        COVER_FACE_SHAPES.with(|d| d.borrow_mut().push((mate.key, _shape == crate::look::bots::draw_bot_face_shape(&crate::look::bots::BotDrawSpec {
+            shape: mate.bot, face, hue: mate.hue.unwrap_or(""), size, light_theme: !l.k.dark, presence: None, ring: false,
+            snap: motion.snapshot(),
+        }))));
         let beat_name = if ready { beat.name } else { "still" };
         let floating = ready && mate.floats;
-        let mut bot = crate::look::bots::bot_body::lit_bot(&body, rune::canvas(shape).size(size, size), size)
-            .key(format!("home-cover-bot-{}-{beat_name}", mate.key))
+        // React keeps the floating canvas keyed "bot" through its part. Keep the same node and CSS phase.
+        let bot_key = if floating { script::STILL_THINKER.name } else { beat_name };
+        let mut bot = crate::look::bots::bot_body::lit_bot_rolled(&body, &rect, rune::canvas_live(&live).size(size, size), size)
+            .key(format!("home-cover-bot-{}-{bot_key}", mate.key))
+            .transition(rune::Transition::none()) // The float may already be paused.
+            .instant_changes()
             .a11y_hidden();
-        if floating {
-            // `.lc-bot.is-floating.is-resting` (shell.css:5505 at 3f8b2e0b2): a resting cover holds the float where it is.
-            // A slide's offsets are fractions of the node's own size (rune-motion looping.rs): -0.06 is lcBotFloat's -6%.
-            bot = bot.looping(rune::LoopSpec::slide(crate::look::motion::HOME_COVER_BOT_FLOAT_SECONDS, [0.0, 0.0], [0.0, -0.06]).easing(rune::Easing::Piecewise(FLOAT_CURVE)))
+        if floating && !s.reduced_motion.get() {
+            bot = bot.looping(crate::look::cover_bots::ghost_float())
                 .time_scale(if resting { 0.0 } else { 1.0 });
         }
         let asleep = ready && sleeper && !s.home.cover_sleeper.awake;
         let mut slot = col().absolute(place.x as f32, place.y as f32).w(size).h(size).key(format!("home-cover-face-{}", mate.key)).child(bot);
-        if sleeper {
-            slot = slot.on_layout_tx(|s: &mut State, rect, tx| {
-                let [x, y, width, height] = rect.map(f64::from);
-                let box_ = locust_core::home_cover::CoverBox { x, y, width, height };
+        slot = slot.on_layout_tx(move |s: &mut State, rect, tx| {
+            let [x, y, width, height] = rect.map(f64::from);
+            let box_ = locust_core::home_cover::CoverBox { x, y, width, height };
+            s.home.cover_face_boxes[index] = Some(box_);
+            if sleeper {
                 s.home.cover_sleeper_box = Some(box_);
-                tx.live_only();
-            });
-            // HomeCover.tsx:533 attaches the press only to the awake sleeper. Recheck at dispatch too.
-            if ready && s.home.cover_sleeper.awake {
-                slot = slot.on_press_tx(|s: &mut State, tx: &mut Tx| {
-                    if !crate::pages::is(s, crate::pages::Page::Home) || !cover_ready(s) || !s.home.cover_sleeper.awake {
-                        tx.live_only();
-                        return;
-                    }
+            }
+            tx.live_only();
+        });
+        if ready && (!sleeper || s.home.cover_sleeper.awake) {
+            slot = slot.on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                if !crate::pages::is(s, crate::pages::Page::Home)
+                    || !cover_ready(s) || (sleeper && !s.home.cover_sleeper.awake)
+                {
+                    tx.live_only();
+                    return;
+                }
+                if let Some(motion) = s.home.cover_bots.get_mut()[index].as_mut() {
+                    motion.poke();
+                }
+                if sleeper {
                     s.home.cover_pleased_at = Some(cover_now());
                     tx.wake_after(Duration::from_secs_f64(locust_core::cover_script::PLEASED.seconds));
-                });
-            }
+                }
+            });
         }
         if asleep {
             slot = slot.child(cover_zzz(s, size, k));
         }
         #[cfg(test)]
         DRAWN_COVER.with(|d| d.borrow_mut().push(CoverDrawn {
-            key: mate.key, bot: mate.bot, hue: mate.hue, state: if ready { state } else { "still" }, beat: beat_name, eyes: Some(eyes), tone: beat.phosphor, floating, zzz: asleep,
+            key: mate.key, bot: mate.bot, hue: mate.hue, state: if ready { state } else { "still" }, beat: beat_name, eyes, screen, pose: motion.snapshot().pose, tone: beat.phosphor, floating, zzz: asleep,
         }));
         card = card.child(slot);
     }
@@ -1164,6 +1368,11 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
             .key(clock_key)
             .a11y_hidden()
             .on_layout_tx(move |s: &mut State, _, tx| {
+                // The exiting pane may still get layout while its replacement is on screen.
+                // Do not restart the unmounted canvas clock (the-home-cover-rests-after-inactivity.test.ts:120).
+                if !crate::pages::is(s, crate::pages::Page::Home) {
+                    return;
+                }
                 let now = cover_now();
                 let playing = cover_playing(s);
                 s.home.cover_clock.set_playing(playing, now);
@@ -1359,7 +1568,8 @@ fn home_free_choice(s: &State) -> Option<(String, String)> {
     let runtime = agents::FREE_START_RUNTIME;
     let target = composer_target(s)?;
     if target.page != crate::pages::Page::Home
-        || target.pick(s).and_then(|p| p.runtime.as_deref()).or(target.teammate.runtime.as_deref()) == Some(runtime)
+        || target.pick(s).and_then(|p| p.runtime.as_deref()).or(target.teammate.runtime.as_deref())
+            .unwrap_or_else(|| default_composer_runtime(s)) == runtime
     {
         return None;
     }
@@ -1378,7 +1588,7 @@ fn home_free_choice(s: &State) -> Option<(String, String)> {
 }
 
 fn use_home_free_choice(s: &mut State, drawn: &(String, String)) {
-    if home_free_choice(s).as_ref() == Some(drawn) {
+    if intro_line(s).is_some() && home_free_choice(s).as_ref() == Some(drawn) {
         pick_composer_model(s, &drawn.0, TurnPick {
             model: drawn.1.clone(), effort: None,
             runtime: Some(locust_core::agents::FREE_START_RUNTIME.into()), account: Some(None),
@@ -1449,17 +1659,33 @@ pub(super) fn last_worked_at(s: &State, teammate: &str) -> Option<String> {
 /// how many are ready, their marks and Show all -- so a returning Home fits its team on one screen (FirstLaunch.tsx).
 fn home_agents(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    use locust_core::agents::{Integration, connected, integration_of};
-    let found = s.settings_panel.agents.as_deref().unwrap_or_default();
-    let shown: Vec<&locust_core::agents::Found> = found.iter().filter(|f| integration_of(&f.id) != Integration::Planned).collect();
-    let rows: Vec<locust_core::home_order::AgentRow> = shown.iter().map(|f| locust_core::home_order::AgentRow {
-        installed: f.installed, ready: connected(f), checking: f.checking && !s.settings_panel.agents_gave_up,
-    }).collect();
-    let folded = !s.agents_install_job.is_pending() && locust_core::home_order::agents_fold(&rows, s.teammates.len(), s.home.agents_open);
+    let shown = shown_home_agents(s);
+    let folded = home_agents_folded(s, &shown);
     let head = if folded { folded_home_accounts(s, &l, &shown) } else { crate::agents_section::home_section(s, p) };
     // FirstLaunch.tsx:657–696,701–864: usage belongs to the accounts block, not to the team.
     col().key("home-agents").w_full().gap(if s.home.fit.tight { 2.0 } else { l.t.px("space-2") })
         .child(head).children(crate::usage_line::line(s, &l))
+}
+
+fn shown_home_agents(s: &State) -> Vec<&locust_core::agents::Found> {
+    use locust_core::agents::{Integration, integration_of};
+    s.settings_panel.agents.as_deref().unwrap_or_default().iter()
+        .filter(|f| integration_of(&f.id) != Integration::Planned).collect()
+}
+
+fn home_agents_folded(s: &State, shown: &[&locust_core::agents::Found]) -> bool {
+    let rows = shown.iter().map(|f| locust_core::home_order::AgentRow {
+        installed: f.installed,
+        ready: locust_core::agents::connected(f),
+        checking: f.checking && !s.settings_panel.agents_gave_up,
+    }).collect::<Vec<_>>();
+    !s.agents_install_job.is_pending()
+        && locust_core::home_order::agents_fold(&rows, s.teammates.len(), s.home.agents_open)
+}
+
+fn home_starters_shown(s: &State) -> bool {
+    // FirstLaunch.tsx:646–652,871–873. The same decision folds accounts and mounts starters.
+    crate::pages::is(s, crate::pages::Page::Home) && home_agents_folded(s, &shown_home_agents(s))
 }
 
 fn folded_home_accounts(s: &State, l: &crate::look::controls::Look, shown: &[&locust_core::agents::Found]) -> El {
@@ -1484,12 +1710,25 @@ fn folded_home_accounts(s: &State, l: &crate::look::controls::Look, shown: &[&lo
     for f in ready {
         // AgentMark.tsx:43–49; shell.css:6791–6808. The glyph is 15 in a grid seat with 3px on each side.
         if let Some(mark) = crate::look::controls::agent_mark(l, &f.id, 15.0, l.c("text-secondary")) {
-            let version = f.version.as_deref().map(locust_core::agent_card::chip_version);
-            let said = format!("{}. {}", f.display_name, locust_core::agent_card::ready_state(version.as_deref()));
+            let key = format!("home-agents-mark-{}", f.id);
+            let over = f.id.clone();
+            let focus = f.id.clone();
+            let shown = s.home.hovered_agent_mark.as_deref()
+                .or(s.home.focused_agent_mark.as_deref()) == Some(f.id.as_str());
+            let (said, card) = crate::agent_card_ui::home_mark(s, l, f, &key, shown);
             marks = marks.child(el().padding(3.0).center().child(mark).role("img").label(said)
                 .focusable(true).focus_ring(1.5, 0.0, l.c("focus-edge")).radius(l.t.px("radius-control"))
                 .hover(l.c("hover-surface")).hover_motion(hover, hover)
-                .help(f.display_name.clone()).key(format!("home-agents-mark-{}", f.id)));
+                .on_hover_change(move |s: &mut State, inside, _| {
+                    if inside { s.home.hovered_agent_mark = Some(over.clone()); }
+                    else if s.home.hovered_agent_mark.as_ref() == Some(&over) { s.home.hovered_agent_mark = None; }
+                })
+                .on_focus_change(move |s: &mut State, within, _| {
+                    if within { s.home.focused_agent_mark = Some(focus.clone()); }
+                    else if s.home.focused_agent_mark.as_ref() == Some(&focus) { s.home.focused_agent_mark = None; }
+                })
+                .key(key))
+                .children(card);
         }
     }
     // shell.css:7029–7044. Show all changes both label ink and background as it eases.
@@ -1533,6 +1772,65 @@ fn home_folder_strip(s: &State, l: &crate::look::controls::Look) -> Option<El> {
             })))
 }
 
+/// `@media (max-height: 860px)` (shell.css:23992): the window is this tall or less. False before it is measured.
+fn window_short() -> bool {
+    rune::memo::layout_with("app-window", |r| r[3] <= SHORT_WINDOW_HEIGHT).unwrap_or(false)
+}
+
+/// A team card's minimum height, vertical padding and left padding (shell.css:7339, the tight rule at 23856 and the
+/// short window's at 24007): the tight rule is the more specific, so it keeps its height and padding; the short
+/// window's rule still gives the left padding its 12.
+fn card_box(short: bool, tight: bool) -> (f32, f32, f32) {
+    let left = if short { 12.0 } else { 14.0 };
+    match (tight, short) {
+        (true, _) => (66.0, 8.0, left),
+        (false, true) => (0.0, 6.0, left),
+        (false, false) => (76.0, 12.0, left),
+    }
+}
+
+/// A card's lines in a short window sit on `line-height: 1.2` (shell.css:24010), as the card's own text inherits.
+fn card_line(style: rune::TextStyle) -> rune::TextStyle {
+    if window_short() { style.lh(style.size * 1.2) } else { style }
+}
+
+/// The media rule's height and the factor its `--lc-cover-fit` draws the cover at (shell.css:23992-23999).
+const SHORT_WINDOW_HEIGHT: f32 = 860.0;
+const COVER_FIT: f64 = 0.86;
+
+/// The cover as this window draws it: HomeCover's own placement, then drawn `COVER_FIT` of its size in a short window.
+/// Electron scales the card about its top centre and hands back what the scale no longer paints
+/// (`margin-top: 48px * k * fit`, `margin-bottom: 254px * k * (fit - 1)`), which is the same card at `k * fit`.
+fn cover_placed(s: &State) -> (locust_core::home_cover::CoverPlace, f64) {
+    use locust_core::home_cover::{COVER_CAST, COVER_FACE, COVER_HEIGHT, COVER_MACHINE, COVER_REACH, COVER_WIDTH, CoverBox, cover_place};
+    let at = cover_place(s.home.fit.card_width.unwrap_or(0.0), s.home.fit.grow.unwrap_or(1.0));
+    if !window_short() {
+        return (at, 1.0);
+    }
+    let drawn = at.drawn * COVER_FIT;
+    let origin_x = ((at.scale - drawn) * COVER_WIDTH / 2.0).round();
+    let place = |v: f64| (v * drawn).round();
+    let face = |bot: &locust_core::home_cover::CoverBot| CoverBox { x: origin_x + place(bot.x), y: place(bot.y), width: place(COVER_FACE), height: place(COVER_FACE) };
+    let fitted = locust_core::home_cover::CoverPlace {
+        drawn,
+        origin_x,
+        machine: CoverBox { x: origin_x + place(COVER_MACHINE.x), y: place(COVER_MACHINE.y), width: place(COVER_MACHINE.width), height: place(COVER_MACHINE.height) },
+        faces: [face(&COVER_CAST[0]), face(&COVER_CAST[1]), face(&COVER_CAST[2])],
+        height: COVER_HEIGHT * drawn,
+        reach: COVER_REACH * drawn,
+        ..at
+    };
+    (fitted, COVER_FIT)
+}
+
+/// `--lc-thread-max-width: clamp(760px, 68vw, 840px)`: the floor, for a window not measured yet.
+const HOME_COLUMN_FLOOR: f32 = 760.0;
+
+/// Home's column at this window width (tokens.css:679).
+fn home_column_width(window: f32) -> f32 {
+    (window * 0.68).clamp(HOME_COLUMN_FLOOR, 840.0)
+}
+
 /// FirstLaunch.tsx:972–977 and shell.css:20725–20749,5776–5781.
 fn home_roster_notice(l: &crate::look::controls::Look) -> El {
     row().w_full().justify_center().child(col().key("home-roster-notice").role("status")
@@ -1574,37 +1872,17 @@ fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
     let grid = || col().w_full().equal_columns(if narrow { 1 } else { 3 }).gap(gap);
     let faces = crate::teammate_faces::views(s);
     // `.lc-hometeam`: a column with a `--lc-space-3` gap between the head and the grid.
-    let mut section = col().w_full().gap(gap).key("home-team").role("group").label(YOUR_TEAM).child(head);
-    // Electron's Home team is one grid (HomeTeam.tsx:102); the urgency sections below are Rust's own, kept because
-    // team_board.rs's surface tests (not this file's) pin "Working" and "Needs you" on Home.
-    let groups = crate::team_board::team_board(&s.teammates, |mate| teammate_section(s, &mate.id, mate.busy, mate.runtime.as_deref()));
-    let Some(groups) = groups else {
-        let mut one = grid().key("home-team-grid");
-        for mate in &s.teammates {
-            one = one.child(home_team_card(s, l, p, mate, &faces));
-        }
-        if crate::scout_cards::invite_offer_active(s) {
-            one = one.child(crate::scout_cards::invite_team_tile(l));
-        }
-        return section.child(one);
-    };
-    let has_ready = groups.iter().any(|(group, _)| *group == crate::team_board::Section::Ready);
-    for (group, members) in groups {
-        section = section.child(section_head(l, group.title(), Some(members.len()), None));
-        let mut cards = grid();
-        for mate in members {
-            cards = cards.child(home_team_card(s, l, p, mate, &faces));
-        }
-        if group == crate::team_board::Section::Ready && crate::scout_cards::invite_offer_active(s) {
-            cards = cards.child(crate::scout_cards::invite_team_tile(l));
-        }
-        section = section.child(cards);
+    let section = col().w_full().gap(gap).key("home-team").role("group").label(YOUR_TEAM).child(head);
+    // HomeTeam.tsx:102: Home's team is one grid, every teammate in it whatever they are doing; the urgency sections
+    // (Working, Needs you, Ready) are the Team roster's (Screens.tsx `teamBoard`), not Home's.
+    let mut one = grid().key("home-team-grid");
+    for mate in &s.teammates {
+        one = one.child(home_team_card(s, l, p, mate, &faces));
     }
-    // The invitation is an action, not a Ready teammate: keep it reachable even when every teammate is urgent.
-    if !has_ready && crate::scout_cards::invite_offer_active(s) {
-        section = section.child(grid().child(crate::scout_cards::invite_team_tile(l)));
+    if crate::scout_cards::invite_offer_active(s) {
+        one = one.child(crate::scout_cards::invite_team_tile(l));
     }
-    section
+    section.child(one)
 }
 
 /// `.lc-chipbutton` (shell.css:21846-21876): Home's New teammate, the composer's chip outside the composer -- 36 high,
@@ -1644,6 +1922,25 @@ fn over_fill(under: Color, want: Color) -> Color {
     Color { r: ch(want.r, under.r), g: ch(want.g, under.g), b: ch(want.b, under.b), a }
 }
 
+/// HomeTeam.tsx:123–125 and BoardScreen.tsx:193–196 use the same pet-aware TeammateBot as the sidebar.
+fn card_face(
+    s: &State,
+    mate: &Teammate,
+    slot: impl FnOnce() -> String,
+    size: f32,
+    activity: locust_core::bot_rig::FaceActivity,
+    l: &crate::look::controls::Look,
+) -> El {
+    let look = s.looks.get(&mate.id);
+    if look.is_some_and(|look| look.pet.is_some()) {
+        crate::look::faces::bot_face_with_look(s, &slot(), &mate.id, look, size,
+            crate::look::faces::BotFaceOpts { activity, ..Default::default() }, l)
+    } else {
+        // The existing vector drawing for plain cards stays untouched.
+        crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, look, size, s.settings_panel.settings.terminal_faces, l)
+    }
+}
+
 /// One teammate's card (`.lc-hometeam__card`): the tile, the name with its state pill, what they do (or wait on), and
 /// the model they run on, with the way-in chevron at the right; pressing it is talking to them.
 fn home_team_card(
@@ -1653,6 +1950,7 @@ fn home_team_card(
     mate: &Teammate,
     faces: &HashMap<String, locust_core::face_status::StatusView>,
 ) -> El {
+    // main shell.css:7339–7351,23856–23860,24001–24011, in cascade order.
     let runtime = mate.runtime.as_deref().unwrap_or("codex");
     let oc_models = s
         .models
@@ -1672,7 +1970,7 @@ fn home_team_card(
     let mut agent = row().gap(5.0).center_y().min_w(0.0);
     if let Some(route) = &route {
         agent = agent.key(format!("home-card-route-{}", mate.id)).help(if dropped {
-            format!("OpenCode no longer offers {}. Open {} to switch.", mate.model.as_deref().unwrap_or(&route.route), mate.name)
+            format!("OpenCode no longer offers {}. Open {} to switch.", route.model, mate.name)
         } else {
             route.route.clone()
         });
@@ -1682,7 +1980,7 @@ fn home_team_card(
     }
     let (model_name, free) = locust_core::route_rows::free_tag_of(route.as_ref().map_or("", |r| r.model.as_str()));
     if route.is_some() {
-        agent = agent.child(text(model_name).font(type_::HOME_ROUTE).color(route_ink).truncate().shrink().key(format!("home-card-model-{}", mate.id)));
+        agent = agent.child(text(model_name).font(card_line(type_::HOME_ROUTE)).color(route_ink).truncate().shrink().key(format!("home-card-model-{}", mate.id)));
     }
     if free && route.is_some() {
         // `.lc-hometeam__free` as overridden (25586-25596): no box, muted, `--lc-text-description`, a "·" before it
@@ -1693,8 +1991,8 @@ fn home_team_card(
                 .ml(space - 5.0)
                 .gap(space)
                 .center_y()
-                .child(text("·").font(type_::BODY).color(muted).a11y_hidden().key(format!("home-card-free-dot-{}", mate.id)))
-                .child(text("Free").font(type_::BODY).color(muted).key(format!("home-card-free-{}", mate.id))),
+                .child(text("·").font(card_line(type_::BODY)).color(muted).a11y_hidden().key(format!("home-card-free-dot-{}", mate.id)))
+                .child(text("Free").font(card_line(type_::BODY)).color(muted).key(format!("home-card-free-{}", mate.id))),
         );
     }
     let looked = crate::scout_cards::looked_line_for_teammate(s, &mate.id);
@@ -1713,12 +2011,12 @@ fn home_team_card(
         .gap(7.0)
         .center_y()
         .min_w(0.0)
-        .child(text(mate.name.clone()).font(type_::TEAMMATE_NAME).color(l.c("text-name")).truncate().shrink().key(format!("home-card-name-{}", mate.id)));
+        .child(text(mate.name.clone()).font(card_line(type_::TEAMMATE_NAME)).color(l.c("text-name")).truncate().shrink().key(format!("home-card-name-{}", mate.id)));
     if let Some(st) = &state {
         name_row = name_row.child(state_pill(l, st).key(format!("home-card-state-{}", mate.id)));
     }
     // `.lc-hometeam__role` 13px secondary; `.is-doing` primary.
-    let mut role = text(sub_text).font(type_::BODY).color(if busy_line { l.c("text-primary") } else { l.c("text-secondary") }).truncate().key(format!("home-card-role-{}", mate.id));
+    let mut role = text(sub_text).font(card_line(type_::BODY)).color(if busy_line { l.c("text-primary") } else { l.c("text-secondary") }).truncate().key(format!("home-card-role-{}", mate.id));
     if watch_line {
         // Scout's watch takes its role's place on its own card; the role is still the line's hover.
         role = role.help(mate.role.clone()).key("home-card-watch");
@@ -1753,16 +2051,17 @@ fn home_team_card(
     };
     let id = mate.id.clone();
     let message = mate.id.clone();
+    let (min_h, pad_y, pad_l) = card_box(window_short(), s.home.fit.tight);
     let mut card = row()
         .gap(12.0)
         .center_y()
         // `minmax(0, 1fr)`: a card's own content never widens its column.
         .min_w(0.0)
-        .min_h(76.0)
-        .pt(12.0)
-        .pb(12.0)
+        .min_h(min_h)
+        .pt(pad_y)
+        .pb(pad_y)
         .pr(10.0)
-        .pl(14.0)
+        .pl(pad_l)
         .radius(l.t.px("radius-card"))
         .fill(ground)
         .border(1.0, edge)
@@ -1780,7 +2079,9 @@ fn home_team_card(
                 s.home.hovered_card = None;
             }
         })
-        .child(crate::look::faces::tile(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), s.settings_panel.settings.terminal_faces, l))
+        .child(crate::look::faces::tile(&mate.id, s.looks.get(&mate.id), l,
+            card_face(s, mate, || format!("home-card-face-{}", mate.id), 34.0,
+                if mate.busy { locust_core::bot_rig::FaceActivity::Working } else { locust_core::bot_rig::FaceActivity::Idle }, l)))
         .child(col().gap(2.0).grow(1.0).shrink().min_w(0.0).child(name_row)
             // Electron's card has no presence dot (HomeTeam.tsx:139-141): kept here because renderer_runtime_tests pins
             // its "blocked" label on Home.
@@ -1854,9 +2155,20 @@ fn away_entry(l: &crate::look::controls::Look, key: &str, dot: &str, title: &str
     // shell.css:7180–7223: 8px circular mark (radius 4); 6px block padding; a selected-surface hover / keyboard focus wash.
     row().w_full().min_w(0.0).center_y().gap(l.t.px("space-3")).py(6.0).px(l.t.px("space-2"))
         .radius(l.t.px("radius-control")).hover(l.c("bg-selected")).hover_group_focus()
-        .focusable(true).role("button").help(description)
+        .focusable(true).no_focus_ring().role("button").help(description)
         .child(row().key(format!("away-dot-{key}")).size(DOT, DOT).radius(crate::look::shape::disc_radius(DOT)).fill(l.c(dot)).a11y_hidden())
         .child(words).child(meta)
+}
+
+/// Chromium button rows activate on Return as well as Space (AwayList.tsx:63,79,102; BoardScreen.tsx:185).
+/// Rune's ordinary button takes Space; use the same open/seen action for its Return key path.
+fn away_or_board_button(el: El, activate: impl Fn(&mut State) + Clone + 'static) -> El {
+    let by_key = activate.clone();
+    el.on_press(activate).on_key(move |s: &mut State, ev, tx| {
+        if ev.key != rune::Key::Enter || ev.mods != rune::Mods::default() { return false; }
+        if !tx.key_repeat() { by_key(s); }
+        true
+    })
 }
 
 fn away_rows(s: &State, summary: &AwaySummary, l: &crate::look::controls::Look, now_ms: i64) -> El {
@@ -1867,14 +2179,15 @@ fn away_rows(s: &State, summary: &AwaySummary, l: &crate::look::controls::Look, 
         let when = away::when_label(&item.at, now_ms);
         let who = item.owner_id.as_deref().and_then(|id| s.teammates.iter().find(|mate| mate.id == id)).map(|mate| mate.name.as_str());
         let said = s.home.away_said.get(&mission_id).map(String::as_str);
-        away_entry(l, &mission_id, dot, &item.title, said, who, format!("{kind} {when}"))
-            .key(format!("away-row-{mission_id}"))
-            .on_press(move |s: &mut State| {
-                s.opening_conversation = Some(mission_id.clone());
-                if crate::pages::is(s, crate::pages::Page::Home) {
-                    crate::pages::show(s, crate::pages::Page::Conversation);
-                }
-            })
+        let entry = away_entry(l, &mission_id, dot, &item.title, said, who, format!("{kind} {when}"))
+            .key(format!("away-row-{mission_id}"));
+        away_or_board_button(entry, move |s: &mut State| {
+            // Opened as a pressed notification is (main.rs open_pressed_notification): the row, or its conversation's tip.
+            s.open_when_listed = Some((mission_id.clone(), std::time::Instant::now() + std::time::Duration::from_secs(10)));
+            if crate::pages::is(s, crate::pages::Page::Home) {
+                crate::pages::show(s, crate::pages::Page::Conversation);
+            }
+        })
     };
     for item in summary.failed.iter().take(AWAY_SHOWN) {
         list = list.child(run_row(item, "failed", "red"));
@@ -1882,22 +2195,78 @@ fn away_rows(s: &State, summary: &AwaySummary, l: &crate::look::controls::Look, 
     for item in summary.missed.iter().take(AWAY_SHOWN) {
         let when = away::when_label(&item.due_at, now_ms);
         let key = format!("{}-{}", item.routine_id, item.due_at);
-        list = list.child(
-            away_entry(l, &key, "amber", &item.name, None, None, format!("missed, due {when}"))
-                .key(format!("away-missed-{key}"))
-                .help(format!("{}: due {when}, Locust was closed", item.name))
-                .on_press(|s: &mut State| {
-                    crate::routines_panel::open(s);
-                    if crate::pages::is(s, crate::pages::Page::Home) {
-                        crate::pages::show(s, crate::pages::Page::Conversation);
-                    }
-                }),
-        );
+        let entry = away_entry(l, &key, "amber", &item.name, None, None, format!("missed, due {when}"))
+            .key(format!("away-missed-{key}"))
+            .help(format!("{}: due {when}, Locust was closed", item.name));
+        list = list.child(away_or_board_button(entry, |s: &mut State| {
+            crate::routines_panel::open(s);
+            if crate::pages::is(s, crate::pages::Page::Home) {
+                crate::pages::show(s, crate::pages::Page::Conversation);
+            }
+        }));
     }
     for item in summary.ran.iter().take(AWAY_SHOWN) {
         list = list.child(run_row(item, "finished", "green"));
     }
     list
+}
+
+fn away_card(s: &State, summary: &AwaySummary, l: &crate::look::controls::Look, now_ms: i64) -> El {
+    let counts = away::away_counts(summary);
+    let line = away::away_line(Some(counts)).unwrap_or_default().replacen(
+        "Since you were away: ",
+        "",
+        1,
+    );
+    // `.lc-away` (shell.css:7122): `padding: var(--lc-space-3) var(--lc-space-4)`, a `--lc-space-2` gap, a hairline
+    // edge at `--lc-radius-card` on raised. Its head (7132): the heading, the counts, Got it, `--lc-space-3` apart.
+    let heading_ink = l.c("text-secondary");
+    let heading = row()
+        .key("home-away-heading")
+        .gap(l.t.px("space-2"))
+        .center_y()
+        // AwayList.tsx:99 `<Icon name="clock" size={13} />` before the words, in the heading's own colour.
+        .child(crate::look::controls::glyph(l, &crate::look::icons::CLOCK, 13.0, Some(heading_ink)).key("home-away-clock"))
+        .child(text(away::HEADING.to_owned()).font(type_::GROUP_LABEL).color(heading_ink));
+    let mut card = col()
+        .key("home-away")
+        .w_full()
+        .gap(l.t.px("space-2"))
+        .py(l.t.px("space-3"))
+        .px(l.t.px("space-4"))
+        .border(1.0, l.c("border-hairline"))
+        .border_layout()
+        .radius(l.t.px("radius-card"))
+        .fill(l.c("bg-raised"))
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .center_y()
+                .gap(l.t.px("space-3"))
+                .child(heading)
+                // shell.css:7151 .lc-away__line: one muted mono line with ellipsis.
+                .child(text(line).key("home-away-line").font(type_::AWAY_LINE).color(l.c("text-muted")).truncate().grow(1.0).shrink().min_w(0.0))
+                // AwayList.tsx:102 .lc-ghostbutton lc-away__seen.
+                .child(away_or_board_button(crate::look::controls::ghost_button(l, away::GOT_IT).key("home-away-seen"), mark_away_seen)),
+        );
+    // AwayList.tsx:106-112: waiting, the optional list, and the optional overflow are siblings.
+    if let Some(blurb) = away::waiting_blurb(counts.waiting) {
+        // Home nests this paragraph in .lc-empty: shell.css:5776–5781 wins over :7165–7169.
+        card = card.child(text(blurb).key("home-away-waiting").font(type_::BODY).color(l.c("text-muted")).pretty_lines());
+    }
+    let rows = away_rows(s, summary, l, now_ms);
+    let shown = summary.failed.len().min(AWAY_SHOWN) + summary.missed.len().min(AWAY_SHOWN) + summary.ran.len().min(AWAY_SHOWN);
+    if shown > 0 {
+        card = card.child(rows);
+    }
+    let more = summary.failed.len() + summary.missed.len() + summary.ran.len() - shown;
+    if more > 0 {
+        // AwayList.tsx:112 is a paragraph: .lc-empty p (shell.css:5776–5781) overrides
+        // the standalone 10.5px size at :7266–7270, without replacing the mono face.
+        card = card.child(text(format!("and {more} more in the sidebar")).key("away-more").font(type_::BODY.mono()).color(l.c("text-muted")).pretty_lines());
+    }
+    card
 }
 
 pub(super) fn home_view(s: &State, p: &Palette) -> El {
@@ -1907,17 +2276,7 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
     // The sections in an inner column that is only as tall as they are: in the window, the scroll pane stretches its
     // content to its own height, so the outer column read as the pane's height and Home was always short.
     let mut body = HomeColumn { el: col().w_full().gap(gap as f32), count: 0 };
-    body = body.child(
-        row()
-            .w_full()
-            .child(rune::spacer())
-            .child(
-                crate::look::controls::head_icon(&crate::look::icons::CLOSE, "Close Home", "Close")
-                    .on_press(|s: &mut State| if crate::pages::is(s, crate::pages::Page::Home) { crate::pages::show(s, crate::pages::Page::Conversation) })
-                    .build(l.k),
-            )
-            .key("home-close-row"),
-    );
+    // FirstLaunch.tsx: Home opens on the cover; it has no close button of its own (the rail and the sidebar leave it).
     body = body.child(cover(s, &l, cover_status(s)));
     if let Some(claim) = home_discovery_claim(s, &l) {
         body = body.child(claim);
@@ -1936,138 +2295,29 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         body = body.child(home_agents(s, p));
     }
 
-    if let Some(strip) = home_folder_strip(s, &l) {
-        body = body.child(strip);
-    }
-
     // Away
     if let Some(summary) = &s.home.away {
-        let counts = away::away_counts(summary);
-        let line = away::away_line(Some(counts)).unwrap_or_default().replacen(
-            "Since you were away: ",
-            "",
-            1,
-        );
-        // `.lc-away` (shell.css:7122): `padding: var(--lc-space-3) var(--lc-space-4)`, a `--lc-space-2` gap, a hairline
-        // edge at `--lc-radius-card` on raised. Its head (7132): the heading, the counts, Got it, `--lc-space-3` apart.
-        let heading_ink = l.c("text-secondary");
-        let heading = row()
-            .key("home-away-heading")
-            .gap(l.t.px("space-2"))
-            .center_y()
-            
-            // AwayList.tsx:111 `<Icon name="clock" size={13} />` before the words, in the heading's own colour.
-            .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOCK, 13.0, Some(heading_ink)).key("home-away-clock"))
-            .child(text(away::HEADING.to_owned()).font(type_::GROUP_LABEL).color(heading_ink));
-        let mut card = col()
-            .key("home-away")
-            .w_full()
-            .gap(l.t.px("space-2"))
-            .py(l.t.px("space-3"))
-            .px(l.t.px("space-4"))
-            .border(1.0, l.c("border-hairline"))
-            .border_layout()
-            .radius(l.t.px("radius-card"))
-            .fill(l.c("bg-raised"))
-            .child(
-                row()
-                    .w_full()
-                    .min_w(0.0)
-                    .center_y()
-                    .gap(l.t.px("space-3"))
-                    .child(heading)
-                    // shell.css:7151 .lc-away__line: one muted mono line with ellipsis.
-                    .child(text(line).key("home-away-line").font(type_::AWAY_LINE).color(l.c("text-muted")).truncate().grow(1.0).shrink().min_w(0.0))
-                    // AwayList.tsx:102 .lc-ghostbutton lc-away__seen.
-                    .child(crate::look::controls::ghost_button(&l, away::GOT_IT).key("home-away-seen").on_press(|s: &mut State| mark_away_seen(s))),
-            );
-        // AwayList.tsx:106-112: waiting, the optional list, and the optional overflow are siblings.
-        if let Some(blurb) = away::waiting_blurb(counts.waiting) {
-            // Home nests this paragraph in .lc-empty: shell.css:5776–5781 wins over :7165–7169.
-            card = card.child(text(blurb).key("home-away-waiting").font(type_::BODY).color(l.c("text-muted")).pretty_lines());
-        }
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        let rows = away_rows(s, summary, &l, now_ms);
-        let shown = summary.failed.len().min(AWAY_SHOWN) + summary.missed.len().min(AWAY_SHOWN) + summary.ran.len().min(AWAY_SHOWN);
-        if shown > 0 {
-            card = card.child(rows);
-        }
-        let more = summary.failed.len() + summary.missed.len() + summary.ran.len() - shown;
-        if more > 0 {
-            // shell.css:7266-7270: the note uses the same mono-label voice as the count.
-            card = card.child(text(format!("and {more} more in the sidebar")).key("away-more").font(type_::AWAY_LINE).color(l.c("text-muted")));
-        }
-        body = body.child(card);
+        let now_ms = s.scene_live_now_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+        body = body.child(away_card(s, summary, &l, now_ms));
     }
 
     // Team / templates
     if s.teammates.is_empty() && s.org.teammates_org_unreadable {
         // Show the reader's failure instead of asking the person to replace their team.
         body = body.child(home_roster_notice(&l));
-    } else if s.teammates.is_empty() {
-        // TeamTemplates.tsx: the heading, with Team from an image and New teammate beside it as the chips the team's
-        // own head carries.
-        body = body
-            .child(
-                row()
-                    .key("home-templates-top")
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(
-                        text(START_WITH_A_TEAM.to_owned())
-                            .font(type_::TITLE)
-                            .color(p.text)
-                            .grow(1.0),
-                    )
-                    .child(crate::look::controls::ghost_button(&l, TEAM_FROM_IMAGE).key("home-team-from-image").on_press_tx(|_s: &mut State, tx: &mut Tx| {
-                        crate::people_panel::import_team_from_image(tx);
-                    }))
-                    .child(crate::look::controls::ghost_button(&l, &format!("+  {NEW_TEAMMATE}")).key("home-templates-new-teammate").on_press(|s: &mut State| {
-                        crate::people_panel::open(s);
-                        if crate::pages::is(s, crate::pages::Page::Home) {
-                            crate::pages::show(s, crate::pages::Page::Conversation);
-                        }
-                    })),
-            );
-        for template in &TEAM_TEMPLATES {
-            let id = template.template_id;
-            let title = template.title;
-            let line = template.line;
-            body = body.child(
-                col()
-                    .w_full()
-                    .gap(4.0)
-                    .padding(10.0)
-                    .fill(p.field)
-                    .radius(crate::look::shape::HOME_PANEL_HOME_CORNER)
-                    .child(text(title.to_owned()).font(type_::BODY).color(p.text))
-                    .child(
-                        text(line.to_owned())
-                            .font(type_::LABEL)
-                            .color(p.muted)
-                            .wrap(),
-                    )
-                    // Who is on it, by name (TeamTemplates' route line).
-                    .child(
-                        text(template.teammates.iter().map(|mate| mate.name).collect::<Vec<_>>().join(" · "))
-                            .key(format!("home-template-names-{id}"))
-                            .font(type_::LABEL.mono())
-                            .color(p.secondary),
-                    )
-                    .child(
-                        primary("Add this team", p)
-                            .key(format!("home-template-{id}"))
-                            .on_press(move |s: &mut State| apply_template(s, id)),
-                    ),
-            );
-        }
-        body = body.child(text(TEMPLATES_NOTE.to_owned()).key("home-templates-note").font(type_::LABEL).color(p.muted).wrap());
-    } else {
+    } else if templates_reachable(s) {
+        body = body.child(team_templates(s, &l, p));
+    } else if !s.teammates.is_empty() {
         if let Some(scout) = crate::scout_cards::home_section(s, &l) {
             body = body.child(scout);
         }
         body = body.child(home_team(s, &l, p));
+    }
+
+    // FirstLaunch.tsx:972-985: the folder strip is part of `teamAndFolder`, drawn after the team (and its roster
+    // notice), never above it.
+    if let Some(strip) = home_folder_strip(s, &l) {
+        body = body.child(strip);
     }
 
     if !accounts_above && s.settings_panel.agents.is_some() {
@@ -2079,93 +2329,22 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         }
     }
 
-    // Starters
-    let roles: Vec<&str> = s.teammates.iter().map(|t| t.role.as_str()).collect();
-    let starters = starters::starters_for_roles(&roles);
-    let mut links = row().gap(4.0);
-    if crate::issue_list::offered(s) {
-        links = links.child(
-            crate::look::controls::composer_chip(&l, None, START_FROM_ISSUE, false)
-                .key("home-start-from-issue")
-                .on_press(|s: &mut State| {
-                    if crate::pages::is(s, crate::pages::Page::Home) {
-                        crate::pages::show(s, crate::pages::Page::Conversation);
-                    }
-                    crate::issue_list::open_list(s);
-                }),
-        );
+    if home_starters_shown(s) {
+        let (head, list) = home_starters(s, &l);
+        // StarterList.tsx:112–155 and main shell.css:6503–6507: one measured section, a 4px gap inside.
+        body = if s.home.short_window.get() {
+            body.child(col().w_full().gap(l.t.px("space-2")).key("home-starters-section").child(head).child(list))
+        } else {
+            body.child(head).child(list)
+        };
     }
-    let links = links.child(
-            crate::look::controls::composer_chip(
-                &l,
-                None,
-                COMPARE_MODELS,
-                false,
-            )
-            .child(crate::look::controls::glyph(&l, &crate::look::icons::CHEVRON_RIGHT, 12.0, Some(l.c("text-muted"))))
-            .on_press(|s: &mut State| {
-                s.status = format!("{COMPARE_MODELS} — runs in Locust for now");
-                s.status_tone = StatusTone::Muted;
-            }),
-        );
-    body = body
-        .child(section_head(&l, START_A_CONVERSATION, None, Some(links)))
-        .child(text(format!("{PICK_ONE} {CONNECT_RUNTIME}")).font(l.ty.body).color(l.c("text-muted")).wrap());
-    // StarterList.tsx: two columns of rows, each its glyph and its words over a hairline.
-    let mut list = row().w_full().gap(0.0).flex_wrap();
-    for starter in starters {
-        let starter_id = starter.id.clone();
-        let prompt = starter.prompt.to_owned();
-        let mode = starter.mode.map(str::to_owned);
-        let (compare_prompt, compare_changes) = (prompt.clone(), starter.compare_changes);
-        // StarterList.tsx: the row starts it with the teammate whose work it is; a quiet Compare beside every row
-        // starts it as a comparison instead. Either only fills the box: nothing is sent until Send.
-        let item = row()
-            .w_frac(0.5)
-            .pr(24.0)
-            .child(
-                row()
-                    .w_full()
-                    .gap(12.0)
-                    .py(9.0)
-                    .px(4.0)
-                    .center_y()
-                    .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-                    .hover(l.c("hover-surface"))
-                    .child(
-                        row()
-                            .grow(1.0)
-                            .gap(12.0)
-                            .center_y()
-                            .child(crate::look::controls::glyph(&l, starter_icon(starter.label), 15.0, Some(l.c("text-muted"))))
-                            .child(text(starter.label.to_owned()).font(rune::TextStyle::new(crate::look::type_::HOME_STARTER_LABEL_PX, 400.0)).color(l.c("text-primary")).grow(1.0))
-                            .role("button")
-                            .label(starter.label.to_owned())
-                            .on_press_tx(move |s: &mut State, tx| {
-                                apply_starter(s, &starter_id, &prompt, mode.as_deref(), tx);
-                            }),
-                    )
-                    .child(
-                        text(COMPARE.to_owned())
-                            .font(l.ty.mono)
-                            .color(l.c("text-muted"))
-                            .role("button")
-                            .label(format!("{COMPARE}: {}", starter.label))
-                            .key(format!("starter-compare-{}", starter.id))
-                            .on_press(move |s: &mut State| compare_starter(s, &compare_prompt, compare_changes)),
-                    ),
-            );
-        let item = item.key(format!("starter-{}", starter.id));
-        list = list.child(item);
-    }
-    body = body.child(list);
 
     // What in the column does not move with the cover: the sections' own height as drawn, less the gaps between them
     // and the cover's footprint as drawn. Measured from itself, so a cover that grows never shrinks the room it was
     // given. The column's height kept beside it is the sections and the padding: the page as tall as it is drawn.
     let count = body.count;
     let tight_now = s.home.fit.tight;
-    let place = locust_core::home_cover::cover_place(s.home.fit.card_width.unwrap_or(0.0), s.home.fit.grow.unwrap_or(1.0));
+    let (place, _) = cover_placed(s);
     let footprint = place.height + place.reach;
     let sections_el = body.el.key("home-sections").on_layout_tx(move |s: &mut State, [_, _, _, h], tx| {
         let h = f64::from(h);
@@ -2178,7 +2357,9 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         s.home.fit.column = measured;
         s.home.fit.decide();
     });
-    let column = col().w_full().max_w(760.0).pt(pad as f32).pb(pad as f32).child(sections_el);
+    // `.lc-empty__inner { max-width: var(--lc-thread-max-width) }`: the window's, not the pane's, 68% (tokens.css:679).
+    let width = rune::memo::layout_with("app-body", |r| home_column_width(r[2])).unwrap_or(HOME_COLUMN_FLOOR);
+    let column = col().w_full().max_w(width).key("home-column").pt(pad as f32).pb(pad as f32).child(sections_el);
     // A centred column, as Home's `max-width` holds it in Electron. It fills the window's column and scrolls inside
     // it: without `grow` and `min_h(0)` the pane grew to its content, nothing scrolled, and what fell below the
     // window could not be pressed (Scout's Send, when the accounts came above the team).
@@ -2188,7 +2369,11 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         .min_h(0.0)
         .px(28.0)
         .items_center()
+        // `.lc-empty__inner { margin-top: auto; margin-bottom: auto }` (shell.css:5003): centred when there is room,
+        // and when there is none the spacers are nothing and the page scrolls from its top.
+        .child(col().key("home-room-above").grow(1.0).min_h(0.0))
         .child(column)
+        .child(col().key("home-room-below").grow(1.0).min_h(0.0))
         .scroll(ScrollSpec { stick_bottom: false })
         .key("home-pane")
         .on_pointer_move_local(|s: &mut State, at, tx| cover_pointer(s, Some(at), tx))
@@ -2210,6 +2395,94 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
 }
 
 /// Home's column, counting what it holds: the measure needs the number of its gaps (FirstLaunch.tsx `children.length`).
+fn home_starters(s: &State, l: &crate::look::controls::Look) -> (El, El) {
+    use crate::look::{controls, icons};
+    let single = s.home.starter_single_column.get();
+    let roles = s.teammates.iter().map(|t| t.role.as_str()).collect::<Vec<_>>();
+    let mut links = row().gap(4.0);
+    if crate::issue_list::offered(s) {
+        links = links.child(
+            controls::composer_chip(l, Some(controls::glyph(l, &icons::INBOX, 12.0, Some(l.c("text-muted")))), START_FROM_ISSUE, false)
+                .key("home-start-from-issue")
+                .help("An open GitHub issue in this folder, with its text and pictures. Choosing one fills the box; nothing is sent until you press Send.")
+                .on_press(|s: &mut State| { if home_starters_shown(s) { crate::issue_list::open_list(s); } }),
+        );
+    }
+    let links = links.child(
+        controls::composer_chip(l, None, COMPARE_MODELS, false)
+            .key("home-compare-models")
+            .help("Ask two or three models anything and see the answers side by side")
+            .child(controls::glyph(l, &icons::CHEVRON_RIGHT, 12.0, Some(l.c("text-muted"))))
+            .on_press(compare_own_words),
+    );
+    let head = section_head(l, START_A_CONVERSATION, None, Some(links)).key("home-starters-head");
+    let short = s.home.short_window.get();
+    // Horizontal gutter only (shell.css:6518–6524; tokens.css:579). Rune's gaps() takes row then column.
+    let mut list = if short {
+        col().equal_columns(if single { 1 } else { 2 }).gaps(0.0, l.t.px("space-7"))
+    } else {
+        row().gap(0.0).flex_wrap()
+    }.key("home-starters").w_full();
+    let starters = starters::starters_for_roles(&roles);
+    let last = starters.len().saturating_sub(1);
+    for (idx, starter) in starters.into_iter().enumerate() {
+        let id = starter.id.clone();
+        let prompt = starter.prompt;
+        let mode = starter.mode;
+        let changes = starter.compare_changes;
+        let mode_help = match mode { Some("plan") => ", in Plan mode", Some(_) => ", in Ask mode", None => "" };
+        let help = format!("{}. Puts the words in the box for your teammate{mode_help}. Nothing is sent until you press Send.", starter.line);
+        let compare_help = if changes {
+            "Two models do this side by side, each in its own copy; you keep the one you like"
+        } else {
+            "Two models answer this side by side"
+        };
+        // shell.css:6563–6598 and :23862–23865: actual press target keeps its 18px icon seat and tight padding.
+        let start = row().grow(1.0).gap(12.0).center_y();
+        let start = if short {
+            start.min_w(0.0).px(8.0).py(if s.home.fit.tight { 4.0 } else { 6.0 })
+                .child(row().size(18.0, 18.0).center()
+                    .child(controls::glyph(l, starter_icon(starter.label), 16.0, Some(l.c("text-secondary")))))
+        } else {
+            start.child(controls::glyph(l, starter_icon(starter.label), 15.0, Some(l.c("text-muted"))))
+        }
+            .child(text(starter.label).font(rune::TextStyle::new(crate::look::type_::HOME_STARTER_LABEL_PX, 400.0))
+                .color(l.c("text-primary")).grow(1.0))
+            .children(single.then(|| text(starter.line).font(type_::LABEL).color(l.c("text-muted")).wrap()))
+            .role("button").label(starter.label).focusable(true).help(help)
+            .key(format!("home-start-button-{id}"))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| apply_starter(s, &id, prompt, mode, tx));
+        // shell.css:6610–6625. Reserve the mouse/keyboard target even while Compare's ink is hidden.
+        let compare = if short {
+            row().gap(6.0).center_y().px(10.0).py(3.0)
+                .border(1.0, l.c("border-hairline").alpha(0.0)).border_layout()
+        } else {
+            row().gap(l.t.px("space-2")).center_y()
+        }
+            .child(controls::glyph(l, &icons::COLUMNS, 13.0, Some(l.c("text-muted"))))
+            .child(text(COMPARE).font(l.ty.mono).color(l.c("text-muted")))
+            .role("button").label(format!("Compare models on: {}", starter.label))
+            .focusable(true).help(compare_help).key(format!("starter-compare-{}", starter.id))
+            .group_opacity(0.0, 1.0)
+            .on_press(move |s: &mut State| compare_starter(s, prompt, changes));
+        // StarterList.tsx:137–152; shell.css:25667–25677 reveals this sibling on hover or focus-within.
+        let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
+        let last_row = if single { idx == last } else { idx / 2 == last / 2 };
+        let line = if short {
+            row().w_full().min_w(0.0).gap(l.t.px("space-4")).center_y()
+                .border_sides([0.0, 0.0, if last_row { 0.0 } else { 1.0 }, 0.0], l.c("border-hairline"))
+                .border_layout()
+        } else {
+            row().w_full().gap(12.0).py(9.0).px(4.0).center_y()
+                .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
+        }.hover(l.c("hover-surface")).hover_group_focus_within().hover_motion(hover, hover)
+            .child(start).child(compare);
+        let line = if short { line } else { row().w_frac(if single { 1.0 } else { 0.5 }).pr(24.0).child(line) };
+        list = list.child(line.key(format!("starter-{}", starter.id)));
+    }
+    (head, list)
+}
+
 struct HomeColumn {
     el: El,
     count: usize,
@@ -2317,7 +2590,7 @@ pub(super) fn board_view(s: &State, p: &Palette) -> El {
         }
         sections => sections,
     };
-    let now = chrono::Utc::now();
+    let now = s.scene_live_now_ms.and_then(chrono::DateTime::from_timestamp_millis).unwrap_or_else(chrono::Utc::now);
     if let Some(sections) = board {
         let mut columns: Vec<El> = Vec::new();
         for section in sections {
@@ -2351,9 +2624,6 @@ pub(super) fn board_view(s: &State, p: &Palette) -> El {
         .child(body.scroll(ScrollSpec { stick_bottom: false }).grow(1.0))
 }
 
-/// One conversation on the Board: Electron's two-line card (`conversation_board::conv_card`), its teammate's face at 20
-/// beside the title and the one line `Who · under … · state`; a request the conversation is making keeps its words and
-/// its buttons under the card, as `lc-boardwait` draws them (`answer_board` is the approval path).
 #[cfg(test)]
 thread_local! {
     static DRAWN_BOARD_COMMAND: std::cell::Cell<Option<rune::TextStyle>> = const { std::cell::Cell::new(None) };
@@ -2363,6 +2633,9 @@ fn board_command_style() -> rune::TextStyle {
     type_::LABEL.mono()
 }
 
+/// One conversation on the Board: Electron's two-line card (`conversation_board::conv_card`), its teammate's face at 20
+/// beside the title and the one line `Who · under … · state`; a request the conversation is making keeps its words and
+/// its buttons under the card, as `lc-boardwait` draws them (`answer_board` is the approval path).
 fn board_card(
     s: &State,
     p: &Palette,
@@ -2397,7 +2670,8 @@ fn board_card(
     };
     let who = s.recent.iter().find(|r| r.id == mission_id).map(|r| r.teammate.clone()).filter(|name| !name.is_empty());
     let mate = who.as_ref().and_then(|name| s.teammates.iter().find(|t| &t.name == name));
-    let face = mate.map(|mate| crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), 20.0, s.settings_panel.settings.terminal_faces, l));
+    // BoardScreen.tsx:195 and botSizes.ts:41: conversationOwner's face, with its own slot per row.
+    let face = mate.map(|mate| card_face(s, mate, || format!("board-card-face-{mission_id}"), 20.0, locust_core::bot_rig::FaceActivity::Idle, l));
     // BoardScreen.tsx:186-192: no teammate, but a runtime and a model not of your own: its RuntimeMark (13, named), by the
     // sidebar's own rule (`row_runtime`), in the face's 20.
     let face = face.or_else(|| {
@@ -2409,8 +2683,10 @@ fn board_card(
     });
     let meta = (who.as_deref(), under.as_deref(), state_line.as_str());
     let open_id = mission_id.clone();
-    let conv = conversation_board::conv_card(l, column, &mission_id, face, &card.row.title, meta).on_press(move |s: &mut State| {
-        s.opening_conversation = Some(open_id.clone());
+    let conv = conversation_board::conv_card(l, column, &mission_id, face, &card.row.title, meta);
+    let conv = away_or_board_button(conv, move |s: &mut State| {
+        // Opened as a pressed notification is (main.rs open_pressed_notification): the row, or its conversation's tip.
+        s.open_when_listed = Some((open_id.clone(), std::time::Instant::now() + std::time::Duration::from_secs(10)));
         load_unseen(s);
         if s.home.to_look_at.remove(&open_id) {
             save_unseen(s);
@@ -2452,7 +2728,8 @@ fn board_card(
         let label = if ask.kind == "question" { ANSWER } else { REVIEW };
         let open_id = mission_id.clone();
         wait = wait.child(button(label, p).on_press(move |s: &mut State| {
-            s.opening_conversation = Some(open_id.clone());
+            // Opened as a pressed notification is (main.rs open_pressed_notification): the row, or its conversation's tip.
+            s.open_when_listed = Some((open_id.clone(), std::time::Instant::now() + std::time::Duration::from_secs(10)));
             if crate::pages::is(s, crate::pages::Page::Board) {
                 crate::pages::show(s, crate::pages::Page::Conversation);
             }
@@ -3219,6 +3496,10 @@ mod home_cover_ported_tests;
 mod home_cover_tests;
 
 #[cfg(test)]
+#[path = "home_team_one_grid_tests.rs"]
+mod home_team_one_grid_tests;
+
+#[cfg(test)]
 #[path = "home_agents_fold_tests.rs"]
 mod home_agents_fold_tests;
 
@@ -3237,6 +3518,10 @@ mod cover_lighting_wake_tests;
 #[cfg(test)]
 #[path = "home_lockup_power_tests.rs"]
 mod home_lockup_power_tests;
+
+#[cfg(test)]
+#[path = "home_cover_rest_tests.rs"]
+mod home_cover_rest_tests;
 
 #[cfg(test)]
 #[path = "home_beam_tests.rs"]
@@ -3290,6 +3575,10 @@ mod page_starter_tests;
 mod home_starter_compares_tests;
 
 #[cfg(test)]
+#[path = "home_starters_job111_tests.rs"]
+mod home_starters_job111_tests;
+
+#[cfg(test)]
 mod home_issue_starter_tests {
     use super::*;
     use std::path::PathBuf;
@@ -3311,6 +3600,7 @@ mod home_issue_starter_tests {
                 runs_in: "ask".into(),
                 folder: Some("/tmp/acme-hearth".into()),
             }];
+            crate::scenes::seed_picture_agents(&mut s);
             if ready {
                 s.issues.ready = Some((PathBuf::from("/tmp/acme-hearth"), true));
             }
@@ -3342,7 +3632,8 @@ mod home_issue_starter_tests {
         rt_present.pointer_down(x, y);
         rt_present.pointer_up(x, y);
         rt_present.frame(0.0);
-        assert!(!crate::pages::is(&rt_present.state, crate::pages::Page::Home));
+        // App.tsx:10117,3037–3045 opens the issue list on Home, without choosing a conversation.
+        assert!(crate::pages::is(&rt_present.state, crate::pages::Page::Home));
         // The press was this chip's own, not a starter's beside it: no prompt was put in the box, no compare opened.
         assert!(rt_present.state.draft.text.is_empty(), "the issue chip puts nothing in the message box");
         assert!(rt_present.state.compare.picks.is_empty(), "and opens no comparison");
@@ -3680,3 +3971,35 @@ mod first_launch_tests {
         assert_eq!(std::fs::read_to_string(roster).unwrap(), "{not a roster");
     }
 }
+
+#[cfg(test)]
+#[path = "away_board_job101_tests.rs"]
+mod away_board_job101_tests;
+
+#[cfg(test)]
+#[path = "home_team_templates_job111_tests.rs"]
+mod home_team_templates_job111_tests;
+
+#[cfg(test)]
+#[path = "home_first_hour_tests.rs"]
+mod home_first_hour_tests;
+
+#[cfg(test)]
+#[path = "home_look_cast_tests.rs"]
+mod home_look_cast_tests;
+
+#[cfg(test)]
+#[path = "home_cover_motion_window_tests.rs"]
+mod home_cover_motion_window_tests;
+
+#[cfg(test)]
+#[path = "home_cover_size_tests.rs"]
+mod home_cover_size_tests;
+
+#[cfg(test)]
+#[path = "home_team_template_126_cases.rs"]
+mod home_team_template_126_cases;
+
+#[cfg(test)]
+#[path = "home_board_pet_tests.rs"]
+mod home_board_pet_tests;

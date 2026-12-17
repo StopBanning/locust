@@ -16,6 +16,8 @@ pub(super) struct Panel {
     pub as_lines: HashSet<usize>,
     /// Selected earlier turn index per file path (`FileViewer.tsx::showing`).
     pub file_turn: HashMap<String, usize>,
+    history: HashMap<String, PickedVersion>,
+    history_revision: u64,
     /// Per-file toggle to show what that earlier turn changed rather than the rebuilt file (`FileViewer.tsx::asChange`).
     pub file_turn_as_change: HashSet<String>,
     pub files: bool,
@@ -29,6 +31,56 @@ pub(super) struct Panel {
     /// Walk me through it (ChangesPanel.tsx, 0.771): asked, shown, or why not. Ended by closing it, another commit
     /// picked, the change read again, or a turn that may change it.
     pub walk: Option<Walk>,
+}
+
+#[derive(Default)]
+struct PickedVersion {
+    source: crate::draw_cache::DiskValue<Option<String>>,
+    turns: Vec<locust_core::file_versions::FileTurn>,
+    revision: Option<u64>,
+    showing: Option<usize>,
+    rebuilt: Option<locust_core::file_versions::Reversed>,
+}
+
+impl Panel {
+    pub(super) fn invalidate_history_turns(&mut self) {
+        self.history_revision = self.history_revision.wrapping_add(1);
+    }
+}
+
+/// Pick/poll work, not a paint callback. A patch/disk change recomputes only the
+/// selected version. A stable poll stats it but never rereads or reverses the file.
+fn refresh_history(s: &mut State) -> bool {
+    let Some(panel) = crate::pages::is(s, crate::pages::Page::Changes).then_some(&mut s.changes) else {
+        return false;
+    };
+    let items = s.ledger.as_ref().map(|pane| pane.items.as_slice()).unwrap_or(&[]);
+    let workspace = panel.folder.to_str().filter(|p| !p.is_empty());
+    panel.history.retain(|path, _| panel.file_turn.contains_key(path));
+    let mut changed = false;
+    for (path, &index) in &panel.file_turn {
+        let version = panel.history.entry(path.clone()).or_default();
+        let mut turns_changed = false;
+        if version.revision != Some(panel.history_revision) {
+            let fresh = locust_core::file_versions::file_turns_from_items(items, path, workspace);
+            turns_changed = version.turns != fresh;
+            version.turns = fresh;
+            version.revision = Some(panel.history_revision);
+        }
+        let showing = (index < version.turns.len()).then_some(index);
+        let read = showing.is_some() && !panel.folder.as_os_str().is_empty() && {
+            let full = panel.folder.join(path);
+            version.source.refresh(std::slice::from_ref(&full), || std::fs::read_to_string(&full).ok())
+        };
+        if read || turns_changed || version.showing != showing {
+            version.showing = showing;
+            version.rebuilt = showing
+                .zip(version.source.value().as_deref())
+                .map(|(i, now)| locust_core::file_versions::file_as_it_was(now, &version.turns, i));
+            changed = true;
+        }
+    }
+    changed
 }
 
 pub(super) enum Walk {
@@ -136,6 +188,7 @@ fn refresh(s: &mut State, sha: Option<&str>) {
     s.changes.contexts.clear();
     s.changes.as_lines.clear();
     s.changes.file_turn.clear();
+    s.changes.history.clear();
     s.changes.file_turn_as_change.clear();
     s.changes.closed_folders.clear();
     s.changes.asking = None;
@@ -257,7 +310,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
     }
     s.changes.was_running = running;
-    changed
+    changed | refresh_history(s)
 }
 
 pub(super) fn line_count_marks(added: usize, removed: usize, p: &Palette) -> El {
@@ -418,7 +471,7 @@ fn more_menu(s: &State, p: &Palette) -> El {
             })
     };
     let files_words = if s.changes.files { "Hide files" } else { "Show files" };
-    row().w_full().justify_end().child(
+    row().w_full().justify_end().child(crate::window_glass::frosted_surface(s, p.dark,
         col()
             .key("changes-menu")
             .w(200.0)
@@ -435,7 +488,7 @@ fn more_menu(s: &State, p: &Palette) -> El {
                 }
             }))
             .child(item("Expand all files", |s| s.changes.folded.clear()))
-            .child(item("Refresh", |s| refresh(s, None))),
+            .child(item("Refresh", |s| refresh(s, None)))),
     )
 }
 
@@ -578,6 +631,7 @@ fn version_strip(
                 } else {
                     s.changes.file_turn.insert(path_for_click.clone(), t_idx);
                 }
+                refresh_history(s);
             });
         strip = strip.child(if active {
             chip.fill(l.c("bg-selected")).radius(crate::look::shape::CHANGES_PANEL_VERSION_STRIP_CORNER)
@@ -595,6 +649,7 @@ fn version_strip(
         .on_press(move |s: &mut State| {
             s.changes.file_turn.remove(&path_for_now);
             s.changes.file_turn_as_change.remove(&path_for_now);
+            s.changes.history.remove(&path_for_now);
         });
     strip.child(if now_active {
         now_chip.fill(l.c("bg-selected")).radius(crate::look::shape::CHANGES_PANEL_VERSION_STRIP_BUTTON)
@@ -936,31 +991,34 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     );
                 }
                 if open {
-                    let items = s.ledger.as_ref().map(|pane| pane.items.as_slice()).unwrap_or(&[]);
-                    let workspace = panel.folder.to_str().filter(|path| !path.is_empty());
-                    let turns = locust_core::file_versions::file_turns_from_items(items, &f.path, workspace);
+                    let selected = panel.history.get(&f.path);
+                    let unselected_turns;
+                    let turns = if let Some(version) = selected {
+                        version.turns.as_slice()
+                    } else {
+                        let items = s.ledger.as_ref().map(|pane| pane.items.as_slice()).unwrap_or(&[]);
+                        let workspace = panel.folder.to_str().filter(|path| !path.is_empty());
+                        unselected_turns = locust_core::file_versions::file_turns_from_items(items, &f.path, workspace);
+                        unselected_turns.as_slice()
+                    };
                     let showing_turn = panel
                         .file_turn
                         .get(&f.path)
                         .copied()
                         .filter(|&idx| idx < turns.len());
                     if !turns.is_empty() {
-                        file = file.child(version_strip(i, &f.path, &turns, showing_turn, p));
+                        file = file.child(version_strip(i, &f.path, turns, showing_turn, p));
                     }
                     let is_doc = locust_core::text_files::viewer_mode(&f.path)
                         == locust_core::text_files::ViewerMode::Markdown;
                     if let Some(t_idx) = showing_turn {
                         let version = &turns[t_idx];
                         let turn_name = format!("turn {}", t_idx + 1);
-                        let current_text = (!panel.folder.as_os_str().is_empty())
-                            .then(|| std::fs::read_to_string(panel.folder.join(&f.path)).ok())
-                            .flatten();
-                        let rebuilt = current_text
-                            .as_deref()
-                            .map(|now| locust_core::file_versions::file_as_it_was(now, &turns, t_idx));
+                        let rebuilt = selected.filter(|version| version.showing == Some(t_idx))
+                            .and_then(|version| version.rebuilt.as_ref());
                         let as_change = panel.file_turn_as_change.contains(&f.path);
                         match rebuilt {
-                            Some(locust_core::file_versions::Reversed::Ok(ref body)) if !as_change => {
+                            Some(locust_core::file_versions::Reversed::Ok(body)) if !as_change => {
                                 let note = match body {
                                     None => format!("The file was not there after {turn_name}."),
                                     Some(_) => format!("The file as it was after {turn_name}."),

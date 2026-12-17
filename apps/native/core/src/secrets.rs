@@ -3,6 +3,7 @@
 
 use crate::invariants;
 use regex::Regex;
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 struct Shape {
@@ -245,9 +246,29 @@ pub fn sensitive_key(key: &str) -> bool {
     .is_match(key)
 }
 
+// Only measure whole-text buffers allocated by the scrub, not regex engine scratch space.
+#[cfg(test)]
+thread_local! {
+    static SCRUB_BUFFERS: std::cell::RefCell<Option<Vec<usize>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn count_scrub_buffer(bytes: usize) {
+    SCRUB_BUFFERS.with_borrow_mut(|active| {
+        if let Some(sizes) = active {
+            sizes.push(bytes);
+        }
+    });
+}
+
 /// Evidence/display scrub used by ledger and runtime events (`[redacted]`),
 /// using adapter-style shapes and key=value redaction.
 pub fn redact_secrets(text: &str) -> String {
+    redacted_text(text).into_owned()
+}
+
+/// A no-match regex pass can keep the exact input buffer, including a previous pass's result.
+pub(crate) fn redacted_text(text: &str) -> Cow<'_, str> {
     static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     let rules = RULES.get_or_init(|| {
         [
@@ -280,9 +301,20 @@ pub fn redact_secrets(text: &str) -> String {
         .map(|(p, r)| (invariants::regex(p), r))
         .collect()
     });
-    let mut safe = text.replace('\0', "");
+    let mut safe = if text.contains('\0') {
+        let without_nul = text.replace('\0', "");
+        #[cfg(test)]
+        count_scrub_buffer(without_nul.capacity());
+        Cow::Owned(without_nul)
+    } else {
+        Cow::Borrowed(text)
+    };
     for (re, replacement) in rules {
-        safe = re.replace_all(&safe, *replacement).into_owned();
+        if let Cow::Owned(replaced) = re.replace_all(&safe, *replacement) {
+            #[cfg(test)]
+            count_scrub_buffer(replaced.capacity());
+            safe = Cow::Owned(replaced);
+        }
     }
     safe
 }
@@ -512,5 +544,44 @@ mod tests {
         let token = format!("sk-ant-oat01-{}", "Q".repeat(40)); // public-guard: allow
         assert!(!redact_secrets(r#"{"refreshToken":"abcdef123456"}"#).contains("abcdef123456"));
         assert!(!redact_secrets(&format!("token {token} here")).contains(&token));
+    }
+}
+
+#[cfg(test)]
+mod streaming_scrub_tests {
+    use super::*;
+    use crate::ledger::{Item, Transcript};
+    use serde_json::json;
+
+    // case: packages/runtime-adapters/src/codex-events.ts:453-479 — display scrub retains clean output.
+    #[test]
+    fn a_streamed_clean_tool_output_needs_no_full_size_scrub_buffers() {
+        let output = "Clean logs: finished each lookup.\n".repeat(3_125);
+        assert!((100_000..131_072).contains(&output.len()));
+        let mut transcript = Transcript::default();
+        let record = |seq, status: &str, payload| {
+            json!({ "recordType": "mission.event", "event": {
+                "sequence": seq, "type": status, "occurredAt": "2026-01-01T00:00:00Z",
+                "payload": payload
+            }})
+        };
+        transcript.apply(vec![record(1, "tool.started", json!({"itemId":"read","name":"Read"}))]);
+        SCRUB_BUFFERS.with_borrow_mut(|active| *active = Some(Vec::new()));
+        transcript.apply(vec![record(2, "tool.completed", json!({
+            "itemId":"read", "name":"Read", "output":output
+        }))]);
+        let sizes = SCRUB_BUFFERS.with_borrow_mut(|active| active.take().unwrap());
+        assert!(transcript.items.iter().any(|item| matches!(
+            item, Item::Tool { detail, .. } if detail.output == output
+        )), "the real fold keeps the whole clean output");
+        let buffers = sizes.iter().filter(|&&bytes| bytes >= output.len()).count();
+        assert_eq!(buffers, 0, "no full-size scrub buffers: {sizes:?}");
+    }
+
+    // case: packages/runtime-adapters/src/codex-events.ts:455-475 — strip NUL first, then apply all rules in order.
+    #[test]
+    fn display_scrub_keeps_later_replacements_and_drops_nul() {
+        let text = "A\0 Bearer __FAKE_FIXTURE__ ; \"refreshToken\":\"synthetic-test-only\" ; Z";
+        assert_eq!(crate::ledger::scrub(text), "A Bearer [redacted] ; \"refreshToken\":\"[redacted]\" ; Z");
     }
 }

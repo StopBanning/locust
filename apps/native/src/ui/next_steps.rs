@@ -224,6 +224,8 @@ pub(super) fn view(
     // `.lc-nextsteps` (shell.css:6961): ONE box, at most 560 wide, the head and every task inside it, gap 0.
     let mut box_col = col()
         .key(format!("next-steps-{scope}"))
+        .role("region")
+        .label("Suggested tasks")
         .w_full()
         .max_w(BOX_MAX_W)
         .mt(BOX_MARGIN_TOP)
@@ -237,6 +239,7 @@ pub(super) fn view(
     for (idx, step) in shown.iter().enumerate() {
         let gkey = gone_key(scope, step);
         let away_key = gkey.clone();
+        let away_by_key = away_key.clone();
         let here_key = gkey.clone();
         let start_key = gkey;
 
@@ -255,6 +258,7 @@ pub(super) fn view(
             .child(
                 // Electron's `.lc-nextstep__brief`: plain sans, secondary colour, 1.45 lines, cut at two (shell.css:7006).
                 text(step.brief.clone())
+                    .help(step.brief.clone())
                     .font(BRIEF)
                     .color(l.c("text-secondary"))
                     .max_lines(BRIEF_LINES),
@@ -274,9 +278,15 @@ pub(super) fn view(
             .hover_group()
             .press_scale(AWAY_PRESSED)
             .role("button")
+            .focusable(true)
             .label(format!("Put away: {}", step.title))
             .help("Put it away")
             .child(text("×").key(format!("next-step-away-mark-{scope}-{idx}")).font(WORDS).color(l.c("text-muted")).group_color(l.c("text-primary")))
+            .on_key(move |s: &mut State, event, tx| {
+                if event.key != Key::Enter || event.mods != rune::Mods::default() { return false; }
+                if !tx.key_repeat() { s.next_steps_gone.insert(away_by_key.clone()); }
+                true
+            })
             .on_press(move |s: &mut State| {
                 s.next_steps_gone.insert(away_key.clone());
             });

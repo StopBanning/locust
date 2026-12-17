@@ -40,6 +40,14 @@ def main():
         if "--json" not in argv[1:]:
             sys.stderr.write(f"expected --json in agents args: {argv!r}\n")
             sys.exit(2)
+        # O52: an answer held until this file exists (at most 30 s), so a test can tell a caller that waits.
+        gate = os.environ.get("CLAUDE_BG_AGENTS_GATE")
+        if gate:
+            import time
+            for _ in range(3000):
+                if os.path.exists(gate):
+                    break
+                time.sleep(0.01)
         agents_file = os.environ.get("CLAUDE_BG_AGENTS_FILE")
         if agents_file and os.path.exists(agents_file):
             with open(agents_file, "r", encoding="utf-8") as f:

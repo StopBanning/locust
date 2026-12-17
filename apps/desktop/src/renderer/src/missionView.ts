@@ -1,7 +1,7 @@
 import type { NormalizedRuntimeEvent, ToolPatch } from '@teammate/runtime-adapters'
 import { providerErrorSentence } from '@teammate/runtime-adapters/provider-error'
 
-import { providerFailedFirst } from '../../shared/carry-on.js'
+import { carryOnReason } from '../../shared/carry-on.js'
 import { cloudRelative } from '../../shared/cloud-computer.js'
 import { SUBAGENT_TOOL } from './faceState.js'
 import { EVENT_WINDOW, TRIMMED_TURN_LINE, windowEvents } from '../../shared/event-window.js'
@@ -30,6 +30,7 @@ import type { DecisionRequest } from '../../shared/decision.js'
 import { isTidyPrompt } from '../../shared/memory-tidy.js'
 import { stepWordsOf } from '../../shared/hand-off.js'
 import { taggedWordsOf } from '../../shared/tagging.js'
+import { clock } from '../../shared/clock.js'
 
 /**
  * Turns the normalized event stream into the thread the workroom renders.
@@ -890,7 +891,7 @@ export function usageWindowsOf(said: string, now: Date = new Date()): readonly U
 export function clockTime(iso: string): string {
   const at = new Date(iso)
   if (Number.isNaN(at.getTime())) return '--:--'
-  return `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
+  return clock(at)
 }
 
 /**
@@ -904,7 +905,7 @@ export function clockTime(iso: string): string {
 export function startedLabel(iso: string, now: Date = new Date()): string | undefined {
   const at = new Date(iso)
   if (Number.isNaN(at.getTime())) return undefined
-  const time = at.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  const time = clock(at)
   const sameDay =
     at.getFullYear() === now.getFullYear()
     && at.getMonth() === now.getMonth()
@@ -1156,6 +1157,8 @@ export interface PlanStep {
 
 export type ThreadItem =
   | { readonly key: string; readonly type: 'agent-message'; readonly text: string; readonly streaming: boolean }
+  /** Words given to the running turn without stopping it (main/mid-turn.ts), by the person or an app. */
+  | { readonly key: string; readonly type: 'said-mid-turn'; readonly text: string; readonly from: 'person' | 'app'; readonly app?: string }
   | {
       /**
        * THE STEPS TAKEN BETWEEN TWO THINGS SAID, as one line (0.491).
@@ -3835,6 +3838,17 @@ export function buildThread(
         break
       }
       case 'adapter.diagnostic': {
+        /*
+         * A MESSAGE GIVEN MID-TURN (main/mid-turn.ts): the person's or an app's words, handed to the running turn
+         * without stopping it. Shown where it was given, as what they said, not as a notice about the run.
+         */
+        if (event.payload.code === 'host.steered') {
+          const given = event.payload as unknown as { readonly said?: unknown; readonly from?: unknown; readonly app?: unknown }
+          if (typeof given.said === 'string' && given.said.trim().length > 0) {
+            items.push({ key: event.id, type: 'said-mid-turn', text: given.said, from: given.from === 'app' ? 'app' : 'person', ...(typeof given.app === 'string' ? { app: given.app } : {}) })
+            break
+          }
+        }
         // About the CLI's own setup: its row in Settings, not the conversation.
         if (isSetupNote(event.payload.message)) break
         // Before any tool runs, only trouble with the RUN ITSELF gets through.
@@ -4644,7 +4658,7 @@ export function railLabel(value: string, limit = 72): string {
  * event on every render while it is open: 34 ms a render at the 500-event
  * cap (renderer audit, 2026-09-22). Same options, so the same string.
  */
-const RAIL_CLOCK = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+const RAIL_CLOCK = { format: (at: Date): string => clock(at, true) }
 
 export function clockOf(occurredAt: string): string {
   const parsed = new Date(occurredAt)
@@ -5067,7 +5081,7 @@ export function stitchedHandoff(
     to: mission.runtime,
     fromModel: prior.model,
     toModel: mission.model,
-    at: new Date(mission.createdAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+    at: clock(new Date(mission.createdAt)),
     unsettledCount: checkpoint?.unsettledActions.length ?? 0,
     // Recorded since 0.519; an older switch recorded nothing, and nothing is guessed.
     omittedBriefing: link.leftOut ?? [],
@@ -5170,7 +5184,7 @@ export interface TurnSwitch {
   /** Locust made this switch because `from`'s plan ran out (0.774), not the person. */
   readonly carriedOn?: true
   /** And it was `from`'s provider failing before it did anything, not its plan (0.839). */
-  readonly carriedFor?: 'provider'
+  readonly carriedFor?: 'plan' | 'provider' | 'process'
 }
 
 export interface ConversationTurn {
@@ -5284,13 +5298,13 @@ export function switchOf(
     to: mission.runtime,
     fromModel: prior.model,
     toModel: mission.model,
-    at: new Date(mission.createdAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+    at: clock(new Date(mission.createdAt)),
     unsettledCount: checkpoint?.unsettledActions.length ?? 0,
     // Recorded since 0.519; an older switch recorded nothing, and nothing is guessed.
     omittedBriefing: link.leftOut ?? [],
     ...(link.leftOutByYou === undefined ? {} : { leftOutByYou: link.leftOutByYou }),
     ...(mission.startedBy?.kind === 'carry-on' ? { carriedOn: true as const } : {}),
-    ...(mission.startedBy?.kind === 'carry-on' && providerFailedFirst(prior.events) ? { carriedFor: 'provider' as const } : {})
+    ...(mission.startedBy?.kind === 'carry-on' ? { carriedFor: carryOnReason(prior.events) ?? 'plan' } : {})
   }
 }
 

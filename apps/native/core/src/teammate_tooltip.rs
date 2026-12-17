@@ -147,6 +147,17 @@ fn same_name(name: &str) -> String {
     name.to_lowercase().split(|c: char| c.is_whitespace() || c == '-').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
+/// status.ts:1499–1504: only a provider that repeats the runtime is not information.
+fn raw_model_label<'a>(runtime: &str, model: &'a str) -> &'a str {
+    if let Some((provider, model_name)) = model.split_once('/')
+        && !provider.is_empty()
+        && provider.eq_ignore_ascii_case(runtime)
+    {
+        return model_name;
+    }
+    model
+}
+
 /// `routeName.ts` `modelDisplayName`: an id spelt out with no alias read (`claude`/`sonnet` is "Sonnet"); the chip's
 /// `route_model_name` and the hover both end here.
 pub fn model_display_name(runtime: &str, model: &str) -> String {
@@ -154,7 +165,7 @@ pub fn model_display_name(runtime: &str, model: &str) -> String {
     if let Some(name) = own_route_bare(model) {
         return CATALOG.with(|c| c.borrow().own_names.get(model).cloned()).unwrap_or_else(|| spell(name));
     }
-    let bare = model.strip_prefix(&format!("{runtime}/")).unwrap_or(model);
+    let bare = raw_model_label(runtime, model);
     if bare.trim().eq_ignore_ascii_case("auto") {
         return "Auto model".into();
     }
@@ -205,6 +216,43 @@ pub fn teammate_tooltip(teammate: &Teammate) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // case: drops a provider that merely repeats the runtime
+    // status.test.ts:1175–1177
+    #[test]
+    fn raw_model_provider_repeating_runtime_is_removed() {
+        assert_eq!(raw_model_label("opencode", "opencode/ling-3.0-flash-fin-free"), "ling-3.0-flash-fin-free");
+    }
+
+    // case: keeps a provider that is real information
+    // status.test.ts:1179–1182
+    #[test]
+    fn raw_model_provider_different_from_runtime_is_kept() {
+        assert_eq!(raw_model_label("opencode", "anthropic/claude-sonnet-4"), "anthropic/claude-sonnet-4");
+    }
+
+    // case: matches case-insensitively, as the ids are written either way
+    // status.test.ts:1184–1186 and routeName.ts:248
+    #[test]
+    fn raw_model_provider_matches_ignoring_case_in_the_actual_display_label() {
+        assert_eq!(raw_model_label("OpenCode", "opencode/big-pickle"), "big-pickle");
+        assert_eq!(model_display_name("OpenCode", "opencode/big-pickle"), "Big Pickle");
+    }
+
+    // case: leaves an id with no provider alone
+    // status.test.ts:1188–1190
+    #[test]
+    fn raw_model_id_without_provider_is_unchanged() {
+        assert_eq!(raw_model_label("claude", "sonnet"), "sonnet");
+    }
+
+    // case: leaves a leading slash alone rather than eating the id
+    // status.test.ts:1192–1194
+    #[test]
+    fn raw_model_leading_slash_reaches_label_verbatim() {
+        assert_eq!(raw_model_label("opencode", "/weird"), "/weird");
+    }
+
     fn mate(name: &str, role: &str, route: Option<(&str, &str)>) -> Teammate {
         Teammate { id: "tm_test".into(), name: name.into(), role: role.into(),
             runtime: route.map(|r| r.0.into()), model: route.map(|r| r.1.into()),

@@ -76,6 +76,9 @@ pub(super) fn cards(s: &State, body: &str, p: &Palette) -> Option<El> {
 
 fn card_for_reply(s: &State, l: &crate::look::controls::Look, index: usize, item: Published) -> El {
     let url = item.url.clone();
+    let detail = format!("{} · {}", item.kind, item.host);
+    // PublishedCards.tsx:28–53: the visible contents name the button; its URL is the title.
+    let name = format!("{} {detail} Open", item.title);
     let context = crate::conversation_draft_key(s);
     // PublishedCards.tsx:28–57, shell.css:8325–8383; controls.rs is deliberately unchanged.
     let title_style = rune::TextStyle { weight: 600.0, ..type_::BODY_INHERITED }
@@ -86,12 +89,12 @@ fn card_for_reply(s: &State, l: &crate::look::controls::Look, index: usize, item
         .border(1.0, l.c("border-hairline")).border_layout().hover_border(l.c("border-strong"))
         .focusable(true).focus_ring(2.0, 2.0, l.c("border-strong"))
         .key(format!("published-{index}")).role("button")
-        .label(item.url.clone()).help(item.url.clone())
+        .label(name).help(item.url.clone())
         .child(crate::look::controls::glyph(l, &crate::look::icons::FILE, 16.0, Some(l.c("text-secondary")))
             .key("published-mark"))
         .child(col().grow(1.0).shrink().min_w(0.0)
             .child(text(item.title).font(title_style).color(l.c("text-primary")).truncate().key("published-title"))
-            .child(text(format!("{} · {}", item.kind, item.host)).font(type_::BODY)
+            .child(text(detail).font(type_::BODY)
                 .color(l.c("text-muted")).truncate().key("published-description")))
         .child(text("Open").font(type_::BODY).color(l.c("text-secondary")).no_wrap().key("published-open"))
         .on_press(move |s: &mut State| {

@@ -1,0 +1,186 @@
+use super::*;
+
+fn scene(width: f32) -> rune::Runtime<State> {
+    let mut s = State::default();
+    home_reference_scene(&mut s);
+    s.home.splash_open = false;
+    s.scene_live_now_ms = Some(1_800_000_000_000);
+    let mut rt = rune::Runtime::new(s, crate::view, (width, 2000.0), rune::Env::new(true, 1.0));
+    rt.set_tab_visits_controls(true);
+    for _ in 0..8 { rt.frame(0.05); }
+    rt
+}
+
+fn shape(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn press(rt: &mut rune::Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_move(x, y);
+    rt.frame(0.15);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+}
+
+// case: App.tsx:10104–10107 and StarterList.tsx:127–133 — empty own-words comparison opens the picker in Home, never sends.
+#[test]
+fn home_compare_models_opens_the_picker_without_sending_or_leaving_home() {
+    let mut rt = scene(1215.0);
+    assert_eq!(shape(&rt, "home-compare-models").help.as_deref(),
+        Some("Ask two or three models anything and see the answers side by side"));
+    assert!(rt.state.draft.text.is_empty());
+    press(&mut rt, "home-compare-models");
+    assert_eq!(crate::page_shown(&rt.state), crate::pages::Page::Home);
+    assert_eq!(rt.state.compare.composer_mode, crate::compare_view::CompareComposerMode::Compare);
+    assert_eq!(rt.state.compare.model_menu, Some(0));
+    assert!(rt.state.draft.text.is_empty() && rt.state.flight.is_none() && rt.state.compare.compares.is_empty());
+}
+
+// case: FirstLaunch.tsx:646–652,871–873 — both Show all and unfinished discovery remove the StarterList, ready folded shows it again.
+#[test]
+fn home_starters_are_only_in_the_folded_ready_accounts_state() {
+    let mut rt = scene(1215.0);
+    let agents = rt.state.settings_panel.agents.clone().unwrap();
+    assert!(rt.find("home-starters").is_some());
+    press(&mut rt, "home-agents-show-all");
+    assert!(rt.state.home.agents_open && rt.find("home-starters").is_none());
+    rt.update(|s, _| { s.home.agents_open = false; s.settings_panel.agents = None; });
+    rt.frame(0.016);
+    assert!(rt.find("home-starters").is_none());
+    rt.update(|s, _| s.settings_panel.agents = Some(agents));
+    rt.frame(0.016);
+    assert!(rt.find("home-starters").is_some());
+}
+
+// case: StarterList.tsx:137–142 and shell.css:6549–6561 — a brief in one column and the full tooltip in both layouts.
+#[test]
+fn home_starters_put_the_brief_in_a_narrow_row_and_the_exact_help_in_each_layout() {
+    let brief = "Agree on the approach before anything changes";
+    for width in [740.0, 1215.0] {
+        let rt = scene(width);
+        let start = shape(&rt, "home-start-button-plan");
+        assert_eq!(start.help.as_deref(), Some("Agree on the approach before anything changes. Puts the words in the box for your teammate, in Plan mode. Nothing is sent until you press Send."));
+        let visible_brief = rt.elements().iter().any(|e| e.path.starts_with(&format!("{}/", start.path)) && e.text.as_deref() == Some(brief));
+        assert_eq!(visible_brief, width == 740.0);
+    }
+}
+
+// case: StarterList.tsx:143–152 and shell.css:25667–25677 — Compare's exact accessible target, both kinds of help, hover and an accessible Tab stop.
+#[test]
+fn starter_compare_reveals_on_hover_and_keyboard_focus_and_says_what_comparison_will_do() {
+    // The Home cover and account readers can request unrelated frames. Isolate the actual
+    // StarterList draw so an extra frame here can only come from the controls under test.
+    let mut rt = rune::Runtime::new(scene(1215.0).state, |s, _| {
+        let l = crate::look::controls::Look::new(true);
+        let (head, list) = home_starters(s, &l);
+        col().w_full().child(head).child(list)
+    }, (1215.0, 340.0), rune::Env::new(true, 1.0));
+    rt.set_tab_visits_controls(true);
+    rt.frame(0.016);
+    let compare = shape(&rt, "starter-compare-debug");
+    assert_eq!(compare.label.as_deref(), Some("Compare models on: Debug an issue"));
+    assert_eq!(compare.help.as_deref(), Some("Two models do this side by side, each in its own copy; you keep the one you like"));
+    assert_eq!(shape(&rt, "starter-compare-review").help.as_deref(), Some("Two models answer this side by side"));
+    assert!(compare.focusable);
+    assert_eq!(compare.opacity, 0.0, "at pointer rest the Compare control is not painted");
+    let (x, y) = rt.find("home-start-button-debug").unwrap();
+    rt.pointer_move(x, y);
+    for _ in 0..5 { rt.frame(0.04); }
+    assert_eq!(shape(&rt, "starter-compare-debug").opacity, 1.0, "pointing at the starter reveals its separate Compare");
+    assert!(!rt.frame(0.04), "hovering a settled starter asks for no extra frame");
+    rt.pointer_move(0.0, 0.0);
+    for _ in 0..5 { rt.frame(0.04); }
+    assert_eq!(shape(&rt, "starter-compare-debug").opacity, 0.0);
+    for _ in 0..80 {
+        if shape(&rt, "starter-compare-debug").focused { break; }
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.05);
+    }
+    assert!(shape(&rt, "starter-compare-debug").focused, "Tab can still reach a visually quiet Compare");
+    for _ in 0..5 { rt.frame(0.04); }
+    assert_eq!(shape(&rt, "starter-compare-debug").opacity, 1.0);
+}
+
+// case: App.tsx:10118–10129 — the work comparison fills this Home composer, not a new conversation.
+#[test]
+fn the_work_starter_stages_a_comparison_on_home() {
+    let mut rt = scene(1215.0);
+    press(&mut rt, "starter-compare-debug");
+    assert_eq!(crate::page_shown(&rt.state), crate::pages::Page::Home);
+    assert_eq!(rt.state.draft.text, "Find the root cause of this bug, fix it, and show what you changed: ");
+    assert!(rt.state.compare.changes && rt.state.flight.is_none());
+}
+
+// case: App.tsx:10108–10116,8119–8128 — choose the suited teammate through the usual route before setting the mode and draft.
+#[test]
+fn a_suited_starter_switches_through_the_teammate_route_before_filling() {
+    let mut rt = scene(1215.0);
+    let coder = rt.state.teammates.iter().find(|m| m.role == "Code & Migrations").unwrap().id.clone();
+    rt.update(|s, _| {
+        s.selected = s.teammates.iter().position(|t| t.id != coder).unwrap();
+        s.mode_menu = true;
+    });
+    rt.frame(0.016);
+    press(&mut rt, "home-start-button-plan");
+    assert_eq!(crate::page_shown(&rt.state), crate::pages::Page::Conversation);
+    assert_eq!(rt.state.teammates[rt.state.selected].id, coder);
+    assert!(!rt.state.mode_menu, "the ordinary teammate switch closes the prior mode picker");
+    assert_eq!(rt.state.composer_mode.as_deref(), Some("plan"));
+    assert_eq!(rt.state.draft.text, "Read the code first, change nothing, and plan how to: ");
+    assert!(rt.state.flight.is_none());
+}
+
+// case: an-account-shows-how-full-it-is.test.tsx:81–102 and FirstLaunch.tsx:674–691 — two marks, one real meter card, no usage rings.
+// case: is the marks alone, each carrying its card; no rings
+#[test]
+fn home_account_marks_name_only_their_own_usage_and_open_the_real_card() {
+    use locust_core::agents::{Auth, Found, Probe};
+    let mut rt = scene(1215.0);
+    rt.update(|s, _| {
+        let found = |id: &str, name: &str| Found {
+            id: id.into(), display_name: name.into(), version: Some("2.1.283".into()), installed: true, ready: true,
+            status: Probe::Ready, auth: Auth::Authenticated, unsupported_note: None, through_cli: false, checking: false,
+        };
+        s.settings_panel.agents = Some(vec![found("codex", "Codex CLI"), found("claude", "Claude Code")]);
+        let key = locust_core::agent_accounts::usage_key("claude", None);
+        s.usage_readings.insert(key, "5-hour window 35% used".into());
+    });
+    rt.frame(0.016);
+    let claude = shape(&rt, "home-agents-mark-claude");
+    let codex = shape(&rt, "home-agents-mark-codex");
+    assert_eq!(claude.label.as_deref(), Some("Claude Code. Ready · 2.1.283. 35% of the 5-hour window used"));
+    assert_eq!(codex.label.as_deref(), Some("Codex CLI. Ready · 2.1.283"));
+    for mark in [&claude, &codex] { assert_eq!(mark.border_width, 0.0, "a mark is not a usage ring"); }
+    assert!(rt.find("home-agents-mark-claude-details").is_none());
+    let (x, y) = rt.find("home-agents-mark-claude").unwrap();
+    rt.pointer_move(x, y);
+    for _ in 0..5 { rt.frame(0.04); }
+    assert!(rt.find("home-agents-mark-claude-details").is_some());
+    assert_eq!(shape(&rt, "usage-meter-0-figure").text.as_deref(), Some("35%"));
+    let (x, y) = rt.find("home-agents-mark-codex").unwrap();
+    rt.pointer_move(x, y);
+    for _ in 0..5 { rt.frame(0.04); }
+    assert!(rt.find("home-agents-mark-codex-details").is_some());
+    assert!(rt.find("home-agents-mark-claude-details").is_none());
+    assert!(rt.find("usage-meter-0-figure").is_none(), "an account with no reading draws no meter");
+}
+
+// case: StarterList.tsx:70–86 and App.tsx:10108–10116 — an unmatched starter fills Home without selecting a teammate.
+#[test]
+fn an_unmatched_starter_keeps_the_message_in_the_home_box() {
+    let mut rt = scene(1215.0);
+    rt.update(|s, _| {
+        for mate in &mut s.teammates { mate.role = "Another role".into(); }
+    });
+    rt.frame(0.016);
+    let selected = rt.state.selected;
+    press(&mut rt, "home-start-button-plan");
+    assert_eq!(crate::page_shown(&rt.state), crate::pages::Page::Home);
+    assert_eq!(rt.state.selected, selected);
+    assert_eq!(crate::composer_mode_for(&rt.state, crate::pages::Page::Home), Some("plan"));
+    assert_eq!(rt.state.draft.text, "Read the code first, change nothing, and plan how to: ");
+    assert!(rt.state.flight.is_none());
+}

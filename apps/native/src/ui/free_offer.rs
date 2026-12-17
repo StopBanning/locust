@@ -2,11 +2,6 @@
 use super::*;
 use locust_core::connectors_off::{self, FREE_START_RUNTIME, LimitModelWhy, RetiredMission};
 
-fn is_busy_note(level: &str, text: &str) -> bool {
-    level == "warning"
-        && (text.contains("provider answered") || text.contains("trying again on its own"))
-}
-
 fn parse_rfc3339_ms(s: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.timestamp_millis())
 }
@@ -91,12 +86,24 @@ pub(super) fn failed_free_model(s: &State) -> Option<(&ledger::Metadata, LimitMo
     Some((turn, why))
 }
 
+#[cfg(test)]
+thread_local! { static LIMIT_HISTORY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 pub(super) fn limit_replacement(s: &State, now_ms: i64) -> Option<(LimitModelWhy, String)> {
     let (turn, why) = failed_free_model(s)?;
     let teammate = &s.ledger.as_ref()?.header.id;
     let mut models = opencode_models(s, teammate);
-    let history: Vec<_> = s.ledger_summaries.values().filter_map(RetiredMission::from_summary).collect();
-    let down = connectors_off::down_free_models(&history, now_ms);
+    let unavailable = s.ledger_summaries.unavailable_free.get_or_init(|| {
+        let history: Vec<_> = s.ledger_summaries.values().filter_map(|summary| {
+            #[cfg(test)]
+            LIMIT_HISTORY_VISITS.with(|n| n.set(n.get() + 1));
+            RetiredMission::from_summary(summary)
+        }).collect();
+        connectors_off::unavailable_free_models(&history)
+    });
+    let down: std::collections::HashSet<_> = models.iter()
+        .filter(|model| unavailable.get(&model.id).is_some_and(|&at| connectors_off::free_model_is_still_down(at, now_ms)))
+        .map(|model| model.id.clone()).collect();
     let next = if why == LimitModelWhy::Retired {
         models.retain(|model| model.id != turn.model);
         connectors_off::free_start_model(
@@ -180,11 +187,7 @@ fn view_at(s: &State, p: &Palette, now_ms: i64) -> Option<El> {
     let models = opencode_models(s, &teammate_id);
     let next = locust_core::route_rows::next_free_model(&runtime, Some(&model), &models, &[]);
 
-    let has_busy_note = turn_items.iter().any(|i| match i {
-        ledger::Item::Note { level, text } => is_busy_note(level, text),
-        _ => false,
-    });
-    if has_busy_note && let Some(next) = next {
+    if pane.snapshot.busy_provider && let Some(next) = next {
         let label = format!("Stop and switch to {}", locust_core::teammate_tooltip::route_model_name("opencode", &next.id));
         return Some(
             row()
@@ -360,47 +363,83 @@ mod tests {
         rt
     }
 
+    /// Read real diagnostic events, rather than constructing a Note that has lost its code.
+    fn recorded_busy(code: &str) -> ledger::Snapshot {
+        use serde_json::json;
+        const ID: &str = "synthetic_busy";
+        let dir = std::env::temp_dir().join(format!("locust-job128-busy-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let records = [
+            json!({"schemaVersion":27,"recordType":"mission.created","metadata":{
+                "missionId":ID,"runtime":"opencode","model":"opencode/glm-5.3-flash-free",
+                "createdAt":"2026-09-26T19:00:00.000Z","prompt":"Where can I keep savings for three years?"}}),
+            json!({"schemaVersion":27,"recordType":"mission.event","event":{
+                "sequence":1,"type":"run.started","sourceAdapter":"opencode","occurredAt":"2026-09-26T19:00:00.000Z",
+                "payload":{}}}),
+            json!({"schemaVersion":27,"recordType":"mission.event","event":{
+                "sequence":2,"type":"adapter.diagnostic","sourceAdapter":"opencode","occurredAt":"2026-09-26T19:00:01.000Z",
+                "payload":{"code":code,"level":"warning","message":"The model's provider answered: unavailable. OpenCode is trying again on its own."}}}),
+        ];
+        let bytes = records.iter().map(|r| format!("{r}\n")).collect::<String>();
+        std::fs::write(dir.join(format!("{ID}.jsonl")), bytes).unwrap();
+        let snap = ledger::Session::new(dir.clone(), ID.into()).with_headless_replay(None, true).poll().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(snap.running, "the diagnostic is read from a live turn");
+        snap
+    }
+
+    fn render_recorded_busy(code: &str) -> Runtime<State> {
+        let snap = recorded_busy(code);
+        let mut rt = render_offer("opencode", "opencode/glm-5.3-flash-free", "2026-09-26T19:00:00.000Z", vec![], 0);
+        rt.update(move |s, _| s.ledger.as_mut().unwrap().snapshot = snap);
+        rt.frame(0.016);
+        rt
+    }
+
+    // apps/desktop/src/renderer/src/a-busy-free-model-offers-the-next.test.tsx:65–70
+    // case: is marked busy only for a provider that is turning requests away
+    #[test]
+    fn a_busy_provider_offer_uses_the_recorded_code_not_the_retry_sentence() {
+        for (code, offered) in [("opencode.provider_busy.runtime_error", true), ("opencode.runtime_error", false)] {
+            let rt = render_recorded_busy(code);
+            assert_eq!(rt.find("busy-free-offer").is_some(), offered, "{code}: the provider code alone controls the switch");
+        }
+    }
+
+    // apps/desktop/src/renderer/src/a-free-model-that-says-nothing-is-offered-another.test.tsx:85–93
+    // case: is wired: the window offers it for the run on screen, with the busy model’s own press
+    #[test]
+    fn the_shown_quiet_turn_switches_its_route_and_returns_its_own_prompt() {
+        let began = chrono::DateTime::parse_from_rfc3339("2026-11-01T05:00:00.000Z").unwrap().timestamp_millis();
+        let mut rt = render_offer("opencode", "opencode/deepseek-v4.1-flash-free", "2026-11-01T05:00:00.000Z",
+            vec![], began + locust_core::route_rows::QUIET_FREE_MS);
+        rt.update(|s, _| s.draft.replace_text("unrelated draft"));
+        rt.frame(0.016);
+        let (x, y) = rt.find("quiet-free-offer-action").expect("quiet switch on the shown turn");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        let pick = rt.state.picks.get("tm_1").expect("switch is wired to the displayed teammate");
+        assert_eq!(pick.runtime.as_deref(), Some("opencode"));
+        assert_eq!(pick.model, "opencode/glm-5.3-flash-free");
+        assert_eq!(rt.state.draft.text, "Where can I keep savings for three years?");
+        assert!(rt.state.draft.focused);
+    }
+
     // a-busy-free-model-offers-the-next.test.tsx
     #[test]
     fn carries_the_offer_as_a_button_under_its_words_and_only_the_busy_one_does() {
-        let rt_busy = render_offer(
-            "opencode",
-            "opencode/glm-5.3-flash-free",
-            "2026-09-26T19:00:00.000Z",
-            vec![ledger::Item::Note {
-                level: "warning".into(),
-                text: "The model's provider answered \"Rate limit exceeded\", and OpenCode is trying again on its own.".into(),
-            }],
-            0,
-        );
+        let rt_busy = render_recorded_busy("opencode.provider_busy.runtime_error");
         assert!(rt_busy.find("busy-free-offer").is_some());
         assert_eq!(text_in(&rt_busy, "busy-free-offer"), vec!["Stop and switch to Beam Free"]);
 
-        let rt_other = render_offer(
-            "opencode",
-            "opencode/glm-5.3-flash-free",
-            "2026-09-26T19:00:00.000Z",
-            vec![ledger::Item::Note {
-                level: "warning".into(),
-                text: "Something else happened.".into(),
-            }],
-            0,
-        );
+        let rt_other = render_recorded_busy("opencode.runtime_error");
         assert!(rt_other.find("busy-free-offer").is_none());
     }
 
     #[test]
     fn clicking_the_offer_stops_the_run_switches_the_route_and_hands_the_message_back() {
-        let mut rt = render_offer(
-            "opencode",
-            "opencode/glm-5.3-flash-free",
-            "2026-09-26T19:00:00.000Z",
-            vec![ledger::Item::Note {
-                level: "warning".into(),
-                text: "The model's provider answered \"Rate limit exceeded\", and OpenCode is trying again on its own.".into(),
-            }],
-            0,
-        );
+        let mut rt = render_recorded_busy("opencode.provider_busy.runtime_error");
         let (x, y) = rt.find("busy-free-offer").expect("busy offer button");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);

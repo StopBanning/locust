@@ -14,6 +14,7 @@ pub enum QueuedVerdict {
 pub struct QueuedRow {
     pub id: String,
     pub key: String,
+    pub wait_for: Option<String>,
     pub text: String,
     pub origin: Origin,
     pub attachments: Vec<String>,
@@ -34,6 +35,13 @@ pub enum Origin {
     /// put two intents in one instruction under whoever typed last. Nothing queues one yet, in either app.
     #[allow(dead_code)]
     Host,
+}
+
+/// Electron steering.ts:218–227: the run holding a row is not its destination.
+pub fn queue_home<'a>(live_on_screen: Option<&'a str>, busy: Option<&'a str>, shown: Option<&'a str>, shown_is_theirs: bool) -> (Option<&'a str>, Option<&'a str>) {
+    let key = live_on_screen.or_else(|| if busy.is_some() && !shown_is_theirs { busy } else { shown.or(busy) });
+    let wait_for = busy.filter(|_| live_on_screen.is_none() && key != busy);
+    (key, wait_for)
 }
 
 pub fn queued_verdict(input: VerdictInput<'_>) -> QueuedVerdict {
@@ -111,6 +119,7 @@ pub fn combine_queued(rows: &[QueuedRow]) -> Vec<QueuedRow> {
     while taken < rows.len() {
         let next = &rows[taken];
         if next.key != front.key
+            || next.wait_for != front.wait_for
             || next.restored != front.restored
             || next.held != front.held
             || !can_merge_follower(next)
@@ -223,7 +232,7 @@ mod tests {
             restored: false,
             held: None,
             retry_at: None,
-            tries: None,
+            wait_for: None, tries: None,
         }
     }
 
@@ -288,7 +297,7 @@ mod renderer_conversation_tests {
     use super::*;
     fn row(id: &str, key: &str) -> QueuedRow {
         QueuedRow { id: id.into(), key: key.into(), text: format!("{key}: {id}"), origin: Origin::Person,
-            attachments: vec![], issue: None, restored: false, held: None, retry_at: None, tries: None }
+            attachments: vec![], issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None }
     }
     fn said(id: &str, key: &str, text: &str) -> QueuedRow { QueuedRow { text: text.into(), ..row(id, key) } }
     fn ids(rows: &[QueuedRow]) -> Vec<&str> { rows.iter().map(|r| r.id.as_str()).collect() }

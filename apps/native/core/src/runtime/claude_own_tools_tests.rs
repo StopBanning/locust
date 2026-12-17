@@ -30,9 +30,11 @@ fn every_mode_lists_its_task_tools_and_never_the_old_todo_tool() {
         assert!(listed.iter().any(|t| t == "TaskCreate") && listed.iter().any(|t| t == "TaskUpdate"), "{mode:?}: {listed:?}");
         assert!(!listed.iter().any(|t| t == "TodoWrite"), "{mode:?}: {listed:?}");
     }
-    // The read-only lists still hold no editing tool.
-    for mode in [Mode::Ask, Mode::Plan] {
-        let listed = tools(mode);
-        assert!(!listed.iter().any(|t| matches!(t.as_str(), "Edit" | "Write" | "NotebookEdit" | "Bash")), "{mode:?}: {listed:?}");
-    }
+    // Ask holds no editing tool. Plan holds only its plan file's Write and Edit, which the bridge confines to the plans
+    // folder (permission_bridge::plan_write_answer, 9 Dec 2026): never a shell or a notebook edit.
+    let ask = tools(Mode::Ask);
+    assert!(!ask.iter().any(|t| matches!(t.as_str(), "Edit" | "Write" | "NotebookEdit" | "Bash")), "{ask:?}");
+    let plan = tools(Mode::Plan);
+    assert!(!plan.iter().any(|t| matches!(t.as_str(), "NotebookEdit" | "Bash" | "MultiEdit")), "{plan:?}");
+    assert!(plan.iter().any(|t| t == "Write") && plan.iter().any(|t| t == "Edit"), "{plan:?}");
 }

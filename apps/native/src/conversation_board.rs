@@ -255,7 +255,6 @@ pub fn in_where(where_: &str) -> String {
 
 /// A run Electron never lists (App.tsx:2016-2018 `isHiddenRun`): a judge's, Scout's own, a question on the side
 /// (App.tsx:8250), and a panel's own run (shared/panel-runs.ts `isPanelRunKind`: a commit message, a walk through).
-#[allow(dead_code)] // home_panel.rs `board_view` is to be built from it (notes/PAGES-NOTES.md, row 41)
 pub fn is_hidden_run(started_by_kind: Option<&str>) -> bool {
     matches!(started_by_kind, Some("judge" | "scout" | "side" | "commit-draft" | "walkthrough"))
 }
@@ -277,7 +276,6 @@ pub fn card_meta_line(who: Option<&str>, under: Option<&str>, state: &str) -> St
 }
 
 /// The data name of a column (`data-column`), for keys.
-#[allow(dead_code)] // home_panel.rs `board_view` is to be built from it (notes/PAGES-NOTES.md, row 41)
 pub fn column_name(key: ConversationBoardKey) -> &'static str {
     match key {
         ConversationBoardKey::NeedsYou => "needs-you",
@@ -313,6 +311,7 @@ pub fn board_header(l: &Look, meta: &str) -> El {
 /// second; hairline border (amber-tinted in Needs you), raised ground, the whole card pressed to open.
 pub fn conv_card(l: &Look, column: ConversationBoardKey, mission_id: &str, face: Option<El>, title: &str, meta: (Option<&str>, Option<&str>, &str)) -> El {
     let needs = column == ConversationBoardKey::NeedsYou;
+    let border = l.c(if needs { "amber-tint" } else { "border-hairline" });
     let mark = face.unwrap_or_else(|| {
         // `.lc-conv__nobody`: an empty ring where a face would be.
         el().size(20.0, 20.0).radius(crate::look::shape::CONVERSATION_BOARD_CONV_CARD_TILE).border(1.0, l.c("border-control")).a11y_hidden()
@@ -326,10 +325,13 @@ pub fn conv_card(l: &Look, column: ConversationBoardKey, mission_id: &str, face:
         .gap(24.0)
         .center_y()
         .radius(l.t.px("radius-card"))
-        .border(1.0, if needs { l.c("amber-tint") } else { l.c("border-hairline") })
+        .border(1.0, border)
         .fill(l.c("bg-raised"))
-        // `.lc-convcard:hover` (shell.css:11992 at 3f8b2e0b2): only the edge lifts, to `--lc-border-strong`; no fill.
-        .hover_border(l.c("border-strong"))
+        // shell.css:11992–11995 only lifts the edge; the equally specific Needs you rule comes later (:12040–12042).
+        .hover_border(if needs { border } else { l.c("border-strong") })
+        .hover_group_focus()
+        .focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring")) // tokens.css:1007–1015
         .role("button")
         .label(title.to_owned())
         .child(mark)

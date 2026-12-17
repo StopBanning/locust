@@ -83,3 +83,85 @@ fn the_conversations_thread_is_where_a_status_can_be_changed() {
     rt.frame(0.0);
     assert!(rt.find("status-change").is_some());
 }
+
+fn rendered_status_point(rt: &Runtime<State>) -> (f32, f32) {
+    // Rune's lookup returns the actual linked glyph run, not the surrounding table cell.
+    rt.find(&chip_link()).expect("the tracker renders its Blocked status")
+}
+
+fn rest_on_status(rt: &mut Runtime<State>) {
+    let (x, y) = rendered_status_point(rt);
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0);
+}
+
+// case: is a chip you can change where the thread has a box, naming its row (0.733)
+#[test]
+fn the_live_tracker_status_has_electrons_row_specific_tooltip() {
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut rt = Runtime::new(State::default(), thread, (1215.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rest_on_status(&mut rt);
+    assert_eq!(rt.help_tooltip().map(|(words, _)| words), Some("Change the status of Billing rename"),
+        "the status control itself identifies the tracker row in its help");
+    assert!(rt.state.status_change.is_none(), "hover must not open the choices");
+}
+
+// case: StatusChip.tsx:14–17 keeps the chip plain when there is no box to write into
+#[test]
+fn a_tracker_status_in_a_preview_does_not_invite_a_change() {
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut rt = drawn(State::default(), false);
+    rest_on_status(&mut rt);
+    assert!(rt.help_tooltip().is_none(), "the read-only chip has no change tooltip");
+    let (x, y) = rendered_status_point(&rt);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert!(rt.find("status-change").is_none(), "the read-only chip does not open choices");
+}
+
+// case: StatusChip.tsx:30–46 and shell.css:8288–8295 list only the alternative statuses in one column
+#[test]
+fn the_tracker_offers_one_other_status_per_line_in_electrons_order() {
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut rt = Runtime::new(State::default(), thread, (1215.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let (x, y) = rendered_status_point(&rt);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    let items: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "menuitem").collect();
+    assert_eq!(items.iter().map(|e| e.label.as_deref().unwrap_or_default()).collect::<Vec<_>>(),
+        ["Not started", "In progress", "Waiting", "Done"]);
+    for pair in items.windows(2) {
+        assert_eq!(pair[0].rect[0], pair[1].rect[0], "all choices begin in the same column");
+        assert!(pair[0].rect[1] + pair[0].rect[3] <= pair[1].rect[1],
+            "each choice must end above the next, not sit beside it");
+    }
+}
+
+// case: StatusChip.tsx:31–44: each alternative is a keyboard-reachable action belonging to this menu.
+#[test]
+fn a_tracker_choice_cannot_draft_for_a_menu_that_has_since_changed() {
+    let mut rt = Runtime::new(State::default(), thread, (1215.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let (x, y) = rendered_status_point(&rt);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    let old = rt.state.status_change.clone().unwrap();
+    let new = StatusChange { item: "Rollout".into(), ..old };
+    assert!(rt.elements().into_iter().any(|e| e.key.as_deref() == Some("status-change-green") && e.focusable));
+    rt.state.status_change = Some(new.clone());
+    assert!(rt.accessibility_action("status-change-green", rune::accesskit::Action::Click, None));
+    rt.frame(0.0);
+    assert!(rt.state.draft.text.is_empty(), "an old choice cannot overwrite the draft");
+    assert_eq!(rt.state.status_change.as_ref(), Some(&new), "the current menu stays open");
+
+    assert!(rt.accessibility_action("status-change-green", rune::accesskit::Action::Click, None));
+    rt.frame(0.0);
+    assert_eq!(rt.state.draft.text, "Mark \"Rollout\" as Done in the tracker, and say what that changes.");
+    assert!(rt.state.status_change.is_none());
+}

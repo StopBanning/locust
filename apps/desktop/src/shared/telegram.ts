@@ -11,7 +11,7 @@
  * only while it is open. The token is kept as the operating system encrypts it. Telegram's servers can read what is
  * written there -- a bot is not end-to-end encrypted -- and Settings says so in those words.
  */
-import { teammateCommands } from './chat-apps.js'
+import { chatMoreInLocust, teammateCommands, wholeWithin } from './chat-apps.js'
 
 export { teammateCommands }
 
@@ -181,6 +181,16 @@ export function packedMessages(blocks: readonly string[], max: number = TELEGRAM
   }
   if (current.length > 0) messages.push(current)
   return messages
+}
+
+/**
+ * A CARD'S ACTION IN TELEGRAM (13 Dec 2026). A short one as a block of code, whole; a longer one in a quote Telegram
+ * folds behind its own expand, so the card stays short and the whole of it is one press away. Telegram lets nothing
+ * sit inside a quote, so the quote is plain text. Within `room`, or cut between lines saying how much more there is.
+ */
+export function telegramWhole(text: string, room: number): string {
+  const short = text.split('\n').length <= 6 && text.length <= 500
+  return wholeWithin(text, room, (part) => (short ? `<pre>${escaped(part)}</pre>` : `<blockquote expandable>${escaped(part)}</blockquote>`), (more) => `<i>${escaped(chatMoreInLocust(more))}</i>`)
 }
 
 export const TELEGRAM_REST_IN_LOCUST = '<i>The rest is in Locust on your computer.</i>'

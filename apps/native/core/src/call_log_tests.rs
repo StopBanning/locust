@@ -185,3 +185,32 @@ fn unreadable_calls_survive_a_save_attempt() {
     save(&fresh.1, &next).unwrap();
     assert_eq!(list(&fresh.1, &["m_asked"]), vec![next]);
 }
+
+#[cfg(unix)]
+#[test]
+fn repeated_call_polls_parse_once_and_notice_same_length_changes() {
+    let profile = Profile::new();
+    save(&profile.1, &call()).unwrap();
+    let previous = test_parse_count();
+    for _ in 0..16 {
+        assert_eq!(list(&profile.1, &["m_asked"]), vec![call()]);
+    }
+    assert_eq!(test_parse_count() - previous, 1, "unchanged polls parse once");
+    let mut second = call();
+    second["callId"] = json!("call_2");
+    save(&profile.1, &second).unwrap();
+    assert!(list(&profile.1, &["m_asked"]).contains(&second), "the very next poll must see a finished call");
+    let file = profile.file();
+    let old = fs::read_to_string(&file).unwrap();
+    let same_length = old.replace("cardamom", "cinnamon");
+    assert_eq!(old.len(), same_length.len());
+    assert_ne!(old, same_length);
+    let tmp = file.with_extension("next");
+    fs::write(&tmp, &same_length).unwrap();
+    fs::File::options().write(true).open(&tmp).unwrap()
+        .set_modified(fs::metadata(&file).unwrap().modified().unwrap()).unwrap();
+    fs::rename(&tmp, &file).unwrap();
+    let drawn = list(&profile.1, &["m_asked"]);
+    assert_eq!(drawn.len(), 2);
+    assert!(drawn.iter().all(|call| call["lines"][3]["text"] == "It is cinnamon."));
+}

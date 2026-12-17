@@ -116,3 +116,54 @@ fn remote_control_lede_uses_the_unrounded_css_width_and_keeps_its_bottom_margin(
     let margin = crate::look::tokens(true).px("space-4");
     assert!((bottom_gap - pad - margin).abs() < 0.1, "{bottom_gap}");
 }
+
+// case: RemoteControlSetting.tsx:26–31,73; main/claude-remote-control.ts:88 — a pending switch
+// cannot be pressed a second time and launches with the current workspace, not the selected teammate's.
+#[test]
+fn remote_control_press_uses_current_workspace_and_holds_the_switch_until_return() {
+    use locust_core::remote_control::{Events, Launcher, Owned};
+    use std::{path::Path, sync::mpsc::{channel, Receiver}, time::Duration};
+    struct Fake {
+        entered: std::sync::mpsc::Sender<()>,
+        release: Mutex<Receiver<()>>,
+        launched: std::sync::mpsc::Sender<PathBuf>,
+    }
+    impl Launcher for Fake {
+        fn discover(&self) -> Result<Option<PathBuf>, String> {
+            self.entered.send(()).unwrap();
+            self.release.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(Some(PathBuf::from("fixture-claude")))
+        }
+        fn spawn(&self, _: &Path, _: &[&str], folder: &Path, _: Events) -> Result<Box<dyn Owned>, String> {
+            self.launched.send(folder.to_path_buf()).unwrap();
+            Err("fixture launcher stopped here".into())
+        }
+        fn open_setup(&self, _: &Path, _: &Path) -> Result<(), String> { panic!("no setup in this fixture") }
+    }
+    let (arrive, entered) = channel();
+    let (resume, release) = channel();
+    let (notice, launched) = channel();
+    let folder = Arc::new(Mutex::new(PathBuf::from("/previous-project")));
+    let on_launch = folder.clone();
+    let control = RemoteControl::new(Arc::new(Fake { entered: arrive, release: Mutex::new(release), launched: notice }),
+        Box::new(move || on_launch.lock().unwrap().clone()));
+    struct Reset(Option<Service>);
+    impl Drop for Reset {
+        fn drop(&mut self) { TEST_SERVICE.with(|slot| slot.replace(self.0.take())); }
+    }
+    let _reset = Reset(TEST_SERVICE.with(|slot| slot.replace(Some(Service {
+        control, folder, pending: Arc::new(AtomicU8::new(0)),
+    }))));
+    let mut rt = settings(true, Some(RemoteControlState::default()));
+    rt.update(|s, _| s.home.folder_path = Some("/new-project".into()));
+    rt.frame(0.0);
+    let press = |rt: &mut Runtime<State>| rt.accessibility_action("remote-control-switch", rune::accesskit::Action::Click, None);
+    assert!(press(&mut rt));
+    rt.frame(0.0);
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(!get(&rt.elements(), "remote-control-switch").focusable);
+    let service = held_service().unwrap();
+    assert!(!start_request(service, PathBuf::from("/stale-project"), false), "a press still pending must not launch twice");
+    resume.send(()).unwrap();
+    assert_eq!(launched.recv_timeout(Duration::from_secs(5)).unwrap(), PathBuf::from("/new-project"));
+}

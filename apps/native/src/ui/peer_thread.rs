@@ -41,9 +41,15 @@ pub(super) fn open_mission_by_id(s: &mut State, mission_id: String, tx: &mut Tx)
     open_recent(s, row, tx);
 }
 
+#[cfg(test)]
+thread_local! { static PEER_LINK_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PEER_SUMMARY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 fn received_in_map(s: &State) -> HashMap<String, String> {
     let mut map = HashMap::new();
     for sum in s.ledger_summaries.values() {
+        #[cfg(test)]
+        PEER_SUMMARY_VISITS.with(|n| n.set(n.get() + 1));
         for link in &sum.peer_links {
             if locust_core::thread_view::received_message(&link.message_id, std::slice::from_ref(link)).is_some() {
                 map.entry(link.message_id.clone())
@@ -59,7 +65,14 @@ pub(super) fn messages_for_mission(s: &State, mission_id: &str) -> Vec<PeerMsgVi
         return Vec::new();
     };
     let mut out = Vec::new();
-    for (link_mission, link) in &pane.snapshot.peer_links {
+    let links = &pane.snapshot.peer_links;
+    let indices = pane.snapshot.peer_link_index.as_ref().map(|index| index.get(mission_id).map_or(&[][..], Vec::as_slice));
+    let indexed = indices.into_iter().flatten().map(|&i| &links[i]);
+    // Hand-built snapshots in tooling and tests have not come through the ledger reader.
+    let legacy = indices.is_none().then_some(links.iter()).into_iter().flatten();
+    for (link_mission, link) in indexed.chain(legacy) {
+        #[cfg(test)]
+        PEER_LINK_VISITS.with(|n| n.set(n.get() + 1));
         if link_mission != mission_id {
             continue;
         }
@@ -125,6 +138,40 @@ pub(super) fn messages_for_mission(s: &State, mission_id: &str) -> Vec<PeerMsgVi
     out
 }
 
+// PeerThread.tsx:130–134 and teammateWork.ts:95–116: wait a full minute
+// before adding the age to a one-message exchange.
+fn waited_label(at: &str, now: i64) -> Option<String> {
+    let age = now - chrono::DateTime::parse_from_rfc3339(at).ok()?.timestamp();
+    for (unit, name) in [(604_800, "week"), (86_400, "day"), (3_600, "hour"), (60, "minute")] {
+        if age >= unit {
+            let count = age / unit;
+            return Some(format!("sent {count} {name}{} ago", if count == 1 { "" } else { "s" }));
+        }
+    }
+    None
+}
+
+fn peer_hue<'a>(s: &'a State, id: &str) -> &'a str {
+    s.looks.get(id).filter(|_| s.teammates.iter().any(|t| t.id == id))
+        .map_or("clay", |look| look.hue.as_str())
+}
+
+fn peer_ink(l: &crate::look::controls::Look, hue: &str) -> Color {
+    l.c(match hue {
+        "lime" => "hue-lime",
+        "blue" => "blue-text",
+        "violet" => "violet-text",
+        _ => "clay-text",
+    })
+}
+
+fn peer_face(s: &State, id: &str, name: &str, size: f32, l: &crate::look::controls::Look) -> El {
+    let fallback = locust_core::native::FaceLook { hue: "clay".into(), ..Default::default() };
+    let look = s.looks.get(id).filter(|_| s.teammates.iter().any(|t| t.id == id)).unwrap_or(&fallback);
+    crate::look::faces::face(s.image_cache.as_deref(), id, name, Some(look), size,
+        s.settings_panel.settings.terminal_faces, l)
+}
+
 pub(super) fn cards_for_mission(
     s: &State,
     self_teammate_id: &str,
@@ -132,11 +179,15 @@ pub(super) fn cards_for_mission(
     msgs: &[PeerMsgView],
     p: &Palette,
 ) -> Vec<El> {
+    cards_for_mission_at(s, self_teammate_id, mission_id, msgs, p, clock_seconds())
+}
+
+fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msgs: &[PeerMsgView], p: &Palette, now: i64) -> Vec<El> {
     if msgs.is_empty() {
         return Vec::new();
     }
     let l = crate::look::controls::Look::new(p.dark);
-    let received_in = received_in_map(s);
+    let received_in = s.ledger_summaries.received_in.get_or_init(|| received_in_map(s));
     let mut groups: Vec<(String, String, Vec<&PeerMsgView>)> = Vec::new();
     for msg in msgs {
         let (peer_id, peer_name) = if msg.direction == "received" {
@@ -164,35 +215,46 @@ pub(super) fn cards_for_mission(
         let count = group.len();
         let noun = if count == 1 { "message" } else { "messages" };
         let header_label = if !same_sender {
-            format!("{count} {noun} with {peer_name}")
+            format!("{count} {noun} with")
         } else if first_from == self_teammate_id {
-            format!("{count} {noun} to {peer_name}")
+            format!("{count} {noun} to")
         } else {
-            format!("{count} {noun} from {peer_name}")
+            format!("{count} {noun} from")
         };
         let snippet = if open { None } else {locust_core::peer_thread::snippet(group.first().and_then(|m| m.text.as_deref()), 72)};
 
         let tk = toggle_key.clone();
+        let tk_by_key = tk.clone();
+        let toggle = move |s: &mut State, key: &str| {
+            let current = s.peer_thread_open.get(key).copied()
+                .unwrap_or_else(|| locust_core::peer_thread::exchange_starts_open(count));
+            s.peer_thread_open.insert(key.to_owned(), !current);
+        };
         let mut toggle_row = row()
             .key(format!("peer-toggle-{toggle_key}"))
             .w_full()
             .center_y()
             .gap(8.0)
             .role("button")
+            .focusable(true)
+            .expanded(open)
             .hover(l.c("hover-surface"))
-            .on_press(move |s: &mut State| {
-                let current = s
-                    .peer_thread_open
-                    .get(&tk)
-                    .copied()
-                    .unwrap_or_else(|| locust_core::peer_thread::exchange_starts_open(count));
-                s.peer_thread_open.insert(tk.clone(), !current);
+            .on_key(move |s: &mut State, event, tx| {
+                if event.key != Key::Enter || event.mods != rune::Mods::default() { return false; }
+                if !tx.key_repeat() { toggle(s, &tk_by_key); }
+                true
             })
+            .on_press(move |s: &mut State| toggle(s, &tk))
             .child(
-                text(header_label)
-                    .font(l.ty.label)
-                    .color(l.c("text-primary")),
-            );
+                text(header_label).key("peer-direction")
+                    .font(l.ty.label).color(l.c("text-primary")),
+            )
+            .child(peer_face(s, &peer_id, &peer_name, 20.0, &l).key("peer-header-face")) // botSizes.ts:39
+            .child(text(peer_name.clone()).key("peer-header-name").font(l.ty.label)
+                .color(peer_ink(&l, peer_hue(s, &peer_id))));
+        if let Some(age) = (count == 1).then(|| waited_label(&group[0].posted_at, now)).flatten() {
+            toggle_row = toggle_row.child(text(age).key("peer-age").font(l.ty.label.mono()).color(l.c("text-muted")));
+        }
         if let Some(snip) = snippet
             && !snip.is_empty()
         {
@@ -209,7 +271,7 @@ pub(super) fn cards_for_mission(
         let sender_mission = group
             .iter()
             .rev()
-            .find(|m| m.direction == "received")
+            .find(|m| m.direction == "received" && m.from_mission.is_some())
             .and_then(|m| m.from_mission.clone());
         if let Some(origin_mission) = sender_mission {
             header_bar = header_bar.child(
@@ -220,6 +282,7 @@ pub(super) fn cards_for_mission(
                     false,
                 )
                 .key(format!("peer-open-sender-{mission_id}-{peer_id}"))
+                .label(format!("Open {peer_name}'s conversation"))
                 .on_press_tx(move |s: &mut State, tx| {
                     open_mission_by_id(s, origin_mission.clone(), tx);
                 }),
@@ -240,15 +303,9 @@ pub(super) fn cards_for_mission(
             for msg in group {
                 let mut msg_col = col().w_full().gap(2.0);
                 if !same_sender {
-                    let who_line = if msg.posted_at.is_empty() {
-                        format!("{} sent", msg.from_name)
-                    } else {
-                        format!("{} sent · {}", msg.from_name, when(&msg.posted_at, clock_seconds()))
-                    };
                     msg_col = msg_col.child(
-                        text(who_line)
-                            .font(l.ty.label)
-                            .color(l.c("text-muted")),
+                        text(format!("{} sent", msg.from_name)).key("peer-author")
+                            .font(l.ty.label).color(peer_ink(&l, peer_hue(s, &msg.from_id))),
                     );
                 }
                 let body = msg
@@ -263,6 +320,8 @@ pub(super) fn cards_for_mission(
                             .w_full()
                             .wrap()
                             .role("button")
+                            .focusable(true)
+                            .help("Open the conversation this message reached")
                             .hover(l.c("hover-surface"))
                             .on_press_tx(move |s: &mut State, tx| {
                                 open_mission_by_id(s, target_mission.clone(), tx);
@@ -278,7 +337,9 @@ pub(super) fn cards_for_mission(
                             .selectable(true),
                     );
                 }
-                card = card.child(msg_col);
+                card = card.child(row().key(format!("peer-message-{}", msg.message_id)).items_start().gap(10.0)
+                    .child(peer_face(s, &msg.from_id, &msg.from_name, 26.0, &l).key("peer-message-face")) // botSizes.ts:37
+                    .child(msg_col.grow(1.0).min_w(0.0)));
             }
         }
         out.push(card);
@@ -329,3 +390,52 @@ mod tests;
 #[cfg(test)]
 #[path = "peer_history_tests.rs"]
 mod peer_history_tests;
+
+#[cfg(test)]
+#[test]
+fn mounting_peer_cards_visits_only_the_turns_own_links() {
+    fn view(s: &State, _: &mut Cx<State>) -> El {
+        let messages = messages_for_mission(s, "mine");
+        cards_for_mission(s, "self", "mine", &messages, &Palette::new(true))
+            .into_iter().fold(col(), |tree, child| tree.child(child))
+    }
+    for count in [10, 1000] {
+        let mut s = State::default();
+        for i in 0..count {
+            s.ledger_summaries.insert(format!("history-{i}"), ledger::Summary::default());
+        }
+        let dir = crate::tests::TempDir::new();
+        let record = |mission: &str, parent: Option<&str>, peers: Vec<String>| {
+            let created = serde_json::json!({
+                "schemaVersion": 24, "recordType": "mission.created", "occurredAt": "2026-11-23T11:00:00Z",
+                "metadata": {"missionId": mission, "prompt": "Peer work", "runtime": "codex", "model": "gpt", "createdAt": "2026-11-23T11:00:00Z", "continuesFrom": parent.map(|id| serde_json::json!({"missionId": id}))}
+            });
+            let documents = std::iter::once(created).chain(peers.into_iter().map(|id| serde_json::json!({
+                "schemaVersion": 24, "recordType": "mission.peer", "occurredAt": "2026-11-23T11:00:00Z",
+                "link": {"messageId": id, "direction": "posted", "peerTeammateId": "someone"}
+            })));
+            std::fs::write(dir.0.join(format!("{mission}.jsonl")), documents.map(|doc| format!("{doc}\n")).collect::<String>()).unwrap();
+        };
+        record("other", None, (0..count).map(|n| format!("other-msg-{n}")).collect());
+        record("mine", Some("other"), vec!["my-message".into()]);
+        let mut session = ledger::Session::new(dir.0.clone(), "mine".into());
+        let snapshot = session.poll().unwrap();
+        assert_eq!(snapshot.peer_links.len(), count + 1);
+        s.ledger = Some(LedgerPane {
+            snapshot,
+            header: Teammate { id: "self".into(), name: "Self".into(), role: String::new(),
+                model: None, runtime: None, folder: None, runs_in: "ask".into(), account: None, busy: false },
+            cold_tip: None, conversation: Conversation { conversation_id: Some("mine".into()), turns: Vec::new() }, items: Vec::new(),
+            dir: Default::default(), worker: None, due: 0., loading: false, after_tip: None,
+            after_tip_deadline: None, backoff: 0.,
+        });
+        let mut rt = rune::Runtime::new(s, view, (900., 700.), rune::Env::new(true, 1.));
+        rt.frame(0.);
+        PEER_LINK_VISITS.with(|n| n.set(0));
+        PEER_SUMMARY_VISITS.with(|n| n.set(0));
+        rt.update(|_, _| {});
+        rt.frame(0.);
+        assert_eq!(PEER_LINK_VISITS.with(|n| n.replace(0)), 1, "a frame visits just its own link");
+        assert_eq!(PEER_SUMMARY_VISITS.with(|n| n.replace(0)), 0, "redraw rescanned receiving missions");
+    }
+}

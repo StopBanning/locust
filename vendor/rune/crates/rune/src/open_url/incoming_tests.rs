@@ -79,6 +79,22 @@ fn links_before_the_first_window_arrive_once_in_order_as_it_starts() {
 }
 
 #[test]
+fn a_timed_hook_receives_the_original_arrival_even_after_the_window_starts() {
+    type Timed = Vec<(String, std::time::Instant)>;
+    let inbox = inbox();
+    let glue = Fake::default();
+    let app = App::new(AppSpec::new("timed links", (100.0, 100.0), Timed::new, |_, _| el()))
+        .on_open_url_at(|links, url, at, _| links.push((url.to_owned(), at)));
+    inbox.prepare(&glue);
+    let at = std::time::Instant::now();
+    inbox.receive_at("app://before-window".into(), at);
+    let _listening = inbox.listen(&app, &glue).unwrap();
+    let mut rt = Runtime::new(Timed::new(), |_, _| el(), (100.0, 100.0), Env::default());
+    for update in app.shared.take_updates() { rt.update_if(update); }
+    assert_eq!(rt.state, [("app://before-window".to_owned(), at)]);
+}
+
+#[test]
 fn a_later_window_with_the_hook_gets_the_launch_link() {
     let (inbox, glue, first, second) = (inbox(), Fake::default(), plain(), app());
     inbox.prepare(&glue);

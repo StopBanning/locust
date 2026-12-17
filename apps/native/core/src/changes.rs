@@ -165,7 +165,7 @@ pub fn parse(text: &str) -> Vec<File> {
             f.status = "RENAMED".into()
         }
         if let Some(c) =
-            crate::invariants::regex(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$")
+            crate::static_regex!(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$")
                 .captures(line)
         {
             let n = |i| {

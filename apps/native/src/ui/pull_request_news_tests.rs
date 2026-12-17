@@ -205,3 +205,36 @@ fn dismiss_clears_the_shown_news_but_never_an_update_arriving_under_an_old_press
     assert!(rt.state.pr.news.is_none());
     assert!(rt.state.pr.opened_urls.is_empty());
 }
+
+// case: App.tsx:10805–10808 and Composer.tsx:1362–1367 — Ask hands back only the exact words, focuses the draft, and dismisses its news.
+#[test]
+fn ask_to_fix_replaces_the_draft_clears_only_its_files_and_dismisses_the_banner() {
+    let mut rt = mounted(news(), 800.0);
+    rt.update(|s, _| {
+        s.draft.replace_text("Unrelated words");
+        s.draft.focused = false;
+        s.attached = vec!["/work/existing.pdf".to_owned()];
+    });
+    rt.frame(0.016);
+    press_after(&mut rt, "pr-news-ask", |_| {});
+    assert_eq!(rt.state.draft.text, "Pull request #12 (https://github.com/acme/shop/pull/12): 1 of 3 checks did not pass. Look at what is wrong, fix it on this branch, and push the fix.");
+    assert!(rt.state.attached.is_empty(), "the handed-back draft must not send a previously attached file");
+    assert!(rt.state.draft.focused, "the focused editor receives the new draft");
+    assert!(rt.state.pr.news.is_none(), "the clicked report is dismissed");
+    assert!(rt.find("pr-news-banner").is_none());
+    assert!(rt.state.flight.is_none());
+}
+
+// case: PullRequestNewsBanner.tsx:29–32 and App.tsx:10805–10808 — a refusal or replacement must not consume the person's files.
+#[test]
+fn a_replaced_pr_news_press_keeps_the_new_draft_and_its_files() {
+    let mut rt = mounted(news(), 800.0);
+    press_after(&mut rt, "pr-news-ask", |s| {
+        s.conversations.get_mut("wren").unwrap().conversation_id = Some("next".into());
+        s.draft.replace_text("These are new words");
+        s.attached = vec!["/work/keep.pdf".to_owned()];
+    });
+    assert_eq!(rt.state.draft.text, "These are new words");
+    assert_eq!(rt.state.attached, ["/work/keep.pdf"]);
+    assert_eq!(rt.state.pr.news.as_ref(), Some(&news()));
+}

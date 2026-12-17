@@ -64,3 +64,59 @@ fn a_claude_ask_turn_stays_in_default_and_accept_edits_in_accept_edits() {
     let (edits, _) = claude_told(&t, "accept-edits", "Fix the typo.");
     assert_eq!(permission_mode(&edits), "acceptEdits", "{edits:?}");
 }
+
+/// A stand-in Claude Code in Plan that asks Locust's own bridge, as Claude Code's permission tool does, to write its plan
+/// file and then a project file, and writes down each answer.
+fn plan_writing_claude(t: &Temp, log: &Path, plan: &Path, project_file: &Path) -> Option<(PathBuf, Vec<String>)> {
+    let fake = t.0.join("claude_plan_write_fake.py");
+    let py = r#"import json, socket, sys
+log_path, plan_path, project_path = sys.argv[1:4]
+args = sys.argv[4:]
+sys.stdin.readline()
+config = json.load(open(args[args.index('--mcp-config') + 1]))
+host = config['mcpServers']['locust']['args'][1]
+answers = {}
+for name, path in (('plan', plan_path), ('project', project_path)):
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(20)
+    s.connect(host)
+    s.sendall((json.dumps({'tool_name': 'Write', 'tool_use_id': 'toolu_' + name, 'input': {'file_path': path, 'content': '# Plan\n1. One step\n'}}) + '\n').encode())
+    try:
+        answers[name] = json.loads(s.makefile().readline())
+    except Exception as e:
+        answers[name] = {'behavior': 'no answer: ' + type(e).__name__}
+with open(log_path, 'a', encoding='utf-8') as f:
+    f.write(json.dumps(answers) + '\n')
+def send(v):
+    print(json.dumps(v), flush=True)
+send({"type": "system", "subtype": "init", "session_id": "33b21513-a4fb-478d-ad84-21cb7ef30572", "cwd": "/tmp", "tools": ["Read", "Write"], "mcp_servers": [], "model": "synthetic-model", "permissionMode": "plan", "slash_commands": [], "claude_code_version": "2.1.336", "agents": [], "skills": []})
+send({"type": "assistant", "message": {"id": "msg_plan", "content": [{"type": "text", "text": "OK"}]}})
+send({"type": "result", "subtype": "success", "is_error": False, "result": "OK"})
+try:
+    sys.stdin.read()
+except Exception:
+    pass
+"#;
+    fs::write(&fake, py).unwrap();
+    let arg = |p: &Path| p.to_string_lossy().into_owned();
+    Some((PathBuf::from("python3"), vec![arg(&fake), arg(log), arg(plan), arg(project_file)]))
+}
+
+#[test]
+fn a_claude_plan_turn_saves_its_plan_file_and_nothing_else_with_no_card() {
+    // 9 Dec 2026, Claude Code 2.1.336: Plan writes its plan to <config>/plans before ExitPlanMode.
+    let t = Temp::new();
+    let plans = crate::runtime::permission_bridge::claude_plans_dir(&[]).expect("a home folder");
+    let log = t.0.join("claude_plan_write.jsonl");
+    let project_file = t.0.join("hello.py");
+    let _g = hooks::install(t.store(), plan_writing_claude(&t, &log, &plans.join("locust-test-plan.md"), &project_file));
+    let mut job = claude_job(&t, None, "Plan a --name flag for hello.py.");
+    job.teammate.runs_in = "plan".into();
+    let run = send(job).unwrap();
+    finished(&run.conversation_id);
+    let answers: Value = serde_json::from_str(fs::read_to_string(&log).unwrap().lines().last().unwrap()).unwrap();
+    assert_eq!(answers["plan"]["behavior"], "allow", "{answers}");
+    assert_eq!(answers["project"]["behavior"], "deny", "{answers}");
+    assert_eq!(answers["project"]["message"], crate::runtime::permission_bridge::PLAN_WRITE_REFUSED);
+    assert!(crate::native::approvals_channel().waiting_for_mission(&run.conversation_id).is_empty(), "neither write asked the person");
+}

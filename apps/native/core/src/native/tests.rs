@@ -1724,6 +1724,8 @@ fn a_turn_whose_process_is_gone_is_not_running() {
     assert!(!orphaned("mission_native_x_1"));
 }
 
+// apps/desktop/src/main/a-turn-on-its-own-branch-leaves-a-receipt.test.ts:128
+// case: is committed to its branch when it ends, and the receipt is recorded in its stream
 #[test]
 fn a_teammate_on_its_own_branch_works_in_its_copy_and_each_turn_is_committed_there_with_a_receipt() {
     // Electron 0.439 (a-turn-on-its-own-branch-leaves-a-receipt): the turn runs in .locust/worktrees/<id> on the
@@ -1765,6 +1767,13 @@ fn a_teammate_on_its_own_branch_works_in_its_copy_and_each_turn_is_committed_the
     assert!(trailers.contains("Locust-Teammate: Codec") && trailers.contains("Locust-Turn: completed"), "{trailers}");
     assert_eq!(git(&["rev-list", "--count", "main"]).trim(), "1", "main is where the person left it");
     let note = receipt(&path).unwrap();
+    let tip = git(&["rev-parse", "locust/codec"]);
+    assert_eq!(receipts(&path).len(), 1, "the finished turn records exactly one receipt");
+    assert_eq!(note["message"].as_str(), Some(format!(
+        "Saved this turn on locust/codec as {}: 1 file (notes.txt).", &tip[..12],
+    ).as_str()), "the ledger names the actual branch tip and the files saved");
+    assert_eq!(git(&["log", "-1", "--format=%an <%ae>", "locust/codec"]).trim(),
+        "Codec <tm_codec@teammates.locust>"); // made-up teammate author; public-guard: allow
     assert_eq!(note["level"], "info");
     assert!(note["message"].as_str().unwrap().starts_with("Saved this turn on locust/codec as "), "{note}");
     // The thread shows the receipt.
@@ -3224,6 +3233,9 @@ fn an_edit_starts_again_from_the_turn_before_it_and_leaves_the_set_aside_turn_as
 
 /// Editing the FIRST message has no turn before it: a new conversation, no link, and nothing of the old one retired.
 /// An edit partway through retires what the set-aside turns sent and nobody read (0.512).
+// case: the window names the turns an edit sets aside, and the host retires them only on an edit partway through
+// Electron: apps/desktop/src/main/a-set-aside-turn-sends-nothing.test.ts:51.
+// The window half is measured by window_drive_tests::editing_puts_the_words_in_the_box_under_a_line_that_says_what_sending_does_and_cancel_lets_go.
 #[test]
 fn an_edit_retires_what_set_aside_turns_sent_only_when_it_is_partway_through() {
     let t = Temp::new();
@@ -3493,6 +3505,22 @@ fn codexs_init_is_a_turn_carrying_locusts_words_for_it_and_a_command_it_has_no_r
     let replayed = send_from(job(&t, None, "/compact"), origin).unwrap();
     finished(&replayed.conversation_id);
     assert_eq!(methods(&codex_requests(&t)).iter().filter(|m| **m == "thread/compact/start").count(), 0);
+}
+
+// apps/desktop/src/main/a-runtime-command-is-sent-as-typed.test.ts:190–194
+// case: is briefed like any message when nobody said it was a command
+#[test]
+fn a_catalogued_codex_command_without_the_persons_intent_is_briefed() {
+    let t = Temp::new();
+    let _g = hooks::install(t.store(), codex_commands_hook(&t));
+    fs::create_dir_all(t.0.join("work")).unwrap();
+    let started = send_from(job(&t, None, "/compact"), Origin::default()).unwrap();
+    finished(&started.conversation_id);
+    let asked = codex_requests(&t);
+    assert!(!methods(&asked).contains(&"thread/compact/start"), "no explicit command intent: {asked:?}");
+    let turn = asked.iter().find(|r| r["method"] == "turn/start").expect("a normally briefed turn");
+    let words = turn["params"]["input"][0]["text"].as_str().unwrap();
+    assert!(briefed(words, "/compact"), "{words}");
 }
 
 // ---- a Codex teammate's standing goal in the conversation's record ------------------------------------------------
@@ -3907,6 +3935,8 @@ fn a_turn_that_ran_in_the_shared_folder_the_persons_own_checkout_is_never_commit
     assert!(git(&["status", "--porcelain"]).contains("notes.txt"), "the edit is left as it was made");
 }
 
+// apps/desktop/src/main/a-turn-on-its-own-branch-leaves-a-receipt.test.ts:153
+// case: is never committed from a slot of its own -- a comparison's column, a judge, a side question (0.532)
 #[test]
 fn a_turn_with_a_slot_of_its_own_is_never_committed_with_a_folder_of_its_own_or_without() {
     // 0.532: a column for a teammate with Own branch carried its context, and its end committed the teammate's branch
@@ -4012,6 +4042,8 @@ mod nobody;
 mod todo_setting;
 #[path = "approve_each_reaches_every_start_tests.rs"]
 mod approve_each_reaches_every_start;
+#[path = "an_unanswered_steer_is_never_queued_tests.rs"]
+mod an_unanswered_steer_is_never_queued;
 
 /// a-reply-is-shown-the-message-it-answers.test.ts, case 2 through the engine: a run the relay starts to answer a
 /// message (Origin.include_messages, from the relay's `answering`) is sent that message, though six older ones wait
@@ -4345,6 +4377,9 @@ mod quit_checkpoint;
 #[path = "qa_0365_concurrency_tests.rs"]
 mod qa_0365_concurrency;
 
+#[path = "turn_end_reads_tests.rs"]
+mod turn_end_reads;
+
 #[cfg(test)]
 #[path = "a_streamed_batch_is_written_tests.rs"]
 mod a_streamed_batch_is_written_tests;
@@ -4454,4 +4489,106 @@ fn a_turn_record_keeps_the_folder_it_ran_in_and_native_names_none() {
     assert_eq!(crate::ledger::metadata(&record("ws_codex")).unwrap().workspace_id.as_deref(), Some("ws_codex"));
     assert_eq!(crate::ledger::metadata(&record("native")).unwrap().workspace_id, None, "the placeholder names no folder");
     assert_eq!(crate::ledger::metadata(&record("")).unwrap().workspace_id, None);
+}
+
+#[cfg(unix)]
+#[path = "live_handoff_tests.rs"]
+mod live_handoff;
+
+fn end_undo_case(t: &Temp, started: &str) {
+    finished(started);
+    let tip = real_tip(started).unwrap();
+    let path = path_of(t, &tip);
+    let phase = kinds(&path);
+    assert_eq!(phase.last().map(String::as_str), Some("run.completed"), "the fake enforced the actual prompt: {:?}", records(&path));
+}
+
+fn record_undo_for_case(t: &Temp, mission: &str) {
+    let folder = codex(t).folder.map(PathBuf::from).unwrap();
+    crate::checkpoints::put_receipt(&t.store(), &folder, mission, &json!({"restored": ["laptop-setup.md"], "leftAlone":[]}));
+}
+
+// apps/desktop/src/main/a-teammate-hears-its-turn-was-undone.test.ts:191
+// case: starts with what Undo put back, and still ends with what the person said
+#[test]
+fn shipped_resume_puts_the_undo_receipt_before_the_persons_words() {
+    let t = Temp::new();
+    let _g = hooks::install(t.store(), fake("success"));
+    let first = send(job(&t, None, "Synthetic prompt")).unwrap();
+    end_undo_case(&t, &first.conversation_id);
+    record_undo_for_case(&t, &first.conversation_id);
+    *crate::invariants::lock(&hooks::STATE) = (Some(t.store()), fake("resume-undone"));
+    let next = send(job(&t, Some(&first.conversation_id), "Synthetic follow-up")).unwrap();
+    end_undo_case(&t, &next.conversation_id);
+    let tip = real_tip(&next.conversation_id).unwrap();
+    assert_eq!(records(&path_of(&t, &tip))[0]["metadata"]["prompt"], "Synthetic follow-up");
+}
+
+// apps/desktop/src/main/a-teammate-hears-its-turn-was-undone.test.ts:200
+// case: says nothing of Undo when the turn it follows was not undone
+#[test]
+fn shipped_resume_does_not_invent_an_undo_receipt() {
+    let t = Temp::new();
+    let _g = hooks::install(t.store(), fake("success"));
+    let first = send(job(&t, None, "Synthetic prompt")).unwrap();
+    end_undo_case(&t, &first.conversation_id);
+    *crate::invariants::lock(&hooks::STATE) = (Some(t.store()), fake("resume"));
+    let next = send(job(&t, Some(&first.conversation_id), "Synthetic follow-up")).unwrap();
+    end_undo_case(&t, &next.conversation_id);
+}
+
+// apps/desktop/src/main/a-teammate-hears-its-turn-was-undone.test.ts:206
+// case: says nothing of Undo on a first turn
+#[test]
+fn shipped_fresh_turn_does_not_borrow_another_conversations_undo() {
+    let t = Temp::new();
+    let _g = hooks::install(t.store(), fake("success"));
+    let first = send(job(&t, None, "Synthetic prompt")).unwrap();
+    end_undo_case(&t, &first.conversation_id);
+    record_undo_for_case(&t, &first.conversation_id);
+    *crate::invariants::lock(&hooks::STATE) = (Some(t.store()), fake("fresh-no-undo"));
+    let next = send(job(&t, None, "Synthetic prompt")).unwrap();
+    assert_ne!(next.conversation_id, first.conversation_id);
+    end_undo_case(&t, &next.conversation_id);
+}
+
+// case: starts another conversation at once: it waits for nothing (0.551)
+// Electron: apps/desktop/src/main/the-next-turn-is-not-refused-while-the-last-winds-down.test.ts:158–164.
+#[test]
+fn a_different_conversation_starts_while_the_ended_writer_is_still_held() {
+    let t = Temp::new();
+    let _engine = hooks::install(t.store(), fake("success"));
+    struct Hold;
+    impl Drop for Hold {
+        fn drop(&mut self) { hooks::HOLD_WIND_DOWN.store(false, Ordering::Release); }
+    }
+    let hold = Hold;
+    hooks::HOLD_WIND_DOWN.store(true, Ordering::Release);
+    let first = send(job(&t, None, "Synthetic prompt")).expect("first conversation");
+    wait("the first writer to reach its terminal wind-down", ||
+        crate::invariants::lock(&hooks::AT_WIND_DOWN).contains(&first.conversation_id));
+    assert!(owns(&first.conversation_id), "the first conversation still owns its turn");
+    let second = send(job(&t, None, "Synthetic prompt"))
+        .expect("a different conversation starts even while the first writer holds its turn");
+    assert_ne!(first.conversation_id, second.conversation_id);
+    wait("the second writer to reach the runtime's end without releasing the first", ||
+        crate::invariants::lock(&hooks::AT_WIND_DOWN).contains(&second.conversation_id));
+    assert!(owns(&first.conversation_id), "nothing released the first writer to let the second start");
+    drop(hold);
+    finished(&first.conversation_id);
+    finished(&second.conversation_id);
+}
+
+// case: ${route}: the phase is said before the process starts
+// Electron: apps/desktop/src/main/the-start-says-its-phase-on-every-route.test.ts:23–39.
+#[test]
+fn the_shared_entry_says_starting_runtime_before_any_runtime_dispatches() {
+    // Electron's parameterized test is a source guard for four dispatch branches.
+    // Native has a single entrance before run_turn chooses any branch. The actual
+    // paused writer/reader test for this phase is a_start_the_runtime_sets_itself_up_for_says_so_and_is_timed_as_starting_it.
+    let source = include_str!("../native.rs");
+    let after_reading = source.split_once("drop(reading_folder);").expect("the folder observation ends before the runtime").1;
+    let marked = after_reading.find("clock.mark(crate::start_timing::Phase::StartingRuntime);").expect("records the StartingRuntime phase");
+    let launched = after_reading.find("run_turn(").expect("the real common runtime dispatch");
+    assert!(marked < launched, "StartingRuntime is said before the process starts");
 }

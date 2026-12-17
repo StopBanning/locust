@@ -22,7 +22,7 @@ const ranOut: NormalizedRuntimeEvent[] = [
     } } } as unknown as NormalizedRuntimeEvent
 ]
 
-const render = (carryOn: { readonly label: string; readonly busy: boolean; readonly refused?: string; readonly why?: 'plan' | 'provider' }): string => renderToStaticMarkup(
+const render = (carryOn: { readonly label: string; readonly busy: boolean; readonly refused?: string; readonly why?: 'plan' | 'provider' | 'process' }): string => renderToStaticMarkup(
   <Thread prompt="Write the release notes" onOpenPeerRun={() => undefined} earlierTurns={[]} events={ranOut}
     running={false} restoredMission={undefined} error="You've hit your usage limit." errorIsPersistence={false} startedAt={undefined}
     approvals={[]} onDecide={() => undefined} onAnswerQuestion={() => undefined} decidingIds={[]} cancelled={false}
@@ -37,9 +37,17 @@ describe('a carried-on turn is said as Locust\'s', () => {
 
   it('the divider says the plan ran out and where the work went', () => {
     const html = renderToStaticMarkup(<HandoffDivider from="codex" to="claude" at="14:05" unsettledCount={0} omittedBriefing={[]} carriedOn />)
-    expect(html).toContain('Codex ran out of its plan, so Locust carried the work on with Claude Code.')
+    // Colin, 2026-12-02 (docs/PLAN-port-not-trace-2026-11-29.md): who hit the limit, once, and nothing about a clean stop.
+    expect(html).toContain('Codex hit its limit. Nothing left half-done.')
+    expect(html.split('Nothing left half-done.').length - 1).toBe(1)
+    expect(html).not.toContain('clean stop')
     const plain = renderToStaticMarkup(<HandoffDivider from="codex" to="claude" at="14:05" unsettledCount={0} omittedBriefing={[]} />)
-    expect(plain).not.toContain('ran out of its plan')
+    expect(plain).toContain('Nothing left half-done.')
+    expect(plain).not.toContain('hit its limit')
+    const unsettled = renderToStaticMarkup(<HandoffDivider from="codex" to="claude" at="14:05" unsettledCount={2} omittedBriefing={[]} carriedOn />)
+    expect(unsettled).toContain('Codex hit its limit.')
+    expect(unsettled).toContain('2 actions had started and never reported back.')
+    expect(unsettled).not.toContain('Nothing left half-done.')
     // 0.839: a provider that failed before the turn did anything is said as that, not as a plan.
     const provider = renderToStaticMarkup(<HandoffDivider from="codex" to="claude" at="14:05" unsettledCount={0} omittedBriefing={[]} carriedOn carriedFor="provider" />)
     expect(provider).toContain('Codex’s provider failed before it did anything, so Locust carried the work on with Claude Code.')
@@ -50,6 +58,15 @@ describe('a carried-on turn is said as Locust\'s', () => {
     const html = render({ label: 'Carry on with Claude Code', busy: false, why: 'provider' })
     expect(html).toContain('stopped on an error before it did anything, so another agent can do the task from the start.')
     expect(html).not.toContain('ran out of its plan')
+  })
+
+  it('names a process crash on the card and seam, and asks the next agent to reconcile unfinished actions', () => {
+    const html = render({ label: 'Carry on with Claude Code', busy: false, why: 'process' })
+    expect(html).toContain('stopped because its process failed.')
+    expect(html).toContain('reconcile unfinished actions')
+    const seam = renderToStaticMarkup(<HandoffDivider from="codex" to="claude" at="14:05" unsettledCount={1} omittedBriefing={[]} carriedOn carriedFor="process" />)
+    expect(seam).toContain('process failed, so Locust carried the work on')
+    expect(seam).toContain('was told to check it')
   })
 
   it('the stopped run offers one press that names the agent, and says why a press was refused', () => {

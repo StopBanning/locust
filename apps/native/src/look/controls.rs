@@ -8,6 +8,7 @@ use rune_kit::Kit;
 
 /// One appearance's tokens, kit and type, handed to every builder.
 pub struct Look {
+    pub dark: bool,
     pub t: &'static Tokens,
     pub k: &'static Kit,
     pub ty: LocustType,
@@ -15,7 +16,7 @@ pub struct Look {
 
 impl Look {
     pub fn new(dark: bool) -> Look {
-        Look { t: tokens(dark), k: kit(dark), ty: locust_type() }
+        Look { dark, t: tokens(dark), k: kit(dark), ty: locust_type() }
     }
     pub fn c(&self, name: &str) -> Color {
         self.t.color(name)
@@ -477,7 +478,7 @@ pub(crate) fn composer_route_chip(
 pub enum SendState {
     /// Nothing to send: the dim circle.
     Idle,
-    /// Something to send now: solid foreground, an arrow.
+    /// Something to send now: the dark disc, its arrow in the full ink.
     Ready,
     /// Send after this reply: a dark disc with its own hover.
     Queue,
@@ -485,9 +486,10 @@ pub enum SendState {
     Stop,
 }
 
-/// The composer's round send button: 40 across, the circle's fill and border; ivory with a 16-point arrow once there is
-/// something to send, or a borderless disc with a card-border inner ring, stop-glow and 14-point square while a reply
-/// runs, as Electron's metal composer draws it (`.lc-composer__controls .lc-send`, `.is-stop`).
+/// The composer's round send button: 40 across, the circle's fill and border; the arrow turns the full ink at full
+/// strength once there is something to send (shell.css `.lc-send:not(:disabled):not(.is-stop):not(.is-queue)`), or a
+/// borderless disc with a card-border inner ring, stop-glow and 14-point square while a reply runs, as Electron's metal
+/// composer draws it (`.lc-composer__controls .lc-send`, `.is-stop`).
 /// The send circle's size; a one-line message field is as tall, so they share a centre.
 pub const SEND_SIZE: f32 = 40.0;
 pub const SEND_BORDER: f32 = 1.0;
@@ -498,7 +500,7 @@ pub const STOP_GLOW_BLUR: f32 = 50.0;
 
 pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
     let (fill, ink) = match state {
-        SendState::Ready => (l.c("text-primary"), l.c("bg-app")),
+        SendState::Ready => (l.c("circle-bg"), l.c("text-primary")),
         SendState::Queue => (l.c("circle-bg"), l.c("circle-fg")),
         SendState::Stop => (l.c("circle-bg"), l.c("text-secondary")),
         SendState::Idle => (l.c("circle-bg"), l.c("circle-fg")),
@@ -518,7 +520,8 @@ pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
             .box_shadow(ring(1.0, l.c("border-card")))
             .box_shadow(Shadow { blur: STOP_GLOW_BLUR, color: l.c("stop-glow"), inset: true, ..Shadow::default() })
             .hover(l.c("red-tint")),
-        SendState::Ready => e.radius(crate::look::shape::disc_radius(SEND_SIZE)).border(SEND_BORDER, Color::TRANSPARENT),
+        // Ready wears the same dark disc as the empty button; only its arrow and strength change.
+        SendState::Ready => e.radius(crate::look::shape::disc_radius(SEND_SIZE)).border(SEND_BORDER, l.c("circle-border")),
         SendState::Queue => {
             // CSS replaces the backdrop on hover; don't tint an opaque resting disc.
             let disc = |bg, border| row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -582,22 +585,6 @@ pub fn deny_button(l: &Look, label: &str) -> El {
         .press_scale(0.98)
         .child(text(label.to_owned()).font(l.ty.control).color(l.c("red-text")));
     focusable(l, e, label, false)
-}
-
-/// The thread header's one worded action (Commit): an icon and a word in an outlined box, 28 high, as Electron's.
-pub fn header_button(l: &Look, i: &'static Icon, words: &str) -> El {
-    let e = row()
-        .h(28.0)
-        .px(10.0)
-        .gap(6.0)
-        .center_y()
-        .radius(l.t.px("radius-control"))
-        .fill(l.c("bg-control"))
-        .border(1.0, l.c("border-control"))
-        .hover(l.c("hover-surface"))
-        .child(glyph(l, i, 13.0, Some(l.c("text-secondary"))))
-        .child(text(words.to_owned()).font(TextStyle::new(crate::look::type_::HEADER_BUTTON_LABEL_PX, 400.0)).color(l.c("text-secondary")));
-    focusable(l, e, words, false)
 }
 
 #[cfg(test)]

@@ -279,6 +279,15 @@ impl El {
         }
         self
     }
+    /// [`El::text_gradient_band`] with its peak bound to `peak`: the band moves when the value is
+    /// set, repainted where it stands with no rebuild of the view (a shimmer's step).
+    pub fn text_gradient_band_live(self, peak: impl Into<crate::live::Binding<f32>>, half_width: f32, ink: Color, overlay: bool) -> Self {
+        let mut el = self.text_gradient_band(0.0, half_width, ink, overlay);
+        if el.text.as_ref().is_some_and(|t| t.glyph_band.is_some()) {
+            el.bind_live(crate::live::Bound::new(peak, crate::live::Property::BandPeak));
+        }
+        el
+    }
     /// Whether this is text that wraps (`.wrap()`), for containers that let such text shrink
     /// to their width.
     pub fn wraps(&self) -> bool {
@@ -288,6 +297,21 @@ impl El {
     /// text's width. A [`text_input`] ignores it and the other truncations.
     pub fn truncate(self) -> Self {
         self.elide(Elide::End)
+    }
+    /// Plain single-line text that shows the first form fitting its layout box: the authored
+    /// text, then `shorter` in order. If none fits, the last form uses the normal tail ellipsis.
+    /// The chosen form takes its own width, letting fixed siblings come right after it.
+    /// With `whole_title`, the tooltip is shown when the chosen words differ from that title.
+    /// Fitting is opt-in, recalculated on resize, and does not schedule another frame.
+    pub fn first_line_that_fits(self, shorter: Vec<String>, whole_title: Option<String>) -> Self {
+        if self.input.is_some() { return self; }
+        self.truncate().one_line(|t| {
+            t.fit_line = Some(Box::new(super::text_spec::FitLine {
+                primary: t.content.clone(),
+                shorter,
+                whole_title,
+            }));
+        })
     }
     /// [`El::truncate`] keeping both ends: "…" replaces the middle, as AppKit's
     /// `NSLineBreakByTruncatingMiddle` does for paths and file names. Cuts fall between
@@ -381,6 +405,14 @@ impl El {
             if self.handlers.cursor.is_none() {
                 self.handlers.cursor = Some(Cursor::Pointer);
             }
+        }
+        self
+    }
+    /// Report this byte range to [`El::on_link_secondary`] on a secondary press, without
+    /// making it a link, changing its paint/cursor, or intercepting primary text selection.
+    pub fn secondary_text_span(mut self, range: std::ops::Range<usize>, id: impl Into<String>) -> Self {
+        if let Some(t) = &mut self.text {
+            t.secondary_spans.push(Link::new(range, id));
         }
         self
     }

@@ -262,15 +262,30 @@ mod tests {
         .unwrap();
     }
 
+    // packages/mission-store/src/deleting-is-reversible.test.ts:44
+    // case: takes it out of every listing, and keeps the bytes
     #[test]
     fn deleting_takes_it_out_of_storage_report_and_keeps_bytes() {
         let (root, store) = temp_store();
         let ledger = store.ledger_dir().unwrap();
-        write_mission(&ledger, "mission_a", "2026-09-17T10:00:00.000Z", "the stocks one");
-        write_mission(&ledger, "mission_b", "2026-09-17T11:00:00.000Z", "do the thing");
-        let before = fs::read_to_string(ledger.join("mission_a.jsonl")).unwrap();
+        // Electron uses createMission here. Write real current headers so the
+        // strict history reader can open both fixtures before either is deleted.
+        for (id, prompt) in [("mission_a", "the stocks one"), ("mission_b", "do the thing")] {
+            crate::ledger_write::LedgerWriter::create(&store, id, prompt, "gpt-6-astra", "fake-codex").unwrap();
+        }
+        let deleted = ledger.join("mission_a.jsonl");
+        let before = fs::read_to_string(&deleted).unwrap();
+        let recent = crate::history_cache::HistoryCache::new();
+        assert_eq!(recent.list_recent_summaries(&ledger, 20).unwrap().len(), 2);
+        assert!(crate::ledger::read_metadata(&deleted).is_some());
 
         assert!(delete_mission(&ledger, "mission_a", &[]).unwrap());
+        let visible = recent.list_recent_summaries(&ledger, 20).unwrap();
+        assert_eq!(visible.iter().map(|m| m.mission_id.as_str()).collect::<Vec<_>>(),
+            ["mission_b"], "the warmed history listing no longer shows the deleted turn");
+        assert_eq!(recent.mission_ids(&ledger).unwrap(),
+            std::collections::HashSet::from(["mission_b".to_string()]));
+        assert!(crate::ledger::read_metadata(&deleted).is_none(), "there is no live turn to open");
         assert!(!ledger.join("mission_a.jsonl").exists());
         assert_eq!(retention::read_storage_report(&ledger).unwrap().mission_count, 1);
 

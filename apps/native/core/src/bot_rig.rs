@@ -2733,6 +2733,8 @@ mod renderer_mood_tests {
     fn close(a: f64, b: f64) { assert!((a-b).abs() < 0.005, "{a} != {b}"); }
 
     // a-teammate-wears-how-it-feels.test.ts: one test per Electron case, exact inputs.
+    // apps/desktop/src/renderer/src/a-teammate-wears-how-it-feels.test.ts:25
+    // case: is worn for what a teammate is doing: curious waiting on you, perked as a message lands, glad when done
     #[test]
     fn is_worn_for_what_a_teammate_is_doing_curious_waiting_perked_receiving_glad_done() {
         use FaceActivity::*;
@@ -2740,6 +2742,8 @@ mod renderer_mood_tests {
         let found: Vec<_> = all.into_iter().map(mood_for).collect();
         assert_eq!(found, [None, None, None, None, Some(BotMood::Curious), Some(BotMood::Perked), None, Some(BotMood::Glad), None]);
     }
+    // apps/desktop/src/renderer/src/a-teammate-wears-how-it-feels.test.ts:32
+    // case: tips a curious head to its own side by the tilt, in proportion to how far the mood has come in
     #[test]
     fn tips_a_curious_head_to_its_own_side_by_the_tilt_in_proportion_to_the_mood() {
         for side in [1.0, -1.0] {
@@ -2760,6 +2764,8 @@ mod renderer_mood_tests {
         close(mood_pose(rest(), MoodWeights { perked: 1.0, ..Default::default() }, 1.0, false).pitch, -0.05+PERK_LIFT);
         assert!(PERK_LIFT > 0.0);
     }
+    // apps/desktop/src/renderer/src/a-teammate-wears-how-it-feels.test.ts:53
+    // case: smiles with the rig's own laugh on a face of plastic, lending it the working weight for the eyes alone
     #[test]
     fn smiles_with_the_rigs_own_laugh_on_a_face_of_plastic_lending_working_weight_for_eyes_alone() {
         let glad = mood_pose(rest(), MoodWeights { glad: 1.0, ..Default::default() }, 1.0, false);
@@ -2768,6 +2774,8 @@ mod renderer_mood_tests {
         close(glad.w.iter().sum(), 1.0);
         close(mood_pose(rest(), MoodWeights { glad: 0.5, ..Default::default() }, 1.0, false).w[1], 0.5);
     }
+    // apps/desktop/src/renderer/src/a-teammate-wears-how-it-feels.test.ts:63
+    // case: leaves a screen's eyes to its glyphs: `^^` says glad there
     #[test]
     fn leaves_a_screens_eyes_to_its_glyphs_carets_say_glad_there() {
         let glad = mood_pose(rest(), MoodWeights { glad: 1.0, ..Default::default() }, 1.0, true);
@@ -2792,6 +2800,8 @@ mod renderer_mood_tests {
         assert!(deepest > before.max(0.5), "{deepest} <= {before}");
         // Null rig is JS plumbing: Rust calls the method only on an owned rig.
     }
+    // apps/desktop/src/renderer/src/a-teammate-wears-how-it-feels.test.ts:95
+    // case: lands with the library's own bounce and no turn, and the library can put every part of that back
     #[test]
     fn lands_with_the_librarys_own_bounce_and_no_turn_and_can_put_every_part_back() {
         assert_eq!(GLAD_HOP.spin, 0);

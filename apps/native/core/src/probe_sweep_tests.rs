@@ -370,9 +370,15 @@ fn a_second_sweep_joins_a_check_still_going_and_its_late_answer_arrives() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(!crate::invariants::lock(&plan.outstanding).contains_key("opencode"), "its check is no longer outstanding");
+    // The second sweep's join answers too; it publishes before it could tell `late`, so give a repeat time to show.
+    second.left.get("opencode").expect("the second sweep held its join").wait();
+    let until = Instant::now() + Duration::from_millis(500);
+    while crate::invariants::lock(&late).len() < 2 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let heard = crate::invariants::lock(&late).clone();
     assert!(heard.iter().all(|(id, f)| id == "opencode" && f.as_ref().is_some_and(|f| f.status == Probe::Ready)), "{heard:?}");
-    assert!(!heard.is_empty());
+    assert_eq!(heard.len(), 1, "the late answer is told once, by the check that started it, not again by the join: {heard:?}");
 }
 
 fn opencode_lists(verbose: Option<Answer>, plain: Option<Answer>) -> (Vec<String>, Found) {

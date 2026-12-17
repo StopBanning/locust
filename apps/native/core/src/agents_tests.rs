@@ -418,3 +418,25 @@ fn an_unsupported_opencode_is_not_offered_and_says_why() {
     let row = row_status(&opencode_row(Probe::Unsupported, false, false, Some(note)), Integration::Live, false, None);
     assert_eq!((row.tag, row.selectable, row.detail.as_str()), ("UNAVAILABLE", false, note));
 }
+
+// apps/desktop/src/main/qa-0365-fresh.test.ts:62
+// case: still reports a signed-out runtime as signed out
+#[test]
+fn a_signed_out_codex_is_unauthenticated_in_the_agents_row() {
+    let found = discover_one("codex", &Seams {
+        find: &|command| (command == "codex").then(|| "/synthetic/codex".into()),
+        run: &|_, args| Some(match args {
+            ["--version"] => ok("codex-cli 0.174.0"),
+            ["exec", "--help"] => ok("--json stdin --cd --sandbox read-only"),
+            ["login", "status"] => Answer { exit: Some(1), stdout: "Not logged in".into(), ..Answer::default() },
+            other => panic!("unexpected readiness check {other:?}"),
+        }),
+        exists: &|_| false,
+        home: None,
+        xdg_config_home: None,
+        recall: None,
+    }).unwrap();
+    assert_eq!(auth_word(found.auth), "unauthenticated");
+    assert_eq!(found.status, Probe::AuthRequired);
+    assert!(!found.ready);
+}

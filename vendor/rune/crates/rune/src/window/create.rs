@@ -243,9 +243,8 @@ impl<S: 'static> Host<S> {
             }
             sync_chrome(&mut self.rt, w, self.chrome, self.titlebar);
             sync_screen_origin(&mut self.rt, &w.window);
-            if w.window.has_focus() {
-                self.rt.window_focus(true);
-            }
+            // Initial creation behind another window may never receive a blur event.
+            self.rt.window_focus(w.window.has_focus());
         }
         // The first frame, now, so the window comes on screen with it instead of empty for a
         // frame or two. AppKit has ordered the window in, but it reaches the screen with this

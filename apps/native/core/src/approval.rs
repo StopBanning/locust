@@ -2796,6 +2796,8 @@ mod tests {
         assert_eq!((card.0, card.1.as_str(), card.2.as_str()), (Kind::FileChange, "Change 1 file", "notes.txt"));
     }
 
+    // apps/desktop/src/main/a-built-in-tool-is-not-a-connector.test.ts:21
+    // case: is still a connector when it is one
     #[test]
     fn a_claude_mcp_request_is_still_a_connector() {
         let card = describe_claude_tool("mcp__claude_ai_Gmail__send_message", &json!({"to": "x"}), "C:/work");

@@ -797,3 +797,29 @@ fn opening_a_visible_sidebar_row_anchors_the_list_when_a_put_away_row_above_it_d
         }
     }
 }
+
+// apps/desktop/src/renderer/src/a-team-card-says-what-it-waits-on.test.tsx:82–86;
+// Sidebar.tsx:1313, shell.css .lc-faces__team[aria-current='page'].
+// case: is current only on the Team screen, with the existing selected surface
+#[test]
+fn the_team_pill_has_the_selected_surface_on_team_and_not_elsewhere() {
+    use crate::pages::Page;
+    let chosen = colour(&css(".lc-faces__team[aria-current='page']", "color"));
+    let chosen_ground = colour(&css(".lc-faces__team[aria-current='page']", "background"));
+    let rest = colour(&css(".lc-faces__team", "color"));
+    for page in [Page::Team, Page::Home, Page::Missions, Page::Settings, Page::Board] {
+        let mut s = one("quick", "A quick check");
+        s.teammates = vec![mate("tm_wren", "Wren")];
+        crate::pages::show(&mut s, page);
+        let rt = draw(s);
+        let button = info(&rt, "sidebar-faces-team");
+        assert_eq!(button.role, "button");
+        assert_eq!(button.label.as_deref(), Some("Team"));
+        let tree = rt.accessibility_tree();
+        let (_, accessible_team) = tree.nodes.iter().find(|(_, n)| n.author_id() == Some("sidebar-faces-team")).expect("the Team navigation control is exposed");
+        assert_eq!(accessible_team.aria_current(), (page == Page::Team).then_some(rune::accesskit::AriaCurrent::Page),
+            "Team is semantically current only on the Team page");
+        assert_eq!(info(&rt, "sidebar-faces-team-words").text_color, Some(if page == Page::Team { chosen } else { rest }), "Team ink follows the current page");
+        assert_eq!(button.fill == chosen_ground, page == Page::Team, "Team selected surface follows the current page");
+    }
+}

@@ -8,7 +8,7 @@ import { isAbsolute, join, win32, posix } from 'node:path'
 import { cleanAvatar, isAvatarSpec, seedAvatar } from '../shared/avatar.js'
 import { MAX_TEAMMATE_INSTRUCTIONS } from '../shared/ipc.js'
 import { instructionsText } from '../shared/teammate-instructions.js'
-import type { PublicTeammate, TeammateHue, TeammateRole, TeammateRoute, WorkspaceSettings, MemoryMode, LayoutPreference, TubePreference, ReplyTextSize } from '../shared/ipc.js'
+import type { PublicTeammate, TeammateHue, TeammateRole, TeammateRoute, WorkspaceSettings, MemoryMode, LayoutPreference, TubePreference, ReplyTextSize, CodeFont } from '../shared/ipc.js'
 import { DEFAULT_RELAY_HOP_CAP, MAX_RELAY_HOP_CAP, MIN_RELAY_HOP_CAP, DEFAULT_MEMORY_MODE } from '../shared/ipc.js'
 import { isMissionRuntime } from '../shared/runtimes.js'
 import { isMonthlyLimit } from '../shared/spend.js'
@@ -173,7 +173,7 @@ interface StoredFile {
 
 // Relay is ON unless switched off: teammates talking to each other is the
 // point of having more than one, and the hop cap is what bounds the spend.
-const DEFAULT_SETTINGS: WorkspaceSettings = { swarm: false, relay: true, relayHopCap: DEFAULT_RELAY_HOP_CAP, interrupt: false, memoryMode: DEFAULT_MEMORY_MODE, autoMode: false, askConnectors: false, keepATodoList: true, layout: 'auto', tube: 'full', replySize: 'standard', metal: 'silver', metalStrength: 'standard', metalMotion: 'hover', metalBend: false, terminalFaces: true, plush: false, claudeOwnSkills: false }
+const DEFAULT_SETTINGS: WorkspaceSettings = { relay: true, relayHopCap: DEFAULT_RELAY_HOP_CAP, interrupt: false, memoryMode: DEFAULT_MEMORY_MODE, autoMode: false, askConnectors: false, keepATodoList: true, layout: 'auto', tube: 'full', replySize: 'standard', codeFont: 'geist', metal: 'silver', metalStrength: 'standard', metalMotion: 'hover', metalBend: false, terminalFaces: true, plush: false, accountOnChip: false, claudeOwnSkills: false }
 
 /** A layout this build can draw, or the default. Never trusts the file. */
 function parsedLayout(value: unknown): LayoutPreference {
@@ -255,6 +255,10 @@ function parsedCheckCommands(value: unknown): Readonly<Record<string, string>> |
 
 function parsedReplySize(value: unknown): ReplyTextSize {
   return value === 'standard' || value === 'large' || value === 'largest' ? value : 'standard'
+}
+
+function parsedCodeFont(value: unknown): CodeFont {
+  return value === 'paper' ? 'paper' : 'geist'
 }
 
 function parsedTube(value: unknown): TubePreference {
@@ -542,9 +546,6 @@ function parsedFile(text: string): StoredFile {
   // roster with it, and `off` is the safe reading of an unreadable switch.
   const rawSettings = record.settings
   const settings: WorkspaceSettings = {
-    swarm: typeof rawSettings === 'object' && rawSettings !== null
-      ? (rawSettings as Record<string, unknown>).swarm === true
-      : false,
     // Only a literal false turns replies off; absent or malformed keeps the default.
     relay: typeof rawSettings === 'object' && rawSettings !== null
       ? (rawSettings as Record<string, unknown>).relay !== false
@@ -594,10 +595,14 @@ function parsedFile(text: string): StoredFile {
     ...parsedMetal(rawSettings),
     terminalFaces: parsedTerminalFaces(rawSettings),
     plush: typeof rawSettings === 'object' && rawSettings !== null && (rawSettings as Record<string, unknown>).plush === true,
+    accountOnChip: typeof rawSettings === 'object' && rawSettings !== null && (rawSettings as Record<string, unknown>).accountOnChip === true,
     claudeOwnSkills: typeof rawSettings === 'object' && rawSettings !== null && (rawSettings as Record<string, unknown>).claudeOwnSkills === true,
     replySize: typeof rawSettings === 'object' && rawSettings !== null
       ? parsedReplySize((rawSettings as Record<string, unknown>).replySize)
       : 'standard',
+    codeFont: typeof rawSettings === 'object' && rawSettings !== null
+      ? parsedCodeFont((rawSettings as Record<string, unknown>).codeFont)
+      : 'geist',
     ...(() => {
       const checkCommands = typeof rawSettings === 'object' && rawSettings !== null
         ? parsedCheckCommands((rawSettings as Record<string, unknown>).checkCommands)
@@ -1093,9 +1098,6 @@ export function createTeammateStore(options: { readonly rootDirectory: string; r
         // a truthy object -- is off, so a malformed message cannot enable a
         // workspace-wide setting.
         const next: WorkspaceSettings = {
-          swarm: typeof settings === 'object' && settings !== null
-            ? (settings as Record<string, unknown>).swarm === true
-            : false,
           relay: typeof settings === 'object' && settings !== null
             ? (settings as Record<string, unknown>).relay !== false
             : true,
@@ -1131,11 +1133,16 @@ export function createTeammateStore(options: { readonly rootDirectory: string; r
           terminalFaces: parsedTerminalFaces(settings),
           // Only a literal true: plush is a choice, never a default.
           plush: (settings as Record<string, unknown>).plush === true,
+          // Only a literal true: the account on the chip is a choice (0.882).
+          accountOnChip: (settings as Record<string, unknown>).accountOnChip === true,
           // Only a literal true: the person's own skills are lent, never assumed.
           claudeOwnSkills: (settings as Record<string, unknown>).claudeOwnSkills === true,
           replySize: typeof settings === 'object' && settings !== null
             ? parsedReplySize((settings as Record<string, unknown>).replySize)
             : 'standard',
+          codeFont: typeof settings === 'object' && settings !== null
+            ? parsedCodeFont((settings as Record<string, unknown>).codeFont)
+            : 'geist',
           ...(() => {
             const checkCommands = parsedCheckCommands((settings as Record<string, unknown>).checkCommands)
             return checkCommands === undefined ? {} : { checkCommands }

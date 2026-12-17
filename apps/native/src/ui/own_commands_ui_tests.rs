@@ -258,3 +258,88 @@ fn a_command_naming_the_teammate_already_on_screen_changes_nothing_else() {
     assert_eq!(s.composer_mode.as_deref(), Some("plan"), "the mode the person picked stays: the teammate is the same one");
     assert!(s.mode_menu, "no menu is closed by choosing the teammate who is already there");
 }
+
+// case: own-commands.ts:197–230 (c29efbfd1), through the actual slash picker and expansion receipt.
+#[test]
+fn a_slash_command_pastes_typed_delimiters_as_prose_without_opening_the_folder_ask() {
+    let (dir, mut s) = state();
+    s.browser.initialized = true;
+    write(&dir.0.join("work/.locust/commands/notes.md"), "Notes: $ARGUMENTS");
+    read_now(&mut s);
+    let words = ["a note", "!\x607\x60"].join("\n");
+    s.draft.replace_text(format!("/notes {words}"));
+    assert!(crate::composer_wiring::composer_input_key(&mut s, &key(Key::Enter), &mut Tx::default()));
+    read_now(&mut s);
+    let (_, _, s) = drawn_words(s);
+    assert!(s.own_commands.ask.is_none(), "typed prose must not open a folder command card");
+    assert_eq!(s.draft.text, format!("Notes: {words}"));
+    assert!(nothing_sent(&s));
+}
+
+#[test]
+fn a_busy_flip_does_not_read_commands_again() {
+    let (_dir, mut s) = state();
+    s.teammates.push(Teammate {
+        id: "command-reader".into(), name: "Reader".into(), role: String::new(),
+        runtime: None, model: None, account: None, busy: false, runs_in: String::new(), folder: None,
+    });
+    s.conversations.insert("command-reader".into(), Default::default());
+    assert!(selected_conversation(&s).is_some());
+    super::poll(&mut s, &mut Tx::default());
+    let before = s.own_commands.read_for.clone();
+    for i in 0..10 {
+        s.teammates[0].busy = i % 2 == 0;
+        super::poll(&mut s, &mut Tx::default());
+        assert_eq!(s.own_commands.read_for, before, "no new directory read requested by a busy flip");
+    }
+    s.teammates[0].folder = s.home.folder_path.clone();
+    super::poll(&mut s, &mut Tx::default());
+    assert_ne!(s.own_commands.read_for, before, "a real folder change requests a new read");
+}
+
+
+// case: fills a command into the box of the conversation it was chosen in, a yes asked on the way included
+// Electron an-issue-or-command-fills-the-box-it-was-asked-from.test.ts:69–78.
+#[test]
+fn own_command_and_its_approval_keep_the_requested_draft_and_folder() {
+    let (dir, mut s) = state();
+    crate::scenes::ledger_scene(&mut s, false, false);
+    s.demo = false; // Use the real data poll, not the scene-only poll.
+    s.ledger.as_mut().unwrap().conversation.conversation_id = Some("command-origin".into());
+    s.ledger.as_mut().unwrap().header.folder = s.home.folder_path.clone();
+    crate::composer_wiring::sync_draft_key(&mut s);
+    s.browser.initialized = true;
+    s.draft.replace_text("/status");
+    s.attached = vec!["original.png".into()];
+    write(&dir.0.join("work/.locust/commands/status.md"), "Status:\n\n!`echo project-bang`\n");
+    read_now(&mut s);
+    assert_eq!(listed(&s), vec![("status".into(), Source::Project)]);
+    let status = crate::composer_wiring::slash_choices_now(&s).into_iter().find(|c| c.name == "status").unwrap();
+    crate::composer_wiring::run_slash_command(&mut s, &status);
+    read_now(&mut s);
+    assert!(s.own_commands.ask.is_some());
+    let other = dir.0.join("other");
+    std::fs::create_dir(&other).unwrap();
+    s.ledger.as_mut().unwrap().conversation.conversation_id = Some("other-command-draft".into());
+    s.ledger.as_mut().unwrap().header.folder = Some(other.to_string_lossy().into_owned());
+    crate::composer_wiring::sync_draft_key(&mut s);
+    s.draft.replace_text("Other draft");
+    s.attached = vec!["other.png".into()];
+    let mut rt = Runtime::new(s, |s, _| super::ask_card(s, &Palette::new(true)).unwrap_or_else(el), (700.0, 400.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let (x, y) = rt.find("command-ask-allow").expect("the real Allow button");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    let mut s = rt.state;
+    read_now(&mut s);
+    assert!(locust_core::own_commands::allowed(&dir.0.join("electron"), &dir.0.join("work")));
+    assert!(!locust_core::own_commands::allowed(&dir.0.join("electron"), &other));
+    assert_eq!(s.draft.text, "Other draft");
+    assert_eq!(s.attached, ["other.png"]);
+    s.ledger.as_mut().unwrap().conversation.conversation_id = Some("command-origin".into());
+    crate::composer_wiring::sync_draft_key(&mut s);
+    assert_eq!(s.draft.text, "Status:\n\noutput of `echo project-bang` (exit 0):\nproject-bang\n\n");
+    assert!(s.attached.is_empty());
+    assert!(nothing_sent(&s));
+}

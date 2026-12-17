@@ -150,7 +150,7 @@ pub(super) fn conversation_menu(s: &State, mission_id: &str, title: &str, at: (f
 
 /// The same menu opened at `now` on the person's own clock: its snooze times are counted from then.
 pub(super) fn conversation_menu_at(s: &State, mission_id: &str, title: &str, at: (f32, f32), now: chrono::DateTime<chrono::Local>) -> MenuState {
-    let missions = sidebar::recent_as_missions(s);
+    let missions = sidebar::recent_missions(s);
     let row = missions.iter().find(|m| m.mission_id == mission_id);
     let keys = row.map(conversation_list::conversation_keys).unwrap_or_else(|| vec![mission_id.to_owned()]);
     let pinned = s.org.pins.iter().any(|k| keys.contains(k));
@@ -249,6 +249,9 @@ pub(super) fn choose(s: &mut State, item: &Item, tx: &mut Tx) {
 }
 
 fn run(s: &mut State, target: &str, action: &str, tx: &mut Tx) {
+    if crate::reply_actions::run_inline_file_choice(s, target, action, tx) {
+        return;
+    }
     if crate::header_menu::run(s, action) {
         return;
     }
@@ -354,9 +357,9 @@ fn sub_surface(l: &crate::look::controls::Look, e: El) -> El {
     e
 }
 
-/// The submenu's edge as last drawn: its width and colour, for the window's own tests (Rune does not list borders).
 #[cfg(test)]
 thread_local! {
+    /// The submenu's edge as last drawn: its width and colour, for the window's own tests (Rune does not list borders).
     pub(super) static SUB_EDGE: std::cell::Cell<Option<(f32, rune::Color)>> = const { std::cell::Cell::new(None) };
 }
 
@@ -392,7 +395,7 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
     let l = crate::look::controls::Look::new(p.dark);
     let size = measured.unwrap_or_else(|| estimated_size(&menu.items));
     let (left, top) = place_menu((menu.x, menu.y), size, win);
-    let mut list = surface(&l, col().key("row-menu").role("menu").label(menu.title.clone()))
+    let mut list = crate::window_glass::frosted_surface(s, p.dark, surface(&l, col().key("row-menu").role("menu").label(menu.title.clone())))
         .absolute(left, top)
         .min_w(MIN_WIDTH)
         .max_w(MAX_WIDTH)
@@ -423,7 +426,7 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
                 .on_press_tx(move |s: &mut State, tx| choose(s, &chosen, tx));
             if open {
                 r = r.fill(l.c("bg-selected"));
-                sub = Some(sub_panel(&l, menu, item, (left + width - 1.0, top + row_top(&menu.items, i) - PAD - 1.0), left, win));
+                sub = Some(crate::window_glass::frosted_surface(s, p.dark, sub_panel(&l, menu, item, (left + width - 1.0, top + row_top(&menu.items, i) - PAD - 1.0), left, win)));
             }
             list = list.child(r);
             continue;

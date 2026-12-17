@@ -59,7 +59,9 @@ fn kind(event: &Value) -> Option<&str> {
 pub fn plan_ran_out(events: &[Value]) -> bool {
     let mut limited = false;
     for e in events {
-        if (e["type"] == "route.limit_detected" || e["type"] == "run.failed") && kind(e) == Some("quota-exhausted") {
+        if (e["type"] == "route.limit_detected" || e["type"] == "run.failed") && kind(e) == Some("quota-exhausted")
+            && !crate::ledger::codex_account_quota_meter(e)
+        {
             limited = true;
         } else if e["type"] == "run.completed" {
             limited = false;
@@ -652,6 +654,26 @@ pub fn long_task_file(task: &str, project: &std::path::Path, mission: &str) -> O
     Some(path)
 }
 
+fn file_task_excerpt(original: &str, units: usize) -> String {
+    let prefix: Vec<u16> = original.encode_utf16().take(units).collect();
+    String::from_utf16_lossy(&prefix).trim_end().to_owned()
+}
+
+/// A shorter quote is not a shorter task: the runtime still gets the entire file.
+/// Give only that quote's space back, without taking space from the new ask or
+/// changing which optional sections are charged first.
+fn shorten_file_task_quote(task: &mut String, original: &str, needed: usize) -> Option<usize> {
+    let excerpt = file_task_excerpt(original, TASK_QUOTED_CHARS);
+    let quote = format!("\n\n{excerpt}…\n\n[That is only its start.");
+    let at = task.find(&quote)? + 2;
+    let quote_units = len(&excerpt);
+    let room = quote_units.checked_sub(needed).filter(|room| *room > 0)?;
+    let shorter = file_task_excerpt(original, room);
+    let saved = quote_units.checked_sub(len(&shorter)).filter(|saved| *saved >= needed)?;
+    task.replace_range(at..at + excerpt.len(), &shorter);
+    Some(saved)
+}
+
 fn sections_for(original: &str, checkpoint: &Value, from: &str, next: Option<&str>, earlier: &[EarlierTurn], ended: Option<&str>, task_file: Option<&str>) -> Vec<Section> {
     let unsettled = checkpoint["unsettledActions"].as_array().cloned().unwrap_or_default();
     let next = next.map(str::trim).filter(|n| !n.is_empty());
@@ -661,10 +683,9 @@ fn sections_for(original: &str, checkpoint: &Value, from: &str, next: Option<&st
     let original = match task_file {
         None => original,
         Some(file) => {
-            let units: Vec<u16> = original.encode_utf16().take(TASK_QUOTED_CHARS).collect();
             quoted = format!(
                 "{}\u{2026}\n\n[That is only its start. The whole of it, as written, is in the file `{file}` you were handed above. Read that file before you do anything else.]",
-                String::from_utf16_lossy(&units).trim_end()
+                file_task_excerpt(original, TASK_QUOTED_CHARS)
             );
             quoted.as_str()
         }
@@ -813,6 +834,14 @@ pub fn compose_handoff_brief(
     for name in KEEP_ORDER {
         let Some(at) = sections.iter().position(|s| s.name == name) else { continue };
         let cost = len(&sections[at].text) + 2;
+        // Handoff.ts:332–360,397–399 still owns priority. When the task has a
+        // whole file, its preview is the only thing we shorten to fit a last reply.
+        if name == "summary" && task_file.is_some() && !task_clipped && used + cost > budget
+            && let Some(task) = sections.iter_mut().find(|section| section.name == "task")
+            && let Some(saved) = shorten_file_task_quote(&mut task.text, original, used + cost - budget)
+        {
+            used -= saved;
+        }
         if used + cost > budget {
             let smaller = sections[at].shrink.as_ref().and_then(|f| f(budget.saturating_sub(used + 2)));
             if let Some(smaller) = smaller {

@@ -175,33 +175,92 @@ pub fn split_command_words(input: &str) -> Vec<String> {
 /// A command's prompt with what was typed after its name (Electron `expandTemplate`). `$ARGUMENTS` is everything typed;
 /// `$1`, `$2` are the words, the highest number taking the rest. With neither, what was typed follows a blank line.
 pub fn expand_template(body: &str, args: &str) -> String {
-    let words = split_command_words(args);
-    const TOKEN: &str = "\u{0}";
-    let has_arguments = body.contains("$ARGUMENTS");
-    let mut text = if has_arguments { body.replace("$ARGUMENTS", TOKEN) } else { body.to_owned() };
-    let mut numbers: Vec<usize> = crate::invariants::regex(r"\$(\d+)")
-        .captures_iter(&text)
-        .filter_map(|c| c.get(1)?.as_str().parse::<usize>().ok())
-        .filter(|n| *n > 0)
-        .collect();
-    numbers.sort_unstable_by(|a, b| b.cmp(a));
-    numbers.dedup();
-    let last = numbers.first().copied();
-    for n in &numbers {
-        let value = if Some(*n) == last {
-            words.get(n - 1..).map(|rest| rest.join(" ")).unwrap_or_default()
-        } else {
-            words.get(n - 1).cloned().unwrap_or_default()
-        };
-        text = text.replace(&format!("${n}"), &value);
+    let template = Placeholders::new(body, args);
+    let text = template.fill(body, |_| {});
+    template.append(text)
+}
+
+/// Numbered placeholders share one ordering across the file, even when filled one piece at a time.
+struct Placeholders<'a> {
+    args: &'a str,
+    words: Vec<String>,
+    numbers: Vec<usize>,
+    has_arguments: bool,
+}
+
+impl<'a> Placeholders<'a> {
+    fn new(body: &str, args: &'a str) -> Self {
+        let mut numbers: Vec<usize> = crate::invariants::regex(r"\$(\d+)")
+            .captures_iter(body)
+            .filter_map(|c| c.get(1)?.as_str().parse::<usize>().ok())
+            .filter(|n| *n > 0)
+            .collect();
+        numbers.sort_unstable_by(|a, b| b.cmp(a));
+        numbers.dedup();
+        Self {
+            args,
+            words: split_command_words(args),
+            numbers,
+            has_arguments: body.contains("$ARGUMENTS"),
+        }
     }
-    if has_arguments {
-        text = text.replace(TOKEN, args);
+
+    fn fill(&self, piece: &str, mut check: impl FnMut(&str)) -> String {
+        const TOKEN: &str = "\u{0}";
+        let mut text = if self.has_arguments { piece.replace("$ARGUMENTS", TOKEN) } else { piece.to_owned() };
+        for &n in &self.numbers {
+            let value = if Some(&n) == self.numbers.first() {
+                self.words.get(n - 1..).map(|words| words.join(" ")).unwrap_or_default()
+            } else {
+                self.words.get(n - 1).cloned().unwrap_or_default()
+            };
+            check(&value);
+            text = text.replace(&format!("${n}"), &value);
+        }
+        if self.has_arguments {
+            check(self.args);
+            text = text.replace(TOKEN, self.args);
+        }
+        text
     }
-    if !has_arguments && numbers.is_empty() && !args.trim().is_empty() {
-        text = format!("{}\n\n{args}", text.trim_end());
+
+    fn append(&self, text: String) -> String {
+        if self.has_arguments || !self.numbers.is_empty() || self.args.trim().is_empty() {
+            return text;
+        }
+        let text = text.trim_end();
+        format!("{text}\n\n{}", self.args)
     }
-    text
+}
+
+fn bang_pattern() -> regex::Regex {
+    crate::invariants::regex(r"!`([^`\n]+)`")
+}
+
+/// Electron own-commands.ts:194–230. The file supplies the executable pieces, not its arguments.
+/// Keep output positions as separate pieces, so neither prompt text nor an output can impersonate one.
+fn prepare_own_command(body: &str, args: &str) -> Result<(Vec<(String, String)>, String), &'static str> {
+    let args = args.replace('\0', "");
+    let template = Placeholders::new(body, &args);
+    let words_only = crate::invariants::regex(r"^[\p{L}\p{N}\p{M} ._/\\:=+,@-]*$");
+    let mut safe = true;
+    let mut from = 0;
+    let mut blocks = Vec::new();
+    for capture in bang_pattern().captures_iter(body) {
+        let (Some(token), Some(command)) = (capture.get(0), capture.get(1)) else { continue };
+        if command.as_str().trim().is_empty() {
+            continue;
+        }
+        let command = template.fill(command.as_str(), |words| safe &= words_only.is_match(words));
+        let prefix = template.fill(&body[from..token.start()], |_| {});
+        blocks.push((prefix, command.trim().to_owned()));
+        from = token.end();
+    }
+    if !safe {
+        return Err("Those words would go into a command this one runs, and they hold characters a shell reads as more than words, such as ; | & $ or quotes. Use letters, numbers, spaces and . _ / \\ : = + , @ -. Nothing was run.");
+    }
+    let tail = template.append(template.fill(&body[from..], |_| {}));
+    Ok((blocks, tail))
 }
 
 /// A `!` followed by a command in backticks (Electron `bangBlocks`): the command inside, and the whole mark it replaces.
@@ -212,7 +271,7 @@ pub struct BangBlock {
 }
 
 pub fn bang_blocks(text: &str) -> Vec<BangBlock> {
-    crate::invariants::regex(r"!`([^`\n]+)`")
+    bang_pattern()
         .captures_iter(text)
         .filter_map(|c| {
             let command = c.get(1)?.as_str().trim();
@@ -267,8 +326,10 @@ pub fn expand(
     let Some(command) = commands.iter().find(|one| one.source == source && one.name.to_lowercase() == name.to_lowercase()) else {
         return Expanded::Refused(NOT_IN_FOLDER.into());
     };
-    let text = expand_template(&command.body, args);
-    let blocks = bang_blocks(&text);
+    let (blocks, text) = match prepare_own_command(&command.body, args) {
+        Ok(prepared) => prepared,
+        Err(words) => return Expanded::Refused(words.into()),
+    };
     let done = |text: String| Expanded::Text { text, mode: command.mode, teammate: command.teammate.clone() };
     if blocks.is_empty() {
         return done(text);
@@ -280,11 +341,12 @@ pub fn expand(
         return Expanded::Refused(CHOOSE_A_FOLDER.into());
     };
     if source == Source::Project && !allowed(profile, folder) {
-        return Expanded::Ask(blocks.into_iter().map(|block| block.command).collect());
+        return Expanded::Ask(blocks.into_iter().map(|(_, command)| command).collect());
     }
-    let mut filled = text;
-    for block in blocks {
-        let ran = run(&block.command, folder);
+    let mut filled = String::new();
+    for (prefix, command) in blocks {
+        filled.push_str(&prefix);
+        let ran = run(&command, folder);
         let body = if ran.output.is_empty() { "(no output)" } else { ran.output.as_str() };
         let how = if ran.stopped {
             "stopped before it finished".to_owned()
@@ -292,11 +354,9 @@ pub fn expand(
             ran.exit.map_or_else(|| "ended".to_owned(), |code| format!("exit {code}"))
         };
         let note = ran.omitted.map(|note| format!("\n{note}")).unwrap_or_default();
-        if let Some(at) = filled.find(&block.token) {
-            let insertion = format!("output of `{}` ({how}):\n{body}{note}", block.command);
-            filled.replace_range(at..at + block.token.len(), &insertion);
-        }
+        filled.push_str(&format!("output of `{command}` ({how}):\n{body}{note}"));
     }
+    filled.push_str(&text);
     done(filled)
 }
 

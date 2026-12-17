@@ -421,29 +421,6 @@ pub fn static_bot_body(
     pixels
 }
 
-/// A still lit body in a pose of its own (the cover's sleeper lies down, the others stand at rest): drawn once per body,
-/// size, scale and pose, then shared, as `static_bot_body` is for the rest pose.
-pub fn posed_bot_body(spec: &BotDrawSpec<'_>, scale: f32) -> rune::Pixels {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    static POSED: OnceLock<Mutex<HashMap<(BodyKey, [u64; 9]), rune::Pixels>>> = OnceLock::new();
-    let key = (body_key(spec, scale).0, body_pose_key(spec));
-    let mut posed = POSED
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(pixels) = posed.get(&key) {
-        return pixels.clone();
-    }
-    let pixels = rune::Pixels::new();
-    paint_bot_body(&pixels, spec, scale);
-    if posed.len() >= 32 {
-        posed.clear();
-    }
-    posed.insert(key, pixels.clone());
-    pixels
-}
-
 /// Device pixels a point that views light their bodies at: they are not told the window's scale, and a Retina
 /// display is two.
 pub const BODY_SCALE: f32 = 2.0;
@@ -517,6 +494,52 @@ pub fn body_place(spec: &BotDrawSpec<'_>) -> BodyPlace {
         sy: p.sy as f32,
         roll: p.roll as f32,
     }
+}
+
+/// How far the body's tilt may drift before its picture is painted again, in radians. The cover's bots tilt a few
+/// degrees all the time and the Rune has no live rotation, so the tilt is painted into the picture at this step; the
+/// picture is off by at most half of it, 0.005 rad, which is a quarter of a point at the corner of a cover bot's body.
+pub const ROLL_STEP: f64 = 0.01;
+
+/// What a cover bot's picture is painted for, in steps: the head's turn, the body's tilt and its finish.
+pub fn rolled_key(spec: &BotDrawSpec<'_>) -> (i64, i64, i64, bool) {
+    let (yaw, pitch, _) = turn_key(spec);
+    (yaw, pitch, (spec.snap.pose.roll / ROLL_STEP).round() as i64, spec.snap.plush)
+}
+
+/// `turn_only`, tilted to the step `rolled_key` names.
+pub fn rolled_only(spec: &BotDrawSpec<'_>) -> BotSnapshot {
+    let mut snap = turn_only(spec);
+    snap.pose.roll = (spec.snap.pose.roll / ROLL_STEP).round() * ROLL_STEP;
+    snap
+}
+
+/// Where a rolled picture lands this frame, as the `[x, y, width, height]` `live_rect` binds: the shift and stretch of
+/// `body_place`, the tilt being in the picture already.
+pub fn rolled_rect(spec: &BotDrawSpec<'_>) -> [f32; 4] {
+    let place = body_place(spec);
+    let wide = spec.size * BODY_OVERSCAN;
+    let (w, h) = (wide * place.sx, wide * place.sy);
+    [(spec.size - w) * 0.5 + place.dx, (spec.size - h) * 0.5 + place.dy, w, h]
+}
+
+/// `lit_bot` with the body's picture placed by a live rect (`rolled_rect`): the poll moves it each step with no
+/// rebuild and no repaint.
+pub fn lit_bot_rolled(body: &rune::Pixels, rect: &rune::Live<[f32; 4]>, face: rune::El, size: f32) -> rune::El {
+    let wide = size * BODY_OVERSCAN;
+    let over = (wide - size) * 0.5;
+    rune::el()
+        .size(size, size)
+        .child(
+            rune::el()
+                .key("lit-body")
+                .absolute(-over, -over)
+                .size(wide, wide)
+                .pixels(body)
+                .live_rect(rect)
+                .a11y_hidden(),
+        )
+        .child(face.absolute(0.0, 0.0))
 }
 
 /// `lit_bot` with the body's picture placed by the GPU (`body_place`): shifted, stretched about its centre and tilted,

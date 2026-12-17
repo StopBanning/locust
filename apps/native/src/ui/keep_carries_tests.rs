@@ -179,7 +179,8 @@ fn puts_the_mode_the_person_had_back_after_opening_the_kept_conversation() {
     let (x, y) = rt.find("compare-keep-b").expect("Keep this one, under the High column");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
-    settle(&mut rt);
+    settle(&mut rt); // Draw once to deliver the queued press.
+    crate::compare_window_tests::wait_for_compare_file_work(&mut rt);
     let saved = CompareStore::from_store(&store).unwrap().get(&id).unwrap().unwrap();
     assert_eq!(saved.kept.map(|k| k.slot), Some(CompareSlotId::B), "the High column is kept");
     // The chat box carries on with the kept column's model at the effort it ran at...

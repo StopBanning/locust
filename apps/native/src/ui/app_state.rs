@@ -123,11 +123,39 @@ pub(super) struct OwnTurn {
     pub(super) before: Option<String>,
 }
 
+/// Derived lookups are invalidated whenever the underlying history changes.
+#[derive(Default)]
+pub(super) struct LedgerSummaries {
+    rows: HashMap<String, ledger::Summary>,
+    pub(super) received_in: std::cell::OnceCell<HashMap<String, String>>,
+    pub(super) unavailable_free: std::cell::OnceCell<HashMap<String, i64>>,
+}
+
+impl From<HashMap<String, ledger::Summary>> for LedgerSummaries {
+    fn from(rows: HashMap<String, ledger::Summary>) -> Self {
+        Self { rows, ..Self::default() }
+    }
+}
+
+impl std::ops::Deref for LedgerSummaries {
+    type Target = HashMap<String, ledger::Summary>;
+    fn deref(&self) -> &Self::Target { &self.rows }
+}
+
+impl std::ops::DerefMut for LedgerSummaries {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.received_in.take();
+        self.unavailable_free.take();
+        &mut self.rows
+    }
+}
+
 /// Runtime catalogues are kept as listed so a model can return after a later successful run.
 pub(super) struct ModelCatalogues {
     listed: HashMap<String, Vec<engine::Models>>,
     visible: HashMap<String, Vec<engine::Models>>,
     retired: std::collections::HashSet<String>,
+    scout_route: std::cell::OnceCell<Option<(locust_core::scout::ScoutRoute, String)>>,
 }
 
 impl Default for ModelCatalogues {
@@ -135,6 +163,7 @@ impl Default for ModelCatalogues {
         Self {
             listed: HashMap::new(),
             visible: HashMap::new(),
+            scout_route: std::cell::OnceCell::new(),
             retired: locust_core::connectors_off::retired_free_models(&[]),
         }
     }
@@ -150,6 +179,7 @@ impl std::ops::Deref for ModelCatalogues {
 
 impl ModelCatalogues {
     pub(super) fn insert(&mut self, id: String, models: Vec<engine::Models>) {
+        self.scout_route.take();
         self.visible.insert(id.clone(), self.visible_models(models.clone()));
         self.listed.insert(id, models);
         self.remember_names();
@@ -163,6 +193,7 @@ impl ModelCatalogues {
     }
 
     pub(super) fn remove(&mut self, id: &str) {
+        self.scout_route.take();
         self.visible.remove(id);
         self.listed.remove(id);
         self.remember_names();
@@ -170,11 +201,16 @@ impl ModelCatalogues {
 
     pub(super) fn update_retired(&mut self, retired: std::collections::HashSet<String>) {
         if self.retired != retired {
+            self.scout_route.take();
             self.retired = retired;
             self.visible = self.listed.iter().map(|(id, models)| {
                 (id.clone(), self.visible_models(models.clone()))
             }).collect();
         }
+    }
+
+    pub(super) fn scout_route(&self) -> Option<(locust_core::scout::ScoutRoute, String)> {
+        self.scout_route.get_or_init(|| super::scout_cards::compute_scout_route(self.values().flatten())).clone()
     }
 
     fn visible_models(&self, mut models: Vec<engine::Models>) -> Vec<engine::Models> {
@@ -188,6 +224,7 @@ impl ModelCatalogues {
 
     #[cfg(test)]
     pub(super) fn get_mut(&mut self, id: &str) -> Option<&mut Vec<engine::Models>> {
+        self.scout_route.take();
         self.visible.get_mut(id)
     }
 }
@@ -233,6 +270,9 @@ pub(super) struct State {
     pub(super) claude_app: crate::claude_app_card::Card,
     /// The box holds a message a locust:// link brought, not yet sent or cleared.
     pub(super) from_link: bool,
+    pub(super) pending_link: Option<(locust_core::locust_link::LocustLink, std::time::Instant)>,
+    /// The folder a new conversation's `Folder:` line last named (folder_line_pick), so it is opened once.
+    pub(super) folder_line_tried: Option<std::path::PathBuf>,
     /// Claude Code's Remote Control server, as last read while Settings was open.
     pub(super) remote_control: Option<locust_core::remote_control::RemoteControlState>,
     /// Other apps from anywhere (Electron remote-mcp.ts): the switch, the apps with keys, a sign-in waiting on its card.
@@ -277,6 +317,7 @@ pub(super) struct State {
     /// Why a sign-in window could not be opened.
     pub(super) agents_sign_in_said: Option<String>,
     /// Sign-ins a test pressed, kept instead of opened.
+    #[cfg(test)]
     pub(super) agents_signed_in: Vec<String>,
     /// Where each row's sign-in button stands (SignInButton): asking before signing in again, or its window open.
     pub(super) agents_sign_in_rows: HashMap<String, crate::agents_section::SignInRow>,
@@ -347,6 +388,10 @@ pub(super) struct State {
     pub(super) models: ModelCatalogues,
     pub(super) limited_runtimes: HashMap<String, String>,
     pub(super) model_menu: Option<String>,
+    pub(super) handoff_menu: Option<crate::live_handoff::Source>,
+    pub(super) handoff_effort: Option<String>,
+    pub(super) handoff_source: Option<crate::live_handoff::Source>,
+    pub(super) handoff_job: Latest<Result<locust_core::native::live_handoff::Accepted, String>>,
     /// What the person typed in the model picker's search.
     pub(super) model_query: TextEdit,
     /// Where the effort thumb is while the pointer holds it (effort_slider.rs); None when it rests on its stop.
@@ -388,6 +433,13 @@ pub(super) struct State {
     pub(super) scene_live_now_ms: Option<i64>,
     /// The band's and the sweep's next step this window has a wake for (`working_shimmer::next_step_wake`).
     pub(crate) band_wake: Option<i64>,
+    /// Where the band and the sweep stand, painted with no rebuild (`working_shimmer::Peaks`).
+    pub(crate) peaks: crate::working_shimmer::Peaks,
+    /// The whole second the live line's clock last showed, and the one a wake is asked for (`messages::live_clock_second`).
+    pub(crate) live_clock_shown: Option<u64>,
+    pub(crate) live_clock_wake: Option<u64>,
+    /// The minute the clock-reading words last showed while something moved (`poll`, once a minute).
+    pub(crate) ages_minute: Option<i64>,
     /// The minute an open conversation's started label has a wake for (`ledger_tick`, `working_shimmer::next_grid_wake`).
     pub(crate) minute_wake: Option<i64>,
     /// The mode chosen on the message box for the turns sent from here (Electron's composer mode); None is the
@@ -423,6 +475,8 @@ pub(super) struct State {
     pub(super) looks: std::collections::HashMap<String, locust_core::native::FaceLook>,
     /// Rig animation scheduler for visible bots (steps only when active/transitioning; 0 wakes at rest).
     pub(super) bot_stage: crate::look::bot_stage::BotStage,
+    /// What one build of the window derives more than once, kept for that build only (view_memo.rs).
+    pub(super) view_memo: crate::view_memo::ViewMemo,
     /// Last observed system reduced-motion setting from `Cx::is_reduced_motion()`.
     pub(super) reduced_motion: std::cell::Cell<bool>,
     /// The pointer is on the send button: its metal flows (MetalSend.tsx `awake`; still at rest).
@@ -440,7 +494,7 @@ pub(super) struct State {
     pub(super) recents: crate::ledger_warming::RecentReads,
     pub(super) recent_route_keys: Vec<String>,
     pub(super) resolved_model_names: HashMap<String, String>,
-    pub(super) ledger_summaries: HashMap<String, ledger::Summary>,
+    pub(super) ledger_summaries: LedgerSummaries,
     pub(super) ledger_available: bool,
     pub(super) ledger: Option<LedgerPane>,
     /// Conversations shown earlier and left, newest last, so opening one again draws it at once while its reader
@@ -454,6 +508,13 @@ pub(super) struct State {
     pub(super) opening: Latest<Result<Reply, String>>,
     pub(super) team: Latest<Result<(Kind, Vec<Teammate>), String>>,
     pub(super) sending: Latest<Result<Started, String>>,
+    pub(super) send_waker: Option<Waker>,
+    pub(super) send_origin: Option<send_away::Origin>,
+    pub(super) detached_sends: Vec<send_away::Detached>,
+    pub(super) send_refusals: HashMap<String, String>,
+    pub(super) draft_return_note: Option<String>,
+    #[cfg(test)]
+    pub(super) test_send: Option<Arc<dyn Fn(Option<String>, String) -> Result<Started, String> + Send + Sync>>,
     pub(super) waiting: Latest<Result<Reply, String>>,
     /// First card waiting on the person in this window (Approve each).
     pub(super) pending_approval: Option<approval::Request>,
@@ -467,6 +528,7 @@ pub(super) struct State {
     pub(super) attached: Vec<String>,
     pub(super) tagged: Vec<String>,
     pub(super) queue_rows: Vec<composer::QueuedRow>,
+    pub(super) queue_io: crate::composer_wiring::QueueIo,
     pub(super) queue_error: Option<String>,
     pub(super) queue_send_now: Option<String>,
     /// A queued message given to the running turn by Send now, and the rows it took off the queue: put back as they
@@ -478,6 +540,7 @@ pub(super) struct State {
     pub(super) app_queue_read: Option<std::time::Instant>,
     /// The queued row the queue just sent, until its send lands: refused as busy, it goes back in line (retried_after_busy).
     pub(super) queue_in_flight: Option<composer::QueuedRow>,
+    pub(super) queue_originals: Vec<composer::QueuedRow>,
     pub(super) composer_note: Option<String>,
     /// A choice sent from a decision card, until its send lands (App.tsx:10700-10705).
     pub(super) decision_press: Option<crate::decision_card::DecisionPress>,
@@ -562,6 +625,8 @@ pub(super) struct State {
     /// the link's hover; None while a teammate's records are still being asked about one outside the folder, off the
     /// frame (`step_pictures::link_picture`, 1 Dec 2026).
     pub(super) link_pictures: LinkPictures,
+    pub(super) pdf_cards: pdf_pages_ui::PdfCards,
+    pub(super) picture_checks: step_pictures::PictureChecks,
     /// The last answer to whether the idle teammate's folder holds nothing yet: the folder, when it was asked, and the
     /// answer (idle_teammate::folder_holds_nothing_yet).
     pub(super) folder_empty_seen: std::cell::RefCell<Option<(std::path::PathBuf, std::time::Instant, bool)>>,
@@ -583,6 +648,7 @@ pub(super) struct State {
     pub(super) teammate_connectors: HashMap<String, Vec<String>>,
     pub(super) dropped_problem: Option<(String, String)>,
     pub(super) setup_card: Option<crate::setup_card::SetupCard>,
+    pub(super) setup_card_job: Latest<crate::setup_card::SetupAnswer>,
     pub(super) instructions_card: crate::instructions_card::InstructionsCardState,
     pub(super) tune_card: Option<crate::tune_teammate::TuneCardState>,
     pub(super) compare: crate::compare_view::CompareState,
@@ -631,8 +697,6 @@ pub(super) enum ComposerScenePopup {
     #[default]
     None,
     Slash,
-    Mention,
-    Queue,
     Blocked,
 }
 
@@ -688,6 +752,8 @@ impl Default for State {
             github: Default::default(),
             claude_app: Default::default(),
             from_link: false,
+            pending_link: None,
+            folder_line_tried: None,
             remote_control: None,
             remote_mcp: None,
             agent_accounts: Default::default(),
@@ -714,6 +780,7 @@ impl Default for State {
             own_models: Default::default(),
             own_agents: Default::default(),
             agents_sign_in_said: None,
+            #[cfg(test)]
             agents_signed_in: Vec::new(),
             agents_sign_in_rows: HashMap::new(),
             agents_install: Default::default(),
@@ -750,6 +817,10 @@ impl Default for State {
             models: ModelCatalogues::default(),
             limited_runtimes: HashMap::new(),
             model_menu: None,
+            handoff_menu: None,
+            handoff_effort: None,
+            handoff_source: None,
+            handoff_job: Latest::default(),
             model_query: TextEdit::default(),
             effort_held: None,
             older_models_open: false,
@@ -773,6 +844,10 @@ impl Default for State {
             frame_clock: 0.0,
             scene_live_now_ms: None,
             band_wake: None,
+            peaks: Default::default(),
+            live_clock_shown: None,
+            live_clock_wake: None,
+            ages_minute: None,
             minute_wake: None,
             composer_mode: None,
             mode_menu: false,
@@ -798,6 +873,7 @@ impl Default for State {
             gallery: false,
             looks: std::collections::HashMap::new(),
             bot_stage: crate::look::bot_stage::BotStage::default(),
+            view_memo: Default::default(),
             reduced_motion: std::cell::Cell::new(false),
             send_metal_awake: false,
             send_metal_focused: false,
@@ -809,7 +885,7 @@ impl Default for State {
             opening_conversation: None,
             waiting_target: None,
             recents: Default::default(),
-            ledger_summaries: HashMap::new(),
+            ledger_summaries: LedgerSummaries::default(),
             resolved_model_names: HashMap::new(),
             recent_route_keys: Vec::new(),
             ledger_available: false,
@@ -822,6 +898,13 @@ impl Default for State {
             opening: Latest::default(),
             team: Latest::default(),
             sending: Latest::default(),
+            send_waker: None,
+            send_origin: None,
+            detached_sends: Vec::new(),
+            send_refusals: HashMap::new(),
+            draft_return_note: None,
+            #[cfg(test)]
+            test_send: None,
             waiting: Latest::default(),
             pending_approval: None,
             approval_notice: None,
@@ -832,6 +915,7 @@ impl Default for State {
             attached: Vec::new(),
             tagged: Vec::new(),
             queue_rows: Vec::new(),
+            queue_io: Default::default(),
             queue_error: None,
             queue_send_now: None,
             steering: Latest::default(),
@@ -839,6 +923,7 @@ impl Default for State {
             app_queue_job: Latest::default(),
             app_queue_read: None,
             queue_in_flight: None,
+            queue_originals: Vec::new(),
             composer_note: None,
             decision_press: None,
             decision_refusal: None,
@@ -899,6 +984,8 @@ impl Default for State {
             image_cache: None,
             thread_pictures: std::cell::RefCell::new(HashMap::new()),
             link_pictures: LinkPictures::default(),
+            pdf_cards: pdf_pages_ui::PdfCards::default(),
+            picture_checks: step_pictures::PictureChecks::default(),
             folder_empty_seen: std::cell::RefCell::new(None),
             next_steps_gone: std::collections::HashSet::new(),
             handed_file_refusal: None,
@@ -913,6 +1000,7 @@ impl Default for State {
             teammate_connectors: HashMap::new(),
             dropped_problem: None,
             setup_card: None,
+            setup_card_job: Latest::default(),
             instructions_card: crate::instructions_card::InstructionsCardState::default(),
             tune_card: None,
             compare: crate::compare_view::CompareState::default(),

@@ -463,3 +463,5 @@ mod controls_stop_button_tests;
 
 #[cfg(test)]
 mod design_values_tests;
+
+pub(crate) mod cover_bots;

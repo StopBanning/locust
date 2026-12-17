@@ -3,9 +3,9 @@
 //! brief. Nothing here sends. The words and the `gh` calls are `locust_core::github_issues`.
 
 use super::*;
-use locust_core::github_issues::{self, GhIn, ListedIssue, StartedIssue};
+use locust_core::github_issues::{self, GhIn, IssueImage, ListedIssue, StartedIssue};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -19,6 +19,9 @@ struct StagedIssue {
     target: Target,
     brief: String,
 }
+
+#[cfg(test)]
+type ImageGet = dyn Fn(&str) -> Option<github_issues::ImageResponse> + Send + Sync;
 
 #[derive(Default)]
 pub(super) struct Picker {
@@ -37,6 +40,8 @@ pub(super) struct Picker {
     staged: Option<StagedIssue>,
     #[cfg(test)]
     gh: Option<Arc<GhIn>>,
+    #[cfg(test)]
+    image_get: Option<Arc<ImageGet>>,
     /// Whether the folder on screen is one `gh` can read, once asked.
     pub ready: Option<(PathBuf, bool)>,
 }
@@ -44,7 +49,8 @@ pub(super) struct Picker {
 pub(super) enum Answer {
     Ready(PathBuf, bool),
     Listed(Target, Vec<ListedIssue>),
-    Opened(Target, String, Option<(String, StartedIssue)>),
+    Opened(Target, composer::DraftTarget, Option<(String, StartedIssue, Vec<IssueImage>)>),
+    Placed(Target, composer::DraftTarget, String, StartedIssue, Vec<String>),
 }
 
 static GH: Mutex<Option<Arc<GhIn>>> = Mutex::new(None);
@@ -70,7 +76,10 @@ pub(super) fn use_gh(gh: Arc<GhIn>) {
 }
 
 fn folder(s: &State) -> Option<PathBuf> {
-    selected_conversation(s).and_then(|(t, _)| t.folder.as_ref()).or_else(|| s.teammates.get(s.selected).and_then(|t| t.folder.as_ref())).map(PathBuf::from)
+    s.home.folder_path.as_ref()
+        .or_else(|| selected_conversation(s).and_then(|(t, _)| t.folder.as_ref()))
+        .or_else(|| s.teammates.get(s.selected).and_then(|t| t.folder.as_ref()))
+        .map(PathBuf::from)
 }
 
 fn target(s: &State) -> Option<Target> {
@@ -101,16 +110,21 @@ pub(super) fn poll(s: &mut State) -> bool {
                 s.issues.issues = issues;
                 s.issues.at = 0;
             }
-            Answer::Opened(at, was, opened) if picker_is_current(s, &at) && s.draft.text == was => {
-                if let Some((brief, issue)) = opened {
-                    s.draft.replace_text(&brief);
-                    s.draft.focused = true;
-                    s.issues.pending = Some(issue);
-                    s.issues.staged = Some(StagedIssue { target: at, brief });
-                    s.issues.open = false;
-                } else {
-                    s.issues.empty = Some("That issue could not be read. The box is unchanged.".into());
+            Answer::Opened(at, draft, opened) => {
+                match opened {
+                    Some((brief, issue, images)) if images.is_empty() => land_issue(s, at, &draft, brief, issue, Vec::new()),
+                    Some((brief, issue, images)) => {
+                        s.issues_job.request((at, draft, brief, issue, images), |(at, draft, brief, issue, images)| {
+                            let paths = place_issue_images(&at.folder, images);
+                            Answer::Placed(at, draft, brief, issue, paths)
+                        });
+                    }
+                    None if picker_is_current(s, &at) => s.issues.empty = Some("That issue could not be read. The box is unchanged.".into()),
+                    None => {},
                 }
+            }
+            Answer::Placed(at, draft, brief, issue, paths) => {
+                land_issue(s, at, &draft, brief, issue, paths);
             }
             _ => {} // A stale answer cannot write into the current box.
         }
@@ -127,6 +141,49 @@ pub(super) fn poll(s: &mut State) -> bool {
         });
     }
     changed
+}
+
+/// App.tsx:3069–3086, Composer.tsx:1386–1395: replace the whole draft with the
+/// brief and only the pasted paths accepted for this issue. Nothing here sends.
+fn land_issue(s: &mut State, mut at: Target, draft: &composer::DraftTarget, brief: String, issue: StartedIssue, paths: Vec<String>) {
+    let (paths, _) = composer::attach_paths(&[], &paths);
+    let shown = composer_wiring::fill_draft(s, draft, brief.clone(), paths);
+    at.draft_key = composer_wiring::resolve_draft_key(s, draft);
+    if shown {
+        s.draft.focused = true;
+        s.issues.open = false;
+    }
+    s.issues.pending = Some(issue);
+    s.issues.staged = Some(StagedIssue { target: at, brief });
+}
+
+struct IssueImageScratch(PathBuf);
+
+impl Drop for IssueImageScratch {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+
+/// App.tsx:3078–3083 pastes each fetched image through the ordinary attachment
+/// boundary. The native paste intake takes a file, so give it a private temporary
+/// file and reuse its no-overwrite workspace copy and exclusion rules.
+fn place_issue_images(folder: &Path, images: Vec<IssueImage>) -> Vec<String> {
+    let temp = std::env::temp_dir().join(format!("locust-issue-images-{}-{}",
+        std::process::id(), locust_core::invariants::unique_nanos()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    if builder.create(&temp).is_err() { return Vec::new(); }
+    let temp = IssueImageScratch(temp);
+    images.into_iter().filter_map(|IssueImage { name, bytes }| {
+        let basename = Path::new(&name).file_name()?;
+        if basename != std::ffi::OsStr::new(&name) { return None; }
+        let source = temp.0.join(&name);
+        std::fs::write(&source, bytes).ok()?;
+        locust_core::attachments_for_run::take_text_attachment(folder, &source, true).ok()
+    }).collect()
 }
 
 /// The list, as `/issues` opens it.
@@ -152,12 +209,17 @@ fn choose(s: &mut State, number: u64) {
     if !picker_is_current(s, &at) || !s.issues.issues.iter().any(|issue| issue.number == number) {
         return;
     }
-    s.issues_job.request((gh, at, s.draft.text.clone(), number), |(gh, at, was, number)| {
+    let Some(draft) = composer_wiring::capture_draft_key(s) else { return };
+    #[cfg(test)]
+    let image_get = s.issues.image_get.clone();
+    s.issues_job.request((gh, at, draft, number), move |(gh, at, draft, number)| {
         let opened = github_issues::open_with_images(gh.as_ref(), &at.folder, number, |url| {
-            if cfg!(test) { None } else { github_issues::real_image_get(url) }
-        })
-        .map(|(brief, issue, _images)| (brief, issue));
-        Answer::Opened(at, was, opened)
+            #[cfg(test)]
+            return image_get.as_ref().and_then(|get| get(url));
+            #[cfg(not(test))]
+            github_issues::real_image_get(url)
+        });
+        Answer::Opened(at, draft, opened)
     });
 }
 
@@ -490,3 +552,7 @@ mod focused_search_tests {
     }
 
 }
+
+#[cfg(test)]
+#[path = "starter_issue_image_tests.rs"]
+mod starter_issue_image_tests;

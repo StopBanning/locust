@@ -61,7 +61,7 @@ fn scene(takes_mid_turn: bool, queued: Option<&str>) -> (Scene, State) {
 fn queued_row(id: &str, text: &str, attachments: Vec<String>) -> composer::QueuedRow {
     composer::QueuedRow {
         id: id.into(), key: CONVERSATION.into(), text: text.into(), origin: composer::Origin::Person, attachments,
-        issue: None, restored: false, held: None, retry_at: None, tries: None,
+        issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None,
     }
 }
 

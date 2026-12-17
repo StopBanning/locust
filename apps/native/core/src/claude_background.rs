@@ -462,8 +462,13 @@ impl BackgroundRun {
     }
 }
 
+const FOLDER_GONE: &str = "The run's folder is no longer available.";
+
 /// The words a card says for a run's state (`apps/desktop/src/shared/background.ts`).
 pub fn background_state_words(run: &BackgroundRun) -> String {
+    if run.not_brought_in.as_deref() == Some(FOLDER_GONE) {
+        return FOLDER_GONE.to_owned();
+    }
     match run.state {
         BackgroundState::Working => "Working in the background".to_string(),
         BackgroundState::Blocked => match run.waiting_for.as_deref() {
@@ -625,6 +630,40 @@ pub(crate) fn launch_spend_refusal(
 }
 
 /// Manages `claude-background.json`, watches live runs, and brings finished runs back into their conversation.
+/// What one look at the watched runs asks `claude` (O52): `agents --json --all` in `folder`, once per account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentsAsk {
+    pub args: Vec<String>,
+    pub folder: PathBuf,
+    pub accounts: Vec<Option<String>>,
+}
+
+/// How [`BackgroundRuns::begin_poll`] left a look: something to ask, or already done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PollStart {
+    Ask(AgentsAsk),
+    Done(WatchTickOutcome),
+}
+
+fn agents_args() -> Vec<String> {
+    vec!["agents".to_string(), "--json".to_string(), "--all".to_string()]
+}
+
+/// Runs a look's asks, one `claude` per account, and stops at the first that gives no list (the look ends there).
+/// It waits on processes: the window calls it on a thread of its own, never its own (O52).
+pub fn ask_agents<H: BackgroundHost>(host: &H, ask: &AgentsAsk) -> Vec<ClaudeCliOutput> {
+    let mut answers = Vec::new();
+    for account in &ask.accounts {
+        let answer = host.run_claude(&ask.args, &ask.folder, account.as_deref());
+        let listed = answer.code == 0 && parse_background_agents(&answer.stdout).is_some();
+        answers.push(answer);
+        if !listed {
+            break;
+        }
+    }
+    answers
+}
+
 pub struct BackgroundRuns<H: BackgroundHost> {
     file: PathBuf,
     host: H,
@@ -820,36 +859,83 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
     }
 
     /// Queries `claude agents --json --all` across active accounts and applies any changes.
+    /// One look at the watched runs, start to end, on this thread: [`Self::begin_poll`], [`ask_agents`] and
+    /// [`Self::finish_poll`]. The window does the middle step on a thread of its own (O52); this keeps it whole for
+    /// callers that may wait.
     pub fn poll_once(&mut self) -> Result<WatchTickOutcome, String> {
-        let (where_folder, accounts) = {
+        match self.begin_poll() {
+            PollStart::Done(outcome) => Ok(outcome),
+            PollStart::Ask(ask) => {
+                let answers = ask_agents(&self.host, &ask);
+                self.finish_poll(&answers)
+            }
+        }
+    }
+
+    /// True while a look's answers are due: from [`Self::begin_poll`]'s `Ask` until [`Self::finish_poll`] or
+    /// [`Self::abandon_poll`] ends it.
+    pub fn looking(&self) -> bool {
+        self.watch.ticking
+    }
+
+    /// The host this list asks `claude` through, for a caller that runs [`ask_agents`] elsewhere.
+    pub fn host(&self) -> &H {
+        &self.host
+    }
+
+    /// The first half of a look: drops runs whose folder is gone and marks the look in flight. It returns what to
+    /// ask `claude agents` (nothing waits on a process here), or the finished look when no folder is left to ask in.
+    /// Every `Ask` is ended by [`Self::finish_poll`] or [`Self::abandon_poll`].
+    pub fn begin_poll(&mut self) -> PollStart {
+        let watched: HashSet<String> = self.watch.watching().into_iter().collect();
+        let (where_folder, accounts, orphaned) = {
             let all = self.load();
-            let folder = all
-                .first()
-                .map(|r| PathBuf::from(&r.folder))
-                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-            let mut seen_accounts: Vec<Option<String>> = Vec::new();
-            for run in all.iter() {
-                if !seen_accounts.contains(&run.account) {
-                    seen_accounts.push(run.account.clone());
+            let mut folder = None;
+            let mut accounts = Vec::new();
+            let mut orphaned = Vec::new();
+            for run in all.iter_mut().filter(|run| watched.contains(&run.id)) {
+                let path = Path::new(&run.folder);
+                if !path.is_dir() {
+                    orphaned.push(run.id.clone());
+                    if background_is_live(run.state) {
+                        run.state = BackgroundState::Failed;
+                    }
+                    run.waiting_for = None;
+                    run.not_brought_in = Some(FOLDER_GONE.to_owned());
+                } else {
+                    folder.get_or_insert_with(|| path.to_path_buf());
+                    if !accounts.contains(&run.account) {
+                        accounts.push(run.account.clone());
+                    }
                 }
             }
-            if seen_accounts.is_empty() {
-                seen_accounts.push(None);
-            }
-            (folder, seen_accounts)
+            (folder, accounts, orphaned)
         };
-
+        if !orphaned.is_empty() {
+            let removed: HashSet<_> = orphaned.into_iter().collect();
+            self.watch.watched.retain(|id| !removed.contains(id));
+            self.watch.watched_set.retain(|id| !removed.contains(id));
+            self.save();
+            let snapshot = self.list();
+            self.host.on_change(&snapshot);
+        }
         self.watch.begin_tick();
+        let Some(where_folder) = where_folder else {
+            return PollStart::Done(self.watch.finish_tick(None));
+        };
+        PollStart::Ask(AgentsAsk { args: agents_args(), folder: where_folder, accounts })
+    }
+
+    /// The second half of a look: the answers [`ask_agents`] gave, in the asks' order. A missing or failed answer
+    /// ends the look with no list, as a `claude` that gave none always did.
+    pub fn finish_poll(&mut self, answers: &[ClaudeCliOutput]) -> Result<WatchTickOutcome, String> {
+        if answers.is_empty() {
+            // No answer is not "no runs": a look with nothing back must not mark every watched run stopped.
+            self.watch.finish_tick(None);
+            return Err("claude agents gave no answer".to_string());
+        }
         let mut combined = Vec::new();
-        let args = vec![
-            "agents".to_string(),
-            "--json".to_string(),
-            "--all".to_string(),
-        ];
-        for account in &accounts {
-            let answer = self
-                .host
-                .run_claude(&args, &where_folder, account.as_deref());
+        for answer in answers {
             let parsed = if answer.code == 0 {
                 parse_background_agents(&answer.stdout)
             } else {
@@ -867,6 +953,11 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
             self.apply_seen(changed);
         }
         Ok(outcome)
+    }
+
+    /// Ends a look whose answers never came (the asking thread is gone): as a `claude` that gave no answer.
+    pub fn abandon_poll(&mut self) {
+        self.watch.finish_tick(None);
     }
 
     fn apply_seen(&mut self, agents: &[BackgroundAgent]) {
@@ -984,6 +1075,10 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
         self.watch.stop();
     }
 }
+
+#[cfg(test)]
+#[path = "claude_background_split_tests.rs"]
+mod split_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1498,7 +1593,7 @@ mod tests {
 
         let started = runs.start(StartBackgroundRequest {
             prompt: "Fix the cart total.".into(),
-            folder: "C:/work/pebble".into(),
+            folder: dir.to_string_lossy().into_owned(),
             sandbox: BackgroundSandbox::WorkspaceWrite,
             ask_each: false,
             conversation: Some("mission_a".into()),
@@ -1590,7 +1685,7 @@ mod tests {
         let mut first = BackgroundRuns::new(path.clone(), &first_host);
         let started = first.start(StartBackgroundRequest {
             prompt: "Write the docs.".into(),
-            folder: "C:/work/pebble".into(),
+            folder: dir.to_string_lossy().into_owned(),
             sandbox: BackgroundSandbox::WorkspaceWrite,
             ask_each: false,
             conversation: None,
@@ -1674,7 +1769,7 @@ mod tests {
         let mut runs = BackgroundRuns::new(path.clone(), &host);
         runs.start(StartBackgroundRequest {
             prompt: "Go.".into(),
-            folder: "C:/work/pebble".into(),
+            folder: dir.to_string_lossy().into_owned(),
             sandbox: BackgroundSandbox::ReadOnly,
             ask_each: false,
             conversation: None,

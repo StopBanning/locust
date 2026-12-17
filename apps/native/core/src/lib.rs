@@ -76,6 +76,7 @@ pub mod teammate_keys;
 pub mod text_files;
 pub mod undone_note;
 pub mod updates;
+pub mod update_signature;
 pub mod tool_fold;
 pub mod turn_foot;
 pub mod step_pictures;
@@ -174,6 +175,7 @@ pub mod engine_process;
 pub mod folder_commit;
 pub mod diff_notes;
 pub mod folders;
+pub mod folder_line;
 pub mod github_account;
 pub mod github_issues;
 pub mod home_cover;
@@ -661,3 +663,6 @@ mod own_command_boundary_parity_tests;
 
 #[cfg(test)]
 mod status_folded_effort_sweep_tests;
+
+#[cfg(test)]
+mod network_inventory_tests;

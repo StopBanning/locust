@@ -118,11 +118,44 @@ fn peak(image: f64, pass: f64, seconds: f64) -> f32 {
     (image * 0.5 - (image - 1.0) * position) as f32
 }
 
+/// Where a window's band and sweep stand, bound to every shimmering title and live word it draws. The poll moves them
+/// once a step and the window repaints the glyphs where they stand, with no rebuild of the view: moving them by
+/// rebuilding cost the whole window's build 20 times a second while any row worked (perf pass, 11 Dec 2026; speed-3
+/// row 1 measured 20 rebuilds a second with a lane running elsewhere).
+pub(crate) struct Peaks {
+    band: rune::Live<f32>,
+    sweep: rune::Live<f32>,
+}
+
+impl Default for Peaks {
+    fn default() -> Self {
+        Self { band: rune::Live::new(peak(2.5, PASS_SECONDS, 0.0)), sweep: rune::Live::new(peak(SWEEP_IMAGE, SWEEP_SECONDS, 0.0)) }
+    }
+}
+
+impl Peaks {
+    /// Puts the band and the sweep where the window's stepped clock `seconds` puts them.
+    pub(crate) fn stand(&self, seconds: f64) {
+        self.band.snap(peak(2.5, PASS_SECONDS, seconds));
+        self.sweep.snap(peak(SWEEP_IMAGE, SWEEP_SECONDS, seconds));
+    }
+
+    /// The band's and the sweep's peaks as last stood, for tests.
+    #[cfg(test)]
+    pub(crate) fn now(&self) -> (f32, f32) {
+        (self.band.get(), self.sweep.get())
+    }
+}
+
 /// The running title uses one clipped fill (shell.css:20020–20028). Reduced motion restores
-/// solid text. The caller supplies the window's stepped clock, never wall time.
-pub(crate) fn title(words: &str, ink: Color, reduced: bool, seconds: f64) -> rune::El {
+/// solid text. The caller supplies the window's stepped clock, never wall time, and its peaks.
+pub(crate) fn title(words: &str, ink: Color, reduced: bool, seconds: f64, peaks: &Peaks) -> rune::El {
     let text = rune::text(words.to_owned()).color(element_ink(ink, reduced));
-    if reduced { text } else { text.text_gradient_band(peak(2.5, PASS_SECONDS, seconds), 2.5 * 0.18, ink, false) }
+    if reduced {
+        return text;
+    }
+    peaks.stand(seconds);
+    text.text_gradient_band_live(&peaks.band, 2.5 * 0.18, ink, false)
 }
 
 fn element_ink(ink: Color, reduced: bool) -> Color {
@@ -140,34 +173,18 @@ pub(crate) const SWEEP_IMAGE: f64 = 4.0;
 /// One pass (`animation: lc-sweep 2s linear infinite`).
 pub(crate) const SWEEP_SECONDS: f64 = crate::look::motion::LIVE_WORD_SWEEP_SECONDS;
 
-/// The overlay's gradient at `u` across its image (`transparent 0%, transparent 40%, name 50%, transparent 60%,
-/// transparent 100%`): 0 is none of the highlight, 1 all of it.
-#[cfg(test)]
-fn sweep_gradient(u: f64) -> f32 {
-    let off = (u - 0.5).abs();
-    if off >= 0.1 { 0.0 } else { (1.0 - off / 0.1) as f32 }
-}
-
-/// How much highlight is over the word at `x` (0 its left edge, 1 its right) `seconds` in. The position runs from 100%
-/// to 0% (`@keyframes lc-sweep`), so the band enters on the left and leaves on the right.
-#[cfg(test)]
-pub(crate) fn sweep_at(x: f64, seconds: f64) -> f32 {
-    let position = 1.0 - (seconds / SWEEP_SECONDS).rem_euclid(1.0);
-    sweep_gradient((x + (SWEEP_IMAGE - 1.0) * position) / SWEEP_IMAGE)
-}
-
 /// The live word as a label rather than a machine string (`.lc-livestep__register`): 14px in the UI face at 500.
 pub(crate) const LIVE_WORD: rune::TextStyle = rune::TextStyle::new(crate::look::type_::WORKING_SHIMMER_PX, 500.0);
 
 /// Solid word plus the 400% ::before highlight (shell.css:10273–10316), or just the base
 /// text with reduced motion. The highlight is clipped per fragment to the actual glyphs.
-pub(crate) fn live_word(words: &str, seconds: f64, word: Color, highlight: Color, reduced: bool) -> rune::El {
+pub(crate) fn live_word(words: &str, seconds: f64, word: Color, highlight: Color, reduced: bool, peaks: &Peaks) -> rune::El {
     let text = rune::text(words.to_owned()).font(LIVE_WORD).color(word);
     if reduced {
-        text
-    } else {
-        text.text_gradient_band(peak(SWEEP_IMAGE, SWEEP_SECONDS, seconds), (SWEEP_IMAGE * 0.1) as f32, highlight, true)
+        return text;
     }
+    peaks.stand(seconds);
+    text.text_gradient_band_live(&peaks.sweep, (SWEEP_IMAGE * 0.1) as f32, highlight, true)
 }
 
 #[cfg(test)]

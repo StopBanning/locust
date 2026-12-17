@@ -13,9 +13,10 @@ pub mod workspace_files;
 
 pub use attachments::{MAX_PASTED_BYTES, attach_paths, attachment_label, with_attachments};
 pub use drafts::{Drafts, draft_key};
+pub(crate) use drafts::{BoxDraft, DraftTarget};
 pub use file_mentions::{at_query, file_matches, without_at_query};
 pub use keys::{ComposerKey, KeyAction, KeyMods, handle_key, shift_tab_mode};
-pub use placeholder::{PlaceholderInput, placeholder};
+pub use placeholder::{PlaceholderInput, asking_placeholder, placeholder};
 pub use queue::{
     Origin, QueuedRow, QueuedVerdict, VerdictInput, queue_note, queued_in, queued_verdict,
     take_next, without_queue_of,

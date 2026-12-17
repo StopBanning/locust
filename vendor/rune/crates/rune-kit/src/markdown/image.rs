@@ -47,6 +47,13 @@ impl Markdown {
         self
     }
 
+    /// Do not mount an image block at all unless its source has a decoded image. The default renders
+    /// a broken-image placeholder and alt text; this opt-in fits in-app previews that can refuse a path.
+    pub fn omit_unavailable_images(mut self) -> Self {
+        self.omit_unavailable_images = true;
+        self
+    }
+
     /// Draws `f(image, frame)` in place of each image that shows its picture, so an app can
     /// open it larger on a press (`markdown.css`'s `cursor: zoom-in`, a button named by its alt
     /// text) or key it for a flight into a viewer.
@@ -57,18 +64,18 @@ impl Markdown {
 }
 
 impl Renderer {
-    pub(super) fn image(&self, src: &str, alt: &str, title: &str) -> El {
+    pub(super) fn image(&self, src: &str, alt: &str, title: &str) -> Option<El> {
         let shown = self.images.as_ref().and_then(|f| f(src)).filter(|i| i.is_ready() && i.error().is_none()).and_then(|i| Some((i.size()?, i)));
-        let Some(([w, _], picture)) = shown else { return self.broken(alt) };
+        let Some(([w, _], picture)) = shown else { return (!self.omit_unavailable_images).then(|| self.broken(alt)); };
         // Its own size in points, as a browser draws an image's pixels at 1x, up to the text's width.
         let mut e = el().role("image").label(if alt.is_empty() { "Image preview" } else { alt }).w_full().max_w(w as f32).pixels(picture.pixels()).radius(4.0).cursor(Cursor::Image(ZOOM_IN));
         if !title.is_empty() {
             e = e.help(title);
         }
-        match &self.on_image {
+        Some(match &self.on_image {
             Some(frame) => frame(e, &ImageFrame { src, alt, image: &picture }),
             None => e,
-        }
+        })
     }
 
     /// An image without its picture: the broken-image glyph and the alt text after it, one

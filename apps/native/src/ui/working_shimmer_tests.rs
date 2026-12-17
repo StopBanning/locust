@@ -10,7 +10,8 @@ fn ink() -> Color {
 fn rendered_band(words: &str, seconds: f64, live: bool, reduced: bool) -> rune::Runtime<(String, f64, bool, bool)> {
     let s = (words.to_owned(), seconds, live, reduced);
     let mut runtime = rune::Runtime::with_text(s, |s, _| {
-        let el = if s.2 { live_word(&s.0, s.1, muted(), name_ink(), s.3) } else { title(&s.0, ink(), s.3, s.1) };
+        let peaks = Peaks::default();
+        let el = if s.2 { live_word(&s.0, s.1, muted(), name_ink(), s.3, &peaks) } else { title(&s.0, ink(), s.3, s.1, &peaks) };
         rune::col().child(el.key("sample").w(280.0))
     }, (300.0, 100.0), rune::Env::new(true, 1.0), rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
     runtime.frame(0.0);
@@ -320,10 +321,10 @@ fn draw_shimmer_pair_for_the_review() {
             let l = crate::look::controls::Look::new(cx.system_dark());
             rune::col().w_full().h_full().fill(l.c("bg-app"))
                 .child(rune::col().absolute(20.0, 18.0)
-                    .child(title("Working through a wide line of text", l.c("text-primary"), false, *time)
+                    .child(title("Working through a wide line of text", l.c("text-primary"), false, *time, &Peaks::default())
                         .font(type_::COMPOSER_CHIP.lh(14.0 * type_::LEADING)).w(280.0)))
                 .child(rune::col().absolute(20.0, 62.0)
-                    .child(live_word("Working…", *time, l.c("text-muted"), l.c("text-name"), false)
+                    .child(live_word("Working…", *time, l.c("text-muted"), l.c("text-name"), false, &Peaks::default())
                         .font(LIVE_WORD.lh(14.0 * type_::LEADING))))
         })
     };
@@ -332,4 +333,24 @@ fn draw_shimmer_pair_for_the_review() {
     let app = rune::App::new(spec).init(move || seconds).srgb_blend(true)
         .font_smoothing(crate::look::type_::SMOOTHING);
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+}
+
+// case: moving the peaks repaints the band where it stands, with no rebuild of the view
+#[test]
+fn moving_the_peaks_repaints_the_band_with_no_rebuild() {
+    let mut rt = rune::Runtime::with_text(Peaks::default(), |peaks, _| {
+        rune::col().child(title("Working through a wide line", ink(), false, 0.0, peaks).key("sample").w(280.0))
+    }, (300.0, 100.0), rune::Env::new(true, 1.0), rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+    rt.frame(0.0);
+    let peak_of = |rt: &rune::Runtime<Peaks>| rt.instances.iter()
+        .filter(|g| g.params[1] == rune::render::KIND_GLYPH && g.radii[1] > 0.0)
+        .map(|g| g.rect[0] + g.rect[2] * g.radii[0])
+        .next();
+    let (commits, before) = (rt.stats.commits, peak_of(&rt));
+    rt.state.stand(0.6);
+    rt.frame(0.016);
+    let after = peak_of(&rt);
+    assert_eq!(rt.stats.commits, commits, "the band moved by its live peak, not a rebuild");
+    assert!(before.is_some() && after.is_some() && before != after, "the painted peak moved: {before:?} -> {after:?}");
+    assert_eq!(rt.state.now().0, peak(2.5, PASS_SECONDS, 0.6));
 }

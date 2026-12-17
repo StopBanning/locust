@@ -4,8 +4,8 @@
 
 use super::icons::{self, RUNTIMES};
 
-/// `EVERY_RUNTIME` in the Electron test.
-const EVERY_RUNTIME: [&str; 10] = ["codex", "claude", "cursor", "gemini", "opencode", "copilot", "antigravity", "muse", "kilo", "acp"];
+/// `EVERY_RUNTIME` in the Electron test (the-runtimes-wear-their-marks.test.tsx:28; "apple" since 0.878).
+const EVERY_RUNTIME: [&str; 11] = ["codex", "claude", "cursor", "gemini", "opencode", "copilot", "antigravity", "muse", "kilo", "acp", "apple"];
 
 fn body(runtime: &str) -> &'static str {
     icons::mark(runtime).unwrap_or_else(|| panic!("no mark for {runtime}")).body
@@ -119,4 +119,64 @@ fn gemini_greys_with_its_words_no_gradient_when_muted() {
     assert!(crate::look::controls::mark_drawn("gemini", false).unwrap().body.contains("radialGradient"), "not muted: the gradient");
     assert_eq!(crate::look::controls::mark_drawn("codex", true).map(|i| i.name), Some("mark-codex"), "the others keep their drawing");
     assert!(crate::look::controls::mark_drawn("omniroute", true).is_none());
+}
+
+// case: runtimeMarks.ts:85–86; the-runtimes-wear-their-marks.test.tsx:103–116 — use the maker's Apple mark.
+#[test]
+fn apple_draws_the_makers_exact_path_in_both_states() {
+    let electron = include_str!("../../../desktop/src/renderer/src/runtimeMarks.ts");
+    let line = electron.lines().find(|line| line.trim_start().starts_with("apple: { paths:")).expect("Electron's Apple maker mark");
+    let path = line.split_once("paths: ['").unwrap().1.split_once("']").unwrap().0;
+    for muted in [false, true] {
+        let drawn = super::controls::mark_drawn("apple", muted).expect("Apple Intelligence's mark");
+        assert_eq!(drawn.name, "mark-apple");
+        assert_eq!(drawn.view, 24.0);
+        let drawn_path = drawn.body.split_once(r#"d=""#).unwrap().1.split_once('"').unwrap().0;
+        assert_eq!(drawn_path, path, "the runtime draw path must use Apple's glyph");
+    }
+}
+
+// apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx:81.
+// RuntimeMark.tsx:38–42,55–65; shell.css:409–427 and tokens.css:394–396.
+// case: draw Gemini in Google's own gradient, its stops tokens, each instance its own
+#[test]
+fn two_gemini_marks_each_keep_their_own_gradient() {
+    let two = a11y_of(|_| {
+        let look = crate::look::controls::Look::new(true);
+        let mark = |name| crate::look::controls::runtime_mark(&look, "gemini", 24.0, rune::Color::WHITE, Some(name), false);
+        rune::row().child(mark("First Gemini").unwrap()).child(mark("Second Gemini").unwrap())
+    });
+    for name in ["First Gemini", "Second Gemini"] {
+        assert!(two.to_string().contains(&format!(r#""role":"image","name":"{name}""#)), "{two}");
+    }
+    // Rune parses each coloured icon as its own SVG document, not as elements in an
+    // HTML page (vendor/rune/crates/rune/src/text/color_icon.rs:93–99). Its local ID
+    // must resolve to its own gradient; no globally unique HTML ID is necessary.
+    let painted = crate::look::controls::mark_drawn("gemini", false).unwrap();
+    assert_eq!(painted.view, 28.0);
+    let id = painted.body.split_once("<radialGradient id=\"").unwrap().1.split_once('"').unwrap().0;
+    assert!(painted.body.contains(&format!(r#"fill="url(#{id})""#)), "Gemini must reference its own gradient");
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    for stop in ["violet", "blue", "cyan"] {
+        let token = format!("--lc-mark-gemini-{stop}: ");
+        let colour = tokens.split_once(&token).unwrap().1.split_once(';').unwrap().0;
+        assert!(painted.body.contains(&format!(r#"stop-color="{colour}""#)), "{token}{colour}");
+    }
+}
+
+// apps/desktop/src/renderer/src/the-runtimes-wear-their-marks.test.tsx:103.
+// RuntimeMark.tsx:45–65 and runtimeMarks.ts:77–82; shell.css:409–427.
+// case: draw Antigravity's own arch and Meta's mark for Muse Code, not Locust's monograms
+#[test]
+fn antigravity_and_muse_keep_the_makers_exact_paths() {
+    let reference = include_str!("../../../desktop/src/renderer/src/runtimeMarks.ts");
+    for (runtime, maker, view) in [("antigravity", r"Antigravity\'s own", 83.6), ("muse", "Meta", 24.0)] {
+        let (_, from_entry) = reference.split_once(&format!("  {runtime}: {{")).unwrap();
+        let (entry, _) = from_entry.split_once(if runtime == "antigravity" { "\n  }," } else { "\n" }).unwrap();
+        let path = entry.split_once("paths: [\"").unwrap().1.split_once('"').unwrap().0;
+        let drawn = crate::look::controls::mark_drawn(runtime, false).unwrap();
+        assert!(entry.contains(maker));
+        assert_eq!(drawn.view, view, "{runtime}");
+        assert!(drawn.body.contains(path), "{runtime} lost its maker's path");
+    }
 }

@@ -53,9 +53,8 @@ impl<S: 'static> Runtime<S> {
         if self.window_focused != Some(focused) {
             // Refocused, the pointer where it was hovers again; blurred, it waits for a move.
             if focused && self.window_focused == Some(false) { self.hover_paused = false; }
-            // Loops stood still while the window was behind another app's; a frame starts them again.
-            if focused && self.window_focused == Some(false) && !self.loops.is_empty() { self.dirty = true; }
             self.window_focused = Some(focused);
+            self.sync_ambient_presence();
             if let Some(f) = self.on_focus { self.update(|s, tx| f(s, focused, tx)); }
             // Deliver the cancelled Up before FocusLost can commit a view that removes its
             // grip (or the focus callback clears the app's drag state).
@@ -159,6 +158,14 @@ impl<S: 'static> Runtime<S> {
     /// and `on_close` reach the clipboard without a frame, and applies clipboard requests to a
     /// memory clipboard at once. A secret clear drops an earlier secret copy not yet written.
     pub(super) fn latch_requests(&mut self, tx: &mut Tx) {
+        if self.live_visible() {
+            for delay in tx.paint_wakes.drain(..) {
+                let at = self.clock + delay.as_secs_f64();
+                if let Err(index) = self.paint_deadlines.binary_search_by(|t| t.total_cmp(&at)) {
+                    self.paint_deadlines.insert(index, at);
+                }
+            }
+        }
         self.run_pick_reads(tx);
         self.shell_request = self.shell_request.max(tx.shell.take());
         self.minimize_request |= std::mem::take(&mut tx.minimize);
@@ -284,7 +291,10 @@ impl<S: 'static> Runtime<S> {
     }
 
     pub(super) fn logical_wake_deadline(&self) -> Option<f64> {
-        self.wake_deadlines.first().copied().into_iter().chain(self.loop_wake.map(|w| w.0)).min_by(f64::total_cmp)
+        self.wake_deadlines.first().copied().into_iter()
+            .chain(self.paint_deadlines.first().copied())
+            .chain(self.loop_wake.map(|w| w.0))
+            .min_by(f64::total_cmp)
     }
 
     /// Lands every track before the next frame: growth, reveals and follow-the-end (guarantee 8,
@@ -420,8 +430,16 @@ impl<S: 'static> Runtime<S> {
         // retargets them. Presenting waits for `step_motion`, so the frame is sampled and
         // built once.
         if catch_up > 0.0 { self.catch_up_motion(catch_up); }
-        self.keep_loops_on_clock(dt);
-        let polled = self.timer_wake.frame_polled(self.wake_deadlines.first().is_some_and(|t| *t <= self.clock));
+        self.keep_loops_on_clock(catch_up, dt);
+        let data_due = self.wake_deadlines.first().is_some_and(|t| *t <= self.clock);
+        let data_requested = std::mem::take(&mut self.data_poll_requested);
+        let paint_only = !self.paint_deadlines.is_empty() && !data_due && !data_requested
+            && !self.stale() && self.commits > 0;
+        // The data lane spends only deadlines actually reached. Apply the same rule to
+        // paint: spending a slightly later beat early can change the established cadence.
+        let painted = self.paint_deadlines.partition_point(|t| *t <= self.clock);
+        self.paint_deadlines.drain(..painted);
+        let polled = self.timer_wake.frame_polled(data_due || data_requested);
         let due = self.wake_deadlines.partition_point(|t| *t <= self.clock);
         self.idle_frame_begins(polled || due > 0, live_woke);
         self.wake_deadlines.drain(..due);
@@ -429,6 +447,7 @@ impl<S: 'static> Runtime<S> {
         self.fire_press_repeat();
         if let Some(poll) = self.poll.filter(|_| !polled) {
             let mut one = self.transaction();
+            one.paint_only = paint_only;
             // Scheduling does not imply a model change.
             if self.idle_meter.polled(crate::tooling::perf_warn::timed("poll", || app_call!(poll, &mut self.state, self.clock, &mut one))) {
                 ran = true;
@@ -684,9 +703,10 @@ impl<S: 'static> Runtime<S> {
             }
         }
         for (id, track) in &self.loops {
-            let offset = track.shift_y_at(self.scene.store().node_time(*id), self.reduced_motion).map(|y| rune_motion::Vec2::new(0.0, y))
+            let t = self.loop_times(*id, track.while_unfocused()).0;
+            let offset = track.shift_y_at(t, self.reduced_motion).map(|y| rune_motion::Vec2::new(0.0, y))
                 .or_else(|| {
-                    let [x, y] = track.offset(self.scene.store().node_time(*id), self.reduced_motion)?;
+                    let [x, y] = track.offset(t, self.reduced_motion)?;
                     let n = self.node_index.get(id).map(|&i| &self.nodes[i])?;
                     Some(rune_motion::Vec2::new(x * n.local.w, y * n.local.h))
                 });

@@ -27,3 +27,14 @@ export function useAgentAccounts() {
 }
 export const accountName = (id: string | undefined) => id === undefined ? `This ${windowWords().computer}'s sign-in` : accounts.find(a => a.id === id)?.name ?? 'Removed account'
 export const routeAccount = (route: { readonly account?: string; readonly resolvedRouteId?: string }) => route.account ?? accountFromRoute(route.resolvedRouteId ?? '')
+/**
+ * The account the model chip names (0.876.2). Colin, 16 Nov: "How do we see what account is logged into Locust? It's
+ * really hard to swap accounts." The chip named an account only when one was picked; on the computer's own sign-in it
+ * named none, so a person with a second account could not tell which one a conversation would use. 0.876.2 named both:
+ * the added one, or "This Mac". Colin, the same day, of "Opus 5.5 · This Mac · Medium": "I don't know why this Mac has
+ * to be here. Kinda ugly" (0.877.1). So the chip names an added account only: its name says you are on it, and no name
+ * is the computer's own sign-in, the one there always is.
+ */
+export function chipAccountName(account: string | undefined, list: readonly AgentAccount[]): string | undefined {
+  return account === undefined ? undefined : list.find(a => a.id === account)?.name ?? 'Removed account'
+}

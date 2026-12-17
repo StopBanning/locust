@@ -67,13 +67,17 @@ fn every_counted_file_has_open_copy_and_show_at_its_right_edge_without_a_known_f
     }
 }
 
-// ActivityCard.tsx:67 `readWholeFile`: a file Locust cannot reach is refused in words, never a press that does nothing.
+// ActivityCard.tsx:65–69 gives the exact refusal; CopyButton.tsx:26–50 puts it on
+// the button and says “Not copied”, not a second note occupying the card's last row.
 #[test]
 fn a_press_on_a_file_locust_cannot_reach_says_so_in_words() {
     let mut rt = draw(scene(false));
     let copy = button(&rt, "Copy src/receipt.ts").expect("Copy on the row");
     press(&mut rt, &copy);
-    assert!(shown(&rt).iter().any(|e| e.text.as_deref() == Some("Locust could not reach that file.")));
+    let copy = button(&rt, "Copy src/receipt.ts").expect("the row still offers Copy");
+    assert_eq!(copy.help.as_deref(), Some("Locust could not reach that file."));
+    assert!(shown(&rt).iter().any(|e| e.text.as_deref() == Some("Not copied") && e.path.starts_with(&format!("{}/", copy.path))), "the refusal stays on the button");
+    assert!(!shown(&rt).iter().any(|e| e.text.as_deref() == Some("Locust could not reach that file.")), "no separate card-footer note for a failed copy");
 }
 
 // missionView.ts:556 `tool: detail.tool === detail.name ? undefined : detail.tool` and ActivityCard.tsx:970: a call that
@@ -154,4 +158,76 @@ fn render_files_card_for_review() {
     let name = std::env::var("LOCUST_FILES_CARD_SCENE").unwrap_or_else(|_| "thread-files".into());
     crate::picture_render(SCENES, vec!["--scene".into(), name.clone(),
         "--snap".into(), dir.join(format!("{name}.png")).to_string_lossy().into_owned(), "--at".into(), "2".into(), "--scale".into(), "1".into()]);
+}
+
+struct FileFixture(std::path::PathBuf);
+impl FileFixture {
+    fn mounted() -> (Self, Runtime<State>) {
+        let root = std::env::temp_dir().join(format!("locust-files-foot-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let saved = Self(root.canonicalize().unwrap());
+        std::fs::write(saved.0.join("src/receipt.ts"), "export const receipt = 420;\n").unwrap();
+        let mut s = scene(false);
+        s.teammates[0].folder = Some(saved.0.to_string_lossy().into_owned());
+        s.ledger.as_mut().unwrap().header.folder = s.teammates[0].folder.clone();
+        (saved, draw(s))
+    }
+}
+impl Drop for FileFixture {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+
+// Electron ActivityCard.tsx:609–646, CopyButton.tsx:26–50.
+#[test]
+fn counted_file_copy_reads_the_whole_file_and_acknowledges_its_own_button() {
+    let (_saved, mut rt) = FileFixture::mounted();
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    let one = button(&rt, "Copy src/receipt.ts").expect("Copy on the counted row");
+    press(&mut rt, &one);
+    for _ in 0..10 { rt.frame(0.016); }
+    assert_eq!(board.text().map(|v| v.to_string()).as_deref(), Some("export const receipt = 420;\n"), "copies the file on disk, not the changed lines");
+    let copied = button(&rt, "Copied src/receipt.ts").expect("the completed Copy receipt belongs to the file it read");
+    assert_eq!(copied.key, one.key);
+    assert_eq!(copied.help.as_deref(), Some("Copied"));
+    assert!(button(&rt, "Copy src/rows.ts").is_some(), "another counted file is not marked copied");
+    assert!(shown(&rt).iter().any(|e| e.text.as_deref() == Some("Copied") && e.path.starts_with(&format!("{}/", copied.path))));
+}
+
+// Electron ActivityCard.tsx:609–622,636–646. Show uses the already-present test-only
+// file manager recorder in reveal_finished_file; it does not open any external app.
+#[test]
+fn counted_file_open_and_show_use_the_same_workspace_file_as_copy() {
+    let (saved, mut rt) = FileFixture::mounted();
+    let open = button(&rt, "Open src/receipt.ts").expect("Open on the counted row");
+    press(&mut rt, &open);
+    let (target, file) = rt.state.file_view.as_ref().expect("Open mounts the adjacent file view");
+    assert_eq!(target.path, "src/receipt.ts");
+    assert_eq!(file.as_deref(), Ok("export const receipt = 420;\n"));
+    let show = button(&rt, "Show src/receipt.ts in the file manager").expect("Show on the counted row");
+    press(&mut rt, &show);
+    assert_eq!(rt.state.handed_file_refusal.as_ref().map(|(_, path)| std::path::Path::new(path)), Some(saved.0.join("src/receipt.ts").as_path()),
+        "the test-only reveal recorder got the canonical file");
+}
+
+// Electron missionView.ts:4177, Thread.tsx:687, ActivityCard.tsx:991–1012.
+#[test]
+fn the_unreported_files_use_the_recorded_runtime_and_a_stopped_row_explains_itself() {
+    let mut s = scene(false);
+    let pane = s.ledger.as_mut().unwrap();
+    for item in &mut pane.items {
+        if let ledger::Item::Tool { detail, name, status, .. } = item {
+            detail.reported_by = "codex".into();
+            if name == "write_file" {
+                *status = ledger::Status::Running;
+            }
+        }
+    }
+    pane.snapshot.items = pane.items.clone();
+    let rt = draw(s);
+    let runtime = said(&rt, "Codex CLI did not report the change");
+    assert!(runtime.rect[0] > said(&rt, "edit_file").rect[0]);
+    assert!(!shown(&rt).iter().any(|e| e.text.as_deref() == Some("Claude Code did not report the change")), "not the teammate’s current Claude route");
+    assert_eq!(said(&rt, "not confirmed").help.as_deref(),
+        Some("Codex CLI started this change and never said it finished. The file may still have changed."));
 }

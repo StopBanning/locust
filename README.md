@@ -156,7 +156,8 @@ You ──► a teammate (name, role, face; its own agent, model and mode)
 - **Team pictures.** A team inside a PNG:
   [team-card.ts](apps/desktop/src/shared/team-card.ts).
 - **From anywhere.** X25519 and AES-GCM between your devices; the relay is a
-  Cloudflare Worker that only forwards:
+  Cloudflare Worker that forwards, and for apps keeps only Locust's last hello
+  answer and key hashes, so they stay connected while your computer is off:
   [relay-crypto.ts](apps/desktop/src/main/relay-crypto.ts),
   [apps/relay](apps/relay/src).
 

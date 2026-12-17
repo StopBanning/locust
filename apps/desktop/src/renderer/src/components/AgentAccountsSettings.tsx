@@ -6,6 +6,7 @@ import { accountAction, refreshAccounts, useAgentAccounts } from '../agentAccoun
 import { windowWords } from '../machineWords.js'
 import { useOrganizationPolicy, ManagedPolicyNote } from '../organizationPolicy.js'
 import { Icon } from './Icon.js'
+import { chooseAccountOnChip, useAccountOnChip } from '../accountOnChip.js'
 import { UsageMeters } from './UsageMeters.js'
 
 /** What an added account's row says about its sign-in. */
@@ -37,6 +38,9 @@ export function AgentAccountsSettings({ runtime, usage }: { readonly runtime: st
   const [message, setMessage] = useState<string>()
   const [busy, setBusy] = useState(false)
   const own = accounts.filter(a => a.runtime === runtime)
+  const accountShown = useAccountOnChip()
+  // New conversations run on the added account that has them, signed in; else on this machine's own sign-in (0.876).
+  const onMac = !own.some(a => a.forNew === true && a.state === 'ready')
   const waiting = own.some(a => a.state === 'waiting')
   useEffect(() => {
     if (!waiting) return
@@ -54,8 +58,11 @@ export function AgentAccountsSettings({ runtime, usage }: { readonly runtime: st
     <div className="lc-agentaccounts__account">
       <span className="lc-agentaccounts__who">
         <span className="lc-agentaccounts__name">{`This ${windowWords().computer}'s sign-in`}</span>
-        <span className="lc-agentaccounts__state">Used when a teammate has no account picked.</span>
+        <span className="lc-agentaccounts__state">{onMac ? 'New conversations use this, and a teammate with no account picked.' : 'Used when a conversation picks it.'}</span>
       </span>
+      {!onMac && <span className="lc-agentaccounts__actions">
+        <button type="button" className="lc-button" disabled={busy || blocked} onClick={() => void act({ kind: 'for-new', runtime })}>Use for new conversations</button>
+      </span>}
     </div>
     {own.map(a => <div className="lc-agentaccounts__account" key={a.id}>
       {editing === a.id ? <form className="lc-agentaccounts__form" onSubmit={event => { event.preventDefault(); void act({ kind: 'rename', id: a.id, name }).then(ok => { if (ok) setEditing(undefined) }) }}>
@@ -65,15 +72,25 @@ export function AgentAccountsSettings({ runtime, usage }: { readonly runtime: st
       </form> : <>
         <span className="lc-agentaccounts__who">
           <span className="lc-agentaccounts__name">{a.name}</span>
-          <span className="lc-agentaccounts__state" role="status">{stateSentence(a.state)}</span>
+          <span className="lc-agentaccounts__state" role="status">{a.forNew === true && a.state === 'ready' ? 'Signed in. New conversations use this account.' : stateSentence(a.state)}</span>
         </span>
         <span className="lc-agentaccounts__actions">
           {a.state === 'waiting'
             ? <button type="button" className="lc-button" disabled={busy || stays !== undefined} onClick={() => void act({ kind: 'cancel', id: a.id })}>Cancel sign-in</button>
             : <button type="button" className="lc-button" disabled={busy || blocked} onClick={() => void act({ kind: 'login', id: a.id })}>{a.state === 'ready' ? 'Sign in again' : 'Sign in'}</button>}
+          {a.state === 'ready' && a.forNew !== true && <button type="button" className="lc-button" disabled={busy || blocked} onClick={() => void act({ kind: 'for-new', runtime, id: a.id })}>Use for new conversations</button>}
           <button type="button" className="lc-button" disabled={busy || blocked} onClick={() => { setEditing(a.id); setName(a.name) }}>Rename</button>
           <button type="button" className="lc-button" disabled={busy || a.state === 'waiting' || stays !== undefined} onClick={() => setRemoving(a)}>Remove</button>
         </span>
+        {removing?.id === a.id && <div className="lc-agentaccounts__confirm" role="alertdialog" aria-label={`Remove ${removing.name}?`}>
+          <strong>Remove {removing.name}?</strong>
+          <p>This deletes only {removing.name}&apos;s agent home that Locust created: its sign-in, settings, session history and plugins. {`This ${windowWords().computer}'s sign-in and your project files stay where they are.`} Teammates using this account will need another account selected.</p>
+          {removing.home !== undefined && <p className="lc-settings__note lc-mono">{removing.home}</p>}
+          <span className="lc-agentaccounts__actions">
+            <button type="button" className="lc-button lc-button--danger" disabled={busy} onClick={() => void act({ kind: 'remove', id: removing.id }).then(ok => { if (ok) setRemoving(undefined) })}>Delete this account</button>
+            <button type="button" className="lc-button" onClick={() => setRemoving(undefined)}>Keep account</button>
+          </span>
+        </div>}
         {usage?.get(accountUsageKey(runtime, a.id)) !== undefined && <div className="lc-agentaccounts__usage"><UsageMeters said={usage.get(accountUsageKey(runtime, a.id))!} /></div>}
       </>}
     </div>)}
@@ -89,16 +106,16 @@ export function AgentAccountsSettings({ runtime, usage }: { readonly runtime: st
       <Icon name="plus" size={13} />
       Add another account
     </button>}
+    {own.length > 0 && <div className="lc-agentaccounts__chip">
+      <span className="lc-agentaccounts__who">
+        <span className="lc-agentaccounts__name">Show the account on the model chip</span>
+        <span className="lc-agentaccounts__state">Adds its name beside the model, for every agent. The model menu names it either way.</span>
+      </span>
+      <button type="button" className={`lc-switch${accountShown ? ' is-on' : ''}`} role="switch" aria-checked={accountShown} aria-label="Show the account on the model chip" onClick={() => void chooseAccountOnChip(!accountShown)}>
+        <span className="lc-switch__knob" />
+      </button>
+    </div>}
     {stays !== undefined ? <p className="lc-settings__note lc-oncomputer__said">{stays}</p> : blocked && <ManagedPolicyNote />}
     {message !== undefined && <p className="lc-settings__note" role="alert">{message}</p>}
-    {removing !== undefined && <div className="lc-agentaccounts__confirm" role="alertdialog" aria-label={`Remove ${removing.name}?`}>
-      <strong>Remove {removing.name}?</strong>
-      <p>This deletes only {removing.name}&apos;s agent home that Locust created: its sign-in, settings, session history and plugins. {`This ${windowWords().computer}'s sign-in and your project files stay where they are.`} Teammates using this account will need another account selected.</p>
-      {removing.home !== undefined && <p className="lc-settings__note lc-mono">{removing.home}</p>}
-      <span className="lc-agentaccounts__actions">
-        <button type="button" className="lc-button lc-button--danger" disabled={busy} onClick={() => void act({ kind: 'remove', id: removing.id }).then(ok => { if (ok) setRemoving(undefined) })}>Delete this account</button>
-        <button type="button" className="lc-button" onClick={() => setRemoving(undefined)}>Keep account</button>
-      </span>
-    </div>}
   </div>
 }

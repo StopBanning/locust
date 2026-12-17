@@ -124,3 +124,64 @@ fn says_it_could_not_be_reached_rather_than_failing() {
 fn a_request_is_never_made_from_a_test() {
     assert_eq!(Curl.request("GET", "https://example.com", &[], None, Duration::from_secs(1)), Outcome::Failed("no network in a test".into()));
 }
+
+const CASE_ADDRESS: &str = "http://127.0.0.1:8089/v1";
+
+fn listed_model() -> Outcome {
+    ok(200, json!({"data": [{"id": "m"}]}))
+}
+
+// apps/desktop/src/main/your-own-model.test.ts:144
+// case: is waited for past the time the list is given
+#[test]
+fn the_completion_probe_can_answer_past_the_models_list_deadline() {
+    let f = fake(|url, _, _, bound| {
+        if url.ends_with("/models") {
+            listed_model()
+        } else if bound >= Duration::from_millis(150) {
+            ok(200, json!({}))
+        } else {
+            Outcome::TimedOut
+        }
+    });
+    let result = test_with(CASE_ADDRESS, "m", None, &f, Duration::from_millis(50), Duration::from_secs(1));
+    assert_eq!(result, Tested { ok: true, said: "It answered, and serves m. It can use tools.".into(), tools: Some(true) });
+    let requests: Vec<_> = f.asked.lock().unwrap().iter().map(|(url, _, _, timeout)| (url.clone(), *timeout)).collect();
+    assert_eq!(requests, [
+        (format!("{CASE_ADDRESS}/models"), Duration::from_millis(50)),
+        (format!("{CASE_ADDRESS}/chat/completions"), Duration::from_secs(1)),
+    ]);
+}
+
+// apps/desktop/src/main/your-own-model.test.ts:148
+// case: gets a minute by default
+#[test]
+fn the_real_own_model_test_gives_the_second_request_a_full_minute() {
+    let f = endpoint(listed_model(), ok(200, json!({})));
+    assert!(test_own_endpoint(CASE_ADDRESS, "m", None, &f).ok);
+    let bounds: Vec<_> = f.asked.lock().unwrap().iter().map(|r| r.3).collect();
+    assert_eq!(bounds, [Duration::from_secs(8), Duration::from_secs(60)], "the shipped Test caller uses 8 seconds then a full minute");
+}
+
+// apps/desktop/src/main/your-own-model.test.ts:158
+// case: that never answers is said, not left out
+#[test]
+fn a_silent_completion_probe_has_its_exact_explanation() {
+    let f = endpoint(listed_model(), Outcome::TimedOut);
+    let result = test_with(CASE_ADDRESS, "m", None, &f, Duration::from_millis(50), Duration::from_secs(1));
+    assert_eq!(result, Tested {
+        ok: false, tools: None,
+        said: "It answered, and serves m. It did not answer a one-word request in 1 second, so Test could not tell whether it can use tools.".into(),
+    });
+}
+
+// apps/desktop/src/main/your-own-model.test.ts:165
+// case: that cannot be reached for the request is said too
+#[test]
+fn a_completion_transport_failure_says_why_tools_could_not_be_checked() {
+    let f = endpoint(listed_model(), Outcome::Failed("fetch failed".into()));
+    assert_eq!(test_own_endpoint(CASE_ADDRESS, "m", None, &f), Tested {
+        ok: false, tools: None,
+        said: "It answered, and serves m. A one-word request to it failed (fetch failed), so Test could not tell whether it can use tools.".into(),
+    });
+}

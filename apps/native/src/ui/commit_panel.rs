@@ -281,7 +281,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     }
     let l = crate::look::controls::Look::new(p.dark);
     // The conversation host places this card below its header; do not change the protected thread host here.
-    let place = |card| row().w_full().justify_end().child(card);
+    let place = |card| row().w_full().justify_end().child(crate::window_glass::frosted_surface(s, p.dark, card));
     let gap = l.t.px("space-3"); // shell.css:23488,23501,23535,23573,23619
     let mut card = col().w_full().max_w(380.0).gap(gap).padding(l.t.px("space-4"))
         .fill(l.c("bg-raised-2")).radius(crate::look::shape::COMMIT_PANEL_CARD).border(1.0, l.c("border-strong")).border_layout()

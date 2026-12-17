@@ -99,6 +99,8 @@ fn blinks_with_the_eye_open_at_its_full_weight_shut_at_its_blink_weight() {
     assert_eq!(eye_openness(2.8), 0.0);
     assert!((eye_openness(7.7) - 0.5).abs() < 0.005);
 }
+// apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts:117
+// case: is the two mascots', Prompt's and Spark's (2026-10-05), and no other shape's
 #[test]
 fn is_the_two_mascots_prompt_and_spark_and_no_other_shapes() {
     for shape in BOT_SHAPES {
@@ -171,6 +173,8 @@ fn is_set_flat_in_the_bodys_front_and_turns_with_it_all_the_way() {
         (low[5] - (0.3_f64.cos() * 0.95 * 10.0 - 0.3_f64.sin() * 9.75 - 10.0) / 0.95).abs() < 0.005
     );
 }
+// apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts:158
+// case: is drawn in the transform the rig clipped the face to, whatever the rig's version computes it from (0.577)
 #[test]
 fn is_drawn_in_the_transform_the_body_uses() {
     // Exercise draw_bot_shape's actual body/visor/eye mapper at a turn and tilt.
@@ -189,11 +193,9 @@ fn is_drawn_in_the_transform_the_body_uses() {
         lag_x: 0.0,
         lag_y: 0.0,
         hop: false,
-        blinking: false,
         screen: true,
         plush: false,
         s_seconds: 0.0,
-        hovered: false,
     };
     let drawn = format!(
         "{:?}",
@@ -241,11 +243,9 @@ fn wears_no_mouth_on_a_screen_and_does_on_a_face_of_plastic() {
         lag_x: 0.0,
         lag_y: 0.0,
         hop: false,
-        blinking: false,
         screen: true,
         plush: false,
         s_seconds: 0.0,
-        hovered: false,
     };
     let draw = |snap: &BotSnapshot, face| {
         format!(

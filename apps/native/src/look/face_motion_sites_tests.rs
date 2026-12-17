@@ -2,9 +2,7 @@
 //! for `motion="full"`, so a third hopping copy of the same teammate is a decision and not a paste. This reads the
 //! window's source the same way, for `BotMotionLevel::Full`.
 //!
-//! Rust's list is shorter than Electron's three (the New teammate preview; the live line in a conversation and the call
-//! with a teammate are not drawn by the window yet), and `BotFaceOpts::default()` asks for Full where Electron's
-//! `TeammateBot` is subtle unless told otherwise: nothing but a test builds one from the default.
+//! The default is subtle (Electron TeammateBot.tsx:361). Hold explicit Full sites separately.
 
 use std::path::Path;
 
@@ -36,9 +34,9 @@ fn without_tests(text: &str) -> &str {
     &text[..at.unwrap_or(text.len())]
 }
 
-// "is full in three places only" -- here, in the places the window asks for it: the New teammate preview, and the default.
+// Electron TeammateBot.tsx:361 — the default is subtle; pin only explicit Full sites.
 #[test]
-fn the_window_asks_for_full_motion_in_the_look_pickers_preview_and_the_default_and_nowhere_else() {
+fn the_window_asks_for_full_motion_only_in_the_buddy_view_and_look_pickers_preview() {
     let mut asking: Vec<(String, usize)> = window_sources()
         .into_iter()
         .filter(|(name, _)| !name.ends_with("look/bot_stage.rs") && !name.ends_with("look/face_motion_sites_tests.rs"))
@@ -49,7 +47,7 @@ fn the_window_asks_for_full_motion_in_the_look_pickers_preview_and_the_default_a
         .filter(|(_, n)| *n > 0)
         .collect();
     asking.sort();
-    assert_eq!(asking, vec![("buddy_view.rs".to_owned(), 1), ("look/faces.rs".to_owned(), 1), ("ui/look_picker.rs".to_owned(), 1)]);
+    assert_eq!(asking, vec![("buddy_view.rs".to_owned(), 1), ("ui/look_picker.rs".to_owned(), 1)]);
 }
 
 // case: is never computed, so the list above is the whole list

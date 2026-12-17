@@ -69,6 +69,9 @@ struct MockState {
     updates: Vec<RelayUpdate>,
     notes: Vec<(String, String)>,
     seq: usize,
+    /// Run once while the given numbered start (1 = the first) is under way, with nothing held: something that
+    /// happens on another thread between the relay asking to start a run and hearing back.
+    during_start: Option<(usize, Box<dyn FnOnce() + Send>)>,
 }
 
 impl Default for MockState {
@@ -98,6 +101,7 @@ impl Default for MockState {
             updates: Vec::new(),
             notes: Vec::new(),
             seq: 0,
+            during_start: None,
         }
     }
 }
@@ -211,8 +215,16 @@ impl RelayHost for MockHost {
     }
 
     fn start(&self, req: StartRequest) -> Result<StartResult, String> {
+        let hook = {
+            let mut st = self.st.lock().unwrap();
+            st.starts.push(req);
+            let n = st.starts.len();
+            st.during_start.take_if(|(at, _)| *at == n).map(|(_, hook)| hook)
+        };
+        if let Some(hook) = hook {
+            hook();
+        }
         let mut st = self.st.lock().unwrap();
-        st.starts.push(req);
         if let Some(res) = st.next_start_results.pop_front() {
             return res;
         }
@@ -308,6 +320,126 @@ fn sharing_wren(mission_id: &str, relay: Option<RelayOrigin>) -> SharingMission 
         relay,
         started_by: None,
     }
+}
+
+// The same reader that posts the note to the workroom, followed by the relay
+// boundary called by native.rs on run end. The recorder stands in for the paid runtime.
+fn fyi_post_and_relay(
+    room: &crate::workroom::Workroom,
+    relay: &Relay<MockHost>,
+    mission: &SharingMission,
+    reply: &str,
+) {
+    use crate::briefing::PeerEntry;
+    let me = PeerEntry { teammate_id: "tm_wren".into(), name: "Wren".into(), role: "Code".into() };
+    let others = [
+        PeerEntry { teammate_id: "tm_juno".into(), name: "Juno".into(), role: "Frontend".into() },
+        PeerEntry { teammate_id: "tm_pip".into(), name: "Pip".into(), role: "Review".into() },
+    ];
+    let (posted, relayed, said) = crate::peer_exchange::share_reply_for_relay(room, &me, &others, &mission.mission_id, reply, None);
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(posted.len(), 1, "the note was posted before relay");
+    assert_eq!(relayed.len(), 1, "the posted note reached the relay");
+    assert_eq!(posted[0].message_id, relayed[0].message_id);
+    relay.on_shared(mission, &relayed);
+}
+
+struct FyiRoom(std::path::PathBuf);
+impl FyiRoom {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("locust-fyi-{}-{id}", std::process::id()));
+        std::fs::create_dir(&path).expect("isolated FYI fixture");
+        Self(path)
+    }
+
+    fn open(&self) -> crate::workroom::Workroom {
+        let ids = std::sync::atomic::AtomicUsize::new(0);
+        crate::workroom::Workroom::with(
+            &self.0,
+            Box::new(|| "2026-09-15T00:00:00.000Z".into()),
+            Box::new(move || format!("wm_fyi_{}", ids.fetch_add(1, std::sync::atomic::Ordering::Relaxed))),
+        )
+    }
+}
+
+impl Drop for FyiRoom {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+// case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:61
+
+// case: does not start a run for a deferred message
+#[test]
+fn fyi_later_stays_unread_instead_of_starting_a_run() {
+    let temp = FyiRoom::new();
+    let room = temp.open();
+    let relay = Relay::new(MockHost::new());
+    fyi_post_and_relay(&room, &relay, &sharing_wren("m_fyi", None), r#"<locust-share to="Juno" when="later">Version notes</locust-share>"#);
+    assert!(relay.host().st.lock().unwrap().starts.is_empty(), "an FYI must not page");
+    drop(room);
+    let unread = temp.open().unread("tm_juno", 5, &[]).unwrap();
+    assert_eq!(unread.messages.len(), 1);
+    assert_eq!(unread.messages[0].text, "Version notes", "waiting for the next brief");
+    assert_eq!(relay.state.lock().unwrap().spend_of(Some("m_fyi"), 0), 0, "an FYI spends no slot");
+}
+
+// case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:66
+
+// case: says it was sent rather than that something was stopped
+#[test]
+fn fyi_later_has_the_sent_receipt_not_the_stopped_receipt() {
+    let temp = FyiRoom::new();
+    let room = temp.open();
+    let relay = Relay::new(MockHost::new());
+    fyi_post_and_relay(&room, &relay, &sharing_wren("m_fyi", None), r#"<locust-share to="Juno" when="later">Version notes</locust-share>"#);
+    let host = relay.host().st.lock().unwrap();
+    let expected = "Sent to Juno to read on their next run, rather than starting one.";
+    assert_eq!(host.notes, vec![("m_fyi".into(), expected.into())], "FYI durable receipt");
+    assert_eq!(notices(&host), vec![expected.to_owned()], "FYI visible receipt");
+}
+
+// case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:75
+
+// case: spends no budget deciding not to page
+#[test]
+fn fyi_at_cap_still_waits_for_the_next_run_without_spending() {
+    let temp = FyiRoom::new();
+    let room = temp.open();
+    let relay = Relay::new(MockHost::new());
+    relay.host().st.lock().unwrap().hop_cap = 1;
+    let mission = sharing_wren("m_fyi", None);
+    fyi_post_and_relay(&room, &relay, &mission, r#"<locust-share to="Pip">Can you check this?</locust-share>"#);
+    assert_eq!(relay.state.lock().unwrap().spend_of(Some("m_fyi"), 0), 1);
+    fyi_post_and_relay(&room, &relay, &mission, r#"<locust-share to="Juno" when="later">Version notes</locust-share>"#);
+    let host = relay.host().st.lock().unwrap();
+    assert_eq!(host.starts.len(), 1);
+    assert_eq!(host.starts[0].peer.teammate_id, "tm_pip");
+    assert_eq!(host.notes.last().map(|(_, text)| text.as_str()), Some("Sent to Juno to read on their next run, rather than starting one."), "FYI at the spent cap");
+    drop(host);
+    assert_eq!(relay.state.lock().unwrap().spend_of(Some("m_fyi"), 0), 1, "an FYI never consumes the exchange budget");
+}
+
+// case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:86
+
+// case: leaves an ordinary message paging as before
+#[test]
+fn fyi_an_ordinary_message_still_pages_the_named_recipient() {
+    let temp = FyiRoom::new();
+    let room = temp.open();
+    let relay = Relay::new(MockHost::new());
+    fyi_post_and_relay(&room, &relay, &sharing_wren("m_fyi", None), r#"<locust-share to="Juno">Please take this over</locust-share>"#);
+    let host = relay.host().st.lock().unwrap();
+    assert_eq!(host.starts.len(), 1, "ordinary share starts exactly one run");
+    assert_eq!(host.starts[0].peer.teammate_id, "tm_juno");
+    assert_eq!(host.starts[0].relay.hop, 1);
+    let unread = room.unread("tm_juno", 5, &host.starts[0].relay.answering).unwrap();
+    assert_eq!(unread.messages.len(), 1, "the run's brief receives its referred note");
+    assert_eq!(unread.messages[0].text, "Please take this over");
+    assert_eq!(host.starts[0].relay.answering, vec![unread.messages[0].message_id.clone()]);
 }
 
 #[test]
@@ -1430,6 +1562,64 @@ fn deliver_deferred_requeues_restores_exchange_releases_budget_and_notifies_also
     assert!(st.posted_returns.iter().any(|(_, _, _, to, _, txt)| to == "tm_pip" && txt.contains("All fixed.")));
 }
 
+// Review 13 Dec (E5): a reply waiting for a busy teammate was taken out of the queue to be tried again; a second
+// teammate's question to the same one, arriving while that try was under way, found the queue empty and queued itself;
+// the try came back busy and put the first one back over it. The second question was never answered.
+#[test]
+fn a_question_queued_while_a_waiting_reply_is_being_tried_is_not_overwritten() {
+    let relay = Arc::new(Relay::new(MockHost::new()));
+    {
+        let weak = Arc::downgrade(&relay);
+        let mut st = relay.host().st.lock().unwrap();
+        st.next_start_results.push_back(Ok(StartResult::Busy { pool: false }));
+        st.next_start_results.push_back(Ok(StartResult::Busy { pool: false }));
+        st.next_start_results.push_back(Ok(StartResult::Busy { pool: false }));
+        // Start 2 is the waiting reply being tried again; Pip asks Juno while it is under way.
+        st.during_start = Some((
+            2,
+            Box::new(move || {
+                let relay = weak.upgrade().unwrap();
+                let mut pip_m = sharing_wren("m_p", None);
+                pip_m.peer = peer("tm_pip", "Pip", "Reviewer", None);
+                relay.on_shared(
+                    &pip_m,
+                    &[msg("w_e2", ("tm_pip", "Pip", "m_p"), ("tm_juno", "Juno"), "also?", false, false, true)],
+                );
+            }),
+        ));
+    }
+    relay.on_shared(
+        &sharing_wren("m_w", None),
+        &[msg("w_e1", ("tm_wren", "Wren", "m_w"), ("tm_juno", "Juno"), "help?", false, false, true)],
+    );
+    relay.on_run_ended(&EndedMission {
+        mission_id: "m_busy_1".into(),
+        peer: Some(peer("tm_juno", "Juno", "Frontend", None)),
+        relay: None,
+    });
+    assert_eq!(relay.host().st.lock().unwrap().starts.len(), 3, "the retry, and Pip's question meeting Juno busy");
+    relay.on_run_ended(&EndedMission {
+        mission_id: "m_busy_2".into(),
+        peer: Some(peer("tm_juno", "Juno", "Frontend", None)),
+        relay: None,
+    });
+    let started = {
+        let mut st = relay.host().st.lock().unwrap();
+        assert_eq!(st.starts.len(), 4);
+        let id = format!("m_{}", st.seq);
+        st.final_replies.insert(id.clone(), "All fixed.".into());
+        id
+    };
+    relay.on_run_ended(&EndedMission {
+        mission_id: started,
+        peer: Some(peer("tm_juno", "Juno", "Frontend", None)),
+        relay: None,
+    });
+    let st = relay.host().st.lock().unwrap();
+    assert!(st.posted_returns.iter().any(|(_, _, _, to, _, txt)| to == "tm_wren" && txt.contains("All fixed.")), "Wren is answered");
+    assert!(st.posted_returns.iter().any(|(_, _, _, to, _, txt)| to == "tm_pip" && txt.contains("All fixed.")), "Pip is answered too");
+}
+
 // ---- a-reply-outside-an-exchange-lands-in-the-hub.test.ts ----
 // Colin, 2026-09-21: "its kind of messy that each time a teammate messages another that it spawns a new chat in
 // ungrouped ... each teammate has their own isolated chat where the replies go to on the sidebar."
@@ -1524,3 +1714,130 @@ fn without_a_hub_reader_behaves_exactly_as_before_every_such_reply_is_a_new_root
 
 #[path = "automatic_reply_route_sweep_tests.rs"]
 mod automatic_reply_route_sweep_tests;
+
+#[path = "relay_returned_answer_tests.rs"]
+mod returned_answer_tests;
+
+/// Drive the shipped relay through delivery, a real terminal event interpretation, and end.
+/// Only the provider start and host records are synthetic; no network or actual teammate runs.
+fn finish_relay_recipient(
+    ending: &str, payload: serde_json::Value, wants_answer: bool,
+) -> Relay<MockHost> {
+    let relay = Relay::new(MockHost::new());
+    relay.on_shared(
+        &sharing_wren("m_asker", None),
+        &[msg("wm_ending", ("tm_wren", "Wren", "m_asker"), ("tm_juno", "Juno"), "Where is the stall?", false, false, wants_answer)],
+    );
+    {
+        let mut st = relay.host().st.lock().unwrap();
+        assert_eq!(st.starts.len(), 1, "the relay must first admit one recipient");
+        assert_eq!(st.starts[0].peer.teammate_id, "tm_juno");
+        st.final_replies.insert("m_1".into(), "The baseline points to layout.".into());
+        let event = serde_json::json!({"type": ending, "payload": payload});
+        if let Some(why) = crate::carry_on::how_turn_ended(&[event]) {
+            st.how_ended_map.insert("m_1".into(), why.into());
+        }
+    }
+    relay.on_run_ended(&EndedMission {
+        mission_id: "m_1".into(),
+        peer: Some(peer("tm_juno", "Juno", "Frontend", None)),
+        relay: None,
+    });
+    relay
+}
+
+const QUOTA_STOP_NOTICE: &str = "Juno stopped before writing back: its usage limit was reached. Anything they said is in their own conversation.";
+
+// apps/desktop/src/main/a-teammate-cut-off-is-not-said-to-have-finished.test.ts:68
+// case: is said to have stopped, and why, not to have finished
+#[test]
+fn a_cut_off_teammate_is_said_to_have_stopped_with_its_quota_reason() {
+    let relay = finish_relay_recipient("run.failed", serde_json::json!({"kind": "quota-exhausted"}), false);
+    let st = relay.host().st.lock().unwrap();
+    let said = notices(&st);
+    assert_eq!(said.last().map(String::as_str), Some(QUOTA_STOP_NOTICE));
+    assert!(!said.iter().any(|s| s.contains("finished")));
+    assert_eq!(st.notes.last(), Some(&("m_asker".into(), QUOTA_STOP_NOTICE.into())));
+}
+
+// apps/desktop/src/main/a-teammate-cut-off-is-not-said-to-have-finished.test.ts:76
+// case: has no answer brought back, even when one was asked for
+#[test]
+fn a_cut_off_teammates_partial_reply_is_not_brought_back_to_a_question() {
+    let relay = finish_relay_recipient("run.failed", serde_json::json!({"kind": "quota-exhausted"}), true);
+    let st = relay.host().st.lock().unwrap();
+    assert!(st.posted_returns.is_empty(), "partial progress is not the requested answer");
+    assert_eq!(st.starts.iter().map(|start| start.peer.name.as_str()).collect::<Vec<_>>(), ["Juno"]);
+    assert_eq!(notices(&st).last().map(String::as_str), Some(QUOTA_STOP_NOTICE));
+}
+
+// apps/desktop/src/main/a-teammate-cut-off-is-not-said-to-have-finished.test.ts:85
+// case: stopped by the person is said so
+#[test]
+fn a_teammate_cancelled_by_the_person_has_the_persons_stop_reason() {
+    let relay = finish_relay_recipient("run.cancelled", serde_json::json!({}), false);
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(notices(&st).last().map(String::as_str), Some(
+        "Juno stopped before writing back: the person stopped it. Anything they said is in their own conversation."
+    ));
+}
+
+// apps/desktop/src/main/a-teammate-cut-off-is-not-said-to-have-finished.test.ts:94
+// case: is still said to have finished without writing back
+#[test]
+fn a_completed_fyi_is_said_to_have_finished_without_writing_back() {
+    let relay = finish_relay_recipient("run.completed", serde_json::json!({}), false);
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(notices(&st).last().map(String::as_str), Some(
+        "Juno finished without writing back. Anything they said is in their own conversation."
+    ));
+    assert!(st.posted_returns.is_empty());
+}
+
+// apps/desktop/src/main/a-teammate-cut-off-is-not-said-to-have-finished.test.ts:101
+// case: still has its answer brought back
+#[test]
+fn a_completed_question_posts_one_exact_answer_back_to_its_asker() {
+    let relay = finish_relay_recipient("run.completed", serde_json::json!({}), true);
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(st.posted_returns.len(), 1);
+    let (from, _, turn, to, _, text) = &st.posted_returns[0];
+    assert_eq!((from.as_str(), turn.as_str(), to.as_str()), ("tm_juno", "m_1", "tm_wren"));
+    assert_eq!(text, &format!("{RETURNED_ANSWER} The baseline points to layout."));
+    assert_eq!(st.starts[1].peer.teammate_id, "tm_wren");
+}
+
+// case: the second thread is told too, when the start is %s
+// Electron: apps/desktop/src/main/a-held-reply-that-cannot-start-tells-every-thread.test.ts:58–66.
+#[test]
+fn both_threads_hear_that_the_held_reply_could_not_start_on_refusal_or_error() {
+    for result in [Ok(StartResult::Refused { message: "quota empty".into() }), Err("spawn failed".into())] {
+        let relay = Relay::new(MockHost::new());
+        {
+            let mut st = relay.host().st.lock().unwrap();
+            st.next_start_results.extend([
+                Ok(StartResult::Busy { pool: false }),
+                Ok(StartResult::Busy { pool: false }),
+                result,
+            ]);
+        }
+        let mut pip = sharing_wren("m_b", None);
+        pip.peer = peer("tm_pip", "Pip", "Reviewer", None);
+        relay.on_shared(&sharing_wren("m_a", None), &[
+            msg("wm_1", ("tm_wren", "Wren", "m_a"), ("tm_juno", "Juno"), "What is the build command?", false, false, true),
+        ]);
+        relay.on_shared(&pip, &[
+            msg("wm_2", ("tm_pip", "Pip", "m_b"), ("tm_juno", "Juno"), "Which sources?", false, false, true),
+        ]);
+        relay.on_run_ended(&EndedMission {
+            mission_id: "m_juno_running".into(),
+            peer: Some(peer("tm_juno", "Juno", "Frontend", None)),
+            relay: None,
+        });
+        let st = relay.host().st.lock().unwrap();
+        for mission in ["m_a", "m_b"] {
+            assert!(st.updates.iter().any(|update| matches!(update, RelayUpdate::Notice { mission_id, message, .. }
+                if mission_id == mission && message.contains("could not reply"))), "{mission} must hear that the held reply could not start");
+        }
+    }
+}

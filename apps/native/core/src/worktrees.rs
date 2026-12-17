@@ -119,11 +119,18 @@ pub fn parse_worktree_list(output: &str, root: &Path, directory: &str) -> Vec<Wo
 
 /// recordedBranchOf: the branch git records for the tree at `path`, or "".
 pub fn recorded_branch_of(porcelain: &str, path: &Path) -> String {
-    let want = path.to_string_lossy().to_lowercase();
+    // Electron worktrees.ts:62–71 compares resolved paths. Git can spell
+    // separators differently from the caller on Windows.
+    let path_key = |text: &str| if cfg!(windows) {
+        text.replace('\\', "/").to_lowercase()
+    } else {
+        text.to_lowercase()
+    };
+    let want = path_key(&path.to_string_lossy());
     for block in porcelain.replace("\r\n", "\n").split("\n\n") {
         let lines: Vec<&str> = block.lines().collect();
         let Some(at) = lines.iter().find_map(|l| l.strip_prefix("worktree ")) else { continue };
-        if at.to_lowercase() != want {
+        if path_key(at) != want {
             continue;
         }
         return lines.iter().find_map(|l| l.strip_prefix("branch ")).unwrap_or("").trim_start_matches("refs/heads/").to_string();

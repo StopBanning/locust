@@ -35,8 +35,14 @@
  * this table is only the fallback: the picker takes the names Claude Code's own
  * handshake lists (claude-commands.ts), so the next release shows up on its own.
  */
+/*
+ * 2026-12-04: Fable 5.2. Claude Code 2.1.334's registry reads
+ * `fable: { default: "claude-fable-5-2" }`, while the picker still said
+ * "Fable 5.1" (Colin: "Still showing 5.1 is the newest fable"), so this
+ * fallback was what it showed. 5.1 moves to the older versions.
+ */
 export const CLAUDE_ALIAS_DEFAULTS: Readonly<Record<string, string>> = {
-  fable: 'claude-fable-5-1',
+  fable: 'claude-fable-5-2',
   opus: 'claude-opus-5-5',
   sonnet: 'claude-sonnet-5-5',
   haiku: 'claude-haiku-5-5'
@@ -72,6 +78,7 @@ export const CLAUDE_OLDER_MODELS: readonly ClaudeOlderModel[] = [
   { id: 'claude-opus-4-7', efforts: FIVE },
   { id: 'claude-opus-4-6', efforts: FOUR },
   { id: 'claude-opus-4-5', efforts: [] },
+  { id: 'claude-fable-5-1', efforts: FIVE },
   { id: 'claude-fable-5', efforts: FIVE },
   { id: 'claude-sonnet-5', efforts: FIVE },
   { id: 'claude-sonnet-4-6', efforts: FOUR },

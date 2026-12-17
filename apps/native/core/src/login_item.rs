@@ -250,6 +250,8 @@ mod tests {
         assert!(!item.set(false).open_at_login);
     }
 
+    // apps/desktop/src/main/a-login-item-registers-only-the-packaged-app.test.ts:53
+    // case: does not register electron.exe from a development build, or off Windows
     #[test]
     fn does_not_register_development_build_or_unsupported_platform() {
         let mut win_dev = LoginItem::new(
@@ -260,6 +262,15 @@ mod tests {
         );
         assert_eq!(
             win_dev.set(true),
+            LoginItemState {
+                open_at_login: false,
+                available: false,
+                why: Some(LoginItemWhy::Development),
+                approval: false,
+            }
+        );
+        assert_eq!(
+            win_dev.read(),
             LoginItemState {
                 open_at_login: false,
                 available: false,
@@ -299,6 +310,8 @@ mod tests {
         assert!(mac_dev.host().sets.is_empty());
     }
 
+    // apps/desktop/src/main/a-login-item-registers-only-the-packaged-app.test.ts:69
+    // case: registers the app itself on a Mac, and reads back when macOS waits for the person to allow it
     #[test]
     fn registers_app_itself_on_mac_and_reports_requires_approval() {
         let fake = FakeHost {

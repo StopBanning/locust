@@ -8,7 +8,8 @@ use crate::chat_link::{
     ChatTransport, ChatWords, ParsedCommand, TokenInput, create_chat_link,
 };
 use crate::chat_slack_fmt::{
-    SLACK_MESSAGE_MAX, is_slack_app_token, is_slack_bot_token, slack_escape, slack_messages, slack_plain,
+    SLACK_CARD_MAX, SLACK_MESSAGE_MAX, is_slack_app_token, is_slack_bot_token, slack_escape, slack_messages, slack_plain,
+    slack_whole,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -118,11 +119,7 @@ fn slack_web(opts: &SlackOptions, token: &str, method: &str, args: &[(&str, Valu
 }
 
 fn allowed_ws_url(url: &str, local: bool) -> bool {
-    if local {
-        url.starts_with("ws://127.0.0.1:") || url.starts_with("ws://localhost:") || url.starts_with("wss://127.0.0.1:") || url.starts_with("wss://localhost:")
-    } else {
-        url.starts_with("wss://") && url.contains(".slack.com/")
-    }
+    crate::chat_http::chat_socket_destination(url, local, "slack.com")
 }
 
 struct SocketState {
@@ -522,6 +519,12 @@ impl ChatApp for SlackApp {
     }
     fn answer_parts(&self, name: &str, markdown: &str) -> Vec<String> {
         slack_messages(name, markdown, SLACK_MESSAGE_MAX)
+    }
+    fn whole(&self, text: &str, room: usize) -> String {
+        slack_whole(text, room)
+    }
+    fn card_max(&self) -> usize {
+        SLACK_CARD_MAX
     }
     fn parse(&self, text: &str, _bot: &ChatBot) -> Option<ParsedCommand> {
         let t = text.trim();

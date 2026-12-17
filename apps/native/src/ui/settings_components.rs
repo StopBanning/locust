@@ -283,8 +283,15 @@ pub(crate) fn select(l: &Look, s: &State, spec: Select<'_>) -> El {
 /// Select.tsx's trigger wearing another class on its button (`className`, as NewTeammateDialog's Voice wears
 /// `lc-input`): `face` is that button's look; it opens, chooses and takes keys as `select` does, and `select_menu`
 /// draws its list.
-pub(crate) fn select_with_face(s: &State, spec: Select<'_>, face: El) -> El {
-    let _ = s;
+pub(crate) fn select_with_face(s: &State, spec: Select<'_>, mut face: El) -> El {
+    // Select.tsx:329–340: the still-focused face points to the currently highlighted
+    // option, not necessarily the selected option. Scope the relation to this list.
+    if !spec.disabled && s.settings_panel.select.open == Some(spec.key)
+        && let Ok(active) = usize::try_from(s.settings_panel.select.active)
+        && let Some(option) = spec.options.get(active).filter(|option| !option.disabled)
+    {
+        face = face.active_descendant(format!("{}-menu/{}", spec.key, option.key));
+    }
     let Select { key, current, options, disabled, choose, .. } = spec;
     let enabled: Vec<_> = options.iter().enumerate().filter(|(_, o)| !o.disabled).map(|(i, _)| i as i64).collect();
     let selected = current.filter(|&i| enabled.contains(&(i as i64))).map(|i| i as i64);
@@ -334,3 +341,7 @@ pub(crate) fn select_menu(l: &Look, s: &State, spec: Select<'_>) -> Option<El> {
             .role("presentation").on_press(|s: &mut State| s.settings_panel.select.open = None))
         .child(surface))
 }
+
+#[cfg(test)]
+#[path = "settings_select_accessibility_tests.rs"]
+mod select_accessibility_tests;

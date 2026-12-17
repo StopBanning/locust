@@ -4,6 +4,12 @@ pub(super) struct Panel {
     pub open: bool,
     pub tabs: Vec<terminal::Terminal>,
     pub active: usize,
+    /// TerminalPanel.tsx:55–71 creates once at mount; hiding the panel keeps that mount and any pending shell.
+    mounted: bool,
+    open_job: Option<Latest<(OpenTerminal, OpenPermit)>>,
+    opening: OpenHost,
+    #[cfg(test)]
+    test_open: Option<std::sync::Arc<TestOpen>>,
     pub error: Option<String>,
     pub commands: Vec<Entry>,
     command_log_cap: std::cell::Cell<Option<f32>>,
@@ -29,6 +35,80 @@ pub(super) struct Panel {
     /// The shell chooser under the arrow (TerminalPanel.tsx `menuOpen`).
     pub menu: bool,
 }
+type OpenTerminal = Result<(terminal::Terminal, String), String>;
+#[cfg(test)]
+type TestOpen = dyn Fn(&terminal::TerminalContext, &Shell) -> Result<terminal::Terminal, String> + Send + Sync;
+
+// A host request counts before folder resolution. The panel also intentionally
+// keeps its + disabled for the duration of a request (TerminalPanel.tsx:41–54).
+#[derive(Clone, Default)]
+struct OpenHost(std::sync::Arc<OpenLifecycle>);
+#[derive(Default)]
+struct OpenLifecycle {
+    opening: std::sync::Mutex<Opening>,
+    settled: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct Opening {
+    pending: usize,
+    closing: bool,
+}
+struct OpenPermit(OpenHost);
+
+impl OpenHost {
+    fn reserve(&self, mounted: usize) -> Result<OpenPermit, &'static str> {
+        let mut opening = crate::invariants::lock(&self.0.opening);
+        if opening.closing {
+            return Err("Locust is closing. No terminal was started.");
+        }
+        if mounted.saturating_add(opening.pending) >= MOST_TABS {
+            return Err("Close a terminal tab before opening another.");
+        }
+        opening.pending += 1;
+        Ok(OpenPermit(self.clone()))
+    }
+
+    fn close(&self) {
+        crate::invariants::lock(&self.0.opening).closing = true;
+    }
+
+    fn closing(&self) -> bool {
+        crate::invariants::lock(&self.0.opening).closing
+    }
+
+    fn wait_for_close(&self) {
+        drop(self.0.settled.wait_while(crate::invariants::lock(&self.0.opening), |held| held.pending != 0)
+            .unwrap_or_else(|stale| stale.into_inner()));
+    }
+}
+
+impl Drop for OpenPermit {
+    fn drop(&mut self) {
+        let mut opening = crate::invariants::lock(&self.0.0.opening);
+        opening.pending -= 1;
+        self.0.0.settled.notify_all();
+    }
+}
+
+impl OpenPermit {
+    fn spawn(&self, spawn: impl FnOnce() -> OpenTerminal) -> OpenTerminal {
+        if self.0.closing() {
+            return Err("Locust is closing. No terminal was started.".into());
+        }
+        let opened = spawn()?;
+        if self.0.closing() {
+            // Drop ends/reaps the late PTY before the permit reports it has settled.
+            drop(opened);
+            return Err("Locust is closing. The terminal was ended.".into());
+        }
+        Ok(opened)
+    }
+}
+
+const OPEN_FAILED: &str = "The terminal could not be opened. Your conversations are unchanged.";
+const COPY_FAILED: &str = "That selection could not be copied. Your terminal is unchanged.";
+
 /// A shell a tab can run: terminal-host.ts's `{ id, name, file, args }`.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Shell {
@@ -64,19 +144,26 @@ fn recorded_workspace(id: &str) -> Option<String> {
         .flatten()
 }
 
-fn folder(s: &State) -> Option<std::path::PathBuf> {
-    use locust_core::{folders, people, worktrees};
-    let store = s.data.clone().or_else(native::store)?;
+fn terminal_context(s: &State) -> terminal::TerminalContext {
     let selection = selected_conversation(s);
-    let context = terminal::TerminalContext {
+    terminal::TerminalContext {
         mission_id: s.ledger.as_ref().map(|pane| pane.snapshot.tip.as_str()).filter(|tip| !tip.is_empty())
             .or_else(|| selection.and_then(|(_, conversation)| conversation.conversation_id.as_deref()))
             .map(str::to_owned),
         teammate_id: selection.map(|(teammate, _)| teammate.id.clone()),
-    };
+    }
+}
+
+fn folder(s: &State) -> Option<std::path::PathBuf> {
+    resolve_folder(s.data.clone(), &terminal_context(s))
+}
+
+fn resolve_folder(store: Option<locust_core::store::Store>, context: &terminal::TerminalContext) -> Option<std::path::PathBuf> {
+    use locust_core::{folders, people, worktrees};
+    let store = store.or_else(native::store)?;
     // Resolve the selected turn through the receipt, folder registry and roster. The window's current
     // project is only the starting point before a message; opening a shell never makes a worktree.
-    let result = terminal::terminal_folder(&context, &terminal::TerminalFolderFacts {
+    let result = terminal::terminal_folder(context, &terminal::TerminalFolderFacts {
         current: &|| native::open_folder().map(|path| path.to_string_lossy().into_owned()),
         mission: &recorded_workspace,
         folder_of: &|id| folders::path_of(&store, id).ok().flatten(),
@@ -115,36 +202,78 @@ pub(super) fn login_shells() -> Vec<Shell> {
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file.to_string_lossy().into_owned());
     vec![Shell { id: "login".into(), name, file, args: vec!["-l".into()] }]
 }
-/// New terminal is off at eight tabs (TerminalPanel.tsx:76 `disabled={opening || tabs.length >= 8}`); opening here is
-/// synchronous, so there is never an `opening` to wait for.
+/// New terminal is off at eight tabs or while a creation is outstanding (TerminalPanel.tsx:41–54,76–81).
 pub(super) const MOST_TABS: usize = 8;
 fn add(s: &mut State) {
     add_shell(s, None);
 }
-/// TerminalPanel.tsx `create(shell?)`: a tab in the conversation's folder, on the named shell or the first one.
+
+/// TerminalPanel.tsx:41–54 captures the conversation at the press; the host resolves its folder off the frame.
 fn add_shell(s: &mut State, id: Option<&str>) {
-    if s.terminal.tabs.len() >= MOST_TABS {
+    if s.terminal.open_job.is_some() {
+        return;
+    }
+    if let Some(why) = locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "terminal") {
+        s.terminal.error = Some(why);
         return;
     }
     if s.terminal.shells.is_empty() {
         s.terminal.shells = login_shells();
     }
-    let shell = id.and_then(|id| s.terminal.shells.iter().find(|one| one.id == id)).or(s.terminal.shells.first()).cloned();
-    let Some(shell) = shell else { return };
-    s.terminal.error = None;
-    let args: Vec<&str> = shell.args.iter().map(String::as_str).collect();
-    let result = folder(s)
-        .ok_or_else(|| "Choose a project folder first. Your terminals are unchanged.".to_owned())
-        .and_then(|p| terminal::Terminal::open(&p, &shell.file, &args));
-    match result {
-        Ok(t) => {
-            s.terminal.meta.resize_with(s.terminal.tabs.len(), TabMeta::default);
-            s.terminal.tabs.push(t);
-            s.terminal.meta.push(TabMeta { shell: shell.name, exit_written: false });
-            s.terminal.active = s.terminal.tabs.len() - 1;
+    let shell = match id {
+        Some(id) => s.terminal.shells.iter().find(|one| one.id == id),
+        None => s.terminal.shells.first(),
+    };
+    let Some(shell) = shell.cloned() else {
+        s.terminal.error = Some("That shell is unavailable. Your terminals are unchanged.".into());
+        return;
+    };
+    let permit = match s.terminal.opening.reserve(s.terminal.tabs.len()) {
+        Ok(permit) => permit,
+        Err(why) => {
+            s.terminal.error = Some(why.into());
+            return;
         }
-        Err(e) => s.terminal.error = Some(e),
+    };
+    s.terminal.error = None;
+    let context = terminal_context(s);
+    let store = s.data.clone();
+    #[cfg(test)]
+    let test_open = s.terminal.test_open.clone();
+    let job = s.review_job.sibling();
+    job.request((store, context, shell, permit), move |(store, context, shell, permit)| {
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if let Some(open) = test_open {
+                return permit.spawn(|| open(&context, &shell).map(|term| (term, shell.name)));
+            }
+            let args: Vec<&str> = shell.args.iter().map(String::as_str).collect();
+            let path = resolve_folder(store, &context)
+                .ok_or_else(|| "Choose a project folder first. Your terminals are unchanged.".to_owned())?;
+            permit.spawn(|| terminal::Terminal::open(&path, &shell.file, &args)
+                .map(|term| (term, shell.name)))
+        })).unwrap_or_else(|_| Err(OPEN_FAILED.into()));
+        (answer, permit)
+    });
+    s.terminal.open_job = Some(job);
+}
+
+fn poll_open(s: &mut State) -> bool {
+    let Some((answer, _permit)) = s.terminal.open_job.as_ref().and_then(Latest::take) else {
+        return false;
+    };
+    s.terminal.open_job = None;
+    match answer {
+        Ok((term, shell)) => {
+            s.terminal.meta.resize_with(s.terminal.tabs.len(), TabMeta::default);
+            s.terminal.tabs.push(term);
+            s.terminal.meta.push(TabMeta { shell, exit_written: false });
+            s.terminal.active = s.terminal.tabs.len() - 1;
+            s.terminal.selection = None;
+        }
+        Err(why) => s.terminal.error = Some(why),
     }
+    true
 }
 /// The shell a tab runs, as its label and close button name it; a tab opened before its shell was recorded says the
 /// login shell's name.
@@ -199,8 +328,11 @@ pub(super) fn toggle_open(s: &mut State) {
     }
     s.terminal.open = !s.terminal.open;
     close_competing_panes(s);
-    if s.terminal.open && s.terminal.tabs.is_empty() {
-        add(s);
+    if s.terminal.open && !s.terminal.mounted {
+        s.terminal.mounted = true;
+        if s.terminal.tabs.is_empty() {
+            add(s);
+        }
     }
 }
 /// App.tsx `toggleTerminal` (App.tsx:2095-2109), after flipping the terminal: the browser panel closes, the workroom
@@ -262,7 +394,13 @@ pub(super) fn dispose(s: &mut State) {
         }
     }
     s.terminal.commands.clear();
+    s.terminal.opening.close();
+    // Clear any queued/landed result before waiting; a spawn already on a worker
+    // still holds its permit until its PTY has been ended on that worker.
+    s.terminal.open_job = None;
     s.terminal.tabs.clear();
+    s.terminal.opening.wait_for_close();
+    s.terminal.mounted = false;
     s.terminal.open = false;
     s.terminal.error = None;
     s.terminal.selection = None;
@@ -299,7 +437,7 @@ fn ask_terminal_back(s: &mut State, can_ask: bool) {
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = s.terminal.open;
+    let mut changed = poll_open(s) || s.terminal.open;
     // Take a landed answer before sending another request. Latest would otherwise drop it.
     let can_ask = !s.terminal.catchup.is_pending();
     if can_ask && let Some(result) = s.terminal.catchup.take() {
@@ -630,7 +768,11 @@ fn input(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         } else {
             String::new()
         };
-        tx.copy(words);
+        tx.copy_with_status(words, |s: &mut State, written, _| {
+            if !written {
+                s.terminal.error = Some(COPY_FAILED.into());
+            }
+        });
         return true;
     }
     // Paste (Cmd+V, Ctrl+V off macOS) reads the clipboard and gives the shell all of it in one write. Rune hands an
@@ -720,7 +862,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
 /// (shell.css:9834-9841 at 3f8b2e0b2).
 pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    let full = s.terminal.tabs.len() >= MOST_TABS;
+    let opening = s.terminal.open_job.is_some();
+    let cannot_create = opening || s.terminal.tabs.len() >= MOST_TABS;
     let shells = if s.terminal.shells.is_empty() { login_shells() } else { s.terminal.shells.clone() };
     let first = shells.first().map(|one| format!(" ({})", one.name)).unwrap_or_default();
     // `.lc-viewer__head` (shell.css:21152-21159): 6 between, 8 by 12 of padding, a hairline under it, muted ink.
@@ -734,16 +877,20 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
         // `.lc-viewer__name`: primary ink at the body size, one line.
         .child(text("Terminal").font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING)).color(l.c("text-primary")).truncate())
         .child(rune::spacer());
-    let mut plus = head_action(&l, &crate::look::icons::PLUS, "terminal-new", "New terminal", &format!("New terminal{first}"), full);
-    if !full {
+    let mut plus = head_action(&l, &crate::look::icons::PLUS, "terminal-new", "New terminal", &format!("New terminal{first}"), cannot_create);
+    if !cannot_create {
         plus = plus.on_press(add);
     }
     head = head.child(plus);
     if shells.len() > 1 {
-        let mut arrow = head_action(&l, &crate::look::icons::CHEVRON_DOWN, "terminal-shells", "New terminal with a shell", "Choose a shell", full)
+        let mut arrow = head_action(&l, &crate::look::icons::CHEVRON_DOWN, "terminal-shells", "New terminal with a shell", "Choose a shell", cannot_create)
             .expanded(s.terminal.menu);
-        if !full {
-            arrow = arrow.on_press(|s: &mut State| s.terminal.menu = !s.terminal.menu);
+        if !cannot_create {
+            arrow = arrow.on_press(|s: &mut State| {
+                if s.terminal.open_job.is_none() && s.terminal.tabs.len() < MOST_TABS {
+                    s.terminal.menu = !s.terminal.menu;
+                }
+            });
         }
         head = head.child(arrow);
     }
@@ -854,10 +1001,11 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
     } else if let Some(parser) = &s.terminal.preview {
         panel = panel.child(body.child(grid(parser, &l, None)));
     } else {
-        panel = panel.child(message("Open a terminal with +. New tabs use the conversation’s folder.".into(), false));
+        let empty = if opening { "Opening terminal…" } else { "Open a terminal with +. New tabs use the conversation’s folder." };
+        panel = panel.child(message(empty.into(), false));
     }
     if s.terminal.menu && shells.len() > 1 {
-        panel = panel.child(shell_menu(&l, &shells));
+        panel = panel.child(crate::window_glass::frosted_surface(s, p.dark, shell_menu(&l, &shells)));
     }
     // `.lc-viewer` (shell.css:20883-20903): its width, never flexing, a hairline down its left edge, the chrome ground.
     let width = panel_width(window);
@@ -1158,8 +1306,16 @@ mod terminal_install_folder_refusal_tests;
 mod terminal_workspace_and_catchup_tests;
 
 #[cfg(test)]
+#[path = "terminal_panel_opening_tests.rs"]
+mod terminal_panel_opening_tests;
+
+#[cfg(test)]
 #[path = "terminal_panel_port_tests.rs"]
 mod terminal_panel_port_tests;
+
+#[cfg(all(test, unix))]
+#[path = "terminal_host_lifetime_tests.rs"]
+mod terminal_host_lifetime_tests;
 
 #[cfg(test)]
 #[path = "terminal_toggle_port_tests.rs"]

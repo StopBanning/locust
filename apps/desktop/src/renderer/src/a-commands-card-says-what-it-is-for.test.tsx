@@ -53,10 +53,10 @@ describe('a command’s card', () => {
 
   it('goes to the phone with the command itself', () => {
     const page = read('../../main/phone-page.ts')
-    expect(page).toContain("item.exact ? el('div', { class: 'exact', text: item.exact }) : null")
-    expect(page).toContain("item.plain ? el('div', { class: 'plain', 'data-careful': item.plain.careful === true, text: item.plain.said }) : null")
+    expect(page).toContain("item.exact ? exactBlock(item.exact) : []")
+    expect(page).toContain("item.plain ? el('div', { class: 'plain', 'data-careful': item.plain.careful === true, text: item.plain.said }) : ''")
     const host = read('../../main/index.ts')
-    expect(host).toContain("const exact = request.kind === 'question' ? undefined : exactLine(request)")
+    expect(host).toContain("const exact = request.kind === 'question' ? undefined : exactWhole(request)")
     expect(host).toContain('plain: { said: scrubSecrets(plain.said).text, careful: plain.careful }')
   })
 })

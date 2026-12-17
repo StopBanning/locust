@@ -19,10 +19,17 @@ const TYPE_SELECT_PAUSE: f64 = 1.0;
 /// Whether `ev` navigates (Tab, an arrow, Home, End, Page Up or Page Down, unmodified but for
 /// Shift), which shows focus from then on, as CSS `:focus-visible` after keyboard navigation.
 /// Other keys keep whatever showed: Space on a clicked button, Escape, or typing shows no ring.
-/// Type-select shows it when it moves focus.
+/// Type-select shows it when it moves focus. Views can additionally opt into
+/// activation keys with [`Cx::focus_on_activation_keys`].
 pub(super) fn navigates(ev: &KeyEvent) -> bool {
     !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo)
         && matches!(ev.key, Key::Tab | Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End | Key::PageUp | Key::PageDown)
+}
+
+/// The web focus-visible convention also counts these standalone activation keys.
+pub(super) fn activates(ev: &KeyEvent) -> bool {
+    !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo)
+        && (matches!(ev.key, Key::Enter | Key::Escape) || matches!(&ev.key, Key::Text(text) if text == " "))
 }
 
 /// Pushes focus (and a secure flag) into an input's app-owned editor and mirrors it back.

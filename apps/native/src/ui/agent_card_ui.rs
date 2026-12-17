@@ -33,7 +33,31 @@ pub(super) fn chip_card(s: &State, l: &crate::look::controls::Look, runtime: &st
     let version = s.home.boot.probes.iter().find(|p| p.id == runtime).and_then(|p| p.version.as_deref()).map(chip_version);
     let now = chrono::Utc::now();
     let card = agent_card(locust_core::carry_on::display_name(runtime), &ready_state(version.as_deref()), Some(reading), now);
-    Some(draw(l, runtime, &card, reading, now).key("model-chip-card").anchored_fit("model-chip", rune::Side::Top, rune::Align::End, 8.0).a11y_hidden())
+    Some(crate::window_glass::frosted_surface(s, l.dark, draw(l, runtime, &card, reading, now)).key("model-chip-card").anchored_fit("model-chip", rune::Side::Top, rune::Align::End, 8.0).a11y_hidden())
+}
+
+/// FirstLaunch.tsx:675–690 and AgentMark.tsx:32–39: a mark names its own account's reading.
+pub(super) fn home_mark(
+    s: &State,
+    l: &crate::look::controls::Look,
+    found: &locust_core::agents::Found,
+    anchor: &str,
+    show: bool,
+) -> (String, Option<El>) {
+    let key = locust_core::agent_accounts::usage_key(&found.id, None);
+    let reading = s.usage_readings.get(&key).map(String::as_str);
+    let version = found.version.as_deref().map(chip_version);
+    let state = ready_state(version.as_deref());
+    let now = s.scene_live_now_ms.and_then(chrono::DateTime::from_timestamp_millis)
+        .unwrap_or_else(chrono::Utc::now);
+    let said = locust_core::agent_card::mark_said(&found.display_name, &state, reading, now);
+    let card = show.then(|| {
+        let card = agent_card(&found.display_name, &state, reading, now);
+        crate::window_glass::frosted_surface(s, l.dark, draw(l, &found.id, &card, reading.unwrap_or_default(), now))
+            .key(format!("{anchor}-details")).anchored_fit(anchor, rune::Side::Top, rune::Align::Center, 8.0)
+            .a11y_hidden()
+    });
+    (said, card)
 }
 
 /// `.lc-agentcard`: 232 wide, the raised fill, a card edge and the pending shadow; a head (the mark, the name and under
@@ -152,7 +176,7 @@ pub(crate) fn usage_meters<'a>(
                     meter.child(name).child(bar.w(48.0)).child(figure)
                 } else {
                     meter
-                        .child(row().gap(8.0).center_y().child(name.grow(1.0).shrink().truncate()).child(figure))
+                        .child(row().gap(8.0).items_baseline().child(name.grow(1.0).shrink().truncate()).child(figure))
                         .child(bar.w_full())
                         .children(window.resets_line().map(|said| text(said).font(card_caption).color(l.c("text-muted"))))
                 };

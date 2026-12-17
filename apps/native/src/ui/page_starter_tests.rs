@@ -9,6 +9,8 @@ use regex::Regex;
 fn the_page_starter_asks_for_one_named_html_file() {
     let mut s = State::default();
     home_scene(&mut s);
+    // FirstLaunch.tsx:646–652,871–873 mounts starters once discovery has folded.
+    crate::scenes::seed_picture_agents(&mut s);
     let mut rt = rune::Runtime::new(s, crate::view, (1200.0, 3000.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     // The rows Home drew whose glyph is the page.

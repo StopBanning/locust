@@ -187,6 +187,11 @@ export function RailFlyout({
                   }}
                 >
                   <span className={`lc-dot lc-tone-${view.tone}${live ? ' is-pulsing' : ''}`} />
+                  {mission.appStarted && (
+                    <span className="lc-conv__routine lc-conv__app" role="img" aria-label="Started by another app through Locust" title="Started by another app through Locust">
+                      <Icon name="plug" size={11} />
+                    </span>
+                  )}
                   <span className="lc-railflyout__title">{mission.title}</span>
                   {(mission.turns ?? 1) > 1 && <span className="lc-railflyout__turns lc-mono">{mission.turns}</span>}
                   {age !== undefined && <span className="lc-railflyout__age lc-mono">{age}</span>}

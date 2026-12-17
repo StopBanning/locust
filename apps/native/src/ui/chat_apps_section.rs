@@ -52,6 +52,10 @@ pub(super) struct ChatAppsState {
     #[cfg(test)]
     opened_for_test: Vec<String>,
     pub busy: bool,
+    // TelegramSettings.tsx:20 and useChatApp: each row owns its in-flight change.
+    telegram_job: Option<(u64, Latest<Option<ChatAppSettings>>)>,
+    #[cfg(test)]
+    telegram_work_for_test: Option<std::sync::Arc<dyn Fn(Change) -> Option<ChatAppSettings> + Send + Sync>>,
     pub managed: bool,
     failures: HashMap<ChatAppId, &'static str>,
     #[cfg(test)]
@@ -133,8 +137,12 @@ pub(super) fn reload(s: &mut State) {
     }
 }
 
-fn editable(s: &State) -> bool {
-    !s.chat_apps.busy && !s.chat_apps.managed
+fn busy_for(s: &State, app: ChatAppId) -> bool {
+    s.chat_apps.busy || (app == ChatAppId::Telegram && s.chat_apps.telegram_job.is_some())
+}
+
+fn editable(s: &State, app: ChatAppId) -> bool {
+    !busy_for(s, app) && !s.chat_apps.managed
 }
 
 fn has_input(s: &State, app: ChatAppId) -> bool {
@@ -152,7 +160,29 @@ fn has_input(s: &State, app: ChatAppId) -> bool {
 
 /// Call the host only after the current control context was checked. Leave the displayed app alone on failure.
 fn change_settings(s: &mut State, app: ChatAppId, change: Change) {
+    if !editable(s, app) {
+        return;
+    }
     s.chat_apps.failures.remove(&app);
+    if app == ChatAppId::Telegram {
+        #[cfg(test)]
+        if let Some(work) = s.chat_apps.telegram_work_for_test.clone() {
+            start_telegram_change(s, move || work(change));
+            return;
+        }
+        #[cfg(not(test))]
+        {
+            let current = s.chat_apps.settings_for(app).clone();
+            let input = if change == Change::Connect {
+                let mut edit = std::mem::take(&mut s.chat_apps.telegram_token);
+                Some(TokenInput::Single(std::mem::take(&mut edit.text)))
+            } else {
+                None
+            };
+            start_telegram_change(s, move || run_telegram_change(change, current, input));
+            return;
+        }
+    }
     #[cfg(test)]
     let answer = if let Some(fake) = s.chat_apps.change_for_test {
         fake(change, app)
@@ -168,6 +198,55 @@ fn change_settings(s: &mut State, app: ChatAppId, change: Change) {
     } else {
         s.chat_apps.failures.insert(app, CHANGE_FAILED);
     }
+}
+
+fn start_telegram_change(s: &mut State, work: impl FnOnce() -> Option<ChatAppSettings> + Send + 'static) {
+    // This already has the live window's waker (main.rs window setup). Pending remains set until
+    // poll takes the result, so two presses from the same painted frame cannot dispatch twice.
+    let job = s.settings_panel.agents_job.sibling();
+    job.request((), move |()| work());
+    s.chat_apps.telegram_job = Some((s.chat_apps.press_generation, job));
+}
+
+#[cfg(not(test))]
+fn run_telegram_change(change: Change, drawn: ChatAppSettings, input: Option<TokenInput>) -> Option<ChatAppSettings> {
+    let app = ChatAppId::Telegram;
+    if chat_host::managed_refusal().is_some() || !chat_host::settings_available() {
+        return None;
+    }
+    // The host may have heard a pairing or changed policy after the press, while queued.
+    let current = chat_host::settings(app);
+    if target_of(&current) != target_of(&drawn)
+        || matches!(change, Change::Pair) && (current.link != drawn.link || current.code != drawn.code)
+        || matches!(change, Change::Alerts(_)) && current.alerts != drawn.alerts
+    {
+        return Some(current);
+    }
+    Some(match change {
+        Change::Connect => chat_host::set_token(app, input?),
+        Change::Pair => chat_host::new_link(app),
+        Change::Remove => chat_host::remove(app),
+        Change::Alerts(on) => chat_host::set_alerts(app, on),
+    })
+}
+
+fn finish_telegram_change(s: &mut State) -> bool {
+    let Some((generation, job)) = &s.chat_apps.telegram_job else { return false };
+    if job.is_pending() {
+        return false;
+    }
+    let outcome = job.take();
+    let generation = *generation;
+    s.chat_apps.telegram_job = None;
+    if generation != s.chat_apps.press_generation || s.chat_apps.managed {
+        return true;
+    }
+    if let Some(next) = outcome.flatten() {
+        s.chat_apps.set_settings(ChatAppId::Telegram, next);
+    } else {
+        s.chat_apps.failures.insert(ChatAppId::Telegram, CHANGE_FAILED);
+    }
+    true
 }
 
 fn execute_change(s: &mut State, app: ChatAppId, change: Change) -> Option<ChatAppSettings> {
@@ -368,13 +447,14 @@ const COPIED_FOR: std::time::Duration = crate::look::motion::CHAT_PAIR_COPY_RECE
 /// reports a change, asks once per mount for a pairing link when a bot with no chat has none, and asks for a fresh
 /// one when it runs out, no sooner than a second from now.
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    let completed = finish_telegram_change(s);
     if !crate::settings_panel::app_section_mounted(s) {
-        return false;
+        return completed;
     }
     let (changed, wait) = follow(s, chat_host::changes(), chrono::Utc::now().timestamp_millis());
     // The host has no waker into the window: look again within a second while the section is up.
     tx.wake_after(wait.unwrap_or(FOLLOW_EVERY).min(FOLLOW_EVERY));
-    changed
+    changed || completed
 }
 
 const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
@@ -391,7 +471,7 @@ fn follow(s: &mut State, changes: u64, now_ms: i64) -> (bool, Option<std::time::
     let mut next: Option<std::time::Duration> = None;
     for app in APPS {
         let state = s.chat_apps.settings_for(app);
-        if state.bot.is_none() || state.chat.is_some() || !editable(s) {
+        if state.bot.is_none() || state.chat.is_some() || !editable(s, app) {
             continue;
         }
         let until = state.code.as_ref().map(|c| c.until.clone()).or_else(|| state.link.as_ref().map(|l| l.until.clone()));
@@ -507,14 +587,14 @@ fn target_of(state: &ChatAppSettings) -> PairTarget {
 }
 
 fn remove_button(s: &State, l: &crate::look::controls::Look, app: ChatAppId, label: &str) -> El {
-    let button = btn(l, label, s.chat_apps.busy).key(format!("chat-app-remove-{}", app.as_str()));
-    if s.chat_apps.busy {
+    let button = btn(l, label, busy_for(s, app)).key(format!("chat-app-remove-{}", app.as_str()));
+    if busy_for(s, app) {
         return button;
     }
     let target = target_of(s.chat_apps.settings_for(app));
     let generation = s.chat_apps.press_generation;
     button.on_press(move |s: &mut State| {
-        if !editable(s) || s.chat_apps.press_generation != generation
+        if !editable(s, app) || s.chat_apps.press_generation != generation
             || target.0.is_none() || target_of(s.chat_apps.settings_for(app)) != target
         {
             return;
@@ -524,7 +604,7 @@ fn remove_button(s: &State, l: &crate::look::controls::Look, app: ChatAppId, lab
 }
 
 fn connect(s: &mut State, app: ChatAppId) {
-    if editable(s) && s.chat_apps.is_open(app) && s.chat_apps.settings_for(app).bot.is_none()
+    if editable(s, app) && s.chat_apps.is_open(app) && s.chat_apps.settings_for(app).bot.is_none()
         && has_input(s, app)
     {
         change_settings(s, app, Change::Connect);
@@ -533,7 +613,7 @@ fn connect(s: &mut State, app: ChatAppId) {
 
 fn connect_button(s: &State, l: &crate::look::controls::Look, app: ChatAppId) -> El {
     let generation = s.chat_apps.press_generation;
-    btn(l, "Connect", !editable(s) || !has_input(s, app))
+    btn(l, "Connect", !editable(s, app) || !has_input(s, app))
         .key(format!("chat-app-connect-{}", app.as_str()))
         .on_press(move |s: &mut State| {
             if s.chat_apps.press_generation == generation { connect(s, app); }
@@ -545,7 +625,7 @@ fn pairing_action(s: &State, l: &crate::look::controls::Look, app: ChatAppId, wo
     let target = target_of(current);
     let pairing = (current.code.clone(), current.link.clone());
     let generation = s.chat_apps.press_generation;
-    let disabled = !editable(s);
+    let disabled = !editable(s, app);
     let control = if boxed_style {
         // ChatAppsSettings.tsx:76,134 and TelegramSettings.tsx make unpaired renewal a boxed control.
         boxed(l, word).disabled(disabled).focusable(!disabled).opacity(if disabled { 0.5 } else { 1.0 })
@@ -554,7 +634,7 @@ fn pairing_action(s: &State, l: &crate::look::controls::Look, app: ChatAppId, wo
     };
     control.key(format!("chat-app-pair-{}", app.as_str())).on_press(move |s: &mut State| {
         let current = s.chat_apps.settings_for(app);
-        if editable(s) && s.chat_apps.press_generation == generation && target.0.is_some() && target_of(current) == target
+        if editable(s, app) && s.chat_apps.press_generation == generation && target.0.is_some() && target_of(current) == target
             && current.code == pairing.0 && current.link == pairing.1
         {
             change_settings(s, app, Change::Pair);
@@ -636,7 +716,7 @@ fn token_steps(s: &State, p: &Palette, l: &crate::look::controls::Look, app: Cha
                 .child(text("2. On its Bot page, press Reset Token (Discord may ask for your password) and copy the token. Paste it here. It is kept encrypted on this computer and sent only to Discord.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(
                     token_form(app)
-                        .child(token_input(&s.chat_apps.discord_token, l, !editable(s), "MTI\u{2026}", "chat-discord-token", "Your bot\u{2019}s token from Discord", |s| &mut s.chat_apps.discord_token, submit))
+                        .child(token_input(&s.chat_apps.discord_token, l, !editable(s, app), "MTI\u{2026}", "chat-discord-token", "Your bot\u{2019}s token from Discord", |s| &mut s.chat_apps.discord_token, submit))
                         .child(connect_button(s, l, ChatAppId::Discord)),
                 );
         }
@@ -647,11 +727,11 @@ fn token_steps(s: &State, p: &Palette, l: &crate::look::controls::Look, app: Cha
                 .child(setup_link(s, l, "Create the app in Slack", app, link))
                 .child(text("2. In the app\u{2019}s settings, open Install App, install it to your workspace, and press Allow. Copy the Bot User OAuth Token and paste it here.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(token_form(app).key("chat-app-token-form-slack-bot")
-                    .child(token_input(&s.chat_apps.slack_bot_token, l, !editable(s), "xoxb-\u{2026}", "chat-slack-bot-token", "The bot\u{2019}s token from Slack", |s| &mut s.chat_apps.slack_bot_token, submit)))
+                    .child(token_input(&s.chat_apps.slack_bot_token, l, !editable(s, app), "xoxb-\u{2026}", "chat-slack-bot-token", "The bot\u{2019}s token from Slack", |s| &mut s.chat_apps.slack_bot_token, submit)))
                 .child(text("3. Then open Basic Information. Under App-Level Tokens, press Generate Token and Scopes, add the scope connections:write, and press Generate. Paste that token here. Both are kept encrypted on this computer and sent only to Slack.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(
                     token_form(app)
-                        .child(token_input(&s.chat_apps.slack_app_token, l, !editable(s), "xapp-\u{2026}", "chat-slack-app-token", "The app\u{2019}s own token from Slack", |s| &mut s.chat_apps.slack_app_token, submit))
+                        .child(token_input(&s.chat_apps.slack_app_token, l, !editable(s, app), "xapp-\u{2026}", "chat-slack-app-token", "The app\u{2019}s own token from Slack", |s| &mut s.chat_apps.slack_app_token, submit))
                         .child(connect_button(s, l, ChatAppId::Slack)),
                 );
         }
@@ -662,7 +742,7 @@ fn token_steps(s: &State, p: &Palette, l: &crate::look::controls::Look, app: Cha
                 .child(text("2. Paste the token here. It is kept encrypted on this computer and sent only to Telegram.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(
                     token_form(app)
-                        .child(token_input(&s.chat_apps.telegram_token, l, !editable(s), "123456789:AAH\u{2026}", "chat-telegram-token", "Your bot\u{2019}s token from BotFather", |s| &mut s.chat_apps.telegram_token, submit))
+                        .child(token_input(&s.chat_apps.telegram_token, l, !editable(s, app), "123456789:AAH\u{2026}", "chat-telegram-token", "Your bot\u{2019}s token from BotFather", |s| &mut s.chat_apps.telegram_token, submit))
                         .child(connect_button(s, l, ChatAppId::Telegram)),
                 );
         }
@@ -681,7 +761,7 @@ fn token_input(
     submit: (ChatAppId, u64),
 ) -> El {
     // ChatAppsSettings.tsx:63,124,133; TelegramSettings.tsx:39; shell.css:10821–10862,24669.
-    text_input(edit, l.ty.control.mono())
+    let field = text_input(edit, l.ty.control.mono())
         .key(key)
         .single_line()
         .secure()
@@ -695,8 +775,13 @@ fn token_input(
         .border(1.0, l.c("border-card")).border_layout()
         .focus_within_ring(1.0, -1.0, l.c("focus-edge"))
         .focus_within_glow(3.0, l.c("focus-glow"))
-        .color(l.c("text-primary"))
-        .on_edit(pick)
+        .color(l.c("text-primary"));
+    // A disabled but bound Rune input still participates in focus. Keep Telegram
+    // genuinely uneditable while its own work is pending.
+    if disabled && submit.0 == ChatAppId::Telegram {
+        return field;
+    }
+    field.on_edit(pick)
         .on_submit(move |s: &mut State, _| {
             if s.chat_apps.press_generation == submit.1 { connect(s, submit.0); }
         })
@@ -872,14 +957,14 @@ fn paired_steps(
 
     let alerts_on = state.alerts == Some(true);
     let label = format!("Tell me in {} when something needs me", app.display_name());
-    let mut switch = crate::look::controls::switch(l, alerts_on, &label, s.chat_apps.busy)
+    let mut switch = crate::look::controls::switch(l, alerts_on, &label, busy_for(s, app))
         .key(format!("chat-app-alerts-{}", app.as_str()));
-    if !s.chat_apps.busy {
+    if !busy_for(s, app) {
         let target = target_of(state);
         let generation = s.chat_apps.press_generation;
         switch = switch.on_press(move |s: &mut State| {
             let current = s.chat_apps.settings_for(app);
-            if !editable(s) || s.chat_apps.press_generation != generation
+            if !editable(s, app) || s.chat_apps.press_generation != generation
                 || target_of(current) != target || (current.alerts == Some(true)) != alerts_on
             {
                 return;
@@ -1025,3 +1110,7 @@ mod follow_tests;
 #[cfg(test)]
 #[path = "chat_apps_layout_tests.rs"]
 mod layout_tests;
+
+#[cfg(test)]
+#[path = "telegram_pending_tests.rs"]
+mod telegram_pending_tests;

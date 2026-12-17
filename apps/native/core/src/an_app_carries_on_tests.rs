@@ -54,6 +54,23 @@ fn lists_the_persons_conversations_only_while_they_let_it_saying_which_ran_out()
     assert_eq!(person["folder"], Value::Null);
 }
 
+// an-app-carries-on-a-conversation-that-ran-out.test.ts:32–37; locust-mcp-tools.ts:571–585
+// case: lists the person’s conversations only while they let it, saying which ran out
+#[test]
+fn a_list_uses_the_saved_title_only_with_the_persons_permission() {
+    let list = |see_all| {
+        let mut tools = fixture(see_all, false, both());
+        tools.locust.titles.insert("mission_person".into(), json!("Fix the drums"));
+        tools.call("list_conversations", &json!({}))
+    };
+    assert!(!list(false).text.contains("Fix the drums"));
+    let rows = reply(&list(true));
+    let row = |mission: &str| rows.as_array().unwrap().iter().find(|r| r["conversation_id"] == mission).unwrap();
+    assert_eq!(row("mission_person")["title"], "Fix the drums");
+    assert_eq!(row("mission_person")["state"], "stopped: its plan ran out");
+    assert_eq!(row("mission_app")["title"], "Fix the drums in the mix");
+}
+
 #[test]
 fn carries_one_on_to_another_agent_and_model_through_locusts_own_carry_on() {
     let tools = fixture(true, false, both());

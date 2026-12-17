@@ -324,3 +324,16 @@ fn the_unavailable_own_copies_receipt_keeps_its_reason_in_front() {
     ));
     assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("own-copy-list")));
 }
+
+// case: WorktreeRow.tsx:49–51 — the branch is read as the branch; the folder is title/help only.
+#[test]
+fn a_worktree_branch_keeps_its_branch_text_and_uses_the_folder_only_as_help() {
+    let rt = one(vec![]);
+    let branch = info(&rt, "own-copy-branch-tm_codec");
+    assert_eq!(branch.label, None, "the branch wrapper must not override its text's accessible name");
+    assert_eq!(branch.help.as_deref(), Some("/work/.locust/worktrees/tm_codec"));
+    let words = said(&rt, "locust/codec-abc");
+    assert!(words.path.starts_with(&format!("{}/", branch.path)), "the branch's text is in its own column");
+    let spoken = rt.accessibility_json().to_string();
+    assert!(spoken.contains("locust/codec-abc"), "the branch is present in the actual accessibility tree: {spoken}");
+}

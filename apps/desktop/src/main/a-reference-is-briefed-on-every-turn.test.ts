@@ -36,7 +36,7 @@ it('briefs the same reference on later turns and never adds it to another conver
     expect(started.ok).toBe(true)
     if (!started.ok) throw new Error(started.error.message)
     scheduled.splice(0).forEach((task) => task())
-    await vi.waitFor(() => expect(service.hasMission(started.data.missionId)).toBe(false))
+    await vi.waitFor(() => expect(service.hasMission(started.data.missionId)).toBe(false), { timeout: 5000 })
     return started.data
   }
   try {

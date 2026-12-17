@@ -68,6 +68,36 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- A canvas can paint multiple independently cycled polygon fills on one existing presentation loop, keeping painter order and the held/rebased clock without a layout node for every fill.
+
+- **Paint-only frame deadlines** (`Tx::paint_after`, `Tx::poll_for_data`): frame-clock writers
+  can update Live paint without treating each step as an inbox or storage wake. The ordinary
+  data timers and AppHandle wake still poll, and a hidden surface drops paint deadlines.
+  Locust's mounted running-row and live-orb tests count both lanes separately.
+
+
+- `El::current_page` opts a navigation control into AccessKit's `AriaCurrent::Page` property and clears the
+  property when the page is no longer current. This changes no rendering or focus; the real Team pill test
+  asserts it in the mounted accessibility tree (Sidebar.tsx:1313).
+
+- `El::secondary_text_span` opts only selected glyph ranges into secondary press, without creating a link,
+  a keyboard stop, primary click paint, or changing drag selection. Rune Kit's
+  `Markdown::on_inline_code_secondary` opts individual inline code spans into it. Held through
+  `tests/rune_inline_code_secondary.rs` and the mounted reply file menu.
+
+- `El::menu_popup` opts a control into AccessKit’s menu-popup property, independently of its expanded state. The Room task action test exercises the property through the mounted button.
+- Rune-kit keeps the most recently shown closed diagram artwork (64 entries; source, colours, hover and font generation are part of the key). Live diagrams continue through Rune's streaming layout. Verified through the mounted reply in `src/diagram_drawn_tests.rs`.
+- The runtime keeps a separate ambient epoch per window. Blur and loss of drawable visibility hold both the scrubbable and wall-clock loop samples, not merely their wake deadlines; returning rebases the clocks instead of jumping ahead. Data commits and input timers still run. Verified through the real root in `src/face_window_presence_tests.rs`.
+- `LoopSpec::vertical_cycle` moves a wrapper and its hit region by eased/stepped keyframe fractions of its height without moving layout. It shares its surface’s frame cadence instead of creating a second timer. The subtle working teammate and the puppet use Electron's stepped lift (shell.css:5466–5500), pinned by `src/look/teammate_bot_markup_tests.rs` and `src/look/puppets_tests.rs`.
+- Periodic loops opt in to visible non-key windows with `LoopSpec::while_unfocused`; Boot alone uses it. Hidden windows and reduced motion remain quiet. Held in `tests/rune_unfocused_loading_loop.rs`.
+
+- `El::first_line_that_fits` opts a plain label into fitting its authored text and ordered shorter forms to the
+  space left by its siblings, before paint. The row reflows to the selected text, widening retries the complete text,
+  and the optional whole-sentence tooltip is shown only when the selected words differ. No additional frame is
+  scheduled. Locust uses it for Electron's steps line; covered in `tests/rune_first_line_that_fits.rs`.
+- `App::on_close_request` lets desktop apps handle an individual window close before its cleanup runs, without intercepting an app quit. Locust uses it to ask or send its Mac window to the existing AppKit tray. The transaction and bypass are covered in `window/lifecycle.rs`.
+- `App::on_open_url_at` keeps the original monotonic arrival time through the native URL queue. The old hook still receives only the URL. Covered by `open_url/incoming_tests.rs` and consumed by Locust's one-minute link inbox. A dev-only fixture drives the same isolated incoming inbox and App builder callback without an OS event loop.
+- `Cx::focus_on_activation_keys` opts a view into the web's keyboard focus visibility also on plain Enter, Space and Escape, without changing Rune's default. Locust's window uses this for Electron's inputModality.ts:12–28; covered in `tests/rune_focus_activation_keys.rs` and through the application window.
 - `El::arrow_list` moves keyboard focus up and down among marked rows without collapsing their individual Tab stops. Covered in `tests/rune_arrow_list.rs`.
 - An inline modal starts on one of its own controls, even when a separate pane has a positive Tab order. Covered in `tests/rune_modal_focus.rs` and by the app’s live-plan Escape check.
 - `ScrollBarStyle::scroll_overlay` paints a transparent track and an inset thumb, shown by scrolling and held by hover over the visible thumb. Settings and the conversation use it; `tests/rune_content_scrollbar.rs` checks the virtual-clock hold and fade.
@@ -85,6 +115,7 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 - `El::focus_within_motion(curve)` is the curve a `focus_within_ring` and `focus_within_glow` come in on when focus enters the box and go out on when it leaves (a `focus-within` track per element); without it, under Reduce Motion, and when focus arrives before the box has drawn (a field focused as it mounts, as CSS runs no transition on an element's first style), they land at once. `look::controls::composer_box` uses it so the message box's rim fades over `--lc-motion-hover` as Electron's box-shadow transition does (Big Brother M14). Tested by `tests/rune_focus_within_motion.rs`.
 - `El::press_motion(release)` is the curve the press overlay (`El::press`) and the press scale (`El::press_scale`) go back to rest on; the press still lands on the down, and without it Rune keeps its own springs. `look::press` uses it so the quiet controls' pressed state lets go over `--lc-motion-press` (Big Brother M1). A press whose colour is dropped while it is held (the model chip drops its press colour once the pointer leaves) still goes back to rest, on that curve when the element keeps it, rather than staying pressed. Tested by `tests/rune_press_motion.rs`.
 - `HelpLook::fade_in(seconds, easing)` fades a tooltip the view draws in its own look (`Cx::help_look`) in from the moment its delay is due, as a web tooltip's `opacity` transition does; `build` asks for frames only while it fades, and `Runtime::help_tooltip_opacity` reads how far in it is. Without it a tooltip shows whole at once, as before. `look::tooltip` uses it for the window's 100 ms fade (Big Brother M6). Tested by `tests/rune_help_fade.rs`.
+- `Property::BandPeak` and `El::text_gradient_band_live(peak, half_width, ink, overlay)` bind a text band's peak to a `Live<f32>`: the latch writes it into the scene (`P_BAND_PEAK`) and `paint/content.rs` reads it in place of the band's built peak, so a moving band repaints with no rebuild of the view. Locust's working shimmer uses it (perf pass, 11 Dec: the band's 20 steps a second rebuilt the whole window). Tested by the app's `working_shimmer_tests::moving_the_peaks_repaints_the_band_with_no_rebuild` and `band_steps_window_tests`.
 
 - `El::max_w_frac` caps a child by the parent’s content width without turning the child’s natural width into a fixed percentage. The conversation header uses it for Electron’s 60% title cap; `apps/native/tests/rune_fractional_max_width.rs` covers two widths.
 - `9e0ada3bf` (26 Nov): a window behind another app's asks for no frames for its loops.
@@ -193,3 +224,11 @@ Move it on purpose, in its own commit, never alongside a feature.
    open a menu, resize the window.
 6. Write the old and new commit and what was checked in the commit message, and update the commit named above.
 - `thread-fonts` (feature, on through the window's `tooling` feature, so in test builds only): a thread that makes its own window measures with that window's fonts and families from then on (`text/measure.rs` `note_fonts`), as a `with_families` guard does for one test. A test process runs many windows on many threads at once, and without it one test's window switched what another measured: the Mac CI job's font race of 7 Dec. App builds are unchanged: every window shares the main thread, and one switch still moves every thread. Tested by `tests/rune_thread_fonts.rs`.
+
+- Liquid floating surfaces can opt in to a saturation multiplier on the existing
+  per-element backdrop blur. Standard blur leaves saturation untouched.
+- An embedded `MaterialImage` may back native macOS Glass views. Its image view
+  sits below the system material slots in their window transaction and is
+  removed when the last glass image request goes away. Other platforms still
+  draw the material's ordinary fallback fill. This is linked into the app; no
+  Electron-style Node addon or external drive backdrop is required.

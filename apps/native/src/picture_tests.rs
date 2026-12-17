@@ -657,8 +657,10 @@ fn main_rs_fn(name: &str) -> &'static str {
 #[test]
 fn the_app_window_and_the_picture_render_take_their_look_from_one_place() {
     // main()'s window and picture_render's both go through main_window_look: glass, smoothing and frame in one place,
-    // so what the picture tests lock is what the app opens with.
-    for name in ["main()", "picture_render"] {
+    // so what the picture tests lock is what the app opens with. main() builds its window through main_window_app
+    // (fix-116 moved the builder there so a test can drive its link hook), exactly once.
+    assert_eq!(main_rs_fn("main()").matches("main_window_app(").count(), 1, "main() builds its window with main_window_app");
+    for name in ["main_window_app", "picture_render"] {
         assert_eq!(
             main_rs_fn(name).matches("main_window_look(App::new(AppSpec {").count(),
             1,
@@ -854,5 +856,42 @@ fn a_reply_link_under_the_pointer_draws_its_underline_in_the_full_ink() {
             (0..3).all(|c| (resting[c] - blend[c]).abs() <= 24),
             "{name}: the resting underline is {resting:?} at {at:?}, not the ink at 45% over the page ({blend:?})"
         );
+    }
+}
+
+// case: App.tsx:10439–10442, BrowserToggle.tsx:21–28 and shell.css:15856–15878 —
+// Activity and Browser use the same muted rest and primary hover ink.
+#[test]
+fn activity_and_browser_paint_electrons_rest_and_hover_ink() {
+    const CSS: &str = include_str!("../../desktop/src/renderer/src/shell.css");
+    let ink = |selector: &str| {
+        let rule = CSS.rsplit_once(&format!("\n{selector} {{")).unwrap().1.split('}').next().unwrap();
+        rule.lines().find_map(|line| line.trim().strip_prefix("color: var(--lc-"))
+            .unwrap().trim_end_matches(");")
+    };
+    let rest = ink(".lc-headicon");
+    let hover = ink(".lc-headicon:hover:not(:disabled)");
+    let rgb = |dark, name| {
+        let color = crate::look::tokens(dark).color(name).hex();
+        let hex = color.trim_start_matches('#');
+        std::array::from_fn::<u8, 3, _>(|i| u8::from_str_radix(&hex[i*2..i*2+2], 16).unwrap())
+    };
+    let distance = |image: &Image, rect: [u32; 4], target: [u8; 3]| {
+        let [x, y, right, bottom] = rect;
+        (y..bottom).flat_map(|yy| (x..right).map(move |xx| (yy * image.width + xx) as usize * 3))
+            .map(|i| (0..3).map(|c| image.rgb[i+c].abs_diff(target[c])).max().unwrap()).min().unwrap()
+    };
+    for (dark, scene) in [(true, "thread-rich"), (false, "thread-rich-light")] {
+        let resting = render(scene);
+        for key in ["inspector-open", "browser-toggle"] {
+            let [rect] = rects_of(&resting.tree, &[key], 1.0)[..] else { panic!("{key} missing or duplicated") };
+            let [x, y, right, bottom] = rect;
+            let at = format!(r#"[{{"t":0.25,"type":"move","x":{},"y":{}}}]"#, (x + right) / 2, (y + bottom) / 2);
+            let pointed = render_after(scene, &at);
+            let (muted, primary) = (rgb(dark, rest), rgb(dark, hover));
+            assert!(distance(&resting.image, rect, muted) < 20, "{key} rest lacks Electron's muted ink ({scene})");
+            assert!(distance(&resting.image, rect, primary) >= 20, "{key} rests in bright ink ({scene})");
+            assert!(distance(&pointed, rect, primary) < 20, "{key} hover lacks Electron's primary ink ({scene})");
+        }
     }
 }

@@ -59,6 +59,18 @@ fn an_escape_at_the_prompt_clears_the_ask() {
 }
 
 #[test]
+fn a_transcript_written_with_a_heard_event_does_not_clear_the_ask() {
+    // /buggin F2 (14 Dec): a parallel tool finishing writes the transcript together with its PostToolUse.
+    let mut b = waiting_since_10s("a");
+    b.apply(seen("a", None, Some("/t.jsonl")), 15_000);
+    assert!(!sweep(&mut b, 16_000, &|_| true, &|_| Some(15_100)));
+    assert_eq!(state(&b, "a"), BuddyState::NeedsYou);
+    // Control: written later with nothing heard (the person said No in the terminal) clears it.
+    assert!(sweep(&mut b, 18_000, &|_| true, &|_| Some(17_100)));
+    assert_eq!(state(&b, "a"), BuddyState::Idle);
+}
+
+#[test]
 fn a_session_we_cannot_check_is_left_alone() {
     let mut b = Board::new();
     b.apply(seen("a", None, None), 0);

@@ -1,5 +1,5 @@
 //! GitHub Copilot CLI json driver. Ports createCopilotPromptCommand + process-runner stdin:none.
-use super::process::{Control, interrupt_process, kill_process};
+use super::process::Control;
 use super::{Event, Runtime, Turn, copilot_events::CopilotNormalizer};
 use crate::approval::Mode;
 use std::{
@@ -288,7 +288,7 @@ impl PrintCopilot {
         if self.exited {
             return;
         }
-        if let Ok(Some(status)) = self.child.try_wait() {
+        if let Ok(Some(status)) = self.control.try_wait(&mut self.child) {
             self.exited = true;
             self.exit_code = status.code();
         }
@@ -334,7 +334,7 @@ impl Runtime for PrintCopilot {
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
         {
             self.queued.clear();
-            kill_process(self.child.id());
+            self.control.force(self.child.id());
             return Ok(Some(self.normal.finish(true, self.exit_code)));
         }
         if let Some(e) = self.queued.pop_front() {
@@ -371,15 +371,14 @@ impl Runtime for PrintCopilot {
         let now = Instant::now();
         self.stopping = Some(now);
         self.control.cancel_at(now + Duration::from_secs(5));
-        interrupt_process(self.child.id());
+        self.control.interrupt(self.child.id());
         Ok(())
     }
 }
 
 impl Drop for PrintCopilot {
     fn drop(&mut self) {
-        self.control.close_and_kill(self.child.id());
-        super::process::kill_reap(&mut self.child);
+        self.control.close_and_reap(&mut self.child);
     }
 }
 

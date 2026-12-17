@@ -291,3 +291,16 @@ fn a_comparison_no_judge_scored_has_no_benchmark_even_with_runs_again() {
     let rt = draw(s, true);
     assert!(rt.find("compare-benchmark").is_none(), "no judge, no benchmark");
 }
+
+// apps/desktop/src/renderer/src/a-benchmark-reads-every-run.test.tsx:100
+// case: says why, in place of the buttons, when it cannot be run again
+#[test]
+fn benchmark_shows_the_blind_refusal_in_place_of_either_run_button() {
+    let mut s = fixture(false);
+    s.compare.compares[0].blind = true;
+    let rt = draw(s, true);
+    words(&rt, "Keep one first: the names stay hidden until you do, and a benchmark shows them.");
+    for key in ["benchmark-run-3", "benchmark-run-1"] {
+        assert!(rt.find(key).is_none(), "a blind refusal must replace {key}");
+    }
+}

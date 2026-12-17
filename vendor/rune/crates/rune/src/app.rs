@@ -53,6 +53,7 @@ pub struct App<S: 'static> {
     pub(crate) standard_menus: bool,
     pub(crate) keep_running: bool,
     pub(crate) on_close: Option<fn(&mut S, &mut Tx)>,
+    pub(crate) on_close_request: Option<fn(&mut S, &mut Tx) -> bool>,
     pub(crate) on_quit: Option<fn(&mut S, &mut Tx)>,
     pub(crate) on_focus: Option<fn(&mut S, bool, &mut Tx)>,
     pub(crate) on_mods: Option<fn(&mut S, crate::Mods, &mut Tx)>,
@@ -107,6 +108,7 @@ impl<S: 'static> App<S> {
             standard_menus: false,
             keep_running: false,
             on_close: None,
+            on_close_request: None,
             on_quit: None,
             on_focus: None,
             on_mods: None,
@@ -385,6 +387,15 @@ impl<S: 'static> App<S> {
         self
     }
 
+    /// Desktop: intercept a request to close this window before hiding it or running
+    /// `on_close`. Return true after handling the request (for example, show a question, or
+    /// hide the window with `AppHandle::hide`); false leaves the default close intact.
+    /// A system or explicit app quit is not a request to close one window.
+    pub fn on_close_request(mut self, f: fn(&mut S, &mut Tx) -> bool) -> Self {
+        self.on_close_request = Some(f);
+        self
+    }
+
     /// Runs whenever the window closes (close button, `Tx::close_window`, `AppHandle::close`,
     /// macOS Quit from the menu, Cmd-Q or the Dock), before it goes: flush drafts, stop previews.
     /// Its `Tx::quit` quits.
@@ -442,8 +453,24 @@ impl<S: 'static> App<S> {
     /// scheme itself (`HKEY_CURRENT_USER\Software\Classes\<scheme>`, usually at install). Never
     /// called on other platforms (Linux passes links to a new process as arguments).
     pub fn on_open_url(mut self, f: fn(&mut S, &str, &mut Tx)) -> Self {
-        self.on_open_url = Some(f);
+        self.on_open_url = Some(crate::open_url::incoming::OnOpenUrl::Url(f));
         self
+    }
+
+    /// Receives a link together with the monotonic time it arrived, even if the window was not
+    /// ready then. Like [Self::on_open_url], this installs one hook, replacing any previous one.
+    pub fn on_open_url_at(mut self, f: fn(&mut S, &str, std::time::Instant, &mut Tx)) -> Self {
+        self.on_open_url = Some(crate::open_url::incoming::OnOpenUrl::Timed(f));
+        self
+    }
+
+    /// Test tooling: deliver one launch URL through Rune's incoming inbox to a headless runtime.
+    /// No OS event handler or process-wide listener is installed.
+    #[cfg(feature = "test-open-url")]
+    pub fn test_deliver_open_url(
+        &self, runtime: &mut crate::Runtime<S>, url: &str, at: std::time::Instant,
+    ) {
+        crate::open_url::incoming::deliver_to_test_runtime(self, runtime, url, at);
     }
 
     /// On web, routes [`Tx::open_url_same_tab`] links inside a single-page app: `route` gets the

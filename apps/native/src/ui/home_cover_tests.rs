@@ -204,9 +204,13 @@ fn the_parts_move_on_with_the_clock_and_hold_still_with_reduced_motion() {
 
 #[test]
 fn the_parts_clock_runs_once_the_cover_is_on_and_not_before() {
-    let before = drawn_before();
+    let on_home = |mut s: State| {
+        crate::pages::show(&mut s, crate::pages::Page::Home);
+        drawn(s, (1215.0, 1600.0))
+    };
+    let before = on_home(State::default());
     assert_eq!(before.state.home.cover_clock.elapsed(cover_now() + 60.0), 0.0, "no clock before the agents answer");
-    let after = drawn(on(), (1215.0, 1600.0));
+    let after = on_home(on());
     let now = cover_now();
     assert!(after.state.home.cover_clock.elapsed(now + 1.0) > after.state.home.cover_clock.elapsed(now), "the clock runs");
 }
@@ -260,8 +264,10 @@ fn the_cover_takes_the_spare_height_and_leaves_only_the_air() {
     // the cover over what Home draws (COVER_HOME_SCALE). A measure that read the cover as one of the other sections
     // would leave its whole footprint again as empty space.
     let mut checked = 0;
-    for height in (900..=1800).step_by(20) {
-        let rt = drawn(on(), (1215.0, height as f32));
+    for height in (700..=1800).step_by(20) {
+        let mut s = on();
+        crate::pages::show(&mut s, crate::pages::Page::Home);
+        let rt = drawn(s, (1215.0, height as f32));
         let fit = rt.state.home.fit;
         let grow = fit.grow.unwrap();
         if grow <= 1.0 || grow >= COVER_MAX_GROW || fit.tight {
@@ -296,6 +302,8 @@ fn top_of(rt: &rune::Runtime<State>, hit: impl Fn(&rune::ElementInfo) -> bool) -
 fn puts_the_accounts_between_the_cover_and_the_team_and_the_starters_after_the_team() {
     let mut s = on();
     crate::team_scene(&mut s);
+    // home-fits-one-screen.test.tsx:27–43 renders actual Home with ready agents, not a Conversation state.
+    crate::pages::show(&mut s, crate::pages::Page::Home);
     let rt = drawn(s, (1215.0, 4000.0));
     let cover = rect(&rt, "home-cover")[1];
     let accounts = rect(&rt, "home-agents")[1];
@@ -387,9 +395,9 @@ fn a_short_home_tightens_its_spacing_and_draws_the_cover_at_its_floor() {
     assert!(rt.state.home.fit.tight, "{:?}", rt.state.home.fit);
     let pane = rect(&rt, "home-pane");
     let card = rect(&rt, "home-cover");
-    // The tight spacing is drawn: the column starts 12 below the pane's top, not 32 (the close row comes first).
-    let close = rect(&rt, "home-close-row")[1];
-    assert!((close - pane[1] - 12.0).abs() <= 1.0, "pane {pane:?}, close row at {close}");
+    // The tight spacing is drawn: the column starts 12 below the pane's top, not 32 (its sections come first).
+    let top = rect(&rt, "home-sections")[1];
+    assert!((top - pane[1] - 12.0).abs() <= 1.0, "pane {pane:?}, sections at {top}");
     assert!(card[3] > 0.0);
     let roomy = drawn(on(), (1209.0, 2400.0));
     assert!(!roomy.state.home.fit.tight, "room to spare stays loose");
@@ -425,20 +433,37 @@ fn in_the_window_a_home_with_room_grows_its_cover_and_stays_loose() {
     assert!(column < pane - 20.0, "the page's own height, not the pane's: {column} in {pane}");
     assert!(!fit.tight && fit.grow.unwrap() > 1.0, "{fit:?}");
     // And a crowded Home in a short window still tightens there, and scrolls in the window rather than past it.
+    // HomeCover.tsx:182-186: the floor is `min(COVER_MIN_GROW, smallest / footprint)`, so a column wider than the
+    // narrowest one has a floor under COVER_MIN_GROW (0.85 held only at the narrowest column).
     let short = in_window(crowded(), (1215.0, 700.0)).state.home.fit;
-    assert!(short.tight && short.grow == Some(COVER_MIN_GROW), "{short:?}");
+    let footprint = (locust_core::home_cover::COVER_HEIGHT + locust_core::home_cover::COVER_REACH) * locust_core::home_cover::cover_scale(short.card_width.expect("measured the card"));
+    assert!(short.tight && short.grow == Some(locust_core::home_cover::cover_floor(footprint)), "{short:?}");
 }
 
 // Colin, 2 Dec: the claim was missing from the Rust cover. At the 10.5px floor it is wider than any glass Home draws,
 // so the honest 24px rule hid it at every size; it is now set at its floor size, its spacing taken in.
 #[test]
 fn the_claim_shows_on_the_glass_at_every_window_inside_a_clean_margin() {
-    // At 700 the glass (~278pt) is narrower than the claim set with no spacing at all at 10.5px: it steps aside there.
-    let narrow = drawn(on(), (700.0, 900.0));
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let draw_claim = |width| {
+        let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        let mut s = on();
+        crate::pages::show(&mut s, crate::pages::Page::Home);
+        let mut rt = rune::Runtime::with_text(s, |s, _| home_view(s, &Palette::new(true)),
+            (width, 900.0), rune::Env::new(true, 1.0), fonts);
+        for _ in 0..16 {
+            rt.frame(0.25);
+        }
+        rt
+    };
+    // HomeCover.tsx:598–612 measures the actual available glass, not a viewport
+    // breakpoint. With the shipped face the claim fits at 700pt, so measure the
+    // hidden state on a truly smaller pane as well as the original 700pt pane.
+    let narrow = draw_claim(480.0);
     let line = narrow.elements().into_iter().find(|e| e.key.as_deref() == Some("home-cover-line")).expect("still measured");
     assert!(line.text_color.is_some_and(|c| c.a == 0.0), "steps aside on a glass too narrow for it: {:?}", line.text_color);
-    for w in [800.0f32, 900.0, 1000.0, 1205.0, 1400.0] {
-        let rt = drawn(on(), (w, 900.0));
+    for w in [700.0f32, 800.0, 900.0, 1000.0, 1205.0, 1400.0] {
+        let rt = draw_claim(w);
         let glass = rect(&rt, "home-cover-glass");
         let line = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("home-cover-line")).expect("the claim");
         let claim = line.rect;
@@ -475,6 +500,155 @@ fn the_cover_bots_stand_on_their_lit_bodies_in_the_plush_when_it_is_on() {
         let faces = COVER_FACE_SHAPES.with(|d| d.borrow().clone());
         for key in ["wren", "atlas", "sable"] {
             assert!(faces.contains(&(key, true)), "{key} draws its face shape alone: {faces:?}");
+        }
+    }
+}
+
+// Existing four pure Electron cases remain in core/src/home_cover_tests.rs.
+// This is the measured outcome named at home-fits-two-rows-of-teammates.test.ts:8–20,28–30,
+// through FirstLaunch.tsx:646–657,868–877,958–987 and shell.css:6503–6524,23992–24011.
+// case: then fits: tight spacing saves enough with the cover at its floor
+#[test]
+fn at_1209_by_782_two_rows_and_the_folded_home_fit_above_the_real_composer() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    for dark in [true, false] {
+        for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
+            let mut s = crowded();
+            s.browser.initialized = true;
+            s.appearance = Some(dark);
+            s.scene_live_now_ms = Some(1_700_000_000_000);
+            s.home.folder_path = Some("/fixture/Locust".into());
+            s.recent.push(locust_core::engine::ConversationRow {
+                id: "mission_1".into(), teammate: s.teammates[0].id.clone(), title: "Previous conversation".into(),
+                started_by: "the person".into(), state: "completed".into(), updated: "2026-12-01T10:00:00Z".into(),
+            });
+            for mate in &mut s.teammates { mate.busy = false; }
+            crate::pages::show(&mut s, crate::pages::Page::Home);
+            let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+            fonts.set_font_smoothing(smoothing);
+            let ids: Vec<_> = s.teammates.iter().map(|m| m.id.clone()).collect();
+            let mut rt = rune::Runtime::with_text(s, crate::view, (1209.0, 782.0), rune::Env::new(dark, 1.0), fonts);
+            for _ in 0..16 { rt.frame(0.25); }
+
+            assert!(rt.state.home.short_window.get(), "the whole app window meets Electron's 860px query");
+            let pane = rect(&rt, "home-pane");
+            let sections = rect(&rt, "home-sections");
+            let cover = rect(&rt, "home-cover");
+            let unscaled = cover_place(rt.state.home.fit.card_width.unwrap(), rt.state.home.fit.grow.unwrap());
+            assert!((f64::from(cover[3]) - 0.86 * unscaled.height).abs() <= 1.0, "the CSS cover fit returns layout height");
+            let bottom = |r: [f32; 4]| r[1] + r[3];
+            let head = rect(&rt, "home-starters-head");
+            let list = rect(&rt, "home-starters");
+            assert!((list[1] - bottom(head) - 4.0).abs() <= 0.5, "the starter heading and list share one section's 4px gap");
+            let cards: Vec<_> = ids.iter().map(|id| rect(&rt, &format!("home-card-{id}"))).collect();
+            assert!(cards.iter().all(|r| r[3] < 70.0), "short-height cards lose padding, not the role and model: {cards:?}");
+            assert!(bottom(sections) <= bottom(pane) + 0.5, "Home sections fit: {sections:?} in {pane:?}");
+            assert!(cards.iter().all(|c| inside(pane, *c)), "all six cards fit: {cards:?} in {pane:?}");
+            assert!(cards[0..3].iter().all(|c| (c[1] - cards[0][1]).abs() <= 0.5));
+            assert!(cards[3..6].iter().all(|c| (c[1] - cards[3][1]).abs() <= 0.5));
+            assert!(cards[3][1] > cards[0][1] && (cards[0][0] - cards[3][0]).abs() <= 0.5);
+            assert!(rt.find("home-card-role-codec").is_some() && rt.find("home-card-model-codec").is_some());
+            assert!(rt.find("home-agents-folded").is_some(), "ready accounts fold to one line");
+            assert!(rt.find("home-intro").is_none() && rt.find("home-folder-strip").is_none(), "returning Home keeps both absent");
+            assert!(bottom(list) <= bottom(pane) + 0.5, "every starter fits above the composer");
+            assert!(bottom(pane) <= rect(&rt, "composer-box")[1] + 0.5);
+            // No scroll can move the already fully visible page.
+            rt.wheel(pane[0] + pane[2] / 2.0, pane[1] + pane[3] / 2.0, 140.0);
+            for _ in 0..12 { rt.frame(0.25); }
+            assert_eq!(rect(&rt, "home-sections"), sections, "the fitted page has no scroll range");
+        }
+    }
+}
+
+// Electron af9822642 HomeCover.tsx:228–235,512–571; Bot.tsx:2212–2229,2259–2267,2316–2322,2384–2388.
+// shell.css:5161–5165,5183–5249 positions the paint and holds the three z's under reduced motion.
+// case: Home’s three ready bots keep their own faces and their sleeper’s settled pose
+#[test]
+fn the_mounted_home_cast_matches_terminal_faces_and_a_settled_sleeper() {
+    for (terminal_faces, screens) in [(false, [false, true, false]), (true, [true; 3])] {
+        let mut s = on();
+        s.settings_panel.settings.terminal_faces = terminal_faces;
+        s.reduced_motion.set(true);
+        let mut window = drawn(s, (1215.0, 1600.0));
+        let cast = cast();
+        assert_eq!(
+            cast.iter().map(|bot| (bot.key, bot.bot, bot.hue)).collect::<Vec<_>>(),
+            [("wren", "ghost", None), ("atlas", "prompt", Some("blue")), ("sable", "critter", Some("clay"))],
+            "the mounted Home cover has its three named, coloured bots"
+        );
+        for bot in &cast {
+            let prefix = format!("home-cover-bot-{}-", bot.key);
+            assert!(window.elements().iter().any(|e| e.key.as_deref().is_some_and(|key| key.starts_with(&prefix))
+                && !e.exiting && e.rect[2] > 0.0 && e.rect[3] > 0.0), "Home draws {} at a positive size", bot.key);
+        }
+        assert_eq!(cast.iter().map(|bot| bot.screen).collect::<Vec<_>>(), screens,
+            "Prompt’s built-in screen stays; only the ghost and critter follow Terminal faces");
+        assert_eq!(cast.iter().map(|bot| bot.eyes.is_some()).collect::<Vec<_>>(), screens,
+            "code glyphs only on the screens");
+        let sleeper = &cast[2];
+        assert_eq!((sleeper.state, sleeper.beat, sleeper.zzz), ("sleeping", "asleep", true));
+        assert_eq!((sleeper.pose.yaw, sleeper.pose.pitch, sleeper.pose.roll), (0.0, 0.0, 0.0),
+            "the reduced-motion sleeper is drawn square-on at rest");
+        assert_eq!(sleeper.pose.w, [0.0, 0.0, 1.0], "it is still a sleeping pose, not a default face");
+        let zs = |window: &rune::Runtime<State>| window.elements().into_iter()
+            .filter(|e| ["home-cover-z-0", "home-cover-z-1", "home-cover-z-2"]
+                .iter().any(|key| e.key.as_deref() == Some(*key)) && !e.exiting)
+            .filter_map(|e| e.text).collect::<Vec<_>>();
+        assert_eq!(zs(&window), ["z", "z", "z"], "the sleeper draws all three z’s");
+        window.state.home.cover_sleeper.awake = true;
+        window.invalidate();
+        window.frame(0.0);
+        assert!(zs(&window).is_empty(), "an awake critter has no sleeping z’s");
+    }
+}
+
+// case: HomeCover.tsx:49–50,127,276,435–453; shell.css:23992–23999,7339–7354.
+#[test]
+fn mounted_home_gives_the_cover_cast_and_cards_their_electron_sizes() {
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    const COVER: &str = include_str!("../../../desktop/src/renderer/src/components/HomeCover.tsx");
+    let number = |src: &str, before: &str| {
+        let rest = src.split_once(before).unwrap().1;
+        rest.split(|c: char| !(c.is_ascii_digit() || c == '.')).next().unwrap().parse::<f64>().unwrap()
+    };
+    let face = number(COVER, "const FACE = ");
+    let width = number(COVER, "COVER_WIDTH = ");
+    let height = number(COVER, "COVER_HEIGHT = ");
+    let home_scale = number(COVER, "COVER_HOME_SCALE = ");
+    let short_fit = number(CSS, "--lc-cover-fit: ");
+    let min_card = number(CSS.split_once("\n.lc-hometeam__card {").unwrap().1, "min-height: ");
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    for short in [false, true] {
+        let mut s = State::default();
+        super::home_reference_scene(&mut s);
+        s.browser.initialized = true;
+        s.scene_live_now_ms = Some(1_700_000_000_000);
+        if !short {
+            // HomeTeam.tsx:154: without a fixed route there are two text rows,
+            // so the CSS min-height actually binds, unlike a three-line card.
+            s.teammates.retain(|mate| mate.id == "codec");
+            s.teammates[0].runtime = None;
+            s.teammates[0].model = None;
+            s.selected = 0;
+        }
+        let window = if short { (1209.0, 782.0) } else { (1209.0, 1040.0) };
+        let mut rt = rune::Runtime::new(s, crate::view, window, rune::Env::new(true, 1.0));
+        for _ in 0..16 { rt.frame(0.25); }
+        let [_, _, w, h] = rect(&rt, "home-cover");
+        let round = |x: f64| (x * 1000.0).round() / 1000.0;
+        let scale = round(f64::from(w) / width);
+        let grown = round(scale * rt.state.home.fit.grow.unwrap() * home_scale);
+        let fit = if short { short_fit } else { 1.0 };
+        assert!((f64::from(h) - height * grown * fit).abs() <= 1.0,
+            "the mounted cover uses Electron’s own canvas and short-window scale");
+        for key in ["wren", "atlas", "sable"] {
+            let box_ = rect(&rt, &format!("home-cover-face-{key}"));
+            let expect = if short { (face * grown * fit).round() } else { (face * grown).round() } as f32;
+            assert_eq!(box_[2..], [expect, expect], "{key}: same face square as Electron");
+        }
+        let card = rect(&rt, "home-card-codec");
+        if !short {
+            assert!((f64::from(card[3]) - min_card).abs() <= 0.5, "roomy Home keeps Electron’s card height: {card:?}");
         }
     }
 }

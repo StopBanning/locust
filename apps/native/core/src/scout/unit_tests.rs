@@ -767,6 +767,8 @@ fn settings_from_clips_goal_and_validates_choices() {
 
 // ---- main/scout-reads-what-github-has.test.ts (2 cases) ----
 
+// apps/desktop/src/main/scout-reads-what-github-has.test.ts:19
+// case: asks for when each pull request last moved and for the open issues, with the CLI in the folder
 #[test]
 fn read_scout_github_asks_for_updated_at_and_issues_with_cli_in_folder() {
     let mut calls: Vec<(PathBuf, Vec<String>)> = Vec::new();
@@ -815,6 +817,8 @@ fn read_scout_github_asks_for_updated_at_and_issues_with_cli_in_folder() {
     assert_eq!(read.branch.as_ref().unwrap().runs[0].workflow, "Tests");
 }
 
+// apps/desktop/src/main/scout-reads-what-github-has.test.ts:34
+// case: asks nothing more when the first read fails: no GitHub here is no news
 #[test]
 fn read_scout_github_asks_nothing_more_when_first_read_fails_and_classifies_reason() {
     let mut calls = 0usize;

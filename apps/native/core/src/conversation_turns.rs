@@ -3,6 +3,24 @@ use crate::ledger::Metadata;
 use std::collections::{HashMap,HashSet};
 pub const INSTRUCTION_SECTION:&str="\n\nThe person now asks:\n\n";
 pub fn handoff_instruction(prompt:&str)->Option<&str>{prompt.rsplit_once(INSTRUCTION_SECTION).map(|(_,s)|s.trim()).filter(|s|!s.is_empty())}
+/// What the person actually typed on a route-switch reply. The host appends its notices after the
+/// last section; only the suffixes that this turn's continuation receipt names belong to the host.
+pub(crate) fn handoff_words(m: &Metadata) -> Option<&str> {
+    let mut words = handoff_instruction(&m.prompt)?;
+    if !m.left_out_by_you.is_empty() {
+        let note = format!("\n\n{}", crate::carry_on::choice_notice(&m.left_out_by_you));
+        if let Some(person) = words.strip_suffix(&note) {
+            words = person;
+        }
+    }
+    if !m.omitted_briefing.is_empty() {
+        let note = format!("\n\n{}", crate::carry_on::omission_notice(&m.omitted_briefing));
+        if let Some(person) = words.strip_suffix(&note) {
+            words = person;
+        }
+    }
+    Some(words.trim())
+}
 pub fn is_reply_switch(m:&Metadata)->bool{m.continues_reason.as_deref()==Some("route-switch") && handoff_instruction(&m.prompt).is_some()}
 #[derive(Clone,Debug,PartialEq)] pub struct Switch {pub from:String,pub to:String,pub unsettled_count:usize,pub omitted_briefing:Vec<String>}
 pub fn switch_of(m:&Metadata,by_id:&HashMap<String,Metadata>)->Option<Switch>{if !is_reply_switch(m){return None;}seam(m,by_id)}
@@ -94,7 +112,7 @@ pub(crate) fn prompt_source<'a>(m: &'a Metadata, by_id: &'a HashMap<String, Meta
     let mut seen = HashSet::from([m.mission_id.as_str()]);
     loop {
         if stop(current) || current.continues_reason.as_deref() != Some("route-switch") { return (current, shown_prompt(current)); }
-        if let Some(asked) = handoff_instruction(&current.prompt) { return (current, asked); }
+        if let Some(asked) = handoff_words(current) { return (current, asked); }
         let Some(prior) = current.parent.as_ref().and_then(|id| by_id.get(id)) else { return (current, shown_prompt(current)); };
         if !seen.insert(prior.mission_id.as_str()) { return (current, shown_prompt(current)); }
         current = prior;

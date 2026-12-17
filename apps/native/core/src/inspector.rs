@@ -402,8 +402,11 @@ pub fn cost_label_and_line(events: &[Value], running: bool) -> (&'static str, St
             }
         }
     }
-    if let Some(cost) = usd {
-        return ("Cost", format!("${cost:.4}"));
+    if let Some(usd) = usd {
+        let cost = crate::benchmark::RunCost { usd: Some(usd), ..Default::default() };
+        if let Some(line) = crate::benchmark::cost_line(Some(&cost)) {
+            return ("Cost", line);
+        }
     }
     if input_tokens > 0 || output_tokens > 0 {
         return (
@@ -770,7 +773,7 @@ mod tests {
             .unwrap()
             .contains("Carried on to Claude Code (claude-sonnet-4-6) in 44445555."));
         assert_eq!(reports[1].cost_label, "Cost");
-        assert_eq!(reports[1].cost_line, "$0.0125");
+        assert_eq!(reports[1].cost_line, "$0.01");
         assert_eq!(reports[1].ledger_label, "record readable");
     }
 }

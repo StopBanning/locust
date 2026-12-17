@@ -84,6 +84,7 @@ fn leading() -> f32 {
 fn meta(mission_id: &str, runtime: &str, model: &str) -> ledger::Metadata {
     ledger::Metadata {
         mission_id: mission_id.into(),
+        run_id: None,
         prompt: "Ask".into(),
         runtime: runtime.into(),
         model: model.into(),

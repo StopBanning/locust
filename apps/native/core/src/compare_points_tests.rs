@@ -31,6 +31,8 @@ fn a_scorecard_of_points_that_all_count_once_stays_as_it_was_and_weights_survive
     assert_eq!(panel_vote(&[Some(&card), Some(&card), Some(&card)]).and_then(|c| c.weights), Some(vec![2, 1, 3, 1]));
 }
 
+// apps/desktop/src/shared/a-point-can-count-twice.test.ts:34 (Electron af9822642)
+// case: never reads a size or a name that ends in a number as a weight (review 2026-10-15, C3)
 #[test]
 fn a_size_or_a_name_that_ends_in_a_number_is_never_read_as_a_weight() {
     let in_words = ["The result is a 4x4", "Works on Linux2", "Draws a 3×3 grid", "Handles empty input x3", "Covers the edge cases(x2)"].join("\n");
@@ -46,6 +48,8 @@ fn the_points_draft_asks_for_points_only_in_the_point_form_about_the_request() {
     assert!(asked.lines().any(|l| l.starts_with("POINT 1: <")), "{asked}");
 }
 
+// apps/desktop/src/shared/points-are-drafted.test.ts:19 (Electron af9822642)
+// case: reads the points in order, each once, bold and bullets and all, and at most five
 #[test]
 fn drafted_points_are_read_in_order_each_once_and_at_most_five() {
     let said = [

@@ -1094,8 +1094,10 @@ mod tests {
         }
     }
 
+    // apps/desktop/src/main/a-routine-is-a-markdown-file.test.ts:32
+    // case: reads as its name and its steps, and comes back exactly
     #[test]
-    fn markdown_round_trips_and_falls_back_to_json_when_awkward() {
+    fn electron_markdown_routine_round_trip() {
         let file = sample_file();
         let md = routine_markdown(&file);
         assert!(md.starts_with("---\nlocust-routine: 1\nruns-on: claude\n"));
@@ -1103,9 +1105,15 @@ mod tests {
         assert!(md.contains("\n## Step 2 · Writer\n\nWrite the notes in a {{tone}} tone.\n"));
         assert!(md.contains("\n## Step 3 · Reviewer · checks the work\n"));
         assert_eq!(parse_routine_file(&md).unwrap(), file);
-        assert_eq!(routine_export_text(&file), (md, true));
+        assert_eq!(routine_export_text(&file), (md, true), "the lossless writer selects the Markdown export");
         assert_eq!(routine_file_name("Weekly notes", true), "Weekly notes.routine.md");
+    }
 
+    // apps/desktop/src/main/a-routine-is-a-markdown-file.test.ts:71
+    // case: is exported as the JSON file when the Markdown would not carry it exactly
+    #[test]
+    fn electron_markdown_routine_uses_json_when_lossy() {
+        let file = sample_file();
         let mut awkward = file.clone();
         awkward.steps[1] = "Then:\n## Step 3\nwritten in the step itself".into();
         assert_eq!(routine_export_text(&awkward), (routine_file_text(&awkward), false));
@@ -1120,8 +1128,10 @@ mod tests {
         assert_eq!(routine_file_name("Weekly notes", false), "Weekly notes.locust-routine.json");
     }
 
+    // apps/desktop/src/main/a-routine-is-a-markdown-file.test.ts:43
+    // case: takes a file written by hand, with Windows line ends and a number for a default
     #[test]
-    fn markdown_hand_written_and_refusals() {
+    fn electron_markdown_routine_reads_handwritten_crlf() {
         let hand = [
             "---",
             "locust-routine: 1",
@@ -1145,11 +1155,24 @@ mod tests {
             "",
         ]
         .join("\r\n");
-        let parsed = parse_routine_file(&hand).unwrap();
+        let parsed = parse_routine_file(&hand).expect("handwritten Markdown with Windows line ends is still a routine");
         assert_eq!(parsed.name, "Tidy up");
         assert_eq!(parsed.inputs[0].default.as_deref(), Some("3"));
         assert_eq!(parsed.hand_offs[1].check, Some(true));
+        assert_eq!(parsed.steps, ["List the {{count}} oldest branches.", "Check none of them is main."]);
+        assert_eq!(parsed.inputs, [RoutineInput {
+            key: "count".into(), label: "How many".into(), kind: RoutineInputKind::Text,
+            required: false, default: Some("3".into()), choices: None,
+        }]);
+        assert_eq!(parsed.hand_offs[0], RoutineFileHandOff::default());
+        assert_eq!(parsed.route.runtime, None);
+        assert!(parsed.connectors.is_empty());
+    }
 
+    // apps/desktop/src/main/a-routine-is-a-markdown-file.test.ts:56
+    // case: says what is wrong with one that is not a routine, with the same checks as the JSON file
+    #[test]
+    fn electron_markdown_routine_refusal_explains_each_bad_file() {
         let said = |t: &str| parse_routine_file(t).unwrap_err();
         assert!(said("---\nlocust-routine: 2\n---\n# A\n\n## Step 1\n\nGo.\n").contains("version 2"));
         assert!(said("---\nlocust-routine: 1\nschedule: daily\n---\n# A\n\n## Step 1\n\nGo.\n").contains("(schedule)"));

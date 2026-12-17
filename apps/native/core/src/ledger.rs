@@ -39,6 +39,7 @@ pub struct PeerLink {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Metadata {
     pub mission_id: String,
+    pub run_id: Option<String>,
     pub prompt: String,
     pub runtime: String,
     pub model: String,
@@ -82,6 +83,16 @@ pub enum RunEnd {
 }
 
 impl RunEnd {
+    pub(crate) fn with_host_failure(end: Option<Self>, message: Option<&str>) -> Option<Self> {
+        match (end, message) {
+            (None, Some(message)) => Some(Self::Failed { message: scrub(message), at_limit: false }),
+            (Some(Self::Failed { at_limit, .. }), Some(message)) => {
+                Some(Self::Failed { message: scrub(message), at_limit })
+            }
+            (end, _) => end,
+        }
+    }
+
     pub(crate) fn latest<'a>(events: impl DoubleEndedIterator<Item = &'a Value>) -> Option<Self> {
         for event in events.rev() {
             match event["type"].as_str() {
@@ -245,17 +256,13 @@ fn sensitive_key(key: &str) -> bool {
     crate::secrets::sensitive_key(key)
 }
 
-fn scrub_secrets(text: &str) -> String {
-    crate::secrets::redact_secrets(text)
-}
-
 pub(crate) fn scrub(text: &str) -> String {
-    let safe = scrub_secrets(text);
+    let safe = crate::secrets::redacted_text(text);
     let (bounded, _) = capped(&safe, MAX_ASSISTANT);
     if bounded.len() < safe.len() {
         format!("{bounded}… [truncated]")
     } else {
-        safe
+        safe.into_owned()
     }
 }
 
@@ -273,7 +280,7 @@ fn scrub_json(value: &Value, depth: usize) -> Value {
                 Value::String(n.to_string())
             }
         }
-        Value::String(s) => Value::String(scrub_secrets(s)),
+        Value::String(s) => Value::String(crate::secrets::redact_secrets(s)),
         Value::Array(rows) => Value::Array(
             rows.iter()
                 .take(MAX_JSON_ARRAY)
@@ -483,6 +490,7 @@ pub fn metadata(record: &Record) -> Option<Metadata> {
     }
     Some(Metadata {
         mission_id: id,
+        run_id: m["runId"].as_str().filter(|id| safe_id(id)).map(str::to_owned),
         prompt: string(m, "prompt"),
         runtime: string(m, "runtime"),
         model: string(m, "model"),
@@ -770,6 +778,30 @@ fn decode(line: &[u8]) -> Option<Record> {
     decode_value(serde_json::from_slice(line).ok()?)
 }
 
+/// The shape mission-store accepts before projecting the most recently appended host failure.
+pub(crate) fn host_failure(record: &Value) -> Option<(&str, &str)> {
+    if record["recordType"] != "mission.host_failure" {
+        return None;
+    }
+    let failure = &record["failure"];
+    let code = failure["code"].as_str()?;
+    let message = failure["message"].as_str()?;
+    let when = failure["occurredAt"].as_str()?;
+    (matches!(code, "runtime-start-failed" | "runtime-transport-failed")
+        && !message.trim().is_empty() && message.encode_utf16().count() <= 1_024
+        && chrono::DateTime::parse_from_rfc3339(when).is_ok()
+        && record["occurredAt"] == when)
+        .then_some((message, when))
+}
+
+/// A Codex account-meter observation, not a runtime stopping on its quota.
+pub(crate) fn codex_account_quota_meter(event: &Value) -> bool {
+    event["type"] == "route.limit_detected"
+        && event["sourceAdapter"] == "codex"
+        && event["payload"]["kind"] == "quota-exhausted"
+        && event["payload"]["evidence"]["runtimeEventType"] == "account/rateLimits/updated"
+}
+
 fn decode_value(mut value: Value) -> Option<Record> {
     let version = value.get("schemaVersion")?.as_u64()?;
     if !(1..=28).contains(&version) {
@@ -789,19 +821,24 @@ fn decode_value(mut value: Value) -> Option<Record> {
             event.get("sequence")?.as_u64()?;
             event.get("type")?.as_str()?;
             let is_start = event["type"] == "run.started";
-            // Provenance is unnecessary for drawing; do not retain raw evidence.
+            // Keep only the fixed method tag for Codex's meter, not raw provider evidence.
+            let codex_meter = codex_account_quota_meter(event);
             if let Some(payload) = event.get_mut("payload").and_then(Value::as_object_mut) {
                 // Retain only the runtime's scrubbed model name before discarding evidence.
                 if is_start && let Some(model) = payload.get("evidence").and_then(|e| e.get("raw")).and_then(|r| r.get("model")).and_then(Value::as_str) {
                     payload.insert("reportedModel".into(), Value::String(scrub(model)));
                 }
                 payload.remove("evidence");
+                if codex_meter { payload.insert("evidence".into(), serde_json::json!({"runtimeEventType":"account/rateLimits/updated","redacted":true})); }
                 // Never interpret raw Codex reasoning or legacy exec reasoning items.
                 payload.remove("content");
                 payload.remove("raw");
                 payload.remove("reasoning_content");
                 payload.remove("item");
             }
+        }
+        "mission.host_failure" => {
+            host_failure(&value)?;
         }
         "mission.checkpoint" => {
             let checkpoint = value.get("checkpoint")?;
@@ -851,6 +888,8 @@ fn decode_value(mut value: Value) -> Option<Record> {
 struct Lines {
     pending: Vec<u8>,
     skipping: bool,
+    // The live reader is deliberately tolerant; keep its evidence of a bad line for the inspector.
+    invalid: bool,
 }
 
 impl Lines {
@@ -861,6 +900,12 @@ impl Lines {
                     && let Some(record) = decode(&self.pending)
                 {
                     records.push(record);
+                } else if self.skipping || !serde_json::from_slice::<Value>(&self.pending).is_ok_and(|record| {
+                    // An approval receipt is read elsewhere; the thread omits it on purpose, not because it is torn.
+                    record["recordType"] == "mission.approval"
+                        && record["schemaVersion"].as_u64().is_some_and(|version| (1..=28).contains(&version))
+                }) {
+                    self.invalid = true;
                 }
                 self.pending.clear();
                 self.skipping = false;
@@ -990,20 +1035,25 @@ impl Tail {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static REPLY_CLOSE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// missionView: the diagnostics that may interrupt a thread before any work: the run itself in trouble, a runtime's
 /// notification, a compaction.
 /// a-limit-note-leaves-when-it-stops-being-true: a provider note saying the runtime "is trying again on its own" is
 /// true only while the run waits on it. None when `text` is no such note; otherwise what the thread shows: the note
 /// while nothing has come after it, nothing once the model answered or the run ended, and on a failure the provider's
 /// words alone, unless the failure already quotes them.
-fn retrying_note(events: &BTreeMap<u64, Value>, at: u64, code: &str, text: &str) -> Option<Option<String>> {
+fn retrying_note(ends: &[(u64, &Value)], last_reply_or_tool: Option<u64>, at: u64, code: &str, text: &str) -> Option<Option<String>> {
     let retrying = (code == "opencode.runtime_error" || code.ends_with(".provider_busy.runtime_error")) && text.contains("trying again on its own");
     if !retrying {
         return None;
     }
-    let later = || events.range(at + 1..).map(|(_, e)| e);
-    let answered = later().any(|e| matches!(e["type"].as_str(), Some("message.delta" | "tool.started")));
-    let ended = later().find(|e| matches!(e["type"].as_str(), Some("run.completed" | "run.failed" | "run.cancelled")));
+    let answered = last_reply_or_tool.is_some_and(|seq| seq > at);
+    let next = ends.partition_point(|(seq, _)| *seq <= at);
+    let ended = ends.get(next).map(|(_, event)| *event);
     let Some(end) = ended else {
         return Some((!answered).then(|| text.to_owned()));
     };
@@ -1073,7 +1123,17 @@ struct Message {
     text: String,
     r#final: Value,
     pieces: usize,
+    closed: bool,
 }
+
+#[cfg(test)]
+thread_local! {
+    static FRAGMENT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[path = "ledger_fragment_work_tests.rs"]
+mod ledger_fragment_work_tests;
 
 /// messageFragments.ts `joinMessageFragments`: a reply's fragments, in order, joined into its messages. THE REPAIR for
 /// records already on disk: an old Cursor appended its closing message, the one carrying the WHOLE text, like any
@@ -1084,12 +1144,14 @@ fn split_restated(parts: &BTreeMap<u64, Value>) -> Vec<Message> {
     let mut out: Vec<Message> = Vec::new();
     let mut open = false;
     for (&sequence, event) in parts {
+        #[cfg(test)]
+        FRAGMENT_VISITS.with(|count| count.set(count.get() + 1));
         let payload = event.get("payload").unwrap_or(&Value::Null);
         let text = payload.get("text").and_then(Value::as_str).unwrap_or("");
         let r#final = payload.get("final").cloned().unwrap_or(Value::Bool(false));
         let held = out.last_mut().filter(|_| open);
         let Some(held) = held else {
-            out.push(Message { at: sequence, last: sequence, text: text.to_owned(), r#final, pieces: 1 });
+            out.push(Message { at: sequence, last: sequence, text: text.to_owned(), r#final, pieces: 1, closed: false });
             open = true;
             continue;
         };
@@ -1098,6 +1160,7 @@ fn split_restated(parts: &BTreeMap<u64, Value>) -> Vec<Message> {
             held.text = text.to_owned();
         } else if text.encode_utf16().count() > 1 && held.pieces > 1 && text == held.text {
             held.r#final = Value::Bool(true);
+            held.closed = true;
             open = false;
             continue;
         } else {
@@ -1111,12 +1174,14 @@ fn split_restated(parts: &BTreeMap<u64, Value>) -> Vec<Message> {
 
 #[derive(Clone, Debug, Default)]
 pub struct Transcript {
-    pub signal_rail: Vec<crate::inspector::SignalRow>,
+    signal_rail: std::sync::OnceLock<Vec<crate::inspector::SignalRow>>,
     pub live: Option<crate::thread_view::LiveLine>,
     pub metadata: Option<Metadata>,
     pub items: Vec<Item>,
     pub running: bool,
     pub failed: bool,
+    // mission-history.ts keeps the last appended failure, not a list of receipts.
+    host_failure: Option<String>,
     pub error: Option<io::ErrorKind>,
     /// What `read_transcript` found wrong with the file (`recover`); a Session's live reading never fills it.
     pub issues: Vec<Issue>,
@@ -1132,6 +1197,10 @@ pub struct Transcript {
     /// Which held events carry each reply (each message's first fragment's sequence): more than one when an old record
     /// restated the reply and welded the next one on (`split_restated`).
     message_at: HashMap<String, Vec<u64>>,
+    /// Owners of held fragment starts, for constant-time lookup at window eviction.
+    message_owner: HashMap<u64, String>,
+    /// The last message's open tail, if every held event still reflects its fragments.
+    message_tail: HashMap<String, (u64, String, usize)>,
     /// Each message's last fragment's sequence, by the id the thread draws it under ("msg_0", "msg_0#2").
     message_end: HashMap<String, u64>,
     checkpoints: Vec<Value>,
@@ -1163,9 +1232,13 @@ fn parse_peer_link(record: &Value) -> Option<PeerLink> {
 }
 
 impl Transcript {
+    pub fn signal_rail(&self) -> &[crate::inspector::SignalRow] {
+        self.signal_rail.get_or_init(|| crate::signal_rail::build_from(self.events.values(), self.running))
+    }
+
     /// The live line, from the held events, the start's phase the host sent and whether the turn is in Plan mode.
-    fn refresh_live(&mut self, events: &[Value]) {
-        self.live = crate::thread_view::live_line_in(events, self.running,
+    fn refresh_live(&mut self) {
+        self.live = crate::thread_view::live_line_from_events(self.events.values(), self.running,
             self.metadata.as_ref().map(|m| m.created_at.as_str()).unwrap_or(""), false, self.starting_label.as_deref(),
             self.metadata.as_ref().is_some_and(|m| m.mode.as_deref() == Some("plan")));
     }
@@ -1173,8 +1246,7 @@ impl Transcript {
     /// The host's phase for a run that is starting ("Reading the folder"); the live line says it in place of "Starting".
     pub fn set_starting_label(&mut self, label: Option<String>) {
         self.starting_label = label;
-        let events: Vec<Value> = self.events.values().cloned().collect();
-        self.refresh_live(&events);
+        self.refresh_live();
     }
 
     /// The events this turn draws from: its opening and its newest, a reply folded into one.
@@ -1189,50 +1261,112 @@ impl Transcript {
         let item_id = payload.get("itemId").and_then(Value::as_str).filter(|id| !id.is_empty());
         match item_id.filter(|_| event["type"] == "message.delta") {
             None => {
+                if let Some(id) = self.message_owner.get(&sequence) {
+                    self.message_tail.remove(id);
+                }
                 self.events.insert(sequence, event.clone());
             }
             Some(id) => {
-                let id = id.to_owned();
-                let parts = self.fragments.entry(id.clone()).or_default();
-                if parts.insert(sequence, event.clone()).is_some() {
-                    return; // the same fragment again
-                }
-                for at in self.message_at.remove(&id).unwrap_or_default() {
-                    self.events.remove(&at);
-                }
-                let mut starts = Vec::new();
-                for (n, message) in split_restated(parts).into_iter().enumerate() {
-                    // The first keeps the id every other surface knows; one after a restatement is numbered.
-                    let key = if n == 0 { id.clone() } else { format!("{id}#{}", n + 1) };
-                    let first = &parts[&message.at];
-                    let held = if n == 0 && message.pieces == 1 {
-                        first.clone() // a reply that arrived whole is held as it came
-                    } else {
-                        let mut joined = first.clone();
-                        joined["payload"]["itemId"] = Value::from(key.as_str());
-                        joined["payload"]["operation"] = Value::from("replace");
-                        joined["payload"]["text"] = Value::from(message.text);
-                        joined["payload"]["final"] = message.r#final;
-                        joined
-                    };
-                    self.events.insert(message.at, held);
-                    self.message_end.insert(key, message.last);
-                    starts.push(message.at);
-                }
-                self.message_at.insert(id, starts);
+                self.hold_fragment(id, sequence, event);
             }
         }
         while self.events.len() > EVENT_WINDOW {
             let Some(at) = self.events.keys().nth(OPENING_EVENTS).copied() else { break };
             if self.events.remove(&at).is_some()
-                && let Some(id) = self.message_at.iter().find(|(_, starts)| starts.contains(&at)).map(|(id, _)| id.clone())
+                && let Some(id) = self.message_owner.remove(&at)
             {
                 // A reply out of view that speaks again starts a new event.
-                self.message_at.remove(&id);
+                for start in self.message_at.remove(&id).unwrap_or_default() {
+                    if self.message_owner.get(&start) == Some(&id) {
+                        self.message_owner.remove(&start);
+                    }
+                }
+                self.message_tail.remove(&id);
                 self.fragments.remove(&id);
             }
             self.trimmed = true;
         }
+    }
+
+    fn hold_fragment(&mut self, id: &str, sequence: u64, event: &Value) {
+        let parts = self.fragments.entry(id.to_owned()).or_default();
+        let in_order = parts.last_key_value().is_some_and(|(&last, _)| last < sequence);
+        if parts.insert(sequence, event.clone()).is_some() {
+            self.message_tail.remove(id);
+            return; // duplicate: keep the existing projection until the next genuine arrival
+        }
+        if in_order && self.append_open_fragment(id, sequence, event) {
+            return;
+        }
+        self.rejoin_fragments(id);
+    }
+
+    fn append_open_fragment(&mut self, id: &str, sequence: u64, event: &Value) -> bool {
+        let Some((at, key, pieces)) = self.message_tail.get_mut(id) else { return false };
+        let Some(held) = self.events.get_mut(at) else { return false };
+        let payload = event.get("payload").unwrap_or(&Value::Null);
+        let text = payload.get("text").and_then(Value::as_str).unwrap_or("");
+        let replace = payload.get("operation").and_then(Value::as_str) == Some("replace");
+        let existing = held["payload"]["text"].as_str().unwrap_or("");
+        if !replace && *pieces > 1 && text == existing && text.encode_utf16().count() > 1 {
+            return false; // the full join performs the legacy restatement repair
+        }
+        #[cfg(test)]
+        FRAGMENT_VISITS.with(|count| count.set(count.get() + 1));
+        let words = &mut held["payload"]["text"];
+        if replace {
+            *words = Value::from(text);
+        } else if let Value::String(existing) = words {
+            existing.push_str(text);
+        } else {
+            *words = Value::from(text);
+        }
+        held["payload"]["operation"] = Value::from("replace");
+        held["payload"]["final"] = payload.get("final").cloned().unwrap_or(Value::Bool(false));
+        *pieces += 1;
+        if let Some(end) = self.message_end.get_mut(key) {
+            *end = sequence;
+        }
+        true
+    }
+
+    fn rejoin_fragments(&mut self, id: &str) {
+        let parts = &self.fragments[id];
+        self.message_tail.remove(id);
+        for at in self.message_at.remove(id).unwrap_or_default() {
+            self.events.remove(&at);
+            if let Some(owner) = self.message_owner.remove(&at) {
+                self.message_tail.remove(&owner);
+            }
+        }
+        let mut starts = Vec::new();
+        let mut collided = false;
+        for (n, message) in split_restated(parts).into_iter().enumerate() {
+            // The first keeps the id every other surface knows; one after a restatement is numbered.
+            let key = if n == 0 { id.to_owned() } else { format!("{id}#{}", n + 1) };
+            let first = &parts[&message.at];
+            let held = if n == 0 && message.pieces == 1 {
+                first.clone() // a reply that arrived whole is held as it came
+            } else {
+                let mut joined = first.clone();
+                joined["payload"]["itemId"] = Value::from(key.as_str());
+                joined["payload"]["operation"] = Value::from("replace");
+                joined["payload"]["text"] = Value::from(message.text);
+                joined["payload"]["final"] = message.r#final;
+                joined
+            };
+            self.events.insert(message.at, held);
+            if let Some(owner) = self.message_owner.insert(message.at, id.to_owned()) {
+                self.message_tail.remove(&owner);
+                collided = true;
+            }
+            self.message_end.insert(key.clone(), message.last);
+            if !message.closed && !collided {
+                self.message_tail.insert(id.to_owned(), (message.at, key, message.pieces));
+            }
+            starts.push(message.at);
+        }
+        self.message_at.insert(id.to_owned(), starts);
     }
 
     /// How many events the record holds, whatever the window draws (mission-history.ts `eventCount`).
@@ -1245,7 +1379,9 @@ impl Transcript {
             return;
         }
         for record in records {
-            if record["recordType"] == "mission.checkpoint" {
+            if let Some((message, _)) = host_failure(&record) {
+                self.host_failure = Some(scrub(message));
+            } else if record["recordType"] == "mission.checkpoint" {
                 self.checkpoints.push(record["checkpoint"].clone());
                 self.checkpoints
                     .sort_by_key(|p| p["epoch"].as_u64().unwrap_or(0));
@@ -1291,7 +1427,44 @@ impl Transcript {
             } else {
                 // What the bubble says (a button's brief as what it asked for); the turn's start stays when it says nothing.
                 let shown = crate::conversation_turns::turn_line(m).unwrap_or(std::borrow::Cow::Borrowed(crate::conversation_turns::shown_prompt(m)));
-                items.push(Item::User(scrub(if crate::conversation_turns::is_reply_switch(m) { crate::conversation_turns::handoff_instruction(&m.prompt).unwrap_or(&m.prompt) } else { &shown })));
+                items.push(Item::User(scrub(if crate::conversation_turns::is_reply_switch(m) { crate::conversation_turns::handoff_words(m).unwrap_or(&m.prompt) } else { &shown })));
+            }
+        }
+        // Only unfinished replies can change. The sorted key also ensures an interleaved
+        // reply with a later last fragment is not inspected again for every tool.
+        let mut open_replies = std::collections::BTreeSet::<(u64, usize)>::new();
+        let close_replies_before = |open: &mut std::collections::BTreeSet<(u64, usize)>,
+                                    items: &mut [Item], before| {
+            while open.first().is_some_and(|(last, _)| *last < before) {
+                let (_, row) = open.pop_first().expect("a checked open reply");
+                #[cfg(test)]
+                REPLY_CLOSE_VISITS.set(REPLY_CLOSE_VISITS.get() + 1);
+                if let Item::Assistant { r#final, .. } = &mut items[row] {
+                    *r#final = true;
+                }
+            }
+        };
+        let mut quota_sentences = Vec::new();
+        let mut first_failure = None;
+        let mut attempt_edges = Vec::new();
+        let mut attempt_ends = Vec::new();
+        let mut last_reply_or_tool = None;
+        for (&seq, event) in &self.events {
+            match event["type"].as_str() {
+                Some("route.limit_detected") if event["payload"]["kind"] == "quota-exhausted" => {
+                    quota_sentences.push(event["payload"]["message"].as_str().unwrap_or(""));
+                }
+                Some("run.started" | "run.completed" | "run.cancelled" | "run.failed") => {
+                    attempt_edges.push((seq, event));
+                    if event["type"] != "run.started" {
+                        attempt_ends.push((seq, event));
+                    }
+                    if event["type"] == "run.failed" && first_failure.is_none() {
+                        first_failure = event.get("payload").or(Some(&Value::Null));
+                    }
+                }
+                Some("message.delta" | "tool.started") => last_reply_or_tool = Some(seq),
+                _ => {}
             }
         }
         // Fix 8: store (item_index, utf16_units) so streaming deltas count UTF-16 units incrementally.
@@ -1327,14 +1500,11 @@ impl Transcript {
                 "message.delta" if !id.is_empty() => {
                     // A reply is held at its first piece; another one ended only if this one spoke after its last.
                     let this_last = last_piece(&id).max(*sequence);
-                    for item in &mut items {
-                        if let Item::Assistant { item_id, r#final, .. } = item
-                            && item_id != &id
-                            && last_piece(item_id) < this_last
-                        {
-                            *r#final = true;
-                        }
+                    let this_end = last_piece(&id);
+                    if let Some(&(at, _)) = messages.get(&id) {
+                        open_replies.remove(&(this_end, at));
                     }
+                    close_replies_before(&mut open_replies, &mut items, this_last);
                     let (at, used) = messages.entry(id.clone()).or_insert_with(|| {
                         items.push(Item::Assistant {
                             item_id: id,
@@ -1344,7 +1514,7 @@ impl Transcript {
                         (items.len() - 1, 0)
                     });
                     if let Some(Item::Assistant { text, r#final, .. }) = items.get_mut(*at) {
-                        let piece = scrub_secrets(&string(p, "text"));
+                        let piece = crate::secrets::redacted_text(p["text"].as_str().unwrap_or_default());
                         if string(p, "operation") == "replace" {
                             let (slice, count) = capped(&piece, MAX_ASSISTANT);
                             text.clear();
@@ -1357,6 +1527,10 @@ impl Transcript {
                             *used += count;
                         }
                         *r#final = p.get("final").and_then(Value::as_bool).unwrap_or(false);
+                        if !*r#final {
+                            open_replies.insert((this_end, *at));
+                        }
+
                     }
                 }
                 "step.started" | "step.completed" | "step.failed" => {
@@ -1412,14 +1586,7 @@ impl Transcript {
                 }
                 "tool.started" | "tool.completed" | "tool.failed" => {
                     if kind == "tool.started" {
-                        for item in &mut items {
-                            // A reply whose own text resumed after this call is still typing.
-                            if let Item::Assistant { item_id, r#final, .. } = item
-                                && last_piece(item_id) < *sequence
-                            {
-                                *r#final = true;
-                            }
-                        }
+                        close_replies_before(&mut open_replies, &mut items, *sequence);
                     }
                     let key = if id.is_empty() {
                         sequence.to_string()
@@ -1582,21 +1749,23 @@ impl Transcript {
                         });
                         continue;
                     }
-                    if let Some(shown) = retrying_note(&self.events, *sequence, &code, &string(p, "message")) {
+                    if let Some(shown) = retrying_note(&attempt_ends, last_reply_or_tool, *sequence, &code, &string(p, "message")) {
                         if let Some(text) = shown {
                             items.push(Item::Note { level, text: scrub(&text) });
                         }
                         continue;
                     }
-                    if self.events.values().any(|e| e["type"] == "route.limit_detected"
-                        && e["payload"]["kind"] == "quota-exhausted"
-                        && crate::failure_words::same_sentence(&string(p, "message"), &string(&e["payload"], "message"))) { continue; }
+                    if quota_sentences.iter().any(|said| crate::failure_words::same_sentence(
+                        p["message"].as_str().unwrap_or(""), said)) { continue; }
                     if code.ends_with(".context_compacted") {
                         self.context = None;
-                        items.push(Item::Note {
-                            level: String::new(),
-                            text: scrub(&string(p, "message")),
-                        });
+                        // Electron main c29efbfd1 missionView.ts:3900–3906,3932–3938: this stays a diagnostic
+                        // even before any work, and the same sentence is only drawn once.
+                        let text = scrub(&string(p, "message"));
+                        let key = notice_key(&text);
+                        if !items.iter().any(|item| matches!(item, Item::Note { text, .. } if notice_key(text) == key)) {
+                            items.push(Item::Note { level, text });
+                        }
                     } else if code == crate::worktrees::CHECKPOINT_CODE {
                         // What the host saved on the teammate's branch is said when the turn is over: after its work
                         // and its answer, never above them (missionView's receipts, 0.439).
@@ -1604,7 +1773,12 @@ impl Transcript {
                             level: if level == "info" { String::new() } else { level },
                             text: scrub(&string(p, "message")),
                         });
-                    } else if code == "host.check_fix" || code == "host.relay_ended" || code == crate::checkpoints::PRE_FLIGHT_NOTE {
+                    } else if code == "host.check_fix"
+                        || code == "host.relay_ended"
+                        || code == crate::checkpoints::PRE_FLIGHT_NOTE
+                        // A message given mid-turn whose answer never came, said where it was given (review 13 Dec, E1).
+                        || code == crate::mid_turn::UNCONFIRMED_CODE
+                    {
                         items.push(Item::Note {
                             level: if level == "info" { String::new() } else { level },
                             text: scrub(&string(p, "message")),
@@ -1624,17 +1798,26 @@ impl Transcript {
                     }
                 }
                 "route.limit_detected" => {
+                    // Both the account meter and a failed runtime share the quota kind. Only a
+                    // real quota failure of this attempt makes the meter its terminal receipt.
+                    if codex_account_quota_meter(event) {
+                        let next = attempt_edges.partition_point(|(at, _)| at <= sequence);
+                        let terminal = attempt_edges.get(next).map(|(_, event)| *event);
+                        if !terminal.is_some_and(|e| e["type"] == "run.failed" && crate::connectors_off::failed_on_its_limit(&e["payload"])) {
+                            continue;
+                        }
+                    }
                     if !finished && p["kind"] != "temporary-rate-limit" {
                         carry = true;
-                        self.running = false;
+                        // Typed readings can arrive while work is still under way (App.tsx:3288-3303).
+                        self.running &= !legacy_limit_ends_run(p);
                     }
                     let runtime = string(event, "sourceAdapter");
                     let runtime = Some(runtime.as_str()).filter(|r| !r.is_empty());
                     let text = scrub(&crate::provider_error::provider_error_sentence(&string(p, "message"), runtime));
                     let kind = string(p, "kind");
                     // A temporary warning that became the final failure is said by that error (buildThread's endedOn).
-                    let ended_on = self.events.values().find(|e| e["type"] == "run.failed").map(|e| {
-                        let failed = e.get("payload").unwrap_or(&Value::Null);
+                    let ended_on = first_failure.map(|failed| {
                         crate::failure_words::failure_message(&string(failed, "message"), failed["process"]["stderr"].as_str(), runtime)
                     });
                     if kind == "temporary-rate-limit"
@@ -1662,7 +1845,7 @@ impl Transcript {
                     finished = false;
                     carry |= carry_on_failure(p);
                     let message = string(p, "message");
-                    if !message.trim().is_empty() {
+                    if self.host_failure.is_none() && !message.trim().is_empty() {
                         // The failure card: the host's sentence and the runtime's own last word (failureMessage).
                         let runtime = self.metadata.as_ref().map(|m| m.runtime.as_str()).filter(|r| !r.is_empty());
                         let cwd = self.metadata.as_ref().and_then(|m| m.cwd.as_deref());
@@ -1699,6 +1882,16 @@ impl Transcript {
                     self.failed = false;
                 }
                 _ => {}
+            }
+        }
+        if let Some(message) = &self.host_failure {
+            // mission-store phaseFor: an event's terminal phase takes precedence, otherwise the host failure ends it.
+            if RunEnd::latest(self.events.values()).is_none() {
+                self.running = false;
+                self.failed = true;
+            }
+            if self.failed && !crate::thread_view::error_already_shown(&items, message) {
+                items.push(Item::Note { level: "error".into(), text: message.clone() });
             }
         }
         if carry
@@ -1786,11 +1979,13 @@ impl Transcript {
                 let runtime = string(e, "sourceAdapter");
                 let text = scrub(&crate::provider_error::provider_error_sentence(&string(&e["payload"], "message"), Some(runtime.as_str()).filter(|r| !r.is_empty())));
                 // Decided where it stands in the turn, above: never promoted as it was.
-                if retrying_note(&self.events, *at, &code, &string(&e["payload"], "message")).is_some() {
+                if retrying_note(&attempt_ends, last_reply_or_tool, *at, &code, &string(&e["payload"], "message")).is_some() {
                     continue;
                 }
-                if code.starts_with("host.") || code.ends_with(".usage_window") || text.is_empty()
-                    || crate::setup_notes::is_setup_note(&text) { continue; }
+                // A compaction is placed where it stands, said once by noticeKey (missionView.ts:3900-3906); a
+                // repeat it dropped is never promoted here.
+                if code.starts_with("host.") || code.ends_with(".usage_window") || code.ends_with(".context_compacted")
+                    || text.is_empty() || crate::setup_notes::is_setup_note(&text) { continue; }
                 if !items.iter().any(|i| matches!(i, Item::Note { text: held, .. } | Item::Limit { text: held, .. } if crate::failure_words::same_sentence(held, &text))) {
                     items.push(Item::Note { level: string(&e["payload"], "level"), text });
                 }
@@ -1864,23 +2059,27 @@ impl Transcript {
         }
         self.recovery =
             crate::recovery::offer(phase, &self.checkpoints, usize::from(self.error.is_some()));
-        let event_vec: Vec<Value> = self.events.values().cloned().collect();
-        self.signal_rail = crate::signal_rail::build(&event_vec, self.running);
-        self.cost = crate::relay::mission_cost_from_events(&event_vec);
-        self.refresh_live(&event_vec);
+        self.signal_rail.take();
+        self.cost = crate::relay::mission_cost_from_borrowed_events(self.events.values());
+        self.refresh_live();
         if self.trimmed {
             // missionView buildThread: the notice heads the turn's items, which draw below its prompt.
             let at = usize::from(matches!(items.first(), Some(Item::User(_) | Item::CheckFix { .. })));
             items.insert(at, Item::Note { level: "info".into(), text: TRIMMED_TURN_LINE.into() });
         }
         if items.iter().any(|i| matches!(i, Item::Tool { .. } | Item::Thought { .. })) {
-            let mut trace = crate::activity_trace::activity_trace_of(&items, &event_vec, crate::activity_trace::outcome(&event_vec, self.running), self.metadata.as_ref().and_then(|m| match m.sandbox.as_str() { "read-only" => Some(false), "workspace-write" | "full-access" => Some(true), _ => None }), None, self.trimmed);
+            let mut trace = crate::activity_trace::activity_trace_from(&items, self.events.values(), crate::activity_trace::outcome_from(self.events.values(), self.running), self.metadata.as_ref().and_then(|m| match m.sandbox.as_str() { "read-only" => Some(false), "workspace-write" | "full-access" => Some(true), _ => None }), None, self.trimmed);
             trace.notices.retain(|n| !items.iter().any(|i| matches!(i, Item::Note { text, .. } if crate::failure_words::same_sentence(text, &n.message))));
             items.push(Item::Trace(trace));
         }
         items.extend(receipts);
         self.items = items;
     }
+}
+
+/// Older records without a limit kind used this event as their only record of a plan stopping.
+fn legacy_limit_ends_run(payload: &Value) -> bool {
+    payload["kind"].is_null()
 }
 
 fn carry_on_failure(payload: &Value) -> bool {
@@ -1965,6 +2164,54 @@ pub fn read_ledger(path: &Path) -> io::Result<Recovered> {
     Ok(recover(&bytes))
 }
 
+/// One read of a settled writer: do not hand off a recovered prefix or a terminal receipt for another run.
+pub(crate) struct SettledHandoff {
+    pub metadata: Value,
+    pub events: Vec<Value>,
+    pub checkpoints: usize,
+}
+
+pub(crate) fn read_ledger_for_handoff_start(path: &Path, mission: &str) -> Option<Value> {
+    let records = head(path).ok()?;
+    let record = records.first()?;
+    (metadata(record)?.mission_id == mission)
+        .then(|| record["metadata"].clone())
+}
+
+pub(crate) fn read_settled_handoff(path: &Path, mission: &str) -> io::Result<SettledHandoff> {
+    let invalid = || io::Error::other("The handoff needs a whole ledger and the settled run's own terminal receipt.");
+    let recovered = read_ledger(path)?;
+    if recovered.unreadable || !recovered.issues.is_empty() {
+        return Err(invalid());
+    }
+    let metadata = recovered.records.first().ok_or_else(invalid)?["metadata"].clone();
+    if metadata["missionId"].as_str() != Some(mission) {
+        return Err(invalid());
+    }
+    let expected_run = metadata["runId"].as_str().filter(|id| safe_id(id)).ok_or_else(invalid)?;
+    let mut checkpoints = 0;
+    let mut events = Vec::new();
+    let mut sequence = 0;
+    for record in recovered.records.into_iter().skip(1) {
+        if record["recordType"] == "mission.checkpoint" {
+            checkpoints += 1;
+        } else if record["recordType"] == "mission.event" {
+            let event = decode_value(record).and_then(|mut record| record.as_object_mut()?.remove("event"))
+                .ok_or_else(invalid)?;
+            let next = event["sequence"].as_u64().filter(|&n| n > sequence).ok_or_else(invalid)?;
+            if event["missionId"].as_str() != Some(mission) || event["runId"].as_str() != Some(expected_run) {
+                return Err(invalid());
+            }
+            sequence = next;
+            events.push(event);
+        }
+    }
+    if RunEnd::latest(events.iter()).is_none() {
+        return Err(invalid());
+    }
+    Ok(SettledHandoff { metadata, events, checkpoints })
+}
+
 /// mission-store's `readLedgerFile`: a last line with no end is dropped (`truncated-tail`); the header must be the
 /// first line, a `mission.created` at `ledgerSequence` 1 (or with no numbering at all); after it each record must parse, share the header's schema
 /// version, be a ledger record type and carry the next `ledgerSequence`. The first that does not is `invalid-record`,
@@ -2013,6 +2260,7 @@ pub fn recover(bytes: &[u8]) -> Recovered {
                 && (!numbered || r["ledgerSequence"].as_u64() == Some(expected))
                 && r["recordType"].as_str().is_some_and(|t| BODY_RECORDS.contains(&t))
                 && (r["recordType"] != "mission.peer" || (version_num >= 5 && decode_value(r.clone()).is_some()))
+                && (r["recordType"] != "mission.host_failure" || host_failure(r).is_some())
                 && (r["recordType"] != "mission.checkpoint"
                     || crate::checkpoint_reader::checkpoint_record_fits(r, &mission, checkpoints, last_event))
         });
@@ -2094,6 +2342,14 @@ pub fn mission_title(prompt: &str) -> String {
     let (text, _) = crate::attachments::split_attachments(prompt);
     let trimmed = text.trim().split('\n').next().unwrap_or_default().to_owned();
     crate::path_title::path_only_title(&trimmed).unwrap_or(trimmed)
+}
+
+/// The persisted-history title, shared by the cached and direct readers. An
+/// older attachment-only record has no typed title (Electron App.tsx:794–814,
+/// 8311); do not replace the empty result with the attachment name or preamble.
+/// Preserve Native's existing fallback when there is no recorded prompt at all.
+pub(crate) fn stored_mission_title(prompt: &str) -> String {
+    if prompt.trim().is_empty() { "Untitled".into() } else { mission_title(prompt) }
 }
 
 // Convenience API when an unreadable directory need not be distinguished from an empty one.
@@ -2181,7 +2437,7 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
                     failed = false;
                     cancelled = false;
                 }
-                Some("route.limit_detected") => {
+                Some("route.limit_detected") if legacy_limit_ends_run(&event["payload"]) => {
                     running = false;
                 }
                 Some("run.failed") => {
@@ -2197,9 +2453,16 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
                 _ => {}
             }
         }
+        let host = records.iter().rev().find_map(host_failure);
         let updated = last_activity_at(&m.created_at, events.values().copied());
-        let title = mission_title(&m.prompt);
-        let run_end = RunEnd::latest(events.values().copied());
+        let updated = if let Some((_, when)) = host { updated.max(when.to_owned()) } else { updated };
+        let title = stored_mission_title(&m.prompt);
+        let run_end = RunEnd::with_host_failure(RunEnd::latest(events.values().copied()), host.map(|(message, _)| message));
+        if host.is_some() && matches!(run_end, Some(RunEnd::Failed { .. })) {
+            running = false;
+            failed = true;
+            cancelled = false;
+        }
         let ordered_events = events.values().copied().cloned().collect::<Vec<_>>();
         let waiting_question = if run_end == Some(RunEnd::Completed) {
             crate::needs_you::open_question(&ordered_events)
@@ -2210,11 +2473,7 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
             words: m.prompt,
             mission_id: m.mission_id,
             window_send_id,
-            title: if title.is_empty() {
-                "Untitled".into()
-            } else {
-                title
-            },
+            title,
             runtime: m.runtime,
             model: m.model,
             created_at: m.created_at,
@@ -2262,6 +2521,7 @@ pub struct Snapshot {
     pub items: Vec<Item>,
     pub timings: Vec<crate::time_marker::TurnTiming>,
     pub peer_links: Vec<(String, PeerLink)>,
+    pub peer_link_index: Option<HashMap<String, Vec<usize>>>,
     pub turn_metas: Vec<Metadata>,
     pub turn_edits: BTreeMap<String, Option<Vec<crate::changes::File>>>,
     pub cost: Option<crate::benchmark::RunCost>,
@@ -2276,6 +2536,8 @@ pub struct Snapshot {
     pub interrupted: bool,
     /// The tip's record holds only its failure and the host's notes (`thread_view::runtime_never_started`).
     pub never_started: bool,
+    /// The current tip has a visible retry note whose code says the provider is turning requests away.
+    pub busy_provider: bool,
     /// The tip failed on its provider's side (`failure_words::offers_continue`): its card offers Continue.
     pub busy_continue: bool,
     /// The tip failed on its model's limit or on a down free model (`failure_words::offers_next_model`): its card offers the next free model.
@@ -2287,6 +2549,21 @@ pub struct Snapshot {
     /// Part of the tip's record could not be read: the same fact the inspector counts as an integrity issue.
     pub damaged: bool,
 }
+impl Snapshot {
+    /// Index the assembled projection, without cloning link text or changing event order.
+    pub fn index_peer_links(&mut self) {
+        let mut by_mission = HashMap::<String, Vec<usize>>::new();
+        for (i, (mission, _)) in self.peer_links.iter().enumerate() {
+            if let Some(indices) = by_mission.get_mut(mission) {
+                indices.push(i);
+            } else {
+                by_mission.insert(mission.clone(), vec![i]);
+            }
+        }
+        self.peer_link_index = Some(by_mission);
+    }
+}
+
 
 /// Electron missionView.ts:3110–3122,4434–4443 uses the last message *the provider*
 /// marked final in the current mission. The transcript marks additional messages
@@ -2486,6 +2763,12 @@ impl Session {
         &self.anchor
     }
 
+    /// The decision card needs event provenance, not the inspector's derived rows.
+    pub fn last_inspectable_events(&self) -> impl Iterator<Item = &Value> {
+        self.readers.iter().rev().find(|reader| reader.transcript.metadata.is_some())
+            .into_iter().flat_map(|reader| reader.transcript.events.values())
+    }
+
     pub fn inspector_inputs(&self) -> Vec<crate::inspector::TurnInput> {
         self.readers
             .iter()
@@ -2526,10 +2809,12 @@ impl Session {
                     events: t.events.values().cloned().collect(),
                     event_count: t.event_count(),
                     events_truncated: t.trimmed,
-                    signal_rail: t.signal_rail.clone(),
+                    signal_rail: t.signal_rail().to_vec(),
                     checkpoints_count: t.checkpoints.len(),
                     last_checkpoint_epoch,
-                    integrity_issue_count: usize::from(t.error.is_some()),
+                    integrity_issue_count: usize::from(t.error.is_some())
+                        + usize::from(reader.tail.lines.invalid)
+                        + usize::from(!reader.tail.lines.pending.is_empty() || reader.tail.lines.skipping),
                     recovery: t.recovery.clone(),
                 })
             })
@@ -2778,13 +3063,24 @@ impl Session {
             snapshot.live = if snapshot.running { reader.transcript.live.clone() } else { None };
             snapshot.failed = reader.transcript.failed;
             if is_tip {
-                snapshot.run_end = RunEnd::latest(reader.transcript.events.values());
+                snapshot.run_end = RunEnd::with_host_failure(
+                    RunEnd::latest(reader.transcript.events.values()), reader.transcript.host_failure.as_deref(),
+                );
                 snapshot.tip_decision = Some((!snapshot.running
                     && reader.transcript.metadata.as_ref().is_some_and(|m| !m.prompt.trim().is_empty()))
                     .then(|| decision_from_record(&reader.transcript))
                     .flatten());
             }
             snapshot.never_started = crate::thread_view::runtime_never_started(reader.transcript.events.values());
+            // missionView.ts:3928,4524 — only an explicitly busy diagnostic, not another retry's identical words.
+            snapshot.busy_provider = snapshot.running && reader.transcript.events.values().any(|event| {
+                event["type"] == "adapter.diagnostic"
+                    && event["payload"]["code"].as_str().is_some_and(|code| code.ends_with(".provider_busy.runtime_error"))
+                    && event["payload"]["message"].as_str().is_some_and(|said| {
+                        let visible = scrub(said);
+                        reader.transcript.items.iter().any(|item| matches!(item, Item::Note { text, .. } if text == &visible))
+                    })
+            });
             snapshot.busy_continue = crate::failure_words::offers_continue(reader.transcript.events.values(), snapshot.running);
             snapshot.next_model = crate::failure_words::offers_next_model(reader.transcript.events.values(), snapshot.running);
             snapshot.next_model_down = crate::failure_words::offers_next_model_down(reader.transcript.events.values(), snapshot.running);
@@ -2805,6 +3101,7 @@ impl Session {
                 _ => None,
             };
         }
+        snapshot.index_peer_links();
         self.last = Some(snapshot.clone());
         Ok(snapshot)
     }
@@ -3048,6 +3345,84 @@ mod tests {
         let mut transcript = Transcript::default();
         transcript.apply(records);
         transcript
+    }
+
+    // Electron missionView.ts:3997–4022: a later reply or tool ends the caret, unless the reply resumes.
+    #[test]
+    fn streaming_reply_closure_does_not_revisit_the_drawn_prefix() {
+        let tally = |past: usize| {
+            let temp = Temp::new();
+            let path = temp.path("stream");
+            let mut rows = vec![created("stream", "Synthetic prompt")];
+            for i in 1..=past {
+                rows.push(event(i as u64, "tool.completed", json!({"itemId":format!("old-{i}"), "name":"Read"})));
+            }
+            write(&path, &rows);
+            let mut session = Session::new(temp.0.clone(), "stream".into());
+            session.poll().unwrap();
+            let n = past as u64;
+            let mut next = OpenOptions::new().append(true).open(&path).unwrap();
+            for row in [
+                event(n + 1, "message.delta", json!({"itemId":"first","text":"first"})),
+                event(n + 2, "tool.started", json!({"itemId":"call","name":"Read"})),
+                event(n + 3, "message.delta", json!({"itemId":"resumes","text":"left"})),
+                event(n + 4, "message.delta", json!({"itemId":"other","text":"other"})),
+                event(n + 5, "message.delta", json!({"itemId":"resumes","text":" right"})),
+
+            ] {
+                writeln!(next, "{row}").unwrap();
+            }
+            let partial = session.poll().unwrap();
+            assert!(partial.items.iter().any(|item| matches!(item,
+                Item::Assistant { text, r#final: false, .. } if text == "left right")));
+            writeln!(next, "{}", event(n + 6, "message.delta",
+                json!({"itemId":"close","text":"last"}))).unwrap();
+            REPLY_CLOSE_VISITS.set(0);
+            let snapshot = session.poll().unwrap();
+            let replies = snapshot.items.iter().filter_map(|item| match item {
+                Item::Assistant { text, r#final, .. } => Some((text.as_str(), *r#final)),
+                _ => None,
+            }).collect::<Vec<_>>();
+            assert_eq!(replies, [("first", true), ("left right", true), ("other", true), ("last", false)]);
+            REPLY_CLOSE_VISITS.get()
+        };
+        let small = tally(10);
+        let large = tally(300);
+        assert_eq!(small, large, "reply closure visits must not depend on previous items");
+        assert_eq!(large, 3, "only the three replies made final are visited");
+    }
+
+    // Electron missionView.ts:3997–4022: a tool that starts after a reply switches off its caret.
+    #[test]
+    fn a_tool_start_on_its_own_closes_the_preceding_reply() {
+        let temp = Temp::new();
+        let path = temp.path("stream");
+        write(
+            &path,
+            &[
+                created("stream", "Synthetic prompt"),
+                event(1, "run.started", json!({})),
+                event(2, "message.delta", json!({"itemId":"first","text":"First reply"})),
+            ],
+        );
+        let mut session = Session::new(temp.0.clone(), "stream".into());
+        let current = session.poll().unwrap();
+        assert!(current.items.iter().any(|item| matches!(
+            item, Item::Assistant { text, r#final: false, .. } if text == "First reply"
+        )));
+
+        writeln!(
+            OpenOptions::new().append(true).open(&path).unwrap(),
+            "{}",
+            event(3, "tool.started", json!({"itemId":"call","name":"Read"}))
+        ).unwrap();
+        let current = session.poll().unwrap();
+        assert!(current.items.iter().any(|item| matches!(
+            item, Item::Tool { detail, status: Status::Running, .. } if detail.id == "stream:call" && !detail.finished
+        )));
+        assert!(current.items.iter().any(|item| matches!(
+            item, Item::Assistant { text, r#final: true, .. } if text == "First reply"
+        )), "a tool start on its own closes the preceding reply");
     }
 
     #[test]
@@ -3883,6 +4258,35 @@ mod tests {
         )));
     }
 
+    // apps/desktop/src/renderer/src/the-terminal-turns-are-drawn-as-yours.test.tsx:130–139;
+    // App.tsx:571–575, 612, 627. Native clones metadata at the actual Session polling boundary.
+    // case: keeps the flag on every copy of a turn the window makes, the one a reply carries included
+    #[test]
+    fn reopening_a_joined_terminal_reply_keeps_the_runtime_on_both_turn_copies() {
+        use crate::conversation_turns::{in_terminal, TerminalSeam, terminal_seam_before};
+        let dir = Temp::new();
+        let mut entry = created("terminal_first", "Run it here.");
+        entry["metadata"]["runtime"] = json!("claude");
+        entry["metadata"]["startedBy"] = json!({"kind":"terminal","exchange":1});
+        let mut reply = created("terminal_reply", "And verify it.");
+        reply["metadata"]["runtime"] = json!("claude");
+        reply["metadata"]["startedBy"] = json!({"kind":"terminal","exchange":2});
+        reply["metadata"]["createdAt"] = json!("2026-01-01T00:00:01Z");
+        reply["metadata"]["continuesFrom"] = json!({"missionId":"terminal_first","reason":"follow-up"});
+        write(&dir.path("terminal_first"), &[entry, event(1, "run.completed", json!({}))]);
+        write(&dir.path("terminal_reply"), &[reply, event(1, "run.completed", json!({}))]);
+        for anchor in ["terminal_first", "terminal_reply"] {
+            let snapshot = Session::new(dir.0.clone(), anchor.into()).poll().unwrap();
+            assert_eq!(snapshot.tip, "terminal_reply");
+            assert_eq!(snapshot.turn_metas.iter().map(in_terminal).collect::<Vec<_>>(),
+                [Some("claude"), Some("claude")], "both earlier and continuing copies keep their terminal identity");
+            let entering = in_terminal(&snapshot.turn_metas[0]);
+            assert_eq!(terminal_seam_before(None, entering), Some(TerminalSeam::Into("claude".into())));
+            assert_eq!(terminal_seam_before(entering, in_terminal(&snapshot.turn_metas[1])), None,
+                "the copied reply does not insert a false Back in Locust seam");
+        }
+    }
+
     fn set_modified(path: &Path, ago: Duration) {
         let file = OpenOptions::new().write(true).open(path).unwrap();
         file.set_times(fs::FileTimes::new().set_modified(SystemTime::now() - ago))
@@ -4313,3 +4717,29 @@ mod restated_reply_tests;
 #[cfg(test)]
 #[path = "mission_view_row_projection_sweep_tests.rs"]
 mod mission_view_row_projection_sweep_tests;
+
+#[cfg(test)]
+#[allow(dead_code, reason = "Used by the eager projection regression break")]
+fn clone_projection_event(event: &Value) -> Value {
+    #[cfg(test)]
+    PROJECTION_CLONES.set(PROJECTION_CLONES.get() + 1);
+    event.clone()
+}
+
+#[cfg(test)]
+thread_local! {
+    static PROJECTION_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// case: apps/desktop/src/renderer/src/missionView.ts:1827
+#[test]
+fn applying_a_streamed_tool_turn_borrows_projection_event_payloads() {
+    let mut transcript = Transcript::default();
+    PROJECTION_CLONES.set(0);
+    transcript.apply((1..=32).map(|n| serde_json::json!({"event": {
+        "sequence":n, "type":"tool.started", "occurredAt":"2026-08-31T16:00:00.000Z",
+        "payload":{"itemId":format!("tool-{n}"), "name":"shell", "command":"pwd"}
+    }})).collect());
+    assert!(transcript.items.iter().any(|item| matches!(item, Item::Trace(_))));
+    assert_eq!(PROJECTION_CLONES.get(), 0, "projection readers must borrow all 32 held payloads");
+}

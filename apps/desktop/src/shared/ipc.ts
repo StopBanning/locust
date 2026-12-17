@@ -877,13 +877,13 @@ export const WORKSPACE_SETTINGS_READ_CHANNEL = 'workspace-settings:read'
 export const WORKSPACE_SETTINGS_WRITE_CHANNEL = 'workspace-settings:write'
 /**
  * THE SETTINGS THAT GRANT NOTHING (0.849), changed alone. The whole write stays on the computer, since it carries Auto,
- * what teammates may reach, swarm and relay; so in a browser Colin could not turn Plans off (2026-11-01). These change
+ * what teammates may reach and relay; so in a browser Colin could not turn Plans off (2026-11-01). These change
  * the look, the asking for a plan, and what teammates remember, which a browser already adds to; the computer merges
  * only them into its own settings, whatever else a change names. The model a new chat starts on is one too (0.850):
  * a browser already starts a run on any model.
  */
 export const WORKSPACE_SETTINGS_CHANGE_CHANNEL = 'workspace-settings:change'
-export const SETTINGS_A_BROWSER_MAY_CHANGE = ['keepATodoList', 'replySize', 'layout', 'tube', 'terminalFaces', 'plush', 'metal', 'metalStrength', 'metalMotion', 'metalBend', 'aboutYou', 'aboutYouSuggestions', 'memoryMode', 'newChatRoute'] as const
+export const SETTINGS_A_BROWSER_MAY_CHANGE = ['keepATodoList', 'replySize', 'codeFont', 'layout', 'tube', 'terminalFaces', 'plush', 'accountOnChip', 'metal', 'metalStrength', 'metalMotion', 'metalBend', 'aboutYou', 'aboutYouSuggestions', 'memoryMode', 'newChatRoute'] as const
 export const WORKSPACE_CHOOSE_CHANNEL = 'workspace:choose'
 /** Start here, on the window's question about a folder like home or `.claude` (0.790): the current folder is kept. */
 export const WORKSPACE_CONFIRM_CHANNEL = 'workspace:confirm'
@@ -1622,7 +1622,7 @@ export interface ApprovalRuleFromCardRequest {
 /** An approval answered somewhere else -- a question answered in Antigravity's own window. */
 export const MISSION_APPROVAL_WITHDRAWN_CHANNEL = 'mission-approval:withdrawn'
 
-export type LocalRuntimeId = 'codex' | 'claude' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'antigravity' | 'muse' | 'kilo' | 'omniroute'
+export type LocalRuntimeId = 'codex' | 'claude' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'antigravity' | 'muse' | 'kilo' | 'apple' | 'omniroute'
 
 export type TeammateHue = 'lime' | 'blue' | 'violet' | 'clay' | 'teal' | 'butter' | 'rose' | 'slate' | 'pearl' | 'indigo' | 'coral'
 
@@ -2528,6 +2528,12 @@ export type CodexMissionErrorCode =
    * started; the words go back in the box, and the window asks once, over it: Choose another folder, or Start here.
    */
   | 'FOLDER_NOT_CONFIRMED'
+  /**
+   * The other Locust app is running this conversation's runtime session right now (session-lock.ts, 2 Dec 2026).
+   * Nothing was recorded or started, and it is never queued (a queued send would continue from this app's older
+   * record): the words go back in the box with the refusal.
+   */
+  | 'SESSION_HELD'
 
 export interface CodexMissionError {
   readonly code: CodexMissionErrorCode
@@ -2698,11 +2704,6 @@ export type ModelCatalogResponse =
     }
   | { readonly ok: false; readonly error: { readonly code: 'MODELS_UNAVAILABLE'; readonly message: string } }
 
-/**
- * Workspace-wide settings. `swarm` runs every mission at its model's MAXIMUM
- * supported effort -- which is only meaningful because the catalog reports
- * effort per model, so "maximum" is a real value rather than a guess.
- */
 /** The shell layout a person has asked for. `auto` follows the window width. */
 export type LayoutPreference = 'auto' | 'compact' | 'wide'
 /** How much theatre the boot screen is allowed. */
@@ -2722,6 +2723,17 @@ export type TubePreference = 'full' | 'subtle' | 'off'
  * Absent or malformed reads as `standard`, which is 15px.
  */
 export type ReplyTextSize = 'standard' | 'large' | 'largest'
+
+/**
+ * The face for code, paths and commands (0.877): Geist Mono, or Paper Mono.
+ *
+ * Colin, 2026-11-14, with the two set side by side: "we can have it as a font
+ * option, I love that idea". An option beside Geist Mono, never a replacement,
+ * and only `--lc-font-mono` changes: the reply, the chrome and the titles keep
+ * their faces. The Rust app reads the same `codeFont` key. Absent or malformed
+ * reads as `geist`.
+ */
+export type CodeFont = 'geist' | 'paper'
 
 /**
  * The metal on the send button.
@@ -2758,8 +2770,8 @@ export type MetalStrength = 'subtle' | 'standard' | 'strong'
  */
 export type MetalMotion = 'hover' | 'always'
 
+/** Workspace-wide settings. (`swarm`, every run at its model's maximum effort, was cut in 0.880.) */
 export interface WorkspaceSettings {
-  readonly swarm: boolean
   /** The metal on the send button; `off` removes it entirely. */
   readonly metal?: MetalPreset
   readonly metalStrength?: MetalStrength
@@ -2773,6 +2785,8 @@ export interface WorkspaceSettings {
   readonly terminalFaces?: boolean
   /** Every one of our bots is plush faux fur instead of plastic (0.577). Off unless chosen. */
   readonly plush?: boolean
+  /** The model chip names the account a conversation runs on (0.882). Off unless chosen: renderer/src/accountOnChip.ts. */
+  readonly accountOnChip?: boolean
   /**
    * A Claude Code teammate may use the person's own skills, from
    * ~/.claude/skills, as well as the folder's (0.679). Off unless chosen:
@@ -2864,6 +2878,8 @@ export interface WorkspaceSettings {
    * setting at all.
    */
   readonly replySize: ReplyTextSize
+  /** The face for code, paths and commands. Absent or malformed reads as `geist`; see `CodeFont`. */
+  readonly codeFont?: CodeFont
   /**
    * A3.3: the command Locust runs in a teammate's folder after a turn that
    * changed files -- THIS folder's, as the window sees it. The person's
@@ -3477,7 +3493,7 @@ export type CodexMissionUpdate =
         /** A walk through a change (0.771): its answer is the Changes panel's, never a conversation. */
         | { readonly kind: 'walkthrough' }
         /** The turn before ran out of `from`'s plan, and Locust carried the work on (0.774). */
-        | { readonly kind: 'carry-on'; readonly from: MissionRuntimeId }
+        | { readonly kind: 'carry-on'; readonly from: MissionRuntimeId; readonly folder?: string }
         /** The person's check failed after the turn before, and Locust sent it back to fix (0.812, shared/check-fix.ts). */
         | { readonly kind: 'check-fix'; readonly fix: number; readonly of: number; readonly command: string }
       /**
@@ -3545,6 +3561,14 @@ export type CodexMissionUpdate =
       readonly tidyRefused?: readonly string[]
       /** Lines suggested for the person's About-you note, now waiting for them (0.424). */
       readonly aboutYouSuggested?: readonly string[]
+    }
+  /**
+   * What apps sent to working conversations and wait for their turns to end (main/app-message-queue.ts), whole, each
+   * time it changes. Shown under the conversation it waits in as "from an app".
+   */
+  | {
+      readonly kind: 'app-queue'
+      readonly rows: readonly AppQueuedRow[]
     }
   /** Why a teammate did NOT reply on their own, said in the thread that shared. */
   | {
@@ -3614,6 +3638,7 @@ export interface PublicRecoveredMission {
   readonly phase: 'completed' | 'failed' | 'cancelled' | 'interrupted'
   readonly events: readonly NormalizedRuntimeEvent[]
   readonly eventCount: number
+  readonly waitingQuestion?: string | undefined
   readonly eventsTruncated: boolean
   /**
    * What the run cost in MONEY -- dollars a runtime priced, or Copilot's
@@ -3717,6 +3742,8 @@ export interface PublicRecoveredMission {
         /** The turn before ran out of `from`'s plan, and Locust carried the work on (0.774). Nobody typed it. */
         readonly kind: 'carry-on'
         readonly from: MissionRuntimeId
+        /** The folder an app named for the conversation, carried on in it (0.872). */
+        readonly folder?: string
       }
     | {
         /**
@@ -3826,6 +3853,12 @@ export interface DesktopApi {
   readonly ownCommands?: import('./own-commands.js').OwnCommandsApi
   readQueuedMessages(): Promise<QueuedMessagesResponse>
   writeQueuedMessages(rows: readonly SavedQueuedMessage[]): Promise<QueuedMessagesResponse>
+  /** A person's message, given to the running turn without stopping it (main/mid-turn.ts). */
+  steerMission?(missionId: string, text: string, messageId: string): Promise<import('./queued-messages.js').MissionSteerResponse>
+  steerKindOf?(missionId: string): Promise<import('./queued-messages.js').MissionSteerKind>
+  /** What apps queued behind working turns, and taking one out (main/app-message-queue.ts). */
+  readAppQueue?(): Promise<readonly AppQueuedRow[]>
+  removeAppQueued?(id: string): Promise<boolean>
   /**
    * Locust in a browser (0.830, shared/desk.ts): set only there, naming the computer it is the window of. The window
    * hides what means nothing in a browser -- its own window controls -- and opens links in the browser.
@@ -3836,7 +3869,7 @@ export interface DesktopApi {
   deskTakeBack?(): Promise<void>
   readonly platform: string
   /** How many things need the person now: the taskbar shows it (0.379). */
-  setNeedsYouCount(count: number): void
+  setNeedsYouCount(count: number, missionId?: string): void
   /** Since you were away (0.590): the last attention mark, if long enough ago to count. */
   getAwaySince(): Promise<{ readonly since?: string }>
   /** A new absence ended: the window came back after at least AWAY_MINIMUM_MS. */
@@ -4364,4 +4397,17 @@ export const ROLE_DESCRIPTIONS: Readonly<Record<TeammateRole, string>> = {
 export function roleLabelOf(teammate: Pick<PublicTeammate, 'role' | 'roleTitle'>): string {
   const title = teammate.roleTitle?.trim() ?? ''
   return teammate.role === 'Custom' && title.length > 0 ? title : teammate.role
+}
+
+/** One message an app queued behind a working turn (main/app-message-queue.ts), as the window is told of it. */
+export interface AppQueuedRow {
+  readonly id: string
+  readonly conversationId: string
+  readonly text: string
+  readonly messageId: string
+  readonly from?: string
+  readonly queuedAt: string
+  readonly held?: string
+  /** The conversation's newest turn when the host said this: the one the window has on screen. */
+  readonly turnId?: string
 }

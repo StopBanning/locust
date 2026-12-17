@@ -1,23 +1,23 @@
 //! A teammate wearing a pet: the pet drawn where the bot was (Electron's `TeammateBot` with a pet, `PetSprite.tsx`), its
 //! row played for what the teammate is doing (`locust_core::pet_motion`), with a bot's marks kept: the waiting ring and
 //! the presence dot. A pet that cannot be drawn shows its bot, never an empty box (`a-teammate-can-be-a-pet.test.tsx`).
-//! Codex Buddy keeps its own drawing (`buddy_moves`), so it never comes here.
+//! Codex Buddy can wear a screen driven by its rig (`buddy_moves`), but a different sheet is drawn unmodified.
 //!
 //! Each worn pet's sheet is read and cut into its cells once, off the window thread; the cells become images.
 
 use super::*;
 use locust_core::bot_rig::FaceActivity;
 use locust_core::bot_spec::{PetRef, PetSource};
-use locust_core::pet_motion::{pet_cell_on, pet_next_change_on, pet_state_for};
+use locust_core::pet_motion::{pet_cell_on, pet_fade_ms_on, pet_next_change_on, pet_state_for};
 use locust_core::pet_puppets::{measured_puppet, wears_puppet, PetPuppet};
 use locust_core::pets::PetState;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 /// A sheet cut into cells: (row, column) to its pixels, how many rows it has, its in-betweens (`sheet_tweens`), and, for one of the pets Colin kept on
 /// the sheet measured, its puppet and its resting drawing's pixels (`locust_core::pet_puppets::measured_puppet`).
-type Cells = (Vec<((u32, u32), u32, u32, Vec<u8>)>, u8, u8, Option<PuppetCut>);
+type Cells = (Vec<((u32, u32), u32, u32, Vec<u8>)>, u8, u8, Option<PuppetCut>, bool);
 type PuppetCut = (&'static PetPuppet, u32, u32, Vec<u8>);
 
 pub(crate) enum Sheet {
@@ -31,17 +31,36 @@ pub(crate) enum Sheet {
     Missing,
 }
 
+/// The last painted cell and the one fading off it (Electron PetSprite.tsx:141–145).
+#[derive(Default)]
+struct PetPaint {
+    sheet: String,
+    cell: Option<(u32, u32)>,
+    fading: Option<((u32, u32), f64)>,
+}
+
 pub(crate) struct PetFaces {
     pub(crate) sheets: RefCell<HashMap<String, Sheet>>,
     /// Pets a face wanted while no sheet was asked for: read on the next poll.
     wanted: RefCell<Vec<PetRef>>,
+    /// Ready Buddy sheets that are not the sheet measured for the rig.
+    other_buddies: RefCell<HashSet<String>>,
     /// When each face's current state began, so a row that plays then settles starts from its first cell.
     clocks: RefCell<HashMap<String, (PetState, f64)>>,
-    /// The soonest a drawn pet changes cell, in seconds: the poll wakes the window for it.
+    paint: RefCell<HashMap<String, PetPaint>>,
+    /// The next absolute paint deadline on the pet clock: poll wakes and invalidates there.
     next_change: Cell<Option<f64>>,
     tx: Sender<(String, Option<Cells>)>,
     rx: Receiver<(String, Option<Cells>)>,
     pub(crate) waker: RefCell<Option<rune::Waker>>,
+}
+
+impl PetFaces {
+    /// The state the pet face in `slot_key` was last drawn in, for the window's own tests.
+    #[cfg(test)]
+    pub(crate) fn drawn_state(&self, slot_key: &str) -> Option<PetState> {
+        self.clocks.borrow().get(slot_key).map(|(state, _)| *state)
+    }
 }
 
 impl Default for PetFaces {
@@ -50,7 +69,9 @@ impl Default for PetFaces {
         Self {
             sheets: RefCell::default(),
             wanted: RefCell::default(),
+            other_buddies: RefCell::default(),
             clocks: RefCell::default(),
+            paint: RefCell::default(),
             next_change: Cell::new(None),
             tx,
             rx,
@@ -68,7 +89,35 @@ fn key_of(pet: &PetRef) -> String {
     format!("{source}/{}", pet.id)
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_NOW: Cell<Option<f64>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static OWNED_SLOT_KEYS: Cell<usize> = const { Cell::new(0) };
+}
+
+fn owned_slot_key(key: &str) -> String {
+    #[cfg(test)]
+    OWNED_SLOT_KEYS.set(OWNED_SLOT_KEYS.get() + 1);
+    key.to_owned()
+}
+
+/// Allocate a slot key only when its clock or paint record first appears.
+fn slot_record<'a, V>(slots: &'a mut HashMap<String, V>, key: &str, initial: impl FnOnce() -> V) -> &'a mut V {
+    if !slots.contains_key(key) {
+        slots.insert(owned_slot_key(key), initial());
+    }
+    slots.get_mut(key).expect("slot was present or just inserted")
+}
+
 fn now() -> f64 {
+    #[cfg(test)]
+    if let Some(at) = TEST_NOW.get() {
+        return at;
+    }
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
 }
@@ -98,6 +147,34 @@ pub(crate) fn cut_sheet(width: u32, height: u32, rgba: &[u8], rows: u8) -> Vec<(
     out
 }
 
+fn ask_for(faces: &PetFaces, pet: &PetRef, key: &str) {
+    let mut wanted = faces.wanted.borrow_mut();
+    if !wanted.iter().any(|w| key_of(w) == key) {
+        wanted.push(pet.clone());
+    }
+}
+
+/// TeammateBot.tsx:408–415: a ready Buddy gets the rig only if the atlas has its measured screen.
+pub(crate) fn buddy_uses_own_sheet(s: &State, pet: &PetRef) -> bool {
+    let faces = &s.pet_faces;
+    let key = key_of(pet);
+    if !faces.sheets.borrow().contains_key(&key) {
+        ask_for(faces, pet, &key);
+    }
+    faces.other_buddies.borrow().contains(&key)
+}
+
+fn atlas_cells(pet_id: &str, w: u32, h: u32, rgba: &[u8], rows: u8) -> Cells {
+    use locust_core::buddy_moves::{screen_face_for, screen_fits};
+    // pets.ts:145: classify the decoded pixels, not the name or path of the sheet.
+    let other_buddy = screen_face_for(pet_id).is_some_and(|face| !screen_fits(face, rgba, w as usize, h as usize));
+    let puppet = measured_puppet(pet_id, rgba, w as usize, h as usize).map(|p| {
+        let (cw, ch, px) = crate::look::puppets::cut_rest(p, w, rgba);
+        (p, cw, ch, px)
+    });
+    (cut_sheet(w, h, rgba, rows), rows, sheet_tweens(w, h, rows), puppet, other_buddy)
+}
+
 /// The pet's face at `size`, or None while its sheet is not ready (or cannot be drawn): the caller draws the bot.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pet_face(
@@ -114,10 +191,7 @@ pub(crate) fn pet_face(
     let sheets = faces.sheets.borrow();
     let Some(sheet) = sheets.get(&key) else {
         drop(sheets);
-        let mut wanted = faces.wanted.borrow_mut();
-        if !wanted.iter().any(|w| key_of(w) == key) {
-            wanted.push(pet.clone());
-        }
+        ask_for(faces, pet, &key);
         return None;
     };
     let Sheet::Ready { cells, rows, tweens, .. } = sheet else { return None };
@@ -126,7 +200,7 @@ pub(crate) fn pet_face(
     let at = now();
     let started = {
         let mut clocks = faces.clocks.borrow_mut();
-        let entry = clocks.entry(slot_key.to_owned()).or_insert((state, at));
+        let entry = slot_record(&mut clocks, slot_key, || (state, at));
         if entry.0 != state {
             *entry = (state, at);
         }
@@ -134,17 +208,57 @@ pub(crate) fn pet_face(
     };
     let elapsed = (at - started) * 1000.0;
     let cell = pet_cell_on(state, elapsed, *rows, *tweens, still);
+    let wake = |seconds: f64| {
+        let deadline = at + seconds.max(crate::look::motion::PET_FACE_MIN_FRAME_SPACING_SECONDS);
+        if faces.next_change.get().is_none_or(|queued| deadline < queued) {
+            faces.next_change.set(Some(deadline));
+            if let Some(wake) = faces.waker.borrow().as_ref() {
+                wake(); // hand the new deadline from the view to poll
+            }
+        }
+    };
     if let Some(ms) = pet_next_change_on(state, elapsed, *tweens, still) {
-        let seconds = ms / 1000.0;
-        faces.next_change.set(Some(faces.next_change.get().map_or(seconds, |n| n.min(seconds))));
+        wake(ms / 1000.0);
     }
-    let image = cells.get(&(cell.row, cell.column)).or_else(|| cells.get(&(0, 0)))?;
+    let coord = (cell.row, cell.column);
+    let image = cells.get(&coord).or_else(|| cells.get(&(0, 0)))?;
+    // PetSprite.tsx:155–181,193–204: paint the new cell, then the previous cell fading off it
+    // for half a frame (petFadeMs, capped). Both use the same canvas box; no CSS transition.
+    let fading = {
+        let mut paint = faces.paint.borrow_mut();
+        let entry = slot_record(&mut paint, slot_key, PetPaint::default);
+        if entry.sheet != key {
+            *entry = PetPaint { sheet: key, ..PetPaint::default() };
+        }
+        let fade = f64::from(pet_fade_ms_on(state, *tweens, still)) / 1000.0;
+        if entry.cell != Some(coord) {
+            entry.fading = entry.cell.map(|last| (last, at));
+            entry.cell = Some(coord);
+        }
+        if fade <= 0.0 {
+            entry.fading = None;
+        }
+        entry.fading.and_then(|(last, since)| {
+            let remaining = fade - (at - since).max(0.0);
+            if remaining <= 0.0 {
+                entry.fading = None;
+                return None;
+            }
+            let image = cells.get(&last).or_else(|| cells.get(&(0, 0)))?;
+            wake(remaining.min(crate::look::motion::PET_FACE_MIN_FRAME_SPACING_SECONDS));
+            Some(el().key("pet-fading-cell").size(size, size).absolute(0.0, 0.0)
+                // PetSprite.tsx:155–181 samples alpha directly; no second enter or exit fade.
+                .transition(rune::Transition::none()).opacity_motion(rune::Spring::NONE)
+                .pixels_fit(image.pixels(), rune::SurfaceFit::Fit).opacity((remaining / fade) as f32))
+        })
+    };
     let marks = crate::look::bots::pet_marks_shape(size, activity == FaceActivity::Waiting, presence, light_theme);
     Some(
         el()
             .key(format!("pet-{slot_key}"))
             .size(size, size)
             .child(el().size(size, size).pixels_fit(image.pixels(), rune::SurfaceFit::Fit))
+            .children(fading)
             .child(rune::canvas(marks).size(size, size).absolute(0.0, 0.0))
             .a11y_hidden(),
     )
@@ -180,11 +294,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             std::thread::spawn(move || {
                 let cut = library.sheet(pet.source, &pet.id).ok().and_then(|(bytes, rows)| {
                     let (w, h, rgba) = crate::pet_picks::decode_webp(&bytes)?;
-                    let puppet = measured_puppet(&pet.id, &rgba, w as usize, h as usize).map(|p| {
-                        let (cw, ch, px) = crate::look::puppets::cut_rest(p, w, &rgba);
-                        (p, cw, ch, px)
-                    });
-                    Some((cut_sheet(w, h, &rgba, rows), rows, sheet_tweens(w, h, rows), puppet))
+                    Some(atlas_cells(&pet.id, w, h, &rgba, rows))
                 });
                 let _ = send.send((key, cut));
                 if let Some(wake) = waker {
@@ -195,19 +305,36 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
     while let Ok((key, cut)) = s.pet_faces.rx.try_recv() {
         let sheet = match (cut, s.image_cache.as_ref()) {
-            (Some((cells, rows, tweens, puppet)), Some(cache)) => Sheet::Ready {
-                cells: cells.into_iter().map(|(at, w, h, rgba)| (at, cache.rgba(w, h, rgba))).collect(),
-                rows,
-                tweens,
-                puppet: puppet.map(|(p, w, h, rgba)| (p, cache.rgba(w, h, rgba))),
-            },
-            _ => Sheet::Missing,
+            (Some((cells, rows, tweens, puppet, other_buddy)), Some(cache)) => {
+                let mut other_buddies = s.pet_faces.other_buddies.borrow_mut();
+                if other_buddy {
+                    other_buddies.insert(key.clone());
+                } else {
+                    other_buddies.remove(&key);
+                }
+                Sheet::Ready {
+                    cells: cells.into_iter().map(|(at, w, h, rgba)| (at, cache.rgba(w, h, rgba))).collect(),
+                    rows,
+                    tweens,
+                    puppet: puppet.map(|(p, w, h, rgba)| (p, cache.rgba(w, h, rgba))),
+                }
+            }
+            _ => {
+                s.pet_faces.other_buddies.borrow_mut().remove(&key);
+                Sheet::Missing
+            }
         };
         s.pet_faces.sheets.borrow_mut().insert(key, sheet);
         changed = true;
     }
-    if let Some(seconds) = s.pet_faces.next_change.take() {
-        tx.wake_after(Duration::from_secs_f64(seconds.max(crate::look::motion::PET_FACE_MIN_FRAME_SPACING_SECONDS)));
+    if let Some(deadline) = s.pet_faces.next_change.get() {
+        let remaining = deadline - now();
+        if remaining <= 0.0 {
+            s.pet_faces.next_change.set(None);
+            changed = true;
+        } else {
+            tx.wake_after(Duration::from_secs_f64(remaining));
+        }
     }
     changed
 }

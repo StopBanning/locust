@@ -57,6 +57,18 @@ fn compare_criteria_box_does_not_show_another_comparisons_points() {
 
     let mut s = State::default();
     s.data = Some(store);
+    // The Draft link is offered only when there is a judge to draft with (three-judges-vote.test.tsx:112–138).
+    s.models.insert("opencode".into(), vec![locust_core::engine::Models {
+        teammate: None,
+        runtime: "opencode".into(),
+        model: None,
+        effort: None,
+        models: vec![locust_core::engine::Model {
+            id: "opencode/judge-free".into(),
+            name: "Judge Free".into(),
+            efforts: vec![],
+        }],
+    }]);
     let first = seed_compare(&compare_store, &mut s, "First comparison");
     let second = seed_compare(&compare_store, &mut s, "Second comparison");
     s.compare

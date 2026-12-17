@@ -533,6 +533,31 @@ fn the_followup_has_its_own_bubble_and_does_not_erase_an_earlier_answer() {
     assert_eq!(info(&rt, "compare-said-b").text.as_deref(), Some("Not asked this."));
 }
 
+#[test]
+fn scorecard_shows_the_panel_consensus_dots_and_lead_words() {
+    // apps/desktop/src/renderer/src/three-judges-vote.test.tsx:87
+    // case: draws each point as the vote, a dot a judge, and names the three
+    let mut rt = scored_panel();
+    rt.update(|s, _| {
+        let judge = cmp(s).judge.as_mut().unwrap();
+        judge.route.label = Some("Codex".into());
+        judge.panel[0].route.label = Some("Ling 3.1".into());
+        judge.panel[1].route.label = Some("Nemotron".into());
+        for i in 1..=3 {
+            let snap = s.compare.snapshots.get_mut(&format!("judge-{i}")).unwrap();
+            let text = format!("Keep answer A.\nSCORE A 1: {} — Names merge sort.\nSCORE B 1: not met — No example.", if i < 3 { "met" } else { "not met" });
+            snap.items = vec![ledger::Item::Assistant { item_id: format!("said-{i}"), text, r#final: true }];
+        }
+    });
+    for _ in 0..20 { rt.frame(0.05); }
+    let words = text_in(&rt, "compare-judge-view").join(" ");
+    assert!(words.contains("THE JUDGES' VIEW · Codex, Ling 3.1 and Nemotron"), "{words}");
+    assert!(words.contains("The words below are Codex's."), "{words}");
+    let elements = rt.elements();
+    assert!(elements.iter().any(|e| e.label.as_deref() == Some("2 of 3 judges said met") && e.role == "img"));
+    assert_eq!(elements.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("compare-verdict-") && k.contains("-vote-"))).count(), 6);
+}
+
 fn scored_panel() -> Runtime<State> {
     use locust_core::compare::JudgePanelMember;
     screen(|s| {
@@ -595,4 +620,18 @@ fn the_scorecard_has_weighted_votes_and_a_table_instead_of_a_filled_card() {
     assert!(all.iter().any(|e| e.text.as_deref() == Some("×2") && e.help.as_deref() == Some("Counts 2 times in the score")));
     assert!(all.iter().any(|e| e.text.as_deref() == Some("2 of 2") && e.text_color == met.text_color));
     assert!(!text_in(&rt, "compare-scorecard").iter().any(|word| word.contains("(2 of 3 judges said met)")));
+}
+
+// case: the copy check goes when its hold ends, and the poll that sees it go asks for the window to be built again
+#[test]
+fn the_copy_check_goes_when_its_hold_ends() {
+    let hold = crate::look::motion::COMPARE_COPY_RECEIPT_HOLD;
+    let mut s = State::default();
+    s.compare.copied = Some((CompareSlotId::A, std::time::Instant::now()));
+    assert!(!poll(&mut s), "within its hold the check stands and nothing asks for a rebuild");
+    assert!(s.compare.copied.is_some());
+    let ended = std::time::Instant::now().checked_sub(hold + std::time::Duration::from_millis(10)).unwrap();
+    s.compare.copied = Some((CompareSlotId::A, ended));
+    assert!(poll(&mut s), "the poll at the end of the hold rebuilds the window");
+    assert!(s.compare.copied.is_none(), "and the check is gone");
 }

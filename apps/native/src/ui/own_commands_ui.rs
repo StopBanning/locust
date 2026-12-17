@@ -66,10 +66,30 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         s.own_commands.listed = listed;
         changed = true;
     }
-    let Some(wanted) = context(s) else {
-        return changed;
+    // The job reads only the profile and folders. Busy/face/model changes neither change its
+    // destination nor warrant a fresh snapshot of a whole teammate to compare on every poll.
+    let fallback;
+    let store = match s.data.as_ref() {
+        Some(store) => store,
+        None => {
+            fallback = native::store();
+            let Some(store) = fallback.as_ref() else { return changed };
+            store
+        }
     };
-    if s.own_commands.read_for.as_ref() != Some(&wanted) {
+    let profile = store.electron();
+    let teammate = selected_conversation(s).map(|(t, _)| t);
+    let already_read = s.own_commands.read_for.as_ref().is_some_and(|last| {
+        profile == last.profile.as_path()
+            && last.open == s.home.folder_path
+            && match (last.teammate.as_ref(), teammate) {
+                (None, None) => true,
+                (Some(old), Some(new)) => old.id == new.id && old.folder == new.folder,
+                _ => false,
+            }
+    });
+    if !already_read {
+        let wanted = Context { profile: profile.to_path_buf(), teammate: teammate.cloned(), open: s.home.folder_path.clone() };
         s.own_commands.read_for = Some(wanted.clone());
         s.own_commands_job.request(wanted, |context| own_commands::commands_in(&context.profile, context.folder().as_deref()));
     }
@@ -78,20 +98,24 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
 
 /// A folder's command waiting for the person's yes before its `!` lines run (App.tsx `commandAsk`): what to expand
 /// again once allowed, and the lines the card names.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Ask {
     pub name: String,
     pub source: Source,
     pub args: String,
     pub lines: Vec<String>,
+    pub target: Option<composer::DraftTarget>,
+    pub context: Option<Context>,
 }
 
 /// One command chosen from the menu, as App.tsx's `chooseOwnCommand` and `allowCommandAsk` send it to be expanded.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Chosen {
     pub name: String,
     pub source: Source,
     pub args: String,
+    target: composer::DraftTarget,
+    context: Context,
 }
 
 /// The person's own commands as `/` menu rows (Composer.tsx's `ownRows`), in readTree's order.
@@ -103,7 +127,8 @@ pub(super) fn menu_rows(s: &State) -> Vec<composer::SlashCommand> {
 /// and lands in the box; nothing is sent.
 pub(super) fn choose(s: &mut State, name: &str, source: Source, args: &str) {
     let Some(context) = context(s) else { return };
-    let chosen = Chosen { name: name.to_owned(), source, args: args.to_owned() };
+    let Some(target) = composer_wiring::capture_draft_key(s) else { return };
+    let chosen = Chosen { name: name.to_owned(), source, args: args.to_owned(), target, context: context.clone() };
     s.own_commands_expand_job.request((context, chosen), |(context, chosen)| {
         let answer = own_commands::expand_here(&context.profile, context.folder().as_deref(), &chosen.name, chosen.source, &chosen.args);
         (chosen, answer)
@@ -113,8 +138,9 @@ pub(super) fn choose(s: &mut State, name: &str, source: Source, args: &str) {
 /// Allow, on the card (App.tsx `allowCommandAsk`): the folder is allowed for good, then the command is expanded again.
 /// A folder that could not be allowed leaves the card as it was.
 pub(super) fn allow_ask(s: &mut State) {
-    let (Some(ask), Some(context)) = (s.own_commands.ask.clone(), context(s)) else { return };
-    let chosen = Chosen { name: ask.name, source: ask.source, args: ask.args };
+    let Some(ask) = s.own_commands.ask.clone() else { return };
+    let (Some(target), Some(context)) = (ask.target, ask.context) else { return };
+    let chosen = Chosen { name: ask.name, source: ask.source, args: ask.args, target, context: context.clone() };
     s.own_commands_expand_job.request((context, chosen), |(context, chosen)| {
         let folder = context.folder();
         let answer = match own_commands::allow(&context.profile, folder.as_deref()) {
@@ -135,15 +161,18 @@ pub(super) fn not_now(s: &mut State) {
 fn landed(s: &mut State, tx: &mut Tx, chosen: Chosen, answer: Expanded) {
     match answer {
         Expanded::Refused(_) => {}
-        Expanded::Ask(lines) => s.own_commands.ask = Some(Ask { name: chosen.name, source: chosen.source, args: chosen.args, lines }),
-        Expanded::Text { text, mode, teammate } => apply(s, tx, text, mode, teammate),
+        Expanded::Ask(lines) => s.own_commands.ask = Some(Ask { name: chosen.name, source: chosen.source, args: chosen.args, lines, target: Some(chosen.target), context: Some(chosen.context) }),
+        Expanded::Text { text, mode, teammate } => apply(s, tx, &chosen.target, text, mode, teammate),
     }
 }
 
 /// App.tsx `applyOwnCommand`: the mode the file names when the organization allows it (Auto turned on in Settings
 /// first, as choosing Auto does), the teammate it names when there is one by that name, and the prompt into the box
 /// with nothing attached. Nothing is sent.
-fn apply(s: &mut State, tx: &mut Tx, text: String, mode: Option<&'static str>, teammate: Option<String>) {
+fn apply(s: &mut State, tx: &mut Tx, target: &composer::DraftTarget, text: String, mode: Option<&'static str>, teammate: Option<String>) {
+    let on_screen = composer_wiring::fill_draft(s, target, text, Vec::new());
+    s.own_commands.ask = None;
+    if !on_screen { return; }
     if let Some(name) = teammate {
         let mate = s.teammates.iter().find(|one| one.name.to_lowercase() == name.to_lowercase()).map(|one| one.id.clone());
         let current = selected_conversation(s).map(|(t, _)| t.id.clone());
@@ -161,9 +190,7 @@ fn apply(s: &mut State, tx: &mut Tx, text: String, mode: Option<&'static str>, t
         }
         s.composer_mode = Some(mode.to_owned());
     }
-    s.own_commands.ask = None;
-    s.draft.replace_text(text);
-    s.attached.clear();
+
 }
 
 /// Settings' Auto switch turned on, as App.tsx does before a command's Auto mode (`writeWorkspaceSettings`).

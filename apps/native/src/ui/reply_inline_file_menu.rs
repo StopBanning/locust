@@ -1,0 +1,162 @@
+//! The shared right-click file menu on inline reply code (ThreadItems.tsx:282–290; App.tsx:2823–2864).
+use super::*;
+use crate::file_menu::{self, FileMenuId};
+
+const INLINE_ID: &str = "locust-inline-file:";
+
+pub(super) fn span_id(words: &str) -> Option<String> {
+    file_menu::looks_like_file_path(words).then(|| format!("{INLINE_ID}{}", words.trim()))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Owner {
+    draft: String,
+    folder: Option<String>,
+}
+
+pub(super) fn owner(s: &State) -> Option<Owner> {
+    let draft = crate::composer_wiring::conversation_draft_key(s)?;
+    let target = crate::composer_target(s)?;
+    let folder = match crate::thread_view::conversation_run_folder(s, Some(target.teammate)) {
+        locust_core::native::RunFolder::Here(path) if path.is_absolute() => path.to_str().map(str::to_owned),
+        _ => None,
+    };
+    Some(Owner { draft, folder })
+}
+
+struct Request {
+    owner: Owner,
+    path: String,
+}
+
+impl Request {
+    fn pack(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(&(&self.owner.draft, &self.owner.folder, &self.path))
+    }
+    fn unpack(packed: &str) -> Result<Self, serde_json::Error> {
+        let (draft, folder, path) = serde_json::from_str(packed)?;
+        Ok(Self { owner: Owner { draft, folder }, path })
+    }
+}
+
+fn action_for(id: FileMenuId) -> &'static str {
+    match id {
+        FileMenuId::Attach => "inline-file:attach",
+        FileMenuId::Vscode => "inline-file:vscode",
+        FileMenuId::Cursor => "inline-file:cursor",
+        FileMenuId::Default => "inline-file:default",
+        FileMenuId::Reveal => "inline-file:reveal",
+        FileMenuId::CopyPath => "inline-file:copy-path",
+        FileMenuId::CopyRelative => "inline-file:copy-relative",
+        FileMenuId::CopyName => "inline-file:copy-name",
+    }
+}
+
+pub(super) fn open(s: &mut State, expected: Option<&Owner>, id: &str, at: rune::PointerPress) {
+    let Some(path) = id.strip_prefix(INLINE_ID).filter(|path| file_menu::looks_like_file_path(path)) else { return };
+    let Some(current) = owner(s).filter(|now| Some(now) == expected) else { return };
+    let platform = locust_core::installed_editors::this_platform();
+    let editors = locust_core::installed_editors::installed_editors();
+    let editor_ids: Vec<_> = editors.iter().map(|e| e.id.as_str()).collect();
+    let path = file_menu::rooted_path(path, current.folder.as_deref());
+    let menu = file_menu::file_menu_choices(&path, current.folder.as_deref(), platform, &editor_ids, false);
+    let title = file_menu::file_base_name(&path);
+    let Ok(target) = (Request { owner: current, path }).pack() else { return };
+    s.row_menu = Some(crate::context_menu::MenuState {
+        x: at.x, y: at.y, title, target,
+        items: menu.into_iter().map(|choice| crate::context_menu::Item::new(choice.label, action_for(choice.id))).collect(),
+        ..Default::default()
+    });
+}
+
+/// Menu rows are offers only. Recheck the draft and current root, absolute-path
+/// authority and the resolved regular file before letting any host action through.
+fn local_file(request: &Request) -> Option<PathBuf> {
+    let roots = [PathBuf::from(request.owner.folder.as_deref()?)];
+    if request.path.starts_with("//") || request.path.starts_with(r"\\") { return None; }
+    let file_menu::RevealDecision::Ok { path, .. } = file_menu::decide_reveal(&request.path, &roots) else { return None };
+    let real = path.canonicalize().ok()?;
+    (real.is_file() && file_menu::inside_on_disk(&real, &roots)).then_some(real)
+}
+
+pub(crate) fn run(s: &mut State, packed: &str, action: &str, tx: &mut Tx) -> bool {
+    let Some(action) = action.strip_prefix("inline-file:") else { return false };
+    let Ok(request) = Request::unpack(packed) else { return true };
+    if owner(s).as_ref() != Some(&request.owner) { return true; }
+    let platform = locust_core::installed_editors::this_platform();
+    let copied = match action {
+        "copy-path" => Some(file_menu::system_path(&request.path, platform)),
+        "copy-relative" => Some(file_menu::system_path(&file_menu::relative_to_folder(
+            &request.path, request.owner.folder.as_deref(), platform), platform)),
+        "copy-name" => Some(file_menu::file_base_name(&request.path)),
+        _ => None,
+    };
+    if let Some(words) = copied {
+        request_copy(tx, words);
+        return true;
+    }
+    let Some(real) = local_file(&request) else {
+        s.composer_note = Some("That file is outside the folders your teammates work in, so Locust will not open it.".into());
+        return true;
+    };
+    let result = match action {
+        "attach" => {
+            crate::composer_wiring::attach_files(s, &[real.to_string_lossy().into_owned()]);
+            return true;
+        }
+        "reveal" => file_menu::reveal_path(&real),
+        "default" => open_document(&request.path, &real),
+        "vscode" | "cursor" => {
+            locust_core::installed_editors::installed_editors().iter().find(|e| e.id.as_str() == action)
+                .ok_or_else(|| "That editor is not on PATH.".to_owned())
+                .and_then(|editor| locust_core::installed_editors::launch_editor(&editor.command, &real.to_string_lossy()).map_err(|error| error.to_string()))
+        }
+        _ => return true,
+    };
+    if let Err(why) = result { s.composer_note = Some(why); }
+    true
+}
+
+/// index.ts:6662–6663. Check the actual target's kind too, so a visible
+/// document-named symlink never launches a runnable file.
+fn open_document(displayed: &str, path: &Path) -> Result<(), String> {
+    if !file_menu::default_app_may_open(displayed) || !file_menu::default_app_may_open(&path.to_string_lossy()) {
+        return Err("Locust opens only documents, pictures, sound and video in the default app, never a file it could run. Open this one in an editor.".into());
+    }
+    #[cfg(target_os = "macos")]
+    let program = "/usr/bin/open";
+    #[cfg(target_os = "linux")]
+    let program = "xdg-open";
+    #[cfg(target_os = "windows")]
+    let program = "explorer.exe";
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    return Err("Locust could not open that file.".into());
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    {
+        let mut command = std::process::Command::new(program);
+        command.arg(path);
+        crate::runtime::process::own_group(&mut command);
+        command.spawn().map(|_| ()).map_err(|error| error.to_string())
+    }
+}
+
+pub(super) fn spans(inl: &rune_kit::markdown::Inline) -> Vec<(usize, usize, String)> {
+    inl.spans.iter().filter_map(|(start, end, style)| {
+        if !matches!(style, rune_kit::markdown::Style::Code) { return None; }
+        Some((*start, *end, span_id(inl.text.get(*start..*end)?)?))
+    }).collect()
+}
+
+pub(super) fn wire(mut item: El, spans: &[(usize, usize, String)], range: std::ops::Range<usize>, expected: Option<&Owner>) -> El {
+    let mut added = false;
+    for (a, b, id) in spans {
+        let (start, end) = ((*a).max(range.start), (*b).min(range.end));
+        if start < end {
+            item = item.secondary_text_span((start - range.start)..(end - range.start), id.clone());
+            added = true;
+        }
+    }
+    if !added { return item; }
+    let owner = expected.cloned();
+    item.on_link_secondary(move |s: &mut State, id, at, _| open(s, owner.as_ref(), id, at))
+}

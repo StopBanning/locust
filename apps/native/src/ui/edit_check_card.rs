@@ -178,8 +178,10 @@ pub(super) fn check_fix_line(
     let mut box_ = col()
         .key(format!("check-fix-line-{key}"))
         .role("note")
-        .w_full()
-        // shell.css:10508–10519. The thread-level margin belongs to the protected caller.
+        // shell.css:10508–10519: align-self: flex-start, not a 640px-wide card.
+        // The thread-level margin belongs to the caller.
+        .self_start()
+        .min_w(0.0)
         .max_w(640.0)
         .items_start()
         .py(l.t.px("space-1"))
@@ -188,7 +190,8 @@ pub(super) fn check_fix_line(
         .border_sides([0.0, 0.0, 0.0, 2.0], l.c("border-button")).border_layout()
         .child(
             row()
-                .w_full()
+                .key(format!("check-fix-said-{key}"))
+                .min_w(0.0)
                 .flex_wrap()
                 .gap(l.t.px("space-2"))
                 .center_y()
@@ -196,7 +199,7 @@ pub(super) fn check_fix_line(
                 // shell.css:10521–10535; the command alone is mono and secondary.
                 .child(text(said).key(format!("check-fix-sentence-{key}")).font(type_::BODY).color(muted)
                     .spans(vec![rune::Span::new(0, command.len()).mono().color(secondary)]).min_w(0.0).shrink().wrap())
-                .child(text(format!("· fix {fix} of {of}")).font(mono.features("'tnum' 1")).color(muted)),
+                .child(text(format!("· fix {fix} of {of}")).key(format!("check-fix-count-{key}")).font(mono.features("'tnum' 1")).color(muted)),
         )
         .child(
             row()
@@ -222,12 +225,14 @@ pub(super) fn check_fix_line(
         box_ = box_.child(
             // shell.css:10547–10554. Bare pre-wrap content with its own capped scroll area.
             col().key(format!("check-fix-prompt-{key}"))
-                .w_full().mt(l.t.px("space-1")).max_h(320.0)
+                .self_stretch().mt(l.t.px("space-1")).max_h(320.0)
                 .scroll(ScrollSpec { stick_bottom: false })
-                .child(text(prompt.to_owned()).w_full().font(mono).color(muted).wrap_anywhere().selectable(true)),
+                .child(text(prompt.to_owned()).font(mono).color(muted).wrap_anywhere().selectable(true)),
         );
     }
-    box_
+    // A horizontal shrink lane supplies the available thread width to the intrinsic
+    // note. The lane itself has no painted surface, padding or accessible node.
+    row().w_full().child(box_.shrink())
 }
 
 #[cfg(test)]

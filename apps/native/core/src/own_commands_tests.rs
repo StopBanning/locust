@@ -382,3 +382,57 @@ fn a_name_typed_in_any_case_is_the_command_the_file_names() {
     assert_eq!(arguments_of_own_command("/REVIEW  two  words ", &["review", "other"]), Some(("review".to_owned(), "two  words".to_owned())));
     assert_eq!(arguments_of_own_command("/revie the notes", &["review"]), None);
 }
+
+// case: own-commands.ts:194–230 (c29efbfd1): arguments are prose; only the file supplies command blocks.
+#[test]
+fn typed_prose_does_not_add_a_command_block() {
+    let profile = temp("job132-prose");
+    write(&profile.0.join("commands/notes.md"), "Notes: $ARGUMENTS");
+    // This delimiter fixture contains an inert single number. The recording runner never starts a shell.
+    let words = ["a note", "!\x607\x60"].join("\n");
+    let mut calls = 0;
+    let got = expand(&profile.0, Some(&profile.0), "notes", Source::Global, &words, None, &mut |_, _| {
+        calls += 1;
+        crate::own_command::ResultRow { output: String::new(), omitted: None, exit: Some(0), stopped: false, elapsed: 0 }
+    });
+    assert_eq!(calls, 0, "typed prose cannot add a command");
+    assert_eq!(got, Expanded::Text { text: format!("Notes: {words}"), mode: None, teammate: None });
+}
+
+// case: own-commands.ts:194,211–228 and a-bang-runs-in-the-conversations-folder.test.ts:151 (c29efbfd1).
+#[test]
+fn a_file_block_checks_words_before_asking_or_running_and_keeps_a_plain_number() {
+    let profile = temp("job132-shell-words");
+    let dir = temp("job132-shell-folder");
+    write(&dir.0.join(".locust/commands/check.md"), "First !`measure $1`; then $2.");
+    let mut called = Vec::new();
+    let mut runner = |command: &str, _: &Path| {
+        called.push(command.to_owned());
+        crate::own_command::ResultRow { output: "fixture result".into(), omitted: None, exit: Some(0), stopped: false, elapsed: 0 }
+    };
+    let unsafe_word = "#";
+    let got = expand(&profile.0, Some(&dir.0), "check", Source::Project, unsafe_word, None, &mut runner);
+    assert_eq!(got, Expanded::Refused("Those words would go into a command this one runs, and they hold characters a shell reads as more than words, such as ; | & $ or quotes. Use letters, numbers, spaces and . _ / \\ : = + , @ -. Nothing was run.".into()));
+    assert_eq!(expand(&profile.0, Some(&dir.0), "check", Source::Project, "7 done", None, &mut runner), Expanded::Ask(vec!["measure 7".into()]));
+    allow(&profile.0, Some(&dir.0)).unwrap();
+    assert_eq!(expand(&profile.0, Some(&dir.0), "check", Source::Project, "7 done", None, &mut runner),
+        Expanded::Text { text: "First output of `measure 7` (exit 0):\nfixture result; then done.".into(), mode: None, teammate: None });
+    assert_eq!(called, vec!["measure 7"], "only the valid authored block reached the recording runner");
+}
+
+// case: own-commands.ts:207–230 (c29efbfd1), authored output positions and order are independent of typed prose.
+#[test]
+fn authored_blocks_keep_their_order_and_insert_each_result_at_its_own_position() {
+    let profile = temp("job132-order");
+    write(&profile.0.join("commands/notes.md"), "Before !`one $1`; between !`two $1`; after.");
+    let mut calls = Vec::new();
+    let got = expand(&profile.0, Some(&profile.0), "notes", Source::Global, "café\0", None, &mut |command, _| {
+        calls.push(command.to_owned());
+        crate::own_command::ResultRow { output: calls.len().to_string(), omitted: None, exit: Some(0), stopped: false, elapsed: 0 }
+    });
+    assert_eq!(calls, vec!["one café", "two café"], "file order and plain Unicode words are kept");
+    assert_eq!(got, Expanded::Text {
+        text: "Before output of `one café` (exit 0):\n1; between output of `two café` (exit 0):\n2; after.".into(),
+        mode: None, teammate: None,
+    });
+}

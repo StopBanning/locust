@@ -4,6 +4,12 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Mutex;
 static WRITES: Mutex<()> = Mutex::new(());
+/// The one lock every read-modify-write of teammates.json and memories.json holds (Electron's teammate store and
+/// memory store write one at a time). A writer outside this file takes it here; it is not re-entrant, so a holder
+/// calls none of this file's writers.
+pub fn hold_writes() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    WRITES.lock().map_err(|e| e.to_string())
+}
 pub const MEMORY_UNREADABLE: &str =
     "The memory file could not be read, so nothing was changed. Every memory is as it was.";
 pub fn bounded(text: &str, cap: usize) -> String {
@@ -17,8 +23,7 @@ pub fn bounded(text: &str, cap: usize) -> String {
         .collect()
 }
 pub fn workspace_id(path: &Path) -> String {
-    use sha2::{Digest, Sha256};
-    format!("ws_{:x}", Sha256::digest(path.to_string_lossy().as_bytes()))[..35].to_owned()
+    crate::workspace_launch::workspace_id_for(&path.to_string_lossy())
 }
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
@@ -41,10 +46,60 @@ pub fn team(store: &Store) -> Result<Value, String> {
     }
     Ok(file)
 }
+/// The same team record for a read-only consumer. Until a native copy is written, read Electron's seed
+/// without importing it; an unreadable native copy is never treated as permission to fall back to Electron.
+pub(crate) fn team_read_only(store: &Store) -> Result<std::sync::Arc<Value>, String> {
+    let path = store.teammates_json_path().map_err(|e| e.to_string())?;
+    let read = match std::fs::metadata(path) {
+        Ok(_) => native_team_kept(store),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let source = store.electron().join("teammates.json");
+            match std::fs::metadata(&source) {
+                Ok(_) => kept_json(&source),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(std::sync::Arc::new(
+                    json!({"schemaVersion":1,"teammates":[],"missionOwners":{},"settings":{}}),
+                )),
+                Err(_) => None,
+            }
+        }
+        Err(_) => None,
+    };
+    read.filter(|v| v["schemaVersion"] == 1 && v["teammates"].is_array())
+        .ok_or_else(|| "The teammates file could not be read, so nothing was changed.".into())
+}
+
 pub fn memories(store: &Store) -> Result<Value, String> {
-    let mut file = store
+    let file = store
         .seeded_json("memories.json", json!({"schemaVersion":1,"memories":[]}))
         .map_err(|_| MEMORY_UNREADABLE)?;
+    parsed_memories(file)
+}
+
+/// Setup looks at the same memory records as a turn, but does not seed or rewrite the Native store.
+pub(crate) fn memories_read_only(store: &Store) -> Result<Value, String> {
+    fn read(path: &Path) -> Result<Option<Value>, String> {
+        use std::io::Read;
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(MEMORY_UNREADABLE.into()),
+        };
+        let mut bytes = Vec::new();
+        file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|_| MEMORY_UNREADABLE)?;
+        if bytes.len() > 2 * 1024 * 1024 { return Err(MEMORY_UNREADABLE.into()); }
+        serde_json::from_slice(&bytes).map(Some).map_err(|_| MEMORY_UNREADABLE.into())
+    }
+
+    let path = store.check(&store.root().join("memories.json")).map_err(|_| MEMORY_UNREADABLE)?;
+    let file = match read(&path)? {
+        Some(file) => file,
+        None => read(&store.electron().join("memories.json"))?
+            .unwrap_or_else(|| json!({"schemaVersion":1,"memories":[]})),
+    };
+    parsed_memories(file)
+}
+
+fn parsed_memories(mut file: Value) -> Result<Value, String> {
     if file["schemaVersion"] != 1
         || !file["memories"].is_array()
         || (file.get("forgotten").is_some() && !file["forgotten"].is_array())
@@ -2517,6 +2572,7 @@ pub fn record_reply_changes(
     let mut refused: Vec<String> = Vec::new();
     for (verb, name, text) in memory_ops(reply) {
         if verb == "about you" {
+            let _lock = WRITES.lock().map_err(|e| e.to_string())?;
             let mut current = team(store)?;
             let mut suggestions = current["settings"]["aboutYouSuggestions"]
                 .as_array()
@@ -2598,6 +2654,7 @@ pub fn record_reply_changes(
                 // Waiting for the person, new or already asked: named for what it is either way.
                 // memory-reader.ts pushes what is waiting each time, as asked.
                 changed.proposed_forgets.push(target_text.clone());
+                let _lock = WRITES.lock().map_err(|e| e.to_string())?;
                 let mut file = self::memories(store)?;
                 if let Some(rows) = file["memories"].as_array_mut()
                     // Asked twice, still one proposal.
@@ -3584,10 +3641,10 @@ mod tests {
         crate::groups::set_group_instructions(&store, &group.group_id, "Group rule.").unwrap();
         let ledger = store.ledger_dir().unwrap();
         std::fs::create_dir_all(&ledger).unwrap();
-        std::fs::write(ledger.join("m_root.jsonl"), json!({"missionId": "m_root"}).to_string() + "\n").unwrap();
+        std::fs::write(ledger.join("m_root.jsonl"), json!({"recordType": "mission.created", "metadata": {"missionId": "m_root"}}).to_string() + "\n").unwrap();
         std::fs::write(
             ledger.join("m_turn2.jsonl"),
-            json!({"missionId": "m_turn2", "continuesFrom": {"missionId": "m_root"}}).to_string() + "\n",
+            json!({"recordType": "mission.created", "metadata": {"missionId": "m_turn2", "continuesFrom": {"missionId": "m_root"}}}).to_string() + "\n",
         )
         .unwrap();
         crate::groups::assign_to_group(&store, "m_root", Some(&group.group_id)).unwrap();

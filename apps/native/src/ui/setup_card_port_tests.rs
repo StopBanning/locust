@@ -1,5 +1,6 @@
 //! TeammateSetup.tsx: exercise the mounted Setup panel against the pinned renderer's cases and CSS.
 use super::*;
+use locust_core::store::Store;
 use locust_core::teammate_setup::{
     FolderKind, FolderSetup, LastTurnSetup, MemorySetup, PersonalSkillsSetup, RuntimeFileSetup, SkillsSetup,
 };
@@ -18,8 +19,7 @@ fn ada() -> Teammate {
 
 fn card() -> SetupCard {
     SetupCard {
-        opening: std::sync::Arc::new(()), teammate_id: ID.into(), name: "Ada".into(), runtime_display: "Claude Code".into(),
-        model_line: MODEL.into(), setup: None, problem: None,
+        opening: std::sync::Arc::new(()), teammate_id: ID.into(), setup: None, problem: None,
     }
 }
 
@@ -138,9 +138,11 @@ fn says_it_is_reading_or_why_it_could_not_and_nothing_else() {
 fn the_mounted_frame_has_the_electron_header_fact_cells_and_footer() {
     // Choose a short value so the 14px / 21px row at our narrower mount measures one text line.
     // The named Electron case still measures the full model label separately.
-    let mut c = card();
-    c.model_line = "Haiku".into();
-    let rt = draw(state(Some(c)));
+    let mut s = state(Some(card()));
+    s.teammates[0].runtime = Some("codex".into());
+    s.teammates[0].model = Some("o3".into());
+    s.teammates[0].runs_in = "ask".into();
+    let rt = draw(s);
     let frame = item(&rt, "setup-card");
     let head = item(&rt, "setup-head");
     let close = item(&rt, "setup-close");
@@ -253,10 +255,12 @@ fn setup_traps_keyboard_focus_and_escape_dismisses_it() {
     assert!(!item(&rt, "composer").inert);
 }
 
-fn mounted_pretty_note(c: SetupCard, dark: bool, smoothing: rune::FontSmoothing) -> Runtime<State> {
+fn mounted_pretty_note(c: SetupCard, name: &str, dark: bool, smoothing: rune::FontSmoothing) -> Runtime<State> {
     let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
     fonts.set_font_smoothing(smoothing);
-    let mut rt = Runtime::with_text(state(Some(c)), |s, cx| {
+    let mut s = state(Some(c));
+    s.teammates[0].name = name.into();
+    let mut rt = Runtime::with_text(s, |s, cx| {
         let p = Palette::new(cx.system_dark());
         col().w_full().h_full().children(super::view(s, &p))
     }, (800.0, 800.0), Env::new(dark, 1.0), fonts);
@@ -280,10 +284,10 @@ fn line_glyphs(rt: &Runtime<State>, key: &str) -> Vec<usize> {
     out
 }
 
-fn assert_electron_lines(c: &SetupCard, key: &str, expected: &[&str]) {
+fn assert_electron_lines(c: &SetupCard, name: &str, key: &str, expected: &[&str]) {
     for dark in [true, false] {
         for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
-            let window = mounted_pretty_note(c.clone(), dark, smoothing);
+            let window = mounted_pretty_note(c.clone(), name, dark, smoothing);
             assert_eq!(item(&window, key).text.as_deref(), Some(expected.join(" ").as_str()));
             // These ASCII words and the smart apostrophe/ellipsis have one glyph per non-space
             // character in Figtree. Count their actual painted line, not an unwrapped string.
@@ -297,9 +301,8 @@ fn assert_electron_lines(c: &SetupCard, key: &str, expected: &[&str]) {
 #[test]
 fn a_setup_section_avoids_an_orphan_in_the_drawn_note() {
     let mut c = card();
-    c.name = "Ada Ada Ada Ada Ada".into();
     c.setup = Some(setup());
-    assert_electron_lines(&c, "setup-note-0", &[
+    assert_electron_lines(&c, "Ada Ada Ada Ada Ada", "setup-note-0", &[
         "What Ada Ada Ada Ada Ada is given on every turn, in",
         "this order.",
     ]);
@@ -308,9 +311,8 @@ fn a_setup_section_avoids_an_orphan_in_the_drawn_note() {
 // TeammateSetup.tsx:40 shares the same rule while the setup is being read.
 #[test]
 fn the_loading_note_uses_the_dialog_note_breaks_too() {
-    let mut c = card();
-    c.name = "Ada Ada Ada Ada Ada Ada Ada".into();
-    assert_electron_lines(&c, "setup-reading", &[
+    let c = card();
+    assert_electron_lines(&c, "Ada Ada Ada Ada Ada Ada Ada", "setup-reading", &[
         "Reading what shapes Ada Ada Ada Ada Ada Ada",
         "Ada’s turns…",
     ]);
@@ -321,7 +323,6 @@ fn the_loading_note_uses_the_dialog_note_breaks_too() {
 fn draw_the_real_setup_note_for_the_side_by_side() {
     let Ok(path) = std::env::var("LOCUST_SETUP_WRAP_SNAP") else { return };
     let mut c = card();
-    c.name = "Ada Ada Ada Ada Ada".into();
     c.setup = Some(setup());
     let spec = rune::tooling::AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES,
         ..rune::tooling::AppSpec::new("Setup wrapping", (438.0, 800.0), State::default, |s, cx| {
@@ -331,7 +332,280 @@ fn draw_the_real_setup_note_for_the_side_by_side() {
     };
     let tree = std::path::Path::new(&path).with_extension("json");
     let args = ["--snap", &path, "--tree", tree.to_str().unwrap(), "--scale", "1", "--theme", "dark"];
-    let app = rune::App::new(spec).init(move || state(Some(c))).srgb_blend(true)
+    let app = rune::App::new(spec).init(move || {
+        let mut s = state(Some(c));
+        s.teammates[0].name = "Ada Ada Ada Ada Ada".into();
+        s
+    }).srgb_blend(true)
         .font_smoothing(crate::look::type_::SMOOTHING);
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+}
+
+// case: TeammateSetup.tsx:24–26; shell.css:10670–10680 — the setup modal overlays the window, not the thread's pane.
+#[test]
+fn setup_scrim_covers_the_window_without_reflowing_the_conversation() {
+    let mut rt = draw(state(None));
+    let thread = item(&rt, "app-panes").rect;
+    rt.update(|s, _| s.setup_card = Some(card()));
+    settle(&mut rt);
+    let scrim = item(&rt, "dialog-scrim-setup").rect;
+    let dialog = item(&rt, "setup-card").rect;
+    assert_eq!(scrim[2..], [1100.0, 720.0]);
+    assert!((dialog[0] + dialog[2] * 0.5 - (scrim[0] + scrim[2] * 0.5)).abs() < 1.0);
+    assert_eq!(item(&rt, "app-panes").rect, thread, "the dialog must not consume thread width");
+    assert!(item(&rt, "composer").inert);
+    queue_press(&mut rt, "setup-close");
+    settle(&mut rt);
+    assert!(rt.find("dialog-scrim-setup").is_none());
+    assert!(!item(&rt, "composer").inert);
+}
+
+// case: App.tsx:4931–4935; TeammateSetup.tsx:38–40 — show Reading after the real /setup press, then the host refusal.
+#[test]
+fn slash_setup_draws_reading_until_the_worker_answer_is_polled() {
+    let mut rt = draw(state(None));
+    let (wake, landed) = std::sync::mpsc::channel();
+    rt.state.setup_card_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+    queue_press(&mut rt, "composer");
+    settle(&mut rt);
+    rt.paste("/setup");
+    rt.frame(0.016);
+    rt.key(rune::Key::Enter.into());
+    settle(&mut rt);
+    let reading = item(&rt, "setup-reading");
+    assert_eq!(reading.role, "status");
+    assert_eq!(reading.text.as_deref(), Some("Reading what shapes Ada’s turns…"));
+    assert!(rt.find("setup-error").is_none());
+    landed.recv_timeout(std::time::Duration::from_secs(5)).expect("Setup worker did not wake the window");
+    rt.update(|s, _| assert!(poll(s)));
+    settle(&mut rt);
+    assert!(rt.find("setup-reading").is_none());
+    assert_eq!(item(&rt, "setup-error").text.as_deref(), Some(PROBLEM));
+    assert_eq!(item(&rt, "setup-error").role, "alert");
+    assert!(rt.state.conversations[ID].turns.is_empty(), "/setup does not send work");
+}
+
+// case: App.tsx:4933–4935 — a response for an earlier opening cannot replace the current dialog.
+#[test]
+fn a_setup_worker_answer_for_an_earlier_opening_is_discarded() {
+    let mut rt = draw(state(None));
+    let (wake, landed) = std::sync::mpsc::channel();
+    rt.state.setup_card_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+    rt.update(|s, _| open_for_teammate(s, ID));
+    settle(&mut rt);
+    landed.recv_timeout(std::time::Duration::from_secs(5)).expect("Setup worker did not wake the window");
+    // Replacing the modal changes identity even when it shows the same teammate.
+    rt.update(|s, _| s.setup_card = Some(card()));
+    rt.update(|s, _| assert!(!poll(s), "a stale answer must not change the new opening"));
+    settle(&mut rt);
+    assert_eq!(item(&rt, "setup-reading").text.as_deref(), Some("Reading what shapes Ada’s turns…"));
+    assert!(rt.find("setup-error").is_none());
+}
+
+// case: App.tsx:11614–11621, routeName.ts:248–259,273–284 — use the saved route's display name and mode, never the model id.
+#[test]
+fn setup_names_the_current_saved_route_before_the_details_not_its_raw_model_id() {
+    let mut s = state(None);
+    s.teammates[0].runtime = Some("codex".into());
+    s.teammates[0].model = Some("synthetic-model".into());
+    s.teammates[0].runs_in = "approve-each".into();
+    crate::setup_card::open_for_teammate(&mut s, ID);
+    let mut rt = draw(s);
+    assert_eq!(item(&rt, "setup-model-label-0").text.as_deref(), Some("Model"));
+    assert_eq!(item(&rt, "setup-model-value-0").text.as_deref(), Some("Codex CLI / Synthetic Model · Approve each action"));
+    rt.update(|s, _| {
+        s.teammates[0].name = "Ada Lovelace".into();
+        s.teammates[0].runtime = Some("claude".into());
+        s.teammates[0].model = Some("haiku".into());
+        s.teammates[0].runs_in = "auto".into();
+    });
+    settle(&mut rt);
+    assert_eq!(item(&rt, "setup-card").label.as_deref(), Some("Ada Lovelace’s setup"));
+    assert_eq!(item(&rt, "setup-model-value-0").text.as_deref(), Some(MODEL));
+}
+
+// case: App.tsx:11617–11621 — a teammate with no saved route names the actual composer pick, without borrowing its mode.
+#[test]
+fn setup_without_a_saved_route_names_the_chat_box_pick_and_does_not_imply_a_mode() {
+    let mut s = state(None);
+    s.teammates[0].runtime = None;
+    s.teammates[0].model = None;
+    s.teammates[0].runs_in = "approve-each".into();
+    crate::pick_composer_model(&mut s, ID, TurnPick {
+        runtime: Some("claude".into()), model: "haiku".into(), effort: None, account: None
+    });
+    crate::setup_card::open_for_teammate(&mut s, ID);
+    let rt = draw(s);
+    assert_eq!(item(&rt, "setup-model-value-0").text.as_deref(), Some(
+        "Claude Code / Haiku 5.5 — the chat box’s, as it has none of its own"
+    ));
+}
+
+// case: App.tsx:11614–11621 — removing a teammate drops that setup instead of silently mounting another name.
+#[test]
+fn the_setup_dialog_disappears_when_its_teammate_leaves_the_current_roster() {
+    let mut rt = draw(state(Some(card())));
+    assert_eq!(item(&rt, "setup-card").label.as_deref(), Some("Ada’s setup"));
+    rt.update(|s, _| {
+        let mut other = ada();
+        other.id = "tm_other".into();
+        other.name = "Other".into();
+        s.conversations.insert(other.id.clone(), Conversation::default());
+        s.teammates = vec![other];
+    });
+    settle(&mut rt);
+    assert!(rt.find("setup-card").is_none() && rt.find("setup-edit").is_none());
+    assert!(!item(&rt, "composer").inert);
+    assert!(!rt.state.people_panel.form_open);
+}
+
+// case: App.tsx:4923–4933 — /setup refuses a conversation whose teammate is no longer on the roster, without reading setup.
+#[test]
+fn slash_setup_refuses_a_deleted_teammate_in_the_still_open_conversation() {
+    let mut s = state(None);
+    // A conversation opened from the ledger retains its header until the window refreshes.
+    s.ledger = Some(crate::LedgerPane {
+        header: ada(),
+        conversation: Conversation { conversation_id: Some("mission_ada".into()), turns: Vec::new() },
+        items: Vec::new(),
+        dir: std::path::PathBuf::new(),
+        worker: None,
+        snapshot: ledger::Snapshot { tip: "mission_ada".into(), ..Default::default() },
+        cold_tip: None,
+        due: f64::INFINITY,
+        loading: false,
+        after_tip: None,
+        after_tip_deadline: None,
+        backoff: 0.0,
+    });
+    let mut rt = draw(s);
+    queue_press(&mut rt, "composer");
+    settle(&mut rt);
+    rt.paste("/setup");
+    rt.frame(0.016);
+    assert_eq!(rt.state.draft.text, "/setup");
+
+    // Removal arrives before the next frame; the mounted composer still belongs to Ada.
+    rt.state.teammates.clear();
+    assert_eq!(crate::selected_conversation(&rt.state).map(|(mate, _)| mate.id.as_str()), Some(ID));
+    rt.key(rune::Key::Enter.into());
+    settle(&mut rt);
+
+    assert_eq!(
+        rt.state.composer_note.as_deref(),
+        Some("Open a teammate’s conversation to see its setup."),
+        "the mounted request must refuse before attempting to read the removed teammate's setup",
+    );
+    assert!(rt.state.setup_card.is_none() && rt.find("setup-card").is_none());
+    assert!(!rt.state.people_panel.form_open && rt.state.flight.is_none());
+    assert!(rt.state.ledger.as_ref().unwrap().conversation.turns.is_empty(), "/setup does not send work");
+}
+
+// Electron main/a-teammates-setup-is-read-fresh.test.ts:265–271; index.ts:5790–5819.
+// case: answers only the window, reads the conversation only when it is the teammate’s, and writes nothing
+#[test]
+fn mounted_setup_reads_an_owned_turn_fresh_and_does_not_seed_or_write_either_profile() {
+    use serde_json::json;
+    use std::fs;
+    use std::path::PathBuf;
+    struct Profile(PathBuf);
+    impl Drop for Profile {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+    let profile = Profile(std::env::temp_dir().join(format!("locust-setup-ownership-{}", locust_core::invariants::unique_nanos())));
+    let source = profile.0.join("electron");
+    let native = profile.0.join("native");
+    let work = profile.0.join("work");
+    fs::create_dir_all(source.join("mission-ledger")).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join(".git"), "A setup sandbox boundary.").unwrap();
+    fs::write(work.join("LOCUST.md"), "Check the output.\n").unwrap();
+    let store = Store::new(native.clone(), source.clone()).unwrap();
+    let team = json!({
+        "schemaVersion":1,
+        "teammates":[
+            {"teammateId":ID,"name":"Ada","role":"Research & Briefs","route":{"runtime":"claude","model":"haiku","mode":"auto"}},
+            {"teammateId":"tm_other","name":"Other","role":"Research & Briefs"}
+        ],
+        "missionOwners":{"m_setup_owner":ID,"m_setup_other":"tm_other"},
+        "settings":{"memoryMode":"project"}
+    }).to_string();
+    let groups = json!({"schemaVersion":1,
+        "groups":[{"groupId":"grp_setup","name":"Release","instructions":"Ship once a day.","createdAt":"2026-10-21T12:00:00Z"}],
+        "members":{"m_setup_owner":"grp_setup","m_setup_other":"grp_setup"}
+    }).to_string();
+    let memories = json!({"schemaVersion":1,"memories":[
+        {"memoryId":"mem_setup","text":"Use local fixtures.","scope":"global","status":"kept","enabled":true},
+        {"memoryId":"mem_disabled","text":"Do not count this.","scope":"global","status":"kept","enabled":false},
+        {"memoryId":"mem_elsewhere","text":"Do not count another folder.","scope":"workspace","workspaceId":"not-the-workspace","status":"kept","enabled":true}
+    ]}).to_string();
+    for (name, contents) in [("teammates.json", &team), ("groups.json", &groups), ("memories.json", &memories)] {
+        fs::write(source.join(name), contents).unwrap();
+    }
+    let events = |id: &str, tools: u32| {
+        let header = json!({"schemaVersion":27,"recordType":"mission.created","metadata":{
+            "missionId":id,"runtime":"claude","model":"haiku","prompt":"Local Setup fixture","createdAt":"2026-10-21T12:00:00Z"
+        }});
+        let start = json!({"schemaVersion":27,"recordType":"mission.event","event":{
+            "sequence":1,"occurredAt":"2026-10-21T12:00:01Z","type":"run.started","payload":{"runtimeThreadId":"s","evidence":{
+                "raw":{"claude_code_version":"2.1.310","toolCount":tools,"skillCount":0},"redacted":true
+            }}
+        }});
+        format!("{header}\n{start}\n")
+    };
+    let own = events("m_setup_owner", 21);
+    let other = events("m_setup_other", 99);
+    fs::write(source.join("mission-ledger/m_setup_owner.jsonl"), &own).unwrap();
+    fs::write(source.join("mission-ledger/m_setup_other.jsonl"), &other).unwrap();
+
+    let mut s = state(None);
+    s.data = Some(store);
+    s.home.folder_path = Some(work.to_string_lossy().into_owned());
+    s.ledger = Some(crate::LedgerPane {
+        header: ada(),
+        conversation: Conversation { conversation_id: Some("m_setup_owner".into()), turns: Vec::new() },
+        items: Vec::new(), dir: source.join("mission-ledger"), worker: None,
+        snapshot: ledger::Snapshot { tip: "m_setup_owner".into(), ..Default::default() },
+        cold_tip: None, due: f64::INFINITY, loading: false,
+        after_tip: None, after_tip_deadline: None, backoff: 0.0,
+    });
+    // Mount the real Setup surface without the surrounding thread's independent
+    // team-file reader (view_memo::team seeds a first Native copy).
+    let mut rt = Runtime::new(
+        s, |s, _| view(s, &Palette::new(true)).unwrap_or_else(col), (1100.0, 720.0),
+        Env::new(true, 1.0),
+    );
+    settle(&mut rt);
+    assert!(!native.join("teammates.json").exists(), "the fixture starts before any Native team migration");
+    let (wake, landed) = std::sync::mpsc::channel();
+    rt.state.setup_card_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+    let request = |rt: &mut Runtime<State>| {
+        rt.update(|s, _| crate::setup_card::open_from_composer(s));
+        landed.recv_timeout(std::time::Duration::from_secs(5)).expect("Setup worker writes back");
+        rt.update(|s, _| assert!(poll(s)));
+        settle(rt);
+    };
+    request(&mut rt);
+    let setup = rt.state.setup_card.as_ref().and_then(|c| c.setup.as_ref()).unwrap();
+    assert_eq!(setup.last_turn.as_ref().and_then(|last| last.tools), Some(21), "the window caller reads the owned ledger's startup record");
+    assert_eq!(setup.group.as_ref().map(|g| g.name.as_str()), Some("Release"));
+    assert_eq!(setup.memory, MemorySetup { on: true, count: 1 });
+    assert_eq!(setup.locust_md.as_ref().map(|md| md.lines), Some(1));
+    assert!(seen(&rt).contains("21 tools, 0 skills"));
+
+    fs::write(work.join("LOCUST.md"), "The reread sees this.\nA second line.\n").unwrap();
+    rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.tip = "m_setup_other".into());
+    request(&mut rt);
+    let setup = rt.state.setup_card.as_ref().and_then(|c| c.setup.as_ref()).unwrap();
+    assert!(setup.last_turn.is_none(), "another teammate’s turn never leaks into Setup");
+    assert!(setup.group.is_none(), "another teammate’s group must not be read");
+    assert_eq!(setup.locust_md.as_ref().map(|md| md.lines), Some(2), "each opening re-reads its workspace");
+    assert!(!seen(&rt).contains("99 tools"));
+    assert!(rt.state.conversations[ID].turns.is_empty());
+
+    for (name, bytes) in [("teammates.json", &team), ("groups.json", &groups), ("memories.json", &memories),
+        ("mission-ledger/m_setup_owner.jsonl", &own), ("mission-ledger/m_setup_other.jsonl", &other)] {
+        assert_eq!(fs::read_to_string(source.join(name)).unwrap(), *bytes);
+        assert!(!native.join(name).exists(), "opening Setup must not seed {name}");
+    }
 }

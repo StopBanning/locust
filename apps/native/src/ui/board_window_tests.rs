@@ -145,7 +145,7 @@ fn pressing_a_card_opens_its_conversation_and_clears_its_dot() {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.0);
-    assert_eq!(rt.state.opening_conversation.as_deref(), Some("ended"));
+    assert_eq!(rt.state.open_when_listed.as_ref().map(|(id, _)| id.as_str()), Some("ended"));
     assert!(!rt.state.home.to_look_at.contains("ended"));
     assert!(!crate::pages::is(&rt.state, crate::pages::Page::Board));
 }

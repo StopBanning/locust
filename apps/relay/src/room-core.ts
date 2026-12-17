@@ -168,7 +168,7 @@ function same(a: string, b: string): boolean {
 export const addressOf = (attachment: Attachment): Address | undefined =>
   attachment.as === 'pc' ? 'pc' : attachment.as === 'device' ? attachment.device : attachment.as === 'pairing' ? `pairing:${attachment.tag}` : undefined
 
-type Command = Extract<ClientFrame, { readonly t: 'allow' | 'remove' | 'pair-open' | 'pair-close' | 'reset' | 'push' | 'away-open' | 'away-close' | 'away-alerts' | 'post' | 'hook-open' | 'hook-close' | 'hook-collected' | 'hook-letters' | 'notes-collected' | 'github-open' | 'github-close' | 'mcp-open' | 'mcp-close' }>
+type Command = Extract<ClientFrame, { readonly t: 'allow' | 'remove' | 'pair-open' | 'pair-close' | 'reset' | 'push' | 'away-open' | 'away-close' | 'away-alerts' | 'post' | 'hook-open' | 'hook-close' | 'hook-collected' | 'hook-letters' | 'notes-collected' | 'github-open' | 'github-close' | 'mcp-open' | 'mcp-close' | 'mcp-keys' }>
 
 export function roomCore(host: RoomHost) {
   const meta = (): Promise<Meta | undefined> => host.store.get<Meta>(META)
@@ -584,6 +584,11 @@ export function roomCore(host: RoomHost) {
       }
       case 'mcp-close': {
         await mcp.close()
+        done()
+        return
+      }
+      case 'mcp-keys': {
+        await mcp.keys(frame.keys)
         done()
         return
       }

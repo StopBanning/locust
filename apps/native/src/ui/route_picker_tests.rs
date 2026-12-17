@@ -74,9 +74,11 @@ const FIVE: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 // --- a-model-is-one-line.test.tsx
 
+// case: keeps what the catalogue says, and leaves the effort levels to the hover
+// Electron main: a-model-is-one-line.test.tsx:67–72.
 #[test]
 fn keeps_what_the_catalogue_says_and_leaves_the_effort_levels_to_the_hover() {
-    let mut rt = picker(vec![agent("claude", vec![m("fable", "Fable 5.1", &FIVE)])], Some("fable"));
+    let mut rt = picker(vec![agent("claude", vec![m("fable", "Fable 5.2", &FIVE)])], Some("fable"));
     let line = text_in(&rt, "model-claude-fable");
     assert!(line.iter().any(|t| t == "Always the newest Fable"), "{line:?}");
     assert!(!line.iter().any(|t| t.contains("xhigh")), "the levels are the hover's: {line:?}");
@@ -85,7 +87,7 @@ fn keeps_what_the_catalogue_says_and_leaves_the_effort_levels_to_the_hover() {
     rt.frame(0.1);
     rt.frame(0.6);
     let tip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("model-claude-fable-tip-tooltip")).expect("the row's hover");
-    assert_eq!(tip.label.as_deref(), Some("Fable 5.1 · Always the newest Fable · 5 effort levels · low, medium, high, xhigh, max"));
+    assert_eq!(tip.label.as_deref(), Some("Fable 5.2 · Always the newest Fable · 5 effort levels · low, medium, high, xhigh, max"));
     assert!(tip.visible[2] > 0.0 && tip.visible[3] > 0.0, "the hover is not clipped away: {:?}", tip.visible);
 }
 
@@ -112,20 +114,21 @@ fn keeps_older_versions_out_of_the_list_until_it_is_opened_and_says_how_many_it_
     assert!(!said.iter().any(|t| t == "Opus 4.8" || t == "Sonnet 4.6"), "{said:?}");
     let fold = node(&rt.accessibility_json(), "picker-fold-claude").cloned().expect("the fold");
     assert!(fold["states"].as_array().is_some_and(|s| s.iter().any(|v| v == "collapsed")), "{fold}");
-    // Claude Code's registry holds ten older versions; none is what an alias means now.
-    assert_eq!(text_in(&rt, "picker-fold-count-claude"), ["10"]);
+    // Electron main: older-claude-versions-are-folded.test.tsx:79–96 includes eleven fixed versions.
+    assert_eq!(text_in(&rt, "picker-fold-count-claude"), ["11"]);
     let (x, y) = rt.find("picker-fold-claude").unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.016);
     assert!(texts(&rt).iter().any(|t| t == "Opus 4.8"), "opened, it shows them");
+    assert!(texts(&rt).iter().any(|t| t == "Fable 5.1"), "the old Fable is in the fold");
 }
 
 #[test]
 fn never_folds_away_the_route_in_use() {
     let rt = picker(claude_now(), Some("claude-opus-4-8"));
     assert!(texts(&rt).iter().any(|t| t == "Opus 4.8"));
-    assert_eq!(text_in(&rt, "picker-fold-count-claude"), ["9"], "what is left under the fold is only the others");
+    assert_eq!(text_in(&rt, "picker-fold-count-claude"), ["10"], "what is left under the fold is only the others");
 }
 
 #[test]
@@ -437,7 +440,7 @@ fn the_restored_queue_shows_the_original_words_its_hold_reason_and_edit_discard_
         restored: true,
         held: None,
         retry_at: None,
-        tries: None,
+        wait_for: None, tries: None,
     });
     fn view_q(s: &State, _cx: &mut Cx<State>) -> El {
         crate::thread_view(s, &Palette::new(true))
@@ -648,4 +651,84 @@ fn with_no_agent_able_to_start_the_chip_and_its_tooltip_say_so() {
     rt.frame(1.0);
     assert_eq!(text_in(&rt, "model-chip").join(" "), "No AI agent");
     assert_eq!(chip_tip(&mut rt), "No AI agent on this machine can start yet.");
+}
+
+// case: offers nothing when no mission is running
+// Electron: apps/desktop/src/renderer/src/status.test.ts:359–363.
+#[test]
+fn an_idle_chip_only_opens_models_even_with_a_finished_run_in_the_ledger() {
+    let mut s = State::default();
+    crate::scenes::thread_end_scene(&mut s);
+    s.demo = false;
+    let finished = &s.ledger.as_ref().expect("the recorded turn").snapshot;
+    assert_eq!(finished.tip, "synthetic-ledger");
+    assert!(!finished.running);
+    let mut rt = Runtime::new(s, |s, _| crate::thread_view(s, &Palette::new(true)),
+        (1215.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert_eq!(chip_tip(&mut rt), "Claude Code / sonnet", "no handoff tooltip on a finished run");
+    let (x, y) = rt.find("model-chip").expect("the ordinary model control");
+    let previous = MODEL_REQUEST.with(|r| r.replace(Some(|_, _| {})));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.65);
+    MODEL_REQUEST.with(|r| r.set(previous));
+    assert!(rt.find("model-picker").is_some(), "idle click opens only the ordinary picker");
+    rt.update(|s, _| {
+        assert!(s.flight.is_none(), "no run started");
+        assert!(!s.stopping.is_pending(), "no run stopped");
+    });
+}
+
+// case: draws a row with nothing extra at least 32px tall
+// Electron: apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx:114.
+// RoutePicker.tsx:537–549 and shell.css:14265–14269 (var(--lc-space-2)).
+#[test]
+fn the_drawn_plain_route_keeps_the_minimum_button_target() {
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut s = State::default();
+    s.models.insert(T.into(), vec![agent("codex", vec![m("synthetic-model", "Plain route", &[])])]);
+    s.resolved_model_names.insert("codex:synthetic-model".into(), "Through Codex CLI".into());
+    let mut rt = Runtime::new(s, view, (600.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let key = "model-codex-synthetic-model";
+    let (rect, _) = rt.presented(key).expect("plain route is drawn");
+    assert_eq!(text_in(&rt, key), ["Plain route"], "the bare row says only the name");
+    assert!(rect[3] >= 32.0, "a plain route keeps its 32px button target: {rect:?}");
+}
+
+// case: keeps a line that says something of its own
+// Electron: apps/desktop/src/renderer/src/a-row-repeats-nothing-its-heading-says.test.tsx:79.
+// RoutePicker.tsx:535–540,580–605; shell.css:14296–14304 (--lc-text-description, --lc-text-muted).
+#[test]
+fn a_drawn_model_row_keeps_free_words_its_endpoint_or_a_reset_and_sign_in() {
+    use locust_core::{agents::{Auth, Found, Probe}, own_models::{PublicOwnModel, own_route_model}};
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut s = State::default();
+    let own_id = own_route_model("ab12cd34", "acme-chat");
+    let free_id = "opencode/ling-3.0-flash-fin-free";
+    s.models.insert(T.into(), vec![
+        agent("opencode", vec![m(free_id, "Ling Free", &[]), m(&own_id, "Acme Chat", &[])]),
+        agent("claude", vec![m("some-version", "Sonnet", &[])]),
+        agent("codex", vec![m("account-default", "Account default", &[])]),
+    ]);
+    s.own_models.models.push(PublicOwnModel {
+        own_id: "ab12cd34".into(), name: "Acme Chat".into(), base_url: "https://llm.acme.example/v1".into(),
+        model: "acme-chat".into(), has_key: false, chat_only: false, created_at: "2026-09-28T12:00:00Z".into(),
+    });
+    s.limited_runtimes.insert("codex".into(), "resets in 2 hours".into());
+    s.settings_panel.agents = Some(vec![Found {
+        id: "claude".into(), display_name: "Claude Code".into(), installed: true, version: None,
+        auth: Auth::Unauthenticated, ready: false, status: Probe::AuthRequired, unsupported_note: None,
+        through_cli: false, checking: false,
+    }]);
+    let mut rt = Runtime::new(s, view, (800.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(text_in(&rt, &format!("model-opencode-{free_id}")).iter().any(|t| t == "Free · no sign-in"), "the free route says it needs no sign-in");
+    assert!(text_in(&rt, &format!("model-opencode-{own_id}")).iter().any(|t| t == "Your model · llm.acme.example"), "the own route names its public endpoint");
+    let limited = text_in(&rt, "model-codex-account-default");
+    assert!(limited.iter().any(|t| t == "AT LIMIT") && limited.iter().any(|t| t == "resets in 2 hours"), "the model's limit keeps its reset alongside the tag: {limited:?}");
+    let signed_out = text_in(&rt, "model-claude-some-version");
+    assert!(signed_out.iter().any(|t| t == "SIGN IN"), "a signed-out runtime says SIGN IN");
+    assert!(!signed_out.iter().any(|t| t == "Through Claude Code"), "the signed-out row does not repeat the heading");
 }

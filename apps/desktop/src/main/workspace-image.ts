@@ -1,5 +1,5 @@
 import { isAbsolute, resolve } from 'node:path'
-import { readFile, stat } from 'node:fs/promises'
+import { lstat, readFile, stat } from 'node:fs/promises'
 
 import { imageMediaType, MAX_PREVIEW_BYTES } from '../shared/image-files.js'
 import type { WorkspaceImageResponse } from '../shared/ipc.js'
@@ -25,7 +25,12 @@ export async function readWorkspaceImage(
   const decision = named === undefined ? decideReveal(resolve(folder, requested), [folder]) : await decideTeammateFile(resolve(folder, requested), [folder], named)
   if (!decision.ok) return { ok: false, message: 'Outside the workspace.' }
   try {
-    if (!(await insideOnDisk(folder, roots)) || !(await insideOnDisk(decision.path, readRoots(decision, [folder])))) return { ok: false, message: 'Outside the workspace.' }
+    if (!(await insideOnDisk(folder, roots))) return { ok: false, message: 'Outside the workspace.' }
+    // Said as missing, not as outside (1 Dec 2026): a reply's link to a render it never made would otherwise
+    // say "Outside the workspace." on hover, because the link check below cannot resolve a file that is not there.
+    // Asked only of a path the lexical check above already allowed, so it tells nothing about anywhere else.
+    if (await lstat(decision.path).then(() => false, (error: unknown) => (error as { code?: string } | null)?.code === 'ENOENT')) return { ok: false, message: 'No such file.' }
+    if (!(await insideOnDisk(decision.path, readRoots(decision, [folder])))) return { ok: false, message: 'Outside the workspace.' }
     const measured = await stat(decision.path)
     if (!measured.isFile()) return { ok: false, message: 'Not a file.' }
     if (measured.size > MAX_PREVIEW_BYTES) return { ok: false, message: 'Too large to preview.' }

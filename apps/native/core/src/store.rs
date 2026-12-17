@@ -205,7 +205,10 @@ impl Store {
         let path = self
             .check(&self.root.join(name))
             .map_err(|e| e.to_string())?;
-        if !path.exists() {
+        // A file of no bytes is never one this app wrote (save_json writes JSON whole, through a rename): it is what a
+        // crash between creating the name and writing it left before (review 13 Dec, D6), and it is seeded again.
+        let empty_left = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == 0);
+        if !path.exists() || empty_left {
             let source = self.electron.join(name);
             let body = match std::fs::read(&source) {
                 Ok(bytes) => bytes,
@@ -216,14 +219,24 @@ impl Store {
                 return Err("Data file is too large".into());
             }
             let _: serde_json::Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
-            match self.create_new_file_in(&self.root, name) {
-                Ok(mut file) => {
-                    file.write_all(&body).map_err(|e| e.to_string())?;
-                    file.sync_all().map_err(|e| e.to_string())?;
+            // Written whole under a temporary name first, then linked to its own name, which fails if another seeding
+            // got there first (its copy is the same). The name never exists empty, so a crash cannot leave it so.
+            let tmp = format!("{name}.{}.tmp", crate::native::uuid_v4().map_err(|e| e.to_string())?);
+            let mut file = self.create_new_file_in(&self.root, &tmp).map_err(|e| e.to_string())?;
+            let placed = (|| {
+                file.write_all(&body)?;
+                file.sync_all()?;
+                self.check(&path)?;
+                if empty_left {
+                    return std::fs::rename(self.root.join(&tmp), &path);
                 }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(e.to_string()),
-            }
+                match std::fs::hard_link(self.root.join(&tmp), &path) {
+                    Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e),
+                    _ => Ok(()),
+                }
+            })();
+            let _ = std::fs::remove_file(self.root.join(&tmp));
+            placed.map_err(|e| e.to_string())?;
         }
         let mut text = String::new();
         std::fs::File::open(path)
@@ -460,8 +473,8 @@ impl Store {
             .write(true)
             .open(self.check(&self.root.join(crate::engine_process::LOCK)).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
-        // SAFETY: flock on a descriptor this function owns; it only reads the descriptor. Let go when `lock` closes.
-        if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        // flock(LOCK_EX | LOCK_NB) on Unix, LockFileEx on Windows; let go when `lock` closes.
+        if lock.try_lock().is_err() {
             return Err("Locust is running on this data folder. Quit it, then seed again.".into());
         }
         let mut done = Reseeded::default();

@@ -31,6 +31,17 @@ jobs:
         run: |
           if [ -n "$BASE" ]; then range="$BASE..$HEAD"
           elif [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then range="$BEFORE..$HEAD"
-          else range="$HEAD~1..$HEAD"; fi
+          else
+            # A new branch: check only what no other branch already has. HEAD~1 alone would
+            # recheck everything a merge at the tip brought in from branches already checked.
+            base=""; best=""
+            for ref in $(git for-each-ref --format='%(refname)' refs/remotes/origin | grep -v '/HEAD$'); do
+              [ "$(git rev-parse "$ref")" = "$HEAD" ] && continue
+              mb=$(git merge-base "$ref" "$HEAD" 2>/dev/null) || continue
+              n=$(git rev-list --count "$mb..$HEAD")
+              if [ -z "$best" ] || [ "$n" -lt "$best" ]; then base=$mb; best=$n; fi
+            done
+            range="${base:-$HEAD~1}..$HEAD"
+          fi
           echo "Checking $range"
           node _tools/public-guard.mjs --range "$range"

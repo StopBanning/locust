@@ -52,4 +52,14 @@ describe('an image preview stays in its folder', () => {
       expect((await readWorkspaceImage(path, folder, [folder])).ok, path).toBe(false)
     }
   })
+  it('says a missing picture is missing, and an outside one outside, without reading it (1 Dec 2026: a reply links its renders)', async () => {
+    const { root, folder } = await folders()
+    expect(await readWorkspaceImage('rounds/gone.png', folder, [folder])).toEqual({ ok: false, message: 'No such file.' })
+    expect(await readWorkspaceImage(join(folder, 'rounds', 'gone.png'), folder, [folder])).toEqual({ ok: false, message: 'No such file.' })
+    // A path outside, as a reply's file URL becomes: refused before anything is asked of the disk, and missing or not, it says the same.
+    expect(await readWorkspaceImage(join(root, 'private.png'), folder, [folder])).toEqual({ ok: false, message: 'Outside the workspace.' })
+    expect(await readWorkspaceImage(join(root, 'nowhere.png'), folder, [folder])).toEqual({ ok: false, message: 'Outside the workspace.' })
+    // One the teammate's own record names is the 0.787 rule, unchanged: drawn wherever it is.
+    expect(await readWorkspaceImage(join(root, 'private.png'), folder, [folder], async () => true)).toMatchObject({ ok: true, path: join(root, 'private.png') })
+  })
 })

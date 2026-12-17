@@ -8,7 +8,7 @@
 //! frame, corner radius and alpha inside it, so the WindowServer composites the material, the
 //! shadow around it and the content on top from the same commit.
 
-use super::{assign, MaterialDraw, Mode, PresentFlag, SystemMaterial, MAX_NATIVE_MATERIALS};
+use super::{assign, MaterialDraw, MaterialImage, Mode, PresentFlag, SystemMaterial, MAX_NATIVE_MATERIALS};
 use rune_motion::NodeId;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_video::rc::Retained;
@@ -66,11 +66,13 @@ pub(crate) struct Materials {
     flag: Rc<Cell<PresentFlag>>,
     live_end: Option<Retained<AnyObject>>,
     slots: Vec<Slot>,
+    backdrop_image: Option<&'static MaterialImage>,
+    backdrop: Option<Retained<AnyObject>>,
 }
 
 impl Materials {
     pub(crate) fn new() -> Self {
-        Materials { mode: Mode::from_env(), active: false, view: None, host: None, metal: None, flag: Rc::default(), live_end: None, slots: Vec::new() }
+        Materials { mode: Mode::from_env(), active: false, view: None, host: None, metal: None, flag: Rc::default(), live_end: None, slots: Vec::new(), backdrop_image: None, backdrop: None }
     }
 
     /// Whether this frame's elements should leave their interior to native views.
@@ -79,7 +81,7 @@ impl Materials {
     /// Whether `present` would only present: no material views to move with the drawable, and
     /// the layer presents without transactions, so the present can happen on another thread.
     pub(crate) fn presents_plainly(&self) -> bool {
-        !self.active && self.slots.iter().all(|s| s.shown.is_none()) && !self.flag.get().written()
+        !self.active && self.backdrop.is_none() && self.slots.iter().all(|s| s.shown.is_none()) && !self.flag.get().written()
     }
 
     fn update_flag(&self, f: impl FnOnce(&mut PresentFlag) -> Option<bool>) -> Option<bool> {
@@ -136,7 +138,7 @@ impl Materials {
     /// Presents the frame with the material views matching `draws`: in one transaction with
     /// the drawable when synced, or just before it otherwise.
     pub(crate) fn present(&mut self, draws: &[MaterialDraw], scale: f32, present: impl FnOnce()) {
-        if !self.active && self.slots.iter().all(|s| s.shown.is_none()) { return present(); }
+        if !self.active && self.backdrop.is_none() && self.slots.iter().all(|s| s.shown.is_none()) { return present(); }
         let draws = if self.active { draws } else { &[] };
         let transaction = AnyClass::get(c"CATransaction");
         let synced = self.mode != Mode::Unsynced && transaction.is_some();
@@ -158,9 +160,14 @@ impl Materials {
 
     fn sync(&mut self, draws: &[MaterialDraw], scale: f32) {
         let draws = &draws[..draws.len().min(MAX_NATIVE_MATERIALS)];
-        if draws.is_empty() && self.slots.iter().all(|s| s.shown.is_none()) { return; }
+        if draws.is_empty() && self.backdrop.is_none() && self.slots.iter().all(|s| s.shown.is_none()) { return; }
         let Some(host) = self.host() else { return };
         let mode = self.mode;
+        let backdrop = draws.iter().find_map(|draw| match draw.material {
+            SystemMaterial::GlassOverImage(image) if mode.resolve(draw.material) == SystemMaterial::Glass => Some(image),
+            _ => None,
+        });
+        self.sync_backdrop(&host, backdrop);
         let wanted: Vec<_> = draws.iter().map(|d| (mode.resolve(d.material), d.id)).collect();
         let views: Vec<_> = self.slots.iter().map(|s| (s.material, s.owner)).collect();
         let mut taken = vec![false; self.slots.len()];
@@ -220,6 +227,18 @@ impl Materials {
                 unsafe { let _: () = msg_send![&*self.slots.remove(k).view, removeFromSuperview]; }
             }
         }
+    }
+
+    /// Mount or clear the in-window picture below every system material in their
+    /// own transaction. Desktop and Standard pass None.
+    fn sync_backdrop(&mut self, host: &AnyObject, image: Option<&'static MaterialImage>) {
+        if self.backdrop_image == image { return; }
+        self.backdrop_image = image;
+        // SAFETY: AppKit setters on the main thread. We only remove a view we inserted.
+        if let Some(current) = self.backdrop.take() {
+            unsafe { let _: () = msg_send![&*current, removeFromSuperview]; }
+        }
+        self.backdrop = image.and_then(|image| make_backdrop_view(host, image));
     }
 
     /// The host view, added under the Metal layer on first use and kept there.
@@ -312,10 +331,41 @@ impl Mode {
     /// The material actually shown: `Glass` falls back to the popover effect view before
     /// macOS 26 and in legacy mode.
     fn resolve(self, material: SystemMaterial) -> SystemMaterial {
+        let material = match material {
+            SystemMaterial::GlassOverImage(_) => SystemMaterial::Glass,
+            other => other,
+        };
         match material {
             SystemMaterial::Glass if self == Mode::Legacy || AnyClass::get(c"NSGlassEffectView").is_none() => SystemMaterial::Popover,
             other => other,
         }
+    }
+}
+
+/// AppKit decodes the same embedded JPEG as Electron. Fill the complete host
+/// as NSImageScaleAxesIndependently does in Electron's mac-glass.mm.
+fn make_backdrop_view(host: &AnyObject, image: &MaterialImage) -> Option<Retained<AnyObject>> {
+    let data = AnyClass::get(c"NSData")?;
+    let image_class = AnyClass::get(c"NSImage")?;
+    let view_class = AnyClass::get(c"NSImageView")?;
+    let bytes = image.encoded();
+    // SAFETY: NSData copies the live bytes. All AppKit objects are created on the
+    // main thread, and retained before the autorelease pool can drain.
+    unsafe {
+        let encoded: *mut AnyObject = msg_send![data, dataWithBytes: bytes.as_ptr().cast::<std::ffi::c_void>(), length: bytes.len()];
+        let encoded = Retained::retain(encoded)?;
+        let alloc: *mut AnyObject = msg_send![image_class, alloc];
+        let picture: *mut AnyObject = msg_send![alloc, initWithData: &*encoded];
+        let picture = Retained::from_raw(picture)?;
+        let bounds: CGRect = msg_send![host, bounds];
+        let alloc: *mut AnyObject = msg_send![view_class, alloc];
+        let view: *mut AnyObject = msg_send![alloc, initWithFrame: bounds];
+        let view = Retained::from_raw(view)?;
+        let _: () = msg_send![&*view, setImage: &*picture];
+        let _: () = msg_send![&*view, setImageScaling: 1usize];
+        let _: () = msg_send![&*view, setAutoresizingMask: 18usize];
+        let _: () = msg_send![host, addSubview: &*view, positioned: -1isize, relativeTo: std::ptr::null::<AnyObject>()];
+        Some(view)
     }
 }
 

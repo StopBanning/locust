@@ -61,8 +61,395 @@ impl OneAtATime {
     }
 }
 
-/// The one gate every writer below passes that reads a ledger's tail and appends after it.
-static LEDGER_TAIL: OneAtATime = OneAtATime::new();
+/// The gates every writer below passes that reads a ledger's tail and appends after it: ONE queue per ledger, so two
+/// writers on one file never read the same tail, and a writer on one conversation's ledger never waits for another's
+/// (the 13 Dec sweep's O88: one queue for every ledger made a note wait out another turn's end on a 4 MB file). A
+/// writer that does not say which ledger it writes (`tail_writer_turn`) takes them all, so it still goes one at a time
+/// with every writer of the file it writes.
+struct Gates {
+    all: std::sync::RwLock<()>,
+    by_ledger: std::sync::Mutex<std::collections::HashMap<PathBuf, (std::sync::Arc<OneAtATime>, usize)>>,
+}
+
+static GATES: std::sync::LazyLock<Gates> = std::sync::LazyLock::new(|| Gates {
+    all: std::sync::RwLock::new(()),
+    by_ledger: std::sync::Mutex::new(std::collections::HashMap::new()),
+});
+
+/// The name a ledger is queued and known by: its real path, so two spellings of one file share one queue.
+fn ledger_key(path: &std::path::Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// This ledger's turn: after every writer of it that came first, beside writers of other ledgers.
+pub(crate) fn ledger_turn<T>(path: &std::path::Path, work: impl FnOnce() -> T) -> T {
+    let _all = GATES.all.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = ledger_key(path);
+    let gate = {
+        let mut queues = crate::invariants::lock(&GATES.by_ledger);
+        let entry = queues.entry(key.clone()).or_insert_with(|| (std::sync::Arc::new(OneAtATime::new()), 0));
+        entry.1 += 1;
+        entry.0.clone()
+    };
+    // The queue goes when its last writer does, so the map holds only ledgers being written.
+    struct Leave(PathBuf);
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            let mut queues = crate::invariants::lock(&GATES.by_ledger);
+            if let Some(entry) = queues.get_mut(&self.0) {
+                entry.1 -= 1;
+                if entry.1 == 0 {
+                    queues.remove(&self.0);
+                }
+            }
+        }
+    }
+    let _leave = Leave(key);
+    gate.run(|| {
+        let _holding = counts::Holding::begin();
+        work()
+    })
+}
+
+/// The turn of a writer outside this file that reads a ledger's tail and appends after it without naming the ledger
+/// (`approval_record_note::append_approval_record`; the 13 Dec review's D5 found it was the one that did not): it
+/// waits for every ledger's writers and they wait for it, so it is one at a time with whichever file it writes.
+pub(crate) fn tail_writer_turn<T>(work: impl FnOnce() -> T) -> T {
+    let _all = GATES.all.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _holding = counts::Holding::begin();
+    work()
+}
+
+/// How the run this ledger records ended, as `worktrees::turn_outcome_of` reads its event types (the last of
+/// run.completed, run.cancelled and run.failed; `None` inside when there is none), from the ledger's known tail.
+/// `None` when the reader stops short of the ledger's end: the caller then reads the file as it always did.
+pub(crate) fn run_end_of(path: &std::path::Path) -> io::Result<Option<Option<&'static str>>> {
+    ledger_turn(path, || Ok(known_tail(path)?.map(|tail| tail.state.run_end)))
+}
+
+/// One sync of a ledger, counted.
+fn sync_ledger(file: &File, path: &std::path::Path) -> io::Result<()> {
+    counts::note_sync(path);
+    file.sync_all()
+}
+
+// ---- A ledger's tail, known from the last time it was read (O88, O74) ---------------------------------------------
+//
+// mission-store's reader keeps a ledger's records up to the first it stops at, and a writer that refuses a broken
+// ledger must find that out before it appends: before, it read the whole file to do so, every time. Now what the
+// reader would know at the end of the file is remembered with the file's size, and the next writer reads only what
+// came after (and the bytes just before, to know it is the same file): each new record is checked as the reader checks
+// it, with the reader's own count of sequences, checkpoints and events. Anything unexpected -- another file under the
+// name, a file that shrank or changed in place, a record past there the check does not keep -- reads the whole file
+// again with the reader itself, which alone says a ledger is broken.
+
+/// Every record a ledger may hold after its header (the reader's `BODY_RECORDS`).
+const BODY_RECORDS: [&str; 6] =
+    ["mission.event", "mission.host_failure", "mission.checkpoint", "mission.peer", "mission.edit_check", "mission.approval"];
+/// The event types that end a run, the last of which is how the run ended (`worktrees::turn_outcome_of`).
+const RUN_ENDS: [&str; 3] = ["run.completed", "run.cancelled", "run.failed"];
+/// How many bytes before the known end are kept, to see it is still the same file there.
+const KNOWN_END: usize = 4096;
+/// How many ledgers' tails are remembered at once; past it, all are forgotten and read again when next written.
+const KNOWN_LEDGERS: usize = 256;
+
+/// The last record that carries an event, as the writers below read it.
+#[derive(Clone, Debug, Default)]
+struct LastEvent {
+    sequence: Option<u64>,
+    adapter: Option<String>,
+    requested: Option<Value>,
+    resolved: Option<Value>,
+}
+
+/// What the reader knows at a ledger's end, and what the writers below need of it.
+#[derive(Clone, Debug)]
+pub(crate) struct TailState {
+    header: Value,
+    numbered: bool,
+    /// The reader's next `ledgerSequence`, its checkpoints and its last event sequence (`recover`).
+    expected: u64,
+    checkpoints: u64,
+    last_event_max: u64,
+    /// The highest `ledgerSequence` held, the last event, and the last of a run's endings.
+    max_ledger: u64,
+    last_event: Option<LastEvent>,
+    run_end: Option<&'static str>,
+}
+
+fn line_of(record: &Value) -> Option<Vec<u8>> {
+    let mut bytes = serde_json::to_vec(record).ok()?;
+    bytes.push(b'\n');
+    Some(bytes)
+}
+
+impl TailState {
+    fn new(header: Value) -> Self {
+        let numbered = header.get("ledgerSequence").is_some();
+        let max_ledger = header["ledgerSequence"].as_u64().unwrap_or(0);
+        Self { header, numbered, expected: 2, checkpoints: 0, last_event_max: 0, max_ledger, last_event: None, run_end: None }
+    }
+
+    /// A ledger of this header alone, if the reader keeps the header.
+    pub(crate) fn of_header(header: &Value) -> Option<Self> {
+        let read = crate::ledger::recover(&line_of(header)?);
+        (!read.unreadable && read.issues.is_empty()).then(|| Self::new(header.clone()))
+    }
+
+    /// The tail of records the reader kept whole (`recover`'s records, header first).
+    fn of_records(records: &[Value]) -> Option<Self> {
+        let (header, body) = records.split_first()?;
+        let mut state = Self::new(header.clone());
+        for record in body {
+            state.take(record);
+        }
+        Some(state)
+    }
+
+    /// Whether the reader keeps this record next (`recover`'s check of one record, `size` its bytes without the line
+    /// end). A peer link is put to the reader itself, alone after the header, since only the reader decodes one.
+    pub(crate) fn reads(&self, record: &Value, size: usize) -> bool {
+        let kind = &record["recordType"];
+        size <= crate::ledger::MAX_RECORD_BYTES
+            && record.is_object()
+            && record["schemaVersion"] == self.header["schemaVersion"]
+            && (!self.numbered || record["ledgerSequence"].as_u64() == Some(self.expected))
+            && kind.as_str().is_some_and(|t| BODY_RECORDS.contains(&t))
+            && (kind != "mission.peer" || (self.header["schemaVersion"].as_u64().unwrap_or(0) >= 5 && self.peer_reads(record)))
+            && (kind != "mission.host_failure" || crate::ledger::host_failure(record).is_some())
+            && (kind != "mission.checkpoint"
+                || crate::checkpoint_reader::checkpoint_record_fits(record, &self.header["metadata"], self.checkpoints, self.last_event_max))
+    }
+
+    fn peer_reads(&self, record: &Value) -> bool {
+        let mut alone = record.clone();
+        if self.numbered {
+            alone["ledgerSequence"] = json!(2);
+        }
+        let (Some(mut bytes), Some(line)) = (line_of(&self.header), line_of(&alone)) else { return false };
+        bytes.extend(line);
+        let read = crate::ledger::recover(&bytes);
+        !read.unreadable && read.issues.is_empty()
+    }
+
+    /// Take a record the reader keeps.
+    pub(crate) fn take(&mut self, record: &Value) {
+        if record["recordType"] == "mission.checkpoint" {
+            self.checkpoints += 1;
+        } else if let Some(sequence) = record["event"]["sequence"].as_u64() {
+            self.last_event_max = self.last_event_max.max(sequence);
+        }
+        self.expected += 1;
+        if let Some(number) = record["ledgerSequence"].as_u64() {
+            self.max_ledger = self.max_ledger.max(number);
+        }
+        if let Some(event) = record.get("event") {
+            self.last_event = Some(LastEvent {
+                sequence: event["sequence"].as_u64(),
+                adapter: event["sourceAdapter"].as_str().map(str::to_owned),
+                requested: event.get("requestedRouteId").cloned(),
+                resolved: event.get("resolvedRouteId").cloned(),
+            });
+            if let Some(kind) = event.get("type").and_then(Value::as_str)
+                && let Some(end) = RUN_ENDS.iter().find(|end| **end == kind)
+            {
+                self.run_end = Some(end);
+            }
+        }
+    }
+
+    fn view(&self) -> TailView {
+        TailView { first: self.header.clone(), next_ledger: self.max_ledger + 1, last_event: self.last_event.clone() }
+    }
+}
+
+/// What a writer below appends after: the header, the next `ledgerSequence`, the last event.
+struct TailView {
+    first: Value,
+    next_ledger: u64,
+    last_event: Option<LastEvent>,
+}
+
+impl TailView {
+    /// From every line of a ledger read whole, as the writers read it before (any line that parses, past a break too).
+    fn of_lines(records: &[Value]) -> io::Result<Self> {
+        let first = records.first().ok_or_else(|| io::Error::other("Ledger has no first record"))?.clone();
+        let next_ledger = records.iter().filter_map(|r| r["ledgerSequence"].as_u64()).max().unwrap_or(0) + 1;
+        let mut state = TailState::new(Value::Null);
+        if let Some(event) = records.iter().rev().find(|r| r.get("event").is_some()) {
+            state.take(event);
+        }
+        Ok(Self { first, next_ledger, last_event: state.last_event })
+    }
+    fn meta(&self) -> &Value {
+        &self.first["metadata"]
+    }
+    fn next_sequence(&self) -> u64 {
+        self.last_event.as_ref().and_then(|e| e.sequence).unwrap_or(0) + 1
+    }
+    fn adapter<'a>(&'a self) -> &'a str {
+        self.last_event.as_ref().and_then(|e| e.adapter.as_deref()).or(self.meta()["runtime"].as_str()).unwrap_or_default()
+    }
+}
+
+#[derive(Clone)]
+struct Known {
+    id: (u64, u64),
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    end: Vec<u8>,
+    state: TailState,
+}
+
+static KNOWN: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Known>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn file_id(meta: &std::fs::Metadata) -> (u64, u64) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        (0, 0)
+    }
+}
+
+fn last_bytes(bytes: &[u8]) -> Vec<u8> {
+    bytes[bytes.len().saturating_sub(KNOWN_END)..].to_vec()
+}
+
+fn remember(key: PathBuf, known: Known) {
+    let mut all = crate::invariants::lock(&KNOWN);
+    if all.len() >= KNOWN_LEDGERS && !all.contains_key(&key) {
+        all.clear();
+    }
+    all.insert(key, known);
+}
+
+fn forget(key: &std::path::Path) {
+    crate::invariants::lock(&KNOWN).remove(key);
+}
+
+/// A ledger's tail as the reader would find the whole file, and where it ends; `None` when the reader stops short of
+/// the end (a broken ledger: each writer then reads it whole as it always did, and refuses it or not in its own words).
+struct Tail {
+    key: PathBuf,
+    state: TailState,
+    len: u64,
+    end: Vec<u8>,
+}
+
+fn known_tail(path: &std::path::Path) -> io::Result<Option<Tail>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let key = ledger_key(path);
+    let mut file = File::open(path)?;
+    let meta = file.metadata()?;
+    let (id, len, modified) = (file_id(&meta), meta.len(), meta.modified().ok());
+    let known = crate::invariants::lock(&KNOWN).get(&key).cloned();
+    if let Some(known) = known
+        && known.id == id
+        && len <= crate::ledger::MAX_LEDGER_BYTES
+    {
+        if known.len == len && known.modified == modified {
+            return Ok(Some(Tail { key, state: known.state, len, end: known.end }));
+        }
+        if len > known.len {
+            let from = known.len - known.end.len() as u64;
+            let mut bytes = vec![0; (len - from) as usize];
+            let read = file.seek(SeekFrom::Start(from)).and_then(|_| file.read_exact(&mut bytes));
+            if read.is_ok()
+                && let Some(state) = read_past(&known, &bytes)
+            {
+                let end = last_bytes(&bytes);
+                remember(key.clone(), Known { id, len, modified, end: end.clone(), state: state.clone() });
+                return Ok(Some(Tail { key, state, len, end }));
+            }
+        }
+    }
+    counts::note_whole_read(path);
+    file.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    (&mut file).take(crate::ledger::MAX_LEDGER_BYTES + 1).read_to_end(&mut bytes)?;
+    let read = crate::ledger::recover(&bytes);
+    let whole = bytes.len() as u64 <= crate::ledger::MAX_LEDGER_BYTES && !read.unreadable && read.issues.is_empty();
+    let Some(state) = whole.then(|| TailState::of_records(&read.records)).flatten() else {
+        forget(&key);
+        return Ok(None);
+    };
+    let end = last_bytes(&bytes);
+    // Remembered only when nothing was written between the size taken and the bytes read.
+    if bytes.len() as u64 == len {
+        remember(key.clone(), Known { id, len, modified, end: end.clone(), state: state.clone() });
+    } else {
+        forget(&key);
+    }
+    Ok(Some(Tail { key, state, len: bytes.len() as u64, end }))
+}
+
+/// The tail past a known end: the same bytes where it ended, then whole records the reader keeps, in order.
+fn read_past(known: &Known, bytes: &[u8]) -> Option<TailState> {
+    let past = bytes.strip_prefix(known.end.as_slice())?;
+    let body = past.strip_suffix(b"\n")?;
+    let mut state = known.state.clone();
+    for line in body.split(|b| *b == b'\n') {
+        if line.len() > crate::ledger::MAX_RECORD_BYTES {
+            return None;
+        }
+        let record: Value = serde_json::from_slice(line).ok()?;
+        if !state.reads(&record, line.len()) {
+            return None;
+        }
+        state.take(&record);
+    }
+    Some(state)
+}
+
+/// Append records after a known tail, synced, and know the new tail: from the records themselves, checked as the
+/// reader checks them, when the file grew by exactly what was written (else it is read again next time).
+fn write_after(path: &std::path::Path, tail: Tail, records: Vec<Value>) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    let mut sizes = Vec::with_capacity(records.len());
+    for record in &records {
+        let start = bytes.len();
+        serde_json::to_writer(&mut bytes, record)?;
+        sizes.push(bytes.len() - start);
+        bytes.push(b'\n');
+    }
+    let written = std::fs::OpenOptions::new().append(true).open(path).and_then(|mut file| {
+        file.write_all(&bytes)?;
+        sync_ledger(&file, path)?;
+        file.metadata()
+    });
+    let meta = match written {
+        Ok(meta) => meta,
+        Err(error) => {
+            forget(&tail.key);
+            return Err(error);
+        }
+    };
+    let mut state = tail.state;
+    let grew = meta.len() == tail.len + bytes.len() as u64;
+    let kept = grew
+        && records.iter().zip(&sizes).all(|(record, size)| {
+            let reads = state.reads(record, *size);
+            if reads {
+                state.take(record);
+            }
+            reads
+        });
+    if kept {
+        let mut end = tail.end;
+        end.extend_from_slice(&bytes);
+        let known = Known { id: file_id(&meta), len: meta.len(), modified: meta.modified().ok(), end: last_bytes(&end), state };
+        remember(tail.key, known);
+    } else {
+        forget(&tail.key);
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 thread_local! {
@@ -70,29 +457,131 @@ thread_local! {
     static PAUSE_AFTER_TAIL: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-fn after_tail() {
+pub(crate) fn after_tail() {
     #[cfg(test)]
-    std::thread::sleep(std::time::Duration::from_millis(PAUSE_AFTER_TAIL.with(std::cell::Cell::get)));
+    {
+        let pause = PAUSE_AFTER_TAIL.with(std::cell::Cell::get);
+        if pause > 0 {
+            counts::TAIL_PAUSES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(pause));
+    }
+}
+
+/// What a test counts of the disk work a ledger costs (the 13 Dec sweep's O88, O72, O74): each pass over a whole
+/// ledger (a read of every byte, or a parse of every line) and each sync, by the ledger's path. Counting only: what a
+/// writer does is the same with it or without it.
+pub mod counts {
+    #[cfg(any(test, feature = "test-hooks"))]
+    use std::collections::HashMap;
+    use std::path::Path;
+    #[cfg(any(test, feature = "test-hooks"))]
+    use std::path::PathBuf;
+    #[cfg(any(test, feature = "test-hooks"))]
+    use std::sync::Mutex;
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    static WHOLE: Mutex<Option<HashMap<PathBuf, u64>>> = Mutex::new(None);
+    #[cfg(any(test, feature = "test-hooks"))]
+    static SYNCS: Mutex<Option<HashMap<PathBuf, u64>>> = Mutex::new(None);
+    /// Writers that have paused between reading a tail and appending (a test's `PAUSE_AFTER_TAIL`).
+    #[cfg(test)]
+    pub(crate) static TAIL_PAUSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    fn bump(map: &Mutex<Option<HashMap<PathBuf, u64>>>, path: &Path) {
+        *crate::invariants::lock(map).get_or_insert_with(HashMap::new).entry(path.to_path_buf()).or_default() += 1;
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
+    fn read(map: &Mutex<Option<HashMap<PathBuf, u64>>>, path: &Path) -> u64 {
+        crate::invariants::lock(map).as_ref().and_then(|m| m.get(path).copied()).unwrap_or(0)
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    thread_local! {
+        static IN_TURN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    /// While this thread holds a ledger's turn (O240 counts the git run inside one).
+    pub(crate) struct Holding(());
+    impl Holding {
+        #[inline]
+        pub(crate) fn begin() -> Self {
+            #[cfg(any(test, feature = "test-hooks"))]
+            IN_TURN.with(|n| n.set(n.get() + 1));
+            Holding(())
+        }
+    }
+    impl Drop for Holding {
+        #[inline]
+        fn drop(&mut self) {
+            #[cfg(any(test, feature = "test-hooks"))]
+            IN_TURN.with(|n| n.set(n.get() - 1));
+        }
+    }
+    /// Whether this thread holds a ledger's turn now.
+    pub fn in_ledger_turn() -> bool {
+        #[cfg(any(test, feature = "test-hooks"))]
+        return IN_TURN.with(|n| n.get() > 0);
+        #[cfg(not(any(test, feature = "test-hooks")))]
+        false
+    }
+
+    /// One pass over this whole ledger.
+    #[inline]
+    pub fn note_whole_read(_path: &Path) {
+        #[cfg(any(test, feature = "test-hooks"))]
+        bump(&WHOLE, _path);
+    }
+    /// One sync of this ledger to the drive.
+    #[inline]
+    pub fn note_sync(_path: &Path) {
+        #[cfg(any(test, feature = "test-hooks"))]
+        bump(&SYNCS, _path);
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn whole_reads(path: &Path) -> u64 {
+        read(&WHOLE, path)
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn syncs(path: &Path) -> u64 {
+        read(&SYNCS, path)
+    }
 }
 /// `continuesFrom` of a follow-up turn, as `codex-mission.ts` writes it: checkpointEpoch 1 (a follow-up reconciles
 /// nothing, so epoch 1 is the only one a reader could mean), reason `follow-up`, the resumed thread when there is one.
 /// A stopped turn's checkpoint, appended to its own (native) ledger as mission-store's `createCheckpoint` appends it:
 /// the next ledger sequence, the ledger's schema version, fsynced. The turn is not running, so no writer holds the file.
 pub fn append_checkpoint(path: &std::path::Path, checkpoint: &Value) -> io::Result<()> {
-    LEDGER_TAIL.run(|| append_checkpoint_after_tail(path, checkpoint))
+    ledger_turn(path, || append_checkpoint_after_tail(path, checkpoint))
 }
 
 fn append_checkpoint_after_tail(path: &std::path::Path, checkpoint: &Value) -> io::Result<()> {
+    let Some(tail) = known_tail(path)? else { return append_checkpoint_whole(path, checkpoint) };
+    if checkpoint["resumeSafety"] == "unsafe" {
+        return Err(io::Error::other("The ledger has a record its reader stops at, so nothing is written past it"));
+    }
+    let view = tail.state.view();
+    let schema = view.first["schemaVersion"].as_u64().ok_or_else(|| io::Error::other("Ledger has no first record"))?;
+    after_tail();
+    let record = json!({"schemaVersion": schema, "recordType": "mission.checkpoint", "ledgerSequence": view.next_ledger, "occurredAt": checkpoint["createdAt"], "checkpoint": checkpoint});
+    write_after(path, tail, vec![record])
+}
+
+/// A checkpoint after a ledger the reader stops short of the end of: read whole, as it always was, and refused.
+fn append_checkpoint_whole(path: &std::path::Path, checkpoint: &Value) -> io::Result<()> {
     use std::io::Write;
+    counts::note_whole_read(path);
     let text = std::fs::read_to_string(path)?;
     // mission-store's createCheckpoint: an already-broken ledger cannot be checkpointed durably. Recovery stops at the
     // first record it cannot read, so anything appended past that break would be written, fsynced and unreachable.
     // An `unsafe` verdict (the history read short of its end) is the caller's answer, and it is not written either.
+    counts::note_whole_read(path);
     let read = crate::ledger::read_ledger(path)?;
     let broken = checkpoint["resumeSafety"] == "unsafe" || read.unreadable || !read.issues.is_empty();
     if broken {
         return Err(io::Error::other("The ledger has a record its reader stops at, so nothing is written past it"));
     }
+    counts::note_whole_read(path);
     let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let schema = records.first().and_then(|r| r["schemaVersion"].as_u64()).ok_or_else(|| io::Error::other("Ledger has no first record"))?;
     let next = records.iter().filter_map(|r| r["ledgerSequence"].as_u64()).max().unwrap_or(0) + 1;
@@ -105,7 +594,7 @@ fn append_checkpoint_after_tail(path: &std::path::Path, checkpoint: &Value) -> i
     }
     let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
     file.write_all(&line)?;
-    file.sync_all()
+    sync_ledger(&file, path)
 }
 
 /// A line Locust adds to a turn that has ended (`index.ts` noteCarryOn / noteCheckFix): an `adapter.diagnostic` with
@@ -114,39 +603,34 @@ pub fn append_events<F>(path: &std::path::Path, make_events: F) -> io::Result<()
 where
     F: FnOnce(&str, &str, &str, u64, &str) -> Vec<Value>,
 {
-    LEDGER_TAIL.run(|| append_events_after_tail(path, make_events))
+    ledger_turn(path, || append_events_after_tail(path, make_events))
 }
 
 fn append_events_after_tail<F>(path: &std::path::Path, make_events: F) -> io::Result<()>
 where
     F: FnOnce(&str, &str, &str, u64, &str) -> Vec<Value>,
 {
-    use std::io::Write;
-    let text = std::fs::read_to_string(path)?;
-    if !text.is_empty() && !text.ends_with('\n') {
-        return Err(io::Error::other("Mission ledger is unavailable"));
-    }
-    let read = crate::ledger::read_ledger(path)?;
-    if read.unreadable || !read.issues.is_empty() {
-        return Err(io::Error::other("Mission ledger is unavailable"));
-    }
-    let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    let first = records.first().ok_or_else(|| io::Error::other("Ledger has no first record"))?;
-    let meta = &first["metadata"];
-    let last = records.iter().rev().find_map(|r| r.get("event"));
-    let next_seq = last.and_then(|e| e["sequence"].as_u64()).unwrap_or(0) + 1;
-    let mut ledger_seq = records.iter().filter_map(|r| r["ledgerSequence"].as_u64()).max().unwrap_or(0) + 1;
+    let Some(tail) = known_tail(path)? else { return append_events_whole(path, make_events) };
+    let view = tail.state.view();
     after_tail();
+    let Some(records) = event_records(&view, make_events)? else { return Ok(()) };
+    write_after(path, tail, records)
+}
+
+/// The records of `append_events`, checked as mission-store's appendEvents checks them; `None` when there are none.
+fn event_records<F>(view: &TailView, make_events: F) -> io::Result<Option<Vec<Value>>>
+where
+    F: FnOnce(&str, &str, &str, u64, &str) -> Vec<Value>,
+{
+    let meta = view.meta();
+    let next_seq = view.next_sequence();
+    let mut ledger_seq = view.next_ledger;
     let at = now();
     let run = meta["runId"].as_str().unwrap_or_default();
     let mission = meta["missionId"].as_str().unwrap_or_default();
-    let adapter = last
-        .and_then(|e| e["sourceAdapter"].as_str())
-        .or(meta["runtime"].as_str())
-        .unwrap_or_default();
-    let events = make_events(run, mission, adapter, next_seq, &at);
+    let events = make_events(run, mission, view.adapter(), next_seq, &at);
     if events.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     // One event that is not this ledger's run would not read back as part of it: refuse the whole batch before any of
     // it is written (mission-store's appendEvents, a-long-answer-is-not-too-much-to-record).
@@ -173,22 +657,49 @@ where
     }) {
         return Err(io::Error::other("Mission event is not readable by the ledger reader"));
     }
-    let mut buf = Vec::new();
+    let mut records = Vec::with_capacity(events.len());
     for event in events {
-        let record = json!({
-            "schemaVersion": first["schemaVersion"],
+        records.push(json!({
+            "schemaVersion": view.first["schemaVersion"],
             "recordType": "mission.event",
             "ledgerSequence": ledger_seq,
             "occurredAt": at,
             "event": event
-        });
+        }));
         ledger_seq += 1;
+    }
+    Ok(Some(records))
+}
+
+/// `append_events` after a ledger the reader stops short of the end of: read whole, as it always was, and refused.
+fn append_events_whole<F>(path: &std::path::Path, make_events: F) -> io::Result<()>
+where
+    F: FnOnce(&str, &str, &str, u64, &str) -> Vec<Value>,
+{
+    use std::io::Write;
+    counts::note_whole_read(path);
+    let text = std::fs::read_to_string(path)?;
+    if !text.is_empty() && !text.ends_with('\n') {
+        return Err(io::Error::other("Mission ledger is unavailable"));
+    }
+    counts::note_whole_read(path);
+    let read = crate::ledger::read_ledger(path)?;
+    if read.unreadable || !read.issues.is_empty() {
+        return Err(io::Error::other("Mission ledger is unavailable"));
+    }
+    counts::note_whole_read(path);
+    let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let view = TailView::of_lines(&records)?;
+    after_tail();
+    let Some(records) = event_records(&view, make_events)? else { return Ok(()) };
+    let mut buf = Vec::new();
+    for record in records {
         serde_json::to_writer(&mut buf, &record)?;
         buf.push(b'\n');
     }
     let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
     file.write_all(&buf)?;
-    file.sync_all()
+    sync_ledger(&file, path)
 }
 
 pub fn append_note(path: &std::path::Path, code: &str, message: &str) -> io::Result<()> {
@@ -196,22 +707,21 @@ pub fn append_note(path: &std::path::Path, code: &str, message: &str) -> io::Res
 }
 
 pub fn append_note_with_level(path: &std::path::Path, level: &str, code: &str, message: &str) -> io::Result<()> {
-    LEDGER_TAIL.run(|| append_note_with_level_after_tail(path, level, code, message))
+    ledger_turn(path, || append_note_with_level_after_tail(path, level, code, message))
 }
 
 fn append_note_with_level_after_tail(path: &std::path::Path, level: &str, code: &str, message: &str) -> io::Result<()> {
-    use std::io::Write;
-    let text = std::fs::read_to_string(path)?;
-    if !text.is_empty() && !text.ends_with('\n') {
-        return Err(io::Error::other("Ledger does not end on a whole record"));
-    }
-    let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    let first = records.first().ok_or_else(|| io::Error::other("Ledger has no first record"))?;
-    let meta = &first["metadata"];
-    let last = records.iter().rev().find_map(|r| r.get("event"));
-    let sequence = last.and_then(|e| e["sequence"].as_u64()).unwrap_or(0) + 1;
-    let ledger = records.iter().filter_map(|r| r["ledgerSequence"].as_u64()).max().unwrap_or(0) + 1;
+    let Some(tail) = known_tail(path)? else { return append_note_whole(path, level, code, message) };
+    let view = tail.state.view();
     after_tail();
+    let record = note_record(&view, level, code, message);
+    write_after(path, tail, vec![record])
+}
+
+/// A note's record (`index.ts` noteCarryOn / noteCheckFix): the next event, on the last event's route.
+fn note_record(view: &TailView, level: &str, code: &str, message: &str) -> Value {
+    let meta = view.meta();
+    let sequence = view.next_sequence();
     let at = now();
     let run = meta["runId"].as_str().unwrap_or_default();
     let kind_tag = match code {
@@ -221,20 +731,36 @@ fn append_note_with_level_after_tail(path: &std::path::Path, level: &str, code: 
         _ => "carry-on",
     };
     let mut event = json!({"id": format!("{run}:{kind_tag}:{sequence}"), "runId": run, "missionId": meta["missionId"], "sequence": sequence,
-        "occurredAt": at, "sourceAdapter": last.and_then(|e| e["sourceAdapter"].as_str()).or(meta["runtime"].as_str()).unwrap_or_default()});
-    for key in ["requestedRouteId", "resolvedRouteId"] {
-        if let Some(route) = last.and_then(|e| e.get(key)) {
-            event[key] = route.clone();
-        }
+        "occurredAt": at, "sourceAdapter": view.adapter()});
+    let last = view.last_event.as_ref();
+    if let Some(route) = last.and_then(|e| e.requested.as_ref()) {
+        event["requestedRouteId"] = route.clone();
+    }
+    if let Some(route) = last.and_then(|e| e.resolved.as_ref()) {
+        event["resolvedRouteId"] = route.clone();
     }
     event["type"] = json!("adapter.diagnostic");
     event["payload"] = json!({"level": level, "code": code, "message": message, "terminal": false, "evidence": {"redacted": true}});
-    let record = json!({"schemaVersion": first["schemaVersion"], "recordType": "mission.event", "ledgerSequence": ledger, "occurredAt": at, "event": event});
-    let mut line = serde_json::to_vec(&record)?;
+    json!({"schemaVersion": view.first["schemaVersion"], "recordType": "mission.event", "ledgerSequence": view.next_ledger, "occurredAt": at, "event": event})
+}
+
+/// A note after a ledger the reader stops short of the end of: read whole, as it always was.
+fn append_note_whole(path: &std::path::Path, level: &str, code: &str, message: &str) -> io::Result<()> {
+    use std::io::Write;
+    counts::note_whole_read(path);
+    let text = std::fs::read_to_string(path)?;
+    if !text.is_empty() && !text.ends_with('\n') {
+        return Err(io::Error::other("Ledger does not end on a whole record"));
+    }
+    counts::note_whole_read(path);
+    let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let view = TailView::of_lines(&records)?;
+    after_tail();
+    let mut line = serde_json::to_vec(&note_record(&view, level, code, message))?;
     line.push(b'\n');
     let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
     file.write_all(&line)?;
-    file.sync_all()
+    sync_ledger(&file, path)
 }
 
 /// mission-store's `requireText`: nonblank, at most `maximum` UTF-16 units, no NUL.
@@ -315,36 +841,65 @@ pub fn validate_approval(approval: &Value) -> io::Result<()> {
 
 /// A post-edit check result, appended to its turn's native ledger as `mission-store`'s `appendEditCheck` appends it.
 pub fn append_edit_check(path: &std::path::Path, check: &Value) -> io::Result<()> {
-    LEDGER_TAIL.run(|| append_edit_check_after_tail(path, check))
+    ledger_turn(path, || append_edit_check_after_tail(path, check))
 }
 
 fn append_edit_check_after_tail(path: &std::path::Path, check: &Value) -> io::Result<()> {
-    use std::io::Write;
     validate_edit_check(check)?;
-    let text = std::fs::read_to_string(path)?;
-    if !text.is_empty() && !text.ends_with('\n') {
-        return Err(io::Error::other("Ledger does not end on a whole record"));
-    }
-    let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    let first = records.first().ok_or_else(|| io::Error::other("Ledger has no first record"))?;
-    let schema = first["schemaVersion"].as_u64().ok_or_else(|| io::Error::other("Ledger has no schemaVersion"))?;
+    let (tail, view) = tail_or_whole(path, "Ledger does not end on a whole record", None)?;
+    let schema = view.first["schemaVersion"].as_u64().ok_or_else(|| io::Error::other("Ledger has no schemaVersion"))?;
     if schema < 17 {
         return Err(io::Error::other("Mission ledger version cannot hold check results"));
     }
-    let next = records.iter().filter_map(|r| r["ledgerSequence"].as_u64()).max().unwrap_or(0) + 1;
     after_tail();
     let record = json!({
         "schemaVersion": schema,
         "recordType": "mission.edit_check",
-        "ledgerSequence": next,
+        "ledgerSequence": view.next_ledger,
         "occurredAt": check["occurredAt"],
         "check": check,
     });
-    let mut line = serde_json::to_vec(&record)?;
-    line.push(b'\n');
+    write_tail(path, tail, vec![record])
+}
+
+/// A writer's view of a ledger: from its known tail, or, when the reader stops short of its end, read whole as the
+/// writer always read it, in its words: `unwhole` for a last line with no end, `refused` (if the writer refuses a
+/// broken ledger) for any other break.
+fn tail_or_whole(path: &std::path::Path, unwhole: &str, refused: Option<&str>) -> io::Result<(Option<Tail>, TailView)> {
+    if let Some(tail) = known_tail(path)? {
+        let view = tail.state.view();
+        return Ok((Some(tail), view));
+    }
+    counts::note_whole_read(path);
+    let text = std::fs::read_to_string(path)?;
+    if !text.is_empty() && !text.ends_with('\n') {
+        return Err(io::Error::other(unwhole.to_owned()));
+    }
+    if let Some(words) = refused {
+        counts::note_whole_read(path);
+        let read = crate::ledger::read_ledger(path)?;
+        if read.unreadable || !read.issues.is_empty() {
+            return Err(io::Error::other(words.to_owned()));
+        }
+    }
+    counts::note_whole_read(path);
+    let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    Ok((None, TailView::of_lines(&records)?))
+}
+
+/// Append records after what `tail_or_whole` saw, synced.
+fn write_tail(path: &std::path::Path, tail: Option<Tail>, records: Vec<Value>) -> io::Result<()> {
+    if let Some(tail) = tail {
+        return write_after(path, tail, records);
+    }
+    let mut bytes = Vec::new();
+    for record in &records {
+        serde_json::to_writer(&mut bytes, record)?;
+        bytes.push(b'\n');
+    }
     let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
-    file.write_all(&line)?;
-    file.sync_all()
+    file.write_all(&bytes)?;
+    sync_ledger(&file, path)
 }
 
 /// The longest argument the record keeps whole, in UTF-16 units (command-record.ts `MAX_ARGUMENT_LENGTH`).
@@ -383,7 +938,9 @@ pub struct Continuation {
     pub thread: Option<String>,
 }
 pub struct LedgerWriter {
-    file: File,
+    file: std::sync::Arc<File>,
+    /// What was written and not yet synced (O72): text and progress wait for the flusher, at most `SYNC_WITHIN`.
+    unsynced: std::sync::Arc<Unsynced>,
     pub path: PathBuf,
     pub mission: String,
     pub run: String,
@@ -395,6 +952,11 @@ pub struct LedgerWriter {
     /// Next `ledgerSequence` (created is 1; next record is 2).
     ledger_seq: u64,
     poisoned: bool,
+    /// What the reader would know at the end of what this writer wrote, and its last bytes: handed on as the
+    /// ledger's known tail when the writer lets go, so the turn's end appends without reading it whole (O74).
+    /// `None` once a record was written that the reader would stop at.
+    tail: Option<TailState>,
+    tail_end: Vec<u8>,
     bytes: u64,
     /// A teammate's keys given to this run: their values are taken out of every record before it is written.
     keys: Vec<crate::teammate_keys::RunKey>,
@@ -437,28 +999,17 @@ pub fn append_host_failure(path: &std::path::Path, code: &str, message: &str, oc
     }
     require_text(&json!(message), "Host failure message", 1_024)?;
     require_timestamp(&json!(occurred_at), "Host failure timestamp")?;
-    LEDGER_TAIL.run(|| append_host_failure_after_tail(path, code, message, occurred_at))
+    ledger_turn(path, || append_host_failure_after_tail(path, code, message, occurred_at))
 }
 
 fn append_host_failure_after_tail(path: &std::path::Path, code: &str, message: &str, occurred_at: &str) -> io::Result<()> {
-    use std::io::Write;
-    let text = std::fs::read_to_string(path)?;
-    if !text.is_empty() && !text.ends_with('\n') {
-        return Err(io::Error::other("Mission ledger is unavailable"));
-    }
-    let read = crate::ledger::read_ledger(path)?;
-    if read.unreadable || !read.issues.is_empty() {
-        return Err(io::Error::other("Mission ledger is unavailable"));
-    }
-    let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    let first = records.first().ok_or_else(|| io::Error::other("Ledger has no first record"))?;
-    let schema = first["schemaVersion"].as_u64().ok_or_else(|| io::Error::other("Ledger has no schemaVersion"))?;
-    let next = records.iter().filter_map(|r| r["ledgerSequence"].as_u64()).max().unwrap_or(0) + 1;
+    let (tail, view) = tail_or_whole(path, "Mission ledger is unavailable", Some("Mission ledger is unavailable"))?;
+    let schema = view.first["schemaVersion"].as_u64().ok_or_else(|| io::Error::other("Ledger has no schemaVersion"))?;
     after_tail();
     let record = json!({
         "schemaVersion": schema,
         "recordType": "mission.host_failure",
-        "ledgerSequence": next,
+        "ledgerSequence": view.next_ledger,
         "occurredAt": occurred_at,
         "failure": {
             "code": code,
@@ -466,11 +1017,7 @@ fn append_host_failure_after_tail(path: &std::path::Path, code: &str, message: &
             "occurredAt": occurred_at,
         }
     });
-    let mut line = serde_json::to_vec(&record)?;
-    line.push(b'\n');
-    let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
-    file.write_all(&line)?;
-    file.sync_all()
+    write_tail(path, tail, vec![record])
 }
 
 pub fn schema_written(runtime: &str) -> u64 {
@@ -532,6 +1079,29 @@ impl LedgerWriter {
         continues: Option<&Continuation>,
     ) -> io::Result<Self> {
         Self::create_runtime_with(store, id, prompt, model, executable, runtime, args, continues, &Value::Null)
+    }
+
+    /// Record the host's actual command, not the window's folder or a reconstructed argument list.
+    /// Electron's command-record.ts:43–64 keeps cwd alongside the executable and bounded, redacted args.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_for_command(
+        store: &Store,
+        id: &str,
+        prompt: &str,
+        model: &str,
+        runtime: &str,
+        command: &std::process::Command,
+        continues: Option<&Continuation>,
+        extra: &Value,
+    ) -> io::Result<Self> {
+        let cwd = match command.get_current_dir() {
+            Some(folder) => folder.to_owned(),
+            None => std::env::current_dir()?,
+        };
+        let mut metadata = extra.as_object().cloned().unwrap_or_default();
+        metadata.insert("cwd".into(), json!(cwd.to_string_lossy()));
+        let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        Self::create_runtime_with(store, id, prompt, model, &command.get_program().to_string_lossy(), runtime, &args, continues, &Value::Object(metadata))
     }
 
     /// `create_runtime`, with more of the turn recorded in its `mission.created` metadata: `extra`'s keys (the mode and
@@ -628,7 +1198,8 @@ impl LedgerWriter {
         // ancestor race closes: no file is ever created through a swapped component.
         let file = open_checked(store, &path)?;
         let mut writer = Self {
-            file,
+            file: std::sync::Arc::new(file),
+            unsynced: std::sync::Arc::default(),
             path,
             mission: id.into(),
             run,
@@ -638,6 +1209,8 @@ impl LedgerWriter {
             sequence: 0,
             ledger_seq: 2,
             poisoned: false,
+            tail: None,
+            tail_end: Vec::new(),
             bytes: 0,
             keys: Vec::new(),
             on_began: Vec::new(),
@@ -656,7 +1229,8 @@ impl LedgerWriter {
     fn line(&mut self, value: Value) -> io::Result<()> {
         self.lines(vec![value])
     }
-    /// Records in one write and one sync (a streamed batch, long_answer_batch.rs); each keeps the one-record limit.
+    /// Records in one write (a streamed batch, long_answer_batch.rs); each keeps the one-record limit. Synced before
+    /// it returns when any of them is one a turn cannot lose (`must_sync`); otherwise within `SYNC_WITHIN`.
     fn lines(&mut self, values: Vec<Value>) -> io::Result<()> {
         if self.poisoned {
             return Err(io::Error::other(
@@ -664,6 +1238,9 @@ impl LedgerWriter {
                 "Mission ledger is unavailable",
             ));
         }
+        let durable = values.iter().any(must_sync);
+        let first = self.bytes == 0;
+        let mut kept = Vec::new();
         let mut bytes = Vec::new();
         for value in values {
             let value = if self.keys.is_empty() { value } else { crate::teammate_keys::scrub_key_values(&value, &self.keys) };
@@ -674,23 +1251,61 @@ impl LedgerWriter {
                     "Ledger exceeds Electron's record/file safety limit",
                 ));
             }
+            if first || self.tail.is_some() {
+                kept.push((value, one.len() - 1));
+            }
             bytes.extend(one);
         }
         if self.file.metadata()?.len() != self.bytes {
             self.poisoned = true;
             return Err(io::Error::other("Mission ledger changed outside the active writer"));
         }
-        let result = self
-            .file
-            .write_all(&bytes)
-            .and_then(|_| self.file.sync_all());
+        let result = (&*self.file).write_all(&bytes).and_then(|()| {
+            if durable {
+                self.sync_now()
+            } else {
+                self.unsynced.written.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                sync_later(&self.file, &self.path, &self.unsynced);
+                Ok(())
+            }
+        });
         if result.is_err() {
             self.poisoned = true;
         }
         if result.is_ok() {
             self.bytes += bytes.len() as u64;
+            self.follow_tail(first, kept, &bytes);
         }
         result
+    }
+    /// Carry the reader's view of the ledger past records just written: the header starts it, and every record after
+    /// must be one the reader keeps next, or the tail is no longer known.
+    fn follow_tail(&mut self, mut first: bool, kept: Vec<(Value, usize)>, bytes: &[u8]) {
+        for (value, size) in kept {
+            self.tail = match self.tail.take() {
+                None if first => TailState::of_header(&value),
+                Some(mut state) if state.reads(&value, size) => {
+                    state.take(&value);
+                    Some(state)
+                }
+                _ => None,
+            };
+            first = false;
+        }
+        if self.tail.is_some() {
+            self.tail_end.extend_from_slice(bytes);
+            let over = self.tail_end.len().saturating_sub(KNOWN_END);
+            self.tail_end.drain(..over);
+        } else {
+            self.tail_end = Vec::new();
+        }
+    }
+    /// Sync what this writer has written: whatever waited goes to the drive with it.
+    fn sync_now(&self) -> io::Result<()> {
+        let written = self.unsynced.written.load(std::sync::atomic::Ordering::SeqCst);
+        sync_ledger(&self.file, &self.path)?;
+        self.unsynced.synced.fetch_max(written, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
     pub fn append(
         &mut self,
@@ -801,9 +1416,129 @@ impl LedgerWriter {
     }
 }
 
+/// A writer letting go of its ledger syncs what waited, so nothing it wrote is left for the flusher alone.
+impl Drop for LedgerWriter {
+    fn drop(&mut self) {
+        if self.unsynced.waits() && !self.poisoned {
+            let _ = self.sync_now();
+        }
+        // The ledger's tail, for whoever appends next: known only when the file is exactly what this writer wrote.
+        if !self.poisoned
+            && let Some(state) = self.tail.take()
+            && let Ok(meta) = self.file.metadata()
+            && meta.len() == self.bytes
+        {
+            let end = std::mem::take(&mut self.tail_end);
+            remember(ledger_key(&self.path), Known { id: file_id(&meta), len: meta.len(), modified: meta.modified().ok(), end, state });
+        }
+    }
+}
+
+/// How long a running turn's text and ordinary progress may stay unsynced (the 13 Dec sweep's O72).
+pub const SYNC_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The events a running turn writes many of, that may wait up to `SYNC_WITHIN` to reach the drive: streamed text and
+/// thinking (`message.delta`), tool and step rows, and the plan as it changes. Everything else -- the header, an ending,
+/// an answered card, a receipt or note, a peer link, a limit, the run's start -- is synced before its write returns.
+const MAY_WAIT: [&str; 8] =
+    ["message.delta", "tool.started", "tool.completed", "tool.failed", "step.started", "step.completed", "step.failed", "plan.updated"];
+
+/// Whether a record is synced before the write that holds it returns.
+pub fn must_sync(record: &Value) -> bool {
+    record["recordType"] != "mission.event" || !record["event"]["type"].as_str().is_some_and(|kind| MAY_WAIT.contains(&kind))
+}
+
+/// A writer's writes not yet synced: `written` counts writes that waited, `synced` how many of them a sync covered.
+#[derive(Default)]
+struct Unsynced {
+    written: std::sync::atomic::AtomicU64,
+    synced: std::sync::atomic::AtomicU64,
+    queued: std::sync::atomic::AtomicBool,
+}
+
+impl Unsynced {
+    fn waits(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.written.load(SeqCst) > self.synced.load(SeqCst)
+    }
+}
+
+type Waiting = (std::time::Instant, std::sync::Arc<File>, PathBuf, std::sync::Arc<Unsynced>);
+
+/// The one thread that syncs what waited, each ledger `SYNC_WITHIN` after it first waited.
+struct Flusher {
+    due: std::sync::Mutex<Vec<Waiting>>,
+    wake: std::sync::Condvar,
+}
+
+static FLUSHER: std::sync::LazyLock<Option<&'static Flusher>> = std::sync::LazyLock::new(|| {
+    let flusher: &'static Flusher = Box::leak(Box::new(Flusher { due: std::sync::Mutex::default(), wake: std::sync::Condvar::new() }));
+    std::thread::Builder::new().name("ledger-sync".into()).spawn(move || flusher.run()).ok().map(|_| flusher)
+});
+
+/// Have the flusher sync this ledger within `SYNC_WITHIN`, unless it already will. With no flusher, sync now.
+fn sync_later(file: &std::sync::Arc<File>, path: &std::path::Path, unsynced: &std::sync::Arc<Unsynced>) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if unsynced.queued.compare_exchange(false, true, SeqCst, SeqCst).is_err() {
+        return;
+    }
+    match *FLUSHER {
+        Some(flusher) => {
+            let at = std::time::Instant::now() + SYNC_WITHIN;
+            crate::invariants::lock(&flusher.due).push((at, file.clone(), path.to_path_buf(), unsynced.clone()));
+            flusher.wake.notify_all();
+        }
+        None => {
+            unsynced.queued.store(false, SeqCst);
+            let written = unsynced.written.load(SeqCst);
+            if sync_ledger(file, path).is_ok() {
+                unsynced.synced.fetch_max(written, SeqCst);
+            }
+        }
+    }
+}
+
+impl Flusher {
+    fn run(&'static self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let mut due = crate::invariants::lock(&self.due);
+        loop {
+            let now = std::time::Instant::now();
+            let (ready, later): (Vec<Waiting>, Vec<Waiting>) = std::mem::take(&mut *due).into_iter().partition(|w| w.0 <= now);
+            *due = later;
+            if ready.is_empty() {
+                due = match due.iter().map(|w| w.0).min() {
+                    Some(next) => self.wake.wait_timeout(due, next - now).unwrap_or_else(std::sync::PoisonError::into_inner).0,
+                    None => self.wake.wait(due).unwrap_or_else(std::sync::PoisonError::into_inner),
+                };
+                continue;
+            }
+            drop(due);
+            for (_, file, path, unsynced) in ready {
+                // Let a write after this point queue itself again, then sync everything written before it.
+                unsynced.queued.store(false, SeqCst);
+                let written = unsynced.written.load(SeqCst);
+                if written > unsynced.synced.load(SeqCst) {
+                    match sync_ledger(&file, &path) {
+                        Ok(()) => {
+                            unsynced.synced.fetch_max(written, SeqCst);
+                        }
+                        Err(error) => eprintln!("A turn's record was not synced to the drive: {error}"),
+                    }
+                }
+                // A write that landed while it synced, and found it still queued, waits for the next round.
+                if unsynced.waits() {
+                    sync_later(&file, &path, &unsynced);
+                }
+            }
+            due = crate::invariants::lock(&self.due);
+        }
+    }
+}
+
 /// Append `mission.peer` link records to a finished turn's ledger (`peer-exchange.ts` / `mission-store`).
 pub fn append_peer_links(path: &std::path::Path, links: &[(&str, &str, &str, &str)]) -> io::Result<()> {
-    LEDGER_TAIL.run(|| append_peer_links_after_tail(path, links))
+    ledger_turn(path, || append_peer_links_after_tail(path, links))
 }
 
 fn append_peer_links_after_tail(path: &std::path::Path, links: &[(&str, &str, &str, &str)]) -> io::Result<()> {
@@ -823,40 +1558,32 @@ fn append_peer_links_after_tail(path: &std::path::Path, links: &[(&str, &str, &s
         }
         require_timestamp(&json!(occurred_at), "Peer link timestamp")?;
     }
-    use std::io::Write;
-    let text = std::fs::read_to_string(path)?;
-    if !text.is_empty() && !text.ends_with('\n') {
-        return Err(io::Error::other("Ledger does not end on a whole record"));
-    }
-    let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    let first = records.first().ok_or_else(|| io::Error::other("Ledger has no first record"))?;
-    let schema = first["schemaVersion"].as_u64().unwrap_or(27);
+    let (tail, view) = tail_or_whole(path, "Ledger does not end on a whole record", None)?;
+    let schema = view.first["schemaVersion"].as_u64().unwrap_or(27);
     if schema < 5 {
         // The file's version is fixed by its header: a pre-v5 mission cannot take a record its own readers stop at.
         return Err(io::Error::other("Mission ledger version cannot hold peer links"));
     }
-    let mut ledger_seq = records.iter().filter_map(|r| r["ledgerSequence"].as_u64()).max().unwrap_or(0);
     after_tail();
-    let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
-    for (direction, message_id, peer_teammate_id, occurred_at) in links {
-        ledger_seq += 1;
-        let record = json!({
-            "schemaVersion": schema,
-            "recordType": "mission.peer",
-            "ledgerSequence": ledger_seq,
-            "occurredAt": occurred_at,
-            "link": {
-                "direction": direction,
-                "messageId": message_id,
-                "peerTeammateId": peer_teammate_id,
+    let records = links
+        .iter()
+        .zip(view.next_ledger..)
+        .map(|((direction, message_id, peer_teammate_id, occurred_at), ledger_seq)| {
+            json!({
+                "schemaVersion": schema,
+                "recordType": "mission.peer",
+                "ledgerSequence": ledger_seq,
                 "occurredAt": occurred_at,
-            }
-        });
-        let mut line = serde_json::to_vec(&record)?;
-        line.push(b'\n');
-        file.write_all(&line)?;
-    }
-    file.sync_all()
+                "link": {
+                    "direction": direction,
+                    "messageId": message_id,
+                    "peerTeammateId": peer_teammate_id,
+                    "occurredAt": occurred_at,
+                }
+            })
+        })
+        .collect();
+    write_tail(path, tail, records)
 }
 
 // Keep opening and descriptor validation together: no ledger byte precedes this check. The file is created by
@@ -1030,6 +1757,14 @@ mod long_answer_tests;
 #[cfg(test)]
 #[path = "command_record_tests.rs"]
 mod command_record_tests;
+
+#[cfg(test)]
+#[path = "ledger_sync_tests.rs"]
+mod ledger_sync_tests;
+
+#[cfg(test)]
+#[path = "ledger_tail_tests.rs"]
+mod ledger_tail_tests;
 
 #[cfg(test)]
 #[path = "one_at_a_time_tests.rs"]
