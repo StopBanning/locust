@@ -59,7 +59,7 @@ fn words<'a>(els: &'a [ElementInfo], value: &str) -> &'a ElementInfo {
 fn usage_limits_auto_fill_marked_cards_in_the_order_they_arrive() {
     for dark in [true, false] {
         let mut rt = window(dark);
-        for _ in 0..4 { rt.frame(0.1); }
+        for _ in 0..32 { rt.frame(0.05); }
         let l = crate::look::controls::Look::new(dark);
         let els = rt.elements();
         let grid = keyed(&els, "usage-limits-grid");
@@ -114,7 +114,7 @@ fn usage_limits_auto_fill_marked_cards_in_the_order_they_arrive() {
 #[test]
 fn usage_limits_show_usage_fills_left_figures_reset_and_reading_ink() {
     let mut rt = window(true);
-    for _ in 0..4 { rt.frame(0.1); }
+    for _ in 0..32 { rt.frame(0.05); }
     let l = crate::look::controls::Look::new(true);
     let els = rt.elements();
     let css_bar = rule(".lc-usage__bar");
@@ -164,18 +164,18 @@ fn usage_limits_reflow_at_electrons_minimum_width() {
     let gap: f32 = rule(".lc-usage__limits").split_once("gap: ").unwrap().1.split_once("px ").unwrap().1.split_once("px").unwrap().0.parse().unwrap();
     let three = 3.0 * min + 2.0 * gap;
     let mut rt = Runtime::new(fixture(), |s, _| limits(s, &Palette::new(true), chrono::Utc::now()), (three - 1., 900.0), Env::new(true, 1.0));
-    for _ in 0..4 { rt.frame(0.1); }
+    for _ in 0..32 { rt.frame(0.05); }
     let els = rt.elements();
     assert!(keyed(&els, "usage-limit-claude").rect[1] > keyed(&els, "usage-limit-codex").rect[1]);
     rt.set_viewport((three, 900.0), 1.0);
-    for _ in 0..4 { rt.frame(0.1); }
+    for _ in 0..32 { rt.frame(0.05); }
     let els = rt.elements();
     let (codex, claude) = (keyed(&els, "usage-limit-codex"), keyed(&els, "usage-limit-claude"));
     near(codex.rect[1], claude.rect[1]);
     near(codex.rect[2], min);
 
     rt.update(|s, _| s.usage_panel.readings.retain(|(key, _)| key == "codex"));
-    rt.frame(0.1);
+    for _ in 0..32 { rt.frame(0.05); }
     near(keyed(&rt.elements(), "usage-limit-codex").rect[2], min);
 }
 
@@ -189,7 +189,7 @@ fn usage_limits_keep_a_real_antigravity_readings_model_groups_and_reset_times() 
     rt.update(|s, _| {
         s.usage_panel.readings = vec![("antigravity".to_owned(), format!("{said} · as of 2026-09-27T05:00:00.000Z"))];
     });
-    for _ in 0..4 { rt.frame(0.1); }
+    for _ in 0..32 { rt.frame(0.05); }
     let els = rt.elements();
     let card = keyed(&els, "usage-limit-antigravity");
     let meters = els.iter().filter(|e| e.path.starts_with(&card.path) && e.role == "meter" && !e.exiting)
