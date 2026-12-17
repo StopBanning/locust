@@ -215,7 +215,7 @@ fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
 fn section(p: &Palette, title: &str, note: &str) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let px = l.t.px("text-body");
-    let heading = TextStyle { size: px, weight: 600.0, ..type_::BODY }.lh(px * type_::LEADING);
+    let heading = rune::TextStyle { size: px, weight: 600.0, ..type_::BODY }.lh(px * type_::LEADING);
     col().key(format!("usage-section-{title}")).role("region").label(title.to_owned()).w_full().gap(14.0)
         .child(row().w_full().items_baseline().gap(8.0)
             .child(text(title.to_owned()).role("heading").level(3).font(heading).color(l.c("text-name")))
@@ -447,8 +447,8 @@ pub(super) fn heatmap(summary: &usage::UsageSummary, p: &Palette) -> El {
     const OFFSET: f32 = LABEL_TRACK + LABEL_GAP;
     let l = crate::look::controls::Look::new(p.dark);
     let muted = l.c("text-muted");
-    let month_face = TextStyle { size: 10.5, ..type_::BODY }.lh(12.0);
-    let weekday_face = TextStyle { size: 10.0, ..type_::BODY }.lh(CELL);
+    let month_face = rune::TextStyle { size: 10.5, ..type_::BODY }.lh(12.0);
+    let weekday_face = rune::TextStyle { size: 10.0, ..type_::BODY }.lh(CELL);
     let legend_face = month_face.lh(10.5 * type_::LEADING);
     let columns = usage::heat_columns(&summary.heatmap);
     let busiest = summary.heatmap.iter().map(|d| d.turns).max().unwrap_or(0);
@@ -503,7 +503,7 @@ fn stat_row(label: &str, value: &str, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     // shell.css:24305–24316: 17px, semibold, tighter tabular figures on a 1.2× line.
     const VALUE_PX: f32 = 17.0;
-    let figures = TextStyle { size: VALUE_PX, weight: 600.0, ..type_::BODY }
+    let figures = rune::TextStyle { size: VALUE_PX, weight: 600.0, ..type_::BODY }
         .lh(VALUE_PX * 1.2).tracking(-0.01 * VALUE_PX).features("'tnum' 1");
     col().min_w(0.0).gap(3.0)
         .child(text(label.to_owned()).font(type_::BODY).color(l.c("text-muted")))
