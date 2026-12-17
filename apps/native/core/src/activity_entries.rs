@@ -94,8 +94,8 @@ pub fn file_tool_word(tool: &str) -> &str {
     }
     let words: [(&regex::Regex, &str); 8] = [
         (crate::static_regex!(r"(?i)^(read|read_?file|readfile|view|view_?file|view_?file_?outline|view_?code_?item|open_?file|readtoolcall)$"), "Read"),
-        (crate::static_regex!(r"(?i)^(write_?to_?file)$"), "Write"),
-        (crate::static_regex!(r"(?i)^(replace_file_content|multi_replace_file_content)$"), "Edit"),
+        (crate::static_regex!(r"(?i)^(write_file|write_?to_?file)$"), "Write"),
+        (crate::static_regex!(r"(?i)^(edit_file|replace_file_content|multi_replace_file_content)$"), "Edit"),
         (crate::static_regex!(r"(?i)^(grep|grep_?search|ripgrep|codebase_?search|semsearch)$"), "Grep"),
         (crate::static_regex!(r"(?i)^(glob|find_?by_?name|file_?search|list_?dir|list_?directory|listdir|ls)$"), "Glob"),
         (crate::static_regex!(r"(?i)^(web_?search|search_?web|websearch)$"), "WebSearch"),
