@@ -62,6 +62,7 @@ struct HomeCallWords {
     lines: Vec<(&'static str, String)>,
     partial: [String; 2],
     handed: Vec<(String, String)>,
+    started: Vec<(String, String, String)>,
 }
 
 // VoiceCall.tsx:341 and shell.css:23677,23681,23691,23705.
@@ -84,26 +85,54 @@ impl HomeCallWords {
         }
     }
 
+    fn record_started(&mut self, mission_id: String, name: String, task: String) {
+        // liveCall.ts:107–112 only records each actual started task once, up to MAX_CALL_TURNS.
+        const MAX_CALL_TURNS: usize = 40;
+        if self.started.len() < MAX_CALL_TURNS && !self.started.iter().any(|(id, _, _)| id == &mission_id) {
+            self.started.push((mission_id, name, task));
+        }
+    }
+
     fn into_box(&self) -> String {
         let lines: Vec<_> = self.lines.iter().map(|(role, words)| (*role, words.as_str())).collect();
         let handed: Vec<_> = self.handed.iter().map(|(to, task)| (to.as_str(), task.as_str())).collect();
         locust_core::voice_call_rules::call_text(&lines, &handed)
     }
 
-    fn draw(&self, ended: bool, p: &Palette) -> impl Iterator<Item = El> {
+    fn draw(&self, ended: Option<&EndedCall>, s: &State, p: &Palette) -> impl Iterator<Item = El> {
         // VoiceCall.tsx:303,354–359; shell.css:23691–23696,23705.
         let l = crate::look::controls::Look::new(p.dark);
         let mut parts = Vec::new();
-        if !self.handed.is_empty() {
-            let label = if ended { "What the call handed out" } else { "Handed out on this call" };
+        if !self.started.is_empty() {
+            let label = if ended.is_some() { "What the call handed out" } else { "Handed out on this call" };
             parts.push(col().w_full().key("voice-home-handoffs").role("region").label(label)
                 .child(text(label).font(type_::LABEL.mono()).color(l.c("text-secondary")))
-                .children(self.handed.iter().map(|(to, task)| {
-                    row().gap(l.t.px("space-2")).w_full()
-                        .child(text(to.clone()).font(type_::BODY).color(l.c("text-primary")).wrap())
-                        .child(text(task.clone()).font(type_::BODY).color(l.c("text-secondary")).wrap())
+                .children(self.started.iter().map(|(id, to, task)| {
+                    let status = crate::call_words::todo_status_for(s, id);
+                    let mut row = row().key(format!("voice-home-handoff-{id}")).gap(l.t.px("space-2")).w_full().center_y()
+                        .child(text(to.clone()).font(type_::VOICE_CALL_SPEAKER).color(l.c("text-primary")).wrap())
+                        .child(text(task.clone()).font(type_::VOICE_CALL_LINE).color(l.c("text-secondary")).grow(1.0).wrap())
+                        .child(crate::call_words::todo_pill(&l, status));
+                    if let Some(ended) = ended {
+                        let aria = format!("Open {to}’s conversation: {task}");
+                        let lease = ended.lease.clone();
+                        let target = ended.target.clone();
+                        let id = id.clone();
+                        row = row.child(crate::look::controls::button(&l, "Open", crate::look::controls::Tone::Neutral, false)
+                            .key(format!("voice-home-handoff-open-{id}")).label(aria)
+                            .on_press_tx(move |s: &mut State, tx| {
+                                if conversation_draft_key(s) == target &&
+                                    s.voice.ended_call.as_ref().is_some_and(|call| Arc::ptr_eq(&call.lease, &lease)
+                                        && call.home.started.iter().any(|(mission, _, _)| mission == &id))
+                                {
+                                    peer_thread::open_mission_by_id(s, id.clone(), tx);
+                                }
+                            }));
+                    }
+                    row
                 })));
         }
+        let ended = ended.is_some();
         let start = if ended { 0 } else { self.lines.len().saturating_sub(3) };
         let mut lines = self.lines[start..].iter().map(|(role, text)| (*role, text.as_str(), false)).collect::<Vec<_>>();
         if !ended {
@@ -625,6 +654,11 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     CallEvent::Handed { to, task } => {
                         if s.voice.call_name.is_none() { s.voice.home_words.handed.push((to, task)); }
                     },
+                    CallEvent::HandedStarted { mission_id, name, task } => {
+                        if s.voice.call_name.is_none() {
+                            s.voice.home_words.record_started(mission_id, name, task);
+                        }
+                    },
                     CallEvent::Working(working) => s.voice.call_working = working,
                     CallEvent::Asks { id, question } => s.voice.questions.push(PendingAsk { id, question, at: std::time::Instant::now(), sent: false }),
                     CallEvent::Asked { id, .. } => s.voice.questions.retain(|ask| ask.id != id),
@@ -640,10 +674,24 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
         }
         TalkState::Closing(window) => {
-            ended = match window.events.try_recv() {
-                Ok(CallEvent::Ended(_)) | Err(TryRecvError::Disconnected) => true,
-                _ => false,
-            };
+            loop {
+                match window.events.try_recv() {
+                    Ok(CallEvent::Ended(_)) | Err(TryRecvError::Disconnected) => {
+                        ended = true;
+                        break;
+                    }
+                    Ok(CallEvent::HandedStarted { mission_id, name, task }) => {
+                        if let Some(receipt) = s.voice.ended_call.as_mut().filter(|receipt|
+                            receipt.name.is_none() && Arc::ptr_eq(&receipt.lease, &call.cancel))
+                        {
+                            receipt.home.record_started(mission_id, name, task);
+                            changed = true;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(TryRecvError::Empty) => break,
+                }
+            }
         }
     }
     if ended {
@@ -871,15 +919,15 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
                         talk(s, tx);
                     }
                 })))
-            .children(name.is_none().then(|| s.voice.home_words.draw(false, p)).into_iter().flatten()));
+            .children(name.is_none().then(|| s.voice.home_words.draw(None, s, p)).into_iter().flatten()));
     }
     let call = s.voice.ended_call.as_ref().filter(|call| call.target == target)?;
     let mut word = call.name.as_deref().map_or("Call ended".into(), |name| format!("Call with {name} ended"));
     if call.seconds > 0 {
         word.push_str(&format!(" · {}:{:02}", call.seconds / 60, call.seconds % 60));
     }
-    if call.name.is_none() && !call.home.handed.is_empty() {
-        word.push_str(&format!(" · {}", locust_core::call_todos::todo_count(call.home.handed.len())));
+    if call.name.is_none() && !call.home.started.is_empty() {
+        word.push_str(&format!(" · {}", locust_core::call_todos::todo_count(call.home.started.len())));
     }
     let draft = call.home.into_box();
     let lease = call.lease.clone();
@@ -911,7 +959,7 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
                 s.voice.ended_call = None;
             }
         })))
-        .children(call.name.is_none().then(|| call.home.draw(true, p)).into_iter().flatten()))
+        .children(call.name.is_none().then(|| call.home.draw(Some(call), s, p)).into_iter().flatten()))
 }
 
 pub(super) fn notices(s: &State, p: &Palette) -> Vec<El> {

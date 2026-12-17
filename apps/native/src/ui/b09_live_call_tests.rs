@@ -280,6 +280,9 @@ fn home_voice_strip_shows_recent_words_then_puts_the_whole_call_in_its_box() {
     }
     events.send(CallEvent::Partial("voice", "Not done yet".into())).unwrap();
     events.send(CallEvent::Handed { to: "Ada".into(), task: "Check the readme".into() }).unwrap();
+    events.send(CallEvent::HandedStarted {
+        mission_id: "m_handed".into(), name: "Ada".into(), task: "Check the readme".into(),
+    }).unwrap();
     poll(&mut rt);
     let live = words(&rt);
     assert!(!live.contains("First question"));
@@ -288,12 +291,20 @@ fn home_voice_strip_shows_recent_words_then_puts_the_whole_call_in_its_box() {
         assert!(live.lines().any(|word| word == line), "Missing {line}: {live}");
     }
     assert!(rt.find("voice-call-put-in-box").is_none());
+    assert!(rt.find("voice-home-handoff-open-m_handed").is_none());
+    assert!(live.lines().any(|word| word == "Starting"));
+    rt.update(|s, _| { s.ledger_summaries.insert("m_handed".into(), ledger::Summary {
+        mission_id: "m_handed".into(), running: true, ..Default::default()
+    }); });
+    settle(&mut rt);
+    assert!(words(&rt).lines().any(|line| line == "Working"));
     events.send(CallEvent::Ended(None)).unwrap();
     poll(&mut rt);
     let ended = words(&rt);
     assert!(ended.contains("Call ended · 1 to-do"), "{ended}");
     assert!(ended.contains("First question") && !ended.contains("Not done yet"));
     assert!(ended.contains("What the call handed out"));
+    assert!(rt.find("voice-home-handoff-open-m_handed").is_some());
     assert!(rt.state.draft.text.is_empty());
     press_strip(&mut rt, "voice-call-put-in-box");
     assert_eq!(rt.state.draft.text, "From a voice call:\n\nYou: First question\nChatGPT: First answer\nYou: Second question\nChatGPT: Second answer\n\nHanded over:\n- Ada: Check the readme");
