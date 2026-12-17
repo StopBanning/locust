@@ -672,6 +672,7 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
         }
         let state = if for_new { "Signed in. New conversations use this account." } else { state_sentence(account.state) };
         let mut one = col()
+            .key(format!("account-card-{short}"))
             .w_full()
             .gap(6.0)
             .py(8.0)

@@ -306,6 +306,6 @@ fn render_named_account_meter_reference() {
         ..rune::tooling::AppSpec::new("Named account usage evidence", (976.0, 900.0), meter_fixture, mounted_settings)
     };
     let app = rune::App::new(spec).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
-    let args = ["--snap", path.to_str().unwrap(), "--crop", "account-usage-12345678", "--theme", "dark", "--at", "0", "--scale", "1"];
+    let args = ["--snap", path.to_str().unwrap(), "--crop", "account-card-12345678", "--theme", "dark", "--at", "0", "--scale", "1"];
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
 }
