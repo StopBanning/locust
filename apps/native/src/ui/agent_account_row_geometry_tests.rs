@@ -228,7 +228,7 @@ fn named_account_uses_the_regular_meter_grid_and_all_four_window_states() {
         let first_bar = old_or_grid("0-track");
         near(first_bar.rect[2], track_w);
         near(account.rect[1] - band.rect[1], px(grid, "margin-top"));
-        let typography = rune::TextStyle::new(figure_size, 400.0).mono().features("'tnum' 1");
+        let typography = rune::TextStyle { size: figure_size, ..l.ty.mono }.features("'tnum' 1");
         let grid_item = |suffix: &str| by_key(&els, &format!("settings-meter-{suffix}"), &account.path).unwrap();
         for (i, (name, figure, used, modifier)) in [
             ("5-hour", "65% left", 0.35, ""),

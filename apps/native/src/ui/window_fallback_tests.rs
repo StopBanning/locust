@@ -308,14 +308,14 @@ fn the_failed_main_view_uses_electrons_words_geometry_and_both_palettes() {
 
         let mut font_system = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
         let title_weight = electron_rule(TITLE, "font-weight").parse().unwrap();
-        let title_font = rune::TextStyle::new(size(TITLE, "font-size"), title_weight);
+        let title_font = rune::TextStyle { size: size(TITLE, "font-size"), weight: title_weight, ..crate::look::type_::BODY };
         near(heading.rect[2], font_system.measure(title, title_font, 1.0).0);
         // Both the h1 and the button inherit body’s unitless leading (shell.css:25,23053).
         let leading = tokens.raw(electron_token(electron_rule("body", "line-height"))).parse::<f32>().unwrap();
         near(heading.rect[3], size(TITLE, "font-size") * leading);
         let max_chars = electron_rule(BODY, "max-width").strip_suffix("ch").unwrap().parse::<f32>().unwrap();
         let body_size = size(BODY, "font-size");
-        let body_font = rune::TextStyle::new(body_size, 400.0);
+        let body_font = rune::TextStyle { size: body_size, ..crate::look::type_::BODY };
         let measure = max_chars * font_system.measure("0", body_font, 1.0).0;
         assert!(paragraph.rect[2] <= measure + 0.6, "body must keep Electron's {max_chars}ch measure");
         let line_height = electron_rule(BODY, "line-height").parse::<f32>().unwrap() * body_size;
