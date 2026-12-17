@@ -94,3 +94,50 @@ apps/desktop/src/renderer/src/the-run-gets-the-effort-the-chip-shows.test.ts	rea
 apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	says unconfirmed, and queues and starts nothing, when the turn did not answer in time
 apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	answers a retry of a message the turn did not answer on from its record, handing it over no more
 apps/desktop/src/main/an-app-message-while-it-works-is-steered-or-queued.test.ts	answers a retry after the turn ended from its record, never starting it as a new turn
+# Job 141: additional Electron main c29efbfd1 files absent from PR #240.
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	installs an update signed with Locust's own key, read from beside the file
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	refuses an update with no signature beside it, keeps nothing and installs nothing
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	refuses a file changed after it was signed, though the feed states the changed file's own digest
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	refuses a signature made with another key, or for another version or file, or one that is not a signature
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	checks a download kept from an earlier run before it offers or installs it
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	installs only the bytes it checked: a file changed on disk afterwards is refused
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	a refused Restart and install still quits, so the app is never left half shut down
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	a signature it could not read is no refusal: the download stays, and the next look checks it again
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	says an update was refused for not being Locust's own, in one fixed sentence of its own
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	offers no Restart and install once the waiting download is refused
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	any other failure still says only which step failed
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	a signature file holds what the app reads: one signature, made over the version, the name and the SHA-256
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	makes each signature from the key the app trusts and the SHA-256 of the file it goes beside
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	signs the Windows installer before anything goes up, and puts its signature up before the feed
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	signs the Linux AppImage before anything goes up, and puts its signature up before the feed
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	reads the text there, with a time limit on the request
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	says there is none for a 404 or a 410: a refusal
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	could not tell from any other answer or a failed request: the download is kept for the next check
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	reads no more than a kilobyte, and more than that is no signature
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	a Windows copy and an AppImage copy each download and install through the updater that checks the signature
+apps/desktop/src/main/a-windows-or-linux-update-is-locusts-own.test.ts	reads each signature through electron-updater's own session, where the download itself came from
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	goes back to the conversation it was typed in, never into the box of the one on screen
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	from a new conversation, waits in the new conversation box when another one was opened meanwhile
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	comes back into the box while the box is still on its conversation, a new one included
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	never writes over what was typed in its conversation since
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	is not taken for the box of another conversation that is starting, and is there when A is again
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	is not taken for the box of a later send from the same place
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	gives its files and reason back once, and only to its own conversation
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	counts a starting row as the conversation it replaced, however often the box comes back to it
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	leaves each conversation its own unsent words, as before
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	asks where a refused send belongs before it puts the words back in the box
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	moves the box between conversations through the drafts, giving back what waited there
+apps/desktop/src/renderer/src/an-attached-file-stays-with-its-conversation.test.ts	stay with the conversation they were attached in
+apps/desktop/src/renderer/src/an-attached-file-stays-with-its-conversation.test.ts	stay even with no words beside them
+apps/desktop/src/renderer/src/an-attached-file-stays-with-its-conversation.test.ts	are forgotten once taken off before leaving
+apps/desktop/src/renderer/src/an-attached-file-stays-with-its-conversation.test.ts	stay in the box when a new conversation takes its id while starting
+apps/desktop/src/renderer/src/an-attached-file-stays-with-its-conversation.test.ts	come back beside the files of a send from there that did not start
+apps/desktop/src/renderer/src/an-attached-file-stays-with-its-conversation.test.ts	takes the place of the files that were attached there, as of its words
+apps/desktop/src/renderer/src/an-attached-file-stays-with-its-conversation.test.ts	tells the drafts what is attached as it moves, and shows what the conversation it arrives at had
+apps/desktop/src/renderer/src/an-issue-or-command-fills-the-box-it-was-asked-from.test.ts	goes into the box while it is still on the conversation it was asked from
+apps/desktop/src/renderer/src/an-issue-or-command-fills-the-box-it-was-asked-from.test.ts	waits in the conversation it was asked from when another one is on screen, with its files
+apps/desktop/src/renderer/src/an-issue-or-command-fills-the-box-it-was-asked-from.test.ts	goes into the box when it was asked from a starting row, which is gone once its run takes an id
+apps/desktop/src/renderer/src/an-issue-or-command-fills-the-box-it-was-asked-from.test.ts	takes the place of what was in that box, as it does in the box on screen
+apps/desktop/src/renderer/src/an-issue-or-command-fills-the-box-it-was-asked-from.test.ts	fills an issue into the box of the conversation it was chosen in
+apps/desktop/src/renderer/src/an-issue-or-command-fills-the-box-it-was-asked-from.test.ts	fills a command into the box of the conversation it was chosen in, a yes asked on the way included
+apps/desktop/src/renderer/src/an-issue-or-command-fills-the-box-it-was-asked-from.test.ts	has the box ask the drafts where filled text goes before it puts it in

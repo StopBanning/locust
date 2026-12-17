@@ -189,3 +189,44 @@ fn a_send_acknowledged_under_settings_updates_the_list_without_returning_to_the_
     assert_eq!(rt.state.draft.text, "");
     assert_eq!(rt.state.drafts.get(ORIGINAL), None);
 }
+
+// case: never writes over what was typed in its conversation since
+// Electron main c29efbfd1 a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts:71–83,
+// boxDrafts.ts:65–69. The fixture delivers a refused dispatch through the actual detached send and window poll.
+#[test]
+fn a_refused_send_keeps_newer_words_without_inventing_blank_lines() {
+    let later = "and the signup page";
+    for (since, expected) in [
+        (later, format!("{WORDS}\n\n{later}")),
+        ("  ", WORDS.to_owned()),
+        ("\u{feff}", WORDS.to_owned()),
+        ("\u{85}", format!("{WORDS}\n\n\u{85}")),
+    ] {
+        let mut s = State::default();
+        ledger_transcript_scene(&mut s);
+        s.demo = false;
+        seed_picture_agents(&mut s);
+        s.browser.initialized = true;
+        pages::show(&mut s, pages::Page::Conversation);
+        sync_draft_key(&mut s);
+        assert_eq!(conversation_draft_key(&s).as_deref(), Some(ORIGINAL));
+        s.draft.replace_text(since);
+        s.send_origin = Some(send_away::Origin {
+            draft_key: ORIGINAL.into(), queue_key: None, words: WORDS.into(),
+        });
+        let (land, landed) = mpsc::channel();
+        s.sending.set_waker(Arc::new(move || { let _ = land.send(()); }));
+        s.sending.request((), |()| Err(REFUSAL.into()));
+        assert!(send_away::detach(&mut s), "the old request moved intact");
+        let mut rt = Runtime::new(s, view, (1215.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("composer").is_some());
+        landed.recv_timeout(Duration::from_secs(3)).expect("the real send slot delivered a refusal");
+        rt.update_if(|s, tx| poll(s, 0.0, tx));
+        rt.frame(0.05);
+        assert_eq!(rt.state.draft.text, expected, "the returned words precede newer ones without blank joins");
+        assert!(rt.state.detached_sends.is_empty());
+    }
+    // The same merge is used when the dispatch had files but no old text.
+    assert_eq!(composer::Drafts::restored_text("", later), later, "a file-only send adds no separator");
+}

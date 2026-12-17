@@ -191,6 +191,7 @@ apps/desktop/src/main/a-cloud-session-is-read-in-its-own-worktree.test.ts	keeps 
 apps/desktop/src/main/a-cloud-session-is-read-in-its-own-worktree.test.ts	the worktree on the command line is only ever Locust’s own name	yes
 apps/desktop/src/main/a-cloud-session-is-read-only-once-at-a-time.test.ts	Overlapping reads share one teleport and the session lock is released afterward.	yes
 apps/desktop/src/main/a-cloud-task-uses-the-organizations-environment.test.ts	A task carries an optional organization environment alongside the selected model and effort.	yes
+apps/desktop/src/main/a-cloud-task-uses-the-organizations-environment.test.ts	An invalid environment id %j is refused before any launch.	yes
 apps/desktop/src/main/a-cloud-task-uses-the-organizations-environment.test.ts	A folder remembers its environment across reloads while other folders keep their own choices.	yes
 apps/desktop/src/main/a-cloud-task-uses-the-organizations-environment.test.ts	A task without an environment keeps the default cloud arguments and opens no window.	yes
 apps/desktop/src/main/a-cloud-task-uses-the-organizations-environment.test.ts	An invalid saved environment is ignored instead of becoming a command argument.	yes
@@ -222,6 +223,7 @@ apps/desktop/src/main/a-cloud-turn-runs-on-the-cloud-computer.test.ts	hands the 
 apps/desktop/src/main/a-cloud-turn-runs-on-the-cloud-computer.test.ts	is refused for a model of the person's own, which answers from this computer	yes
 apps/desktop/src/main/a-codex-teammate-is-guarded-too.test.ts	names the guard on Windows the way Codex runs a hook there: in PowerShell, on Locust’s own binary run as node	yes
 apps/desktop/src/main/a-codex-teammate-is-guarded-too.test.ts	names it elsewhere exactly as Claude Code’s is named	yes
+apps/desktop/src/main/a-codex-teammate-is-guarded-too.test.ts	refuses, through PowerShell as Codex runs it, what the guard refuses, and lets the rest through	no
 apps/desktop/src/main/a-codex-teammate-is-guarded-too.test.ts	is written only when LOCUST_GUARD_LOG names a file, one per question, with what was decided	yes
 apps/desktop/src/main/a-codex-teammate-is-guarded-too.test.ts	finds none where there are none, and none in what Codex ships itself or never installed	yes
 apps/desktop/src/main/a-codex-teammate-is-guarded-too.test.ts	finds the person’s own, a plugin’s, and a project’s, in the folder or above it	yes
@@ -365,6 +367,8 @@ apps/desktop/src/main/a-copilot-teammate-is-guarded-too.test.ts	names the guard 
 apps/desktop/src/main/a-copilot-teammate-is-guarded-too.test.ts	names it elsewhere as Claude Code’s is named, and never fails	yes
 apps/desktop/src/main/a-copilot-teammate-is-guarded-too.test.ts	is written where Copilot reads a Claude-format plugin: its manifest, and hooks/hooks.json beside it	yes
 apps/desktop/src/main/a-copilot-teammate-is-guarded-too.test.ts	is given on the print route and the Approve-each route alike, and only when there is one	yes
+apps/desktop/src/main/a-copilot-teammate-is-guarded-too.test.ts	names a drive’s LOCUST_GUARD_LOG in the hook itself, since Copilot passes the guard only the runner’s allowlist	no
+apps/desktop/src/main/a-copilot-teammate-is-guarded-too.test.ts	refuses, through PowerShell as Copilot runs it, what the guard refuses; lets the rest through; and ends 0 when it cannot start	no
 apps/desktop/src/main/a-copy-column-brings-its-changes-in.test.ts	knows what it changed and what it deleted, and nothing else	yes
 apps/desktop/src/main/a-copy-column-brings-its-changes-in.test.ts	counts its lines the way git does	yes
 apps/desktop/src/main/a-copy-column-brings-its-changes-in.test.ts	keeps: writes what it changed into the folder, removes what it deleted, and leaves the rest	yes
@@ -481,6 +485,7 @@ apps/desktop/src/main/a-file-written-elsewhere-opens.test.ts	resolves it against
 apps/desktop/src/main/a-folder-cannot-make-locust-run-its-program.test.ts	is looked at by Locust without running it	yes
 apps/desktop/src/main/a-folder-cannot-make-locust-run-its-program.test.ts	has a teammate's worktree checked without running it	yes
 apps/desktop/src/main/a-folder-is-one-folder-however-spelled.test.ts	is the known folder, spelled as it was first known	yes
+apps/desktop/src/main/a-folder-is-one-folder-however-spelled.test.ts	in other letters, on Windows	no
 apps/desktop/src/main/a-folder-is-one-folder-however-spelled.test.ts	and at start, before the registry is open	yes
 apps/desktop/src/main/a-folder-is-one-folder-however-spelled.test.ts	a different folder stays itself	yes
 apps/desktop/src/main/a-folder-is-one-folder-however-spelled.test.ts	a folder that is not there, or no registry yet, is left as written	yes
@@ -548,6 +553,7 @@ apps/desktop/src/main/a-kept-page-forgets-its-removed-copy.test.ts	keeps a relat
 apps/desktop/src/main/a-kept-page-forgets-its-removed-copy.test.ts	makes an absolute page inside this copy relative, without needing the copy to exist	yes
 apps/desktop/src/main/a-kept-page-forgets-its-removed-copy.test.ts	does not reinterpret an absolute page outside this copy or in a similarly named sibling	yes
 apps/desktop/src/main/a-kept-page-forgets-its-removed-copy.test.ts	does not mistake an inside file beginning with two dots for a parent path	yes
+apps/desktop/src/main/a-kept-page-forgets-its-removed-copy.test.ts	accepts the same Windows copy with different casing and separators	no
 apps/desktop/src/main/a-kept-page-forgets-its-removed-copy.test.ts	serves the kept page from the folder when the recorded tool path names a removed copy	yes
 apps/desktop/src/main/a-kept-setup-is-not-proof-its-edit-helped.test.ts	judges each edit from the runs, never from which setup the person kept	yes
 apps/desktop/src/main/a-kept-setup-is-not-proof-its-edit-helped.test.ts	writes a lesson only when it would change work on a different ask, and no lesson is a normal outcome	yes
@@ -955,6 +961,7 @@ apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	A
 apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	First lines, whitespace, ANSI bytes and a split Unicode character survive unchanged.	yes
 apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	A failed server preserves stderr and exit code without translating the account error or retrying.	yes
 apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	A server that exits successfully turns the switch off without a retry.	yes
+apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	Stops for %s without writing an answer, and opens setup only after close.	yes
 apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	Does not open a setup window if %s happens while ending for trust.	yes
 apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	A setup-window failure is preserved verbatim and leaves the server off.	yes
 apps/desktop/src/main/a-remote-control-server-lives-only-while-enabled.test.ts	Retains bounded first output independently for both streams and still detects a later trust error.	yes
@@ -1448,6 +1455,7 @@ apps/desktop/src/main/an-antigravity-model-with-its-own-limit-is-shown.test.ts	r
 apps/desktop/src/main/an-antigravity-model-with-its-own-limit-is-shown.test.ts	leaves Argon out while it has more left than Gemini, as it does Claude and GPT	no
 apps/desktop/src/main/an-antigravity-model-with-its-own-limit-is-shown.test.ts	shows a group with one window, and leaves out a window it has no words for	no
 apps/desktop/src/main/an-antigravity-model-with-its-own-limit-is-shown.test.ts	reads an answer with no Gemini group from its first group	no
+apps/desktop/src/main/an-antigravity-model-with-its-own-limit-is-shown.test.ts	skips a group whose name cannot be shown (%j) and keeps the rest	no
 apps/desktop/src/main/an-antigravity-model-with-its-own-limit-is-shown.test.ts	still says nothing when no group can be read	no
 apps/desktop/src/main/an-antigravity-relay-reply-says-who-started-it.test.ts	records that the relay started it, at its hop	yes
 apps/desktop/src/main/an-antigravity-relay-reply-says-who-started-it.test.ts	records no starter for a run the person started	yes
@@ -1684,10 +1692,13 @@ apps/desktop/src/main/an-unwritten-card-answer-is-said-in-the-record.test.ts	sti
 apps/desktop/src/main/an-unwritten-card-answer-is-said-in-the-record.test.ts	reads the tail again when another writer took the sequence first	yes
 apps/desktop/src/main/an-unwritten-card-answer-is-said-in-the-record.test.ts	remembers nothing for a turn too old to hold cards, and touches a run with nothing remembered not at all (controls)	yes
 apps/desktop/src/main/an-unwritten-card-answer-is-said-in-the-record.test.ts	remembers a refused answer where every answer is written, and writes it when the run ends	yes
+apps/desktop/src/main/antigravity-is-found-on-a-mac.test.ts	is found where install.sh puts it, ~/.local/bin/agy	yes
+apps/desktop/src/main/antigravity-is-found-on-a-mac.test.ts	is found on PATH when --dir put it elsewhere	yes
 apps/desktop/src/main/antigravity-is-found-on-a-mac.test.ts	is not found where there is none, and a relative PATH entry is not searched (control)	yes
 apps/desktop/src/main/antigravity-is-found-on-a-mac.test.ts	on Windows, still looks only where install.ps1 puts it, not in ~/.local/bin (control)	yes
 apps/desktop/src/main/antigravity-mission.test.ts	says the agent may already be working, and not to send it again	yes
 apps/desktop/src/main/antigravity-mission.test.ts	reads the token and version off the server's own command line, and only Antigravity's	yes
+apps/desktop/src/main/antigravity-mission.test.ts	looks under both spellings of the install folder	yes
 apps/desktop/src/main/antigravity-mission.test.ts	picks the listening port that speaks the RPC, not the one that drops the connection	yes
 apps/desktop/src/main/antigravity-mission.test.ts	maps any model to a tier, defaulting to flash	yes
 apps/desktop/src/main/antigravity-mission.test.ts	refuses, recording nothing, when Antigravity is not open	yes
@@ -1736,6 +1747,7 @@ apps/desktop/src/main/antigravity-usage-is-read-without-a-turn.test.ts	the catal
 apps/desktop/src/main/antigravity-usage-is-read-without-a-turn.test.ts	puts the short window first and includes the lower Claude and GPT limit	yes
 apps/desktop/src/main/antigravity-usage-is-read-without-a-turn.test.ts	omits the other group when it is not lower	yes
 apps/desktop/src/main/antigravity-usage-is-read-without-a-turn.test.ts	does not call a full bucket a future reset, even without a description	yes
+apps/desktop/src/main/antigravity-usage-is-read-without-a-turn.test.ts	ignores a malformed answer or refusal (%j)	no
 apps/desktop/src/main/antigravity-usage-is-read-without-a-turn.test.ts	rejects invalid fractions (%s)	yes
 apps/desktop/src/main/antigravity-usage-is-read-without-a-turn.test.ts	does not invent a reset when its date cannot be read	yes
 apps/desktop/src/main/antigravity-usage-is-read-without-a-turn.test.ts	rejects duplicate buckets and a group named twice	yes
@@ -2225,6 +2237,7 @@ apps/desktop/src/main/handoff.test.ts	after a clean finish and a reply, says the
 apps/desktop/src/main/handoff.test.ts	after a stop with work in flight, still says it stopped partway	yes
 apps/desktop/src/main/installed-editors.test.ts	lists one that is on PATH and skips one that is not, without guessing an install folder	yes
 apps/desktop/src/main/installed-editors.test.ts	keeps a file as an argument, and runs a Windows command shim through System32 cmd.exe, verbatim	yes
+apps/desktop/src/main/installed-editors.test.ts	passes a file named with & to the shim whole, and runs nothing else	yes
 apps/desktop/src/main/judges-see-the-check.test.ts	reads each copy's result under its letter, with the end of a failure	yes
 apps/desktop/src/main/judges-see-the-check.test.ts	says when a column was not checked, and when a check outlasted the wait	yes
 apps/desktop/src/main/judges-see-the-check.test.ts	tells the judges a failure shared by every copy tells the answers apart on nothing	yes
@@ -2271,12 +2284,14 @@ apps/desktop/src/main/memory-reader.test.ts	puts an everywhere memory to the per
 apps/desktop/src/main/memory-reader.test.ts	says how many memory lines past the cap were not kept	yes
 apps/desktop/src/main/memory-recall.test.ts	lower-cases, strips accents, splits punctuation and spells a word in the longest pieces it has	no
 apps/desktop/src/main/memory-recall.test.ts	stops at the model's 256 tokens, and still ends the sentence	no
+apps/desktop/src/main/memory-recall.test.ts	gives the ids the model was trained with	no
 apps/desktop/src/main/memory-recall.test.ts	scores each note by how close it is to what was asked, in the notes' order	no
 apps/desktop/src/main/memory-recall.test.ts	embeds a note once, and keeps it for the next launch	no
 apps/desktop/src/main/memory-recall.test.ts	answers nothing, and says so once, when the model cannot load	no
 apps/desktop/src/main/memory-recall.test.ts	never holds a brief up: a slow answer is no answer, and the next brief has it	no
 apps/desktop/src/main/memory-recall.test.ts	pastes the closest first, the newer first on a tie	yes
 apps/desktop/src/main/memory-recall.test.ts	is exactly the keyword brief when recall did not answer	yes
+apps/desktop/src/main/memory-recall.test.ts	with the real model, finds the note that shares no word with the question	no
 apps/desktop/src/main/memory-says-how-old.test.ts	says it the way a person would	yes
 apps/desktop/src/main/memory-says-how-old.test.ts	says nothing rather than something wrong	yes
 apps/desktop/src/main/memory-says-how-old.test.ts	puts the age beside who wrote it, in the brief itself	yes
@@ -2503,12 +2518,14 @@ apps/desktop/src/main/other-apps-can-only-ask-locust-teammates.test.ts	says a he
 apps/desktop/src/main/other-apps-need-a-current-local-token.test.ts	keeps each teammate's own mode off by default, saves the switch, and keeps it across a restart and the server switch	yes
 apps/desktop/src/main/other-apps-need-a-current-local-token.test.ts	lets an editor answer cards only once the person turns it on, and keeps that and the editor across a restart	yes
 apps/desktop/src/main/other-apps-need-a-current-local-token.test.ts	is off by default, with no connection file or listening socket	yes
+apps/desktop/src/main/other-apps-need-a-current-local-token.test.ts	rejects unauthorized headers without invoking any body reader (%s)	no
 apps/desktop/src/main/other-apps-need-a-current-local-token.test.ts	binds only loopback, rejects no/wrong/stale tokens before an unfinished body, and closes while off	yes
 apps/desktop/src/main/other-apps-need-a-current-local-token.test.ts	writes no bearer bytes until account-only file permissions succeed, and fails closed if they cannot	yes
 apps/desktop/src/main/other-apps-need-a-current-local-token.test.ts	revokes a valid request while its body is still arriving	yes
 apps/desktop/src/main/other-apps-need-a-current-local-token.test.ts	refuses browser origins and non-tool routes before reading their bodies	yes
 apps/desktop/src/main/other-apps-need-a-current-local-token.test.ts	keeps setup text token-free and safely quotes spaces, backslashes and PowerShell expansion	yes
 apps/desktop/src/main/other-apps-need-a-current-local-token.test.ts	remembers enabling across app restarts but never reuses the old token, and disposes without reopening	yes
+apps/desktop/src/main/other-apps-need-a-current-local-token.test.ts	names whoami and icacls by their System32 path, never by a PATH lookup that can find Git's coreutils	no
 apps/desktop/src/main/other-apps-reach-locust-through-stdio.test.ts	advertises exactly its tools, with Ask mode and spend made explicit	yes
 apps/desktop/src/main/other-apps-reach-locust-through-stdio.test.ts	answers every tool call with the required plain sentence when Locust is not running	yes
 apps/desktop/src/main/other-apps-reach-locust-through-stdio.test.ts	also runs through Electron in Node mode, without launching the desktop app	no
@@ -2863,6 +2880,8 @@ apps/desktop/src/main/runtime-updates.test.ts	updates to a newer release that ha
 apps/desktop/src/main/runtime-updates.test.ts	waits while something is using it -- a mission, or another session running that copy	yes
 apps/desktop/src/main/runtime-updates.test.ts	waits on a release out for less than twelve hours, or one npm gives no date for	yes
 apps/desktop/src/main/runtime-updates.test.ts	does nothing when it is current, or ahead of what npm calls newest	yes
+apps/desktop/src/main/runtime-updates.test.ts	is npm's: its shim in npm's own folder, or its script inside the package	yes
+apps/desktop/src/main/runtime-updates.test.ts	is not an agent found somewhere else: npm would put a second copy beside it	yes
 apps/desktop/src/main/runtime-updates.test.ts	never names an agent that updates itself	yes
 apps/desktop/src/main/runtime-updates.test.ts	is npm's on a Mac or Linux too, where its shim is a link into the package, and Homebrew's own copy is not	yes
 apps/desktop/src/main/runtime-updates.test.ts	never changes the machine: drives run on throwaway profiles, and the agents are everyone’s	yes
@@ -3010,6 +3029,7 @@ apps/desktop/src/main/share-addressed-home.test.ts	prefers a real teammate over 
 apps/desktop/src/main/signing-in-is-a-button.test.ts	runs the words the install facts name, and nothing for OpenCode	yes
 apps/desktop/src/main/signing-in-is-a-button.test.ts	signs in again with each CLI’s own command, read from its --help (Colin, 2026-10-02: change accounts)	yes
 apps/desktop/src/main/signing-in-is-a-button.test.ts	refuses a runtime discovery did not find, rather than guessing a path	yes
+apps/desktop/src/main/signing-in-is-a-button.test.ts	survives a path with a space in it, run through cmd.exe for real	no
 apps/desktop/src/main/skills-kept-from-github.test.ts	reads owner/repo, a github.com link, and a link to a folder on a branch	yes
 apps/desktop/src/main/skills-kept-from-github.test.ts	refuses what is not one	yes
 apps/desktop/src/main/skills-kept-from-github.test.ts	reads a SKILL.md's description, quoted or not	yes
@@ -3054,6 +3074,7 @@ apps/desktop/src/main/stores-fail-closed.test.ts	a memory rejects rather than pr
 apps/desktop/src/main/talk-runs-on-a-mac.test.ts	runs on Windows and a Mac, and not yet on Linux	yes
 apps/desktop/src/main/talk-runs-on-a-mac.test.ts	gives the window the microphone on a Mac, and still only Locust's own audio	yes
 apps/desktop/src/main/talk-runs-on-a-mac.test.ts	asks the Mac's own say for the preview's hello, and PowerShell on Windows	yes
+apps/desktop/src/main/talk-runs-on-a-mac.test.ts	gets a WAV from the Mac's say, as the preview checks it	no
 apps/desktop/src/main/talk-runs-on-a-mac.test.ts	leaves no Windows-only gate on a call, a preview or the microphone; Talk's keys stay Windows' for now	no
 apps/desktop/src/main/talk-starts-from-any-app.test.ts	are Ctrl or Alt, Shift if wanted, then a letter, digit, F-key or Space	yes
 apps/desktop/src/main/talk-starts-from-any-app.test.ts	come from a key press in Ctrl, Alt, Shift order, and not while only modifiers are down	yes
@@ -3434,6 +3455,8 @@ apps/desktop/src/main/torn-ledger.test.ts	clean control: all records survive wit
 apps/desktop/src/main/torn-ledger.test.ts	$name: exact prefix and exact issue codes, including rejected tail	yes
 apps/desktop/src/main/torn-ledger.test.ts	invalid header beside a clean ledger: clean receipt survives and unreadable file is visible	yes
 apps/desktop/src/main/torn-ledger.test.ts	clean control: zero issues across the boundary, and nothing said about the records on screen	yes
+apps/desktop/src/main/torn-ledger.test.ts	$name: issue becomes incomplete receipt wording	yes
+apps/desktop/src/main/torn-ledger.test.ts	$name: unreadable file count reaches the visible warning	yes
 apps/desktop/src/main/torn-ledger.test.ts	directory failure: real file at mission-ledger path renders unavailable, not verified	yes
 apps/desktop/src/main/torn-ledger.test.ts	mixed damage: two recovered incomplete receipts and one unreadable file remain separate	yes
 apps/desktop/src/main/torn-ledger.test.ts	does not call an older recoverable receipt unreadable when it falls off the page	yes
@@ -4662,6 +4685,17 @@ apps/desktop/src/renderer/src/a-select-moves-and-chooses-by-the-keyboard.test.ts
 apps/desktop/src/renderer/src/a-select-moves-and-chooses-by-the-keyboard.test.tsx	skips a disabled row, and a letter jumps, then the same letter walks	yes
 apps/desktop/src/renderer/src/a-select-moves-and-chooses-by-the-keyboard.test.tsx	is a combobox whose list names the chosen row, a description, and a disabled row	yes
 apps/desktop/src/renderer/src/a-select-moves-and-chooses-by-the-keyboard.test.tsx	draws a disabled control as a disabled combobox	yes
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	goes back to the conversation it was typed in, never into the box of the one on screen	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	from a new conversation, waits in the new conversation box when another one was opened meanwhile	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	comes back into the box while the box is still on its conversation, a new one included	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	never writes over what was typed in its conversation since	yes
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	is not taken for the box of another conversation that is starting, and is there when A is again	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	is not taken for the box of a later send from the same place	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	gives its files and reason back once, and only to its own conversation	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	counts a starting row as the conversation it replaced, however often the box comes back to it	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	leaves each conversation its own unsent words, as before	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	asks where a refused send belongs before it puts the words back in the box	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	moves the box between conversations through the drafts, giving back what waited there	no
 apps/desktop/src/renderer/src/a-side-question-can-be-approved-and-stopped.test.tsx	shows the approval its run is waiting on, with its buttons	yes
 apps/desktop/src/renderer/src/a-side-question-can-be-approved-and-stopped.test.tsx	offers Stop while it answers, and Ask when it is done	yes
 apps/desktop/src/renderer/src/a-signed-out-teammate-is-not-idle.test.ts	is judged by the route it is set to use	yes
@@ -5320,11 +5354,14 @@ apps/desktop/src/renderer/src/every-face-draws-on-one-beat.test.ts	draws at most
 apps/desktop/src/renderer/src/every-face-draws-on-one-beat.test.ts	starts again for a clock whose time went backwards	yes
 apps/desktop/src/renderer/src/every-limit-says-what-is-left.test.tsx	say what is left, when the runtime reported what it used	yes
 apps/desktop/src/renderer/src/every-modal-dialog-holds-the-keyboard.test.tsx	is found where this test looks	yes
+apps/desktop/src/renderer/src/every-modal-dialog-holds-the-keyboard.test.tsx	%s closes on Escape and keeps Tab inside	no
 apps/desktop/src/renderer/src/every-modal-dialog-holds-the-keyboard.test.tsx	in Your cloud computer, Escape does what the x does: stops a sign-in, and waits out the work	no
 apps/desktop/src/renderer/src/every-modal-dialog-holds-the-keyboard.test.tsx	Save the record has an x	yes
 apps/desktop/src/renderer/src/every-runtime-keeps-its-output.test.tsx	shows every message the runtime finished, word for word, and draws each	yes
 apps/desktop/src/renderer/src/every-runtime-keeps-its-output.test.tsx	says no remark twice in one turn	yes
 apps/desktop/src/renderer/src/every-runtime-keeps-its-output.test.tsx	draws every call it made as one row	yes
+apps/desktop/src/renderer/src/every-runtime-keeps-its-output.test.tsx	says why it failed	yes
+apps/desktop/src/renderer/src/every-runtime-keeps-its-output.test.tsx	does not read as failed	yes
 apps/desktop/src/renderer/src/every-runtime-keeps-its-output.test.tsx	while it runs: names what it is doing, keeps what it said, and only the newest message types	yes
 apps/desktop/src/renderer/src/every-runtime-keeps-its-output.test.tsx	says what each recorded run said, as kept	yes
 apps/desktop/src/renderer/src/every-saved-rule-can-go-at-once.test.tsx	offers to start over, and nothing more, until pressed	yes
@@ -7053,6 +7090,7 @@ apps/desktop/src/shared/approval-data.test.ts	finds a bare URL even with no tool
 apps/desktop/src/shared/approval-data.test.ts	finds one after a pipe or a semicolon, not just at the start	yes
 apps/desktop/src/shared/approval-data.test.ts	is not fooled by a word that merely contains a tool name	yes
 apps/desktop/src/shared/approval-rules.test.ts	is allowed by an exact rule or a whole-word prefix, and nothing else	yes
+apps/desktop/src/shared/approval-rules.test.ts	with %s is never allowed by a rule, and says why	no
 apps/desktop/src/shared/approval-rules.test.ts	is denied when any simple part of it matches a deny, and deny wins over allow	yes
 apps/desktop/src/shared/approval-rules.test.ts	is matched case-blind only in a Windows folder (2026-10-10 sweep)	yes
 apps/desktop/src/shared/approval-rules.test.ts	is allowed when every path is inside the folder and matches	yes
@@ -7592,6 +7630,7 @@ packages/runtime-adapters/test/a-codex-schema-change-cannot-silently-drop-a-read
 packages/runtime-adapters/test/a-codex-schema-change-cannot-silently-drop-a-read-field.test.ts	A disappeared definition or tagged variant fails distinctly from an absent property.	yes
 packages/runtime-adapters/test/a-codex-schema-change-cannot-silently-drop-a-read-field.test.ts	References and allOf fields are followed, and absent fields still fail.	yes
 packages/runtime-adapters/test/a-codex-schema-change-cannot-silently-drop-a-read-field.test.ts	Removing a classified error variant is schema drift too.	yes
+packages/runtime-adapters/test/a-codex-schema-change-cannot-silently-drop-a-read-field.test.ts	The pinned installed Codex schema still contains every canonical field the app-server normalizer reads.	yes
 packages/runtime-adapters/test/a-config-warning-says-its-summary.test.ts	A configWarning with only summary becomes one adapter.diagnostic warning that says the summary.	no
 packages/runtime-adapters/test/a-config-warning-says-its-summary.test.ts	A configWarning with details includes the details line after the summary.	no
 packages/runtime-adapters/test/a-config-warning-says-its-summary.test.ts	A warning with message still works as before.	yes
@@ -8272,6 +8311,7 @@ packages/runtime-adapters/test/opencode-2-discovery-uses-its-acp-command.test.ts
 packages/runtime-adapters/test/opencode-2-discovery-uses-its-acp-command.test.ts	keeps the V1 help, model-list readiness and free-model parsing	yes
 packages/runtime-adapters/test/opencode-2-discovery-uses-its-acp-command.test.ts	refuses future major versions without guessing either protocol	yes
 packages/runtime-adapters/test/opencode-2-discovery-uses-its-acp-command.test.ts	does not promote an unrecognized version into ACP	yes
+packages/runtime-adapters/test/opencode-2-discovery-uses-its-acp-command.test.ts	refuses V2 without safe ACP capability evidence: %s	yes
 packages/runtime-adapters/test/opencode-2-discovery-uses-its-acp-command.test.ts	accepts ACP help printed on stderr with the spaced protocol name	yes
 packages/runtime-adapters/test/opencode-2-discovery-uses-its-acp-command.test.ts	contains a failed ACP help runner without starting a prompt	yes
 packages/runtime-adapters/test/opencode-2-discovery-uses-its-acp-command.test.ts	ignores legacy cached V2 help and never saves ACP help under a V1 cache key	yes
@@ -8415,6 +8455,7 @@ packages/runtime-adapters/test/process-runner.test.ts	sanitizes synchronous spaw
 packages/runtime-adapters/test/process-runner.test.ts	marks stdin delivery failure without treating it as user cancellation	yes
 packages/runtime-adapters/test/process-runner.test.ts	writes nothing to stdin for a runtime whose prompt is already in its argv	yes
 packages/runtime-adapters/test/process-runner.test.ts	puts a spec's own variables on top of the allowlist, where nothing on the machine can undo them	yes
+packages/runtime-adapters/test/process-runner.test.ts	gets one verbatim command line, launcher and every argument quoted	no
 packages/runtime-adapters/test/process-runner.test.ts	sends the prompt as a user turn and keeps input open for the running turn	yes
 packages/runtime-adapters/test/process-runner.test.ts	closes input on the turn's result, after which nothing more is sent	yes
 packages/runtime-adapters/test/process-runner.test.ts	ends a run that is still alive after its result, and says it ended after its result	yes

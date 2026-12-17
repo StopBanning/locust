@@ -291,3 +291,32 @@ fn fresh_home_does_not_address_the_first_teammate_in_the_composer() {
     assert!(crate::pages::is(&rt.state, crate::pages::Page::Home));
     says(&rt, generic);
 }
+
+// case: Electron App.tsx:7416–7424,11153–11161; Composer.tsx:1087,1164–1178. A queue is not a running view.
+#[test]
+fn home_with_an_unaddressed_queue_keeps_the_neutral_composer_invitation() {
+    let electron = include_str!("../../../desktop/src/renderer/src/components/Composer.tsx");
+    let app = include_str!("../../../desktop/src/renderer/src/App.tsx");
+    assert!(electron.contains("const workingNow = running || busyWith !== undefined"));
+    assert!(app.contains("const busyRun = shownKey !== undefined && liveRunIsActive(runs.get(shownKey))"));
+    assert!(app.contains("busyWith={busyRun === undefined ? undefined"));
+    let neutral = electron.split_once("teammateName === undefined ? '").unwrap().1.split('\'').next().unwrap();
+    let rt = home(|s| {
+        let route = &mut s.teammates[s.selected];
+        route.id = LEDGER_TARGET.into();
+        s.seen_live.push("elsewhere".into());
+        s.mission_owners.insert("elsewhere".into(), LEDGER_TARGET.into());
+        s.queue_rows.push(composer::QueuedRow {
+            id: "held-draft".into(), key: "elsewhere".into(), text: "Send after that run".into(),
+            origin: composer::queue::Origin::Person, attachments: vec![], issue: None,
+            wait_for: None, restored: false, held: None, retry_at: None, tries: None,
+        });
+    });
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Home));
+    let target = composer_target(&rt.state).expect("Home still has a route");
+    assert_eq!(target.teammate.id, LEDGER_TARGET, "the route does not address a teammate");
+    assert_eq!(target.conversation_id(), None, "no running conversation is shown");
+    assert!(composer_queue_waiting(&rt.state), "the fixture reaches the working_now queue guard");
+    assert_eq!(queue_front(&rt.state).unwrap().id, "held-draft", "the queue really has a draft");
+    says(&rt, neutral);
+}
