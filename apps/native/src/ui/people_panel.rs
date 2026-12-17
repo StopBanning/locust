@@ -3180,14 +3180,15 @@ fn current_workspace_id(s: &State) -> Option<String> {
 /// Share your team (`TeamCard.tsx`): a dialog over the window that holds the keyboard (`useModal(box, onClose)`), drawn by
 /// `view` above everything else as the other dialogs are.
 pub(super) fn share_card_dialog(s: &State, p: &Palette) -> El {
-    el().w_full().max_w(560.0).key("team-card-dialog")
+    el().w_full().max_w(640.0).key("team-card-dialog")
         .child(share_card_view(s, p)).modal(true, close_share_card)
 }
 
 // TeamCard.tsx:92–96. This describes the public PNG metadata, not the private roster.
 const TEAM_CARD_CLAIM: &str = "The image carries each teammate’s name, role, look and model, the instructions they work by and the first messages they offer, and their routines in this folder, so anyone with Locust can add the team from it with Add team from image. Routines arrive paused, and a path on this computer becomes something they fill in. Nothing else goes with it: no conversations, memories, folders, limits, schedules or keys, and not a model of your own.";
 const TEAM_CARD_FAILURE: &str = "The team card could not be saved. Nothing was written.";
-const TEAM_CARD_WIDTH: f32 = 510.0;
+// Electron shell.css:12–15,22284–22292: 560px includes its padding and border.
+const TEAM_CARD_WIDTH: f32 = 560.0;
 
 fn open_share_card(s: &mut State) {
     let mates = s.people_panel.team["teammates"].as_array().map(Vec::as_slice).unwrap_or(&[]);
@@ -3271,6 +3272,17 @@ fn share_card_art(picture: &ShareCardPicture, l: &crate::look::controls::Look) -
         mate
     }).collect();
     let looks = locust_core::native::parse_looks(&json!({"schemaVersion": 1, "teammates": face_records}).to_string());
+    // TeamCard.tsx:24–48, shell.css:22301–22360. These children inherit the
+    // body’s unitless line height at their own font sizes.
+    let leading = l.t.raw("leading-prose").parse::<f32>().unwrap_or(type_::LEADING);
+    let line_box = |style: rune::TextStyle| style.lh(style.size * leading);
+    let brand = line_box(l.ty.title);
+    let name_style = line_box(rune::TextStyle { weight: 600.0, ..l.ty.control });
+    let role_style = line_box(l.ty.body);
+    let mono_caption = line_box(l.ty.mono);
+    let foot_style = line_box(rune::TextStyle {
+        size: mono_caption.size, ..l.ty.body
+    });
     let mut grid = col().w_full().gap(l.t.px("space-6"));
     for (r, pair) in mates.chunks(2).enumerate() {
         let mut line = row().w_full().gap(l.t.px("space-7"));
@@ -3283,8 +3295,8 @@ fn share_card_art(picture: &ShareCardPicture, l: &crate::look::controls::Look) -
             } else { role };
             let face = crate::look::faces::face(None, &id, name, looks.get(&id), 44.0, picture.terminal_faces, l);
             let mut identity = col().grow(1.0).min_w(0.0).gap(2.0)
-                .child(text(name.to_owned()).font(type_::TITLE).color(l.c("text-primary")).wrap())
-                .child(text(role.to_owned()).font(type_::LABEL).color(l.c("text-secondary")).wrap());
+                .child(text(name.to_owned()).font(name_style).color(l.c("text-primary")).wrap())
+                .child(text(role.to_owned()).font(role_style).color(l.c("text-secondary")).wrap());
             if let Some(model) = picture.models.get(r * 2 + c).and_then(Option::as_ref)
                 && let Some(runtime) = mate["route"]["runtime"].as_str() {
                 let mut route = row().center_y().gap(l.t.px("space-2")).key(format!("team-share-model-{id}"));
@@ -3292,7 +3304,7 @@ fn share_card_art(picture: &ShareCardPicture, l: &crate::look::controls::Look) -
                     route = route.child(mark);
                 }
                 route = route.child(text(model.clone())
-                    .font(type_::ROSTER_ROUTE).color(l.c("text-muted")).truncate());
+                    .font(mono_caption).color(l.c("text-muted")).truncate());
                 identity = identity.child(route);
             }
             line = line.child(row().grow(1.0).min_w(0.0).center_y().gap(l.t.px("space-5")).child(face).child(identity));
@@ -3307,15 +3319,15 @@ fn share_card_art(picture: &ShareCardPicture, l: &crate::look::controls::Look) -
     col().w(TEAM_CARD_WIDTH).key("team-share-preview").gap(l.t.px("space-6")).padding(l.t.px("space-7"))
         .fill(l.c("bg-raised")).border(1.0, l.c("border-card")).border_layout()
         .radius(crate::look::shape::PEOPLE_PANEL_SHARE_CARD_BOX_EL)
-        .child(row().w_full().center_y()
-            .child(text("LOCUST").font(type_::TITLE).color(l.c("text-primary")))
+        .child(row().w_full().items_baseline()
+            .child(text("LOCUST").font(brand).color(l.c("text-primary")))
             .child(rune::spacer())
             .child(text(format!("{count} {}", if count == 1 { "teammate" } else { "teammates" }))
-                .font(type_::ROSTER_ROUTE).color(l.c("text-muted"))))
+                .font(mono_caption).color(l.c("text-muted"))))
         .child(grid)
         .child(col().w_full().pt(l.t.px("space-5")).border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
             .child(text("To add this team, open this image in Locust with Add team from image.")
-                .font(type_::LABEL).color(l.c("text-muted")).wrap()))
+                .font(foot_style).color(l.c("text-muted")).wrap()))
 }
 
 #[cfg(test)]
