@@ -137,11 +137,10 @@ fn live_usage_keeps_electrons_shared_segment_geometry_and_hover() {
     for _ in 0..20 { rt.frame(1.0 / 60.0); }
     let picked = info(&rt, "usage-range-7d");
     assert!(picked.hover > 0.99, "the real range is hovered");
-    let alpha = l.c("hover-surface").a;
-    assert!(rt.instances.iter().any(|i| {
-        i.rect.iter().zip(picked.rect).all(|(a, b)| (a - b).abs() < 0.5)
-            && (i.fill[3] - alpha).abs() < 0.002
-    }), "the hover wash is painted over the transparent rest fill");
+    let paint = rt.painted_fill("usage-range-7d").unwrap();
+    let reference = l.c("hover-surface");
+    assert!((paint.a - reference.a).abs() < 0.002
+        && (paint.r - reference.r).abs() < 0.002, "{paint:?} vs {reference:?}");
     assert!(info(&rt, "usage-range-7d").focusable);
 }
 
