@@ -75,7 +75,7 @@ fn right(el: &ElementInfo) -> f32 { el.rect[0] + el.rect[2] }
 #[test]
 fn the_mounted_models_table_has_electrons_rules_and_share_track() {
     for dark in [true, false] {
-        let rt = fixture(dark, false);
+        let mut rt = fixture(dark, false);
         let l = crate::look::controls::Look::new(dark);
         let elements = rt.elements();
         let table = find(&elements, "usage-model-table");
@@ -136,7 +136,15 @@ fn the_mounted_models_table_has_electrons_rules_and_share_track() {
         let percent = elements.iter().find(|el| el.text.as_deref() == Some("50%")).unwrap();
         near(percent.rect[0] - right(track), px(value(rule(".lc-usage__share"), "gap")), "bar to figure gap");
         near(percent.rect[2], px(value(rule(".lc-usage__sharetext"), "min-width")), "figure has its minimum width");
-        assert!(elements.iter().any(|el| el.help.as_deref() == Some("claude-opus-fixture") && el.text.as_deref() != el.help.as_deref()));
+        let model = elements.iter().find(|el| el.help.as_deref() == Some("claude-opus-fixture"))
+            .expect("the model name carries its unmodified raw id as hover help");
+        assert_ne!(model.text.as_deref(), model.help.as_deref(), "the displayed model name is friendly");
+        let [x, y, w, h] = model.rect;
+        rt.pointer_move(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.0);
+        rt.frame(1.0);
+        assert_eq!(rt.help_tooltip().map(|(title, _)| title), Some("claude-opus-fixture"));
+
     }
 }
 
@@ -173,6 +181,11 @@ fn the_mounted_loading_and_loaded_footer_uses_electrons_surface_insets_and_help(
             assert_eq!(note.help.as_deref(), Some(scope));
             assert!(!nodes.iter().any(|node| node.text.as_deref() == Some(scope)), "the scope is hover help");
             assert!(button.focusable);
+            let [x, y, w, h] = note.rect;
+            rt.pointer_move(x + w / 2.0, y + h / 2.0);
+            rt.frame(0.0);
+            rt.frame(1.0);
+            assert_eq!(rt.help_tooltip().map(|(title, _)| title), Some(scope));
             let (x, y) = rt.find("usage-close-foot").unwrap();
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
