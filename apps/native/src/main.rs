@@ -1149,6 +1149,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     file_icons::wake_on_ready(waker.clone());
     s.ledger_job.set_waker(waker.clone());
     s.limits_job.set_waker(waker.clone());
+    usage_panel::set_waker(s, waker.clone());
     s.pet_picks.thumbs_job.set_waker(waker.clone());
     s.pet_picks.list_job.set_waker(waker.clone());
     s.pet_picks.add_job.set_waker(waker.clone());
@@ -2366,7 +2367,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.usage_panel.open {
-            s.usage_panel.open = false;
+            usage_panel::close(s);
             return true;
         }
         if s.keyboard_sheet.open {
@@ -2955,6 +2956,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= settings_panel::sync_code_font(s, tx);
     changed |= agent_accounts_card::poll(s);
     changed |= usage_line::poll(s);
+    changed |= usage_panel::poll(s);
     changed |= agent_card_ui::poll(s);
     changed |= take_limits(s);
     changed |= picker_limits::poll(s, chrono::Utc::now().timestamp_millis(), tx);
@@ -3788,12 +3790,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     if s.usage_panel.open {
-        app = app.child(
-            dialog_scrim("usage").child(
-                usage_panel::view(s, &p)
-                    .modal(true, |s: &mut State| s.usage_panel.open = false),
-            ),
-        );
+        app = app.child(usage_panel::layer(s, &p));
     }
     if s.keyboard_sheet.open {
         app = app.child(

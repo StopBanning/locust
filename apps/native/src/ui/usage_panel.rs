@@ -21,54 +21,96 @@ pub(super) struct Panel {
     pub summary: Option<Result<UsageSummary, String>>,
     readings: Vec<(String, String)>,
     pub loading: bool,
+    saved: [Option<UsageSummary>; 3],
+    problem: Option<String>,
+    read_job: rune::Latest<ReadAnswer>,
 }
 
 // Electron's host refusal (main/index.ts:7365–7375), distinct from a rejected bridge call.
 const RECORD_UNAVAILABLE: &str = "Usage could not be read from the record on this machine.";
 
+type ReadAnswer = (UsageRange, Result<(UsageSummary, Vec<(String, String)>), String>);
+
+fn slot(range: UsageRange) -> usize {
+    match range {
+        UsageRange::Days7 => 0,
+        UsageRange::Days30 => 1,
+        UsageRange::All => 2,
+    }
+}
+
+pub(super) fn set_waker(s: &State, waker: rune::Waker) {
+    s.usage_panel.read_job.set_waker(waker);
+}
+
+// UsageDialog.tsx:55–75: mount starts a new 30-day visit. A range change keeps the results
+// already received in this visit, and supersedes a read that did not finish.
 pub(super) fn open(s: &mut State) {
-    s.usage_panel.open = true;
-    s.usage_panel.range = UsageRange::from_str("30d").unwrap_or(UsageRange::Days30);
+    let panel = &mut s.usage_panel;
+    if panel.open {
+        return;
+    }
+    panel.open = true;
+    panel.range = UsageRange::Days30;
+    panel.summary = None;
+    panel.saved = Default::default();
+    panel.problem = None;
+    panel.readings.clear();
     crate::agent_accounts_card::reload(s);
     refresh(s);
 }
 
 fn refresh(s: &mut State) {
-    s.usage_panel.loading = true;
-    let range = s.usage_panel.range;
-    match &s.data {
-        None => {
-            s.usage_panel.summary = Some(Err(USAGE_READ_FAIL.into()));
-            s.usage_panel.loading = false;
-        }
-        Some(store) => match usage_ledger::usage_turns_with_carried(store) {
-            Ok(turns) => {
+    let panel = &mut s.usage_panel;
+    let range = panel.range;
+    let Some(store) = s.data.clone() else {
+        settle(panel, (range, Err(USAGE_READ_FAIL.into())));
+        return;
+    };
+    panel.loading = true;
+    panel.read_job.request((store, range), |(store, range)| {
+        let answer = usage_ledger::usage_turns_with_carried(&store)
+            .map_err(|_| RECORD_UNAVAILABLE.to_owned())
+            .map(|turns| {
                 let summary = usage_summary(&turns, range, chrono::Local::now());
-                // The receipts' readings, then the model catalog's over them (App.tsx `adoptCatalogUsage`): Antigravity's
-                // `/usage`, read beside its models (a late one too), is shown here though no turn reported it.
-                let mut readings = usage_ledger::usage_windows(store);
+                // The catalog's account readings override the historical receipts (App.tsx: adoptCatalogUsage).
+                // The existing Native APIs supply maps, not the receipt arrival order.
+                let mut readings = usage_ledger::usage_windows(&store);
                 readings.extend(locust_core::models::catalog_usage_windows());
-                let now = chrono::Utc::now();
-                let mut readings: Vec<_> = readings.into_iter()
-                    .filter(|(key, said)| {
-                        if keep_catalog_receipt(key) {
-                            !parse_plan_windows(said, now).is_empty()
-                        } else {
-                            !usage_windows_of(said, now).is_empty()
-                        }
-                    })
-                    .collect();
+                let mut readings: Vec<_> = readings.into_iter().collect();
                 readings.sort_by(|a, b| a.0.cmp(&b.0));
-                s.usage_panel.readings = readings;
-                s.usage_panel.summary = Some(Ok(summary));
-                s.usage_panel.loading = false;
-            }
-            Err(_) => {
-                s.usage_panel.summary = Some(Err(RECORD_UNAVAILABLE.into()));
-                s.usage_panel.loading = false;
-            }
-        },
+                (summary, readings)
+            });
+        (range, answer)
+    });
+}
+
+fn settle(panel: &mut Panel, (range, result): ReadAnswer) {
+    if !panel.open || panel.range != range {
+        return;
     }
+    panel.loading = false;
+    match result {
+        Ok((summary, readings)) => {
+            panel.summary = Some(Ok(summary));
+            panel.readings = readings;
+        }
+        Err(message) => {
+            panel.problem = Some(message.clone());
+            if !matches!(panel.summary, Some(Ok(_))) {
+                panel.summary = Some(Err(message));
+            }
+        }
+    }
+}
+
+pub(super) fn poll(s: &mut State) -> bool {
+    let panel = &mut s.usage_panel;
+    if let Some(answer) = panel.read_job.take() {
+        settle(panel, answer);
+        return panel.open;
+    }
+    false
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
@@ -76,14 +118,35 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
 }
 
 fn select_range(s: &mut State, range: UsageRange) {
-    if s.usage_panel.open && s.usage_panel.range != range {
-        s.usage_panel.range = range;
+    let panel = &mut s.usage_panel;
+    if panel.open && panel.range != range {
+        if let Some(Ok(summary)) = panel.summary.take() {
+            panel.saved[slot(panel.range)] = Some(summary);
+        }
+        panel.range = range;
+        panel.summary = panel.saved[slot(range)].take().map(Ok);
         refresh(s);
     }
 }
 
-fn close(s: &mut State) {
+pub(super) fn close(s: &mut State) {
     s.usage_panel.open = false;
+    s.usage_panel.loading = false;
+    s.usage_panel.read_job.cancel();
+}
+
+/// Electron's scrim starts below the titlebar, includes the viewport clearance and has no press action.
+pub(super) fn layer(s: &State, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    el().key("dialog-scrim-usage")
+        .pin(Some(0.0), Some(l.t.px("titlebar-height")), Some(0.0), Some(0.0))
+        .padding(l.t.px("space-8") / 2.0)
+        .fill(l.c("overlay-scrim")).backdrop_blur(l.t.px("scrim-blur")).center()
+        .child(view(s, p).modal(true, close))
+}
+
+fn description(l: &crate::look::controls::Look) -> rune::TextStyle {
+    l.ty.body.lh(l.t.px("text-description") * 1.55)
 }
 
 fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
@@ -92,53 +155,58 @@ fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
     let choices = [UsageRange::Days7, UsageRange::Days30, UsageRange::All].into_iter().map(|range| {
         crate::settings_panel::components::segmented_choice(
             &l, &format!("usage-range-{}", range.as_str()), range.name(), s.usage_panel.range == range,
-        ).radius(crate::look::shape::USAGE_PANEL_ACTIVE_CORNER)
-            .on_press(move |s: &mut State| select_range(s, range))
+        ).on_press(move |s: &mut State| select_range(s, range))
     });
-    // UsageDialog.tsx:83–104. The range and both Close actions are outside the scrolling body.
-    let head = row().key("usage-head").w_full().gap(6.0).center_y().flex_wrap()
-        .child(text(USAGE_TITLE).font(type_::TITLE).color(p.text))
-        .child(text(USAGE_SUBTITLE).font(type_::LABEL).color(p.muted).grow(1.0).wrap())
+    // UsageDialog.tsx:83–104; shell.css:10719–10783,24032–24038.
+    let title_px = type_::DIALOG_FRAME_TITLE_PX;
+    let head = row().key("usage-head").w_full().min_h(56.0).pl(20.0).pr(12.0).py(12.0).gap(10.0).center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
+        .child(text(USAGE_TITLE).key("usage-title")
+            .font(rune::TextStyle { size: title_px, weight: 600.0, ..l.ty.body }.tracking(-0.15).lh(title_px * 1.55))
+            .color(l.c("text-name")))
+        .child(text(USAGE_SUBTITLE).key("usage-subtitle").font(description(&l)).color(l.c("text-muted"))
+            .grow(1.0).shrink().min_w(0.0).truncate())
         .child(crate::settings_panel::components::segmented(&l, "usage-range", "Which days", choices))
-        .child(controls::head_icon(&crate::look::icons::CLOSE, "Close", "")
-            .on_press(close).build(l.k).key("usage-close-head"));
+        .child(row().key("usage-close-head").ml(4.0).size(28.0, 28.0).center().radius(l.t.px("radius-button"))
+            .hover(l.c("hover-surface-strong")).hover_group().press(l.c("lime-tint-strong"))
+            .role("button").label("Close").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
+            .child(controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted")))
+                .group_color(l.c("text-primary")))
+            .on_press(close));
 
-    let mut body = col().key("usage-body").w_full().gap(10.0);
+    let mut body = col().key("usage-body").w_full().gap(30.0);
+    let shown = s.usage_panel.summary.as_ref().and_then(|result| result.as_ref().ok());
     let mut receipt = USAGE_COUNTED.to_owned();
-    if s.usage_panel.loading {
-        body = body.child(text(USAGE_ADDING).font(type_::LABEL).color(p.muted));
+    if let Some(summary) = shown {
+        body = body.child(activity(summary, p))
+            .child(limits(s, p, now))
+            .child(models(summary, p));
+        receipt = format!("{} {USAGE_COUNTED}", spent_sentence(summary));
     } else {
-        match &s.usage_panel.summary {
-            Some(Err(e)) => {
-                body = body.child(text(e.clone()).role("alert").font(type_::LABEL).color(p.red).wrap());
-            }
-            Some(Ok(summary)) => {
-                body = body.child(activity(summary, p))
-                    .child(limits(s, p, now))
-                    .child(models(summary, p));
-                receipt = format!("{} {USAGE_COUNTED}", spent_sentence(summary));
-            }
-            None => body = body.child(text(USAGE_ADDING).font(type_::LABEL).color(p.muted)),
-        }
+        let problem = s.usage_panel.problem.as_deref()
+            .or_else(|| s.usage_panel.summary.as_ref().and_then(|r| r.as_ref().err().map(String::as_str)));
+        let words = text(problem.unwrap_or(USAGE_ADDING).to_owned()).key("usage-status")
+            .font(description(&l)).color(l.c("text-muted")).wrap();
+        body = body.child(if problem.is_some() { words.role("alert") } else { words });
     }
 
-    let foot = row().key("usage-foot").w_full().gap(6.0).center_y()
+    let foot = row().key("usage-foot").w_full().gap(10.0).center_y().pl(20.0).pr(16.0).py(12.0)
+        .fill(l.c("bg-raised"))
+        .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
         .child(text(receipt).key("usage-counted").font(type_::LABEL).color(p.muted).grow(1.0).wrap().help(USAGE_FOOT_TITLE))
         .child(controls::button(&l, "Close", Tone::Neutral, false).key("usage-close-foot").on_press(close));
 
-    col()
-        .key("usage-dialog")
-        .role("dialog")
-        .label(USAGE_TITLE)
-        .w(640.0)
-        .h(720.0)
-        .radius(crate::look::shape::USAGE_PANEL_USAGE_DIALOG)
-        .fill(p.raised)
-        .border(1.0, p.hairline)
-        .gap(10.0)
-        .padding(16.0)
-        .child(head)
-        .child(col().w_full().grow(1.0).shrink().min_h(0.0)
+    // shell.css:10705–10717,10785–10794,24028–24043. Only the body can shrink and scroll.
+    let radius = crate::look::shape::CONTROLS_DIALOG_SURFACE;
+    let mut frame = col().key("usage-dialog").role("dialog").label(USAGE_TITLE)
+        .w_full().max_w(820.0).min_h(0.0).shrink().radius(radius).clip_rounded(radius)
+        .fill(l.c("bg-raised-2")).border(1.0, l.c("dialog-edge")).border_layout()
+        .box_shadow(rune::Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..Default::default() });
+    for shadow in l.t.shadows("shadow-palette") {
+        frame = frame.box_shadow(shadow);
+    }
+    frame.child(head)
+        .child(col().key("usage-scroll").w_full().shrink().min_h(0.0).px(24.0).pt(22.0).pb(26.0)
             .scroll(ScrollSpec { stick_bottom: false }).child(body))
         .child(foot)
 }
@@ -381,7 +449,7 @@ pub(super) fn scene(s: &mut State) {
         range: UsageRange::Days30,
         summary: Some(Ok(summary)),
         readings: vec![("codex".into(), "5-hour window 40% used · week window 22% left".into())],
-        loading: false,
+        ..Panel::default()
     };
 }
 
@@ -479,3 +547,7 @@ mod usage_meter_tone_tests;
 #[cfg(test)]
 #[path = "usage_dialog_port_tests.rs"]
 mod usage_dialog_port_tests;
+
+#[cfg(test)]
+#[path = "usage_frame_152_tests.rs"]
+mod usage_frame_152_tests;
