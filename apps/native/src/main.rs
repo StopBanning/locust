@@ -1293,7 +1293,10 @@ fn composer_target(s: &State) -> Option<ComposerTarget<'_>> {
         let (teammate, conversation) = selected_conversation(s)?;
         Some(ComposerTarget { teammate, conversation: Some(conversation), ledger: s.ledger.as_ref(), page })
     } else {
-        let teammate = s.teammates.get(s.selected)?;
+        // Electron draws the box on every workroom screen, picked teammate or not (App.tsx:10838 `screen ===
+        // 'workroom'`; addressedTeammate, App.tsx:740, may be undefined). usize::MAX is "no one picked", which
+        // opening an unowned conversation leaves behind: Home must still have its box, on the fallback route.
+        let teammate = s.teammates.get(s.selected).or_else(|| s.teammates.first())?;
         Some(ComposerTarget { teammate, conversation: None, ledger: None, page })
     }
 }

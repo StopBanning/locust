@@ -53,6 +53,14 @@ fn home_keeps_its_route_without_addressing_the_roster_selection() {
     says(&rt, "Write a message…");
 }
 
+// case: App.tsx:740,10838; Home keeps its box after an unowned conversation leaves no teammate picked (Colin, 17 Dec).
+#[test]
+fn home_keeps_its_message_box_when_no_teammate_is_picked() {
+    let rt = home(|s| s.selected = usize::MAX);
+    assert_eq!(composer_target(&rt.state).unwrap().teammate.id, "codec");
+    says(&rt, "Write a message…");
+}
+
 // case: Composer.tsx:1178; an unnamed conversation uses the generic invitation.
 #[test]
 fn the_composer_does_not_address_an_unowned_header_as_a_teammate() {
