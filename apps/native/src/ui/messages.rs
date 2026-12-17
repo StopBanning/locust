@@ -433,7 +433,29 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     let mut memory_mission = None;
     let memory_receipt = |mission| crate::memory_card::view(s, mission, p);
     let mut stopped_receipt = None;
-    for (index, item) in items.iter().enumerate().skip(first_item) {
+    // A turn's limit card is drawn above the turn's work (missionView.ts :3803-3836 pushes it before the steps lines at
+    // :4071; `steps_fold::thread_pieces` puts it there): at the place of the piece that now follows it, not its own.
+    let anchor = |piece: &locust_core::steps_fold::Piece| match piece {
+        locust_core::steps_fold::Piece::Item(i) => *i,
+        locust_core::steps_fold::Piece::Steps { run, .. } => *run,
+    };
+    let is_limit = |i: usize| matches!(items[i], ledger::Item::Limit { .. });
+    let mut limits_before: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    for (at, piece) in pieces.iter().enumerate() {
+        if let locust_core::steps_fold::Piece::Item(limit) = *piece
+            && is_limit(limit)
+            && let Some(next) = pieces[at + 1..].iter().map(anchor).find(|&i| !is_limit(i))
+            && (first_item..limit).contains(&next)
+        {
+            limits_before.entry(next).or_default().push(limit);
+        }
+    }
+    let moved: std::collections::HashSet<usize> = limits_before.values().flatten().copied().collect();
+    let order: Vec<usize> = (first_item..items.len()).filter(|i| !moved.contains(i))
+        .flat_map(|i| limits_before.get(&i).into_iter().flatten().copied().chain(std::iter::once(i)))
+        .collect();
+    for index in order {
+        let item = &items[index];
         if starts_turn(item) {
             let next = memory_turns.next().map(|meta| meta.mission_id.as_str());
             messages = messages.children(memory_receipt(std::mem::replace(&mut memory_mission, next)));

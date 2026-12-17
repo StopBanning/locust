@@ -171,3 +171,19 @@ fn electron_refs_carries_the_events_the_normalizer_reads_from_the_fixture() {
         }
     }
 }
+
+// missionView.ts `buildThread` pushes the limit item inside the turn's event loop (:3805-3836; 3f8b2e0b2 :3803-3836) and
+// the steps lines only after it (:4084; 3f8b2e0b2 :4071); Thread.tsx:332 draws them in that order. So the stopped turn
+// reads its limit card first, then "Edited edit_file", then the files card. The card stays Colin's amber one (166954d27).
+#[test]
+fn the_limit_card_is_drawn_above_the_turns_steps_line() {
+    let rt = draw(scene());
+    let shown = shown(&rt);
+    let top = |words: &str| shown.iter().find(|e| e.text.as_deref().is_some_and(|t| t.contains(words)))
+        .unwrap_or_else(|| panic!("nothing drawn says {words:?}")).rect[1];
+    let limit = top("reached its usage limit");
+    let steps = top("Edited edit_file");
+    let files = top("Edited 1 file");
+    assert!(limit < steps, "the limit card at {limit}, the steps line at {steps}");
+    assert!(steps < files, "the steps line at {steps}, the files card at {files}");
+}
