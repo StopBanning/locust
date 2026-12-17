@@ -11,6 +11,7 @@ fn copies(list: &[(&str, &str, &str)], answers: Vec<(&str, Answer)>, live: Vec<S
         list: list.iter().map(|(id, branch, path)| WorktreeInfo { teammate_id: (*id).into(), branch: (*branch).into(), path: (*path).into() }).collect(),
         answers: answers.into_iter().map(|(id, a)| (id.to_owned(), a)).collect(),
         live_fixture: Some(std::sync::Arc::new(std::sync::Mutex::new(live))),
+        fresh_fixture: None,
     }
 }
 
