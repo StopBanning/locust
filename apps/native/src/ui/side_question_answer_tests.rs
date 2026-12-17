@@ -186,3 +186,36 @@ fn an_answer_pressed_after_the_side_turn_settled_or_the_question_moved_is_not_se
     answer_question(&mut s, &card, answers());
     assert_eq!(engine.answers.lock().unwrap().len(), 1, "the same press on the live question is sent");
 }
+
+// case: apps/desktop/src/renderer/src/components/SideChat.tsx:123-125; components/Thread.tsx:1938-1958; components/ApprovalCard.tsx:123-168,479-482
+#[test]
+fn a_text_only_question_in_the_mounted_side_chat_goes_back_to_its_own_turn() {
+    let mut ask = question("ask-side-text", "side", None);
+    ask.questions[0].options.clear();
+    ask.questions[0].question = "What branch should I use?".into();
+    let engine = Arc::new(QuestionEngine {
+        requests: vec![ask],
+        answers: Mutex::default(),
+    });
+    let mut rt = window(vec![]);
+    rt.update(|s, _| {
+        s.side_question_engine = Some(engine.clone());
+        assert!(poll(s), "the side-turn poll receives the question");
+    });
+    rt.frame(0.0);
+    assert!(words(&rt, "What branch should I use?"));
+    assert!(rt.find("question-database-free").is_some(), "a question with no choices still takes text");
+    assert!(rt.find("question-database-option-0").is_none());
+    assert!(rt.find("side-approve-ask-side-text").is_none());
+    assert!(rt.find("side-deny-ask-side-text").is_none());
+
+    press(&mut rt, "question-database-free");
+    rt.paste("  release/next  ");
+    rt.frame(0.016);
+    press(&mut rt, "send-answers");
+    assert_eq!(
+        *engine.answers.lock().unwrap(),
+        vec![("ask-side-text".into(), vec![("database".into(), vec!["release/next".into()])])],
+    );
+    assert!(rt.find("question-database-free").is_none(), "an answered question is no longer offered");
+}
