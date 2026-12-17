@@ -3444,7 +3444,10 @@ fn share_card_frame(picture: &ShareCardPicture) -> (rune::Runtime<ShareCardPictu
     let _plush = Plush(crate::look::faces::plush_on());
     crate::look::faces::set_plush(picture.plush);
     let mut rt = rune::Runtime::with_text(picture.clone(),
-        |picture, _| share_card_art(picture, &crate::look::controls::Look::new(picture.dark)),
+        // The Rune root always fills its viewport. Measure the art as its
+        // natural-height child, just as Electron measures the card inside its frame.
+        |picture, _| col().w_full().child(share_card_art(picture,
+            &crate::look::controls::Look::new(picture.dark)).shrink_weight(0.0)),
         (TEAM_CARD_WIDTH, 2048.0), rune::Env::new(picture.dark, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
     // Photograph the laid-out card, not the tall measuring viewport. Electron
