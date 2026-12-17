@@ -20,7 +20,7 @@ pub(super) struct Panel {
     pub range: UsageRange,
     pub summary: Option<Result<UsageSummary, String>>,
     readings: Vec<(String, String)>,
-    limits_width: f32,
+    body_width: f32,
     pub loading: bool,
     saved: [Option<UsageSummary>; 3],
     problem: Option<String>,
@@ -175,12 +175,20 @@ fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
                 .group_color(l.c("text-primary")))
             .on_press(close));
 
-    let mut body = col().key("usage-body").w_full().gap(30.0);
+    let mut body = col().key("usage-body").w_full().gap(30.0)
+        .on_layout_tx(|s: &mut State, [_, _, width, _], tx| {
+            if width != s.usage_panel.body_width {
+                s.usage_panel.body_width = width;
+                tx.instant();
+            } else {
+                tx.live_only();
+            }
+        });
     let shown = s.usage_panel.summary.as_ref().and_then(|result| result.as_ref().ok());
     if let Some(summary) = shown {
         body = body.child(activity(summary, p))
             .child(limits(s, p, now))
-            .child(models(summary, p));
+            .child(models(summary, p, s.usage_panel.body_width));
     } else {
         let problem = s.usage_panel.problem.as_deref()
             .or_else(|| s.usage_panel.summary.as_ref().and_then(|r| r.as_ref().err().map(String::as_str)));
@@ -192,16 +200,18 @@ fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
     // shell.css:10705–10717,10785–10794,24028–24043. Only the body can shrink and scroll.
     let radius = crate::look::shape::CONTROLS_DIALOG_SURFACE;
     let mut frame = col().key("usage-dialog").role("dialog").label(USAGE_TITLE)
-        .w_full().max_w(820.0).min_h(0.0).shrink().radius(radius).clip_rounded(radius)
+        .w_full().max_w(820.0).min_h(0.0).shrink().radius(radius)
         .fill(l.c("bg-raised-2")).border(1.0, l.c("dialog-edge")).border_layout()
         .box_shadow(rune::Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..Default::default() });
     for shadow in l.t.shadows("shadow-palette") {
         frame = frame.box_shadow(shadow);
     }
-    frame.child(head)
+    // Clip the interior, not the dialog's shadow.
+    frame.child(col().w_full().shrink().min_h(0.0).clip_rounded(radius - 1.0)
+        .child(head)
         .child(col().key("usage-scroll").w_full().shrink().min_h(0.0).px(24.0).pt(22.0).pb(26.0)
             .scroll(ScrollSpec { stick_bottom: false }).child(body))
-        .child(footer(shown, p))
+        .child(footer(shown, p)))
 }
 
 // UsageDialog.tsx:113–116,133–136,182–185; the heading and note share a baseline (shell.css:24045–24069).
@@ -254,15 +264,8 @@ fn limits(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
     const MIN_CARD: f32 = 226.0;
     const ROW_GAP: f32 = 20.0;
     const COLUMN_GAP: f32 = 28.0;
-    let columns = (((s.usage_panel.limits_width + COLUMN_GAP) / (MIN_CARD + COLUMN_GAP)) as usize).max(1);
+    let columns = (((s.usage_panel.body_width + COLUMN_GAP) / (MIN_CARD + COLUMN_GAP)) as usize).max(1);
     part.child(col().key("usage-limits-grid").w_full().equal_columns(columns).gaps(ROW_GAP, COLUMN_GAP)
-        .on_layout_tx(|s: &mut State, [_, _, width, _], tx| {
-            if width != s.usage_panel.limits_width {
-                s.usage_panel.limits_width = width;
-            } else {
-                tx.live_only();
-            }
-        })
         .children(accounts.map(|(key, said, windows)| limit_card(s, p, key, said, windows, now))))
 }
 
@@ -270,7 +273,7 @@ fn limits(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
 // UsageDialog.tsx:190–224, using the renderer's established raw-ID and display-name paths.
 const MODEL_HEADERS: [&str; 6] = ["Model", "Share of turns", "Turns", "Tokens", "Cached", "Paid by"];
 
-fn models(summary: &UsageSummary, p: &Palette) -> El {
+fn models(summary: &UsageSummary, p: &Palette, body_width: f32) -> El {
     use crate::look::controls::{Look, agent_mark};
     let l = Look::new(p.dark);
     let part = section(p, USAGE_MODELS, USAGE_MODELS_NOTE);
@@ -358,7 +361,7 @@ fn models(summary: &UsageSummary, p: &Palette) -> El {
         }));
     // As in a scrollable Electron body, narrow viewports may scroll to the remaining
     // columns once they no longer fit; the growing name never covers other cells.
-    part.child(col().w_full().scroll_x().child(table.min_w(widths.iter().sum())))
+    part.child(col().w_full().scroll_x().child(table.w(body_width.max(widths.iter().sum()))))
 }
 
 // UsageDialog.tsx:234–239; shell.css:11262–11269 and 24410–24419.

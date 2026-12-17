@@ -60,7 +60,7 @@ fn fixture(dark: bool, loading: bool) -> Runtime<State> {
         (w, h), Env::new(dark, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES),
     );
-    rt.frame(0.0);
+    for _ in 0..32 { rt.frame(0.05); }
     rt
 }
 
@@ -79,6 +79,8 @@ fn the_mounted_models_table_has_electrons_rules_and_share_track() {
         let l = crate::look::controls::Look::new(dark);
         let elements = rt.elements();
         let table = find(&elements, "usage-model-table");
+        let section = find(&elements, "usage-section-Models");
+        near(table.rect[2], section.rect[2], "Models uses the entire width like the Electron table");
         let rows = elements.iter().filter(|node| node.role == "row" && node.path.starts_with(&table.path)).collect::<Vec<_>>();
         assert_eq!(rows.len(), 3, "one header, and each model is its own row");
         let header = rule(".lc-usage__models th");
