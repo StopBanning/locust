@@ -480,3 +480,72 @@ fn both_skill_toggle_presses_preserve_the_skill_and_the_separate_instruction_edi
     assert!(fresh.skill_name.text.is_empty() && fresh.skill_desc.text.is_empty() && fresh.skill_body.text.is_empty());
     assert!(!rt.elements().iter().find(|e| !e.exiting && e.key.as_deref() == Some("tune-run-all")).unwrap().focusable);
 }
+
+// Electron TuneTeammate.tsx:107–116 leaves Current editable while alternatives are
+// drafting; App.tsx:4953–4956 builds the fallback drafts from that live Current.
+#[test]
+fn current_edited_while_drafting_survives_into_the_fallback_trials() {
+    let (_dir, s) = tuning_receipt("not a draft", "Original standing instructions.");
+    let mut rt = window(s);
+    let edited = "Use the edited baseline, not the saved one.";
+    replace(&mut rt, "tune-current-input", edited);
+    let card = rt.state.tune_card.as_ref().unwrap();
+    assert!(card.drafting, "editing Current does not prematurely settle the draft");
+    assert_eq!(card.current_instructions.text, edited);
+
+    rt.update(|s, _| assert!(poll(s), "the mounted card receives the malformed draft"));
+    settle(&mut rt);
+    let card = rt.state.tune_card.as_ref().unwrap();
+    assert!(!card.drafting);
+    assert_eq!(card.current_instructions.text, edited);
+    assert_eq!(card.work_inst.text, edited, "How falls back to the edited Current");
+    assert_eq!(card.know_inst.text, edited, "Knows falls back to the edited Current");
+    let (_, routes) = build_tune_routes(card).unwrap();
+    assert_eq!(routes.len(), 3);
+    assert!(routes.iter().all(|route| route.instructions.as_deref() == Some(edited)));
+}
+
+// Electron TuneTeammate.tsx:125–129: the exact model cost comes after all three
+// setups and before any trial warning or error, in secondary ink (shell.css:25059).
+#[test]
+fn the_three_run_cost_is_between_the_setups_and_the_error() {
+    const COMPONENT: &str = include_str!("../../../desktop/src/renderer/src/components/TuneTeammate.tsx");
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let cost = COMPONENT.lines().find_map(|line| {
+        line.trim().strip_prefix(r#"<p className="lc-tune__cost">"#)
+            .and_then(|line| line.strip_suffix("</p>"))
+    }).expect("Electron's run cost is a paragraph");
+    let (lead, cost) = cost.split_once("{card.model}").unwrap();
+    let (branches, tail) = cost.split_once('}').unwrap();
+    let mut branches = branches.split('\'');
+    assert_eq!(branches.next(), Some("{card.free ? "));
+    let free = branches.next().unwrap();
+    branches.next();
+    let paid = branches.next().unwrap();
+    let ink_token = CSS.split_once(".lc-tune__cost {").unwrap().1.split_once('}').unwrap().0
+        .split_once("color: var(--lc-").unwrap().1.split_once(')').unwrap().0;
+    let look = crate::look::controls::Look::new(true);
+
+    for (model, display, cost) in [
+        ("opencode/example-free", "Example Free", free),
+        ("opencode/example", "Example", paid),
+    ] {
+        let mut s = State::default();
+        let mut card = sample_card("opencode");
+        card.model = model.into();
+        card.problem = Some("A failure after the cost.".into());
+        s.tune_card = Some(card);
+        let mut rt = window(s);
+        settle(&mut rt);
+        let elements = rt.elements();
+        let warning = format!("{lead}{display}{cost}{tail}");
+        let warning = elements.iter().find(|e| !e.exiting && e.path.contains("/tune-body/")
+            && e.text.as_deref() == Some(warning.as_str()))
+            .unwrap_or_else(|| panic!("missing the exact cost from Electron: {warning}"));
+        let columns = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("tune-columns")).unwrap();
+        let problem = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("tune-problem")).unwrap();
+        assert!(warning.rect[1] >= columns.rect[1] + columns.rect[3], "cost belongs below all the setups");
+        assert!(problem.rect[1] >= warning.rect[1] + warning.rect[3], "cost belongs above the error");
+        assert_eq!(warning.text_color, Some(look.c(ink_token)));
+    }
+}
