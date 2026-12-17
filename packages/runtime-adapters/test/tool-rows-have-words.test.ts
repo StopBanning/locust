@@ -71,8 +71,8 @@ function replay(path: string): NormalizedRuntimeEvent[] {
   return lines.flatMap((raw, i) => adapter.accept({ raw, sequence: i + 1 }))
 }
 
-function allDetails(details: readonly ActivityDetail[]): ActivityDetail[] {
-  return details.flatMap(detail => [detail, ...allDetails(detail.children ?? [])])
+function visibleRows(details: readonly ActivityDetail[]): ReturnType<typeof activityEntries> {
+  return [...activityEntries(details), ...details.flatMap(detail => visibleRows(detail.children ?? []))]
 }
 
 const captures = files('')
@@ -98,16 +98,15 @@ it.each(transcripts)('projects tool rows with words, not bare identifiers: %s', 
   const details = activity.flatMap(item => item.details)
   if (starts.length > 0) expect(details.length, path).toBeGreaterThan(0)
 
-  for (const detail of allDetails(details)) {
-    // Helper summaries, notes and file/plan structures have independent headings.
-    if (detail.kind === 'helper' || detail.kind === 'note' || !detail.tool) continue
-    expect(ids.has(detail.name.trim().toLowerCase()), `${path}: tool label "${detail.name}"`).toBe(false)
-  }
-  for (const row of activityEntries(details)) {
-    if (row.kind !== 'tools') continue
-    const label = foldedToolsNames(row.names)
-    expect(label.trim(), path).not.toBe('')
-    for (const name of row.names) expect(ids.has(name.trim().toLowerCase()), `${path}: folded label "${name}"`).toBe(false)
+  for (const row of visibleRows(details)) {
+    const assertWords = (text: string) =>
+      expect(ids.has(text.trim().toLowerCase()), `${path}: visible label "${text}"`).toBe(false)
+    if (row.kind === 'tools') {
+      expect(foldedToolsNames(row.names).trim(), path).not.toBe('')
+      row.names.forEach(assertWords)
+    } else if (row.kind === 'tool' || row.kind === 'unreported') assertWords(row.name)
+    else if (row.kind === 'shell') assertWords(row.command)
+    else if (row.kind === 'helper') assertWords(row.description)
   }
 })
 
