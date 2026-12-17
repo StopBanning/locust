@@ -106,15 +106,28 @@ fn a_reply_table_with_inline_code_aligns_the_first_text_baselines() {
     assert_eq!(value(cells, "vertical-align"), "top");
     assert_eq!(value(cells, "white-space"), "nowrap");
     let top_pad = super::px(value(cells, "padding").split_whitespace().next().unwrap());
-    const PLAIN: &str = "Same line";
+    const PLAIN: &str = "H Same line";
     const CHIP: &str = "xxyy";
     let pad = "\u{202f}\u{202f}";
-    let code = format!("{pad}{CHIP}{pad}");
+    const CELL_LEAD: &str = "H ";
+    let code = format!("{CELL_LEAD}{pad}{CHIP}{pad}");
     let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     for size in ["standard", "largest"] {
-        let rt = window_with("| Plain | Code |\n| --- | --- |\n| Same line | `xxyy` |", 1280.0, size);
+        let rt = window_with("| Plain | Code |\n| --- | --- |\n| H Same line | H `xxyy` |", 1280.0, size);
         let plain = words(&rt, PLAIN);
-        let chip = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|x| x.trim() == CHIP)).expect("drawn code chip");
+        let chip = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|text| text.starts_with('H') && text.contains(CHIP)))
+            .expect("drawn prose with a code chip");
+        let first_mark = |cell: &rune::ElementInfo| {
+            rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH
+                && i.rect[0] >= cell.rect[0] - 1.0 && i.rect[0] < cell.rect[0] + cell.rect[2]
+                && i.rect[1] >= cell.rect[1] - 1.0 && i.rect[1] < cell.rect[1] + cell.rect[3])
+                .min_by(|a, b| a.rect[0].total_cmp(&b.rect[0]))
+                .expect("each cell draws its identical opening H").rect
+        };
+        let a = first_mark(&plain);
+        let b = first_mark(&chip);
+        assert_eq!(a[3], b[3], "both cells draw the same opening H");
+        assert!((a[1] - b[1]).abs() <= 1.0, "same painted baseline to one device pixel: {a:?} vs {b:?}");
         let style = reply_style(&Palette::new(true), size);
         let font = rune::TextStyle { features: "'tnum' 1", ..type_::reply_table(size) };
         // CSS inline padding cannot move the baseline. Shape the ordinary-size spacer
@@ -122,7 +135,7 @@ fn a_reply_table_with_inline_code_aligns_the_first_text_baselines() {
         let mut text = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
         let a = text.layout_rich(PLAIN, &[], font, 1.0, None);
         let b = text.layout_rich(&code, &[
-            style.inline_code_span_drawn(pad.len(), pad.len() + CHIP.len(), font.size),
+            style.inline_code_span_drawn(CELL_LEAD.len() + pad.len(), CELL_LEAD.len() + pad.len() + CHIP.len(), font.size),
         ], font, 1.0, None);
         let base_a = a.get(0).unwrap().metrics().baseline;
         let base_b = b.get(0).unwrap().metrics().baseline;
