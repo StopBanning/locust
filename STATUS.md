@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-08T23:17Z): round 35 done. Head duet/files-card-1 2d3700132 (pieces 25e1760a5, 5f2029cda, 3be587549, pinned golden 2d3700132). Report from-duet/2026-12-08-2317-round35-track-a.md. Needs: main.rs SCENES hunk for thread-limit-edits(-light); limit-card-above-steps hunk (steps_fold.rs + messages.rs).
+- Duet Track A (2026-12-17T09:54Z): round 36 started on duet/files-card-1 (2d3700132). Merging exec 03e79bd04 in; base nextest on wt-base33 next. Files: activity_drawers.rs files card/stopped turn, messages.rs drawing loop, steps_fold.rs, scenes.rs thread_limit_edits, main.rs SCENES (two entries only).
 - Duet Track B (2026-12-08T22:31Z): round 35 done, head 1b2065c4b on duet/electron-since-1 (exec eac0fd882 merged in). Report: from-duet/2026-12-08-2230-round35-track-b.md. List moved to apps/native/notes/ (public guard passes on head; 4 earlier commits touch docs/, so squash on landing).
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
