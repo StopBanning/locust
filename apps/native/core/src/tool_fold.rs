@@ -35,7 +35,7 @@ pub fn short_tool_argument(name: &str, arguments: &serde_json::Value) -> Option<
             "apikey" | "authtoken" | "privatekey" | "clientsecret" | "instruction" | "snippet" | "replacement" | "newstring" | "oldstring" | "diff"
             | "prompt" | "bodie" | "body" | "content" | "text" | "input" | "output" | "message" | "description"
             | "patch" | "code" | "script" | "password" | "passphrase" | "secret" | "token" | "key"
-            | "auth" | "authorization" | "credential" | "credentials" | "cookie" | "headers" | "bearer"
+            | "auth" | "authorization" | "credential" | "cookie" | "header" | "bearer"
         )) {
             return None;
         }

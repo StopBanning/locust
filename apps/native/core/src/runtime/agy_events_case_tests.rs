@@ -123,6 +123,7 @@ fn reads_a_file_one_tool_row_the_answer_whole_the_conversation_to_carry_on_and_u
 #[test]
 fn keeps_all_three_read_file_path_targets_from_agy_1_5_32() {
     // case: keeps all three read_file Path targets from agy 1.5.32
+    // case: binds all three captured agy 1.5.32 Path arguments before the row fallback
     let capture = include_str!("../../../../../packages/runtime-adapters/test/fixtures/agy-2026-12-16/reads-three-files.jsonl");
     let events = turn_of(&capture.lines().map(str::to_owned).collect::<Vec<_>>(), 0, Mode::Ask);
     let started: Vec<_> = events.iter().filter(|e| e.kind == "tool.started").collect();
@@ -131,6 +132,20 @@ fn keeps_all_three_read_file_path_targets_from_agy_1_5_32() {
         started.iter().map(|e| e.payload["command"].as_str()).collect::<Vec<_>>(),
         [Some("/Users/person/agy-probe/a.txt"), Some("/Users/person/agy-probe/b.txt"), Some("/Users/person/agy-probe/c.txt")],
     );
+
+    // The same normalized records go through the Native ledger and its actual row fold.
+    let mut transcript = crate::ledger::Transcript::default();
+    transcript.apply(events.iter().enumerate().map(|(i, event)| json!({
+        "recordType": "mission.event",
+        "event": {"sequence": i + 1, "type": event.kind, "payload": event.payload},
+    })).collect());
+    let rows = crate::tool_fold::fold_plain_tool_runs(&transcript.items);
+    let descriptions: Vec<_> = rows.iter().filter_map(|row| match row {
+        crate::tool_fold::Row::Folded { names, verb, .. } =>
+            Some(crate::tool_fold::folded_tools_text(names, verb.as_deref())),
+        _ => None,
+    }).collect();
+    assert_eq!(descriptions, ["Read 3 files — /Users/person/agy-probe/a.txt, /Users/person/agy-probe/b.txt, /Users/person/agy-probe/c.txt"]);
 }
 
 #[test]

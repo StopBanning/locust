@@ -91,6 +91,7 @@ fn adds_no_tail_when_the_whole_list_fits() {
 }
 
 // Electron missionView.ts:165–193, 4686 (folded tool descriptions).
+// case: keeps the first safe short string, never a body, prompt, secret or long argument
 #[test]
 fn labels_a_fold_from_safe_short_arguments_or_plain_tool_words() {
     use serde_json::json;
@@ -132,6 +133,17 @@ fn screens_credential_acronyms_instructions_and_replacement_text_out_of_labels()
         "bogus": "https://person:pass@example.test", "line": "one\u{2028}two", "FileName": "actual.ts",
     });
     assert_eq!(short_tool_argument("read_file", &args).as_deref(), Some("actual.ts"));
+}
+
+#[test]
+fn does_not_inspect_nested_data_and_drops_credentials_even_on_unknown_keys() {
+    // case: does not inspect nested data, and drops credentials even on unknown keys
+    let args = serde_json::json!({
+        "value": "Bearer abcdef012345", "nested": {"name": "hidden"}, "file": "https://person:pass@example.test"
+    });
+    assert_eq!(short_tool_argument("read_file", &args), None);
+    let boundary = "x".repeat(200);
+    assert_eq!(short_tool_argument("read_file", &serde_json::json!({"other": boundary})).as_deref(), Some(boundary.as_str()));
 }
 
 #[test]
