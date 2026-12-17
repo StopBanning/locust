@@ -262,6 +262,14 @@ fn save_image_exports_the_team_cards_real_art_at_electrons_size_and_order() {
     let radius = css_px(".lc-teamcard", "border-radius");
     let spacing = css_px(".lc-teamcard__text", "gap");
     let mut rt = window();
+    rt.update(|s, _| {
+        s.people_panel.team["teammates"][1]["avatar"] = json!({
+            "headwear": 0, "accessory": 0, "mouth": 0,
+            "bot": {"shape": "square", "face": "eyes", "screen": false}
+        });
+        open_share_card(s);
+    });
+    frame(&mut rt);
     let picture = share_card_picture(&rt.state, &rt.state.people_panel.share_card_payload, true);
     let (art, height) = share_card_frame(&picture);
     let elements = art.elements();
@@ -276,6 +284,9 @@ fn save_image_exports_the_team_cards_real_art_at_electrons_size_and_order() {
     let count = find("2 teammates");
     let brand = find("LOCUST");
     assert!(brand.rect[0] < count.rect[0]);
+    let leading = look.t.raw("leading-prose").parse::<f32>().unwrap();
+    assert!((brand.rect[3] - look.t.px("title-size") * leading).abs() < 1.0);
+    assert!((count.rect[3] - look.t.px("text-mono-caption") * leading).abs() < 1.0);
     let left = ["Wren", "Shows receipts", "GPT-5"];
     let right = ["Newt", "Docs & QA"];
     for words in [&left[..2], &right[..]] {
@@ -285,7 +296,6 @@ fn save_image_exports_the_team_cards_real_art_at_electrons_size_and_order() {
         assert!((role.rect[1] - (name.rect[1] + name.rect[3]) - spacing).abs() < 1.0);
         assert_eq!(name.text_color, Some(look.c("text-primary")));
         assert_eq!(role.text_color, Some(look.c("text-secondary")));
-        let leading = look.t.raw("leading-prose").parse::<f32>().unwrap();
         assert!((name.rect[3] - look.t.px("text-control") * leading).abs() < 1.0);
         assert!((role.rect[3] - look.t.px("text-description") * leading).abs() < 1.0);
     }
@@ -293,6 +303,10 @@ fn save_image_exports_the_team_cards_real_art_at_electrons_size_and_order() {
     assert!(find(left[2]).rect[1] > find(left[1]).rect[1]);
     let foot = find("To add this team, open this image in Locust with Add team from image.");
     assert!(foot.rect[1] > find(left[2]).rect[1]);
+    assert!((foot.rect[3] - look.t.px("text-mono-caption") * leading).abs() < 1.0);
+    let row_x = [find(left[0]).rect[0], find(right[0]).rect[0]];
+    let column_stride = (width + look.t.px("space-7")) / 2.0 - (look.t.px("space-7") + card.border_width);
+    assert!(((row_x[1] - row_x[0]) - column_stride).abs() < 1.0);
     let faces = ["bot-static-tm_share_0-44", "bot-static-tm_share_1-44"];
     assert!(art.find(faces[0]).is_some() && art.find(faces[1]).is_some());
     assert!(elements.iter().all(|node| node.text.as_deref() != Some("Save image")));
