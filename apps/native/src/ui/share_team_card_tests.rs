@@ -296,7 +296,7 @@ fn save_image_exports_the_team_cards_real_art_at_electrons_size_and_order() {
         + (look.t.px("text-control") + look.t.px("text-description") + look.t.px("text-mono-caption")) * leading
         + 2.0 * spacing
         + border + look.t.px("space-5") + look.t.px("text-mono-caption") * leading
-    ).ceil();
+    ).round();
     assert!((brand.rect[3] - look.t.px("title-size") * leading).abs() < 1.0);
     assert!((count.rect[3] - look.t.px("text-mono-caption") * leading).abs() < 1.0);
     let left = ["Wren", "Shows receipts", "GPT-5"];

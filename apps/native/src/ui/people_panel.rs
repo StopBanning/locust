@@ -3188,6 +3188,8 @@ pub(super) fn share_card_dialog(s: &State, p: &Palette) -> El {
 const TEAM_CARD_CLAIM: &str = "The image carries each teammate’s name, role, look and model, the instructions they work by and the first messages they offer, and their routines in this folder, so anyone with Locust can add the team from it with Add team from image. Routines arrive paused, and a path on this computer becomes something they fill in. Nothing else goes with it: no conversations, memories, folders, limits, schedules or keys, and not a model of your own.";
 const TEAM_CARD_FAILURE: &str = "The team card could not be saved. Nothing was written.";
 // Electron shell.css:12–15,22284–22292: 560px includes its padding and border.
+// shell.css:22259–22264,22284–22292: the enclosing share dialog fits the entire artwork.
+const TEAM_CARD_DIALOG_WIDTH: f32 = 640.0;
 const TEAM_CARD_WIDTH: f32 = 560.0;
 
 fn open_share_card(s: &mut State) {
@@ -3259,6 +3261,7 @@ fn share_card_view(s: &State, p: &Palette) -> El {
         .child(button(&l, "Close", Tone::Neutral, false).key("team-card-footer-close").on_press(close_share_card))
         .child(save);
     dialog(&l, "Share your team", None, body, foot, |close| close.key("team-card-close").on_press(close_share_card))
+        .max_w(TEAM_CARD_DIALOG_WIDTH)
 }
 
 fn share_card_art(picture: &ShareCardPicture, l: &crate::look::controls::Look) -> El {
@@ -3444,7 +3447,11 @@ fn share_card_frame(picture: &ShareCardPicture) -> (rune::Runtime<ShareCardPictu
         |picture, _| share_card_art(picture, &crate::look::controls::Look::new(picture.dark)),
         (TEAM_CARD_WIDTH, 2048.0), rune::Env::new(picture.dark, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
-    let height = rt.content_height().ceil();
+    // Photograph the laid-out card, not the tall measuring viewport. Electron
+    // rounds that element's own rectangle (TeamCard.tsx:63–70, main/index.ts:5215–5224).
+    rt.frame(0.0);
+    let height = rt.elements().iter().find(|e| e.key.as_deref() == Some("team-share-preview"))
+        .expect("team card export lays out its art").rect[3].round();
     rt.set_viewport((TEAM_CARD_WIDTH, height), 1.0);
     rt.frame(0.0);
     (rt, height)
