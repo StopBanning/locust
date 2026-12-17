@@ -97,3 +97,45 @@ fn a_reply_tables_header_is_weight_500_and_its_figures_are_one_width() {
         }
     }
 }
+
+// Electron ThreadItems.tsx:485–505 uses the same inline reader in its cells;
+// shell.css:19064–19075 keeps that line at the top and does not wrap it.
+#[test]
+fn a_reply_table_with_inline_code_aligns_the_first_text_baselines() {
+    let cells = rule(SHELL_CSS, ".lc-table th,\n.lc-table td", 0);
+    assert_eq!(value(cells, "vertical-align"), "top");
+    assert_eq!(value(cells, "white-space"), "nowrap");
+    let top_pad = super::px(value(cells, "padding").split_whitespace().next().unwrap());
+    const PLAIN: &str = "Same line";
+    const CHIP: &str = "xxyy";
+    let pad = "\u{202f}\u{202f}";
+    let code = format!("{pad}{CHIP}{pad}");
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    for size in ["standard", "largest"] {
+        let rt = window_with("| Plain | Code |\n| --- | --- |\n| Same line | `xxyy` |", 1280.0, size);
+        let plain = words(&rt, PLAIN);
+        let chip = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|x| x.trim() == CHIP)).expect("drawn code chip");
+        let style = reply_style(&Palette::new(true), size);
+        let font = rune::TextStyle { features: "'tnum' 1", ..type_::reply_table(size) };
+        // CSS inline padding cannot move the baseline. Shape the ordinary-size spacer
+        // and the 0.92em chip without changing either run's vertical metrics.
+        let mut text = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        let a = text.layout_rich(PLAIN, &[], font, 1.0, None);
+        let b = text.layout_rich(&code, &[
+            style.inline_code_span_drawn(pad.len(), pad.len() + CHIP.len(), font.size),
+        ], font, 1.0, None);
+        let base_a = a.get(0).unwrap().metrics().baseline;
+        let base_b = b.get(0).unwrap().metrics().baseline;
+        let line_a = plain.rect[1] + base_a;
+        let line_b = chip.rect[1] + base_b;
+        near(line_a, line_b, "one table-row baseline for prose and code");
+        let all = rt.elements();
+        let row = all.iter().find(|e| e.role == "row" && e.key.as_deref() == Some("r0")).expect("the cells' table row");
+        near(line_a, row.rect[1] + top_pad + base_a.max(base_b), "first line is top-aligned within the padded row");
+        let table = all.iter().find(|e| e.role == "table").unwrap();
+        let rules: Vec<_> = all.iter().filter(|e| e.path.starts_with(&table.path))
+            .filter_map(|e| e.key.as_deref().filter(|k| *k == "s-head" || k.strip_prefix('s').is_some_and(|n| n.parse::<usize>().is_ok())))
+            .collect();
+        assert_eq!(rules, ["s-head"], "the only body row is last, so it has no rule");
+    }
+}

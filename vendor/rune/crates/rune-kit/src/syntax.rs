@@ -127,6 +127,13 @@ pub fn highlight(lang: Option<&str>, code: &str) -> Rc<[Highlight]> {
 
 type HighlightFn = dyn Fn(Option<&str>, &str) -> Vec<Highlight>;
 
+/// Shell highlighting that also recognizes unquoted arguments as strings, for a host that
+/// uses the same color for those words as for quoted strings. The builtin defaults stay plain.
+pub fn shell_with_arguments(code: &str) -> Vec<Highlight> {
+    scan::highlight_with_shell_arguments(Lang::Shell, code, true).into_iter()
+        .map(|(a, b, k)| (a as usize..b as usize, Paint::Kind(k))).collect()
+}
+
 /// Turns code into highlights: the built-in scanners ([`Highlighter::builtin`], the default),
 /// or an app's own function, such as a syntect or tree-sitter highlighter.
 ///

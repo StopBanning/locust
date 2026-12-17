@@ -94,8 +94,12 @@ pub(crate) fn coloured_len(src: &str) -> usize {
 
 /// The coloured ranges of `src`, in order and not overlapping.
 pub(crate) fn highlight(lang: Lang, src: &str) -> Vec<Token> {
+    highlight_with_shell_arguments(lang, src, false)
+}
+
+pub(crate) fn highlight_with_shell_arguments(lang: Lang, src: &str, shell_arguments: bool) -> Vec<Token> {
     let end = coloured_len(src);
-    let mut out = Out::default();
+    let mut out = Out { shell_arguments, ..Out::default() };
     scan(lang, src.as_bytes(), 0, end, &mut out, 0);
     // The scanners only cut at ASCII bytes; this keeps a slip from ever splitting a character.
     out.tokens.retain(|&(a, b, _)| src.is_char_boundary(a as usize) && src.is_char_boundary(b as usize));
@@ -106,6 +110,7 @@ pub(crate) fn highlight(lang: Lang, src: &str) -> Vec<Token> {
 struct Out {
     tokens: Vec<Token>,
     full: bool,
+    shell_arguments: bool,
 }
 
 impl Out {
