@@ -293,3 +293,32 @@ fn talk_peer_escape_while_the_system_asks_for_the_microphone_opens_nothing() {
         "no peer, microphone or speaker was opened"
     );
 }
+
+// Electron renderer/src/voiceCall.ts:190–192 mutes the outgoing track, not playback.
+#[test]
+fn muting_talk_drops_microphone_samples_and_unmuting_resumes() {
+    let (audio, shared) = fixture(false, None);
+    let mut call = audio.call(&AtomicBool::new(false)).unwrap();
+    call.accept("loopback answer").unwrap();
+    let capture = |sample| shared.lock().unwrap().input.as_ref().unwrap().samples(&[sample]);
+    let hear = || {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let sample = next_sample(&shared);
+            if sample != 0.0 { break sample; }
+            assert!(Instant::now() < deadline, "no playback arrived");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    capture(0.25);
+    assert_eq!(hear(), -0.25);
+    call.set_muted(true);
+    // Feed a whole device batch while muted. Even under a blocked/suspended worker these
+    // samples must never wait in its queue or leak out on the next unmute.
+    for _ in 0..4 { capture(0.5); }
+    call.set_muted(false);
+    capture(0.75);
+    assert_eq!(hear(), -0.75);
+    assert_eq!(&shared.lock().unwrap().fed, &[vec![0.25], vec![0.75]]);
+}

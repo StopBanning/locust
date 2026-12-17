@@ -456,3 +456,8 @@ pub const COMPARE_VERDICT_WHY: TextStyle = LABEL.lh(12.0 * 1.4);
 
 /// The kept status at the comparison's foot (shell.css:15149–15155; tokens.css:565,570).
 pub const COMPARE_KEPT_NOTE: TextStyle = SIDEBAR_MONO_CAPTION.lh(11.5 * LEADING);
+
+
+// shell.css:23692,23705 (.lc-call__line / .lc-call__who).
+pub const VOICE_CALL_LINE: TextStyle = TextStyle::new(13.0, 400.0).lh(13.0 * 1.45);
+pub const VOICE_CALL_SPEAKER: TextStyle = TextStyle::new(12.0, 600.0);

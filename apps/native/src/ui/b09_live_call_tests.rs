@@ -3,6 +3,7 @@ use rune::{Env, Runtime};
 
 struct Peer;
 impl AudioPeer for Peer {
+    fn set_muted(&mut self, _: bool) {}
     fn offer(&self) -> &str { "v=0" }
     fn accept(&mut self, _: &str) -> Result<(), String> { Ok(()) }
 }
@@ -208,4 +209,93 @@ fn b09_voice_home_orb_has_face_size_and_no_accessibility_node() {
     tx.send(CallEvent::Ended(None)).unwrap();
     poll(&mut rt);
     assert!(rt.find("voice-chatgpt-orb").is_none());
+}
+
+struct MutePeer(mpsc::Sender<bool>);
+impl AudioPeer for MutePeer {
+    fn offer(&self) -> &str { "v=0" }
+    fn accept(&mut self, _: &str) -> Result<(), String> { Ok(()) }
+    fn set_muted(&mut self, muted: bool) { self.0.send(muted).unwrap(); }
+}
+
+fn home_strip() -> (Runtime<State>, mpsc::Sender<CallEvent>, mpsc::Receiver<bool>) {
+    let (mut s, events) = fixture();
+    let (heard, mute) = mpsc::channel();
+    s.ledger = None;
+    let target = conversation_draft_key(&s);
+    let call = s.voice.call.as_mut().unwrap();
+    call.target = target;
+    call.conversation = None;
+    if let TalkState::Connected(peer, _, _) = &mut call.state {
+        *peer = Box::new(MutePeer(heard));
+    }
+    s.voice.words = None;
+    s.voice.call_clock = Some(RecordingClock { started: 10., seconds: 0 });
+    let mut rt = Runtime::new(s, |s, _| col().w_full().children(notices(s, &Palette::new(true))),
+        (600., 500.), Env::new(true, 1.));
+    settle(&mut rt);
+    (rt, events, mute)
+}
+
+fn press_strip(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key} on the call strip"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+}
+
+// case: apps/desktop/src/renderer/src/components/VoiceCall.tsx:302,322-325,337-346
+#[test]
+fn home_voice_strip_counts_elapsed_and_mute_reaches_the_call() {
+    let (mut rt, events, mute) = home_strip();
+    assert!(words(&rt).contains("Listening · 0:00"));
+    rt.update(|s, tx| { tick(s, 75., tx); });
+    settle(&mut rt);
+    assert!(words(&rt).contains("Listening · 1:05"), "{}", words(&rt));
+    press_strip(&mut rt, "voice-call-mute");
+    assert_eq!(mute.try_recv().unwrap(), true);
+    assert!(words(&rt).contains("Muted · 1:05"));
+    assert!(words(&rt).lines().any(|line| line == "Unmute"));
+    press_strip(&mut rt, "voice-call-mute");
+    assert_eq!(mute.try_recv().unwrap(), false);
+    assert!(words(&rt).contains("Listening · 1:05"));
+
+    events.send(CallEvent::Ended(None)).unwrap();
+    rt.update(|s, tx| { tick(s, 75., tx); });
+    settle(&mut rt);
+    assert!(rt.find("voice-call-mute").is_none() && rt.find("voice-call-end").is_none());
+    assert!(words(&rt).contains("Call ended · 1:05"));
+    press_strip(&mut rt, "voice-call-close");
+    assert!(rt.find("voice-call-strip").is_none());
+}
+
+// case: apps/desktop/src/renderer/src/components/VoiceCall.tsx:303,345,349-359; Composer.tsx:2346-2350
+#[test]
+fn home_voice_strip_shows_recent_words_then_puts_the_whole_call_in_its_box() {
+    let (mut rt, events, _) = home_strip();
+    for (role, line) in [("you", "First question"), ("voice", "First answer"),
+        ("you", "Second question"), ("voice", "Second answer")]
+    {
+        events.send(CallEvent::Said(role, line.into())).unwrap();
+    }
+    events.send(CallEvent::Partial("voice", "Not done yet".into())).unwrap();
+    events.send(CallEvent::Handed { to: "Ada".into(), task: "Check the readme".into() }).unwrap();
+    poll(&mut rt);
+    let live = words(&rt);
+    assert!(!live.contains("First question"));
+    for line in ["You", "ChatGPT", "First answer", "Second question", "Second answer", "Not done yet",
+        "Handed out on this call", "Ada", "Check the readme"] {
+        assert!(live.lines().any(|word| word == line), "Missing {line}: {live}");
+    }
+    assert!(rt.find("voice-call-put-in-box").is_none());
+    events.send(CallEvent::Ended(None)).unwrap();
+    poll(&mut rt);
+    let ended = words(&rt);
+    assert!(ended.contains("Call ended · 1 to-do"), "{ended}");
+    assert!(ended.contains("First question") && !ended.contains("Not done yet"));
+    assert!(ended.contains("What the call handed out"));
+    assert!(rt.state.draft.text.is_empty());
+    press_strip(&mut rt, "voice-call-put-in-box");
+    assert_eq!(rt.state.draft.text, "From a voice call:\n\nYou: First question\nChatGPT: First answer\nYou: Second question\nChatGPT: Second answer\n\nHanded over:\n- Ada: Check the readme");
+    assert!(rt.find("voice-call-strip").is_none());
 }

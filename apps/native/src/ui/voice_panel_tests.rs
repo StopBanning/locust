@@ -386,6 +386,7 @@ fn talk_is_not_drawn_where_no_call_can_be_placed() {
 
 struct Peer;
 impl AudioPeer for Peer {
+    fn set_muted(&mut self, _: bool) {}
     fn offer(&self) -> &str {
         "v=0"
     }
