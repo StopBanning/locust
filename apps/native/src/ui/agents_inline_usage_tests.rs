@@ -111,7 +111,8 @@ fn the_regular_signed_in_row_shows_its_own_usage_windows_with_electrons_layout_a
 
     rt.update(|s, _| { s.usage_readings.remove("codex"); });
     rt.frame(0.0);
-    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("agents-inline-usage-codex")));
+    assert!(rt.elements().iter().all(|e| e.exiting || e.key.as_deref() != Some("agents-inline-usage-codex")),
+        "removing the reading removes the live meter even during its exit animation");
 }
 
 #[test]
