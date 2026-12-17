@@ -47,6 +47,7 @@ fn fixture(dark: bool, loading: bool) -> Runtime<State> {
         pay: Default::default(),
     });
     let mut s = State::default();
+    s.appearance = Some(dark);
     s.usage_panel.open = true;
     s.usage_panel.loading = loading;
     if !loading {
@@ -55,7 +56,7 @@ fn fixture(dark: bool, loading: bool) -> Runtime<State> {
     let w = 1215.0;
     let h = 920.0;
     let mut rt = Runtime::with_text(
-        s, move |s, _| if s.usage_panel.open { view(s, &Palette::new(dark)) } else { col() },
+        s, |s, _| if s.usage_panel.open { view(s, &Palette::new(s.appearance.unwrap_or(true))) } else { col() },
         (w, h), Env::new(dark, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES),
     );
