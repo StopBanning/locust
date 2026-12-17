@@ -132,8 +132,14 @@ fn group_label(name: &Value) -> Option<String> {
         "Gemini Models" => Some("Gemini".into()),
         "Claude and GPT models" => Some("Claude and GPT".into()),
         _ => {
-            let trimmed = raw.trim();
-            let len = trimmed.chars().count();
+            // Electron's String.trim and length (antigravity-usage.ts:45–46):
+            // keep JS whitespace and the UTF-16 width of a displayed label.
+            let trimmed = raw.trim_matches(|c: char| {
+                matches!(c,
+                    '\t'..='\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
+                    | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+            });
+            let len = trimmed.encode_utf16().count();
             if len > 0
                 && len <= 40
                 && !trimmed
@@ -159,7 +165,7 @@ struct Bucket {
 pub fn antigravity_usage_text(answer: &Value) -> Option<String> {
     let obj = answer.as_object()?;
     if obj.get("status").and_then(Value::as_str) != Some("SUCCESS")
-        || obj.get("num_turns").and_then(Value::as_u64) != Some(0)
+        || obj.get("num_turns").and_then(Value::as_f64) != Some(0.0)
     {
         return None;
     }
