@@ -401,3 +401,21 @@ fn command_intent_survives_the_window_to_host_wire_but_is_never_inferred() {
     assert!(!origin_from(&origin_json(&Origin::default())).unwrap().as_runtime_command);
     assert!(!origin_from(&json!({"asRuntimeCommand": "true"})).unwrap().as_runtime_command);
 }
+
+// case: apps/desktop/src/main/index.ts:10445–10449 and relay.ts:1011–1028 (mission-started reaches the window), over the
+// shared engine's own Unix socket: the path a Mac window uses when it joins an engine already running.
+#[test]
+fn a_window_joined_over_the_socket_hears_a_start_and_one_that_came_before_it() {
+    let t = Temp::new();
+    let store = t.store();
+    let server = Server::start(store.root()).unwrap();
+    // A start the engine admitted before the window joined is still heard once it does.
+    announce_conversation_started(store.root());
+    let window = Client::new(server.socket().to_path_buf());
+    window.watch_conversation_starts();
+    let _ = window.running();
+    until("the start that came before the window", crate::engine_api::take_conversation_starts);
+    // A start while the window rests is pushed to it, with no request of its own.
+    announce_conversation_started(store.root());
+    until("the start pushed to a resting window", crate::engine_api::take_conversation_starts);
+}
