@@ -77,6 +77,13 @@ fn usage_details_shows_the_latest_short_window_for_the_right_account() {
     for _ in 0..8 { rt.frame(0.05); }
     assert!(rt.state.usage_panel.open && rt.find("usage-dialog").is_some(), "Details opens Usage");
 
+    while rt.state.usage_panel.loading {
+        assert!(Instant::now() < stop, "Usage did not receive the account meters");
+        rt.update(|s, _| { super::usage_panel::poll(s); });
+        rt.frame(0.05);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
     assert!(has_text(&rt, "Claude Code · Work"), "the named account owns the newer reading");
     assert!(has_text(&rt, "Claude Code"));
     assert!(has_text(&rt, "65% left") && has_text(&rt, "88% left"), "shown figures are quota left");

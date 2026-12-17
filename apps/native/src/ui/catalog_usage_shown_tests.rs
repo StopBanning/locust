@@ -23,6 +23,13 @@ fn opened() -> (Dirs, Vec<String>) {
     super::usage_panel::open(&mut s);
     let mut rt = Runtime::new(s, |s, _| super::usage_panel::view(s, &Palette::new(true)), (900.0, 3000.0), Env::new(true, 1.0));
     rt.frame(0.0);
+    let stop = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while rt.state.usage_panel.loading {
+        assert!(std::time::Instant::now() < stop, "the usage read did not settle");
+        rt.update(|s, _| { super::usage_panel::poll(s); });
+        rt.frame(0.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let said = rt.elements().into_iter().filter_map(|e| e.text).collect();
     (Dirs(root), said)
 }

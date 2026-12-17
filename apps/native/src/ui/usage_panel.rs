@@ -6,7 +6,7 @@ use crate::usage::{
     self, USAGE_ACTIVITY, USAGE_ADDING, USAGE_COUNTED, USAGE_FOOT_TITLE, USAGE_LIMITS,
     USAGE_LIMITS_EMPTY, USAGE_LIMITS_NOTE, USAGE_MODELS, USAGE_MODELS_NOTE, USAGE_PERCENT_LEFT,
     USAGE_READ_FAIL, USAGE_RESET_SINCE, USAGE_SUBTITLE, USAGE_TITLE, UsageRange, UsageSummary,
-    cached_text, paid_by, parse_plan_windows, range_phrase, share_of, spent_sentence,
+    cached_text, paid_by, range_phrase, share_of, spent_sentence,
     streak_text, total_tokens, usage_summary,
 };
 use crate::usage_ledger;
@@ -151,7 +151,7 @@ fn description(l: &crate::look::controls::Look) -> rune::TextStyle {
 }
 
 fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
-    use crate::look::controls::{self, Look, Tone};
+    use crate::look::controls::{self, Look};
     let l = Look::new(p.dark);
     let choices = [UsageRange::Days7, UsageRange::Days30, UsageRange::All].into_iter().map(|range| {
         crate::settings_panel::components::segmented_choice(
@@ -177,12 +177,10 @@ fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
 
     let mut body = col().key("usage-body").w_full().gap(30.0);
     let shown = s.usage_panel.summary.as_ref().and_then(|result| result.as_ref().ok());
-    let mut receipt = USAGE_COUNTED.to_owned();
     if let Some(summary) = shown {
         body = body.child(activity(summary, p))
             .child(limits(s, p, now))
             .child(models(summary, p));
-        receipt = format!("{} {USAGE_COUNTED}", spent_sentence(summary));
     } else {
         let problem = s.usage_panel.problem.as_deref()
             .or_else(|| s.usage_panel.summary.as_ref().and_then(|r| r.as_ref().err().map(String::as_str)));
@@ -190,12 +188,6 @@ fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
             .font(description(&l)).color(l.c("text-muted")).wrap();
         body = body.child(if problem.is_some() { words.role("alert") } else { words });
     }
-
-    let foot = row().key("usage-foot").w_full().gap(10.0).center_y().pl(20.0).pr(16.0).py(12.0)
-        .fill(l.c("bg-raised"))
-        .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
-        .child(text(receipt).key("usage-counted").font(type_::LABEL).color(p.muted).grow(1.0).wrap().help(USAGE_FOOT_TITLE))
-        .child(controls::button(&l, "Close", Tone::Neutral, false).key("usage-close-foot").on_press(close));
 
     // shell.css:10705–10717,10785–10794,24028–24043. Only the body can shrink and scroll.
     let radius = crate::look::shape::CONTROLS_DIALOG_SURFACE;
@@ -209,7 +201,7 @@ fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
     frame.child(head)
         .child(col().key("usage-scroll").w_full().shrink().min_h(0.0).px(24.0).pt(22.0).pb(26.0)
             .scroll(ScrollSpec { stick_bottom: false }).child(body))
-        .child(foot)
+        .child(footer(shown, p))
 }
 
 // UsageDialog.tsx:113–116,133–136,182–185; the heading and note share a baseline (shell.css:24045–24069).
@@ -274,10 +266,6 @@ fn limits(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
         .children(accounts.map(|(key, said, windows)| limit_card(s, p, key, said, windows, now))))
 }
 
-fn keep_catalog_receipt(key: &str) -> bool {
-    // The catalog reading's joined model/window text is asserted by catalog_usage_shown_tests.
-    key.split(':').next() == Some("antigravity")
-}
 
 // UsageDialog.tsx:190–224, using the renderer's established raw-ID and display-name paths.
 const MODEL_HEADERS: [&str; 6] = ["Model", "Share of turns", "Turns", "Tokens", "Cached", "Paid by"];
