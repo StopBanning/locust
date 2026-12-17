@@ -41,6 +41,7 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { KEYED, REGISTER_PATH, compareFolder, deadRowWarnings, readRegister } from './parity-compare.mjs'
+import { GEMINI_REFEREE, GEMINI_SCENES } from './electron-gemini-referee.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const NATIVE = resolve(here, '..')
@@ -68,7 +69,9 @@ if (replayFile) {
 const work = await mkdtemp(join(tmpdir(), 'locust-electron-refs-'))
 const settingsSections = args.includes('--settings-sections')
 const geminiReply = args.includes('--gemini-reply')
-if (geminiReply && (settingsSections || replayFile)) throw new Error('--gemini-reply is a standalone reference')
+if (geminiReply && (settingsSections || replayFile || args.includes('--register') || args.includes('--elements'))) {
+  throw new Error('--gemini-reply is a standalone reference, not an input to the picture lock or parity register')
+}
 const geminiWidthOption = option('--gemini-width')
 const geminiWidth = Number(geminiWidthOption ?? '1215')
 if (geminiWidthOption && (!geminiReply || !Number.isInteger(geminiWidth) || geminiWidth < 720 || geminiWidth > 1920)) {
@@ -89,19 +92,23 @@ if (geminiReply && (!option('--out') || (!args.includes('--no-sheets') && !optio
  * "regression" is never Electron moving under the Rust window (Big Brother's parity review, 2 Dec).
  * --referee <checkout> may stand in for the archive when that checkout is at exactly this commit.
  */
-const REFEREE = geminiReply ? 'c29efbfd167fe7b8f545b913bd985c87b4dcec76' : '3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f'
-const referee = option('--referee')
-if (referee && execFileSync('git', ['rev-parse', 'HEAD'], { cwd: referee, encoding: 'utf8' }).trim() !== REFEREE) {
-  throw new Error('--referee must be a checkout at ' + REFEREE.slice(0, 9))
+const REFEREE = '3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f'
+async function loadReferee(REFEREE, referee) {
+  if (referee && execFileSync('git', ['rev-parse', 'HEAD'], { cwd: referee, encoding: 'utf8' }).trim() !== REFEREE) {
+    throw new Error('--referee must be a checkout at ' + REFEREE.slice(0, 9))
+  }
+  const REPO = referee ? resolve(referee) : join(work, 'referee')
+  if (!referee) {
+    await mkdir(REPO)
+    const archive = execFileSync('git', ['archive', REFEREE, 'apps/desktop', 'packages', 'tsconfig.base.json'], {
+      cwd: WORKTREE, maxBuffer: 128 * 1024 * 1024
+    })
+    execFileSync('tar', ['-xf', '-', '-C', REPO], { input: archive })
+  }
+  return REPO
 }
-const REPO = referee ? resolve(referee) : join(work, 'referee')
-if (!referee) {
-  await mkdir(REPO)
-  const archive = execFileSync('git', ['archive', REFEREE, 'apps/desktop', 'packages', 'tsconfig.base.json'], {
-    cwd: WORKTREE, maxBuffer: 128 * 1024 * 1024
-  })
-  execFileSync('tar', ['-xf', '-', '-C', REPO], { input: archive })
-}
+const sourceCommit = geminiReply ? GEMINI_REFEREE : REFEREE
+const REPO = await loadReferee(sourceCommit, option('--referee'))
 const DESKTOP = join(REPO, 'apps', 'desktop')
 
 const depsCandidates = [option('--deps'), process.env.LOCUST_ELECTRON_DEPS, join(WORKTREE, 'apps', 'desktop', 'node_modules'), join(homedir(), 'work', 'locust', 'apps', 'desktop', 'node_modules')]
@@ -446,7 +453,6 @@ const SCENES = {
   'menu-folder': { theme: 'dark', turn: 'next', go: ['open-next', 'open-menu-folder'] },
   'menu-plus': { theme: 'dark', turn: 'next', go: ['open-next', 'open-menu-plus'] }
 }
-const GEMINI_SCENES = ['thread-gemini-reply', 'thread-gemini-reply-light', 'thread-gemini-inline-list', 'thread-gemini-inline-list-light']
 if (geminiReply) {
   SCENES[GEMINI_SCENES[0]] = { theme: 'dark', turn: 'gemini-reply', go: ['open-gemini-reply'] }
   SCENES[GEMINI_SCENES[1]] = { theme: 'light', appearance: 'light', turn: 'gemini-reply', go: ['open-gemini-reply'] }
@@ -531,6 +537,9 @@ if (replay) SCENES.replay = { theme: 'dark', go: [] }
 const only = replay ? ['replay'] : option('--only')?.split(',') ??
   (geminiReply ? GEMINI_SCENES : settingsSections ? Object.keys(SCENES).filter((name) => SCENES[name].crop) : undefined)
 const wanted = Object.keys(SCENES).filter((name) => only === undefined || only.includes(name))
+if (geminiReply && wanted.some((name) => !GEMINI_SCENES.includes(name))) {
+  throw new Error('the Gemini referee may only draw the four Gemini scenes')
+}
 for (const name of only ?? []) if (!(name in SCENES)) throw new Error(`no scene ${name}: one of ${Object.keys(SCENES).join(', ')}`)
 
 const src = (path) => JSON.stringify(join(DESKTOP, 'src', path).split('\\').join('/'))
@@ -1219,7 +1228,7 @@ async function main() {
     if (ELEMENTS_DIR && !scene.crop) {
       const ground = JSON.stringify(scene.theme === 'light' ? '#f3f2ee' : '#090a0c')
       const dump = await win.webContents.executeJavaScript('(' + domElements.toString() + ')(' + JSON.stringify(KEYED) + ', ' + ground + ')')
-      writeFileSync(join(ELEMENTS_DIR, name + '.dom.json'), JSON.stringify({ scene: name, referee: ${JSON.stringify(REFEREE)}, ...dump }, null, 1))
+      writeFileSync(join(ELEMENTS_DIR, name + '.dom.json'), JSON.stringify({ scene: name, referee: ${JSON.stringify(sourceCommit)}, ...dump }, null, 1))
     }
     if (scene.command) {
       const command = JSON.stringify('!' + scene.command)
