@@ -151,8 +151,8 @@ fn a_picture_written_as_code_stays_its_words() {
     assert!(words.contains("![literal](chart.png)"), "{words}");
 }
 
-/// The reply drawn whole, or while it is still arriving: its link-strip pictures (by label) and its links' hovers.
-fn link_strip_drawn(body: &str, s: State, live: bool) -> (Vec<String>, Vec<(String, Option<String>)>, String) {
+/// Mount the real reply before inspecting its picture strip and inline labels.
+fn link_strip_window(body: &str, s: State, live: bool) -> rune::Runtime<(State, String, bool)> {
     let body = body.to_owned();
     let mut rt = rune::Runtime::new(
         (s, body, live),
@@ -167,6 +167,14 @@ fn link_strip_drawn(body: &str, s: State, live: bool) -> (Vec<String>, Vec<(Stri
         rune::Env::new(true, 1.0),
     );
     rt.frame(0.0);
+    rt
+}
+
+fn link_strip_drawn(body: &str, s: State, live: bool) -> (Vec<String>, Vec<(String, Option<String>)>, String) {
+    inspect_link_strip(&link_strip_window(body, s, live))
+}
+
+fn inspect_link_strip(rt: &rune::Runtime<(State, String, bool)>) -> (Vec<String>, Vec<(String, Option<String>)>, String) {
     let elements = rt.elements();
     let pictures = elements.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.contains("/link-picture:"))).map(|e| e.label.clone().unwrap_or_default()).collect();
     let links = elements.iter().filter(|e| e.role == "link").map(|e| (e.key.clone().unwrap_or_default(), e.help.clone())).collect();
@@ -174,17 +182,40 @@ fn link_strip_drawn(body: &str, s: State, live: bool) -> (Vec<String>, Vec<(Stri
     (pictures, links, words)
 }
 
+/// Electron's PictureLinkLabel is a span, not a primary link (ThreadItems.tsx:633–639).
+/// Drive a real pointer across the mounted text so the span itself has to say where it goes.
+fn passive_picture_label<S: 'static>(rt: &mut rune::Runtime<S>, text: &str, href: &str) {
+    let all = rt.elements();
+    assert!(!all.iter().any(|e| e.role == "link" && e.key.as_deref() == Some(href)),
+        "a file picture is not a primary link");
+    let line = all.iter().find(|e| e.text.as_deref().is_some_and(|words| words.contains(text)))
+        .expect("the written label stays in the reply");
+    let [x, y, w, h] = line.rect;
+    for offset in (2..w.ceil().min(720.0) as i32).step_by(5) {
+        rt.pointer_move(x + offset as f32, y + h / 2.0);
+        rt.frame(0.0);
+        for _ in 0..25 { rt.frame(0.05); }
+        if let Some((words, _)) = rt.help_tooltip() && words == href { return; }
+    }
+    panic!("no passive label says its exact path: {href}");
+}
+
 #[test]
 fn a_file_url_picture_link_inside_the_folder_shows_under_the_reply_with_its_words_as_caption() {
     // case: draws a file-URL picture inside the folder as a thumbnail, keeping the link and using its words as the caption
     let (s, dir) = state_in_folder();
     let href = format!("file://{}", dir.0.join("chart.png").to_string_lossy());
-    let (pictures, links, words) = link_strip_drawn(&format!("Lineup: [lineup-2.png]({href})"), s, false);
+    let body = format!("Lineup: [lineup-2.png]({href})");
+    let mut reply = link_strip_window(&body, s, false);
+    let (pictures, links, words) = inspect_link_strip(&reply);
     assert_eq!(pictures, ["Open lineup-2.png"]);
     // The link stays in the words, and the caption repeats them under the picture.
     assert!(words.contains("Lineup: lineup-2.png"), "{words}");
     assert!(words.lines().any(|line| line == "lineup-2.png"), "{words}");
-    assert_eq!(links, [(href.clone(), None)]);
+    // a-reply-shows-the-pictures-it-links.test.tsx:61–70 keeps the caption, an inline
+    // lc-linklabel, and title=href. replyPictures.ts:100–103 keeps the path even when shown.
+    assert!(links.is_empty(), "the thumbnail opens, not the inline label");
+    passive_picture_label(&mut reply, "Lineup: lineup-2.png", &href);
     // And in the thread itself, where a teammate's reply is drawn (messages.rs, Thread.tsx:338).
     let (mut s, _other) = state_in_folder();
     s.teammates[0].folder = Some(dir.0.to_string_lossy().into_owned());
@@ -247,13 +278,14 @@ fn a_file_url_image_span_draws_by_its_path() {
 
 /// The same reply drawn where Electron gives `AgentText` no `pictures` (a document, a file, a cloud answer): through
 /// `reply_with_copy`, as activity_drawers.rs and claude_cloud_panel.rs draw it.
-fn drawn_elsewhere(body: &str, s: State) -> (Vec<String>, Vec<(String, Option<String>)>) {
+fn drawn_elsewhere(body: &str, s: State, passive_href: &str) -> (Vec<String>, Vec<(String, Option<String>)>) {
     let body = body.to_owned();
     let mut rt = rune::Runtime::new((s, body), |(s, body), _| crate::reply_actions::reply_with_copy(s, body, false, false, &Palette::new(true)), (700.0, 700.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     let elements = rt.elements();
     let pictures = elements.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.contains("/link-picture:"))).map(|e| e.label.clone().unwrap_or_default()).collect();
     let links = elements.iter().filter(|e| e.role == "link").map(|e| (e.key.clone().unwrap_or_default(), e.help.clone())).collect();
+    passive_picture_label(&mut rt, "lineup-2.png", passive_href);
     (pictures, links)
 }
 
@@ -265,9 +297,11 @@ fn only_a_teammate_reply_has_a_strip_the_same_words_elsewhere_ask_for_nothing() 
     let (s, dir) = state_in_folder();
     let href = format!("file://{}", dir.0.join("chart.png").to_string_lossy());
     let asked = s.link_pictures.clone();
-    let (pictures, links) = drawn_elsewhere(&format!("[lineup-2.png]({href}) and [gone](rounds/gone.png)"), s);
+    let (pictures, links) = drawn_elsewhere(&format!("[lineup-2.png]({href}) and [gone](rounds/gone.png)"), s, &href);
     assert!(pictures.is_empty(), "{pictures:?}");
-    assert_eq!(links, [(href.clone(), None), ("rounds/gone.png".to_owned(), None)], "no hover says why: nothing was asked");
+    // replyPictures.ts:100–103: the passive absolute label still titles its destination,
+    // but nothing says "Picture not shown" when the host was never asked.
+    assert_eq!(links, [("rounds/gone.png".to_owned(), None)], "no primary action for the absolute label and no refusal to report");
     assert!(asked.lock().unwrap().is_empty(), "nothing is asked outside a teammate's reply");
     // The same words in the thread do.
     let (s, dir) = state_in_folder();
