@@ -1727,14 +1727,14 @@ apps/desktop/src/main/antigravity-mission.test.ts	from a folder two Antigravity 
 apps/desktop/src/main/antigravity-mission.test.ts	polls four times a second by default	yes
 apps/desktop/src/main/antigravity-mission.test.ts	reads the transcript only when its size or time has moved	yes
 apps/desktop/src/main/antigravity-mission.test.ts	reads every time when the file cannot be stated, as before	yes
-apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	is a runtime whose events the host reads	no
+apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	is a runtime whose events the host reads	yes
 apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	carries an app tier, or an id with its effort on the end, to a model and an effort; the effort chosen in the box wins	yes
 apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	sends an Orchestrator model with no effort at all, even one left over from another model	yes
-apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	starts the CLI fresh after a turn the app ran	no
-apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	starts fresh after the 0.540 failure, which named the app id but not the ended session	no
-apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	still resumes a conversation the CLI itself holds, and a turn stopped before it named one	no
-apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	a failure that ended any session is not revived through what it continued	no
-apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	runs commands only in Auto	no
+apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	starts the CLI fresh after a turn the app ran	yes
+apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	starts fresh after the 0.540 failure, which named the app id but not the ended session	yes
+apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	still resumes a conversation the CLI itself holds, and a turn stopped before it named one	yes
+apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	a failure that ended any session is not revived through what it continued	yes
+apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	runs commands only in Auto	yes
 apps/desktop/src/main/antigravity-tiers-are-named-once.test.ts	are exactly the three its own --help offers (flash_lite, flash, pro)	no
 apps/desktop/src/main/antigravity-tiers-are-named-once.test.ts	are listed in the catalog by the same names the window uses	no
 apps/desktop/src/main/antigravity-usage-does-not-hold-the-models.test.ts	answers with OpenCode's free model without waiting for a slow usage reading, and shows the reading when it comes	yes
