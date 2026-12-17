@@ -5,8 +5,8 @@ import { redactSecrets } from "./codex-events.js";
 export function toolDisplayTarget(args: unknown, name?: string): string | undefined {
   if (args === null || typeof args !== "object" || Array.isArray(args)) return undefined;
   for (const [key, value] of Object.entries(args)) {
-    const words = key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/);
-    if (words.some(word => /^(?:prompts?|body|content|text|input|output|message|description|patch|code|script|password|passphrase|secret|token|key|auth|authorization|credential|cookie|headers?|bearer)s?$/.test(word))) continue;
+    const words = key.replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/);
+    if (words.some(word => /^(?:apikey|authtoken|privatekey|clientsecret|instruction|snippet|replacement|newstring|oldstring|diff|prompt|body|content|text|input|output|message|description|patch|code|script|password|passphrase|secret|token|key|auth|authorization|credential|cookie|headers?|bearer)s?$/.test(word))) continue;
     if (typeof value !== "string" || /[\p{Cc}\u2028\u2029]/u.test(value)) continue;
     const trimmed = value.trim();
     if (trimmed.length === 0 || trimmed.toLowerCase() === name?.trim().toLowerCase() || trimmed.length > 200 || redactSecrets(trimmed) !== trimmed) continue;

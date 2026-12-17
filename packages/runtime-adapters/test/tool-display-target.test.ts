@@ -15,6 +15,13 @@ describe("the display-only target", () => {
     })).toBe("source.ts");
   });
 
+  it("keeps credential acronyms, instructions and replacement text out of labels", () => {
+    expect(toolDisplayTarget({
+      APIKey: "not a title", apikey: "also hidden", instructions: "instruction text",
+      replacement: "file content", identifier: "read_file", FileName: "actual.ts",
+    }, "read_file")).toBe("actual.ts");
+  });
+
   it("does not inspect nested data, and drops credentials even on unknown keys", () => {
     expect(toolDisplayTarget({ value: "Bearer abcdef012345", nested: { name: "hidden" }, file: "https://person:pass@example.test" })).toBeUndefined();
     expect(toolDisplayTarget({ value: "x".repeat(200) })).toBe("x".repeat(200));
