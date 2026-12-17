@@ -136,7 +136,7 @@ fn the_regular_sign_in_action_and_machine_account_follow_electrons_row() {
 
     let words = SIGN_IN.lines().map(str::trim)
         .find_map(|line| line.strip_prefix("{again ? '"))
-        .unwrap().split_once(''').unwrap().0;
+        .unwrap().split_once('\'').unwrap().0;
     assert_eq!((sign.role, sign.label.as_deref(), sign.focusable), ("button", Some(words), true));
     assert_eq!(sign.border_width, 0.0, "the quiet action has no border");
     assert_eq!(sign.fill, Color::TRANSPARENT, "the quiet action has no fill");
