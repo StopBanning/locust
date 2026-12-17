@@ -285,6 +285,18 @@ fn save_image_exports_the_team_cards_real_art_at_electrons_size_and_order() {
     let brand = find("LOCUST");
     assert!(brand.rect[0] < count.rect[0]);
     let leading = look.t.raw("leading-prose").parse::<f32>().unwrap();
+    // One two-column row: Wren has a model line and is taller than either face.
+    // shell.css:22284–22293,22326–22361: border-box, two section gaps, its
+    // three line boxes and two text gaps, then the footer border/padding/line.
+    let border = CSS.split_once(".lc-teamcard {").unwrap().1
+        .split_once("border: ").unwrap().1.split_once("px solid").unwrap().0.parse::<f32>().unwrap();
+    let expected_height = (
+        2.0 * (look.t.px("space-7") + border + look.t.px("space-6"))
+        + look.t.px("title-size") * leading
+        + (look.t.px("text-control") + look.t.px("text-description") + look.t.px("text-mono-caption")) * leading
+        + 2.0 * spacing
+        + border + look.t.px("space-5") + look.t.px("text-mono-caption") * leading
+    ).ceil();
     assert!((brand.rect[3] - look.t.px("title-size") * leading).abs() < 1.0);
     assert!((count.rect[3] - look.t.px("text-mono-caption") * leading).abs() < 1.0);
     let left = ["Wren", "Shows receipts", "GPT-5"];
@@ -332,7 +344,8 @@ fn save_image_exports_the_team_cards_real_art_at_electrons_size_and_order() {
     settled.recv_timeout(Duration::from_secs(20)).expect("the real artwork was exported");
     rt.update(|s, _| { assert!(poll_share_card(s)); });
     let image = image::open(&output.0).expect("the real saved picture is a PNG").to_rgba8();
-    assert_eq!(image.dimensions(), (width as u32, height as u32));
+    assert_eq!(height, expected_height, "the fixture occupies Electron’s complete card height");
+    assert_eq!(image.dimensions(), (width as u32, expected_height as u32));
     // Sample the gap between the slots for the surface colour. The exact words
     // were identified in the real paint layout above. Each of their rectangles
     // must also contain visible ink in the actual exported (decoded) PNG.
