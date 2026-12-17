@@ -335,20 +335,24 @@ pub(super) fn toggle_open(s: &mut State) {
         }
     }
 }
-/// App.tsx `toggleTerminal` (App.tsx:2095-2109), after flipping the terminal: the browser panel closes, the workroom
-/// comes back (`setScreen('workroom')`, every page here, Changes with them), and the inspector, Review changes, the
-/// conversation beside, the open file (and its refusal), the side conversation, the cloud panel and the background
-/// panel all close. Both ways, open or hide.
+/// App.tsx:2093–2111 clears the competing panes and returns to the workroom on either toggle.
+/// App.tsx:9939–9944,10024–10033 keeps the active comparison or Home in that workroom.
 pub(super) fn close_competing_panes(s: &mut State) {
     crate::invariants::lock(&s.browser.host).open = false;
-    crate::pages::show(s, crate::pages::Page::Conversation);
+    if !shown_in_workroom(s.page) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
     s.inspector_open = false;
     s.review = None;
     s.beside = None;
     s.file_view = None;
-    crate::side_chat::close(s);
+    crate::side_chat::hide(s);
     s.cloud.open = false;
     s.background_runs.open = false;
+}
+/// App.tsx:9939–9944,11250–11252: Home and a comparison are also part of the workroom.
+pub(super) fn shown_in_workroom(page: crate::pages::Page) -> bool {
+    matches!(page, crate::pages::Page::Conversation | crate::pages::Page::Compare | crate::pages::Page::Home)
 }
 /// terminalKeys.ts `isTerminalToggle`: Ctrl and the backquote key (` or, shifted, ~) on every platform; never with Alt,
 /// or with Command or the Windows key.

@@ -3697,7 +3697,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The conversation keeps room for its message box; side panels (terminal, beside, viewer) shrink first.
     // The terminal shows on the workroom only, at its share of the window (App.tsx:11144, shell.css:7885-7887); in the
     // compact layout it floats over the right edge, and the conversation keeps clear of it (shell.css:9816).
-    let terminal_shown = s.terminal.open && page_shown(s) == pages::Page::Conversation;
+    let terminal_shown = s.terminal.open && terminal_panel::shown_in_workroom(page_shown(s));
     let window = if terminal_shown { cx.layout_with("app-window", |r| r[2]) } else { None };
     let mut thread = col().grow(1.0).h_full().min_w(380.0).child(thread);
     if terminal_shown && s.layout_compact.get() {
