@@ -529,8 +529,9 @@ fn electron_events() -> HashMap<String, Vec<Value>> {
 fn every_recording_has_a_reader_and_is_replayed() {
     // The control: a walk that found nothing would pass every case below.
     let all = finished();
-    assert_eq!(all.len(), 45, "{:?}", all.iter().map(|f| &f.name).collect::<Vec<_>>());
+    assert_eq!(all.len(), 46, "{:?}", all.iter().map(|f| &f.name).collect::<Vec<_>>());
     assert!(all.iter().any(|f| f.name == "agy-2026-12-16/reads-three-files.jsonl"), "replay the added agy 1.5.32 capture");
+    assert!(all.iter().any(|f| f.name == "agy-2026-12-16/tools-1532.jsonl"), "replay the complete command and file capture");
     for f in all {
         assert!(!f.events.is_empty(), "{}: the reader made nothing of it", f.name);
         assert!(!f.items.is_empty(), "{}: the window holds nothing of it", f.name);
@@ -744,4 +745,68 @@ fn says_what_each_recorded_run_said_as_kept() {
             now.lines().nth(first)
         );
     }
+}
+
+fn agy_1532_window(exit_one: bool) -> Kept {
+    let mut recording = recordings().into_iter()
+        .find(|f| f.name == "agy-2026-12-16/tools-1532.jsonl").unwrap();
+    if exit_one {
+        let mut lines = lines_of(&recording.raw);
+        assert!(lines[12].contains("echo hi"));
+        lines[12] = lines[12].replacen("exited with code 0.", "exited with code 1.", 1);
+        recording.raw = lines.join("\n");
+    }
+    let (events, _) = replay(&recording);
+    let mut kept = Kept::new(&recording);
+    kept.write(&events, &recording.name);
+    kept.read(&recording.name);
+    kept
+}
+
+#[test]
+fn agy_capture_uses_the_real_command_disclosure_and_exit_badge() {
+    // Electron ActivityCard.tsx:747–771, 811, 1212–1241 (Codex command evidence).
+    for (exit_one, verdict) in [(false, "exit 0"), (true, "failed · exit 1")] {
+        let mut kept = agy_1532_window(exit_one);
+        let item = kept.pane().items.iter().find(|item| matches!(item, ledger::Item::Tool { detail, .. } if detail.arguments == "echo hi")).unwrap().clone();
+        let key = crate::activity_drawers::activity_drawer_key("agy-capture", &item);
+        kept.s.ledger.as_mut().unwrap().items = vec![item];
+        let mut rt = rune::Runtime::new(std::mem::take(&mut kept.s), |s, _| {
+            crate::activity_drawers::activity_item(&s.ledger.as_ref().unwrap().items[0], &Palette::new(true), s, "agy-capture")
+        }, (900.0, 500.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let elements = rt.elements();
+        assert!(elements.iter().any(|e| e.text.as_deref() == Some("echo hi")));
+        let badge = elements.iter().find(|e| e.key.as_deref() == Some(&format!("{key}/badge"))).expect("real command badge");
+        let fill = crate::look::controls::Look::new(true).c(if exit_one { "red-tint" } else { "green-tint" });
+        assert_eq!(badge.fill, fill);
+        assert!(elements.iter().any(|e| e.text.as_deref() == Some(verdict) && e.path.starts_with(&format!("{}/", badge.path))));
+        assert!(elements.iter().any(|e| e.key.as_deref() == Some(key.as_str()) && e.role == "button"), "the command offers its output");
+        rt.state.activity_open.insert(key, true);
+        rt.invalidate();
+        rt.frame(0.1);
+        let words: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(words.iter().any(|line| line.trim_end() == "hi"), "{words:?}");
+        assert!(words.iter().all(|line| !line.contains("Command output:") && !line.contains('\r')), "{words:?}");
+    }
+}
+
+#[test]
+fn agy_capture_names_the_write_and_edit_without_offering_a_diff() {
+    // Electron ActivityCard.tsx:949–1012; file words at :20–35.
+    let mut kept = agy_1532_window(false);
+    let items = kept.pane().items.iter().filter(|item| matches!(item, ledger::Item::Tool { name, .. } if matches!(name.as_str(), "write_file" | "edit_file"))).cloned().collect::<Vec<_>>();
+    assert_eq!(items.len(), 2);
+    let mut rt = rune::Runtime::new((std::mem::take(&mut kept.s), items), |(s, items), _| {
+        rune::col().children(items.iter().map(|item| crate::activity_drawers::activity_item(item, &Palette::new(true), s, "agy-capture")))
+    }, (900.0, 500.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let words = elements.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>();
+    assert_eq!(words.len(), 6, "{words:?}");
+    for (row, (file, action)) in words.chunks_exact(3).zip([("d.txt", "Write"), ("a.txt", "Edit")]) {
+        assert!(row[0].ends_with(file), "{row:?}");
+        assert_eq!(&row[1..], [action, "Antigravity did not report the change"]);
+    }
+    assert!(elements.iter().all(|e| e.role != "button"));
 }
