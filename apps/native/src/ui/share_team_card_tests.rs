@@ -350,6 +350,15 @@ fn save_image_exports_the_team_cards_real_art_at_electrons_size_and_order() {
     // were identified in the real paint layout above. Each of their rectangles
     // must also contain visible ink in the actual exported (decoded) PNG.
     let bg = image.get_pixel(image.width() / 2, image.height() / 2);
+    let edge = image.get_pixel(image.width() / 2, 0);
+    let border = look.c("border-card");
+    // Chromium composites the token's translucent edge over the raised fill
+    // in sRGB. A linear-light render makes this single pixel much brighter.
+    for (channel, ink) in [border.r, border.g, border.b].into_iter().enumerate() {
+        let target = (bg[channel] as f32 * (1.0 - border.a)
+            + 255.0 * rune::color::srgb_encode(ink) * border.a).round() as u8;
+        assert!(edge[channel].abs_diff(target) <= 2, "the {channel} border channel is {}, Electron is {target}", edge[channel]);
+    }
     for word in left.into_iter().chain(right) {
         let [x, y, w, h] = find(word).rect;
         let ink = (y.ceil() as u32..((y+h).floor() as u32).min(image.height()))

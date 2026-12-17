@@ -3450,6 +3450,9 @@ fn share_card_frame(picture: &ShareCardPicture) -> (rune::Runtime<ShareCardPictu
             &crate::look::controls::Look::new(picture.dark)).shrink_weight(0.0)),
         (TEAM_CARD_WIDTH, 2048.0), rune::Env::new(picture.dark, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+    // The app window and Electron composite this translucent artwork in sRGB.
+    rt.set_srgb_blend(true);
+    rt.set_font_smoothing(crate::look::type_::SMOOTHING);
     // Photograph the laid-out card, not the tall measuring viewport. Electron
     // rounds that element's own rectangle (TeamCard.tsx:63–70, main/index.ts:5215–5224).
     rt.frame(0.0);
@@ -3466,8 +3469,11 @@ fn draw_share_card(picture: &ShareCardPicture, path: &std::path::Path) -> std::i
     let (mut rt, height) = share_card_frame(picture);
     let gpu = Gpu::try_new(Gpu::instance(), None).map_err(std::io::Error::other)?;
     let (w, h) = (TEAM_CARD_WIDTH as u32, height as u32);
-    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-    let target = Offscreen::new(&gpu.device, w, h);
+    let srgb = rt.srgb_blend();
+    let format = if srgb { OFFSCREEN_FORMAT.remove_srgb_suffix() } else { OFFSCREEN_FORMAT };
+    let mut renderer = Renderer::new(&gpu.device, format);
+    renderer.set_srgb_blend(srgb);
+    let target = Offscreen::with_format(&gpu.device, w, h, format);
     // Electron photographs the fully painted card (main/index.ts:5224), including
     // the bots’ image-backed bodies below the vector faces. Upload those too.
     renderer.upload_images(&gpu.device, &gpu.queue, &mut rt.images);
