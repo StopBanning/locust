@@ -67,7 +67,7 @@ type JsonObject = Record<string, unknown>;
 /** What a tool was pointed at, in the parameter names agy prints. */
 export function agyToolTarget(parameters: unknown): string | undefined {
   if (!isObject(parameters)) return undefined;
-  for (const key of ["CommandLine", "AbsolutePath", "TargetFile", "Url", "Query", "query", "SearchPath", "DirectoryPath", "Pattern"]) {
+  for (const key of ["CommandLine", "AbsolutePath", "Path", "TargetFile", "Url", "Query", "query", "SearchPath", "DirectoryPath", "Pattern"]) {
     const value = stringValue(parameters[key]);
     if (value !== undefined && value.trim().length > 0) return value;
   }
