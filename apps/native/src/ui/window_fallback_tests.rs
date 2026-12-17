@@ -203,3 +203,202 @@ fn the_recovery_screen_centres_its_single_outlined_button() {
     assert!(node("window-failed-body").rect[1] < button.rect[1]);
     assert_eq!(all.iter().filter(|e| e.role == "button").count(), 1);
 }
+
+const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const COMPONENT: &str = include_str!("../../../desktop/src/renderer/src/components/WindowFallback.tsx");
+const SCREEN: &str = ".lc-windowfailed";
+const TITLE: &str = ".lc-windowfailed__title";
+const BODY: &str = ".lc-windowfailed__body";
+const BUTTON: &str = ".lc-windowfailed__reload";
+const SIZE: (f32, f32) = (850.0, 570.0);
+
+fn electron_rule(selector: &str, property: &str) -> &'static str {
+    let opener = format!("\n{selector} {{");
+    let (_, rest) = CSS.split_once(&opener).expect(selector);
+    let (declarations, _) = rest.split_once('}').expect(selector);
+    declarations.lines().find_map(|line| {
+        let (name, value) = line.trim().split_once(':')?;
+        (name == property).then_some(value.trim().trim_end_matches(';'))
+    }).expect(property)
+}
+
+fn electron_token(value: &str) -> &str {
+    value.strip_prefix("var(--lc-").and_then(|s| s.strip_suffix(')')).expect(value)
+}
+
+fn px(value: &str) -> f32 {
+    value.strip_suffix("px").expect(value).parse().expect(value)
+}
+
+fn node(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).expect(key)
+}
+
+fn near(actual: f32, expected: f32) {
+    assert!((actual - expected).abs() < 0.6, "{actual} vs Electron's {expected}");
+}
+
+fn window_with_fonts(dark: bool) -> Runtime<State> {
+    let spec = main_window_spec(SIZE);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    Runtime::with_text((spec.init)(), spec.view, spec.size, Env::new(dark, 1.0), fonts)
+}
+
+#[test]
+fn the_failed_main_view_uses_electrons_words_geometry_and_both_palettes() {
+    // WindowFallback.tsx:30–39, shell.css:23019–23065, tokens.css:453,496,500,576,579.
+    // Mounted through the same main-window AppSpec view selected by main_window_app.
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let jsx_text = |class: &str| {
+        let opener = format!("className=\"{class}\"");
+        let (_, after_class) = COMPONENT.split_once(&opener).expect(class);
+        let (_, after_tag) = after_class.split_once(if class == "lc-windowfailed__reload" { "}>"} else { ">" }).unwrap();
+        after_tag.split_once('<').unwrap().0.trim()
+    };
+    let title = jsx_text("lc-windowfailed__title");
+    let body = jsx_text("lc-windowfailed__body");
+    let button_words = jsx_text("lc-windowfailed__reload");
+    for dark in [true, false] {
+        let tokens = crate::look::tokens(dark);
+        let color = |selector: &str, property: &str| {
+            tokens.color(electron_token(electron_rule(selector, property)))
+        };
+        let size = |selector: &str, property: &str| {
+            tokens.px(electron_token(electron_rule(selector, property)))
+        };
+        let mut rt = window_with_fonts(dark);
+        rt.frame(0.0);
+        assert!(rt.find("app-body").is_some());
+        rt.update(|s, _| s.window_fallback.fail_next.set(true));
+        rt.frame(0.016);
+
+        assert_eq!(words(&rt), [title, body, button_words]);
+        assert!(rt.state.window_fallback.failed());
+        assert!(rt.find("app-body").is_none());
+        let root = node(&rt, "window-failed");
+        let heading = node(&rt, "window-failed-title");
+        let paragraph = node(&rt, "window-failed-body");
+        let button = node(&rt, "window-reload");
+        let button_label = rt.elements().into_iter()
+            .find(|e| !e.exiting && e.text.as_deref() == Some(button_words)).unwrap();
+        assert_eq!(root.role, "alert");
+        assert_eq!(root.rect, [0.0, 0.0, SIZE.0, SIZE.1]);
+        assert_eq!(root.fill, color(SCREEN, "background"));
+        assert_eq!((heading.role, heading.level), ("heading", Some(1)));
+        assert_eq!(heading.text_color, Some(color(SCREEN, "color")));
+        assert_eq!(paragraph.text_color, Some(color(BODY, "color")));
+        assert_eq!(button.role, "button");
+        assert_eq!(button.label.as_deref(), Some(button_words));
+        assert!(button.focusable);
+        assert_eq!(button.fill, color(BUTTON, "background"));
+        assert_eq!(button_label.text_color, Some(color(BUTTON, "color")));
+        assert_eq!(button.radius, size(BUTTON, "border-radius"));
+        let mut border_css = electron_rule(BUTTON, "border").split_whitespace();
+        assert_eq!(button.border_width, px(border_css.next().unwrap()));
+        assert_eq!(border_css.next(), Some("solid"));
+        assert_eq!(button.border, tokens.color(electron_token(border_css.next().unwrap())));
+
+        let gap = size(SCREEN, "gap");
+        near(paragraph.rect[1] - (heading.rect[1] + heading.rect[3]), gap);
+        near(button.rect[1] - (paragraph.rect[1] + paragraph.rect[3]), gap);
+        for rect in [heading.rect, paragraph.rect, button.rect] {
+            near(rect[0] + rect[2] / 2.0, SIZE.0 / 2.0);
+        }
+        near((heading.rect[1] + button.rect[1] + button.rect[3]) / 2.0, SIZE.1 / 2.0);
+
+        let mut font_system = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        let title_weight = electron_rule(TITLE, "font-weight").parse().unwrap();
+        let title_font = rune::TextStyle::new(size(TITLE, "font-size"), title_weight);
+        near(heading.rect[2], font_system.measure(title, title_font, 1.0).0);
+        // Both the h1 and the button inherit body’s unitless leading (shell.css:25,23053).
+        let leading = tokens.raw(electron_token(electron_rule("body", "line-height"))).parse::<f32>().unwrap();
+        near(heading.rect[3], size(TITLE, "font-size") * leading);
+        let max_chars = electron_rule(BODY, "max-width").strip_suffix("ch").unwrap().parse::<f32>().unwrap();
+        let body_size = size(BODY, "font-size");
+        let body_font = rune::TextStyle::new(body_size, 400.0);
+        let measure = max_chars * font_system.measure("0", body_font, 1.0).0;
+        assert!(paragraph.rect[2] <= measure + 0.6, "body must keep Electron's {max_chars}ch measure");
+        let line_height = electron_rule(BODY, "line-height").parse::<f32>().unwrap() * body_size;
+        near(paragraph.rect[3], 2.0 * line_height);
+        let [pad_y, pad_x] = electron_rule(BUTTON, "padding").split_whitespace().map(px)
+            .collect::<Vec<_>>().try_into().unwrap();
+        near(button_label.rect[0] - button.rect[0], pad_x + button.border_width);
+        near(button_label.rect[1] - button.rect[1], pad_y + button.border_width);
+        near(button.rect[3], size(BUTTON, "font-size") * leading + 2.0 * (pad_y + button.border_width));
+    }
+}
+
+#[test]
+fn the_failed_main_window_holds_the_saved_profile_until_keyboard_reload() {
+    // WindowFallback.tsx:16–26,32,37–39: keep the boundary failed until the native
+    // button is activated, then discard the broken view and reload the saved profile.
+    let Some(store) = isolated_store("window_fallback::tests::the_failed_main_window_holds_the_saved_profile_until_keyboard_reload") else {
+        return;
+    };
+    composer::write_queue(&store, &[saved_row()]).unwrap();
+    let prefs_before = workspace_settings::load_appearance(&store);
+    let mut prefs_after = prefs_before;
+    prefs_after.theme = workspace_settings::ThemeChoice::Light;
+    let (wake, ready) = std::sync::mpsc::channel();
+    let mut rt = window();
+    rt.update(|s, _| {
+        s.engine = Some(Kind::Native);
+        s.browser.initialized = true;
+        super::super::setup_presentation(s, Arc::new(move || { let _ = wake.send(()); }), false);
+    });
+    wait_for_queue_read(&mut rt, &ready, "startup");
+    assert!(rt.find("app-body").is_some());
+    rt.update(|s, _| s.window_fallback.fail_next.set(true));
+    rt.frame(0.016);
+    assert!(rt.find("window-failed").is_some());
+    assert!(rt.find("app-body").is_none());
+    assert_eq!(workspace_settings::load_appearance(&store), prefs_before);
+    assert_eq!(composer::read_queue(&store).unwrap()[0].id, saved_row().id);
+
+    // The injected failure was one-shot; an ordinary redraw would now succeed were the boundary not sticky.
+    workspace_settings::save_appearance(&store, prefs_after).unwrap();
+    rt.update(|s, _| s.appearance = Some(true));
+    rt.frame(0.032);
+    assert!(rt.find("window-failed").is_some());
+    assert!(rt.find("app-body").is_none());
+
+    rt.key(rune::Key::Tab.into());
+    rt.frame(0.048);
+    let reload = node(&rt, "window-reload");
+    assert!(reload.focused && reload.focus_visible, "Reload is reachable and visibly focused by Tab");
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.064);
+    assert!(rt.find("window-failed").is_none(), "Enter reloads the focused window");
+    assert!(rt.find("app-body").is_some());
+    assert_eq!(rt.state.appearance, Some(false), "Reload draws the saved appearance, not the failed view state");
+    wait_for_queue_read(&mut rt, &ready, "keyboard Reload");
+    assert_eq!(rt.state.queue_rows[0].id, saved_row().id);
+    assert!(rt.state.queue_rows[0].restored);
+    assert_eq!(workspace_settings::load_appearance(&store), prefs_after);
+    assert_eq!(composer::read_queue(&store).unwrap()[0].id, saved_row().id);
+}
+
+#[test]
+fn render_job151_fallback_evidence() {
+    let Some(dir) = std::env::var_os("JOB151_FALLBACK_RENDER_DIR") else { return };
+    let dir = std::path::PathBuf::from(dir);
+    fn panic_on_first_view() -> State {
+        let state = State::default();
+        state.window_fallback.fail_next.set(true);
+        state
+    }
+    // Real main-window draw callback and fallback, without startup jobs or a running engine.
+    let base = main_window_spec(SIZE);
+    let app = crate::main_window_look(App::new(AppSpec {
+        fonts: crate::look::FONTS,
+        families: crate::look::FAMILIES,
+        ..AppSpec::new("Locust", SIZE, panic_on_first_view, base.view)
+    }));
+    let out = dir.join("rust-fallback.png");
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(vec![
+        "locust-native".into(), "--snap".into(), out.to_string_lossy().into_owned(),
+        "--size".into(), format!("{}x{}", SIZE.0, SIZE.1), "--theme".into(), "dark".into(),
+        "--scale".into(), "1".into(), "--at".into(), "1".into(),
+    ]));
+    assert!(out.is_file(), "fallback capture was not written: {out:?}");
+}
