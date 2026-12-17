@@ -41,6 +41,9 @@ fn report_row(rt: &mut Runtime<State>, label: &str, id: &str, title: Option<&str
         sidebar_row(rt, id, title)
     });
     eprintln!("{label}: {} at {:.0} ms", if shown { "appeared" } else { "not shown" }, started.elapsed().as_secs_f64() * 1_000.0);
+    if !shown {
+        eprintln!("loaded history: {:?}", rt.state.recent.iter().map(|r| (&r.id, &r.title)).collect::<Vec<_>>());
+    }
     shown
 }
 
@@ -68,12 +71,17 @@ fn in_window(
     let door = locust_core::door::Door::for_store(store.clone(), "locust-native");
     assert!(door.set_enabled(true).settings.enabled);
     assert!(door.set_conversations(true).settings.conversations);
-    rt.update(|s, _| refresh_recent(s));
+    rt.update(|s, _| {
+        // The default 1100pt fixture chooses the compact rail, where the full list is not mounted.
+        s.layout_pref = "wide".into();
+        refresh_recent(s);
+    });
     let startup = Instant::now();
     assert!(until(Duration::from_secs(10), || {
         poll_window(&mut rt, startup.elapsed().as_secs_f64());
         !rt.state.recents.is_pending() && rt.state.ledger_available
     }), "wait for the real initial list");
+    assert!(rt.find("sidebar").is_some(), "the full conversation sidebar is mounted");
     assert!(rt.state.recent.is_empty());
     assert!(engine_api::api().running().is_empty());
 
