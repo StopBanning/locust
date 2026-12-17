@@ -187,3 +187,23 @@ fn the_limit_card_is_drawn_above_the_turns_steps_line() {
     assert!(limit < steps, "the limit card at {limit}, the steps line at {steps}");
     assert!(steps < files, "the steps line at {steps}, the files card at {files}");
 }
+
+// electron-refs.mjs and picture-lock.sh draw a scene through the binary's `--scene NAME` (main.rs SCENES), so the pair in
+// electron-refs.mjs SCENES (`'thread-limit-edits'`, `'thread-limit-edits-light'`) needs the same two names there, each
+// drawing this turn: dark, then light.
+#[test]
+fn the_binarys_scene_table_draws_the_stopped_turn_scenes_dark_and_light() {
+    for (name, built, dark) in [
+        ("thread-limit-edits", crate::scenes::thread_limit_edits_scene as fn(&mut State), true),
+        ("thread-limit-edits-light", crate::scenes::thread_limit_edits_light_scene, false),
+    ] {
+        assert!(ELECTRON_REFS.contains(&format!("  '{name}': {{")), "electron-refs.mjs SCENES draws {name}");
+        let (_, build) = crate::SCENES.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("main.rs SCENES has no {name}"));
+        assert!(std::ptr::fn_addr_eq(*build, built), "--scene {name} draws another scene");
+        let mut s = State::default();
+        build(&mut s);
+        let prompt = s.ledger.as_ref().and_then(|p| p.snapshot.turn_metas.first()).map(|m| m.prompt.clone());
+        assert_eq!(prompt.as_deref(), Some("Tidy the receipt rows."), "{name}");
+        assert_eq!(s.appearance, Some(dark), "{name}");
+    }
+}

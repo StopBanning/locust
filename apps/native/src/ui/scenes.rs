@@ -2138,11 +2138,11 @@ pub(super) fn thread_files_seen_light_scene(s: &mut State) {
     s.appearance = Some(false);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "tooling"))]
 /// The words of the `thread-limit-edits` scenes' turn (scripts/electron-refs.mjs TURNS['limit-edits']).
 pub(super) const THREAD_LIMIT_EDITS_PROMPT: &str = "Tidy the receipt rows.";
 
-#[cfg(test)]
+#[cfg(any(test, feature = "tooling"))]
 /// Argon's stopped turn (Colin's ask 29, 6 Dec): an Antigravity run that made two `edit_file` calls naming no file and
 /// sending no diff, then stopped at its quota: the CLI's stream-json in scripts/fixtures/agy (the parser's fixture format),
 /// read by the Antigravity normalizer (runtime/agy_events.rs) as a live run is. Its quota line names no reset, so nothing
@@ -2203,12 +2203,12 @@ pub(super) fn thread_limit_edits_turn(s: &mut State, light: bool) {
     list_restored_picture_turn(s);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn thread_limit_edits_scene(s: &mut State) {
     thread_limit_edits_turn(s, false);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn thread_limit_edits_light_scene(s: &mut State) {
     thread_limit_edits_turn(s, true);
 }
