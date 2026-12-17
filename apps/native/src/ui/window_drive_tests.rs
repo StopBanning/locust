@@ -143,12 +143,13 @@ fn relay_said(s: &State, store: &Store) -> String {
         p.items.iter().rev().take(4).map(|i| format!("{i:?}").chars().take(120).collect()).collect()
     });
     format!(
-        "pip_hub={:?} seen_live={:?} recents_pending={} summaries_running={} workroom={} peer_links={} last_items={tail:?}",
+        "pip_hub={:?} seen_live={:?} recents_pending={} summaries_running={} workroom={} engine={} peer_links={} last_items={tail:?}",
         locust_core::people::hub_of(store, "tm_pip"),
         s.seen_live,
         s.recents.is_pending(),
         s.ledger_summaries.values().filter(|m| m.running).count(),
         s.workroom_messages.len(),
+        locust_core::native::relay_debug(),
         s.ledger.as_ref().map_or(0, |p| p.snapshot.peer_links.len()),
     )
 }
@@ -4765,6 +4766,26 @@ fn a_model_of_your_own_is_added_with_its_key_kept_out_of_sight_and_removed() {
     assert!(rt.state.own_models.models.is_empty());
 }
 
+// The browser MCP host is process-wide. These windows have no webview, but another test can
+// install a host before this fixture runs. Run each scenario on its own, as nextest does, and
+// never install a browser bridge from its poll: some headless Linux runners cannot bind sockets.
+fn relay_in_child(test: &str) -> bool {
+    const CHILD: &str = "LOCUST_WINDOW_RELAY_CHILD";
+    if std::env::var(CHILD).as_deref() == Ok(test) {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(format!("window_drive_tests::{test}"))
+        .arg("--nocapture")
+        .env(CHILD, test)
+        .output()
+        .expect("run the relay window in isolation");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    false
+}
+
 fn two_teammate_window(hop_cap: u32) -> (Dirs, Store, Runtime<State>) {
     let root = std::env::temp_dir().join(format!(
         "locust-drive-relay-{}-{}",
@@ -4804,6 +4825,7 @@ fn two_teammate_window(hop_cap: u32) -> (Dirs, Store, Runtime<State>) {
     let mut s = State::default();
     s.engine = Some(Kind::Native);
     s.data = Some(store.clone());
+    s.browser.initialized = true; // No webview: do not install the process-wide browser bridge.
     let codec = teammate(&root, "ask");
     let pip = Teammate {
         id: "tm_pip".into(),
@@ -4824,6 +4846,9 @@ fn two_teammate_window(hop_cap: u32) -> (Dirs, Store, Runtime<State>) {
 
 #[test]
 fn relay_share_starts_recipient_and_returns_reply_to_origin_thread() {
+    if !relay_in_child("relay_share_starts_recipient_and_returns_reply_to_origin_thread") {
+        return;
+    }
     let (_dirs, store, mut rt) = two_teammate_window(6);
     let _g = native::hooks::install(store.clone(), fake("m1-app-server.py", "relay-roundtrip"));
 
@@ -4852,6 +4877,9 @@ fn relay_share_starts_recipient_and_returns_reply_to_origin_thread() {
 
 #[test]
 fn relay_holds_reply_for_busy_teammate_and_starts_when_finished() {
+    if !relay_in_child("relay_holds_reply_for_busy_teammate_and_starts_when_finished") {
+        return;
+    }
     let (dirs, store, mut rt) = two_teammate_window(6);
     let _g = native::hooks::install(store.clone(), fake("m1-app-server.py", "relay-busy"));
     let busy_gate = dirs.0.join("work").join("pip-busy.gate");
@@ -4892,6 +4920,9 @@ fn relay_holds_reply_for_busy_teammate_and_starts_when_finished() {
 
 #[test]
 fn relay_stops_at_hop_cap_and_exchange_strip_stop_ends_live_run() {
+    if !relay_in_child("relay_stops_at_hop_cap_and_exchange_strip_stop_ends_live_run") {
+        return;
+    }
     // 1) Exchange stops automatically at the hop cap (2).
     {
         let (_dirs, store, mut rt) = two_teammate_window(2);
