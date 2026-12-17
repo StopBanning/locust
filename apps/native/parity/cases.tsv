@@ -4966,6 +4966,8 @@ apps/desktop/src/renderer/src/a-waiting-conversation-is-first-in-the-sidebar.tes
 apps/desktop/src/renderer/src/a-waiting-conversation-is-first-in-the-sidebar.test.tsx	stands above a running row with an amber mark and words, even when nested	yes
 apps/desktop/src/renderer/src/a-week-with-scout-is-one-card.test.tsx	is one card, its lines under its sentence, its one suggestion as its button	yes
 apps/desktop/src/renderer/src/a-week-with-scout-is-one-card.test.tsx	has no button but Dismiss when there is nothing to change	yes
+apps/desktop/src/renderer/src/a-window-that-cannot-draw-says-so.test.tsx	draws its children while nothing has failed	yes
+apps/desktop/src/renderer/src/a-window-that-cannot-draw-says-so.test.tsx	once a render throws, says what happened and offers the reload	yes
 apps/desktop/src/renderer/src/a-wordless-thought-does-not-start-a-line.test.ts	is one line when the thoughts say nothing	yes
 apps/desktop/src/renderer/src/a-wordless-thought-does-not-start-a-line.test.ts	still starts a line at a thought that says something	yes
 apps/desktop/src/renderer/src/a-wrapped-bullet-stays-one-bullet.test.ts	stays one bullet, with the whole sentence in it	yes
