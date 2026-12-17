@@ -218,3 +218,26 @@ fn an_inline_code_chip_keeps_its_horizontal_room_without_raising_the_line() {
         "the CSS's padding keeps neighboring prose out of the chip: {gap_l}/{gap_r} vs {want_l}/{want_r}");
     assert!((el.rect[3] - type_::prose("standard").line_px()).abs() < 0.05, "chip does not raise the paragraph's ordinary line");
 }
+
+// case: apps/desktop/src/renderer/src/components/ThreadItems.tsx:306–312. A local
+// label in a paragraph with inline maths goes through the word row's own link
+// wiring (wire_inline_links), and must stay a quiet label there too while a web
+// link beside it presses.
+#[test]
+fn a_file_label_beside_inline_maths_stays_a_label_and_hovers_the_path() {
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
+    let source = format!("When $x^2 > 4$ holds, read [wire.log]({FILE}) and [docs](https://example.com/guide).");
+    let mut rt = draw(&source, true);
+    let elements = rt.elements();
+    assert!(elements.iter().any(|e| e.role == "link" && e.key.as_deref() == Some("https://example.com/guide")),
+        "the web link beside the maths still presses");
+    assert!(!elements.iter().any(|e| e.role == "link" && e.key.as_deref() == Some(FILE)),
+        "the file label beside the maths is not a primary link");
+    let words = elements.iter().find(|e| e.text.as_deref().is_some_and(|t| t.contains("wire.log")))
+        .expect("the painted line holding the file label");
+    let at = words.text.as_deref().unwrap().find("wire.log").unwrap();
+    let start = glyphs(&rt, words.rect).into_iter().map(|g| g.rect).nth(at).expect("the label's first glyph");
+    rt.pointer_move(start[0] + start[2] / 2.0, start[1] + start[3] / 2.0);
+    for _ in 0..100 { rt.frame(1.0 / 60.0); }
+    assert_eq!(rt.help_tooltip().map(|(text, _)| text), Some(FILE), "hover names the actual destination");
+}
