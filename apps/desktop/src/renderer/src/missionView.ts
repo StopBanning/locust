@@ -209,7 +209,7 @@ function toolRowFallback(tool: ToolRowWords): string {
 }
 
 function activityToolName(detail: ActivityDetail): string {
-  if (detail.tool !== detail.name) return detail.name
+  if (detail.tool !== detail.name && detail.name.trim() !== '') return detail.name
   const tool = { name: detail.name, toolKind: detail.kind, ...(detail.displayTarget === undefined ? {} : { displayTarget: detail.displayTarget }) }
   return toolRowTarget(tool) ?? toolRowFallback(tool)
 }
