@@ -69,6 +69,14 @@ struct HomeCallWords {
 const CALL_MUTE_GLYPH: f32 = 15.0;
 const CALL_STRIP_GAP: f32 = 8.0;
 const CALL_HEAD_GAP: f32 = 10.0;
+// .lc-call__strip and .lc-call__head/.lc-call__acts (shell.css:23674–23689).
+const CALL_STRIP_MAX_WIDTH: f32 = 460.0;
+const CALL_STRIP_PAD_X: f32 = 12.0;
+const CALL_STRIP_PAD_Y: f32 = 10.0;
+const CALL_STRIP_BORDER: f32 = 1.0;
+const CALL_STRIP_RADIUS: f32 = 12.0;
+const CALL_HEAD_MIN_HEIGHT: f32 = 28.0;
+const CALL_ACTION_GAP: f32 = 6.0;
 const CALL_TRANSCRIPT_MAX_HEIGHT: f32 = 168.0;
 const CALL_SPEAKER_GAP: f32 = 6.0;
 
@@ -860,12 +868,34 @@ fn same_call(s: &State, lease: Option<&Arc<AtomicBool>>) -> bool {
     }
 }
 
+// shell.css:9095–9112,9123–9130,23688–23690.
+fn strip_control(l: &crate::look::controls::Look, label: &str, ink: &str, boxed: bool, glyph: Option<&'static rune::Icon>) -> El {
+    let mut control = row().center_y().gap(CALL_ACTION_GAP)
+        .px(l.t.px("space-3")).py(l.t.px("space-2")).radius(l.t.px("radius-control"))
+        .hover(l.c("hover-surface")).cursor(rune::Cursor::Pointer)
+        .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).role("button").label(label.to_owned())
+        .children(glyph.map(|icon| rune::icon(icon, CALL_MUTE_GLYPH).color(l.c(ink)).a11y_hidden()))
+        .child(text(label.to_owned()).font(l.ty.control).color(l.c(ink)));
+    if boxed {
+        control = control.fill(l.c("bg-control")).border(CALL_STRIP_BORDER, l.c("border-control"))
+            .border_layout().hover_border(l.c("border-hover"));
+    }
+    control
+}
+
 fn call_strip(s: &State, p: &Palette) -> Option<El> {
     let l = crate::look::controls::Look::new(p.dark);
-    use crate::look::controls::{button, Tone};
     let target = conversation_draft_key(s);
-    let strip = col().key("voice-call-strip").role("region").label("Voice call").gap(CALL_STRIP_GAP);
-    let group = row().gap(CALL_HEAD_GAP).center_y();
+    // Reserving the strip in the stack keeps the same room above the composer that Electron's
+    // --lc-call-room supplies to its absolutely positioned strip (shell.css:23672–23680).
+    let strip = col().key("voice-call-strip").role("region").label("Voice call")
+        .w_full().max_w(CALL_STRIP_MAX_WIDTH).self_end()
+        .px(CALL_STRIP_PAD_X).py(CALL_STRIP_PAD_Y).gap(CALL_STRIP_GAP)
+        .radius(CALL_STRIP_RADIUS).fill(l.c("bg-control")).border(CALL_STRIP_BORDER, l.c("border-control")).border_layout();
+    let group = row().key("voice-call-head").w_full().gap(CALL_HEAD_GAP).min_h(CALL_HEAD_MIN_HEIGHT).center_y();
+    let acts = row().key("voice-call-actions").gap(CALL_ACTION_GAP).center_y().shrink_weight(0.0);
+    let status = |word: String| text(word).key("voice-call-status")
+        .font(type_::LABEL.features("'tnum' 1")).color(l.c("text-secondary")).grow(1.0).shrink().min_w(0.0).truncate();
     if let Some(call) = s.voice.call.as_ref().filter(|call|
         call.target == target && !matches!(call.state, TalkState::Closing(_)))
     {
@@ -892,16 +922,14 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
         let mute_target = target.clone();
         let mute_lease = lease.clone();
         let muted = s.voice.call_muted;
-        let status = text(word).key("voice-call-status").role("status")
-            .live_region(rune::LiveRegion::Polite).font(type_::LABEL).color(p.text);
+        let status = status(word).role("status").live_region(rune::LiveRegion::Polite);
         return Some(strip.child(group
             .children(name.is_none().then(|| home_voice_orb(p)))
             .child(status)
-            .children(live.then(|| {
+            .child(acts.children(live.then(|| {
                 let label = if muted { "Unmute" } else { "Mute" };
                 let icon = if muted { &crate::look::icons::MIC_OFF } else { &crate::look::icons::MIC };
-                button(&l, label, Tone::Neutral, false).key("voice-call-mute").checked(muted)
-                    .child(rune::icon(icon, CALL_MUTE_GLYPH).color(l.c("text-secondary")).a11y_hidden())
+                strip_control(&l, label, "text-secondary", false, Some(icon)).key("voice-call-mute").checked(muted)
                     .on_press(move |s: &mut State| {
                         if mute_target != conversation_draft_key(s) || !same_call(s, Some(&mute_lease)) {
                             return;
@@ -913,12 +941,12 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
                         }
                     })
             }))
-            .child(button(&l, "End", Tone::Neutral, false).key("voice-call-end")
+            .child(strip_control(&l, "End", "red-text", false, None).key("voice-call-end")
                 .on_press_tx(move |s: &mut State, tx| {
                     if target == conversation_draft_key(s) && same_call(s, Some(&lease)) {
                         talk(s, tx);
                     }
-                })))
+                }))))
             .children(name.is_none().then(|| s.voice.home_words.draw(None, s, p)).into_iter().flatten()));
     }
     let call = s.voice.ended_call.as_ref().filter(|call| call.target == target)?;
@@ -934,9 +962,9 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
     let draft_target = target.clone();
     let draft_lease = lease.clone();
     Some(strip.child(group
-        .child(text(word).key("voice-call-status").font(type_::LABEL).color(p.text))
-        .children((call.name.is_none() && !draft.is_empty()).then(|| {
-            button(&l, "Put it in the chat box", Tone::Neutral, false).key("voice-call-put-in-box")
+        .child(status(word))
+        .child(acts.children((call.name.is_none() && !draft.is_empty()).then(|| {
+            strip_control(&l, "Put it in the chat box", "text-secondary", true, None).key("voice-call-put-in-box")
                 .on_press(move |s: &mut State| {
                     if conversation_draft_key(s) != draft_target ||
                         !s.voice.ended_call.as_ref().is_some_and(|call| Arc::ptr_eq(&call.lease, &draft_lease))
@@ -952,13 +980,13 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
                     s.draft.focused = true;
                 })
         }))
-        .child(button(&l, "Close", Tone::Neutral, false).key("voice-call-close").on_press(move |s: &mut State| {
+        .child(strip_control(&l, "Close", "text-secondary", false, None).key("voice-call-close").on_press(move |s: &mut State| {
             if conversation_draft_key(s) == target &&
                 s.voice.ended_call.as_ref().is_some_and(|call| Arc::ptr_eq(&call.lease, &lease))
             {
                 s.voice.ended_call = None;
             }
-        })))
+        }))))
         .children(call.name.is_none().then(|| call.home.draw(Some(call), s, p)).into_iter().flatten()))
 }
 

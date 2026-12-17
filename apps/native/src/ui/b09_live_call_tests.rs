@@ -249,6 +249,23 @@ fn press_strip(rt: &mut Runtime<State>, key: &str) {
 fn home_voice_strip_counts_elapsed_and_mute_reaches_the_call() {
     let (mut rt, events, mute) = home_strip();
     assert!(words(&rt).contains("Listening · 0:00"));
+    // Measure the mounted strip against the shared renderer's own CSS.
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let strip_css = CSS.split_once(".lc-call__strip {").unwrap().1.split_once('}').unwrap().0;
+    let max_width: f32 = strip_css.split_once("width: min(").unwrap().1.split_once("px").unwrap().0.parse().unwrap();
+    let radius: f32 = strip_css.split_once("border-radius: ").unwrap().1.split_once("px").unwrap().0.parse().unwrap();
+    let border: f32 = strip_css.split_once("border: ").unwrap().1.split_once("px").unwrap().0.parse().unwrap();
+    let theme = crate::look::controls::Look::new(true);
+    let elements = rt.elements();
+    let element = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+    let strip = element("voice-call-strip");
+    assert_eq!((strip.rect[2], strip.radius, strip.border_width), (max_width, radius, border));
+    assert_eq!(strip.rect[0] + strip.rect[2], 600.0, "the strip ends at the right edge of its container");
+    assert!(strip_css.contains("background: var(--lc-bg-control)") && strip_css.contains("solid var(--lc-border-control)"));
+    assert_eq!((strip.fill, strip.border), (theme.c("bg-control"), theme.c("border-control")));
+    assert!(CSS.contains(".lc-call__end { color: var(--lc-red-text); }"));
+    let end_label = elements.iter().find(|e| e.text.as_deref() == Some("End")).unwrap();
+    assert_eq!(end_label.text_color, Some(theme.c("red-text")));
     rt.update(|s, tx| { tick(s, 75., tx); });
     settle(&mut rt);
     assert!(words(&rt).contains("Listening · 1:05"), "{}", words(&rt));
