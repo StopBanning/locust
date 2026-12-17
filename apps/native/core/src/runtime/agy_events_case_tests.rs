@@ -134,6 +134,34 @@ fn keeps_all_three_read_file_path_targets_from_agy_1_5_32() {
 }
 
 #[test]
+fn keeps_unfamiliar_antigravity_arguments_only_as_a_display_target() {
+    // case: keeps unfamiliar Antigravity arguments only as a display target
+    let lines = [
+        step(2, json!({"state": "ACTIVE", "step_type": "tool", "tool_name": "read_file",
+          "tool_info": {"parameters": {"Prompt": "do not display", "Filename": "/example/src.txt"}} })),
+        r#"{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS"}}"#.to_owned(),
+    ];
+    let events = turn_of(&lines, 0, Mode::Ask);
+    let opened = events.iter().find(|event| event.kind == "tool.started").unwrap();
+    assert_eq!(opened.payload["displayTarget"], "/example/src.txt");
+    assert!(opened.payload.get("command").is_none());
+}
+
+#[test]
+fn keeps_command_and_absolute_path_priority_and_takes_path_before_target_file() {
+    // case: keeps command and AbsolutePath priority, and takes Path before TargetFile
+    use crate::runtime::agy_events::tool_target;
+    for (args, expected) in [
+        (json!({"CommandLine": "pwd", "AbsolutePath": "/absolute", "Path": "/path"}), "pwd"),
+        (json!({"AbsolutePath": "/absolute", "Path": "/path"}), "/absolute"),
+        (json!({"AbsolutePath": " ", "Path": "/path", "TargetFile": "/target"}), "/path"),
+        (json!({"Path": {"value": "/path"}, "TargetFile": "/target"}), "/target"),
+    ] {
+        assert_eq!(tool_target(&args).as_deref(), Some(expected));
+    }
+}
+
+#[test]
 fn the_answer_arrived_whole_then_the_service_was_unavailable_finished_with_a_line_saying_so() {
     // case: the answer arrived whole, then the service was unavailable: finished, with a line saying so (0.657)
     let events = run("answered-then-unavailable", 1);
