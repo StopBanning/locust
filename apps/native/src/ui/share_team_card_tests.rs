@@ -246,3 +246,94 @@ fn a_reopened_team_card_can_save_and_ignores_the_closed_cards_completion() {
     frame(&mut rt);
     assert!(!rt.state.people_panel.share_card_busy);
 }
+
+// case: apps/desktop/src/renderer/src/components/TeamCard.tsx:22–49,63–70;
+// apps/desktop/src/renderer/src/shell.css:22284–22361; apps/desktop/src/main/index.ts:5213–5222.
+// Electron photographs the artwork, not the roster JSON or the dialog around it.
+#[test]
+fn save_image_exports_the_team_cards_real_art_at_electrons_size_and_order() {
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let css_px = |selector: &str, name: &str| -> f32 {
+        let (_, rule) = CSS.split_once(&format!("{selector} {{")).unwrap();
+        let (_, value) = rule.split_once(&format!("{name}: ")).unwrap();
+        value.split_once("px;").unwrap().0.parse().unwrap()
+    };
+    let width = css_px(".lc-teamcard", "width");
+    let radius = css_px(".lc-teamcard", "border-radius");
+    let spacing = css_px(".lc-teamcard__text", "gap");
+    let mut rt = window();
+    let picture = share_card_picture(&rt.state, &rt.state.people_panel.share_card_payload, true);
+    let (art, height) = share_card_frame(&picture);
+    let elements = art.elements();
+    let find = |word: &str| elements.iter().find(|e| e.text.as_deref() == Some(word))
+        .unwrap_or_else(|| panic!("missing {word:?} from exported artwork"));
+    let card = elements.iter().find(|e| e.key.as_deref() == Some("team-share-preview")).unwrap();
+    let look = crate::look::controls::Look::new(true);
+    assert_eq!(card.rect[2], width);
+    assert_eq!(card.radius, radius);
+    assert_eq!(card.fill, look.c("bg-raised"));
+    assert_eq!(card.border, look.c("border-card"));
+    let count = find("2 teammates");
+    let brand = find("LOCUST");
+    assert!(brand.rect[0] < count.rect[0]);
+    let left = ["Wren", "Shows receipts", "GPT-5"];
+    let right = ["Newt", "Docs & QA"];
+    for words in [&left[..2], &right[..]] {
+        let name = find(words[0]);
+        let role = find(words[1]);
+        assert_eq!(name.rect[0], role.rect[0]);
+        assert!((role.rect[1] - (name.rect[1] + name.rect[3]) - spacing).abs() < 1.0);
+        assert_eq!(name.text_color, Some(look.c("text-primary")));
+        assert_eq!(role.text_color, Some(look.c("text-secondary")));
+        let leading = look.t.raw("leading-prose").parse::<f32>().unwrap();
+        assert!((name.rect[3] - look.t.px("text-control") * leading).abs() < 1.0);
+        assert!((role.rect[3] - look.t.px("text-description") * leading).abs() < 1.0);
+    }
+    assert!(find(left[0]).rect[0] < find(right[0]).rect[0]);
+    assert!(find(left[2]).rect[1] > find(left[1]).rect[1]);
+    let foot = find("To add this team, open this image in Locust with Add team from image.");
+    assert!(foot.rect[1] > find(left[2]).rect[1]);
+    let faces = ["bot-static-tm_share_0-44", "bot-static-tm_share_1-44"];
+    assert!(art.find(faces[0]).is_some() && art.find(faces[1]).is_some());
+    assert!(elements.iter().all(|node| node.text.as_deref() != Some("Save image")));
+
+    if let Err(reason) = rune::render::Gpu::try_new(rune::render::Gpu::instance(), None) {
+        // The actual exporter layout is still checked above on hosts without a graphics device.
+        eprintln!("Team card PNG pixels not checked (no Rune capture device): {reason}");
+        return;
+    }
+    let output = std::env::temp_dir().join(format!("locust-team-card-pixels-{}.png", locust_core::invariants::unique_nanos()));
+    struct Output(std::path::PathBuf);
+    impl Drop for Output {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let output = Output(output);
+    let (wake, settled) = mpsc::channel();
+    rt.state.people_panel.share_card_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+    press(&mut rt, "team-card-save");
+    rt.resolve_file_dialog(Some(output.0.clone())).expect("the window Save image opens a picker");
+    frame(&mut rt);
+    settled.recv_timeout(Duration::from_secs(20)).expect("the real artwork was exported");
+    rt.update(|s, _| { assert!(poll_share_card(s)); });
+    let image = image::open(&output.0).expect("the real saved picture is a PNG").to_rgba8();
+    assert_eq!(image.dimensions(), (width as u32, height as u32));
+    // Sample the gap between the slots for the surface colour. The exact words
+    // were identified in the real paint layout above. Each of their rectangles
+    // must also contain visible ink in the actual exported (decoded) PNG.
+    let bg = image.get_pixel(image.width() / 2, image.height() / 2);
+    for word in left.into_iter().chain(right) {
+        let [x, y, w, h] = find(word).rect;
+        let ink = (y.ceil() as u32..((y+h).floor() as u32).min(image.height()))
+            .flat_map(|row| (x.ceil() as u32..((x+w).floor() as u32).min(image.width()))
+                .map(move |col| (col, row)))
+            .filter(|&(col, row)| image.get_pixel(col, row).0[..3].iter().zip(&bg.0[..3])
+                .any(|(a, b)| a.abs_diff(*b) > 30))
+            .count();
+        assert!(ink > 5, "{word:?} must have visible glyph pixels in its own exported slot");
+    }
+    if let Some(path) = std::env::var_os("LOCUST_TEAM_CARD_TEST_PICTURE") {
+        std::fs::copy(&output.0, path).unwrap();
+    }
+}

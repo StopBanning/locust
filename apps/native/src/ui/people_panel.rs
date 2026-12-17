@@ -3220,23 +3220,27 @@ struct ShareCardPicture {
     models: Vec<Option<String>>,
 }
 
-fn share_card_view(s: &State, p: &Palette) -> El {
-    use crate::look::controls::{Look, Tone, button, dialog, primary_button};
-    let l = Look::new(p.dark);
-    let payload = &s.people_panel.share_card_payload;
+fn share_card_picture(s: &State, payload: &Value, dark: bool) -> ShareCardPicture {
     let models = payload["teammates"].as_array().into_iter().flatten().map(|mate| {
         let runtime = mate["route"]["runtime"].as_str()?;
         let model = mate["route"]["model"].as_str()?;
         (!model.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("own-")))
             .then(|| locust_core::teammate_tooltip::route_model_name(runtime, model))
     }).collect();
-    let picture = ShareCardPicture {
+    ShareCardPicture {
         payload: payload.clone(),
-        dark: p.dark,
+        dark,
         terminal_faces: s.settings_panel.settings.terminal_faces,
         plush: crate::look::faces::plush_on(),
         models,
-    };
+    }
+}
+
+fn share_card_view(s: &State, p: &Palette) -> El {
+    use crate::look::controls::{Look, Tone, button, dialog, primary_button};
+    let l = Look::new(p.dark);
+    let payload = &s.people_panel.share_card_payload;
+    let picture = share_card_picture(s, payload, p.dark);
     let generation = s.people_panel.share_card_generation;
     let mut body = col().w_full().gap(l.t.px("space-4"))
         .child(share_card_art(&picture, &l).self_center())
@@ -3415,9 +3419,8 @@ fn write_share_card(path: &std::path::Path, picture: &ShareCardPicture,
     })()
 }
 
-// Paint the same art tree as the dialog, not the old Core-only coloured-square stand-in.
-fn draw_share_card(picture: &ShareCardPicture, path: &std::path::Path) -> std::io::Result<()> {
-    use rune::render::{Gpu, Offscreen, Renderer, OFFSCREEN_FORMAT};
+// Layout of the actual exported image, shared with the dialog's card art.
+fn share_card_frame(picture: &ShareCardPicture) -> (rune::Runtime<ShareCardPicture>, f32) {
     let _family = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     struct Plush(bool);
     impl Drop for Plush {
@@ -3432,6 +3435,13 @@ fn draw_share_card(picture: &ShareCardPicture, path: &std::path::Path) -> std::i
     let height = rt.content_height().ceil();
     rt.set_viewport((TEAM_CARD_WIDTH, height), 1.0);
     rt.frame(0.0);
+    (rt, height)
+}
+
+// Paint the same art tree as the dialog, not the old Core-only coloured-square stand-in.
+fn draw_share_card(picture: &ShareCardPicture, path: &std::path::Path) -> std::io::Result<()> {
+    use rune::render::{Gpu, Offscreen, Renderer, OFFSCREEN_FORMAT};
+    let (mut rt, height) = share_card_frame(picture);
     let gpu = Gpu::try_new(Gpu::instance(), None).map_err(std::io::Error::other)?;
     let (w, h) = (TEAM_CARD_WIDTH as u32, height as u32);
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
