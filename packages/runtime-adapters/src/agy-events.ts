@@ -17,6 +17,7 @@ import type {
 } from "./codex-events.js";
 import type { RuntimeJsonlRecord, RuntimeProcessCompletion } from "./process-runner.js";
 import { providerErrorSentence } from "./provider-error.js";
+import { toolDisplayTarget } from "./tool-display-target.js";
 
 /**
  * Antigravity CLI's `--output-format stream-json` -> product events (0.540).
@@ -212,7 +213,10 @@ export function createAgyEventNormalizer(context: AgyInvocationContext): AgyEven
     const name = stringValue(step.tool_name) ?? "tool";
     const info = isObject(step.tool_info) ? step.tool_info : {};
     const target = agyToolTarget(info.parameters);
-    return { itemId: `tool_${String(index)}`, toolKind: name, name, ...(target === undefined ? {} : { command: boundedMessageText(target) }) };
+    const displayTarget = target === undefined ? toolDisplayTarget(info.parameters, name) : undefined;
+    return { itemId: `tool_${String(index)}`, toolKind: name, name,
+      ...(target === undefined ? {} : { command: boundedMessageText(target) }),
+      ...(displayTarget === undefined ? {} : { displayTarget }) };
   };
 
   /*

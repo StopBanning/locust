@@ -62,6 +62,16 @@ describe("Antigravity CLI's stream", () => {
     expect(agyToolTarget({ Path: { value: "/path" }, TargetFile: "/target" })).toBe("/target");
   });
 
+  it("keeps unfamiliar Antigravity arguments only as a display target", () => {
+    const normalizer = createAgyEventNormalizer({ runId: "run_1", missionId: "mission_1", now: () => new Date("2026-12-16T00:00:00Z") });
+    const started = normalizer.accept({ sequence: 1, raw: JSON.stringify({ event: "step_update", step_update: {
+      step_index: 2, state: "ACTIVE", step_type: "tool", tool_name: "read_file",
+      tool_info: { parameters: { Prompt: "do not display", Filename: "/example/src.txt" } },
+    } }) } as never).find(event => event.type === "tool.started");
+    expect(payload<{ displayTarget?: string }>(started).displayTarget).toBe("/example/src.txt");
+    expect(payload<{ command?: string }>(started).command).toBeUndefined();
+  });
+
   it("the answer arrived whole, then the service was unavailable: finished, with a line saying so (0.657)", () => {
     const { events } = run("answered-then-unavailable", 1);
     const final = events.filter((event) => event.type === "message.delta").at(-1);
