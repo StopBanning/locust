@@ -338,7 +338,14 @@ fn mounted_zoom_pan_and_toolbar_follow_the_electron_viewport() {
     let wheel_gain = COMPONENT.split_once("Math.exp(-event.deltaY * ").unwrap().1
         .split_once(')').unwrap().0.parse::<f32>().unwrap();
 
-    let (mut rt, _dir) = open("audit.png", 1200, 2600, 800.0);
+    // Match the fixture’s aspect to the actual pane. An image that is still
+    // smaller on one axis after zoom must be centred, not pointer-anchored.
+    let pane_aspect = {
+        let (fixture, _dir) = open("measure.png", 40, 30, 800.0);
+        info(&fixture, "viewer-picture-pane:measure.png").rect
+    };
+    let (mut rt, _dir) = open("audit.png", (pane_aspect[2] * 2.0).round() as u32,
+        (pane_aspect[3] * 2.0).round() as u32, 800.0);
     let pane = info(&rt, "viewer-picture-pane:audit.png").rect;
     let painted = |rt: &rune::Runtime<State>| info(rt, "viewer-picture:audit.png").rect;
     let close = |got: f32, expected: f32, what: &str| {
