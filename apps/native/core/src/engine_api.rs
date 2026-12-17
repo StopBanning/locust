@@ -242,6 +242,10 @@ pub fn take_conversation_starts() -> bool {
     CONVERSATION_STARTED.swap(false, std::sync::atomic::Ordering::AcqRel)
 }
 
+/// Tests that read the one start flag hold this, so one cannot take a start another is waiting for.
+#[cfg(test)]
+pub(crate) static STARTS_FLAG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The window's wake, for an engine in another process whose answers change (a card raised, a turn ended): the client
 /// keeping those answers calls it, and only when they change, so the window shows it on its next frame.
 pub fn on_change(wake: Wake) {

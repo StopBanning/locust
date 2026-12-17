@@ -406,12 +406,14 @@ fn command_intent_survives_the_window_to_host_wire_but_is_never_inferred() {
 // shared engine's own Unix socket: the path a Mac window uses when it joins an engine already running.
 #[test]
 fn a_window_joined_over_the_socket_hears_a_start_and_one_that_came_before_it() {
+    let _flag = crate::invariants::lock(&crate::engine_api::STARTS_FLAG);
     let t = Temp::new();
     let store = t.store();
     let server = Server::start(store.root()).unwrap();
     // A start the engine admitted before the window joined is still heard once it does.
     announce_conversation_started(store.root());
-    let window = Client::new(server.socket().to_path_buf());
+    // Reads every hour, not every half second: the feed is joined with the first read, not left for the next one.
+    let window = Client::with(server.socket().to_path_buf(), None, Duration::from_secs(3600));
     window.watch_conversation_starts();
     let _ = window.running();
     until("the start that came before the window", crate::engine_api::take_conversation_starts);
