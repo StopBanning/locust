@@ -745,7 +745,7 @@ export function ActivityCard({
                  * here (fixed 2026-09-22); Claude reports no output at all,
                  * so every Claude command would have lost its command.
                  */
-                (entry.output === undefined || entry.output.trim() === '') && entry.title === undefined ? (
+                (entry.output === undefined || entry.output.trim() === '') && (entry.title === undefined || entry.displayOnly === true) ? (
                   <div className="lc-filerow is-shell is-static">
                     <Icon name="terminal" size={14} />
                     {/* Nothing printed and nothing said about it, so nothing
@@ -754,9 +754,9 @@ export function ActivityCard({
                       className={`lc-filerow__path${shellSweeping(entry, finished) ? ' lc-sweep' : ''}`}
                       // The highlight is drawn from this, not from the child
                       // text -- see `.lc-sweep`. Harmless when not sweeping.
-                      data-text={entry.command}
+                      data-text={entry.title ?? entry.command}
                     >
-                      {entry.command}
+                      {entry.title ?? entry.command}
                     </span>
                     <BackgroundBadge entry={entry} />
                     <ReachBadge entry={entry} />
@@ -819,7 +819,7 @@ export function ActivityCard({
                     </button>
                     {isOpen(entry) && (
                       <>
-                        {entry.title !== undefined && <pre className="lc-shellcommand lc-mono">{entry.command}</pre>}
+                        {entry.title !== undefined && entry.displayOnly !== true && <pre className="lc-shellcommand lc-mono">{entry.command}</pre>}
                         {entry.failed === true && codexSandboxDidNotStart(entry.output) && <div className="lc-shellwhy">{CODEX_SANDBOX_DID_NOT_START}</div>}
                         {entry.output !== undefined && entry.output.trim() !== '' && (
                           <ShellOutput output={entry.output} failed={entry.failed === true} />
@@ -1292,7 +1292,7 @@ function shellResultClass(entry: Extract<ActivityEntry, { kind: 'shell' }>, fini
  * computer. Not on a refused command: it never ran.
  */
 function ReachBadge({ entry }: { readonly entry: Extract<ActivityEntry, { kind: 'shell' }> }) {
-  if (entry.refused !== undefined) return null
+  if (entry.refused !== undefined || entry.displayOnly === true) return null
   const reach = commandReach(entry.command)
   if (reach === undefined) return null
   return (

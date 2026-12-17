@@ -105,7 +105,7 @@ it.each(transcripts)('projects tool rows with words, not bare identifiers: %s', 
       expect(foldedToolsNames(row.names).trim(), path).not.toBe('')
       row.names.forEach(assertWords)
     } else if (row.kind === 'tool' || row.kind === 'unreported') assertWords(row.name)
-    else if (row.kind === 'shell') assertWords(row.command)
+    else if (row.kind === 'shell') assertWords(row.title ?? row.command)
     else if (row.kind === 'helper') assertWords(row.description)
   }
 })

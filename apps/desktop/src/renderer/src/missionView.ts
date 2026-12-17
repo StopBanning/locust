@@ -244,6 +244,7 @@ export type ActivityEntry =
     }
   | {
       readonly kind: 'shell'
+      readonly displayOnly?: true
       readonly key: string
       readonly command: string
       /**
@@ -437,11 +438,13 @@ export function activityEntries(
       return
     }
     if (detail.kind === 'shell') {
+      const missingCommand = detail.name.trim() === '' || detail.tool === detail.name
       entries.push({
         kind: 'shell',
         key: `shell_${String(index)}`,
-        command: detail.tool === detail.name ? activityToolName(detail) : shellCommandText(detail.name),
-        title: detail.title,
+        command: missingCommand ? '' : shellCommandText(detail.name),
+        title: detail.title ?? (missingCommand ? activityToolName(detail) : undefined),
+        ...(missingCommand ? { displayOnly: true as const } : {}),
         ...(detail.background === true ? { background: true } : {}),
         ...(detail.backgroundEnded === undefined ? {} : { backgroundEnded: detail.backgroundEnded }),
         settled: detail.settled,

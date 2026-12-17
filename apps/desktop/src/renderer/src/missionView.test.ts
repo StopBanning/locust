@@ -3471,6 +3471,19 @@ describe('tool rows name the target instead of the tool id', () => {
     expect(producedFiles(details, '/repo')).toEqual([])
   })
 
+  it('does not treat a fallback shell label as a reported command', () => {
+    const thread = buildThread([
+      event('tool.started', { itemId: 's1', name: 'run_command', toolKind: 'run_command', displayTarget: 'Check build' }),
+      event('tool.completed', { itemId: 's1', name: 'run_command', toolKind: 'run_command' }),
+      event('tool.started', { itemId: 's2', name: 'run_command', toolKind: 'run_command' }),
+      event('tool.completed', { itemId: 's2', name: 'run_command', toolKind: 'run_command' })
+    ], { running: false })
+    const rows = thread.flatMap(item => item.type === 'activity' ? activityEntries(item.details) : []).filter(row => row.kind === 'shell')
+    expect(rows.map(row => [row.title, row.command, row.displayOnly])).toEqual([
+      ['Check build', '', true], ['Ran a command', '', true]
+    ])
+  })
+
   it('uses readable words for an unknown tool with no target', () => {
     const thread = buildThread([event('tool.started', { itemId: 'empty', name: 'scanShape_v2', toolKind: 'tool' })], { running: true })
     const work = thread.find((item) => item.type === 'activity')
