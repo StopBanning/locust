@@ -271,7 +271,7 @@ apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	lets 
 apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	keeps replacements through a restart, a follow-up and Try again	yes
 apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	keeps each replacement when the whole comparison runs again	yes
 apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	threads the override through each start, rather than reading mutable compare state in the brief builder	yes
-apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	drafts only from an owned finished conversation on the teammate’s own route and effort	no
+apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	drafts only from an owned finished conversation on the teammate’s own route and effort	yes
 apps/desktop/src/main/a-comparison-runs-again.test.ts	holds a measured runs copies before judging, accepts only that run once, and skips automatic retries	yes
 apps/desktop/src/main/a-comparison-runs-again.test.ts	stops a measured run waiting for checks without starting its judge or the next run	yes
 apps/desktop/src/main/a-comparison-runs-again.test.ts	runs it again as new comparisons of the same models and question, each judged by the same judge on the same points	yes
