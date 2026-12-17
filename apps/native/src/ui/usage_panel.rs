@@ -280,22 +280,42 @@ fn keep_catalog_receipt(key: &str) -> bool {
 const MODEL_HEADERS: [&str; 6] = ["Model", "Share of turns", "Turns", "Tokens", "Cached", "Paid by"];
 
 fn models(summary: &UsageSummary, p: &Palette) -> El {
+    use crate::look::controls::{Look, agent_mark};
+    let l = Look::new(p.dark);
     let part = section(p, USAGE_MODELS, USAGE_MODELS_NOTE);
+    let description = l.t.px("text-description");
+    let caption = l.t.px("text-mono-caption");
+    let face = l.ty.body.lh(description * type_::LEADING);
+    let caption_face = rune::TextStyle { size: caption, ..face }.lh(caption * type_::LEADING);
+    let head_face = rune::TextStyle { weight: 500.0, ..caption_face };
+    let numeric_face = face.features("'tnum' 1");
+    // UsageDialog.tsx:187–190 + shell.css:24071–24075.
     if summary.models.is_empty() {
         return part.child(text(format!("Nothing ran in {}.", range_phrase(summary.range)))
-            .font(type_::LABEL).color(p.secondary));
+            .font(face).color(l.c("text-muted")).wrap());
     }
-    let l = crate::look::controls::Look::new(p.dark);
-    // A share track is 72 wide and 5 high (shell.css:24477–24489). Size the other fixed
-    // columns from their text, so a grouped count doesn't collide with the next cell.
-    const SHARE_TRACK: f32 = 72.0;
-    let gap = l.t.px("space-4");
-    let space = l.t.px("space-5");
-    let face = type_::LABEL;
-    let mut widths = MODEL_HEADERS.map(|header| rune::text::advance(header, face) + space);
+
+    // shell.css:24325–24361. The first column takes the remaining width; the name
+    // (not the mark or maker's name) gives way when business columns need it.
+    let end_pad = |i| if i + 1 == MODEL_HEADERS.len() { 0.0 } else { 12.0 };
+    let numbered = |i| (2..=4).contains(&i);
+    let align = |i| if numbered(i) { Align::End } else { Align::Start };
+    let cell_face = |i| if numbered(i) { numeric_face } else { face };
+    const MARK: f32 = 14.0; // UsageDialog.tsx:209.
+    const INLINE_GAP: f32 = 8.0; // shell.css:24366,24386.
+    const SHARE_WIDTH: f32 = 72.0; // shell.css:24390.
+    const SHARE_HEIGHT: f32 = 5.0; // shell.css:24391.
+    const SHARE_CORNER: f32 = 3.0; // shell.css:24393.
+    const SHARE_NUMBER_MIN: f32 = 30.0; // shell.css:24405.
+    let minimum_name = rune::text::advance("…", face);
+    let mut widths = std::array::from_fn::<_, 6, _>(|i| {
+        rune::text::advance(MODEL_HEADERS[i], head_face) + end_pad(i)
+    });
     let rows: Vec<_> = summary.models.iter().map(|model| {
         let tokens = total_tokens(&model.tokens);
         let share = share_of(model, summary);
+        let runtime = locust_core::carry_on::display_name(&model.runtime);
+        let mark = agent_mark(&l, &model.runtime, MARK, l.c("text-secondary"));
         let words = [
             locust_core::teammate_tooltip::model_display_name(&model.runtime, &model.model),
             format!("{share}%"),
@@ -304,36 +324,69 @@ fn models(summary: &UsageSummary, p: &Palette) -> El {
             cached_text(model),
             paid_by(model),
         ];
-        for (i, (width, word)) in widths.iter_mut().zip(&words).enumerate().skip(1) {
-            let lead = if i == 1 { SHARE_TRACK + gap } else { 0.0 };
-            *width = width.max(rune::text::advance(word, face) + lead + space);
+        for (i, (width, word)) in widths.iter_mut().zip(&words).enumerate() {
+            let measured = match i {
+                0 => minimum_name + INLINE_GAP + rune::text::advance(runtime, caption_face)
+                    + if mark.is_some() { MARK + INLINE_GAP } else { 0.0 },
+                1 => SHARE_WIDTH + INLINE_GAP + rune::text::advance(word, numeric_face).max(SHARE_NUMBER_MIN),
+                _ => rune::text::advance(word, cell_face(i)),
+            };
+            *width = width.max(measured + end_pad(i));
         }
-        (model, share, words)
+        (model, share, runtime, mark, words)
     }).collect();
 
     let size_cell = |element: El, i: usize| {
+        let element = element.pr(end_pad(i));
         if i == 0 { element.grow(1.0).shrink().min_w(widths[0]) } else { element.w(widths[i]) }
     };
-    let align = |i| if (2..=4).contains(&i) { Align::End } else { Align::Start };
-    let title = row().role("row").w_full().children(MODEL_HEADERS.into_iter().enumerate().map(|(i, header)| {
-        size_cell(text(header).role("columnheader").font(face).align(align(i)).pr(space).color(p.muted), i)
-    }));
-    let table = col().key("usage-model-table").w_full().role("table").gap(gap).child(title)
-        .children(rows.into_iter().map(|(model, share, words)| {
-            let mark = crate::look::controls::agent_mark(&l, &model.runtime, 14.0, l.c("text-secondary"));
-            let who = row().role("cell").center_y().gap(gap).flex_wrap().children(mark)
-                .child(text(words[0].clone()).font(face).color(p.text).wrap().help(model.model.clone()))
-                .child(text(locust_core::carry_on::display_name(&model.runtime).to_owned()).font(face).color(p.muted));
-            let track = row().w(SHARE_TRACK).h(5.0).fill(l.c("border-card")).a11y_hidden()
-                .child(el().key("usage-model-share-fill").w_frac(share as f32 / 100.0).h_full().fill(l.c("text-secondary")));
-            let ratio = row().role("cell").center_y().gap(gap).child(track)
-                .child(text(words[1].clone()).font(face).color(p.muted));
-            row().role("row").w_full().center_y().child(size_cell(who, 0)).child(size_cell(ratio, 1))
+    let rule = |line: El| line.border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout();
+    let title = rule(row().role("row").w_full().pb(8.0).children(MODEL_HEADERS.into_iter().enumerate().map(|(i, header)| {
+        let font = if numbered(i) { head_face.features("'tnum' 1") } else { head_face };
+        size_cell(text(header).role("columnheader").font(font).align(align(i)).color(l.c("text-muted")), i)
+    })));
+    let last = rows.len() - 1;
+    let table = col().key("usage-model-table").w_full().role("table").child(title)
+        .children(rows.into_iter().enumerate().map(|(index, (model, share, runtime, mark, words))| {
+            let who = row().role("cell").center_y().gap(INLINE_GAP).children(mark)
+                .child(text(words[0].clone()).font(face).color(l.c("text-primary"))
+                    .min_w(0.0).shrink().truncate().help(model.model.clone()))
+                .child(text(runtime.to_owned()).font(caption_face).color(l.c("text-muted")));
+            let track = row().key("usage-model-share-track").size(SHARE_WIDTH, SHARE_HEIGHT).radius(SHARE_CORNER)
+                .fill(l.c("border-card")).a11y_hidden()
+                .child(el().key("usage-model-share-fill").w_frac(share as f32 / 100.0).h_full()
+                    .radius(SHARE_CORNER).fill(l.c("text-secondary")));
+            let ratio = row().role("cell").center_y().gap(INLINE_GAP).child(track)
+                .child(text(words[1].clone()).min_w(SHARE_NUMBER_MIN).font(numeric_face).color(l.c("text-muted")));
+            let line = row().role("row").w_full().py(10.0).center_y()
+                .child(size_cell(who, 0)).child(size_cell(ratio, 1))
                 .children(words.into_iter().enumerate().skip(2).map(|(i, word)| {
-                    size_cell(text(word).role("cell").font(face).align(align(i)).pr(space).color(p.secondary), i)
-                }))
+                    size_cell(text(word).role("cell").font(cell_face(i)).align(align(i)).color(l.c("text-secondary")), i)
+                }));
+            if index == last { line } else { rule(line) }
         }));
+    // As in a scrollable Electron body, narrow viewports may scroll to the remaining
+    // columns once they no longer fit; the growing name never covers other cells.
     part.child(col().w_full().scroll_x().child(table.min_w(widths.iter().sum())))
+}
+
+// UsageDialog.tsx:234–239; shell.css:11262–11269 and 24410–24419.
+// This sibling stays pinned even if the scrolling body has no summary.
+fn footer(summary: Option<&UsageSummary>, p: &Palette) -> El {
+    use crate::look::controls::{self, Look, Tone};
+    let l = Look::new(p.dark);
+    let receipt = match summary {
+        Some(summary) => format!("{} {USAGE_COUNTED}", spent_sentence(summary)),
+        None => USAGE_COUNTED.to_owned(),
+    };
+    row().key("usage-foot").w_full().gap(10.0).center_y()
+        .pl(20.0).pr(16.0).py(12.0)
+        .fill(l.c("bg-raised"))
+        .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
+        .child(text(receipt).key("usage-counted").font(l.ty.body.lh(l.t.px("text-description") * 1.45))
+            .color(l.c("text-muted")).grow(1.0).shrink().min_w(0.0).wrap().help(USAGE_FOOT_TITLE))
+        .child(controls::button(&l, "Close", Tone::Neutral, false).border_layout()
+            .key("usage-close-foot").on_press(close))
 }
 
 /// UsageDialog.tsx's Limits section. The account key stays separate from the display name; it never identifies a
