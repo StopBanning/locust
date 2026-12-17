@@ -154,7 +154,7 @@ fn meter_fixture() -> State {
     s.scene_live_now_ms = Some(chrono::DateTime::parse_from_rfc3339(METER_NOW).unwrap().timestamp_millis());
     let root = std::env::temp_dir().join(format!("locust-named-meter-{}", std::process::id()));
     s.agent_accounts.fixture_accounts = Some(Arc::new(Accounts::new(
-        root, Arc::new(|_, _, _, _| panic!("a meter never launches sign-in")),
+        &root, Arc::new(|_, _, _, _| panic!("a meter never launches sign-in")),
         Box::new(|| None), Box::new(|_, _| false),
     )));
     s.agent_accounts.accounts = vec![Account {
@@ -241,7 +241,7 @@ fn named_account_uses_the_regular_meter_grid_and_all_four_window_states() {
             let number = grid_item(&format!("{i}-figure"));
             assert_eq!(label.text.as_deref(), Some(name));
             assert_eq!(number.text.as_deref(), Some(figure));
-            near(number.rect[2], rune::text::advance(figure, typography));
+            near(number.rect[2], rune::text::measure(figure, &[], typography, None).0);
             near(track.rect[2], track_w);
             near(track.rect[3], track_h);
             near(track.radius, track_r);
