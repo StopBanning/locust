@@ -33,9 +33,11 @@ fn the_usage_dialog_shows_the_catalogs_antigravity_reading() {
     let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     locust_core::antigravity_usage::store_cached_usage_text(format!("Gemini: weekly window 67% left \u{b7} as of {at}"));
     let (_dirs, said) = opened();
-    assert!(said.iter().any(|t| t == "antigravity"), "{said:?}");
+    // UsageDialog.tsx:142–169 separates the runtime display name, the window name and its left figure.
+    assert!(said.iter().any(|t| t == "Antigravity"), "{said:?}");
     assert!(
-        said.iter().any(|t| t.starts_with("Gemini: weekly window") && t.ends_with("67% left")),
+        said.windows(2).any(|parts| parts == ["Gemini: weekly window", "67% left"])
+            && said.iter().any(|t| t.starts_with("Read from your account at ")),
         "the catalog's reading is not in the Limits: {said:?}"
     );
     assert!(!said.iter().any(|t| t == locust_core::usage::USAGE_LIMITS_EMPTY), "{said:?}");
