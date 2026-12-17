@@ -551,3 +551,7 @@ mod usage_dialog_port_tests;
 #[cfg(test)]
 #[path = "usage_frame_152_tests.rs"]
 mod usage_frame_152_tests;
+
+#[cfg(test)]
+#[path = "usage_activity_geometry_tests.rs"]
+mod usage_activity_geometry_tests;
