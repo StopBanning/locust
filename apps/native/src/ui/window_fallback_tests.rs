@@ -362,12 +362,16 @@ fn the_failed_main_window_holds_the_saved_profile_until_keyboard_reload() {
     assert!(rt.find("window-failed").is_some());
     assert!(rt.find("app-body").is_none());
 
-    rt.key(rune::Key::Tab.into());
+    rt.key(rune::Key::Enter.into());
     rt.frame(0.048);
+    assert!(rt.find("window-failed").is_some(), "Enter does not reload without focus");
+
+    rt.key(rune::Key::Tab.into());
+    rt.frame(0.064);
     let reload = node(&rt, "window-reload");
     assert!(reload.focused && reload.focus_visible, "Reload is reachable and visibly focused by Tab");
     rt.key(rune::Key::Enter.into());
-    rt.frame(0.064);
+    rt.frame(0.080);
     assert!(rt.find("window-failed").is_none(), "Enter reloads the focused window");
     assert!(rt.find("app-body").is_some());
     assert_eq!(rt.state.appearance, Some(false), "Reload draws the saved appearance, not the failed view state");

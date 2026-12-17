@@ -151,7 +151,18 @@ fn failed(dark: bool) -> El {
                         .color(l.c("text-control-fg"))
                         .group_color(l.c("text-primary")),
                 )
-                .on_press(reload),
+                .on_press(reload)
+                // An HTML button clicks on Enter when focused (WindowFallback.tsx:37–39).
+                // Rune already handles Space; don't make Reload the unfocused window's default.
+                .on_key(|s: &mut State, event, tx| {
+                    if event.key != Key::Enter || event.mods != rune::Mods::default() {
+                        return false;
+                    }
+                    if !tx.key_repeat() {
+                        reload(s);
+                    }
+                    true
+                }),
         )
 }
 
