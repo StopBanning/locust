@@ -72,7 +72,8 @@ fn land(rt: &mut Runtime<State>) {
     rt.frame(0.016);
 }
 
-// case: App.tsx:3046–3060 and Composer.tsx:1364–1368 — choosing fills the composer with the issue and accepted pictures, never sending.
+// case: goes into the box while it is still on the conversation it was asked from
+// Electron an-issue-or-command-fills-the-box-it-was-asked-from.test.ts:22–28.
 #[test]
 fn choosing_an_issue_hands_back_its_brief_and_pasted_image_paths_without_sending() {
     let temp = FixtureFolder::new();
@@ -94,37 +95,133 @@ fn choosing_an_issue_hands_back_its_brief_and_pasted_image_paths_without_sending
     assert!(rt.state.flight.is_none(), "choosing is not Send");
 }
 
-// case: App.tsx:3052–3060 — only the originating composer accepts the issue hand-back.
+// case: waits in the conversation it was asked from when another one is on screen, with its files
+// Electron an-issue-or-command-fills-the-box-it-was-asked-from.test.ts:30–40.
 #[test]
 fn an_issue_download_cannot_paste_or_fill_a_replacement_conversation() {
     let temp = FixtureFolder::new();
     let (mut rt, answers) = picker(&temp.0);
+    let original = conversation_draft_key(&rt.state).unwrap();
     choosing(&mut rt, &answers);
     rt.update(|s, _| {
         s.ledger.as_mut().unwrap().conversation.conversation_id = Some("replacement".into());
+        sync_draft_key(s);
         s.draft.replace_text("New draft");
         s.attached = vec!["new.txt".into()];
     });
     land(&mut rt);
     assert_eq!(rt.state.draft.text, "New draft");
     assert_eq!(rt.state.attached, ["new.txt"]);
-    assert!(!rt.state.issues_job.is_pending(), "a stale download starts no paste worker");
-    assert!(!temp.0.join(FILE).exists());
-    assert!(rt.state.issues.pending.is_none());
+    answers.recv_timeout(Duration::from_secs(4)).expect("origin image paste finished");
+    land(&mut rt);
+    assert_eq!(rt.state.draft.text, "New draft");
+    assert_eq!(rt.state.attached, ["new.txt"]);
+    assert_eq!(std::fs::read(temp.0.join(FILE)).unwrap(), BYTES);
+    rt.update(|s, _| {
+        s.ledger.as_mut().unwrap().conversation.conversation_id = Some(original.clone());
+        sync_draft_key(s);
+    });
+    assert!(rt.state.draft.text.starts_with("Fix #5: Crashes on start"));
+    assert_eq!(rt.state.attached, [FILE]);
 }
 
-// case: App.tsx:3052–3060 — after asynchronous paste, hand back only to the still-current time-of-press draft.
+// case: takes the place of what was in that box, as it does in the box on screen
+// Electron an-issue-or-command-fills-the-box-it-was-asked-from.test.ts:49–54.
 #[test]
-fn a_late_issue_paste_does_not_replace_attachments_added_while_it_waited() {
+fn a_late_issue_paste_replaces_only_the_box_it_was_asked_from() {
     let temp = FixtureFolder::new();
     let (mut rt, answers) = picker(&temp.0);
     choosing(&mut rt, &answers);
     land(&mut rt);
     answers.recv_timeout(Duration::from_secs(4)).expect("the image paste worker did not finish");
-    rt.update(|s, _| s.attached.push("new.txt".into()));
+    rt.update(|s, _| {
+        s.draft.replace_text("Half a sentence");
+        s.attached.push("new.txt".into());
+        s.ledger.as_mut().unwrap().conversation.conversation_id = Some("looked-away".into());
+        sync_draft_key(s);
+    });
     land(&mut rt);
-    assert_eq!(rt.state.attached, ["old.txt", "new.txt"]);
-    assert_eq!(rt.state.draft.text, "Old draft");
-    assert!(rt.state.issues.pending.is_none());
-    assert!(rt.state.issues.open, "the unchanged issue picker can still be used");
+    assert!(rt.state.draft.text.is_empty());
+    rt.update(|s, _| {
+        s.ledger.as_mut().unwrap().conversation.conversation_id = Some("issue-fixture".into());
+        sync_draft_key(s);
+    });
+    assert_eq!(rt.state.attached, [FILE]);
+    assert!(rt.state.draft.text.starts_with("Fix #5: Crashes on start"));
+    assert_eq!(rt.state.issues.pending.as_ref().map(|issue| issue.number), Some(5));
+    assert!(!rt.state.issues.open);
+    assert!(rt.state.flight.is_none());
+}
+
+
+// case: goes into the box when it was asked from a starting row, which is gone once its run takes an id
+// Electron an-issue-or-command-fills-the-box-it-was-asked-from.test.ts:43–47.
+#[test]
+fn an_issue_chosen_before_the_start_acknowledgment_fills_the_settled_draft() {
+    let temp = FixtureFolder::new();
+    let (mut rt, answers) = picker(&temp.0);
+    rt.update(|s, _| {
+        s.ledger.as_mut().unwrap().conversation.conversation_id = None;
+        sync_draft_key(s);
+        s.issues.picker_target = target(s);
+    });
+    let pending = conversation_draft_key(&rt.state).unwrap();
+    assert!(pending.starts_with("pending:"));
+    choosing(&mut rt, &answers);
+    rt.update(|s, _| {
+        s.ledger.as_mut().unwrap().conversation.conversation_id = Some("settled-issue".into());
+        composer_wiring::promote_draft(s, &pending, "settled-issue");
+    });
+    land(&mut rt);
+    answers.recv_timeout(Duration::from_secs(4)).expect("origin image paste finished");
+    land(&mut rt);
+    assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("settled-issue"));
+    assert!(rt.state.draft.text.starts_with("Fix #5: Crashes on start"));
+    assert_eq!(rt.state.attached, [FILE]);
+}
+
+// case: fills an issue into the box of the conversation it was chosen in
+// Electron an-issue-or-command-fills-the-box-it-was-asked-from.test.ts:58–66.
+#[test]
+fn choosing_captures_the_issue_destination_before_the_host_answers() {
+    let temp = FixtureFolder::new();
+    let (mut rt, answers) = picker(&temp.0);
+    choosing(&mut rt, &answers);
+    land(&mut rt);
+    answers.recv_timeout(Duration::from_secs(4)).expect("origin image paste finished");
+    rt.update(|s, _| {
+        s.ledger.as_mut().unwrap().conversation.conversation_id = Some("different-draft".into());
+        sync_draft_key(s);
+        s.draft.replace_text("Another conversation");
+    });
+    land(&mut rt);
+    assert_eq!(rt.state.draft.text, "Another conversation");
+    assert!(rt.state.attached.is_empty());
+    rt.update(|s, _| {
+        s.ledger.as_mut().unwrap().conversation.conversation_id = Some("issue-fixture".into());
+        sync_draft_key(s);
+    });
+    assert!(rt.state.draft.text.starts_with("Fix #5: Crashes on start"));
+    assert_eq!(rt.state.attached, [FILE]);
+}
+
+// case: has the box ask the drafts where filled text goes before it puts it in
+// Electron an-issue-or-command-fills-the-box-it-was-asked-from.test.ts:81–88.
+#[test]
+fn a_kept_issue_fill_notifies_without_touching_the_shown_box() {
+    let temp = FixtureFolder::new();
+    let (mut rt, answers) = picker(&temp.0);
+    choosing(&mut rt, &answers);
+    rt.update(|s, _| {
+        s.ledger.as_mut().unwrap().conversation.conversation_id = Some("still-typing".into());
+        sync_draft_key(s);
+        s.draft.replace_text("My other draft.");
+        s.attached = vec!["my-other.png".into()];
+    });
+    land(&mut rt);
+    answers.recv_timeout(Duration::from_secs(4)).expect("origin image paste finished");
+    land(&mut rt);
+    assert_eq!(rt.state.draft.text, "My other draft.");
+    assert_eq!(rt.state.attached, ["my-other.png"]);
+    assert_eq!(rt.state.draft_return_note.as_deref(), Some("The issue or command you chose is in the box of the conversation you chose it in."));
 }

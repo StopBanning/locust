@@ -512,6 +512,7 @@ pub(super) struct State {
     pub(super) send_origin: Option<send_away::Origin>,
     pub(super) detached_sends: Vec<send_away::Detached>,
     pub(super) send_refusals: HashMap<String, String>,
+    pub(super) draft_return_note: Option<String>,
     #[cfg(test)]
     pub(super) test_send: Option<Arc<dyn Fn(Option<String>, String) -> Result<Started, String> + Send + Sync>>,
     pub(super) waiting: Latest<Result<Reply, String>>,
@@ -901,6 +902,7 @@ impl Default for State {
             send_origin: None,
             detached_sends: Vec::new(),
             send_refusals: HashMap::new(),
+            draft_return_note: None,
             #[cfg(test)]
             test_send: None,
             waiting: Latest::default(),

@@ -96,10 +96,47 @@ pub(super) fn conversation_draft_key(s: &State) -> Option<String> {
 }
 
 pub(super) fn sync_draft_key(s: &mut State) {
+    let previous = s.drafts.current();
     let next = conversation_draft_key(s);
-    let fill = s.drafts.switch(next, &s.draft.text);
-    if fill != s.draft.text {
-        s.draft.replace_text(fill);
+    switch_draft_box(s, previous, next);
+}
+
+pub(super) fn switch_draft_box(s: &mut State, previous: Option<String>, next: Option<String>) {
+    if let Some(arrival) = s.drafts.switch_box(previous, next, &s.draft.text, &s.attached) {
+        s.draft.replace_text(arrival.words);
+        s.attached = arrival.files;
+        s.draft_return_note = arrival.why;
+    }
+}
+
+pub(super) fn promote_draft(s: &mut State, previous: &str, next: &str) {
+    s.drafts.promote(previous, next);
+}
+
+fn fill_destination(s: &State) -> String {
+    conversation_draft_key(s).unwrap_or_else(|| format!("@unaddressed:{:?}", page_shown(s)))
+}
+
+pub(super) fn capture_draft_key(s: &mut State) -> Option<composer::DraftTarget> {
+    let key = fill_destination(s);
+    Some(s.drafts.destination(key))
+}
+
+pub(super) fn resolve_draft_key(s: &State, target: &composer::DraftTarget) -> String {
+    s.drafts.resolved(target)
+}
+
+pub(super) fn fill_draft(s: &mut State, target: &composer::DraftTarget, text: String, files: Vec<String>) -> bool {
+    let key = resolve_draft_key(s, target);
+    if fill_destination(s) == key {
+        s.draft.replace_text(text);
+        s.attached = files;
+        true
+    } else {
+        s.drafts.fill_at(&key, text, files);
+        // Composer.tsx:1386–1395 says the fill stayed with its source.
+        s.draft_return_note = Some("The issue or command you chose is in the box of the conversation you chose it in.".into());
+        false
     }
 }
 
@@ -954,16 +991,19 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         }
     }
     s.recall_at = -1;
-    // Compare may refuse after the prepared message replaced the text box. Keep what the
-    // person typed separately, before trimming the prompt and appending its context.
-    let compare_draft = (s.compare.composer_mode != compare_view::CompareComposerMode::Direct)
-        .then(|| s.draft.text.clone());
+    // App.tsx / Composer.tsx hand back the original words and files, never the
+    // prepared prompt with its attachment and page-point blocks.
+    let words = if s.compare.composer_mode == compare_view::CompareComposerMode::Direct {
+        typed.clone() // Composer.tsx:1255,1332 hands back the trimmed typed words.
+    } else {
+        s.draft.text.clone() // Keep Compare's separate launch-refusal contract.
+    };
+    let original = composer::BoxDraft { words, files: s.attached.clone(), why: None };
     // The parts pointed at in the browser go with this message, after the person's words (PagePointChips).
     let typed = crate::page_points_ui::take_into(s, &typed);
     s.draft
         .replace_text(composer::with_attachments(&typed, &s.attached));
     crate::tag_send::send_tags(s, &s.draft.text.clone());
-    s.attached.clear();
     s.tagged.clear();
     s.off_the_queue = false;
     // A managed queue keeps its acknowledgement until the host answers. The
@@ -971,7 +1011,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     // before the person's own send (as it did before queue I/O was managed).
     if !s.queue_io.managed() { s.queue_in_flight = None; }
     s.queue_originals.clear();
-    crate::send_with_draft(s, tx, compare_draft);
+    crate::send_with_draft(s, tx, Some(original));
 }
 
 pub(super) fn queue_phase(s: &State) -> &'static str {
@@ -1281,3 +1321,7 @@ mod home_composer_placeholder_tests;
 #[cfg(test)]
 #[path = "first_theme_tests.rs"]
 mod first_theme_tests;
+
+#[cfg(test)]
+#[path = "conversation_attachment_tests.rs"]
+mod conversation_attachment_tests;
