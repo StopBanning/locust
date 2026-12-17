@@ -199,9 +199,11 @@ function toolRowFallback(tool: ToolRowWords): string {
   if (SUBAGENT_TOOL.test(tool.name)) return subagentVerb(tool.name)
   const words = (tool.name + ' ' + (tool.toolKind ?? '')).replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/)
   if (isShellTool(tool.name, tool.toolKind) || words.some(word => word === 'shell' || word === 'command')) return 'Ran a command'
-  if (words.some(word => word === 'search' || word === 'grep' || word === 'find' || word === 'glob' || word === 'websearch')) return 'Searched'
+  if (words.includes('websearch') || (words.includes('web') && words.includes('search'))) return 'Searched the web'
+  if (words.some(word => word === 'search' || word === 'grep' || word === 'find' || word === 'glob')) return 'Searched'
   if (words.some(word => READ_TOOL_WORDS.has(word))) return 'Read a file'
   if (editToolName(tool.name)) return 'Changed a file'
+  if (words.includes('fetch') || words.includes('browse')) return 'Opened a page'
   const human = tool.name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[^a-z0-9]+/gi, ' ').trim().toLowerCase()
   return human === '' || human === 'tool' ? 'Used a tool' : `Used ${human}`
 }

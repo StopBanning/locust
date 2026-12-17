@@ -29,9 +29,11 @@ fn is_image_path(path: &str) -> bool {
 /// Project a display-only hint. Unknown argument objects never enter the ledger wholesale.
 pub fn short_tool_argument(name: &str, arguments: &serde_json::Value) -> Option<String> {
     arguments.as_object()?.iter().find_map(|(key, value)| {
-        let split = crate::invariants::regex(r"([a-z0-9])([A-Z])").replace_all(key, "$1 $2").to_ascii_lowercase();
-        if crate::secrets::sensitive_key(key) || split.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| matches!(word,
-            "prompt" | "body" | "content" | "text" | "input" | "output" | "message" | "description"
+        let acronym = crate::invariants::regex(r"([A-Z])([A-Z][a-z])").replace_all(key, "$1 $2");
+        let split = crate::invariants::regex(r"([a-z0-9])([A-Z])").replace_all(&acronym, "$1 $2").to_ascii_lowercase();
+        if crate::secrets::sensitive_key(key) || split.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| matches!(word.trim_end_matches('s'),
+            "apikey" | "authtoken" | "privatekey" | "clientsecret" | "instruction" | "snippet" | "replacement" | "newstring" | "oldstring" | "diff"
+            | "prompt" | "bodie" | "body" | "content" | "text" | "input" | "output" | "message" | "description"
             | "patch" | "code" | "script" | "password" | "passphrase" | "secret" | "token" | "key"
             | "auth" | "authorization" | "credential" | "credentials" | "cookie" | "headers" | "bearer"
         )) {
@@ -44,7 +46,9 @@ pub fn short_tool_argument(name: &str, arguments: &serde_json::Value) -> Option<
 pub(crate) fn safe_display_target(name: &str, raw: &str) -> Option<String> {
     let target = raw.trim();
     if target.is_empty() || target.eq_ignore_ascii_case(name.trim())
-        || target.starts_with("[redacted") || target.encode_utf16().take(201).count() > 200 || raw.chars().any(char::is_control)
+        || target.starts_with("[redacted") || target.encode_utf16().take(201).count() > 200
+        || raw.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        || crate::invariants::regex(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/]+@").is_match(target)
     {
         return None;
     }
@@ -90,7 +94,7 @@ pub fn shown_name_with_target(name: &str, summary: &str, arguments: &str, displa
         _ => {
             let spaced = crate::invariants::regex(r"([a-z0-9])([A-Z])").replace_all(name, "$1 $2").to_lowercase();
             let words = spaced.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
-            if words.is_empty() { "Used a tool".into() } else { format!("Used {words}") }
+            if words.is_empty() || words == "tool" { "Used a tool".into() } else { format!("Used {words}") }
         }
     }
 }

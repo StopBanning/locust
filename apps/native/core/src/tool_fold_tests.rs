@@ -124,6 +124,17 @@ fn labels_a_fold_from_safe_short_arguments_or_plain_tool_words() {
 }
 
 #[test]
+fn screens_credential_acronyms_instructions_and_replacement_text_out_of_labels() {
+    // case: keeps credential acronyms, instructions and replacement text out of labels
+    let args = serde_json::json!({
+        "APIKey": "not a title", "apikey": "also hidden", "instructions": "instruction text",
+        "replacement": "file content", "identifier": "read_file",
+        "bogus": "https://person:pass@example.test", "line": "one\u{2028}two", "FileName": "actual.ts",
+    });
+    assert_eq!(short_tool_argument("read_file", &args).as_deref(), Some("actual.ts"));
+}
+
+#[test]
 fn a_projected_argument_is_only_a_row_label_and_never_displaces_a_known_target() {
     use serde_json::json;
     let mut records = Vec::new();
