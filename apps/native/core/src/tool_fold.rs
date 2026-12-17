@@ -30,7 +30,7 @@ fn is_image_path(path: &str) -> bool {
 pub fn short_tool_argument(name: &str, arguments: &serde_json::Value) -> Option<String> {
     arguments.as_object()?.iter().find_map(|(key, value)| {
         let split = crate::invariants::regex(r"([a-z0-9])([A-Z])").replace_all(key, "$1 $2").to_ascii_lowercase();
-        if split.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| matches!(word,
+        if crate::secrets::sensitive_key(key) || split.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| matches!(word,
             "prompt" | "body" | "content" | "text" | "input" | "output" | "message" | "description"
             | "patch" | "code" | "script" | "password" | "passphrase" | "secret" | "token" | "key"
             | "auth" | "authorization" | "credential" | "credentials" | "cookie" | "headers" | "bearer"
@@ -88,6 +88,7 @@ pub fn shown_name_with_target(name: &str, summary: &str, arguments: &str, displa
         "fetch" => "Opened a page".into(),
         _ if crate::mission_export::is_shell_tool(name, None)
             || matches!(name.to_ascii_lowercase().as_str(), "exec_command" | "commandexecution" | "command_execution") => "Ran a command".into(),
+        _ if crate::mission_export::edit_tool_name(name) || name.eq_ignore_ascii_case("file_change") => "Changed a file".into(),
         _ => {
             let spaced = crate::invariants::regex(r"([a-z0-9])([A-Z])").replace_all(name, "$1 $2").to_lowercase();
             let words = spaced.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
