@@ -89,3 +89,55 @@ fn says_how_many_it_is_not_showing_rather_than_stopping_silently() {
 fn adds_no_tail_when_the_whole_list_fits() {
     assert!(!folded_tools_text(&["a.ts".into()], Some("read")).contains("more"));
 }
+
+// Electron missionView.ts:165–193, 4686 (folded tool descriptions).
+#[test]
+fn labels_a_fold_from_safe_short_arguments_or_plain_tool_words() {
+    use serde_json::json;
+    let mut records = Vec::new();
+    let arguments = json!({
+        "prompt": "do not put this prompt in the row",
+        "requestBody": "short body",
+        "accessToken": "keep out",
+        "headline": "read_file",
+        "otherTarget": "first.txt",
+        "altTarget": "second.txt"
+    });
+    for id in ["one", "two"] {
+        let data = if id == "one" { arguments.clone() }
+            else { json!({"details": "\nnot a single line", "long": "🚀".repeat(101)}) };
+        for kind in ["tool.started", "tool.completed"] {
+            records.push(json!({"recordType":"mission.event", "event":{
+                "sequence":records.len()+1, "type":kind, "payload":{
+                    "itemId":id, "name":"read_file", "arguments":data
+                }
+            }}));
+        }
+    }
+    let mut thread = crate::ledger::Transcript::default();
+    thread.apply(records);
+    let rows = fold_plain_tool_runs(&thread.items);
+    let [Row::Folded {names,verb,..}] = rows.as_slice() else {panic!("{rows:?}")};
+    assert_eq!(folded_tools_text(names, verb.as_deref()), "Read 2 files — first.txt, Read a file");
+    assert_eq!(shown_name("run_command", "", ""), "Ran a command");
+    assert_eq!(shown_name("QuxLookup", "QuxLookup", ""), "Used qux lookup");
+}
+
+#[test]
+fn a_projected_argument_is_only_a_row_label_and_never_displaces_a_known_target() {
+    use serde_json::json;
+    let mut records = Vec::new();
+    for (id, target) in [("one", None), ("two", Some("known.txt"))] {
+        for kind in ["tool.started", "tool.completed"] {
+            let mut payload = json!({"itemId":id, "name":"view_file", "displayTarget":"hint.txt"});
+            if let Some(s) = target { payload["command"] = json!(s); }
+            records.push(json!({"recordType":"mission.event", "event":{"sequence":records.len()+1, "type":kind, "payload":payload}}));
+        }
+    }
+    let mut thread = crate::ledger::Transcript::default();
+    thread.apply(records);
+    assert!(matches!(&thread.items[0], Item::Tool { summary, detail, .. } if summary.is_empty() && detail.arguments.is_empty()));
+    let rows = fold_plain_tool_runs(&thread.items);
+    let [Row::Folded {names, ..}] = rows.as_slice() else {panic!("{rows:?}")};
+    assert_eq!(names, &["hint.txt", "known.txt"]);
+}
