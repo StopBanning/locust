@@ -769,6 +769,12 @@ fn file_without_diff(item: &ledger::Item, path: &str, observed: bool, s: &State,
     let seen = observed || detail.runtime_status.contains("on disk") || detail.runtime_status.contains("from disk");
     let runtime = teammate.and_then(|t| t.runtime.as_deref()).map(locust_core::engine::runtime_name);
     if !seen {
+        // The new path-only calls use Electron's unreported file row, not a made-up patch
+        // (ActivityCard.tsx:949–1012). Keep the steps and finished receipt in the same words.
+        if matches!(name.as_str(), "write_file" | "edit_file") {
+            let reported_by = (!detail.reported_by.is_empty()).then_some(detail.reported_by.as_str());
+            return unreported_file_row(item, path, folder, p, reported_by.or(runtime), authority.here.is_some(), detail.finished || s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running));
+        }
         let words = if detail.runtime_status == "result too large to keep" { "result too large to keep".into() }
         else if *status == ledger::Status::Running { "not confirmed".into() }
         else if authority.here.is_some() { "changed on your cloud computer".into() }
@@ -1431,14 +1437,20 @@ fn reveal_finished_file(file: &Path) -> Result<(), String> {
 }
 
 /// ActivityCard.tsx:945–1013: a named edit with no diff is an informative line, not an empty disclosure.
-fn finished_unreported_row(item: &ledger::Item, path: &str, workspace: Option<&str>, p: &Palette, runtime: Option<&str>, ran_on_cloud: bool) -> El {
+fn unreported_file_row(item: &ledger::Item, path: &str, workspace: Option<&str>, p: &Palette, runtime: Option<&str>, ran_on_cloud: bool, finished: bool) -> El {
     let ledger::Item::Tool { name, status, detail, .. } = item else { return el() };
     let l = crate::look::controls::Look::new(p.dark);
     let style = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING);
     let shown = locust_core::path_words::display_path(path, workspace);
     let runtime = runtime.map(locust_core::failure_words::runtime_display_name);
     let (outcome, ink) = if *status == ledger::Status::Running {
-        ("not confirmed".into(), "amber-text")
+        (if finished { "not confirmed" } else { "still running" }.into(), "amber-text")
+    } else if *status == ledger::Status::Failed && matches!(name.as_str(), "write_file" | "edit_file") {
+        if matches!(detail.runtime_status.as_str(), "refused" | "declined") {
+            (detail.runtime_status.clone(), "amber-text")
+        } else {
+            ("failed".into(), "red")
+        }
     } else if detail.runtime_status == "result too large to keep" {
         ("result too large to keep".into(), "text-muted")
     } else if ran_on_cloud {
@@ -1455,7 +1467,7 @@ fn finished_unreported_row(item: &ledger::Item, path: &str, workspace: Option<&s
         line = line.child(text(locust_core::activity_entries::file_tool_word(name).to_owned()).font(style).color(l.c("text-muted")));
     }
     let mut result = text(outcome).font(style).color(l.c(ink)).shrink().truncate();
-    if *status == ledger::Status::Running {
+    if *status == ledger::Status::Running && finished {
         // ActivityCard.tsx:992–1001: a finished turn's unsettled edit is not confirmed,
         // and its tooltip explains that it may have changed the file.
         result = result.help(format!("{} started this change and never said it finished. The file may still have changed.", runtime.unwrap_or("The runtime")));
@@ -1570,7 +1582,7 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
                     let dup = named[&crate::file_menu::file_base_name(&entry.file.path).to_lowercase()] > 1;
                     finished_file_row(entry, page.as_deref(), dup, &guard, p, s, scope)
                 }
-                Row::Unreported { at, path, observed } if !observed => finished_unreported_row(&turn[*at], path, guard.workspace.as_deref(), p, reported_by, guard.file_authority.here.is_some()),
+                Row::Unreported { at, path, observed } if !observed => unreported_file_row(&turn[*at], path, guard.workspace.as_deref(), p, reported_by, guard.file_authority.here.is_some(), true),
                 Row::Unreported { at, path, .. } => {
                     let dup = named[&crate::file_menu::file_base_name(path).to_lowercase()] > 1;
                     finished_seen_row(&turn[*at], path, dup, &guard, p, scope)
@@ -1770,39 +1782,31 @@ pub(super) fn activity_group_for_thread(
             list = step_thought_inset(list, &l).child(step_thought_words(words, p, &l));
         } else {
             list = list.pl(l.t.px("space-4"));
-            // A run of plain tool calls folds into one quiet row that names what it covers (foldPlainToolRuns).
-            for folded_row in locust_core::tool_fold::fold_plain_tool_runs(items) {
-                list = match folded_row {
-                    locust_core::tool_fold::Row::One(i) if headline_only(&items[i]) => list,
-                    // ONE WAY A THOUGHT READS (ActivityCard 0.515, Colin's two frames of 1 Oct: "i think the first is
-                    // cleaner"): inside a step line a thought beside other steps is its words, as a lone thought's are,
-                    // never a "Thought for 3s · <headline>" row that opens onto the headline again.
-                    locust_core::tool_fold::Row::One(i) if matches!(&items[i], ledger::Item::Thought { .. }) => {
-                        let ledger::Item::Thought { text: words, .. } = &items[i] else { unreachable!() };
-                        list.child(
-                            step_thought_inset(col().key(format!("{scope}/steps-thought/{}", activity_id(&items[i]))).w_full(), &l)
-                                .child(step_thought_words(words, p, &l)),
-                        )
+            // The disclosure line already summarizes these calls. Under it, draw each actual
+            // call once, in its original order (ActivityCard.tsx:565, 976–1014).
+            for (i, item) in items.iter().enumerate() {
+                if headline_only(item) {
+                    continue;
+                }
+                // Beside other steps, a thought is its words, not a second headline or a new fold.
+                if let ledger::Item::Thought { text: words, .. } = item {
+                    list = list.child(
+                        step_thought_inset(col().key(format!("{scope}/steps-thought/{}", activity_id(item))).w_full(), &l)
+                            .child(step_thought_words(words, p, &l)),
+                    );
+                    continue;
+                }
+                let paths = locust_core::activity_summary::unreported_paths(item);
+                if paths.is_empty() {
+                    let files = entries.iter().filter(|(at, _)| *at == i).map(|(_, f)| f.clone()).collect();
+                    list = list.child(activity_item_with_files(item, p, s, scope, files, &authority));
+                } else {
+                    let mut rows = col().w_full().gap(4.0);
+                    for path in paths {
+                        rows = rows.child(file_without_diff(item, &path, false, s, p, scope, &authority));
                     }
-                    locust_core::tool_fold::Row::One(i) => {
-                        let paths = locust_core::activity_summary::unreported_paths(&items[i]);
-                        if paths.is_empty() { list.child(activity_item_with_files(&items[i], p, s, scope, entries.iter().filter(|(at,_)| *at==i).map(|(_,f)|f.clone()).collect(), &authority)) }
-                        else {
-                            let mut rows = col().w_full().gap(4.0);
-                            for path in paths { rows = rows.child(file_without_diff(&items[i], &path, false, s, p, scope, &authority)); }
-                            list.child(rows)
-                        }
-                    },
-                    locust_core::tool_fold::Row::Folded { items: folded, names, verb } => list.child(
-                        row()
-                            .key(format!("{scope}/folded/{}", activity_id(&items[folded[0]])))
-                            .w_full()
-                            .gap(6.0)
-                            .padding(6.0)
-                            .child(text(locust_core::tool_fold::folded_tools_lead(names.len(), verb.as_deref())).font(type_::LABEL).color(p.secondary))
-                            .child(text(locust_core::tool_fold::folded_tools_names(&names)).font(type_::LABEL.mono()).color(p.muted).wrap_anywhere()),
-                    ),
-                };
+                    list = list.child(rows);
+                }
             }
         }
         group = group.child(list);
@@ -2591,3 +2595,7 @@ mod step_line_115_tests;
 #[cfg(test)]
 #[path = "codex_public_thought_disclosure_tests.rs"]
 mod codex_public_thought_disclosure_tests;
+
+#[cfg(test)]
+#[path = "expanded_tool_calls_tests.rs"]
+mod expanded_tool_calls_tests;
