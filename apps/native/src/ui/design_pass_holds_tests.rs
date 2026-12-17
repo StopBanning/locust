@@ -59,6 +59,7 @@ fn one_to_act_on_keeps_what_to_do_and_old_reading_keeps_its_age() {
 
 #[test]
 // case: a meter a window, the whole sentence its tooltip, only the pressing window amber
+// UsageMeters.tsx:32–39; shell.css:24607–24613: the fill is amber, but the figure uses amber-text.
 fn usage_meters_draw_one_per_window_with_tooltip_and_only_pressing_amber() {
     const NOW_ISO: &str = "2026-10-09T22:00:00.000Z";
     const SAID: &str = "Gemini: 5-hour window 100% left · Gemini: weekly window 67% left · resets 2026-10-10T20:49:00.000Z · Claude and GPT: weekly window 20% left · resets 2026-10-10T19:09:00.000Z · as of 2026-10-09T21:53:00.000Z";
@@ -67,7 +68,7 @@ fn usage_meters_draw_one_per_window_with_tooltip_and_only_pressing_amber() {
         State::default(),
         |_, _| {
             let l = crate::look::controls::Look::new(true);
-            crate::agent_card_ui::usage_meters(&l, SAID, parse_utc(NOW_ISO))
+            crate::agent_card_ui::settings_meters(&l, SAID, parse_utc(NOW_ISO))
         },
         (1000.0, 200.0),
         Env::new(true, 1.0),
@@ -76,18 +77,18 @@ fn usage_meters_draw_one_per_window_with_tooltip_and_only_pressing_amber() {
     let l = crate::look::controls::Look::new(true);
     let elements = rt.elements();
     let meter_count = (0..10)
-        .filter(|i| elements.iter().any(|e| e.key.as_deref() == Some(format!("usage-meter-{i}").as_str())))
+        .filter(|i| elements.iter().any(|e| e.key.as_deref() == Some(format!("settings-meter-{i}").as_str())))
         .count();
     assert_eq!(meter_count, 3, "a meter per window");
 
     let pressing_count = (0..3)
         .filter(|i| {
-            let key = format!("usage-meter-{i}-figure");
+            let key = format!("settings-meter-{i}-figure");
             elements
                 .iter()
                 .find(|e| e.key.as_deref() == Some(key.as_str()))
                 .and_then(|e| e.text_color)
-                == Some(l.c("amber"))
+                == Some(l.c("amber-text"))
         })
         .count();
     assert_eq!(pressing_count, 1, "only the pressing window is amber");
