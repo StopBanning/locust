@@ -20,6 +20,7 @@ pub(super) struct Panel {
     pub range: UsageRange,
     pub summary: Option<Result<UsageSummary, String>>,
     readings: Vec<(String, String)>,
+    limits_width: f32,
     pub loading: bool,
     saved: [Option<UsageSummary>; 3],
     problem: Option<String>,
@@ -249,26 +250,28 @@ fn activity(summary: &UsageSummary, p: &Palette) -> El {
 }
 
 fn limits(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
-    let mut part = section(p, USAGE_LIMITS, USAGE_LIMITS_NOTE);
-    if s.usage_panel.readings.is_empty() {
-        return part.child(text(USAGE_LIMITS_EMPTY).font(type_::LABEL).color(p.secondary).wrap());
+    let part = section(p, USAGE_LIMITS, USAGE_LIMITS_NOTE);
+    let mut accounts = s.usage_panel.readings.iter().filter_map(|(key, said)| {
+        let windows = usage_windows_of(said, now);
+        (!windows.is_empty()).then_some((key, said, windows))
+    }).peekable();
+    if accounts.peek().is_none() {
+        return part.child(text(USAGE_LIMITS_EMPTY).font(type_::BODY).color(p.muted).wrap());
     }
-    for (account, said) in &s.usage_panel.readings {
-        if keep_catalog_receipt(account) {
-            part = part.child(text(account.clone()).font(type_::LABEL).color(p.text));
-            for window in parse_plan_windows(said, now) {
-                let line = if window.expired {
-                    format!("{} · {USAGE_RESET_SINCE}", window.name)
-                } else {
-                    format!("{} · {}{USAGE_PERCENT_LEFT}", window.name, window.percent_left)
-                };
-                part = part.child(text(line).font(type_::LABEL).color(p.secondary));
+    // shell.css:24076–24081: CSS auto-fill reserves a column even when the last card doesn't fill it.
+    const MIN_CARD: f32 = 226.0;
+    const ROW_GAP: f32 = 20.0;
+    const COLUMN_GAP: f32 = 28.0;
+    let columns = (((s.usage_panel.limits_width + COLUMN_GAP) / (MIN_CARD + COLUMN_GAP)) as usize).max(1);
+    part.child(col().key("usage-limits-grid").w_full().equal_columns(columns).gaps(ROW_GAP, COLUMN_GAP)
+        .on_layout_tx(|s: &mut State, [_, _, width, _], tx| {
+            if width != s.usage_panel.limits_width {
+                s.usage_panel.limits_width = width;
+            } else {
+                tx.live_only();
             }
-        } else {
-            part = part.child(plan_limit(s, p, account, said, now));
-        }
-    }
-    part
+        })
+        .children(accounts.map(|(key, said, windows)| limit_card(s, p, key, said, windows, now))))
 }
 
 fn keep_catalog_receipt(key: &str) -> bool {
@@ -391,7 +394,15 @@ fn footer(summary: Option<&UsageSummary>, p: &Palette) -> El {
 
 /// UsageDialog.tsx's Limits section. The account key stays separate from the display name; it never identifies a
 /// different account's readings. A meter shows used quota, while the number beside it says what is left.
+#[cfg(test)]
 fn plan_limit(s: &State, p: &Palette, key: &str, reading: &str, now: chrono::DateTime<chrono::Utc>) -> El {
+    limit_card(s, p, key, reading, usage_windows_of(reading, now), now)
+}
+
+fn limit_card(
+    s: &State, p: &Palette, key: &str, reading: &str, windows: Vec<UsageWindow>, now: chrono::DateTime<chrono::Utc>,
+) -> El {
+    // UsageDialog.tsx:142–176, shell.css:24083–24102,24165–24172.
     let (runtime, account) = key.split_once(':').map_or((key, None), |(runtime, account)| (runtime, Some(account)));
     let runtime_name = locust_core::carry_on::display_name(runtime);
     let label = account.map_or_else(|| runtime_name.to_owned(), |id| {
@@ -400,37 +411,50 @@ fn plan_limit(s: &State, p: &Palette, key: &str, reading: &str, now: chrono::Dat
         format!("{runtime_name} · {name}")
     });
     let l = crate::look::controls::Look::new(p.dark);
-    let head = row().gap(6.0).center_y()
-        .children(crate::look::controls::agent_mark(&l, runtime, 15.0, l.c("text-secondary")))
-        .child(text(label).font(type_::LABEL).color(p.text));
-    col().gap(6.0).w_full().key(format!("usage-limit-{key}"))
+    let key = format!("usage-limit-{key}");
+    let head = row().key(format!("{key}-head")).w_full().gap(8.0).center_y()
+        .children(crate::look::controls::agent_mark(&l, runtime, 15.0, l.c("text-name"))
+            .map(|mark| mark.key(format!("{key}-mark"))))
+        .child(text(label).font(type_::TITLE.lh(type_::BODY.line_height)).color(l.c("text-name")).min_w(0.0).wrap());
+    col().key(&key).w_full().min_w(0.0).gap(12.0).px(16.0).pt(14.0).pb(13.0)
+        .radius(l.t.px("radius-card")).border(1.0, l.c("border-hairline")).border_layout().fill(l.c("chip-bg"))
         .child(head)
-        .children(usage_windows_of(reading, now).into_iter().map(|window| plan_meter(&l, key, window)))
-        .children(usage_read_line(reading, now).map(|said| text(said).font(type_::LABEL).color(p.muted).wrap()))
+        .children(windows.into_iter().map(|window| plan_meter(&l, &key, window)))
+        .children(usage_read_line(reading, now).map(|said| {
+            let caption = type_::SIDEBAR_CAPTION;
+            text(said).key(format!("{key}-read")).w_full().mt(-2.0).pt(10.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
+                .font(caption.lh(caption.size * 1.4)).color(l.c("text-muted")).wrap()
+        }))
 }
 
-fn plan_meter(l: &crate::look::controls::Look, account: &str, window: UsageWindow) -> El {
+fn plan_meter(l: &crate::look::controls::Look, account_key: &str, window: UsageWindow) -> El {
     use locust_core::agent_card::Tone;
+    // UsageDialog.tsx:150–173 and shell.css:24104–24163. Text is the UI face, not mono; digits are tabular.
     let mut chars = window.name.chars();
     let name: String = chars.next().into_iter().flat_map(char::to_uppercase).chain(chars).collect();
     let left = window.remaining.unwrap_or(100 - window.percent);
     let figure = if window.expired { USAGE_RESET_SINCE.to_owned() } else { format!("{left}{USAGE_PERCENT_LEFT}") };
-    let key = format!("usage-limit-{account}-{}", window.name);
-    let mut line = col().gap(4.0).w_full().child(
-        row().w_full().gap(8.0).center_y()
-            .child(text(name.clone()).font(l.ty.body).color(l.c("text-primary")).grow(1.0))
-            .child(text(figure).font(l.ty.body).color(l.c("text-secondary"))),
+    let key = format!("{account_key}-{}", window.name);
+    let mut line = col().gap(6.0).w_full().child(
+        row().key(format!("{key}-head")).w_full().gap(12.0).items_baseline()
+            .child(text(name.clone()).font(type_::BODY).color(l.c("text-secondary")).grow(1.0).min_w(0.0).wrap())
+            .child(text(figure).font((rune::TextStyle { weight: 500.0, ..type_::BODY }).features("'tnum' 1")).color(l.c("text-secondary"))),
     );
     if !window.expired {
+        const BAR_HEIGHT: f32 = 6.0; // shell.css:24123–24128
+        let radius = crate::look::shape::USAGE_PANEL_PLAN_METER_CORNER;
         let tone = if window.percent >= 100 { Tone::Spent } else if window.percent >= 80 { Tone::Pressing } else { Tone::Calm };
         let fill = crate::agent_card_ui::bar_colour(l, tone);
-        line = line.child(row().h(5.0).w_full().radius(crate::look::shape::USAGE_PANEL_PLAN_METER_CORNER).fill(l.c("border-hairline"))
+        line = line.child(row().h(BAR_HEIGHT).w_full().radius(radius).fill(l.c("hover-surface-strong")).clip_rounded(radius)
             .key(&key).role("meter").label(format!("{name} used")).range_value(f64::from(window.percent), 0., 100.)
-            .child(el().w_frac(window.percent as f32 / 100.).h(5.0).radius(crate::look::shape::USAGE_PANEL_PLAN_METER_CORNER).fill(fill).key(format!("{key}-fill")).a11y_hidden()));
+            .child(el().w_frac(window.percent as f32 / 100.).h(BAR_HEIGHT).radius(radius).fill(fill).key(format!("{key}-fill")).a11y_hidden()));
     }
     line.children(window.resets.map(|at| {
+        let caption = type_::SIDEBAR_CAPTION;
         text(if window.expired { format!("reset {at}") } else { format!("Resets {at}") })
-            .font(l.ty.body).color(l.c("text-muted"))
+            .key(format!("{key}-resets")).font(caption.lh(caption.size * type_::LEADING).features("'tnum' 1"))
+            .color(l.c(if window.expired { "text-secondary" } else { "text-muted" })).wrap()
     }))
 }
 
