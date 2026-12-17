@@ -479,6 +479,8 @@ impl CopilotNormalizer {
             let mut p = json!({"itemId":item_id,"toolKind":kind,"name":kind,"phase":"started","evidence":evidence});
             if let Some(c) = command {
                 p["command"] = json!(text(&c, 16384));
+            } else if let Some(hint) = crate::tool_fold::short_tool_argument(&kind, &data["arguments"]) {
+                p["displayTarget"] = json!(hint);
             }
             return vec![self.event("tool.started", p)];
         }

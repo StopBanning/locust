@@ -4480,7 +4480,7 @@ apps/desktop/src/renderer/src/a-quoted-equation-is-drawn.test.tsx	a quote inside
 apps/desktop/src/renderer/src/a-quoted-equation-is-drawn.test.tsx	an equation written in the middle of a line is drawn too	yes
 apps/desktop/src/renderer/src/a-quoted-equation-is-drawn.test.tsx	money and an escaped bracket in prose are still prose	yes
 apps/desktop/src/renderer/src/a-read-row-names-the-file.test.ts	fold under names relative to the folder	yes
-apps/desktop/src/renderer/src/a-read-row-names-the-file.test.ts	leave a name that is not a path as it was	yes
+apps/desktop/src/renderer/src/a-read-row-names-the-file.test.ts	leave a name that is not a path as it was	no
 apps/desktop/src/renderer/src/a-refusal-offers-the-mode-that-works.test.ts	reads a mode refusal as a refusal	yes
 apps/desktop/src/renderer/src/a-refusal-offers-the-mode-that-works.test.ts	reads everything else as something that actually went wrong	yes
 apps/desktop/src/renderer/src/a-refused-command-never-ran.test.ts	is counted as refused, not as run or as exiting non-zero	yes
@@ -5885,6 +5885,10 @@ apps/desktop/src/renderer/src/missionView.test.ts	says Codex's image tool in wor
 apps/desktop/src/renderer/src/missionView.test.ts	reads as what it did, not the program name	yes
 apps/desktop/src/renderer/src/missionView.test.ts	says the git a run with no shell ran, as a shell’s git reads	yes
 apps/desktop/src/renderer/src/missionView.test.ts	says a tool call OpenCode could not run, never "used invalid"	yes
+apps/desktop/src/renderer/src/missionView.test.ts	folds projected targets, prefers a known command, and describes a targetless call in words	no
+apps/desktop/src/renderer/src/missionView.test.ts	does not claim a file was produced based on a display-only argument	no
+apps/desktop/src/renderer/src/missionView.test.ts	does not treat a fallback shell label as a reported command	no
+apps/desktop/src/renderer/src/missionView.test.ts	uses readable words for an unknown tool with no target	no
 apps/desktop/src/renderer/src/missions-lists-conversations.test.tsx	is one row per conversation, where its newest turn stood	yes
 apps/desktop/src/renderer/src/missions-lists-conversations.test.tsx	names it by its first turn, stands it on its newest, and holds every turn oldest first	yes
 apps/desktop/src/renderer/src/missions-lists-conversations.test.tsx	ends a hand-edited cycle instead of spinning	yes
@@ -7835,6 +7839,9 @@ packages/runtime-adapters/test/acp-run.test.ts	a listener that throws does not s
 packages/runtime-adapters/test/acp-run.test.ts	--acp and nothing that stops it asking: no --allow-all-tools, no prompt, no session on the argv	yes
 packages/runtime-adapters/test/acp-run.test.ts	holds the session to the mode that asks, with allow-all off -- by Copilot's own ids	yes
 packages/runtime-adapters/test/agy-events.test.ts	reads a file: one tool row, the answer whole, the conversation to carry on, and usage	yes
+packages/runtime-adapters/test/agy-events.test.ts	keeps all three read_file Path targets from agy 1.5.32	yes
+packages/runtime-adapters/test/agy-events.test.ts	keeps command and AbsolutePath priority, and takes Path before TargetFile	yes
+packages/runtime-adapters/test/agy-events.test.ts	keeps unfamiliar Antigravity arguments only as a display target	yes
 packages/runtime-adapters/test/agy-events.test.ts	the answer arrived whole, then the service was unavailable: finished, with a line saying so (0.657)	yes
 packages/runtime-adapters/test/agy-events.test.ts	a sentence said before a step is not said again on top of the answer (0.668)	yes
 packages/runtime-adapters/test/agy-events.test.ts	the answer closed, then the stream was "interrupted": finished, with a line saying so (0.779)	yes
@@ -8618,6 +8625,12 @@ packages/runtime-adapters/test/the-steps-show-what-the-runtimes-show.test.ts	ope
 packages/runtime-adapters/test/the-steps-show-what-the-runtimes-show.test.ts	carries a command's output	yes
 packages/runtime-adapters/test/the-steps-show-what-the-runtimes-show.test.ts	closes a reasoning item, so 'Thinking' leaves the live line	yes
 packages/runtime-adapters/test/the-steps-show-what-the-runtimes-show.test.ts	does not read the person's own message as the teammate writing	yes
+packages/runtime-adapters/test/tool-display-target.test.ts	keeps the first safe short string, never a body, prompt, secret or long argument	yes
+packages/runtime-adapters/test/tool-display-target.test.ts	keeps credential acronyms, instructions and replacement text out of labels	yes
+packages/runtime-adapters/test/tool-display-target.test.ts	does not inspect nested data, and drops credentials even on unknown keys	yes
+packages/runtime-adapters/test/tool-rows-have-words.test.ts	accounts for every runtime fixture, including non-transcript support files	no
+packages/runtime-adapters/test/tool-rows-have-words.test.ts	projects tool rows with words, not bare identifiers: %s	no
+packages/runtime-adapters/test/tool-rows-have-words.test.ts	binds all three captured agy 1.5.32 Path arguments before the row fallback	yes
 packages/runtime-adapters/test/your-own-model-is-a-provider.test.ts	is declared as an openai-compatible provider, beside the run's own permissions	yes
 packages/runtime-adapters/test/your-own-model-is-a-provider.test.ts	puts the key in the environment only -- never in the arguments	yes
 packages/runtime-adapters/test/your-own-model-is-a-provider.test.ts	works for a run that stops to ask, too	yes

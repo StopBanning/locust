@@ -23,6 +23,7 @@ fn a_tool_with_words_reads_as_what_it_did_not_the_program_name() {
 fn locusts_git_tool_and_opencodes_failed_call_read_as_what_they_did() {
     assert_eq!(named("locust_git_branches"), "Ran git branch", "{}", row("locust_git_branches"));
     assert_eq!(named("invalid"), "Made a tool call that did not work", "{}", row("invalid"));
-    // Another server's tool that only looks like it keeps its own name.
-    assert_eq!(named("locust_git_push"), "locust_git_push", "{}", row("locust_git_push"));
+    // Another server's tool does not claim to be Locust's registered action.
+    // Electron missionView.ts:198–209 (toolRowFallback) uses plain words for the unknown id.
+    assert_eq!(named("locust_git_push"), "Used locust git push", "{}", row("locust_git_push"));
 }

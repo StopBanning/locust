@@ -9,6 +9,7 @@ import { netFileEntries,
   activityCounts,
   readPlan,
   activityEntries,
+  producedFiles,
   activitySummary,
   assistantMessages,
   turnText,
@@ -3439,5 +3440,53 @@ describe('Locust’s git tool and OpenCode’s failed tool call, in words (0.818
   it('says a tool call OpenCode could not run, never "used invalid"', () => {
     expect(stepsLine([call('invalid')], true).segments[0]?.text).toBe('Made a tool call that did not work')
     expect(activityEntries([call('invalid')]).map((entry) => entry.kind === 'tool' ? entry.name : '')).toEqual(['Made a tool call that did not work'])
+  })
+})
+
+describe('tool rows name the target instead of the tool id', () => {
+  it('folds projected targets, prefers a known command, and describes a targetless call in words', () => {
+    const names = [
+      { name: 'read_file', displayTarget: '/repo/a.txt' },
+      { name: 'read_file', command: '/repo/b.txt', displayTarget: '/repo/unused.txt' },
+      { name: 'read_file', displayTarget: 'read_file' }
+    ]
+    const thread = buildThread(names.flatMap((tool, i) => {
+      const payload = { ...tool, itemId: String(i), toolKind: 'read_file' }
+      return [event('tool.started', payload), event('tool.completed', payload)]
+    }), { running: false })
+    const work = thread.find((item) => item.type === 'activity')
+    const entries = work?.type === 'activity' ? activityEntries(work.details) : []
+    const fold = entries.find((row) => row.kind === 'tools')
+    expect(fold?.names).toEqual(['/repo/a.txt', '/repo/b.txt', 'Read a file'])
+  })
+
+  it('does not claim a file was produced based on a display-only argument', () => {
+    const thread = buildThread([
+      event('tool.started', { itemId: 'e', name: 'edit_file', toolKind: 'edit_file', displayTarget: '/repo/guess.md' }),
+      event('tool.completed', { itemId: 'e', name: 'edit_file', toolKind: 'edit_file' })
+    ], { running: false })
+    const work = thread.find((item) => item.type === 'activity')
+    const details = work?.type === 'activity' ? work.details : []
+    expect(activityEntries(details)[0]).toMatchObject({ name: '/repo/guess.md', displayOnly: true })
+    expect(producedFiles(details, '/repo')).toEqual([])
+  })
+
+  it('does not treat a fallback shell label as a reported command', () => {
+    const thread = buildThread([
+      event('tool.started', { itemId: 's1', name: 'run_command', toolKind: 'run_command', displayTarget: 'Check build' }),
+      event('tool.completed', { itemId: 's1', name: 'run_command', toolKind: 'run_command' }),
+      event('tool.started', { itemId: 's2', name: 'run_command', toolKind: 'run_command' }),
+      event('tool.completed', { itemId: 's2', name: 'run_command', toolKind: 'run_command' })
+    ], { running: false })
+    const rows = thread.flatMap(item => item.type === 'activity' ? activityEntries(item.details) : []).filter(row => row.kind === 'shell')
+    expect(rows.map(row => [row.title, row.command, row.displayOnly])).toEqual([
+      ['Check build', '', true], ['Ran a command', '', true]
+    ])
+  })
+
+  it('uses readable words for an unknown tool with no target', () => {
+    const thread = buildThread([event('tool.started', { itemId: 'empty', name: 'scanShape_v2', toolKind: 'tool' })], { running: true })
+    const work = thread.find((item) => item.type === 'activity')
+    expect(work?.type === 'activity' && activityEntries(work.details)[0]).toMatchObject({ name: 'Used scan shape v2' })
   })
 })

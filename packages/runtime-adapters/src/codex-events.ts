@@ -111,6 +111,8 @@ export interface ToolPatch {
 }
 
 export interface ToolPayload {
+  /** Bounded, scrubbed fallback for presentation only, not executable evidence. */
+  readonly displayTarget?: string;
   readonly itemId: string;
   readonly toolKind: string;
   readonly name: string;
