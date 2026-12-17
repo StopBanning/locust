@@ -5140,6 +5140,11 @@ apps/desktop/src/renderer/src/an-unsupported-opencode-version-is-not-offered.tes
 apps/desktop/src/renderer/src/an-update-says-it-reopens-by-itself.test.tsx	says, before the click, that Locust closes while it installs and opens again by itself	yes
 apps/desktop/src/renderer/src/an-update-says-it-reopens-by-itself.test.tsx	has the words for after the click: installing, and no need to open it	yes
 apps/desktop/src/renderer/src/answer-state.test.ts	comes from measured numbers, not a round one that felt right	yes
+apps/desktop/src/renderer/src/antigravity-1532-tool-rows.test.ts	keeps the four commands in order with their output and exit code separate	yes
+apps/desktop/src/renderer/src/antigravity-1532-tool-rows.test.ts	says the same command failed when the echo receipt instead says exit 1	yes
+apps/desktop/src/renderer/src/antigravity-1532-tool-rows.test.ts	does not treat a non-command body as a shell receipt	yes
+apps/desktop/src/renderer/src/antigravity-1532-tool-rows.test.ts	keeps the two Path-only edits as named unreported changes, without a made-up diff	yes
+apps/desktop/src/renderer/src/antigravity-1532-tool-rows.test.ts	does not manufacture a changed file when the named edit was refused	yes
 apps/desktop/src/renderer/src/antigravity-rows-read-like-claude.test.ts	reads "Thought for Ns" from the time agy gives the step, though the step arrives already over	yes
 apps/desktop/src/renderer/src/antigravity-rows-read-like-claude.test.ts	reads as a wait on that helper, at the length agy timed, with what its list said under it	yes
 apps/desktop/src/renderer/src/antigravity-rows-read-like-claude.test.ts	a check on a background command reads as one, never as manage_task	yes

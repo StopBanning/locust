@@ -442,3 +442,114 @@ fn a_conversation_the_cli_does_not_have_ends_the_session_and_says_why() {
         "Antigravity CLI does not have this conversation: it began in the Antigravity app. Send it again and it starts fresh, with the conversation so far."
     );
 }
+
+fn tools_1532(exit_one: bool) -> Vec<Event> {
+    let capture = include_str!("../../../../../packages/runtime-adapters/test/fixtures/agy-2026-12-16/tools-1532.jsonl");
+    let mut lines: Vec<_> = capture.lines().map(str::to_owned).collect();
+    assert_eq!(lines.len(), 18);
+    if exit_one {
+        assert!(lines[12].contains("echo hi"));
+        lines[12] = lines[12].replacen("exited with code 0.", "exited with code 1.", 1);
+    }
+    turn_of(&lines, 0, Mode::Auto)
+}
+
+fn tool_items_1532(events: &[Event]) -> crate::ledger::Transcript {
+    let mut transcript = crate::ledger::Transcript::default();
+    transcript.apply(events.iter().enumerate().map(|(i, event)| json!({
+        "recordType": "mission.event",
+        "event": {"sequence": i + 1, "type": event.kind, "payload": event.payload},
+    })).collect());
+    transcript
+}
+
+#[test]
+fn recorded_agy_commands_show_stdout_and_its_exit_code() {
+    // case: keeps the four commands in order with their output and exit code separate
+    // Codex shell evidence: packages/runtime-adapters/src/codex-events.ts:909–924.
+    // Electron badge: apps/desktop/src/renderer/src/components/ActivityCard.tsx:1212–1241.
+    let events = tools_1532(false);
+    let expected = [
+        ("ls -la", "total 48\ndrwx"),
+        ("grep -rn \"beta\" .", "./b.txt:1:beta\n./out.jsonl:11:"),
+        ("echo hi", "hi\n"),
+        ("curl -sS [https://example.com](https://example.com)", "<!doctype html>"),
+    ];
+    for (command, body) in expected {
+        let event = settled(&events).into_iter().find(|e| e.payload["command"] == command).expect(command);
+        assert_eq!(event.kind, "tool.completed");
+        assert_eq!(event.payload["exitCode"], 0, "{command}");
+        let output = event.payload["output"].as_str().unwrap();
+        assert!(output.starts_with(body), "{command}: {output:?}");
+        assert!(!output.contains('\r'));
+        if command == "echo hi" {
+            assert_eq!(output, "hi\n");
+        }
+    }
+}
+
+#[test]
+fn a_nonzero_agy_command_is_failed_even_when_its_turn_succeeds() {
+    // case: says the same command failed when the echo receipt instead says exit 1
+    // Codex nonzero settlement: packages/runtime-adapters/src/codex-events.ts:1013–1020.
+    let events = tools_1532(true);
+    let event = settled(&events).into_iter().find(|e| e.payload["command"] == "echo hi").unwrap();
+    assert_eq!(event.kind, "tool.failed");
+    assert_eq!(event.payload["exitCode"], 1);
+    assert_eq!(event.payload["output"], "hi\n");
+    assert_eq!(events.last().unwrap().kind, "run.completed");
+}
+
+#[test]
+fn recorded_agy_writes_and_edits_keep_names_but_have_no_patch() {
+    // case: keeps the two Path-only edits as named unreported changes, without a made-up diff
+    // Electron file naming and no-diff branch: apps/desktop/src/renderer/src/components/ActivityCard.tsx:949–1008.
+    // Electron count only actual file rows or non-failed named changes: missionView.ts:1945–1953.
+    let events = tools_1532(false);
+    let transcript = tool_items_1532(&events);
+    let rows: Vec<_> = transcript.items.iter().filter_map(|item| {
+        let crate::ledger::Item::Tool { name, detail, .. } = item else { return None };
+        let (path, _, _) = crate::activity_entries::unreported(item)?;
+        assert!(detail.patch.is_none());
+        assert!(!detail.output_reported);
+        Some((path, crate::activity_entries::file_tool_word(name)))
+    }).collect();
+    assert_eq!(rows, [
+        ("/Users/person/agy-probe/d.txt", "Write"),
+        ("/Users/person/agy-probe/a.txt", "Edit"),
+    ]);
+    assert_eq!(crate::activity_entries::file_count(&crate::activity_entries::changed_paths(&transcript.items), Some("/Users/person/agy-probe")), 2);
+
+}
+
+#[test]
+fn a_refused_agy_edit_is_not_counted_as_a_changed_file() {
+    // case: does not manufacture a changed file when the named edit was refused
+    // Electron missionView.ts:1945–1953.
+    let capture = include_str!("../../../../../packages/runtime-adapters/test/fixtures/agy-2026-12-16/tools-1532.jsonl");
+    let mut lines: Vec<_> = capture.lines().map(str::to_owned).collect();
+    let mut edit: Value = serde_json::from_str(&lines[10]).unwrap();
+    edit["step_update"]["state"] = json!("ERROR");
+    edit["step_update"]["tool_info"]["error"] = json!({"message": "permission denied"});
+    lines[10] = edit.to_string();
+    let events = turn_of(&lines, 0, Mode::Auto);
+    assert!(events.iter().any(|e| e.kind == "tool.failed" && e.payload["name"] == "edit_file" && e.payload["status"] == "refused"));
+    let failed = tool_items_1532(&events);
+    assert_eq!(crate::activity_entries::changed_paths(&failed.items), ["/Users/person/agy-probe/d.txt"]);
+}
+
+#[test]
+fn output_like_a_command_receipt_is_not_parsed_for_a_file_tool() {
+    // case: does not treat a non-command body as a shell receipt
+    let capture = include_str!("../../../../../packages/runtime-adapters/test/fixtures/agy-2026-12-16/tools-1532.jsonl");
+    let mut lines: Vec<_> = capture.lines().map(str::to_owned).collect();
+    let mut edit: Value = serde_json::from_str(&lines[10]).unwrap();
+    let receipt = "Command exited with code 1.\n\nCommand output:\nbody\r\n";
+    edit["step_update"]["tool_info"]["output"] = json!(receipt);
+    lines[10] = edit.to_string();
+    let events = turn_of(&lines, 0, Mode::Auto);
+    let event = settled(&events).into_iter().find(|e| e.payload["name"] == "edit_file").unwrap();
+    assert_eq!(event.kind, "tool.completed");
+    assert_eq!(event.payload["output"], receipt);
+    assert!(event.payload.get("exitCode").is_none());
+}

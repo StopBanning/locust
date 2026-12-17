@@ -75,6 +75,15 @@ export function agyToolTarget(parameters: unknown): string | undefined {
   return undefined;
 }
 
+/** agy 1.5.32 wraps shell output as prose; keep the exit receipt separately, like Codex. */
+function agyCommandResult(output: string): { exitCode: number; output: string } | undefined {
+  const header = /^Command exited with code (-?\d+)\.\r?\n\r?\nCommand output:\r?\n/.exec(output);
+  if (header === null) return undefined;
+  const exitCode = Number(header[1]);
+  if (!Number.isSafeInteger(exitCode)) return undefined;
+  return { exitCode, output: output.slice(header[0].length).replace(/\r\n/g, "\n") };
+}
+
 /** A denied action, said for a person: what Antigravity was stopped from doing, and how to let it. */
 export function agyDeniedSentence(actions: readonly string[]): string | undefined {
   if (actions.length === 0) return undefined;
@@ -335,7 +344,9 @@ export function createAgyEventNormalizer(context: AgyInvocationContext): AgyEven
       if (!openTools.has(index)) events.push(emit("tool.started", { ...row, phase: "started", evidence }));
       openTools.delete(index);
       const info = isObject(step.tool_info) ? step.tool_info : {};
-      const output = stringValue(info.output);
+      const rawOutput = stringValue(info.output);
+      const command = isCommand(row.toolKind) && rawOutput !== undefined ? agyCommandResult(rawOutput) : undefined;
+      const output = command?.output ?? rawOutput;
       if (state === "DONE" && row.name === "manage_subagents" && output !== undefined) {
         const listed = agyHelpersIn(output);
         if (listed.length > 0 || /no active subagent/i.test(output)) helpers = listed;
@@ -344,6 +355,7 @@ export function createAgyEventNormalizer(context: AgyInvocationContext): AgyEven
       const ended = {
         ...row,
         ...(output === undefined ? {} : { output: boundedMessageText(output) }),
+        ...(command === undefined ? {} : { exitCode: command.exitCode }),
         ...(seconds === undefined ? {} : { durationMs: Math.round(seconds * 1000) }),
         phase: "completed" as const,
         evidence,
@@ -364,7 +376,7 @@ export function createAgyEventNormalizer(context: AgyInvocationContext): AgyEven
         return events;
       }
       events.push(
-        state === "DONE"
+        state === "DONE" && (command === undefined || command.exitCode === 0)
           ? emit("tool.completed", ended)
           : emit("tool.failed", {
               ...ended,
