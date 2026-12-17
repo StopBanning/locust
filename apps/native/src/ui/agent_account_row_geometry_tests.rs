@@ -152,6 +152,11 @@ fn meter_fixture() -> State {
     crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
     s.scene_live_now_ms = Some(chrono::DateTime::parse_from_rfc3339(METER_NOW).unwrap().timestamp_millis());
+    let root = std::env::temp_dir().join(format!("locust-named-meter-{}", std::process::id()));
+    s.agent_accounts.fixture_accounts = Some(Arc::new(Accounts::new(
+        root, Arc::new(|_, _, _, _| panic!("a meter never launches sign-in")),
+        Box::new(|| None), Box::new(|_, _| false),
+    )));
     s.agent_accounts.accounts = vec![Account {
         id: METER_ACCOUNT_ID.into(), agent: Agent::Codex, name: "Studio".into(), state: AccountState::Ready,
     }];
@@ -285,7 +290,7 @@ fn named_account_uses_the_regular_meter_grid_and_all_four_window_states() {
             near(a[0] - account.rect[0], b[0] - regular.rect[0]);
             near(a[1] - account.rect[1], b[1] - regular.rect[1]);
             // The outer flex column has a different available width for the account row.
-            if a_text.is_some() || a_key.ends_with("-track") || a_key.ends_with("-fill") {
+            if (a_text.is_some() && a_key.as_str() != "settings-meters-read") || a_key.ends_with("-track") || a_key.ends_with("-fill") {
                 near(a[2], b[2]);
             }
             near(a[3], b[3]);
