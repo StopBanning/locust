@@ -1970,22 +1970,27 @@ mod tests {
         assert!(!said.contains("file_change"));
     }
 
-    /// fold-tool-runs.test.ts, drawn: an opened group folds three reads into one row naming them, and keeps the
-    /// command between them on its own row.
+    /// ActivityCard.tsx:554–565, 949–1012: the open activity has each call's own target.
+    /// Job 145 keeps the command as a separate command row and removes the extra summary in the open Native list.
     #[test]
-    fn an_opened_group_folds_a_run_of_reads_into_one_row_and_keeps_the_command() {
-        let items = vec![
+    fn an_opened_group_lists_each_read_and_keeps_the_command() {
+        let mut items = vec![
             sample_tool("t1", "read_file", "a.ts", false),
             sample_tool("t2", "read_file", "b.ts", false),
             sample_tool("t3", "read_file", "c.ts", false),
             sample_tool("t4", "exec_command", "cargo test", false),
         ];
+        for item in &mut items[..3] {
+            if let ledger::Item::Tool { detail, .. } = item { detail.exit_code = None; }
+        }
         let mut s = State::default();
         s.activity_open.insert("conv/group/t1".into(), true);
         let said = group_text(&items, &mut s);
-        assert!(said.contains("Read 3 files") && said.contains("a.ts, b.ts, c.ts"), "{said}");
-        assert!(said.contains("cargo test"), "the command keeps its row: {said}");
-        assert!(!said.contains("a.ts · Read"), "the reads are not drawn one by one: {said}");
+        assert_eq!(said.matches("Read 3 files").count(), 1, "only the header summarizes: {said}");
+        assert!(!said.contains("a.ts, b.ts, c.ts"), "not another summary: {said}");
+        let positions = ["a.ts · Read · done", "b.ts · Read · done", "c.ts · Read · done", "cargo test"]
+            .map(|row| said.find(row).unwrap_or_else(|| panic!("missing {row}: {said}")));
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{said}");
     }
 
     fn thought(id: &str, words: &str) -> ledger::Item {
