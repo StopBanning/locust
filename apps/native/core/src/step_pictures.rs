@@ -33,9 +33,11 @@ pub fn step_picture_paths_of(
         if *status == Status::Failed {
             continue;
         }
-        let shown = crate::tool_fold::shown_name(name, summary, &detail.arguments);
+        // Only a recorded path, never a display-only fallback, can nominate a picture.
+        let shown = [summary.as_str(), detail.arguments.as_str()]
+            .into_iter().map(str::trim).find(|s| !s.is_empty()).unwrap_or_default();
         if crate::activity_entries::file_tool_word(name) == "Read" {
-            push(&shown, &mut out);
+            push(shown, &mut out);
             continue;
         }
         let edits = name == "file_change" || detail.observed_edit || crate::mission_export::edit_tool_name(name);

@@ -64,10 +64,8 @@ pub fn shown_name_with_target(name: &str, summary: &str, arguments: &str, displa
         if matches!(raw.chars().next(), Some('{' | '[')) {
             let parsed = serde_json::from_str(raw).ok()?;
             short_tool_argument(name, &parsed)
-        } else if useful(raw) {
-            Some(raw.to_owned())
         } else {
-            None
+            safe_display_target(name, arguments)
         }
     };
     let raw = if useful(summary) { Some(summary.trim().to_owned()) }
