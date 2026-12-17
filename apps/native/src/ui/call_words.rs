@@ -213,7 +213,7 @@ fn turn_on_screen(s: &State, id: &str) -> bool {
 }
 
 // shell.css:8235-8263,8314-8317 and callTodos.ts:14-21: the text and the tint travel together.
-fn todo_pill(l: &Look, status: &str) -> El {
+pub(super) fn todo_pill(l: &Look, status: &str) -> El {
     let tone = match status {
         "Needs you" => Some("amber"),
         "Working" => Some("blue"),
@@ -227,6 +227,20 @@ fn todo_pill(l: &Look, status: &str) -> El {
     );
     row().px(8.0).py(1.0).radius(crate::look::shape::CALL_WORDS_TODO_PILL_PILL).fill(fill).border(1.0, border).border_layout()
         .child(text(status.to_owned()).font(type_::BODY.lh(type_::BODY.size * 1.5)).color(ink))
+}
+
+pub(super) fn todo_status_for(s: &State, id: &str) -> &'static str {
+    let live = s.ledger.as_ref().filter(|pane| pane.snapshot.tip == id && pane.snapshot.running)
+        .map(|_| if s.stopping.is_pending() { "cancelling" } else { "running" })
+        .or_else(|| s.flight.as_ref().filter(|flight| flight.conversation_id.as_deref() == Some(id)).map(|_| "starting"));
+    let record = s.recent.iter().find(|row| row.id == id).map(|row| row.state.as_str())
+        .or_else(|| s.ledger_summaries.get(id).map(|row| {
+            if row.running { "running" }
+            else if row.cancelled { "cancelled" }
+            else if row.failed { "failed" }
+            else { "completed" }
+        }));
+    todo_status(s.home.waiting_for.contains_key(id), live, record)
 }
 
 fn handed_summary(s: &State, call: &serde_json::Value, p: &Palette) -> Option<El> {
@@ -254,17 +268,7 @@ fn handed_summary(s: &State, call: &serde_json::Value, p: &Palette) -> Option<El
         ) else {
             continue;
         };
-        let live = s.ledger.as_ref().filter(|pane| pane.snapshot.tip == id && pane.snapshot.running)
-            .map(|_| if s.stopping.is_pending() { "cancelling" } else { "running" })
-            .or_else(|| s.flight.as_ref().filter(|flight| flight.conversation_id.as_deref() == Some(id)).map(|_| "starting"));
-        let record = s.recent.iter().find(|row| row.id == id).map(|row| row.state.as_str())
-            .or_else(|| s.ledger_summaries.get(id).map(|row| {
-                if row.running { "running" }
-                else if row.cancelled { "cancelled" }
-                else if row.failed { "failed" }
-                else { "completed" }
-            }));
-        let status = todo_status(s.home.waiting_for.contains_key(id), live, record);
+        let status = todo_status_for(s, id);
         let mut row = row().key(format!("call-todo-{id}")).w_full().min_h(26.0).center_y().gap(8.0)
             .child(text(name.to_owned()).font(rune::TextStyle { weight: 600.0, ..type_::LABEL }).color(l.c("text-primary")))
             .child(text(task.to_owned()).key(format!("call-task-{id}")).grow(1.0).shrink().min_w(0.0)

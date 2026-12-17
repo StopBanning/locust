@@ -16,6 +16,7 @@ pub trait AudioPeer: Send {
     /// The media peer starts with a local offer and owns its microphone and output.
     fn offer(&self) -> &str;
     fn accept(&mut self, answer: &str) -> Result<(), String>;
+    fn set_muted(&mut self, muted: bool);
 }
 
 /// Hardware and WebRTC can be substituted independently of Codex, the recorder model and the window.

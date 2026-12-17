@@ -293,3 +293,114 @@ fn talk_peer_escape_while_the_system_asks_for_the_microphone_opens_nothing() {
         "no peer, microphone or speaker was opened"
     );
 }
+
+// Electron renderer/src/voiceCall.ts:190–192 mutes the outgoing track, not playback.
+#[test]
+fn muting_talk_drops_microphone_samples_and_unmuting_resumes() {
+    let (audio, shared) = fixture(false, None);
+    let mut call = audio.call(&AtomicBool::new(false)).unwrap();
+    call.accept("loopback answer").unwrap();
+    let capture = |sample| shared.lock().unwrap().input.as_ref().unwrap().samples(&[sample]);
+    let hear = || {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let sample = next_sample(&shared);
+            if sample != 0.0 { break sample; }
+            assert!(Instant::now() < deadline, "no playback arrived");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    capture(0.25);
+    assert_eq!(hear(), -0.25);
+    call.set_muted(true);
+    // Feed a whole device batch while muted. Even under a blocked/suspended worker these
+    // samples must never wait in its queue or leak out on the next unmute.
+    for _ in 0..4 { capture(0.5); }
+    call.set_muted(false);
+    capture(0.75);
+    assert_eq!(hear(), -0.75);
+    assert_eq!(&shared.lock().unwrap().fed, &[vec![0.25], vec![0.75]]);
+}
+
+/// A wire whose first send waits until the test lets it go, so a frame can sit in the
+/// queue while Mute is pressed.
+struct HeldWire {
+    shared: Shared,
+    release: std::sync::mpsc::Receiver<()>,
+    held: bool,
+}
+
+impl peer::Transport for HeldWire {
+    fn offer(&self) -> &str {
+        "held offer"
+    }
+
+    fn accept(&mut self, _answer: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn send(&mut self, samples: &[f32]) -> Result<(), String> {
+        self.shared.lock().unwrap().fed.push(samples.to_vec());
+        if !self.held {
+            self.held = true;
+            let _ = self.release.recv_timeout(Duration::from_secs(5));
+        }
+        Ok(())
+    }
+
+    fn receive(&mut self) -> Result<Option<Vec<f32>>, String> {
+        Ok(None)
+    }
+}
+
+// Electron renderer/src/voiceCall.ts:190–192: once Mute is on, nothing more goes out,
+// including a frame the microphone queued just before the press.
+#[test]
+fn muting_talk_holds_back_a_frame_already_queued_before_the_press() {
+    let shared: Shared = Arc::default();
+    let (let_go, release) = std::sync::mpsc::channel();
+    let release = Mutex::new(Some(release));
+    let wire = shared.clone();
+    let audio = NativeAudio {
+        access: Box::new(|_| Access::Allowed),
+        peer: Some(Box::new(move |_| {
+            Ok(Box::new(HeldWire {
+                shared: wire.clone(),
+                release: release.lock().unwrap().take().unwrap(),
+                held: false,
+            }))
+        })),
+        call_devices: Box::new(FakeDevices {
+            shared: shared.clone(),
+            speaker_fails: false,
+            cancel_after_mic: None,
+        }),
+        ..NativeAudio::new()
+    };
+    let mut call = audio.call(&AtomicBool::new(false)).unwrap();
+    call.accept("held answer").unwrap();
+    let capture = |sample| shared.lock().unwrap().input.as_ref().unwrap().samples(&[sample]);
+    let sent = |count: usize| {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while shared.lock().unwrap().fed.len() < count {
+            assert!(Instant::now() < deadline, "the wire never got frame {count}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+
+    capture(0.1);
+    sent(1); // the relay is now inside the held send
+    capture(0.2); // queued before the press
+    call.set_muted(true);
+    let_go.send(()).unwrap();
+    // Staying muted, nothing may follow the frame that was already on the wire.
+    std::thread::sleep(Duration::from_millis(200));
+    let fed = shared.lock().unwrap().fed.clone(); // never fail while holding the lock the audio thread needs
+    assert_eq!(fed, [vec![0.1]]);
+    call.set_muted(false);
+    capture(0.3);
+    sent(2);
+    let fed = shared.lock().unwrap().fed.clone();
+    assert_eq!(fed, [vec![0.1], vec![0.3]]);
+}

@@ -3,6 +3,7 @@ use rune::{Env, Runtime};
 
 struct Peer;
 impl AudioPeer for Peer {
+    fn set_muted(&mut self, _: bool) {}
     fn offer(&self) -> &str {
         "v=0"
     }

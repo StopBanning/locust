@@ -219,3 +219,22 @@ fn a_text_only_question_in_the_mounted_side_chat_goes_back_to_its_own_turn() {
     );
     assert!(rt.find("question-database-free").is_none(), "an answered question is no longer offered");
 }
+
+// case: App.tsx:2097–2111 and :11443–11449: Terminal dismisses the side panel without calling its Stop-on-Close handler.
+#[test]
+fn terminal_puts_away_the_side_chat_without_sending_stop_to_its_live_turn() {
+    let engine = Arc::new(QuestionEngine { requests: vec![], answers: Mutex::default() });
+    let mut s = State::default();
+    s.side_question_engine = Some(engine);
+    s.terminal.preview = Some(terminal::parser(6, 40));
+    s.side_chat = Some(tests::sample_side("running", vec![]));
+    let mut rt = rune::Runtime::new(s, crate::view, (1600.0, 900.0), rune::Env::new(true, 1.0));
+    rt.on_key = Some(crate::on_key);
+    for _ in 0..4 { rt.frame(0.05); }
+    assert!(rt.find("side-chat-panel").is_some(), "the live side conversation is displayed first");
+    rt.key(KeyEvent { key: Key::Command('`'), mods: rune::Mods { ctrl: true, ..Default::default() } });
+    for _ in 0..4 { rt.frame(0.05); }
+    assert!(rt.state.side_chat.is_none());
+    assert!(rt.find("side-chat-panel").is_none());
+    assert!(rt.find("terminal-panel").is_some());
+}

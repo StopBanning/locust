@@ -41,6 +41,7 @@ pub enum CallEvent {
         to: String,
         task: String,
     },
+    HandedStarted { mission_id: String, name: String, task: String },
     Asks {
         id: String,
         question: ConnectorQuestion,
@@ -559,6 +560,10 @@ impl Session<'_> {
                     &handoff.task,
                     handoff.at,
                 );
+            } else if self.teammate.is_none() {
+                self.signals.event(CallEvent::HandedStarted {
+                    mission_id: handoff.mission_id, name: handoff.name, task: handoff.task,
+                });
             }
         }
     }

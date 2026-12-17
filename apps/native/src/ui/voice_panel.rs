@@ -54,6 +54,113 @@ struct EndedCall {
     target: Option<String>,
     name: Option<String>,
     seconds: u64,
+    home: HomeCallWords,
+}
+
+#[derive(Default)]
+struct HomeCallWords {
+    lines: Vec<(&'static str, String)>,
+    partial: [String; 2],
+    handed: Vec<(String, String)>,
+    started: Vec<(String, String, String)>,
+}
+
+// VoiceCall.tsx:341 and shell.css:23677,23681,23691,23705.
+const CALL_MUTE_GLYPH: f32 = 15.0;
+const CALL_STRIP_GAP: f32 = 8.0;
+const CALL_HEAD_GAP: f32 = 10.0;
+// .lc-call__strip and .lc-call__head/.lc-call__acts (shell.css:23674–23689).
+const CALL_STRIP_MAX_WIDTH: f32 = 460.0;
+const CALL_STRIP_PAD_X: f32 = 12.0;
+const CALL_STRIP_PAD_Y: f32 = 10.0;
+const CALL_STRIP_BORDER: f32 = 1.0;
+const CALL_STRIP_RADIUS: f32 = 12.0;
+const CALL_HEAD_MIN_HEIGHT: f32 = 28.0;
+const CALL_ACTION_GAP: f32 = 6.0;
+const CALL_TRANSCRIPT_MAX_HEIGHT: f32 = 168.0;
+const CALL_SPEAKER_GAP: f32 = 6.0;
+
+impl HomeCallWords {
+    fn hear(&mut self, role: &'static str, text: String, said: bool) {
+        let index = if role == "you" { 0 } else { 1 };
+        if said {
+            self.partial[index].clear();
+            if !text.trim().is_empty() {
+                self.lines.push((role, text.trim().to_owned()));
+            }
+        } else {
+            self.partial[index].push_str(&text);
+        }
+    }
+
+    fn record_started(&mut self, mission_id: String, name: String, task: String) {
+        // liveCall.ts:107–112 only records each actual started task once, up to MAX_CALL_TURNS.
+        const MAX_CALL_TURNS: usize = 40;
+        if self.started.len() < MAX_CALL_TURNS && !self.started.iter().any(|(id, _, _)| id == &mission_id) {
+            self.started.push((mission_id, name, task));
+        }
+    }
+
+    fn into_box(&self) -> String {
+        let lines: Vec<_> = self.lines.iter().map(|(role, words)| (*role, words.as_str())).collect();
+        let handed: Vec<_> = self.handed.iter().map(|(to, task)| (to.as_str(), task.as_str())).collect();
+        locust_core::voice_call_rules::call_text(&lines, &handed)
+    }
+
+    fn draw(&self, ended: Option<&EndedCall>, s: &State, p: &Palette) -> impl Iterator<Item = El> {
+        // VoiceCall.tsx:303,354–359; shell.css:23691–23696,23705.
+        let l = crate::look::controls::Look::new(p.dark);
+        let mut parts = Vec::new();
+        if !self.started.is_empty() {
+            let label = if ended.is_some() { "What the call handed out" } else { "Handed out on this call" };
+            parts.push(col().w_full().key("voice-home-handoffs").role("region").label(label)
+                .child(text(label).font(type_::LABEL.mono()).color(l.c("text-secondary")))
+                .children(self.started.iter().map(|(id, to, task)| {
+                    let status = crate::call_words::todo_status_for(s, id);
+                    let mut row = row().key(format!("voice-home-handoff-{id}")).gap(l.t.px("space-2")).w_full().center_y()
+                        .child(text(to.clone()).font(type_::VOICE_CALL_SPEAKER).color(l.c("text-primary")).wrap())
+                        .child(text(task.clone()).font(type_::VOICE_CALL_LINE).color(l.c("text-secondary")).grow(1.0).wrap())
+                        .child(crate::call_words::todo_pill(&l, status));
+                    if let Some(ended) = ended {
+                        let aria = format!("Open {to}’s conversation: {task}");
+                        let lease = ended.lease.clone();
+                        let target = ended.target.clone();
+                        let id = id.clone();
+                        row = row.child(crate::look::controls::button(&l, "Open", crate::look::controls::Tone::Neutral, false)
+                            .key(format!("voice-home-handoff-open-{id}")).label(aria)
+                            .on_press_tx(move |s: &mut State, tx| {
+                                if conversation_draft_key(s) == target &&
+                                    s.voice.ended_call.as_ref().is_some_and(|call| Arc::ptr_eq(&call.lease, &lease)
+                                        && call.home.started.iter().any(|(mission, _, _)| mission == &id))
+                                {
+                                    peer_thread::open_mission_by_id(s, id.clone(), tx);
+                                }
+                            }));
+                    }
+                    row
+                })));
+        }
+        let ended = ended.is_some();
+        let start = if ended { 0 } else { self.lines.len().saturating_sub(3) };
+        let mut lines = self.lines[start..].iter().map(|(role, text)| (*role, text.as_str(), false)).collect::<Vec<_>>();
+        if !ended {
+            lines.extend(["you", "voice"].into_iter().zip(self.partial.iter())
+                .filter(|(_, words)| !words.trim().is_empty())
+                .map(|(role, words)| (role, words.trim(), true)));
+        }
+        if !lines.is_empty() {
+            // .lc-call__lines: at most 168px, with a scrollbar when the full ended transcript is taller.
+            parts.push(col().key("voice-home-lines").max_h(CALL_TRANSCRIPT_MAX_HEIGHT)
+                .scroll(rune::ScrollSpec { stick_bottom: true })
+                .child(col().w_full().gap(l.t.px("space-2")).children(lines.into_iter().map(|(role, words, partial)| {
+                    let (who, ink) = if role == "you" { ("You", "text-secondary") } else { ("ChatGPT", "lime-text") };
+                    row().w_full().gap(CALL_SPEAKER_GAP)
+                        .child(text(who).font(type_::VOICE_CALL_SPEAKER).color(l.c(ink)))
+                        .child(text(words.to_owned()).font(type_::VOICE_CALL_LINE).color(l.c(if partial { "text-muted" } else { "text-primary" })).grow(1.0).wrap())
+                }))));
+        }
+        parts.into_iter()
+    }
 }
 
 struct LiveWords {
@@ -101,6 +208,8 @@ pub(super) struct Panel {
     call_name: Option<String>,
     call_clock: Option<RecordingClock>,
     call_working: bool,
+    call_muted: bool,
+    home_words: HomeCallWords,
     ended_call: Option<EndedCall>,
 }
 
@@ -440,6 +549,8 @@ fn talk(s: &mut State, tx: &mut Tx) {
     });
     s.voice.ended_call = None;
     s.voice.call_working = false;
+    s.voice.call_muted = false;
+    s.voice.home_words = HomeCallWords::default();
     s.voice.call_clock = None;
     s.voice.call_name = options.teammate.as_ref().map(|teammate| teammate.name.clone());
     s.voice.call = Some(Talk {
@@ -458,6 +569,7 @@ fn remember_ended_call(s: &mut State, call: &Talk) {
         target: call.target.clone(),
         name: s.voice.call_name.take(),
         seconds: s.voice.call_clock.take().map_or(0, |clock| clock.seconds),
+        home: std::mem::take(&mut s.voice.home_words),
     });
 }
 
@@ -541,10 +653,20 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 match event {
                     CallEvent::Partial(role, text) => {
                         if let Some(words) = &mut s.voice.words { words.heard(role, &text, false); }
+                        if s.voice.call_name.is_none() { s.voice.home_words.hear(role, text, false); }
                     }
                     CallEvent::Said(role, text) => {
                         if let Some(words) = &mut s.voice.words { words.heard(role, &text, true); }
+                        if s.voice.call_name.is_none() { s.voice.home_words.hear(role, text, true); }
                     }
+                    CallEvent::Handed { to, task } => {
+                        if s.voice.call_name.is_none() { s.voice.home_words.handed.push((to, task)); }
+                    },
+                    CallEvent::HandedStarted { mission_id, name, task } => {
+                        if s.voice.call_name.is_none() {
+                            s.voice.home_words.record_started(mission_id, name, task);
+                        }
+                    },
                     CallEvent::Working(working) => s.voice.call_working = working,
                     CallEvent::Asks { id, question } => s.voice.questions.push(PendingAsk { id, question, at: std::time::Instant::now(), sent: false }),
                     CallEvent::Asked { id, .. } => s.voice.questions.retain(|ask| ask.id != id),
@@ -555,16 +677,29 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         ended = true;
                     }
                     CallEvent::Error(why) => s.voice.note = Some(why),
-                    _ => continue,
                 }
                 changed = true;
             }
         }
         TalkState::Closing(window) => {
-            ended = match window.events.try_recv() {
-                Ok(CallEvent::Ended(_)) | Err(TryRecvError::Disconnected) => true,
-                _ => false,
-            };
+            loop {
+                match window.events.try_recv() {
+                    Ok(CallEvent::Ended(_)) | Err(TryRecvError::Disconnected) => {
+                        ended = true;
+                        break;
+                    }
+                    Ok(CallEvent::HandedStarted { mission_id, name, task }) => {
+                        if let Some(receipt) = s.voice.ended_call.as_mut().filter(|receipt|
+                            receipt.name.is_none() && Arc::ptr_eq(&receipt.lease, &call.cancel))
+                        {
+                            receipt.home.record_started(mission_id, name, task);
+                            changed = true;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(TryRecvError::Empty) => break,
+                }
+            }
         }
     }
     if ended {
@@ -733,11 +868,34 @@ fn same_call(s: &State, lease: Option<&Arc<AtomicBool>>) -> bool {
     }
 }
 
+// shell.css:9095–9112,9123–9130,23688–23690.
+fn strip_control(l: &crate::look::controls::Look, label: &str, ink: &str, boxed: bool, glyph: Option<&'static rune::Icon>) -> El {
+    let mut control = row().center_y().gap(CALL_ACTION_GAP)
+        .px(l.t.px("space-3")).py(l.t.px("space-2")).radius(l.t.px("radius-control"))
+        .hover(l.c("hover-surface")).cursor(rune::Cursor::Pointer)
+        .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).role("button").label(label.to_owned())
+        .children(glyph.map(|icon| rune::icon(icon, CALL_MUTE_GLYPH).color(l.c(ink)).a11y_hidden()))
+        .child(text(label.to_owned()).font(l.ty.control).color(l.c(ink)));
+    if boxed {
+        control = control.fill(l.c("bg-control")).border(CALL_STRIP_BORDER, l.c("border-control"))
+            .border_layout().hover_border(l.c("border-hover"));
+    }
+    control
+}
+
 fn call_strip(s: &State, p: &Palette) -> Option<El> {
     let l = crate::look::controls::Look::new(p.dark);
-    use crate::look::controls::{button, Tone};
     let target = conversation_draft_key(s);
-    let group = row().key("voice-call-strip").role("region").label("Voice call").center_y();
+    // Reserving the strip in the stack keeps the same room above the composer that Electron's
+    // --lc-call-room supplies to its absolutely positioned strip (shell.css:23672–23680).
+    let strip = col().key("voice-call-strip").role("region").label("Voice call")
+        .w_full().max_w(CALL_STRIP_MAX_WIDTH).self_end()
+        .px(CALL_STRIP_PAD_X).py(CALL_STRIP_PAD_Y).gap(CALL_STRIP_GAP)
+        .radius(CALL_STRIP_RADIUS).fill(l.c("bg-control")).border(CALL_STRIP_BORDER, l.c("border-control")).border_layout();
+    let group = row().key("voice-call-head").w_full().gap(CALL_HEAD_GAP).min_h(CALL_HEAD_MIN_HEIGHT).center_y();
+    let acts = row().key("voice-call-actions").gap(CALL_ACTION_GAP).center_y().shrink_weight(0.0);
+    let status = |word: String| text(word).key("voice-call-status")
+        .font(type_::LABEL.features("'tnum' 1")).color(l.c("text-secondary")).grow(1.0).shrink().min_w(0.0).truncate();
     if let Some(call) = s.voice.call.as_ref().filter(|call|
         call.target == target && !matches!(call.state, TalkState::Closing(_)))
     {
@@ -749,6 +907,8 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
             "Waiting for you to allow it".into()
         } else if s.voice.call_working {
             name.map_or("Working on it…".into(), |name| format!("{name} is on it…"))
+        } else if s.voice.call_muted {
+            "Muted".into()
         } else {
             "Listening".into()
         };
@@ -759,33 +919,75 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
             word
         };
         let lease = call.cancel.clone();
-        let status = text(word).key("voice-call-status").role("status")
-            .live_region(rune::LiveRegion::Polite).font(type_::LABEL).color(p.text);
-        return Some(group
+        let mute_target = target.clone();
+        let mute_lease = lease.clone();
+        let muted = s.voice.call_muted;
+        let status = status(word).role("status").live_region(rune::LiveRegion::Polite);
+        return Some(strip.child(group
             .children(name.is_none().then(|| home_voice_orb(p)))
             .child(status)
-            .child(button(&l, "End", Tone::Neutral, false).key("voice-call-end")
+            .child(acts.children(live.then(|| {
+                let label = if muted { "Unmute" } else { "Mute" };
+                let icon = if muted { &crate::look::icons::MIC_OFF } else { &crate::look::icons::MIC };
+                strip_control(&l, label, "text-secondary", false, Some(icon)).key("voice-call-mute").checked(muted)
+                    .on_press(move |s: &mut State| {
+                        if mute_target != conversation_draft_key(s) || !same_call(s, Some(&mute_lease)) {
+                            return;
+                        }
+                        if let Some(Talk { state: TalkState::Connected(peer, _, true), .. }) = s.voice.call.as_mut() {
+                            let next = !s.voice.call_muted;
+                            peer.set_muted(next);
+                            s.voice.call_muted = next;
+                        }
+                    })
+            }))
+            .child(strip_control(&l, "End", "red-text", false, None).key("voice-call-end")
                 .on_press_tx(move |s: &mut State, tx| {
                     if target == conversation_draft_key(s) && same_call(s, Some(&lease)) {
                         talk(s, tx);
                     }
-                })));
+                }))))
+            .children(name.is_none().then(|| s.voice.home_words.draw(None, s, p)).into_iter().flatten()));
     }
     let call = s.voice.ended_call.as_ref().filter(|call| call.target == target)?;
     let mut word = call.name.as_deref().map_or("Call ended".into(), |name| format!("Call with {name} ended"));
     if call.seconds > 0 {
         word.push_str(&format!(" · {}:{:02}", call.seconds / 60, call.seconds % 60));
     }
+    if call.name.is_none() && !call.home.started.is_empty() {
+        word.push_str(&format!(" · {}", locust_core::call_todos::todo_count(call.home.started.len())));
+    }
+    let draft = call.home.into_box();
     let lease = call.lease.clone();
-    Some(group
-        .child(text(word).key("voice-call-status").font(type_::LABEL).color(p.text))
-        .child(button(&l, "Close", Tone::Neutral, false).key("voice-call-close").on_press(move |s: &mut State| {
+    let draft_target = target.clone();
+    let draft_lease = lease.clone();
+    Some(strip.child(group
+        .child(status(word))
+        .child(acts.children((call.name.is_none() && !draft.is_empty()).then(|| {
+            strip_control(&l, "Put it in the chat box", "text-secondary", true, None).key("voice-call-put-in-box")
+                .on_press(move |s: &mut State| {
+                    if conversation_draft_key(s) != draft_target ||
+                        !s.voice.ended_call.as_ref().is_some_and(|call| Arc::ptr_eq(&call.lease, &draft_lease))
+                    {
+                        return;
+                    }
+                    let (start, end) = s.draft.range();
+                    let (text, cursor) = voice_typing::insert_text(&s.draft.text, &draft, start, end, native::MAX_PROMPT_LENGTH);
+                    if start < cursor {
+                        s.draft.insert(&text[start..cursor]);
+                    }
+                    s.voice.ended_call = None;
+                    s.draft.focused = true;
+                })
+        }))
+        .child(strip_control(&l, "Close", "text-secondary", false, None).key("voice-call-close").on_press(move |s: &mut State| {
             if conversation_draft_key(s) == target &&
                 s.voice.ended_call.as_ref().is_some_and(|call| Arc::ptr_eq(&call.lease, &lease))
             {
                 s.voice.ended_call = None;
             }
-        })))
+        }))))
+        .children(call.name.is_none().then(|| call.home.draw(Some(call), s, p)).into_iter().flatten()))
 }
 
 pub(super) fn notices(s: &State, p: &Palette) -> Vec<El> {

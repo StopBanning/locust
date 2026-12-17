@@ -39,12 +39,13 @@ pub(super) trait Devices: Send + Sync {
 pub(super) struct Input {
     tx: SyncSender<Vec<f32>>,
     connected: Arc<AtomicBool>,
+    muted: Arc<AtomicBool>,
     faulted: Arc<AtomicBool>,
 }
 
 impl Input {
     pub(super) fn samples(&self, pcm: &[f32]) {
-        if !self.connected.load(Ordering::Acquire) {
+        if !self.connected.load(Ordering::Acquire) || self.muted.load(Ordering::Acquire) {
             return;
         }
         // Never wait on the audio thread; let a slow peer drop samples rather than build delay.
@@ -97,10 +98,12 @@ pub(super) fn open(
         return Err(CANNOT_START.into());
     }
     let connected = Arc::new(AtomicBool::new(false));
+    let muted = Arc::new(AtomicBool::new(false));
     let faulted = Arc::new(AtomicBool::new(false));
     let (input_tx, input_rx) = mpsc::sync_channel(QUEUE);
     let microphone = devices.microphone(Input {
         tx: input_tx,
+        muted: muted.clone(),
         connected: connected.clone(),
         faulted: faulted.clone(),
     })?;
@@ -129,6 +132,7 @@ pub(super) fn open(
         microphone: Some(microphone),
         speaker: Some(speaker),
         connected,
+        muted,
         stop: Arc::new(AtomicBool::new(false)),
     }))
 }
@@ -148,9 +152,14 @@ struct Peer {
     speaker: Option<Box<dyn Send>>,
     connected: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    muted: Arc<AtomicBool>,
 }
 
 impl AudioPeer for Peer {
+    fn set_muted(&mut self, muted: bool) {
+        self.muted.store(muted, Ordering::Release);
+    }
+
     fn offer(&self) -> &str {
         &self.offer
     }
@@ -168,6 +177,7 @@ impl AudioPeer for Peer {
             return Err(why);
         }
         let stop = self.stop.clone();
+        let muted = self.muted.clone();
         let connected = self.connected.clone();
         // Signal only after the remote answer was accepted. A microphone callback before this drops its samples.
         self.connected.store(true, Ordering::Release);
@@ -175,7 +185,7 @@ impl AudioPeer for Peer {
         let worker = thread::Builder::new()
             .name("talk-audio".into())
             .spawn(move || {
-                relay(&mut opening, &stop);
+                relay(&mut opening, &stop, &muted);
                 connected.store(false, Ordering::Release);
                 drop(streams);
             });
@@ -192,12 +202,12 @@ impl AudioPeer for Peer {
     }
 }
 
-fn relay(wire: &mut Opening, stop: &AtomicBool) {
+fn relay(wire: &mut Opening, stop: &AtomicBool, muted: &AtomicBool) {
     while !stop.load(Ordering::Acquire) && !wire.faulted.load(Ordering::Acquire) {
         for _ in 0..QUEUE {
             match wire.input_rx.try_recv() {
                 Ok(pcm) => {
-                    if wire.transport.send(&pcm).is_err() {
+                    if !muted.load(Ordering::Acquire) && wire.transport.send(&pcm).is_err() {
                         return;
                     }
                 }

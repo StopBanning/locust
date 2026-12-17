@@ -161,7 +161,8 @@ pub(crate) const PEOPLE_PANEL_MEMORY_SCREEN_PARTS_MEMORY_TIDY_MENU: f32 = 8.0;
 pub(crate) const PEOPLE_PANEL_ROLE_SECTION_TEAM_ROLE: f32 = 9.0;
 pub(crate) const PEOPLE_PANEL_SAVED_APPROVALS: f32 = 12.0;
 pub(crate) const PEOPLE_PANEL_SAVED_APPROVALS_DOT: f32 = 3.0;
-pub(crate) const PEOPLE_PANEL_SHARE_CARD_BOX_EL: f32 = 10.0;
+// Electron shell.css:22291, the pictured card rather than its enclosing dialog.
+pub(crate) const PEOPLE_PANEL_SHARE_CARD_BOX_EL: f32 = 16.0;
 pub(crate) const PEOPLE_PANEL_TEAM_CARD_TEAM_MODE: f32 = 999.0;
 pub(crate) const PEOPLE_PANEL_TEAM_GRID_TEAM_SECTION: f32 = 3.5;
 // Existing Electron reference: shell.css:15908–15934.
