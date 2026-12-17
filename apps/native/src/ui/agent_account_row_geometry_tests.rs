@@ -140,3 +140,167 @@ fn only_the_matching_accounts_usage_is_given_a_full_line_before_the_rule() {
     assert!(nodes.iter().any(|e| e.parent == Some(index) && e.key.as_deref() == Some("usage-meters")));
     assert!(get(&format!("account-usage-{}", &other.id[8..16])).is_none(), "no reading, no usage row");
 }
+
+const METER_ACCOUNT_ID: &str = "account_1234567890abcdef1234567890abcdef";
+const METER_READING: &str = "5-hour window 35% used · weekly window 86% used · monthly window 100% used · previous window 75% used · resets 2021-12-17T12:00:00.000Z · as of 2021-12-17T14:05:00.000Z";
+const METER_NOW: &str = "2021-12-17T14:20:00.000Z";
+
+fn meter_fixture() -> State {
+    let mut s = State::default();
+    crate::agents_section::scene(&mut s);
+    s.settings_panel.agents.as_mut().unwrap().retain(|f| f.id == "codex");
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
+    s.scene_live_now_ms = Some(chrono::DateTime::parse_from_rfc3339(METER_NOW).unwrap().timestamp_millis());
+    s.agent_accounts.accounts = vec![Account {
+        id: METER_ACCOUNT_ID.into(), agent: Agent::Codex, name: "Studio".into(), state: AccountState::Ready,
+    }];
+    s.usage_readings.insert(format!("codex:{METER_ACCOUNT_ID}"), METER_READING.into());
+    s
+}
+
+fn mounted_settings(s: &State, cx: &mut Cx<State>) -> El {
+    crate::settings_panel::view(s, &Palette::new(cx.system_dark()))
+}
+
+// case: AgentAccountsSettings.tsx:94 and Screens.tsx:2407–2411 mount UsageMeters.tsx:16–44;
+// shell.css:24563–24634 and tokens.css:565 give the grid, track, typography, and inks.
+#[test]
+fn named_account_uses_the_regular_meter_grid_and_all_four_window_states() {
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    const COMPONENT: &str = include_str!("../../../desktop/src/renderer/src/components/UsageMeters.tsx");
+
+    fn css_rule<'a>(css: &'a str, selector: &str) -> &'a str {
+        css.split_once(&format!("{selector} {{")).unwrap().1.split_once('}').unwrap().0
+    }
+    fn px(css: &str, property: &str) -> f32 {
+        css.split_once(&format!("{property}: ")).unwrap().1.split_once("px").unwrap().0.parse().unwrap()
+    }
+    fn ink<'a>(css: &'a str, property: &str) -> &'a str {
+        css.split_once(&format!("{property}: var(--lc-")).unwrap().1.split_once(')').unwrap().0
+    }
+    fn by_key<'a>(els: &'a [rune::ElementInfo], key: &str, within: &str) -> Option<&'a rune::ElementInfo> {
+        els.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key) && e.path.starts_with(within))
+    }
+    fn near(actual: f32, expect: f32) {
+        assert!((actual - expect).abs() < 0.1, "expected {expect}, drew {actual}");
+    }
+
+    let bar_css = css_rule(CSS, ".lc-meter__bar");
+    let figure_css = css_rule(CSS, ".lc-meter__figure");
+    assert!(figure_css.contains("var(--lc-font-mono)") && figure_css.contains("tabular-nums"));
+    let track_w = px(bar_css, "width");
+    let track_h = px(bar_css, "height");
+    let track_r = px(bar_css, "border-radius");
+    let figure_size = px(TOKENS, "--lc-text-mono-caption");
+    let grid = css_rule(CSS, ".lc-meters");
+    let (row_gap, col_gap) = grid.split_once("gap: ").unwrap().1.split_once("px ").unwrap();
+    let row_gap: f32 = row_gap.parse().unwrap();
+    let col_gap: f32 = col_gap.split_once("px").unwrap().0.parse().unwrap();
+    let reset_words = COMPONENT.split_once("className=\"lc-meter__figure\">").unwrap().1.split_once('<').unwrap().0;
+    let as_of_prefix = COMPONENT.split_once("className=\"lc-meters__read\">").unwrap().1.split_once('{').unwrap().0;
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+
+    for dark in [true, false] {
+        let mut s = meter_fixture();
+        s.appearance = Some(dark);
+        s.usage_readings.insert("codex".into(), METER_READING.into());
+        let mut rt = rune::Runtime::with_text(s, mounted_settings, (976.0, 1800.0), rune::Env::new(dark, 1.0),
+            rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+        rt.frame(0.0);
+        let els = rt.elements();
+        let band = by_key(&els, "account-usage-12345678", "").expect("the named Codex account owns its meter");
+        let account = by_key(&els, "usage-meters", &band.path).expect("mounted account meter");
+        let regular = by_key(&els, "agents-inline-usage-codex", "").expect("mounted regular sign-in meter");
+        let old_or_grid = |suffix: &str| {
+            by_key(&els, &format!("settings-meter-{suffix}"), &account.path)
+                .or_else(|| by_key(&els, &format!("usage-meter-{suffix}"), &account.path))
+                .unwrap_or_else(|| panic!("named account meter {suffix} not mounted"))
+        };
+        let l = crate::look::controls::Look::new(dark);
+        // The old named-account renderer measured 48px, even with the same reading.
+        let first_bar = old_or_grid("0-track");
+        near(first_bar.rect[2], track_w);
+        near(account.rect[1] - band.rect[1], px(grid, "margin-top"));
+        let typography = rune::TextStyle::new(figure_size, 400.0).mono().features("'tnum' 1");
+        let grid_item = |suffix: &str| by_key(&els, &format!("settings-meter-{suffix}"), &account.path).unwrap();
+        for (i, (name, figure, used, modifier)) in [
+            ("5-hour", "65% left", 0.35, ""),
+            ("Weekly", "14% left", 0.86, ".is-pressing"),
+            ("Monthly", "0% left", 1.0, ".is-spent"),
+        ].into_iter().enumerate() {
+            let label = grid_item(&format!("{i}-name"));
+            let track = grid_item(&format!("{i}-track"));
+            let fill = grid_item(&format!("{i}-fill"));
+            let number = grid_item(&format!("{i}-figure"));
+            assert_eq!(label.text.as_deref(), Some(name));
+            assert_eq!(number.text.as_deref(), Some(figure));
+            near(number.rect[2], rune::text::advance(figure, typography));
+            near(track.rect[2], track_w);
+            near(track.rect[3], track_h);
+            near(track.radius, track_r);
+            near(fill.rect[2], track_w * used);
+            near(track.rect[0], first_bar.rect[0]);
+            near(track.rect[0] - label.rect[0] - label.rect[2], col_gap);
+            near(number.rect[0] - track.rect[0] - track.rect[2], col_gap);
+            near(track.rect[1] + track.rect[3] / 2.0, label.rect[1] + label.rect[3] / 2.0);
+            assert_eq!(track.fill, l.c(ink(bar_css, "background")));
+            let fig_rule = if modifier.is_empty() { figure_css } else { css_rule(CSS, &format!(".lc-meter{modifier} .lc-meter__figure")) };
+            let fill_rule = if modifier.is_empty() { css_rule(CSS, ".lc-meter__fill") } else { css_rule(CSS, &format!(".lc-meter{modifier} .lc-meter__fill")) };
+            assert_eq!(number.text_color, Some(l.c(ink(fig_rule, "color"))));
+            assert_eq!(fill.fill, l.c(ink(fill_rule, "background")));
+        }
+
+        let reset = grid_item("3-figure");
+        assert_eq!(reset.text.as_deref(), Some(reset_words));
+        assert_eq!(reset.text_color, Some(l.c(ink(css_rule(CSS, ".lc-meter.is-reset .lc-meter__figure"), "color"))));
+        near(reset.rect[0], first_bar.rect[0]);
+        assert!(by_key(&els, "settings-meter-3-track", &account.path).is_none());
+
+        for i in 1..=3 {
+            let previous = grid_item(&(i - 1).to_string());
+            let current = grid_item(&i.to_string());
+            near(current.rect[1] - previous.rect[1] - previous.rect[3], row_gap);
+        }
+        let read = by_key(&els, "settings-meters-read", &account.path).expect("its own as-of row");
+        assert!(read.text.as_deref().unwrap().starts_with(as_of_prefix));
+        assert_eq!(read.text_color, Some(l.c(ink(css_rule(CSS, ".lc-meters__read"), "color"))));
+        near(read.rect[0], grid_item("0-name").rect[0]);
+        let reset_row = grid_item("3");
+        near(read.rect[1] - reset_row.rect[1] - reset_row.rect[3], row_gap);
+        assert_eq!(regular.help, account.help, "the whole reading is the tooltip on both settings meters");
+        let by_relative_key = |container: &rune::ElementInfo| {
+            let mut children: Vec<_> = els.iter().filter(|e| e.path.starts_with(&container.path))
+                .filter_map(|e| e.key.as_ref().filter(|key| key.starts_with("settings-meter"))
+                    .map(|key| (key, e.text.as_ref(), e.fill, e.text_color, e.rect))).collect();
+            children.sort_by_key(|(key, ..)| *key);
+            children
+        };
+        let named_items = by_relative_key(account);
+        let regular_items = by_relative_key(regular);
+        assert_eq!(named_items.len(), regular_items.len());
+        for ((a_key, a_text, a_fill, a_ink, a), (b_key, b_text, b_fill, b_ink, b)) in named_items.iter().zip(&regular_items) {
+            assert_eq!((a_key, a_text, a_fill, a_ink), (b_key, b_text, b_fill, b_ink));
+            near(a[0] - account.rect[0], b[0] - regular.rect[0]);
+            near(a[1] - account.rect[1], b[1] - regular.rect[1]);
+            // The outer flex column has a different available width for the account row.
+            if a_text.is_some() || a_key.ends_with("-track") || a_key.ends_with("-fill") {
+                near(a[2], b[2]);
+            }
+            near(a[3], b[3]);
+        }
+    }
+}
+
+#[test]
+fn render_named_account_meter_reference() {
+    let Some(path) = std::env::var_os("LOCUST_JOB151_ACCOUNTS_PNG") else { return };
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Named account usage evidence", (976.0, 900.0), meter_fixture, mounted_settings)
+    };
+    let app = rune::App::new(spec).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    let args = ["--snap", path.to_str().unwrap(), "--crop", "account-usage-12345678", "--theme", "dark", "--at", "0", "--scale", "1"];
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+}
