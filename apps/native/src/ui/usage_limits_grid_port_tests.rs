@@ -163,11 +163,16 @@ fn usage_limits_reflow_at_electrons_minimum_width() {
     let min: f32 = rule(".lc-usage__limits").split_once("minmax(").unwrap().1.split_once("px").unwrap().0.parse().unwrap();
     let gap: f32 = rule(".lc-usage__limits").split_once("gap: ").unwrap().1.split_once("px ").unwrap().1.split_once("px").unwrap().0.parse().unwrap();
     let three = 3.0 * min + 2.0 * gap;
-    let mut rt = Runtime::new(fixture(), |s, _| limits(s, &Palette::new(true), chrono::Utc::now()), (three - 1., 900.0), Env::new(true, 1.0));
+    // Measure the real dialog body; its inset on both sides is 24px plus the 1px frame edge.
+    let shell = number(rule(".lc-dialog"), "border");
+    let dialog_inset: f32 = rule(".lc-usage__body").split_once("padding: ").unwrap().1
+        .split_whitespace().nth(1).unwrap().trim_end_matches("px").parse().unwrap();
+    let gutters = 2.0 * (shell + dialog_inset);
+    let mut rt = Runtime::new(fixture(), |s, _| view(s, &Palette::new(true)), (three + gutters - 1., 900.0), Env::new(true, 1.0));
     for _ in 0..32 { rt.frame(0.05); }
     let els = rt.elements();
     assert!(keyed(&els, "usage-limit-claude").rect[1] > keyed(&els, "usage-limit-codex").rect[1]);
-    rt.set_viewport((three, 900.0), 1.0);
+    rt.set_viewport((three + gutters, 900.0), 1.0);
     for _ in 0..32 { rt.frame(0.05); }
     let els = rt.elements();
     let (codex, claude) = (keyed(&els, "usage-limit-codex"), keyed(&els, "usage-limit-claude"));
