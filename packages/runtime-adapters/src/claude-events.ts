@@ -1,3 +1,4 @@
+import { toolDisplayTarget } from "./tool-display-target.js";
 import {
   boundedAnswerText,
   boundedMessageText,
@@ -595,7 +596,7 @@ export function createClaudeEventNormalizer(
   const now = context.now ?? (() => new Date());
 
   /** Text buffers per content block index, so a replace can be recognised. */
-  const openTools = new Map<string, { name: string; target?: string; title?: string; background?: boolean; parent?: string }>();
+  const openTools = new Map<string, { name: string; target?: string; displayTarget?: string; title?: string; background?: boolean; parent?: string }>();
   /** A subagent's type and one-line summary, by the Agent tool call that started it. */
   const subagentKinds = new Map<string, string>();
   const subagentSummaries = new Map<string, string>();
@@ -1123,8 +1124,10 @@ export function createClaudeEventNormalizer(
           if (itemId === undefined || openTools.has(itemId)) continue;
           const name = identityValue(block.name) ?? "tool";
           const target = claudeToolTarget(name, block.input);
+          const displayTarget = target === undefined ? toolDisplayTarget(block.input, name) : undefined;
           const title = claudeToolTitle(name, block.input);
-          openTools.set(itemId, { name, parent, ...(target === undefined ? {} : { target }), ...(title === undefined ? {} : { title }) });
+          openTools.set(itemId, { name, parent, ...(target === undefined ? {} : { target }),
+            ...(displayTarget === undefined ? {} : { displayTarget }), ...(title === undefined ? {} : { title }) });
           opened.push(
             emit("tool.started", {
               itemId,
@@ -1132,6 +1135,7 @@ export function createClaudeEventNormalizer(
               name,
               parentItemId: parent,
               ...(target === undefined ? {} : { command: boundedMessageText(target) }),
+              ...(displayTarget === undefined ? {} : { displayTarget }),
               ...(title === undefined ? {} : { title: boundedMessageText(title) }),
               phase: "started",
               evidence,
@@ -1173,16 +1177,18 @@ export function createClaudeEventNormalizer(
         const open = openTools.get(itemId);
         if (open === undefined) continue;
         const target = claudeToolTarget(open.name, block.input);
+        const displayTarget = target === undefined ? toolDisplayTarget(block.input, open.name) : undefined;
         const title = claudeToolTitle(open.name, block.input);
         const background = claudeToolBackgrounded(open.name, block.input);
         // A helper's type is on its own call (0.492), so its row carries it
         // however the launch and the runtime's notice about it are ordered.
         const helperType = /^(Agent|Task)$/.test(open.name) && isObject(block.input) ? stringValue(block.input.subagent_type) : undefined;
         if (helperType !== undefined && !subagentKinds.has(itemId)) subagentKinds.set(itemId, helperType);
-        if (target !== undefined || title !== undefined || background) {
+        if (target !== undefined || displayTarget !== undefined || title !== undefined || background) {
           openTools.set(itemId, {
             ...open,
             ...(target === undefined ? {} : { target }),
+            ...(displayTarget === undefined ? {} : { displayTarget }),
             ...(title === undefined ? {} : { title }),
             ...(background ? { background: true } : {})
           });
@@ -1197,7 +1203,7 @@ export function createClaudeEventNormalizer(
            * minutes of working thats the only info the user has been given").
            * The thread updates the open row it already has.
            */
-          if (open.target === undefined && open.title === undefined) {
+          if (open.target === undefined && ((open.title === undefined && open.displayTarget === undefined) || (displayTarget !== undefined && displayTarget !== open.displayTarget))) {
             restated.push(
               emit("tool.started", {
                 itemId,
@@ -1207,6 +1213,7 @@ export function createClaudeEventNormalizer(
                 // heredoc, a command of 29,322 characters, past the ledger's 16,384; the ledger refused the event
                 // and the run was stopped ("Mission event is not readable by the ledger reader", 2026-10-04).
                 ...(target === undefined ? {} : { command: boundedMessageText(target) }),
+                ...(displayTarget === undefined ? {} : { displayTarget }),
                 ...(title === undefined ? {} : { title: boundedMessageText(title) }),
                 ...(background ? { background: true } : {}),
                 // The helper's type while it works, not only once it reports:

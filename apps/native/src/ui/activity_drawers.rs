@@ -316,17 +316,12 @@ pub(super) fn tool_row_label(
     let result = if result == "running" && !d.helper && !shell_like { "still running".to_owned() } else { result };
     // A connector call names the server as its tool and the tool as its name (mcpToolParts).
     let mcp = locust_core::mcp_names::mcp_tool_parts(name);
-    let title = if !summary.is_empty() {
-        summary
-    } else if let Some(parts) = &mcp {
-        &parts.tool
-    } else if !d.arguments.is_empty() {
-        &d.arguments
-    } else if name == "manage_task" {
-        "Checked on a command"
+    let title = if summary.trim().is_empty() && let Some(parts) = &mcp {
+        parts.tool.clone()
     } else {
-        name
+        locust_core::tool_fold::shown_name_with_target(name, summary, &d.arguments, &d.display_target)
     };
+    let title = title.as_str();
     // A shell row names what ran, with the host and its quoting stripped (shellCommandText, withoutShellWrapper).
     let shell_title;
     let title = if locust_core::mission_export::is_shell_tool(name, None)
@@ -340,7 +335,10 @@ pub(super) fn tool_row_label(
     } else {
         title
     };
-    let title = if d.helper { locust_core::activity_entries::helper_description(name, title) } else { title };
+    let title = if d.helper {
+        let generic = locust_core::tool_fold::shown_name(name, "", "");
+        locust_core::activity_entries::helper_description(name, if title == generic { "" } else { title })
+    } else { title };
     // A tool the app has words for reads as what it did (activityEntries' `toolWords(..).did`, 0.610): Codex's image
     // tool was the row "imageGeneration done".
     let known = (!d.helper).then(|| locust_core::steps_line::tool_did(name, 1)).flatten().map(|did| {
@@ -379,7 +377,12 @@ pub(super) fn tool_row_label(
             // A shell row already says what ran; a word beside it would only repeat it.
             ""
         } else {
-            locust_core::activity_entries::file_tool_word(name)
+            let word = locust_core::activity_entries::file_tool_word(name);
+            if word == name && !matches!(word, "Read" | "Write" | "Edit" | "Grep" | "Glob" | "WebSearch" | "WebFetch" | "Image") {
+                ""
+            } else {
+                word
+            }
         };
         if tool_word.is_empty() || locust_core::activity_entries::tool_name(name, title).is_none() {
             format!("{title} · {result}")
@@ -1863,6 +1866,7 @@ mod tests {
                 reported_by: String::new(),
                 parent: String::new(),
                 arguments: String::new(),
+                display_target: String::new(),
                 output: String::new(),
                 output_reported: false,
                 runtime_status: String::new(),
@@ -2057,6 +2061,25 @@ mod tests {
         let label = tool_row_label("mcp__claude_ai_Robinhood__get_watchlists", status, "", &detail, true);
         assert!(label.starts_with("get_watchlists · Robinhood · "), "{label}");
         assert!(!label.contains("mcp__"), "{label}");
+    }
+
+    // Electron missionView.ts railToolName and ActivityCard.tsx tool text, through the actual mounted tool row.
+    #[test]
+    fn a_targetless_standalone_tool_does_not_repeat_a_raw_id_or_shell_verb() {
+        for (tool, said) in [("odd_widget", "Used odd widget"), ("run_command", "Ran a command")] {
+            let item = sample_tool("fallback", tool, "", false);
+            let mut rt = rune::Runtime::new((State::default(), item), |(s, item), _| activity_item(item, &Palette::new(true), s, "conv"), (600.0, 200.0), rune::Env::new(true, 1.0));
+            rt.frame(0.0);
+            let texts: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+            if tool == "run_command" {
+                // ActivityCard.tsx places the command and status in separate elements.
+                assert!(texts.iter().any(|text| text == said), "{texts:?}");
+                assert!(texts.iter().any(|text| text == "exit 0"), "{texts:?}");
+            } else {
+                assert!(texts.iter().any(|text| text.starts_with(&format!("{said} · "))), "{texts:?}");
+            }
+            assert!(!texts.iter().any(|text| text.contains(tool) || text.contains("Ran Ran")), "{texts:?}");
+        }
     }
 
     #[test]

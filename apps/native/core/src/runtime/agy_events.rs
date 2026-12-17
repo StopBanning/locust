@@ -25,6 +25,7 @@ pub fn tool_target(parameters: &Value) -> Option<String> {
     for key in [
         "CommandLine",
         "AbsolutePath",
+        "Path",
         "TargetFile",
         "Url",
         "Query",
@@ -130,6 +131,7 @@ struct Held {
     tool_kind: String,
     name: String,
     command: Option<String>,
+    display_target: Option<String>,
     evidence: Value,
     duration_ms: Option<i64>,
 }
@@ -273,6 +275,8 @@ impl AgyNormalizer {
             let mut p = json!({"itemId":call.item_id,"toolKind":call.tool_kind,"name":call.name,"phase":"completed","evidence":call.evidence});
             if let Some(c) = &call.command {
                 p["command"] = json!(text(c, 16384));
+            } else if let Some(hint) = &call.display_target {
+                p["displayTarget"] = json!(hint);
             }
             if let Some(d) = call.duration_ms {
                 p["durationMs"] = json!(d);
@@ -703,23 +707,31 @@ impl AgyNormalizer {
                 &Value::Null
             };
             let target = tool_target(&info["parameters"]);
+            let display_target = if target.is_none() {
+                crate::tool_fold::short_tool_argument(&name, &info["parameters"])
+            } else {
+                None
+            };
+            let give_target = |payload: &mut Value| {
+                if let Some(t) = &target {
+                    payload["command"] = json!(text(t, 16384));
+                } else if let Some(hint) = &display_target {
+                    payload["displayTarget"] = json!(hint);
+                }
+            };
             let item_id = format!("tool_{index}");
             let mut events = Vec::new();
             if state == "ACTIVE" {
                 if self.open_tools.insert(index) {
                     let mut p = json!({"itemId":item_id,"toolKind":name,"name":name,"phase":"started","evidence":evidence});
-                    if let Some(t) = &target {
-                        p["command"] = json!(text(t, 16384));
-                    }
+                    give_target(&mut p);
                     events.push(self.event("tool.started", p));
                 }
                 return events;
             }
             if !self.open_tools.contains(&index) {
                 let mut p = json!({"itemId":item_id,"toolKind":name,"name":name,"phase":"started","evidence":evidence});
-                if let Some(t) = &target {
-                    p["command"] = json!(text(t, 16384));
-                }
+                give_target(&mut p);
                 events.push(self.event("tool.started", p));
             }
             self.open_tools.remove(&index);
@@ -752,15 +764,14 @@ impl AgyNormalizer {
                     tool_kind: name.clone(),
                     name,
                     command: target,
+                    display_target,
                     evidence,
                     duration_ms,
                 });
                 return events;
             }
             let mut p = json!({"itemId":item_id,"toolKind":name,"name":name,"phase":"completed","evidence":evidence});
-            if let Some(t) = &target {
-                p["command"] = json!(text(t, 16384));
-            }
+            give_target(&mut p);
             if let Some(o) = &output {
                 p["output"] = json!(text(o, 16384));
             }

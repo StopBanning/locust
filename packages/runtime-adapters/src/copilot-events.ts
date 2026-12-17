@@ -1,3 +1,4 @@
+import { toolDisplayTarget } from "./tool-display-target.js";
 import {
   boundedAnswerText,
   boundedMessageText,
@@ -515,6 +516,7 @@ export function createCopilotEventNormalizer(
       const itemId = identityValue(data.toolCallId) ?? `tool_${String(record.sequence)}`;
       const kind = identityValue(data.toolName) ?? "tool";
       const command = copilotToolCommand(data.arguments);
+      const displayTarget = command === undefined ? toolDisplayTarget(data.arguments, kind) : undefined;
       openTools.set(itemId, { kind, ...(command === undefined ? {} : { command }) });
       return [
         emit("tool.started", {
@@ -522,6 +524,7 @@ export function createCopilotEventNormalizer(
           toolKind: kind,
           name: kind,
           ...(command === undefined ? {} : { command: boundedMessageText(command) }),
+          ...(displayTarget === undefined ? {} : { displayTarget }),
           phase: "started",
           evidence,
         }),

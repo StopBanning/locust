@@ -50,6 +50,7 @@ export interface ActivityDetail {
    * the same path twice with nothing to tell them apart.
    */
   readonly tool?: string
+  readonly displayTarget?: string
   /** What the model said it was doing, on the runtimes that carry one. */
   readonly title?: string
   /**
@@ -186,6 +187,33 @@ export function foldedToolsLead(count: number, verb: string | undefined): string
   return `${String(count)} tool calls`
 }
 
+type ToolRowWords = { readonly name: string; readonly toolKind?: string; readonly command?: string; readonly displayTarget?: string }
+
+function toolRowTarget(tool: ToolRowWords): string | undefined {
+  const command = tool.command === undefined ? undefined : withoutShellWrapper(tool.command)
+  return [command, tool.displayTarget].find(value =>
+    value !== undefined && value.trim() !== '' && value.trim().toLowerCase() !== tool.name.trim().toLowerCase())
+}
+
+function toolRowFallback(tool: ToolRowWords): string {
+  if (SUBAGENT_TOOL.test(tool.name)) return subagentVerb(tool.name)
+  const words = (tool.name + ' ' + (tool.toolKind ?? '')).replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/)
+  if (isShellTool(tool.name, tool.toolKind) || words.some(word => word === 'shell' || word === 'command')) return 'Ran a command'
+  if (words.includes('websearch') || (words.includes('web') && words.includes('search'))) return 'Searched the web'
+  if (words.some(word => word === 'search' || word === 'grep' || word === 'find' || word === 'glob')) return 'Searched'
+  if (words.some(word => READ_TOOL_WORDS.has(word))) return 'Read a file'
+  if (editToolName(tool.name)) return 'Changed a file'
+  if (words.includes('fetch') || words.includes('browse')) return 'Opened a page'
+  const human = tool.name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[^a-z0-9]+/gi, ' ').trim().toLowerCase()
+  return human === '' || human === 'tool' ? 'Used a tool' : `Used ${human}`
+}
+
+function activityToolName(detail: ActivityDetail): string {
+  if (detail.tool !== detail.name && detail.name.trim() !== '') return detail.name
+  const tool = { name: detail.name, toolKind: detail.kind, ...(detail.displayTarget === undefined ? {} : { displayTarget: detail.displayTarget }) }
+  return toolRowTarget(tool) ?? toolRowFallback(tool)
+}
+
 export function foldedToolsNames(names: readonly string[]): string {
   const shown = names.slice(0, FOLDED_TOOL_NAMES_SHOWN).join(', ')
   const rest = names.length - FOLDED_TOOL_NAMES_SHOWN
@@ -216,6 +244,7 @@ export type ActivityEntry =
     }
   | {
       readonly kind: 'shell'
+      readonly displayOnly?: true
       readonly key: string
       readonly command: string
       /**
@@ -333,6 +362,7 @@ export type ActivityEntry =
     }
   | {
       readonly kind: 'unreported' | 'tool'
+      readonly displayOnly?: true
       readonly key: string
       readonly name: string
       /** The runtime's own word for what it did: `read`, `search`, `list`. */
@@ -408,11 +438,13 @@ export function activityEntries(
       return
     }
     if (detail.kind === 'shell') {
+      const missingCommand = detail.name.trim() === '' || detail.tool === detail.name
       entries.push({
         kind: 'shell',
         key: `shell_${String(index)}`,
-        command: shellCommandText(detail.name),
-        title: detail.title,
+        command: missingCommand ? '' : shellCommandText(detail.name),
+        title: detail.title ?? (missingCommand ? activityToolName(detail) : undefined),
+        ...(missingCommand ? { displayOnly: true as const } : {}),
         ...(detail.background === true ? { background: true } : {}),
         ...(detail.backgroundEnded === undefined ? {} : { backgroundEnded: detail.backgroundEnded }),
         settled: detail.settled,
@@ -476,7 +508,7 @@ export function activityEntries(
           kind: 'helper',
           key: `helper_${String(entries.length)}`,
           // The target is what the helper was asked; without one, say so.
-          description: detail.tool !== undefined && detail.tool !== detail.name ? detail.name : subagentVerb(detail.tool),
+          description: detail.tool === undefined ? subagentVerb(detail.tool) : activityToolName(detail),
           // Claude Code's launcher carries the subagent's type in status;
           // Codex's carries the call's lifecycle word, which is not a type.
           ...(detail.status === undefined || /^(error|completed|failed|in_progress|started|cancelled)$/i.test(detail.status) ? {} : { subagentType: detail.status }),
@@ -493,7 +525,7 @@ export function activityEntries(
       // A plan update or a wait that names nothing reads as what it did, never
       // as the runtime's tool id: Colin saw Antigravity's bare `manage_task
       // done` (0.541), which was a check on a background command (0.542).
-      const skill = detail.kind === 'edit' ? undefined : skillCalled(detail.tool ?? detail.name, detail.tool === undefined || detail.tool === detail.name ? '' : detail.name)
+      const skill = detail.kind === 'edit' ? undefined : skillCalled(detail.tool ?? detail.name, detail.tool === undefined || detail.tool === detail.name ? detail.displayTarget ?? '' : detail.name)
       if (skill !== undefined) {
         entries.push({ kind: 'tool', key: `item_${String(index)}`, name: skillWords(skill, false), tool: undefined, settled: detail.settled, failed })
         return
@@ -517,7 +549,8 @@ export function activityEntries(
         // locust-walk-ws-EfOL3P, C:\Users\..." and was cut off there (Yurt's
         // beta report, #16). Relative to the folder like every file row; a
         // name that is not a path comes back as it was.
-        name: relativePath(detail.name, workspacePath),
+        name: relativePath(activityToolName(detail), workspacePath),
+        ...(detail.tool === detail.name ? { displayOnly: true as const } : {}),
         tool: detail.tool === detail.name ? undefined : detail.tool,
         settled: detail.settled,
         failed,
@@ -599,7 +632,7 @@ export function pathInWorkspace(path: string, workspacePath: string | undefined)
 export function netFileEntries(entries: readonly ActivityEntry[], workspacePath?: string): readonly ActivityEntry[] {
   const key = (path: string): string => relativePath(path, workspacePath).replace(/[\\/]+/g, '/').toLowerCase()
   const pathOf = (entry: ActivityEntry): string | undefined =>
-    entry.kind === 'file' ? key(entry.file.path) : entry.kind === 'unreported' ? key(entry.name) : undefined
+    entry.kind === 'file' ? key(entry.file.path) : entry.kind === 'unreported' && !entry.displayOnly ? key(entry.name) : undefined
   const netPaths = new Set(entries.flatMap((entry) => (entry.kind === 'file' && entry.net === true ? [key(entry.file.path)] : [])))
   /*
    * A FILE THE HOST SAW CHANGE BUT COULD NOT READ (0.672): over 64 KB, or in
@@ -612,13 +645,13 @@ export function netFileEntries(entries: readonly ActivityEntry[], workspacePath?
   for (const entry of entries) {
     if (entry.kind === 'file' && entry.net !== true) stepsOf.set(key(entry.file.path), (stepsOf.get(key(entry.file.path)) ?? 0) + 1)
   }
-  const unreadPaths = new Set(entries.flatMap((entry) => (entry.kind === 'unreported' && entry.observed === true ? [key(entry.name)] : [])))
+  const unreadPaths = new Set(entries.flatMap((entry) => (entry.kind === 'unreported' && !entry.displayOnly && entry.observed === true ? [key(entry.name)] : [])))
   const withoutSteps = entries.filter((entry) => {
     const path = pathOf(entry)
     if (path === undefined) return true
     if (netPaths.has(path)) return entry.kind === 'file' && entry.net === true
     if (unreadPaths.has(path) && (stepsOf.get(path) ?? 0) > 0) {
-      return stepsOf.get(path) === 1 ? entry.kind === 'file' : entry.kind === 'unreported' && entry.observed === true
+      return stepsOf.get(path) === 1 ? entry.kind === 'file' : entry.kind === 'unreported' && !entry.displayOnly && entry.observed === true
     }
     return true
   })
@@ -699,7 +732,7 @@ export function laterFileChanges(
           const held = at(entry.file.path)
           held.changes.push(entry.file)
           if (entry.truncated) held.cannot ??= 'its recorded change was cut short'
-        } else if (entry.kind === 'unreported' && !entry.failed && entry.neverRan === undefined) {
+        } else if (entry.kind === 'unreported' && !entry.displayOnly && !entry.failed && entry.neverRan === undefined) {
           at(entry.name).cannot ??= 'its change was recorded without the lines'
         }
       }
@@ -1916,7 +1949,7 @@ export function activityTrace(
     // A parsed diff is a change that landed, by definition -- it is the change.
     if (entry.kind === 'file') changedPaths.add(pathKey(entry.file.path))
     // An edit the runtime named but did not diff counts only if it succeeded.
-    else if (entry.kind === 'unreported' && entry.failed !== true) changedPaths.add(pathKey(entry.name))
+    else if (entry.kind === 'unreported' && !entry.displayOnly && entry.failed !== true) changedPaths.add(pathKey(entry.name))
   }
   const files = changedPaths.size
   const helpers = entries.filter((entry) => entry.kind === 'helper')
@@ -2266,7 +2299,7 @@ export function liveActionLine(detail: ActivityDetail, workspacePath?: string): 
   if (detail.kind === 'helper') return `Asking a helper${detail.name.trim().length === 0 ? '' : `: ${clip(detail.name.trim(), 40)}`}`
   if (detail.kind === 'edit') {
     const entry = activityEntries([detail], workspacePath)[0]
-    const path = entry === undefined ? undefined : entry.kind === 'file' ? entry.file.path : entry.kind === 'unreported' ? entry.name : undefined
+    const path = entry === undefined ? undefined : entry.kind === 'file' ? entry.file.path : entry.kind === 'unreported' && !entry.displayOnly ? entry.name : undefined
     const name = path === undefined ? undefined : fileName(path) ?? path
     const verb = entry?.kind === 'file' && entry.file.status === 'ADDED' ? 'Creating' : entry?.kind === 'file' && entry.file.status === 'DELETED' ? 'Deleting' : 'Editing'
     return name === undefined ? 'Editing a file' : `${verb} ${clip(name, 40)}`
@@ -2406,7 +2439,7 @@ export function stepsLine(details: readonly ActivityDetail[], finished: boolean,
       const entries = activityEntries([detail], workspacePath)
       for (const entry of entries) {
         if (entry.kind === 'file') note(entry.file.status === 'ADDED' ? 'created' : entry.file.status === 'DELETED' ? 'deleted' : 'edited', fileName(entry.file.path) ?? entry.file.path)
-        else if (entry.kind === 'unreported') note('edited', fileName(entry.name) ?? entry.name)
+        else if (entry.kind === 'unreported') note('edited', entry.displayOnly ? undefined : fileName(entry.name) ?? entry.name)
       }
       continue
     }
@@ -3392,6 +3425,7 @@ export function buildThread(
           const child: ActivityDetail = {
             kind: toolKindOf(event),
             name: mcpChild?.tool ?? (event.payload.command === undefined ? undefined : withoutShellWrapper(event.payload.command)) ?? event.payload.name,
+            ...(mcpChild !== undefined || event.payload.displayTarget === undefined ? {} : { displayTarget: event.payload.displayTarget }),
             tool: mcpChild?.server ?? event.payload.name,
             ...(typeof event.payload.title === 'string' && event.payload.title.length > 0 ? { title: event.payload.title } : {}),
             settled: false
@@ -3442,10 +3476,8 @@ export function buildThread(
         const mcp = mcpToolParts(event.payload.name)
         const detail: ActivityDetail = {
           kind: toolKindOf(event),
-          name:
-            mcp?.tool
-            ?? (event.payload.command === undefined ? undefined : withoutShellWrapper(event.payload.command))
-            ?? event.payload.name,
+          name: mcp?.tool ?? (event.payload.command === undefined ? undefined : withoutShellWrapper(event.payload.command)) ?? event.payload.name,
+          ...(mcp !== undefined || event.payload.displayTarget === undefined ? {} : { displayTarget: event.payload.displayTarget }),
           tool: mcp?.server ?? event.payload.name,
           // Only Claude Code and OpenCode send one; the others leave it
           // undefined and their rows read exactly as they always have.
@@ -4680,11 +4712,11 @@ export function clockOf(occurredAt: string): string {
  * C:/Users/.../src/signup.ts", then "file_change finished" -- the runtimes'
  * own type names, two rows a call (first-impressions pass, 0.354). Locust is
  * for any AI user, and a person reads "Ran npm test" and "Changed signup.ts".
- * The words the thread's activity card already uses; a tool this does not
- * recognise keeps its own name, never a guess.
+ * The words the thread's activity card already uses; when the runtime sent no
+ * target, use a description of the action instead of its transport id.
  */
-export function railToolName(tool: { readonly name: string; readonly toolKind?: string; readonly command?: string }): string {
-  const target = tool.command?.replace(/\s+/g, ' ').trim()
+export function railToolName(tool: ToolRowWords): string {
+  const target = toolRowTarget(tool)?.replace(/\s+/g, ' ').trim()
   const shown = target === undefined || target.length === 0 ? undefined : target
   if (isShellTool(tool.name, tool.toolKind)) return railLabel(shown === undefined ? 'Ran a command' : `Ran ${shellCommandText(shown)}`)
   const file = shown === undefined ? undefined : (shown.split(/[\\/]/).filter((part) => part.length > 0).at(-1) ?? shown)
@@ -4704,7 +4736,7 @@ export function railToolName(tool: { readonly name: string; readonly toolKind?: 
   // A tool the thread has words for (TOOL_WORDS: an image, Locust's git tool) says them here too.
   const known = toolWords(tool.name)?.did(1)
   if (known !== undefined) return railLabel(`${known.charAt(0).toUpperCase()}${known.slice(1)}`)
-  return railLabel(shown === undefined ? tool.name : `${tool.name} · ${shown}`)
+  return railLabel(shown === undefined ? toolRowFallback(tool) : `${tool.name} · ${shown}`)
 }
 
 /**
@@ -6160,7 +6192,7 @@ export function producedFiles(
   const seen = new Set<string>()
   const rows: { path: string; shown: string; status: string | undefined }[] = []
   for (const entry of entries) {
-    const path = entry.kind === 'file' ? entry.file.path : entry.kind === 'unreported' && entry.failed !== true ? entry.name : undefined
+    const path = entry.kind === 'file' ? entry.file.path : entry.kind === 'unreported' && !entry.displayOnly && entry.failed !== true ? entry.name : undefined
     if (path === undefined) continue
     const id = key(path)
     if (seen.has(id)) continue
