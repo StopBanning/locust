@@ -51,6 +51,10 @@ pub trait EngineApi: std::marker::Send + Sync {
     }
     /// The conversations with a running turn.
     fn running(&self) -> Vec<String>;
+    /// An authoritative reading for destructive actions, not a cached rendering snapshot.
+    fn running_now(&self) -> Result<Vec<String>, String> {
+        Ok(self.running())
+    }
     /// Post-edit checks currently running: `(mission_id, command)`.
     fn running_checks(&self) -> Vec<(String, String)> {
         Vec::new()

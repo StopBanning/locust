@@ -533,6 +533,25 @@ fn request_was(line: &str, op: &str) -> bool {
     serde_json::from_str::<Value>(line).ok().is_some_and(|r| r["op"] == op)
 }
 
+/// Ask directly for the current list. Treat malformed engine replies like a failed read, not an empty list.
+fn running_now(call: impl FnOnce(Value) -> Result<Value, String>) -> Result<Vec<String>, String> {
+    serde_json::from_value(call(json!({"op": "running"}))?)
+        .map_err(|_| "Locust's engine gave an answer that could not be read.".into())
+}
+
+#[cfg(test)]
+#[test]
+fn worktree_removal_asks_the_engine_for_current_running_ids_and_requires_a_valid_list() {
+    // apps/desktop/src/main/index.ts:9773–9778 asks for a new worktree list before removing.
+    assert_eq!(running_now(|request| {
+        assert_eq!(request, json!({"op": "running"}));
+        Ok(json!(["m_live"]))
+    }), Ok(vec!["m_live".into()]));
+    assert!(running_now(|_| Ok(json!(null))).is_err());
+    assert!(running_now(|_| Ok(json!(["m_live", 0]))).is_err());
+    assert_eq!(running_now(|_| Err("Connection lost.".into())), Err("Connection lost.".into()));
+}
+
 /// A running engine: the lock it holds and the socket it answers on.
 pub struct Server {
     socket: PathBuf,
@@ -1100,6 +1119,22 @@ impl EngineApi for Client {
     }
     fn running(&self) -> Vec<String> {
         self.reads().map(|r| r.running.clone()).unwrap_or_default()
+    }
+    fn running_now(&self) -> Result<Vec<String>, String> {
+        running_now(|request| {
+            // This check runs immediately before removal on a press. Do not wait out an engine restart or
+            // the ordinary request budget when it is unavailable: keep the copy and let the person retry.
+            let socket = UnixStream::connect(&self.inner.socket).map_err(|e| e.to_string())?;
+            let mut line = Line::open(socket)?;
+            const REMOVAL_CHECK_BUDGET: Duration = Duration::from_millis(500);
+            line.stream.set_read_timeout(Some(REMOVAL_CHECK_BUDGET)).map_err(|e| e.to_string())?;
+            line.stream.set_write_timeout(Some(REMOVAL_CHECK_BUDGET)).map_err(|e| e.to_string())?;
+            let reply = line.exchange(&request)?;
+            if let Some(error) = reply.get("error").and_then(Value::as_str) {
+                return Err(error.into());
+            }
+            Ok(reply["ok"].clone())
+        })
     }
     fn running_checks(&self) -> Vec<(String, String)> {
         self.reads().map(|r| r.checks.clone()).unwrap_or_default()
