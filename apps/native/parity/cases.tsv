@@ -5887,6 +5887,7 @@ apps/desktop/src/renderer/src/missionView.test.ts	says the git a run with no she
 apps/desktop/src/renderer/src/missionView.test.ts	says a tool call OpenCode could not run, never "used invalid"	yes
 apps/desktop/src/renderer/src/missionView.test.ts	folds projected targets, prefers a known command, and describes a targetless call in words	no
 apps/desktop/src/renderer/src/missionView.test.ts	does not claim a file was produced based on a display-only argument	no
+apps/desktop/src/renderer/src/missionView.test.ts	does not treat a fallback shell label as a reported command	no
 apps/desktop/src/renderer/src/missionView.test.ts	uses readable words for an unknown tool with no target	no
 apps/desktop/src/renderer/src/missions-lists-conversations.test.tsx	is one row per conversation, where its newest turn stood	yes
 apps/desktop/src/renderer/src/missions-lists-conversations.test.tsx	names it by its first turn, stands it on its newest, and holds every turn oldest first	yes
