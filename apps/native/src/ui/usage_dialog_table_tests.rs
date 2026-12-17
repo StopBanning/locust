@@ -6,7 +6,7 @@ const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
 const COMPONENT: &str = include_str!("../../../desktop/src/renderer/src/components/UsageDialog.tsx");
 
 fn rule(selector: &str) -> &'static str {
-    CSS.split_once(&format!("{selector} {{")).unwrap().1.split_once('}').unwrap().0
+    CSS.split_once(&format!("\n{selector} {{")).unwrap().1.split_once('}').unwrap().0
 }
 
 fn value<'a>(rule: &'a str, property: &str) -> &'a str {

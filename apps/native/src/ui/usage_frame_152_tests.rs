@@ -13,7 +13,7 @@ fn value(rule: &str, property: &str) -> f32 {
 fn mounted(s: State, size: (f32, f32), dark: bool) -> Runtime<State> {
     let mut rt = Runtime::new(s, crate::view, size, Env::new(dark, 1.0));
     rt.frame(0.0);
-    rt.frame(1.0);
+    for _ in 0..32 { rt.frame(0.05); }
     rt
 }
 
@@ -135,6 +135,43 @@ fn live_usage_keeps_electrons_shared_segment_geometry_and_hover() {
     let (x, y) = rt.find("usage-range-7d").unwrap();
     rt.pointer_move(x, y);
     for _ in 0..20 { rt.frame(1.0 / 60.0); }
-    assert_eq!(info(&rt, "usage-range-7d").fill, l.c("hover-surface"));
+    let picked = info(&rt, "usage-range-7d");
+    assert!(picked.hover > 0.99, "the real range is hovered");
+    let alpha = l.c("hover-surface").a;
+    assert!(rt.instances.iter().any(|i| {
+        i.rect.iter().zip(picked.rect).all(|(a, b)| (a - b).abs() < 0.5)
+            && (i.fill[3] - alpha).abs() < 0.002
+    }), "the hover wash is painted over the transparent rest fill");
     assert!(info(&rt, "usage-range-7d").focusable);
+}
+
+#[test]
+fn render_job152_usage_reference() {
+    use chrono::{TimeZone, Utc};
+    let Some(dir) = std::env::var_os("LOCUST_JOB152_RENDER_DIR") else { return };
+    fn fixture() -> State {
+        let now = Utc.with_ymd_and_hms(2026, 12, 17, 18, 0, 0).unwrap().with_timezone(&chrono::Local);
+        let mut s = State::default();
+        scene(&mut s);
+        let mode = std::env::var("LOCUST_JOB152_RENDER_MODE").unwrap();
+        s.appearance = Some(mode.starts_with("dark"));
+        s.usage_panel.summary = Some(Ok(usage_summary(&demo_turns(now), UsageRange::Days30, now)));
+        s.usage_panel.readings.push(("antigravity".into(), "Gemini: weekly window 67% left · as of 2026-12-17T17:50:00.000Z".into()));
+        if mode.ends_with("loading") {
+            s.usage_panel.range = UsageRange::Days7;
+            s.usage_panel.summary = None;
+            s.usage_panel.loading = true;
+        }
+        s
+    }
+    let mode = std::env::var("LOCUST_JOB152_RENDER_MODE").unwrap();
+    let path = std::path::PathBuf::from(dir).join(format!("{mode}.png"));
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS,
+        families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Usage comparison", (1215.0, 900.0), fixture, crate::view)
+    };
+    let app = rune::App::new(spec).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    let args = ["--snap", path.to_str().unwrap(), "--theme", if mode.starts_with("dark") { "dark" } else { "light" }, "--at", "1.5", "--scale", "1"];
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
 }
