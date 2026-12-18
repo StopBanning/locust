@@ -465,7 +465,7 @@ fn render_job156_whats_new() {
             let img = file.with_extension("png");
             let tree = file.with_extension("tree");
             let mut cli = vec!["--snap", img.to_str().unwrap(), "--crop", crop, "--tree", tree.to_str().unwrap(),
-                "--theme", theme, "--at", "1.0", "--scale", "1"];
+                "--theme", theme, "--at", "1.0", "--scale", "1", "--fps", "12"];
             let script = file.with_extension("json");
             if event != "" {
                 let input = match event {
