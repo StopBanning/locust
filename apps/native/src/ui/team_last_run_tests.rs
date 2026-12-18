@@ -184,7 +184,6 @@ fn team_card_names_the_age_of_sages_completed_routine_without_its_mission() {
     let stored = locust_core::routines::list(&store).unwrap();
     let receipt = &stored["routines"][0];
     assert_eq!(receipt["runs"], 1);
-    assert_eq!(receipt["lastCompletedAt"], receipt["lastRunAt"], "record_run stamps the actual completion in the same receipt");
     let completed_at = fixed_time(receipt["lastRunAt"].as_str().unwrap());
     for dark in [true, false] {
         let rt = draw_team(team_state(&store, completed_at + chrono::Duration::hours(2)), dark);
@@ -194,6 +193,7 @@ fn team_card_names_the_age_of_sages_completed_routine_without_its_mission() {
         let age = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("2 hours ago")).unwrap();
         assert_eq!(age.text_color, Some(crate::look::tokens(dark).color("text-primary")));
     }
+    assert_eq!(receipt["lastCompletedAt"], receipt["lastRunAt"], "record_run stamps the actual completion in the same receipt");
     std::fs::remove_dir_all(root).unwrap();
 }
 
