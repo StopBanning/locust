@@ -4752,7 +4752,8 @@ fn flush_approvals(writer: &mut LedgerWriter, channel: &Channel, mission_id: &st
 /// An approval flush in a run that streams (streamed-event-batches.ts): the text that came before the cards is written
 /// first, so their records stand after it. `drive_runtime` takes what the runtime already holds into `text` first.
 fn flush_approvals_after_text(
-    writer: &mut LedgerWriter,
+    ledger: &RunLedger,
+    disk: &mut LedgerDisk,
     mission_id: &str,
     text: &mut crate::long_answer_batch::StreamBatcher,
     recorded: Vec<crate::approval::Recorded>,
@@ -4760,9 +4761,44 @@ fn flush_approvals_after_text(
     if recorded.is_empty() {
         return Ok(());
     }
-    let flushed = text.flush(|batch| write_text(writer, batch));
-    write_approvals(writer, mission_id, recorded);
+    let flushed = text.flush_on(disk);
+    write_approvals(&mut ledger.writer(), mission_id, recorded);
     flushed
+}
+
+/// The run's ledger writer, shared by the run loop and its write in flight: the loop writes through it only once
+/// nothing is on the disk.
+struct RunLedger<'w>(Mutex<&'w mut LedgerWriter>);
+
+impl<'w> RunLedger<'w> {
+    fn writer(&self) -> std::sync::MutexGuard<'_, &'w mut LedgerWriter> {
+        crate::invariants::lock(&self.0)
+    }
+}
+
+/// The run's one write in flight (streamed-event-batches.ts `writer`): a thread of the run's own writes each batch it
+/// is handed, as one append, while the run loop reads on.
+struct LedgerDisk {
+    to: std::sync::mpsc::Sender<Vec<crate::runtime::Event>>,
+    back: std::sync::mpsc::Receiver<io::Result<()>>,
+}
+
+impl crate::long_answer_batch::Disk for LedgerDisk {
+    fn begin(&mut self, batch: Vec<crate::runtime::Event>) {
+        // A writer that is gone answers the next look with its failure.
+        let _ = self.to.send(batch);
+    }
+    fn landed(&mut self, wait: bool) -> Option<io::Result<()>> {
+        let gone = || io::Error::other("Mission ledger is unavailable");
+        if wait {
+            return Some(self.back.recv().unwrap_or_else(|_| Err(gone())));
+        }
+        match self.back.try_recv() {
+            Ok(written) => Some(written),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(gone())),
+        }
+    }
 }
 
 /// A streamed batch, in one write, on disk before the window can read it (long_answer_batch.rs).
@@ -5145,6 +5181,68 @@ fn drive_runtime(
     mission_id: &str,
     store: &Store,
 ) {
+    let pipe = Pipe { max_waiting: MAX_WAITING_EVENTS, before_append: &|_| {} };
+    drive_runtime_with(runtime, writer, flag, registered, channel, mission_id, store, pipe);
+}
+
+/// How many events may wait for the disk before the run loop stops reading (codex-mission.ts:436-442,
+/// `MAX_WAITING_EVENTS`): past it the loop waits for the append in flight, and the runtime's records back up into its
+/// own bounded queue, as they always did.
+pub(crate) const MAX_WAITING_EVENTS: usize = 1_000;
+
+/// How the run loop's writes go: how many events may wait for the disk (codex-mission.ts `maxWaitingEvents`, which
+/// Electron's tests lower), and what sees each append just before it is written (where a test holds one, as Electron's
+/// fake ledger does).
+pub(crate) struct Pipe<'a> {
+    pub(crate) max_waiting: usize,
+    pub(crate) before_append: &'a (dyn Fn(&[crate::runtime::Event]) + Sync),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drive_runtime_with(
+    runtime: &mut dyn Runtime,
+    writer: &mut LedgerWriter,
+    flag: &Arc<AtomicBool>,
+    registered: &mut Option<Registered>,
+    channel: &Channel,
+    mission_id: &str,
+    store: &Store,
+    pipe: Pipe,
+) {
+    let ledger = RunLedger(Mutex::new(writer));
+    std::thread::scope(|scope| {
+        let (to, batches) = std::sync::mpsc::channel::<Vec<crate::runtime::Event>>();
+        let (landed, back) = std::sync::mpsc::channel();
+        let ledger = &ledger;
+        let before_append = pipe.before_append;
+        scope.spawn(move || {
+            for batch in batches {
+                before_append(&batch);
+                let written = write_text(&mut ledger.writer(), batch);
+                if landed.send(written).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut disk = LedgerDisk { to, back };
+        drive_loop(runtime, ledger, &mut disk, flag, registered, channel, mission_id, store, pipe.max_waiting);
+    });
+}
+
+/// The run loop (codex-mission.ts `consume`): reads the runtime's events, and writes them through `disk`, one append in
+/// flight while it reads on, waiting for the disk only when `max_waiting` events wait for it.
+#[allow(clippy::too_many_arguments)]
+fn drive_loop(
+    runtime: &mut dyn Runtime,
+    ledger: &RunLedger,
+    disk: &mut LedgerDisk,
+    flag: &Arc<AtomicBool>,
+    registered: &mut Option<Registered>,
+    channel: &Channel,
+    mission_id: &str,
+    store: &Store,
+    max_waiting: usize,
+) {
     if runtime.can_steer() {
         crate::invariants::lock(&STEER_CAPABLE)
             .get_or_insert_with(std::collections::HashSet::new)
@@ -5162,29 +5260,35 @@ fn drive_runtime(
         crate::mid_turn::run_ended(mission_id);
     };
     let mut stopped = false;
-    // Text is held up to 50 ms and written in one go; anything else writes it at once, ahead of itself.
+    // Text is held up to 50 ms and written in one go; anything else is written at once, ahead of itself, or with the
+    // next append if one is on the disk.
     let mut text = crate::long_answer_batch::StreamBatcher::default();
     // Cards answered and not yet written: each waits until the runtime holds nothing the agent said before it.
     let mut held: Vec<crate::approval::Recorded> = Vec::new();
+    // The last pass, with an append on the disk, found nothing ready in the runtime.
+    let mut quiet = false;
     loop {
         // A card is next (codex-mission.ts:2312-2315, flushBeforeApproval): what the agent said before asking is on disk
         // before the card shows, not after the window it is held for, which a card waiting on a person holds open.
         let mut late = if runtime.asks_next() {
-            text.flush(|batch| write_text(writer, batch))
+            text.flush_on(disk)
         } else {
-            text.tick(std::time::Instant::now(), |batch| write_text(writer, batch))
+            text.tick_on(std::time::Instant::now(), disk)
         };
         // A card answered (streamed-event-batches.ts): its record stands after everything the agent said before asking.
         // What the runtime already holds comes first, one event a pass and without waiting for more; the cards are
         // written once it holds nothing, or ahead of the run's end, which only comes after the answer (speed-3 row 6: a
         // card answered at once was written while the words before it still waited in the runtime's queue).
         held.extend(channel.take_recorded_for(mission_id));
+        // A denial's reason reaches the runtime before it is read on (index.ts `onDeniedSaying`): an agent that ends its
+        // turn as soon as it hears no would otherwise be read ending before the reason was given, and take none.
+        pass_on_denials(runtime, channel, mission_id);
         let mut ahead = None;
         if late.is_ok() && !held.is_empty() {
             match runtime.ready_event() {
                 Ok(Some(event)) if !terminal(&event.kind) => ahead = Some(Ok(Some(event))),
                 outcome => {
-                    late = flush_approvals_after_text(writer, mission_id, &mut text, std::mem::take(&mut held));
+                    late = flush_approvals_after_text(ledger, disk, mission_id, &mut text, std::mem::take(&mut held));
                     if !matches!(outcome, Ok(None)) {
                         ahead = Some(outcome);
                     }
@@ -5193,7 +5297,7 @@ fn drive_runtime(
         }
         if let Err(error) = &late {
             // Tried, and said when the ledger still refuses them (approval_record_note).
-            write_approvals(writer, mission_id, std::mem::take(&mut held));
+            write_approvals(&mut ledger.writer(), mission_id, std::mem::take(&mut held));
             for line in crate::ledger_failure::lines(Some(&format!("{error}.")), None, false) {
                 push_relay_notice(mission_id, &line, "warning");
             }
@@ -5208,6 +5312,7 @@ fn drive_runtime(
             stopped = true;
             let _ = runtime.stop();
         }
+        let mut written = Ok(());
         if !stopped {
             let queued = crate::invariants::lock(&STEER_QUEUES)
                 .as_mut()
@@ -5225,7 +5330,7 @@ fn drive_runtime(
                 .collect();
             let answers = give_offered(runtime, offered, &mut records);
             if !records.is_empty() {
-                let _ = text.push(records, std::time::Instant::now(), |batch| write_text(writer, batch));
+                written = text.push_on(records, std::time::Instant::now(), disk);
             }
             for (one, taken) in answers {
                 // None: asked and not answered in time; let go now its receipt is written, so its caller hears unknown.
@@ -5236,6 +5341,18 @@ fn drive_runtime(
         }
         let event = match ahead {
             Some(event) => event,
+            // While an append is on the disk the loop reads on what the runtime already holds (codex-mission.ts
+            // 0.603), a pass at a time; when it holds nothing, the loop waits for the disk, not the agent, so what was
+            // written lands before the run waits for more. That wait comes a pass after one that found nothing, so a
+            // card answered meanwhile has had its pass first.
+            None if text.busy() => {
+                if quiet {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let ready = runtime.ready_event();
+                quiet = matches!(ready, Ok(None));
+                ready
+            }
             None => runtime.next_event(),
         };
         // Claude Code's own commands, announced at the start of the run, kept once outside the mission's record.
@@ -5248,7 +5365,11 @@ fn drive_runtime(
                     crate::scout::host::on_diagnostic(store, mission_id, &event.payload);
                 }
                 let done = terminal(&event.kind);
-                let written = text.push(vec![event], std::time::Instant::now(), |batch| write_text(writer, batch));
+                let now = std::time::Instant::now();
+                let written = written.and_then(|()| text.push_on(vec![event], now, disk)).and_then(|()| {
+                    // The run's end, and the bound (codex-mission.ts:1239): everything waiting lands before more is read.
+                    if done || text.pending_count() >= max_waiting { text.flush_on(disk) } else { Ok(()) }
+                });
                 // A record that cannot be written stops the run (returning drops the runtime, which ends its process),
                 // and the thread says so in ledgerFailure.ts's words: the run was stopped, never held.
                 if let Err(error) = &written {
@@ -5257,8 +5378,10 @@ fn drive_runtime(
                     }
                 }
                 if written.is_err() || done {
-                    write_approvals(writer, mission_id, std::mem::take(&mut held));
-                    flush_approvals(writer, channel, mission_id);
+                    let mut writer = ledger.writer();
+                    write_approvals(&mut writer, mission_id, std::mem::take(&mut held));
+                    flush_approvals(&mut writer, channel, mission_id);
+                    drop(writer);
                     pass_on_denials(runtime, channel, mission_id);
                     finish_steer();
                     channel.release(mission_id);
@@ -5266,11 +5389,28 @@ fn drive_runtime(
                     return;
                 }
             }
-            Ok(None) => {}
+            Ok(None) => {
+                if let Err(error) = written.and_then(|()| text.settle(disk, false)) {
+                    for line in crate::ledger_failure::lines(Some(&format!("{error}.")), None, false) {
+                        push_relay_notice(mission_id, &line, "warning");
+                    }
+                    let mut writer = ledger.writer();
+                    write_approvals(&mut writer, mission_id, std::mem::take(&mut held));
+                    flush_approvals(&mut writer, channel, mission_id);
+                    drop(writer);
+                    pass_on_denials(runtime, channel, mission_id);
+                    finish_steer();
+                    channel.release(mission_id);
+                    drop(registered.take());
+                    return;
+                }
+            }
             Err(e) => {
-                let _ = text.flush(|batch| write_text(writer, batch));
-                record_failure(writer, stopped, &e);
-                flush_approvals(writer, channel, mission_id);
+                let _ = text.flush_on(disk);
+                let mut writer = ledger.writer();
+                record_failure(&mut writer, stopped, &e);
+                flush_approvals(&mut writer, channel, mission_id);
+                drop(writer);
                 pass_on_denials(runtime, channel, mission_id);
                 finish_steer();
                 channel.release(mission_id);

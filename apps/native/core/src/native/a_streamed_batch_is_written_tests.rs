@@ -67,6 +67,11 @@ impl Runtime for Script {
             None => Ok(Some(ended())),
         }
     }
+    /// Each step is a moment the agent comes to in time, so the runtime never holds one ready ahead of it: the run loop
+    /// reaches the next step only by waiting for the agent, as it waits for one that is quiet.
+    fn ready_event(&mut self) -> io::Result<Option<Event>> {
+        Ok(None)
+    }
     fn stop(&mut self) -> io::Result<()> {
         Ok(())
     }

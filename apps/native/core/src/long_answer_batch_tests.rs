@@ -1,6 +1,6 @@
 //! The remaining two cases of `a-streamed-batch-is-written-before-it-is-shown.test.ts` on
 //! [`StreamBatcher`]: a new text deadline after a flush, and stopping cleanly after a timer
-//! write fails. Native's run loop writes synchronously, so at most one write runs at a time.
+//! write fails. The closure forms write at once, so at most one write runs at a time.
 use super::{STREAM_BATCH_MS, StreamBatcher};
 use crate::runtime::Event;
 use serde_json::json;

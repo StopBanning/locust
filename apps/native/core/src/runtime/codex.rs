@@ -9,7 +9,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     time::{Duration, Instant},
@@ -18,6 +18,11 @@ const MAX_LINE: u64 = 8 * 1024 * 1024;
 /// Electron's `codex-app-server-run.ts` `DEFAULT_MAX_QUEUED_RECORDS` (4,096): a server that floods faster than the
 /// ledger can write ends the run rather than grow without limit or silently drop records.
 pub const MAX_QUEUED_RECORDS: usize = 4_096;
+/// How long the reader waits with the queue full while the run loop takes nothing from it, before the run is stopped
+/// for its pace. Electron reads the server's lines on the run loop's own thread, so a loop at work never falls behind
+/// its reader (the queue grows only while the loop waits for its disk, and codex-mission.ts:1239 bounds that wait);
+/// here the reader is a thread of its own, so it waits for room while the loop drains, and the server waits on its pipe.
+const STALLED_WITHIN: Duration = Duration::from_secs(2);
 /// Electron's `codex-app-server-run.ts` overflow words.
 pub const OVERFLOW_MESSAGE: &str = "Codex sent output faster than Locust could record it, so the run was stopped rather than leave a gap in its record. Sending it again usually works.";
 /// The words for a line past the size limit: Locust saw that cause itself, so the server's stderr is not added to it.
@@ -46,6 +51,8 @@ pub struct Codex {
     input: SyncSender<Vec<u8>>,
     control: Arc<Control>,
     lines: Receiver<io::Result<Wire>>,
+    /// How many lines the run loop has taken off `lines`: the reader waits for room while this moves.
+    taken: Arc<AtomicU64>,
     normal: Normalizer,
     compact_limit_override: bool,
     queued: VecDeque<Event>,
@@ -105,6 +112,37 @@ impl std::error::Error for SignInRefusal {}
 fn err(message: impl ToString) -> io::Error {
     io::Error::other(message.to_string())
 }
+
+/// What became of a line handed to the run loop.
+enum Queued {
+    Taken,
+    /// The queue stayed full and the loop took nothing from it in `STALLED_WITHIN`.
+    Stalled,
+    /// The run loop is gone.
+    Gone,
+}
+
+/// Hand a line to the run loop. With the queue full the reader waits for room, and the server's pipe fills behind it,
+/// so the server waits: as long as the loop takes lines. A loop that took none in `STALLED_WITHIN` is not draining, and
+/// the run is stopped rather than leave a gap in its record.
+fn queue(tx: &SyncSender<io::Result<Wire>>, mut value: io::Result<Wire>, taken: &AtomicU64) -> Queued {
+    let mut seen = taken.load(Ordering::Relaxed);
+    let mut since = Instant::now();
+    loop {
+        match tx.try_send(value) {
+            Ok(()) => return Queued::Taken,
+            Err(mpsc::TrySendError::Disconnected(_)) => return Queued::Gone,
+            Err(mpsc::TrySendError::Full(back)) => value = back,
+        }
+        let now = taken.load(Ordering::Relaxed);
+        if now != seen {
+            (seen, since) = (now, Instant::now());
+        } else if since.elapsed() >= STALLED_WITHIN {
+            return Queued::Stalled;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
 impl Codex {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
         let compact_limit_override = command.get_args().any(|arg|
@@ -149,6 +187,8 @@ impl Codex {
             .expect("spawn configured this pipe and it has not been taken");
         let (tx, lines) = mpsc::sync_channel(MAX_QUEUED_RECORDS);
         let reader_control = control.clone();
+        let taken = Arc::new(AtomicU64::new(0));
+        let reader_taken = taken.clone();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(output);
             loop {
@@ -185,13 +225,13 @@ impl Codex {
                         channel.release(mission);
                     }
                 }
-                match tx.try_send(value) {
-                    Ok(()) => {}
-                    Err(mpsc::TrySendError::Full(_)) => {
+                match queue(&tx, value, &reader_taken) {
+                    Queued::Taken => {}
+                    Queued::Stalled => {
                         reader_control.fail(OVERFLOW_MESSAGE);
                         break;
                     }
-                    Err(mpsc::TrySendError::Disconnected(_)) => break,
+                    Queued::Gone => break,
                 }
                 if terminal {
                     break;
@@ -205,6 +245,7 @@ impl Codex {
             input,
             control,
             lines,
+            taken,
             normal: Normalizer::default(),
             compact_limit_override,
             queued: VecDeque::new(),
@@ -282,7 +323,11 @@ impl Codex {
         if let Some(message) = self.control.failure() {
             return Err(err(message));
         }
-        match self.lines.recv_timeout(super::line_wait()) {
+        let line = self.lines.recv_timeout(super::line_wait());
+        if line.is_ok() {
+            self.taken.fetch_add(1, Ordering::Relaxed);
+        }
+        match line {
             Ok(Ok(Wire::Message(v))) => Ok(Some(v)),
             Ok(Ok(Wire::Malformed(line))) => {
                 let event = self.normal.malformed(&line);
@@ -299,7 +344,11 @@ impl Codex {
             return Err(err(message));
         }
         loop {
-            match self.lines.try_recv() {
+            let line = self.lines.try_recv();
+            if line.is_ok() {
+                self.taken.fetch_add(1, Ordering::Relaxed);
+            }
+            match line {
                 Ok(Ok(Wire::Message(v))) => return Ok(Some(v)),
                 // A line that is not JSON is said and skipped, as `receive` does, so draining goes on past it.
                 Ok(Ok(Wire::Malformed(line))) => {
