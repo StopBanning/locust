@@ -368,12 +368,14 @@ fn render_job153_failure_reference() {
     let Some(dir) = std::env::var_os("LOCUST_JOB153_RUST_PICTURES").map(std::path::PathBuf::from) else { return };
     let state = || {
         let payload = json!({ "kind": "authentication-failed", "message": "Your access token could not be refreshed. Please log out and sign in again." });
-        failed_turn("codex", "gpt-5", payload, |_| {}).0.state
+        failed_turn("codex", "gpt-5", payload, |s| {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+            s.appearance = Some(true);
+        }).0.state
     };
     let spec = rune::tooling::AppSpec {
         fonts: crate::look::FONTS, families: crate::look::FAMILIES,
-        ..rune::tooling::AppSpec::new("Thread sign-in evidence", (1215.0, 900.0), state,
-            |s, cx| crate::thread_view::thread_view(s, &Palette::new(cx.system_dark())))
+        ..rune::tooling::AppSpec::new("Thread sign-in evidence", (1215.0, 900.0), state, crate::view)
     };
     let img = dir.join("signin-failure.png");
     let args = ["--snap", img.to_str().unwrap(), "--crop", "sign-in", "--theme", "dark", "--at", "0.2", "--scale", "1"];

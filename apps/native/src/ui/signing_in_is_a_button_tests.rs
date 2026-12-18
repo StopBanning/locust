@@ -422,6 +422,15 @@ fn job153_first_opened_hint_uses_the_muted_receipt_line_not_body_text() {
 #[test]
 fn render_job153_settings_references() {
     let Some(dir) = std::env::var_os("LOCUST_JOB153_RUST_PICTURES").map(std::path::PathBuf::from) else { return };
+    // The same empty accounts store as the reference; no account host is ever called.
+    let _guard = crate::agent_accounts_card::test_guard();
+    let root = std::env::temp_dir().join("job153-picture-accounts");
+    std::fs::create_dir_all(&root).unwrap();
+    let login: std::sync::Arc<locust_core::agent_accounts::Login> =
+        std::sync::Arc::new(|_, _, _, _| panic!("a sign-in picture must not open a terminal"));
+    crate::agent_accounts_card::use_accounts(locust_core::agent_accounts::Accounts::new(
+        &root, login, Box::new(|| None), Box::new(|_, _| false),
+    ));
     fn fixture(dark: bool, row: Option<SignInRow>) -> State {
         let mut s = State::default();
         crate::agents_section::scene(&mut s);
