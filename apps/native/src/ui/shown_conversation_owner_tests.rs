@@ -188,3 +188,21 @@ fn an_unlisted_lane_header_titles_only_the_first_line_of_what_was_typed() {
     let rt = mount_header(s, false);
     assert_eq!(heading(&rt, "thread-header-name"), "Inspect the release", "fall back to missionTitle(shownPrompt), not the whole prompt");
 }
+
+// case: Electron App.tsx:4373–4375, 9011–9014, 10257–10268.
+#[test]
+fn a_local_start_takes_its_own_owner_but_a_later_tip_uses_its_record() {
+    let (_profile, _hook, mut s) = window(serde_json::json!({"mission_root":"tm_wren"}));
+    open(&mut s, "mission_root");
+    s.own_turn = Some(OwnTurn { conversation: "mission_root".into(), tip: Some("mission_root".into()), before: None });
+    s.mission_owners.insert("mission_root".into(), "tm_wren".into());
+    running(&mut s, "mission_root", 1);
+    let mut rt = mount_header(s, false);
+    assert_eq!(heading(&rt, "thread-header-name"), "Booty", "an explicit owner for this start beats the saved owner");
+
+    rt.state.ledger.as_mut().unwrap().snapshot.tip = "mission_later".into();
+    rt.state.mission_owners.insert("mission_later".into(), "tm_wren".into());
+    assert_eq!(rt.state.ledger.as_ref().unwrap().conversation.conversation_id.as_deref(), Some("mission_root"));
+    rt.frame(0.016);
+    assert_eq!(heading(&rt, "thread-header-name"), "Wren", "a different run’s owner must not leak into the shown tip");
+}

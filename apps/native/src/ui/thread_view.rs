@@ -1281,7 +1281,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .h_full()
             // App.tsx:10088-10144: the start screen takes the whole workroom, with no header; its browser and
             // terminal buttons move to the title bar (main.rs, TitleBar.tsx:36-38).
-            .children((!start_screen_shown(s)).then(||
+            .children((!start_screen_shown(s)).then(|| {
+                let owner = shown_header_owner(s, teammate);
                 // Workroom header box: Electron shell.css:569–579; --lc-space-5 is 12px (tokens.css:577).
                 row()
                     .key("thread-header")
@@ -1293,31 +1294,32 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .center_y()
                     .window_drag()
                     .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
-                    .child(if teammate.id == LEDGER_TARGET {
+                    .child(if let Some(owner) = owner {
+                        if crate::decision_card::waits_for_completed_decision(s) {
+                            // App.tsx:9400–9418,10219–10253: the shown decision gives its owner the waiting pose.
+                            crate::look::faces::bot_face(s, "thread-header-face", &owner.id, 40.0,
+                                crate::look::faces::BotFaceOpts {
+                                    activity: locust_core::bot_rig::FaceActivity::Waiting,
+                                    presence: Some(crate::look::bot_stage::PresenceDot::Waiting),
+                                    hears: true,
+                                    ..Default::default()
+                                }, &l)
+                                .key("thread-header-face")
+                        } else {
+                            // App.tsx:10229 uses botSizes.ts's workroomHeader (40px).
+                            crate::look::faces::face(s.image_cache.as_deref(), &owner.id, &owner.name, s.looks.get(&owner.id), 40.0, s.settings_panel.settings.terminal_faces, &l)
+                                .key("thread-header-face")
+                        }
+                    } else {
                         // A conversation no teammate owns wears the plain chat's pearl ghost, 32 (App.tsx
                         // `<AgentAvatar size={32} />`), as its replies do: never a face made up from its id.
                         let plain = crate::messages::plain_chat_look();
                         crate::look::faces::face(s.image_cache.as_deref(), LEDGER_TARGET, "", Some(&plain), 32.0, s.settings_panel.settings.terminal_faces, &l)
                             .key("thread-header-plain-face")
-                    } else if crate::decision_card::waits_for_completed_decision(s) {
-                        // App.tsx:9149,9405–9419,10236–10259: the shown decision puts its owner in the waiting
-                        // pose with the same amber presence and ring as the other faces (TeammateBot.tsx:445,521).
-                        crate::look::faces::bot_face(s, "thread-header-face", &teammate.id, 40.0,
-                            crate::look::faces::BotFaceOpts {
-                                activity: locust_core::bot_rig::FaceActivity::Waiting,
-                                presence: Some(crate::look::bot_stage::PresenceDot::Waiting),
-                                hears: true,
-                                ..Default::default()
-                            }, &l)
-                            .key("thread-header-face")
-                    } else {
-                        // App.tsx:10239 uses botSizes.ts's workroomHeader (40px).
-                        crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name, s.looks.get(&teammate.id), 40.0, s.settings_panel.settings.terminal_faces, &l)
-                            .key("thread-header-face")
                     })
-                    .child(conversation_header_identity(s, teammate, &l, cx))
+                    .child(conversation_header_identity(s, teammate, owner, &l, cx))
                     .child(actions)
-            ))
+            }))
             .children(crate::exchange_strip::view(s, p))
             .child(transcript_box)
             .child(terminal_panel::commands(s, p))
@@ -2085,7 +2087,7 @@ fn column(inner: El, width: f32) -> El {
 
 /// The workroom's recorded runtime sits beside the name, its model below
 /// (Electron App.tsx:10255–10358; shell.css:610–679).
-fn conversation_header_identity(s: &State, teammate: &Teammate, l: &crate::look::controls::Look, cx: Option<&Cx<State>>) -> El {
+fn conversation_header_identity(s: &State, teammate: &Teammate, owner: Option<&Teammate>, l: &crate::look::controls::Look, cx: Option<&Cx<State>>) -> El {
     let snapshot = s.ledger.as_ref().map(|pane| &pane.snapshot);
     let tip = snapshot.and_then(|snap| snap.turn_metas.last());
     let recorded = tip.filter(|meta| !meta.runtime.is_empty());
@@ -2117,14 +2119,14 @@ fn conversation_header_identity(s: &State, teammate: &Teammate, l: &crate::look:
     // The CSS container is the workroom's content box (its 20px left and right padding is outside).
     let narrow = cx.and_then(|cx| cx.layout_with("thread-header", |r| r[2] - 40.0 <= 560.0)).unwrap_or(false);
     let muted = l.c("text-muted");
-    let name = text(header_name(s, teammate))
+    let name = text(header_name_from_owner(s, owner))
         .font(rune::TextStyle { weight: 500.0, ..type_::TEAMMATE_NAME }).color(l.c("text-name"))
         .min_w(0.0).max_w_frac(if narrow { 1.0 } else { 0.6 }).truncate().key("thread-header-name");
     let mut title = row().key("thread-header-titleline").w_full().items_end().gap(l.t.px("space-4")).child(name);
     if !narrow {
         // App.tsx:10179-10192: one `.lc-workroom__role` span, the role and separator, the runtime's mark inline
         // (RuntimeMark.tsx and shell.css:409-421: 12px and 0.42em on its right), then the runtime's name.
-        let prefix = if teammate.id != LEDGER_TARGET { format!("{} · ", teammate.role) } else { String::new() };
+        let prefix = owner.map_or_else(String::new, |mate| format!("{} · ", mate.role));
         let words = if own { "Your model" } else if runtime == "acp" { "Your own agent" }
             else if runtime == "gemini" { "Gemini CLI" } else { locust_core::failure_words::runtime_display_name(runtime) };
         let mut line = text(format!("{prefix}{words}")).key("thread-header-role").font(type_::BODY).color(muted)
@@ -2146,20 +2148,45 @@ fn conversation_header_identity(s: &State, teammate: &Teammate, l: &crate::look:
     )
 }
 
-/// What the conversation's header is called (App.tsx `missionOwner?.name ?? shownConversationTitle ?? missionTitle(...)`):
-/// its teammate's name; a conversation of no teammate is called what its sidebar row says, found by any of its turns
-/// (conversation_list.rs `conversation_title_for`), else the words it was opened with, else the agent's name.
-pub(super) fn header_name(s: &State, teammate: &Teammate) -> String {
-    if teammate.id != LEDGER_TARGET {
-        return teammate.name.clone();
+/// App.tsx:4373–4375, 9011–9014: the shown run, not the composer selection, chooses the
+/// owner, and the current roster supplies their face, name and role. Use the owner captured
+/// on open/first send until the history batch can supply the owner of the shown tip.
+fn shown_header_owner<'a>(s: &'a State, opened: &'a Teammate) -> Option<&'a Teammate> {
+    let shown = shown_header_run(s);
+    // A local start knows whom it started for before the saved owners arrive. In contrast,
+    // poll's observational Flights simply mirror the pane header and confer no new ownership.
+    let started_for = s.own_turn.as_ref()
+        .filter(|turn| turn.tip.as_deref().is_some_and(|tip| Some(tip) == shown))
+        .and_then(|turn| recent_run_owner(s, &turn.conversation));
+    let id = started_for.or_else(|| shown.and_then(|id| s.mission_owners.get(id).map(String::as_str)))
+        .unwrap_or(opened.id.as_str());
+    s.teammates.iter().find(|mate| mate.id == id)
+}
+
+fn shown_header_run(s: &State) -> Option<&str> {
+    s.ledger.as_ref().map(|p| p.snapshot.tip.as_str()).filter(|id| !id.is_empty())
+        .or_else(|| selected_conversation(s).and_then(|(_, conversation)| conversation.conversation_id.as_deref()))
+}
+
+/// App.tsx:8461–8462, 10257–10259: owner, then the (possibly renamed) sidebar row, then
+/// missionTitle(shownPrompt). The selected composer target is not an alternative owner or title.
+#[cfg(test)]
+pub(super) fn header_name(s: &State, opened: &Teammate) -> String {
+    header_name_from_owner(s, shown_header_owner(s, opened))
+}
+
+fn header_name_from_owner(s: &State, owner: Option<&Teammate>) -> String {
+    if let Some(owner) = owner {
+        return owner.name.clone();
     }
-    let pane = s.ledger.as_ref();
-    let tip = pane.map(|p| p.snapshot.tip.as_str()).filter(|id| !id.is_empty())
-        .or_else(|| s.conversations.get(LEDGER_TARGET).and_then(|c| c.conversation_id.as_deref()));
-    crate::conversation_list::conversation_title_for(&crate::sidebar::recent_missions(s), tip)
-        .map(str::to_owned)
-        .or_else(|| pane.and_then(|p| p.conversation.turns.first()).map(|(_, words)| words.clone()).filter(|w| !w.trim().is_empty()))
-        .unwrap_or_else(|| teammate.name.clone())
+    if let Some(title) = crate::conversation_list::conversation_title_for(&crate::sidebar::recent_missions(s), shown_header_run(s)) {
+        return title.to_owned();
+    }
+    let prompt = s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.last())
+        .map(locust_core::conversation_turns::shown_prompt)
+        .or_else(|| selected_conversation(s).and_then(|(_, conversation)| conversation.turns.first()).map(|(_, words)| words.as_str()))
+        .unwrap_or_default();
+    ledger::mission_title(prompt)
 }
 
 /// PlusMenu.tsx's SATELLITES: each droplet's corner from the +'s (`x`, `y`), Attach files up, Choose a folder up and
