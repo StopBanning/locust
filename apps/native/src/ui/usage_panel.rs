@@ -207,7 +207,7 @@ fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
         frame = frame.box_shadow(shadow);
     }
     // Clip the interior, not the dialog's shadow.
-    frame.child(col().w_full().shrink().min_h(0.0).clip_rounded(radius - 1.0)
+    frame.child(col().w_full().shrink().min_h(0.0).clip_rounded(crate::look::shape::USAGE_PANEL_DIALOG_CLIP)
         .child(head)
         .child(col().key("usage-scroll").w_full().shrink().min_h(0.0).px(24.0).pt(22.0).pb(26.0)
             .scroll(ScrollSpec { stick_bottom: false }).child(body))
@@ -462,9 +462,9 @@ pub(super) fn heatmap(summary: &usage::UsageSummary, p: &Palette) -> El {
     const OFFSET: f32 = LABEL_TRACK + LABEL_GAP;
     let l = crate::look::controls::Look::new(p.dark);
     let muted = l.c("text-muted");
-    let month_face = rune::TextStyle { size: 10.5, ..type_::BODY }.lh(12.0);
-    let weekday_face = rune::TextStyle { size: 10.0, ..type_::BODY }.lh(CELL);
-    let legend_face = month_face.lh(10.5 * type_::LEADING);
+    let month_face = rune::TextStyle { size: type_::USAGE_HEAT_MONTH_PX, ..type_::BODY }.lh(12.0);
+    let weekday_face = rune::TextStyle { size: type_::USAGE_HEAT_WEEKDAY_PX, ..type_::BODY }.lh(CELL);
+    let legend_face = month_face.lh(type_::USAGE_HEAT_MONTH_PX * type_::LEADING);
     let columns = usage::heat_columns(&summary.heatmap);
     let busiest = summary.heatmap.iter().map(|d| d.turns).max().unwrap_or(0);
     let shades = ["heat-0", "heat-1", "heat-2", "heat-3", "heat-4"].map(|token| l.c(token));
