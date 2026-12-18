@@ -407,6 +407,7 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
         title,
         runtime: m.runtime,
         model: m.model,
+        effort: m.effort,
         created_at: m.created_at,
         running,
         failed,

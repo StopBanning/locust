@@ -427,12 +427,21 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             None => current.and_then(|a| a.effort.as_deref()),
         };
         let recorded = tip.filter(|m| m.runtime == runtime);
+        // Electron opens from history before readTurnsOf (App.tsx:7619–7626 at 3f8b2e0b2).
+        // The summary already has this run's route; use its effort until the native reader lands too.
+        // A waiting follow-up must not borrow its parent's summary. A parked or fully read pane wins.
+        let listed_effort = pane
+            .filter(|pane| pane.loading && pane.snapshot.tip.is_empty() && pane.after_tip.is_none())
+            .and_then(|_| target.conversation_id())
+            .and_then(|id| s.ledger_summaries.get(id))
+            .filter(|summary| summary.runtime == runtime && summary.model == model)
+            .and_then(|summary| summary.effort.as_deref());
         let effort = match picked {
             Some(p) => p.effort.as_deref(),
             None if running && recorded.is_some() => recorded.and_then(|m| m.effort.as_deref()),
             // Native follow-ups retain the effort from their record. Electron headers
             // without that field fall back to the owner’s saved route (App.tsx followRouteOf).
-            None => recorded.and_then(|m| m.effort.as_deref()).or_else(saved_effort),
+            None => recorded.and_then(|m| m.effort.as_deref()).or(listed_effort).or_else(saved_effort),
         };
         let resolved_id = s.resolved_model_names.get(&format!("{runtime}:{model}")).map(String::as_str);
         let default_model_name = (model == locust_core::models::ACCOUNT_DEFAULT)

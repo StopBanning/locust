@@ -123,6 +123,8 @@ pub struct Summary {
     pub title: String,
     pub runtime: String,
     pub model: String,
+    /// Recorded effort available before a conversation's full transcript is read.
+    pub effort: Option<String>,
     pub created_at: String,
     pub running: bool,
     pub failed: bool,
@@ -2509,6 +2511,7 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
             title,
             runtime: m.runtime,
             model: m.model,
+            effort: m.effort,
             created_at: m.created_at,
             running: running && fresh(Some(modified), SystemTime::now()),
             failed,
