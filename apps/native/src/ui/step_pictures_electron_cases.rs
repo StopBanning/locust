@@ -278,6 +278,44 @@ fn threadimage_activity_puts_each_read_in_order_without_a_second_picture_cap() {
         "2px var(--lc-space-5) var(--lc-space-4) calc(var(--lc-space-5) * 2 + 14px)");
 }
 
+// ActivityCard.tsx:651–660,1016 and shell.css:23401,23423–23425: an open file diff comes first,
+// and the adjacent-file-row inset applies only while the diff isn't between the filename and picture.
+#[test]
+fn threadimage_open_file_preview_precedes_its_picture_without_the_filename_inset() {
+    let (mut s, folder) = state_in_folder();
+    std::fs::copy(folder.0.join("chart.png"), folder.0.join("edited.png")).unwrap();
+    let mut item = tool("patch", "Write", "edited.png");
+    if let ledger::Item::Tool { detail, .. } = &mut item {
+        detail.patch = Some(locust_core::activity_entries::Patch {
+            text: "diff --git a/edited.png b/edited.png
+--- a/edited.png
++++ b/edited.png
+@@ -1 +1 @@
+-old
++new
+".into(),
+            added: 1, removed: 1, truncated: false,
+        });
+    }
+    open(&mut s, "patch");
+    s.activity_open.insert("conv/patch/file/0".into(), false);
+    let mut rt = step(s, vec![item], 700.0);
+    let row = node(&rt, "activity-picture:edited.png");
+    let image = node(&rt, "picture-image:edited.png");
+    near(image.target[0] - row.target[0], space(5) * 2.0 + 14.0);
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("diff-view")));
+    let (x, y) = rt.find("fold/conv/patch/file/0").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.1);
+    let diff = node(&rt, "diff-view");
+    let row = node(&rt, "activity-picture:edited.png");
+    let image = node(&rt, "picture-image:edited.png");
+    assert!(image.target[1] > diff.target[1] + diff.target[3], "the picture follows the open file preview");
+    near(image.target[0], row.target[0]);
+    near(image.target[1] - row.target[1], space(4));
+}
+
 // ThreadItems.tsx:279–289 and shell.css:23401–23405: one wide picture may use the whole reply width.
 #[test]
 fn threadimage_reply_uses_the_real_column_and_the_css_height_limit() {
