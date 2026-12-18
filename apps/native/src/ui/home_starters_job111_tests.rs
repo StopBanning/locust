@@ -252,15 +252,16 @@ fn render_job157_starter_list() {
     let theme = std::env::var("LOCUST_JOB157_THEME").unwrap_or_else(|_| "dark".into());
     let view = std::env::var("LOCUST_JOB157_STARTER_STATE").unwrap_or_default();
     let narrow = view == "narrow";
-    let width = if narrow { 668.0 } else { 726.0 };
-    let issue = view.starts_with("header") || view == "held-header";
-    let tight = view == "tight";
-    let roles = view == "roles";
     let spec = rune::tooling::AppSpec {
         fonts: crate::look::FONTS,
         families: crate::look::FAMILIES,
         ..rune::tooling::AppSpec::new("StarterList", (if narrow { 740.0 } else { 1215.0 }, 390.0),
-            move || {
+            || {
+                let view = std::env::var("LOCUST_JOB157_STARTER_STATE").unwrap_or_default();
+                let narrow = view == "narrow";
+                let issue = view.starts_with("header") || view == "held-header";
+                let tight = view == "tight";
+                let roles = view == "roles";
                 let mut s = State::default();
                 home_reference_scene(&mut s);
                 s.home.fit.tight = tight;
@@ -277,7 +278,8 @@ fn render_job157_starter_list() {
                 }
                 s
             },
-            move |state, cx| {
+            |state, cx| {
+                let width = if state.home.starter_single_column.get() { 668.0 } else { 726.0 };
                 let p = Palette::new(cx.system_dark());
                 let l = crate::look::controls::Look::new(p.dark);
                 let (head, list) = home_starters(state, &l);
