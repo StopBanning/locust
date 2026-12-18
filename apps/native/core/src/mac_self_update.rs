@@ -158,6 +158,9 @@ pub fn remove_installed_images(folder: &Path, current_version: &str) {
     }
 }
 
+/// Why a release not signed with Locust's own key is refused (Electron mac-self-update.ts:204, a `NotLocustsOwn`).
+const NOT_SIGNED: &str = "The release is not signed with Locust's own key, so it was not downloaded or installed.";
+
 static COUNTER: AtomicU64 = AtomicU64::new(1);
 
 fn unique_temp_path(prefix: &str, suffix: &str) -> PathBuf {
@@ -237,7 +240,9 @@ impl MacUpdater {
 
     fn download_release(&self, release: &crate::updates::MacRelease) -> Result<(), String> {
         if let Err(err) = self.prepare(release) {
-            self.emit("error", Some(EventPayload::error(err.clone())));
+            // Refused for its signature: the window says so in its own words (Electron `NotLocustsOwn`, 1e1b39a78).
+            let payload = if err == NOT_SIGNED { EventPayload::not_locusts_own(err.clone()) } else { EventPayload::error(err.clone()) };
+            self.emit("error", Some(payload));
             return Err(err);
         }
         Ok(())
@@ -268,10 +273,7 @@ impl MacUpdater {
                 _ => false,
             };
             if !signed {
-                return Err(
-                    "The release is not signed with Locust's own key, so it was not downloaded or installed."
-                        .into(),
-                );
+                return Err(NOT_SIGNED.into());
             }
             std::fs::create_dir_all(&self.options.cache_folder).map_err(|e| e.to_string())?;
             let img = self.options.cache_folder.join(format!(

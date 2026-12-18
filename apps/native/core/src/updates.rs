@@ -272,6 +272,9 @@ pub struct EventPayload {
     pub version: Option<String>,
     pub percent: Option<f64>,
     pub error: Option<String>,
+    /// An `error` that refused the update for its signature: missing, wrong, or made with another key (Electron's
+    /// `NotLocustsOwn`, main/update-signature.ts, 13 Dec 2026).
+    pub not_locusts_own: bool,
 }
 
 impl EventPayload {
@@ -280,6 +283,7 @@ impl EventPayload {
             version: Some(v.into()),
             percent: None,
             error: None,
+            not_locusts_own: false,
         }
     }
 
@@ -288,6 +292,7 @@ impl EventPayload {
             version: None,
             percent: Some(p),
             error: None,
+            not_locusts_own: false,
         }
     }
 
@@ -296,7 +301,13 @@ impl EventPayload {
             version: None,
             percent: None,
             error: Some(e.into()),
+            not_locusts_own: false,
         }
+    }
+
+    /// An update refused for not being signed with Locust's own key. The window shows `NOT_LOCUSTS_OWN`, never `e`.
+    pub fn not_locusts_own(e: impl Into<String>) -> Self {
+        Self { not_locusts_own: true, ..Self::error(e) }
     }
 }
 
@@ -979,10 +990,26 @@ pub fn create_update_service<U: UpdaterLike + 'static>(
             let on_state_change = options.on_state_change.clone();
             options.updater.on(
                 "error",
-                Arc::new(move |_payload| {
+                Arc::new(move |payload| {
                     let next = {
                         let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-                        if let Some(version) = guard.downloaded_version.clone() {
+                        if payload.is_some_and(|p| p.not_locusts_own) {
+                            // Refused for not being Locust's own: no restart-and-install is offered for it, and
+                            // Settings says so in fixed words (Electron updates.ts:281-285, main 1e1b39a78).
+                            guard.downloaded_version = None;
+                            let next = AppUpdateState {
+                                phase: AppUpdatePhase::Failed,
+                                current_version: current_version.clone(),
+                                every_build: guard.every_build,
+                                available_version: None,
+                                download_url: None,
+                                percent: None,
+                                message: Some(crate::update_signature::NOT_LOCUSTS_OWN.to_owned()),
+                                held_back: None,
+                            };
+                            guard.state = next.clone();
+                            next
+                        } else if let Some(version) = guard.downloaded_version.clone() {
                             let next = AppUpdateState {
                                 phase: AppUpdatePhase::Ready,
                                 current_version: current_version.clone(),
@@ -2394,3 +2421,7 @@ mod testers_get_one_build_a_day_tests {
 #[cfg(test)]
 #[path = "updates_self_update_switch_tests.rs"]
 mod self_update_switch_tests;
+
+#[cfg(test)]
+#[path = "updates_not_locusts_own_tests.rs"]
+mod not_locusts_own_tests;
