@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-17T23:27Z): round 37 started on duet/codex-mission-11 (from exec 5c05402fd). Base lib+bins nextest running first. Then theme 1 (handoff) in core codex-mission code and its tests.
+- Duet Track A (2026-12-18T00:35Z): round 37 on duet/codex-mission-11. Theme 1 (handoff) pushed 40ea3929d (11 cases, 6/6 breaks caught). Now theme 2 (message into a running turn): core/src/native/mid_turn_cases_tests.rs, native.rs. base37-nextest.txt written.
 - Duet Track B (2026-12-18T00:22Z): - Duet Track B (round 37): piece 1 pushed on duet/electron-since-2 94b45f621 (rows 60-75 classified, check exits 0; Mac update refusal says it is not Locust's own). Piece 2 (ask 78, duet/store-feed-1 from exec 5c05402fd) under way.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
