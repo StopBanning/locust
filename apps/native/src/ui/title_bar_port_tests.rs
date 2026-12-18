@@ -725,9 +725,11 @@ fn capture_job162_running_title_dot() {
     };
     let app = rune::App::new(spec).init(move || {
         let mut s = job161_run_window();
-        s.ledger.as_mut().unwrap().snapshot.running = true;
         s.appearance = Some(dark);
-        s.recent.clear();
+        // Electron opens sample-2 (Argon) and then Home. Home drops the visible
+        // ledger, not the global active row; keep that same recorded row here.
+        s.recent.retain(|row| row.id == "sample-2");
+        assert!(s.recent.iter().any(|row| row.state == "running"));
         crate::rail::go_home(&mut s);
         s
     }).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
