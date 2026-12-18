@@ -2595,9 +2595,10 @@ fn home_starters(s: &State, l: &crate::look::controls::Look) -> (El, El) {
             .role("button").label(format!("Compare models on: {}", starter.label))
             .focusable(true).help(compare_help).key(format!("starter-compare-{}", starter.id))
             .focus_ring(2.0, 2.0, l.c("focus-ring")).group_opacity(0.0, 1.0)
-            .on_hover_change(move |s: &mut State, over, _| {
+            .on_hover_change(move |s: &mut State, over, tx| {
                 if over { s.home.starter_pointer_compare = Some(compare_id.clone()); }
                 else if s.home.starter_pointer_compare.as_ref() == Some(&compare_id) { s.home.starter_pointer_compare = None; }
+                tx.motion_curve(starter_hover_motion());
             })
             .on_press(move |s: &mut State| compare_starter(s, prompt, changes));
         let row_id = starter.id.clone();
@@ -2605,9 +2606,10 @@ fn home_starters(s: &State, l: &crate::look::controls::Look) -> (El, El) {
         let line = row().w_full().min_w(0.0).gap(l.t.px("space-4")).center_y()
             .border_sides([0.0, 0.0, if last_row { 0.0 } else { 1.0 }, 0.0], l.c("border-hairline"))
             .border_layout().hover_group_focus_within().hover_motion(hover, hover)
-            .on_hover_change(move |s: &mut State, over, _| {
+            .on_hover_change(move |s: &mut State, over, tx| {
                 if over { s.home.starter_pointer_row = Some(row_id.clone()); }
                 else if s.home.starter_pointer_row.as_ref() == Some(&row_id) { s.home.starter_pointer_row = None; }
+                tx.motion_curve(starter_hover_motion());
             })
             .child(start).child(compare);
         list = list.child(line.key(format!("starter-{}", starter.id)));

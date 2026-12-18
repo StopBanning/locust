@@ -238,10 +238,13 @@ fn mounted_starters_keep_electrons_grid_and_control_paint() {
         assert_eq!(wash.opacity, 1.0);
         let (x, y) = rt.find("starter-compare-plan").unwrap();
         rt.pointer_move(x, y);
-        for _ in 0..6 { rt.frame(0.04); }
-        assert_eq!(shape(&rt, "starter-compare-plan").fill, l.c("hover-surface-strong"));
+        for _ in 0..16 { rt.frame(0.04); }
+        let compare = shape(&rt, "starter-compare-plan");
+        let same_paint = |a: Color, b: Color| a.premul(1.0).into_iter()
+            .zip(b.premul(1.0)).all(|(x, y)| (x - y).abs() < 0.0005);
+        assert!(same_paint(compare.fill, l.c("hover-surface-strong")), "Compare hover wash: {:?}", compare.fill);
         // The hovered row's more specific rule wins over the button-only hover rule.
-        assert_eq!(shape(&rt, "starter-compare-plan").border, l.c("border-card"));
+        assert!(same_paint(compare.border, l.c("border-card")), "Compare hover edge: {:?}", compare.border);
     }
 }
 
