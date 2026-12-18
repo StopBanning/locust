@@ -166,3 +166,112 @@ fn a_tab_from_the_closed_viewer_cannot_select_a_sheet() {
     rt.frame(0.032);
     assert!(selected(&rt, "sheet/tab/0"));
 }
+
+const SHELL_CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+
+fn css_rule(selector: &str) -> &'static str {
+    SHELL_CSS.split_once(&format!("\n{selector} {{")).unwrap().1.split_once('}').unwrap().0
+}
+
+fn px(rule: &str, property: &str) -> f32 {
+    rule.lines().find_map(|line| line.trim().strip_prefix(property)?.strip_suffix("px;")?.trim().parse().ok()).unwrap()
+}
+
+fn frames(rt: &mut rune::Runtime<State>) {
+    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+}
+
+fn measured(s: &State, cx: &mut rune::Cx<State>) -> El {
+    crate::view(s, cx)
+}
+
+// shell.css:21284–21292 — the real viewer caller applies the viewport maximum, even after resize.
+#[test]
+fn full_sheet_uses_electrons_viewport_height_cap_in_the_main_window() {
+    let dir = temp("viewer-cap");
+    let mut s = conversation_in(&dir.0);
+    keep(&dir.0, "tall.xlsx", sample(40));
+    s.file_view = Some((crate::reply_actions::FileTarget { path: "tall.xlsx".into(), start: 0, end: 0 }, Ok("words".into())));
+    crate::pages::show(&mut s, crate::pages::Page::Home);
+    let clearance: f32 = css_rule(".lc-sheet__scroll").split_once("max-height: calc(100vh - ").unwrap()
+        .1.split_once("px)").unwrap().0.parse().unwrap();
+    let mut rt = rune::Runtime::with_text(s, measured, (1215.0, 800.0), rune::Env::new(true, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+    for h in [800.0, 630.0, 950.0] {
+        rt.set_viewport((1215.0, h), 1.0);
+        frames(&mut rt);
+        near(item(&rt, "sheet/grid").rect[3], h - clearance, "the capped grid, including the frame");
+    }
+}
+
+fn same_colour(actual: Color, expected: Color) {
+    assert_eq!(actual.hex(), expected.hex());
+}
+
+fn hover_ink(ground: Color, hover: Color) -> Color {
+    let (encode, decode) = (rune::color::srgb_encode, rune::color::srgb_decode);
+    let blend = |under, over| decode(encode(under) * (1.0 - hover.a) + encode(over) * hover.a);
+    Color { r: blend(ground.r, hover.r), g: blend(ground.g, hover.g), b: blend(ground.b, hover.b), a: 1.0 }
+}
+
+fn painted_tab(rt: &rune::Runtime<State>, key: &str) -> Vec<[f32; 4]> {
+    let r = item(rt, key).rect;
+    rt.instances.iter().filter(|i| (0..4).all(|k| (i.rect[k] - r[k]).abs() < 0.75) && i.fill[3] > 0.0)
+        .map(|i| i.fill).collect()
+}
+
+fn same_paint(rgba: [f32; 4], ink: Color) {
+    assert!((0..4).all(|i| (rgba[i] - ink.premul(1.0)[i]).abs() < 0.004), "{rgba:?} vs {ink:?}");
+}
+
+// shell.css:21374–21394 — hover replaces the ground, and is-active's later border rule still wins.
+#[test]
+fn sheet_tab_hover_replaces_the_control_wash_and_keeps_the_selected_edge() {
+    let dir = temp("tab-hover");
+    let mut rt = window(&dir, sample(2), (1100.0, 720.0));
+    let theme = crate::look::tokens(true);
+    assert!(css_rule(".lc-sheet__tab:hover").contains("background: var(--lc-hover-surface)"));
+    assert!(css_rule(".lc-sheet__tab.is-active").contains("border-color: var(--lc-border-strong)"));
+    for (key, edge) in [("sheet/tab/0", "border-strong"), ("sheet/tab/1", "border-hover")] {
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_move(x, y);
+        frames(&mut rt);
+        same_colour(item(&rt, key).border, theme.color(edge));
+        let desired = hover_ink(Palette::new(true).sidebar, theme.color("hover-surface"));
+        same_paint(*painted_tab(&rt, key).last().expect("hover fill"), desired);
+        // Pointer-down has no separate CSS background or border.
+        rt.pointer_down(x, y);
+        frames(&mut rt);
+        same_colour(item(&rt, key).border, theme.color(edge));
+        same_paint(*painted_tab(&rt, key).last().expect("held fill"), desired);
+        // Release outside, so the next fixture keeps its original selected tab.
+        rt.pointer_up(1.0, 1.0);
+        frames(&mut rt);
+    }
+}
+
+fn focus_first_tab(rt: &mut rune::Runtime<State>) {
+    for _ in 0..12 {
+        rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: rune::Mods::default() });
+        frames(rt);
+        if item(rt, "sheet/tab/0").focus_visible { return; }
+    }
+    panic!("keyboard never reached the sheet tabs");
+}
+
+// shell.css:21396–21399 — a keyboard ring has both the width and the outside offset, unchanged fill.
+#[test]
+fn sheet_tab_focus_visible_draws_electrons_ring_without_changing_the_ground() {
+    let dir = temp("tab-focus");
+    let mut rt = window(&dir, sample(2), (1100.0, 720.0));
+    focus_first_tab(&mut rt);
+    let tab = item(&rt, "sheet/tab/0");
+    let rule = css_rule(".lc-sheet__tab:focus-visible");
+    let width: f32 = rule.split_once("outline: ").unwrap().1.split_once("px ").unwrap().0.parse().unwrap();
+    let offset = px(rule, "outline-offset:");
+    let target = crate::look::tokens(true).color("focus-ring").premul(1.0);
+    assert!(rt.instances.iter().any(|i| (i.params[0] - width).abs() < 0.05
+        && (i.rect[0] - tab.rect[0] + width + offset).abs() < 0.1
+        && (0..4).all(|k| (i.border[k] - target[k]).abs() < 0.004)), "CSS focus outline around {:?}", tab.rect);
+    same_paint(painted_tab(&rt, "sheet/tab/0")[0], crate::look::tokens(true).color("bg-control"));
+}
