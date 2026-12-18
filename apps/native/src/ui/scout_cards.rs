@@ -2401,7 +2401,9 @@ pub(super) mod tests {
         let mut separate = make_card("separate", ScoutUrgency::Soon, "Two checks ran");
         separate.fact.detail = Some(distinct_details.clone());
         separate.fact.lines = Some(vec![a.into(), b.into()]);
-        let mut only_detail = make_card("detail", ScoutUrgency::Soon, "Another check ran");
+        // An urgent receipt stays a card even with no bullets. A plain Soon notice instead
+        // routes to noticed_rows::row_view, which intentionally doesn't mount card detail.
+        let mut only_detail = make_card("detail", ScoutUrgency::Now, "Another check ran");
         only_detail.fact.detail = Some(a.into());
         only_detail.fact.lines = Some(vec![]);
         s.scout.state.as_mut().unwrap().cards = vec![separate, only_detail];
@@ -2412,6 +2414,7 @@ pub(super) mod tests {
             elements.iter().filter(|e| e.path.starts_with(&prefix)).filter_map(|e| e.text.as_deref()).collect::<Vec<_>>()
         };
         assert!(child_words("scout-card-separate").contains(&distinct_details.as_str()));
+        assert!(child_words("scout-card-detail").contains(&"Needs you"));
         assert!(child_words("scout-card-detail").contains(&a));
     }
 
