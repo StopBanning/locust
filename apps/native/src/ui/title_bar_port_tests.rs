@@ -312,3 +312,139 @@ fn capture_job158_global_title_controls() {
     if let Some(tree) = &tree { args.extend(["--tree", tree]); }
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
 }
+
+fn job160_window(mut s: State) -> Runtime<State> {
+    s.browser.initialized = true;
+    let mut rt = Runtime::with_text(s, crate::view, (1219.0, 800.0), Env::new(true, 1.0), fonts());
+    rt.set_system_reduced_motion(true);
+    settle_title(&mut rt);
+    rt
+}
+
+// Electron 3f8b2e0b2 App.tsx:9372–9381,9573 and TitleBar.tsx:31–48: Team
+// swaps the body only. shell.css:60–90,15856–15869 set the right inset, gap and icon size.
+#[test]
+fn team_title_actions_keep_the_same_window_anchor_as_other_pages() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut s = State::default();
+    crate::scenes::people_scene(&mut s);
+    // An idle window like the report: there is no run or attention badge taking the last slot.
+    s.recent.clear();
+    for teammate in &mut s.teammates { teammate.busy = false; }
+    let mut rt = job160_window(s);
+    let pad = css(".lc-titlebar", "padding");
+    let inset = length(pad.split_whitespace().last().unwrap());
+    let gap = length(&css(".lc-titlebar__right", "gap"));
+    let size = length(&css(".lc-headicon", "width"));
+    let height = length(&css(".lc-headicon", "height"));
+    let team = title_controls(&rt);
+    window_info(&rt, "titlebar");
+    assert!(rt.find("team-heading").is_some(), "the Team page actually mounted");
+    for page in [pages::Page::Team, pages::Page::Home, pages::Page::Routines, pages::Page::Board, pages::Page::Settings] {
+        rt.update(move |s, _| pages::show(s, page));
+        settle_title(&mut rt);
+        assert_eq!(rt.state.page, page);
+        let controls = title_controls(&rt);
+        let [browser, terminal] = controls;
+        assert_eq!(controls, team, "{page:?} must not move either title-bar action");
+        close(right(window_info(&rt, "titlebar").rect), 1219.0, "title bar spans the window");
+        close(right(window_info(&rt, "titlebar").rect) - right(terminal), inset, "Terminal's window inset");
+        close(terminal[0] - right(browser), gap, "Browser and Terminal gap");
+        for rect in controls {
+            close(rect[2], size, "head icon width");
+            close(rect[3], height, "head icon height");
+        }
+    }
+}
+
+fn job160_title_state() -> State {
+    let mut s = State::default();
+    crate::scenes::people_scene(&mut s);
+    s.home.folder_path = Some("/work/window-workspace".into());
+    s.home.current_version = "0.883.1".into();
+    s.recent.clear();
+    for teammate in &mut s.teammates { teammate.busy = false; }
+    s.teammates[0].folder = Some("/other/locust".into());
+    s.ledger = Some(LedgerPane {
+        header: s.teammates[0].clone(),
+        conversation: Conversation { conversation_id: Some("m_locust".into()), turns: vec![("You".into(), "Read the repository.".into())] },
+        items: Vec::new(),
+        dir: std::path::PathBuf::new(),
+        worker: None,
+        snapshot: ledger::Snapshot::default(),
+        cold_tip: None,
+        due: 0.0,
+        loading: false,
+        after_tip: None,
+        after_tip_deadline: None,
+        backoff: 0.0,
+    });
+    s
+}
+
+// Electron 3f8b2e0b2 App.tsx:3602–3603,7471–7473,9372–9381 and main/index.ts:9488:
+// page navigation itself neither picks a folder nor treats a hidden run's folder as this window's workspace.
+#[test]
+fn team_board_and_settings_title_the_window_not_the_hidden_conversation() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut s = job160_title_state();
+    pages::show(&mut s, pages::Page::Conversation);
+    let mut rt = job160_window(s);
+    assert_eq!(window_info(&rt, "titlebar-workspace-name").text.as_deref(), Some("locust"),
+        "Native still names the open conversation's own run folder while that conversation is on screen");
+    for page in [pages::Page::Team, pages::Page::Board, pages::Page::Settings] {
+        rt.update(move |s, _| pages::show(s, page));
+        settle_title(&mut rt);
+        assert!(rt.state.ledger.is_some(), "this is a covered conversation, not one that was detached");
+        assert_eq!(window_info(&rt, "titlebar-workspace-name").text.as_deref(), Some("window-workspace"), "{page:?} must title the global folder");
+    }
+    // If the workspace itself changed, all pages really should take that new name.
+    rt.update(|s, _| s.home.folder_path = Some("/work/another-workspace".into()));
+    settle_title(&mut rt);
+    assert_eq!(window_info(&rt, "titlebar-workspace-name").text.as_deref(), Some("another-workspace"));
+    rt.update(|s, _| pages::show(s, pages::Page::Conversation));
+    settle_title(&mut rt);
+    assert_eq!(window_info(&rt, "titlebar-workspace-name").text.as_deref(), Some("locust"));
+}
+
+// Electron 3f8b2e0b2 App.tsx:9373–9375 and main/index.ts:9488: an unchosen workspace
+// is not silently filled from the held conversation, even when that conversation has a folder.
+#[test]
+fn ancillary_title_uses_the_build_when_the_window_has_no_folder() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut s = job160_title_state();
+    s.home.folder_path = None;
+    let rt = job160_window(s);
+    assert_eq!(window_info(&rt, "titlebar-workspace-name").text.as_deref(), Some("Locust 0.883.1"));
+}
+
+#[cfg(feature = "tooling")]
+#[test]
+#[ignore = "Job 160 window chrome evidence; set LOCUST_JOB160_CHROME_SNAP, LOCUST_JOB160_CHROME_PAGE and LOCUST_JOB160_CHROME_THEME"]
+fn capture_job160_window_chrome() {
+    let Ok(out) = std::env::var("LOCUST_JOB160_CHROME_SNAP") else { return };
+    let page = match std::env::var("LOCUST_JOB160_CHROME_PAGE").as_deref() {
+        Ok("home") => pages::Page::Home,
+        Ok("routines") => pages::Page::Routines,
+        Ok("board") => pages::Page::Board,
+        Ok("settings") => pages::Page::Settings,
+        _ => pages::Page::Team,
+    };
+    let theme = std::env::var("LOCUST_JOB160_CHROME_THEME").unwrap_or_else(|_| "dark".into());
+    let dark = theme == "dark";
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS,
+        families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Window chrome", (1219.0, 800.0), State::default, crate::view)
+    };
+    let app = rune::App::new(spec).init(move || {
+        let mut s = job160_title_state();
+        s.appearance = Some(dark);
+        s.browser.initialized = true;
+        pages::show(&mut s, page);
+        s
+    }).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    let tree = std::path::Path::new(&out).with_extension("json");
+    let args = ["--snap", &out, "--tree", tree.to_str().unwrap(), "--scale", "1", "--at", "0.5", "--theme", &theme];
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+}

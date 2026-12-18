@@ -146,3 +146,113 @@ fn render_job75_stopped_evidence() {
         ["--snap",&path,"--crop","stopped-card","--scale","1","--at","0","--theme",&theme].map(str::to_owned).into()
     ));
 }
+
+// The same two lists as the Electron CancellationCard fixture, through the real
+// thread's stopped-receipt call site (CancellationCard.tsx:45–52,86–130).
+fn command_receipt() -> State {
+    let mut s = fixture(false);
+    let pane = s.ledger.as_mut().unwrap();
+    let tool = |words: &str, status| ledger::Item::Tool {
+        status,
+        name: "Bash".into(),
+        summary: words.into(),
+        detail: Box::default(),
+    };
+    pane.items.splice(1..1, [
+        tool("rg --files", ledger::Status::Done),
+        tool("cargo test --locked", ledger::Status::Done),
+        tool("cargo clippy --all-targets", ledger::Status::Running),
+        tool("git diff --stat", ledger::Status::Running),
+    ]);
+    s
+}
+
+const STOPPED_SHELL: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+
+#[test]
+fn stopped_receipt_uses_outside_discs_and_mono_list_lines_in_the_mounted_thread() {
+    // The list CSS at 3f8b2e0b2 shell.css:15331–15337, and .lc-mono :54–56.
+    let (_, list) = STOPPED_SHELL.split_once("\n.lc-cancel__list {").unwrap();
+    let list = list.split_once('}').unwrap().0;
+    let gap: f32 = list.split_once("gap: ").unwrap().1.split_once("px;").unwrap().0.parse().unwrap();
+    assert!(list.contains("padding-left: var(--lc-space-6)"));
+    let inset = crate::look::controls::Look::new(true).t.px("space-6");
+    let near = |a: f32, b: f32| assert!((a-b).abs() < 0.55, "actual {a}, Electron {b}");
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
+    for dark in [true, false] {
+        let rt = window(command_receipt(), dark, rune::FontSmoothing::Off);
+        let es = rt.elements();
+        let l = crate::look::controls::Look::new(dark);
+        let rule = es.iter().find(|e| e.key.as_deref() == Some("stopped-rule")).unwrap();
+        near(rule.rect[2], 2.0); // shell.css:18229–18238
+        assert_eq!(rule.fill, l.c("border-card"));
+        let card = &es[rule.parent.unwrap()];
+        let marks = es.iter().filter(|e| e.key.as_deref() == Some("stopped-list-disc")
+            && e.path.starts_with(&format!("{}/", card.path))).collect::<Vec<_>>();
+        assert_eq!(marks.len(), 4, "the real cancellation receipt draws one outside disc per command");
+        let font = type_::BODY.mono();
+        let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        fonts.set_font_smoothing(rune::FontSmoothing::Off);
+        for (pair, ink) in [
+            (["rg --files", "cargo test --locked"], "text-secondary"),
+            (["cargo clippy --all-targets", "git diff --stat"], "amber-text"),
+        ] {
+            let mut last = None;
+            for name in pair {
+                // The normal command log may also draw this word; only read its receipt copy.
+                let line = es.iter().find(|el| el.text.as_deref() == Some(name)
+                    && el.path.starts_with(&format!("{}/", card.path))).unwrap();
+                let dot = marks.iter().find(|e| e.parent == line.parent).expect("the marker shares its command's row");
+                let d = 4.0; // Chromium's UA disc on a 13px Geist Mono li, measured in both themes.
+                near(dot.rect[2], d);
+                near(dot.rect[3], d);
+                near(dot.radius, d / 2.0);
+                // The capture starts each disc 8–8.5px below its line's top;
+                // allow the single-pixel raster difference between the engines.
+                let top = dot.rect[1] - line.rect[1];
+                assert!((top - 8.25).abs() < 1.0, "the outside disc sits on the first line, got {top}px");
+                near(line.rect[0] - dot.rect[0], inset);
+                near(line.rect[3], font.line_px());
+                // The list item is auto-filled across its grid cell. Read the rendered glyph extents
+                // using its first and last printed characters, not the available box width.
+                let span = fonts.measure(name, font, 1.0).0;
+                let x = line.rect[0];
+                let glyphs = rt.instances.iter().filter(|g| g.params[1] == rune::render::KIND_GLYPH
+                    && g.rect[0] >= x && g.rect[0] < x + span + 2.0
+                    && g.rect[1] >= line.rect[1] && g.rect[1] < line.rect[1] + line.rect[3])
+                    .collect::<Vec<_>>();
+                assert_eq!(glyphs.len(), name.bytes().filter(|b| *b != b' ').count(), "the command's actual monospace glyphs");
+                assert!(glyphs.iter().any(|g| g.rect[0] > x + span - 14.0), "mono draw reaches the expected end of {name}");
+                assert_eq!(dot.fill, l.c(ink));
+                assert_eq!(line.text_color, Some(l.c(ink)));
+                if let Some(bottom) = last {
+                    near(line.rect[1] - bottom, gap);
+                }
+                last = Some(line.rect[1] + line.rect[3]);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "opt-in Job 160 screenshot: set JOB160_STOP_PNG and JOB160_STOP_THEME"]
+fn draw_job160_stopped_receipt() {
+    let Ok(path) = std::env::var("JOB160_STOP_PNG") else { return };
+    let theme = std::env::var("JOB160_STOP_THEME").unwrap_or_else(|_| "dark".into());
+    let app = App::new(AppSpec {
+        fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..AppSpec::new("Stopped receipt", (720.0, 410.0), || locust_core::cancellation::Summary {
+            settled: vec!["rg --files".into(), "cargo test --locked".into()],
+            interrupted: vec!["cargo clippy --all-targets".into(), "git diff --stat".into()],
+            ..Default::default()
+        }, |summary, cx| {
+            let dark = cx.system_dark();
+            let l = crate::look::controls::Look::new(dark);
+            col().w_full().h_full().fill(l.c("bg-window"))
+                .child(crate::cancellation_card::card(summary, false, None, &Palette::new(dark)))
+        })
+    }).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(
+        ["--snap", &path, "--scale", "1", "--at", "0", "--theme", &theme].map(str::to_owned).into()
+    ));
+}

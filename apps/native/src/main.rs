@@ -1279,6 +1279,15 @@ fn selected_conversation(s: &State) -> Option<(&Teammate, &Conversation)> {
     Some((teammate, s.conversations.get(&teammate.id)?))
 }
 
+/// App.tsx:7619–7626 opens the recovered history row before filling its transcript.
+/// A parked snapshot or the pending follow-up to this record is not a cold open.
+fn opening_summary<'a>(s: &'a State, pane: &LedgerPane) -> Option<&'a ledger::Summary> {
+    if !pane.loading || !pane.snapshot.tip.is_empty() || pane.after_tip.is_some() {
+        return None;
+    }
+    s.ledger_summaries.get(pane.conversation.conversation_id.as_deref()?)
+}
+
 struct ComposerTarget<'a> {
     teammate: &'a Teammate,
     conversation: Option<&'a Conversation>,
@@ -1302,8 +1311,10 @@ impl<'a> ComposerTarget<'a> {
     fn mode(&self, s: &'a State, runtime: &str) -> String {
         let recorded = self.ledger
             .filter(|pane| pane.header.id == self.teammate.id)
-            .and_then(|pane| pane.snapshot.turn_metas.last())
-            .and_then(|turn| turn.mode.as_deref());
+            .and_then(|pane| match pane.snapshot.turn_metas.last() {
+                Some(turn) => turn.mode.as_deref(),
+                None => opening_summary(s, pane).and_then(|summary| summary.mode.as_deref()),
+            });
         locust_core::composer_mode::mode_shown(self.picked_mode(s), recorded, &self.teammate.runs_in, runtime)
     }
 }
