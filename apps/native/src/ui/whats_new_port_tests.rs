@@ -247,11 +247,15 @@ fn settled(rt: &mut Runtime<State>) {
 // keeps its own rest and hover grounds, and both button styles retain the pressed scale.
 #[test]
 fn job156_release_buttons_use_their_distinct_hover_grounds_and_pressed_scale() {
-    for (key, rest, hover, mut rt) in [
-        ("whats-new-older", "bg-control", "hover-surface", settings()),
-        ("whats-new-all", "bg-control", "hover-surface", splash()),
-        ("whats-new-got-it", "primary-bg", "primary-bg-hover", splash()),
-    ] {
+    // Keep just one widget runtime on the test thread's stack. This table
+    // carries constructors, not three fully built windows.
+    let cases: [(_, _, _, fn() -> Runtime<State>); 3] = [
+        ("whats-new-older", "bg-control", "hover-surface", settings),
+        ("whats-new-all", "bg-control", "hover-surface", splash),
+        ("whats-new-got-it", "primary-bg", "primary-bg-hover", splash),
+    ];
+    for (key, rest, hover, make) in cases {
+        let mut rt = make();
         let l = crate::look::controls::Look::new(true);
         assert!(same_colour(rt.painted_fill(key).unwrap(), l.c(rest)), "{key} rest");
         let (x, y) = rt.find(key).expect("a visible action");
