@@ -68,7 +68,7 @@ fn sign_in_note(l: &crate::look::controls::Look, column_width: f32, sentence: St
             .py(l.t.px("space-3")).gap(l.t.px("space-5"))
             .center_y().flex_wrap()
             .border_sides([0.0, 0.0, 0.0, THREAD_FAILURE_NOTE_RULE], l.c("green-border")).border_layout()
-            .child(text(sentence).font(type_::BODY).color(l.c("text-muted")).grow(1.0).min_w(0.0).shrink().wrap())
+            .child(text(sentence).font(type_::BODY).color(l.c("text-muted")).grow(1.0).min_w(0.0).shrink().pretty_lines())
             .child(press))
 }
 
