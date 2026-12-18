@@ -389,13 +389,25 @@ pub(super) fn viewer_picture(s: &State, image: &rune::Image, path: &str, p: &Pal
 /// ThreadImage directly after its file row. These insets include the row icon and its two gaps
 /// (shell.css:23423–23425); the image itself then fits the remaining column without cropping.
 pub(super) fn activity_picture(s: &State, path: &str, p: &Palette) -> Option<El> {
+    activity_file_picture(s, path, false, p)
+}
+
+pub(super) fn activity_file_picture(s: &State, path: &str, after_preview: bool, p: &Palette) -> Option<El> {
     // AttachedImage.tsx:9 checks the image type before asking the workspace reader.
     if !locust_core::image_files::is_image_path(path) { return None; }
     let image = thread_picture(s, path)?;
     let l = crate::look::controls::Look::new(p.dark);
     let gap = l.t.px("space-5");
     let card = card(&image, path, None, true, l.c("focus-ring"))?;
-    Some(row().key(format!("activity-picture:{path}")).w_full().pt(l.t.px("space-1")).pr(gap).pb(l.t.px("space-4")).pl(gap * 2.0 + 14.0).child(card))
+    let frame = row().key(format!("activity-picture:{path}")).w_full();
+    // If a diff/preview sits between the row and the thumbnail (ActivityCard.tsx:651–660,1016),
+    // the adjacent-sibling inset no longer applies. It has ThreadImage's ordinary 8px block margins.
+    let frame = if after_preview {
+        frame.py(l.t.px("space-4"))
+    } else {
+        frame.pt(l.t.px("space-1")).pr(gap).pb(l.t.px("space-4")).pl(gap * 2.0 + 14.0)
+    };
+    Some(frame.child(card))
 }
 
 /// The pictures a reply's `![alt](path)` images name inside the conversation's folder, decoded, for Markdown's image

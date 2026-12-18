@@ -666,11 +666,6 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
                 }));
         }
         let mut card = col().w_full().child(heading);
-        if authority.show_disk_actions() && entry.file.status != "DELETED"
-            && let Some(pic) = crate::step_pictures::activity_picture(s, &entry.file.path, p)
-        {
-            card = card.child(pic);
-        }
         if open {
             card = card.child(match locust_core::changes::new_document(&entry.file) {
                 Some(locust_core::changes::NewDocument::Markdown) => doc_preview_with_disk(s, &key, entry, p, DocKind::Document, authority),
@@ -678,6 +673,11 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
                 Some(locust_core::changes::NewDocument::Table) => doc_preview_with_disk(s, &key, entry, p, DocKind::Table, authority),
                 _ => super::review_changes::file_diff_reported(s, None, false, &entry.file, entry.truncated, entry.reported, p),
             });
+        }
+        if authority.show_disk_actions() && entry.file.status != "DELETED"
+            && let Some(pic) = crate::step_pictures::activity_file_picture(s, &entry.file.path, open, p)
+        {
+            card = card.child(pic);
         }
         rows = rows.child(card);
     }
@@ -1438,6 +1438,11 @@ fn finished_file_row(
             _ => super::review_changes::file_diff_reported(s, None, false, &entry.file, entry.truncated, entry.reported, p),
         });
     }
+    if guard.file_authority.show_disk_actions() && entry.file.status != "DELETED"
+        && let Some(pic) = crate::step_pictures::activity_file_picture(s, path, open, p)
+    {
+        card = card.child(pic);
+    }
     opens_inside(&key, card)
 }
 
@@ -1601,7 +1606,6 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
                 }
             };
             let picture_path = match row {
-                Row::File { entry, .. } if entry.file.status != "DELETED" => Some(entry.file.path.as_str()),
                 Row::Unreported { at, path, .. } if tool_allows_picture(&turn[*at]) => Some(path.as_str()),
                 _ => None,
             };
