@@ -184,7 +184,7 @@ fn folder_words(rt: &rune::Runtime<State>) -> Option<rune::ElementInfo> {
 }
 
 fn collision_css(selector: &str, property: &str, source: &str) -> f32 {
-    let mark = format!("{selector} {{");
+    let mark = format!("\n{selector} {{");
     source.split_once(&mark).unwrap().1.split('}').next().unwrap()
         .split_once(property).unwrap().1.trim_start_matches(':').trim_start()
         .split(|c: char| !c.is_ascii_digit() && c != '.').next().unwrap().parse().unwrap()
@@ -198,7 +198,7 @@ fn terminal_narrows_the_real_composer_and_the_folder_steps_down_to_its_icon() {
     let (before, compact) = COLLISION_SHELL.rsplit_once("@container (max-width: 480px)").unwrap();
     assert!(compact.contains(".lc-control--folder:not(.is-missing) .lc-control__folder"));
     let gap = collision_css(".lc-composer__under", "gap", before);
-    let cap = collision_css(".lc-composer__under .lc-control__model", "max-width",
+    let cap = collision_css("  .lc-composer__under .lc-control__model", "max-width",
         compact.split_once(".lc-composer__under .lc-control--folder").unwrap().1);
     let seat = collision_css(".lc-control__anchor--folder", "min-width", before);
     for dark in [true, false] {
