@@ -473,3 +473,6 @@ pub const VOICE_CALL_SPEAKER: TextStyle = TextStyle::new(12.0, 600.0);
 
 /// shell.css:10729–10735: dialog title, in the UI face at 15px/600.
 pub const WHATS_NEW_TITLE: TextStyle = TextStyle::new(DIALOG_FRAME_TITLE_PX, 600.0).lh(DIALOG_FRAME_TITLE_PX * LEADING);
+
+/// shell.css:25743–25749: the Settings pane overrides the description token.
+pub const WHATS_NEW_NOTE: TextStyle = TextStyle::new(SETTINGS_NOTE_PX, 400.0).lh(SETTINGS_NOTE_PX * 1.42);

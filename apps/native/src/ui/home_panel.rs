@@ -2911,7 +2911,19 @@ const TEMPLATES_NOTE: &str = "Each is an ordinary teammate: rename them, change 
 /// AwayList's `SHOWN`: rows of each kind drawn before the rest are counted.
 const AWAY_SHOWN: usize = 6;
 
-pub(super) fn whats_new_settings(s: &State, p: &Palette) -> El {
+/// Screens.tsx:3810–3815, shell.css:25628–25637,25727–25733,25743–25759.
+pub(super) fn changelog_section(s: &State, p: &Palette, key: &str) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let version = if s.home.current_version.is_empty() { "the one running" } else { &s.home.current_version };
+    let lede = format!("Every version of Locust, newest first. This is {version}.");
+    crate::settings_panel::components::settings_box(&l, key, col().w_full()
+        .child(text("Changelog").role("heading").level(2).font(type_::BODY.weight(600.0))
+            .color(l.c("text-primary")).mb(l.t.px("space-2")))
+        .child(changelog_note(&l, &lede).key("settings-changelog-lede").mb(10.0))
+        .child(whats_new_settings(s, p)))
+}
+
+fn whats_new_settings(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     if !s.home.changelog_read && s.home.changelog.is_empty() {
         return changelog_note(&l, changelog::READING);
@@ -2951,7 +2963,10 @@ fn changelog_button(s: &State, l: &crate::look::controls::Look, key: &'static st
 }
 
 fn changelog_note(l: &crate::look::controls::Look, note: &str) -> El {
-    text(note.to_owned()).key("whats-new-note").font(type_::BODY).color(l.c("text-secondary")).pretty_lines()
+    let family = type_::WHATS_NEW_NOTE;
+    let one_ch = rune::text::measure("0", &[], family, None).0;
+    text(note.to_owned()).key("whats-new-note").font(family).color(l.c("text-secondary"))
+        .self_start().max_w(58.0 * one_ch).pretty_lines()
 }
 
 /// WhatsNew.tsx ReleaseNotes; shell.css:6051–6104 and the label override at 25947–25952.

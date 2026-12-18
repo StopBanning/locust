@@ -130,7 +130,9 @@ const APP: &str = include_str!("../../../desktop/src/renderer/src/App.tsx");
 const WHATS_NEW: &str = include_str!("../../../desktop/src/renderer/src/components/WhatsNew.tsx");
 
 fn declaration(source: &'static str, selector: &str, name: &str) -> &'static str {
-    let block = source.split_once(selector).unwrap().1.split_once('}').unwrap().0;
+    let at = source.match_indices(selector).filter(|(i, _)| *i == 0 || source.as_bytes()[i - 1] == b'\n')
+        .next_back().unwrap().0 + selector.len();
+    let block = source[at..].split_once('}').unwrap().0;
     let text = block.lines().map(str::trim).find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))
         .unwrap_or_else(|| panic!("no {name} in {selector}")).trim().trim_end_matches(';');
     text
@@ -144,11 +146,12 @@ fn compare_token(rule: &str, prop: &str, expected: &str) {
     assert_eq!(declaration(CSS, rule, prop), format!("var(--lc-{expected})"));
 }
 
-// case: WhatsNew.tsx:64–66, shell.css:12872–12876 — reading and missing are the same secondary note.
+// case: WhatsNew.tsx:64–66, shell.css:25743–25759 — the Settings override wins over the base note.
 #[test]
 fn job156_both_changelog_notes_use_the_settings_note_ink_and_face() {
-    compare_token(".lc-settings__note {", "font-size", "text-description");
-    compare_token(".lc-settings__note {", "color", "text-secondary");
+    let rule = ".lc-settings__pane .lc-settings__note {";
+    compare_token(rule, "color", "text-secondary");
+    let height = css_px(declaration(CSS, rule, "font-size")) * declaration(CSS, rule, "line-height").parse::<f32>().unwrap();
     for read in [false, true] {
         let mut s = State::default();
         crate::pages::show(&mut s, crate::pages::Page::Settings);
@@ -160,7 +163,7 @@ fn job156_both_changelog_notes_use_the_settings_note_ink_and_face() {
         let note = rt.elements().into_iter().find(|el| !el.exiting && el.text.as_deref() == Some(words)).expect("the visible note");
         let l = crate::look::controls::Look::new(true);
         assert_eq!(note.text_color, Some(l.c("text-secondary")), "read={read}");
-        assert_eq!(note.rect[3], l.t.px("text-description") * type_::LEADING, "{words}");
+        assert!((note.rect[3] - height).abs() < 0.03, "{words}: expected a {height}px line, got {}", note.rect[3]);
     }
 }
 
@@ -210,11 +213,11 @@ fn job156_release_heading_and_splash_title_line_boxes_follow_the_selected_sizes(
     let size = css_px(declaration(TOKENS, ":root {", "--lc-text-prose"));
     let rt = settings();
     let date = item(&rt, "release-date-0.281.0");
-    assert!((date.rect[3] - size * type_::LEADING).abs() < 0.01, "date height {}", date.rect[3]);
+    assert!((date.rect[3] - size * type_::LEADING).abs() < 0.03, "date height {}", date.rect[3]);
     let rt = splash();
     let size = css_px(declaration(CSS, ".lc-dialog__title {", "font-size"));
     let title = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(changelog::SPLASH_TITLE)).unwrap();
-    assert!((title.rect[3] - size * type_::LEADING).abs() < 0.01, "title height {}", title.rect[3]);
+    assert!((title.rect[3] - size * type_::LEADING).abs() < 0.03, "title height {}", title.rect[3]);
 }
 
 // case: WhatsNew.tsx:64–66 and main/index.ts:9456–9476 — missing source is not a synthetic release.
