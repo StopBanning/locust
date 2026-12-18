@@ -1007,7 +1007,7 @@ fn render_job155_voice_surface() {
             }
             crate::view(s, cx)
         })
-    }));
+    })).tab_visits_controls(true); // capture the host's keyboard-navigation enabled case
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args));
     PICTURE_CHANNELS.with(|slots| slots.borrow_mut().clear());
 }
