@@ -743,6 +743,10 @@ fn team_templates(s: &State, l: &crate::look::controls::Look) -> El {
     // The grid listens to its section's width, not the containing window (shell.css:7291–7295).
     let stack = rune::memo::layout_with("home-templates", |r| r[2] <= 600.0).unwrap_or(false);
     let short = window_short();
+    // The template is also a Home card (shell.css:7353): both edges use the existing 140ms ease.
+    let hover_ms = l.t.raw("motion-hover").trim_end_matches("ms").parse()
+        .unwrap_or(crate::look::motion::HOME_TEAM_HOVER_FALLBACK_MS);
+    let ease = rune::Curve::tween(crate::look::motion::seconds_from_millis(hover_ms), rune::Easing::EASE);
     let tight = s.home.fit.tight;
     let gap = l.t.px("space-3");
     let header = row().key("home-templates-top").w_full().gap(l.t.px("space-4")).center_y()
@@ -802,7 +806,7 @@ fn team_templates(s: &State, l: &crate::look::controls::Look) -> El {
             .label(format!("Start with the {} team: {}", template.title, names().collect::<Vec<_>>().join(", ")))
             .focusable(!disabled).disabled(disabled)
             // Electron's card :hover applies even while disabled; the cursor and press do not.
-            .hover(l.c("hover-surface")).hover_border(l.c("hover-border"))
+            .hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease)
             .child(faces)
             .child(col().gap(l.t.px("space-1")).child(title)
                 .child(text(template.line).key(format!("home-template-line-{id}"))
