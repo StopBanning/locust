@@ -7668,3 +7668,8 @@ fn a_regular_reply_composer_draws_no_editing_receipt() {
 #[cfg(unix)]
 #[path = "outside_sidebar_start_tests.rs"]
 mod outside_sidebar_start_tests;
+
+#[cfg(unix)]
+#[cfg(test)]
+#[path = "other_app_start_tests.rs"]
+mod other_app_start_tests;
