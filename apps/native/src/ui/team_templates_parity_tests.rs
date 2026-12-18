@@ -198,7 +198,7 @@ fn templates_use_card_insets_face_gap_and_text_lines_in_both_window_heights() {
             close(card.radius, px(value(".lc-hometeam__card {", "border-radius"), &l), "card radius");
             paint(card.fill, color(&l, value(".lc-hometeam__card {", "background")), "card fill");
             close(title.rect[1]-bottom(&face), px(value(".lc-teamtemplate {", "gap"), &l), "faces to name");
-            close(face.rect[3], TEMPLATE.split_once("size={").unwrap().1.split_once('}').unwrap().0.parse().unwrap(), "face height");
+            close(face.rect[3], TEMPLATE.split_once("<TeammateBot").unwrap().1.split_once("size={").unwrap().1.split_once('}').unwrap().0.parse().unwrap(), "face height");
             close(faces[1].rect[0]-right(&faces[0]), px(value(".lc-teamtemplate__faces {", "gap"), &l), "seeded faces gap");
             paint(line.text_color.unwrap(), color(&l, value(".lc-teamtemplate__line {", "color")), "description ink");
             paint(note.text_color.unwrap(), color(&l, value(".lc-teamtemplates__note {", "color")), "note ink");
@@ -285,7 +285,8 @@ fn templates_card_hover_held_focus_and_disabled_have_electrons_state_paints() {
         rt.pointer_move(x, y);
         settle(&mut rt);
         assert_eq!(rt.cursor(), rune::Cursor::Default);
-        paint(rt.painted_fill(other).unwrap(), over(base, wash).alpha(opacity), "disabled cards still show Electron's :hover wash");
+        // Probe the fill before element opacity, already asserted separately above.
+        paint(rt.painted_fill(other).unwrap(), over(base, wash), "disabled cards still show Electron's :hover wash");
     }
 }
 
