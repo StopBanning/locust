@@ -475,6 +475,18 @@ fn a_cold_open_uses_the_saved_folder_in_the_title_before_the_full_conversation()
     assert_eq!(first_frame_element(&rt, "titlebar-workspace-name").text.as_deref(), Some("dogfood"));
 }
 
+// Electron 3f8b2e0b2 App.tsx:4304–4310,7426–7427: a starting run uses its own
+// setup, not the restored route of the record that it follows.
+#[test]
+fn a_pending_follow_up_does_not_borrow_the_parent_history_chrome() {
+    let (_root, _hook, mut rt) = open_argon_with_context(true, Some("high"), true);
+    rt.update(|s, _| s.ledger.as_mut().unwrap().after_tip = Some("mission_argon_effort".into()));
+    rt.frame(0.016);
+    assert_eq!(first_frame_element(&rt, "mode-chip").label.as_deref(), Some("Mode: Edit"));
+    assert_eq!(first_frame_element(&rt, "folder-chip").label.as_deref(), Some("look-1218b"));
+    assert_eq!(effort_chip_words(&rt), ["GPT-6.1-Sol", "· Medium"]);
+}
+
 #[test]
 #[ignore = "Visual fixture: LOCUST_JOB158_EFFORT_PNG and LOCUST_JOB158_THEME"]
 fn render_job158_effort_on_the_first_opened_frame() {

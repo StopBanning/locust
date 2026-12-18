@@ -434,9 +434,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         // The summary already has this run's route; use its effort until the native reader lands too.
         // A waiting follow-up must not borrow its parent's summary. A parked or fully read pane wins.
         let listed_effort = pane
-            .filter(|pane| pane.loading && pane.snapshot.tip.is_empty() && pane.after_tip.is_none())
-            .and_then(|_| target.conversation_id())
-            .and_then(|id| s.ledger_summaries.get(id))
+            .and_then(|pane| opening_summary(s, pane))
             .filter(|summary| summary.runtime == runtime && summary.model == model)
             .and_then(|summary| summary.effort.as_deref());
         let effort = match picked {
@@ -2383,7 +2381,11 @@ pub(crate) fn conversation_folders(s: &State, teammate: Option<&Teammate>) -> (n
         .filter(|pane| teammate.is_none_or(|t| pane.header.id == t.id))
         // The runner reads only the turn it continues (the last one: resolve_run_folder's turn_records), never an
         // earlier turn's folder.
-        .and_then(|pane| pane.snapshot.turn_metas.last().and_then(|m| m.workspace_id.clone()));
+        .and_then(|pane| match pane.snapshot.turn_metas.last() {
+            Some(turn) => turn.workspace_id.clone(),
+            // App.tsx:7551–7556 starts the folder change from the history row, not the later transcript.
+            None => opening_summary(s, pane).and_then(|summary| summary.workspace_id.clone()),
+        });
     let mate = teammate.or_else(|| s.ledger.as_ref().map(|pane| &pane.header));
     // Nothing to ask the runner (no data folder or no teammate): where a new turn would start. An empty path means
     // no folder is known at all; chip_folder names it as none (the chip's "No folder").

@@ -123,6 +123,9 @@ pub struct Summary {
     pub title: String,
     pub runtime: String,
     pub model: String,
+    /// Recorded workspace and mode, available before the full transcript is read.
+    pub workspace_id: Option<String>,
+    pub mode: Option<String>,
     /// Recorded effort available before a conversation's full transcript is read.
     pub effort: Option<String>,
     pub created_at: String,
@@ -2511,6 +2514,8 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
             title,
             runtime: m.runtime,
             model: m.model,
+            workspace_id: m.workspace_id,
+            mode: m.mode,
             effort: m.effort,
             created_at: m.created_at,
             running: running && fresh(Some(modified), SystemTime::now()),
