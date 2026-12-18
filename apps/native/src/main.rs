@@ -1217,6 +1217,9 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
         agents_section::request(s);
     }
     startup_mark!("discovery_asked");
+    if startup && !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
+        home_panel::refresh_changelog(s);
+    }
     sync_draft_key(s);
     // Home shows the folder Locust has open: --workspace, launch folder (unless unsafe), else remembered/default.
     // A `--scene` render draws only the scene's own made-up state: it never takes the shell's folder.
@@ -2360,9 +2363,8 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             pages::show(s, pages::Page::Conversation);
             return true;
         }
-        if s.home.splash_open {
-            s.home.splash_open = false;
-            s.home.seen_version = Some(s.home.current_version.clone());
+        if home_panel::splash_shown(s) {
+            home_panel::close_whats_new(s);
             return true;
         }
         if crate::pages::is(s, crate::pages::Page::Boot) {
@@ -2974,6 +2976,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= phone_section::poll(s);
     changed |= settings_panel::sync_code_font(s, tx);
     changed |= agent_accounts_card::poll(s);
+    changed |= home_panel::update_whats_new(s, tx);
     changed |= usage_line::poll(s);
     changed |= usage_panel::poll(s);
     changed |= agent_card_ui::poll(s);
@@ -3804,13 +3807,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         let measured = cx.layout("row-menu").map(|r| (r[2], r[3]));
         app = app.children(context_menu::view(s, &p, win, measured));
     }
-    if s.home.splash_open {
-        app = app.child(
-            dialog_scrim("splash").child(home_panel::splash_view(s, &p).modal(true, |s: &mut State| {
-                s.home.splash_open = false;
-                s.home.seen_version = Some(s.home.current_version.clone());
-            })),
-        );
+    if home_panel::splash_shown(s) {
+        app = app.child(home_panel::splash_layer(s, &p));
     }
     if s.usage_panel.open {
         app = app.child(usage_panel::layer(s, &p));

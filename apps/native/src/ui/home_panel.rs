@@ -43,7 +43,11 @@ pub(super) struct Panel {
     /// after it an empty one says the build shipped without it.
     pub changelog_read: bool,
     pub splash_entries: Vec<ChangelogEntry>,
+    /// Loaded once for this window; keep the original comparison range while a splash is on screen.
     pub seen_version: Option<String>,
+    seen_version_loaded: bool,
+    changelog_marked: bool,
+    splash_closed: bool,
     pub current_version: String,
     pub first_launch_done: bool,
     /// The cover's parts' clock (coverScript.ts): runs while the cover plays, banked while it is held.
@@ -207,22 +211,31 @@ pub(super) fn open_boot(s: &mut State) {
         .unwrap_or(true);
 }
 
-fn refresh_changelog(s: &mut State) {
-    let resources = std::env::current_exe()
+pub(super) fn refresh_changelog(s: &mut State) {
+    let executable = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
         .unwrap_or_else(|| std::path::PathBuf::from("."));
-    let paths = changelog::changelog_paths(&resources, &resources);
-    let text = changelog::read_changelog(&paths).unwrap_or_else(|| changelog::native_notes(None));
-    s.home.changelog = changelog::entries(&text);
+    let resources = if executable.file_name().is_some_and(|part| part == "MacOS") {
+        executable.join("..").join("Resources")
+    } else {
+        executable.clone()
+    };
+    let paths = changelog::changelog_paths(&resources, &executable);
+    s.home.changelog = changelog::read_changelog(&paths).as_deref().map(changelog::entries).unwrap_or_default();
     s.home.changelog_read = true;
     if s.home.changelog_shown == 0 {
         s.home.changelog_shown = changelog::WHATS_NEW_PAGE;
     }
     if s.home.current_version.is_empty() {
-        // The app's own version (Electron's `app.getVersion()`), never the notes' newest heading: a build the notes
-        // do not carry lists every entry still and shows no splash (`splash_entries` finds no running entry).
+        // main/index.ts:9442: the app's own version, never the newest heading in the file.
         s.home.current_version = env!("CARGO_PKG_VERSION").to_owned();
+    }
+    if !s.home.seen_version_loaded {
+        if s.home.seen_version.is_none() {
+            s.home.seen_version = s.data.as_ref().and_then(|store| previous_seen(store.root()));
+        }
+        s.home.seen_version_loaded = true;
     }
     let splash = changelog::splash_entries(
         &s.home.changelog,
@@ -230,7 +243,63 @@ fn refresh_changelog(s: &mut State) {
         &s.home.current_version,
     );
     s.home.splash_entries = splash.into_iter().cloned().collect();
-    s.home.splash_open = !s.home.splash_entries.is_empty();
+}
+
+/// Just this profile's one-line receipt, not a seeded copy from Electron (main/index.ts:9438,9445,9486).
+const SEEN_VERSION_FILE: &str = "seen-version.json";
+
+fn previous_seen(folder: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let path = folder.join(SEEN_VERSION_FILE);
+    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path).ok()?.take(4096).read_to_string(&mut text).ok()?;
+    serde_json::from_str::<serde_json::Value>(&text).ok()?["version"].as_str().map(str::to_owned)
+}
+
+fn changelog_workroom(s: &State) -> bool {
+    matches!(s.page, crate::pages::Page::Home | crate::pages::Page::Conversation)
+}
+
+/// App.tsx:8969–8970: after discovery, a ready system account or added account is enough.
+fn ready_for_changelog(s: &State) -> bool {
+    s.settings_panel.agents.as_ref().is_some_and(|agents| {
+        agents.iter().any(|a| a.ready && a.status == locust_core::agents::Probe::Ready)
+            || s.agent_accounts.accounts.iter().any(|a| a.state == locust_core::agent_accounts::AccountState::Ready)
+    })
+}
+
+/// App.tsx:8987–8988. An open dialog remains open through the seen write until the person closes it.
+pub(super) fn splash_shown(s: &State) -> bool {
+    // Explicit demo fixtures mount the same component without a profile/read receipt.
+    if s.home.splash_open && !s.home.seen_version_loaded {
+        return true;
+    }
+    !s.home.splash_closed && !s.home.splash_entries.is_empty() && changelog_workroom(s)
+        && ready_for_changelog(s) && !terminal_panel::has_shown_run(s)
+}
+
+pub(super) fn update_whats_new(s: &mut State, tx: &Tx) -> bool {
+    if !s.home.seen_version_loaded || s.demo {
+        return false;
+    }
+    let open = splash_shown(s);
+    let changed = s.home.splash_open != open;
+    s.home.splash_open = open;
+    // App.tsx:8994–9007: never spend the receipt while reading, signed out, outside the
+    // workroom, or while a big update is waiting for this window to return to Home.
+    if tx.shown() && !s.home.changelog_marked && changelog_workroom(s) && ready_for_changelog(s)
+        && s.home.seen_version.as_deref() != Some(s.home.current_version.as_str())
+        && (s.home.splash_entries.is_empty() || open)
+    {
+        s.home.changelog_marked = true;
+        if let Some(store) = &s.data {
+            let _ = store.save_json(SEEN_VERSION_FILE, &serde_json::json!({ "version": s.home.current_version }));
+        }
+    }
+    changed
 }
 
 fn refresh_away(s: &mut State) {
@@ -2845,14 +2914,17 @@ const AWAY_SHOWN: usize = 6;
 pub(super) fn whats_new_settings(s: &State, p: &Palette) -> El {
     use crate::look::controls::{self, Look, Tone};
     let l = Look::new(p.dark);
+    if !s.home.changelog_read && s.home.changelog.is_empty() {
+        return changelog_note(&l, changelog::READING);
+    }
     if s.home.changelog.is_empty() {
         // .lc-settings__note (shell.css:12872–12876).
-        return text(changelog::EMPTY.to_owned()).font(type_::BODY).color(l.c("text-secondary")).wrap();
+        return changelog_note(&l, changelog::EMPTY);
     }
     // .lc-whatsnew (shell.css:6045–6049).
     let mut body = col().key("whats-new-list").w_full().mt(8.0);
     for (index, entry) in s.home.changelog.iter().take(s.home.changelog_shown).enumerate() {
-        body = body.child(release_notes(entry, p, index == 0));
+        body = body.child(release_notes(entry, p, index == 0, &s.settings_panel.settings.reply_size));
     }
     if s.home.changelog_shown < s.home.changelog.len() {
         body = body.child(controls::button(&l, changelog::SHOW_OLDER, Tone::Neutral, false)
@@ -2864,8 +2936,12 @@ pub(super) fn whats_new_settings(s: &State, p: &Palette) -> El {
     body
 }
 
+fn changelog_note(l: &crate::look::controls::Look, note: &str) -> El {
+    text(note.to_owned()).font(type_::BODY).color(l.c("text-secondary")).pretty_lines()
+}
+
 /// WhatsNew.tsx ReleaseNotes; shell.css:6051–6104 and the label override at 25947–25952.
-fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool) -> El {
+fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool, reply_size: &str) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let version = entry.version.clone();
     let heading = entry
@@ -2878,10 +2954,11 @@ fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool) -> El {
     if !first {
         notes = notes.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"));
     }
-    // shell.css:6071–6075 specifies 15px/600. Until the shared scale has that exact pair, HEADING_1 is 14.95px/600.
-    let release_date = type_::HEADING_1.lh(type_::HEADING_1.size * type_::LEADING);
+    // shell.css:6071–6075: the prose-size token follows the chosen reply scale, in the UI face.
+    let size = type_::prose_px(reply_size);
+    let release_date = rune::TextStyle { size, ..type_::WHATS_NEW_TITLE }.lh(size * type_::LEADING);
     notes = notes.child(
-        row().w_full().gap(16.0).items_end().justify_between()
+        row().key(format!("release-head-{version}")).w_full().gap(l.t.px("space-6")).items_baseline().justify_between()
             .child(text(heading).font(release_date)
                 .color(l.c("text-primary")).wrap().shrink().key(format!("release-date-{version}")))
             .child(text(version.clone()).font(type_::BODY.mono()).color(l.c("text-secondary"))
@@ -2912,13 +2989,34 @@ fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool) -> El {
     notes
 }
 
-pub(super) fn splash_view(s: &State, p: &Palette) -> El {
+/// shell.css:10661–10670,10705–10717: the titlebar stays outside the blurred scrim.
+pub(super) fn splash_layer(s: &State, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let clearance = l.t.px("space-8") / 2.0;
+    col().key("dialog-scrim-splash")
+        .pin(Some(0.0), Some(l.t.px("titlebar-height")), Some(0.0), Some(0.0))
+        .padding(clearance).fill(l.c("overlay-scrim"))
+        .backdrop_blur(l.t.px("scrim-blur")).center()
+        .transition(rune::Transition::asymmetric(
+            rune::Transition::opacity().springs(crate::look::motion::WHATS_NEW_SCRIM_IN),
+            rune::Transition::none(),
+        ))
+        .child(splash_view(s, p).modal(true, close_whats_new))
+}
+
+fn splash_view(s: &State, p: &Palette) -> El {
     use crate::look::controls::{self, Look, Tone};
     let l = Look::new(p.dark);
     // The later .lc-dialog wins the width over .lc-whatsnew__splash at equal specificity
     // (shell.css:6112–6114,10705–10717). The 1px edge consumes layout space in CSS.
     let mut panel = col().key("whats-new-splash").role("dialog").label(changelog::SPLASH_TITLE)
-        .w(560.0).shrink().mx(16.0).my(16.0).padding(1.0).radius(crate::look::shape::HOME_PANEL_SPLASH_WHATS_NEW_SPLASH)
+        .w(560.0).shrink().padding(1.0).radius(crate::look::shape::HOME_PANEL_SPLASH_WHATS_NEW_SPLASH)
+        .clip_rounded(crate::look::shape::HOME_PANEL_SPLASH_WHATS_NEW_SPLASH)
+        .transition(rune::Transition::asymmetric(
+            rune::Transition::scale(0.98).combined(rune::Transition::offset(0.0, 8.0))
+                .springs(crate::look::motion::WHATS_NEW_DIALOG_IN),
+            rune::Transition::none(),
+        ))
         .fill(l.c("bg-raised-2")).border(1.0, l.c("dialog-edge"))
         .box_shadow(rune::Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..Default::default() });
     for shadow in l.t.shadows("shadow-palette") {
@@ -2926,20 +3024,23 @@ pub(super) fn splash_view(s: &State, p: &Palette) -> El {
     }
     let close = row().key("whats-new-close").label("Close").role("button").focusable(true)
         .size(28.0, 28.0).center().radius(l.t.px("radius-button"))
-        .hover(l.c("hover-surface-strong")).group_color(l.c("text-primary")).hover_group()
+        .hover(l.c("hover-surface-strong")).press(l.c("lime-tint-strong"))
+        .hover_motion(rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE),
+            rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE))
+        .group_color(l.c("text-primary")).hover_group()
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
         .child(controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted"))))
         .on_press(close_whats_new);
     let head = row().key("whats-new-head").w_full().min_h(56.0).pl(20.0).pr(12.0).py(12.0)
         .gap(10.0).center_y().justify_between().border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
         .child(text(changelog::SPLASH_TITLE.to_owned()).font(
-            type_::HEADING_1.lh(type_::HEADING_1.size * type_::LEADING).tracking(-0.01 * type_::HEADING_1.size),
+            type_::WHATS_NEW_TITLE.tracking(-0.01 * type_::WHATS_NEW_TITLE.size),
         )
             .color(l.c("text-name")).shrink().wrap())
         .child(close);
     let body = col().key("whats-new-body").w_full().padding(18.0).gap(18.0).min_h(0.0).shrink()
         .scroll(ScrollSpec { stick_bottom: false })
-        .children(s.home.splash_entries.iter().enumerate().map(|(index, entry)| release_notes(entry, p, index == 0)));
+        .children(s.home.splash_entries.iter().enumerate().map(|(index, entry)| release_notes(entry, p, index == 0, &s.settings_panel.settings.reply_size)));
     let foot = row().key("whats-new-foot").w_full().gap(10.0).pl(20.0).pr(16.0).pt(13.0).pb(12.0).center_y()
         .fill(l.c("bg-raised")).border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
         .child(controls::button(&l, changelog::SEE_EVERY, Tone::Neutral, false).key("whats-new-all")
@@ -2947,15 +3048,14 @@ pub(super) fn splash_view(s: &State, p: &Palette) -> El {
                 close_whats_new(s);
                 crate::settings_panel::open(s);
                 s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
-                refresh_changelog(s);
             }))
         .child(controls::primary_button(&l, changelog::GOT_IT, false).key("whats-new-got-it").on_press(close_whats_new));
     panel.child(head).child(body).child(foot)
 }
 
-fn close_whats_new(s: &mut State) {
+pub(super) fn close_whats_new(s: &mut State) {
     s.home.splash_open = false;
-    s.home.seen_version = Some(s.home.current_version.clone());
+    s.home.splash_closed = true;
 }
 
 pub(super) fn home_scene(s: &mut State) {

@@ -3,9 +3,9 @@ use super::*;
 use rune::{Env, Runtime};
 
 fn window(s: State, height: f32) -> Runtime<State> {
-    let mut rt = Runtime::new(s, crate::view, (1200.0, height), Env::new(true, 1.0));
-    rt.frame(0.0);
-    rt.frame(0.0);
+    let mut rt = Runtime::with_text(s, crate::view, (1200.0, height), Env::new(true, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+    for _ in 0..12 { rt.frame(0.05); }
     rt
 }
 

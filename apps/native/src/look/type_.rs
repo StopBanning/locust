@@ -470,3 +470,6 @@ pub const COMPARE_KEPT_NOTE: TextStyle = SIDEBAR_MONO_CAPTION.lh(11.5 * LEADING)
 // shell.css:23692,23705 (.lc-call__line / .lc-call__who).
 pub const VOICE_CALL_LINE: TextStyle = TextStyle::new(13.0, 400.0).lh(13.0 * 1.45);
 pub const VOICE_CALL_SPEAKER: TextStyle = TextStyle::new(12.0, 600.0);
+
+/// shell.css:10729–10735: dialog title, in the UI face at 15px/600.
+pub const WHATS_NEW_TITLE: TextStyle = TextStyle::new(DIALOG_FRAME_TITLE_PX, 600.0).lh(DIALOG_FRAME_TITLE_PX * LEADING);

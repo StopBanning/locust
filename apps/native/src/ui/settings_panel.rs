@@ -152,11 +152,8 @@ pub(super) fn open(s: &mut State) {
     s.settings_panel.landed = (Some(SettingsPageId::App), None);
     reload(s);
     build_update_service(s);
-    if s.home.changelog.is_empty() && !s.home.changelog_read {
-        let text = crate::changelog::native_notes(None);
-        s.home.changelog = crate::changelog::entries(&text);
-        s.home.changelog_shown = crate::changelog::WHATS_NEW_PAGE;
-        s.home.changelog_read = true;
+    if !s.home.changelog_read {
+        crate::home_panel::refresh_changelog(s);
     }
 }
 
@@ -2098,17 +2095,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                     .wrap()
                     .px(10.0),
             );
-            if s.home.changelog.is_empty() && !s.home.changelog_read {
-                body = body.child(
-                    text(crate::changelog::READING.to_owned())
-                        .font(type_::LABEL)
-                        .color(p.muted)
-                        .wrap()
-                        .padding(10.0),
-                );
-            } else {
-                body = body.child(crate::home_panel::whats_new_settings(s, p));
-            }
+            body = body.child(crate::home_panel::whats_new_settings(s, p));
         }
 
         SettingsPageId::Models => {

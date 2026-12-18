@@ -181,3 +181,8 @@ pub const CHAT_APPS_MORE_DISCLOSURE_SECONDS: f32 = 0.12;
 #[cfg(test)]
 #[path = "motion_tests.rs"]
 mod motion_tests;
+
+/// shell.css:10670–10676: the scrim fades in over 160ms, no exit animation.
+pub const WHATS_NEW_SCRIM_IN: rune::SpringPair = rune::SpringPair::new(rune::Spring::smooth(0.160, 0.0), rune::Spring::NONE);
+/// shell.css:10678–10681,10716: the dialog enters over 220ms, no exit animation.
+pub const WHATS_NEW_DIALOG_IN: rune::SpringPair = rune::SpringPair::new(rune::Spring::smooth(0.220, 0.0), rune::Spring::NONE);

@@ -131,6 +131,9 @@ fn a_version_inside_an_entry_is_not_a_heading() {
 fn after_refresh(seen: Option<&str>) -> (Panel, Vec<String>) {
     let mut s = State::default();
     s.home.seen_version = seen.map(str::to_owned);
+    // main/index.ts:9456–9476 reads the installed resource; this case supplies one with
+    // a big entry missing the running version, not an implicit fallback from production.
+    changelog::test_notes(changelog::NATIVE_CHANGELOG.to_owned());
     refresh_changelog(&mut s);
     let home = Panel {
         current_version: s.home.current_version.clone(),
