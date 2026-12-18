@@ -1136,7 +1136,7 @@ fn home_ready(l: &crate::look::controls::Look, version: Option<&str>) -> El {
         format!("Ready · {short}")
     }).unwrap_or_else(|| "Ready".to_owned());
     // .lc-runtimecell__version, shell.css:6404–6408; the ready cell lifts the ink (:7637–7639).
-    let ty = rune::TextStyle::new(type_::RUNTIME_CELL_VERSION_PX, 400.0).lh(type_::RUNTIME_CELL_VERSION_PX * type_::LEADING).mono();
+    let ty = type_::RUNTIME_CELL_VERSION;
     text(name).font(ty).color(l.c("green-text")).single_line()
 }
 
