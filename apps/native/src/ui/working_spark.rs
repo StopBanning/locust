@@ -28,7 +28,7 @@ pub(super) const FRAMES: [&str; 12] = [
     "\u{00B7}",
 ];
 /// One turn (`animation: lc-spark 1.44s`): twelve slots of 120 ms.
-pub(super) const PERIOD_SECONDS: f32 = crate::look::motion::WORKING_SPARK_CYCLE_SECONDS;
+pub(super) const PERIOD_SECONDS: f32 = crate::look::motion::WORKING_SPARK_CYCLE_SECONDS as f32;
 /// The spark at rest (`.lc-spark::before { content: '\273B\FE0E' }`), held under reduced motion.
 pub(super) const STILL: &str = "\u{273B}\u{FE0E}";
 /// The footprint, the finished dot's (`.lc-spark`: 6 by 6, the glyph spilling out of it).
@@ -64,7 +64,7 @@ pub(super) fn working_spark(l: &crate::look::controls::Look, key: impl Into<Stri
         glyphs = glyphs.child(
             row().absolute(0.0, 0.0).size(BOX, BOX).center()
                 .child(text(glyph).font(crate::look::type_::WORKING_SPARK).color(ink))
-                .looping(rune::LoopSpec::stepped_cycle(cycle, SLOTS.try_into().expect("spark has slots")))
+                .looping(rune::LoopSpec::stepped_cycle(cycle, crate::look::motion::WORKING_SPARK_CYCLE_SECONDS, SLOTS.try_into().expect("spark has slots")))
                 .key(format!("spark-glyph-{index}")),
         );
     }

@@ -92,6 +92,8 @@ fn job155_compare_swaps_the_draft_action_for_a_model_named_status_and_spark() {
     assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("compare-draft-points")));
     rt.update(|s, _| { s.compare.drafting = false; });
     rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.25);
     assert!(sparks(&rt).is_empty());
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("compare-draft-points")));
     assert_eq!(rt.wake_deadline(), None);

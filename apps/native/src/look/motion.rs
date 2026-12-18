@@ -115,7 +115,7 @@ pub const WORKING_SHIMMER_FRAME_MS: u64 = 50;
 /// shell.css:20136 (.lc-conv__title.is-working).
 pub const WORKING_SHIMMER_PASS_SECONDS: f64 = 2.0;
 /// shell.css:21898 (.lc-spark).
-pub const WORKING_SPARK_CYCLE_SECONDS: f32 = 1.44;
+pub const WORKING_SPARK_CYCLE_SECONDS: f64 = 1.44; // shell.css:21805
 /// shell.css:21808–21821: twelve equal steps over one spark turn.
 pub const WORKING_SPARK_SLOTS: u16 = 12;
 

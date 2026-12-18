@@ -43,8 +43,8 @@ impl LoopSpec {
     }
     /// Sample each equal slot once, and wake on wall-clock slot boundaries rather
     /// than at a fixed interval from the previous paint (which can drift).
-    pub fn stepped_cycle(cycle: Cycle, slots: std::num::NonZeroU16) -> Self {
-        Self { kind: LoopKind::SteppedOpacityCycle { cycle, slots }, ..Self::cycle(cycle) }
+    pub fn stepped_cycle(cycle: Cycle, period: f64, slots: std::num::NonZeroU16) -> Self {
+        Self { period, kind: LoopKind::SteppedOpacityCycle { cycle, slots }, ..Self::cycle(cycle) }
     }
     /// Run an opacity and vertical-offset curve on the same clock, with easing between each pair of stops.
     pub fn shifted_cycle(opacity: Cycle, y: &'static [(f32, f32)], easing: Easing) -> Self {
@@ -198,7 +198,7 @@ impl LoopTrack {
                 if reduced { return cycle.still; }
                 let step = self.spec.period / f64::from(slots.get());
                 let slot = (wall / step + 1e-9).floor().rem_euclid(f64::from(slots.get()));
-                cycle.sample((slot + 0.5) * step)
+                cycle.sample((slot + 0.5) / f64::from(slots.get()) * f64::from(cycle.period))
             }
             LoopKind::ShiftedCycle { opacity, easing, .. } => {
                 if reduced { opacity.still }
