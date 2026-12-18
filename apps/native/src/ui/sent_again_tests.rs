@@ -420,3 +420,22 @@ fn job154_thread_sign_in_offer_is_the_inset_left_ruled_note_in_both_themes() {
         assert_eq!(words.text_color, Some(tokens.color(token(property("color")))));
     }
 }
+
+#[test]
+fn render_job154_thread_failure_reference() {
+    let Some(dir) = std::env::var_os("LOCUST_JOB154_RUST_PICTURES").map(std::path::PathBuf::from) else { return };
+    let state = || {
+        let payload = json!({ "kind": "authentication-failed", "message": "Your access token could not be refreshed. Please log out and sign in again." });
+        failed_turn("codex", "gpt-5", payload, |s| crate::pages::show(s, crate::pages::Page::Conversation)).0.state
+    };
+    for theme in ["dark", "light"] {
+        let spec = rune::tooling::AppSpec {
+            fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+            ..rune::tooling::AppSpec::new("Thread sign-in note reference", (1215.0, 900.0), state, crate::view)
+        };
+        let img = dir.join(format!("thread-failure-{theme}.png"));
+        let args = ["--snap", img.to_str().unwrap(), "--crop", "sign-in", "--theme", theme, "--at", "0.2", "--scale", "1"];
+        rune::tooling::headless(rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING),
+            rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+    }
+}

@@ -163,3 +163,29 @@ fn job154_home_draws_a_two_column_raised_agents_card_and_spans_the_odd_last_cell
         assert!(rt.find("agents-sign-in-cursor").is_some(), "the grid does not detach the working action");
     }
 }
+
+#[test]
+fn render_job154_home_ready_reference() {
+    let Some(dir) = std::env::var_os("LOCUST_JOB154_RUST_PICTURES").map(std::path::PathBuf::from) else { return };
+    let state = || {
+        let mut s = State::default();
+        crate::pages::show(&mut s, crate::pages::Page::Home);
+        let mut codex = agent("codex", "Codex CLI", true, true);
+        codex.version = Some("1.0.0".into());
+        let mut claude = agent("claude", "Claude Code", true, false);
+        claude.version = Some("1.0.0".into());
+        s.settings_panel.agents = Some(vec![codex, claude]);
+        s.home.agents_open = true;
+        s
+    };
+    for theme in ["dark", "light"] {
+        let spec = rune::tooling::AppSpec {
+            fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+            ..rune::tooling::AppSpec::new("Home agents card reference", (1215.0, 900.0), state, crate::view)
+        };
+        let img = dir.join(format!("home-ready-{theme}.png"));
+        let args = ["--snap", img.to_str().unwrap(), "--crop", "home-agents-card", "--theme", theme, "--at", "0.2", "--scale", "1"];
+        rune::tooling::headless(rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING),
+            rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+    }
+}
