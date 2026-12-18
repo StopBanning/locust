@@ -83,7 +83,10 @@ fn the_held_workspace_offers_one_split_changes_button_in_electrons_order() {
     let terminal = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("terminal-toggle")).unwrap();
     assert_eq!(button.rect[2..], terminal.rect[2..], "shared .lc-headicon (shell.css:15856–15862)");
     // Held is a membership test, not a running-phase test.
-    rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.running = false);
+    rt.update(|s, _| {
+        s.ledger.as_mut().unwrap().snapshot.running = false;
+        s.flight = None;
+    });
     draw(&mut rt);
     assert_eq!(buttons(&rt), labels);
 }
