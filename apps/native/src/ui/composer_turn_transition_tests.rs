@@ -1,0 +1,113 @@
+//! The actual Send and Stop controls, with the host replies deliberately held between frames.
+use super::*;
+use std::sync::mpsc;
+
+const WORDS: &str = "Check the build output";
+const REFUSAL: &str = "The host refused to start this turn.";
+
+fn window(s: State) -> Box<rune::Runtime<State>> {
+    let dark = s.appearance.unwrap_or(true);
+    let mut rt = Box::new(rune::Runtime::new(s, crate::view, (1215.0, 800.0), rune::Env::new(dark, 1.0)));
+    let (sans, mono) = crate::look::FAMILIES;
+    rt.set_font_families(sans, mono);
+    rt.frame(0.0);
+    for _ in 0..4 { rt.frame(0.08); }
+    rt
+}
+
+fn click(rt: &mut rune::Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+}
+
+fn has(rt: &rune::Runtime<State>, key: &str) -> bool {
+    rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+fn shown(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("no drawn {key}"))
+}
+
+fn send_state(follow_up: bool, dark: bool) -> State {
+    let mut s = State::default();
+    if follow_up {
+        ledger_transcript_scene(&mut s);
+    } else {
+        crate::scenes::empty_scene(&mut s);
+    }
+    seed_picture_agents(&mut s);
+    s.demo = false;
+    s.appearance = Some(dark);
+    s.selected_ready = true;
+    s.route_can_run = true;
+    s.browser.initialized = true;
+    pages::show(&mut s, pages::Page::Conversation);
+    sync_draft_key(&mut s);
+    s.draft.replace_text(WORDS);
+    s
+}
+
+fn send_while_host_is_paused(follow_up: bool) -> (Box<rune::Runtime<State>>, mpsc::Sender<()>, mpsc::Receiver<()>) {
+    let mut s = send_state(follow_up, true);
+    let (request, seen) = mpsc::channel();
+    let (finish, hold) = mpsc::channel();
+    let hold = std::sync::Mutex::new(hold);
+    s.test_send = Some(Arc::new(move |_, prompt| {
+        request.send(prompt).unwrap();
+        let _ = hold.lock().unwrap().recv_timeout(Duration::from_secs(8));
+        Err(REFUSAL.to_owned())
+    }));
+    let (waker, wake) = mpsc::channel();
+    s.sending.set_waker(Arc::new(move || { let _ = waker.send(()); }));
+    let mut rt = window(s);
+    click(&mut rt, "send");
+    assert_eq!(seen.recv_timeout(Duration::from_secs(3)).unwrap(), WORDS);
+    assert!(rt.state.sending.is_pending());
+    assert_eq!(rt.state.draft.text, "", "the composer clears before the host answers");
+    (rt, finish, wake)
+}
+
+fn assert_starting_in_thread(rt: &rune::Runtime<State>) {
+    let words = shown(rt, "live-step-label");
+    assert_eq!(words.text.as_deref().or(words.label.as_deref()), Some("Starting…"));
+    let clock = shown(rt, "live-step-time");
+    assert_eq!(clock.text.as_deref(), Some("· 0s"));
+    assert!(clock.rect[0] >= words.rect[0] + words.rect[2], "clock follows the starting word");
+    assert!(words.rect[1] < shown(rt, "composer-box").rect[1], "Starting belongs in the thread");
+}
+
+// Electron 3f8b2e0b2 App.tsx:5827–5843; Thread.tsx:527–545; missionView.ts:4393;
+// Composer.tsx:1301–1315,1821–1828: the first render is a starting thread, not a second notice over the box.
+#[test]
+fn the_first_send_speaks_once_in_the_thread_while_its_host_has_not_answered() {
+    let (rt, _hold, _wake) = send_while_host_is_paused(false);
+    assert_starting_in_thread(&rt);
+    assert_eq!(rt.elements().iter().filter(|e| !e.exiting && e.text.as_deref() == Some(WORDS)).count(), 1,
+        "the first send's prompt is in its bubble, not also in the cleared box");
+    assert!(!has(&rt, "composer-status"), "Sending… is not a second status line");
+}
+
+#[test]
+fn a_follow_up_starts_in_the_thread_before_its_new_ledger_arrives() {
+    let (rt, _hold, _wake) = send_while_host_is_paused(true);
+    assert_eq!(rt.state.ledger.as_ref().unwrap().snapshot.tip, "synthetic-ledger",
+        "the transcript still shows the previous saved turn");
+    assert_starting_in_thread(&rt);
+    assert!(!has(&rt, "composer-status"), "the previous ledger must not move the start status to the box");
+}
+
+#[test]
+fn a_host_refusal_can_still_speak_at_the_composer_and_return_the_draft() {
+    let (mut rt, finish, wake) = send_while_host_is_paused(false);
+    finish.send(()).unwrap();
+    wake.recv_timeout(Duration::from_secs(3)).unwrap();
+    rt.update(|s, tx| { poll(s, 1.0, tx); });
+    rt.frame(0.016);
+    assert!(!has(&rt, "live-step-label"), "the refused turn is no longer starting");
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(REFUSAL))),
+        "an actual refusal is still visible");
+    assert_eq!(rt.state.draft.text, WORDS);
+}

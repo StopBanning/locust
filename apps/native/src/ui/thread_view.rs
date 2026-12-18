@@ -2786,3 +2786,7 @@ mod home_composer_tests {
     }
 
 }
+
+#[cfg(test)]
+#[path = "composer_turn_transition_tests.rs"]
+mod composer_turn_transition_tests;
