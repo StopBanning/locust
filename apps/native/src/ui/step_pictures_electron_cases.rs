@@ -373,6 +373,33 @@ fn threadimage_uses_the_active_workroom_folder_and_drops_its_previous_folder_ans
     assert!(picture(&rt, "chart.png"));
 }
 
+// Thread.tsx:331: the conversation supplies the folder even when the teammate is now working elsewhere.
+#[test]
+fn threadimage_uses_the_conversations_recorded_folder_not_its_teammates_new_folder() {
+    let (mut s, folder) = state_in_folder();
+    let other = folder.0.join("different");
+    std::fs::create_dir_all(&other).unwrap();
+    let store = crate::store::Store::new(folder.0.join("native"), folder.0.join("electron")).unwrap();
+    let known = locust_core::folders::use_folder(&store, &folder.0, "2026-12-16T00:00:00Z").unwrap();
+    s.teammates[0].folder = Some(other.to_string_lossy().into_owned());
+    let header = s.teammates[0].clone();
+    s.data = Some(store);
+    s.ledger = Some(LedgerPane {
+        cold_tip: None, header,
+        conversation: Conversation { conversation_id: Some("m_job155_picture".into()), turns: Vec::new() },
+        items: Vec::new(), dir: folder.0.clone(), worker: None, due: 0.0, loading: false,
+        after_tip: None, after_tip_deadline: None, backoff: 0.0,
+        snapshot: ledger::Snapshot {
+            turn_metas: vec![ledger::Metadata { mission_id: "m_job155_picture".into(), workspace_id: Some(known.id), ..Default::default() }],
+            ..Default::default()
+        },
+    });
+    let rt = reply(s, "![A chart](chart.png)");
+    assert!(picture(&rt, "chart.png"));
+    assert!(rt.state.0.thread_pictures.borrow().get(&(folder.0.clone(), "chart.png".into())).is_some_and(Option::is_some));
+    assert!(!rt.state.0.thread_pictures.borrow().contains_key(&(other, "chart.png".into())));
+}
+
 #[cfg(feature = "tooling")]
 #[test]
 #[ignore = "Job 155 fixture capture; set LOCUST_JOB155_IMAGE_PNG and LOCUST_JOB155_IMAGE_FIXTURE"]
@@ -396,12 +423,13 @@ fn render_job155_threadimage() {
                 ),
                 "passive" => crate::reply_actions::reply_with_copy(s, "![Study](study.png)", false, false, &p),
                 "refused" => crate::reply_actions::reply_in_thread(s, "![Study](missing.png)", false, false, &p),
+                "empty" => crate::reply_actions::reply_in_thread(s, "![](study.png)", false, false, &p),
                 _ => crate::reply_actions::reply_in_thread(s, "![Study](study.png)", false, false, &p),
             };
             // The actual main window draws the opaque theme bg-window behind its transparent non-glass pane.
             // Reuse that entry point rather than painting a gallery or bg-app background.
             crate::window_glass::window_ground(
-                col().w_full().h_full().padding(28.0).child(col().w_full().fill(crate::window_glass::pane_ground(s, &p)).child(body)),
+                col().w_full().h_full().px(96.0).pt(68.0).child(col().w_full().fill(crate::window_glass::pane_ground(s, &p)).child(body)),
                 s, &p,
             )
         })
