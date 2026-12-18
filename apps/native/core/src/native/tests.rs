@@ -4497,6 +4497,9 @@ mod live_handoff;
 #[cfg(test)]
 #[path = "handoff_cases_tests.rs"]
 mod handoff_cases;
+#[cfg(test)]
+#[path = "mid_turn_cases_tests.rs"]
+mod mid_turn_cases;
 
 fn end_undo_case(t: &Temp, started: &str) {
     finished(started);

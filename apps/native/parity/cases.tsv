@@ -1948,7 +1948,7 @@ apps/desktop/src/main/codex-mission.test.ts	persists before emitting, aborts on 
 apps/desktop/src/main/codex-mission.test.ts	records host launch failures durably and reports a persistence failure when even that write fails	no
 apps/desktop/src/main/codex-mission.test.ts	persists a transport failure and downgrades to a persistence error when the write fails	no
 apps/desktop/src/main/codex-mission.test.ts	rejects a second start while the first is still resolving discovery	no
-apps/desktop/src/main/codex-mission.test.ts	refuses Locust's fix of a turn once another turn continues it, and lets a person's own reply through	no
+apps/desktop/src/main/codex-mission.test.ts	refuses Locust's fix of a turn once another turn continues it, and lets a person's own reply through	yes
 apps/desktop/src/main/codex-mission.test.ts	drains in-flight work on dispose, latches the service closed, and keeps interrupt reusable	no
 apps/desktop/src/main/codex-mission.test.ts	checkpoints the mission it cut short, after that run has finished settling	yes
 apps/desktop/src/main/codex-mission.test.ts	does not checkpoint when no mission was running	yes
@@ -2006,7 +2006,7 @@ apps/desktop/src/main/codex-mission.test.ts	refuses a share addressed to someone
 apps/desktop/src/main/codex-mission.test.ts	shares nothing from a run that did not complete	yes
 apps/desktop/src/main/codex-mission.test.ts	shares nothing from a mission that belongs to nobody	yes
 apps/desktop/src/main/codex-mission.test.ts	runs two teammates’ missions at once, and stops each by its own run id	yes
-apps/desktop/src/main/codex-mission.test.ts	starts a second conversation with the same teammate, and holds a reply to a turn still running (0.551)	no
+apps/desktop/src/main/codex-mission.test.ts	starts a second conversation with the same teammate, and holds a reply to a turn still running (0.551)	yes
 apps/desktop/src/main/codex-mission.test.ts	caps how many missions can be live at once, and says the number	yes
 apps/desktop/src/main/codex-mission.test.ts	hands off one teammate’s run without waiting for another teammate’s to finish	yes
 apps/desktop/src/main/codex-mission.test.ts	resumes the earlier mission’s own session, and records what it continued	yes
@@ -2041,7 +2041,7 @@ apps/desktop/src/main/codex-mission.test.ts	starts a sealed look with no shell, 
 apps/desktop/src/main/codex-mission.test.ts	starts every Codex thread with Locust’s command guard, for its own folder, and without it when the guard says so (0.720)	yes
 apps/desktop/src/main/codex-mission.test.ts	leaves every other runtime on the transport it already had	yes
 apps/desktop/src/main/codex-mission.test.ts	ends the run when the person presses stop, and says it was cancelled	yes
-apps/desktop/src/main/codex-mission.test.ts	sends the message into the running turn, and the run keeps going	no
+apps/desktop/src/main/codex-mission.test.ts	sends the message into the running turn, and the run keeps going	yes
 apps/desktop/src/main/codex-mission.test.ts	shows pending text durably before an approval card without waiting for the text deadline	no
 apps/desktop/src/main/codex-mission.test.ts	runs write-capable and stops to ask, rather than falling through to read-only	yes
 apps/desktop/src/main/codex-mission.test.ts	raises a card mid-run and sends the person’s answer back to the runtime	yes
