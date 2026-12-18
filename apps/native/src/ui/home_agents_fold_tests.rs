@@ -161,6 +161,10 @@ fn job154_home_draws_a_two_column_raised_agents_card_and_spans_the_odd_last_cell
         close(odd.border_width, px(seam[0]));
         assert_eq!(odd.border, tokens.color(token(seam[2])));
         assert!(rt.find("agents-sign-in-cursor").is_some(), "the grid does not detach the working action");
+        let state = nodes.iter().find(|e| e.path.starts_with(&(odd.path.clone() + "/"))
+            && e.text.as_deref() == Some("not signed in")).expect("FirstLaunch.tsx:737–738,770–779 uses a compact state");
+        assert!(state.help.as_deref().is_some_and(|said| said.starts_with("not signed in · installed")));
+        assert!(!nodes.iter().any(|e| e.path.starts_with(&(odd.path.clone() + "/")) && e.text.as_deref() == Some("SIGN IN")));
     }
 }
 

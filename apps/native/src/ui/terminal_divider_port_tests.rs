@@ -271,6 +271,8 @@ fn render_job154_terminal_divider() {
         _ => panic!("unknown TerminalDivider fixture"),
     };
     let app = rune::App::new(spec).init(move || look).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
-    let args = ["--snap", &path, "--at", "0.2", "--scale", "1", "--theme", &theme];
-    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+    let mut args = vec!["--snap", &path, "--at", "0.2", "--scale", "1", "--theme", &theme];
+    let script = std::env::var("LOCUST_JOB154_DIVIDER_SCRIPT").ok();
+    if let Some(script) = &script { args.extend(["--script", script]); }
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
 }

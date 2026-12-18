@@ -1234,21 +1234,34 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
     for (i, (f, status)) in drawn.into_iter().enumerate() {
         let stuck = gave_up && waiting(&f, &status);
         let ready_on_home = for_home && agents::connected(&f);
+        let sign_in_on_home = for_home && !ready_on_home && status.tag == "SIGN IN";
         let mut name = row().gap(8.0).center_y()
             .child(text(f.display_name.clone()).font(l.ty.control).color(l.c("text-primary")));
-        if ready_on_home {
-            // FirstLaunch.tsx:749–755 and shell.css:6345–6372,6388–6407:
-            // the connected dot, the marked name and the version in that order.
-            let ink = l.c("text-name");
+        if ready_on_home || sign_in_on_home {
+            // FirstLaunch.tsx:729–789: the dot and marked name lead; the other
+            // cell can read "not signed in" without making the ready pair taller.
+            let ink = l.c(if ready_on_home { "text-name" } else { "text-secondary" });
             let named = row().w(HOME_RUNTIME_NAME_WIDTH).gap(6.0).center_y()
-                .children(crate::look::controls::runtime_mark(&l, &f.id, 13.0, ink, None, false))
+                .help(status.detail.clone())
+                .children(crate::look::controls::runtime_mark(&l, &f.id, 13.0, ink, None, !ready_on_home))
                 .child(text(f.display_name.clone()).font(type_::BODY).color(ink).single_line());
+            let fact = if ready_on_home {
+                home_ready(&l, f.version.as_deref()).key(format!("agents-ready-version-{}", f.id))
+            } else {
+                // FirstLaunch.tsx:737–738,748,770–779; shell.css:7601–7620.
+                let details = agents::runtime_install_facts(&f.id).and_then(|facts| facts.account)
+                    .map_or_else(|| "not signed in · installed".to_owned(),
+                        |account| format!("not signed in · installed; signs in with {account}"));
+                text("not signed in").font(type_::BODY).color(l.c("text-secondary"))
+                    .single_line().truncate().min_w(0.0).shrink().help(details)
+            };
             name = row().gap(HOME_RUNTIME_CELL_GAP).center_y()
                 .child(el().size(HOME_RUNTIME_DOT, HOME_RUNTIME_DOT)
                     .radius(crate::look::shape::disc_radius(HOME_RUNTIME_DOT))
-                    .fill(l.c("green")).a11y_hidden().key(format!("agents-ready-dot-{}", f.id)))
+                    .fill(l.c(if ready_on_home { "green" } else { "red" })).a11y_hidden()
+                    .key(format!("agents-{}-dot-{}", if ready_on_home { "ready" } else { "sign-in" }, f.id)))
                 .child(named)
-                .child(home_ready(&l, f.version.as_deref()).key(format!("agents-ready-version-{}", f.id)));
+                .child(fact);
         } else if let Some(v) = &f.version {
             name = name.child(text(v.clone()).font(l.ty.mono).color(l.c("text-muted")));
         }
@@ -1271,7 +1284,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
                     .self_start()
                     .on_press(check_again),
             );
-        } else if status.tag != "READY" && !waiting(&f, &status) {
+        } else if !sign_in_on_home && status.tag != "READY" && !waiting(&f, &status) {
             words = words.child(text(shown_detail(&f, &status)).font(l.ty.body).color(l.c("text-secondary")).wrap());
         }
         // Kept current (runtime-updates.ts): a newer version, an update under way, one that landed.
@@ -1352,7 +1365,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
         } else {
             settings_runtime_tag(&l, &f.id, tag_words)
         };
-        let runtime_row = row().gap(l.t.px("space-5")).w_full().child(words).children((!ready_on_home).then_some(tag))
+        let runtime_row = row().gap(l.t.px("space-5")).w_full().child(words).children((!ready_on_home && !sign_in_on_home).then_some(tag))
             .children(sign_in.then(|| sign_in_part(s, &l, &f.id, &f.display_name, again, if for_home { SignInSurface::Home } else { SignInSurface::Settings })).flatten())
             .key(format!("agents-row-{}", f.id));
         if for_home {
