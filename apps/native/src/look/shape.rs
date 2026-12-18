@@ -29,6 +29,23 @@ pub(crate) const AGENTS_SECTION_SECTION_INNER_AGENTS_SETTINGS_LIST: f32 = 12.0;
 pub(crate) const AGENTS_SECTION_SECTION_INNER_CORNER: f32 = 6.0;
 pub(crate) const AGENTS_SECTION_SECTION_INNER_CORNER_DETAIL: f32 = 4.0;
 pub(crate) const AGENTS_SECTION_SECTION_INNER_PILL: f32 = 999.0;
+// FirstLaunch's .lc-runtimepanel and .lc-runtimecell, shell.css:6323–6367.
+pub(crate) const HOME_RUNTIME_PANEL_EDGE: f32 = 1.0;
+pub(crate) const HOME_RUNTIME_PANEL_RADIUS_TOKEN: &str = "radius-card";
+pub(crate) const HOME_RUNTIME_CELL_EDGE: f32 = 1.0;
+pub(crate) const HOME_RUNTIME_CELL_HEIGHT: f32 = 44.0;
+pub(crate) const HOME_RUNTIME_CELL_X: f32 = 14.0;
+pub(crate) const HOME_RUNTIME_CELL_Y: f32 = 8.0;
+pub(crate) const HOME_RUNTIME_CELL_GAP: f32 = 12.0;
+pub(crate) const HOME_RUNTIME_DOT: f32 = 6.0;
+pub(crate) const HOME_RUNTIME_NAME_WIDTH: f32 = 128.0; // shell.css:6388–6395.
+
+// Thread's left-ruled .lc-rerun note, shell.css:16494–16505.
+pub(crate) const THREAD_FAILURE_NOTE_INDENT: f32 = 36.0;
+pub(crate) const THREAD_FAILURE_NOTE_LEFT_PAD: f32 = 10.0;
+pub(crate) const THREAD_FAILURE_NOTE_RULE: f32 = 2.0;
+// Native wraps the reply column with this extra gutter (messages.rs message_column).
+pub(crate) const THREAD_FAILURE_NOTE_GUTTER: f32 = 24.0;
 pub(crate) const AGENT_ACCOUNTS_CARD_REMOVE_CONFIRMATION_ASKED: f32 = 8.0;
 // Existing Electron reference: shell.css:26194.
 pub(crate) const ATTACHMENT_SATELLITE_LABEL: f32 = 9.0;

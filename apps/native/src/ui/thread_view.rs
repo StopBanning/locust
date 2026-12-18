@@ -232,7 +232,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                 .child(message_column(items, &teammate.name, p, s).max_w(width + 48.0))
                                 .children(crate::free_offer::view(s, p))
                                 .children(crate::busy_continue::view(s, p))
-                                .children(crate::failure_offers::view(s, p)),
+                                .children(crate::failure_offers::view(s, p, width)),
                         ),
                     ),
                 // shell.css:18185–18211 at 3f8b2e0b2 ("The scroller, everywhere"): 4px thumb in --lc-scroll-thumb.

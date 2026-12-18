@@ -59,6 +59,8 @@ pub const TERMINAL_SCREEN: TextStyle = TextStyle::new(13.0, 400.0).mono();
 /// A teammate's branch in Settings: `.lc-worktreerow__branch { font-size: 11px }` in `.lc-mono`, the code font
 /// (shell.css:4004-4010 and :54-56 at 3f8b2e0b2).
 pub const WORKTREE_BRANCH: TextStyle = TextStyle::new(11.0, 400.0).mono();
+/// A ready runtime's version in FirstLaunch, .lc-runtimecell__version (shell.css:6404–6408).
+pub const HOME_RUNTIME_VERSION: TextStyle = TextStyle::new(11.0, 400.0).lh(11.0 * LEADING).mono();
 /// The zoom tools' figures: `--lc-text-description` (13, tokens.css:545) with `font-variant-numeric: tabular-nums`
 /// (`.lc-zoomimage__percent`, shell.css:21654-21665 at 3f8b2e0b2), so "Fit", "125%" and "100%" keep one width per digit.
 pub const ZOOM_FIGURES: TextStyle = BODY.features("'tnum' 1");
