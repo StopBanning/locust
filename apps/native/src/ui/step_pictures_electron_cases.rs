@@ -372,3 +372,47 @@ fn threadimage_uses_the_active_workroom_folder_and_drops_its_previous_folder_ans
     rt.frame(1.0);
     assert!(picture(&rt, "chart.png"));
 }
+
+#[cfg(feature = "tooling")]
+#[test]
+#[ignore = "Job 155 fixture capture; set LOCUST_JOB155_IMAGE_PNG and LOCUST_JOB155_IMAGE_FIXTURE"]
+fn render_job155_threadimage() {
+    let Ok(out) = std::env::var("LOCUST_JOB155_IMAGE_PNG") else { return };
+    let fixture = std::path::PathBuf::from(std::env::var("LOCUST_JOB155_IMAGE_FIXTURE").unwrap());
+    let mode = std::env::var("LOCUST_JOB155_IMAGE_MODE").unwrap_or_else(|_| "reply".into());
+    let theme = std::env::var("LOCUST_JOB155_THEME").unwrap_or_else(|_| "dark".into());
+    let app = rune::App::new(rune::tooling::AppSpec {
+        fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("ThreadImage", (800.0, 540.0), || {
+            let (s, folder) = state_in_folder();
+            (s, folder, String::new())
+        }, |(s, _, mode), cx| {
+            cx.focus_on_activation_keys();
+            let p = Palette::new(cx.system_dark());
+            let body = match mode.as_str() {
+                "activity-open" | "activity-closed" => crate::activity_drawers::activity_group_for_thread(
+                    &[tool("read", "Read", "study.png")], &p, s, "conv",
+                    locust_core::steps_fold::GroupPosition::Ordinary, None,
+                ),
+                "passive" => crate::reply_actions::reply_with_copy(s, "![Study](study.png)", false, false, &p),
+                "refused" => crate::reply_actions::reply_in_thread(s, "![Study](missing.png)", false, false, &p),
+                _ => crate::reply_actions::reply_in_thread(s, "![Study](study.png)", false, false, &p),
+            };
+            // The actual main window draws the opaque theme bg-window behind its transparent non-glass pane.
+            // Reuse that entry point rather than painting a gallery or bg-app background.
+            crate::window_glass::window_ground(
+                col().w_full().h_full().padding(28.0).child(col().w_full().fill(crate::window_glass::pane_ground(s, &p)).child(body)),
+                s, &p,
+            )
+        })
+    }).init(move || {
+        let (mut s, folder) = state_in_folder();
+        std::fs::copy(&fixture, folder.0.join("study.png")).unwrap();
+        if mode == "activity-open" { open(&mut s, "read"); }
+        (s, folder, mode.clone())
+    }).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    let mut args = vec!["--snap", &out, "--at", "0.4", "--scale", "1", "--theme", &theme];
+    let script = std::env::var("LOCUST_JOB155_IMAGE_SCRIPT").ok();
+    if let Some(script) = &script { args.extend(["--script", script]); }
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
+}
