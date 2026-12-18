@@ -49,6 +49,28 @@ enum TalkState {
     Closing(CallWindow),
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+struct OrbFrame {
+    shown: f32,
+    time: f32,
+    speaking: bool,
+    moving: bool,
+}
+
+impl OrbFrame {
+    fn sample(previous: Self, [you, voice]: [f32; 2], now: f64, reduced: bool) -> Self {
+        // VoiceCall.tsx:294,331; VoiceOrb.tsx:25–27,48–59. Use the existing voice
+        // media poll; no wake is installed by the drawing or while the call is idle.
+        let speaking = voice > 0.08;
+        let wanted = if speaking { voice } else { you * 0.6 };
+        let gain = if wanted > previous.shown { 0.35 } else { 0.12 };
+        let shown = if reduced { (wanted * 10.0).round() / 10.0 } else {
+            previous.shown + (wanted - previous.shown) * gain
+        };
+        Self { shown, time: if reduced { 0.0 } else { now as f32 }, speaking, moving: !reduced }
+    }
+}
+
 struct EndedCall {
     lease: Arc<AtomicBool>,
     target: Option<String>,
@@ -209,6 +231,7 @@ pub(super) struct Panel {
     call_clock: Option<RecordingClock>,
     call_working: bool,
     call_muted: bool,
+    orb_frame: OrbFrame,
     home_words: HomeCallWords,
     ended_call: Option<EndedCall>,
 }
@@ -570,6 +593,7 @@ fn talk(s: &mut State, tx: &mut Tx) {
 }
 
 fn remember_ended_call(s: &mut State, call: &Talk) {
+    s.voice.orb_frame = OrbFrame::default();
     s.voice.ended_call = Some(EndedCall {
         lease: call.cancel.clone(),
         target: call.target.clone(),
@@ -649,6 +673,11 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     Err(TryRecvError::Empty) => {}
                 }
                 changed |= *connected;
+            }
+            if *connected && s.voice.call_name.is_none() {
+                let next = OrbFrame::sample(s.voice.orb_frame, peer.take_levels(), now, s.reduced_motion.get());
+                changed |= s.voice.orb_frame != next;
+                s.voice.orb_frame = next;
             }
             if let Some(clock) = &mut s.voice.call_clock {
                 let seconds = (now - clock.started).max(0.0).floor() as u64;
@@ -914,6 +943,8 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
             "Waiting for you to allow it".into()
         } else if s.voice.call_working {
             name.map_or("Working on it…".into(), |name| format!("{name} is on it…"))
+        } else if name.is_none() && s.voice.orb_frame.speaking {
+            "ChatGPT is speaking".into()
         } else if s.voice.call_muted {
             "Muted".into()
         } else {
@@ -931,7 +962,7 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
         let muted = s.voice.call_muted;
         let status = status(word).role("status").live_region(rune::LiveRegion::Polite);
         return Some(strip.child(group
-            .children(name.is_none().then(|| home_voice_orb(p)))
+            .children(name.is_none().then(|| home_voice_orb(p, if live { s.voice.orb_frame } else { OrbFrame::default() })))
             .child(status)
             .child(acts.children(live.then(|| {
                 let label = if muted { "Unmute" } else { "Mute" };
@@ -1047,28 +1078,38 @@ pub(super) fn notices(s: &State, p: &Palette) -> Vec<El> {
     notices
 }
 
-// The quiet halftone sphere from VoiceOrb.tsx. Native media does not expose a level yet.
-fn home_voice_orb(p: &Palette) -> El {
+// VoiceOrb.tsx:37–84: nine across at strip size, a true circle at each lit point.
+fn home_voice_orb(p: &Palette, frame: OrbFrame) -> El {
     const SIZE: f32 = 28.;
-    let pitch = SIZE / 9.;
+    const ACROSS: usize = 9;
+    let pitch = SIZE / ACROSS as f32;
     let center = SIZE / 2.;
-    let mut shape = rune::Shape::new().view_box(SIZE, SIZE);
+    let breath = if frame.moving { 0.04 * (frame.time * 1.6).sin() } else { 0.0 };
+    let reach = center * (0.8 + 0.2 * frame.shown + breath);
+    let ink = if frame.speaking { crate::look::controls::Look::new(p.dark).c("lime") } else { p.secondary };
+    let mut orb = el().size(SIZE, SIZE).key("voice-chatgpt-orb").label("Voice").a11y_hidden();
     for row in 0..11 {
-        for column in 0..=9 {
+        for column in 0..=ACROSS {
             let x = (column as f32 + if row % 2 == 0 { 0.5 } else { 0. }) * pitch;
             let y = center + (row as f32 - 5.) * pitch * 0.866;
-            let distance = (x - center).hypot(y - center) / (center * 0.8);
+            let distance = (x - center).hypot(y - center) / reach;
             if distance >= 1. { continue; }
-            let r = (pitch * 0.48 * (1. - distance * distance).powf(0.9) * 0.72).clamp(0.35, pitch * 0.5);
+            let mut radius = pitch * 0.48 * (1. - distance * distance).powf(0.9);
+            if frame.moving && frame.speaking {
+                radius *= 1. + 0.22 * frame.shown * (frame.time * 7. - distance * 6.).sin();
+            }
+            radius *= 0.72 + 0.45 * frame.shown;
+            let radius = radius.clamp(0.35, pitch * 0.5);
+            let diameter = radius * 2.;
             let light = 1. - (x - center * 0.62).hypot(y - center * 0.62) / (SIZE * 1.05);
-            let dots: Vec<_> = (0..12).map(|i| {
-                let a = i as f32 * std::f32::consts::TAU / 12.;
-                [x + r * a.cos(), y + r * a.sin()]
-            }).collect();
-            shape = shape.fill(dots, p.secondary.alpha((0.35 + 0.75 * light).clamp(0.18, 1.)));
+            orb = orb.child(el().absolute(x - radius, y - radius).size(diameter, diameter)
+                .key(format!("voice-orb-dot-{row}-{column}"))
+                .pixel_snap(false)
+                .radius(crate::look::shape::disc_radius(diameter))
+                .fill(ink.alpha((0.35 + 0.75 * light).clamp(0.18, 1.))));
         }
     }
-    rune::canvas(shape).size(SIZE, SIZE).key("voice-chatgpt-orb").label("Voice").a11y_hidden()
+    orb
 }
 
 fn owns_open_call(s: &State) -> bool {

@@ -17,6 +17,9 @@ pub trait AudioPeer: Send {
     fn offer(&self) -> &str;
     fn accept(&mut self, answer: &str) -> Result<(), String>;
     fn set_muted(&mut self, muted: bool);
+    /// Recent RMS-only signal from each direction, in the order [you, the voice].
+    /// Implementations without meters (including silent fixtures) return zero.
+    fn take_levels(&self) -> [f32; 2] { [0.0; 2] }
 }
 
 /// Hardware and WebRTC can be substituted independently of Codex, the recorder model and the window.

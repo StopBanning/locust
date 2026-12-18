@@ -4,7 +4,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{self, Receiver, SyncSender, TryRecvError},
     },
     thread::{self, JoinHandle},
@@ -120,6 +120,7 @@ pub(super) fn open(
         .map_err(|_| CANNOT_START.to_owned())?;
     check_cancel(cancel)?;
 
+    let levels = Arc::new([AtomicU32::new(0), AtomicU32::new(0)]);
     Ok(Box::new(Peer {
         offer,
         opening: Some(Opening {
@@ -127,12 +128,14 @@ pub(super) fn open(
             input_rx,
             output_tx,
             faulted,
+            levels: levels.clone(),
         }),
         worker: None,
         microphone: Some(microphone),
         speaker: Some(speaker),
         connected,
         muted,
+        levels,
         stop: Arc::new(AtomicBool::new(false)),
     }))
 }
@@ -142,6 +145,7 @@ struct Opening {
     input_rx: Receiver<Vec<f32>>,
     output_tx: SyncSender<Vec<f32>>,
     faulted: Arc<AtomicBool>,
+    levels: Arc<[AtomicU32; 2]>,
 }
 
 struct Peer {
@@ -153,11 +157,17 @@ struct Peer {
     connected: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
+    levels: Arc<[AtomicU32; 2]>,
 }
 
 impl AudioPeer for Peer {
     fn set_muted(&mut self, muted: bool) {
         self.muted.store(muted, Ordering::Release);
+    }
+
+    fn take_levels(&self) -> [f32; 2] {
+        let [you, voice] = self.levels.each_ref().map(|metre| f32::from_bits(metre.swap(0, Ordering::Relaxed)));
+        [if self.muted.load(Ordering::Acquire) { 0.0 } else { you }, voice]
     }
 
     fn offer(&self) -> &str {
@@ -202,13 +212,27 @@ impl AudioPeer for Peer {
     }
 }
 
+// Electron voiceCall.ts:56–62: RMS, scaled by five to put speech in the visible range.
+fn pcm_loudness(pcm: &[f32]) -> f32 {
+    if pcm.is_empty() { return 0.0; }
+    let squares: f32 = pcm.iter().filter(|sample| sample.is_finite())
+        .map(|sample| sample.clamp(-1.0, 1.0).powi(2)).sum();
+    ((squares / pcm.len() as f32).sqrt() * 5.0).min(1.0)
+}
+
+fn measure_level(slot: &AtomicU32, pcm: &[f32]) {
+    // Positive floats have the same ordering as their bits. Keep only the level, never the media.
+    slot.fetch_max(pcm_loudness(pcm).to_bits(), Ordering::Relaxed);
+}
+
 fn relay(wire: &mut Opening, stop: &AtomicBool, muted: &AtomicBool) {
     while !stop.load(Ordering::Acquire) && !wire.faulted.load(Ordering::Acquire) {
         for _ in 0..QUEUE {
             match wire.input_rx.try_recv() {
                 Ok(pcm) => {
-                    if !muted.load(Ordering::Acquire) && wire.transport.send(&pcm).is_err() {
-                        return;
+                    if !muted.load(Ordering::Acquire) {
+                        if wire.transport.send(&pcm).is_err() { return; }
+                        measure_level(&wire.levels[0], &pcm);
                     }
                 }
                 Err(TryRecvError::Empty) => break,
@@ -219,8 +243,10 @@ fn relay(wire: &mut Opening, stop: &AtomicBool, muted: &AtomicBool) {
             match wire.transport.receive() {
                 Ok(Some(mut pcm)) => {
                     pcm.truncate(FRAME);
-                    if !pcm.is_empty() && wire.output_tx.try_send(pcm).is_err() {
-                        break;
+                    if !pcm.is_empty() {
+                        let loudness = pcm_loudness(&pcm);
+                        if wire.output_tx.try_send(pcm).is_err() { break; }
+                        wire.levels[1].fetch_max(loudness.to_bits(), Ordering::Relaxed);
                     }
                 }
                 Ok(None) => break,
