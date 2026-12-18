@@ -287,8 +287,9 @@ fn open_shell_steps(rt: &mut rune::Runtime<State>) {
     let (x, y) = rt.find(&key).expect("the disclosure draws");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
-    rt.frame(1.0 / 60.0);
-    rt.frame(1.0 / 60.0);
+    // The group reveals its children behind a moving clip. Press the nested
+    // row only once the person could actually reach it.
+    for _ in 0..24 { rt.frame(1.0 / 60.0); }
 }
 
 // Electron missionView.ts:3441–3446 normalizes a Steps detail, ActivityCard.tsx:790–822
@@ -328,8 +329,8 @@ fn an_opened_stopped_shell_title_keeps_the_unwrapped_command_under_it() {
     let (x, y) = rt.find(&key).expect("the actual shell disclosure");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
-    rt.frame(1.0 / 60.0);
-    rt.frame(1.0 / 60.0);
+    for _ in 0..24 { rt.frame(1.0 / 60.0); }
+    assert_eq!(rt.state.activity_open.get(&key), Some(&true), "the person opened the nested shell row");
     let elements = rt.elements();
     assert!(elements.iter().any(|e| e.text.as_deref() == Some("Waiting for the check")));
     assert!(elements.iter().any(|e| e.text.as_deref() == Some(SLEEP_COMMAND)), "the command preview leaves off the launcher");
