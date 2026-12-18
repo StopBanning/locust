@@ -397,11 +397,89 @@ fn job156_a_long_splash_scrolls_just_its_body_in_a_short_window() {
     assert!(panel.rect[3] <= 420.0 - l.t.px("titlebar-height") - l.t.px("space-8") + 0.5, "the panel is capped");
     let (x, y) = (body.rect[0] + body.rect[2] / 2.0, body.rect[1] + body.rect[3] / 2.0);
     rt.pointer_move(x, y);
-    rt.wheel(x, y, 0.0, 240.0);
+    rt.wheel(x, y, 240.0);
     settled(&mut rt);
     assert_eq!(item(&rt, "whats-new-head").rect, head.rect);
     assert_eq!(item(&rt, "whats-new-foot").rect, foot.rect);
     assert_eq!(item(&rt, "whats-new-got-it").visible[3], 32.0);
     assert!(rt.elements().iter().any(|e| e.path.contains("/whats-new-body/") && e.scrolled[1].abs() > 5.0),
         "the release and not its containing controls scrolls");
+}
+
+// Opt-in only: draw the true window and crop the active component, never paint a substitute ground.
+#[test]
+fn render_job156_whats_new() {
+    let Some(out) = std::env::var_os("LOCUST_JOB156_WHATS_NEW").map(std::path::PathBuf::from) else { return };
+    std::fs::create_dir_all(&out).unwrap();
+    fn base(mode: &str) -> State {
+        use crate::pages::Page;
+        let mut s = State::default();
+        s.demo = true;
+        let splash = mode.starts_with("upgrade");
+        crate::pages::show(&mut s, if splash { Page::Home } else { Page::Settings });
+        s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
+        s.home.current_version = if mode == "loading" { "".into() } else { "0.281.0".into() };
+        s.home.changelog_read = mode != "loading";
+        if splash {
+            s.home.splash_entries = changelog::entries(UPGRADE_NOTES);
+            s.home.splash_entries.truncate(1);
+            s.home.splash_open = true;
+        } else if mode.starts_with("list") {
+            s.home.changelog = changelog::entries(UPGRADE_NOTES);
+            s.home.changelog_shown = if mode == "list-full" { 2 } else { 1 };
+        }
+        s
+    }
+    for theme in ["dark", "light"] {
+        for (mode, init, crop, target, event) in [
+            ("list-rest", (|| base("list-rest")) as fn() -> State, "whats-new-list", "", ""),
+            ("list-hover", || base("list-hover"), "whats-new-list", "whats-new-older", "move"),
+            ("list-pressed", || base("list-pressed"), "whats-new-list", "whats-new-older", "down"),
+            ("list-focus", || base("list-focus"), "whats-new-list", "whats-new-older", "tab"),
+            ("list-full", || base("list-full"), "whats-new-list", "", ""),
+            ("missing", || base("missing"), "whats-new-note", "", ""),
+            ("loading", || base("loading"), "whats-new-note", "", ""),
+            ("upgrade-rest", || base("upgrade-rest"), "whats-new-splash", "", ""),
+            ("upgrade-close-hover", || base("upgrade-close-hover"), "whats-new-splash", "whats-new-close", "move"),
+            ("upgrade-close-held", || base("upgrade-close-held"), "whats-new-splash", "whats-new-close", "down"),
+            ("upgrade-close-focus", || base("upgrade-close-focus"), "whats-new-splash", "whats-new-close", "tab"),
+            ("upgrade-see-hover", || base("upgrade-see-hover"), "whats-new-splash", "whats-new-all", "move"),
+            ("upgrade-see-held", || base("upgrade-see-held"), "whats-new-splash", "whats-new-all", "down"),
+            ("upgrade-see-focus", || base("upgrade-see-focus"), "whats-new-splash", "whats-new-all", "tab"),
+            ("upgrade-got-hover", || base("upgrade-got-hover"), "whats-new-splash", "whats-new-got-it", "move"),
+            ("upgrade-got-held", || base("upgrade-got-held"), "whats-new-splash", "whats-new-got-it", "down"),
+            ("upgrade-got-focus", || base("upgrade-got-focus"), "whats-new-splash", "whats-new-got-it", "tab"),
+        ] {
+            let spec = rune::tooling::AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+                ..rune::tooling::AppSpec::new("What's New", (1215.0, 820.0), init, crate::view)
+            };
+            let file = out.join(format!("whats-{mode}-{theme}"));
+            let img = file.with_extension("png");
+            let mut cli = vec!["--snap", img.to_str().unwrap(), "--crop", crop, "--theme", theme, "--at", "0.9", "--scale", "1"];
+            let script = file.with_extension("json");
+            if event != "" {
+                let input = match event {
+                    "move" => serde_json::json!([{"t":0.4,"type":"move","key":target}]),
+                    "down" => serde_json::json!([{"t":0.4,"type":"move","key":target},{"t":0.55,"type":"down","key":target}]),
+                    _ => {
+                        let mut rt = window(base(mode), 820.0);
+                        rt.set_tab_visits_controls(true);
+                        let mut tabs = Vec::new();
+                        for n in 0..50 {
+                            if item(&rt, target).focus_visible { break; }
+                            tabs.push(serde_json::json!({"t":0.26 + n as f64 * 0.012,"type":"key","name":"Tab"}));
+                            rt.key(Key::Tab.into());
+                            rt.frame(0.0);
+                        }
+                        assert!(item(&rt, target).focus_visible, "visit {target}");
+                        serde_json::Value::Array(tabs)
+                    },
+                };
+                std::fs::write(&script, input.to_string()).unwrap();
+                cli.extend(["--script", script.to_str().unwrap()]);
+            }
+            rune::tooling::headless(rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING)
+                .tab_visits_controls(true), rune::tooling::Args::parse_from(cli.into_iter().map(str::to_owned).collect()));
+        }
+    }
 }

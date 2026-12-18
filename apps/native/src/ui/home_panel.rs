@@ -2951,7 +2951,7 @@ fn changelog_button(s: &State, l: &crate::look::controls::Look, key: &'static st
 }
 
 fn changelog_note(l: &crate::look::controls::Look, note: &str) -> El {
-    text(note.to_owned()).font(type_::BODY).color(l.c("text-secondary")).pretty_lines()
+    text(note.to_owned()).key("whats-new-note").font(type_::BODY).color(l.c("text-secondary")).pretty_lines()
 }
 
 /// WhatsNew.tsx ReleaseNotes; shell.css:6051–6104 and the label override at 25947–25952.
