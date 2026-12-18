@@ -1922,15 +1922,15 @@ apps/desktop/src/main/codex-mission.test.ts	explains it once, however many reads
 apps/desktop/src/main/codex-mission.test.ts	never writes it to the ledger, which once broke every run in such a folder	yes
 apps/desktop/src/main/codex-mission.test.ts	refuses a forbidden Cursor effort variant before recording or dispatching a turn	yes
 apps/desktop/src/main/codex-mission.test.ts	keeps a running mission untouched when organization policy refuses the handoff target	yes
-apps/desktop/src/main/codex-mission.test.ts	does not spawn a run the app stopped while it looked at the tree	no
+apps/desktop/src/main/codex-mission.test.ts	does not spawn a run the app stopped while it looked at the tree	yes
 apps/desktop/src/main/codex-mission.test.ts	runs one fixed read-only Codex route and streams normalized events	yes
 apps/desktop/src/main/codex-mission.test.ts	rejects invalid prompts before discovery or process launch	yes
 apps/desktop/src/main/codex-mission.test.ts	never launches Codex when the durable mission header cannot be written	yes
-apps/desktop/src/main/codex-mission.test.ts	removes the actual skill copy before returning a failed ledger start	no
-apps/desktop/src/main/codex-mission.test.ts	removes a skill copy if interrupted after preparation but before launch	no
-apps/desktop/src/main/codex-mission.test.ts	removes prepared skills when the command builder refuses its options	no
+apps/desktop/src/main/codex-mission.test.ts	removes the actual skill copy before returning a failed ledger start	yes
+apps/desktop/src/main/codex-mission.test.ts	removes a skill copy if interrupted after preparation but before launch	yes
+apps/desktop/src/main/codex-mission.test.ts	removes prepared skills when the command builder refuses its options	yes
 apps/desktop/src/main/codex-mission.test.ts	leaves a registered run its skills until process completion owns their cleanup	yes
-apps/desktop/src/main/codex-mission.test.ts	gives a Cursor run its copied skills plugin and removes it when the process finishes	no
+apps/desktop/src/main/codex-mission.test.ts	gives a Cursor run its copied skills plugin and removes it when the process finishes	yes
 apps/desktop/src/main/codex-mission.test.ts	records that a plan was a plan, while still holding it read-only	yes
 apps/desktop/src/main/codex-mission.test.ts	refuses an Auto mission when the workspace has Auto switched off, and records nothing	yes
 apps/desktop/src/main/codex-mission.test.ts	refuses a paid route in a window held to free routes, before anything is asked or recorded	yes
@@ -1941,15 +1941,15 @@ apps/desktop/src/main/codex-mission.test.ts	runs an Auto mission on the widest s
 apps/desktop/src/main/codex-mission.test.ts	says a runtime whose own service did not answer could not be reached, not that it is signed out (0.495)	yes
 apps/desktop/src/main/codex-mission.test.ts	says a runtime whose check did not answer in time was not confirmed, not to install or sign in (12 Nov 2026)	yes
 apps/desktop/src/main/codex-mission.test.ts	returns an actionable generic error when Codex is not ready	yes
-apps/desktop/src/main/codex-mission.test.ts	does not launch a process when its owning window closes during discovery	no
+apps/desktop/src/main/codex-mission.test.ts	does not launch a process when its owning window closes during discovery	yes
 apps/desktop/src/main/codex-mission.test.ts	allows one active run and synthesizes cancellation from the host signal	yes
-apps/desktop/src/main/codex-mission.test.ts	never forwards process rejection details to the renderer	no
+apps/desktop/src/main/codex-mission.test.ts	never forwards process rejection details to the renderer	yes
 apps/desktop/src/main/codex-mission.test.ts	persists before emitting, aborts on a failed durable write, and frees the service afterwards	yes
-apps/desktop/src/main/codex-mission.test.ts	records host launch failures durably and reports a persistence failure when even that write fails	no
-apps/desktop/src/main/codex-mission.test.ts	persists a transport failure and downgrades to a persistence error when the write fails	no
-apps/desktop/src/main/codex-mission.test.ts	rejects a second start while the first is still resolving discovery	no
+apps/desktop/src/main/codex-mission.test.ts	records host launch failures durably and reports a persistence failure when even that write fails	yes
+apps/desktop/src/main/codex-mission.test.ts	persists a transport failure and downgrades to a persistence error when the write fails	yes
+apps/desktop/src/main/codex-mission.test.ts	rejects a second start while the first is still resolving discovery	yes
 apps/desktop/src/main/codex-mission.test.ts	refuses Locust's fix of a turn once another turn continues it, and lets a person's own reply through	yes
-apps/desktop/src/main/codex-mission.test.ts	drains in-flight work on dispose, latches the service closed, and keeps interrupt reusable	no
+apps/desktop/src/main/codex-mission.test.ts	drains in-flight work on dispose, latches the service closed, and keeps interrupt reusable	yes
 apps/desktop/src/main/codex-mission.test.ts	checkpoints the mission it cut short, after that run has finished settling	yes
 apps/desktop/src/main/codex-mission.test.ts	does not checkpoint when no mission was running	yes
 apps/desktop/src/main/codex-mission.test.ts	still shuts down when the checkpoint write fails	yes

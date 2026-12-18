@@ -178,6 +178,7 @@ pub mod hooks {
         settle_turn_threads();
         clear_poison();
         super::reset_relay_state();
+        super::CLOSING.store(false, std::sync::atomic::Ordering::SeqCst);
         crate::runtime::opencode_config::FAIL_V2_GUARD.with(|f| f.set(false));
         *crate::invariants::lock(&STATE) = (Some(store), command);
         *crate::invariants::lock(&SETS_ITSELF_UP) = None;
@@ -202,6 +203,7 @@ pub mod hooks {
             settle_turn_threads();
             clear_poison();
             super::reset_relay_state();
+            super::CLOSING.store(false, std::sync::atomic::Ordering::SeqCst);
             crate::runtime::opencode_config::FAIL_V2_GUARD.with(|f| f.set(false));
             *crate::invariants::lock(&STATE) = (None, None);
             *crate::invariants::lock(&SETS_ITSELF_UP) = None;
@@ -1710,6 +1712,11 @@ pub fn stop(conversation: &str) -> Result<String, String> {
 
 static SHUTDOWN: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
+/// Set once the window closes (codex-mission.ts:4031 `disposed`): no start after it, whatever asks for one.
+static CLOSING: AtomicBool = AtomicBool::new(false);
+/// codex-mission.ts:1866-1870's words for a start after the shutdown began.
+const SHUTTING_DOWN: &str = "The mission service is shutting down.";
+
 /// What the last quit could not write (bounded-shutdown.ts `failed`): Electron leaves with exit code 1 when its flush
 /// throws, rather than as a clean exit. Cleared as each quit begins.
 static SHUTDOWN_FAILURES: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -1736,6 +1743,7 @@ pub fn shutdown_in_background_for(limit: Duration) {
     // codex-mission.ts `dispose`: the turns the quit cuts short are named before they are told to stop, since each
     // leaves the running list as it settles.
     crate::invariants::lock(&SHUTDOWN_FAILURES).clear();
+    CLOSING.store(true, Ordering::SeqCst);
     let cut_short = with_running(|m| {
         m.values().for_each(|f| f.store(true, Ordering::Relaxed));
         running_turn_ids(m)
@@ -3088,6 +3096,9 @@ pub fn send_from(job: Send, origin: Origin) -> Result<Started, String> {
 }
 
 fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>) -> Result<Started, String> {
+    if CLOSING.load(Ordering::SeqCst) {
+        return Err(SHUTTING_DOWN.into());
+    }
     // codex-mission.ts validPrompt: refused before anything is read, started or recorded.
     if !valid_prompt(&job.prompt) {
         return Err(INVALID_PROMPT.into());
@@ -4656,9 +4667,18 @@ fn terminal(kind: &str) -> bool {
     matches!(kind, "run.completed" | "run.failed" | "run.cancelled")
 }
 
+/// codex-mission.ts:3243's words for a run stopped before its launch.
+const STOPPED_BEFORE_LAUNCH: &str = "The Codex mission was stopped before launch.";
+
 fn record_failure(writer: &mut LedgerWriter, cancelled: bool, error: &io::Error) {
     let event = Normalizer::default().finish(cancelled, &error.to_string());
-    let _ = writer.append(&event.kind, json!(event.payload), event.thread.as_deref());
+    // codex-mission.ts:3516-3526 and 879-891: a failure that cannot itself be recorded is said beside the turn, in
+    // ledgerFailure.ts's words, as a record refused mid-run is.
+    if let Err(refused) = writer.append(&event.kind, json!(event.payload), event.thread.as_deref()) {
+        for line in crate::ledger_failure::lines(Some(&format!("{refused}.")), None, false) {
+            push_relay_notice(&writer.mission, &line, "warning");
+        }
+    }
 }
 
 /// Every card answered is written to the turn's ledger; an answer the ledger refused is remembered, to be written (or
@@ -4769,6 +4789,12 @@ fn run_turn(
         channel.release(mission_id);
         drop(registered.take());
     };
+    // codex-mission.ts:3192-3208 and 3243: a run stopped before its runtime is launched (while the folder was read,
+    // or as the window closed) is not launched, and its record says so.
+    if flag.load(Ordering::Relaxed) {
+        record_failure(&mut writer, true, &io::Error::other(STOPPED_BEFORE_LAUNCH));
+        return finish(&mut writer, &mut registered, &channel, &mission_id);
+    }
     if runtime_name == "acp" {
         let mut runtime = match crate::runtime::acp::Acp::spawn(&mut command) {
             Ok(r) => r.with_cancel(flag.clone()).with_agent_mode(crate::runtime::acp_modes::chosen_for("acp")),
