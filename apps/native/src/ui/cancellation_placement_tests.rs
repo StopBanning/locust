@@ -274,6 +274,9 @@ fn recorded_shell(running: bool, title: Option<&str>) -> State {
     let pane = s.ledger.as_mut().unwrap();
     pane.snapshot.running = running;
     pane.snapshot.live = locust_core::thread_view::live_line(&events, running, STAMP, false);
+    pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming {
+        before_item: 1, first_at: Some(STAMP.into()), last_at: Some(STAMP.into()),
+    }];
     pane.items = std::iter::once(ledger::Item::User("Wait, then say done.".into())).chain(transcript.items).collect();
     s
 }
@@ -355,7 +358,7 @@ fn draw_job161_stopped_shell_words() {
     let theme = std::env::var("JOB161_COMMAND_THEME").unwrap_or_else(|_| "dark".into());
     let app = App::new(AppSpec {
         fonts: crate::look::FONTS, families: crate::look::FAMILIES,
-        ..AppSpec::new("Stopped shell words", (720.0, 410.0), || {
+        ..AppSpec::new("Stopped shell words", (720.0, 520.0), || {
             let mut s = recorded_shell(false, None);
             s.activity_open.insert("m_1/group/sleep-step".into(), true);
             s
