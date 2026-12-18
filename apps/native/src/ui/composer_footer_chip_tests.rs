@@ -296,3 +296,74 @@ fn terminal_lets_the_folder_caption_shrink_before_the_compact_rule() {
     let gap = collision_css(".lc-composer__under", "gap", COLLISION_SHELL);
     assert!(folder[0] + folder[2] + gap <= model[0] + 0.5, "shrink leaves the model its own group: {folder:?} {model:?}");
 }
+
+const BREAKPOINT_FOLDER: &str = "Workshop";
+const BREAKPOINT_MODEL: &str = "Mystic Nova";
+
+fn footer_container_rule() -> (f32, &'static str) {
+    let (_, rule) = COLLISION_SHELL.rsplit_once("@container (max-width: ").unwrap();
+    let (width, rules) = rule.split_once("px) {").unwrap();
+    let (rules, _) = rules.split_once("\n}\n").unwrap();
+    assert!(rules.contains(".lc-composer__under .lc-control--folder:not(.is-missing) .lc-control__folder"));
+    (width.parse().unwrap(), rules)
+}
+
+// Resize the mounted window, not the box: Terminal and the sidebar take their
+// real share of the window. Select the fixture by the box's measured width.
+fn terminal_at_composer_width(min: f32, max: f32) -> rune::Runtime<State> {
+    let mut rt = collision_window(true, true, false);
+    rt.update(|s, _| {
+        // Isolate the container switch from the long-caption flex shrink case.
+        s.home.folder_path = Some(format!("/Users/person/{BREAKPOINT_FOLDER}"));
+        s.models.get_mut("tm_terminal_footer").unwrap()[0].models[0].name = format!("{BREAKPOINT_MODEL} Free");
+    });
+    let (mut lo, mut hi) = (1215, 1475);
+    let mut measured = item(&rt, "composer-box").rect[2];
+    while lo <= hi {
+        let window = lo + (hi - lo) / 2;
+        rt.set_viewport((window as f32, 800.0), 1.0);
+        settle(&mut rt);
+        measured = item(&rt, "composer-box").rect[2];
+        if (min..=max).contains(&measured) {
+            item(&rt, "terminal-panel");
+            return rt;
+        }
+        if measured < min { lo = window + 1; } else { hi = window - 1; }
+    }
+    panic!("expected a mounted composer in {min}..={max}px; last measured {measured}px");
+}
+
+fn assert_footer_model_cap(rt: &rune::Runtime<State>, cap: f32) {
+    let model = item(rt, "model-chip-name");
+    assert_eq!(model.text.as_deref(), Some(BREAKPOINT_MODEL));
+    let style = type_::COMPOSER_CHIP;
+    let expected = (cap * rune::text::advance("0", style)).min(rune::text::advance(BREAKPOINT_MODEL, style));
+    assert!((model.rect[2] - expected).abs() < 1.0, "model text should measure {cap}ch: {:?}", model.rect);
+}
+
+// Electron 3f8b2e0b2 shell.css:25228–25246: the footer hides the folder caption and Free, and shortens the model.
+#[test]
+fn the_footer_is_compact_at_a_composer_width_inside_electrons_480px_rule() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let (cutoff, compact) = footer_container_rule();
+    let rt = terminal_at_composer_width(cutoff - 21.0, cutoff - 19.0);
+    let width = item(&rt, "composer-box").rect[2];
+    assert!(folder_words(&rt).is_none(), "a real folder is icon-only at {width}px, inside Electron's {cutoff}px rule");
+    assert_eq!(item(&rt, "folder-chip").label.as_deref(), Some(BREAKPOINT_FOLDER));
+    assert!(rt.find("model-chip-free").is_none(), "the compact footer hides Free");
+    assert_footer_model_cap(&rt, collision_css("  .lc-composer__under .lc-control__model", "max-width", compact));
+}
+
+// Electron 3f8b2e0b2 shell.css:25162,25215,25228–25246: outside the rule the caption and Free remain.
+#[test]
+fn the_footer_is_wide_just_above_electrons_480px_composer_rule() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let (cutoff, _) = footer_container_rule();
+    let rt = terminal_at_composer_width(cutoff + 1.0, cutoff + 2.0);
+    let width = item(&rt, "composer-box").rect[2];
+    let words = folder_words(&rt).unwrap_or_else(|| panic!("the folder caption stays at {width}px, above Electron's {cutoff}px rule"));
+    assert_eq!(words.text.as_deref(), Some(BREAKPOINT_FOLDER));
+    assert!(words.visible[2] > 0.0, "the wide footer paints the caption: {:?} at {width}px", words.rect);
+    assert!(rt.find("model-chip-free").is_some(), "the wide footer keeps Free");
+    assert_footer_model_cap(&rt, collision_css(".lc-composer__under .lc-control__model", "max-width", COLLISION_SHELL));
+}
