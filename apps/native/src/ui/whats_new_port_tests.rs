@@ -428,8 +428,9 @@ fn render_job156_whats_new() {
             s.home.splash_entries.truncate(1);
             s.home.splash_open = true;
         } else if mode.starts_with("list") {
-            s.home.changelog = changelog::entries(UPGRADE_NOTES);
-            s.home.changelog_shown = if mode == "list-full" { 2 } else { 1 };
+            let older = (269..=279).rev().map(|version| format!("## 0.{version}.0\n\n- An older change.\n\n")).collect::<String>();
+            s.home.changelog = changelog::entries(&format!("{UPGRADE_NOTES}{older}"));
+            s.home.changelog_shown = if mode == "list-full" { 13 } else { changelog::WHATS_NEW_PAGE };
         }
         s
     }
@@ -453,19 +454,22 @@ fn render_job156_whats_new() {
             ("upgrade-got-held", || base("upgrade-got-held"), "whats-new-splash", "whats-new-got-it", "down"),
             ("upgrade-got-focus", || base("upgrade-got-focus"), "whats-new-splash", "whats-new-got-it", "tab"),
         ] {
+            let height = if mode.starts_with("list") { 2200.0 } else { 820.0 };
             let spec = rune::tooling::AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES,
-                ..rune::tooling::AppSpec::new("What's New", (1215.0, 820.0), init, crate::view)
+                ..rune::tooling::AppSpec::new("What's New", (1215.0, height), init, crate::view)
             };
             let file = out.join(format!("whats-{mode}-{theme}"));
             let img = file.with_extension("png");
-            let mut cli = vec!["--snap", img.to_str().unwrap(), "--crop", crop, "--theme", theme, "--at", "0.9", "--scale", "1"];
+            let tree = file.with_extension("tree");
+            let mut cli = vec!["--snap", img.to_str().unwrap(), "--crop", crop, "--tree", tree.to_str().unwrap(),
+                "--theme", theme, "--at", "1.0", "--scale", "1"];
             let script = file.with_extension("json");
             if event != "" {
                 let input = match event {
                     "move" => serde_json::json!([{"t":0.4,"type":"move","key":target}]),
                     "down" => serde_json::json!([{"t":0.4,"type":"move","key":target},{"t":0.55,"type":"down","key":target}]),
                     _ => {
-                        let mut rt = window(base(mode), 820.0);
+                        let mut rt = window(base(mode), height);
                         rt.set_tab_visits_controls(true);
                         let mut tabs = Vec::new();
                         for n in 0..50 {
