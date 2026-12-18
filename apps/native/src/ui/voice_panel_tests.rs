@@ -897,6 +897,12 @@ fn the_speaking_halftone_uses_lime_and_the_listening_orb_does_not() {
     }
 }
 
+thread_local! {
+    static PICTURE_CHANNELS: std::cell::RefCell<Vec<Box<dyn std::any::Any>>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
+}
+
 fn picture_voice(s: &mut State) {
     crate::scenes::empty_scene(s);
     s.browser.initialized = true;
@@ -913,12 +919,12 @@ fn picture_voice(s: &mut State) {
         let capture_state = match state.as_str() {
             "opening" => {
                 let (send, recv) = mpsc::channel();
-                std::mem::forget(send);
+                PICTURE_CHANNELS.with(|slots| slots.borrow_mut().push(Box::new(send)));
                 CaptureState::Opening(recv)
             }
             "transcribing" => {
                 let (send, recv) = mpsc::channel();
-                std::mem::forget(send);
+                PICTURE_CHANNELS.with(|slots| slots.borrow_mut().push(Box::new(send)));
                 CaptureState::Transcribing(recv)
             }
             _ => CaptureState::Recording(Mode::OpenAi, Box::new(Mic(Arc::default())),
@@ -947,7 +953,7 @@ fn picture_voice(s: &mut State) {
                     cancel: Arc::default(), target, conversation: None,
                     state: TalkState::Connected(Box::new(MeteredPeer(levels)), CallWindow { started, events }, state != "orb-calling"),
                 });
-                if state == "orb-calling" { std::mem::forget(started_tx); }
+                if state == "orb-calling" { PICTURE_CHANNELS.with(|slots| slots.borrow_mut().push(Box::new(started_tx))); }
                 else { s.voice.call_clock = Some(RecordingClock { started: -65.0, seconds: 65 }); }
             }
         }
@@ -967,4 +973,5 @@ fn render_job155_voice_surface() {
         args.extend(["--script".into(), script]);
     }
     crate::picture_render(&[("voice", picture_voice)], args);
+    PICTURE_CHANNELS.with(|slots| slots.borrow_mut().clear());
 }

@@ -64,7 +64,13 @@ impl OrbFrame {
         let speaking = voice > 0.08;
         let wanted = if speaking { voice } else { you * 0.6 };
         let gain = if wanted > previous.shown { 0.35 } else { 0.12 };
-        let shown = if reduced { (wanted * 10.0).round() / 10.0 } else {
+        let shown = if reduced {
+            if !previous.moving && (wanted * 10.0).round() == (previous.shown * 10.0).round() {
+                previous.shown
+            } else {
+                wanted
+            }
+        } else {
             previous.shown + (wanted - previous.shown) * gain
         };
         Self { shown, time: if reduced { 0.0 } else { now as f32 }, speaking, moving: !reduced }
@@ -814,6 +820,8 @@ pub(super) fn controls(s: &State, p: &Palette) -> Vec<El> {
     let mic_button = voice_control(&l, &crate::look::icons::MIC, mic_word.as_deref(), mic_label, mic_help, mic_look)
         .key("voice-typing")
         .cursor(if disabled { rune::Cursor::Default } else { rune::Cursor::Pointer })
+        // VoiceButton.tsx:150 prevents pointer focus theft, but keyboard activation still works.
+        .keeps_text_selection().preserve_focus_on_press(true)
         .focusable(!disabled).checked(recording);
     let mut controls = vec![if disabled { mic_button.disabled(true) } else { mic_button.on_press_tx(mic) }];
     if !unavailable && (s.ledger.as_ref().is_some_and(|pane| pane.header.folder.is_some())

@@ -359,3 +359,20 @@ fn the_idle_microphone_paints_its_hover_only_when_pointed_at() {
     rt.frame(0.05);
     assert_eq!(rt.painted_fill("voice-typing"), Some(rune::Color::TRANSPARENT));
 }
+
+// case: apps/desktop/src/renderer/src/components/VoiceButton.tsx:150 — pointer-down leaves the draft focused
+#[test]
+fn the_mic_starts_without_taking_pointer_focus_from_the_composer() {
+    let (mut s, _profile) = ready();
+    s.draft = rune::TextEdit::new("My own words");
+    s.draft.focused = true;
+    let mut rt = thread(s);
+    assert!(rt.state.draft.focused);
+    let (x, y) = rt.find("voice-typing").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(0.05);
+    assert!(rt.state.draft.focused);
+    rt.pointer_up(x, y);
+    rt.frame(0.05);
+    assert!(rt.state.voice.capture.is_some());
+}
