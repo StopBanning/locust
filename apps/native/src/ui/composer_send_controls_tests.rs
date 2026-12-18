@@ -460,6 +460,7 @@ fn send_reference_scene() -> State {
         else { super::composer_footer_chip_tests::terminal_collision_scene() };
     s.draft.text = if mode == "enabled" { "Send now".into() } else { String::new() };
     if mode == "enabled" {
+        s.demo = false;
         s.selected_ready = true;
         s.route_can_run = true;
         s.nothing_installed = false;
