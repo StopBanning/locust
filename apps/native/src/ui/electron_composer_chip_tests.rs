@@ -355,6 +355,8 @@ fn open_argon_from_history(dark: bool, recorded: Option<&str>) -> (FirstFramePro
     pages::show(&mut s, pages::Page::Home);
     let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
     let mut rt = Runtime::with_text(s, crate::view, (1215.0, 800.0), Env::new(dark, 1.0), fonts);
+    rt.set_srgb_blend(true);
+    rt.set_font_smoothing(crate::look::type_::SMOOTHING);
     rt.frame(0.0);
     let (x,y) = rt.find("conversation-open-mission_argon_effort").expect("listed Argon conversation");
     rt.pointer_down(x,y);
@@ -380,8 +382,9 @@ fn a_cold_open_shows_the_conversations_effort_before_the_detailed_record_arrives
     for dark in [true, false] {
         let (_root, _hook, mut rt) = open_argon_from_history(dark, Some("high"));
         assert_eq!(effort_chip_words(&rt), ["GPT-6.1-Sol", "· High"], "no frame with Argon's Medium default");
-        for _ in 0..100 {
-            if !rt.state.ledger.as_ref().unwrap().loading { break; }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while rt.state.ledger.as_ref().unwrap().loading {
+            assert!(std::time::Instant::now() < deadline, "the detailed ledger did not land");
             rt.update(|s, tx| { ledger_tick(s, 1.0, tx); });
             std::thread::sleep(Duration::from_millis(2));
             rt.frame(0.016);
@@ -400,7 +403,7 @@ fn a_cold_open_without_recorded_effort_falls_back_to_its_own_teammate() {
     assert_eq!(effort_chip_words(&rt), ["GPT-6.1-Sol", "· Medium"]);
 }
 
-// App.tsx@3f8b2e0b2:427–448, 4310–4313: while a run starts, keep its own setup,
+// App.tsx@3f8b2e0b2:4304–4310: while a run starts, keep its own setup,
 // not a history entry on a different route or the settled turn it followed.
 #[test]
 fn a_first_frame_does_not_read_effort_from_a_different_route_or_the_parent_of_a_pending_turn() {
