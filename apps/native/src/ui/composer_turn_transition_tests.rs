@@ -111,3 +111,19 @@ fn a_host_refusal_can_still_speak_at_the_composer_and_return_the_draft() {
         "an actual refusal is still visible");
     assert_eq!(rt.state.draft.text, WORDS);
 }
+
+// Electron 3f8b2e0b2 App.tsx:6329–6344; Composer.tsx:2315–2333.
+#[test]
+fn stopping_a_starting_turn_disables_its_only_button_without_a_box_notice() {
+    let (mut rt, _hold, _wake) = send_while_host_is_paused(false);
+    let live = shown(&rt, "send");
+    assert_eq!(live.label.as_deref(), Some("Stop the running reply"));
+    assert!(has(&rt, "stop-beam-canvas"), "before Stop the live beam is moving");
+    click(&mut rt, "send");
+    assert!(rt.state.stop_when_named.is_some(), "the real Stop control remembers the press");
+    let stopped = shown(&rt, "send");
+    assert_eq!(stopped.label.as_deref(), live.label.as_deref());
+    assert!(!stopped.focusable, "the current Stop control is disabled while cancelling");
+    assert!(!has(&rt, "stop-beam-canvas"), "the disabled Stop does not keep a moving beam");
+    assert!(!has(&rt, "composer-status"), "there is no second status over the box");
+}
