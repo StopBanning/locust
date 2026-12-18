@@ -208,3 +208,21 @@ fn team_card_uses_only_the_newest_completed_date_for_the_owner_not_a_due_date() 
     assert_eq!(text_in(&rt, "team-last-run-tm_newt"), "Last run | 5 minutes ago");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+// case: Screens.tsx:787–795 and teammateWork.ts:47–60 — the recovered mission remains the source when available.
+#[test]
+fn team_card_keeps_the_recovered_mission_time_when_the_routine_clock_has_changed() {
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let (root, store) = store("known-mission");
+    store.save_json("teammates.json", &sage_and_newt()).unwrap();
+    store_routines(&store, vec![dated_routine("weekly_brief", "tm_sage", 2, "2026-12-18T12:59:30Z")]);
+    let mut s = team_state(&store, fixed_time("2026-12-18T13:00:00Z"));
+    s.ledger_summaries.insert("sage_run".into(), ledger::Summary {
+        mission_id: "sage_run".into(), updated: "2026-12-18T09:45:00Z".into(), title: "Read the notes".into(),
+        ..Default::default()
+    });
+    let rt = draw_team(s, false);
+    assert_eq!(text_in(&rt, "team-last-run-tm_sage"), "Last run | 3 hours ago",
+        "the recovered run wins over a stored timestamp that might be a schedule decision");
+    std::fs::remove_dir_all(root).unwrap();
+}
