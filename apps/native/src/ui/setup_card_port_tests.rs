@@ -766,6 +766,7 @@ fn setup_footer_uses_each_buttons_own_electron_ink_on_hover_and_hold() {
         rt.pointer_down(x, y);
         settle(&mut rt);
         assert!(setup_paint_matches(&rt, "setup-close-foot", l.c("hover-surface-strong")));
+        assert_eq!(item(&rt, "setup-close-foot").scale, 1.0, "Electron’s ghost button does not shrink while held");
         let (x, y) = rt.find("setup-edit").unwrap();
         rt.pointer_move(x, y);
         rt.pointer_up(x, y);
@@ -774,6 +775,9 @@ fn setup_footer_uses_each_buttons_own_electron_ink_on_hover_and_hold() {
         rt.pointer_down(x, y);
         settle(&mut rt);
         assert!(setup_paint_matches(&rt, "setup-edit", l.c("primary-bg-hover")));
+        let active_scale = setup_css_value(".lc-primarybutton:active:not(:disabled)", "transform")
+            .strip_prefix("scale(").unwrap().strip_suffix(')').unwrap().parse::<f32>().unwrap();
+        assert!((item(&rt, "setup-edit").scale - active_scale).abs() < 0.003, "the active primary action uses Electron's scale");
         assert!(rt.state.setup_card.is_some(), "neither pointer-down dispatches the action");
     }
 }
