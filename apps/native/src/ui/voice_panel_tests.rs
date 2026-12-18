@@ -704,3 +704,104 @@ fn an_ended_voice_receipt_does_not_return_after_visiting_another_conversation() 
     assert_eq!(panel_status(&mut rt), None, "switching back must not resurrect the ended strip");
     assert!(rt.state.voice.ended_call.is_none());
 }
+
+// case: apps/desktop/src/renderer/src/components/VoiceButton.tsx:83–91 — empty recognition reports no words
+#[test]
+fn empty_transcription_reports_no_words_and_keeps_the_selection() {
+    let (mut s, _profile, _) = state("darwin", true, true);
+    s.draft = rune::TextEdit::new("Keep these words");
+    s.draft.anchor = 5;
+    s.draft.focus = 10;
+    let (send, receive) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    s.voice.capture = Some(Capture { cancel, target: conversation_draft_key(&s), state: CaptureState::Transcribing(receive) });
+    let mut rt = window(s);
+    send.send(Ok(" \n ".into())).unwrap();
+    pump(&mut rt, "empty recognition", |s| s.voice.capture.is_none());
+    assert_eq!(rt.state.draft.text, "Keep these words");
+    assert_eq!(rt.state.draft.range(), (5, 10));
+    assert_eq!(rt.state.voice.note.as_deref(), Some("No words were heard. Your message is unchanged; try again."));
+}
+
+// case: apps/desktop/src/renderer/src/components/Composer.tsx:2298–2303 — return focus at the end of inserted words
+#[test]
+fn transcription_restores_focus_to_the_box_after_the_inserted_words() {
+    let (mut s, _profile, _) = state("darwin", true, true);
+    s.draft = rune::TextEdit::new("before old after");
+    s.draft.anchor = 7;
+    s.draft.focus = 10;
+    s.voice.transcriber = Some(words(200));
+    let mut rt = window(s);
+    open(&mut rt);
+    click(&mut rt, "voice-typing");
+    pump(&mut rt, "the transcription to finish", |s| s.voice.capture.is_none());
+    assert_eq!(rt.state.draft.text, "before Local words. after");
+    assert_eq!(rt.state.draft.range(), (19, 19));
+    assert!(rt.state.draft.focused);
+}
+
+fn voice_element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn popover_window(mut s: State, dark: bool) -> Runtime<State> {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    s.home.folder_path = None;
+    let mut rt = Runtime::new(s, move |s, _| {
+        let p = Palette::new(dark);
+        col().pt(200.0).pl(300.0)
+            .child(row().children(controls(s, &p)))
+            .children(notices(s, &p))
+    }, (1000.0, 750.0), Env::new(dark, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn voice_css_rule() -> &'static str {
+    include_str!("../../../desktop/src/renderer/src/shell.css")
+        .lines().find(|line| line.starts_with(".lc-voice__ask, .lc-voice__message {")).unwrap()
+}
+
+fn css_px(rule: &str, property: &str) -> f32 {
+    rule.split(';').find_map(|part| part.trim().strip_prefix(property))
+        .and_then(|raw| raw.trim().strip_suffix("px"))
+        .and_then(|raw| raw.trim().parse().ok()).unwrap_or_else(|| panic!("{property} in {rule}"))
+}
+
+fn assert_mic_popover(rt: &Runtime<State>, key: &str, dark: bool) {
+    let note = voice_element(rt, key);
+    let mic = voice_element(rt, "voice-typing");
+    let l = crate::look::controls::Look::new(dark);
+    let css = voice_css_rule();
+    assert!(css.contains("bottom: calc(100% + 12px); right: 0"));
+    assert!((note.rect[0] + note.rect[2] - (mic.rect[0] + mic.rect[2])).abs() <= 1.);
+    assert!((mic.rect[1] - (note.rect[1] + note.rect[3]) - 12.).abs() <= 1.);
+    assert_eq!(note.rect[2], css_px(css, "width:"));
+    assert_eq!(note.radius, css_px(css, "border-radius:"));
+    assert_eq!(note.fill, l.c("bg-control"));
+    assert_eq!(note.border, l.c("border-control"));
+    assert_eq!(note.border_width, 1.);
+}
+
+// case: apps/desktop/src/renderer/src/shell.css:23661–23663 — frame and anchor for both microphone overlays
+#[test]
+fn consent_and_failure_each_float_over_the_microphone() {
+    for dark in [true, false] {
+        let (mut s, _profile, _) = state("darwin", true, false);
+        s.voice.consent_for = Some(None);
+        let rt = popover_window(s, dark);
+        assert_mic_popover(&rt, "voice-consent", dark);
+        let l = crate::look::controls::Look::new(dark);
+        let allow = voice_element(&rt, "voice-consent-allow");
+        let cancel = voice_element(&rt, "voice-consent-not-now");
+        assert_eq!(allow.fill, l.c("bg-control"));
+        assert_eq!(allow.border_width, 1.);
+        assert_eq!(cancel.border_width, 0.);
+        assert_eq!(cancel.fill, rune::Color::TRANSPARENT);
+        let (mut s, _profile, _) = state("darwin", false, false);
+        s.voice.note = Some("Your message is unchanged.".into());
+        let rt = popover_window(s, dark);
+        assert_mic_popover(&rt, "voice-note", dark);
+        assert_eq!(voice_element(&rt, "voice-note").text_color, Some(l.c("text-primary")));
+    }
+}
