@@ -2912,8 +2912,7 @@ const TEMPLATES_NOTE: &str = "Each is an ordinary teammate: rename them, change 
 const AWAY_SHOWN: usize = 6;
 
 pub(super) fn whats_new_settings(s: &State, p: &Palette) -> El {
-    use crate::look::controls::{self, Look, Tone};
-    let l = Look::new(p.dark);
+    let l = crate::look::controls::Look::new(p.dark);
     if !s.home.changelog_read && s.home.changelog.is_empty() {
         return changelog_note(&l, changelog::READING);
     }
@@ -2927,13 +2926,28 @@ pub(super) fn whats_new_settings(s: &State, p: &Palette) -> El {
         body = body.child(release_notes(entry, p, index == 0, &s.settings_panel.settings.reply_size));
     }
     if s.home.changelog_shown < s.home.changelog.len() {
-        body = body.child(controls::button(&l, changelog::SHOW_OLDER, Tone::Neutral, false)
-            .key("whats-new-older").self_start().mt(16.0).on_press(|s: &mut State| {
+        body = body.child(changelog_button(s, &l, "whats-new-older", changelog::SHOW_OLDER)
+            .self_start().mt(l.t.px("space-6")).on_press(|s: &mut State| {
                 s.home.changelog_shown =
                     (s.home.changelog_shown + changelog::WHATS_NEW_MORE).min(s.home.changelog.len());
             }));
     }
     body
+}
+
+/// shell.css:686–707: :hover replaces even an opaque rest fill, so the translucent token
+/// shows the surface behind it instead of lightening the rest fill.
+fn changelog_button(s: &State, l: &crate::look::controls::Look, key: &'static str, words: &str) -> El {
+    let over = s.hover.is_open(key);
+    let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
+    crate::look::controls::button(l, words, crate::look::controls::Tone::Neutral, false)
+        .key(key).hover(rune::Color::TRANSPARENT)
+        .fill(l.c(if over { "hover-surface" } else { "bg-control" }))
+        .border(1.0, l.c(if over { "hover-border" } else { "border-control" }))
+        .on_hover_change(move |s: &mut State, on, tx| {
+            s.hover.set(key, on);
+            tx.motion_curve(hover);
+        })
 }
 
 fn changelog_note(l: &crate::look::controls::Look, note: &str) -> El {
@@ -3005,13 +3019,13 @@ pub(super) fn splash_layer(s: &State, p: &Palette) -> El {
 }
 
 fn splash_view(s: &State, p: &Palette) -> El {
-    use crate::look::controls::{self, Look, Tone};
+    use crate::look::controls::{self, Look};
     let l = Look::new(p.dark);
     // The later .lc-dialog wins the width over .lc-whatsnew__splash at equal specificity
     // (shell.css:6112–6114,10705–10717). The 1px edge consumes layout space in CSS.
+    let radius = crate::look::shape::HOME_PANEL_SPLASH_WHATS_NEW_SPLASH;
     let mut panel = col().key("whats-new-splash").role("dialog").label(changelog::SPLASH_TITLE)
-        .w(560.0).shrink().padding(1.0).radius(crate::look::shape::HOME_PANEL_SPLASH_WHATS_NEW_SPLASH)
-        .clip_rounded(crate::look::shape::HOME_PANEL_SPLASH_WHATS_NEW_SPLASH)
+        .w_full().max_w(560.0).shrink().min_h(0.0).padding(1.0).radius(radius)
         .transition(rune::Transition::asymmetric(
             rune::Transition::scale(0.98).combined(rune::Transition::offset(0.0, 8.0))
                 .springs(crate::look::motion::WHATS_NEW_DIALOG_IN),
@@ -3024,12 +3038,14 @@ fn splash_view(s: &State, p: &Palette) -> El {
     }
     let close = row().key("whats-new-close").label("Close").role("button").focusable(true)
         .size(28.0, 28.0).center().radius(l.t.px("radius-button"))
-        .hover(l.c("hover-surface-strong")).press(l.c("lime-tint-strong"))
+        .hover(l.c("hover-surface-strong"))
+        .press(controls::over_to(l.c("hover-surface-strong"), l.c("lime-tint-strong")))
         .hover_motion(rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE),
             rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE))
-        .group_color(l.c("text-primary")).hover_group()
+        .hover_group()
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .child(controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted"))))
+        .child(controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted")))
+            .group_color(l.c("text-primary")))
         .on_press(close_whats_new);
     let head = row().key("whats-new-head").w_full().min_h(56.0).pl(20.0).pr(12.0).py(12.0)
         .gap(10.0).center_y().justify_between().border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
@@ -3043,14 +3059,15 @@ fn splash_view(s: &State, p: &Palette) -> El {
         .children(s.home.splash_entries.iter().enumerate().map(|(index, entry)| release_notes(entry, p, index == 0, &s.settings_panel.settings.reply_size)));
     let foot = row().key("whats-new-foot").w_full().gap(10.0).pl(20.0).pr(16.0).pt(13.0).pb(12.0).center_y()
         .fill(l.c("bg-raised")).border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
-        .child(controls::button(&l, changelog::SEE_EVERY, Tone::Neutral, false).key("whats-new-all")
+        .child(changelog_button(s, &l, "whats-new-all", changelog::SEE_EVERY)
             .on_press(|s: &mut State| {
                 close_whats_new(s);
                 crate::settings_panel::open(s);
                 s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
             }))
         .child(controls::primary_button(&l, changelog::GOT_IT, false).key("whats-new-got-it").on_press(close_whats_new));
-    panel.child(head).child(body).child(foot)
+    panel.child(col().w_full().shrink().min_h(0.0).clip_rounded(radius)
+        .child(head).child(body).child(foot))
 }
 
 pub(super) fn close_whats_new(s: &mut State) {

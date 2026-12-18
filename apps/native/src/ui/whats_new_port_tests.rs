@@ -196,10 +196,10 @@ fn job156_whats_new_close_has_distinct_rest_hover_and_active_states() {
     rt.pointer_move(point.0, point.1);
     for _ in 0..8 { rt.frame(0.06); }
     let l = crate::look::controls::Look::new(true);
-    assert_eq!(item(&rt, "whats-new-close").fill, l.c("hover-surface-strong"));
+    assert!(same_colour(rt.painted_fill("whats-new-close").unwrap(), l.c("hover-surface-strong")));
     rt.pointer_down(point.0, point.1);
     for _ in 0..8 { rt.frame(0.06); }
-    assert_eq!(item(&rt, "whats-new-close").fill, l.c("lime-tint-strong"));
+    assert!(same_colour(rt.painted_fill("whats-new-close").unwrap(), l.c("lime-tint-strong")));
 }
 
 // case: shell.css:6064–6076,10729–10734 — both sizes come from the UI, not an em approximation.
@@ -228,4 +228,60 @@ fn job156_unreadable_installed_changelog_draws_only_the_missing_note() {
     let rt = window(s, 900.0);
     assert!(rt.elements().into_iter().any(|el| el.text.as_deref() == Some(changelog::EMPTY)));
     assert!(rt.elements().into_iter().all(|el| !el.key.as_deref().is_some_and(|k| k.starts_with("release-"))));
+}
+
+
+fn same_colour(a: rune::Color, b: rune::Color) -> bool {
+    a.premul(1.0).into_iter().zip(b.premul(1.0)).all(|(a, b)| (a - b).abs() < 0.002)
+}
+
+fn settled(rt: &mut Runtime<State>) {
+    for _ in 0..12 { rt.frame(0.05); }
+}
+
+// case: WhatsNew.tsx:72–75,113–119; shell.css:686–707,11317–11336 — each real footer button
+// keeps its own rest and hover grounds, and both button styles retain the pressed scale.
+#[test]
+fn job156_release_buttons_use_their_distinct_hover_grounds_and_pressed_scale() {
+    for (key, rest, hover, mut rt) in [
+        ("whats-new-older", "bg-control", "hover-surface", settings()),
+        ("whats-new-all", "bg-control", "hover-surface", splash()),
+        ("whats-new-got-it", "primary-bg", "primary-bg-hover", splash()),
+    ] {
+        let l = crate::look::controls::Look::new(true);
+        assert!(same_colour(rt.painted_fill(key).unwrap(), l.c(rest)), "{key} rest");
+        let (x, y) = rt.find(key).expect("a visible action");
+        rt.pointer_move(x, y);
+        settled(&mut rt);
+        assert!(same_colour(rt.painted_fill(key).unwrap(), l.c(hover)), "{key} hover");
+        rt.pointer_down(x, y);
+        settled(&mut rt);
+        let rule = if key == "whats-new-got-it" { ".lc-primarybutton:active:not(:disabled) {" } else { ".lc-button:active:not(:disabled) {" };
+        let expected = declaration(CSS, rule, "transform").trim_start_matches("scale(").trim_end_matches(')').parse::<f32>().unwrap();
+        assert!((rt.presented_pose(key).unwrap().scale() - expected).abs() < 0.003, "{key} pressed");
+    }
+}
+
+// case: tokens.css:1003–1023; WhatsNew.tsx:94–98 — a keyboard ring on Close, gone after a pointer press.
+#[test]
+fn job156_splash_close_keeps_its_keyboard_only_focus_ring() {
+    let mut rt = splash();
+    rt.set_tab_visits_controls(true);
+    let key = "whats-new-close";
+    rt.key(KeyEvent { key: Key::Tab, mods: rune::Mods::default() });
+    settled(&mut rt);
+    let e = item(&rt, key);
+    assert!(e.focus_visible, "Close is first in modal visitation");
+    let l = crate::look::controls::Look::new(true);
+    let key_ring = l.c("focus-ring");
+    let [x, y, w, h] = e.rect;
+    let ring_drawn = |rt: &Runtime<State>| rt.instances.iter().any(|i| {
+        (i.rect[0] - x + 4.0).abs() < 0.8 && (i.rect[1] - y + 4.0).abs() < 0.8 &&
+        (i.rect[2] - w - 8.0).abs() < 0.8 && i.border.into_iter().zip(key_ring.premul(1.0)).all(|(a,b)| (a-b).abs() < 0.02)
+    });
+    assert!(ring_drawn(&rt), "the two-point ring is painted two points outside the control");
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    settled(&mut rt);
+    assert!(!item(&rt, key).focus_visible, "pointer press suppresses the focus-visible state");
+    assert!(!ring_drawn(&rt));
 }

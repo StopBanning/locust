@@ -200,7 +200,8 @@ pub fn read_changelog(paths: &[PathBuf]) -> Option<String> {
     None
 }
 
-/// Native notes: prefer a file beside the data folder / binary, else the embedded constant.
+/// Preview notes for fixtures; a shipping build's missing notes are disclosed as missing.
+#[cfg(test)]
 pub fn native_notes(extra: Option<&Path>) -> String {
     if let Some(path) = extra
         && let Ok(text) = std::fs::read_to_string(path)
