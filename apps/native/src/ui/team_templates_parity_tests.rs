@@ -367,6 +367,26 @@ fn template_previews_give_each_bot_its_electron_terminal_face_choice() {
     }
 }
 
+// case: TeamTemplates.tsx:74–84 and TeammateBot.tsx:147–155,375 — the template gives no name/id, so the rig uses the shape's seed.
+#[test]
+fn template_preview_motion_uses_the_same_shape_seed_as_electron() {
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let ts = include_str!("../../../desktop/src/renderer/src/components/TeammateBot.tsx");
+    assert!(ts.contains("seedOf(teammateId ?? name ?? bot.shape)"));
+    let initial: u32 = ts.split_once("let hash = ").unwrap().1.lines().next().unwrap().parse().unwrap();
+    let multiplier: u32 = ts.split_once("Math.imul(hash, ").unwrap().1.split_once(')').unwrap().0.parse().unwrap();
+    let divisor: f64 = ts.split_once("(hash >>> 0) / ").unwrap().1.lines().next().unwrap().parse().unwrap();
+    let rt = runtime(true, 1400.0, 1400.0);
+    for template in TEAM_TEMPLATES {
+        for mate in template.teammates {
+            let key = format!("home-template-{}-{}", template.template_id, mate.name);
+            let hash = mate.bot.0.encode_utf16().fold(initial, |h, ch| (h ^ u32::from(ch)).wrapping_mul(multiplier));
+            assert_eq!(rt.state.bot_stage.seed(&key), Some(f64::from(hash) / divisor),
+                "the shown preview seed for {} comes from its shape, not the internal slot key", mate.name);
+        }
+    }
+}
+
 // Capture only the real Home window. The tooling crop is derived from the mounted section.
 #[test]
 fn render_job157_team_templates() {
