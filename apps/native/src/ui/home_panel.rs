@@ -1577,19 +1577,6 @@ fn lockup_tube(l: &crate::look::controls::Look, lit: crate::look::lockup::Lockup
         .child(sweep)
 }
 
-/// A Home section's head: its title, a count when it has one, and what sits at its right.
-fn section_head(l: &crate::look::controls::Look, title: &str, count: Option<usize>, right: Option<El>) -> El {
-    let mut head = row().w_full().center_y().gap(8.0).pt(10.0).child(text(title.to_owned()).font(rune::TextStyle::new(crate::look::type_::HOME_SECTION_TITLE_PX, 500.0)).color(l.c("text-primary")));
-    if let Some(n) = count {
-        head = head.child(text(n.to_string()).font(l.ty.mono).color(l.c("text-muted")));
-    }
-    head = head.child(rune::spacer());
-    if let Some(right) = right {
-        head = head.child(right);
-    }
-    head
-}
-
 /// Use the latest discovery answer without turning a pending probe into a sign-in wall.
 pub(super) fn runtime_blocked_label(s: &State, runtime: Option<&str>) -> Option<&'static str> {
     if let Some(agents) = &s.settings_panel.agents {

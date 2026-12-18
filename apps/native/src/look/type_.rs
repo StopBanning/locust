@@ -292,8 +292,6 @@ pub const CONTROL_TAG_PX: f32 = 11.0;
 pub const DIALOG_FRAME_TITLE_PX: f32 = 15.0;
 /// Github pairing code.
 pub const GITHUB_PAIRING_CODE_PX: f32 = 16.0;
-/// Home section title.
-pub const HOME_SECTION_TITLE_PX: f32 = 14.0;
 /// Home shortcut chip label.
 pub const HOME_SHORTCUT_CHIP_LABEL_PX: f32 = 13.0;
 /// Home starter label.
