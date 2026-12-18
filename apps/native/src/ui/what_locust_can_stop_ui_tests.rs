@@ -12,7 +12,8 @@ fn page_appearance(dark: bool) -> Runtime<State> {
     let mut s = State::default();
     crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
-    let mut rt = Runtime::new(s, crate::view, (1200.0, 9000.0), Env::new(dark, 1.0));
+    let mut rt = Runtime::with_text(s, crate::view, (1450.0, 2400.0), Env::new(dark, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
     rt.frame(0.0);
     rt
 }
@@ -107,10 +108,9 @@ fn near(actual: f32, expected: f32) {
     assert!((actual - expected).abs() <= 0.2, "{actual} != {expected}");
 }
 
-// No Electron test for these dimensions. Measure the inner rows from shell.css:25730–25739,
-// 25775–25792 and 26142–26175. Keep the approved unboxed Runtimes pane around them.
+// case: Screens.tsx:2721–2727, shell.css:25606–25623,25730–25739,25775–25792,26156–26189 — one outer Settings box, no nested box.
 #[test]
-fn the_pane_is_unboxed_and_keeps_padded_brand_mark_rows_and_dot_reach() {
+fn one_settings_box_keeps_padded_brand_mark_rows_and_dot_reach() {
     for dark in [true, false] {
         let rt = page_appearance(dark);
         let box_ = item(&rt, "what-locust-can-stop");
@@ -127,18 +127,25 @@ fn the_pane_is_unboxed_and_keeps_padded_brand_mark_rows_and_dot_reach() {
         let plain = item(&rt, "stops-cursor-reach");
         let l = Look::new(dark);
 
-        assert_eq!(box_.radius, 0.0, "the approved pane has no rounded card");
-        assert_eq!(box_.fill, rune::Color::TRANSPARENT, "the approved pane has no fill");
-        assert_eq!(box_.border_width, 0.0, "no outer frame");
-        assert!(box_.target[2] <= 680.0);
+        let panel = rule(".lc-settings__section--line {");
+        let vars = rule(".lc-settings__pane {\n  --lc-settings-box:");
+        near(box_.radius, css_px(panel, "border-radius: "));
+        near(box_.target[2], css_px(panel, "max-width: "));
+        assert_eq!(box_.fill, l.c("text-primary").alpha(css_pct(vars, "var(--lc-text-primary) ")));
+        assert_eq!(box_.border_width, 0.0, "the CSS inset shadow does not consume layout");
+        let pose = rt.presented_pose("what-locust-can-stop").expect("box painter");
+        assert!(pose.shadows().iter().any(|shadow| shadow.inset && shadow.spread == 0.5
+            && shadow.color == l.c("text-primary").alpha(css_pct(vars, "--lc-settings-box-edge: color-mix(in srgb, var(--lc-text-primary) "))));
+        let heading = item(&rt, "stop-rules-heading");
+        near(heading.target[1] - box_.target[1], css_px(panel, "padding: "));
         assert_eq!(lede.text_color, Some(l.c("text-secondary")));
-        near(card.target[0] - box_.target[0], 0.0);
+        near(card.target[0] - box_.target[0], css_px(vars, "--lc-settings-box-pad: "));
         let first_row = item(&rt, "stop-rules-row-codex");
         let next_row = item(&rt, "stop-rules-row-claude");
         assert_eq!(first_row.border_width, 0.0);
         assert_eq!(next_row.border_width, 1.0);
-        assert_eq!(next_row.border, l.c("border-hairline"));
-        near(card.target[1] - (lede.target[1] + lede.target[3]), 10.0);
+        assert_eq!(next_row.border, l.c("border-card"));
+        near(card.target[1] - (lede.target[1] + lede.target[3]), 14.0);
         assert_eq!(card.fill, rune::Color::TRANSPARENT);
         assert_eq!(card.border_width, 0.0);
 
@@ -174,9 +181,10 @@ fn hover_opens_only_the_pressed_row_into_two_columns_and_again_folds_it() {
     let (x, y) = rt.find("stops-codex").expect("row");
     rt.pointer_move(x, y);
     rt.frame(0.016);
+    settle_pointer(&mut rt);
     assert_eq!(item(&rt, "stops-codex").hover, 1.0);
 
-    press(&mut rt, "stops-codex", 0.032);
+    press(&mut rt, "stops-codex", 1.0 / 60.0);
     assert_eq!(item(&rt, "stops-codex").expanded, Some(true));
     assert_eq!(item(&rt, "stops-claude").expanded, Some(false));
     let body = item(&rt, "stops-codex-open");
@@ -190,7 +198,97 @@ fn hover_opens_only_the_pressed_row_into_two_columns_and_again_folds_it() {
     near(value.target[0] - (label.target[0] + label.target[2]), 12.0);
     near(value.target[1], label.target[1]);
     assert!(second.target[1] >= value.target[1] + value.target[3] + 3.8);
-    press(&mut rt, "stops-codex", 0.048);
+    press(&mut rt, "stops-codex", 1.0 / 60.0);
     assert_eq!(item(&rt, "stops-codex").expanded, Some(false));
     assert!(!keys(&rt).contains(&"stops-codex-open".into()));
+}
+
+const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const COMPONENT: &str = include_str!("../../../desktop/src/renderer/src/components/WhatLocustCanStop.tsx");
+const WORDS: &str = include_str!("../../../desktop/src/shared/what-locust-can-stop.ts");
+
+fn rule(opening: &str) -> &str {
+    CSS.rsplit_once(opening).unwrap().1.split('}').next().unwrap()
+}
+
+fn css_px(src: &str, property: &str) -> f32 {
+    src.split_once(property).unwrap().1.split_once("px").unwrap().0.parse().unwrap()
+}
+
+fn css_pct(src: &str, before: &str) -> f32 {
+    src.split_once(before).unwrap().1.split_once('%').unwrap().0.parse::<f32>().unwrap() / 100.0
+}
+
+fn settle_pointer(rt: &mut Runtime<State>) {
+    for _ in 0..22 { rt.frame(1.0 / 60.0); }
+}
+
+fn row_has_wash(rt: &Runtime<State>, key: &str, tint: Color) -> bool {
+    let row = item(rt, key);
+    rt.instances.iter().any(|paint| paint.rect == row.rect &&
+        paint.fill.into_iter().zip(tint.premul(1.0)).all(|(a,b)| (a - b).abs() < 0.002))
+}
+
+// case: WhatLocustCanStop.tsx:21–25, shell.css:12502–12518 — rest is clear and hover does not take keyboard focus.
+#[test]
+fn stop_summary_has_no_rest_wash_and_paints_only_the_hovered_row_without_taking_focus() {
+    assert!(rule(".lc-stops__summary:focus-visible {").contains("background: var(--lc-hover-surface)"));
+    for dark in [true, false] {
+        let mut rt = page_appearance(dark);
+        let tone = Look::new(dark).c("hover-surface");
+        assert!(!row_has_wash(&rt, "stops-codex", tone));
+        let at = rt.find("stops-codex").unwrap();
+        rt.pointer_move(at.0, at.1);
+        settle_pointer(&mut rt);
+        assert!(row_has_wash(&rt, "stops-codex", tone));
+        assert!(!row_has_wash(&rt, "stops-claude", tone));
+        assert!(!item(&rt, "stops-codex").focused, "CSS hover must not put focus on a summary");
+        rt.pointer_move(0.0, 0.0);
+        settle_pointer(&mut rt);
+        assert!(!row_has_wash(&rt, "stops-codex", tone));
+    }
+}
+
+// case: WhatLocustCanStop.tsx:21–37, shell.css:12515–12518 — the keyboard reaches a summary and opens its own facts.
+#[test]
+fn stop_summary_keyboard_focus_paints_the_wash_and_space_toggles_the_facts() {
+    assert!(COMPONENT.contains("<summary className=\"lc-stops__summary\">"));
+    let mut rt = page();
+    let key = |key| rune::KeyEvent { key, mods: rune::Mods::default() };
+    for _ in 0..96 {
+        if item(&rt, "stops-codex").focus_visible { break; }
+        rt.key(key(rune::Key::Tab));
+        rt.frame(1.0 / 60.0);
+    }
+    settle_pointer(&mut rt);
+    assert!(item(&rt, "stops-codex").focus_visible, "the real Settings tab order reaches the summary");
+    assert!(row_has_wash(&rt, "stops-codex", Look::new(true).c("hover-surface")));
+    rt.key(key(rune::Key::Text(" ".into())));
+    rt.frame(1.0 / 60.0);
+    assert!(item(&rt, "stops-codex").expanded == Some(true));
+    assert!(keys(&rt).contains(&"stops-codex-open".into()));
+    assert!(item(&rt, "stops-claude").expanded == Some(false));
+    rt.key(key(rune::Key::Text(" ".into())));
+    rt.frame(1.0 / 60.0);
+    assert!(item(&rt, "stops-codex").expanded == Some(false));
+}
+
+// case: shared/what-locust-can-stop.ts:75–76,88–89,101 — facts that the two engines enforce the same way.
+#[test]
+fn shared_stop_facts_use_the_electron_sentences_after_opening() {
+    fn field(runtime: &str, field: &str) -> &'static str {
+        WORDS.split_once(&format!("runtime: '{runtime}'")).unwrap().1.split_once(&format!("{field}: '")).unwrap().1
+            .split_once("',").map_or_else(|| panic!("missing {runtime} {field}"), |(line, _)| line)
+    }
+    let mut rt = page();
+    for runtime in ["copilot", "antigravity", "muse"] {
+        press(&mut rt, &format!("stops-{runtime}"), 1.0 / 60.0);
+    }
+    let said = texts(&rt);
+    for (runtime, property) in [("copilot", "without"), ("antigravity", "asks"), ("muse", "without")] {
+        let want = field(runtime, property);
+        assert!(said.iter().any(|text| text == want), "{runtime} {property}: {want}");
+    }
+    let want = field("antigravity", "without");
+    assert!(said.iter().any(|text| text == want), "Antigravity: {want}");
 }
