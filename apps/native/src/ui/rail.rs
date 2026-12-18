@@ -325,7 +325,7 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
         .child(foot)
 }
 
-/// .lc-dot.is-pulsing (shell.css:478–480,7641–7644), also used by the titlebar running count.
+/// The rail row’s working dot retains its shared wall-clock rhythm.
 fn running_dot() -> Cycle {
     Cycle {
         period: crate::look::motion::TITLEBAR_WORKING_DOT_CYCLE_SECONDS,
@@ -849,16 +849,16 @@ fn build_title_bar(
         );
     }
     if running > 0 {
-        // `.lc-runstate` (shell.css:92 at 3f8b2e0b2): gap 6, mono caption, muted; its dot `.lc-dot is-pulsing
-        // lc-tone-live` is text-primary (:19011) and pulses `lcPulse 1.6s` (:478), shell.css's own keyframes (:7641, the
-        // later of the two, so they win over tokens.css's): 1, 0.28 at half way, 1.
+        // TitleBar.tsx:44–48 mounts the dot only with a run. shell.css:478–492,7632–7635
+        // pulse its primary ink from that mount with CSS's default ease, opacity only.
+        let pulse = rune::LoopSpec::shifted_cycle(running_dot(), &[(0.0, 0.0), (1.0, 0.0)], rune::Easing::EASE);
         right = right.child(
             row()
                 .key("titlebar-running")
                 .gap(TITLE_STATE_GAP)
                 .center_y()
                 .child(
-                    el().key("titlebar-working-dot").size(TITLE_DOT, TITLE_DOT).radius(crate::look::shape::disc_radius(TITLE_DOT)).fill(l.c("text-primary")).cycle(running_dot()),
+                    el().key("titlebar-working-dot").size(TITLE_DOT, TITLE_DOT).radius(crate::look::shape::disc_radius(TITLE_DOT)).fill(l.c("text-primary")).looping(pulse),
                 )
                 .child(text(format!("{running} running")).font(rune::TextStyle::new(TITLE_STATE_SIZE, 400.0).mono()).color(l.c("text-muted"))
                     .key("titlebar-running-words")),
