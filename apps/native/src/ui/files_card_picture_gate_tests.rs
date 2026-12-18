@@ -19,7 +19,7 @@ fn has_chart(rt: &rune::Runtime<(State, ledger::Item)>) -> bool {
 }
 
 // Electron 3f8b2e0b2 ActivityCard.tsx:1017 excludes neverRan from the
-// unreported picture row (missionView.ts's unreported activity projection).
+// unreported picture row (missionView.ts:512–527).
 #[test]
 fn finished_files_card_does_not_picture_a_refused_unreported_edit() {
     let (s, _folder) = state_in_folder();
@@ -35,7 +35,7 @@ fn finished_files_card_does_not_picture_a_refused_unreported_edit() {
     assert!(!has_chart(&rt), "a refused unreported row must not picture the existing file");
 }
 
-// Electron 3f8b2e0b2 ActivityCard.tsx:906–943,1017 and ThreadImage.tsx:
+// Electron 3f8b2e0b2 ActivityCard.tsx:906–943,1017 and ThreadImage.tsx:6–16:
 // an observed local path can use the disk actions and show its picture.
 #[test]
 fn finished_files_card_pictures_a_local_unreported_disk_change_with_actions() {
