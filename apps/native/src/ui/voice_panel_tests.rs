@@ -908,6 +908,7 @@ thread_local! {
 fn picture_voice(s: &mut State) {
     crate::scenes::empty_scene(s);
     s.browser.initialized = true;
+    s.appearance = None;
     let state = std::env::var("LOCUST_JOB155_VOICE_LOOK").unwrap_or_else(|_| "rest".into());
     s.voice.platform = Some("darwin");
     // Demo keeps the run from touching a person’s workspace or loading a real audio bridge.
@@ -930,7 +931,7 @@ fn picture_voice(s: &mut State) {
                 CaptureState::Transcribing(recv)
             }
             _ => CaptureState::Recording(Mode::OpenAi, Box::new(Mic(Arc::default())),
-                RecordingClock { started: -65.0, seconds: 65 }),
+                RecordingClock { started: 0.0, seconds: 0 }),
         };
         s.voice.capture = Some(Capture {
             cancel: Arc::default(), target: conversation_draft_key(s), state: capture_state
@@ -941,22 +942,23 @@ fn picture_voice(s: &mut State) {
         "missing-key" => s.voice.note = Some("Add your OpenAI API key in Settings > General. Your message is unchanged.".into()),
         "empty" => s.voice.note = Some(NO_WORDS.into()),
         "orb-calling" | "orb-listening" | "orb-speaking" | "orb-reduced" | "orb-ended" => {
+            s.page = crate::pages::Page::Home;
+            s.home.folder_path = Some("/tmp/voice-example".into());
             let target = conversation_draft_key(s);
-            s.reduced_motion.set(state == "orb-reduced");
             if state == "orb-ended" {
                 s.voice.ended_call = Some(EndedCall {
-                    lease: Arc::default(), target, name: None, seconds: 65, home: HomeCallWords::default()
+                    lease: Arc::default(), target, name: None, seconds: 0, home: HomeCallWords::default()
                 });
             } else {
                 let (started_tx, started) = mpsc::channel();
                 let (_events_tx, events) = mpsc::channel();
-                let levels = if matches!(state.as_str(), "orb-speaking" | "orb-reduced") { [0.1, 0.65] } else { [0.30, 0.0] };
+                let levels = if state == "orb-speaking" { [0.0, 0.65] } else { [0.65, 0.0] };
                 s.voice.call = Some(Talk {
                     cancel: Arc::default(), target, conversation: None,
                     state: TalkState::Connected(Box::new(MeteredPeer(levels)), CallWindow { started, events }, state != "orb-calling"),
                 });
                 if state == "orb-calling" { PICTURE_CHANNELS.with(|slots| slots.borrow_mut().push(Box::new(started_tx))); }
-                else { s.voice.call_clock = Some(RecordingClock { started: -65.0, seconds: 65 }); }
+                else { s.voice.call_clock = Some(RecordingClock { started: 0.0, seconds: 0 }); }
             }
         }
         _ => {}
@@ -974,7 +976,26 @@ fn render_job155_voice_surface() {
     if let Ok(script) = std::env::var("LOCUST_JOB155_VOICE_SCRIPT") {
         args.extend(["--script".into(), script]);
     }
-    crate::picture_render(&[("voice", picture_voice)], args);
+    if let Ok(tree) = std::env::var("LOCUST_JOB155_VOICE_TREE") {
+        args.extend(["--tree".into(), tree]);
+    }
+    if std::env::var("LOCUST_JOB155_VOICE_LOOK").as_deref() == Ok("orb-reduced") {
+        // The only override is the host's reduced-motion preference. Then draw
+        // the actual window view with its usual layout, theme and component.
+        crate::HEADLESS.store(true, Ordering::Relaxed);
+        let app = crate::main_window_look(rune::App::new(rune::tooling::AppSpec {
+            scenes: &[("voice", picture_voice)],
+            setup: Some(crate::setup), poll: Some(crate::poll), on_key: Some(crate::on_key),
+            fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+            ..rune::tooling::AppSpec::new("Locust", (1215.0, 800.0), State::default, |s, cx| {
+                cx.reduced_motion(true);
+                crate::view(s, cx)
+            })
+        }));
+        rune::tooling::headless(app, rune::tooling::Args::parse_from(args));
+    } else {
+        crate::picture_render(&[("voice", picture_voice)], args);
+    }
     PICTURE_CHANNELS.with(|slots| slots.borrow_mut().clear());
 }
 

@@ -822,7 +822,9 @@ pub(super) fn controls(s: &State, p: &Palette) -> Vec<El> {
         .cursor(if disabled { rune::Cursor::Default } else { rune::Cursor::Pointer })
         // VoiceButton.tsx:150 prevents pointer focus theft, but keyboard activation still works.
         .keeps_text_selection().preserve_focus_on_press(true)
-        .focusable(!disabled).checked(recording);
+        .focusable(!disabled).checked(recording)
+        // The CSS flex gap still exists during consent: VoiceButton.tsx:152 emits an empty span.
+        .children(s.voice.consent_for.is_some().then(|| el().size(0.0, 0.0)));
     let mut controls = vec![if disabled { mic_button.disabled(true) } else { mic_button.on_press_tx(mic) }];
     if !unavailable && (s.ledger.as_ref().is_some_and(|pane| pane.header.folder.is_some())
         || s.home.folder_path.is_some()
@@ -893,7 +895,7 @@ pub(super) fn voice_control(
         // tokens.css:1006–1014, keyboard only.
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
         .child(crate::look::controls::glyph(l, glyph, GLYPH, Some(ink)))
-        .children(busy_word.map(|word| text(word.to_owned()).font(l.ty.control.features("'tnum' 1")).color(ink)))
+        .children(busy_word.map(|word| text(word.to_owned()).font(l.ty.control.lh(l.ty.control.size * type_::LEADING).features("'tnum' 1")).color(ink)))
         .role("button")
         .label(label.to_owned())
         .description(help.to_owned())
