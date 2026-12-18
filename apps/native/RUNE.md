@@ -212,6 +212,9 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
   bulleted list's marker as a round dot of a given size and lift above the item's baseline, as Chromium paints
   `list-style: disc`, instead of the font's • glyph. All opt-in; held by `src/ui/reply_type_tests.rs`.
 
+- `Tx::settles` reads whether a change asked `Tx::settle`, so the app's tests can hold which handlers open a screen with
+  no fade (`src/ui/a_conversation_opens_at_once_tests.rs`, `switch_work_tests.rs`).
+
 The two notes below were written for the first
 two; the later ones are additive in the same way.
 
