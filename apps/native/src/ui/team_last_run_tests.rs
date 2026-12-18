@@ -103,3 +103,108 @@ fn never_only_with_no_runs_and_runs_whose_records_are_gone_say_unknown() {
     assert!(newt.contains("Runs | 0") && newt.contains("Last run | never"), "{newt}");
     let _ = std::fs::remove_dir_all(root);
 }
+
+fn sage_and_newt() -> Value {
+    json!({
+        "schemaVersion": 1,
+        "teammates": [
+            {"teammateId": "tm_sage", "name": "Sage", "hue": "teal", "role": "Research & Briefs", "createdAt": "2026-09-01T00:00:00.000Z"},
+            {"teammateId": "tm_newt", "name": "Newt", "hue": "rose", "role": "Custom", "createdAt": "2026-09-01T00:00:00.000Z"}
+        ],
+        "missionOwners": {"sage_run": "tm_sage"},
+        "settings": {}
+    })
+}
+
+fn routine(id: &str, owner: &str) -> Value {
+    json!({
+        "routineId": id, "teammateId": owner, "name": id.replace('_', " "),
+        "steps": ["Read the notes"], "route": {"runtime": "codex", "mode": "accept-edits"},
+        "createdAt": "2026-09-01T00:00:00.000Z", "runs": 0
+    })
+}
+
+fn dated_routine(id: &str, owner: &str, runs: u64, last: &str) -> Value {
+    let mut r = routine(id, owner);
+    r["runs"] = json!(runs);
+    r["lastRunAt"] = json!(last);
+    r
+}
+
+fn store_routines(store: &Store, rows: Vec<Value>) {
+    store.save_json("routines.json", &json!({"schemaVersion":1,"routines":rows})).unwrap();
+}
+
+fn team_state(store: &Store, clock: chrono::DateTime<chrono::Utc>) -> State {
+    let mut s = State::default();
+    s.data = Some(store.clone());
+    s.people_panel.roster_now = Some(clock);
+    s.scene_live_now_ms = Some(clock.timestamp_millis());
+    crate::people_panel::open_team(&mut s);
+    s
+}
+
+fn draw_team(s: State, dark: bool) -> rune::Runtime<State> {
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = rune::Runtime::with_text(s, crate::view, (1215.0, 900.0), rune::Env::new(dark, 1.0), fonts);
+    for _ in 0..5 { rt.frame(0.03); }
+    rt
+}
+
+fn fixed_time(iso: &str) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::parse_from_rfc3339(iso).unwrap().with_timezone(&chrono::Utc)
+}
+
+// case: Screens.tsx:787–795 and teammateWork.ts:95–118; routine-store.ts:521–546
+#[test]
+fn team_card_names_the_age_of_sages_completed_routine_without_its_mission() {
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let (root, store) = store("routine-receipt");
+    store.save_json("teammates.json", &sage_and_newt()).unwrap();
+    let mut r = routine("weekly_brief", "tm_sage");
+    r["execution"] = json!({
+        "attemptId":"sage_attempt", "missionId":"sage_run", "runId":"requested_run",
+        "status":"running", "step":1, "of":1, "steps":["Read the notes"],
+        "route": {"runtime":"codex","mode":"accept-edits"},
+        "workspaceId":"default", "startedAt":"2026-09-01T10:00:00.000Z", "updatedAt":"2026-09-01T10:00:00.000Z"
+    });
+    store_routines(&store, vec![r]);
+    // The engine's normal final receipt persists the count and end time even if history isn't held in this window.
+    locust_core::routines::progress::record_run(&store, "weekly_brief", "sage_attempt", None, None).unwrap();
+    let stored = locust_core::routines::list(&store).unwrap();
+    let receipt = &stored["routines"][0];
+    assert_eq!(receipt["runs"], 1);
+    let completed_at = fixed_time(receipt["lastRunAt"].as_str().unwrap());
+    for dark in [true, false] {
+        let rt = draw_team(team_state(&store, completed_at + chrono::Duration::hours(2)), dark);
+        assert_eq!(text_in(&rt, "team-runs-tm_sage"), "Runs | 1", "routine evidence does not change the count of owned missions");
+        assert_eq!(text_in(&rt, "team-last-run-tm_sage"), "Last run | 2 hours ago", "receipt names Sage's real run");
+        assert_eq!(text_in(&rt, "team-last-run-tm_newt"), "Last run | never");
+        let age = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("2 hours ago")).unwrap();
+        assert_eq!(age.text_color, Some(crate::look::tokens(dark).color("text-primary")));
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+// case: teammateWork.ts:47–60; routine-store.ts:521–546,616–625 — latest confirmed personal work, not a missed schedule slot.
+#[test]
+fn team_card_uses_only_the_newest_completed_date_for_the_owner_not_a_due_date() {
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let (root, store) = store("routine-filter");
+    store.save_json("teammates.json", &sage_and_newt()).unwrap();
+    let before = dated_routine("older", "tm_sage", 1, "2026-12-18T03:00:00Z");
+    let newest = dated_routine("confirmed", "tm_sage", 2, "2026-12-18T10:00:00-01:00");
+    let other = dated_routine("newts_own", "tm_newt", 1, "2026-12-18T12:55:00Z");
+    let pending = dated_routine("nothing_yet", "tm_sage", 0, "2026-12-18T12:50:00Z");
+    let mut missed = dated_routine("newer_missed_slot", "tm_sage", 3, "2026-12-18T12:45:00Z");
+    // Two presentations of the same instant, not a different completed run.
+    missed["missedAt"] = json!("2026-12-18T13:45:00+01:00");
+    let mut passed = newest;
+    // A different missed slot may be reported beside a genuinely completed run.
+    passed["missedAt"] = json!("2026-12-18T10:59:30Z");
+    store_routines(&store, vec![passed, other, pending, missed, before]);
+    let rt = draw_team(team_state(&store, fixed_time("2026-12-18T13:00:00Z")), true);
+    assert_eq!(text_in(&rt, "team-last-run-tm_sage"), "Last run | 2 hours ago", "the newest Sage completion, not a foreign, never-run or missed schedule entry");
+    assert_eq!(text_in(&rt, "team-last-run-tm_newt"), "Last run | 5 minutes ago");
+    std::fs::remove_dir_all(root).unwrap();
+}
