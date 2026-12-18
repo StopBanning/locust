@@ -2083,9 +2083,10 @@ fn composer_status(s: &State, p: &Palette) -> Option<El> {
 // and message box share one centered, bounded composer column.
 const COMPOSER_GUTTER: f32 = 24.0;
 fn composer_with_status(composer: El, status: Option<El>) -> El {
-    // Composer.tsx:1791–1828 keeps the composer in the same tree while a
-    // notice, or an earlier part of the thread, comes and goes.
-    col().key("composer-with-status").w_full().min_w(0.0).shrink()
+    // Composer.tsx:1791–1828 keeps the same parent, and :1950–1978 mounts
+    // queued Send now and Edit at once. Land the new bounds with the action:
+    // the pre-queue height must not still govern hits on the new row.
+    col().key("composer-with-status").w_full().min_w(0.0).shrink().instant_changes()
         .children(status.map(|status| col().key("composer-status-lane").w_full().min_w(0.0)
             .px(COMPOSER_GUTTER).child(status)))
         .child(composer)
