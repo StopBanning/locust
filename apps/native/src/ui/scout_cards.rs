@@ -737,7 +737,7 @@ fn chip_colors(tone: ScoutTone, l: &Look) -> (Color, Color, Color) {
         ScoutTone::Red => (l.c("red-text"), l.c("red-tint"), l.c("red-border")),
         ScoutTone::Green => (l.c("green-text"), l.c("green-tint"), l.c("green-border")),
         ScoutTone::Blue => (l.c("blue-text"), l.c("blue-tint"), l.c("blue-border")),
-        ScoutTone::Quiet => (l.c("chip-text"), l.c("chip-bg"), l.c("border-card")),
+        ScoutTone::Quiet => (l.c("text-muted"), Color::TRANSPARENT, l.c("border-hairline")),
     }
 }
 
@@ -845,6 +845,7 @@ fn render_card(
     now_ms: i64,
     panel: &Panel,
     name: &str,
+    reply_size: &str,
     l: &Look,
 ) -> El {
     let urgent = card.fact.urgency == ScoutUrgency::Now;
@@ -853,15 +854,17 @@ fn render_card(
     } else {
         l.c("border-card")
     };
-    let fill = if urgent {
-        l.c("amber-tint")
-    } else {
-        l.c("bg-raised")
+    // ScoutCards.tsx:108–113, shell.css:1891–1895,1924–1937: an ended notice is recessed rather
+    // than white, and a card that needs the person uses the raised pending surface.
+    let (surface, shadow) = match card.fact.urgency {
+        ScoutUrgency::Now => ("bg-pending", Some("shadow-pending")),
+        ScoutUrgency::Soon => ("bg-raised", None),
+        ScoutUrgency::Later => ("bg-terminal", Some("shadow-terminal")),
     };
     let kind_color = if urgent {
         l.c("amber-text")
     } else {
-        l.c("text-muted")
+        l.c("text-primary")
     };
     let time = view::ago(&card.at, now_ms);
     let stamp = if time.is_empty() {
@@ -870,13 +873,14 @@ fn render_card(
         format!("{name} · {time}")
     };
 
+    // ScoutCards.tsx:114–123; shell.css:7087–7093. Use the window’s installed prose fallback
+    // when Anthropic Sans is not available to Native (look/mod.rs), not bolder interface text.
+    let summary_size = type_::prose_px(reply_size);
     let mut box_el = col()
         .w_full()
-        .gap(8.0)
-        .padding(14.0)
-        .radius(crate::look::shape::SCOUT_CARDS_RENDER_CARD_BOX_EL)
-        .fill(fill)
-        .border(if focused { 1.5 } else { 1.0 }, border)
+        .gap(l.t.px("space-3")).px(l.t.px("space-5")).py(l.t.px("space-4"))
+        .radius(l.t.px("radius-card")).fill(l.c(surface))
+        .border(if focused { 1.5 } else { 1.0 }, border).border_layout()
         .key(format!("scout-card-{}", card.card_id))
         .child(
             row()
@@ -884,22 +888,31 @@ fn render_card(
                 .center_y()
                 .child(
                     text(view::card_kind(card).to_owned())
-                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_KIND_PX, 600.0))
+                        .font(type_::SCOUT_CARD_KIND)
                         .color(kind_color)
                         .grow(1.0),
                 )
                 .child(
                     text(stamp)
-                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_STAMP_PX, 400.0))
+                        .font(type_::SCOUT_CARD_STAMP)
                         .color(l.c("text-muted")),
                 ),
         )
         .child(
             text(card.fact.said.clone())
-                .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_TITLE_PX, 600.0))
+                .font(rune::TextStyle::new(summary_size, 400.0).lh(summary_size * type_::LEADING))
                 .color(l.c("text-primary"))
-                .wrap(),
+                .pretty_lines(),
         );
+    if let Some(shadow) = shadow {
+        for layer in l.t.shadows(shadow) { box_el = box_el.box_shadow(layer); }
+    }
+    if urgent {
+        // .lc-card.is-pending.is-amber (shell.css:1929–1932).
+        box_el = box_el.box_shadow(rune::Shadow {
+            spread: 3.0, color: l.c("amber-tint"), ..Default::default()
+        });
+    }
 
     // Weekly receipts (and morning briefs) keep a plain-text copy of their bullets for Scout's
     // model and notifications. ScoutCards.tsx:119–123 draws the bullets, not that second copy.
@@ -924,15 +937,15 @@ fn render_card(
     if let Some(lines) = &card.fact.lines
         && !lines.is_empty()
     {
-        // ScoutCards.tsx:119–123; shell.css:25123: a list under the sentence,
-        // body text on 1.5 leading, space-1 between items and 16+2 inset.
-        let evidence = crate::look::type_::BODY_INHERITED;
+        // ScoutCards.tsx:119–123; shell.css:25109: the 18px padding goes to the evidence text.
+        // The marker sits *outside* its list item rather than taking another column of that padding.
+        let evidence = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::SCOUT_CARD_LIST_LEADING);
         let mut lines_col = col().w_full().role("list").key(format!("scout-lines-{}", card.card_id))
-            .gap(l.t.px("space-1")).pl(l.t.px("space-6") + l.t.px("space-1"));
+            .gap(l.t.px("space-1")).pl(18.0);
         for line in lines {
-            lines_col = lines_col.child(row().w_full().role("listitem").gap(l.t.px("space-2"))
-                .child(text("•").font(evidence).color(l.c("text-primary")).a11y_hidden())
-                .child(text(line.clone()).font(evidence.lh(evidence.size * crate::look::type_::LEADING))
+            lines_col = lines_col.child(row().w_full().role("listitem")
+                .child(text("•").font(evidence).color(l.c("text-primary")).a11y_hidden().absolute(-16.0, 0.0))
+                .child(text(line.clone()).font(evidence)
                     .color(l.c("text-primary")).shrink().wrap()));
         }
         box_el = box_el.child(lines_col);
@@ -964,18 +977,19 @@ fn render_card(
     if let Some(chips) = &card.fact.chips
         && !chips.is_empty()
     {
-        let mut chips_row = row().gap(6.0).wrap();
+        // ScoutCards.tsx:125–126 / .lc-status (shell.css:8235–8263,8291–8294).
+        let mut chips_row = row().gap(l.t.px("space-2")).wrap();
         for chip in chips {
             let (fg, bg, brd) = chip_colors(chip.tone, l);
             chips_row = chips_row.child(
                 row()
-                    .padding(6.0)
+                    .px(8.0).py(1.0)
                     .radius(crate::look::shape::SCOUT_CARDS_RENDER_CARD_ACTION_CHIP)
                     .fill(bg)
-                    .border(1.0, brd)
+                    .border(1.0, brd).border_layout()
                     .child(
                         text(chip.text.clone())
-                            .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_CHIP_PX, 500.0))
+                            .font(type_::BODY.lh(type_::BODY.size * type_::SCOUT_CARD_LIST_LEADING))
                             .color(fg),
                     ),
             );
@@ -1363,7 +1377,7 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
     for entry in shown {
         let focused = s.scout.focus_card_id.as_deref().is_some_and(|id| entry.holds(id));
         list = list.child(match entry {
-            noticed_rows::Entry::Card(card) => render_card(card, focused, now_ms, &s.scout, name, l),
+            noticed_rows::Entry::Card(card) => render_card(card, focused, now_ms, &s.scout, name, &s.settings_panel.settings.reply_size, l),
             noticed_rows::Entry::Row(notice) => noticed_rows::row_view(&notice, focused, now_ms, l),
         });
     }

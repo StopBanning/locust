@@ -257,8 +257,8 @@ pub(crate) const SCOUT_CARDS_HOME_SECTION_WATCHING_RECEIPT: f32 = 8.0;
 pub(crate) const SCOUT_CARDS_INVITE_DIALOG_CORNER: f32 = 12.0;
 pub(crate) const SCOUT_CARDS_INVITE_TEAM_TILE_CORNER: f32 = 10.0;
 pub(crate) const SCOUT_CARDS_INVITE_TEAM_TILE_DISMISS_BTN: f32 = 6.0;
-pub(crate) const SCOUT_CARDS_RENDER_CARD_ACTION_CHIP: f32 = 6.0;
-pub(crate) const SCOUT_CARDS_RENDER_CARD_BOX_EL: f32 = 10.0;
+/// Scout cards emit ordinary .lc-status pills (shell.css:8235–8242 at 3f8b2e0b2).
+pub(crate) const SCOUT_CARDS_RENDER_CARD_ACTION_CHIP: f32 = 999.0;
 pub(crate) const SCOUT_CARDS_RENDER_CARD_CORNER: f32 = 8.0;
 pub(crate) const SCOUT_CARDS_RENDER_CARD_POST_BOX: f32 = 8.0;
 pub(crate) const SCOUT_CARDS_RENDER_CARD_QUOTATION: f32 = 6.0;
