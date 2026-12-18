@@ -184,3 +184,49 @@ fn an_unmatched_starter_keeps_the_message_in_the_home_box() {
     assert_eq!(rt.state.draft.text, "Read the code first, change nothing, and plan how to: ");
     assert!(rt.state.flight.is_none());
 }
+
+// case: StarterList.tsx:112–152; shell.css:6503–6668,23862–23865,25588–25597; tokens.css:579,583.
+// Compare the actual app's mounted row and button, not an independently assembled control.
+#[test]
+fn mounted_starters_keep_electrons_grid_and_control_paint() {
+    for width in [740.0, 1215.0] {
+        let mut rt = scene(width);
+        let sheet = include_str!("../../../desktop/src/renderer/src/shell.css");
+        let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+        let rule = |selector: &str| sheet.split_once(selector).unwrap().1.split_once('}').unwrap().0;
+        let px = |pair: &str| pair.trim().trim_end_matches("px").parse::<f32>().unwrap();
+        let value = |rule: &str, property: &str| {
+            rule.split_once(property).unwrap().1.split_once(';').unwrap().0.trim().to_owned()
+        };
+        let plan = shape(&rt, "starter-plan");
+        let debug = shape(&rt, "starter-debug");
+        let review = shape(&rt, "starter-review");
+        let start = shape(&rt, "home-start-button-plan");
+        let compare = shape(&rt, "starter-compare-plan");
+        let l = crate::look::controls::Look::new(true);
+        assert_eq!(start.radius, px(tokens.split_once("--lc-radius-control:").unwrap().1.split_once(';').unwrap().0));
+        let padding = value(rule(".lc-homestart__start {"), "padding:");
+        let uniform = padding.split_whitespace().next().map(px).unwrap();
+        let seat = px(&value(rule(".lc-homestart__icon {"), "height:"));
+        assert!((start.rect[3] - seat - uniform * 2.0).abs() < 0.6, "the normal button is 18px high plus padding");
+        if width <= 760.0 {
+            assert_eq!(plan.rect[0], debug.rect[0]);
+            assert!(debug.rect[1] > plan.rect[1]);
+        } else {
+            let gap = px(tokens.split_once("--lc-space-7:").unwrap().1.split_once(';').unwrap().0);
+            assert!((debug.rect[0] - plan.rect[0] - plan.rect[2] - gap).abs() < 0.6, "column-gap belongs between rows only");
+            assert_eq!(review.rect[0], plan.rect[0]);
+        }
+        assert_eq!(compare.opacity, 0.0, "fine pointer at rest");
+        let (x, y) = rt.find("home-start-button-plan").unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..6 { rt.frame(0.04); }
+        assert_eq!(shape(&rt, "starter-compare-plan").opacity, 1.0);
+        assert_eq!(shape(&rt, "home-start-button-plan").fill, l.c("hover-surface-strong"));
+        let (x, y) = rt.find("starter-compare-plan").unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..6 { rt.frame(0.04); }
+        assert_eq!(shape(&rt, "starter-compare-plan").fill, l.c("hover-surface-strong"));
+        assert_eq!(shape(&rt, "starter-compare-plan").border, l.c("border-strong"));
+    }
+}
