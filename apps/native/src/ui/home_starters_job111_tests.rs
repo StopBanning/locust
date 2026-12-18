@@ -291,3 +291,119 @@ fn render_job157_starter_list() {
     if let Some(script) = &script { args.extend(["--script", script]); }
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
 }
+
+fn modern_starters_fixture(dark: bool, tight: bool) -> rune::Runtime<State> {
+    let mut s = State::default();
+    home_reference_scene(&mut s);
+    s.home.fit.tight = tight;
+    let folder = std::path::PathBuf::from("/Users/person/work");
+    s.home.folder_path = Some(folder.display().to_string());
+    s.issues.ready = Some((folder, true));
+    let mut rt = rune::Runtime::with_text(s, |s, cx| {
+        let l = crate::look::controls::Look::new(cx.system_dark());
+        let (head, list) = home_starters(s, &l);
+        col().w_full().gap(l.t.px("space-2")).child(head).child(list)
+    }, (726.0, 390.0), rune::Env::new(dark, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+    rt.set_tab_visits_controls(true);
+    rt.frame(0.05);
+    rt
+}
+
+fn starter_wash(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+    let owner = shape(rt, key);
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some("starter-main-wash")
+        && e.path.starts_with(&format!("{}/", owner.path))).unwrap()
+}
+
+// case: StarterList.tsx:138–152 and shell.css:6580–6583,6610–6636,25588–25597 — actual pointer,
+// keyboard and held paint. Compare is visible throughout focus-within but its ring is not.
+#[test]
+fn starter_main_and_compare_paint_their_own_pointer_focus_and_held_states() {
+    for dark in [true, false] {
+        let mut rt = modern_starters_fixture(dark, false);
+        let l = crate::look::controls::Look::new(dark);
+        let main = "home-start-button-plan";
+        let compare = "starter-compare-plan";
+        let main_wash = || l.c("hover-surface-strong");
+        assert_eq!(starter_wash(&rt, main).opacity, 0.0, "clear rest");
+        assert_eq!(shape(&rt, compare).opacity, 0.0, "mouse-rest Compare is invisible");
+        let to = rt.find(main).unwrap();
+        rt.pointer_move(to.0, to.1);
+        for _ in 0..10 { rt.frame(0.03); }
+        assert!(!shape(&rt, main).focused);
+        assert_eq!(starter_wash(&rt, main).opacity, 1.0);
+        assert_eq!(starter_wash(&rt, main).fill, main_wash());
+        assert_eq!(shape(&rt, compare).border, l.c("border-card"), "sibling only gets card edge");
+        rt.pointer_down(to.0, to.1);
+        for _ in 0..10 { rt.frame(0.03); }
+        assert_eq!(rt.painted_fill(main).unwrap().a, 0.0, "held has no extra fill");
+        assert_eq!(starter_wash(&rt, main).opacity, 1.0, "held preserves hover wash");
+        assert!(rt.state.draft.text.is_empty(), "press on release only");
+        rt.pointer_up(725.0, 380.0);
+        rt.pointer_move(725.0, 380.0);
+        for _ in 0..10 { rt.frame(0.03); }
+        for _ in 0..12 {
+            if shape(&rt, main).focus_visible { break; }
+            rt.key(rune::Key::Tab.into());
+            rt.frame(0.05);
+        }
+        for _ in 0..10 { rt.frame(0.03); }
+        assert!(shape(&rt, main).focus_visible, "main button is reachable without a pointer");
+        assert_eq!(starter_wash(&rt, main).opacity, 1.0, "keyboard focus paints main wash");
+        assert_eq!(shape(&rt, compare).opacity, 1.0, "focus-within reveals Compare");
+        assert_eq!(shape(&rt, compare).border.a, 0.0, "focused main does not stroke Compare");
+        rt.key(rune::Key::Tab.into());
+        for _ in 0..10 { rt.frame(0.03); }
+        assert!(shape(&rt, compare).focus_visible, "Compare itself remains a Tab stop");
+        let outline = shape(&rt, "starter-compare-keyboard-edge");
+        assert_eq!(outline.border, l.c("border-card"), "focus on Compare paints its card stroke");
+        assert_eq!(shape(&rt, compare).fill.a, 0.0, "focus-only Compare does not paint hover fill");
+        let at = rt.find(compare).unwrap();
+        rt.pointer_move(at.0, at.1);
+        for _ in 0..10 { rt.frame(0.03); }
+        rt.pointer_down(at.0, at.1);
+        for _ in 0..10 { rt.frame(0.03); }
+        assert_eq!(shape(&rt, compare).fill, main_wash(), "held Compare keeps its hover fill");
+        assert!(rt.state.draft.text.is_empty(), "Compare also acts on release only");
+    }
+}
+
+// case: StarterList.tsx:114–132 and shell.css:6503–6516,6643–6668,23862–23865 — header links are
+// unfilled in all states, and tight only trims 2px from each edge of the main starter.
+#[test]
+fn starter_header_links_and_tight_rows_keep_electrons_padding() {
+    let source = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let section = |name: &str| source.split_once(name).unwrap().1.split_once('}').unwrap().0;
+    let parse_px = |part: &str| part.trim().trim_end_matches("px").parse::<f32>().unwrap();
+    let round = |f: f32| f.round();
+    let normal = parse_px(section(".lc-homestart__start {").split_once("padding:").unwrap().1.split_whitespace().next().unwrap());
+    let tight = parse_px(section(".lc-empty.is-tight .lc-homestart__start {").split_once("padding-top:").unwrap().1.split(';').next().unwrap());
+    let mut rt = modern_starters_fixture(true, false);
+    let compact = modern_starters_fixture(true, true);
+    let issue = "home-start-from-issue";
+    let compare = "home-compare-models";
+    let regular = shape(&rt, "home-start-button-plan");
+    let small = shape(&compact, "home-start-button-plan");
+    assert_eq!(round(regular.rect[3] - small.rect[3]), 2.0 * (normal - tight));
+    let a = shape(&rt, issue);
+    let b = shape(&rt, compare);
+    assert_eq!(a.radius, 0.0);
+    assert_eq!(b.radius, 0.0);
+    let l = crate::look::controls::Look::new(true);
+    assert_eq!(round(b.rect[0] - (a.rect[0] + a.rect[2])), l.t.px("space-5"));
+    assert!(a.help.as_ref().unwrap().ends_with("nothing is sent until you press Send."));
+    assert_eq!(rt.painted_fill(issue).unwrap().a, 0.0);
+    rt.key(rune::Key::Tab.into());
+    rt.frame(0.05);
+    assert!(shape(&rt, issue).focus_visible);
+    assert_eq!(rt.painted_fill(issue).unwrap().a, 0.0);
+    let at = rt.find(issue).unwrap();
+    rt.pointer_move(at.0, at.1);
+    for _ in 0..10 { rt.frame(0.03); }
+    assert_eq!(rt.painted_fill(issue).unwrap().a, 0.0);
+    rt.pointer_down(at.0, at.1);
+    for _ in 0..10 { rt.frame(0.03); }
+    assert_eq!(rt.painted_fill(issue).unwrap().a, 0.0);
+    assert!(!rt.state.issues.open, "hold is not activation");
+}
