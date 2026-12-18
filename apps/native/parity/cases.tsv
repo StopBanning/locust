@@ -12,6 +12,8 @@ apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	stops a co
 apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	stops everything the command started, and the shell itself only when that fails	yes
 apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	lists a nested command and runs a global bang at once	yes
 apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	waits for a yes before a project command runs a bang, then remembers the folder	yes
+apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	runs only the command file's own bang lines, never one that arrives in the words after its name	yes
+apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	runs nothing when the words put into a bang line hold more than words for the shell	yes
 apps/desktop/src/main/a-beta-can-report-itself.test.ts	does not roll a file that does not exist yet	yes
 apps/desktop/src/main/a-beta-can-report-itself.test.ts	does not roll a small one	yes
 apps/desktop/src/main/a-beta-can-report-itself.test.ts	rolls at the cap	yes
@@ -271,7 +273,7 @@ apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	lets 
 apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	keeps replacements through a restart, a follow-up and Try again	yes
 apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	keeps each replacement when the whole comparison runs again	yes
 apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	threads the override through each start, rather than reading mutable compare state in the brief builder	yes
-apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	drafts only from an owned finished conversation on the teammate’s own route and effort	no
+apps/desktop/src/main/a-comparison-keeps-each-columns-instructions.test.ts	drafts only from an owned finished conversation on the teammate’s own route and effort	yes
 apps/desktop/src/main/a-comparison-runs-again.test.ts	holds a measured runs copies before judging, accepts only that run once, and skips automatic retries	yes
 apps/desktop/src/main/a-comparison-runs-again.test.ts	stops a measured run waiting for checks without starting its judge or the next run	yes
 apps/desktop/src/main/a-comparison-runs-again.test.ts	runs it again as new comparisons of the same models and question, each judged by the same judge on the same points	yes
@@ -1727,14 +1729,14 @@ apps/desktop/src/main/antigravity-mission.test.ts	from a folder two Antigravity 
 apps/desktop/src/main/antigravity-mission.test.ts	polls four times a second by default	yes
 apps/desktop/src/main/antigravity-mission.test.ts	reads the transcript only when its size or time has moved	yes
 apps/desktop/src/main/antigravity-mission.test.ts	reads every time when the file cannot be stated, as before	yes
-apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	is a runtime whose events the host reads	no
+apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	is a runtime whose events the host reads	yes
 apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	carries an app tier, or an id with its effort on the end, to a model and an effort; the effort chosen in the box wins	yes
 apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	sends an Orchestrator model with no effort at all, even one left over from another model	yes
-apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	starts the CLI fresh after a turn the app ran	no
-apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	starts fresh after the 0.540 failure, which named the app id but not the ended session	no
-apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	still resumes a conversation the CLI itself holds, and a turn stopped before it named one	no
-apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	a failure that ended any session is not revived through what it continued	no
-apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	runs commands only in Auto	no
+apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	starts the CLI fresh after a turn the app ran	yes
+apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	starts fresh after the 0.540 failure, which named the app id but not the ended session	yes
+apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	still resumes a conversation the CLI itself holds, and a turn stopped before it named one	yes
+apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	a failure that ended any session is not revived through what it continued	yes
+apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	runs commands only in Auto	yes
 apps/desktop/src/main/antigravity-tiers-are-named-once.test.ts	are exactly the three its own --help offers (flash_lite, flash, pro)	no
 apps/desktop/src/main/antigravity-tiers-are-named-once.test.ts	are listed in the catalog by the same names the window uses	no
 apps/desktop/src/main/antigravity-usage-does-not-hold-the-models.test.ts	answers with OpenCode's free model without waiting for a slow usage reading, and shows the reading when it comes	yes
@@ -1919,18 +1921,18 @@ apps/desktop/src/main/codex-cloud-leaves-no-log.test.ts	recognises Codex's lines
 apps/desktop/src/main/codex-mission.test.ts	says nothing when nothing was refused	yes
 apps/desktop/src/main/codex-mission.test.ts	explains a refusal when one actually happens	yes
 apps/desktop/src/main/codex-mission.test.ts	explains it once, however many reads are refused	yes
-apps/desktop/src/main/codex-mission.test.ts	never writes it to the ledger, which once broke every run in such a folder	no
+apps/desktop/src/main/codex-mission.test.ts	never writes it to the ledger, which once broke every run in such a folder	yes
 apps/desktop/src/main/codex-mission.test.ts	refuses a forbidden Cursor effort variant before recording or dispatching a turn	yes
-apps/desktop/src/main/codex-mission.test.ts	keeps a running mission untouched when organization policy refuses the handoff target	no
-apps/desktop/src/main/codex-mission.test.ts	does not spawn a run the app stopped while it looked at the tree	no
+apps/desktop/src/main/codex-mission.test.ts	keeps a running mission untouched when organization policy refuses the handoff target	yes
+apps/desktop/src/main/codex-mission.test.ts	does not spawn a run the app stopped while it looked at the tree	yes
 apps/desktop/src/main/codex-mission.test.ts	runs one fixed read-only Codex route and streams normalized events	yes
 apps/desktop/src/main/codex-mission.test.ts	rejects invalid prompts before discovery or process launch	yes
 apps/desktop/src/main/codex-mission.test.ts	never launches Codex when the durable mission header cannot be written	yes
-apps/desktop/src/main/codex-mission.test.ts	removes the actual skill copy before returning a failed ledger start	no
-apps/desktop/src/main/codex-mission.test.ts	removes a skill copy if interrupted after preparation but before launch	no
-apps/desktop/src/main/codex-mission.test.ts	removes prepared skills when the command builder refuses its options	no
+apps/desktop/src/main/codex-mission.test.ts	removes the actual skill copy before returning a failed ledger start	yes
+apps/desktop/src/main/codex-mission.test.ts	removes a skill copy if interrupted after preparation but before launch	yes
+apps/desktop/src/main/codex-mission.test.ts	removes prepared skills when the command builder refuses its options	yes
 apps/desktop/src/main/codex-mission.test.ts	leaves a registered run its skills until process completion owns their cleanup	yes
-apps/desktop/src/main/codex-mission.test.ts	gives a Cursor run its copied skills plugin and removes it when the process finishes	no
+apps/desktop/src/main/codex-mission.test.ts	gives a Cursor run its copied skills plugin and removes it when the process finishes	yes
 apps/desktop/src/main/codex-mission.test.ts	records that a plan was a plan, while still holding it read-only	yes
 apps/desktop/src/main/codex-mission.test.ts	refuses an Auto mission when the workspace has Auto switched off, and records nothing	yes
 apps/desktop/src/main/codex-mission.test.ts	refuses a paid route in a window held to free routes, before anything is asked or recorded	yes
@@ -1941,15 +1943,15 @@ apps/desktop/src/main/codex-mission.test.ts	runs an Auto mission on the widest s
 apps/desktop/src/main/codex-mission.test.ts	says a runtime whose own service did not answer could not be reached, not that it is signed out (0.495)	yes
 apps/desktop/src/main/codex-mission.test.ts	says a runtime whose check did not answer in time was not confirmed, not to install or sign in (12 Nov 2026)	yes
 apps/desktop/src/main/codex-mission.test.ts	returns an actionable generic error when Codex is not ready	yes
-apps/desktop/src/main/codex-mission.test.ts	does not launch a process when its owning window closes during discovery	no
+apps/desktop/src/main/codex-mission.test.ts	does not launch a process when its owning window closes during discovery	yes
 apps/desktop/src/main/codex-mission.test.ts	allows one active run and synthesizes cancellation from the host signal	yes
-apps/desktop/src/main/codex-mission.test.ts	never forwards process rejection details to the renderer	no
+apps/desktop/src/main/codex-mission.test.ts	never forwards process rejection details to the renderer	yes
 apps/desktop/src/main/codex-mission.test.ts	persists before emitting, aborts on a failed durable write, and frees the service afterwards	yes
-apps/desktop/src/main/codex-mission.test.ts	records host launch failures durably and reports a persistence failure when even that write fails	no
-apps/desktop/src/main/codex-mission.test.ts	persists a transport failure and downgrades to a persistence error when the write fails	no
-apps/desktop/src/main/codex-mission.test.ts	rejects a second start while the first is still resolving discovery	no
-apps/desktop/src/main/codex-mission.test.ts	refuses Locust's fix of a turn once another turn continues it, and lets a person's own reply through	no
-apps/desktop/src/main/codex-mission.test.ts	drains in-flight work on dispose, latches the service closed, and keeps interrupt reusable	no
+apps/desktop/src/main/codex-mission.test.ts	records host launch failures durably and reports a persistence failure when even that write fails	yes
+apps/desktop/src/main/codex-mission.test.ts	persists a transport failure and downgrades to a persistence error when the write fails	yes
+apps/desktop/src/main/codex-mission.test.ts	rejects a second start while the first is still resolving discovery	yes
+apps/desktop/src/main/codex-mission.test.ts	refuses Locust's fix of a turn once another turn continues it, and lets a person's own reply through	yes
+apps/desktop/src/main/codex-mission.test.ts	drains in-flight work on dispose, latches the service closed, and keeps interrupt reusable	yes
 apps/desktop/src/main/codex-mission.test.ts	checkpoints the mission it cut short, after that run has finished settling	yes
 apps/desktop/src/main/codex-mission.test.ts	does not checkpoint when no mission was running	yes
 apps/desktop/src/main/codex-mission.test.ts	still shuts down when the checkpoint write fails	yes
@@ -1972,11 +1974,11 @@ apps/desktop/src/main/codex-mission.test.ts	refuses a runtime whose event stream
 apps/desktop/src/main/codex-mission.test.ts	runs a Cursor mission under its own command and its own normalizer	yes
 apps/desktop/src/main/codex-mission.test.ts	sends a Copilot teammate the effort it was given (the 2026-10-10 sweep: neither route sent it)	yes
 apps/desktop/src/main/codex-mission.test.ts	gives every Copilot run Locust’s command guard as a plugin, and no other runtime that plugin (0.721)	yes
-apps/desktop/src/main/codex-mission.test.ts	starts none of the MCP servers in the person’s Copilot settings in Ask, and asks for them only there (0.824)	no
-apps/desktop/src/main/codex-mission.test.ts	starts no Cursor turn in Ask beside a live Edit run that holds connector rules in the same folder (0.825)	no
+apps/desktop/src/main/codex-mission.test.ts	starts none of the MCP servers in the person’s Copilot settings in Ask, and asks for them only there (0.824)	yes
+apps/desktop/src/main/codex-mission.test.ts	starts no Cursor turn in Ask beside a live Edit run that holds connector rules in the same folder (0.825)	yes
 apps/desktop/src/main/codex-mission.test.ts	lets a Cursor mission edit when asked, and never forces its commands	yes
 apps/desktop/src/main/codex-mission.test.ts	records nothing when the chosen options cannot be turned into a command	yes
-apps/desktop/src/main/codex-mission.test.ts	runs a read-only Cursor mission on Windows in its ask mode, without the sandbox Windows cannot run	no
+apps/desktop/src/main/codex-mission.test.ts	runs a read-only Cursor mission on Windows in its ask mode, without the sandbox Windows cannot run	yes
 apps/desktop/src/main/codex-mission.test.ts	runs a read-only Cursor mission where the sandbox is real, and asks for it	yes
 apps/desktop/src/main/codex-mission.test.ts	names the runtime the user actually chose when it is unavailable	yes
 apps/desktop/src/main/codex-mission.test.ts	collapses a burst of records into one durable append	yes
@@ -1984,31 +1986,31 @@ apps/desktop/src/main/codex-mission.test.ts	still persists every event before an
 apps/desktop/src/main/codex-mission.test.ts	sends a chosen model to the runtime and records it	yes
 apps/desktop/src/main/codex-mission.test.ts	treats account-default as "send no model", not as a model id	yes
 apps/desktop/src/main/codex-mission.test.ts	sends no model when none was chosen	yes
-apps/desktop/src/main/codex-mission.test.ts	starts a NEW mission that records what it continues from	no
-apps/desktop/src/main/codex-mission.test.ts	reconciles only after the stopped run has settled	no
-apps/desktop/src/main/codex-mission.test.ts	refuses a handoff to the runtime already running it, without stopping anything	no
-apps/desktop/src/main/codex-mission.test.ts	refuses when the ledger cannot be reconciled, and says the run is stopped	no
-apps/desktop/src/main/codex-mission.test.ts	says both things when the stop worked and the new run did not start	no
-apps/desktop/src/main/codex-mission.test.ts	refuses a handoff to %s before stopping anything	no
-apps/desktop/src/main/codex-mission.test.ts	hands off to Cursor read-only on Windows too, in %s (0.485: its ask mode holds)	no
-apps/desktop/src/main/codex-mission.test.ts	still hands off to Cursor on Windows when the run may edit	no
-apps/desktop/src/main/codex-mission.test.ts	refuses when there is no active run to hand off	no
+apps/desktop/src/main/codex-mission.test.ts	starts a NEW mission that records what it continues from	yes
+apps/desktop/src/main/codex-mission.test.ts	reconciles only after the stopped run has settled	yes
+apps/desktop/src/main/codex-mission.test.ts	refuses a handoff to the runtime already running it, without stopping anything	yes
+apps/desktop/src/main/codex-mission.test.ts	refuses when the ledger cannot be reconciled, and says the run is stopped	yes
+apps/desktop/src/main/codex-mission.test.ts	says both things when the stop worked and the new run did not start	yes
+apps/desktop/src/main/codex-mission.test.ts	refuses a handoff to %s before stopping anything	yes
+apps/desktop/src/main/codex-mission.test.ts	hands off to Cursor read-only on Windows too, in %s (0.485: its ask mode holds)	yes
+apps/desktop/src/main/codex-mission.test.ts	still hands off to Cursor on Windows when the run may edit	yes
+apps/desktop/src/main/codex-mission.test.ts	refuses when there is no active run to hand off	yes
 apps/desktop/src/main/codex-mission.test.ts	quotes a waiting message into the prompt as a claim, records it, and marks it delivered only once the runtime starts	yes
 apps/desktop/src/main/codex-mission.test.ts	plans in the plan MODE, and only where the sandbox already refuses writes	yes
 apps/desktop/src/main/codex-mission.test.ts	tells a read-only OpenCode run it has no shell, and no other run (A2.20)	yes
-apps/desktop/src/main/codex-mission.test.ts	gives a read-only OpenCode run Locust’s git tool, told of in OpenCode’s own instructions rather than the prompt (0.818)	no
-apps/desktop/src/main/codex-mission.test.ts	runs a sealed look with no tool and no brief: OpenCode refuses it every tool (0.824, Grok’s review #4)	no
+apps/desktop/src/main/codex-mission.test.ts	gives a read-only OpenCode run Locust’s git tool, told of in OpenCode’s own instructions rather than the prompt (0.818)	yes
+apps/desktop/src/main/codex-mission.test.ts	runs a sealed look with no tool and no brief: OpenCode refuses it every tool (0.824, Grok’s review #4)	yes
 apps/desktop/src/main/codex-mission.test.ts	keeps the person's own words as the recorded prompt, not the briefing	yes
-apps/desktop/src/main/codex-mission.test.ts	refuses to run on messages the ledger cannot record, and says so	no
+apps/desktop/src/main/codex-mission.test.ts	refuses to run on messages the ledger cannot record, and says so	yes
 apps/desktop/src/main/codex-mission.test.ts	runs without the channel when it cannot be read, and reports that on the receipt	yes
 apps/desktop/src/main/codex-mission.test.ts	posts a share block to the named teammate, attributed to this mission, and links it	yes
 apps/desktop/src/main/codex-mission.test.ts	refuses a share addressed to someone who is not on the roster, out loud	yes
 apps/desktop/src/main/codex-mission.test.ts	shares nothing from a run that did not complete	yes
 apps/desktop/src/main/codex-mission.test.ts	shares nothing from a mission that belongs to nobody	yes
 apps/desktop/src/main/codex-mission.test.ts	runs two teammates’ missions at once, and stops each by its own run id	yes
-apps/desktop/src/main/codex-mission.test.ts	starts a second conversation with the same teammate, and holds a reply to a turn still running (0.551)	no
+apps/desktop/src/main/codex-mission.test.ts	starts a second conversation with the same teammate, and holds a reply to a turn still running (0.551)	yes
 apps/desktop/src/main/codex-mission.test.ts	caps how many missions can be live at once, and says the number	yes
-apps/desktop/src/main/codex-mission.test.ts	hands off one teammate’s run without waiting for another teammate’s to finish	no
+apps/desktop/src/main/codex-mission.test.ts	hands off one teammate’s run without waiting for another teammate’s to finish	yes
 apps/desktop/src/main/codex-mission.test.ts	resumes the earlier mission’s own session, and records what it continued	yes
 apps/desktop/src/main/codex-mission.test.ts	starts cold when the mode changed, so the chip is not lying about the run	yes
 apps/desktop/src/main/codex-mission.test.ts	tells a reply it cannot resume what was said before (0.495)	yes
@@ -2025,11 +2027,11 @@ apps/desktop/src/main/codex-mission.test.ts	continues another runtime’s conver
 apps/desktop/src/main/codex-mission.test.ts	names no switch on an ordinary reply on the same runtime	yes
 apps/desktop/src/main/codex-mission.test.ts	refuses the cross-runtime continuation when the record cannot be trusted	yes
 apps/desktop/src/main/codex-mission.test.ts	starts a fresh conversation when nothing is being continued	yes
-apps/desktop/src/main/codex-mission.test.ts	calls onShared with the origin and exactly the messages it posted, after they are recorded (%j)	no
+apps/desktop/src/main/codex-mission.test.ts	calls onShared with the origin and exactly the messages it posted, after they are recorded (%j)	yes
 apps/desktop/src/main/codex-mission.test.ts	attaches the paths the host saw a writing run change	yes
 apps/desktop/src/main/codex-mission.test.ts	A2.9: tells a teammate, in their next brief, that another changed a file they changed too	yes
 apps/desktop/src/main/codex-mission.test.ts	attaches nothing from a read-only run, which the host never looked at	yes
-apps/desktop/src/main/codex-mission.test.ts	a relayed run carries its hop through to what it shares	no
+apps/desktop/src/main/codex-mission.test.ts	a relayed run carries its hop through to what it shares	yes
 apps/desktop/src/main/codex-mission.test.ts	adds an observed edit row, after the terminal event, for a file no tool named	yes
 apps/desktop/src/main/codex-mission.test.ts	claims nothing from the tree when another writing run shared the folder	yes
 apps/desktop/src/main/codex-mission.test.ts	does not repeat a file the runtime already named, and never looks on a read-only run	yes
@@ -2041,8 +2043,8 @@ apps/desktop/src/main/codex-mission.test.ts	starts a sealed look with no shell, 
 apps/desktop/src/main/codex-mission.test.ts	starts every Codex thread with Locust’s command guard, for its own folder, and without it when the guard says so (0.720)	yes
 apps/desktop/src/main/codex-mission.test.ts	leaves every other runtime on the transport it already had	yes
 apps/desktop/src/main/codex-mission.test.ts	ends the run when the person presses stop, and says it was cancelled	yes
-apps/desktop/src/main/codex-mission.test.ts	sends the message into the running turn, and the run keeps going	no
-apps/desktop/src/main/codex-mission.test.ts	shows pending text durably before an approval card without waiting for the text deadline	no
+apps/desktop/src/main/codex-mission.test.ts	sends the message into the running turn, and the run keeps going	yes
+apps/desktop/src/main/codex-mission.test.ts	shows pending text durably before an approval card without waiting for the text deadline	yes
 apps/desktop/src/main/codex-mission.test.ts	runs write-capable and stops to ask, rather than falling through to read-only	yes
 apps/desktop/src/main/codex-mission.test.ts	raises a card mid-run and sends the person’s answer back to the runtime	yes
 apps/desktop/src/main/codex-mission.test.ts	refuses what a stopped run was still asking, so no card waits on a run that has gone	yes

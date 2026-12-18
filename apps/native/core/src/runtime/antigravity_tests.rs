@@ -665,3 +665,105 @@ fn the_run_is_sent_exactly_the_arguments_its_route_builds() {
     let orchestrator = args(Some("gemini-pro-orchestrator-preview"), Some("high"));
     assert!(!orchestrator.iter().any(|a| a == "--effort"), "Orchestrator takes no effort: {orchestrator:?}");
 }
+
+// antigravity-runs-through-its-cli.test.ts (Electron 3f8b2e0b2 and main, the same file): the cases the ledger row had
+// not named. Expected values are Electron's, written out.
+fn a_teammate_on(runtime: &str) -> crate::engine::Teammate {
+    crate::engine::Teammate {
+        id: "tm_agy".into(),
+        name: "Agy".into(),
+        role: "Custom".into(),
+        runtime: Some(runtime.into()),
+        model: Some("flash".into()),
+        account: None,
+        busy: false,
+        runs_in: "auto".into(),
+        folder: None,
+    }
+}
+
+/// codex-mission.ts `resumableThreadOf(mission, 'antigravity')`, here `prior_from_records`'s thread, for a mission whose
+/// metadata and events are Electron's test's own.
+fn resumable(metadata: serde_json::Value, events: &[serde_json::Value]) -> Option<String> {
+    let mut meta = json!({"missionId": "mission_1", "runtime": "antigravity"});
+    for (k, v) in metadata.as_object().unwrap() {
+        meta[k] = v.clone();
+    }
+    let mut records = vec![json!({"recordType": "mission.created", "metadata": meta})];
+    records.extend(events.iter().map(|event| json!({"recordType": "event", "event": event})));
+    crate::native::prior_from_records(&records, false).unwrap().thread
+}
+
+const APP_ID: &str = "920da525-dde6-4610-9d16-9444d0422935";
+
+// case: is a runtime whose events the host reads
+#[test]
+fn is_a_runtime_whose_events_the_host_reads() {
+    // shared/runtimes.ts hostReadsEventsOf: antigravity yes, gemini no. Native's word for it is `supported`: a gemini
+    // teammate is refused by name before anything runs (codex_mission_tests), an antigravity one is run.
+    assert!(crate::native::supported(&a_teammate_on("antigravity")));
+    assert!(!crate::native::supported(&a_teammate_on("gemini")));
+}
+
+// case: starts the CLI fresh after a turn the app ran
+#[test]
+fn starts_the_cli_fresh_after_a_turn_the_app_ran() {
+    let app = resumable(
+        json!({"resolvedRouteId": "antigravity:hub"}),
+        &[json!({"type": "run.completed", "payload": {"runtimeThreadId": APP_ID}})],
+    );
+    assert_eq!(app, None);
+}
+
+// case: starts fresh after the 0.540 failure, which named the app id but not the ended session
+#[test]
+fn starts_fresh_after_the_0_540_failure_which_named_the_app_id_but_not_the_ended_session() {
+    let failed = resumable(
+        json!({"resolvedRouteId": "antigravity", "continuesFrom": {"missionId": "mission_0", "runtimeThreadId": APP_ID}}),
+        &[
+            json!({"type": "step.started", "payload": {"runtimeThreadId": APP_ID}}),
+            json!({"type": "run.failed", "payload": {"runtimeThreadId": APP_ID, "message": format!("Antigravity could not run it: failed to send message: trajectory not found: {APP_ID}")}}),
+        ],
+    );
+    assert_eq!(failed, None);
+}
+
+// case: still resumes a conversation the CLI itself holds, and a turn stopped before it named one
+#[test]
+fn still_resumes_a_conversation_the_cli_itself_holds_and_a_turn_stopped_before_it_named_one() {
+    let held = resumable(
+        json!({"resolvedRouteId": "antigravity"}),
+        &[json!({"type": "run.completed", "payload": {"runtimeThreadId": "cli-1"}})],
+    );
+    assert_eq!(held.as_deref(), Some("cli-1"));
+    let stopped = resumable(
+        json!({"continuesFrom": {"missionId": "mission_0", "runtimeThreadId": "cli-1"}}),
+        &[json!({"type": "run.cancelled", "payload": {}})],
+    );
+    assert_eq!(stopped.as_deref(), Some("cli-1"));
+}
+
+// case: a failure that ended any session is not revived through what it continued
+#[test]
+fn a_failure_that_ended_any_session_is_not_revived_through_what_it_continued() {
+    let ended = resumable(
+        json!({"runtime": "opencode", "continuesFrom": {"missionId": "mission_0", "runtimeThreadId": "ses_1"}}),
+        &[json!({"type": "run.failed", "payload": {"sessionEnded": true}})],
+    );
+    assert_eq!(ended, None);
+}
+
+// case: runs commands only in Auto
+#[test]
+fn runs_commands_only_in_auto() {
+    // shared/may-do.ts whatItMayDo, as Electron's test reads it: the whole answer, as words.
+    let said = |sandbox: &str| {
+        let may = crate::inspector::what_it_may_do("antigravity", sandbox, None);
+        let mut words: Vec<String> = may.rows.iter().map(|row| format!("{} {}", row.verdict, row.text)).collect();
+        words.push(may.rest);
+        words.join("\n").to_lowercase()
+    };
+    assert!(said("full-access").contains("command"), "{}", said("full-access"));
+    assert!(!said("workspace-write").contains("any command"), "{}", said("workspace-write"));
+    assert!(!said("read-only").contains("any command"), "{}", said("read-only"));
+}

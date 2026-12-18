@@ -662,6 +662,30 @@ fn a_waiting_message_is_quoted_as_a_claim_recorded_and_delivered_once_the_run_st
     assert_eq!((deliveries[0].message_id.as_str(), deliveries[0].mission_id.as_str()), (waiting.message_id.as_str(), id.as_str()));
 }
 
+// case: refuses to run on messages the ledger cannot record, and says so
+/// codex-mission.test.ts:2335-2358 over codex-mission.ts:3174-3189: a mission must not run on messages its own record
+/// cannot name, so a peer link that is not written refuses the start, launches nothing and delivers nothing.
+#[test]
+fn a_run_whose_ledger_cannot_record_the_messages_it_was_shown_does_not_start() {
+    let t = Temp::new();
+    wren_and_atlas(&t);
+    let workroom = crate::workroom::Workroom::for_store(&t.store());
+    let wren_party = crate::workroom::Party { teammate_id: "tm_wren".into(), name: "Wren".into() };
+    let waiting = workroom.post(&atlas(), "mission_a", &wren_party, "pnpm check runs everything.", None).unwrap();
+    let _hook = hooks::install(t.store(), codex_commands_hook(&t));
+    // The record moves under the run's writer before the link is written, as a full or failing disk would refuse it.
+    *crate::invariants::lock(&hooks::BEFORE_PEER_LINKS) = Some(Box::new(|path: &Path| {
+        std::io::Write::write_all(&mut fs::OpenOptions::new().append(true).open(path).unwrap(), b" ").unwrap();
+    }));
+    let refused = send(wren(&t, "ask", "Which command runs the checks?")).unwrap_err();
+    assert_eq!(refused, "The messages this mission was shown could not be recorded in the durable local ledger.");
+    assert!(codex_requests(&t).is_empty(), "nothing was launched");
+    // Nothing was consumed: the message waits for a mission that can record it.
+    assert!(workroom.read().deliveries.is_empty());
+    let still = workroom.unread("tm_wren", 10, &[]).unwrap();
+    assert_eq!(still.messages.iter().map(|m| m.message_id.as_str()).collect::<Vec<_>>(), vec![waiting.message_id.as_str()]);
+}
+
 #[test]
 fn a_plan_run_is_told_to_plan_last_and_only_where_the_sandbox_refuses_writes() {
     let t = Temp::new();

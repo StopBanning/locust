@@ -4388,6 +4388,8 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("thread-files-light", thread_files_light_scene),
     ("thread-files-seen", thread_files_seen_scene),
     ("thread-files-seen-light", thread_files_seen_light_scene),
+    ("thread-limit-edits", thread_limit_edits_scene),
+    ("thread-limit-edits-light", thread_limit_edits_light_scene),
     ("thread-code-path", thread_code_path_scene),
     ("thread-code-path-light", thread_code_path_light_scene),
     ("thread-gemini-reply", thread_gemini_reply_scene),
