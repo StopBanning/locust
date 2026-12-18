@@ -73,13 +73,12 @@ pub fn last_completed_routine_at<'a>(routines: &'a serde_json::Value, owner: &st
         .map(|(_, iso)| iso)
 }
 
-/// What a card's "Last run" says (Screens.tsx:795): how long ago, from `ago`; "never" only for a teammate with no runs;
-/// "unknown" for a time that cannot be read, or runs whose records are gone, so a card with runs never says "never".
-pub fn last_run_words(runs: usize, at: Option<&str>, ago: impl Fn(&str) -> Option<String>) -> String {
+/// What a card's "Last run" says (Screens.tsx:787–795): an absent date is "never", not an unreadable one.
+/// Its Runs count is based on ownership and does not stand in for a timestamp.
+pub fn last_run_words(at: Option<&str>, ago: impl Fn(&str) -> Option<String>) -> String {
     match at {
         Some(at) => ago(at).unwrap_or_else(|| "unknown".into()),
-        None if runs == 0 => "never".into(),
-        None => "unknown".into(),
+        None => "never".into(),
     }
 }
 

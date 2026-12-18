@@ -2045,7 +2045,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
     let last_at = if last_at.is_none_or(|at| chrono::DateTime::parse_from_rfc3339(at).is_err()) {
         locust_core::teammate_work::last_completed_routine_at(&s.routines.file, id).or(last_at)
     } else { last_at };
-    let last = locust_core::teammate_work::last_run_words(runs, last_at, |iso| team_age(s, iso));
+    let last = locust_core::teammate_work::last_run_words(last_at, |iso| team_age(s, iso));
     let status = crate::home_panel::teammate_status(s, id, s.teammates.iter().any(|m| m.id == id && m.busy), Some(runtime), role);
     use locust_core::bot_rig::FaceActivity;
     let (presence, activity) = match status.status {

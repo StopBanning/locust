@@ -82,10 +82,9 @@ fn the_last_run_is_the_later_of_the_listed_one_and_the_recorded_one() {
 #[test]
 fn says_never_without_a_timestamp_and_unknown_only_with_an_invalid_timestamp() {
     let ago = |_: &str| Some("2 hours ago".to_owned());
-    assert_eq!(last_run_words(167, Some("2026-11-27T08:00:00.000Z"), ago), "2 hours ago");
-    assert_eq!(last_run_words(0, None, ago), "never");
-    assert_eq!(last_run_words(167, None, ago), "never", "ownership is not a timestamp; Electron keeps the words independent");
-    assert_eq!(last_run_words(3, Some("garbled"), |_| None), "unknown", "Electron's agoLabel ?? 'unknown'");
+    assert_eq!(last_run_words(Some("2026-11-27T08:00:00.000Z"), ago), "2 hours ago");
+    assert_eq!(last_run_words(None, ago), "never", "ownership is not a timestamp; Electron keeps the words independent");
+    assert_eq!(last_run_words(Some("garbled"), |_| None), "unknown", "Electron's agoLabel ?? 'unknown'");
 }
 
 #[test]
