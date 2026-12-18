@@ -219,6 +219,7 @@ fn draw_job158_conversation_header() {
     let theme = std::env::var("LOCUST_JOB158_HEADER_THEME").unwrap_or_else(|_| "dark".into());
     let owned = std::env::var("LOCUST_JOB158_HEADER_OWNER").as_deref() == Ok("recorded");
     let (_profile, _hook, mut s) = window(serde_json::json!({}));
+    s.teammates[1].id = "codec".into();
     s.teammates[1].name = "Claude".into();
     s.teammates[1].runtime = Some("claude".into());
     open(&mut s, "mission_lane");
@@ -228,7 +229,7 @@ fn draw_job158_conversation_header() {
     s.demo = true;
     s.browser.initialized = true;
     if owned {
-        s.mission_owners.insert("mission_lane".into(), "tm_booty".into());
+        s.mission_owners.insert("mission_lane".into(), "codec".into());
     }
     let spec = rune::tooling::AppSpec {
         fonts: crate::look::FONTS, families: crate::look::FAMILIES,
