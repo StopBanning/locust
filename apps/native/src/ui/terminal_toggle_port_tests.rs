@@ -253,6 +253,30 @@ fn job154_terminal_uses_titlebar_before_a_run_and_thread_header_for_a_shown_run(
     terminal_slot(&rt, None);
 }
 
+// case: App.tsx:3030,9379–9380 at 3f8b2e0b2 — history is not an entry in runs for shownKey.
+#[test]
+fn terminal_stays_in_the_title_bar_on_home_people_and_settings_with_saved_turns() {
+    use crate::pages::Page;
+    assert!(APP_TSX.contains("const liveRun = shownKey === undefined ? undefined : runs.get(shownKey)"));
+    for page in [Page::Home, Page::Team, Page::Settings] {
+        let rt = mounted_window(|s| {
+            crate::scenes::team_scene(s);
+            crate::pages::show(s, page);
+        });
+        let state = &rt.state;
+        assert_eq!(state.page, page);
+        assert!(state.ledger.is_none() && state.flight.is_none(), "{page:?} has no run mounted");
+        assert!(!crate::selected_conversation(state).unwrap().1.turns.is_empty(),
+            "{page:?} still has the selected teammate's saved turns");
+        terminal_slot(&rt, Some("/titlebar/"));
+        let icons = rt.elements();
+        let browser = icons.iter().find(|e| !e.exiting && e.path.contains("/titlebar/") &&
+            e.label.as_deref().is_some_and(|label| label.starts_with("Browser"))).expect("Browser in the title bar");
+        let terminal = icons.iter().find(|e| !e.exiting && e.key.as_deref() == Some("terminal-toggle")).unwrap();
+        assert!(browser.rect[0] + browser.rect[2] < terminal.rect[0], "{page:?}: Browser comes before Terminal");
+    }
+}
+
 // case: App.tsx:2155–2162 — a held Control+backquote does not keep toggling.
 #[test]
 fn job154_terminal_shortcut_ignores_repeat_in_the_window() {

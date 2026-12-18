@@ -299,12 +299,13 @@ pub(super) fn close_tab(s: &mut State, i: usize) {
         s.terminal.active -= 1;
     }
 }
-/// App.tsx:3032,9444,10024,10447: a chosen run, including a settled one, owns
-/// the workroom header. With no run the terminal affordance is in the title bar.
-/// A first send fills the thread before its ledger is available.
+/// App.tsx:3030,9379–9380,10383 at 3f8b2e0b2: the title-bar gate is the
+/// run held for the shown key, including a settled run reopened in the thread.
+/// A first send owns the slot before its ledger lands. Saved turns on the
+/// selected teammate alone are history, not an entry for the shown key.
 pub(super) fn has_shown_run(s: &State) -> bool {
     s.ledger.is_some() || selected_conversation(s).is_some_and(|(teammate, conversation)| {
-        !conversation.turns.is_empty() || s.flight.as_ref().is_some_and(|flight| {
+        s.flight.as_ref().is_some_and(|flight| {
             flight.teammate_id == teammate.id && flight.conversation_id == conversation.conversation_id
         })
     })
