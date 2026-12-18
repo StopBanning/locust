@@ -1,8 +1,8 @@
 //! Words 1, row 2: Team cards said "Runs 167 · Last run never" (Electron Screens.tsx:795, the same in Rust). Runs counts
 //! every conversation the record gives a teammate; Last run was read only from the conversations the list shows, which
 //! leaves out Scout's looks and side chats. Drawn through the Team screen with a real store: a teammate with runs shows
-//! how long ago its newest record was written, "never" is said only with no runs, and runs whose records are gone say
-//! "unknown", not "never".
+//! how long ago its newest record was written. "Never" is said when no time is recorded; a date that cannot be read
+//! draws "unknown".
 use super::*;
 use locust_core::store::Store;
 use std::time::{Duration, SystemTime};
@@ -92,15 +92,20 @@ fn reads_electrons_records_too_and_a_listed_conversation_newer_than_the_records_
     let _ = std::fs::remove_dir_all(root);
 }
 
+// case: Screens.tsx:787–795 (3f8b2e0b2): no lastRunAt means "never"; a supplied date that cannot be read means "unknown".
 #[test]
-fn never_only_with_no_runs_and_runs_whose_records_are_gone_say_unknown() {
+fn absent_dates_say_never_even_with_an_owner_and_an_unreadable_date_says_unknown() {
     let (root, store) = store("gone");
-    store.save_json("teammates.json", &team(json!({"m_trashed": "tm_wren"}))).unwrap();
-    let rt = team_screen(&store, vec![]);
+    store.save_json("teammates.json", &team(json!({"m_trashed": "tm_wren", "m_unreadable_clock": "tm_scout"}))).unwrap();
+    let rt = team_screen(&store, vec![locust_core::ledger::Summary {
+        mission_id: "m_unreadable_clock".into(), updated: "not a timestamp".into(), ..Default::default()
+    }]);
     let wren = text_in(&rt, "team-card-tm_wren");
-    assert!(wren.contains("Runs | 1") && wren.contains("Last run | unknown"), "{wren}");
+    assert!(wren.contains("Runs | 1") && wren.contains("Last run | never"), "{wren}");
     let newt = text_in(&rt, "team-card-tm_newt");
     assert!(newt.contains("Runs | 0") && newt.contains("Last run | never"), "{newt}");
+    let scout = text_in(&rt, "team-card-tm_scout");
+    assert!(scout.contains("Runs | 1") && scout.contains("Last run | unknown"), "{scout}");
     let _ = std::fs::remove_dir_all(root);
 }
 

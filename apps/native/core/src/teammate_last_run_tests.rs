@@ -1,6 +1,6 @@
 //! Words 1, row 2: a card that says "Runs 167" must not say "Last run never". Runs counts every conversation the record
 //! gives a teammate; the last run was read only from the conversations the list shows, which leaves out Scout's looks and
-//! side chats. These read the last run from the records themselves, and say "never" only for a teammate with no runs.
+//! side chats. These read the last run from the records themselves; Electron says "never" only if there is no timestamp.
 use super::*;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -78,12 +78,13 @@ fn the_last_run_is_the_later_of_the_listed_one_and_the_recorded_one() {
     assert_eq!(last_run(Some("not a time"), recorded), recorded, "a time that can be read wins over one that cannot");
 }
 
+// case: Screens.tsx:787–795 (3f8b2e0b2): Runs counts ownership separately; no timestamp says never; an invalid one says unknown.
 #[test]
-fn says_never_only_for_a_teammate_with_no_runs_and_unknown_rather_than_never_when_runs_have_no_time() {
+fn says_never_without_a_timestamp_and_unknown_only_with_an_invalid_timestamp() {
     let ago = |_: &str| Some("2 hours ago".to_owned());
     assert_eq!(last_run_words(167, Some("2026-11-27T08:00:00.000Z"), ago), "2 hours ago");
     assert_eq!(last_run_words(0, None, ago), "never");
-    assert_eq!(last_run_words(167, None, ago), "unknown", "runs and no record left: not never");
+    assert_eq!(last_run_words(167, None, ago), "never", "ownership is not a timestamp; Electron keeps the words independent");
     assert_eq!(last_run_words(3, Some("garbled"), |_| None), "unknown", "Electron's agoLabel ?? 'unknown'");
 }
 
