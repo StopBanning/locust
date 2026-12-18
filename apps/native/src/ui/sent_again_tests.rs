@@ -382,3 +382,41 @@ fn render_job153_failure_reference() {
     rune::tooling::headless(rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING),
         rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
 }
+
+// case: apps/desktop/src/renderer/src/components/Thread.tsx:2150-2154; shell.css:742-746,16494-16529
+#[test]
+fn job154_thread_sign_in_offer_is_the_inset_left_ruled_note_in_both_themes() {
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let rule = CSS.split_once(".lc-rerun {").unwrap().1.split_once('}').unwrap().0;
+    let property = |name: &str| {
+        rule.split_once(&format!("  {name}: ")).unwrap().1.split_once(';').unwrap().0
+    };
+    let px = |s: &str| s.trim_end_matches("px").parse::<f32>().unwrap();
+    let token = |s: &'static str| s.strip_prefix("var(--lc-").unwrap().strip_suffix(')').unwrap();
+    let left = property("border-left").split_whitespace().collect::<Vec<_>>();
+    let padding = property("padding").split_whitespace().collect::<Vec<_>>();
+    assert!(!rule.contains("background:"), "the note inherits its shell's ground, not a boxed fill");
+    let fixture = || failed_turn("codex", "gpt-5", json!({ "kind": "authentication-failed", "message": "Unauthorized." }), |_| {}).0.state;
+    for dark in [true, false] {
+        let mut rt = rune::Runtime::new(fixture(), |s, cx| crate::thread_view::thread_view(s, &Palette::new(cx.system_dark())),
+            (1200.0, 3000.0), rune::Env::new(dark, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.05);
+        let nodes = rt.elements();
+        let find = |key: &str| nodes.iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap();
+        let offer = find("sign-in");
+        let press = find("sign-in-action");
+        let words = nodes.iter().find(|e| e.text.as_deref().is_some_and(|text| text.contains("is signed out. Sign in again"))).unwrap();
+        let tokens = crate::look::tokens(dark);
+        let close = |got: f32, want: f32| assert!((got - want).abs() < 0.6, "got {got}, want {want}");
+        close(offer.border_width, px(left[0]));
+        assert_eq!(offer.border, tokens.color(token(left[2])));
+        assert_eq!(offer.fill, rune::Color::TRANSPARENT);
+        close(offer.radius, px(property("border-radius")));
+        close(offer.rect[0] - find("sign-in-column").rect[0], px(property("margin-left")) + 24.0); // Native message_column's extra gutter.
+        close(words.rect[0] - offer.rect[0], px(padding[3]) + px(left[0]));
+        close(offer.rect[3], press.rect[3] + 2.0 * tokens.px(token(padding[0])));
+        close(press.rect[0] - (words.rect[0] + words.rect[2]), tokens.px(token(property("gap"))));
+        assert_eq!(words.text_color, Some(tokens.color(token(property("color")))));
+    }
+}

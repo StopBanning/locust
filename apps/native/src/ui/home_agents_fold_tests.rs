@@ -99,3 +99,67 @@ fn render_job153_home_reference() {
     rune::tooling::headless(rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING),
         rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
 }
+
+// case: apps/desktop/src/renderer/src/components/FirstLaunch.tsx:749-755,782-789; shell.css:6323-6372
+#[test]
+fn job154_home_draws_a_two_column_raised_agents_card_and_spans_the_odd_last_cell() {
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let block = |selector: &str| CSS.split_once(&format!("{selector} {{")).unwrap().1.split_once('}').unwrap().0;
+    let property = |rule: &'static str, name: &str| {
+        rule.split_once(&format!("  {name}: ")).unwrap().1.split_once(';').unwrap().0
+    };
+    let token = |s: &'static str| s.strip_prefix("var(--lc-").unwrap().strip_suffix(')').unwrap();
+    let px = |s: &str| s.trim_end_matches("px").parse::<f32>().unwrap();
+    let panel_rule = block(".lc-runtimepanel");
+    let cell_rule = block(".lc-runtimecell");
+    let panel_border = property(panel_rule, "border").split_whitespace().collect::<Vec<_>>();
+    let seam = property(block(".lc-runtimepanel > .lc-runtimecell:nth-child(2n)"), "border-left").split_whitespace().collect::<Vec<_>>();
+    let close = |got: f32, want: f32| assert!((got - want).abs() < 0.6, "got {got}, want {want}");
+    assert_eq!(property(panel_rule, "grid-template-columns"), "repeat(2, minmax(0, 1fr))");
+    assert_eq!(property(block(".lc-runtimepanel > .lc-runtimecell:last-child:nth-child(2n + 1)"), "grid-column"), "1 / -1");
+    for dark in [true, false] {
+        let mut s = home(vec![agent("codex", "Codex CLI", true, true), agent("claude", "Claude Code", true, true),
+            agent("cursor", "Cursor Agent", true, false)]).state;
+        s.home.agents_open = true;
+        let mut rt = rune::Runtime::new(s, |s, cx| home_view(s, &Palette::new(cx.system_dark())),
+            (1215.0, 1600.0), rune::Env::new(dark, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.05);
+        let nodes = rt.elements();
+        let find = |key: &str| nodes.iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap();
+        let panel = find("home-agents-card");
+        let mut pair = [find("agents-row-codex"), find("agents-row-claude")];
+        pair.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+        let [first, second] = pair;
+        let tokens = crate::look::tokens(dark);
+        let edge = px(panel_border[0]);
+        assert_eq!(panel.fill, tokens.color(token(property(panel_rule, "background"))));
+        close(panel.border_width, edge);
+        assert_eq!(panel.border, tokens.color(token(panel_border[2])));
+        close(panel.radius, tokens.px(token(property(panel_rule, "border-radius"))));
+        close(first.rect[0], panel.rect[0] + edge);
+        close(first.rect[1], panel.rect[1] + edge);
+        close(first.rect[1], second.rect[1]);
+        close(first.rect[2], second.rect[2]);
+        close(second.rect[0], first.rect[0] + first.rect[2]);
+        close(first.rect[3], px(property(cell_rule, "min-height")));
+        close(first.border_width, 0.0);
+        close(second.border_width, px(seam[0]));
+        assert_eq!(second.border, tokens.color(token(seam[2])));
+        let padding = property(cell_rule, "padding").split_whitespace().collect::<Vec<_>>();
+        let dot = |cell: &rune::ElementInfo| {
+            let id = cell.key.as_deref().unwrap().strip_prefix("agents-row-").unwrap();
+            find(&format!("agents-ready-dot-{id}"))
+        };
+        close(dot(first).rect[0] - first.rect[0], px(padding[1]));
+        close(dot(second).rect[0] - second.rect[0], px(padding[1]) + px(seam[0]));
+        close(dot(first).rect[1] + dot(first).rect[3] / 2.0, first.rect[1] + first.rect[3] / 2.0);
+        let odd = find("agents-row-cursor");
+        close(odd.rect[0], first.rect[0]);
+        close(odd.rect[1], first.rect[1] + first.rect[3]);
+        close(odd.rect[2], panel.rect[2] - edge * 2.0);
+        close(odd.border_width, px(seam[0]));
+        assert_eq!(odd.border, tokens.color(token(seam[2])));
+        assert!(rt.find("agents-sign-in-cursor").is_some(), "the grid does not detach the working action");
+    }
+}
