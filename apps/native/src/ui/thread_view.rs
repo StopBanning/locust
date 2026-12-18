@@ -382,6 +382,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         };
         let mut button = crate::look::controls::send_circle(&l, send_state, button_label)
             .key("send").disabled(!send_enabled);
+        if stopping && cancelling {
+            button = button.opacity(crate::look::controls::SEND_DISABLED_OPACITY);
+        }
         if !stopping {
             button = button.help(if queueing { composer::QUEUE_SEND_TITLE }
                 else { blocked.unwrap_or(composer::SEND_LIVE_TITLE) });

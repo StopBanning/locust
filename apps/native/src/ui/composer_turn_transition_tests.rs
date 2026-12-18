@@ -124,6 +124,10 @@ fn stopping_a_starting_turn_disables_its_only_button_without_a_box_notice() {
     let stopped = shown(&rt, "send");
     assert_eq!(stopped.label.as_deref(), live.label.as_deref());
     assert!(!stopped.focusable, "the current Stop control is disabled while cancelling");
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let opacity: f32 = css.split_once(".lc-send:disabled {").unwrap().1.split_once('}').unwrap().0
+        .split_once("opacity:").unwrap().1.split_once(';').unwrap().0.trim().parse().unwrap();
+    assert!((stopped.opacity - opacity).abs() < 0.002, "disabled Stop uses Electron's subdued opacity");
     assert!(!has(&rt, "stop-beam-canvas"), "the disabled Stop does not keep a moving beam");
     assert!(!has(&rt, "composer-status"), "there is no second status over the box");
 }

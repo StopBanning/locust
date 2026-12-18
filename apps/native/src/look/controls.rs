@@ -515,6 +515,8 @@ pub const SEND_ARROW_SIZE: f32 = 16.0;
 pub const STOP_SQUARE_SIZE: f32 = 14.0;
 pub const STOP_SQUARE_RADIUS: f32 = crate::look::shape::SEND_STOP_MARK;
 pub const STOP_GLOW_BLUR: f32 = 50.0;
+/// shell.css:8862–8865: the same opacity for a disabled Send or Stop.
+pub const SEND_DISABLED_OPACITY: f32 = 0.40;
 
 pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
     let (fill, ink) = match state {
@@ -552,7 +554,7 @@ pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
     };
     if state == SendState::Idle {
         // shell.css:8862-8865 dims the button as a whole, not MetalFx's opaque parent.
-        e = e.opacity(0.40);
+        e = e.opacity(SEND_DISABLED_OPACITY);
     } else {
         e = super::press::pressed_scale(e, super::motion::SEND_PRESS_SCALE);
     }
