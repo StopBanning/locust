@@ -1283,6 +1283,12 @@ impl BotStage {
         self.inner.borrow().bots.get(key).map(|slot| slot.desired.activity)
     }
 
+    /// Whether the mounted caller gave the face renderer a terminal screen.
+    #[cfg(test)]
+    pub fn desired_screen(&self, key: &str) -> Option<bool> {
+        self.inner.borrow().bots.get(key).map(|slot| slot.desired.screen)
+    }
+
     /// Where a bot's gaze is pulled now, (x, y, strength), for the window's own tests.
     /// The seed the face in `key` was made with (`seedOf` of the teammate it was drawn for).
     #[cfg(test)]

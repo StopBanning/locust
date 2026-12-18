@@ -340,6 +340,33 @@ fn templates_refused_choice_keeps_the_amber_alert_above_the_note() {
     }
 }
 
+// case: TeamTemplates.tsx:74–82,109–110; Bot.tsx:2212–2228; shared/avatar.ts:83–89 — the mounted faces use Electron's screen choice.
+#[test]
+fn template_previews_give_each_bot_its_electron_terminal_face_choice() {
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let avatar = include_str!("../../../desktop/src/shared/avatar.ts");
+    let presets = include_str!("../../../desktop/src/shared/team-templates.ts");
+    let listed = avatar.split_once("SCREEN_SHAPES: ").unwrap().1.split_once("([")
+        .unwrap().1.split_once("])").unwrap().0;
+    let mut rt = runtime(true, 1400.0, 1400.0);
+    for on in [true, false] {
+        rt.update(|s, _| s.settings_panel.settings.terminal_faces = on);
+        settle(&mut rt);
+        for template in TEAM_TEMPLATES {
+            for mate in template.teammates {
+                let slot = format!("home-template-{}-{}", template.template_id, mate.name);
+                let expected_shape = presets.split_once(&format!("name: '{}'", mate.name)).unwrap().1
+                    .split_once("bot: { shape: '").unwrap().1.split_once('\'').unwrap().0;
+                let drawn = crate::look::faces::drawn_look(&slot).unwrap();
+                assert_eq!(drawn.0, expected_shape);
+                let wants_screen = on && listed.contains(&format!("'{expected_shape}'"));
+                assert_eq!(rt.state.bot_stage.desired_screen(&slot), Some(wants_screen),
+                    "{slot} uses Electron's screen choice; the shared non-screen renderer's paint is a separate question");
+            }
+        }
+    }
+}
+
 // Capture only the real Home window. The tooling crop is derived from the mounted section.
 #[test]
 fn render_job157_team_templates() {
