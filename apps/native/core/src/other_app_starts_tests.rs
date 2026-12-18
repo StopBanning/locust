@@ -49,3 +49,20 @@ fn a_conversation_whose_file_was_empty_is_announced_once_its_record_lands() {
     assert!(seen.look(Some(dir.0.clone())), "its first record makes it a new conversation");
     assert!(!seen.look(Some(dir.0.clone())), "and announced once");
 }
+
+// Electron appends each later record of a turn to the turn's own file (mission-store index.ts at 3f8b2e0b2, appendEvents),
+// which leaves the folder's own time where it was: the file's own length and time say it changed.
+#[test]
+fn a_record_written_into_a_conversation_already_there_is_told_once() {
+    let dir = folder("written-again");
+    std::fs::write(dir.0.join("mission_a.jsonl"), "{}\n").unwrap();
+    std::fs::write(dir.0.join("mission_b.jsonl"), "{}\n").unwrap();
+    let mut seen = Seen::default();
+    assert!(!seen.look(Some(dir.0.clone())), "the first look only takes what is there");
+    assert!(!seen.look(Some(dir.0.clone())), "nothing changed");
+    let folder_time = std::fs::metadata(&dir.0).unwrap().modified().unwrap();
+    std::fs::OpenOptions::new().append(true).open(dir.0.join("mission_a.jsonl")).unwrap().write_all(b"{}\n").unwrap();
+    assert_eq!(std::fs::metadata(&dir.0).unwrap().modified().unwrap(), folder_time, "the folder's time did not move");
+    assert!(seen.look(Some(dir.0.clone())), "a record written into a conversation already there is told");
+    assert!(!seen.look(Some(dir.0.clone())), "and told once");
+}
