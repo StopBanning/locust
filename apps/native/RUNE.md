@@ -212,6 +212,12 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
   bulleted list's marker as a round dot of a given size and lift above the item's baseline, as Chromium paints
   `list-style: disc`, instead of the font's • glyph. All opt-in; held by `src/ui/reply_type_tests.rs`.
 
+- A backdrop blur now replaces what is behind it inside its shape, as CSS `backdrop-filter` does, instead of laying the
+  blur over the sharp backdrop (`backdrop_composite.wgsl` `fs_cover`, then `fs`; two draws per record in
+  `render/backdrop_blur.rs`). Over an opaque ground the two agree. Over a see-through one (a Mac window whose ground is a
+  native material, the Liquid look) the blurred backdrop is itself partly clear, and the sharp text showed through
+  every frosted menu (18 Dec). `tests/backdrop_blur.rs` `over_a_see_through_ground_the_blur_replaces_what_is_behind`.
+
 The two notes below were written for the first
 two; the later ones are additive in the same way.
 
