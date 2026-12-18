@@ -5,7 +5,6 @@ const FOLDER: &str = "/work/review-fixture";
 
 fn fixture(dark: bool, folder: &str) -> State {
     let mut s = crate::messages::tests_live_state();
-    crate::scenes::seed_picture_agents(&mut s);
     pages::show(&mut s, pages::Page::Conversation);
     s.appearance = Some(dark);
     s.layout_pref = "wide".into();
@@ -202,6 +201,7 @@ fn capture_job163_changes() {
                 ..pane.header.clone()
             },
         ]);
+        crate::scenes::seed_picture_agents(&mut s);
         s
     })
         .srgb_blend(true).font_smoothing(type_::SMOOTHING);
