@@ -105,3 +105,92 @@ fn a_long_codex_refusal_stays_inside_the_composer_at_the_minimum_width() {
     assert!(edge(words.rect) <= width + 0.5, "no refusal text can leave the window");
     assert_eq!(notice.role, "status", "the mounted refusal is a status announcement");
 }
+
+fn codec_working(dark: bool) -> State {
+    let mut s = crate::messages::tests_live_state();
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    s.appearance = Some(dark);
+    s.browser.initialized = true;
+    s.home.splash_open = false;
+    let pane = s.ledger.as_mut().unwrap();
+    pane.header.runtime = Some("codex".into());
+    pane.header.model = Some("gpt-6.1-sol".into());
+    pane.items = vec![ledger::Item::User("Check the build output".into())];
+    pane.snapshot.tip = "m_1".into();
+    pane.due = f64::INFINITY;
+    s.teammates = vec![pane.header.clone()];
+    s.own_turn = Some(OwnTurn { conversation: "m_1".into(), tip: Some("m_1".into()), before: None });
+    s.flight = Some(Flight {
+        teammate_id: "tm_codec".into(),
+        conversation_id: Some("m_1".into()),
+        header: None, after_tip: None, message: None,
+    });
+    s
+}
+
+// Electron 3f8b2e0b2 shell.css:8697–8711,8714–8733; the standard frame
+// has no border at rest, a hairline on hover, and two shadow rings with focus,
+// even when the pointer is moved away. The thread keeps its real chat-bg.
+#[test]
+fn the_working_box_changes_its_edge_with_focus_not_with_theme() {
+    for dark in [true, false] {
+        let mut rt = Box::new(rune::Runtime::new(codec_working(dark), crate::view,
+            (1215., 800.), rune::Env::new(dark, 1.)));
+        let (sans, mono) = crate::look::FAMILIES;
+        rt.set_font_families(sans, mono);
+        settle(&mut rt);
+        let colors = crate::look::tokens(dark);
+        let expected = |selector: &str| spreads(selector).into_iter()
+            .map(|(w, token)| (w, colors.color(token).premul(1.)))
+            .collect::<Vec<_>>();
+        let rect = element(&rt, "composer-box").rect;
+        const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+        // The later one-line grid rule adds layout only.
+        let paint_rule = CSS.split_once("\n.lc-composer__box {").unwrap().1.split_once('}').unwrap().0;
+        assert_eq!(value(paint_rule, "border"), "0");
+        let fill_token = value(paint_rule, "background")
+            .strip_prefix("var(--lc-").unwrap().trim_end_matches(')');
+        let fill = colors.color(fill_token).premul(1.);
+        assert!(rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_RECT
+            && i.fill == fill && i.params[0] == 0.
+            && i.rect.iter().zip(rect).all(|(a, b)| (*a - b).abs() <= 1.0)),
+            "the real composer box paints the CSS ground with no static border");
+        assert!(!element(&rt, "composer").focused);
+        assert!(outlines(&rt).is_empty());
+        let (x, y) = rt.find("composer").expect("working composer textarea");
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        assert_eq!(outlines(&rt), expected(".lc-composer__box:hover"));
+
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        rt.pointer_move(700., 450.);
+        settle(&mut rt);
+        assert!(element(&rt, "composer").focused);
+        let mut rings = expected(".lc-composer__box:focus-within");
+        rings.reverse();
+        assert_eq!(outlines(&rt), rings);
+        assert_eq!(element(&rt, "composer-box").rect, rect, "the painted edge takes no layout space");
+    }
+}
+
+#[test]
+#[ignore = "Job 162 real composer frames; set JOB162_BOX_SNAP, JOB162_BOX_THEME and JOB162_BOX_SCRIPT"]
+fn capture_job162_working_box_edge() {
+    let Ok(out) = std::env::var("JOB162_BOX_SNAP") else { return };
+    let theme = std::env::var("JOB162_BOX_THEME").unwrap_or_else(|_| "dark".into());
+    let script = std::env::var("JOB162_BOX_SCRIPT").expect("timestamped pointer script");
+    let tree = std::path::Path::new(&out).with_extension("json");
+    let app = rune::App::new(rune::tooling::AppSpec {
+        fonts: crate::look::FONTS,
+        families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Working composer edge", (1215., 800.), State::default, crate::view)
+    }).init({
+        let dark = theme == "dark";
+        move || codec_working(dark)
+    }).srgb_blend(true).font_smoothing(type_::SMOOTHING);
+    let args = ["--snap", &out, "--tree", tree.to_str().unwrap(), "--scale", "1",
+        "--at", "1.0", "--theme", &theme, "--script", &script];
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+}
