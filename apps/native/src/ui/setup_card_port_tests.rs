@@ -674,7 +674,7 @@ fn setup_only_scrolls_the_facts_when_the_window_is_short() {
     // TeammateSetup.tsx:27–58; shell.css:10705–10726,10784–10794,11262–11271.
     let mut c = card();
     c.setup = Some(setup());
-    let rt = draw_at(state(Some(c)), 680.0, 420.0, true);
+    let mut rt = draw_at(state(Some(c)), 680.0, 420.0, true);
     let scrim = item(&rt, "dialog-scrim-setup").rect;
     let frame = item(&rt, "setup-card").rect;
     let head = item(&rt, "setup-head").rect;
@@ -685,6 +685,13 @@ fn setup_only_scrolls_the_facts_when_the_window_is_short() {
     assert!(foot[1] > head[1] + head[3]);
     assert!(foot[1] + foot[3] <= frame[1] + frame[3]);
     assert!(item(&rt, "setup-body").rect[3] > foot[1] - head[1] - head[3]);
+    let before = item(&rt, "setup-model").rect;
+    let (x, y) = rt.find("setup-scroll").expect("body has a viewport");
+    rt.wheel(x, y, -120.0);
+    settle(&mut rt);
+    assert!(item(&rt, "setup-model").rect[1] < before[1] - 10.0, "the real body scrolls");
+    assert_eq!(item(&rt, "setup-head").rect, head, "scrolling the facts does not move the header");
+    assert_eq!(item(&rt, "setup-foot").rect, foot, "scrolling the facts does not move the footer");
 }
 
 #[test]
@@ -723,6 +730,7 @@ fn header_close_matches_rest_hover_held_and_keyboard() {
         rt.pointer_move(2.0, 2.0);
         rt.pointer_up(2.0, 2.0);
         settle(&mut rt);
+        let mut rt = draw_at(state(Some(card())), 1100.0, 720.0, dark);
         for _ in 0..4 {
             if item(&rt, "setup-close").focus_visible { break; }
             rt.key(rune::Key::Tab.into());
@@ -730,5 +738,81 @@ fn header_close_matches_rest_hover_held_and_keyboard() {
         }
         assert!(item(&rt, "setup-close").focus_visible);
         assert!(!setup_paint_matches(&rt, "setup-close", l.c("hover-surface-strong")), "keyboard focus uses a ring, not the pointer wash");
+        let [x, y, w, h] = item(&rt, "setup-close").rect;
+        // tokens.css:1007–1015: a 2px ring with a 2px clear offset, outside the snapped target.
+        let ring = [x.round() - 4.0, y.round() - 4.0, (x + w).round() - x.round() + 8.0, (y + h).round() - y.round() + 8.0];
+        assert!(rt.instances.iter().any(|i| i.params[0] == 2.0 && i.fill == [0.0; 4]
+            && i.rect.into_iter().zip(ring).all(|(a,b)| (a - b).abs() < 0.6)
+            && i.border.into_iter().zip(l.c("focus-ring").premul(1.0)).all(|(a,b)| (a - b).abs() < 0.002)),
+            "keyboard focus paints the CSS outline");
     }
+}
+
+// TeammateSetup.tsx:56–59; shell.css:11262–11288,11317–11337.
+// No disabled state is rendered by this component; both actions are always available.
+#[test]
+fn setup_footer_uses_each_buttons_own_electron_ink_on_hover_and_hold() {
+    for dark in [true, false] {
+        let mut rt = draw_at(state(Some(card())), 1100.0, 720.0, dark);
+        let l = crate::look::controls::Look::new(dark);
+        assert_eq!(setup_css_value(".lc-ghostbutton:hover", "background"), "var(--lc-hover-surface-strong)");
+        assert_eq!(setup_css_value(".lc-primarybutton:hover:not(:disabled)", "background"), "var(--lc-primary-bg-hover)");
+        assert!(!setup_paint_matches(&rt, "setup-close-foot", l.c("hover-surface-strong")));
+        assert!(setup_paint_matches(&rt, "setup-edit", l.c("primary-bg")));
+        let (x, y) = rt.find("setup-close-foot").unwrap();
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        assert!(setup_paint_matches(&rt, "setup-close-foot", l.c("hover-surface-strong")));
+        rt.pointer_down(x, y);
+        settle(&mut rt);
+        assert!(setup_paint_matches(&rt, "setup-close-foot", l.c("hover-surface-strong")));
+        let (x, y) = rt.find("setup-edit").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(setup_paint_matches(&rt, "setup-edit", l.c("primary-bg-hover")));
+        rt.pointer_down(x, y);
+        settle(&mut rt);
+        assert!(setup_paint_matches(&rt, "setup-edit", l.c("primary-bg-hover")));
+        assert!(rt.state.setup_card.is_some(), "neither pointer-down dispatches the action");
+    }
+}
+
+// Optional visual proof; production app view on bg-window, like the Electron fixture.
+#[test]
+#[ignore = "optional Job 157 screenshot, run with LOCUST_JOB157_SETUP_PNG"]
+fn draw_job157_setup_dialog() {
+    let Ok(path) = std::env::var("LOCUST_JOB157_SETUP_PNG") else { return };
+    let theme = std::env::var("LOCUST_JOB157_SETUP_THEME").unwrap_or("dark".into());
+    let show = std::env::var("LOCUST_JOB157_SETUP_STATE").unwrap_or("rest".into());
+    let size = match show.as_str() { "narrow" => (560.0, 520.0), "scroll" => (680.0, 420.0), _ => (1100.0, 720.0) };
+    let mut c = card();
+    if !matches!(show.as_str(), "reading" | "error" | "fallback") {
+        c.setup = Some(setup());
+    }
+    if show == "error" { c.problem = Some(PROBLEM.to_owned()); }
+    let spec = rune::tooling::AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Teammate setup", size, State::default, |s, cx| {
+            let p = Palette::new(cx.system_dark());
+            // The window ground, not the sidebar or an artificial comparison colour.
+            col().w_full().h_full().fill(p.bg).children(super::layer(s, &p))
+        })
+    };
+    let tree = std::path::Path::new(&path).with_extension("json");
+    let mut args = vec!["--snap", &path, "--tree", tree.to_str().unwrap(), "--at", "0.65", "--scale", "1", "--theme", &theme];
+    let script = std::env::var("LOCUST_JOB157_SETUP_SCRIPT").ok();
+    if let Some(script) = &script { args.extend(["--script", script]); }
+    let app = rune::App::new(spec).init(move || {
+        let mut s = state(Some(c));
+        if show == "fallback" {
+            s.teammates[0].runtime = None;
+            s.teammates[0].model = None;
+            crate::pick_composer_model(&mut s, ID, TurnPick {
+                runtime: Some("claude".into()), model: "haiku".into(), effort: None, account: None
+            });
+        }
+        s
+    }).srgb_blend(true).tab_visits_controls(true)
+        .font_smoothing(crate::look::type_::SMOOTHING);
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
 }
