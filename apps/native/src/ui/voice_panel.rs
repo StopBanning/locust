@@ -263,6 +263,9 @@ fn platform(s: &State) -> &'static str {
     })
 }
 
+// VoiceButton.tsx:89, for both an empty result and a capture with no samples.
+const NO_WORDS: &str = "No words were heard. Your message is unchanged; try again.";
+
 fn mic(s: &mut State, tx: &mut Tx) {
     let Some(store) = s.data.clone() else { return };
     if s.voice.call.is_some() || s.voice.consent_for.is_some() {
@@ -285,7 +288,7 @@ fn mic(s: &mut State, tx: &mut Tx) {
                     .unwrap_or_else(locust_core::own_models::secrets);
                 std::thread::spawn(move || {
                     let outcome = recording.finish().and_then(|samples| {
-                        let wav = voice_typing::wav(&samples).ok_or("No speech was recorded.")?;
+                        let wav = voice_typing::wav(&samples).ok_or(NO_WORDS)?;
                         VoiceSettings::new(&store, secrets.as_ref(), platform).transcribe(
                             &wav,
                             mode,
@@ -411,6 +414,7 @@ fn poll_capture(s: &mut State, now: f64) -> bool {
             }
         },
         CaptureState::Transcribing(receive) => match receive.try_recv() {
+            Ok(Ok(words)) if words.trim().is_empty() => Some(NO_WORDS.into()),
             Ok(Ok(words)) => {
                 let (start, end) = s.draft.range();
                 let (text, cursor) = voice_typing::insert_text(
@@ -424,6 +428,8 @@ fn poll_capture(s: &mut State, now: f64) -> bool {
                 let inserted = &text[start..cursor];
                 if !inserted.is_empty() {
                     s.draft.insert(inserted);
+                    // Composer.tsx:2298–2303 returns focus with the caret after the new words.
+                    s.draft.focused = true;
                 }
                 None
             }
@@ -760,7 +766,7 @@ pub(super) fn controls(s: &State, p: &Palette) -> Vec<El> {
         || s.voice.consent_for.is_some();
     let queue_waiting = turn_running(s) && queue_key_now(s)
         .is_some_and(|key| s.queue_rows.iter().any(|row| row.key == key));
-    let disabled = unavailable || busy || queue_waiting;
+    let disabled = unavailable || busy || (!recording && queue_waiting);
     // VoiceButton.tsx keeps the accessible name stable while opening or typing. Only recording changes the action.
     let (mic_label, mic_help) = if recording {
         ("Stop voice typing", "Stop and insert the words. Esc cancels.")
@@ -777,6 +783,7 @@ pub(super) fn controls(s: &State, p: &Palette) -> Vec<El> {
     let mic_look = if recording { VoiceLook::Recording } else if disabled { VoiceLook::Disabled } else { VoiceLook::Rest };
     let mic_button = voice_control(&l, &crate::look::icons::MIC, mic_word.as_deref(), mic_label, mic_help, mic_look)
         .key("voice-typing")
+        .cursor(if disabled { rune::Cursor::Default } else { rune::Cursor::Pointer })
         .focusable(!disabled).checked(recording);
     let mut controls = vec![if disabled { mic_button.disabled(true) } else { mic_button.on_press_tx(mic) }];
     if !unavailable && (s.ledger.as_ref().is_some_and(|pane| pane.header.folder.is_some())
@@ -990,31 +997,39 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
         .children(call.name.is_none().then(|| call.home.draw(Some(call), s, p)).into_iter().flatten()))
 }
 
+// VoiceButton.tsx:149–159; shell.css:23661–23663. The 300px box includes its own padding
+// and edge (CSS global border-box). This overlay is not part of the composer's layout.
+fn mic_popover(l: &crate::look::controls::Look, content: El) -> El {
+    const WIDTH: f32 = 300.0;
+    const OFFSET: f32 = 12.0;
+    const PAD: f32 = 12.0;
+    content.w(WIDTH).padding(PAD)
+        .radius(crate::look::shape::VOICE_PANEL_NOTICES_VOICE_CONSENT)
+        .fill(l.c("bg-control")).border(1.0, l.c("border-control")).border_layout()
+        .anchored("voice-typing", rune::Side::Top, rune::Align::End, OFFSET)
+        .raise()
+}
+
 pub(super) fn notices(s: &State, p: &Palette) -> Vec<El> {
     let mut notices = Vec::new();
+    let l = crate::look::controls::Look::new(p.dark);
     if s.voice.consent_for.is_some() {
-        let controls = crate::look::controls::Look::new(p.dark);
-        use crate::look::controls::{button, Tone};
-        notices.push(
+        notices.push(mic_popover(&l,
             col().key("voice-consent").role("dialog").label("Allow OpenAI voice typing")
-                .gap(8.0).padding(10.0).radius(crate::look::shape::VOICE_PANEL_NOTICES_VOICE_CONSENT).fill(p.raised)
-                .child(text(OPENAI_ASK).font(type_::LABEL).color(p.text).wrap())
-                .child(row().gap(8.0)
-                    .child(button(&controls, "Allow", Tone::Active, false)
+                .gap(10.0)
+                .child(text(OPENAI_ASK).font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING)).color(p.text).wrap())
+                .child(row().center_y().gap(4.0)
+                    .child(strip_control(&l, "Allow", "text-secondary", true, None)
                         .key("voice-consent-allow").on_press_tx(allow_openai))
-                    .child(button(&controls, "Not now", Tone::Neutral, false)
+                    .child(strip_control(&l, "Not now", "text-secondary", false, None)
                         .key("voice-consent-not-now").on_press(|s: &mut State| { cancel(s); }))),
-        );
+        ));
     } else if let Some(note) = &s.voice.note {
-        notices.push(
-            text(note.clone())
-                .key("voice-note")
-                .role("status")
-                .live_region(rune::LiveRegion::Polite)
-                .font(type_::LABEL)
-                .color(p.muted)
-                .wrap(),
-        );
+        notices.push(mic_popover(&l,
+            text(note.clone()).key("voice-note")
+                .role("status").live_region(rune::LiveRegion::Polite)
+                .font(type_::LABEL).color(l.c("text-primary")).wrap(),
+        ));
     }
     notices.extend(call_strip(s, p));
     if let Some(live) = live_thread_call(s) {

@@ -342,7 +342,8 @@ pub(crate) const USAGE_PANEL_PLAN_METER_CORNER: f32 = 3.0; // shell.css:24126
 // The usage dialog's interior clip: its 14px corner (shell.css:10713) inside the 1px dialog edge.
 pub(crate) const USAGE_PANEL_DIALOG_CLIP: f32 = CONTROLS_DIALOG_SURFACE - 1.0;
 pub(crate) const VOICE_PANEL_CONNECTOR_CARDS_VOICE_QUESTION: f32 = 8.0;
-pub(crate) const VOICE_PANEL_NOTICES_VOICE_CONSENT: f32 = 8.0;
+// shell.css:23661, .lc-voice__ask and .lc-voice__message.
+pub(crate) const VOICE_PANEL_NOTICES_VOICE_CONSENT: f32 = 12.0;
 // Existing Electron reference: shell.css:26142–26175.
 pub(crate) const WHAT_LOCUST_CAN_STOP_UI_DETAILS_STOPS: f32 = 3.0;
 pub(crate) const WINDOW_GLASS_PANE: f32 = 16.0;
