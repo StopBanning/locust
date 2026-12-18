@@ -238,9 +238,22 @@ pub(super) fn open(s: &mut State) {
         refresh(s, None)
     }
 }
+/// ChangesPanel.tsx:61–80 refreshes after a commit and keeps the previous
+/// reading while a replacement is in flight.
+pub(super) fn committed(s: &mut State, folder: &std::path::Path) {
+    if s.changes.open && s.changes.folder == folder && !turn_running(s) {
+        refresh(s, None);
+    }
+}
+
 fn refresh(s: &mut State, sha: Option<&str>) {
+    if s.changes.open && turn_running(s) {
+        return;
+    }
     let folder = s.changes.folder.clone();
-    s.changes.diff = None;
+    if !s.changes.open {
+        s.changes.diff = None;
+    }
     let sha = sha.map(str::to_owned);
     let store = native::store();
     s.changes_job

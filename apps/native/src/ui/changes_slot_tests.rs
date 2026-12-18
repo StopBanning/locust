@@ -165,10 +165,12 @@ fn capture_job163_changes() {
     let loading = std::env::var_os("LOCUST_JOB163_LOADING").is_some();
     let tree = std::path::Path::new(&out).with_extension("json");
     let dark = theme == "dark";
+    let poll: Option<fn(&mut State, f64, &mut Tx) -> bool> =
+        if loading { None } else { Some(|s, _, _| changes_panel::poll(s)) };
     let spec = rune::tooling::AppSpec {
         fonts: crate::look::FONTS,
         families: crate::look::FAMILIES,
-        poll: (!loading).then_some(|s: &mut State, _, _| changes_panel::poll(s)),
+        poll,
         ..rune::tooling::AppSpec::new("Changes", (1219.0, 800.0), State::default, crate::view)
     };
     let app = rune::App::new(spec).init(move || fixture(dark, &folder))
