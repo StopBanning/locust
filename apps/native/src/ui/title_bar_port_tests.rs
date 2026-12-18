@@ -721,10 +721,9 @@ fn capture_job162_running_title_dot() {
     };
     let app = rune::App::new(spec).init(move || {
         let mut s = job161_run_window();
-        let id = s.ledger.as_ref().unwrap().conversation.conversation_id.clone();
+        s.ledger.as_mut().unwrap().snapshot.running = true;
         s.appearance = Some(dark);
         s.recent.clear();
-        chrome_161_pending(&mut s, id);
         crate::rail::go_home(&mut s);
         s
     }).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
