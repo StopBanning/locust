@@ -417,3 +417,34 @@ fn ancillary_title_uses_the_build_when_the_window_has_no_folder() {
     let rt = job160_window(s);
     assert_eq!(window_info(&rt, "titlebar-workspace-name").text.as_deref(), Some("Locust 0.883.1"));
 }
+
+#[cfg(feature = "tooling")]
+#[test]
+#[ignore = "Job 160 window chrome evidence; set LOCUST_JOB160_CHROME_SNAP, LOCUST_JOB160_CHROME_PAGE and LOCUST_JOB160_CHROME_THEME"]
+fn capture_job160_window_chrome() {
+    let Ok(out) = std::env::var("LOCUST_JOB160_CHROME_SNAP") else { return };
+    let page = match std::env::var("LOCUST_JOB160_CHROME_PAGE").as_deref() {
+        Ok("home") => pages::Page::Home,
+        Ok("routines") => pages::Page::Routines,
+        Ok("board") => pages::Page::Board,
+        Ok("settings") => pages::Page::Settings,
+        _ => pages::Page::Team,
+    };
+    let theme = std::env::var("LOCUST_JOB160_CHROME_THEME").unwrap_or_else(|_| "dark".into());
+    let dark = theme == "dark";
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS,
+        families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Window chrome", (1219.0, 800.0), State::default, crate::view)
+    };
+    let app = rune::App::new(spec).init(move || {
+        let mut s = job160_title_state();
+        s.appearance = Some(dark);
+        s.browser.initialized = true;
+        pages::show(&mut s, page);
+        s
+    }).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    let tree = std::path::Path::new(&out).with_extension("json");
+    let args = ["--snap", &out, "--tree", tree.to_str().unwrap(), "--scale", "1", "--at", "0.5", "--theme", &theme];
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+}
