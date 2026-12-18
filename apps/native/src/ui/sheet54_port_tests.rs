@@ -350,5 +350,7 @@ fn render_job156_sheet_on_its_own_ground() {
     let mut args = vec!["--snap", &out, "--at", "0.5", "--scale", "1", "--theme", &theme];
     let script = std::env::var("LOCUST_JOB156_SHEET_SCRIPT").ok();
     if let Some(script) = &script { args.extend(["--script", script]); }
+    let tree = std::env::var("LOCUST_JOB156_SHEET_TREE").ok();
+    if let Some(tree) = &tree { args.extend(["--tree", tree]); }
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
 }
