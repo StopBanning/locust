@@ -133,7 +133,17 @@ fn dated_routine(id: &str, owner: &str, runs: u64, last: &str) -> Value {
     let mut r = routine(id, owner);
     r["runs"] = json!(runs);
     r["lastRunAt"] = json!(last);
+    r["lastCompletedAt"] = json!(last);
     r
+}
+
+fn routine_attempt(id: &str, status: &str) -> Value {
+    json!({
+        "attemptId":id, "missionId":"sage_run", "runId":"requested_run",
+        "status":status, "step":1, "of":1, "steps":["Read the notes"],
+        "route": {"runtime":"codex","mode":"accept-edits"},
+        "workspaceId":"default", "startedAt":"2026-09-01T10:00:00.000Z", "updatedAt":"2026-09-01T10:00:00.000Z"
+    })
 }
 
 fn store_routines(store: &Store, rows: Vec<Value>) {
@@ -167,18 +177,14 @@ fn team_card_names_the_age_of_sages_completed_routine_without_its_mission() {
     let (root, store) = store("routine-receipt");
     store.save_json("teammates.json", &sage_and_newt()).unwrap();
     let mut r = routine("weekly_brief", "tm_sage");
-    r["execution"] = json!({
-        "attemptId":"sage_attempt", "missionId":"sage_run", "runId":"requested_run",
-        "status":"running", "step":1, "of":1, "steps":["Read the notes"],
-        "route": {"runtime":"codex","mode":"accept-edits"},
-        "workspaceId":"default", "startedAt":"2026-09-01T10:00:00.000Z", "updatedAt":"2026-09-01T10:00:00.000Z"
-    });
+    r["execution"] = routine_attempt("sage_attempt", "running");
     store_routines(&store, vec![r]);
     // The engine's normal final receipt persists the count and end time even if history isn't held in this window.
     locust_core::routines::progress::record_run(&store, "weekly_brief", "sage_attempt", None, None).unwrap();
     let stored = locust_core::routines::list(&store).unwrap();
     let receipt = &stored["routines"][0];
     assert_eq!(receipt["runs"], 1);
+    assert_eq!(receipt["lastCompletedAt"], receipt["lastRunAt"], "record_run stamps the actual completion in the same receipt");
     let completed_at = fixed_time(receipt["lastRunAt"].as_str().unwrap());
     for dark in [true, false] {
         let rt = draw_team(team_state(&store, completed_at + chrono::Duration::hours(2)), dark);
@@ -201,8 +207,9 @@ fn team_card_uses_only_the_newest_completed_date_for_the_owner_not_a_due_date() 
     let newest = dated_routine("confirmed", "tm_sage", 2, "2026-12-18T10:00:00-01:00");
     let other = dated_routine("newts_own", "tm_newt", 1, "2026-12-18T12:55:00Z");
     let pending = dated_routine("nothing_yet", "tm_sage", 0, "2026-12-18T12:50:00Z");
-    let mut missed = dated_routine("newer_missed_slot", "tm_sage", 3, "2026-12-18T12:45:00Z");
-    // Two presentations of the same instant, not a different completed run.
+    let mut missed = dated_routine("newer_missed_slot", "tm_sage", 3, "2026-12-18T08:00:00Z");
+    // A skipped slot controls the next scheduled run but is not the last completion.
+    missed["lastRunAt"] = json!("2026-12-18T12:45:00Z");
     missed["missedAt"] = json!("2026-12-18T13:45:00+01:00");
     let mut passed = newest;
     // A different missed slot may be reported beside a genuinely completed run.
@@ -229,6 +236,41 @@ fn team_card_keeps_the_recovered_mission_time_when_the_routine_clock_has_changed
     let rt = draw_team(s, false);
     assert_eq!(text_in(&rt, "team-last-run-tm_sage"), "Last run | 3 hours ago",
         "the recovered run wins over a stored timestamp that might be a schedule decision");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+// case: routine-store.ts:521–546,587–599 and Screens.tsx:787–795 — a Keep action isn't a completion receipt.
+#[test]
+fn team_card_does_not_treat_keeping_a_held_routine_as_a_completion() {
+    use locust_core::routines::progress::{keep_schedule, record_run};
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let (root, store) = store("routine-keep");
+    store.save_json("teammates.json", &sage_and_newt()).unwrap();
+    let mut completed = routine("weekly_brief", "tm_sage");
+    completed["execution"] = routine_attempt("sage_first", "running");
+    store_routines(&store, vec![completed]);
+    record_run(&store, "weekly_brief", "sage_first", None, None).unwrap();
+    let mut completed = locust_core::routines::list(&store).unwrap()["routines"][0].clone();
+    let finished = fixed_time(completed["lastRunAt"].as_str().unwrap());
+    let clock = finished + chrono::Duration::hours(2);
+    let kept_at = (clock - chrono::Duration::seconds(10)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    completed["execution"] = routine_attempt("sage_second", "held");
+    let mut legacy = completed.clone();
+    legacy["routineId"] = json!("old_brief");
+    legacy["teammateId"] = json!("tm_newt");
+    legacy.as_object_mut().unwrap().remove("lastCompletedAt");
+    store_routines(&store, vec![completed, legacy]);
+    keep_schedule(&store, "weekly_brief", "sage_second", &kept_at).unwrap();
+    keep_schedule(&store, "old_brief", "sage_second", &kept_at).unwrap();
+    let rows = locust_core::routines::list(&store).unwrap();
+    assert_eq!(rows["routines"][0]["lastRunAt"], kept_at, "Keep still advances the schedule clock");
+    assert!(rows["routines"][0].get("execution").is_none());
+    assert_eq!(rows["routines"][0]["runs"], 1);
+    let rt = draw_team(team_state(&store, clock), true);
+    assert_eq!(text_in(&rt, "team-last-run-tm_sage"), "Last run | 2 hours ago",
+        "keeping the routine must not turn a two-hour-old completion into just now");
+    assert_eq!(text_in(&rt, "team-last-run-tm_newt"), "Last run | never",
+        "a legacy schedule clock isn't proof of when it ran");
     std::fs::remove_dir_all(root).unwrap();
 }
 
