@@ -35,8 +35,12 @@ fn test_home() -> State {
 }
 
 fn runtime(dark: bool, width: f32, height: f32) -> rune::Runtime<State> {
+    runtime_for(test_home(), dark, width, height)
+}
+
+fn runtime_for(s: State, dark: bool, width: f32, height: f32) -> rune::Runtime<State> {
     let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
-    let mut rt = rune::Runtime::with_text(test_home(), crate::view, (width, height), rune::Env::new(dark, 1.0), fonts);
+    let mut rt = rune::Runtime::with_text(s, crate::view, (width, height), rune::Env::new(dark, 1.0), fonts);
     rt.set_tab_visits_controls(true);
     settle(&mut rt);
     rt
@@ -255,6 +259,34 @@ fn templates_card_hover_held_focus_and_disabled_have_electrons_state_paints() {
         settle(&mut rt);
         assert_eq!(rt.cursor(), rune::Cursor::Default);
         paint(rt.painted_fill(other).unwrap(), over(base, wash).alpha(opacity), "disabled cards still show Electron's :hover wash");
+    }
+}
+
+// case: TeamTemplates.tsx:93–100 and shell.css:7438–7446,19019–19021 — the inline, amber refusal and the ordinary-teammate note.
+#[test]
+fn templates_refused_choice_keeps_the_amber_alert_above_the_note() {
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let width = 1400.0;
+    let height = 1400.0;
+    let description = rule(".lc-teamtemplates__problem {").split_once("font-size:").unwrap().1.split_once(';').unwrap().0.trim();
+    for dark in [true, false] {
+        let l = Look::new(dark);
+        let mut s = test_home();
+        s.home.template_problem = Some("The fixture refused Wren.".into());
+        let rt = runtime_for(s, dark, width, height);
+        let alert = find(&rt, "home-templates-problem");
+        let note = find(&rt, "home-templates-note");
+        assert_eq!(alert.role, "alert");
+        assert_eq!(alert.text.as_deref(), Some("The fixture refused Wren."));
+        paint(alert.text_color.unwrap(), color(&l, value(".lc-tone-amber.lc-tone-amber {", "color")), "inline refusal ink");
+        let line = px(description, &l) * type_::LEADING;
+        close(alert.rect[3], line, "refusal takes the description's size");
+        close(note.rect[1] - bottom(&alert), px(value(".lc-hometeam {", "gap"), &l), "the note follows the alert");
+        for id in ["software", "money", "writing"] {
+            let card = find(&rt, &format!("home-template-{id}"));
+            assert!(card.focusable, "all choices are available after refusal");
+            assert!(alert.rect[1] > bottom(&card), "the alert is under every card");
+        }
     }
 }
 
