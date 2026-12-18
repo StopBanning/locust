@@ -5110,3 +5110,7 @@ mod shown_conversation_owner_tests;
 
 #[cfg(test)]
 mod face_window_presence_tests;
+
+#[cfg(test)]
+#[path = "ui/changes_slot_tests.rs"]
+mod changes_slot_tests;

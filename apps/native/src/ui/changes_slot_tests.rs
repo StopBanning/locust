@@ -1,0 +1,179 @@
+//! Probe the real workroom and its competing sibling surfaces, not the standalone Changes render.
+use super::*;
+
+const FOLDER: &str = "/work/review-fixture";
+
+fn fixture(dark: bool, folder: &str) -> State {
+    let mut s = crate::messages::tests_live_state();
+    crate::scenes::seed_picture_agents(&mut s);
+    pages::show(&mut s, pages::Page::Conversation);
+    s.appearance = Some(dark);
+    s.layout_pref = "wide".into();
+    s.browser.initialized = true;
+    s.home.folder_path = Some(folder.into());
+    s.home.splash_open = false;
+    s.status = "Ready".into();
+    s.composer_mode = Some("ask".into());
+    let pane = s.ledger.as_mut().unwrap();
+    pane.header.role = "Code & Migrations".into();
+    pane.header.runtime = Some("codex".into());
+    pane.header.model = Some("gpt-6.1-sol".into());
+    pane.snapshot.running = false;
+    pane.snapshot.live = None;
+    pane.snapshot.tip = "m_1".into();
+    pane.items = vec![
+        ledger::Item::User("Inspect the folder changes.".into()),
+        ledger::Item::Assistant { item_id: "a1".into(), text: "The fixture is ready to review.".into(), r#final: true },
+    ];
+    pane.due = f64::INFINITY;
+    s.teammates = vec![pane.header.clone()];
+    s
+}
+
+fn settle(rt: &mut rune::Runtime<State>) {
+    for _ in 0..15 { rt.frame(0.05); }
+}
+
+fn window(width: f32) -> rune::Runtime<State> {
+    let mut rt = rune::Runtime::with_text(fixture(true, FOLDER), crate::view, (width, 800.0),
+        rune::Env::new(true, 1.0), rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+    rt.frame(0.0);
+    settle(&mut rt);
+    rt
+}
+
+fn find(rt: &rune::Runtime<State>, key: &str) -> Option<rune::ElementInfo> {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+fn click(rt: &mut rune::Runtime<State>, key: &str) {
+    let (x,y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.016);
+    settle(rt);
+}
+
+fn open(rt: &mut rune::Runtime<State>) {
+    click(rt, "thread-header-changes");
+    assert_eq!(rt.state.page, pages::Page::Conversation, "Changes is not a page");
+    assert!(find(rt, "changes-panel").is_some(), "the side slot is mounted");
+    assert!(find(rt, "composer").is_some(), "the conversation is still mounted");
+}
+
+// case: apps/desktop/src/renderer/src/App.tsx:10398
+// App.tsx:10398–10415 and :11366–11371; shell.css:7885–7887.
+#[test]
+fn changes_toggle_reserves_the_css_width_and_preserves_the_draft_and_thread() {
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let rule = CSS.split_once(".lc-shell.has-changes {").unwrap().1.split_once("clamp(").unwrap().1
+        .split_once(')').unwrap().0;
+    let widths = rule.split(',').map(|v| v.trim().trim_end_matches("px").trim_end_matches("vw").parse::<f32>().unwrap())
+        .collect::<Vec<_>>();
+    for width in [1219.0, 1550.0, 2370.0] {
+        let mut rt = Box::new(window(width));
+        rt.update(|s, _| s.draft.replace_text("Still here when Changes closes."));
+        rt.frame(0.016);
+        let before = find(&rt, "composer-box").unwrap().rect[2];
+        open(&mut rt);
+        let p = find(&rt, "changes-panel").unwrap();
+        let composer = find(&rt, "composer-box").unwrap().rect;
+        assert!((p.rect[2] - (width*widths[1]/100.0).clamp(widths[0],widths[2])).abs() < 0.6,
+            "the panel owns the CSS width: {p:?}");
+        assert!((p.rect[0] + p.rect[2] - width).abs() < 0.6, "the panel touches the right edge");
+        assert!(composer[0]+composer[2] <= p.rect[0] + 0.6, "the box is not under the panel");
+        assert!(find(&rt, "thread-header-changes").is_some());
+        if width == 1219.0 { assert!(composer[2] < before, "only the one pane reservation constrains the box"); }
+        click(&mut rt, "changes-close");
+        assert!(find(&rt, "changes-panel").is_none());
+        assert_eq!(rt.state.draft.text, "Still here when Changes closes.");
+        assert_eq!(rt.state.page, pages::Page::Conversation);
+        click(&mut rt, "thread-header-changes");
+        click(&mut rt, "thread-header-changes");
+        assert!(find(&rt, "changes-panel").is_none(), "the same header control closes it");
+    }
+}
+
+// case: apps/desktop/src/renderer/src/App.tsx:11360
+// Viewer, then Beside, then Review, then Changes, then Activity (App.tsx:11180–11400).
+#[test]
+fn changes_yields_to_viewer_beside_and_review_but_precedes_activity() {
+    let mut rt = Box::new(window(1219.0));
+    open(&mut rt);
+    rt.update(|s, _| s.inspector_open = true);
+    settle(&mut rt);
+    assert!(find(&rt, "inspector-panel").is_none(), "Changes owns the slot before Activity");
+
+    rt.update(|s, _| {
+        s.beside = Some(crate::beside::BesideState {
+            mission_id: "another".into(), title: "Another conversation".into(), owner_name: None,
+            prompt: "Look here too.".into(), reply_lines: vec![],
+        });
+        s.file_view = Some((reply_actions::FileTarget { path: "readme.txt".into(), start: 1, end: 1 },
+            Ok("A file in the viewer".into())));
+    });
+    settle(&mut rt);
+    assert!(find(&rt, "file-reader").is_some());
+    assert!(find(&rt, "beside-panel").is_none());
+    assert!(find(&rt, "changes-panel").is_none(), "the viewer takes the slot");
+    rt.update(|s, _| s.file_view = None);
+    settle(&mut rt);
+    assert!(find(&rt, "beside-panel").is_some());
+    assert!(find(&rt, "changes-panel").is_none(), "Beside takes the slot");
+
+    rt.update(|s, _| {
+        s.beside = None;
+        s.review = Some(crate::review_changes::Review {
+            teammate_id: "tm_codec".into(), name: "Codec".into(), folder: FOLDER.into(),
+            review: None, preview: None, problem: None, showing: None, turn_text: None,
+            note: None, editing: false, message: Default::default(), working: false, was_running: false,
+        });
+    });
+    settle(&mut rt);
+    assert!(find(&rt, "review-changes").is_some());
+    assert!(find(&rt, "changes-panel").is_none(), "Review takes the slot");
+    rt.update(|s, _| s.review = None);
+    settle(&mut rt);
+    assert!(find(&rt, "changes-panel").is_some(), "closing the higher pane restores Changes");
+    click(&mut rt, "changes-close");
+    assert!(find(&rt, "inspector-panel").is_some(), "then the held Activity fills the slot");
+}
+
+// case: apps/desktop/src/renderer/src/App.tsx:2101
+#[test]
+fn the_terminal_press_closes_changes_and_returning_does_not_revive_it() {
+    let mut rt = Box::new(window(1219.0));
+    open(&mut rt);
+    rt.update(|s, _| s.terminal.mounted = true); // no subprocess in the mount fixture
+    settle(&mut rt);
+    click(&mut rt, "terminal-toggle");
+    assert!(rt.state.terminal.open);
+    assert!(find(&rt, "changes-panel").is_none());
+    click(&mut rt, "terminal-toggle");
+    assert!(find(&rt, "changes-panel").is_none());
+    assert_eq!(rt.state.page, pages::Page::Conversation);
+}
+
+#[cfg(feature = "tooling")]
+#[test]
+#[ignore = "Capture the real window on a local fixture repository"]
+fn capture_job163_changes() {
+    let Ok(out) = std::env::var("LOCUST_JOB163_SNAP") else { return };
+    let folder = std::env::var("LOCUST_JOB163_FOLDER").unwrap();
+    let theme = std::env::var("LOCUST_JOB163_THEME").unwrap();
+    let script = std::env::var("LOCUST_JOB163_SCRIPT").unwrap();
+    let loading = std::env::var_os("LOCUST_JOB163_LOADING").is_some();
+    let tree = std::path::Path::new(&out).with_extension("json");
+    let dark = theme == "dark";
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS,
+        families: crate::look::FAMILIES,
+        poll: (!loading).then_some(|s: &mut State, _, _| changes_panel::poll(s)),
+        ..rune::tooling::AppSpec::new("Changes", (1219.0, 800.0), State::default, crate::view)
+    };
+    let app = rune::App::new(spec).init(move || fixture(dark, &folder))
+        .srgb_blend(true).font_smoothing(type_::SMOOTHING);
+    let args = ["--snap", &out, "--tree", tree.to_str().unwrap(), "--scale", "1",
+        "--at", "2", "--theme", &theme, "--script", &script];
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+}
