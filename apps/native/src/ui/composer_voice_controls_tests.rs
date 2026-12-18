@@ -334,6 +334,7 @@ fn the_disabled_microphone_stays_muted_when_the_pointer_enters() {
         rt.pointer_move(x, y);
         rt.frame(0.3);
         assert_ne!(rt.painted_fill("voice-typing"), Some(l.c("hover-surface")));
+        assert_eq!(rt.cursor(), rune::Cursor::Default);
         assert_eq!(shown(&rt, word).text_color, Some(l.c("text-muted")));
         assert!(!item(&rt, "voice-typing").focusable);
     }

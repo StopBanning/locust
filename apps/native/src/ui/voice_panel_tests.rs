@@ -774,9 +774,11 @@ fn assert_mic_popover(rt: &Runtime<State>, key: &str, dark: bool) {
     let mic = voice_element(rt, "voice-typing");
     let l = crate::look::controls::Look::new(dark);
     let css = voice_css_rule();
-    assert!(css.contains("bottom: calc(100% + 12px); right: 0"));
+    let offset: f32 = css.split_once("bottom: calc(100% + ").unwrap().1
+        .split_once("px)").unwrap().0.parse().unwrap();
+    assert!(css.contains("right: 0"));
     assert!((note.rect[0] + note.rect[2] - (mic.rect[0] + mic.rect[2])).abs() <= 1.);
-    assert!((mic.rect[1] - (note.rect[1] + note.rect[3]) - 12.).abs() <= 1.);
+    assert!((mic.rect[1] - (note.rect[1] + note.rect[3]) - offset).abs() <= 1.);
     assert_eq!(note.rect[2], css_px(css, "width:"));
     assert_eq!(note.radius, css_px(css, "border-radius:"));
     assert_eq!(note.fill, l.c("bg-control"));
@@ -974,4 +976,17 @@ fn render_job155_voice_surface() {
     }
     crate::picture_render(&[("voice", picture_voice)], args);
     PICTURE_CHANNELS.with(|slots| slots.borrow_mut().clear());
+}
+
+// case: apps/desktop/src/renderer/src/components/VoiceOrb.tsx:25–27,49–54,81 — reduce steps the redraw, not the amplitude
+#[test]
+fn the_still_halftone_holds_the_raw_level_until_it_enters_the_next_bucket() {
+    let prior = OrbFrame::sample(OrbFrame::default(), [0., 0.31], 0., true);
+    assert!((prior.shown - 0.31).abs() < 0.0001);
+    let same = OrbFrame::sample(prior, [0., 0.34], 10., true);
+    assert_eq!(same.shown, prior.shown);
+    let next = OrbFrame::sample(same, [0., 0.36], 20., true);
+    assert!((next.shown - 0.36).abs() < 0.0001);
+    assert!(next.speaking);
+    assert!(!next.moving);
 }

@@ -882,13 +882,15 @@ pub(super) fn voice_control(
         VoiceLook::Recording => (l.c("text-primary"), Some(l.c("hover-surface")), Some(l.c("text-primary"))),
         VoiceLook::OnCall => (l.c("lime-text"), Some(l.c("lime-tint")), Some(l.c("lime-border"))),
     };
+    // VoiceButton.tsx:151 and shell.css:9095–9108,23659.
+    const GLYPH: f32 = 17.0;
     let mut button = row()
-        .py(4.0)
-        .px(6.0)
-        .gap(4.0)
+        .py(l.t.px("space-2"))
+        .px(l.t.px("space-3"))
+        .gap(l.t.px("space-2"))
         .center_y()
         .radius(l.t.px("radius-control"))
-        .child(crate::look::controls::glyph(l, glyph, 17.0, Some(ink)))
+        .child(crate::look::controls::glyph(l, glyph, GLYPH, Some(ink)))
         .children(busy_word.map(|word| text(word.to_owned()).font(l.ty.control.features("'tnum' 1")).color(ink)))
         .role("button")
         .label(label.to_owned())
@@ -1108,7 +1110,8 @@ fn home_voice_orb(p: &Palette, frame: OrbFrame) -> El {
     let breath = if frame.moving { 0.04 * (frame.time * 1.6).sin() } else { 0.0 };
     let reach = center * (0.8 + 0.2 * frame.shown + breath);
     let ink = if frame.speaking { crate::look::controls::Look::new(p.dark).c("lime") } else { p.secondary };
-    let mut orb = el().size(SIZE, SIZE).key("voice-chatgpt-orb").label("Voice").a11y_hidden();
+    let mut orb = el().size(SIZE, SIZE).shrink_weight(0.0).key("voice-chatgpt-orb").label("Voice")
+        .a11y_hidden().instant_changes();
     for row in 0..11 {
         for column in 0..=ACROSS {
             let x = (column as f32 + if row % 2 == 0 { 0.5 } else { 0. }) * pitch;
