@@ -1388,6 +1388,11 @@ pub(super) fn quiet_minutes(s: &State, live: &locust_core::thread_view::LiveLine
 /// else (just after Send, while `flight` is active before the record exists) Electron's initial
 /// "Starting…" line beside the breathing orb.
 fn live_for_thread(s: &State) -> Option<locust_core::thread_view::LiveLine> {
+    // App.tsx:5827–5843 (3f8b2e0b2): a follow-up puts its own starting
+    // run after the earlier turns even while the host has not named it.
+    if stop_press_ui::starting(s) {
+        return locust_core::thread_view::live_line(&[], true, &chrono::Utc::now().to_rfc3339(), false);
+    }
     match &s.ledger {
         // A first send accepted but not read back yet keeps Electron's `starting` line: its run has no events
         // (App.tsx:5871 `phase: 'starting', events: []`), and a pane opened for it has no snapshot yet.

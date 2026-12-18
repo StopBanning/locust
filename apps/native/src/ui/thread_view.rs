@@ -2051,6 +2051,14 @@ fn enable_auto_mode(s: &mut State) {
 /// ThreadItems.tsx), so neither a pulsing dot nor the window's "Working…" is drawn here (Colin, 29 Nov: "random
 /// working in the corner").
 fn composer_status(s: &State, p: &Palette) -> Option<El> {
+    // App.tsx:5827–5843 / Thread.tsx:527–545 (3f8b2e0b2): the
+    // provisional run speaks in the thread. Composer.tsx:1821–1828
+    // reserves its notice for something the person needs to read.
+    let status = s.status.as_str();
+    let words = status.rsplit_once(": ").map_or(status, |(_, words)| words);
+    if s.status_tone == StatusTone::Muted && words == "Sending…" {
+        return None;
+    }
     let working = locust_core::thread_view::sweep_text("working");
     let said = (!s.status.trim().is_empty() && s.status != LOADING_CONVERSATION && s.status != "Ready" && s.status != working)
         .then_some(s.status.as_str())?;
