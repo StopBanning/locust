@@ -277,7 +277,8 @@ fn mounted_pretty_note(c: SetupCard, name: &str, dark: bool, smoothing: rune::Fo
         let p = Palette::new(cx.system_dark());
         // These fixtures' Electron line lengths were measured in a 380px dialog.
         // A narrow host still gives the same CSS body and keeps the wrapping witness.
-        col().w(380.0).h_full().children(super::view(s, &p))
+        col().w_full().h_full()
+            .child(col().w(380.0).h_full().children(super::view(s, &p)))
     }, (800.0, 800.0), Env::new(dark, 1.0), fonts);
     settle(&mut rt);
     rt
