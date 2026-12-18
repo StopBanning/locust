@@ -3053,12 +3053,13 @@ fn splash_view(s: &State, p: &Palette) -> El {
     }
     let close = row().key("whats-new-close").label("Close").role("button").focusable(true)
         .size(28.0, 28.0).center().radius(l.t.px("radius-button"))
-        .hover(l.c("hover-surface-strong"))
+        .fill(rune::Color::TRANSPARENT) // shell.css:10763.
+        .hover(l.c("hover-surface-strong")) // shell.css:10776–10779.
         .press(controls::over_to(l.c("hover-surface-strong"), l.c("lime-tint-strong")))
         .hover_motion(rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE),
             rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE))
         .hover_group()
-        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .focus_ring(2.0, 2.0, l.c("focus-ring")) // tokens.css:1007–1015.
         .child(controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted")))
             .group_color(l.c("text-primary")))
         .on_press(close_whats_new);
