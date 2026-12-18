@@ -190,7 +190,14 @@ fn an_unmatched_starter_keeps_the_message_in_the_home_box() {
 #[test]
 fn mounted_starters_keep_electrons_grid_and_control_paint() {
     for width in [740.0, 1215.0] {
-        let mut rt = scene(width);
+        let mut state = State::default();
+        home_reference_scene(&mut state);
+        state.home.splash_open = false;
+        state.scene_live_now_ms = Some(1_800_000_000_000);
+        let mut rt = rune::Runtime::with_text(state, crate::view, (width, 2000.0), rune::Env::new(true, 1.0),
+            rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+        rt.set_tab_visits_controls(true);
+        for _ in 0..8 { rt.frame(0.05); }
         let sheet = include_str!("../../../desktop/src/renderer/src/shell.css");
         let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
         let rule = |selector: &str| sheet.split_once(selector).unwrap().1.split_once('}').unwrap().0;
@@ -208,7 +215,10 @@ fn mounted_starters_keep_electrons_grid_and_control_paint() {
         let padding = value(rule(".lc-homestart__start {"), "padding:");
         let uniform = padding.split_whitespace().next().map(px).unwrap();
         let seat = px(&value(rule(".lc-homestart__icon {"), "height:"));
-        assert!((start.rect[3] - seat - uniform * 2.0).abs() < 0.6, "the normal button is 18px high plus padding");
+        let body_px = px(tokens.split_once("--lc-text-body:").unwrap().1.split_once(';').unwrap().0);
+        let leading: f32 = tokens.split_once("--lc-leading-prose:").unwrap().1.split_once(';').unwrap().0.trim().parse().unwrap();
+        assert!((start.rect[3] - seat.max(body_px * leading) - uniform * 2.0).abs() < 0.6,
+            "normal button must have the body's actual line box plus Electron's padding, got {:?}", start.rect);
         if width <= 760.0 {
             assert_eq!(plan.rect[0], debug.rect[0]);
             assert!(debug.rect[1] > plan.rect[1]);
@@ -232,4 +242,51 @@ fn mounted_starters_keep_electrons_grid_and_control_paint() {
         assert_eq!(shape(&rt, "starter-compare-plan").fill, l.c("hover-surface-strong"));
         assert_eq!(shape(&rt, "starter-compare-plan").border, l.c("border-strong"));
     }
+}
+
+#[test]
+#[ignore = "Job 157 visual fixture: LOCUST_JOB157_STARTER_PNG and optional LOCUST_JOB157_STARTER_SCRIPT"]
+fn render_job157_starter_list() {
+    let Ok(path) = std::env::var("LOCUST_JOB157_STARTER_PNG") else { return };
+    let theme = std::env::var("LOCUST_JOB157_THEME").unwrap_or_else(|_| "dark".into());
+    let view = std::env::var("LOCUST_JOB157_STARTER_STATE").unwrap_or_default();
+    let narrow = view == "narrow";
+    let width = if narrow { 668.0 } else { 726.0 };
+    let issue = view.starts_with("header") || view == "held-header";
+    let tight = view == "tight";
+    let roles = view == "roles";
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS,
+        families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("StarterList", (if narrow { 740.0 } else { 1215.0 }, 390.0),
+            move || {
+                let mut s = State::default();
+                home_reference_scene(&mut s);
+                s.home.fit.tight = tight;
+                s.home.starter_single_column.set(narrow);
+                if roles {
+                    for (mate, role) in s.teammates.iter_mut().zip(["Writer", "Designer", "Editor"]) {
+                        mate.role = role.to_owned();
+                    }
+                }
+                if issue {
+                    let folder = std::path::PathBuf::from("/Users/person/work");
+                    s.home.folder_path = Some(folder.display().to_string());
+                    s.issues.ready = Some((folder, true));
+                }
+                s
+            },
+            move |state, cx| {
+                let p = Palette::new(cx.system_dark());
+                let l = crate::look::controls::Look::new(p.dark);
+                let (head, list) = home_starters(state, &l);
+                col().w_full().h_full().pl(20.0).pt(30.0).fill(p.bg)
+                    .child(col().w(width).gap(l.t.px("space-2")).child(head).child(list))
+            })
+    };
+    let app = rune::App::new(spec).srgb_blend(true).tab_visits_controls(true).font_smoothing(type_::SMOOTHING);
+    let script = std::env::var("LOCUST_JOB157_STARTER_SCRIPT").ok();
+    let mut args = vec!["--snap", &path, "--at", "0.6", "--scale", "1", "--theme", &theme];
+    if let Some(script) = &script { args.extend(["--script", script]); }
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
 }
