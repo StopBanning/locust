@@ -738,31 +738,35 @@ pub(super) fn poll_templates(s: &mut State) -> bool {
 }
 
 /// TeamTemplates.tsx:40–101: the three choices share a section, and each whole card is one button.
-fn team_templates(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
+fn team_templates(s: &State, l: &crate::look::controls::Look) -> El {
     let make = s.home.template_job.as_ref().map(|(id, _, _)| *id);
-    let boxed = || row().gap(l.t.px("space-2")).center_y().px(l.t.px("space-3"))
-        .h(26.0).radius(l.t.px("radius-control")).border(1.0, l.c("border-card"))
-        .hover(l.c("hover-surface")).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).role("button");
-    let header = row().key("home-templates-top").w_full().gap(l.t.px("space-3")).center_y()
-        .child(text(START_WITH_A_TEAM.to_owned()).font(type_::TITLE).color(p.text).grow(1.0))
-        .child(boxed().key("home-team-from-image").label(TEAM_FROM_IMAGE)
-            .child(text(TEAM_FROM_IMAGE.to_owned()).font(type_::LABEL).color(p.text))
+    // The grid listens to its section's width, not the containing window (shell.css:7291–7295).
+    let stack = rune::memo::layout_with("home-templates", |r| r[2] <= 600.0).unwrap_or(false);
+    let short = window_short();
+    let tight = s.home.fit.tight;
+    let gap = l.t.px("space-3");
+    let header = row().key("home-templates-top").w_full().gap(l.t.px("space-4")).center_y()
+        .child(text(START_WITH_A_TEAM).key("home-templates-heading").role("heading").level(2)
+            .font(type_::HOME_SECTION_HEAD.lh(type_::HOME_SECTION_HEAD.size * type_::LEADING))
+            .color(l.c("text-secondary")).grow(1.0))
+        .child(chip_button(l, TEAM_FROM_IMAGE).key("home-team-from-image").cursor(rune::Cursor::Pointer)
             .on_press_tx(|s: &mut State, tx: &mut Tx| {
                 if crate::pages::is(s, crate::pages::Page::Home) && templates_reachable(s) {
                     crate::people_panel::import_team_from_image(tx);
                 }
             }))
-        .child(boxed().key("home-templates-new-teammate").label(NEW_TEAMMATE)
-            // TeamTemplates.tsx:48–50: the PLUS glyph is not part of the button's name.
-            .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 13.0, Some(p.text))
+        // TeamTemplates.tsx:48–50 and shell.css:22373–22375: the icon is not part of the button's name.
+        .child(chip_surface(l, NEW_TEAMMATE).key("home-templates-new-teammate").ml(gap).cursor(rune::Cursor::Pointer)
+            .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 13.0, Some(l.c("chip-text")))
                 .key("home-templates-new-plus").a11y_hidden())
-            .child(text(NEW_TEAMMATE.to_owned()).font(type_::LABEL).color(p.text))
+            .child(text(NEW_TEAMMATE).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
             .on_press(|s: &mut State| {
                 if crate::pages::is(s, crate::pages::Page::Home) && templates_reachable(s) {
                     crate::people_panel::open_home_new(s);
                 }
             }));
-    let choices = row().w_full().gap(l.t.px("space-3")).children(TEAM_TEMPLATES.iter().map(|template| {
+    let choices = if stack { col() } else { row() };
+    let choices = choices.w_full().gap(gap).children(TEAM_TEMPLATES.iter().map(|template| {
         use crate::look::faces::{BotFaceOpts, bot_face_with_look};
         use locust_core::bot_rig::{BotMotionLevel, FaceActivity};
         let id = template.template_id;
@@ -770,7 +774,7 @@ fn team_templates(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El
         let disabled = make.is_some();
         let names = || template.teammates.iter().map(|mate| mate.name);
         let activity = if working { FaceActivity::Working } else { FaceActivity::Idle };
-        let faces = row().key(format!("home-template-faces-{id}")).gap(l.t.px("space-3")).center_y()
+        let faces = row().key(format!("home-template-faces-{id}")).gap(gap).center_y()
             .a11y_hidden().children(template.teammates.iter().map(|mate| {
                 let avatar = template_avatar(id, mate);
                 let look = native::FaceLook {
@@ -785,24 +789,32 @@ fn team_templates(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El
             }));
         let title = text(if working { "Adding the team…" } else { template.title })
             .key(format!("home-template-title-{id}"))
-            .font(type_::TEAMMATE_NAME).color(l.c("text-name")).wrap();
+            .font(card_line(type_::TEAMMATE_NAME)).color(l.c("text-name")).wrap();
         let title = if working { title.live_region(rune::LiveRegion::Polite) } else { title };
-        let card = col().grow(1.0).min_w(0.0).gap(l.t.px("space-4")).padding(l.t.px("space-5"))
-            .radius(l.t.px("radius-card")).fill(l.c("bg-raised")).border(1.0, l.c("border-card"))
+        // shell.css:7339–7353,7409–7415,23856–23860,24007–24011: tight wins on the
+        // vertical inset and minimum; the short-window rule still sets the lateral inset.
+        let pad_y = if tight { 8.0 } else if short { 6.0 } else { 14.0 };
+        let (left, right) = if short { (12.0, 10.0) } else { (14.0, 14.0) };
+        let height = if tight { 66.0 } else if short { 0.0 } else { 76.0 };
+        let card = col().min_w(0.0).min_h(height).gap(10.0).py(pad_y).pl(left).pr(right)
+            .radius(l.t.px("radius-card")).fill(l.c("bg-raised")).border(1.0, l.c("border-card")).border_layout()
             .key(format!("home-template-{id}")).role("button")
             .label(format!("Start with the {} team: {}", template.title, names().collect::<Vec<_>>().join(", ")))
             .focusable(!disabled).disabled(disabled)
+            // Electron's card :hover applies even while disabled; the cursor and press do not.
+            .hover(l.c("hover-surface")).hover_border(l.c("hover-border"))
             .child(faces)
-            .child(col().gap(l.t.px("space-2")).child(title)
-                .child(text(template.line.to_owned()).font(type_::LABEL).color(l.c("text-secondary")).wrap())
+            .child(col().gap(l.t.px("space-1")).child(title)
+                .child(text(template.line).key(format!("home-template-line-{id}"))
+                    .font(type_::BODY.lh(type_::BODY.size * 1.45)).color(l.c("text-secondary")).wrap())
                 .child(text(names().collect::<Vec<_>>().join(" · ")).key(format!("home-template-names-{id}"))
-                    .font(type_::LABEL).color(l.c("text-muted")).wrap()));
+                    .font(card_line(type_::HOME_ROUTE)).color(l.c("text-muted")).truncate()));
+        let card = if stack { card.w_full() } else { card.w(0.0).grow(1.0) };
         if disabled {
-            // shell.css:7443–7444: keep the working card undimmed; the other two cannot be used.
+            // shell.css:7429–7436: keep the working card undimmed; the other two cannot be used.
             if working { card } else { card.opacity(0.55) }
         } else {
-            card.hover(l.c("hover-surface")).hover_border(l.c("hover-border"))
-                .focus_ring(2.0, 2.0, l.c("lime-border-strong"))
+            card.cursor(rune::Cursor::Pointer).focus_ring(2.0, 2.0, l.c("lime-border-strong"))
                 .on_press(move |s: &mut State| apply_template(s, id))
                 .on_key(move |s: &mut State, event, tx| {
                     if event.key != rune::Key::Enter || event.mods != rune::Mods::default() { return false; }
@@ -811,12 +823,12 @@ fn team_templates(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El
                 })
         }
     }));
-    col().w_full().gap(l.t.px("space-3")).key("home-templates").role("region").label(START_WITH_A_TEAM)
+    col().w_full().gap(gap).key("home-templates").role("region").label(START_WITH_A_TEAM)
         .child(header).child(choices)
         .children(s.home.template_problem.as_ref().map(|why|
             text(why.clone()).key("home-templates-problem").role("alert")
-                .font(type_::LABEL).color(l.c("amber-text")).wrap()))
-        .child(text(TEMPLATES_NOTE.to_owned()).key("home-templates-note").font(type_::LABEL).color(p.muted).wrap())
+                .font(type_::BODY).color(l.c("amber-text")).pretty_lines()))
+        .child(text(TEMPLATES_NOTE).key("home-templates-note").font(type_::BODY).color(l.c("text-muted")).pretty_lines())
 }
 
 // StarterList.tsx:89–97: the page is a browser window with a headline, not a file.
@@ -1973,6 +1985,11 @@ fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
 /// The plus is still typed into the words ("+  New teammate"), not Electron's 13px `plus` icon (HomeTeam.tsx:97):
 /// empty_home_team_tests pins those words on the team's head.
 fn chip_button(l: &crate::look::controls::Look, words: &str) -> El {
+    chip_surface(l, words)
+        .child(text(words.to_owned()).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
+}
+
+fn chip_surface(l: &crate::look::controls::Look, words: &str) -> El {
     let ring = rune::Shadow { spread: 1.0, color: l.c("chip-ring"), inset: true, ..rune::Shadow::default() };
     let highlight = rune::Shadow { y: 1.0, color: l.c("chip-highlight"), inset: true, ..rune::Shadow::default() };
     row()
@@ -1986,7 +2003,6 @@ fn chip_button(l: &crate::look::controls::Look, words: &str) -> El {
         .box_shadow(ring)
         .box_shadow(highlight)
         .hover(over_fill(l.c("chip-bg"), l.c("chip-bg-hover")))
-        .child(text(words.to_owned()).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
         .focusable(true)
         .focus_ring(2.0, 2.0, l.c("lime-border-strong"))
         .role("button")
@@ -2388,7 +2404,7 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         // Show the reader's failure instead of asking the person to replace their team.
         body = body.child(home_roster_notice(&l));
     } else if templates_reachable(s) {
-        body = body.child(team_templates(s, &l, p));
+        body = body.child(team_templates(s, &l));
     } else if !s.teammates.is_empty() {
         if let Some(scout) = crate::scout_cards::home_section(s, &l) {
             body = body.child(scout);
