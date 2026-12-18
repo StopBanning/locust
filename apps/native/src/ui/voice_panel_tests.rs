@@ -970,7 +970,7 @@ fn picture_voice(s: &mut State) {
         "missing-key" => s.voice.note = Some("Add your OpenAI API key in Settings > General. Your message is unchanged.".into()),
         "empty" => s.voice.note = Some(NO_WORDS.into()),
         "orb-calling" | "orb-listening" | "orb-speaking" | "orb-reduced" | "orb-ended" => {
-            s.page = crate::pages::Page::Home;
+            crate::pages::show(s, crate::pages::Page::Home);
             s.home.folder_path = Some("/tmp/voice-example".into());
             let target = conversation_draft_key(s);
             if state == "orb-ended" {
