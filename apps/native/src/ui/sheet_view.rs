@@ -179,8 +179,20 @@ fn cell_face(kind: SheetCellKind) -> TextStyle {
 }
 
 // CSS white-space: nowrap collapses the CSS space characters, but not a non-breaking space.
-fn one_line(value: &str) -> String {
-    value.split([' ', '\t', '\n', '\r', '\u{000C}']).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+fn one_line(value: &str) -> std::borrow::Cow<'_, str> {
+    let bytes = value.as_bytes();
+    if bytes.first() != Some(&b' ') && bytes.last() != Some(&b' ')
+        && !bytes.windows(2).any(|p| p == b"  ")
+        && !bytes.iter().any(|b| matches!(b, b'\t' | b'\n' | b'\r' | 0x0c))
+    {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    let mut line = String::with_capacity(value.len());
+    for part in value.split([' ', '\t', '\n', '\r', '\u{000C}']).filter(|part| !part.is_empty()) {
+        if !line.is_empty() { line.push(' '); }
+        line.push_str(part);
+    }
+    std::borrow::Cow::Owned(line)
 }
 
 fn sheet_grid(sheet: &SheetTable, p: &Palette, mode: Mode) -> El {
@@ -241,7 +253,7 @@ fn sheet_grid(sheet: &SheetTable, p: &Palette, mode: Mode) -> El {
             let key = if mode.compact() { format!("sheet-{kind}/{column}") }
                 else { mode.key(&format!("{letter}{number}/{kind}")) };
             // nowrap still collapses HTML whitespace; retain the unmodified value in the title.
-            let mut e = text(one_line(&cell.text)).key(key).role("cell")
+            let mut e = text(one_line(&cell.text).into_owned()).key(key).role("cell")
                 .font(cell_face(cell.kind)).color(ink).w(*w).h(h).align(align)
                 .px(CELL_H_PAD).py((h - 1.0 - cell_face(cell.kind).size * type_::LEADING) / 2.0).truncate();
             if cell.text.encode_utf16().count() > 24 {
