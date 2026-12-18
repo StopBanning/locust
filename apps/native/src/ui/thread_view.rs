@@ -317,6 +317,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let status = composer_status(s, p);
 
         // The context ring is in the box's foot, beside the model chip (Composer.tsx `lc-composer__context`).
+        let queued_front = queue_front(s);
+        let has_queued = queued_front.is_some();
         let placeholder = if own_command::bang(&s.draft.text).is_some() {
             "Type a command".to_owned()
         } else {
@@ -325,7 +327,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let field = text_input(&s.draft, type_::COMPOSER_INPUT)
             .key("composer")
             .tab_index(1)
-            .disabled(composer_running(s) && queue_front(s).is_some())
+            .disabled(composer_running(s) && has_queued)
             .placeholder(placeholder, p.muted)
             .color(p.text)
             .w_full()
@@ -770,7 +772,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         }
 
         // Queued follow-up strip
-        if let Some(front) = queue_front(s) {
+        if let Some(front) = queued_front {
             let key = front.key.clone();
             let queued_id = front.id.clone();
             let count = composer::queued_in(&s.queue_rows, Some(&key)).len();
@@ -893,7 +895,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     ),
             );
         }
-        if queue_front(s).is_none() && s.off_the_queue {
+        if !has_queued && s.off_the_queue {
             let note = if composer_running(s) {
                 format!(
                     "Off the queue while you edit — Enter queues it again for when {} finishes",
@@ -1337,7 +1339,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .child(terminal_panel::commands(s, p))
             .child(commit_panel::view(s, p).map_or_else(row, |panel| row().w_full().px(24.0).pb(8.0).child(panel)))
             .child(column(picker, width))
-            .child(column(composer_with_status(composer_stack, status), width).key("thread-composer-layout"))
+            .child(column(composer_with_status(composer_stack, status, has_queued), width).key("thread-composer-layout"))
             .children(overlays)
     } else {
         col()
@@ -2082,12 +2084,13 @@ fn composer_status(s: &State, p: &Palette) -> Option<El> {
 // Composer.tsx:1822–1829 and shell.css:8624–8651 (c29efbfd1): the notice
 // and message box share one centered, bounded composer column.
 const COMPOSER_GUTTER: f32 = 24.0;
-fn composer_with_status(composer: El, status: Option<El>) -> El {
+fn composer_with_status(composer: El, status: Option<El>, has_queued: bool) -> El {
     // Composer.tsx:1791–1828 keeps the same parent, and :1950–1978 mounts
     // queued Send now and Edit at once. Land the new bounds with the action:
     // the pre-queue height must not still govern hits on the new row.
-    col().key("composer-with-status").w_full().min_w(0.0).shrink().instant_changes()
-        .children(status.map(|status| col().key("composer-status-lane").w_full().min_w(0.0)
+    let frame = col().key("composer-with-status").w_full().min_w(0.0).shrink();
+    let frame = if has_queued { frame.instant_changes() } else { frame };
+    frame.children(status.map(|status| col().key("composer-status-lane").w_full().min_w(0.0)
             .px(COMPOSER_GUTTER).child(status)))
         .child(composer)
 }
