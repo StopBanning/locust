@@ -47,7 +47,7 @@ fn click(rt: &mut Runtime<State>, key: &str) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
-    rt.frame(0.0);
+    for _ in 0..12 { rt.frame(0.03); }
 }
 
 // case: apps/desktop/src/renderer/src/components/ChangesPanel.tsx:166–182 and shell.css:7964–7968,20883–20902.
@@ -109,7 +109,8 @@ fn beside_changes_folds_each_file_and_tree_press_reopens_that_file() {
     assert_eq!(element(&rt, "changes-side").rect[2], css_px(".lc-changes__side {", "width:"));
     assert_eq!(element(&rt, "changes-tree-folder-src/").expanded, Some(true));
     click(&mut rt, "changes-tree-folder-src/");
-    assert!(rt.find("changes-tree-file-1").is_none());
+    assert_eq!(element(&rt, "changes-tree-folder-src/").expanded, Some(false));
+    assert!(!rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("changes-tree-file-1")));
     click(&mut rt, "changes-tree-folder-src/");
     click(&mut rt, "changes-tree-file-1");
     assert_eq!(element(&rt, "changes-file-1").expanded, Some(true));
@@ -128,7 +129,8 @@ fn beside_changes_more_overlays_the_diffs_and_controls_their_disclosure() {
     assert_eq!(menu.rect[0] + menu.rect[2], more.rect[0] + more.rect[2]);
     assert!(menu.rect[1] >= more.rect[1] + more.rect[3]);
     click(&mut rt, "changes-menu-Collapse all files");
-    assert!(rt.find("changes-menu").is_none());
+    assert!(!rt.state.changes.menu, "the selected menu action closes the menu");
+    assert!(!rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("changes-menu")));
     for i in 0..3 {
         assert_eq!(element(&rt, &format!("changes-file-{i}")).expanded, Some(false));
     }
@@ -151,9 +153,11 @@ fn right_click(rt: &mut Runtime<State>, control: &str) {
 fn beside_changes_header_and_tree_open_the_same_folder_file_menu() {
     let mut rt = mount(Some(Ok(diff_fixture())), true);
     let folder = std::env::temp_dir().join("locust-changes-fixture");
-    rt.state.home.folder_path = Some(folder.to_string_lossy().into_owned());
-    rt.state.changes.folder = folder;
-    rt.frame(0.0);
+    rt.update(move |s, _| {
+        s.home.folder_path = Some(folder.to_string_lossy().into_owned());
+        s.changes.folder = folder;
+    });
+    rt.frame(0.016);
     assert!(in_slot(&rt.state), "the visible Changes pane owns the menu paths");
     right_click(&mut rt, "changes-file-0");
     let header = rt.state.row_menu.take().expect("the diff file offers its menu");
