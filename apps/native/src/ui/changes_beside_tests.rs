@@ -190,3 +190,23 @@ fn beside_changes_caps_the_commits_and_keeps_the_tree() {
     assert!((commits - body * cap / 100.0).abs() <= 1.0, "commit list uses the 40% cap ({commits}/{body})");
     assert!(element(&rt, "changes-tree").rect[3] >= body - commits - 1.0);
 }
+
+// case: apps/desktop/src/renderer/src/components/ChangesPanel.tsx:170–176; changesKeys.ts:10–14.
+#[test]
+fn beside_changes_show_files_chord_belongs_to_the_panel_body() {
+    let mut rt = mount(Some(Ok(diff_fixture())), true);
+    let chord = rune::KeyEvent {
+        key: rune::Key::Command('y'),
+        mods: rune::Mods { shift: true, cmd: cfg!(target_os = "macos"), ctrl: !cfg!(target_os = "macos"),
+            ..Default::default() },
+    };
+    click(&mut rt, "changes-file-0");
+    rt.key(chord.clone());
+    rt.frame(0.016);
+    assert!(rt.find("changes-side").is_some(), "the focused diff row bubbles its Show files shortcut to the body");
+    click(&mut rt, "changes-files");
+    assert!(rt.find("changes-side").is_none());
+    rt.key(chord);
+    rt.frame(0.016);
+    assert!(rt.find("changes-side").is_none(), "the panel header is outside the shortcut's body");
+}

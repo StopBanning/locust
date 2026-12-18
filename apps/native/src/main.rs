@@ -2350,7 +2350,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if thread_view::mode_menu_digit(s, event) {
         return true;
     }
-    if (changes_panel::in_slot(s) || crate::pages::is(s, crate::pages::Page::Changes))
+    if crate::pages::is(s, crate::pages::Page::Changes)
         && event.mods.shift && !event.mods.alt && event.is_command('y')
     {
         s.changes.files = !s.changes.files;

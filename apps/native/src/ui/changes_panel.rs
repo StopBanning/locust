@@ -1339,7 +1339,7 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>, body_height: Option<f3
                 event.mods.ctrl && !event.mods.cmd
             };
             if active(s) && modifier && event.mods.shift && !event.mods.alt
-                && matches!(&event.key, rune::Key::Text(key) if key.eq_ignore_ascii_case("y"))
+                && (event.is_command('y') || matches!(&event.key, rune::Key::Text(key) if key.eq_ignore_ascii_case("y")))
             {
                 s.changes.files = !s.changes.files;
                 true
