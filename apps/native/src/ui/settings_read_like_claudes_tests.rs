@@ -205,9 +205,13 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
             // Screens.tsx:2831–2855 and AcpAgentsSettings.tsx:70–94 draw only this section and its form.
             // shell.css:12665–12672,25628–25637: the kept-agent rows themselves stay unboxed.
             // Screens.tsx:2730–2824 and shell.css:25628–25637: the carry policy is a whole section box.
-            SettingsPageId::Runtimes => &["carry-on-settings", "acp-agents", "acp-agent-form"],
+            // Screens.tsx:2721–2727 mounts WhatLocustCanStop in one lc-settings__section,
+            // not a card around each individual agent.
+            SettingsPageId::Runtimes => &["what-locust-can-stop", "carry-on-settings", "acp-agents", "acp-agent-form"],
             // Screens.tsx:2647–2690, shell.css:25628–25637: the pane groups permission and health once.
             SettingsPageId::Connectors => &["settings-connectors-box"],
+            // Screens.tsx:3810–3815 also puts the Changelog in one Settings section.
+            SettingsPageId::WhatsNew => &["settings-section-changelog"],
             _ => &[],
         };
         let actual: Vec<_> = cards.iter().map(|(key, _)| key.as_deref().unwrap_or("unkeyed")).collect();
