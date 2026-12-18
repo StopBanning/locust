@@ -334,6 +334,45 @@ fn threadimage_open_button_has_no_card_chrome_and_uses_the_same_shell_on_hover_a
     }
 }
 
+// tokens.css:1006–1023: the picture button gets the shared keyboard ring, not after a pointer press.
+#[test]
+fn threadimage_keyboard_focus_draws_the_shared_two_point_ring_and_pointer_focus_does_not() {
+    for dark in [true, false] {
+        let (s, _folder) = state_in_folder();
+        let mut rt = rune::Runtime::new(
+            s, |s, cx| {
+                cx.focus_on_activation_keys();
+                crate::reply_actions::reply_in_thread(s, "![Chart](chart.png)", false, false, &Palette::new(cx.system_dark()))
+            },
+            (700.0, 400.0), rune::Env::new(dark, 1.0),
+        );
+        rt.set_tab_visits_controls(true);
+        rt.frame(0.0);
+        let focus_rule = THREAD_IMAGE_TOKENS.split_once(".lc-focusable:focus-visible,").unwrap().1
+            .split_once('{').unwrap().1.split_once('}').unwrap().0;
+        let outline = css_prop(focus_rule, "outline");
+        let width = px(outline.split_ascii_whitespace().next().unwrap());
+        let offset = px(css_prop(focus_rule, "outline-offset"));
+        assert!(outline.ends_with("var(--lc-focus-ring)"));
+        let ink = crate::look::controls::Look::new(dark).c("focus-ring").premul(1.0);
+        let ring = |rt: &rune::Runtime<State>| rt.instances.iter().find(|i| i.border == ink && i.params[0] == width).map(|i| i.rect);
+        assert!(ring(&rt).is_none());
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.1);
+        let button = node(&rt, "picture:chart.png");
+        assert!(button.focus_visible);
+        let r = ring(&rt).expect("the keyboard-focus button paints the Electron ring");
+        near(r[0], button.rect[0].round() - width - offset);
+        near(r[1], button.rect[1].round() - width - offset);
+        near(r[2], button.rect[2].round() + 2.0 * (width + offset));
+        let (x, y) = rt.find("picture:chart.png").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.1);
+        assert!(ring(&rt).is_none(), "pointer activation leaves no ring");
+    }
+}
+
 // ThreadImage.tsx:11–14: a render without onOpenFile has no button, and a defined empty caption is still mounted.
 #[test]
 fn threadimage_passive_picture_keeps_its_alt_without_inventing_an_open_button() {
