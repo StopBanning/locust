@@ -1194,7 +1194,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .child(
                     // shell.css:13375–13387: the anchor gives ground, but
                     // leaves the folder icon its seat even when its words go.
-                    row().key("composer-folder-anchor").center_y().min_w(30.0).shrink().child(
+                    row().key("composer-folder-anchor").center_y().shrink().min_w(30.0)
+                        .motion(rune::Spring::NONE).child(
                         folder_chip(&l, folder, home.as_deref(), cfg!(windows), system.as_deref(), refusal.as_deref(),
                             new_folder.as_deref(), s.folder_chip_hover, narrow)
                             .expanded(s.reference_menu)
