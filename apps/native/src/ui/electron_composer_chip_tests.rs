@@ -327,7 +327,7 @@ fn open_argon_from_history(dark: bool, recorded: Option<&str>) -> (FirstFramePro
     let electron = root.0.join("desktop");
     let dir = electron.join("mission-ledger");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(electron.join("teammates.json"), json!({"missionOwners":{id:"tm_codec"}}).to_string()).unwrap();
+    std::fs::write(electron.join("teammates.json"), json!({"missionOwners":{(id):"tm_codec"}}).to_string()).unwrap();
     let header = json!({
         "schemaVersion":27, "recordType":"mission.created", "ledgerSequence":1, "occurredAt":date,
         "metadata":{"missionId": id, "runId":"run_argon", "runtime":"codex", "model":"gpt-6.1-sol",
@@ -374,7 +374,7 @@ fn effort_chip_words(rt: &Runtime<State>) -> Vec<String> {
 
 // App.tsx@3f8b2e0b2:7619–7626 opens from the saved history and follows its route
 // before reading the detailed turns. :4339–4357 restores that conversation's held effort;
-// :7448 falls back to the teammate route only when the record does not have the choice.
+// :7448 supplies the teammate route when opening; a held per-conversation choice wins in the setup effect.
 #[test]
 fn a_cold_open_shows_the_conversations_effort_before_the_detailed_record_arrives() {
     for dark in [true, false] {
@@ -398,4 +398,51 @@ fn a_cold_open_shows_the_conversations_effort_before_the_detailed_record_arrives
 fn a_cold_open_without_recorded_effort_falls_back_to_its_own_teammate() {
     let (_root, _hook, rt) = open_argon_from_history(true, None);
     assert_eq!(effort_chip_words(&rt), ["GPT-6.1-Sol", "· Medium"]);
+}
+
+// App.tsx@3f8b2e0b2:427–448, 4310–4313: while a run starts, keep its own setup,
+// not a history entry on a different route or the settled turn it followed.
+#[test]
+fn a_first_frame_does_not_read_effort_from_a_different_route_or_the_parent_of_a_pending_turn() {
+    let (_root, _hook, mut rt) = open_argon_from_history(true, Some("high"));
+    let changed = |rt: &mut Runtime<State>| {
+        rt.frame(0.016);
+        assert_eq!(effort_chip_words(rt), ["GPT-6.1-Sol", "· Medium"]);
+    };
+    rt.update(|s, _| s.ledger_summaries.get_mut("mission_argon_effort").unwrap().runtime = "claude".into());
+    changed(&mut rt);
+    rt.update(|s, _| {
+        let row = s.ledger_summaries.get_mut("mission_argon_effort").unwrap();
+        row.runtime = "codex".into();
+        row.model = "another-model".into();
+    });
+    changed(&mut rt);
+    rt.update(|s, _| {
+        s.ledger_summaries.get_mut("mission_argon_effort").unwrap().model = "gpt-6.1-sol".into();
+        s.ledger.as_mut().unwrap().after_tip = Some("mission_argon_effort".into());
+    });
+    changed(&mut rt);
+}
+
+#[test]
+#[ignore = "Visual fixture: LOCUST_JOB158_EFFORT_PNG and LOCUST_JOB158_THEME"]
+fn render_job158_effort_on_the_first_opened_frame() {
+    let Ok(path) = std::env::var("LOCUST_JOB158_EFFORT_PNG") else { return };
+    let dark = std::env::var("LOCUST_JOB158_THEME").as_deref() != Ok("light");
+    let (_root, _hook, mut rt) = open_argon_from_history(dark, Some("high"));
+    let gpu = rune::render::Gpu::try_new(rune::render::Gpu::instance(), None).unwrap();
+    let (w,h) = (1215,800);
+    let format = if rt.srgb_blend() { rune::render::OFFSCREEN_FORMAT.remove_srgb_suffix() } else { rune::render::OFFSCREEN_FORMAT };
+    let mut painter = rune::render::Renderer::new(&gpu.device, format);
+    painter.set_srgb_blend(rt.srgb_blend());
+    let target = rune::render::Offscreen::with_format(&gpu.device, w, h, format);
+    painter.upload_images(&gpu.device, &gpu.queue, &mut rt.images);
+    painter.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (w,h));
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    painter.draw(&mut encoder, &target.view, rt.clear_color());
+    target.copy(&mut encoder);
+    painter.submit(&gpu.queue, encoder);
+    rune::render::write_png(std::path::Path::new(&path), w, h, &target.read(&gpu.device)).unwrap();
+    let ([x,y,w,h],_) = rt.presented("model-chip").unwrap();
+    std::fs::write(format!("{path}.json"), json!({"chip":[x,y,w,h],"words":effort_chip_words(&rt)}).to_string()).unwrap();
 }
