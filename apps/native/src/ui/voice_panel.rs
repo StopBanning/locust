@@ -976,7 +976,11 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
         let mute_lease = lease.clone();
         let muted = s.voice.call_muted;
         let status = status(word).role("status").live_region(rune::LiveRegion::Polite);
-        return Some(strip.child(group
+        // A media poll can redraw before Rune dispatches an already queued release. A new
+        // call must not inherit that release via the old End/Mute slot. The old handler
+        // retains the Arc, so its allocation can't be reused while it is still actionable.
+        let live_lease_scope = col().w_full().key(format!("voice-call-lease:{:p}", Arc::as_ptr(&lease)));
+        return Some(strip.child(live_lease_scope.child(group
             .children(name.is_none().then(|| home_voice_orb(p, if live { s.voice.orb_frame } else { OrbFrame::default() })))
             .child(status)
             .child(acts.children(live.then(|| {
@@ -999,7 +1003,7 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
                     if target == conversation_draft_key(s) && same_call(s, Some(&lease)) {
                         talk(s, tx);
                     }
-                }))))
+                })))))
             .children(name.is_none().then(|| s.voice.home_words.draw(None, s, p)).into_iter().flatten()));
     }
     let call = s.voice.ended_call.as_ref().filter(|call| call.target == target)?;
