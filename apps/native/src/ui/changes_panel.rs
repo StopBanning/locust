@@ -5,6 +5,7 @@ use std::{
 };
 #[derive(Default)]
 pub(super) struct Panel {
+    pub open: bool,
     pub was_running: bool,
     pub folder: PathBuf,
     pub diff: Option<Result<changes::Folder, String>>,
@@ -51,7 +52,7 @@ impl Panel {
 /// Pick/poll work, not a paint callback. A patch/disk change recomputes only the
 /// selected version. A stable poll stats it but never rereads or reverses the file.
 fn refresh_history(s: &mut State) -> bool {
-    let Some(panel) = crate::pages::is(s, crate::pages::Page::Changes).then_some(&mut s.changes) else {
+    let Some(panel) = active(s).then_some(&mut s.changes) else {
         return false;
     };
     let items = s.ledger.as_ref().map(|pane| pane.items.as_slice()).unwrap_or(&[]);
@@ -146,14 +147,56 @@ fn header_folder(s: &State) -> Option<PathBuf> {
         .then_some(folder)
 }
 
-pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
+/// ChangesPanel.tsx:39 starts with the files visible only at this window width.
+const FILES_AT_WIDTH: f32 = 1300.0;
+
+pub(super) fn active(s: &State) -> bool {
+    crate::pages::is(s, crate::pages::Page::Changes)
+        || (s.changes.open && crate::terminal_panel::shown_in_workroom(page_shown(s)))
+}
+
+pub(super) fn beside_available(s: &State) -> bool {
+    s.changes.open && crate::terminal_panel::shown_in_workroom(page_shown(s))
+        && s.home.folder_path.as_ref().is_some_and(|folder| {
+            !s.changes_repo.as_ref().is_some_and(|(path, yes)| path == std::path::Path::new(folder) && !yes)
+        })
+}
+
+/// App.tsx:9371,11144–11399. Changes occupies the workroom slot only
+/// when nothing earlier in that branch owns it. Inspector follows Changes.
+pub(super) fn in_slot(s: &State) -> bool {
+    beside_available(s)
+        && !s.terminal.open
+        && !crate::invariants::lock(&s.browser.host).open
+        && s.file_view.is_none()
+        && !s.background_runs.open
+        && !s.cloud.open
+        && s.side_chat.is_none()
+        && !crate::beside::beside_shown(s)
+        && s.review.is_none()
+}
+
+pub(super) fn close(s: &mut State) {
+    if !s.changes.open && !crate::pages::is(s, crate::pages::Page::Changes) {
+        return;
+    }
+    s.changes.open = false;
+    s.changes.menu = false;
+    s.changes.walk = None;
+    s.changes_job.cancel();
+    if crate::pages::is(s, crate::pages::Page::Changes) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
+}
+
+pub(super) fn control(s: &State, p: &Palette, window: Option<f32>) -> Option<El> {
     let folder = header_folder(s)?;
     let l = crate::look::controls::Look::new(p.dark);
     Some(crate::look::controls::head_glyph(
         &l, &crate::look::icons::DIFF, "Changes".into(),
         "Changes: every file this folder's branch changed, against where it left its base".into(),
-        false, false,
-    ).key("thread-header-changes").checked(false).on_press(move |s: &mut State| {
+        s.changes.open, false,
+    ).key("thread-header-changes").checked(s.changes.open).on_press(move |s: &mut State| {
         if !crate::pages::is(s, crate::pages::Page::Conversation)
             || !crate::terminal_panel::has_shown_run(s)
             || header_folder(s).as_ref() != Some(&folder)
@@ -165,9 +208,25 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
         s.inspector_open = false;
         s.terminal.open = false;
         crate::invariants::lock(&s.browser.host).open = false;
-        open(s);
+        if s.changes.open {
+            close(s);
+        } else {
+            let running = turn_running(s);
+            s.changes = Panel {
+                open: true,
+                folder: folder.clone(),
+                files: window.is_some_and(|w| w >= FILES_AT_WIDTH),
+                was_running: running,
+                ..Panel::default()
+            };
+            if !running {
+                refresh(s, None);
+            }
+        }
     }))
 }
+// Legacy page entry is retained for tests of the existing Undo/history tools.
+#[cfg(test)]
 pub(super) fn open(s: &mut State) {
     if let Some(folder) = root(s) {
         crate::pages::show(s, crate::pages::Page::Changes);
@@ -261,15 +320,25 @@ pub(super) fn poll(s: &mut State) -> bool {
         s.changes_repo = Some(answer.clone());
         // Electron hides Changes when the bound folder is not a repository.
         if crate::pages::is(s, crate::pages::Page::Changes) && answer.0 == s.changes.folder && !answer.1 {
-            if crate::pages::is(s, crate::pages::Page::Changes) {
-                crate::pages::show(s, crate::pages::Page::Conversation);
-            }
+            close(s);
         }
         changed = true;
     }
     if crate::pages::is(s, crate::pages::Page::Changes) && folder.as_ref() != Some(&s.changes.folder) {
         if crate::pages::is(s, crate::pages::Page::Changes) {
             crate::pages::show(s, crate::pages::Page::Conversation);
+        }
+        changed = true;
+    }
+    if s.changes.open && folder.as_ref() != Some(&s.changes.folder) {
+        if let Some(folder) = s.home.folder_path.as_ref().map(PathBuf::from) {
+            s.changes.folder = folder;
+            s.changes.diff = None;
+            if !turn_running(s) {
+                refresh(s, None);
+            }
+        } else {
+            close(s);
         }
         changed = true;
     }
@@ -314,7 +383,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     if running && !s.changes.was_running && !matches!(s.changes.walk, Some(Walk::Asking)) {
         s.changes.walk = None;
     }
-    if crate::pages::is(s, crate::pages::Page::Changes) && s.changes.was_running && !running {
+    if active(s) && s.changes.was_running && !running {
         refresh(s, None);
         changed = true;
     }

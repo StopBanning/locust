@@ -308,7 +308,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .children(inspector_panel::control(s, p).map(head_icon_box))
                 .child(terminal_panel::toggle(s, p))
                 .children(review_changes::control(s, p).map(head_icon_box))
-                .children(changes_panel::control(s, p))
+                .children(changes_panel::control(s, p, cx.and_then(|cx| cx.layout_with("app-window", |r| r[2]))))
                 .child(head_icon_box(browser_panel::toggle(s, p)))
                 .children(crate::header_menu::folder_control(s, p).map(head_icon_box))
                 .child(crate::header_menu::control(p))

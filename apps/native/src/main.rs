@@ -2350,7 +2350,9 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if thread_view::mode_menu_digit(s, event) {
         return true;
     }
-    if crate::pages::is(s, crate::pages::Page::Changes) && event.mods.shift && !event.mods.alt && event.is_command('y') {
+    if (changes_panel::in_slot(s) || crate::pages::is(s, crate::pages::Page::Changes))
+        && event.mods.shift && !event.mods.alt && event.is_command('y')
+    {
         s.changes.files = !s.changes.files;
         return true;
     }
@@ -2587,9 +2589,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.inspector_open = !s.inspector_open;
             if s.inspector_open {
                 s.review = None;
-                if crate::pages::is(s, crate::pages::Page::Changes) {
-                    crate::pages::show(s, crate::pages::Page::Conversation);
-                }
+                changes_panel::close(s);
                 s.terminal.open = false;
             }
         }
@@ -3747,8 +3747,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The terminal shows on the workroom only, at its share of the window (App.tsx:11144, shell.css:7885-7887); in the
     // compact layout it floats over the right edge, and the conversation keeps clear of it (shell.css:9816).
     let terminal_shown = s.terminal.open && terminal_panel::shown_in_workroom(page_shown(s));
-    let window = if terminal_shown { cx.layout_with("app-window", |r| r[2]) } else { None };
-    let mut thread = col().grow(1.0).h_full().min_w(380.0).child(thread);
+    let changes_shown = changes_panel::in_slot(s);
+    let window = if terminal_shown || changes_shown {
+        cx.layout_with("app-window", |r| r[2])
+    } else { None };
+    // shell.css:7885–7887,9816–9818: the Changes width is reserved once,
+    // even in compact. The thread takes the remaining width.
+    let mut thread = col().grow(1.0).h_full()
+        .min_w(if changes_shown { 0.0 } else { 380.0 }).child(thread);
     if terminal_shown && s.layout_compact.get() {
         thread = thread.pr(terminal_panel::panel_width(window));
     }
@@ -3767,7 +3773,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(review) = review_changes::panel(s, &p) {
         right = right.child(review);
     }
-    if let Some(inspector) = inspector_panel::panel(s, &p) {
+    if changes_shown {
+        // .has-changes sets the same clamp as the wide Terminal viewer.
+        right = right.child(changes_panel::beside_view(s, &p, terminal_panel::panel_width(window)));
+    } else if let Some(inspector) = inspector_panel::panel(s, &p) {
         right = right.child(inspector);
     }
     if let Some(tune_modal) = tune_teammate::view(s, &p) {
