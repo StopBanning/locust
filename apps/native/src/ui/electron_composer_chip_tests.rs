@@ -433,6 +433,10 @@ fn render_job158_effort_on_the_first_opened_frame() {
     let Ok(path) = std::env::var("LOCUST_JOB158_EFFORT_PNG") else { return };
     let dark = std::env::var("LOCUST_JOB158_THEME").as_deref() != Ok("light");
     let (_root, _hook, mut rt) = open_argon_from_history(dark, Some("high"));
+    // Let the page-change fade paint, without polling the deliberately held transcript read.
+    // The mounted regression above still checks the chip on the very first opened frame.
+    for _ in 0..36 { rt.frame(1.0 / 60.0); }
+    assert!(rt.state.ledger.as_ref().unwrap().loading);
     let gpu = rune::render::Gpu::try_new(rune::render::Gpu::instance(), None).unwrap();
     let (w,h) = (1215,800);
     let format = if rt.srgb_blend() { rune::render::OFFSCREEN_FORMAT.remove_srgb_suffix() } else { rune::render::OFFSCREEN_FORMAT };
