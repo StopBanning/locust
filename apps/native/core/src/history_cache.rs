@@ -736,6 +736,27 @@ mod tests {
             assert_eq!(old.summary.waiting_question.as_deref(), Some("Which database?"));
         }
     }
+
+    /// Job 160: a conversation opens on its saved mode and folder before its transcript is read, from whichever list
+    /// read it (the cache or the whole listing), so both carry mission.created's `mode` and `workspaceId`.
+    #[test]
+    fn both_listings_carry_the_saved_mode_and_folder_for_the_first_frame() {
+        let dir = temp("locust-history-mode");
+        write_mission(&dir.0, 1);
+        let path = dir.0.join("mission_001.jsonl");
+        let text = fs::read_to_string(&path).unwrap();
+        let (first, rest) = text.split_once('\n').unwrap();
+        let mut created: serde_json::Value = serde_json::from_str(first).unwrap();
+        created["metadata"]["mode"] = json!("plan");
+        fs::write(&path, format!("{created}\n{rest}")).unwrap();
+
+        let whole = ledger::try_list_recent(&dir.0, 10).unwrap();
+        assert_eq!(whole[0].mode.as_deref(), Some("plan"));
+        assert_eq!(whole[0].workspace_id.as_deref(), Some("ws_test"));
+        let cached = HistoryCache::new().list_recent_summaries(&dir.0, 10).unwrap();
+        assert_eq!(cached[0].mode.as_deref(), Some("plan"));
+        assert_eq!(cached[0].workspace_id.as_deref(), Some("ws_test"));
+    }
 }
 
 #[cfg(test)]
