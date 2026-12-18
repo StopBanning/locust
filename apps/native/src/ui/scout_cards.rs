@@ -2334,6 +2334,102 @@ pub(super) mod tests {
         }
     }
 
+    fn quiet_week_home(every_minutes: u32, dark: bool) -> State {
+        use locust_core::scout::types::{card_of, empty_week, week_fact};
+        let mut s = base_state(true);
+        crate::home_panel::home_reference_scene(&mut s);
+        s.appearance = Some(dark);
+        s.scene_live_now_ms = Some(1_790_015_760_000);
+        s.scout.now_ms = s.scene_live_now_ms;
+        let mut week = empty_week("2026-09-15");
+        week.looks = 40;
+        let st = s.scout.state.as_mut().unwrap();
+        st.settings.every_minutes = every_minutes;
+        st.cards.push(card_of(week_fact(&week, every_minutes, st.settings.watches), "card_quiet_week",
+            chrono::DateTime::parse_from_rfc3339("2026-09-22T14:35:00Z").unwrap(), false));
+        s
+    }
+
+    // case: ScoutCards.tsx:119–123,155–157 and shared/scout.ts:805–827 — only the evidence bullets,
+    // never the duplicate detail used when Scout's model reads the receipt.
+    #[test]
+    fn quiet_week_is_said_once_in_the_real_home_card() {
+        for dark in [true, false] {
+            for minutes in [10, 30] {
+                let s = quiet_week_home(minutes, dark);
+                let fact = &s.scout.state.as_ref().unwrap().cards[0].fact;
+                let lines = fact.lines.as_ref().unwrap().clone();
+                assert_eq!(fact.detail.as_deref(), Some(lines.join("\n").as_str()), "keep the receipt for prompt and notification consumers");
+                let mut rt = Runtime::with_text(s, crate::view, (1215.0, 1400.0), Env::new(dark, 1.0),
+                    rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+                for _ in 0..3 { rt.frame(0.05); }
+                let card = scout_element(&rt, "scout-card-card_quiet_week");
+                let children = rt.elements();
+                let prefix = format!("{}/", card.path);
+                let shown: Vec<_> = children.iter().filter(|e| e.path.starts_with(&prefix) && e.visible[3] > 0.0).collect();
+                let text: Vec<_> = shown.iter().filter_map(|e| e.text.as_deref()).collect();
+                let quiet = "Nothing needed you.";
+                let cadence = "Looking every 30 minutes would have found the same, with fewer looks.";
+                assert_eq!(text.iter().map(|word| word.matches(quiet).count()).sum::<usize>(), 1, "{text:?}");
+                assert_eq!(text.iter().map(|word| word.matches(cadence).count()).sum::<usize>(), usize::from(minutes < 30), "{text:?}");
+                assert_eq!(text.iter().filter(|&&word| word == "This week: 40 looks, none of them needing its model.").count(), 1);
+                let evidence = scout_element(&rt, "scout-lines-card_quiet_week");
+                assert_eq!(evidence.role, "list");
+                let rows: Vec<_> = shown.iter().filter(|e| e.role == "listitem").collect();
+                assert_eq!(rows.len(), lines.len());
+                for (row, line) in rows.into_iter().zip(&lines) {
+                    assert!(shown.iter().any(|e| e.path.starts_with(&format!("{}/", row.path))
+                        && e.text.as_deref() == Some(line.as_str())), "{line}");
+                }
+                let buttons: Vec<_> = shown.iter().filter(|e| e.role == "button").filter_map(|e| e.label.as_deref()).collect();
+                assert_eq!(buttons, if minutes < 30 { vec!["Look every 30 minutes", "Dismiss"] } else { vec!["Dismiss"] });
+            }
+        }
+    }
+
+    #[test]
+    fn scout_does_not_remove_a_detail_just_because_some_of_it_matches() {
+        let mut s = base_state(true);
+        let a = "The first check passed.";
+        let b = "The second check failed.";
+        let distinct_details = format!("{a}\nIt failed on main.");
+        let mut separate = make_card("separate", ScoutUrgency::Soon, "Two checks ran");
+        separate.fact.detail = Some(distinct_details.clone());
+        separate.fact.lines = Some(vec![a.into(), b.into()]);
+        let mut only_detail = make_card("detail", ScoutUrgency::Soon, "Another check ran");
+        only_detail.fact.detail = Some(a.into());
+        only_detail.fact.lines = Some(vec![]);
+        s.scout.state.as_mut().unwrap().cards = vec![separate, only_detail];
+        let rt = render_state(s, home_sec_el);
+        let elements = rt.elements();
+        let child_words = |key: &str| {
+            let prefix = format!("{}/", scout_element(&rt, key).path);
+            elements.iter().filter(|e| e.path.starts_with(&prefix)).filter_map(|e| e.text.as_deref()).collect::<Vec<_>>()
+        };
+        assert!(child_words("scout-card-separate").contains(&distinct_details.as_str()));
+        assert!(child_words("scout-card-detail").contains(&a));
+    }
+
+    #[test]
+    #[ignore = "Job 158 capture: LOCUST_JOB158_WEEK_PNG and LOCUST_JOB158_THEME"]
+    fn render_job158_quiet_week() {
+        let Ok(out) = std::env::var("LOCUST_JOB158_WEEK_PNG") else { return };
+        let theme = std::env::var("LOCUST_JOB158_THEME").unwrap_or_else(|_| "dark".into());
+        let spec = rune::tooling::AppSpec {
+            fonts: crate::look::FONTS,
+            families: crate::look::FAMILIES,
+            ..rune::tooling::AppSpec::new("Your week", (720.0, 340.0),
+                || quiet_week_home(30, std::env::var("LOCUST_JOB158_THEME").as_deref() != Ok("light")),
+                |s, cx| {
+                    let l = Look::new(cx.system_dark());
+                    col().w_full().h_full().padding(20.0).fill(l.c("bg-window")).child(home_section(s, &l).unwrap())
+                })
+        };
+        let app = rune::App::new(spec).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+        let args = ["--snap", &out, "--at", "0.6", "--scale", "1", "--theme", &theme].into_iter().map(str::to_owned).collect();
+        rune::tooling::headless(app, rune::tooling::Args::parse_from(args));
+    }
+
     #[test]
     fn a_mounted_scout_invite_does_not_walk_the_catalogue_again() {
         let mut s = State::default();
