@@ -319,11 +319,11 @@ pub(crate) const UPDATE_BANNER_CORNER: f32 = 8.0;
 pub(crate) const USAGE_LINE_LINE_SPARK: f32 = 1.0;
 pub(crate) const USAGE_METER_FILL: f32 = 2.0;
 pub(crate) const USAGE_METER_TRACK: f32 = 2.0;
-pub(crate) const USAGE_PANEL_ACTIVE_CORNER: f32 = 6.0;
-pub(crate) const USAGE_PANEL_HEATMAP_HEAT_TODAY: f32 = 2.0;
-pub(crate) const USAGE_PANEL_HEATMAP_MONTHS: f32 = 2.0;
-pub(crate) const USAGE_PANEL_PLAN_METER_CORNER: f32 = 2.5;
-pub(crate) const USAGE_PANEL_USAGE_DIALOG: f32 = 10.0;
+// shell.css:24234–24240 (Usage heat cell, including today's outside ring).
+pub(crate) const USAGE_PANEL_HEATMAP_MONTHS: f32 = 3.0;
+pub(crate) const USAGE_PANEL_PLAN_METER_CORNER: f32 = 3.0; // shell.css:24126
+// The usage dialog's interior clip: its 14px corner (shell.css:10713) inside the 1px dialog edge.
+pub(crate) const USAGE_PANEL_DIALOG_CLIP: f32 = CONTROLS_DIALOG_SURFACE - 1.0;
 pub(crate) const VOICE_PANEL_CONNECTOR_CARDS_VOICE_QUESTION: f32 = 8.0;
 pub(crate) const VOICE_PANEL_NOTICES_VOICE_CONSENT: f32 = 8.0;
 // Existing Electron reference: shell.css:26142–26175.

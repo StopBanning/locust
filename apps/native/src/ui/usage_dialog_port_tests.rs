@@ -145,7 +145,14 @@ fn an_unreadable_usage_record_has_electrons_host_failure_words() {
     let mut s = State::default();
     s.data = Some(store);
     open(&mut s);
-    let rt = window(s);
+    let mut rt = window(s);
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while rt.state.usage_panel.loading {
+        assert!(std::time::Instant::now() < limit, "usage host did not answer");
+        rt.update(|s, _| { poll(s); });
+        rt.frame(0.0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     let alert = rt.elements().into_iter().find(|e| e.role == "alert").expect("the host refusal is an alert");
     assert_eq!(alert.text.as_deref(), Some("Usage could not be read from the record on this machine."));
 }

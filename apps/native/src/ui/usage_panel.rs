@@ -6,7 +6,7 @@ use crate::usage::{
     self, USAGE_ACTIVITY, USAGE_ADDING, USAGE_COUNTED, USAGE_FOOT_TITLE, USAGE_LIMITS,
     USAGE_LIMITS_EMPTY, USAGE_LIMITS_NOTE, USAGE_MODELS, USAGE_MODELS_NOTE, USAGE_PERCENT_LEFT,
     USAGE_READ_FAIL, USAGE_RESET_SINCE, USAGE_SUBTITLE, USAGE_TITLE, UsageRange, UsageSummary,
-    cached_text, paid_by, parse_plan_windows, range_phrase, share_of, spent_sentence,
+    cached_text, paid_by, range_phrase, share_of, spent_sentence,
     streak_text, total_tokens, usage_summary,
 };
 use crate::usage_ledger;
@@ -20,55 +20,98 @@ pub(super) struct Panel {
     pub range: UsageRange,
     pub summary: Option<Result<UsageSummary, String>>,
     readings: Vec<(String, String)>,
+    body_width: f32,
     pub loading: bool,
+    saved: [Option<UsageSummary>; 3],
+    problem: Option<String>,
+    read_job: rune::Latest<ReadAnswer>,
 }
 
 // Electron's host refusal (main/index.ts:7365–7375), distinct from a rejected bridge call.
 const RECORD_UNAVAILABLE: &str = "Usage could not be read from the record on this machine.";
 
+type ReadAnswer = (UsageRange, Result<(UsageSummary, Vec<(String, String)>), String>);
+
+fn slot(range: UsageRange) -> usize {
+    match range {
+        UsageRange::Days7 => 0,
+        UsageRange::Days30 => 1,
+        UsageRange::All => 2,
+    }
+}
+
+pub(super) fn set_waker(s: &State, waker: rune::Waker) {
+    s.usage_panel.read_job.set_waker(waker);
+}
+
+// UsageDialog.tsx:55–75: mount starts a new 30-day visit. A range change keeps the results
+// already received in this visit, and supersedes a read that did not finish.
 pub(super) fn open(s: &mut State) {
-    s.usage_panel.open = true;
-    s.usage_panel.range = UsageRange::from_str("30d").unwrap_or(UsageRange::Days30);
+    let panel = &mut s.usage_panel;
+    if panel.open {
+        return;
+    }
+    panel.open = true;
+    panel.range = UsageRange::Days30;
+    panel.summary = None;
+    panel.saved = Default::default();
+    panel.problem = None;
+    panel.readings.clear();
     crate::agent_accounts_card::reload(s);
     refresh(s);
 }
 
 fn refresh(s: &mut State) {
-    s.usage_panel.loading = true;
-    let range = s.usage_panel.range;
-    match &s.data {
-        None => {
-            s.usage_panel.summary = Some(Err(USAGE_READ_FAIL.into()));
-            s.usage_panel.loading = false;
-        }
-        Some(store) => match usage_ledger::usage_turns_with_carried(store) {
-            Ok(turns) => {
+    let panel = &mut s.usage_panel;
+    let range = panel.range;
+    let Some(store) = s.data.clone() else {
+        settle(panel, (range, Err(USAGE_READ_FAIL.into())));
+        return;
+    };
+    panel.loading = true;
+    panel.read_job.request((store, range), |(store, range)| {
+        let answer = usage_ledger::usage_turns_with_carried(&store)
+            .map_err(|_| RECORD_UNAVAILABLE.to_owned())
+            .map(|turns| {
                 let summary = usage_summary(&turns, range, chrono::Local::now());
-                // The receipts' readings, then the model catalog's over them (App.tsx `adoptCatalogUsage`): Antigravity's
-                // `/usage`, read beside its models (a late one too), is shown here though no turn reported it.
-                let mut readings = usage_ledger::usage_windows(store);
+                // The catalog's account readings override the historical receipts (App.tsx: adoptCatalogUsage).
+                // The existing Native APIs supply maps, not the receipt arrival order.
+                let mut readings = usage_ledger::usage_windows(&store);
                 readings.extend(locust_core::models::catalog_usage_windows());
-                let now = chrono::Utc::now();
-                let mut readings: Vec<_> = readings.into_iter()
-                    .filter(|(key, said)| {
-                        if keep_catalog_receipt(key) {
-                            !parse_plan_windows(said, now).is_empty()
-                        } else {
-                            !usage_windows_of(said, now).is_empty()
-                        }
-                    })
-                    .collect();
+                let mut readings: Vec<_> = readings.into_iter().collect();
                 readings.sort_by(|a, b| a.0.cmp(&b.0));
-                s.usage_panel.readings = readings;
-                s.usage_panel.summary = Some(Ok(summary));
-                s.usage_panel.loading = false;
-            }
-            Err(_) => {
-                s.usage_panel.summary = Some(Err(RECORD_UNAVAILABLE.into()));
-                s.usage_panel.loading = false;
-            }
-        },
+                (summary, readings)
+            });
+        (range, answer)
+    });
+}
+
+fn settle(panel: &mut Panel, (range, result): ReadAnswer) {
+    if !panel.open || panel.range != range {
+        return;
     }
+    panel.loading = false;
+    match result {
+        Ok((summary, readings)) => {
+            panel.summary = Some(Ok(summary));
+            panel.readings = readings;
+        }
+        Err(message) => {
+            panel.problem = Some(message.clone());
+            if !matches!(panel.summary, Some(Ok(_))) {
+                panel.summary = Some(Err(message));
+            }
+        }
+    }
+}
+
+pub(super) fn poll(s: &mut State) -> bool {
+    let panel = &mut s.usage_panel;
+    if let Some(answer) = panel.read_job.take() {
+        settle(panel, answer);
+        return panel.open;
+    }
+    false
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
@@ -76,78 +119,110 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
 }
 
 fn select_range(s: &mut State, range: UsageRange) {
-    if s.usage_panel.open && s.usage_panel.range != range {
-        s.usage_panel.range = range;
+    let panel = &mut s.usage_panel;
+    if panel.open && panel.range != range {
+        if let Some(Ok(summary)) = panel.summary.take() {
+            panel.saved[slot(panel.range)] = Some(summary);
+        }
+        panel.range = range;
+        panel.summary = panel.saved[slot(range)].take().map(Ok);
         refresh(s);
     }
 }
 
-fn close(s: &mut State) {
+pub(super) fn close(s: &mut State) {
     s.usage_panel.open = false;
+    s.usage_panel.loading = false;
+    s.usage_panel.read_job.cancel();
+}
+
+/// Electron's scrim starts below the titlebar, includes the viewport clearance and has no press action.
+pub(super) fn layer(s: &State, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    col().key("dialog-scrim-usage")
+        .pin(Some(0.0), Some(l.t.px("titlebar-height")), Some(0.0), Some(0.0))
+        .padding(l.t.px("space-8") / 2.0)
+        .fill(l.c("overlay-scrim")).backdrop_blur(l.t.px("scrim-blur")).center()
+        .child(view(s, p).modal(true, close))
+}
+
+fn description(l: &crate::look::controls::Look) -> rune::TextStyle {
+    l.ty.body.lh(l.t.px("text-description") * 1.55)
 }
 
 fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
-    use crate::look::controls::{self, Look, Tone};
+    use crate::look::controls::{self, Look};
     let l = Look::new(p.dark);
     let choices = [UsageRange::Days7, UsageRange::Days30, UsageRange::All].into_iter().map(|range| {
         crate::settings_panel::components::segmented_choice(
             &l, &format!("usage-range-{}", range.as_str()), range.name(), s.usage_panel.range == range,
-        ).radius(crate::look::shape::USAGE_PANEL_ACTIVE_CORNER)
-            .on_press(move |s: &mut State| select_range(s, range))
+        ).on_press(move |s: &mut State| select_range(s, range))
     });
-    // UsageDialog.tsx:83–104. The range and both Close actions are outside the scrolling body.
-    let head = row().key("usage-head").w_full().gap(6.0).center_y().flex_wrap()
-        .child(text(USAGE_TITLE).font(type_::TITLE).color(p.text))
-        .child(text(USAGE_SUBTITLE).font(type_::LABEL).color(p.muted).grow(1.0).wrap())
+    // UsageDialog.tsx:83–104; shell.css:10719–10783,24032–24038.
+    let title_px = type_::DIALOG_FRAME_TITLE_PX;
+    let head = row().key("usage-head").w_full().min_h(56.0).pl(20.0).pr(12.0).py(12.0).gap(10.0).center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
+        .child(text(USAGE_TITLE).key("usage-title")
+            .font(rune::TextStyle { size: title_px, weight: 600.0, ..l.ty.body }.tracking(-0.15).lh(title_px * 1.55))
+            .color(l.c("text-name")))
+        .child(text(USAGE_SUBTITLE).key("usage-subtitle").font(description(&l)).color(l.c("text-muted"))
+            .grow(1.0).shrink().min_w(0.0).truncate())
         .child(crate::settings_panel::components::segmented(&l, "usage-range", "Which days", choices))
-        .child(controls::head_icon(&crate::look::icons::CLOSE, "Close", "")
-            .on_press(close).build(l.k).key("usage-close-head"));
+        .child(row().key("usage-close-head").ml(4.0).size(28.0, 28.0).center().radius(l.t.px("radius-button"))
+            .hover(l.c("hover-surface-strong")).hover_group().press(l.c("lime-tint-strong"))
+            .role("button").label("Close").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
+            .child(controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted")))
+                .group_color(l.c("text-primary")))
+            .on_press(close));
 
-    let mut body = col().key("usage-body").w_full().gap(10.0);
-    let mut receipt = USAGE_COUNTED.to_owned();
-    if s.usage_panel.loading {
-        body = body.child(text(USAGE_ADDING).font(type_::LABEL).color(p.muted));
+    let mut body = col().key("usage-body").w_full().gap(30.0)
+        .on_layout_tx(|s: &mut State, [_, _, width, _], tx| {
+            if width != s.usage_panel.body_width {
+                s.usage_panel.body_width = width;
+                tx.instant();
+            } else {
+                tx.live_only();
+            }
+        });
+    let shown = s.usage_panel.summary.as_ref().and_then(|result| result.as_ref().ok());
+    if let Some(summary) = shown {
+        body = body.child(activity(summary, p))
+            .child(limits(s, p, now))
+            .child(models(summary, p, s.usage_panel.body_width));
     } else {
-        match &s.usage_panel.summary {
-            Some(Err(e)) => {
-                body = body.child(text(e.clone()).role("alert").font(type_::LABEL).color(p.red).wrap());
-            }
-            Some(Ok(summary)) => {
-                body = body.child(activity(summary, p))
-                    .child(limits(s, p, now))
-                    .child(models(summary, p));
-                receipt = format!("{} {USAGE_COUNTED}", spent_sentence(summary));
-            }
-            None => body = body.child(text(USAGE_ADDING).font(type_::LABEL).color(p.muted)),
-        }
+        let problem = s.usage_panel.problem.as_deref()
+            .or_else(|| s.usage_panel.summary.as_ref().and_then(|r| r.as_ref().err().map(String::as_str)));
+        let words = text(problem.unwrap_or(USAGE_ADDING).to_owned()).key("usage-status")
+            .font(description(&l)).color(l.c("text-muted")).wrap();
+        body = body.child(if problem.is_some() { words.role("alert") } else { words });
     }
 
-    let foot = row().key("usage-foot").w_full().gap(6.0).center_y()
-        .child(text(receipt).key("usage-counted").font(type_::LABEL).color(p.muted).grow(1.0).wrap().help(USAGE_FOOT_TITLE))
-        .child(controls::button(&l, "Close", Tone::Neutral, false).key("usage-close-foot").on_press(close));
-
-    col()
-        .key("usage-dialog")
-        .role("dialog")
-        .label(USAGE_TITLE)
-        .w(640.0)
-        .h(720.0)
-        .radius(crate::look::shape::USAGE_PANEL_USAGE_DIALOG)
-        .fill(p.raised)
-        .border(1.0, p.hairline)
-        .gap(10.0)
-        .padding(16.0)
+    // shell.css:10705–10717,10785–10794,24028–24043. Only the body can shrink and scroll.
+    let radius = crate::look::shape::CONTROLS_DIALOG_SURFACE;
+    let mut frame = col().key("usage-dialog").role("dialog").label(USAGE_TITLE)
+        .w_full().max_w(820.0).min_h(0.0).shrink().radius(radius)
+        .fill(l.c("bg-raised-2")).border(1.0, l.c("dialog-edge")).border_layout()
+        .box_shadow(rune::Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..Default::default() });
+    for shadow in l.t.shadows("shadow-palette") {
+        frame = frame.box_shadow(shadow);
+    }
+    // Clip the interior, not the dialog's shadow.
+    frame.child(col().w_full().shrink().min_h(0.0).clip_rounded(crate::look::shape::USAGE_PANEL_DIALOG_CLIP)
         .child(head)
-        .child(col().w_full().grow(1.0).shrink().min_h(0.0)
+        .child(col().key("usage-scroll").w_full().shrink().min_h(0.0).px(24.0).pt(22.0).pb(26.0)
             .scroll(ScrollSpec { stick_bottom: false }).child(body))
-        .child(foot)
+        .child(footer(shown, p)))
 }
 
+// UsageDialog.tsx:113–116,133–136,182–185; the heading and note share a baseline (shell.css:24045–24069).
 fn section(p: &Palette, title: &str, note: &str) -> El {
-    col().key(format!("usage-section-{title}")).role("region").label(title.to_owned()).w_full().gap(10.0)
-        .child(row().w_full().center_y().gap(8.0).flex_wrap()
-            .child(text(title.to_owned()).role("heading").level(3).font(type_::TITLE).color(p.text))
-            .child(text(note.to_owned()).font(type_::LABEL).color(p.muted)))
+    let l = crate::look::controls::Look::new(p.dark);
+    let px = l.t.px("text-body");
+    let heading = rune::TextStyle { size: px, weight: 600.0, ..type_::BODY }.lh(px * type_::LEADING);
+    col().key(format!("usage-section-{title}")).role("region").label(title.to_owned()).w_full().gap(14.0)
+        .child(row().w_full().items_baseline().gap(8.0)
+            .child(text(title.to_owned()).role("heading").level(3).font(heading).color(l.c("text-name")))
+            .child(text(note.to_owned()).font(type_::BODY).color(l.c("text-muted")).shrink().wrap()))
 }
 
 fn activity(summary: &UsageSummary, p: &Palette) -> El {
@@ -166,61 +241,75 @@ fn activity(summary: &UsageSummary, p: &Palette) -> El {
         ("From the cache", usage::cached_percent(&summary.tokens)
             .map(|n| format!("{n}%")).unwrap_or_else(|| "—".into())),
     ];
-    let stats = col().key("usage-activity-facts").grow(1.0).shrink().min_w(0.0).gap(6.0)
+    // shell.css:24175–24180,24283–24316: the heatmap does not shrink. A 400px-basis, two-column
+    // grid follows it, flowing below on narrow viewports.
+    let stats = col().key("usage-activity-facts").grow(1.0).shrink().flex_basis(400.0).min_w(300.0)
+        .equal_columns(2).gaps(16.0, 28.0)
         .children(facts.into_iter().map(|(label, value)| stat_row(label, &value, p)));
     // UsageDialog.tsx:113–130: the named heatmap comes before the facts in reading order.
     section(p, USAGE_ACTIVITY, &range_phrase(summary.range))
-        .child(row().w_full().gap(10.0).items_start().flex_wrap().child(heatmap(summary, p)).child(stats))
+        .child(row().w_full().gaps(22.0, 40.0).items_start().flex_wrap().child(heatmap(summary, p)).child(stats))
 }
 
 fn limits(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
-    let mut part = section(p, USAGE_LIMITS, USAGE_LIMITS_NOTE);
-    if s.usage_panel.readings.is_empty() {
-        return part.child(text(USAGE_LIMITS_EMPTY).font(type_::LABEL).color(p.secondary).wrap());
+    let part = section(p, USAGE_LIMITS, USAGE_LIMITS_NOTE);
+    let mut accounts = s.usage_panel.readings.iter().filter_map(|(key, said)| {
+        let windows = usage_windows_of(said, now);
+        (!windows.is_empty()).then_some((key, said, windows))
+    }).peekable();
+    if accounts.peek().is_none() {
+        return part.child(text(USAGE_LIMITS_EMPTY).font(type_::BODY).color(p.muted).wrap());
     }
-    for (account, said) in &s.usage_panel.readings {
-        if keep_catalog_receipt(account) {
-            part = part.child(text(account.clone()).font(type_::LABEL).color(p.text));
-            for window in parse_plan_windows(said, now) {
-                let line = if window.expired {
-                    format!("{} · {USAGE_RESET_SINCE}", window.name)
-                } else {
-                    format!("{} · {}{USAGE_PERCENT_LEFT}", window.name, window.percent_left)
-                };
-                part = part.child(text(line).font(type_::LABEL).color(p.secondary));
-            }
-        } else {
-            part = part.child(plan_limit(s, p, account, said, now));
-        }
-    }
-    part
+    // shell.css:24076–24081: CSS auto-fill reserves a column even when the last card doesn't fill it.
+    const MIN_CARD: f32 = 226.0;
+    const ROW_GAP: f32 = 20.0;
+    const COLUMN_GAP: f32 = 28.0;
+    let columns = (((s.usage_panel.body_width + COLUMN_GAP) / (MIN_CARD + COLUMN_GAP)) as usize).max(1);
+    part.child(col().key("usage-limits-grid").w_full().equal_columns(columns).gaps(ROW_GAP, COLUMN_GAP)
+        .children(accounts.map(|(key, said, windows)| limit_card(s, p, key, said, windows, now))))
 }
 
-fn keep_catalog_receipt(key: &str) -> bool {
-    // The catalog reading's joined model/window text is asserted by catalog_usage_shown_tests.
-    key.split(':').next() == Some("antigravity")
-}
 
 // UsageDialog.tsx:190–224, using the renderer's established raw-ID and display-name paths.
 const MODEL_HEADERS: [&str; 6] = ["Model", "Share of turns", "Turns", "Tokens", "Cached", "Paid by"];
 
-fn models(summary: &UsageSummary, p: &Palette) -> El {
+fn models(summary: &UsageSummary, p: &Palette, body_width: f32) -> El {
+    use crate::look::controls::{Look, agent_mark};
+    let l = Look::new(p.dark);
     let part = section(p, USAGE_MODELS, USAGE_MODELS_NOTE);
+    let description = l.t.px("text-description");
+    let caption = l.t.px("text-mono-caption");
+    let face = l.ty.body.lh(description * type_::LEADING);
+    let caption_face = rune::TextStyle { size: caption, ..face }.lh(caption * type_::LEADING);
+    let head_face = rune::TextStyle { weight: 500.0, ..caption_face };
+    let numeric_face = face.features("'tnum' 1");
+    // UsageDialog.tsx:187–190 + shell.css:24071–24075.
     if summary.models.is_empty() {
         return part.child(text(format!("Nothing ran in {}.", range_phrase(summary.range)))
-            .font(type_::LABEL).color(p.secondary));
+            .font(face).color(l.c("text-muted")).wrap());
     }
-    let l = crate::look::controls::Look::new(p.dark);
-    // A share track is 72 wide and 5 high (shell.css:24477–24489). Size the other fixed
-    // columns from their text, so a grouped count doesn't collide with the next cell.
-    const SHARE_TRACK: f32 = 72.0;
-    let gap = l.t.px("space-4");
-    let space = l.t.px("space-5");
-    let face = type_::LABEL;
-    let mut widths = MODEL_HEADERS.map(|header| rune::text::advance(header, face) + space);
+
+    // shell.css:24325–24361. The first column takes the remaining width; the name
+    // (not the mark or maker's name) gives way when business columns need it.
+    let end_pad = |i| if i + 1 == MODEL_HEADERS.len() { 0.0 } else { 12.0 };
+    let numbered = |i| (2..=4).contains(&i);
+    let align = |i| if numbered(i) { Align::End } else { Align::Start };
+    let cell_face = |i| if numbered(i) { numeric_face } else { face };
+    const MARK: f32 = 14.0; // UsageDialog.tsx:209.
+    const INLINE_GAP: f32 = 8.0; // shell.css:24366,24386.
+    const SHARE_WIDTH: f32 = 72.0; // shell.css:24390.
+    const SHARE_HEIGHT: f32 = 5.0; // shell.css:24391.
+    const SHARE_CORNER: f32 = 3.0; // shell.css:24393.
+    const SHARE_NUMBER_MIN: f32 = 30.0; // shell.css:24405.
+    let minimum_name = rune::text::advance("…", face);
+    let mut widths = std::array::from_fn::<_, 6, _>(|i| {
+        rune::text::advance(MODEL_HEADERS[i], head_face) + end_pad(i)
+    });
     let rows: Vec<_> = summary.models.iter().map(|model| {
         let tokens = total_tokens(&model.tokens);
         let share = share_of(model, summary);
+        let runtime = locust_core::carry_on::display_name(&model.runtime);
+        let mark = agent_mark(&l, &model.runtime, MARK, l.c("text-secondary")).map(|mark| mark.key("usage-model-mark"));
         let words = [
             locust_core::teammate_tooltip::model_display_name(&model.runtime, &model.model),
             format!("{share}%"),
@@ -229,41 +318,82 @@ fn models(summary: &UsageSummary, p: &Palette) -> El {
             cached_text(model),
             paid_by(model),
         ];
-        for (i, (width, word)) in widths.iter_mut().zip(&words).enumerate().skip(1) {
-            let lead = if i == 1 { SHARE_TRACK + gap } else { 0.0 };
-            *width = width.max(rune::text::advance(word, face) + lead + space);
+        for (i, (width, word)) in widths.iter_mut().zip(&words).enumerate() {
+            let measured = match i {
+                0 => minimum_name + INLINE_GAP + rune::text::advance(runtime, caption_face)
+                    + if mark.is_some() { MARK + INLINE_GAP } else { 0.0 },
+                1 => SHARE_WIDTH + INLINE_GAP + rune::text::advance(word, numeric_face).max(SHARE_NUMBER_MIN),
+                _ => rune::text::advance(word, cell_face(i)),
+            };
+            *width = width.max(measured + end_pad(i));
         }
-        (model, share, words)
+        (model, share, runtime, mark, words)
     }).collect();
 
     let size_cell = |element: El, i: usize| {
+        let element = element.pr(end_pad(i));
         if i == 0 { element.grow(1.0).shrink().min_w(widths[0]) } else { element.w(widths[i]) }
     };
-    let align = |i| if (2..=4).contains(&i) { Align::End } else { Align::Start };
-    let title = row().role("row").w_full().children(MODEL_HEADERS.into_iter().enumerate().map(|(i, header)| {
-        size_cell(text(header).role("columnheader").font(face).align(align(i)).pr(space).color(p.muted), i)
-    }));
-    let table = col().key("usage-model-table").w_full().role("table").gap(gap).child(title)
-        .children(rows.into_iter().map(|(model, share, words)| {
-            let mark = crate::look::controls::agent_mark(&l, &model.runtime, 14.0, l.c("text-secondary"));
-            let who = row().role("cell").center_y().gap(gap).flex_wrap().children(mark)
-                .child(text(words[0].clone()).font(face).color(p.text).wrap().help(model.model.clone()))
-                .child(text(locust_core::carry_on::display_name(&model.runtime).to_owned()).font(face).color(p.muted));
-            let track = row().w(SHARE_TRACK).h(5.0).fill(l.c("border-card")).a11y_hidden()
-                .child(el().key("usage-model-share-fill").w_frac(share as f32 / 100.0).h_full().fill(l.c("text-secondary")));
-            let ratio = row().role("cell").center_y().gap(gap).child(track)
-                .child(text(words[1].clone()).font(face).color(p.muted));
-            row().role("row").w_full().center_y().child(size_cell(who, 0)).child(size_cell(ratio, 1))
+    let rule = |line: El| line.border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout();
+    let title = rule(row().role("row").w_full().pb(8.0).children(MODEL_HEADERS.into_iter().enumerate().map(|(i, header)| {
+        let font = if numbered(i) { head_face.features("'tnum' 1") } else { head_face };
+        size_cell(text(header).role("columnheader").font(font).align(align(i)).color(l.c("text-muted")), i)
+    })));
+    let last = rows.len() - 1;
+    let table = col().key("usage-model-table").w_full().role("table").child(title)
+        .children(rows.into_iter().enumerate().map(|(index, (model, share, runtime, mark, words))| {
+            let who = row().role("cell").center_y().gap(INLINE_GAP).children(mark)
+                .child(text(words[0].clone()).font(face).color(l.c("text-primary"))
+                    .min_w(0.0).shrink().truncate().help(model.model.clone()))
+                .child(text(runtime.to_owned()).font(caption_face).color(l.c("text-muted")));
+            let track = row().key("usage-model-share-track").size(SHARE_WIDTH, SHARE_HEIGHT).radius(SHARE_CORNER)
+                .fill(l.c("border-card")).a11y_hidden()
+                .child(el().key("usage-model-share-fill").w_frac(share as f32 / 100.0).h_full()
+                    .radius(SHARE_CORNER).fill(l.c("text-secondary")));
+            let ratio = row().role("cell").center_y().gap(INLINE_GAP).child(track)
+                .child(text(words[1].clone()).min_w(SHARE_NUMBER_MIN).font(numeric_face).color(l.c("text-muted")));
+            let line = row().role("row").w_full().py(10.0).center_y()
+                .child(size_cell(who, 0)).child(size_cell(ratio, 1))
                 .children(words.into_iter().enumerate().skip(2).map(|(i, word)| {
-                    size_cell(text(word).role("cell").font(face).align(align(i)).pr(space).color(p.secondary), i)
-                }))
+                    size_cell(text(word).role("cell").font(cell_face(i)).align(align(i)).color(l.c("text-secondary")), i)
+                }));
+            if index == last { line } else { rule(line) }
         }));
-    part.child(col().w_full().scroll_x().child(table.min_w(widths.iter().sum())))
+    // As in a scrollable Electron body, narrow viewports may scroll to the remaining
+    // columns once they no longer fit; the growing name never covers other cells.
+    part.child(col().w_full().scroll_x().child(table.w(body_width.max(widths.iter().sum()))))
+}
+
+// UsageDialog.tsx:234–239; shell.css:11262–11269 and 24410–24419.
+// This sibling stays pinned even if the scrolling body has no summary.
+fn footer(summary: Option<&UsageSummary>, p: &Palette) -> El {
+    use crate::look::controls::{self, Look, Tone};
+    let l = Look::new(p.dark);
+    let receipt = match summary {
+        Some(summary) => format!("{} {USAGE_COUNTED}", spent_sentence(summary)),
+        None => USAGE_COUNTED.to_owned(),
+    };
+    row().key("usage-foot").w_full().gap(10.0).center_y()
+        .pl(20.0).pr(16.0).py(12.0)
+        .fill(l.c("bg-raised"))
+        .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
+        .child(text(receipt).key("usage-counted").font(l.ty.body.lh(l.t.px("text-description") * 1.45))
+            .color(l.c("text-muted")).grow(1.0).shrink().min_w(0.0).wrap().help(USAGE_FOOT_TITLE))
+        .child(controls::button(&l, "Close", Tone::Neutral, false).border_layout()
+            .key("usage-close-foot").on_press(close))
 }
 
 /// UsageDialog.tsx's Limits section. The account key stays separate from the display name; it never identifies a
 /// different account's readings. A meter shows used quota, while the number beside it says what is left.
+#[cfg(test)]
 fn plan_limit(s: &State, p: &Palette, key: &str, reading: &str, now: chrono::DateTime<chrono::Utc>) -> El {
+    limit_card(s, p, key, reading, usage_windows_of(reading, now), now)
+}
+
+fn limit_card(
+    s: &State, p: &Palette, key: &str, reading: &str, windows: Vec<UsageWindow>, now: chrono::DateTime<chrono::Utc>,
+) -> El {
+    // UsageDialog.tsx:142–176, shell.css:24083–24102,24165–24172.
     let (runtime, account) = key.split_once(':').map_or((key, None), |(runtime, account)| (runtime, Some(account)));
     let runtime_name = locust_core::carry_on::display_name(runtime);
     let label = account.map_or_else(|| runtime_name.to_owned(), |id| {
@@ -272,37 +402,50 @@ fn plan_limit(s: &State, p: &Palette, key: &str, reading: &str, now: chrono::Dat
         format!("{runtime_name} · {name}")
     });
     let l = crate::look::controls::Look::new(p.dark);
-    let head = row().gap(6.0).center_y()
-        .children(crate::look::controls::agent_mark(&l, runtime, 15.0, l.c("text-secondary")))
-        .child(text(label).font(type_::LABEL).color(p.text));
-    col().gap(6.0).w_full().key(format!("usage-limit-{key}"))
+    let key = format!("usage-limit-{key}");
+    let head = row().key(format!("{key}-head")).w_full().gap(8.0).center_y()
+        .children(crate::look::controls::agent_mark(&l, runtime, 15.0, l.c("text-name"))
+            .map(|mark| mark.key(format!("{key}-mark"))))
+        .child(text(label).font(type_::TITLE.lh(type_::BODY.line_height)).color(l.c("text-name")).min_w(0.0).wrap());
+    col().key(&key).w_full().min_w(0.0).gap(12.0).px(16.0).pt(14.0).pb(13.0)
+        .radius(l.t.px("radius-card")).border(1.0, l.c("border-hairline")).border_layout().fill(l.c("chip-bg"))
         .child(head)
-        .children(usage_windows_of(reading, now).into_iter().map(|window| plan_meter(&l, key, window)))
-        .children(usage_read_line(reading, now).map(|said| text(said).font(type_::LABEL).color(p.muted).wrap()))
+        .children(windows.into_iter().map(|window| plan_meter(&l, &key, window)))
+        .children(usage_read_line(reading, now).map(|said| {
+            let caption = type_::SIDEBAR_CAPTION;
+            text(said).key(format!("{key}-read")).w_full().mt(-2.0).pt(10.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
+                .font(caption.lh(caption.size * 1.4)).color(l.c("text-muted")).wrap()
+        }))
 }
 
-fn plan_meter(l: &crate::look::controls::Look, account: &str, window: UsageWindow) -> El {
+fn plan_meter(l: &crate::look::controls::Look, account_key: &str, window: UsageWindow) -> El {
     use locust_core::agent_card::Tone;
+    // UsageDialog.tsx:150–173 and shell.css:24104–24163. Text is the UI face, not mono; digits are tabular.
     let mut chars = window.name.chars();
     let name: String = chars.next().into_iter().flat_map(char::to_uppercase).chain(chars).collect();
     let left = window.remaining.unwrap_or(100 - window.percent);
     let figure = if window.expired { USAGE_RESET_SINCE.to_owned() } else { format!("{left}{USAGE_PERCENT_LEFT}") };
-    let key = format!("usage-limit-{account}-{}", window.name);
-    let mut line = col().gap(4.0).w_full().child(
-        row().w_full().gap(8.0).center_y()
-            .child(text(name.clone()).font(l.ty.body).color(l.c("text-primary")).grow(1.0))
-            .child(text(figure).font(l.ty.body).color(l.c("text-secondary"))),
+    let key = format!("{account_key}-{}", window.name);
+    let mut line = col().gap(6.0).w_full().child(
+        row().key(format!("{key}-head")).w_full().gap(12.0).items_baseline()
+            .child(text(name.clone()).font(type_::BODY).color(l.c("text-secondary")).grow(1.0).min_w(0.0).wrap())
+            .child(text(figure).font((rune::TextStyle { weight: 500.0, ..type_::BODY }).features("'tnum' 1")).color(l.c("text-secondary"))),
     );
     if !window.expired {
+        const BAR_HEIGHT: f32 = 6.0; // shell.css:24123–24128
+        let radius = crate::look::shape::USAGE_PANEL_PLAN_METER_CORNER;
         let tone = if window.percent >= 100 { Tone::Spent } else if window.percent >= 80 { Tone::Pressing } else { Tone::Calm };
         let fill = crate::agent_card_ui::bar_colour(l, tone);
-        line = line.child(row().h(5.0).w_full().radius(crate::look::shape::USAGE_PANEL_PLAN_METER_CORNER).fill(l.c("border-hairline"))
+        line = line.child(row().h(BAR_HEIGHT).w_full().radius(radius).fill(l.c("hover-surface-strong")).clip_rounded(radius)
             .key(&key).role("meter").label(format!("{name} used")).range_value(f64::from(window.percent), 0., 100.)
-            .child(el().w_frac(window.percent as f32 / 100.).h(5.0).radius(crate::look::shape::USAGE_PANEL_PLAN_METER_CORNER).fill(fill).key(format!("{key}-fill")).a11y_hidden()));
+            .child(el().w_frac(window.percent as f32 / 100.).h(BAR_HEIGHT).radius(radius).fill(fill).key(format!("{key}-fill")).a11y_hidden()));
     }
     line.children(window.resets.map(|at| {
+        let caption = type_::SIDEBAR_CAPTION;
         text(if window.expired { format!("reset {at}") } else { format!("Resets {at}") })
-            .font(l.ty.body).color(l.c("text-muted"))
+            .key(format!("{key}-resets")).font(caption.lh(caption.size * type_::LEADING).features("'tnum' 1"))
+            .color(l.c(if window.expired { "text-secondary" } else { "text-muted" })).wrap()
     }))
 }
 
@@ -310,31 +453,41 @@ fn plan_meter(l: &crate::look::controls::Look, account: &str, window: UsageWindo
 /// beside the rows, a cell one of five shades by steps of the busiest day, today ringed, the days to come left out
 /// (an empty cell), and a Less-to-More key under it.
 pub(super) fn heatmap(summary: &usage::UsageSummary, p: &Palette) -> El {
-    const CELL: f32 = 11.0;
+    // shell.css:24182–24281, tokens.css:323–327,886–890. Month labels may overflow
+    // their column because heat_columns reserves enough following columns for the name.
+    const CELL: f32 = 13.0;
     const GAP: f32 = 3.0;
+    const LABEL_TRACK: f32 = 24.0;
+    const LABEL_GAP: f32 = 6.0;
+    const OFFSET: f32 = LABEL_TRACK + LABEL_GAP;
+    let l = crate::look::controls::Look::new(p.dark);
+    let muted = l.c("text-muted");
+    let month_face = rune::TextStyle { size: type_::USAGE_HEAT_MONTH_PX, ..type_::BODY }.lh(12.0);
+    let weekday_face = rune::TextStyle { size: type_::USAGE_HEAT_WEEKDAY_PX, ..type_::BODY }.lh(CELL);
+    let legend_face = month_face.lh(type_::USAGE_HEAT_MONTH_PX * type_::LEADING);
     let columns = usage::heat_columns(&summary.heatmap);
     let busiest = summary.heatmap.iter().map(|d| d.turns).max().unwrap_or(0);
-    let shade = |level: u8| match level {
-        0 => p.hairline,
-        1 => p.text.alpha(0.25),
-        2 => p.text.alpha(0.45),
-        3 => p.text.alpha(0.7),
-        _ => p.text,
-    };
-    let cell = |level: u8| el().size(CELL, CELL).radius(crate::look::shape::USAGE_PANEL_HEATMAP_MONTHS).fill(shade(level));
-    let mut months = row().gap(GAP).child(el().w(26.0));
+    let shades = ["heat-0", "heat-1", "heat-2", "heat-3", "heat-4"].map(|token| l.c(token));
+    let cell = |level: u8| el().size(CELL, CELL)
+        .radius(crate::look::shape::USAGE_PANEL_HEATMAP_MONTHS).fill(shades[usize::from(level)]);
+    let mut months = row().gap(GAP).ml(OFFSET).h(12.0).a11y_hidden();
     let mut grid = row().gap(GAP);
     for (index, column) in columns.iter().enumerate() {
-        months = months.child(el().w(CELL).child(text(column.month.clone().unwrap_or_default()).font(type_::LABEL).color(p.muted)));
+        months = months.child(el().w(CELL).children(column.month.as_ref().map(|month|
+            text(month.clone()).font(month_face).color(muted))));
         let mut week = col().gap(GAP).key(format!("heat-week-{index}"));
         for (at, day) in column.days.iter().enumerate() {
             week = week.child(match day {
                 None => el().size(CELL, CELL).key(format!("heat-future-{index}-{at}")),
                 Some(day) => {
                     let said = if day.turns == 0 { "nothing".to_owned() } else { usage::plural(day.turns, "turn") };
-                    let mut c = cell(usage::heat_level(day.turns, busiest)).key(format!("heat-cell-{}", day.date)).label(format!("{}: {said}", usage::day_label(&day.date)));
+                    let title = format!("{}: {said}", usage::day_label(&day.date));
+                    let mut c = cell(usage::heat_level(day.turns, busiest))
+                        .key(format!("heat-cell-{}", day.date)).label(title.clone()).help(title);
                     if day.date == summary.today {
-                        c = c.child(el().key("heat-today").size(CELL, CELL).radius(crate::look::shape::USAGE_PANEL_HEATMAP_HEAT_TODAY).border(1.5, p.text));
+                        c = c.child(el().key("heat-today").size(CELL, CELL)
+                            .radius(crate::look::shape::USAGE_PANEL_HEATMAP_MONTHS)
+                            .box_shadow(rune::Shadow { spread: 1.0, color: l.c("focus-edge-box"), ..Default::default() }));
                     }
                     c
                 }
@@ -342,32 +495,34 @@ pub(super) fn heatmap(summary: &usage::UsageSummary, p: &Palette) -> El {
         }
         grid = grid.child(week);
     }
-    let weekdays = col().gap(GAP).w(26.0).children(["", "Mon", "", "Wed", "", "Fri", ""].into_iter().map(|d| el().h(CELL).child(text(d.to_owned()).font(type_::LABEL).color(p.muted))));
-    let mut legend = row().gap(GAP).center_y().child(text("Less".to_owned()).font(type_::LABEL).color(p.muted));
+    let weekdays = col().gap(GAP).w(LABEL_TRACK).a11y_hidden()
+        .children(["", "Mon", "", "Wed", "", "Fri", ""].into_iter().map(|day|
+            text(day).w_full().h(CELL).align(Align::End).font(weekday_face).color(muted)));
+    let mut legend = row().gap(GAP).ml(OFFSET).center_y().a11y_hidden()
+        .child(text("Less").mr(4.0).font(legend_face).color(muted));
     for level in 0..=4u8 {
         legend = legend.child(cell(level).key(format!("heat-legend-{level}")));
     }
-    legend = legend.child(text("More".to_owned()).font(type_::LABEL).color(p.muted));
+    legend = legend.child(text("More").ml(4.0).font(legend_face).color(muted));
     col()
         .gap(6.0)
         .key("usage-heatmap")
         .role("img")
         .label(format!("Turns a day over the last twelve weeks; the busiest day had {}.", usage::plural(busiest, "turn")))
         .child(months)
-        .child(row().gap(0.0).child(weekdays).child(grid))
+        .child(row().gap(LABEL_GAP).child(weekdays).child(grid))
         .child(legend)
 }
 
 fn stat_row(label: &str, value: &str, p: &Palette) -> El {
-    row()
-        .w_full()
-        .child(
-            text(label.to_owned())
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .grow(1.0),
-        )
-        .child(text(value.to_owned()).font(type_::LABEL).color(p.text))
+    let l = crate::look::controls::Look::new(p.dark);
+    // shell.css:24305–24316: 17px, semibold, tighter tabular figures on a 1.2× line.
+    const VALUE_PX: f32 = 17.0;
+    let figures = rune::TextStyle { size: VALUE_PX, weight: 600.0, ..type_::BODY }
+        .lh(VALUE_PX * 1.2).tracking(-0.01 * VALUE_PX).features("'tnum' 1");
+    col().min_w(0.0).gap(3.0)
+        .child(text(label.to_owned()).font(type_::BODY).color(l.c("text-muted")))
+        .child(text(value.to_owned()).w_full().truncate().font(figures).color(l.c("text-name")))
 }
 
 #[cfg(any(test, feature = "tooling"))]
@@ -381,7 +536,7 @@ pub(super) fn scene(s: &mut State) {
         range: UsageRange::Days30,
         summary: Some(Ok(summary)),
         readings: vec![("codex".into(), "5-hour window 40% used · week window 22% left".into())],
-        loading: false,
+        ..Panel::default()
     };
 }
 
@@ -479,3 +634,19 @@ mod usage_meter_tone_tests;
 #[cfg(test)]
 #[path = "usage_dialog_port_tests.rs"]
 mod usage_dialog_port_tests;
+
+#[cfg(test)]
+#[path = "usage_frame_152_tests.rs"]
+mod usage_frame_152_tests;
+
+#[cfg(test)]
+#[path = "usage_activity_geometry_tests.rs"]
+mod usage_activity_geometry_tests;
+
+#[cfg(test)]
+#[path = "usage_dialog_table_tests.rs"]
+mod usage_dialog_table_tests;
+
+#[cfg(test)]
+#[path = "usage_limits_grid_port_tests.rs"]
+mod usage_limits_grid_port_tests;
