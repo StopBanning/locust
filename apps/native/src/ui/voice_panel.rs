@@ -796,7 +796,7 @@ pub(super) fn controls(s: &State, p: &Palette) -> Vec<El> {
         || s.voice.consent_for.is_some();
     let queue_waiting = turn_running(s) && queue_key_now(s)
         .is_some_and(|key| s.queue_rows.iter().any(|row| row.key == key));
-    let disabled = unavailable || busy || (!recording && queue_waiting);
+    let disabled = unavailable || s.voice.transcriber.is_none() || busy || queue_waiting;
     // VoiceButton.tsx keeps the accessible name stable while opening or typing. Only recording changes the action.
     let (mic_label, mic_help) = if recording {
         ("Stop voice typing", "Stop and insert the words. Esc cancels.")

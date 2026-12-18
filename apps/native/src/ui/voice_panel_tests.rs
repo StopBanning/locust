@@ -851,3 +851,48 @@ fn the_live_halftone_breathes_but_reduced_motion_does_not() {
         }
     }
 }
+
+struct MeteredPeer([f32; 2]);
+impl AudioPeer for MeteredPeer {
+    fn set_muted(&mut self, _: bool) {}
+    fn offer(&self) -> &str { "v=0" }
+    fn accept(&mut self, _: &str) -> Result<(), String> { Ok(()) }
+    fn take_levels(&self) -> [f32; 2] { self.0 }
+}
+
+// case: apps/desktop/src/renderer/src/components/VoiceCall.tsx:294,328–331 and VoiceOrb.tsx:37–40,58–59
+#[test]
+fn the_speaking_halftone_uses_lime_and_the_listening_orb_does_not() {
+    for dark in [true, false] {
+        let l = crate::look::controls::Look::new(dark);
+        let mut s = State::default();
+        s.reduced_motion.set(true);
+        s.voice.platform = Some("darwin");
+        let (started, _events) = on_call(&mut s, "m_voice_orb", false);
+        let mut rt = popover_window(s, dark);
+        let key = "voice-orb-dot-3-3";
+        let before = voice_element(&rt, key);
+        rt.update(|s, _| {
+            if let Some(Talk { state: TalkState::Connected(peer, ..), .. }) = &mut s.voice.call {
+                *peer = Box::new(MeteredPeer([0.1, 0.65]));
+            }
+        });
+        started.send(Ok("answer".into())).unwrap();
+        rt.update(|s, tx| { poll_call(s, 1.0, tx); });
+        rt.frame(0.05);
+        let speaking = voice_element(&rt, key);
+        assert_eq!((speaking.fill.r, speaking.fill.g, speaking.fill.b), (l.c("lime").r, l.c("lime").g, l.c("lime").b));
+        assert!(speaking.radius > before.radius, "output level swells the circle");
+        rt.update(|s, tx| {
+            if let Some(Talk { state: TalkState::Connected(peer, ..), .. }) = &mut s.voice.call {
+                *peer = Box::new(MeteredPeer([0.4, 0.0]));
+            }
+            poll_call(s, 2.0, tx);
+        });
+        rt.frame(0.05);
+        let listening = voice_element(&rt, key);
+        assert_eq!((listening.fill.r, listening.fill.g, listening.fill.b),
+            (l.c("text-secondary").r, l.c("text-secondary").g, l.c("text-secondary").b));
+        assert!(listening.radius > before.radius && listening.radius < speaking.radius);
+    }
+}
