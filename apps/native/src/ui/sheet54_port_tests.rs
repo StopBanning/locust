@@ -243,7 +243,7 @@ fn painted_tab(rt: &rune::Runtime<State>, key: &str) -> Vec<[f32; 4]> {
 }
 
 fn same_paint(rgba: [f32; 4], ink: Color) {
-    assert!((0..4).all(|i| (rgba[i] - ink.premul(1.0)[i]).abs() < 0.004), "{rgba:?} vs {ink:?}");
+    assert!((0..4).all(|i| (rgba[i] - ink.premul(1.0)[i]).abs() < 0.0005), "{rgba:?} vs {ink:?}");
 }
 
 // shell.css:21374–21394 — hover replaces the ground, and is-active's later border rule still wins.
