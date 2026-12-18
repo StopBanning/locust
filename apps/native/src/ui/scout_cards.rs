@@ -901,12 +901,17 @@ fn render_card(
                 .wrap(),
         );
 
+    // Weekly receipts (and morning briefs) keep a plain-text copy of their bullets for Scout's
+    // model and notifications. ScoutCards.tsx:119–123 draws the bullets, not that second copy.
     if let Some(detail) = card
         .fact
         .detail
         .as_deref()
         .map(str::trim)
         .filter(|d| !d.is_empty() && *d != card.fact.said.trim())
+        .filter(|d| !card.fact.lines.as_deref().is_some_and(|lines| {
+            d.lines().map(str::trim).eq(lines.iter().map(|line| line.trim()))
+        }))
     {
         box_el = box_el.child(
             text(detail.to_owned())
