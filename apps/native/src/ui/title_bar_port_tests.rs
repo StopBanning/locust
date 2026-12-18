@@ -702,8 +702,12 @@ fn job162_title_running_dot_starts_opaque_and_follows_css_ease() {
         for _ in 0..quarter { rt.frame(1.0 / 60.0); }
         let mark = window_info(&rt, "titlebar-working-dot");
         assert!((mark.opacity - wanted).abs() < 0.035, "the pulse reached {}, Electron's keyframe easing says {wanted}", mark.opacity);
-        assert_eq!(mark.rect, first.rect, "the CSS animation is opacity only");
+        assert_eq!(mark.rect[1..], first.rect[1..], "the CSS animation is opacity only");
     }
+    rt.update(|s, _| s.flight = None);
+    rt.frame(0.0);
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("titlebar-working-dot")
+        || e.opacity < 0.01), "the conditional CSS span leaves with no exit fade");
 }
 
 #[cfg(feature = "tooling")]

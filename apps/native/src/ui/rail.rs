@@ -855,6 +855,9 @@ fn build_title_bar(
         right = right.child(
             row()
                 .key("titlebar-running")
+                // The conditional span has no entrance/exit fade on top of the dot’s pulse.
+                .transition(rune::Transition::none())
+                .instant_changes()
                 .gap(TITLE_STATE_GAP)
                 .center_y()
                 .child(
