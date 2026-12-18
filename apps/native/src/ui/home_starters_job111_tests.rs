@@ -414,3 +414,56 @@ fn starter_header_links_and_tight_rows_keep_electrons_padding() {
     assert_eq!(rt.painted_fill(issue).unwrap().a, 0.0);
     assert!(!rt.state.issues.open, "hold is not activation");
 }
+
+// case: StarterList.tsx:143–152, shell.css:6610–6630,25574–25582 at 3f8b2e0b2 — focus-within
+// reveals Compare, but only hovering the row or focusing Compare itself changes its ink.
+#[test]
+fn compare_ink_stays_muted_on_a_keyboard_revealed_row_and_changes_on_hover() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let token = |selector| {
+        css.split_once(selector).unwrap().1.split('}').next().unwrap()
+            .split_once("color: var(--lc-").unwrap().1.split(')').next().unwrap()
+    };
+    let muted = token(".lc-homestart__compare {");
+    let highlighted = token(".lc-homestart__compare:focus-visible {");
+    for dark in [true, false] {
+        let mut rt = modern_starters_fixture(dark, false);
+        let l = crate::look::controls::Look::new(dark);
+        let main = "home-start-button-plan";
+        let compare = "starter-compare-plan";
+        let check_ink = |rt: &rune::Runtime<State>, wanted: &str| {
+            let button = shape(rt, compare);
+            let prefix = format!("{}/", button.path);
+            let words = rt.elements().into_iter().find(|e| e.path.starts_with(&prefix)
+                && e.text.as_deref() == Some("Compare")).unwrap();
+            let [x, y, w, h] = words.rect;
+            let color = l.c(wanted).premul(1.0);
+            assert!(rt.instances.iter().any(|i| {
+                let [ix, iy, iw, ih] = i.rect;
+                ix >= x - 1.0 && iy >= y - 1.0 && ix + iw <= x + w + 1.0 && iy + ih <= y + h + 1.0
+                    && iw < w - 1.0 && iw > 0.0 && ih > 0.0
+                    && i.fill.iter().zip(color).all(|(actual, expected)| (*actual - expected).abs() < 0.001)
+            }), "Compare words must actually paint with {wanted}");
+        };
+        assert_eq!(shape(&rt, compare).opacity, 0.0, "fine-pointer rest");
+        for _ in 0..8 {
+            if shape(&rt, main).focus_visible { break; }
+            rt.key(rune::Key::Tab.into());
+            rt.frame(0.05);
+        }
+        for _ in 0..10 { rt.frame(0.03); }
+        assert!(shape(&rt, main).focus_visible);
+        assert!(!shape(&rt, compare).focused);
+        assert_eq!(shape(&rt, compare).opacity, 1.0, "keyboard focus reveals the sibling");
+        check_ink(&rt, muted);
+
+        let (x, y) = rt.find(main).unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..10 { rt.frame(0.03); }
+        check_ink(&rt, highlighted);
+
+        rt.pointer_move(725.0, 380.0);
+        for _ in 0..10 { rt.frame(0.03); }
+        check_ink(&rt, muted);
+    }
+}
