@@ -285,3 +285,123 @@ fn job156_splash_close_keeps_its_keyboard_only_focus_ring() {
     assert!(!item(&rt, key).focus_visible, "pointer press suppresses the focus-visible state");
     assert!(!ring_drawn(&rt));
 }
+
+struct SeenProfile(std::path::PathBuf);
+impl SeenProfile {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("whats-new-{}", locust_core::invariants::unique_nanos()));
+        Self(path)
+    }
+
+    fn store(&self) -> crate::store::Store {
+        crate::store::Store::new(self.0.join("native"), self.0.join("electron")).unwrap()
+    }
+
+    fn stamp(&self) -> String {
+        let file = self.store().root().join("seen-version.json");
+        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        value["version"].as_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for SeenProfile {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+
+const UPGRADE_NOTES: &str = "## 0.281.0 - 2026-09-23\n\n<!-- big -->\n\n### New\n\n- A big change.\n\n## 0.280.0\n\n- A quieter change.\n";
+
+fn opening_upgrade(profile: &SeenProfile, page: crate::pages::Page) -> State {
+    let mut s = State::default();
+    crate::scenes::team_scene(&mut s);
+    s.demo = false;
+    s.browser.initialized = true;
+    s.home.current_version = "0.281.0".into();
+    s.data = Some(profile.store());
+    crate::pages::show(&mut s, page);
+    changelog::test_notes(UPGRADE_NOTES.to_owned());
+    refresh_changelog(&mut s);
+    s
+}
+
+fn data_poll(rt: &mut Runtime<State>) {
+    rt.update_if(|s, tx| crate::poll_data(s, 1.0, tx));
+    settled(rt);
+}
+
+// case: App.tsx:8969–8970,8987–9007; main/index.ts:9438–9445,9474–9486. Held big updates
+// do not spend the previous version until the ready workroom draws them.
+#[test]
+fn job156_a_big_update_waits_for_readiness_and_the_workroom_then_stays_seen_across_windows() {
+    use crate::pages::Page;
+    assert!(APP.contains("&& !noRuntimeReady && shownKey === undefined"));
+    let profile = SeenProfile::new();
+    profile.store().save_json("seen-version.json", &serde_json::json!({"version":"0.280.0"})).unwrap();
+    let mut rt = window(opening_upgrade(&profile, Page::Settings), 900.0);
+    data_poll(&mut rt);
+    assert!(rt.find("whats-new-splash").is_none(), "a read does not show the splash");
+    assert_eq!(profile.stamp(), "0.280.0");
+    rt.update(|s, _| crate::scenes::seed_picture_agents(s));
+    data_poll(&mut rt);
+    assert!(rt.find("whats-new-splash").is_none(), "Settings is not the workroom");
+    assert_eq!(profile.stamp(), "0.280.0");
+    rt.update(|s, _| {
+        s.settings_panel.agents = None;
+        crate::pages::show(s, Page::Home);
+    });
+    data_poll(&mut rt);
+    assert!(rt.find("whats-new-splash").is_none(), "a workroom with no usable runtime holds the splash");
+    assert_eq!(profile.stamp(), "0.280.0");
+    rt.update(|s, _| crate::scenes::seed_picture_agents(s));
+    data_poll(&mut rt);
+    assert!(rt.find("whats-new-splash").is_some(), "seeing Home with a ready runtime shows the big change");
+    assert_eq!(profile.stamp(), "0.281.0", "seen before dismissal");
+    press(&mut rt, "whats-new-got-it");
+    data_poll(&mut rt);
+    assert!(rt.find("whats-new-splash").is_none(), "dismissal stays dismissed");
+    let mut s = opening_upgrade(&profile, Page::Home);
+    crate::scenes::seed_picture_agents(&mut s);
+    let mut rt = window(s, 900.0);
+    data_poll(&mut rt);
+    assert!(rt.find("whats-new-splash").is_none(), "the next window reads the saved version");
+}
+
+// case: App.tsx:8987–9007 — an ordinary update spends after the workroom qualifies without opening a dialog.
+#[test]
+fn job156_a_small_update_marks_the_workroom_seen_without_an_upgrade_dialog() {
+    use crate::pages::Page;
+    let profile = SeenProfile::new();
+    profile.store().save_json("seen-version.json", &serde_json::json!({"version":"0.280.0"})).unwrap();
+    let mut s = opening_upgrade(&profile, Page::Home);
+    crate::scenes::seed_picture_agents(&mut s);
+    changelog::test_notes(UPGRADE_NOTES.replace("<!-- big -->", ""));
+    refresh_changelog(&mut s);
+    let mut rt = window(s, 900.0);
+    data_poll(&mut rt);
+    assert!(rt.find("whats-new-splash").is_none());
+    assert_eq!(profile.stamp(), "0.281.0");
+}
+
+// case: shell.css:10705–10717,10785–10794 — a short viewport keeps both buttons visible while the release scrolls.
+#[test]
+fn job156_a_long_splash_scrolls_just_its_body_in_a_short_window() {
+    let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Home);
+    s.home.splash_open = true;
+    s.home.splash_entries = changelog::entries(&format!("{}{}", UPGRADE_NOTES, "Another paragraph.\n\n".repeat(35)));
+    let mut rt = window(s, 420.0);
+    let body = item(&rt, "whats-new-body");
+    let head = item(&rt, "whats-new-head");
+    let foot = item(&rt, "whats-new-foot");
+    let panel = item(&rt, "whats-new-splash");
+    let l = crate::look::controls::Look::new(true);
+    assert!(panel.rect[3] <= 420.0 - l.t.px("titlebar-height") - l.t.px("space-8") + 0.5, "the panel is capped");
+    let (x, y) = (body.rect[0] + body.rect[2] / 2.0, body.rect[1] + body.rect[3] / 2.0);
+    rt.pointer_move(x, y);
+    rt.wheel(x, y, 0.0, 240.0);
+    settled(&mut rt);
+    assert_eq!(item(&rt, "whats-new-head").rect, head.rect);
+    assert_eq!(item(&rt, "whats-new-foot").rect, foot.rect);
+    assert_eq!(item(&rt, "whats-new-got-it").visible[3], 32.0);
+    assert!(rt.elements().iter().any(|e| e.path.contains("/whats-new-body/") && e.scrolled[1].abs() > 5.0),
+        "the release and not its containing controls scrolls");
+}
