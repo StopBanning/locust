@@ -47,14 +47,17 @@ pub struct ChangelogEntry {
 #[cfg(test)]
 thread_local! {
     static WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
-    static TEST_NOTES: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static TEST_NOTES: std::cell::RefCell<Option<Option<String>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
 pub(crate) fn work_counts() -> (usize, usize) { WORK.with(std::cell::Cell::get) }
 
 #[cfg(test)]
-pub(crate) fn test_notes(notes: String) { TEST_NOTES.with(|cell| *cell.borrow_mut() = Some(notes)); }
+pub(crate) fn test_notes(notes: String) { TEST_NOTES.with(|cell| *cell.borrow_mut() = Some(Some(notes))); }
+
+#[cfg(test)]
+pub(crate) fn test_missing_notes() { TEST_NOTES.with(|cell| *cell.borrow_mut() = Some(None)); }
 
 fn compile_pattern(pattern: &str) -> Result<regex::Regex, regex::Error> {
     #[cfg(test)]
@@ -187,7 +190,7 @@ pub fn changelog_paths(resources: &Path, app: &Path) -> Vec<PathBuf> {
 pub fn read_changelog(paths: &[PathBuf]) -> Option<String> {
     #[cfg(test)]
     if let Some(notes) = TEST_NOTES.with(|cell| cell.borrow_mut().take()) {
-        return Some(notes);
+        return notes;
     }
     for path in paths {
         if let Ok(text) = std::fs::read_to_string(path) {

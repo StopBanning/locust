@@ -123,3 +123,109 @@ fn seeing_every_version_closes_the_splash_and_opens_its_settings_page() {
     assert!(crate::pages::is(&rt.state, crate::pages::Page::Settings));
     assert_eq!(rt.state.settings_panel.page, Some(crate::settings_pages::SettingsPageId::WhatsNew));
 }
+
+const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+const APP: &str = include_str!("../../../desktop/src/renderer/src/App.tsx");
+const WHATS_NEW: &str = include_str!("../../../desktop/src/renderer/src/components/WhatsNew.tsx");
+
+fn declaration(source: &'static str, selector: &str, name: &str) -> &'static str {
+    let block = source.split_once(selector).unwrap().1.split_once('}').unwrap().0;
+    let text = block.lines().map(str::trim).find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))
+        .unwrap_or_else(|| panic!("no {name} in {selector}")).trim().trim_end_matches(';');
+    text
+}
+
+fn css_px(value: &str) -> f32 {
+    value.strip_suffix("px").unwrap().parse().unwrap()
+}
+
+fn compare_token(rule: &str, prop: &str, expected: &str) {
+    assert_eq!(declaration(CSS, rule, prop), format!("var(--lc-{expected})"));
+}
+
+// case: WhatsNew.tsx:64–66, shell.css:12872–12876 — reading and missing are the same secondary note.
+#[test]
+fn job156_both_changelog_notes_use_the_settings_note_ink_and_face() {
+    compare_token(".lc-settings__note {", "font-size", "text-description");
+    compare_token(".lc-settings__note {", "color", "text-secondary");
+    for read in [false, true] {
+        let mut s = State::default();
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
+        s.home.changelog_read = read;
+        let rt = window(s, 900.0);
+        let words = if read { changelog::EMPTY } else { changelog::READING };
+        assert!(WHATS_NEW.contains(words));
+        let note = rt.elements().into_iter().find(|el| !el.exiting && el.text.as_deref() == Some(words)).expect("the visible note");
+        let l = crate::look::controls::Look::new(true);
+        assert_eq!(note.text_color, Some(l.c("text-secondary")), "read={read}");
+        assert_eq!(note.rect[3], l.t.px("text-description") * type_::LEADING, "{words}");
+    }
+}
+
+// case: shell.css:10661–10670,10705–10717 — the scrim neither covers nor clips the titlebar.
+#[test]
+fn job156_whats_new_scrim_starts_below_the_titlebar_and_uses_the_theme_overlay() {
+    compare_token(".lc-scrim {", "background", "overlay-scrim");
+    let mut rt = splash();
+    for dark in [true, false] {
+        rt.update(|s, _| s.appearance = Some(dark));
+        for _ in 0..6 { rt.frame(0.1); }
+        let top = item(&rt, "titlebar");
+        let panel = item(&rt, "whats-new-splash");
+        let scrim = item(&rt, "dialog-scrim-splash");
+        let l = crate::look::controls::Look::new(dark);
+        assert_eq!(scrim.rect[1], top.rect[1] + top.rect[3]);
+        assert_eq!(scrim.fill, l.c("overlay-scrim"));
+        assert!((panel.rect[1] + panel.rect[3] / 2.0 - scrim.rect[1] - scrim.rect[3] / 2.0).abs() < 1.0);
+        assert_eq!(panel.fill, l.c("bg-raised-2"));
+    }
+}
+
+// case: shell.css:10753–10783 — distinct rest, hover, and active inks on the dialog Close.
+#[test]
+fn job156_whats_new_close_has_distinct_rest_hover_and_active_states() {
+    compare_token(".lc-dialog__close:hover {", "background", "hover-surface-strong");
+    compare_token(".lc-dialog__close:active {", "background", "lime-tint-strong");
+    let mut rt = splash();
+    let c = item(&rt, "whats-new-close");
+    assert_eq!(c.fill, rune::Color::TRANSPARENT);
+    let [x, y, w, h] = c.rect;
+    let point = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_move(point.0, point.1);
+    for _ in 0..8 { rt.frame(0.06); }
+    let l = crate::look::controls::Look::new(true);
+    assert_eq!(item(&rt, "whats-new-close").fill, l.c("hover-surface-strong"));
+    rt.pointer_down(point.0, point.1);
+    for _ in 0..8 { rt.frame(0.06); }
+    assert_eq!(item(&rt, "whats-new-close").fill, l.c("lime-tint-strong"));
+}
+
+// case: shell.css:6064–6076,10729–10734 — both sizes come from the UI, not an em approximation.
+#[test]
+fn job156_release_heading_and_splash_title_line_boxes_follow_the_selected_sizes() {
+    let normal = declaration(CSS, ".lc-release__date {", "font-size");
+    assert_eq!(normal, "var(--lc-text-prose)");
+    let size = css_px(declaration(TOKENS, ":root {", "--lc-text-prose"));
+    let rt = settings();
+    let date = item(&rt, "release-date-0.281.0");
+    assert!((date.rect[3] - size * type_::LEADING).abs() < 0.01, "date height {}", date.rect[3]);
+    let rt = splash();
+    let size = css_px(declaration(CSS, ".lc-dialog__title {", "font-size"));
+    let title = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(changelog::SPLASH_TITLE)).unwrap();
+    assert!((title.rect[3] - size * type_::LEADING).abs() < 0.01, "title height {}", title.rect[3]);
+}
+
+// case: WhatsNew.tsx:64–66 and main/index.ts:9456–9476 — missing source is not a synthetic release.
+#[test]
+fn job156_unreadable_installed_changelog_draws_only_the_missing_note() {
+    let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
+    changelog::test_missing_notes();
+    refresh_changelog(&mut s);
+    let rt = window(s, 900.0);
+    assert!(rt.elements().into_iter().any(|el| el.text.as_deref() == Some(changelog::EMPTY)));
+    assert!(rt.elements().into_iter().all(|el| !el.key.as_deref().is_some_and(|k| k.starts_with("release-"))));
+}
