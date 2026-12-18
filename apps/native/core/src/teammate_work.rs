@@ -62,12 +62,11 @@ pub fn last_completed_routine_at<'a>(routines: &'a serde_json::Value, owner: &st
     routines["routines"].as_array()?.iter()
         .filter(|r| r["teammateId"] == owner && r["runs"].as_u64().unwrap_or(0) > 0)
         .filter_map(|r| {
-            let iso = r["lastRunAt"].as_str()?;
+            // The legacy lastRunAt clock was also used by Keep and by missed slots, so it
+            // cannot prove the age of a completion. Read only the dedicated atomic receipt.
+            let iso = r["lastCompletedAt"].as_str()?;
             let completed = chrono::DateTime::parse_from_rfc3339(iso).ok()?;
-            // routine-store.ts:521–546 stamps a completed run, but :616–625 also sets lastRunAt to a
-            // skipped scheduled slot. The latter is not evidence that a run happened then.
-            let missed = r["missedAt"].as_str().and_then(|iso| chrono::DateTime::parse_from_rfc3339(iso).ok());
-            (missed != Some(completed)).then_some((completed, iso))
+            Some((completed, iso))
         })
         .max_by_key(|(when, _)| *when)
         .map(|(_, iso)| iso)

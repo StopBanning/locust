@@ -83,8 +83,9 @@ Fix (Rust only), `core/src/teammate_work.rs`:
 - `last_run_words(at, ago)`: how long ago. Job 158 follows Electron's distinction: "never" when no time is
   available, "unknown" when a supplied date cannot be read. The ownership count doesn't decide the words.
 - `last_completed_routine_at(routines, owner)`: if neither source provides a readable mission clock, recover the
-  age from the latest saved completion for that teammate. A missed slot can also stamp the routine schedule,
-  but it must not look like a run.
+  age from the latest definitive `lastCompletedAt` receipt for that teammate, stamped in the same write as the run
+  count. Keep and missed slots can advance the schedule's `lastRunAt`, not this completion receipt. An old routine
+  whose only date is that schedule clock can't prove when it finished after its mission record is gone.
 
 **Electron reads only recovered mission dates** (Screens.tsx:692,795, `teammateWork.ts:60`). With the same owner
 and completion but no recovered mission it says "never". Native already checked recorded file times as well;
