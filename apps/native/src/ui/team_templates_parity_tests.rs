@@ -43,6 +43,27 @@ fn narrow_home() -> State {
     s
 }
 
+fn tight_home() -> State {
+    use locust_core::agents::{Auth, Found, Probe};
+    let mut s = test_home();
+    // An expanded AI agents list uses enough of a real short Home to put the team in compact spacing.
+    s.settings_panel.agents = Some(["codex", "claude", "opencode", "cursor", "copilot", "antigravity", "muse", "openrouter"]
+        .into_iter().map(|id| Found {
+            id: id.to_owned(),
+            display_name: id.to_owned(),
+            installed: true,
+            ready: true,
+            status: Probe::Ready,
+            version: Some("1.0".into()),
+            auth: Auth::Authenticated,
+            unsupported_note: None,
+            through_cli: false,
+            checking: false,
+        }).collect());
+    s.home.agents_open = true;
+    s
+}
+
 fn runtime(dark: bool, width: f32, height: f32) -> rune::Runtime<State> {
     runtime_for(test_home(), dark, width, height)
 }
@@ -175,8 +196,9 @@ fn templates_stack_at_their_section_breakpoint_not_the_window_width() {
 fn templates_use_card_insets_face_gap_and_text_lines_in_both_window_heights() {
     let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     for dark in [true, false] {
-        for height in [1400.0, 800.0] {
-            let rt = runtime(dark, 1400.0, height);
+        for (height, tight) in [(1400.0, false), (860.0, false), (730.0, true)] {
+            let rt = runtime_for(if tight { tight_home() } else { test_home() }, dark, 1400.0, height);
+            assert_eq!(rt.state.home.fit.tight, tight, "expanded agents at a short Home actually enter tight spacing");
             let l = Look::new(dark);
             let card = find(&rt, "home-template-software");
             let face = find(&rt, "home-template-faces-software");
@@ -350,7 +372,7 @@ fn render_job157_team_templates() {
         ("disabled-hover", working, "home-template-money", "move"),
         ("refused", refused, "", ""),
         ("narrow", narrow_home, "", ""),
-        ("tight", test_home, "", ""),
+        ("tight", tight_home, "", ""),
         ("short", test_home, "", ""),
     ];
     let filter = std::env::var("LOCUST_JOB157_TEMPLATES_MODE").ok();
