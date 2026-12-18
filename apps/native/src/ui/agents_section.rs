@@ -1136,7 +1136,7 @@ fn home_ready(l: &crate::look::controls::Look, version: Option<&str>) -> El {
         format!("Ready · {short}")
     }).unwrap_or_else(|| "Ready".to_owned());
     // .lc-runtimecell__version, shell.css:6404–6408; the ready cell lifts the ink (:7637–7639).
-    let ty = rune::TextStyle::new(11.0, 400.0).lh(11.0 * type_::LEADING).mono();
+    let ty = rune::TextStyle::new(type_::RUNTIME_CELL_VERSION_PX, 400.0).lh(type_::RUNTIME_CELL_VERSION_PX * type_::LEADING).mono();
     text(name).font(ty).color(l.c("green-text")).single_line()
 }
 
@@ -1235,7 +1235,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
                 .children(crate::look::controls::runtime_mark(&l, &f.id, 13.0, ink, None, false))
                 .child(text(f.display_name.clone()).font(type_::BODY).color(ink).single_line());
             name = row().gap(12.0).center_y()
-                .child(el().size(6.0, 6.0).radius(3.0).fill(l.c("green")).a11y_hidden().key(format!("agents-ready-dot-{}", f.id)))
+                .child(el().size(6.0, 6.0).radius(crate::look::shape::AGENTS_SECTION_HOME_READY_DOT).fill(l.c("green")).a11y_hidden().key(format!("agents-ready-dot-{}", f.id)))
                 .child(named)
                 .child(home_ready(&l, f.version.as_deref()).key(format!("agents-ready-version-{}", f.id)));
         } else if let Some(v) = &f.version {

@@ -44,6 +44,8 @@ pub(crate) const BESIDE_BESIDE_PANEL_CORNER: f32 = 8.0;
 pub(crate) const BOOT_SCREEN_BOOT_BEZEL: f32 = 24.0;
 pub(crate) const BOOT_SCREEN_BOOT_GLASS: f32 = 12.0;
 pub(crate) const BOOT_SCREEN_BOOT_LED: f32 = 2.5;
+// `.lc-runtimecell__dot`: 6px, border-radius 50% (shell.css:6363–6366).
+pub(crate) const AGENTS_SECTION_HOME_READY_DOT: f32 = 3.0;
 pub(crate) const BOOT_SCREEN_RUNTIME_ROW_BOOT_DOT: f32 = 3.0;
 // Existing Electron reference: shell.css:24689.
 pub(crate) const BROWSER_PANEL_HUE_DOT_CORNER: f32 = 3.0;

@@ -344,6 +344,8 @@ pub const RAIL_FLYOUT_NAME_PX: f32 = 14.5;
 pub const RAIL_FLYOUT_NOTICE_PX: f32 = 13.0;
 /// Rail flyout route.
 pub const RAIL_FLYOUT_ROUTE_PX: f32 = 10.5;
+/// `.lc-runtimecell__version` (shell.css:6404–6408): the ready row's version, mono at 11px.
+pub const RUNTIME_CELL_VERSION_PX: f32 = 11.0;
 /// Usage heatmap month labels and legend, `.lc-heat__months` / legend (shell.css:24196, 24271).
 pub const USAGE_HEAT_MONTH_PX: f32 = 10.5;
 /// Usage heatmap weekday labels, `.lc-heat__weekdays` (shell.css:24217).
