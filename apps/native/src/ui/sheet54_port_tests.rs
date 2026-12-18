@@ -98,17 +98,36 @@ fn scrolling_the_live_sheet_keeps_both_headers_and_the_corner_in_place() {
     let last = item(&rt, "sheet/col/F").rect;
     assert!(last[0] + last[2] > viewport[0] + viewport[2], "fixture must overflow sideways: {last:?} vs {viewport:?}");
     // Target the real scroll viewport by key, rather than a pointer that might hit overlapping viewer chrome.
-    rt.update(|_, tx| tx.scroll_to_instant("sheet/grid", 120.0, 0.0));
+    rt.update(|_, tx| tx.scroll_to_instant("sheet/viewport", 120.0, 0.0));
     rt.frame(0.016);
     let moved = item(&rt, "sheet/col/A");
     assert!(moved.rect[0] < col[0] - 2.0, "letters move sideways with cells: {:?} vs {col:?}", moved.rect);
     near(item(&rt, "sheet/corner").rect[0], corner[0], "corner stays on the left");
     near(item(&rt, "sheet/row/5").rect[0], row[0], "numbers stay on the left");
-    rt.update(|_, tx| tx.scroll_to_instant("sheet/grid", 120.0, 155.0));
+    rt.update(|_, tx| tx.scroll_to_instant("sheet/viewport", 120.0, 155.0));
     rt.frame(0.016);
     assert!(item(&rt, "sheet/row/5").rect[1] < row[1] - 2.0, "row numbers move vertically with cells");
     near(item(&rt, "sheet/col/A").rect[1], col[1], "letters stay on top");
     near(item(&rt, "sheet/corner").rect[1], corner[1], "corner stays on top");
+}
+
+// shell.css:21284–21289 and :21317–21336 — scrolled glyphs cannot paint across the scroll frame's inside edges.
+#[test]
+fn sheet_sticky_cells_clip_to_the_inside_of_the_frame_border() {
+    let dir = temp("sheet-border-clip");
+    let mut book = sample(40);
+    for row in &mut book.sheets[0].rows {
+        row.push(cell(&"a second long column ".repeat(22), SheetCellKind::Text));
+    }
+    let mut rt = window(&dir, book, (1100.0, 380.0));
+    let scroller = if rt.find("sheet/viewport").is_some() { "sheet/viewport" } else { "sheet/grid" };
+    rt.update(|_, tx| tx.scroll_to_instant(scroller, 120.0, 35.0));
+    rt.frame(0.016);
+    let frame = item(&rt, "sheet/grid");
+    let cell = item(&rt, "sheet/A1/text");
+    assert!(cell.rect[0] < frame.rect[0] && cell.rect[1] < frame.rect[1], "fixture overflows both edges");
+    near(cell.visible[0], frame.rect[0] + frame.border_width, "clip starts inside the left rule");
+    near(cell.visible[1], frame.rect[1] + frame.border_width, "clip starts inside the top rule");
 }
 
 fn selected(rt: &rune::Runtime<State>, key: &str) -> bool {
