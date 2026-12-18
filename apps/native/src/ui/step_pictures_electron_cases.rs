@@ -456,6 +456,7 @@ fn render_job155_threadimage() {
             cx.focus_on_activation_keys();
             let p = Palette::new(cx.system_dark());
             let body = match mode.as_str() {
+                "plain" => crate::step_pictures::activity_picture(s, "study.png", &p).unwrap_or_else(col),
                 "activity-open" | "activity-closed" => crate::activity_drawers::activity_group_for_thread(
                     &[tool("read", "Read", "study.png")], &p, s, "conv",
                     locust_core::steps_fold::GroupPosition::Ordinary, None,
@@ -477,7 +478,7 @@ fn render_job155_threadimage() {
         std::fs::copy(&fixture, folder.0.join("study.png")).unwrap();
         if mode == "activity-open" { open(&mut s, "read"); }
         (s, folder, mode.clone())
-    }).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    }).tab_visits_controls(true).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
     let mut args = vec!["--snap", &out, "--at", "0.4", "--scale", "1", "--theme", &theme];
     let script = std::env::var("LOCUST_JOB155_IMAGE_SCRIPT").ok();
     if let Some(script) = &script { args.extend(["--script", script]); }
