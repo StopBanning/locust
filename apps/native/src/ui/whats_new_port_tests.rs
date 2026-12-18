@@ -131,7 +131,7 @@ const WHATS_NEW: &str = include_str!("../../../desktop/src/renderer/src/componen
 
 fn declaration(source: &'static str, selector: &str, name: &str) -> &'static str {
     let at = source.match_indices(selector).filter(|(i, _)| *i == 0 || source.as_bytes()[*i - 1] == b'\n')
-        .next_back().unwrap().0 + selector.len();
+        .last().unwrap().0 + selector.len();
     let block = source[at..].split_once('}').unwrap().0;
     let text = block.lines().map(str::trim).find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))
         .unwrap_or_else(|| panic!("no {name} in {selector}")).trim().trim_end_matches(';');
