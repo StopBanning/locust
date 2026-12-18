@@ -442,12 +442,23 @@ fn disabled_plain_send_paints_electrons_inset_and_keeps_its_dim_arrow() {
             .strip_suffix("px").unwrap().parse::<f32>().unwrap();
         let bounds = [x.round()+edge, y.round()+edge,
             (x+w).round()-x.round()-2.0*edge, (y+h).round()-y.round()-2.0*edge];
-        let layers = rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_INSET && i.rect == bounds).collect::<Vec<_>>();
+        let layers = rt.instances.iter().enumerate()
+            .filter(|(_, i)| i.params[1] == rune::render::KIND_INSET && i.rect == bounds).collect::<Vec<_>>();
         assert_eq!(layers.len(), 1, "plain disabled Send has one inset shadow");
-        assert_eq!(layers[0].params[2] * 2.0, blur, "painted blur diameter follows the CSS");
-        let expected = theme_color(dark, DISC, "box-shadow").premul(dimmed);
-        assert!(layers[0].fill.into_iter().zip(expected).all(|(a,b)| (a-b).abs() < 0.0001),
-            "plain Send's inset must dim along with the button: {:?} vs {expected:?}", layers[0].fill);
+        let (at, inset) = layers[0];
+        assert_eq!(inset.params[2] * 2.0, blur, "painted blur diameter follows the CSS");
+        let expected = theme_color(dark, DISC, "box-shadow").premul(1.0);
+        assert!(inset.fill.into_iter().zip(expected).all(|(a,b)| (a-b).abs() < 0.0001),
+            "plain Send uses Electron's inset ink: {:?} vs {expected:?}", inset.fill);
+        // Like CSS, Rune draws the unattenuated fill/shadow inside the button's
+        // group and applies opacity once, when the layer is composited.
+        let mut scopes = Vec::new();
+        for draw in &rt.instances[..at] {
+            if draw.params[1] == rune::render::KIND_LAYER { scopes.push(draw.fill[3]); }
+            if draw.params[1] == rune::render::KIND_LAYER_END { scopes.pop(); }
+        }
+        assert!((scopes.into_iter().product::<f32>() - dimmed).abs() < 0.0001,
+            "plain Send's inset must dim along with the button");
         assert_eq!(send.opacity, dimmed);
         assert_eq!(element(&rt, "send-arrow").text_color, Some(theme_color(dark, DISC, "color")));
         assert!(!send.focusable);
