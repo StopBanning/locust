@@ -58,6 +58,9 @@ pub(super) struct Panel {
     pub agents_open: bool,
     /// StarterList shows the brief only in its single-column window mode (shell.css:6554–6561).
     pub(super) starter_single_column: std::cell::Cell<bool>,
+    // Visibility follows row hover or focus-within; the Compare stroke follows row hover or its own keyboard focus.
+    starter_pointer_row: Option<String>,
+    starter_pointer_compare: Option<String>,
     /// Whole-window short Home rules (shell.css:23992–24026), not measured from the scroll pane itself.
     pub(super) short_window: std::cell::Cell<bool>,
     hovered_agent_mark: Option<String>,
@@ -2473,13 +2476,19 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
 fn starter_head_link(l: &crate::look::controls::Look, key: &str, label: &'static str, icon: &'static rune::Icon, leading: bool) -> El {
     let secondary = l.c("text-secondary");
     let primary = l.c("text-primary");
+    let hover = starter_hover_motion();
     let mark = controls::glyph(l, icon, 12.0, Some(secondary)).group_color(primary);
     let words = text(label).font(type_::BODY).color(secondary).group_color(primary);
     row().key(key.to_owned()).center_y().gap(if leading { 6.0 } else { 4.0 })
-        .pl(8.0).py(4.0).hover_group_focus()
+        .pl(8.0).py(4.0).hover_group_focus().hover_motion(hover, hover)
         .role("button").label(label).focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
         .child(if leading { mark.clone() } else { words.clone() })
         .child(if leading { words } else { mark })
+}
+
+fn starter_hover_motion() -> rune::Curve {
+    rune::Curve::tween(crate::look::motion::HOME_STARTER_HOVER_SECONDS, rune::Easing::EASE)
 }
 
 fn home_starters(s: &State, l: &crate::look::controls::Look) -> (El, El) {
@@ -2523,7 +2532,7 @@ fn home_starters(s: &State, l: &crate::look::controls::Look) -> (El, El) {
             "Two models answer this side by side"
         };
         // shell.css:6563–6598 and :23862–23865: the 18px icon seat and normal/tight padding.
-        let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
+        let hover = starter_hover_motion();
         let radius = l.t.px("radius-control");
         let wash = l.c("hover-surface-strong");
         let start = row().grow(1.0).min_w(0.0).gap(12.0).center_y()
@@ -2540,25 +2549,45 @@ fn home_starters(s: &State, l: &crate::look::controls::Look) -> (El, El) {
             .children(single.then(|| text(starter.line).font(type_::BODY)
                 .color(l.c("text-muted")).min_w(0.0).shrink().truncate()))
             .role("button").label(starter.label).focusable(true).help(help)
+            .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .key(format!("home-start-button-{id}"))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| apply_starter(s, &id, prompt, mode, tx));
         // shell.css:6610–6636,25588–25597. The button takes the same space when its ink is hidden.
-        let primary = l.c("text-primary");
+        // The ancestor hover selector has higher specificity than Compare:hover. Capture confirms that
+        // the visible border stays card-edge and the ink stays secondary on direct pointer hover.
+        let edge = l.c("border-card");
+        let row_pointer = s.home.starter_pointer_row.as_deref() == Some(starter.id.as_str());
+        let on_compare = s.home.starter_pointer_compare.as_deref() == Some(starter.id.as_str());
         let secondary = l.c("text-secondary");
+        let words_ink = if row_pointer { secondary } else { l.c("text-muted") };
+        let compare_radius = crate::look::shape::HOME_STARTER_COMPARE_CORNER;
+        let compare_id = starter.id.clone();
         let compare = row().gap(6.0).center_y().px(10.0).py(3.0).shrink_weight(0.0)
-            .radius(crate::look::shape::HOME_STARTER_COMPARE_CORNER)
-            .border(1.0, l.c("border-card")).border_layout()
-            .hover(wash).hover_border(l.c("border-strong")).hover_group().hover_motion(hover, hover)
-            .child(controls::glyph(l, &icons::COLUMNS, 13.0, Some(secondary)).group_color(primary))
-            .child(text(COMPARE).font(type_::BODY).color(secondary).group_color(primary))
+            .radius(compare_radius).fill(if on_compare { wash } else { Color::TRANSPARENT })
+            .border(1.0, if row_pointer { edge } else { Color::TRANSPARENT }).border_layout()
+            .hover_group_focus().hover_motion(hover, hover)
+            .children((!row_pointer).then(|| rune::el().a11y_hidden().key("starter-compare-keyboard-edge")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(compare_radius)
+                .border(1.0, edge).group_opacity(0.0, 1.0)))
+            .child(controls::glyph(l, &icons::COLUMNS, 13.0, Some(words_ink)).group_color(secondary))
+            .child(text(COMPARE).font(type_::BODY).color(words_ink).group_color(secondary))
             .role("button").label(format!("Compare models on: {}", starter.label))
             .focusable(true).help(compare_help).key(format!("starter-compare-{}", starter.id))
-            .group_opacity(0.0, 1.0)
+            .focus_ring(2.0, 2.0, l.c("focus-ring")).group_opacity(0.0, 1.0)
+            .on_hover_change(move |s: &mut State, over, _| {
+                if over { s.home.starter_pointer_compare = Some(compare_id.clone()); }
+                else if s.home.starter_pointer_compare.as_ref() == Some(&compare_id) { s.home.starter_pointer_compare = None; }
+            })
             .on_press(move |s: &mut State| compare_starter(s, prompt, changes));
+        let row_id = starter.id.clone();
         let last_row = if single { idx == last } else { idx / 2 == last / 2 };
         let line = row().w_full().min_w(0.0).gap(l.t.px("space-4")).center_y()
             .border_sides([0.0, 0.0, if last_row { 0.0 } else { 1.0 }, 0.0], l.c("border-hairline"))
             .border_layout().hover_group_focus_within().hover_motion(hover, hover)
+            .on_hover_change(move |s: &mut State, over, _| {
+                if over { s.home.starter_pointer_row = Some(row_id.clone()); }
+                else if s.home.starter_pointer_row.as_ref() == Some(&row_id) { s.home.starter_pointer_row = None; }
+            })
             .child(start).child(compare);
         list = list.child(line.key(format!("starter-{}", starter.id)));
     }

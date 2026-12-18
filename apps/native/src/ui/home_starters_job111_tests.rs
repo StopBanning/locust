@@ -240,7 +240,8 @@ fn mounted_starters_keep_electrons_grid_and_control_paint() {
         rt.pointer_move(x, y);
         for _ in 0..6 { rt.frame(0.04); }
         assert_eq!(shape(&rt, "starter-compare-plan").fill, l.c("hover-surface-strong"));
-        assert_eq!(shape(&rt, "starter-compare-plan").border, l.c("border-strong"));
+        // The hovered row's more specific rule wins over the button-only hover rule.
+        assert_eq!(shape(&rt, "starter-compare-plan").border, l.c("border-card"));
     }
 }
 

@@ -186,3 +186,6 @@ mod motion_tests;
 pub const WHATS_NEW_SCRIM_IN: rune::SpringPair = rune::SpringPair::new(rune::Spring::smooth(0.160, 0.0), rune::Spring::NONE);
 /// shell.css:10678–10681,10716: the dialog enters over 220ms, no exit animation.
 pub const WHATS_NEW_DIALOG_IN: rune::SpringPair = rune::SpringPair::new(rune::Spring::smooth(0.220, 0.0), rune::Spring::NONE);
+
+/// StarterList's reveals, shell.css:6577,6624,25589–25591 and tokens.css:600.
+pub(crate) const HOME_STARTER_HOVER_SECONDS: f64 = 0.140;
