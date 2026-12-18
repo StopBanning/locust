@@ -806,3 +806,23 @@ fn consent_and_failure_each_float_over_the_microphone() {
         assert_eq!(voice_element(&rt, "voice-note").text_color, Some(l.c("text-primary")));
     }
 }
+
+// case: apps/desktop/src/renderer/src/components/VoiceCall.tsx:322–331 and VoiceOrb.tsx:62–77 — native halftone discs
+#[test]
+fn home_orb_is_a_real_halftone_while_calling_and_absent_in_the_receipt() {
+    let mut s = State::default();
+    let (_started, events) = on_call(&mut s, "m_home_orb", false);
+    let mut rt = window(s);
+    let orb = voice_element(&rt, "voice-chatgpt-orb");
+    let status = voice_element(&rt, "voice-call-status");
+    assert_eq!(orb.rect[2], 28.);
+    assert_eq!(orb.rect[3], 28.);
+    assert!(orb.rect[0] + orb.rect[2] <= status.rect[0]);
+    let dots: Vec<_> = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|key| key.starts_with("voice-orb-dot-"))).collect();
+    assert!(dots.len() > 40);
+    assert!(dots.iter().all(|dot| dot.radius > 0. && (dot.rect[2] - 2. * dot.radius).abs() <= 1.));
+    events.send(CallEvent::Ended(None)).unwrap();
+    rt.update(|s, tx| { poll_call(s, 5.0, tx); });
+    rt.frame(0.05);
+    assert!(rt.find("voice-chatgpt-orb").is_none());
+}
