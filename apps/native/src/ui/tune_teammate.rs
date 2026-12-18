@@ -118,64 +118,47 @@ fn last_user_prompt(s: &State) -> String {
     String::new()
 }
 
-pub(super) fn account_from_route_id(route_id: Option<&str>) -> Option<String> {
-    let raw = route_id?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    // e.g. "provider:account" or resolved route id suffix
-    if let Some((_, acc)) = raw.split_once(':') {
-        let trimmed = acc.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-    } else {
-        None
-    }
-}
-
-fn tip_route_matches(
+/// index.ts TUNE_DRAFT_CHANNEL (Electron 3f8b2e0b2 :5597-5607): the two alternatives are asked for only from a turn
+/// whose ledger holds a run's end, in a conversation the teammate owns (`missionOwners`), that ran on the teammate's
+/// saved runtime, model and account, read from the turn's own `mission.created` metadata as Electron reads
+/// `turn.metadata`. `None` is the go-ahead; otherwise the words the card shows in place of the drafts.
+fn draft_refusal(
     store: &locust_core::store::Store,
-    tip: &str,
+    of: Option<&str>,
+    teammate_id: &str,
     runtime: &str,
     model: &str,
     account: Option<&str>,
-) -> bool {
-    let path = store.root().join("mission-ledger").join(format!("{tip}.jsonl"));
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return true;
+) -> Option<&'static str> {
+    const FINISH_FIRST: &str = "Finish a turn in this conversation first. Nothing was started.";
+    let Some(of) = of.filter(|id| locust_core::ledger::safe_id(id)) else {
+        return Some(FINISH_FIRST);
     };
-    let mut turn_rt: Option<String> = None;
-    let mut turn_mdl: Option<String> = None;
-    let mut turn_acc: Option<String> = None;
-    for line in raw.lines() {
-        let Ok(ev) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        if ev["type"] == "run.started" {
-            turn_rt = ev["payload"]["runtime"].as_str().map(str::to_owned);
-            turn_mdl = ev["payload"]["model"].as_str().map(str::to_owned);
-            turn_acc = ev["payload"]["account"]
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| account_from_route_id(ev["payload"]["resolvedRouteId"].as_str()));
-        }
+    // The turn's ledger where native keeps it, else in Electron's folder (read only), as `native::find_ledger` looks.
+    let raw = [store.ledger_dir().ok(), Some(store.electron().join("mission-ledger"))]
+        .into_iter()
+        .flatten()
+        .find_map(|dir| std::fs::read_to_string(dir.join(format!("{of}.jsonl"))).ok())
+        .unwrap_or_default();
+    let records: Vec<serde_json::Value> = raw.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+    let finished = records.iter().any(|r| {
+        r["recordType"] == "mission.event"
+            && matches!(r["event"]["type"].as_str(), Some("run.completed" | "run.failed" | "run.cancelled"))
+    });
+    let Some(meta) = records.iter().find(|r| r["recordType"] == "mission.created").map(|r| &r["metadata"]).filter(|_| finished)
+    else {
+        return Some(FINISH_FIRST);
+    };
+    if locust_core::people::owner_of(store, of).as_deref() != Some(teammate_id) {
+        return Some("Open a teammate’s conversation first. Nothing was started.");
     }
-    if let Some(rt) = &turn_rt
-        && rt != runtime
-    {
-        return false;
+    let ran_account = meta["resolvedRouteId"].as_str().and_then(locust_core::agent_accounts::account_from_route);
+    if meta["runtime"].as_str() != Some(runtime) || meta["model"].as_str() != Some(model) || ran_account != account {
+        return Some(
+            "This conversation uses another model or account. Drafts were not requested; you can write the two alternatives yourself.",
+        );
     }
-    if let Some(mdl) = &turn_mdl
-        && model != "account-default"
-        && mdl != model
-    {
-        return false;
-    }
-    if let Some(acc) = account
-        && turn_acc.as_deref().is_some_and(|a| a != acc)
-    {
-        return false;
-    }
-    true
+    None
 }
 
 pub(super) fn tune_skill_ready(skill: &TuneSkill) -> Option<String> {
@@ -235,25 +218,15 @@ pub(super) fn open_from_composer(s: &mut State) {
     let mut drafts = current_drafts(&current_inst);
     let ask_seed = last_user_prompt(s);
     let skills = takes_skills(Some(&rt));
-    let tip = s
-        .ledger
-        .as_ref()
-        .map(|l| l.snapshot.tip.clone())
-        .filter(|t| !t.is_empty());
+    // App.tsx:4928-4929: the turn the draft is asked of is the conversation's newest, the one on screen.
+    let tip = crate::active_record_mission_id(s);
 
     let mut drafting = false;
     let mut draft_mission_id = None;
     let mut draft_note = None;
 
-    let same_route = tip
-        .as_deref()
-        .is_none_or(|t| tip_route_matches(&store, t, &rt, &model, account.as_deref()));
-
-    if !same_route {
-        draft_note = Some(
-            "This conversation uses another model or account. Drafts were not requested; you can write the two alternatives yourself."
-                .into(),
-        );
+    if let Some(why) = draft_refusal(&store, tip.as_deref(), &mate.id, &rt, &model, account.as_deref()) {
+        draft_note = Some(why.into());
     } else {
         let lessons = tune_lesson_store::list(&store, Some(&mate.id));
         let rt_display = locust_core::carry_on::display_name(&rt);
@@ -1070,3 +1043,7 @@ mod port_tests;
 #[cfg(test)]
 #[path = "tune_editing_tests.rs"]
 mod editing_tests;
+
+#[cfg(test)]
+#[path = "tune_draft_admission_tests.rs"]
+mod draft_admission_tests;
