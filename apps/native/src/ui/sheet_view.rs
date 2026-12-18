@@ -229,8 +229,8 @@ fn sheet_grid(sheet: &SheetTable, p: &Palette, mode: Mode) -> El {
     };
     let header_h = 2.0 * HEAD_V_PAD + HEADER_FACE.size * type_::LEADING + 1.0;
     // The sticky top row carries the corner vertically. Its child sticks left independently.
-    let mut columns = row().key(mode.key("columns")).role("row").sticky_top(1.0).child(
-        ruled(el().w(number_w).h(header_h).fill(p.raised)).key(mode.key("corner")).sticky_left(1.0).a11y_hidden(),
+    let mut columns = row().key(mode.key("columns")).role("row").sticky_top(0.0).child(
+        ruled(el().w(number_w).h(header_h).fill(p.raised)).key(mode.key("corner")).sticky_left(0.0).a11y_hidden(),
     );
     for (name, w) in letters.iter().zip(&widths) {
         columns = columns.child(head(name.clone(), mode.key(&format!("col/{name}")), *w, header_h, Align::Center, "columnheader"));
@@ -240,7 +240,7 @@ fn sheet_grid(sheet: &SheetTable, p: &Palette, mode: Mode) -> El {
     for (r, (cells, h)) in rows.iter().zip(heights).enumerate() {
         let number = r + 1;
         let mut line = row().role("row").child(
-            head(number.to_string(), mode.key(&format!("row/{number}")), number_w, h, Align::End, "rowheader").sticky_left(1.0),
+            head(number.to_string(), mode.key(&format!("row/{number}")), number_w, h, Align::End, "rowheader").sticky_left(0.0),
         );
         for (column, ((cell, letter), w)) in cells.iter().zip(&letters).zip(&widths).enumerate() {
             let (kind, align, ink) = match cell.kind {
@@ -266,11 +266,14 @@ fn sheet_grid(sheet: &SheetTable, p: &Palette, mode: Mode) -> El {
     // Shell.css:21284–21292. Width is this pane's, not the table's. Compact has no height cap.
     let radius = theme.px("radius-control");
     let frame = col().min_h(0.0).w_full()
-        .radius(radius).border(1.0, hairline).border_layout().clip_rounded(radius).child(table);
+        .radius(radius).border(1.0, hairline).border_layout().clip_rounded(radius);
+    // CSS clips scroll content to the inside of the border. If these share an element,
+    // Rune clips at the outer box and scrolled words leak over the one-point rule.
+    let viewport = col().key(mode.key("viewport")).grow(1.0).w_full().min_h(0.0).child(table);
     match mode {
-        Mode::Compact => frame.h(grid_h + 2.0).key(mode.key("scroll")).scroll_x(),
+        Mode::Compact => frame.h(grid_h + 2.0).key(mode.key("scroll")).child(viewport.scroll_x()),
         Mode::Viewer { viewport_height } => {
-            let frame = frame.key(mode.key("grid")).scroll_xy();
+            let frame = frame.key(mode.key("grid")).child(viewport.scroll_xy());
             match viewport_height {
                 // An explicit bounded basis keeps flex from shrinking the oversized content a second time.
                 Some(height) => frame.h((grid_h + 2.0).min((height - VIEWPORT_CLEARANCE).max(0.0))),
