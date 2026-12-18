@@ -839,8 +839,16 @@ fn a_message_opencode_took_waits_on_while_the_server_says_it_is_busy() {
     .unwrap();
     rt.start(&turn).unwrap();
     let mut events = vec![];
-    let wait_until = Instant::now() + Duration::from_millis(200);
-    while Instant::now() < wait_until {
+    let requests = temp.0.join("opencode-requests.jsonl");
+    let status_calls = || {
+        std::fs::read_to_string(&requests)
+            .map(|sent| sent.lines().filter(|l| l.contains("\"/session/status\"")).count())
+            .unwrap_or(0)
+    };
+    // Wait for the server to be asked again while it still says busy, not for a fixed 200 ms: on GitHub's 3-CPU Mac
+    // the second check (80 ms after the first) had not gone out by then (15 Dec, run 49696154288).
+    let wait_until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < wait_until && status_calls() <= 1 {
         if let Some(e) = rt.next_event().unwrap() {
             assert_ne!(e.kind, "run.failed");
             events.push(e);
@@ -854,8 +862,7 @@ fn a_message_opencode_took_waits_on_while_the_server_says_it_is_busy() {
             .unwrap_or("")
             .contains("never began")
     }));
-    let sent = std::fs::read_to_string(temp.0.join("opencode-requests.jsonl")).unwrap();
-    let status_calls = sent.lines().filter(|l| l.contains("\"/session/status\"")).count();
+    let status_calls = status_calls();
     assert!(status_calls > 1, "expected >1 status calls, got {status_calls}");
 }
 
