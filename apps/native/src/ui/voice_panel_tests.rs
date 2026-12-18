@@ -801,19 +801,33 @@ fn consent_and_failure_each_float_over_the_microphone() {
         let l = crate::look::controls::Look::new(dark);
         let allow = voice_element(&rt, "voice-consent-allow");
         let cancel = voice_element(&rt, "voice-consent-not-now");
-        assert_eq!(allow.fill, l.c("bg-control"));
-        assert_eq!(allow.border_width, 1.);
+        let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+        let chip = css.split_once(".lc-composer__controls .lc-control--boxed,").unwrap().1
+            .split_once('{').unwrap().1.split_once('}').unwrap().0;
+        assert!(chip.contains("background: var(--lc-chip-bg);"));
+        assert_eq!(allow.rect[3], css_px(chip, "height:"));
+        assert_eq!(allow.radius, css_px(chip, "border-radius:"));
+        assert_eq!(allow.fill, l.c("chip-bg"));
+        assert_eq!(allow.border_width, 0.);
+        let pose = rt.presented_pose("voice-consent-allow").unwrap();
+        let [ring, highlight] = pose.shadows() else { panic!("chip ring and highlight") };
+        assert!(ring.inset && highlight.inset);
+        assert_eq!((ring.spread, ring.color), (1., l.c("chip-ring")));
+        assert_eq!((highlight.y, highlight.color), (1., l.c("chip-highlight")));
         assert_eq!(cancel.border_width, 0.);
         assert_eq!(cancel.fill, rune::Color::TRANSPARENT);
-        let css = include_str!("../../../desktop/src/renderer/src/shell.css");
-        assert!(css.contains(".lc-control--boxed:hover:not(:disabled) {\n  border-color: var(--lc-border-hover);\n  background: var(--lc-hover-surface);"));
-        for key in ["voice-consent-allow", "voice-consent-not-now"] {
+        let hover = css.split_once(".lc-composer__controls .lc-control--boxed:hover:not(:disabled),")
+            .unwrap().1.split_once('}').unwrap().0;
+        assert!(hover.contains("background: var(--lc-chip-bg-hover);"));
+        for (key, want) in [("voice-consent-allow", l.c("chip-bg-hover")), ("voice-consent-not-now", l.c("hover-surface"))] {
             let (x, y) = rt.find(key).unwrap();
             rt.pointer_move(x, y);
             rt.frame(0.3);
             rt.settle_all();
             rt.frame(0.05);
-            assert_eq!(rt.painted_fill(key), Some(l.c("hover-surface")), "{key}");
+            let got = rt.painted_fill(key).unwrap().premul(1.0);
+            let want = want.premul(1.0);
+            assert!((0..4).all(|i| (got[i] - want[i]).abs() < 0.002), "{key}: {got:?} != {want:?}");
         }
         let (mut s, _profile, _) = state("darwin", false, false);
         s.voice.note = Some("Your message is unchanged.".into());

@@ -1060,6 +1060,26 @@ fn mic_popover(l: &crate::look::controls::Look, content: El) -> El {
         .raise()
 }
 
+// The composing ancestor changes Allow, not Not now. This later selector beats
+// .lc-control--boxed: shell.css:21845–21863; the same radius/type as Home's chip.
+fn mic_allow(l: &crate::look::controls::Look) -> El {
+    const HEIGHT: f32 = 36.0;
+    let rest = l.c("chip-bg");
+    let hover = l.c("chip-bg-hover");
+    // The two theme tokens are the same ink at different alphas. Rune overlays
+    // hover on fill; solve source-over to match CSS's replacement exactly.
+    let wash = hover.alpha((hover.a - rest.a) / (1.0 - rest.a));
+    row().key("voice-consent-allow").role("button").label("Allow")
+        .h(HEIGHT).pl(14.0).pr(10.0).center_y()
+        .radius(crate::look::shape::HOME_PANEL_CHIP_BUTTON_PILL)
+        .fill(rest).hover(wash)
+        .box_shadow(rune::Shadow { spread: 1.0, color: l.c("chip-ring"), inset: true, ..Default::default() })
+        .box_shadow(rune::Shadow { y: 1.0, color: l.c("chip-highlight"), inset: true, ..Default::default() })
+        .child(text("Allow").font(type_::CHIP_BUTTON).color(l.c("chip-text")))
+        .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).cursor(rune::Cursor::Pointer)
+        .on_press_tx(allow_openai)
+}
+
 pub(super) fn mic_notice(s: &State, p: &Palette) -> Option<El> {
     let l = crate::look::controls::Look::new(p.dark);
     if s.voice.consent_for.is_some() {
@@ -1068,8 +1088,7 @@ pub(super) fn mic_notice(s: &State, p: &Palette) -> Option<El> {
                 .gap(10.0)
                 .child(text(OPENAI_ASK).font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING)).color(p.text).wrap())
                 .child(row().center_y().gap(4.0)
-                    .child(strip_control(&l, "Allow", "text-secondary", true, None)
-                        .key("voice-consent-allow").on_press_tx(allow_openai))
+                    .child(mic_allow(&l))
                     .child(strip_control(&l, "Not now", "text-secondary", false, None)
                         .key("voice-consent-not-now").on_press(|s: &mut State| { cancel(s); }))),
         ))
