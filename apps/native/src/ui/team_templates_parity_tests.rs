@@ -299,7 +299,7 @@ fn templates_card_hover_held_focus_and_disabled_have_electrons_state_paints() {
         rt.update(|s, _| s.home.template_job = Some(("software", std::path::PathBuf::new(), s.team.sibling())));
         settle(&mut rt);
         let other = "home-template-money";
-        let opacity = value(".lc-teamtemplate:disabled:not([aria-busy='true']) {", "opacity").parse().unwrap();
+        let opacity: f32 = value(".lc-teamtemplate:disabled:not([aria-busy='true']) {", "opacity").parse().unwrap();
         assert_eq!(find(&rt, key).opacity, 1.0, "the pending choice stays full opacity");
         assert_eq!(find(&rt, other).opacity, opacity, "the other cards dim");
         assert!(!find(&rt, other).focusable && !find(&rt, key).focusable);
