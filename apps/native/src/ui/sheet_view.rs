@@ -235,12 +235,10 @@ fn sheet_grid(sheet: &SheetTable, p: &Palette, mode: Mode) -> El {
                 SheetCellKind::Boolean => ("boolean", Align::Center, p.text),
                 SheetCellKind::Error => ("error", Align::Start, theme.color("red-text")),
             };
-            let (words, key) = if mode.compact() {
-                (one_line(&cell.text), format!("sheet-{kind}/{column}"))
-            } else {
-                (cell.text.clone(), mode.key(&format!("{letter}{number}/{kind}")))
-            };
-            let mut e = text(words).key(key).role("cell")
+            let key = if mode.compact() { format!("sheet-{kind}/{column}") }
+                else { mode.key(&format!("{letter}{number}/{kind}")) };
+            // nowrap still collapses HTML whitespace; retain the unmodified value in the title.
+            let mut e = text(one_line(&cell.text)).key(key).role("cell")
                 .font(cell_face(cell.kind)).color(ink).w(*w).h(h).align(align)
                 .px(CELL_H_PAD).py((h - 1.0 - cell_face(cell.kind).size * type_::LEADING) / 2.0).truncate();
             if cell.text.encode_utf16().count() > 24 {
