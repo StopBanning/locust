@@ -171,7 +171,39 @@ fn capture_job163_changes() {
         poll,
         ..rune::tooling::AppSpec::new("Changes", (1219.0, 800.0), State::default, crate::view)
     };
-    let app = rune::App::new(spec).init(move || fixture(dark, &folder))
+    let app = rune::App::new(spec).init(move || {
+        let mut s = fixture(dark, &folder);
+        let at = "2026-12-18T19:00:00.000Z";
+        let prompt = "Inspect the folder changes.";
+        let pane = s.ledger.as_mut().unwrap();
+        pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming {
+            before_item: 0, first_at: Some(at.into()), last_at: Some(at.into()),
+        }];
+        pane.snapshot.turn_metas = vec![ledger::Metadata {
+            mission_id: "m_1".into(), prompt: prompt.into(), runtime: "codex".into(),
+            model: "gpt-6.1-sol".into(), created_at: at.into(), ..Default::default()
+        }];
+        pane.snapshot.started_at = at.into();
+        pane.snapshot.run_end = Some(ledger::RunEnd::Completed);
+        s.ledger_restored = true;
+        s.recent = vec![ConversationRow {
+            id: "m_1".into(), title: prompt.into(), teammate: "Codec".into(),
+            started_by: "the person".into(), state: "completed".into(), updated: at.into(),
+        }];
+        s.teammates.extend([
+            Teammate {
+                id: "tm_argon".into(), name: "Argon".into(), role: "Code & Migrations".into(),
+                runtime: Some("antigravity".into()), model: Some("Gemini 3.8 Flash".into()),
+                ..pane.header.clone()
+            },
+            Teammate {
+                id: "tm_scout".into(), name: "Scout".into(), role: "Custom".into(),
+                runtime: Some("opencode".into()), model: Some("deepseek-v4.1-flash-free".into()),
+                ..pane.header.clone()
+            },
+        ]);
+        s
+    })
         .srgb_blend(true).font_smoothing(type_::SMOOTHING);
     let args = ["--snap", &out, "--tree", tree.to_str().unwrap(), "--scale", "1",
         "--at", "2", "--theme", &theme, "--script", &script];
