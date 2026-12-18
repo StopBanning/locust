@@ -18,11 +18,12 @@ fn window(dir: &Temp, book: Workbook, size: (f32, f32)) -> rune::Runtime<State> 
     keep(&dir.0, "measured.xlsx", book);
     let mut s = conversation_in(&dir.0);
     s.file_view = Some((crate::reply_actions::FileTarget { path: "measured.xlsx".into(), start: 1, end: 1 }, Ok("words".into())));
-    let mut rt = rune::Runtime::new(
+    let mut rt = rune::Runtime::with_text(
         s,
         |s, _| row().w_full().h_full().children(crate::reply_actions::viewer_on(s, &Palette::new(true), "darwin", &[])),
         size,
         rune::Env::new(true, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES),
     );
     rt.frame(0.0);
     rt
@@ -274,6 +275,77 @@ fn sheet_tab_focus_visible_draws_electrons_ring_without_changing_the_ground() {
         && (i.rect[0] - tab.rect[0] + width + offset).abs() < 0.1
         && (0..4).all(|k| (i.border[k] - target[k]).abs() < 0.004)), "CSS focus outline around {:?}", tab.rect);
     same_paint(painted_tab(&rt, "sheet/tab/0")[0], crate::look::tokens(true).color("bg-control"));
+}
+
+const TOKENS_CSS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+
+fn token_px(name: &str) -> f32 {
+    px(TOKENS_CSS, &format!("--lc-{name}:"))
+}
+
+fn css_face(rule: &str, prop: &str) -> f32 {
+    let name = css_rule(rule).split_once(&format!("{prop}: var(--lc-")).unwrap()
+        .1.split_once(')').unwrap().0;
+    token_px(name)
+}
+
+fn drawn_size(rt: &rune::Runtime<State>, e: &rune::ElementInfo) -> f32 {
+    let tree: Vec<serde_json::Value> = serde_json::from_str(&rt.a11y_json()).unwrap();
+    tree.iter().find(|v| v["p"] == e.path).unwrap()["s"].as_f64().unwrap() as f32
+}
+
+fn glyph_mid_x(rt: &rune::Runtime<State>, e: &rune::ElementInfo) -> f32 {
+    let glyphs: Vec<_> = rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH
+        && i.rect[0] + i.rect[2] * 0.5 > e.rect[0] && i.rect[0] + i.rect[2] * 0.5 < e.rect[0] + e.rect[2]
+        && i.rect[1] + i.rect[3] * 0.5 > e.rect[1] && i.rect[1] + i.rect[3] * 0.5 < e.rect[1] + e.rect[3]).collect();
+    assert!(!glyphs.is_empty(), "no painted glyphs in {} {:?}", e.path, e.rect);
+    let left = glyphs.iter().map(|i| i.rect[0]).fold(f32::INFINITY, f32::min);
+    let right = glyphs.iter().map(|i| i.rect[0] + i.rect[2]).fold(f32::NEG_INFINITY, f32::max);
+    (left + right) * 0.5 - e.rect[0]
+}
+
+// shell.css:21304–21365 — the real glyphs show the labelled sizes and alignments, not just cell boxes.
+#[test]
+fn full_sheet_headers_boolean_number_and_formula_paint_with_electrons_faces() {
+    let dir = temp("sheet-faces");
+    let mut book = budget();
+    book.sheets[0].rows = vec![
+        vec![cell("Boolean column", SheetCellKind::Text), cell("Number column", SheetCellKind::Text), cell("Formula column", SheetCellKind::Text)],
+        vec![cell("TRUE", SheetCellKind::Boolean), cell("9", SheetCellKind::Number), cell("=C1", SheetCellKind::Formula)],
+    ];
+    let rt = window(&dir, book, (1100.0, 720.0));
+    let boolean = item(&rt, "sheet/A2/boolean");
+    let number = item(&rt, "sheet/B2/number");
+    let formula = item(&rt, "sheet/C2/formula");
+    let head = item(&rt, "sheet/row/2");
+    let header_rule = SHELL_CSS.split_once(".lc-sheet__row {").unwrap().1.split_once('}').unwrap().0;
+    assert!(header_rule.contains("font-family: var(--lc-font-mono)") && header_rule.contains("font-size: var(--lc-text-mono-label)"));
+    near(drawn_size(&rt, &head), token_px("text-mono-label"), "row number face");
+    near(drawn_size(&rt, &boolean), css_face(".lc-sheet__grid", "font-size"), "Boolean face");
+    near(drawn_size(&rt, &number), css_face(".lc-sheet__grid", "font-size"), "number face");
+    near(drawn_size(&rt, &formula), css_face(".lc-sheet__cell.is-formula", "font-size"), "formula face");
+    assert!(css_rule(".lc-sheet__cell.is-boolean").contains("text-align: center"));
+    assert!(css_rule(".lc-sheet__cell.is-number").contains("text-align: right"));
+    assert!((glyph_mid_x(&rt, &boolean) - boolean.rect[2] * 0.5).abs() < 1.8, "Boolean ink is centred");
+    assert!(glyph_mid_x(&rt, &number) > number.rect[2] * 0.75, "number ink is on the right");
+    assert!(glyph_mid_x(&rt, &head) > head.rect[2] * 0.5, "row-number ink is on the right");
+}
+
+// shell.css:21368–21383 — a forced narrow file viewer makes additional sheet pills wrap.
+#[test]
+fn sheet_tabs_wrap_with_the_css_gap_without_shrinking_their_pills() {
+    let dir = temp("sheet-wrap");
+    let mut book = sample(2);
+    for name in ["A second long year of detailed notes", "Notes continued"] {
+        book.sheets.push(SheetTable { name: name.into(), rows: vec![], more_rows: 0, more_columns: 0 });
+    }
+    let rt = window(&dir, book, (1100.0, 720.0));
+    let first = item(&rt, "sheet/tab/0");
+    let third = item(&rt, "sheet/tab/2");
+    let gap = px(css_rule(".lc-sheet__tabs"), "gap:");
+    near(first.rect[0], third.rect[0], "the third tab starts the next row");
+    near(third.rect[1] - first.rect[1] - first.rect[3], gap, "gap between wrapped tab rows");
+    near(third.rect[3], px(css_rule(".lc-sheet__tab"), "height:"), "wrapped tab keeps its height");
 }
 
 #[cfg(feature = "tooling")]
