@@ -141,3 +141,5 @@ apps/desktop/src/renderer/src/an-issue-or-command-fills-the-box-it-was-asked-fro
 apps/desktop/src/renderer/src/an-issue-or-command-fills-the-box-it-was-asked-from.test.ts	fills an issue into the box of the conversation it was chosen in
 apps/desktop/src/renderer/src/an-issue-or-command-fills-the-box-it-was-asked-from.test.ts	fills a command into the box of the conversation it was chosen in, a yes asked on the way included
 apps/desktop/src/renderer/src/an-issue-or-command-fills-the-box-it-was-asked-from.test.ts	has the box ask the drafts where filled text goes before it puts it in
+apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	runs only the command file's own bang lines, never one that arrives in the words after its name
+apps/desktop/src/main/a-bang-runs-in-the-conversations-folder.test.ts	runs nothing when the words put into a bang line hold more than words for the shell
