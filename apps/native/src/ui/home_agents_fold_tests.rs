@@ -193,3 +193,42 @@ fn render_job154_home_ready_reference() {
             rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
     }
 }
+
+// Electron 3f8b2e0b2: FirstLaunch.tsx:749–755,782–789; shell.css:6335–6361.
+// The first TWO cells suppress border-top. The top and left strokes must be
+// read separately; a maximum border width cannot distinguish them.
+#[test]
+fn only_later_home_runtime_cells_paint_a_top_edge() {
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let block = |selector: &str| CSS.split_once(&format!("\n{selector} {{")).unwrap().1.split('}').next().unwrap();
+    let top = |rule: &str| rule.split_once("border-top: ").unwrap().1
+        .split(|c: char| c == ';' || c.is_whitespace()).next().unwrap()
+        .trim_end_matches("px").parse::<f32>().unwrap();
+    let first_top = top(block(".lc-runtimecell:first-child,\n.lc-runtimecell:nth-child(2)"));
+    let next_top = top(block(".lc-runtimecell"));
+    for dark in [true, false] {
+        let mut s = home(vec![agent("codex", "Codex CLI", true, true), agent("claude", "Claude Code", true, true),
+            agent("cursor", "Cursor Agent", true, false)]).state;
+        s.home.agents_open = true;
+        let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        let mut rt = rune::Runtime::with_text(s, |s, cx| home_view(s, &Palette::new(cx.system_dark())),
+            (1215.0, 1600.0), rune::Env::new(dark, 1.0), fonts);
+        rt.frame(0.0);
+        rt.frame(0.05);
+        let nodes = rt.elements();
+        let mut cells: Vec<_> = nodes.iter().filter(|e| !e.exiting && e.key.as_deref()
+            .is_some_and(|key| ["agents-row-codex","agents-row-claude","agents-row-cursor"].contains(&key))).collect();
+        cells.sort_by(|a,b| a.rect[1].total_cmp(&b.rect[1]).then(a.rect[0].total_cmp(&b.rect[0])));
+        assert_eq!(cells.len(), 3);
+        assert_eq!(cells[0].rect[1], cells[1].rect[1]);
+        assert!(cells[2].rect[1] > cells[1].rect[1]);
+        for (i, cell) in cells.into_iter().enumerate() {
+            let edges = rt.instances.iter().find(|instance| instance.params[1] == rune::render::KIND_RECT
+                && instance.params[0] > 0.0 && instance.rect.iter().zip(cell.rect).all(|(a,b)| (*a-b).abs() < 0.1)
+                && instance.border[3] > 0.0).map(|instance| instance.uv).unwrap_or([0.0; 4]);
+            assert_eq!(edges[0], if i < 2 { first_top } else { next_top },
+                "runtime cell {} top edge follows Electron", i + 1);
+            assert_eq!(edges[3], if i == 1 { next_top } else { 0.0 }, "only the right cell has a left divider");
+        }
+    }
+}

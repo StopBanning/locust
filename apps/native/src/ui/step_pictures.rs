@@ -593,3 +593,7 @@ mod zoomable_image_liquid_tests;
 #[cfg(test)]
 #[path = "step_pictures_electron_cases.rs"]
 mod electron_cases;
+
+#[cfg(test)]
+#[path = "files_card_picture_gate_tests.rs"]
+mod files_card_picture_gate_tests;
