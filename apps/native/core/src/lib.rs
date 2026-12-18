@@ -217,6 +217,8 @@ pub mod org_policy;
 pub mod office;
 pub mod own_command;
 pub mod own_commands;
+/// Conversations Electron starts while this app runs, told to the window like its own starts (ask 78).
+mod other_app_starts;
 pub mod page_preview;
 pub mod pdf;
 pub mod pdf_text;

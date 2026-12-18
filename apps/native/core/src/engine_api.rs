@@ -254,6 +254,8 @@ pub(crate) static STARTS_FLAG: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// keeping those answers calls it, and only when they change, so the window shows it on its next frame.
 pub fn on_change(wake: Wake) {
     *crate::invariants::lock(&ON_CHANGE) = Some(wake);
+    // A conversation Electron starts meanwhile is told to the same window (other_app_starts.rs, ask 78).
+    crate::other_app_starts::watch();
 }
 
 /// Wakes the window, if it gave its wake. The shared engine's client calls it when an answer changes.
