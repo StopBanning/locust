@@ -73,12 +73,12 @@ fn codec_busy(s: &mut State) {
     s.mission_owners.insert("live_codec".into(), "codec".into());
 }
 
-// case: Composer.tsx:1164–1166, App.tsx:11153–11155; the addressed teammate's live run can take a queue.
+// case: Electron 3f8b2e0b2 Composer.tsx:1154–1156, App.tsx:11081–11087; the invitation names the busy recipient.
 #[test]
 fn the_home_invitation_queues_for_the_named_busy_teammate() {
     let rt = home(codec_busy);
     assert!(composer_queue_waiting(&rt.state));
-    says(&rt, "Queue a message for Codec…");
+    says(&rt, "Say what is next — it goes to Codec when this finishes…");
 }
 
 // case: Composer.tsx:1165–1167; once the destination has queued words, the invitation is for editing.

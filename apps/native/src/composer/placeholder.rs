@@ -124,7 +124,7 @@ mod tests {
                 checking: false,
                 nothing_installed: false,
             }),
-            "Queue a message for Codec…"
+            "Say what is next — it goes to Codec when this finishes…"
         );
         assert_eq!(
             placeholder(PlaceholderInput {
