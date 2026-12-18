@@ -206,3 +206,34 @@ fn a_local_start_takes_its_own_owner_but_a_later_tip_uses_its_record() {
     rt.frame(0.016);
     assert_eq!(heading(&rt, "thread-header-name"), "Wren", "a different run’s owner must not leak into the shown tip");
 }
+
+#[cfg(feature = "tooling")]
+#[test]
+#[ignore = "optional Job 158 screenshot; run with LOCUST_JOB158_HEADER_PNG"]
+fn draw_job158_conversation_header() {
+    let Ok(path) = std::env::var("LOCUST_JOB158_HEADER_PNG") else { return };
+    let theme = std::env::var("LOCUST_JOB158_HEADER_THEME").unwrap_or_else(|_| "dark".into());
+    let owned = std::env::var("LOCUST_JOB158_HEADER_OWNER").as_deref() == Ok("recorded");
+    let (_profile, _hook, mut s) = window(serde_json::json!({}));
+    s.teammates[1].name = "Claude".into();
+    s.teammates[1].runtime = Some("claude".into());
+    open(&mut s, "mission_lane");
+    let summary = s.ledger_summaries.get("mission_lane").unwrap().clone();
+    s.ledger_summaries.insert("mission_lane".into(), ledger::Summary { runtime: "claude".into(), ..summary });
+    s.ledger.as_mut().unwrap().header.runtime = Some("claude".into());
+    s.demo = true;
+    s.browser.initialized = true;
+    if owned {
+        s.mission_owners.insert("mission_lane".into(), "tm_booty".into());
+    }
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Conversation header", (1240.0, 840.0), State::default, crate::view)
+    };
+    let mut once = Some(s);
+    let app = rune::App::new(spec).init(move || once.take().unwrap()).srgb_blend(true).tab_visits_controls(true)
+        .font_smoothing(crate::look::type_::SMOOTHING);
+    let tree = std::path::Path::new(&path).with_extension("json");
+    let args = ["--snap", &path, "--tree", tree.to_str().unwrap(), "--at", "0.6", "--scale", "1", "--theme", &theme];
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
+}
