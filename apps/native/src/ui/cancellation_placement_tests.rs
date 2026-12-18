@@ -336,7 +336,9 @@ fn an_opened_stopped_shell_title_keeps_the_unwrapped_command_under_it() {
     assert!(elements.iter().any(|e| e.text.as_deref() == Some(SLEEP_COMMAND)), "the command preview leaves off the launcher");
     let raw: Vec<_> = elements.iter().filter(|e| e.text.as_deref() == Some(SLEEP_RECORD)).collect();
     assert_eq!(raw.len(), 1, "only the cancellation receipt keeps the raw launcher");
-    assert!(raw[0].path.contains("/stopped-card/stopped-facts/stopped-fact-Cut off/"));
+    let rule = elements.iter().find(|e| e.key.as_deref() == Some("stopped-rule")).unwrap();
+    let receipt = &elements[rule.parent.unwrap()].path;
+    assert!(raw[0].path.starts_with(&format!("{receipt}/stopped-facts/stopped-fact-Cut off/")));
 }
 
 // Electron missionView.ts:2025–2047,3441–3446, and Thread.tsx:682–688:
