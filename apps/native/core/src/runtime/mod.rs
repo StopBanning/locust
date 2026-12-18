@@ -108,6 +108,11 @@ pub trait Runtime {
         self.next_event()
     }
     fn stop(&mut self) -> io::Result<()>;
+    /// Whether the next event waits on a card the runtime is about to raise: the run loop writes the text it holds
+    /// first (codex-mission.ts:3273-3276, a request flushes the events before it).
+    fn asks_next(&self) -> bool {
+        false
+    }
     fn can_steer(&self) -> bool {
         false
     }

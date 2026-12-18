@@ -172,7 +172,8 @@ pub fn command(
         let args = prompt_args(prompt, mode, model, effort, resume, session_id, references, skills);
         super::safety::assert_safe_runtime_command("copilot", &args, Some(sandbox_for(mode))).map_err(err)?;
         c.args(args);
-        if let Some(home) = std::env::var_os("HOME") {
+        // The person's settings are read only for a run that leaves their servers off (codex-mission.ts:2530-2532).
+        if let Some(home) = std::env::var_os("HOME").filter(|_| sandbox_for(mode) == "read-only") {
             c.args(mcp_off_args(mode, &mcp_server_names(Path::new(&home))));
         }
     }

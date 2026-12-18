@@ -141,6 +141,15 @@ pub fn with_git_reads(mut config: Value, command: &[String], folder: &str) -> Va
     config
 }
 
+/// commands.ts:withOpenCodeGitReads's `instructions`: the file that tells every agent of the run about Locust's git
+/// tool, after any instructions the config already names.
+pub fn with_instructions(mut config: Value, file: &str) -> Value {
+    let mut files = config["instructions"].as_array().cloned().unwrap_or_default();
+    files.push(json!(file));
+    config["instructions"] = Value::Array(files);
+    config
+}
+
 /// What openCodeModeEnv adds for one run after its mode's config: the parent `.git` for a run in a worktree, and
 /// Locust's git tool for a run with no shell (Ask, Plan). A sealed run gets neither.
 pub fn for_run(config: Value, mode: Mode, sealed: bool, repository_root: Option<&str>, git_reads: Option<&[String]>, folder: &str) -> Value {
