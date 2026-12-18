@@ -47,6 +47,10 @@ pub fn update_signature_holds(manifest: &str, signature: Option<&str>, public_ke
     })
 }
 
+/// What Settings says when an update is refused for not being signed with Locust's own key: fixed words only, whatever
+/// the refusal itself said (Electron `main/update-signature.ts` `NOT_LOCUSTS_OWN`, main 1e1b39a78, 13 Dec 2026).
+pub const NOT_LOCUSTS_OWN: &str = "The update is not signed with Locust's own key, so it was not installed.";
+
 /// Keys made for a test, and signatures as the release step makes them: the private half of Locust's own key is on
 /// one Mac only, and never in a test. The window's tests reach these through the `test-hooks` feature.
 #[cfg(any(test, feature = "test-hooks"))]

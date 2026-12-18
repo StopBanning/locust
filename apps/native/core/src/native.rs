@@ -155,6 +155,21 @@ pub mod hooks {
     /// Fired once on the turn's thread after the start is timed as starting the runtime, before the runtime is run.
     #[cfg(test)]
     pub(super) static ON_BEFORE_RUNTIME: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
+    /// Fired once with the new turn's ledger, after its record is made and before the messages it was shown are linked.
+    #[cfg(test)]
+    pub(super) static BEFORE_PEER_LINKS: Mutex<Option<Box<dyn FnOnce(&Path) + std::marker::Send>>> = Mutex::new(None);
+    /// While set, a hooked OpenCode run carries the OpenCode 1 config its own command would have (the fake's argv still
+    /// stands in for OpenCode's).
+    #[cfg(test)]
+    pub(super) static OPENCODE_ONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// Fired once with what the relay is handed when a turn's shares are posted, and the turn's ledger, just before.
+    #[cfg(test)]
+    pub(super) static ON_SHARED: Mutex<Option<SharedHook>> = Mutex::new(None);
+    #[cfg(test)]
+    pub(super) type SharedHook = Box<dyn FnOnce(&crate::relay::SharingMission, &[crate::relay::RelayedMessage], &Path) + std::marker::Send>;
+    /// Fired once with a turn's command, once its config and folder are set and before it is launched.
+    #[cfg(test)]
+    pub(super) static AFTER_COMMAND: Mutex<Option<Box<dyn FnOnce(&Command) + std::marker::Send>>> = Mutex::new(None);
     /// Which runtimes set themselves up on their first start, while set (Electron's injected `setsItselfUp`). Unset,
     /// none does: a test never reads this machine's OpenCode folder.
     pub static SETS_ITSELF_UP: Mutex<Option<fn(&str) -> bool>> = Mutex::new(None);
@@ -175,6 +190,13 @@ pub mod hooks {
         settle_turn_threads();
         clear_poison();
         super::reset_relay_state();
+        super::CLOSING.store(false, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(test)]
+        OPENCODE_ONE.store(false, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(test)]
+        {
+            *crate::invariants::lock(&AFTER_COMMAND) = None;
+        }
         crate::runtime::opencode_config::FAIL_V2_GUARD.with(|f| f.set(false));
         *crate::invariants::lock(&STATE) = (Some(store), command);
         *crate::invariants::lock(&SETS_ITSELF_UP) = None;
@@ -199,6 +221,7 @@ pub mod hooks {
             settle_turn_threads();
             clear_poison();
             super::reset_relay_state();
+            super::CLOSING.store(false, std::sync::atomic::Ordering::SeqCst);
             crate::runtime::opencode_config::FAIL_V2_GUARD.with(|f| f.set(false));
             *crate::invariants::lock(&STATE) = (None, None);
             *crate::invariants::lock(&SETS_ITSELF_UP) = None;
@@ -342,6 +365,11 @@ fn command_for_turn(
             }
             let mut c = Command::new(program);
             c.args(args);
+            #[cfg(test)]
+            if runtime == "opencode" && hooks::OPENCODE_ONE.load(Ordering::SeqCst) {
+                let store = store().ok_or_else(|| io::Error::other("Native data folder could not be determined"))?;
+                crate::runtime::opencode_config::configure_with_seal(&mut c, mode, &store, false, sealed)?;
+            }
             return Ok(c);
         }
     }
@@ -1707,6 +1735,11 @@ pub fn stop(conversation: &str) -> Result<String, String> {
 
 static SHUTDOWN: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
+/// Set once the window closes (codex-mission.ts:4031 `disposed`): no start after it, whatever asks for one.
+static CLOSING: AtomicBool = AtomicBool::new(false);
+/// codex-mission.ts:1866-1870's words for a start after the shutdown began.
+const SHUTTING_DOWN: &str = "The mission service is shutting down.";
+
 /// What the last quit could not write (bounded-shutdown.ts `failed`): Electron leaves with exit code 1 when its flush
 /// throws, rather than as a clean exit. Cleared as each quit begins.
 static SHUTDOWN_FAILURES: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -1733,6 +1766,7 @@ pub fn shutdown_in_background_for(limit: Duration) {
     // codex-mission.ts `dispose`: the turns the quit cuts short are named before they are told to stop, since each
     // leaves the running list as it settles.
     crate::invariants::lock(&SHUTDOWN_FAILURES).clear();
+    CLOSING.store(true, Ordering::SeqCst);
     let cut_short = with_running(|m| {
         m.values().for_each(|f| f.store(true, Ordering::Relaxed));
         running_turn_ids(m)
@@ -2967,6 +3001,11 @@ pub const MAX_PROMPT_LENGTH: usize = 8_000;
 /// codex-mission.ts INVALID_PROMPT's words.
 pub const INVALID_PROMPT: &str = "Enter a mission between 1 and 8,000 characters.";
 
+/// codex-mission.ts:3182 and :3187: the turn's own record, then the person, when the messages a turn was shown cannot
+/// be linked in its ledger.
+const PEER_LINKS_NOT_RECORDED: &str = "The messages this mission was shown could not be recorded in the local ledger.";
+const PEER_LINKS_REFUSED: &str = "The messages this mission was shown could not be recorded in the durable local ledger.";
+
 /// codex-mission.ts validPrompt: some words, at most MAX_PROMPT_LENGTH, and no NUL.
 fn valid_prompt(prompt: &str) -> bool {
     !prompt.trim().is_empty() && prompt.encode_utf16().count() <= MAX_PROMPT_LENGTH && !prompt.contains('\0')
@@ -3080,6 +3119,9 @@ pub fn send_from(job: Send, origin: Origin) -> Result<Started, String> {
 }
 
 fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>) -> Result<Started, String> {
+    if CLOSING.load(Ordering::SeqCst) {
+        return Err(SHUTTING_DOWN.into());
+    }
     // codex-mission.ts validPrompt: refused before anything is read, started or recorded.
     if !valid_prompt(&job.prompt) {
         return Err(INVALID_PROMPT.into());
@@ -3436,6 +3478,11 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         &origin,
         continues_folder_mission.as_deref(),
     )?;
+    // Cursor reads connector rules from the folder, not the run: beside a live Edit run holding them, an Ask or Plan
+    // turn there could use the person's connectors, so it is not started (codex-mission.ts:2540-2547, 0.825).
+    if runtime_name == "cursor" && mode.sandbox() == "read-only" && crate::cursor_config::connectors_held_in(store.root(), &folder) {
+        return Err(CURSOR_CONNECTORS_HELD.into());
+    }
     let checkpoint_prompt = job.prompt.clone();
     // A switch starts the new agent with the brief, not the bare reply, and records the brief as the turn's words.
     if handoff.is_none() && let Some(switch) = &switched {
@@ -3626,25 +3673,14 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         Some(told) => format!("{told}\n\n{runtime_prompt}"),
         None => runtime_prompt,
     };
-    // codex-mission.ts: a read-only OpenCode run is told it has no shell (A2.20), and a Plan run is told to plan, last,
-    // so it is the instruction closest to the answer; the sandbox is checked as well as the mode. Never after a
-    // command the person typed, which goes to the runtime alone.
-    let runtime_prompt = if typed_command {
-        runtime_prompt
-    } else {
-        let mut told = runtime_prompt;
-        if runtime_name == "opencode" && mode.sandbox() == "read-only" {
-            told = format!("{told}\n\n{}", crate::briefing::opencode_read_only_section());
-        }
-        if let Some(plan) = crate::briefing::plan_section_for(runtime_name, mode) {
-            told = format!("{told}\n\n{plan}");
-        }
-        told
+    // codex-mission.ts: a Plan run is told to plan, last, so it is the instruction closest to the answer; the sandbox is
+    // checked as well as the mode. A read-only OpenCode run without Locust's git tool is told it has no shell (A2.20),
+    // below, once its command says whether it has the tool. Never after a command the person typed, which goes to the
+    // runtime alone.
+    let runtime_prompt = match crate::briefing::plan_section_for(runtime_name, mode).filter(|_| !typed_command) {
+        Some(plan) => format!("{runtime_prompt}\n\n{plan}"),
+        None => runtime_prompt,
     };
-    // Codex's own plan mode, with today's brief kept for a server that refuses it, and OpenCode's plan agent, with
-    // today's brief kept for OpenCode 2, which runs Locust's own agent instead (round 32, Colin's ask 50).
-    let plan_fallback = (matches!(runtime_name, "codex" | "opencode") && mode == Mode::Plan && !typed_command)
-        .then(|| crate::briefing::told_to_plan(&runtime_prompt));
     let id = new_id();
     // Best effort: a record that is not written costs the next turn a full brief, and nothing else.
     if let Some(record) = &brief_record
@@ -3743,16 +3779,44 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             command.env(key, value);
         }
     }
-    // openCodeModeEnv: a worktree run reaches its parent repository's `.git`; a run with no shell gets Locust's git tool.
+    // openCodeModeEnv: a worktree run reaches its parent repository's `.git`; a run with no shell gets Locust's git tool,
+    // and OpenCode's own instructions tell every agent of the run to use it (0.818, codex-mission.ts:2548-2551).
+    let mut git_tool_given = false;
     if runtime_name == "opencode" {
-        let git_reads = std::env::current_exe().ok().map(|exe| vec![exe.to_string_lossy().into_owned(), "--git-reads".to_owned()]);
+        let told_of_it = (mode.sandbox() == "read-only" && !sealed).then(|| opencode_git_tool_file(&store)).flatten();
+        let git_reads = told_of_it
+            .as_ref()
+            .and(std::env::current_exe().ok())
+            .map(|exe| vec![exe.to_string_lossy().into_owned(), "--git-reads".to_owned()]);
         let root = repository_root.as_deref().map(|r| r.to_string_lossy().into_owned());
         let at = folder.to_string_lossy().into_owned();
         crate::runtime::opencode_config::rewrite_config(&mut command, |config| {
-            crate::runtime::opencode_config::for_run(config, mode, sealed, root.as_deref(), git_reads.as_deref(), &at)
+            let config = crate::runtime::opencode_config::for_run(config, mode, sealed, root.as_deref(), git_reads.as_deref(), &at);
+            match told_of_it.as_deref().filter(|_| config["mcp"]["locust_git"].is_object()) {
+                Some(file) => {
+                    git_tool_given = true;
+                    crate::runtime::opencode_config::with_instructions(config, file)
+                }
+                None => config,
+            }
         });
     }
+    // A read-only OpenCode run without the git tool is told in its prompt that it has no shell (codex-mission.ts:3054-3057),
+    // never after a command the person typed. OpenCode keeps its own plan mode, so this is still what comes last.
+    let runtime_prompt = if runtime_name == "opencode" && mode.sandbox() == "read-only" && !typed_command && !git_tool_given {
+        format!("{runtime_prompt}\n\n{}", crate::briefing::opencode_read_only_section())
+    } else {
+        runtime_prompt
+    };
+    // Codex's own plan mode, with today's brief kept for a server that refuses it, and OpenCode's plan agent, with
+    // today's brief kept for OpenCode 2, which runs Locust's own agent instead (round 32, Colin's ask 50).
+    let plan_fallback = (matches!(runtime_name, "codex" | "opencode") && mode == Mode::Plan && !typed_command)
+        .then(|| crate::briefing::told_to_plan(&runtime_prompt));
     command.current_dir(&folder);
+    #[cfg(test)]
+    if let Some(hook) = crate::invariants::lock(&hooks::AFTER_COMMAND).take() {
+        hook(&command);
+    }
     for (key, value) in &launch_env {
         command.env(key, value);
     }
@@ -4017,8 +4081,23 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         // Left waiting on a failure: a stale message delivered is recoverable, a workroom broken is not.
         eprintln!("The messages the set-aside turns sent were not retired: {error}");
     }
+    #[cfg(test)]
+    {
+        let hook = crate::invariants::lock(&hooks::BEFORE_PEER_LINKS).take();
+        if let Some(hook) = hook {
+            hook(&writer.path);
+        }
+    }
+    // Recorded before the runtime starts: a turn must not run on messages its own record cannot name
+    // (codex-mission.ts:3174-3189). Its record says why, as far as it still can, and the messages wait for a turn
+    // that can record them.
     for msg in &delivered {
-        let _ = writer.write_peer_link("received", &msg.message_id, &msg.from.teammate_id, &msg.posted_at);
+        if writer.write_peer_link("received", &msg.message_id, &msg.from.teammate_id, &msg.posted_at).is_err() {
+            let path = writer.path.clone();
+            drop(writer);
+            let _ = crate::ledger_write::append_host_failure(&path, "runtime-start-failed", PEER_LINKS_NOT_RECORDED, &crate::ledger_write::now());
+            return Err(PEER_LINKS_REFUSED.to_owned());
+        }
     }
     // What the brief quoted is delivered once the runtime has begun (codex-mission.ts), never before: a run refused at
     // once, or one that only says why it could not start, leaves the messages waiting for the next real turn.
@@ -4376,6 +4455,12 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
                 };
                 // Memory was applied where the reply was read, before the turn's slot was released.
                 run_end.shared(|| Ok(()), || {
+                    #[cfg(test)]
+                    if let Some(hook) = crate::invariants::lock(&hooks::ON_SHARED).take()
+                        && let Ok(ledger) = memory_store.write_path(&memory_id)
+                    {
+                        hook(&sharing, &posted_relayed, &ledger);
+                    }
                     relay().on_shared(&sharing, &posted_relayed);
                     Ok(())
                 });
@@ -4633,9 +4718,29 @@ fn terminal(kind: &str) -> bool {
     matches!(kind, "run.completed" | "run.failed" | "run.cancelled")
 }
 
+/// codex-mission.ts:3243's words for a run stopped before its launch.
+const STOPPED_BEFORE_LAUNCH: &str = "The Codex mission was stopped before launch.";
+/// codex-mission.ts:2546: a Cursor turn in Ask or Plan refused beside a live Edit run holding connector rules (0.825).
+const CURSOR_CONNECTORS_HELD: &str = "A Cursor teammate in Edit is working in this folder, and until its turn ends Cursor lets any turn here use your connectors. Your message has not been sent; send it again when that turn ends.";
+
+/// opencode-git-reads.ts writeOpenCodeGitReads: the file in OpenCode's `instructions` that tells a read-only run about
+/// Locust's git tool, in the data folder. None when it could not be written: the run then goes without the tool and is
+/// told in its prompt that its shell is off.
+fn opencode_git_tool_file(store: &Store) -> Option<String> {
+    let file = store.root().join("opencode-git-tool.md");
+    std::fs::write(&file, format!("{}\n", crate::briefing::OPENCODE_GIT_TOOL_RULE)).ok()?;
+    Some(file.to_string_lossy().into_owned())
+}
+
 fn record_failure(writer: &mut LedgerWriter, cancelled: bool, error: &io::Error) {
     let event = Normalizer::default().finish(cancelled, &error.to_string());
-    let _ = writer.append(&event.kind, json!(event.payload), event.thread.as_deref());
+    // codex-mission.ts:3516-3526 and 879-891: a failure that cannot itself be recorded is said beside the turn, in
+    // ledgerFailure.ts's words, as a record refused mid-run is.
+    if let Err(refused) = writer.append(&event.kind, json!(event.payload), event.thread.as_deref()) {
+        for line in crate::ledger_failure::lines(Some(&format!("{refused}.")), None, false) {
+            push_relay_notice(&writer.mission, &line, "warning");
+        }
+    }
 }
 
 /// Every card answered is written to the turn's ledger; an answer the ledger refused is remembered, to be written (or
@@ -4746,6 +4851,12 @@ fn run_turn(
         channel.release(mission_id);
         drop(registered.take());
     };
+    // codex-mission.ts:3192-3208 and 3243: a run stopped before its runtime is launched (while the folder was read,
+    // or as the window closed) is not launched, and its record says so.
+    if flag.load(Ordering::Relaxed) {
+        record_failure(&mut writer, true, &io::Error::other(STOPPED_BEFORE_LAUNCH));
+        return finish(&mut writer, &mut registered, &channel, &mission_id);
+    }
     if runtime_name == "acp" {
         let mut runtime = match crate::runtime::acp::Acp::spawn(&mut command) {
             Ok(r) => r.with_cancel(flag.clone()).with_agent_mode(crate::runtime::acp_modes::chosen_for("acp")),
@@ -5056,7 +5167,13 @@ fn drive_runtime(
     // Cards answered and not yet written: each waits until the runtime holds nothing the agent said before it.
     let mut held: Vec<crate::approval::Recorded> = Vec::new();
     loop {
-        let mut late = text.tick(std::time::Instant::now(), |batch| write_text(writer, batch));
+        // A card is next (codex-mission.ts:2312-2315, flushBeforeApproval): what the agent said before asking is on disk
+        // before the card shows, not after the window it is held for, which a card waiting on a person holds open.
+        let mut late = if runtime.asks_next() {
+            text.flush(|batch| write_text(writer, batch))
+        } else {
+            text.tick(std::time::Instant::now(), |batch| write_text(writer, batch))
+        };
         // A card answered (streamed-event-batches.ts): its record stands after everything the agent said before asking.
         // What the runtime already holds comes first, one event a pass and without waiting for more; the cards are
         // written once it holds nothing, or ahead of the run's end, which only comes after the answer (speed-3 row 6: a

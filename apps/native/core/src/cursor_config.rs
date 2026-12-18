@@ -250,10 +250,23 @@ pub fn ready_connectors() -> Option<String> {
     }
 }
 
+/// Whether a live Edit run holds Cursor's connector rules in `workspace`'s `.cursor/cli.json` (index.ts
+/// `connectorsHeldIn`). Cursor reads them from the folder, not the run, so while one does, any Cursor turn there may use
+/// the person's connectors (codex-mission.ts:2540-2547, 0.825).
+pub fn connectors_held_in(store_root: &std::path::Path, workspace: &std::path::Path) -> bool {
+    #[cfg(test)]
+    if HELD_FOR_TEST.with(|held| held.borrow().as_deref() == Some(workspace)) {
+        return true;
+    }
+    shared_connector_keeper(store_root).holds(workspace)
+}
+
 #[cfg(test)]
 thread_local! {
     /// What `ready_connectors` answers on this test's thread.
     pub static READY_FOR_TEST: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// The folder where a live Edit run holds Cursor's connector rules, on this test's thread.
+    pub static HELD_FOR_TEST: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Recover any Cursor default-model or connector-rule state left behind by an earlier Locust that quit mid-run,

@@ -384,6 +384,7 @@ fn a_name_typed_in_any_case_is_the_command_the_file_names() {
 }
 
 // case: own-commands.ts:194–230 (c29efbfd1): arguments are prose; only the file supplies command blocks.
+// case: runs only the command file's own bang lines, never one that arrives in the words after its name
 #[test]
 fn typed_prose_does_not_add_a_command_block() {
     let profile = temp("job132-prose");
@@ -400,6 +401,7 @@ fn typed_prose_does_not_add_a_command_block() {
 }
 
 // case: own-commands.ts:194,211–228 and a-bang-runs-in-the-conversations-folder.test.ts:151 (c29efbfd1).
+// case: runs nothing when the words put into a bang line hold more than words for the shell
 #[test]
 fn a_file_block_checks_words_before_asking_or_running_and_keeps_a_plain_number() {
     let profile = temp("job132-shell-words");

@@ -773,7 +773,7 @@ fn file_without_diff(item: &ledger::Item, path: &str, observed: bool, s: &State,
         // (ActivityCard.tsx:949–1012). Keep the steps and finished receipt in the same words.
         if matches!(name.as_str(), "write_file" | "edit_file") {
             let reported_by = (!detail.reported_by.is_empty()).then_some(detail.reported_by.as_str());
-            return unreported_file_row(item, path, folder, p, reported_by.or(runtime), authority.here.is_some(), detail.finished || s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running));
+            return unreported_file_row(item, path, folder, p, reported_by.map(locust_core::carry_on::display_name).or(runtime), authority.here.is_some(), detail.finished || s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running));
         }
         let words = if detail.runtime_status == "result too large to keep" { "result too large to keep".into() }
         else if *status == ledger::Status::Running { "not confirmed".into() }
@@ -1436,13 +1436,13 @@ fn reveal_finished_file(file: &Path) -> Result<(), String> {
     crate::file_menu::reveal_path(file)
 }
 
-/// ActivityCard.tsx:945–1013: a named edit with no diff is an informative line, not an empty disclosure.
+/// ActivityCard.tsx:945–1013: a named edit with no diff is an informative line, not an empty disclosure. `runtime` is the
+/// one that ran the turn, in runtimes.ts words, as the card was told it (`turn_runtime`).
 fn unreported_file_row(item: &ledger::Item, path: &str, workspace: Option<&str>, p: &Palette, runtime: Option<&str>, ran_on_cloud: bool, finished: bool) -> El {
     let ledger::Item::Tool { name, status, detail, .. } = item else { return el() };
     let l = crate::look::controls::Look::new(p.dark);
     let style = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING);
     let shown = locust_core::path_words::display_path(path, workspace);
-    let runtime = runtime.map(locust_core::failure_words::runtime_display_name);
     let (outcome, ink) = if *status == ledger::Status::Running {
         (if finished { "not confirmed" } else { "still running" }.into(), "amber-text")
     } else if *status == ledger::Status::Failed && matches!(name.as_str(), "write_file" | "edit_file") {
@@ -1519,6 +1519,13 @@ fn finished_seen_row(item: &ledger::Item, path: &str, duplicate: bool, guard: &F
             }))
 }
 
+/// The runtime a turn's files card names (Thread.tsx:675 `runtimeDisplayName(item.reportedBy)`): the turn's first call's
+/// sourceAdapter (missionView.ts:4167), in runtimes.ts words; "the runtime" when none was reported (ActivityCard.tsx:1012).
+fn turn_runtime(turn: &[ledger::Item]) -> Option<&str> {
+    turn.iter().find_map(|item| match item { ledger::Item::Tool { detail, .. } => Some(detail.reported_by.as_str()), _ => None })
+        .filter(|runtime| !runtime.is_empty()).map(locust_core::carry_on::display_name)
+}
+
 /// Thread.tsx:668 mounts ActivityCard's files variant before the trace, then Undo below the trace.
 pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scope: &str, mission: Option<&str>) -> Option<El> {
     use locust_core::turn_foot::Row;
@@ -1538,7 +1545,11 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
     });
     let epoch = guard.clone();
     let toggle = key.clone();
+    let radius = l.t.px("radius-card");
+    // ActivityCard.tsx:520 `button.lc-activity` inside the `.lc-card` (:492): shell.css:1958-1972 gives the head a box of
+    // its own, its border and radius the card's, its padding inside that border.
     let mut header = row().key(format!("fold/{key}")).w_full().center_y().gap(l.t.px("space-5"))
+        .radius(radius).border(1.0, l.c("border-card")).border_layout()
         .px(l.t.px("space-5")).py(l.t.px("space-4")).hover(l.c("hover-surface"))
         .role("button").label(heading.clone()).focusable(true).expanded(open)
         .on_press(move |s: &mut State| {
@@ -1551,7 +1562,6 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
     if let Some((a, d)) = counts {
         header = header.child(row().key(format!("{key}/totals")).child(super::changes_panel::line_count_marks(a, d, p)));
     }
-    let radius = l.t.px("radius-card");
     let mut card = col().w_full().key(format!("{scope}/turn-foot")).radius(radius).border(1.0, l.c("border-card"))
         .border_layout().fill(l.c("bg-raised")).clip_rounded(radius).child(header.child(files_chevron(&l, open, &key)));
     if open {
@@ -1569,12 +1579,6 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
         // Electron ActivityCard.tsx:479–489: exactly seven all show. Eight produces “Show 3 more”.
         let capped = !verbose(s) && !s.activity_open.get(&all_key).copied().unwrap_or(false) && foot.rows.len() > FILE_ROWS_SHOWN + 2;
         let shown = if capped { &foot.rows[..FILE_ROWS_SHOWN] } else { &foot.rows[..] };
-        // missionView.ts:4177 / Thread.tsx:687: the turn's first tool says what runtime
-        // reported it. Today's model picker may already be on another runtime.
-        let reported_by = turn.iter().find_map(|item| match item {
-            ledger::Item::Tool { detail, .. } if !detail.reported_by.is_empty() => Some(detail.reported_by.as_str()),
-            _ => None,
-        });
         let mut list = col().w_full().border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
         for row in shown {
             list = list.child(match row {
@@ -1582,7 +1586,7 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
                     let dup = named[&crate::file_menu::file_base_name(&entry.file.path).to_lowercase()] > 1;
                     finished_file_row(entry, page.as_deref(), dup, &guard, p, s, scope)
                 }
-                Row::Unreported { at, path, observed } if !observed => unreported_file_row(&turn[*at], path, guard.workspace.as_deref(), p, reported_by, guard.file_authority.here.is_some(), true),
+                Row::Unreported { at, path, observed } if !observed => unreported_file_row(&turn[*at], path, guard.workspace.as_deref(), p, turn_runtime(turn), guard.file_authority.here.is_some(), true),
                 Row::Unreported { at, path, .. } => {
                     let dup = named[&crate::file_menu::file_base_name(path).to_lowercase()] > 1;
                     finished_seen_row(&turn[*at], path, dup, &guard, p, scope)
@@ -2592,6 +2596,10 @@ mod disclosure_opens_inside_its_rect_tests;
 #[cfg(test)]
 #[path = "files_card_rows_tests.rs"]
 mod files_card_rows_tests;
+
+#[cfg(test)]
+#[path = "limit_edits_turn_tests.rs"]
+mod limit_edits_turn_tests;
 
 #[cfg(test)]
 #[path = "step_line_115_tests.rs"]

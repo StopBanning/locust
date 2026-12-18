@@ -4494,6 +4494,21 @@ fn a_turn_record_keeps_the_folder_it_ran_in_and_native_names_none() {
 #[cfg(unix)]
 #[path = "live_handoff_tests.rs"]
 mod live_handoff;
+#[cfg(test)]
+#[path = "handoff_cases_tests.rs"]
+mod handoff_cases;
+#[cfg(test)]
+#[path = "mid_turn_cases_tests.rs"]
+mod mid_turn_cases;
+#[cfg(test)]
+#[path = "ledger_cases_tests.rs"]
+mod ledger_cases;
+#[cfg(test)]
+#[path = "start_cases_tests.rs"]
+mod start_cases;
+#[cfg(test)]
+#[path = "runtime_cases_tests.rs"]
+mod runtime_cases;
 
 fn end_undo_case(t: &Temp, started: &str) {
     finished(started);

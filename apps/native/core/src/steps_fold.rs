@@ -109,6 +109,7 @@ pub fn thread_pieces(items: &[Item], running: bool) -> Vec<Piece> {
         out.push(Piece::Item(index));
     }
     flush(&mut run, &mut out);
+    limit_first(items, &mut out);
     if running {
         // Ignore preceding turns and the activity foot; only a later spoken reply ends
         // the newest group's live phase. A file-only reply is not an agent-message.
@@ -137,6 +138,34 @@ pub fn thread_pieces(items: &[Item], running: bool) -> Vec<Piece> {
     out
 }
 
+/// A turn's limit card stands above the turn's work: missionView.ts `buildThread` pushes the `limit` item while it reads
+/// the turn's events (:3803-3836 at 3f8b2e0b2), and the plan (:3958), the steps lines (:4071) and the messages (:4115)
+/// only after that loop. So each limit moves up to before its turn's first steps line, message or plan, in its own order;
+/// the person's words (or a fix Locust sent, or a handoff) begin the next turn and nothing crosses them.
+fn limit_first(items: &[Item], out: &mut Vec<Piece>) {
+    let mut first_work: Option<usize> = None;
+    for at in 0..out.len() {
+        let item = match out[at] {
+            Piece::Item(i) => Some(&items[i]),
+            Piece::Steps { .. } => None,
+        };
+        match item {
+            Some(Item::User(_) | Item::CheckFix { .. } | Item::Handoff { .. }) => first_work = None,
+            Some(Item::Limit { .. }) => {
+                if let Some(to) = first_work {
+                    let limit = out.remove(at);
+                    out.insert(to, limit);
+                    first_work = Some(to + 1);
+                }
+            }
+            None | Some(Item::Assistant { .. } | Item::Plan { .. }) => {
+                first_work.get_or_insert(at);
+            }
+            Some(_) => {}
+        }
+    }
+}
+
 /// The line's own words when one of its thoughts leads with a headline (`stepsLine`: `headline ??= thoughtHeadline(..)`,
 /// the first one wins, and it is the whole line, 0.610). None leaves the counts line to the caller.
 pub fn group_headline(items: &[Item], group: &StepsGroup) -> Option<String> {
@@ -156,3 +185,7 @@ pub fn touched_nothing(items: &[Item]) -> bool {
 pub fn plan_done_count(steps: &[crate::ledger::PlanStep]) -> usize {
     steps.iter().filter(|step| step.state == "done").count()
 }
+
+#[cfg(test)]
+#[path = "limit_above_steps_tests.rs"]
+mod limit_above_steps_tests;
