@@ -692,78 +692,10 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
 }
 
 fn compact_sheet_preview(entry: &locust_core::activity_entries::FileEntry, p: &Palette) -> El {
-    use locust_core::office::{SheetCellKind, column_name, read_csv};
     let name = crate::file_menu::file_base_name(&entry.file.path);
     let tsv = crate::file_menu::file_extension(&entry.file.path) == "tsv";
-    let workbook = read_csv(&name, &locust_core::changes::document_text_of(&entry.file), tsv);
-    let l = crate::look::controls::Look::new(p.dark);
-    let t = l.t;
-    // DocPreview.tsx:125–128 and SheetView.tsx:22–63: only the compact grid scrolls.
-    let mut preview = col().key("activity-sheet-preview").w_full().gap(t.px("space-3"));
-    let note = |words: String| text(words).key("activity-sheet-preview/note").font(type_::BODY)
-        .color(l.c("text-muted")).pretty_lines();
-    let Some(sheet) = workbook.sheets.first() else {
-        return col().w_full().child(preview.child(note("This workbook has no sheets.".into())));
-    };
-    let rows = &sheet.rows[..sheet.rows.len().min(8)];
-    if rows.is_empty() {
-        preview = preview.child(note(format!("{} is empty.", sheet.name)));
-    } else {
-        // shell.css:21284–21354: a framed, ruled grid with intrinsic columns, sticky heads,
-        // and a 280px maximum for cell text. CSV/TSV produces text and numeric cells only.
-        let label = type_::AWAY_LINE.lh(type_::AWAY_LINE.size * type_::LEADING);
-        let face = type_::BODY.features("'tnum' 1");
-        let hairline = l.c("border-hairline");
-        let ruled = |e: El| e.border_sides([0.0, 1.0, 1.0, 0.0], hairline).border_layout();
-        let letters: Vec<_> = (0..sheet.rows[0].len()).map(column_name).collect();
-        let mut widths: Vec<_> = letters.iter().map(|name| rune::text::advance(name, label) + 17.0).collect();
-        let one_line = |words: &str| words.split([' ', '\t', '\n', '\r', '\u{000C}']).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
-        for cells in rows {
-            for (cell, width) in cells.iter().zip(&mut widths) {
-                *width = width.max((rune::text::advance(&one_line(&cell.text), face) + 21.0).min(280.0));
-            }
-        }
-        let head_h = label.line_height + 5.0;
-        let cell_h = face.line_height + 9.0;
-        let row_head = |words: String, w: f32, h: f32, align: Align, role: &'static str| ruled(text(words).role(role)
-            .font(label).color(l.c("text-muted")).fill(l.c("bg-raised")).w(w).h(h).align(align)
-            .px(8.0).py((h - label.line_height - 1.0) / 2.0));
-        // The corner pins on both axes; leave the column headers themselves accessible.
-        let mut top = row().role("row").sticky_top(1.0).child(ruled(el().key("activity-sheet-preview/corner")
-            .w(34.0).h(head_h).fill(l.c("bg-raised"))).a11y_hidden().sticky_left(1.0));
-        for (name, w) in letters.iter().zip(&widths) {
-            top = top.child(row_head(name.clone(), *w, head_h, Align::Center, "columnheader"));
-        }
-        let grid_w = 34.0 + widths.iter().sum::<f32>();
-        let mut grid = col().role("table").label(sheet.name.clone()).min_w(grid_w).w(grid_w).child(top);
-        for (n, cells) in rows.iter().enumerate() {
-            let mut line = row().role("row").child(row_head((n + 1).to_string(), 34.0, cell_h, Align::End, "rowheader").sticky_left(1.0));
-            for (column, (cell, width)) in cells.iter().zip(&widths).enumerate() {
-                let number = cell.kind == SheetCellKind::Number;
-                let mut e = text(one_line(&cell.text)).w(*width).h(cell_h).px(10.0).py(4.0).font(face)
-                    .color(l.c("text-primary")).align(if number { Align::End } else { Align::Start })
-                    .truncate().role("cell").key(format!("sheet-{}/{column}", if number { "number" } else { "text" }));
-                if cell.text.encode_utf16().count() > 24 { e = e.help(cell.text.clone()); }
-                line = line.child(ruled(e));
-            }
-            grid = grid.child(line);
-        }
-        let radius = t.px("radius-control");
-        preview = preview.child(col().key("activity-sheet-preview/scroll").w_full()
-            .radius(radius).border(1.0, hairline).border_layout().clip_rounded(radius)
-            .scroll_x().child(grid));
-    }
-    let hidden = sheet.more_rows + sheet.rows.len() - rows.len();
-    let columns = sheet.more_columns;
-    let mut more = Vec::new();
-    if hidden > 0 { more.push(format!("{hidden} more {}", if hidden == 1 { "row" } else { "rows" })); }
-    if columns > 0 { more.push(format!("{columns} more {}", if columns == 1 { "column" } else { "columns" })); }
-    if !more.is_empty() {
-        // SheetView.tsx:80–89 says what did not fit outside the scroll viewport.
-        preview = preview.child(note(format!("{} in the file.", more.join(" · "))));
-    }
-    // The document inset wraps the preview itself, including the note below its scroll frame.
-    col().w_full().child(preview)
+    let workbook = locust_core::office::read_csv(&name, &locust_core::changes::document_text_of(&entry.file), tsv);
+    crate::sheet_view::compact(&workbook, p)
 }
 
 // ActivityCard.tsx:1017–1018 and missionView.ts:557: a request turned down before running never adds a picture,

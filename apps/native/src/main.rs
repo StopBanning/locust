@@ -3748,8 +3748,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(tune_modal) = tune_teammate::view(s, &p) {
         right = right.child(tune_modal);
     }
-    if let Some(viewer) = reply_actions::viewer(s, &p) {
-        right = right.child(viewer);
+    if s.file_view.is_some() {
+        // SheetView's scroll frame is capped by the whole viewport, not the remaining pane.
+        let height = cx.layout_with("app-window", |r| r[3]);
+        if let Some(viewer) = reply_actions::viewer_with_height(s, &p, height) {
+            right = right.child(viewer);
+        }
     }
     if let Some(bg) = background_runs::view(s, &p) {
         right = right.child(bg);
