@@ -165,7 +165,20 @@ fn the_mounted_frame_has_the_electron_header_fact_cells_and_footer() {
     assert_eq!(model.fill, color("#191c1d"));
     assert_eq!(label.rect[3], 21.0);
     assert_eq!(fact.rect[3], 4.0 + 21.0 + 4.0);
-    assert!((label.rect[2] - 120.0).abs() < 0.5, "120px minimum applies on the native side mount: {label:?}");
+    // The old 380px side mount hit the 120px minimum. Electron shell.css:25098
+    // uses the 34% track at this width, counting the fact's horizontal padding out.
+    let row = setup_css_value(".lc-setup__row", "grid-template-columns");
+    let (min, share) = row.strip_prefix("minmax(").unwrap().split_once("px, ").unwrap();
+    let min = min.parse::<f32>().unwrap();
+    let share = share.split_once('%').unwrap().0.parse::<f32>().unwrap() / 100.0;
+    assert!((label.rect[2] - ((fact.rect[2] - 2.0 * 6.0) * share).max(min)).abs() < 0.5);
+    let mut short_model = state(Some(card()));
+    short_model.teammates[0].runtime = Some("codex".into());
+    short_model.teammates[0].model = Some("o3".into());
+    short_model.teammates[0].runs_in = "ask".into();
+    let narrow = draw_at(short_model, 450.0, 720.0, true);
+    assert!((item(&narrow, "setup-model-label-0").rect[2] - min).abs() < 0.5,
+        "the same mounted dialog uses the 120px minimum when its grid narrows");
     assert!((label.rect[0] - fact.rect[0] - 6.0).abs() < 0.5);
     assert_eq!(ghost.rect[3], 32.0);
     assert_eq!(edit.rect[3], 32.0);
@@ -262,7 +275,9 @@ fn mounted_pretty_note(c: SetupCard, name: &str, dark: bool, smoothing: rune::Fo
     s.teammates[0].name = name.into();
     let mut rt = Runtime::with_text(s, |s, cx| {
         let p = Palette::new(cx.system_dark());
-        col().w_full().h_full().children(super::view(s, &p))
+        // These fixtures' Electron line lengths were measured in a 380px dialog.
+        // A narrow host still gives the same CSS body and keeps the wrapping witness.
+        col().w(380.0).h_full().children(super::view(s, &p))
     }, (800.0, 800.0), Env::new(dark, 1.0), fonts);
     settle(&mut rt);
     rt
@@ -327,7 +342,8 @@ fn draw_the_real_setup_note_for_the_side_by_side() {
     let spec = rune::tooling::AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES,
         ..rune::tooling::AppSpec::new("Setup wrapping", (438.0, 800.0), State::default, |s, cx| {
             let p = Palette::new(cx.system_dark());
-            col().w_full().h_full().items_center().fill(p.bg).children(super::view(s, &p))
+            col().w_full().h_full().items_center().fill(p.bg)
+                .child(col().w(380.0).children(super::view(s, &p)))
         })
     };
     let tree = std::path::Path::new(&path).with_extension("json");
@@ -350,7 +366,9 @@ fn setup_scrim_covers_the_window_without_reflowing_the_conversation() {
     settle(&mut rt);
     let scrim = item(&rt, "dialog-scrim-setup").rect;
     let dialog = item(&rt, "setup-card").rect;
-    assert_eq!(scrim[2..], [1100.0, 720.0]);
+    let titlebar = crate::look::controls::Look::new(true).t.px("titlebar-height");
+    // Electron shell.css:10663 places the absolute scrim below the titlebar.
+    assert_eq!(scrim, [0.0, titlebar, 1100.0, 720.0 - titlebar]);
     assert!((dialog[0] + dialog[2] * 0.5 - (scrim[0] + scrim[2] * 0.5)).abs() < 1.0);
     assert_eq!(item(&rt, "app-panes").rect, thread, "the dialog must not consume thread width");
     assert!(item(&rt, "composer").inert);
