@@ -489,6 +489,11 @@ impl Tx {
         self.instant = true;
         self.settle = true;
     }
+    /// Whether this change was asked to land at once with [`Self::settle`]: for an app's own tests of
+    /// which handlers open a screen without a fade.
+    pub fn settles(&self) -> bool {
+        self.settle
+    }
     /// Animate this change's colours with `spring` (a theme change uses `tok::motion::CALM`).
     pub fn color_motion(&mut self, spring: Spring) {
         self.color_motion = Some(spring);
