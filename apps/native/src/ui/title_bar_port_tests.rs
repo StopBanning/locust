@@ -279,3 +279,36 @@ fn routines_title_actions_stay_put_while_searching_and_move_when_work_ends() {
     close(right(window_info(&rt, "titlebar").rect) - right(terminal), length(pad.split_whitespace().last().unwrap()),
         "the last icon is right-anchored without a badge");
 }
+
+#[cfg(feature = "tooling")]
+#[test]
+#[ignore = "Job 158 window capture: set LOCUST_JOB158_TITLE_SNAP, LOCUST_JOB158_TITLE_TREE, and LOCUST_JOB158_PAGE"]
+fn capture_job158_global_title_controls() {
+    let Ok(out) = std::env::var("LOCUST_JOB158_TITLE_SNAP") else { return };
+    let theme = std::env::var("LOCUST_JOB158_THEME").unwrap_or_else(|_| "dark".into());
+    let page = std::env::var("LOCUST_JOB158_PAGE").unwrap_or_else(|_| "routines".into());
+    let filter = std::env::var_os("LOCUST_JOB158_FILTER_SIDEBAR").is_some();
+    let dark = theme == "dark";
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS,
+        families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Title controls", (1215.0, 800.0), State::default, crate::view)
+    };
+    let app = rune::App::new(spec)
+        .init(move || {
+            let mut s = State::default();
+            match page.as_str() {
+                "settings" => crate::settings_panel::scene(&mut s),
+                "home" => crate::home_panel::home_reference_scene(&mut s),
+                _ => crate::routines_panel::scene(&mut s),
+            }
+            s.appearance = Some(dark);
+            if filter { filter_for_scout(&mut s); }
+            s
+        })
+        .srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    let mut args = vec!["--snap", &out, "--at", "0.5", "--scale", "1", "--theme", &theme];
+    let tree = std::env::var("LOCUST_JOB158_TITLE_TREE").ok();
+    if let Some(tree) = &tree { args.extend(["--tree", tree]); }
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
+}
