@@ -224,6 +224,7 @@ pub(super) struct Panel {
     capture: Option<Capture>,
     call: Option<Talk>,
     note: Option<String>,
+    call_note: Option<String>,
     consent_for: Option<Option<String>>,
     words: Option<LiveWords>,
     questions: Vec<PendingAsk>,
@@ -553,12 +554,12 @@ fn talk(s: &mut State, tx: &mut Tx) {
     }
     cancel(s);
     let Some(audio) = s.voice.audio.clone() else {
-        s.voice.note = Some("Talk needs native microphone, playback and WebRTC support.".into());
+        s.voice.call_note = Some("Talk needs native microphone, playback and WebRTC support.".into());
         return;
     };
     let Some(store) = s.data.clone() else { return };
     let Some(options) = call_options(s, &store) else {
-        s.voice.note = Some("Pick a folder first.".into());
+        s.voice.call_note = Some("Pick a folder first.".into());
         return;
     };
     if s.voice.service.is_none() {
@@ -569,7 +570,7 @@ fn talk(s: &mut State, tx: &mut Tx) {
             store, exe,
         )))));
     }
-    s.voice.note = None;
+    s.voice.call_note = None;
     let (send, receive) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let cancelled = cancel.clone();
@@ -633,18 +634,18 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         call.state = TalkState::Connected(peer, window, false);
                     }
                     Err(why) => {
-                        s.voice.note = Some(why);
+                        s.voice.call_note = Some(why);
                         ended = true;
                     }
                 }
                 changed = true;
             }
             Ok(Err(why)) => {
-                s.voice.note = Some(why);
+                s.voice.call_note = Some(why);
                 ended = true;
             }
             Err(TryRecvError::Disconnected) => {
-                s.voice.note = Some("Talk could not open the microphone.".into());
+                s.voice.call_note = Some("Talk could not open the microphone.".into());
                 ended = true;
             }
             Err(TryRecvError::Empty) => {}
@@ -658,16 +659,16 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                             s.voice.call_clock = Some(RecordingClock { started: now, seconds: 0 });
                         },
                         Err(why) => {
-                            s.voice.note = Some(why);
+                            s.voice.call_note = Some(why);
                             ended = true;
                         }
                     },
                     Ok(Err(why)) => {
-                        s.voice.note = Some(why);
+                        s.voice.call_note = Some(why);
                         ended = true;
                     }
                     Err(TryRecvError::Disconnected) => {
-                        s.voice.note = Some("Talk could not start.".into());
+                        s.voice.call_note = Some("Talk could not start.".into());
                         ended = true;
                     }
                     Err(TryRecvError::Empty) => {}
@@ -707,11 +708,11 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     CallEvent::Asked { id, .. } => s.voice.questions.retain(|ask| ask.id != id),
                     CallEvent::Ended(why) => {
                         if why.is_some() {
-                            s.voice.note = why;
+                            s.voice.call_note = why;
                         }
                         ended = true;
                     }
-                    CallEvent::Error(why) => s.voice.note = Some(why),
+                    CallEvent::Error(why) => s.voice.call_note = Some(why),
                 }
                 changed = true;
             }
@@ -1041,11 +1042,10 @@ fn mic_popover(l: &crate::look::controls::Look, content: El) -> El {
         .raise()
 }
 
-pub(super) fn notices(s: &State, p: &Palette) -> Vec<El> {
-    let mut notices = Vec::new();
+pub(super) fn mic_notice(s: &State, p: &Palette) -> Option<El> {
     let l = crate::look::controls::Look::new(p.dark);
     if s.voice.consent_for.is_some() {
-        notices.push(mic_popover(&l,
+        Some(mic_popover(&l,
             col().key("voice-consent").role("dialog").label("Allow OpenAI voice typing")
                 .gap(10.0)
                 .child(text(OPENAI_ASK).font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING)).color(p.text).wrap())
@@ -1054,13 +1054,21 @@ pub(super) fn notices(s: &State, p: &Palette) -> Vec<El> {
                         .key("voice-consent-allow").on_press_tx(allow_openai))
                     .child(strip_control(&l, "Not now", "text-secondary", false, None)
                         .key("voice-consent-not-now").on_press(|s: &mut State| { cancel(s); }))),
-        ));
-    } else if let Some(note) = &s.voice.note {
-        notices.push(mic_popover(&l,
+        ))
+    } else {
+        s.voice.note.as_ref().map(|note| mic_popover(&l,
             text(note.clone()).key("voice-note")
                 .role("status").live_region(rune::LiveRegion::Polite)
                 .font(type_::LABEL).color(l.c("text-primary")).wrap(),
-        ));
+        ))
+    }
+}
+
+pub(super) fn call_notices(s: &State, p: &Palette) -> Vec<El> {
+    let mut notices = Vec::new();
+    if let Some(note) = &s.voice.call_note {
+        notices.push(text(note.clone()).key("voice-call-note").role("status")
+            .live_region(rune::LiveRegion::Polite).font(type_::LABEL).color(p.muted).wrap());
     }
     notices.extend(call_strip(s, p));
     if let Some(live) = live_thread_call(s) {
@@ -1076,6 +1084,11 @@ pub(super) fn notices(s: &State, p: &Palette) -> Vec<El> {
         notices.extend(connector_cards(s, p, None));
     }
     notices
+}
+
+#[cfg(test)]
+fn notices(s: &State, p: &Palette) -> Vec<El> {
+    call_notices(s, p).into_iter().chain(mic_notice(s, p)).collect()
 }
 
 // VoiceOrb.tsx:37–84: nine across at strip size, a true circle at each lit point.

@@ -539,7 +539,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         // composer as well as the 16px under the chip row.
         let mut composer_stack = col().key("composer-column").w_full().gap(8.0).px(COMPOSER_GUTTER).pt(12.0).pb(16.0);
 
-        composer_stack = composer_stack.children(crate::voice_panel::notices(s, p));
+        composer_stack = composer_stack.children(crate::voice_panel::call_notices(s, p));
         if let Some(question) = crate::folder_confirmation::view(s, p) {
             composer_stack = composer_stack.child(question);
         }
@@ -1199,6 +1199,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     ))
                     .child(footer),
             );
+        overlays.extend(crate::voice_panel::mic_notice(s, p));
         overlays.extend(crate::reference_chips::folder_menu(s, &l));
         if s.mode_menu {
             overlays.push(mode_menu(s, &l, teammate, &mode_now));
