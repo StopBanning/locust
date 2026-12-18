@@ -174,9 +174,10 @@ fn job154_terminal_divider_pretty_wraps_its_real_permissions_note() {
     let note = note.unwrap();
     let fonts = || rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
     let mut reference = fonts();
+    let mut rt = rune::Runtime::with_text((seam_state, false), drawn, (440.0, 400.0), rune::Env::new(true, 1.0), fonts());
     // Select widths from the app's own font metrics, not the platform's font fallback or a fixture's pixels.
     for width in (120..440).step_by(3) {
-        let mut rt = rune::Runtime::with_text((seam_state.clone(), false), drawn, (width as f32, 400.0), rune::Env::new(true, 1.0), fonts());
+        rt.set_viewport((width as f32, 400.0), 1.0);
         rt.frame(0.0);
         let note_box = said(&rt, &note).rect;
         let w = note_box[2];
@@ -214,4 +215,37 @@ fn job154_terminal_divider_does_not_react_to_hover_or_drag() {
     rt.frame(0.016);
     let after = info(&rt, "seam");
     assert_eq!((after.rect, after.fill, after.label), (before.rect, before.fill, before.label));
+}
+
+#[test]
+#[ignore = "Job 154 optional capture: set LOCUST_JOB154_DIVIDER_PNG, LOCUST_JOB154_THEME and LOCUST_JOB154_DIVIDER_LOOK"]
+fn render_job154_terminal_divider() {
+    let Ok(path) = std::env::var("LOCUST_JOB154_DIVIDER_PNG") else { return };
+    let theme = std::env::var("LOCUST_JOB154_THEME").unwrap_or_else(|_| "dark".into());
+    let look = std::env::var("LOCUST_JOB154_DIVIDER_LOOK").unwrap_or_else(|_| "enter".into());
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Terminal divider", (846.0, 86.0), || Look::Enter, |look, cx| {
+            let p = Palette::new(cx.system_dark());
+            let l = crate::look::controls::Look::new(p.dark);
+            let seam = match look {
+                Look::Back => TerminalSeam::Back,
+                Look::Enter | Look::Background => TerminalSeam::Into("claude".into()),
+            };
+            col().w_full().h_full().padding(10.0).fill(l.c("bg-app")).justify_center().child(
+                crate::terminal_divider::view_with(&seam, matches!(look, Look::Background), &p),
+            )
+        })
+    };
+    #[derive(Clone, Copy)]
+    enum Look { Back, Enter, Background }
+    let look = match look.as_str() {
+        "enter" | "into" => Look::Enter,
+        "background" => Look::Background,
+        "back" => Look::Back,
+        _ => panic!("unknown TerminalDivider fixture"),
+    };
+    let app = rune::App::new(spec).init(move || look).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    let args = ["--snap", &path, "--at", "0.2", "--scale", "1", "--theme", &theme];
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
 }
