@@ -621,3 +621,87 @@ fn capture_job161_title_tools() {
     let args = ["--snap", &out, "--tree", tree.to_str().unwrap(), "--scale", "1", "--at", "0.5", "--theme", &theme];
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
 }
+
+/// Custom properties used by the title run state have their own light declarations.
+fn badge_colour_for_theme(value: &str, dark: bool) -> Color {
+    let name = var(value).expect("the title's ink comes from a palette token");
+    let declarations = if dark {
+        TOKENS_CSS
+    } else {
+        TOKENS_CSS.split_once(":root[data-theme='light'] {").unwrap().1.split('}').next().unwrap()
+    };
+    let at = declarations.find(&format!("--lc-{name}:")).expect("the theme sets the title ink");
+    colour(declarations[at..].split_once(':').unwrap().1.split(';').next().unwrap().trim())
+}
+
+fn job162_badge_window(dark: bool, reduced: bool) -> Runtime<State> {
+    let mut s = job161_run_window();
+    s.appearance = Some(dark);
+    s.recent.clear();
+    crate::rail::go_home(&mut s);
+    let mut rt = Runtime::with_text(s, crate::view, (1219.0, 800.0), Env::new(dark, 1.0), fonts());
+    rt.set_system_reduced_motion(reduced);
+    rt.frame(0.0);
+    rt
+}
+
+fn job162_start_badge(rt: &mut Runtime<State>) {
+    rt.update(|s, _| chrome_161_pending(s, Some("kept-thread".into())));
+    rt.frame(0.0);
+}
+
+// case: apps/desktop/src/renderer/src/components/TitleBar.tsx:44
+// Electron shell.css:92–99,470–479,489–492,19011–13: the dot is primary
+// ink, not the muted caption's ink. With reduced motion it stays at full opacity.
+#[test]
+fn job162_title_running_dot_uses_live_ink_in_both_themes_with_motion_off() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let reduced = SHELL_CSS.split_once("@media (prefers-reduced-motion: reduce)").unwrap().1;
+    assert!(reduced.contains(".lc-dot.is-pulsing {\n    animation: none;"));
+    let dot_ink = css(".lc-tone-live.lc-tone-live", "color");
+    let words_ink = css(".lc-runstate", "color");
+    let width = length(&css(".lc-dot", "width"));
+    let height = length(&css(".lc-dot", "height"));
+    for dark in [true, false] {
+        let mut rt = job162_badge_window(dark, true);
+        job162_start_badge(&mut rt);
+        for _ in 0..37 { rt.frame(1.0 / 60.0); }
+        let mark = window_info(&rt, "titlebar-working-dot");
+        let words = window_info(&rt, "titlebar-running-words");
+        assert_eq!(mark.fill, badge_colour_for_theme(&dot_ink, dark));
+        assert_eq!(words.text_color, Some(badge_colour_for_theme(&words_ink, dark)));
+        assert_eq!((mark.rect[2], mark.rect[3]), (width, height));
+        assert_eq!(mark.opacity, 1.0, "reduced motion paints the unattenuated palette colour");
+    }
+}
+
+// case: apps/desktop/src/renderer/src/shell.css:479
+// With no timing function in the shorthand, CSS uses ease *between* each
+// pair of keyframes. The local timeline starts when TitleBar.tsx:44 inserts
+// the span; shell.css:7632–35 overrides tokens.css's earlier keyframes.
+#[test]
+fn job162_title_running_dot_starts_opaque_and_follows_css_ease() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let animation = css(".lc-dot.is-pulsing", "animation");
+    let parts: Vec<_> = animation.split_whitespace().collect();
+    assert_eq!(parts, ["lcPulse", "1.6s", "infinite"]);
+    let period: f64 = parts[1].strip_suffix('s').unwrap().parse().unwrap();
+    let frames = &SHELL_CSS[SHELL_CSS.rfind("@keyframes lcPulse {").unwrap()..];
+    let low: f32 = frames.split("50% { opacity: ").nth(1).unwrap().split(';').next().unwrap().parse().unwrap();
+    let high: f32 = frames.split("0%, 100% { opacity: ").nth(1).unwrap().split(';').next().unwrap().parse().unwrap();
+    // The initial CSS timing-function value is ease (0.25, 0.1, 0.25, 1).
+    let ease = rune::Easing::cubic(0.25, 0.1, 0.25, 1.0);
+    let mut rt = job162_badge_window(true, false);
+    assert!(rt.find("titlebar-running").is_none(), "the real window does not mount a zero count");
+    for _ in 0..18 { rt.frame(1.0 / 60.0); }
+    job162_start_badge(&mut rt);
+    let first = window_info(&rt, "titlebar-working-dot");
+    assert!((first.opacity - high).abs() < 0.02, "new dot starts opaque, not at the pre-existing window clock: {}", first.opacity);
+    let quarter = (period * 60.0 / 4.0).round() as usize;
+    for wanted in [high + (low - high) * ease.eval(0.5), low, low + (high - low) * ease.eval(0.5), high] {
+        for _ in 0..quarter { rt.frame(1.0 / 60.0); }
+        let mark = window_info(&rt, "titlebar-working-dot");
+        assert!((mark.opacity - wanted).abs() < 0.035, "the pulse reached {}, Electron's keyframe easing says {wanted}", mark.opacity);
+        assert_eq!(mark.rect, first.rect, "the CSS animation is opacity only");
+    }
+}
