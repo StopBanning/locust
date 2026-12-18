@@ -277,6 +277,38 @@ fn terminal_stays_in_the_title_bar_on_home_people_and_settings_with_saved_turns(
     }
 }
 
+// case: App.tsx:3032,9443–9444 — a run in another conversation does not own the shown key.
+#[test]
+fn terminal_stays_in_the_title_bar_during_a_send_in_another_conversation_of_the_same_teammate() {
+    use crate::pages::Page;
+    assert!(APP_TSX.contains("const liveRun = shownKey === undefined ? undefined : runs.get(shownKey)"));
+    assert!(APP_TSX.contains("terminal={liveRun === undefined ? <TerminalToggle"));
+    let mut rt = mounted_window(|s| {
+        crate::scenes::team_scene(s);
+        crate::pages::show(s, Page::Team);
+        let teammate_id = s.teammates[s.selected].id.clone();
+        s.conversations.get_mut(&teammate_id).unwrap().conversation_id = Some("shown-conversation".into());
+        s.flight = Some(crate::Flight {
+            teammate_id,
+            conversation_id: Some("other-conversation".into()),
+            header: None,
+            after_tip: None,
+            message: Some("Send to the other conversation".into()),
+        });
+    });
+    assert!(rt.state.ledger.is_none(), "the selected conversation has no mounted run");
+    let (teammate, conversation) = crate::selected_conversation(&rt.state).unwrap();
+    let flight = rt.state.flight.as_ref().unwrap();
+    assert_eq!(flight.teammate_id, teammate.id);
+    assert_ne!(flight.conversation_id, conversation.conversation_id);
+    terminal_slot(&rt, Some("/titlebar/"));
+
+    // A send for the shown conversation does occupy that window slot.
+    rt.update(|s, _| s.flight.as_mut().unwrap().conversation_id = Some("shown-conversation".into()));
+    settle(&mut rt);
+    terminal_slot(&rt, None);
+}
+
 // case: App.tsx:2155–2162 — a held Control+backquote does not keep toggling.
 #[test]
 fn job154_terminal_shortcut_ignores_repeat_in_the_window() {
