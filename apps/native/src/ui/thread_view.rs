@@ -2183,6 +2183,7 @@ fn header_name_from_owner(s: &State, owner: Option<&Teammate>) -> String {
         return title.to_owned();
     }
     let prompt = s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.last())
+        .filter(|meta| !meta.prompt.is_empty())
         .map(locust_core::conversation_turns::shown_prompt)
         .or_else(|| selected_conversation(s).and_then(|(_, conversation)| conversation.turns.first()).map(|(_, words)| words.as_str()))
         .unwrap_or_default();
