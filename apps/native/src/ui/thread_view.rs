@@ -45,6 +45,31 @@ fn composer_model_name(
     (name.to_owned(), free)
 }
 
+/// The person's words of a follow-up this window sent in the conversation on screen, until its record has the turn:
+/// from the press (`flight.message` with the conversation's id, main.rs `send`) until the send is accepted, and from then
+/// (`begin_ledger` reopens the pane titled with them and waiting on the tip it had, `after_tip`) until the record moves
+/// past that tip (or shows the turn running). Electron's press makes the same `starting` run for a follow-up as for a first send (App.tsx:5871-5885
+/// at 3f8b2e0b2, `withNewRun` and `setShownKey`), so the words are under the thread at once.
+pub(crate) fn follow_up_on_screen(s: &State, teammate_id: &str) -> Option<String> {
+    let pane = s.ledger.as_ref().filter(|pane| pane.header.id == teammate_id && !pane.loading && !pane.items.is_empty())?;
+    let flight = s.flight.as_ref().filter(|f| {
+        f.teammate_id == teammate_id && f.conversation_id.is_some() && f.conversation_id == pane.conversation.conversation_id
+    })?;
+    // Only while the record is where the press left it: once it moves on, or shows the turn running, it draws the turn.
+    if pane.snapshot.running {
+        return None;
+    }
+    let words = match &flight.message {
+        Some(words) if flight.after_tip.as_deref() == Some(pane.snapshot.tip.as_str()) => words.clone(),
+        Some(_) => return None,
+        None if pane.after_tip.is_some() => {
+            pane.conversation.turns.iter().rev().find(|(who, _)| who == "You").map(|(_, words)| words.clone())?
+        }
+        None => return None,
+    };
+    (!words.trim().is_empty()).then_some(words)
+}
+
 /// What the thread says while an opened conversation's record is read (main.rs `begin_ledger` sets the same status).
 const LOADING_CONVERSATION: &str = "Loading conversation\u{2026}";
 
@@ -132,7 +157,13 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             sent = vec![ledger::Item::User(words)];
             &sent
         } else if let Some(pane) = &s.ledger {
-            &pane.items
+            match follow_up_on_screen(s, &teammate.id) {
+                Some(words) => {
+                    sent = pane.items.iter().cloned().chain([ledger::Item::User(words)]).collect();
+                    &sent
+                }
+                None => &pane.items,
+            }
         } else {
             fallback = conversation
                 .turns
