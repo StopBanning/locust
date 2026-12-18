@@ -165,12 +165,12 @@ fn card(image: &rune::Image, path: &str, caption: Option<&str>, open: bool, focu
     if !open {
         return Some(image_box);
     }
-    let target = crate::reply_actions::FileTarget {
-        path: locust_core::reply_pictures::local_image_path(path).unwrap_or_else(|| path.to_owned()), start: 0, end: 0,
-    };
+    // ThreadItems.tsx:294 passes the decoded local path to ThreadImage, not the Markdown URL.
+    let open_path = locust_core::reply_pictures::local_image_path(path).unwrap_or_else(|| path.to_owned());
+    let target = crate::reply_actions::FileTarget { path: open_path.clone(), start: 0, end: 0 };
     // ThreadImage.tsx:11–13 and shell.css:23403: a plain button, not a filled or bordered card.
     // tokens.css:1006–1023 gives buttons a shared keyboard-only focus ring.
-    Some(image_box.role("button").label(format!("Open {path}")).focusable(true).help(path.to_owned())
+    Some(image_box.role("button").label(format!("Open {open_path}")).focusable(true).help(open_path)
         .cursor(rune::Cursor::Pointer)
         .focus_ring(2.0, 2.0, focus)
         .on_press(move |s: &mut State| crate::reply_actions::open_file(s, target.clone())))
