@@ -450,6 +450,9 @@ fn the_mounted_sign_in_offer_shares_the_measured_transcript_width() {
             json!({ "kind": "authentication-failed", "message": "Unauthorized." }), |_| {}
         ).0.state;
         crate::pages::show(&mut s, crate::pages::Page::Conversation);
+        // Hold the workroom's wide layout while resizing; in auto, one
+        // viewport would switch to the rail and both columns hit the cap.
+        s.layout_pref = "wide".into();
         s.browser.initialized = true;
         let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
         let mut rt = rune::Runtime::with_text(s, crate::view, (window_width, 900.0),
