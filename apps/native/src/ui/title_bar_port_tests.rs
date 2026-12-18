@@ -448,3 +448,176 @@ fn capture_job160_window_chrome() {
     let args = ["--snap", &out, "--tree", tree.to_str().unwrap(), "--scale", "1", "--at", "0.5", "--theme", &theme];
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
 }
+
+const CHROME_161_ICONS: [&str; 2] = ["browser-toggle", "terminal-toggle"];
+
+fn job161_run_window() -> State {
+    let mut s = State::default();
+    crate::scenes::approval_scene_dark(&mut s);
+    crate::scenes::seed_picture_agents(&mut s);
+    s.pending_approval = None;
+    s.ledger.as_mut().unwrap().snapshot.running = false;
+    s.home.folder_path = Some("/work/window-workspace".into());
+    s.layout_pref = "wide".into();
+    s.recent.retain(|row| row.state == "running");
+    s.browser.initialized = true;
+    pages::show(&mut s, pages::Page::Conversation);
+    s
+}
+
+fn chrome_161_pair(rt: &Runtime<State>, slot: Option<&str>) {
+    for key in CHROME_161_ICONS {
+        let elements = rt.elements();
+        let mounted: Vec<_> = elements.iter().filter(|e| !e.exiting && e.key.as_deref() == Some(key)).collect();
+        match slot {
+            Some(slot) => {
+                assert_eq!(mounted.len(), 1, "{key} must mount exactly once in {slot}; got {mounted:?}");
+                assert!(mounted[0].path.contains(slot), "{key} must be in {slot}, was {}", mounted[0].path);
+            }
+            None => assert!(mounted.is_empty(), "{key} cannot mount with a selected run on a screen covering the workroom"),
+        }
+    }
+}
+
+fn chrome_161_badge(rt: &Runtime<State>) -> rune::ElementInfo {
+    let badge = window_info(rt, "titlebar-running");
+    let words = window_info(rt, "titlebar-running-words");
+    assert_eq!(words.text.as_deref(), Some("1 running"));
+    let inset = css(".lc-titlebar", "padding");
+    close(right(window_info(rt, "titlebar").rect) - right(badge.rect),
+        length(inset.split_whitespace().last().unwrap()), "the work count stays at the window edge");
+    badge
+}
+
+fn chrome_161_title_pair_and_badge(rt: &Runtime<State>) {
+    chrome_161_pair(rt, Some("/titlebar/"));
+    let badge = chrome_161_badge(rt);
+    let [browser, terminal] = title_controls(rt);
+    let gap = length(&css(".lc-titlebar__right", "gap"));
+    close(terminal[0] - right(browser), gap, "Browser sits one title gap before Terminal");
+    close(badge.rect[0] - right(terminal), gap, "Terminal sits one title gap before the global count");
+    for rect in [browser, terminal] {
+        close(rect[2], length(&css(".lc-headicon", "width")), "toggle width");
+        close(rect[3], length(&css(".lc-headicon", "height")), "toggle height");
+    }
+}
+
+fn chrome_161_pending(s: &mut State, conversation_id: Option<String>) {
+    let teammate = s.teammates[s.selected].clone();
+    s.flight = Some(crate::Flight {
+        teammate_id: teammate.id.clone(),
+        conversation_id,
+        header: Some(teammate),
+        after_tip: None,
+        message: Some("A send already in progress.".into()),
+    });
+}
+
+// Electron 3f8b2e0b2 App.tsx:3030,7235,9379–9380,9480–9486: Home clears the
+// shown key, not the list of active runs. TitleBar.tsx:34–48 and shell.css:60–98
+// keep Browser, Terminal, then the independent working badge.
+#[test]
+fn home_keeps_both_title_tools_when_the_window_still_owns_other_work() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut s = job161_run_window();
+    // This pending follow-up still belongs to the window even when Home
+    // covers it. Mounting the page must not use it as the shown key.
+    let id = s.ledger.as_ref().unwrap().conversation.conversation_id.clone();
+    s.recent.clear();
+    chrome_161_pending(&mut s, id);
+    let mut rt = job160_window(s);
+    chrome_161_pair(&rt, Some("/thread-header-actions/"));
+    chrome_161_badge(&rt);
+    let (x, y) = rt.find("sidebar-home-button").expect("the real Home button");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_title(&mut rt);
+    assert_eq!(rt.state.page, pages::Page::Home);
+    assert!(rt.state.ledger.is_some() && rt.state.flight.is_some(), "Home covers and does not finish the in-progress follow-up");
+    chrome_161_title_pair_and_badge(&rt);
+}
+
+// Electron App.tsx:3030,9379–9380,9954–9966,10161,10383,10416: another run
+// never takes the toolbar; a shown pending or settled run puts both tools in
+// its workroom header, without duplicating either in the title bar.
+#[test]
+fn title_tools_follow_the_shown_key_not_history_or_another_send() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut s = job161_run_window();
+    s.ledger = None;
+    s.recent.clear();
+    let selected = s.teammates[s.selected].id.clone();
+    s.conversations.get_mut(&selected).unwrap().conversation_id = Some("kept-thread".into());
+    chrome_161_pending(&mut s, Some("other-thread".into()));
+    let mut rt = job160_window(s);
+    assert!(!crate::selected_conversation(&rt.state).unwrap().1.turns.is_empty(), "there is history but no held run here");
+    chrome_161_title_pair_and_badge(&rt);
+
+    rt.update(|s, _| {
+        s.flight.as_mut().unwrap().conversation_id = Some("kept-thread".into());
+        let selected = s.teammates[s.selected].id.clone();
+        s.conversations.get_mut(&selected).unwrap().turns.clear();
+    });
+    settle_title(&mut rt);
+    chrome_161_pair(&rt, Some("/thread-header-actions/"));
+    chrome_161_badge(&rt);
+}
+
+// Electron App.tsx:3030,9379–9380 and :9499–9515: unlike Home, the ancillary
+// navigation keeps shownKey. A covered (even settled) run does not put tools
+// in the title bar: their workroom header is currently covered.
+#[test]
+fn covering_a_settled_run_hides_both_workroom_tools_without_hiding_other_work() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut s = job161_run_window();
+    s.ledger.as_mut().unwrap().snapshot.running = false;
+    let mut rt = job160_window(s);
+    chrome_161_pair(&rt, Some("/thread-header-actions/"));
+    chrome_161_badge(&rt);
+    for page in [pages::Page::Team, pages::Page::Board, pages::Page::Routines, pages::Page::Settings] {
+        rt.update(move |s, _| pages::show(s, page));
+        settle_title(&mut rt);
+        chrome_161_pair(&rt, None);
+        chrome_161_badge(&rt);
+    }
+}
+
+#[cfg(feature = "tooling")]
+#[test]
+#[ignore = "Job 161 Chrome evidence; set LOCUST_JOB161_TITLE_SNAP, LOCUST_JOB161_TITLE_THEME, LOCUST_JOB161_TITLE_SCENE"]
+fn capture_job161_title_tools() {
+    let Ok(out) = std::env::var("LOCUST_JOB161_TITLE_SNAP") else { return };
+    let theme = std::env::var("LOCUST_JOB161_TITLE_THEME").unwrap_or_else(|_| "dark".into());
+    let scene = std::env::var("LOCUST_JOB161_TITLE_SCENE").unwrap_or_else(|_| "home-running".into());
+    let dark = theme == "dark";
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS,
+        families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Title tools", (1219.0, 800.0), State::default, crate::view)
+    };
+    let app = rune::App::new(spec).init(move || {
+        let mut s = job161_run_window();
+        s.appearance = Some(dark);
+        match scene.as_str() {
+            "home-running" => {
+                let id = s.ledger.as_ref().unwrap().conversation.conversation_id.clone();
+                s.recent.clear();
+                chrome_161_pending(&mut s, id);
+                crate::rail::go_home(&mut s);
+            }
+            "other-running" => { s.ledger = None; }
+            "cover" => {
+                s.ledger.as_mut().unwrap().snapshot.running = false;
+                pages::show(&mut s, pages::Page::Team);
+            }
+            _ => {
+                s.recent.clear();
+                s.ledger.as_mut().unwrap().snapshot.running = true;
+            }
+        }
+        s
+    }).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    let tree = std::path::Path::new(&out).with_extension("json");
+    let args = ["--snap", &out, "--tree", tree.to_str().unwrap(), "--scale", "1", "--at", "0.5", "--theme", &theme];
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+}
