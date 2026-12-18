@@ -4144,3 +4144,7 @@ mod home_team_template_126_cases;
 #[cfg(test)]
 #[path = "home_board_pet_tests.rs"]
 mod home_board_pet_tests;
+
+#[cfg(test)]
+#[path = "team_templates_parity_tests.rs"]
+mod team_templates_parity_tests;
