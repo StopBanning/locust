@@ -274,3 +274,25 @@ fn draw_job158_terminal_footer() {
     let app = rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING);
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
 }
+
+// shell.css:25225–25229 and :13375–13387. Just outside the 480px container,
+// the folder span can become shorter than its 16ch cap without being hidden.
+#[test]
+fn terminal_lets_the_folder_caption_shrink_before_the_compact_rule() {
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
+    let mut rt = collision_window(true, true, false);
+    rt.set_viewport((1475.0, 800.0), 1.0);
+    settle(&mut rt);
+    let composer = item(&rt, "composer-box").rect;
+    assert!(composer[2] > 480.0, "this assertion exercises flex shrink, not the icon-only branch: {composer:?}");
+    let folder = item(&rt, "folder-chip").rect;
+    let model = item(&rt, "model-chip").rect;
+    let words = folder_words(&rt).expect("outside the narrow rule the caption remains");
+    let cap = rune::text::advance("0", type_::COMPOSER_CHIP)
+        * collision_css(".lc-control__folder", "max-width", COLLISION_SHELL);
+    assert_eq!(words.text.as_deref(), Some(COLLISION_FOLDER));
+    assert!(words.rect[2] > 0.0 && words.rect[2] + 2.0 < cap,
+        "the folder gives more than its normal cap, but is not hidden: {:?}", words.rect);
+    let gap = collision_css(".lc-composer__under", "gap", COLLISION_SHELL);
+    assert!(folder[0] + folder[2] + gap <= model[0] + 0.5, "shrink leaves the model its own group: {folder:?} {model:?}");
+}
