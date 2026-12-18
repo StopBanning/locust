@@ -142,3 +142,133 @@ fn the_under_box_chips_have_their_own_group_spacing_and_insets() {
         close(chat[1] - form[1] - form[3], 4.0, "gap below the box");
     });
 }
+
+const COLLISION_SHELL: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const COLLISION_FOLDER: &str = "locust-long-folder-name-for-a-terminal-composer-layout-probe";
+const COLLISION_MODEL: &str = "Mystic Nova Workshop Contributor Special Release Free";
+
+fn terminal_collision_scene() -> State {
+    let mut s = State::default();
+    s.appearance = None;
+    s.layout_pref = "wide".into();
+    s.demo = true;
+    s.browser.initialized = true;
+    s.home.folder_path = Some(format!("/Users/person/{COLLISION_FOLDER}"));
+    let id = "tm_terminal_footer";
+    let model = "opencode/example-contributor-free";
+    s.teammates.push(Teammate {
+        id: id.into(), name: "Wren".into(), role: "Engineer".into(), runtime: Some("opencode".into()),
+        model: Some(model.into()), account: None, busy: false, runs_in: "ask".into(), folder: None,
+    });
+    s.conversations.insert(id.into(), Conversation::default());
+    s.models.insert(id.into(), vec![engine::Models {
+        teammate: Some("Wren".into()), runtime: "opencode".into(), model: None, effort: Some("high".into()),
+        models: vec![engine::Model { id: model.into(), name: COLLISION_MODEL.into(), efforts: vec!["high".into()] }],
+    }]);
+    s.terminal.open = true;
+    s
+}
+
+fn collision_window(dark: bool, terminal: bool, no_folder: bool) -> rune::Runtime<State> {
+    let mut s = terminal_collision_scene();
+    s.terminal.open = terminal;
+    if no_folder { s.home.folder_path = None; }
+    let mut rt = rune::Runtime::with_text(s, crate::view, (1215.0, 800.0), rune::Env::new(dark, 1.0), fonts(type_::SMOOTHING));
+    settle(&mut rt);
+    rt
+}
+
+fn folder_words(rt: &rune::Runtime<State>) -> Option<rune::ElementInfo> {
+    let path = item(rt, "folder-chip").path + "/";
+    rt.elements().into_iter().find(|e| !e.exiting && e.path.starts_with(&path) && e.text.is_some())
+}
+
+fn collision_css(selector: &str, property: &str, source: &str) -> f32 {
+    let mark = format!("{selector} {{");
+    source.split_once(&mark).unwrap().1.split('}').next().unwrap()
+        .split_once(property).unwrap().1.trim_start_matches(':').trim_start()
+        .split(|c: char| !c.is_ascii_digit() && c != '.').next().unwrap().parse().unwrap()
+}
+
+// Composer.tsx's under-box groups + shell.css:25139–25154,25224–25265: the
+// workroom's actual composer width after Terminal opens, not the window width.
+#[test]
+fn terminal_narrows_the_real_composer_and_the_folder_steps_down_to_its_icon() {
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
+    let (before, compact) = COLLISION_SHELL.split_once("@container (max-width: 480px)").unwrap();
+    assert!(compact.contains(".lc-control--folder:not(.is-missing) .lc-control__folder"));
+    let gap = collision_css(".lc-composer__under", "gap", before);
+    let cap = collision_css(".lc-composer__under .lc-control__model", "max-width",
+        compact.split_once(".lc-composer__under .lc-control--folder").unwrap().1);
+    let advance = rune::text::advance("0", type_::COMPOSER_CHIP);
+    for dark in [true, false] {
+        let mut rt = collision_window(dark, false, false);
+        assert!(item(&rt, "composer-box").rect[2] > 480.0);
+        assert_eq!(folder_words(&rt).unwrap().text.as_deref(), Some(COLLISION_FOLDER));
+        assert!(rt.find("model-chip-free").is_some());
+
+        rt.update(|s, _| s.terminal.open = true);
+        settle(&mut rt);
+        let workroom = item(&rt, "composer-box").rect;
+        let terminal = item(&rt, "terminal-panel").rect;
+        assert!(workroom[2] <= 480.0 && workroom[2] < terminal[2], "Terminal reduced the actual composer: {workroom:?}");
+        let folder = item(&rt, "folder-chip");
+        let model = item(&rt, "model-chip");
+        assert!(folder_words(&rt).is_none(), "a real folder keeps only its icon in Electron's narrow composer");
+        assert_eq!(folder.label.as_deref(), Some(COLLISION_FOLDER));
+        assert!(folder.help.as_deref().unwrap().contains(COLLISION_FOLDER), "the full folder path is still available");
+        assert!(folder.rect[0] + folder.rect[2] + gap <= model.rect[0] + 0.5, "the groups never collide");
+        assert!(model.rect[0] + model.rect[2] <= workroom[0] + workroom[2] + 0.5);
+        assert!((item(&rt, "model-chip-name").rect[2] - cap * advance).abs() < 1.0);
+        assert!(rt.find("model-chip-free").is_none(), "the narrow model badge is hidden, not the route");
+        let (x, y) = rt.find("folder-chip").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(rt.state.reference_menu && rt.find("folder-menu").is_some(), "the icon still opens the real folder menu");
+
+        rt.update(|s, _| { s.terminal.open = false; s.reference_menu = false; });
+        settle(&mut rt);
+        assert_eq!(folder_words(&rt).unwrap().text.as_deref(), Some(COLLISION_FOLDER));
+        assert!(rt.find("model-chip-free").is_some());
+    }
+}
+
+// shell.css:9224–9246 caps the long word before it competes for space;
+// shell.css:13375–13387 gives the anchor its own shrinkable seat.
+#[test]
+fn the_wide_footer_caps_the_long_folder_without_hiding_it() {
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
+    let cap = collision_css(".lc-control__folder", "max-width", COLLISION_SHELL);
+    let rt = collision_window(true, false, false);
+    let words = folder_words(&rt).unwrap();
+    assert_eq!(words.text.as_deref(), Some(COLLISION_FOLDER));
+    assert!((words.rect[2] - rune::text::advance("0", type_::COMPOSER_CHIP) * cap).abs() < 1.0,
+        "Electron limits the caption to {cap}ch, got {:?}", words.rect);
+}
+
+// Composer.tsx renders the is-missing class only without a folder, which the
+// narrow container rule explicitly excludes.
+#[test]
+fn a_narrow_terminal_footer_still_says_no_folder_if_none_is_chosen() {
+    let rt = collision_window(false, true, true);
+    assert!(item(&rt, "composer-box").rect[2] <= 480.0);
+    let words = folder_words(&rt).unwrap();
+    assert_eq!(words.text.as_deref(), Some("No folder"));
+    let route = item(&rt, "model-chip").rect;
+    assert!(words.rect[0] + words.rect[2] <= route[0], "the missing-folder notice must not run into the route");
+}
+
+#[test]
+#[ignore = "optional Job 158 renderer proof; run with LOCUST_JOB158_FOOTER_PNG"]
+fn draw_job158_terminal_footer() {
+    let Ok(path) = std::env::var("LOCUST_JOB158_FOOTER_PNG") else { return };
+    let theme = std::env::var("LOCUST_JOB158_THEME").unwrap_or_else(|_| "dark".to_owned());
+    let spec = rune::tooling::AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Terminal and composer", (1215.0, 800.0), terminal_collision_scene, crate::view)
+    };
+    let tree = std::path::Path::new(&path).with_extension("json");
+    let args = ["--snap", &path, "--tree", tree.to_str().unwrap(), "--scale", "1", "--theme", &theme, "--at", "0.8"];
+    let app = rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING);
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+}
