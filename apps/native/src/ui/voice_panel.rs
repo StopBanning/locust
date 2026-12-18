@@ -1137,6 +1137,9 @@ fn home_voice_orb(p: &Palette, frame: OrbFrame) -> El {
             orb = orb.child(el().absolute(x - radius, y - radius).size(diameter, diameter)
                 .key(format!("voice-orb-dot-{row}-{column}"))
                 .pixel_snap(false)
+                // The canvas draws the sampled RGB/radius directly (VoiceOrb.tsx:57–77).
+                // Do not add Rune's ordinary colour easing to this frame's media envelope.
+                .motion(rune::Spring::NONE)
                 .radius(crate::look::shape::disc_radius(diameter))
                 .fill(ink.alpha((0.35 + 0.75 * light).clamp(0.18, 1.))));
         }
