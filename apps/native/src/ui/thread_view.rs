@@ -487,9 +487,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let no_agent = chip_mark == crate::chip_mark::ChipMark::NoAgent;
         let label = if no_agent { "No AI agent".to_owned() } else { label };
         // Electron's container is the box and its footer, not the whole window or the transcript's maximum.
-        let narrow = cx.and_then(|cx| {
-            cx.layout_with("composer-column", |r| if r[2] - 48.0 <= 480.0 { 1.0 } else { 0.0 })
-        }).is_some_and(|value| value > 0.0);
+        // shell.css:8944–8946,25228–25251 at 3f8b2e0b2: the under-box group
+        // takes its cue from the actual box when Terminal (or another pane)
+        // leaves less room. A wide window can still hold a narrow composer.
+        let narrow = cx.and_then(|cx| cx.layout_with("composer-box", |r| r[2] <= 480.0)).unwrap_or(false);
         let shown = if no_agent { "No AI agent" } else { base_name.as_str() };
         let (runtime_word, model_word) = if model == locust_core::models::ACCOUNT_DEFAULT && active_account.is_none() {
             shown.split_once(" / ").map_or((None, shown), |(runtime, model)| (Some(runtime), model))
@@ -1191,11 +1192,15 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .child(crate::compare_view::composer_mode_chip(s, &l))
                 .child(crate::hover::tip(s, &l, "mode-chip-tip", &mode_tip, el().child(mode_btn)))
                 .child(
-                    folder_chip(&l, folder, home.as_deref(), cfg!(windows), system.as_deref(), refusal.as_deref(),
-                        new_folder.as_deref(), s.folder_chip_hover)
-                        .expanded(s.reference_menu)
-                        .on_hover_change(|s: &mut State, over, _| s.folder_chip_hover = over)
-                        .on_press(crate::reference_chips::toggle_folder_menu),
+                    // shell.css:13375–13387: the anchor gives ground, but
+                    // leaves the folder icon its seat even when its words go.
+                    row().key("composer-folder-anchor").center_y().min_w(30.0).shrink().child(
+                        folder_chip(&l, folder, home.as_deref(), cfg!(windows), system.as_deref(), refusal.as_deref(),
+                            new_folder.as_deref(), s.folder_chip_hover, narrow)
+                            .expanded(s.reference_menu)
+                            .on_hover_change(|s: &mut State, over, _| s.folder_chip_hover = over)
+                            .on_press(crate::reference_chips::toggle_folder_menu),
+                    ),
                 ))
             .child(row().center_y().min_w(0.0).gap(2.0)
                 // ContextRing.tsx: how full the model's context is, a ring just before the model chip.
@@ -2410,6 +2415,7 @@ fn folder_chip(
     refusal: Option<&str>,
     new_folder: Option<&str>,
     hovered: bool,
+    narrow: bool,
 ) -> El {
     let word = folder
         .map(locust_core::folders::folder_name)
@@ -2421,22 +2427,17 @@ fn folder_chip(
         (None, Some(new_folder)) => locust_core::thread_view::conversation_folder_help(folder.unwrap_or_default(), new_folder),
         (None, None) => locust_core::thread_view::folder_help(folder, home, windows, system),
     };
-    crate::look::controls::composer_footer_chip(
+    crate::look::controls::composer_folder_chip(
         l,
-        Some(crate::look::controls::glyph(
-            l,
-            &crate::look::icons::FOLDER,
-            13.0,
-            Some(crate::look::controls::composer_footer_ink(l, hovered)),
-        )),
+        crate::look::controls::glyph(l, &crate::look::icons::FOLDER, 13.0,
+            Some(crate::look::controls::composer_footer_ink(l, hovered))),
         &word,
-        false,
-        6.0, // The later .lc-control (shell.css:9106) overrides the folder rule at :3470.
+        // Composer.tsx:2693–2711 and shell.css:25233–25243 at 3f8b2e0b2:
+        // "No folder" is information, not a chosen folder's expendable caption.
+        narrow && folder.is_some(),
         hovered,
     )
     .key("folder-chip")
-    .max_w(260.0)
-    .role("button")
     .help(help)
 }
 
@@ -2460,6 +2461,7 @@ mod renderer_folder_chip_tests {
                     None,
                     None,
                     None,
+                    false,
                     false,
                 ))
             },
