@@ -127,3 +127,13 @@ fn stopping_a_starting_turn_disables_its_only_button_without_a_box_notice() {
     assert!(!has(&rt, "stop-beam-canvas"), "the disabled Stop does not keep a moving beam");
     assert!(!has(&rt, "composer-status"), "there is no second status over the box");
 }
+
+#[test]
+fn an_actual_error_keeps_its_own_status_even_if_it_uses_the_same_word() {
+    let mut s = send_state(false, true);
+    s.status = "Codec: Sending…".into();
+    s.status_tone = StatusTone::Red;
+    let rt = window(s);
+    assert!(has(&rt, "composer-status"), "the filter only removes the window's muted progress message");
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("Codec: Sending…")));
+}
