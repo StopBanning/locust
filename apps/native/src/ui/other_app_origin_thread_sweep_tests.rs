@@ -73,7 +73,10 @@ fn sweep_thread_marks_its_actual_external_start_without_swallowing_the_ask() {
             let marker = words(&elements, "started-from-another-app").expect("the real thread draws its other-app marker");
             let label = "Started from another app · Ask mode (read only)";
             assert_eq!(marker.text.as_deref(), Some(label), "uses the recorded Ask wording");
-            let ask = elements.iter().find(|e| !e.exiting && e.text.as_deref() == Some("Review this")).expect("keeps the ask as its own bubble");
+            // Electron App.tsx:10194 also titles an unowned workroom with the first line of its
+            // prompt. Thread.tsx:1705–1716 puts the origin above the message, not above that title.
+            let ask = elements.iter().find(|e| !e.exiting && e.path.contains("/messages-scroll-area/")
+                && e.text.as_deref() == Some("Review this")).expect("keeps the ask as its own bubble");
             assert!(marker.rect[1] + marker.rect[3] <= ask.rect[1], "the origin is above the actual ask");
             // shell.css:940–947,25928,25961–25966: centered 12px/600 UI text, secondary.
             let face = type_::FACT_LABEL;
