@@ -246,6 +246,10 @@ fn escape_during_transcription_discards_a_late_result() {
         http.called.load(Ordering::Acquire) == 1
     });
     rt.key(Key::Escape.into());
+    // VoiceButton.tsx:35–47 dispatches Escape (and invalidates the generation) before
+    // a late promise resolves. Dispatch the queued key at this instant: a headless
+    // clock catch-up can otherwise run media polls before that future input frame.
+    rt.frame(0.0);
     resume.send(()).unwrap();
     rt.frame(0.15);
     assert!(rt.state.voice.capture.is_none());
