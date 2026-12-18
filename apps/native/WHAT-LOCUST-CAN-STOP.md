@@ -44,9 +44,9 @@ Locust can stop a run only where its AI agent asks first. Where it asks, a card 
 
 ## Copilot CLI
 
-**Asks first.** In Approve each action: every action Copilot asks about, before it runs: its commands and file changes, and each fetch or place outside this folder.
+**Asks first.** In Approve each action: every command and file change, and each fetch or place outside this folder, before it runs.
 
-**Without asking.** Reading files, in every mode. In Ask and Plan, no file changes, no commands and none of the MCP servers in your Copilot settings. In Edit, commands and changes in this folder. In Auto, everything.
+**Without asking.** Reading files, in every mode. In Ask and Plan, no file changes, no commands and none of the MCP servers in your Copilot settings; in Edit, commands and changes in this folder. In Auto, everything.
 
 **Always.** Locust keeps an Always for the rest of the run, and your saved rules come first.
 
@@ -58,9 +58,9 @@ Locust can stop a run only where its AI agent asks first. Where it asks, a card 
 
 ## Antigravity
 
-**Asks first.** Only its questions, which it puts to you in the conversation. It never asks before an action.
+**Asks first.** Only its questions, which you answer on a card. It never asks before an action.
 
-**Without asking.** In Ask and Plan, no file changes and no commands; in Edit, file changes and no commands; in Auto, everything.
+**Without asking.** In Ask and Plan, no file changes and no commands; in Edit, file changes and no commands; in Auto, everything. What it refused is listed after the run.
 
 ## Kilo
 
@@ -72,7 +72,7 @@ Locust can stop a run only where its AI agent asks first. Where it asks, a card 
 
 **Asks first.** Nothing: Muse runs without asking Locust.
 
-**Without asking.** In Ask and Plan, no file changes and no commands. In Edit, changes in this folder and commands inside Muse’s own sandbox. In Auto, everything, with commands outside that sandbox.
+**Without asking.** In Ask and Plan, no file changes and no commands. In Edit, changes in this folder, commands inside Muse’s own sandbox, and the web. In Auto, everything, with commands outside that sandbox.
 
 ## Your own agent
 
