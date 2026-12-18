@@ -79,6 +79,9 @@ pub struct Codex {
     owed_reasons: Vec<String>,
     /// Our `turn/steer` requests still unanswered: a refusal of one is said, so the reason does not vanish.
     steer_ids: HashSet<u64>,
+    /// A request from the server read and not yet answered: handed back once as no event, so the run loop writes what
+    /// the agent said before it (`asks_next`), then answered on the next call.
+    asking: Option<Value>,
     /// Requests whose answers are no longer waited for (`turn/interrupt`, sent without waiting; a steer not answered in
     /// time): their answers are expected, not unknown.
     fired: HashSet<u64>,
@@ -223,6 +226,7 @@ impl Codex {
             declined: HashSet::new(),
             owed_reasons: Vec::new(),
             steer_ids: HashSet::new(),
+            asking: None,
             fired: HashSet::new(),
             answer_within: ANSWER_WITHIN,
             plan_fallback: None,
@@ -872,7 +876,18 @@ impl Runtime for Codex {
         if let Some(e) = self.queued.pop_front() {
             return Ok(Some(e));
         }
-        match self.receive() {
+        let read = match self.asking.take() {
+            Some(v) => Ok(Some(v)),
+            None => match self.receive() {
+                // codex-mission.ts:3273-3276: the events before a request are written before it is answered.
+                Ok(Some(v)) if v["method"].is_string() && !v["id"].is_null() => {
+                    self.asking = Some(v);
+                    return Ok(None);
+                }
+                read => read,
+            },
+        };
+        match read {
             Ok(Some(v)) => {
                 if let Err(e) = self.notification(v) {
                     return Ok(Some(self.transport_failure(&e.to_string())));
@@ -893,6 +908,9 @@ impl Runtime for Codex {
         self.interrupt_owed = true;
         self.send_interrupt();
         Ok(())
+    }
+    fn asks_next(&self) -> bool {
+        self.asking.is_some()
     }
     /// a-running-codex-turn-can-be-steered.test.ts (A2.10): a message that must not wait for the run's end is added to
     /// the running turn (`turn/steer`, its id as the precondition) instead of stopping it.

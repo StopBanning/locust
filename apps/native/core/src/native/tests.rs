@@ -4500,6 +4500,9 @@ mod handoff_cases;
 #[cfg(test)]
 #[path = "mid_turn_cases_tests.rs"]
 mod mid_turn_cases;
+#[cfg(test)]
+#[path = "ledger_cases_tests.rs"]
+mod ledger_cases;
 
 fn end_undo_case(t: &Temp, started: &str) {
     finished(started);

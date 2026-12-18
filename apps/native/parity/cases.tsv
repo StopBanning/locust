@@ -1919,7 +1919,7 @@ apps/desktop/src/main/codex-cloud-leaves-no-log.test.ts	recognises Codex's lines
 apps/desktop/src/main/codex-mission.test.ts	says nothing when nothing was refused	yes
 apps/desktop/src/main/codex-mission.test.ts	explains a refusal when one actually happens	yes
 apps/desktop/src/main/codex-mission.test.ts	explains it once, however many reads are refused	yes
-apps/desktop/src/main/codex-mission.test.ts	never writes it to the ledger, which once broke every run in such a folder	no
+apps/desktop/src/main/codex-mission.test.ts	never writes it to the ledger, which once broke every run in such a folder	yes
 apps/desktop/src/main/codex-mission.test.ts	refuses a forbidden Cursor effort variant before recording or dispatching a turn	yes
 apps/desktop/src/main/codex-mission.test.ts	keeps a running mission untouched when organization policy refuses the handoff target	yes
 apps/desktop/src/main/codex-mission.test.ts	does not spawn a run the app stopped while it looked at the tree	no
@@ -1999,7 +1999,7 @@ apps/desktop/src/main/codex-mission.test.ts	tells a read-only OpenCode run it ha
 apps/desktop/src/main/codex-mission.test.ts	gives a read-only OpenCode run Locust’s git tool, told of in OpenCode’s own instructions rather than the prompt (0.818)	no
 apps/desktop/src/main/codex-mission.test.ts	runs a sealed look with no tool and no brief: OpenCode refuses it every tool (0.824, Grok’s review #4)	no
 apps/desktop/src/main/codex-mission.test.ts	keeps the person's own words as the recorded prompt, not the briefing	yes
-apps/desktop/src/main/codex-mission.test.ts	refuses to run on messages the ledger cannot record, and says so	no
+apps/desktop/src/main/codex-mission.test.ts	refuses to run on messages the ledger cannot record, and says so	yes
 apps/desktop/src/main/codex-mission.test.ts	runs without the channel when it cannot be read, and reports that on the receipt	yes
 apps/desktop/src/main/codex-mission.test.ts	posts a share block to the named teammate, attributed to this mission, and links it	yes
 apps/desktop/src/main/codex-mission.test.ts	refuses a share addressed to someone who is not on the roster, out loud	yes
@@ -2042,7 +2042,7 @@ apps/desktop/src/main/codex-mission.test.ts	starts every Codex thread with Locus
 apps/desktop/src/main/codex-mission.test.ts	leaves every other runtime on the transport it already had	yes
 apps/desktop/src/main/codex-mission.test.ts	ends the run when the person presses stop, and says it was cancelled	yes
 apps/desktop/src/main/codex-mission.test.ts	sends the message into the running turn, and the run keeps going	yes
-apps/desktop/src/main/codex-mission.test.ts	shows pending text durably before an approval card without waiting for the text deadline	no
+apps/desktop/src/main/codex-mission.test.ts	shows pending text durably before an approval card without waiting for the text deadline	yes
 apps/desktop/src/main/codex-mission.test.ts	runs write-capable and stops to ask, rather than falling through to read-only	yes
 apps/desktop/src/main/codex-mission.test.ts	raises a card mid-run and sends the person’s answer back to the runtime	yes
 apps/desktop/src/main/codex-mission.test.ts	refuses what a stopped run was still asking, so no card waits on a run that has gone	yes

@@ -155,6 +155,9 @@ pub mod hooks {
     /// Fired once on the turn's thread after the start is timed as starting the runtime, before the runtime is run.
     #[cfg(test)]
     pub(super) static ON_BEFORE_RUNTIME: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
+    /// Fired once with the new turn's ledger, after its record is made and before the messages it was shown are linked.
+    #[cfg(test)]
+    pub(super) static BEFORE_PEER_LINKS: Mutex<Option<Box<dyn FnOnce(&Path) + std::marker::Send>>> = Mutex::new(None);
     /// Which runtimes set themselves up on their first start, while set (Electron's injected `setsItselfUp`). Unset,
     /// none does: a test never reads this machine's OpenCode folder.
     pub static SETS_ITSELF_UP: Mutex<Option<fn(&str) -> bool>> = Mutex::new(None);
@@ -2967,6 +2970,11 @@ pub const MAX_PROMPT_LENGTH: usize = 8_000;
 /// codex-mission.ts INVALID_PROMPT's words.
 pub const INVALID_PROMPT: &str = "Enter a mission between 1 and 8,000 characters.";
 
+/// codex-mission.ts:3182 and :3187: the turn's own record, then the person, when the messages a turn was shown cannot
+/// be linked in its ledger.
+const PEER_LINKS_NOT_RECORDED: &str = "The messages this mission was shown could not be recorded in the local ledger.";
+const PEER_LINKS_REFUSED: &str = "The messages this mission was shown could not be recorded in the durable local ledger.";
+
 /// codex-mission.ts validPrompt: some words, at most MAX_PROMPT_LENGTH, and no NUL.
 fn valid_prompt(prompt: &str) -> bool {
     !prompt.trim().is_empty() && prompt.encode_utf16().count() <= MAX_PROMPT_LENGTH && !prompt.contains('\0')
@@ -4017,8 +4025,23 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         // Left waiting on a failure: a stale message delivered is recoverable, a workroom broken is not.
         eprintln!("The messages the set-aside turns sent were not retired: {error}");
     }
+    #[cfg(test)]
+    {
+        let hook = crate::invariants::lock(&hooks::BEFORE_PEER_LINKS).take();
+        if let Some(hook) = hook {
+            hook(&writer.path);
+        }
+    }
+    // Recorded before the runtime starts: a turn must not run on messages its own record cannot name
+    // (codex-mission.ts:3174-3189). Its record says why, as far as it still can, and the messages wait for a turn
+    // that can record them.
     for msg in &delivered {
-        let _ = writer.write_peer_link("received", &msg.message_id, &msg.from.teammate_id, &msg.posted_at);
+        if writer.write_peer_link("received", &msg.message_id, &msg.from.teammate_id, &msg.posted_at).is_err() {
+            let path = writer.path.clone();
+            drop(writer);
+            let _ = crate::ledger_write::append_host_failure(&path, "runtime-start-failed", PEER_LINKS_NOT_RECORDED, &crate::ledger_write::now());
+            return Err(PEER_LINKS_REFUSED.to_owned());
+        }
     }
     // What the brief quoted is delivered once the runtime has begun (codex-mission.ts), never before: a run refused at
     // once, or one that only says why it could not start, leaves the messages waiting for the next real turn.
@@ -5056,7 +5079,13 @@ fn drive_runtime(
     // Cards answered and not yet written: each waits until the runtime holds nothing the agent said before it.
     let mut held: Vec<crate::approval::Recorded> = Vec::new();
     loop {
-        let mut late = text.tick(std::time::Instant::now(), |batch| write_text(writer, batch));
+        // A card is next (codex-mission.ts:2312-2315, flushBeforeApproval): what the agent said before asking is on disk
+        // before the card shows, not after the window it is held for, which a card waiting on a person holds open.
+        let mut late = if runtime.asks_next() {
+            text.flush(|batch| write_text(writer, batch))
+        } else {
+            text.tick(std::time::Instant::now(), |batch| write_text(writer, batch))
+        };
         // A card answered (streamed-event-batches.ts): its record stands after everything the agent said before asking.
         // What the runtime already holds comes first, one event a pass and without waiting for more; the cards are
         // written once it holds nothing, or ahead of the run's end, which only comes after the answer (speed-3 row 6: a
