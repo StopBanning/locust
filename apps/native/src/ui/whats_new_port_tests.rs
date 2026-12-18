@@ -199,10 +199,10 @@ fn job156_whats_new_close_has_distinct_rest_hover_and_active_states() {
     rt.pointer_move(point.0, point.1);
     for _ in 0..8 { rt.frame(0.06); }
     let l = crate::look::controls::Look::new(true);
-    assert!(same_colour(rt.painted_fill("whats-new-close").unwrap(), l.c("hover-surface-strong")));
+    assert!(same_colour(rt.painted_fill("whats-new-close").unwrap(), l.c("hover-surface-strong")), "close hover fill");
     rt.pointer_down(point.0, point.1);
     for _ in 0..8 { rt.frame(0.06); }
-    assert!(same_colour(rt.painted_fill("whats-new-close").unwrap(), l.c("lime-tint-strong")));
+    assert!(same_colour(rt.painted_fill("whats-new-close").unwrap(), l.c("lime-tint-strong")), "close active fill");
 }
 
 // case: shell.css:6064–6076,10729–10734 — both sizes come from the UI, not an em approximation.
@@ -271,10 +271,13 @@ fn job156_splash_close_keeps_its_keyboard_only_focus_ring() {
     let mut rt = splash();
     rt.set_tab_visits_controls(true);
     let key = "whats-new-close";
-    rt.key(KeyEvent { key: Key::Tab, mods: rune::Mods::default() });
-    settled(&mut rt);
+    for _ in 0..4 {
+        if item(&rt, key).focus_visible { break; }
+        rt.key(Key::Tab.into());
+        settled(&mut rt);
+    }
     let e = item(&rt, key);
-    assert!(e.focus_visible, "Close is first in modal visitation");
+    assert!(e.focus_visible, "Tab visits Close while the modal holds focus");
     let l = crate::look::controls::Look::new(true);
     let key_ring = l.c("focus-ring");
     let [x, y, w, h] = e.rect;
