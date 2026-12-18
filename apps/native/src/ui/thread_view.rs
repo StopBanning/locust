@@ -290,29 +290,29 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             transcript_box = transcript_box.child(ask_chip);
         }
 
-        // The conversation's actions sit in its header, on the right, as Electron's thread header draws them: Activity,
-        // Terminal, Changes, Browser, the folder, then More (App.tsx 0.797, "CLAUDE CODE'S ROW OF ICONS"). No clock:
-        // Electron reads the terminal back on its own when the conversation is shown or focused (terminal_panel::poll);
-        // Ask on the side is in More (header_menu::items).
-        // Electron shell.css:15847–15862; tokens.css:575. The actions are 30px boxes
-        // with 6px between present controls, not gaps on either side of an absent one.
-        let head_icon_box = |icon: El| icon.w(30.0).h(30.0);
-        // App.tsx:10159–10161,10383,10416: both tools live here while this run
-        // owns the shown key, and neither is duplicated above it.
-        let workroom_tools = crate::pages::is(s, crate::pages::Page::Conversation) && terminal_panel::has_shown_run(s);
-        let actions = row()
-            .key("thread-header-actions")
-            .gap(6.0)
-            .center_y()
-            .child(pull_request_chip::control(s, p))
-            .child(commit_panel::control(s, p))
-            .children(inspector_panel::control(s, p).map(head_icon_box))
-            .children(workroom_tools.then(|| terminal_panel::toggle(s, p)))
-            .children(review_changes::control(s, p).map(head_icon_box))
-            .children(teammate.folder.is_some().then(|| changes_panel::controls(s, p)))
-            .children(workroom_tools.then(|| head_icon_box(browser_panel::toggle(s, p))))
-            .children(crate::header_menu::folder_control(s, p).map(head_icon_box))
-            .child(crate::header_menu::control(p));
+        // App.tsx:3030,9954,10159–10161: only the run held for this shown key
+        // mounts the workroom actions (even after it settles); history or a run
+        // owned by another conversation does not. Terminal and Browser are
+        // title-bar controls instead while no run is held (App.tsx:9379–9380).
+        let actions = (crate::pages::is(s, crate::pages::Page::Conversation)
+            && terminal_panel::has_shown_run(s)).then(|| {
+            // App.tsx:10341–10454; shell.css:15847–15862: gaps only between
+            // present controls. Review and Changes share the same glyph/slot.
+            let head_icon_box = |icon: El| icon.w(30.0).h(30.0);
+            row()
+                .key("thread-header-actions")
+                .gap(6.0)
+                .center_y()
+                .child(pull_request_chip::control(s, p))
+                .child(commit_panel::control(s, p))
+                .children(inspector_panel::control(s, p).map(head_icon_box))
+                .child(terminal_panel::toggle(s, p))
+                .children(review_changes::control(s, p).map(head_icon_box))
+                .children(changes_panel::control(s, p))
+                .child(head_icon_box(browser_panel::toggle(s, p)))
+                .children(crate::header_menu::folder_control(s, p).map(head_icon_box))
+                .child(crate::header_menu::control(p))
+        });
         // Electron has no row above the box at rest; a real status or the activity dot may still use it.
         let status = composer_status(s, p);
 
@@ -1330,7 +1330,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                             .key("thread-header-plain-face")
                     })
                     .child(conversation_header_identity(s, teammate, owner, &l, cx))
-                    .child(actions)
+                    .children(actions)
             }))
             .children(crate::exchange_strip::view(s, p))
             .child(transcript_box)
@@ -2807,3 +2807,7 @@ mod home_composer_tests {
 #[cfg(test)]
 #[path = "composer_turn_transition_tests.rs"]
 mod composer_turn_transition_tests;
+
+#[cfg(test)]
+#[path = "thread_header_held_tools_tests.rs"]
+mod thread_header_held_tools_tests;

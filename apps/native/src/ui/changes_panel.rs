@@ -131,33 +131,42 @@ fn button(label: impl Into<String>, p: &Palette) -> El {
         .padding(7.0)
 }
 fn root(s: &State) -> Option<PathBuf> {
-    selected_conversation(s)
-        .and_then(|(t, _)| t.folder.as_ref())
+    s.home.folder_path.as_ref()
+        .or_else(|| selected_conversation(s).and_then(|(t, _)| t.folder.as_ref()))
         .map(PathBuf::from)
 }
-pub(super) fn controls(s: &State, p: &Palette) -> El {
+
+// App.tsx:7197,10384–10415 (3f8b2e0b2): the window's workspace, except on a
+// teammate's own branch. An unanswered probe (or one for a different folder)
+// is not a reason to hide Changes. Undo belongs to its turn, not another icon.
+fn header_folder(s: &State) -> Option<PathBuf> {
+    let folder = PathBuf::from(s.home.folder_path.as_deref()?);
+    (!crate::review_changes::applies(s)
+        && !s.changes_repo.as_ref().is_some_and(|(path, repository)| path == &folder && !repository))
+        .then_some(folder)
+}
+
+pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
+    let folder = header_folder(s)?;
     let l = crate::look::controls::Look::new(p.dark);
-    let mut out = row().gap(2.0);
-    if let Some(folder) = root(s) {
-        // A teammate on its own branch has Review changes instead (Electron's header).
-        if !crate::review_changes::applies(s)
-            && s.changes_repo
-                .as_ref()
-                .is_some_and(|(p, yes)| p == &folder && *yes)
+    Some(crate::look::controls::head_glyph(
+        &l, &crate::look::icons::DIFF, "Changes".into(),
+        "Changes: every file this folder's branch changed, against where it left its base".into(),
+        false, false,
+    ).key("thread-header-changes").checked(false).on_press(move |s: &mut State| {
+        if !crate::pages::is(s, crate::pages::Page::Conversation)
+            || !crate::terminal_panel::has_shown_run(s)
+            || header_folder(s).as_ref() != Some(&folder)
         {
-            out = out.child(crate::look::press::head_icon(
-                &l,
-                crate::look::controls::head_icon(&crate::look::icons::DIFF, "Changes", "Changes in this folder")
-                    .on_press(|s: &mut State| open(s)),
-            ))
+            return;
         }
-        out = out.child(crate::look::press::head_icon(
-            &l,
-            crate::look::controls::head_icon(&crate::look::icons::ARROW_LEFT, "Undo", "Undo a turn's changes")
-                .on_press(|s: &mut State| open(s)),
-        ));
-    }
-    out
+        // App.tsx:10405–10411 closes the competing panels when opening Changes.
+        s.review = None;
+        s.inspector_open = false;
+        s.terminal.open = false;
+        crate::invariants::lock(&s.browser.host).open = false;
+        open(s);
+    }))
 }
 pub(super) fn open(s: &mut State) {
     if let Some(folder) = root(s) {
