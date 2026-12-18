@@ -226,3 +226,29 @@ fn team_card_keeps_the_recovered_mission_time_when_the_routine_clock_has_changed
         "the recovered run wins over a stored timestamp that might be a schedule decision");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn render_job158_team_last_run() {
+    let Some(out) = std::env::var_os("LOCUST_JOB158_LAST_RUN_CAPTURES").map(std::path::PathBuf::from) else { return };
+    std::fs::create_dir_all(&out).unwrap();
+    thread_local! { static SCRATCH: std::cell::RefCell<Vec<std::path::PathBuf>> = const { std::cell::RefCell::new(Vec::new()) }; }
+    fn init() -> State {
+        let (root, store) = store("capture-routine-receipt");
+        SCRATCH.with(|dirs| dirs.borrow_mut().push(root));
+        store.save_json("teammates.json", &sage_and_newt()).unwrap();
+        store_routines(&store, vec![dated_routine("weekly_brief", "tm_sage", 1, "2026-12-18T11:00:00Z")]);
+        team_state(&store, fixed_time("2026-12-18T13:00:00Z"))
+    }
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    for theme in ["dark", "light"] {
+        let spec = rune::tooling::AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+            ..rune::tooling::AppSpec::new("Job 158 Team age", (1215.0, 900.0), init, crate::view) };
+        let img = out.join(format!("team-last-run-{theme}.png"));
+        let tree = img.with_extension("tree");
+        let args = ["--snap", img.to_str().unwrap(), "--tree", tree.to_str().unwrap(), "--scale", "1",
+            "--at", "0.8", "--theme", theme].into_iter().map(str::to_owned).collect();
+        let app = crate::main_window_look(rune::App::new(spec));
+        rune::tooling::headless(app, rune::tooling::Args::parse_from(args));
+    }
+    SCRATCH.with(|dirs| for root in dirs.borrow_mut().drain(..) { let _ = std::fs::remove_dir_all(root); });
+}
