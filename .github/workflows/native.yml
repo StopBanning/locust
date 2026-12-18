@@ -4,8 +4,8 @@
 # Runs on pushes to exec/native or exec/native-engine (where the port is built until it merges into exec/native) that
 # touch the port, and on pull requests into exec/native-engine (28 Nov: checked batches land as pull requests, and a
 # request that ran nothing of the port said nothing about it). One run at a time per branch. The macOS job runs on
-# Colin's Mac mini, on pushes only: a batch has already passed the full gate on that Mac before its request opens.
-# The rest run on GitHub's runners. No secrets.
+# pushes only: a batch has already passed the full gate on Colin's Mac before its request opens. Every job runs on
+# GitHub's runners. No secrets.
 
 name: native
 
@@ -46,15 +46,16 @@ jobs:
       - name: The icons and marks match Electron's drawings
         run: python3 scripts/marks.py --check
 
-  # On Colin's Mac mini (runner `mac-mini`, label locust-mac) since 11 Nov 2026: GitHub's macos-15 runners gave this
-  # job none three times in a row. The runner's guard (_tools/mac-runner-guard.sh) admits this workflow only on
-  # exec/native or exec/native-engine, pushed or started by the owner. The build cache lives in the runner's own folder, not GitHub's cache.
+  # On GitHub's own macos-15 runner (free for a public repo) since 17 Dec 2026. From 11 Nov it ran on Colin's Mac mini,
+  # when GitHub's Mac runners gave this job none three times in a row, but its release test build takes 15 GB on that
+  # 16 GB Mac after every merge. GitHub's runner (3 CPUs, 7 GB) ran the whole job in 1 h 50 min on 15 Dec (run
+  # 49696154288), hence the timeout. The build cache is GitHub's (rust-cache), kept per branch.
   mac:
     if: github.event_name != 'pull_request'
-    runs-on: [self-hosted, macOS, ARM64, locust-mac]
-    timeout-minutes: 60
+    runs-on: macos-15
+    timeout-minutes: 180
     env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/../../native-target
+      CARGO_TARGET_DIR: ${{ github.workspace }}/apps/native/target
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -67,9 +68,10 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm --filter "@teammate/mission-store..." build
       - name: Rust
-        run: |
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          "$HOME/.cargo/bin/rustup" toolchain install stable --profile minimal
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/native -> target
       # The app is built before anything is tested: tests turn on core's test hooks, so a green suite does not prove
       # the release build compiles (f76c8744 broke it with every test passing). This fails in the first minutes.
       - name: Release build and binary size
