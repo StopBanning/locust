@@ -162,6 +162,11 @@ pub mod hooks {
     /// stands in for OpenCode's).
     #[cfg(test)]
     pub(super) static OPENCODE_ONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// Fired once with what the relay is handed when a turn's shares are posted, and the turn's ledger, just before.
+    #[cfg(test)]
+    pub(super) static ON_SHARED: Mutex<Option<SharedHook>> = Mutex::new(None);
+    #[cfg(test)]
+    pub(super) type SharedHook = Box<dyn FnOnce(&crate::relay::SharingMission, &[crate::relay::RelayedMessage], &Path) + std::marker::Send>;
     /// Fired once with a turn's command, once its config and folder are set and before it is launched.
     #[cfg(test)]
     pub(super) static AFTER_COMMAND: Mutex<Option<Box<dyn FnOnce(&Command) + std::marker::Send>>> = Mutex::new(None);
@@ -4450,6 +4455,12 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
                 };
                 // Memory was applied where the reply was read, before the turn's slot was released.
                 run_end.shared(|| Ok(()), || {
+                    #[cfg(test)]
+                    if let Some(hook) = crate::invariants::lock(&hooks::ON_SHARED).take()
+                        && let Ok(ledger) = memory_store.write_path(&memory_id)
+                    {
+                        hook(&sharing, &posted_relayed, &ledger);
+                    }
                     relay().on_shared(&sharing, &posted_relayed);
                     Ok(())
                 });

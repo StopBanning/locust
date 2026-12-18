@@ -1,5 +1,6 @@
 //! codex-mission.test.ts cases on what one runtime is given or refused (lines 1563-1602 and 2274-2324, at the tree's
-//! apps/desktop), through the engine where the runtime's command is built there. The Windows-only Cursor cases
+//! apps/desktop), through the engine where the runtime's command is built there, and on what a run's shares hand the
+//! relay (lines 3101-3159 and 3293-3334). The Windows-only Cursor cases
 //! (1638-1660 here, and the two handoff cases in handoff_cases_tests.rs) are later-platform: they need Windows.
 use super::*;
 use std::sync::mpsc;
@@ -171,4 +172,82 @@ fn a_sealed_opencode_look_is_refused_every_tool_and_sent_only_its_words() {
     let (open, _, _) = opencode_run(&t, "ask", look, slot(false));
     assert_eq!(open["permission"]["webfetch"], "allow");
     assert!(open["mcp"]["locust_git"].is_object(), "{open}");
+}
+
+/// What the relay was handed when the turn's shares were posted, and the links its record held at that moment.
+fn handed_to_the_relay() -> mpsc::Receiver<(crate::relay::SharingMission, Vec<crate::relay::RelayedMessage>, Vec<Value>)> {
+    let (handed, seen) = mpsc::channel();
+    *crate::invariants::lock(&hooks::ON_SHARED) = Some(Box::new(move |sharing: &crate::relay::SharingMission, posted: &[crate::relay::RelayedMessage], ledger: &Path| {
+        let links = records(ledger).into_iter().filter(|r| r["recordType"] == "mission.peer").map(|r| r["link"].clone()).collect();
+        let _ = handed.send((sharing.clone(), posted.to_vec(), links));
+    }));
+    seen
+}
+
+fn wren_with_atlas(t: &Temp) {
+    let mate = |id: &str, name: &str, role: &str| json!({"teammateId": id, "name": name, "role": role, "route": {"runtime": "codex", "model": "synthetic-model", "mode": "ask"}});
+    t.store()
+        .save_json(
+            "teammates.json",
+            &json!({"schemaVersion": 1, "teammates": [mate("tm_wren", "Wren", "Code & Migrations"), mate("tm_atlas", "Atlas", "Research & Briefs")],
+                "missionOwners": {}, "settings": {"relay": false}}),
+        )
+        .unwrap();
+}
+
+fn wren_job(t: &Temp, prompt: &str) -> Send {
+    let mut mine = job(t, None, prompt);
+    mine.teammate.id = "tm_wren".into();
+    mine.teammate.name = "Wren".into();
+    mine
+}
+
+fn codex_answers(t: &Temp, text: &str) {
+    fs::write(t.0.join("work/commands-reply.json"), json!({"text": text, "status": "completed"}).to_string()).unwrap();
+}
+
+// codex-mission.test.ts:3101-3159 over codex-mission.ts:1488-1500: once a run's shares are posted and recorded, the
+// relay is handed the run (its runtime, sandbox, model, teammate, no relay of its own, and who started it) and exactly
+// the messages it posted, for a run the person started and one started over MCP.
+// case: calls onShared with the origin and exactly the messages it posted, after they are recorded (%j)
+#[test]
+fn the_relay_is_handed_the_run_and_exactly_what_it_posted_once_that_is_recorded() {
+    let t = Temp::new();
+    wren_with_atlas(&t);
+    let _hook = hooks::install(t.store(), codex_commands_hook(&t));
+    for (started_by, starter) in [(None, None), (Some(json!({"kind": "mcp"})), Some(crate::relay::MissionStarter::Mcp))] {
+        codex_answers(&t, "Found it.\n<locust-share to=\"Atlas\">The build runs with pnpm check.</locust-share>");
+        let seen = handed_to_the_relay();
+        let started = send_from(wren_job(&t, "Where do the checks run?"), Origin { started_by, ..Default::default() }).unwrap();
+        finished(&started.conversation_id);
+        let (sharing, posted, links) = seen.recv_timeout(Duration::from_secs(5)).expect("the relay was handed the shares");
+        assert_eq!(
+            (sharing.mission_id.as_str(), sharing.runtime.as_str(), sharing.sandbox.as_str(), sharing.model.as_deref(), sharing.peer.teammate_id.as_str(), &sharing.relay),
+            (started.conversation_id.as_str(), "codex", "read-only", Some("synthetic-model"), "tm_wren", &None)
+        );
+        assert_eq!(sharing.started_by, starter);
+        let said: Vec<(&str, &str)> = posted.iter().map(|m| (m.to_name.as_str(), m.text.as_str())).collect();
+        assert_eq!(said, [("Atlas", "The build runs with pnpm check.")]);
+        assert_eq!(links.len(), 1, "{links:?}");
+        assert_eq!(links[0]["messageId"], posted[0].message_id.as_str(), "recorded before the relay was handed it");
+    }
+}
+
+// codex-mission.test.ts:3293-3334 over codex-mission.ts:1494 (`relay: mission.relay`): a run the relay started carries
+// its hop and whose turn it answers through to what its shares hand on.
+// case: a relayed run carries its hop through to what it shares
+#[test]
+fn a_relayed_run_hands_on_its_hop_with_what_it_shares() {
+    let t = Temp::new();
+    wren_with_atlas(&t);
+    let _hook = hooks::install(t.store(), codex_commands_hook(&t));
+    codex_answers(&t, "<locust-share to=\"Atlas\">Yes.</locust-share>");
+    let seen = handed_to_the_relay();
+    let relayed = Origin { relay: Some(json!({"hop": 1, "lastMissionOf": {"tm_wren": "mission_origin"}})), ..Default::default() };
+    let started = send_from(wren_job(&t, "Reply to Atlas."), relayed).unwrap();
+    finished(&started.conversation_id);
+    let (sharing, _, _) = seen.recv_timeout(Duration::from_secs(5)).expect("the relay was handed the shares");
+    let relay = sharing.relay.expect("the run's hop");
+    assert_eq!(relay.hop, 1);
+    assert_eq!(relay.last_mission_of, [("tm_wren".to_owned(), "mission_origin".to_owned())]);
 }

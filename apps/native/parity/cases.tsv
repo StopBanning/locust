@@ -2025,11 +2025,11 @@ apps/desktop/src/main/codex-mission.test.ts	continues another runtime’s conver
 apps/desktop/src/main/codex-mission.test.ts	names no switch on an ordinary reply on the same runtime	yes
 apps/desktop/src/main/codex-mission.test.ts	refuses the cross-runtime continuation when the record cannot be trusted	yes
 apps/desktop/src/main/codex-mission.test.ts	starts a fresh conversation when nothing is being continued	yes
-apps/desktop/src/main/codex-mission.test.ts	calls onShared with the origin and exactly the messages it posted, after they are recorded (%j)	no
+apps/desktop/src/main/codex-mission.test.ts	calls onShared with the origin and exactly the messages it posted, after they are recorded (%j)	yes
 apps/desktop/src/main/codex-mission.test.ts	attaches the paths the host saw a writing run change	yes
 apps/desktop/src/main/codex-mission.test.ts	A2.9: tells a teammate, in their next brief, that another changed a file they changed too	yes
 apps/desktop/src/main/codex-mission.test.ts	attaches nothing from a read-only run, which the host never looked at	yes
-apps/desktop/src/main/codex-mission.test.ts	a relayed run carries its hop through to what it shares	no
+apps/desktop/src/main/codex-mission.test.ts	a relayed run carries its hop through to what it shares	yes
 apps/desktop/src/main/codex-mission.test.ts	adds an observed edit row, after the terminal event, for a file no tool named	yes
 apps/desktop/src/main/codex-mission.test.ts	claims nothing from the tree when another writing run shared the folder	yes
 apps/desktop/src/main/codex-mission.test.ts	does not repeat a file the runtime already named, and never looks on a read-only run	yes
