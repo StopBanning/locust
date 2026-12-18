@@ -747,8 +747,9 @@ fn voice_element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
 fn popover_window(mut s: State, dark: bool) -> Runtime<State> {
     let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     s.home.folder_path = None;
-    let mut rt = Runtime::new(s, move |s, _| {
-        let p = Palette::new(dark);
+    s.appearance = Some(dark);
+    let mut rt = Runtime::new(s, |s, _| {
+        let p = Palette::new(s.appearance.unwrap_or(true));
         col().pt(200.0).pl(300.0)
             .child(row().children(controls(s, &p)))
             .children(notices(s, &p))

@@ -198,7 +198,7 @@ fn snapshot(running: bool) -> locust_core::ledger::Snapshot {
 }
 
 /// A benchmark (one comparison run again once) whose column A and judge are `working`, and a rerun `going`.
-fn benchmark(working: bool, going: bool) -> State {
+pub(crate) fn benchmark(working: bool, going: bool) -> State {
     let mut s = State::default();
     s.demo = true;
     s.compare.compares = vec![comparison("cmp_origin", vec!["cmp_rerun".into()], None), comparison("cmp_rerun", vec![], Some("cmp_origin".into()))];
@@ -219,7 +219,7 @@ fn benchmark(working: bool, going: bool) -> State {
     s
 }
 
-fn sparks<S: 'static>(rt: &Runtime<S>) -> Vec<String> {
+pub(crate) fn sparks<S: 'static>(rt: &Runtime<S>) -> Vec<String> {
     let mut keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).filter(|k| k.ends_with("-spark")).collect();
     keys.sort();
     keys.dedup();
@@ -308,31 +308,3 @@ fn job155_spark_uses_the_css_symbol_stack_and_tight_line_box() {
     }
 }
 
-#[test]
-fn job155_compare_swaps_the_draft_action_for_a_model_named_status_and_spark() {
-    // Electron CompareView.tsx:735–737,782–797 (already mounted on the 155 base).
-    let mut state = benchmark(false, false);
-    state.compare.compares[0].judge = None;
-    let id = state.compare.active_id.clone().unwrap();
-    let choice = crate::compare_view::judge_choices(&state).into_iter().next().expect("a comparison judge");
-    let name = if choice.model == "account-default" { crate::compare_view::runtime_display_name(&choice.runtime) } else { &choice.label };
-    let wait = format!("{name} is drafting the points from your question…");
-    let draw = |s: State| {
-        let mut rt = Runtime::new(s, |s, _| crate::compare_view::view(s, &Palette::new(true)),
-            (1280.0, 2000.0), Env::new(true, 1.0));
-        rt.frame(0.0);
-        rt
-    };
-    state.compare.drafting = true;
-    state.compare.draft_compare_id = Some(id);
-    let mut rt = draw(state);
-    assert_eq!(sparks(&rt), ["compare-draft-spark"]);
-    assert!(rt.elements().iter().any(|e| e.role == "status" && e.key.as_deref() == Some("compare-draft-line")));
-    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(wait.as_str())));
-    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("compare-draft-points")));
-    rt.update(|s, _| { s.compare.drafting = false; });
-    rt.frame(0.0);
-    assert!(sparks(&rt).is_empty());
-    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("compare-draft-points")));
-    assert_eq!(rt.wake_deadline(), None);
-}

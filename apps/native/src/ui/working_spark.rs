@@ -74,4 +74,4 @@ pub(super) fn working_spark(l: &crate::look::controls::Look, key: impl Into<Stri
 
 #[cfg(test)]
 #[path = "working_spark_tests.rs"]
-mod working_spark_tests;
+pub(crate) mod working_spark_tests;
