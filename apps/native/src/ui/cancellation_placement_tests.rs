@@ -207,7 +207,10 @@ fn stopped_receipt_uses_outside_discs_and_mono_list_lines_in_the_mounted_thread(
                 near(dot.rect[2], d);
                 near(dot.rect[3], d);
                 near(dot.radius, d / 2.0);
-                near(dot.rect[1] - line.rect[1], 8.0); // First baseline − disc − lift, Chromium capture.
+                // The capture starts each disc 8–8.5px below its line's top;
+                // allow the single-pixel raster difference between the engines.
+                let top = dot.rect[1] - line.rect[1];
+                assert!((top - 8.25).abs() < 1.0, "the outside disc sits on the first line, got {top}px");
                 near(line.rect[0] - dot.rect[0], inset);
                 near(line.rect[3], font.line_px());
                 // The list item is auto-filled across its grid cell. Read the rendered glyph extents
