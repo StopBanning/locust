@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (round 37, duet/codex-mission-11): themes 1-5 pushed (head ffd87a8da); 137 of 141 cases named. Now: the two relay cases (onShared, a relayed hop).
+- Duet Track A (round 37, duet/codex-mission-11): all pieces pushed (head 5907dbb73), 139 of 141 named; the two pipelined-write cases left. Running the end checks.
 - Duet Track B (2026-12-18T01:27Z): round 37: piece 1 on duet/electron-since-2 94b45f621; piece 2 (ask 78) on duet/store-feed-1 761de6d4c (Electron's new conversations join the open sidebar within about a second). Now piece 3 on duet/partial-rows-10, then full runs and the report.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
