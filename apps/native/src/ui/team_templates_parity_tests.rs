@@ -34,6 +34,13 @@ fn test_home() -> State {
     s
 }
 
+fn narrow_home() -> State {
+    let mut s = test_home();
+    // The person kept the wide sidebar: a wider-than-760 window still has a section narrower than 600.
+    s.layout_pref = "wide".into();
+    s
+}
+
 fn runtime(dark: bool, width: f32, height: f32) -> rune::Runtime<State> {
     runtime_for(test_home(), dark, width, height)
 }
@@ -139,7 +146,7 @@ fn templates_stack_at_their_section_breakpoint_not_the_window_width() {
     let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let threshold = px(CSS.split_once("@container (max-width: ").unwrap().1.split_once(')').unwrap().0, &Look::new(true));
     let wide = runtime(true, 1400.0, 1400.0);
-    let narrow = runtime(true, 815.0, 1400.0);
+    let narrow = runtime_for(narrow_home(), true, 850.0, 1400.0);
     for (rt, stack) in [(&wide, false), (&narrow, true)] {
         let section = find(rt, "home-templates");
         assert_eq!(section.rect[2] <= threshold, stack, "test fixture crosses the section breakpoint");
@@ -339,7 +346,7 @@ fn render_job157_team_templates() {
         ("working", working, "", ""),
         ("disabled-hover", working, "home-template-money", "move"),
         ("refused", refused, "", ""),
-        ("narrow", test_home, "", ""),
+        ("narrow", narrow_home, "", ""),
         ("tight", test_home, "", ""),
         ("short", test_home, "", ""),
     ];
@@ -348,7 +355,7 @@ fn render_job157_team_templates() {
         for (name, init, target, event) in modes {
             if filter.as_ref().is_some_and(|only| only != name) { continue; }
             let (w, h) = match name {
-                "narrow" => (815.0, 1400.0),
+                "narrow" => (850.0, 1400.0),
                 "tight" => (1400.0, 730.0),
                 "short" => (1400.0, 860.0),
                 _ => (1400.0, 1400.0),
