@@ -2582,14 +2582,16 @@ fn home_starters(s: &State, l: &crate::look::controls::Look) -> (El, El) {
         let secondary = l.c("text-secondary");
         let words_ink = if row_pointer { secondary } else { l.c("text-muted") };
         let compare_radius = crate::look::shape::HOME_STARTER_COMPARE_CORNER;
+        let compare_edge = 1.0;
         let compare_id = starter.id.clone();
         let compare = row().gap(6.0).center_y().px(10.0).py(3.0).shrink_weight(0.0)
             .radius(compare_radius).fill(if on_compare { wash } else { Color::TRANSPARENT })
-            .border(1.0, if row_pointer { edge } else { Color::TRANSPARENT }).border_layout()
+            .border(compare_edge, if row_pointer { edge } else { Color::TRANSPARENT }).border_layout()
             .hover_group_focus().hover_motion(hover, hover)
             .children((!row_pointer).then(|| rune::el().a11y_hidden().key("starter-compare-keyboard-edge")
-                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(compare_radius)
-                .border(1.0, edge).group_opacity(0.0, 1.0)))
+                // Rune pins to the padding box; draw CSS's retained one-pixel border at the actual edge.
+                .pin(Some(-compare_edge), Some(-compare_edge), Some(-compare_edge), Some(-compare_edge))
+                .radius(compare_radius).border(compare_edge, edge).group_opacity(0.0, 1.0)))
             .child(controls::glyph(l, &icons::COLUMNS, 13.0, Some(words_ink)).group_color(secondary))
             .child(text(COMPARE).font(type_::BODY).color(words_ink).group_color(secondary))
             .role("button").label(format!("Compare models on: {}", starter.label))

@@ -363,6 +363,7 @@ fn starter_main_and_compare_paint_their_own_pointer_focus_and_held_states() {
         assert!(shape(&rt, compare).focus_visible, "Compare itself remains a Tab stop");
         let outline = shape(&rt, "starter-compare-keyboard-edge");
         assert_eq!(outline.border, l.c("border-card"), "focus on Compare paints its card stroke");
+        assert_eq!(outline.target, shape(&rt, compare).target, "the keyboard stroke traces the same outer border");
         assert_eq!(shape(&rt, compare).fill.a, 0.0, "focus-only Compare does not paint hover fill");
         let at = rt.find(compare).unwrap();
         rt.pointer_move(at.0, at.1);
