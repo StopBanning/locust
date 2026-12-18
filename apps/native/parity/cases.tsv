@@ -1972,11 +1972,11 @@ apps/desktop/src/main/codex-mission.test.ts	refuses a runtime whose event stream
 apps/desktop/src/main/codex-mission.test.ts	runs a Cursor mission under its own command and its own normalizer	yes
 apps/desktop/src/main/codex-mission.test.ts	sends a Copilot teammate the effort it was given (the 2026-10-10 sweep: neither route sent it)	yes
 apps/desktop/src/main/codex-mission.test.ts	gives every Copilot run Locust’s command guard as a plugin, and no other runtime that plugin (0.721)	yes
-apps/desktop/src/main/codex-mission.test.ts	starts none of the MCP servers in the person’s Copilot settings in Ask, and asks for them only there (0.824)	no
-apps/desktop/src/main/codex-mission.test.ts	starts no Cursor turn in Ask beside a live Edit run that holds connector rules in the same folder (0.825)	no
+apps/desktop/src/main/codex-mission.test.ts	starts none of the MCP servers in the person’s Copilot settings in Ask, and asks for them only there (0.824)	yes
+apps/desktop/src/main/codex-mission.test.ts	starts no Cursor turn in Ask beside a live Edit run that holds connector rules in the same folder (0.825)	yes
 apps/desktop/src/main/codex-mission.test.ts	lets a Cursor mission edit when asked, and never forces its commands	yes
 apps/desktop/src/main/codex-mission.test.ts	records nothing when the chosen options cannot be turned into a command	yes
-apps/desktop/src/main/codex-mission.test.ts	runs a read-only Cursor mission on Windows in its ask mode, without the sandbox Windows cannot run	no
+apps/desktop/src/main/codex-mission.test.ts	runs a read-only Cursor mission on Windows in its ask mode, without the sandbox Windows cannot run	yes
 apps/desktop/src/main/codex-mission.test.ts	runs a read-only Cursor mission where the sandbox is real, and asks for it	yes
 apps/desktop/src/main/codex-mission.test.ts	names the runtime the user actually chose when it is unavailable	yes
 apps/desktop/src/main/codex-mission.test.ts	collapses a burst of records into one durable append	yes
@@ -1996,8 +1996,8 @@ apps/desktop/src/main/codex-mission.test.ts	refuses when there is no active run 
 apps/desktop/src/main/codex-mission.test.ts	quotes a waiting message into the prompt as a claim, records it, and marks it delivered only once the runtime starts	yes
 apps/desktop/src/main/codex-mission.test.ts	plans in the plan MODE, and only where the sandbox already refuses writes	yes
 apps/desktop/src/main/codex-mission.test.ts	tells a read-only OpenCode run it has no shell, and no other run (A2.20)	yes
-apps/desktop/src/main/codex-mission.test.ts	gives a read-only OpenCode run Locust’s git tool, told of in OpenCode’s own instructions rather than the prompt (0.818)	no
-apps/desktop/src/main/codex-mission.test.ts	runs a sealed look with no tool and no brief: OpenCode refuses it every tool (0.824, Grok’s review #4)	no
+apps/desktop/src/main/codex-mission.test.ts	gives a read-only OpenCode run Locust’s git tool, told of in OpenCode’s own instructions rather than the prompt (0.818)	yes
+apps/desktop/src/main/codex-mission.test.ts	runs a sealed look with no tool and no brief: OpenCode refuses it every tool (0.824, Grok’s review #4)	yes
 apps/desktop/src/main/codex-mission.test.ts	keeps the person's own words as the recorded prompt, not the briefing	yes
 apps/desktop/src/main/codex-mission.test.ts	refuses to run on messages the ledger cannot record, and says so	yes
 apps/desktop/src/main/codex-mission.test.ts	runs without the channel when it cannot be read, and reports that on the receipt	yes

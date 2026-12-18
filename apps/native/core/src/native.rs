@@ -158,6 +158,13 @@ pub mod hooks {
     /// Fired once with the new turn's ledger, after its record is made and before the messages it was shown are linked.
     #[cfg(test)]
     pub(super) static BEFORE_PEER_LINKS: Mutex<Option<Box<dyn FnOnce(&Path) + std::marker::Send>>> = Mutex::new(None);
+    /// While set, a hooked OpenCode run carries the OpenCode 1 config its own command would have (the fake's argv still
+    /// stands in for OpenCode's).
+    #[cfg(test)]
+    pub(super) static OPENCODE_ONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// Fired once with a turn's command, once its config and folder are set and before it is launched.
+    #[cfg(test)]
+    pub(super) static AFTER_COMMAND: Mutex<Option<Box<dyn FnOnce(&Command) + std::marker::Send>>> = Mutex::new(None);
     /// Which runtimes set themselves up on their first start, while set (Electron's injected `setsItselfUp`). Unset,
     /// none does: a test never reads this machine's OpenCode folder.
     pub static SETS_ITSELF_UP: Mutex<Option<fn(&str) -> bool>> = Mutex::new(None);
@@ -179,6 +186,12 @@ pub mod hooks {
         clear_poison();
         super::reset_relay_state();
         super::CLOSING.store(false, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(test)]
+        OPENCODE_ONE.store(false, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(test)]
+        {
+            *crate::invariants::lock(&AFTER_COMMAND) = None;
+        }
         crate::runtime::opencode_config::FAIL_V2_GUARD.with(|f| f.set(false));
         *crate::invariants::lock(&STATE) = (Some(store), command);
         *crate::invariants::lock(&SETS_ITSELF_UP) = None;
@@ -347,6 +360,11 @@ fn command_for_turn(
             }
             let mut c = Command::new(program);
             c.args(args);
+            #[cfg(test)]
+            if runtime == "opencode" && hooks::OPENCODE_ONE.load(Ordering::SeqCst) {
+                let store = store().ok_or_else(|| io::Error::other("Native data folder could not be determined"))?;
+                crate::runtime::opencode_config::configure_with_seal(&mut c, mode, &store, false, sealed)?;
+            }
             return Ok(c);
         }
     }
@@ -3455,6 +3473,11 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         &origin,
         continues_folder_mission.as_deref(),
     )?;
+    // Cursor reads connector rules from the folder, not the run: beside a live Edit run holding them, an Ask or Plan
+    // turn there could use the person's connectors, so it is not started (codex-mission.ts:2540-2547, 0.825).
+    if runtime_name == "cursor" && mode.sandbox() == "read-only" && crate::cursor_config::connectors_held_in(store.root(), &folder) {
+        return Err(CURSOR_CONNECTORS_HELD.into());
+    }
     let checkpoint_prompt = job.prompt.clone();
     // A switch starts the new agent with the brief, not the bare reply, and records the brief as the turn's words.
     if handoff.is_none() && let Some(switch) = &switched {
@@ -3645,25 +3668,14 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         Some(told) => format!("{told}\n\n{runtime_prompt}"),
         None => runtime_prompt,
     };
-    // codex-mission.ts: a read-only OpenCode run is told it has no shell (A2.20), and a Plan run is told to plan, last,
-    // so it is the instruction closest to the answer; the sandbox is checked as well as the mode. Never after a
-    // command the person typed, which goes to the runtime alone.
-    let runtime_prompt = if typed_command {
-        runtime_prompt
-    } else {
-        let mut told = runtime_prompt;
-        if runtime_name == "opencode" && mode.sandbox() == "read-only" {
-            told = format!("{told}\n\n{}", crate::briefing::opencode_read_only_section());
-        }
-        if let Some(plan) = crate::briefing::plan_section_for(runtime_name, mode) {
-            told = format!("{told}\n\n{plan}");
-        }
-        told
+    // codex-mission.ts: a Plan run is told to plan, last, so it is the instruction closest to the answer; the sandbox is
+    // checked as well as the mode. A read-only OpenCode run without Locust's git tool is told it has no shell (A2.20),
+    // below, once its command says whether it has the tool. Never after a command the person typed, which goes to the
+    // runtime alone.
+    let runtime_prompt = match crate::briefing::plan_section_for(runtime_name, mode).filter(|_| !typed_command) {
+        Some(plan) => format!("{runtime_prompt}\n\n{plan}"),
+        None => runtime_prompt,
     };
-    // Codex's own plan mode, with today's brief kept for a server that refuses it, and OpenCode's plan agent, with
-    // today's brief kept for OpenCode 2, which runs Locust's own agent instead (round 32, Colin's ask 50).
-    let plan_fallback = (matches!(runtime_name, "codex" | "opencode") && mode == Mode::Plan && !typed_command)
-        .then(|| crate::briefing::told_to_plan(&runtime_prompt));
     let id = new_id();
     // Best effort: a record that is not written costs the next turn a full brief, and nothing else.
     if let Some(record) = &brief_record
@@ -3762,16 +3774,44 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             command.env(key, value);
         }
     }
-    // openCodeModeEnv: a worktree run reaches its parent repository's `.git`; a run with no shell gets Locust's git tool.
+    // openCodeModeEnv: a worktree run reaches its parent repository's `.git`; a run with no shell gets Locust's git tool,
+    // and OpenCode's own instructions tell every agent of the run to use it (0.818, codex-mission.ts:2548-2551).
+    let mut git_tool_given = false;
     if runtime_name == "opencode" {
-        let git_reads = std::env::current_exe().ok().map(|exe| vec![exe.to_string_lossy().into_owned(), "--git-reads".to_owned()]);
+        let told_of_it = (mode.sandbox() == "read-only" && !sealed).then(|| opencode_git_tool_file(&store)).flatten();
+        let git_reads = told_of_it
+            .as_ref()
+            .and(std::env::current_exe().ok())
+            .map(|exe| vec![exe.to_string_lossy().into_owned(), "--git-reads".to_owned()]);
         let root = repository_root.as_deref().map(|r| r.to_string_lossy().into_owned());
         let at = folder.to_string_lossy().into_owned();
         crate::runtime::opencode_config::rewrite_config(&mut command, |config| {
-            crate::runtime::opencode_config::for_run(config, mode, sealed, root.as_deref(), git_reads.as_deref(), &at)
+            let config = crate::runtime::opencode_config::for_run(config, mode, sealed, root.as_deref(), git_reads.as_deref(), &at);
+            match told_of_it.as_deref().filter(|_| config["mcp"]["locust_git"].is_object()) {
+                Some(file) => {
+                    git_tool_given = true;
+                    crate::runtime::opencode_config::with_instructions(config, file)
+                }
+                None => config,
+            }
         });
     }
+    // A read-only OpenCode run without the git tool is told in its prompt that it has no shell (codex-mission.ts:3054-3057),
+    // never after a command the person typed. OpenCode keeps its own plan mode, so this is still what comes last.
+    let runtime_prompt = if runtime_name == "opencode" && mode.sandbox() == "read-only" && !typed_command && !git_tool_given {
+        format!("{runtime_prompt}\n\n{}", crate::briefing::opencode_read_only_section())
+    } else {
+        runtime_prompt
+    };
+    // Codex's own plan mode, with today's brief kept for a server that refuses it, and OpenCode's plan agent, with
+    // today's brief kept for OpenCode 2, which runs Locust's own agent instead (round 32, Colin's ask 50).
+    let plan_fallback = (matches!(runtime_name, "codex" | "opencode") && mode == Mode::Plan && !typed_command)
+        .then(|| crate::briefing::told_to_plan(&runtime_prompt));
     command.current_dir(&folder);
+    #[cfg(test)]
+    if let Some(hook) = crate::invariants::lock(&hooks::AFTER_COMMAND).take() {
+        hook(&command);
+    }
     for (key, value) in &launch_env {
         command.env(key, value);
     }
@@ -4669,6 +4709,17 @@ fn terminal(kind: &str) -> bool {
 
 /// codex-mission.ts:3243's words for a run stopped before its launch.
 const STOPPED_BEFORE_LAUNCH: &str = "The Codex mission was stopped before launch.";
+/// codex-mission.ts:2546: a Cursor turn in Ask or Plan refused beside a live Edit run holding connector rules (0.825).
+const CURSOR_CONNECTORS_HELD: &str = "A Cursor teammate in Edit is working in this folder, and until its turn ends Cursor lets any turn here use your connectors. Your message has not been sent; send it again when that turn ends.";
+
+/// opencode-git-reads.ts writeOpenCodeGitReads: the file in OpenCode's `instructions` that tells a read-only run about
+/// Locust's git tool, in the data folder. None when it could not be written: the run then goes without the tool and is
+/// told in its prompt that its shell is off.
+fn opencode_git_tool_file(store: &Store) -> Option<String> {
+    let file = store.root().join("opencode-git-tool.md");
+    std::fs::write(&file, format!("{}\n", crate::briefing::OPENCODE_GIT_TOOL_RULE)).ok()?;
+    Some(file.to_string_lossy().into_owned())
+}
 
 fn record_failure(writer: &mut LedgerWriter, cancelled: bool, error: &io::Error) {
     let event = Normalizer::default().finish(cancelled, &error.to_string());

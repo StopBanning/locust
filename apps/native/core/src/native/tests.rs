@@ -4506,6 +4506,9 @@ mod ledger_cases;
 #[cfg(test)]
 #[path = "start_cases_tests.rs"]
 mod start_cases;
+#[cfg(test)]
+#[path = "runtime_cases_tests.rs"]
+mod runtime_cases;
 
 fn end_undo_case(t: &Temp, started: &str) {
     finished(started);

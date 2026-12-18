@@ -158,11 +158,15 @@ pub fn narrate_section() -> String {
 }
 
 /// workroom-briefing.ts `openCodeReadOnlySection` (A2.20): in Ask or Plan, OpenCode refuses every shell call and the run
-/// ends there, so a read-only OpenCode run is told so. Electron says it in OpenCode's own instructions instead when the
-/// run has Locust's git tool (0.818); native has no git tool, so it is always said here.
+/// ends there, so a read-only OpenCode run is told so. A run with Locust's git tool is told in OpenCode's own
+/// instructions instead (0.818, `OPENCODE_GIT_TOOL_RULE`), so this is said only to a run without it.
 pub fn opencode_read_only_section() -> String {
     "You have no shell in this mode -- not git, not cat, not ls: every shell command is refused. Use your read, grep, glob and list tools, and answer from what the files show.".to_owned()
 }
+
+/// workroom-briefing.ts:587-588 `OPENCODE_GIT_TOOL_RULE`: what a read-only OpenCode run with Locust's git tool is told,
+/// as a file in OpenCode's own `instructions`, which every agent of the run reads, a /review subagent included.
+pub const OPENCODE_GIT_TOOL_RULE: &str = "This run has no shell: every shell command is refused, git included. For git, use the locust_git tools (status, diff, log, show, blame, branches); for files, your read, grep, glob and list tools.";
 
 /// workroom-briefing.ts `planSection`: what a Plan run is told, last of everything, so it is the instruction closest
 /// to the model's answer.
