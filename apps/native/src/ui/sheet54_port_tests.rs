@@ -323,9 +323,10 @@ fn render_job156_sheet_on_its_own_ground() {
         let mut s = conversation_in(&dir.0);
         let mut book = budget();
         let rows = vec![
-            vec![cell("Category", Text), cell("US Dollars", Text), cell("Paid?", Text)],
-            vec![cell("Rent", Text), cell("1400.00", Number), cell("TRUE", Boolean)],
-            vec![cell("A very long descriptive label that needs its complete contents in the title", Text), cell("=SUM(B2:B2)", Formula), cell("#N/A", Error)],
+            vec![cell("Category", Text), cell("US Dollars", Text), cell("Paid?", Text), cell("Notes", Text)],
+            vec![cell("Rent", Text), cell("1400.00", Number), cell("TRUE", Boolean), cell("", Text)],
+            vec![cell("Total", Text), cell("=SUM(B2:B2)", Formula), cell("#N/A", Error),
+                cell("A very long descriptive label that needs its complete contents in the title", Text)],
         ];
         book.sheets[0].rows = match mode.as_str() {
             "empty" => Vec::new(),
