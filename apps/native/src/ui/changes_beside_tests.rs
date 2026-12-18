@@ -1,0 +1,126 @@
+use super::*;
+use rune::{ElementInfo, Env, Runtime};
+
+fn mount(diff: Option<Result<changes::Folder, String>>, dark: bool) -> Runtime<State> {
+    let mut s = State::default();
+    scene(&mut s);
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    s.changes.open = true;
+    s.changes.diff = diff;
+    s.changes.files = false;
+    let mut rt = Runtime::new(
+        s,
+        move |s, _| {
+            if s.changes.open {
+                beside_view(s, &Palette::new(dark), 520.0)
+            } else {
+                col()
+            }
+        },
+        (520.0, 640.0),
+        Env::new(dark, 1.0),
+    );
+    let (sans, mono) = crate::look::FAMILIES;
+    rt.set_font_families(sans, mono);
+    rt.frame(0.0);
+    rt
+}
+
+fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn says(rt: &Runtime<State>, words: &str) -> bool {
+    rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(words))
+}
+
+fn click(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+}
+
+// case: apps/desktop/src/renderer/src/components/ChangesPanel.tsx:166–182 and shell.css:7964–7968,20883–20902.
+#[test]
+fn beside_changes_keeps_its_frame_and_close_in_loading_clean_and_no_repository_states() {
+    for dark in [true, false] {
+        let l = crate::look::controls::Look::new(dark);
+        for (diff, words) in [
+            (None, "Reading the folder’s changes…"),
+            (Some(Ok(changes::Folder::default())), "Nothing has changed here since the branch left its base."),
+            (Some(Err("native stderr is not shown here".into())), "This folder is not a git repository, so there are no changes to show."),
+        ] {
+            let mut rt = mount(diff, dark);
+            let pane = element(&rt, "changes-panel");
+            assert_eq!(pane.role, "complementary");
+            assert_eq!(pane.rect[2], 520.0);
+            assert_eq!(pane.fill, l.c("bg-chrome"));
+            assert_eq!(pane.border, l.c("border-hairline"));
+            assert!(says(&rt, words), "expected {words:?}");
+            assert!(rt.find("changes-side").is_none());
+            click(&mut rt, "changes-close");
+            assert!(rt.find("changes-panel").is_none());
+            assert!(crate::pages::is(&rt.state, crate::pages::Page::Conversation));
+        }
+    }
+}
+
+fn diff_fixture() -> changes::Folder {
+    changes::Folder {
+        base: "main".into(),
+        branch: "review-fixture".into(),
+        files: changes::parse(concat!(
+            "diff --git a/docs/added.txt b/docs/added.txt\nnew file mode 100644\n--- /dev/null\n+++ b/docs/added.txt\n@@ -0,0 +1,2 @@\n+added first\n+added second\n",
+            "diff --git a/src/modified.txt b/src/modified.txt\n--- a/src/modified.txt\n+++ b/src/modified.txt\n@@ -1,3 +1,3 @@\n first line\n-before\n+after\n last line\n",
+            "diff --git a/src/removed.txt b/src/removed.txt\ndeleted file mode 100644\n--- a/src/removed.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-remove this line\n",
+        )),
+        ..changes::Folder::default()
+    }
+}
+
+// case: apps/desktop/src/renderer/src/components/ChangesPanel.tsx:92–100,106–129,185–188,235–278,357–373.
+#[test]
+fn beside_changes_folds_each_file_and_tree_press_reopens_that_file() {
+    let mut rt = mount(Some(Ok(diff_fixture())), true);
+    assert!(says(&rt, "main → review-fixture"));
+    assert!(rt.find("changes-side").is_none());
+    let regions = || ["Changes to docs/added.txt", "Changes to src/modified.txt", "Changes to src/removed.txt"];
+    let labels = |rt: &Runtime<State>| {
+        rt.elements().into_iter().filter(|el| !el.exiting && el.role == "region")
+            .filter_map(|el| el.label).collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&rt), regions());
+    click(&mut rt, "changes-file-1");
+    assert_eq!(element(&rt, "changes-file-1").expanded, Some(false));
+    assert_eq!(labels(&rt), [regions()[0], regions()[2]]);
+    click(&mut rt, "changes-files");
+    assert_eq!(element(&rt, "changes-side").rect[2], 190.0);
+    click(&mut rt, "changes-tree-file-1");
+    assert_eq!(element(&rt, "changes-file-1").expanded, Some(true));
+    assert_eq!(labels(&rt), regions());
+}
+
+// case: apps/desktop/src/renderer/src/components/ChangesPanel.tsx:137–168 and shell.css:7920–7958.
+#[test]
+fn beside_changes_more_overlays_the_diffs_and_controls_their_disclosure() {
+    let mut rt = mount(Some(Ok(diff_fixture())), false);
+    let diff = element(&rt, "changes-diffs").rect;
+    click(&mut rt, "changes-more");
+    assert_eq!(element(&rt, "changes-diffs").rect, diff, "the menu is out of flow");
+    let menu = element(&rt, "changes-menu");
+    let more = element(&rt, "changes-more");
+    assert_eq!(menu.rect[0] + menu.rect[2], more.rect[0] + more.rect[2]);
+    assert!(menu.rect[1] >= more.rect[1] + more.rect[3]);
+    click(&mut rt, "changes-menu-Collapse all files");
+    assert!(rt.find("changes-menu").is_none());
+    for i in 0..3 {
+        assert_eq!(element(&rt, &format!("changes-file-{i}")).expanded, Some(false));
+    }
+    click(&mut rt, "changes-more");
+    click(&mut rt, "changes-menu-Expand all files");
+    for i in 0..3 {
+        assert_eq!(element(&rt, &format!("changes-file-{i}")).expanded, Some(true));
+    }
+}

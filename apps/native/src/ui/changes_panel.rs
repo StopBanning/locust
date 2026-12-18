@@ -442,7 +442,7 @@ fn viewer_action(p: &Palette, icon: &'static rune::Icon, name: &'static str, act
 
 /// ChangesPanel.tsx's head (`.lc-viewer__head`): the files toggle, the branch and the change's line counts, then More
 /// (show or hide files, collapse, expand, refresh) and Close, as icon buttons with their names.
-fn head(s: &State, p: &Palette) -> El {
+fn head(s: &State, p: &Palette, beside: bool) -> El {
     let panel = &s.changes;
     let l = crate::look::controls::Look::new(p.dark);
     let shortcut = if cfg!(target_os = "macos") { "Cmd+Shift+Y" } else { "Ctrl+Shift+Y" };
@@ -466,7 +466,8 @@ fn head(s: &State, p: &Palette) -> El {
         .key("changes-head")
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
         .child(files)
-        .child(text(branch).key("changes-branch").font(type_::BODY.mono()).color(l.c("text-secondary")).shrink().truncate());
+        .child(text(branch).key("changes-branch").font(if beside { description(&l).mono() } else { type_::BODY.mono() })
+            .color(l.c("text-secondary")).shrink().truncate());
     if let Some(Ok(diff)) = &panel.diff
         && !diff.files.is_empty()
     {
@@ -502,7 +503,7 @@ fn head(s: &State, p: &Palette) -> El {
                 .focusable(true)
                 .focus_ring(2.0, 1.0, l.c("text-secondary"))
                 .on_press(move |s: &mut State| {
-                    if crate::pages::is(s, crate::pages::Page::Changes) && s.changes.folder == folder
+                    if active(s) && s.changes.folder == folder
                         && walk_target(s).is_some_and(|(_, id)| id == mission)
                     {
                         walk_through(s);
@@ -520,28 +521,37 @@ fn head(s: &State, p: &Palette) -> El {
         )
         .child(
             viewer_action(p, &crate::look::icons::CLOSE, "Close", false, 13.0)
-                .on_press(|s: &mut State| {
-                    if crate::pages::is(s, crate::pages::Page::Changes) {
-                        crate::pages::show(s, crate::pages::Page::Conversation);
+                .on_press(move |s: &mut State| {
+                    if beside {
+                        close(s);
+                    } else {
+                        if crate::pages::is(s, crate::pages::Page::Changes) {
+                            crate::pages::show(s, crate::pages::Page::Conversation);
+                        }
+                        s.changes.menu = false;
                     }
-                    s.changes.menu = false;
                 })
                 .key("changes-close"),
         )
 }
 
 /// The More menu, in Electron's words and order.
-fn more_menu(s: &State, p: &Palette) -> El {
+fn more_menu(s: &State, p: &Palette, beside: bool) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let item = |words: &'static str, run: fn(&mut State)| {
         row()
             .w_full()
-            .py(7.0)
+            .py(if beside { 6.0 } else { 7.0 })
             .px(10.0)
             .radius(crate::look::shape::CHANGES_PANEL_MORE_MENU_CORNER)
-            .hover(l.c("bg-selected"))
-            .child(text(words).font(l.ty.control).color(l.c("text-primary")))
+            .hover(l.c(if beside { "bg-control" } else { "bg-selected" }))
+            .hover_group()
+            .child(text(words).font(if beside { description(&l) } else { l.ty.control })
+                .color(l.c(if beside { "text-secondary" } else { "text-primary" }))
+                .group_color(l.c("text-primary")))
             .role("menuitem")
+            .focusable(true)
+            .key(format!("changes-menu-{words}"))
             .label(words)
             .on_press(move |s: &mut State| {
                 run(s);
@@ -549,15 +559,14 @@ fn more_menu(s: &State, p: &Palette) -> El {
             })
     };
     let files_words = if s.changes.files { "Hide files" } else { "Show files" };
-    row().w_full().justify_end().child(crate::window_glass::frosted_surface(s, p.dark,
-        col()
+    let menu = col()
             .key("changes-menu")
-            .w(200.0)
+            .w(if beside { 190.0 } else { 200.0 })
             .padding(4.0)
-            .radius(crate::look::shape::CHANGES_PANEL_MORE_MENU_CHANGES_MENU)
-            .fill(l.c("bg-raised-2"))
-            .border(1.0, l.c("border-strong"))
-            .box_shadow(l.t.shadows("shadow-menu").first().copied().unwrap_or_default())
+            .radius(if beside { crate::look::shape::CHANGES_PANEL_MORE_MENU_CORNER } else { crate::look::shape::CHANGES_PANEL_MORE_MENU_CHANGES_MENU })
+            .fill(l.c(if beside { "bg-raised" } else { "bg-raised-2" }))
+            .border(1.0, l.c(if beside { "border-hairline" } else { "border-strong" }))
+            .box_shadow(l.t.shadows(if beside { "shadow-dropdown" } else { "shadow-menu" }).first().copied().unwrap_or_default())
             .role("menu")
             .child(item(files_words, |s| s.changes.files = !s.changes.files))
             .child(item("Collapse all files", |s| {
@@ -566,8 +575,20 @@ fn more_menu(s: &State, p: &Palette) -> El {
                 }
             }))
             .child(item("Expand all files", |s| s.changes.folded.clear()))
-            .child(item("Refresh", |s| refresh(s, None)))),
-    )
+            .child(item("Refresh", |s| {
+                let showing = s.changes.diff.as_ref().and_then(|d| d.as_ref().ok())
+                    .map(|d| d.showing.clone()).filter(|sha| sha != "all");
+                refresh(s, showing.as_deref());
+            }));
+    if beside {
+        // The menu sits 4px below More's bottom edge and ends at its right edge
+        // (shell.css:7920–7939). Position it over the body, never put it in flow.
+        let action = 13.0 + 2.0 * 3.0;
+        menu.pin(None, Some(l.t.px("space-4") + action + 4.0),
+            Some(l.t.px("space-5") + action + l.t.px("space-3")), None)
+    } else {
+        row().w_full().justify_end().child(crate::window_glass::frosted_surface(s, p.dark, menu))
+    }
 }
 
 /// A Markdown document's change as passages, `DocumentChange.tsx` / shell.css:21554–21608.
@@ -850,10 +871,16 @@ fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette) -> El {
     files
 }
 
+fn description(l: &crate::look::controls::Look) -> rune::TextStyle {
+    let size = l.t.px("text-description");
+    rune::TextStyle { size, line_height: size * type_::LEADING, ..type_::BODY }
+}
+
 /// .lc-changes__note (shell.css:7964–7968).
-fn changes_note(words: impl Into<String>, p: &Palette) -> El {
+fn changes_note(words: impl Into<String>, p: &Palette, beside: bool) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    text(words.into()).font(type_::BODY).color(l.c("text-muted")).padding(l.t.px("space-5")).wrap()
+    text(words.into()).font(if beside { description(&l) } else { type_::BODY })
+        .color(l.c("text-muted")).padding(l.t.px("space-5")).wrap()
 }
 
 /// The same card owns the reading, refusal and summary. ChangesPanel.tsx:216–233 / shell.css:8093–8126.
@@ -887,17 +914,29 @@ fn walkthrough_box(walk: &Walk, teammate: &str, p: &Palette) -> El {
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
+    panel_view(s, p, None)
+}
+
+/// App.tsx:11360–11366 mounts this reader beside the conversation.
+pub(super) fn beside_view(s: &State, p: &Palette, width: f32) -> El {
+    panel_view(s, p, Some(width))
+}
+
+fn panel_view(s: &State, p: &Palette, width: Option<f32>) -> El {
+    let beside = width.is_some();
     let panel = &s.changes;
-    let mut head = col().w_full().gap(6.0).child(self::head(s, p));
-    if panel.menu {
-        head = head.child(more_menu(s, p));
+    let mut head = col().w_full().gap(6.0).child(self::head(s, p, beside));
+    if panel.menu && !beside {
+        head = head.child(more_menu(s, p, beside));
     }
     let mut body = col().w_full();
     let mut side = None;
-    if let Some(result) = &panel.result {
+    if !beside && let Some(result) = &panel.result {
         body = body.child(text(result.clone()).color(p.amber).wrap())
     }
-    for (id, record) in &panel.records {
+    // ChangesPanel.tsx:179–278 draws only the current branch's change.
+    // Checkpoint receipts remain available in their own turn and in the legacy fixture.
+    for (id, record) in panel.records.iter().filter(|_| !beside) {
         if record["shared"] == true {
             continue;
         }
@@ -959,11 +998,13 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         body = body.child(undo);
     }
     match &panel.diff {
-        Some(Err(e)) => body = body.child(changes_note(e.clone(), p)),
+        Some(Err(e)) => body = body.child(changes_note(if beside {
+            "This folder is not a git repository, so there are no changes to show.".to_owned()
+        } else { e.clone() }, p, beside)),
         Some(Ok(diff)) => {
             if diff.files.is_empty() {
                 body = body.child(
-                    changes_note(changes::empty_diff_words(diff.commits.len()), p),
+                    changes_note(changes::empty_diff_words(diff.commits.len()), p, beside),
                 )
             }
             if panel.files {
@@ -986,6 +1027,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 let l = crate::look::controls::Look::new(p.dark);
                 let chevron = if open { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
                 let (folder, name) = f.path.rsplit_once('/').unwrap_or(("", f.path.as_str()));
+                let file_label = if beside {
+                    let style = description(&l);
+                    rune::TextStyle { weight: 600.0, ..style }
+                } else { type_::TITLE.lh(type_::BODY.line_height) };
                 let mut file_head = row()
                     .w_full()
                     .gap(6.0)
@@ -998,7 +1043,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
                     .border_layout()
                     .child(crate::look::controls::glyph(&l, chevron, 12.0, Some(l.c("text-primary"))))
-                    .child(text(name.to_owned()).font(type_::TITLE.lh(type_::BODY.line_height)).color(l.c("text-primary")).truncate());
+                    .child(text(name.to_owned()).font(file_label).color(l.c("text-primary")).truncate());
                 if !folder.is_empty() {
                     file_head = file_head.child(
                         text(folder.to_owned()).font(rune::TextStyle { size: crate::look::type_::CHANGES_FOLDER_PATH_PX, line_height: crate::look::type_::CHANGES_FOLDER_PATH_PX * type_::LEADING, ..type_::LABEL.mono() }).color(l.c("text-muted")).shrink().truncate(),
@@ -1017,7 +1062,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     .focusable(true)
                     .focus_ring(2.0, 1.0, l.c("focus-ring"))
                     .on_press(move |s: &mut State| {
-                        if !crate::pages::is(s, crate::pages::Page::Changes) || s.changes.folder != folder_at_draw
+                        if !active(s) || s.changes.folder != folder_at_draw
                             || !matches!(&s.changes.diff, Some(Ok(d))
                                 if d.showing == showing_at_draw && d.files.get(i).is_some_and(|f| f.path == path))
                         {
@@ -1068,7 +1113,15 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                             .child(words),
                     );
                 }
-                if open {
+                if open && beside {
+                    // ChangesPanel.tsx:278 uses DiffView, including for Markdown.
+                    // DocumentChange and earlier-turn views belong to FileViewer.
+                    let copy = f.after().map(|after| reply_actions::copy_button(s.copy_feedback.as_ref(), after, p));
+                    file = file.child(crate::diff_view::diff_view(
+                        s, crate::diff_view::Place::Panel(i), f, false, None,
+                        (panel.folder.to_str(), crate::diff_notes_ui::may_note(s)), copy, p,
+                    ));
+                } else if open {
                     let selected = panel.history.get(&f.path);
                     let unselected_turns;
                     let turns = if let Some(version) = selected {
@@ -1220,21 +1273,39 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             }
             if diff.truncated {
                 body = body.child(
-                    changes_note("The rest is too large to show here. Your own git has all of it.", p),
+                    changes_note("The rest is too large to show here. Your own git has all of it.", p, beside),
                 );
             }
         }
-        None => body = body.child(changes_note("Reading the folder’s changes…", p)),
+        None => body = body.child(changes_note("Reading the folder’s changes…", p, beside)),
     }
     let mut content = row().w_full().grow(1.0).min_h(0.0);
+    if beside {
+        // ChangesPanel.tsx:170–177 and changesKeys.ts:10–14: the shortcut is
+        // handled in the body, not on whatever else is open beside it.
+        content = content.on_key(|s: &mut State, event, _| {
+            let modifier = if cfg!(target_os = "macos") {
+                event.mods.cmd && !event.mods.ctrl
+            } else {
+                event.mods.ctrl && !event.mods.cmd
+            };
+            if active(s) && modifier && event.mods.shift && !event.mods.alt
+                && matches!(&event.key, rune::Key::Text(key) if key.eq_ignore_ascii_case("y"))
+            {
+                s.changes.files = !s.changes.files;
+                true
+            } else {
+                false
+            }
+        });
+    }
     if let Some(side) = side {
         content = content.child(side);
     }
     let l = crate::look::controls::Look::new(p.dark);
     // .lc-viewer, shell.css:20883–20902; the host still controls which pane contains it.
-    col()
+    let frame = col()
         .key("changes-panel")
-        .grow(1.0)
         .min_w(0.0)
         .h_full()
         .fill(l.c("bg-chrome"))
@@ -1243,7 +1314,13 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .child(head)
         .child(content.child(
             body.key("changes-diffs").grow(1.0).min_w(0.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }),
-        ))
+        ));
+    if let Some(width) = width {
+        let frame = frame.w(width).min_w(width).role("complementary").label("Changes");
+        if panel.menu { frame.child(more_menu(s, p, beside)) } else { frame }
+    } else {
+        frame.grow(1.0)
+    }
 }
 #[cfg(any(test, feature = "tooling"))]
 pub(super) fn scene(s: &mut State) {
@@ -1431,3 +1508,7 @@ mod changes_tree_file_ported_tests;
 #[cfg(test)]
 #[path = "changes_panel_redraw_tests.rs"]
 mod redraw_tests;
+
+#[cfg(test)]
+#[path = "changes_beside_tests.rs"]
+mod beside_tests;
