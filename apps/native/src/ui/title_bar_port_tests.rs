@@ -705,3 +705,30 @@ fn job162_title_running_dot_starts_opaque_and_follows_css_ease() {
         assert_eq!(mark.rect, first.rect, "the CSS animation is opacity only");
     }
 }
+
+#[cfg(feature = "tooling")]
+#[test]
+#[ignore = "Job 162 title pulse evidence; set LOCUST_JOB162_BADGE_SNAP, _THEME, _AT"]
+fn capture_job162_running_title_dot() {
+    let Ok(out) = std::env::var("LOCUST_JOB162_BADGE_SNAP") else { return };
+    let theme = std::env::var("LOCUST_JOB162_BADGE_THEME").unwrap_or_else(|_| "dark".into());
+    let at = std::env::var("LOCUST_JOB162_BADGE_AT").unwrap_or_else(|_| "0.4".into());
+    let dark = theme == "dark";
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS,
+        families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Run badge", (1219.0, 800.0), State::default, crate::view)
+    };
+    let app = rune::App::new(spec).init(move || {
+        let mut s = job161_run_window();
+        let id = s.ledger.as_ref().unwrap().conversation.conversation_id.clone();
+        s.appearance = Some(dark);
+        s.recent.clear();
+        chrome_161_pending(&mut s, id);
+        crate::rail::go_home(&mut s);
+        s
+    }).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    let tree = std::path::Path::new(&out).with_extension("json");
+    let args = ["--snap", &out, "--tree", tree.to_str().unwrap(), "--scale", "1", "--at", &at, "--theme", &theme];
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+}
