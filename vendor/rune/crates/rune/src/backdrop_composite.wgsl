@@ -59,11 +59,23 @@ fn vs(i: In) -> Out {
     return o;
 }
 
-@fragment
-fn fs(i: Out) -> @location(0) vec4<f32> {
+fn coverage(i: Out) -> f32 {
     let half = i.rect.zw * 0.5;
     let d = sd_rounded(i.p - (i.rect.xy + half), half, i.radii);
-    let cov = clamp(0.5 - d, 0.0, 1.0) * clip_alpha(i.p, i.clip, i.fade) * i.paint.y;
+    return clamp(0.5 - d, 0.0, 1.0) * clip_alpha(i.p, i.clip, i.fade) * i.paint.y;
+}
+
+// The first of the two draws: takes the sharp backdrop away where the record covers (blended `dst * (1 - a)`), so
+// the second, added on top, leaves `mix(sharp, blurred, cov)`. Over a see-through ground (a native material under the
+// window) the blurred backdrop is itself see-through, and laid over the sharp one it would let the sharp one show.
+@fragment
+fn fs_cover(i: Out) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, coverage(i));
+}
+
+@fragment
+fn fs(i: Out) -> @location(0) vec4<f32> {
+    let cov = coverage(i);
     let col = textureSampleLevel(blurred, smp, (i.p - u.place.xy) / u.place.zw, 0.0);
     // CSS saturate() uses a luminance matrix. Clamp in premultiplied linear space.
     if i.paint.x == 1.0 { return col * cov; }

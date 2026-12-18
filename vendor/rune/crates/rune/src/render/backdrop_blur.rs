@@ -71,7 +71,9 @@ pub(super) struct BackdropBlur {
     result_layout: wgpu::BindGroupLayout,
     composite_layout: wgpu::PipelineLayout,
     composite_shader: wgpu::ShaderModule,
-    composites: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
+    /// Per target format: the draw that takes the sharp backdrop away under the record, then the one that adds the
+    /// blurred backdrop (`backdrop_composite.wgsl` `fs_cover`, `fs`).
+    composites: Vec<(wgpu::TextureFormat, [wgpu::RenderPipeline; 2])>,
     sampler: wgpu::Sampler,
     dummy: wgpu::TextureView,
     uniforms: wgpu::Buffer,
@@ -221,7 +223,7 @@ impl BackdropBlur {
 
     pub(super) fn ensure_composite(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
         if self.composites.iter().any(|(f, _)| *f == format) { return; }
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = |entry: &str, blend: wgpu::BlendState| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("backdrop blur composite"),
             layout: Some(&self.composite_layout),
             vertex: wgpu::VertexState {
@@ -235,18 +237,21 @@ impl BackdropBlur {
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &self.composite_shader,
-                entry_point: Some("fs"),
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(Blend::SourceOver.state()),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
             cache: None,
         });
-        self.composites.push((format, pipeline));
+        // `dst * (1 - cov)`, then `+ blurred * cov`: inside the record the blurred backdrop replaces the sharp one.
+        let take = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
+        let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+        let pipelines = [
+            pipeline("fs_cover", wgpu::BlendState { color: take, alpha: take }),
+            pipeline("fs", wgpu::BlendState { color: add, alpha: add }),
+        ];
+        self.composites.push((format, pipelines));
     }
 
     /// Makes the pyramid's level 0 at least `need` texels, grown in `STEP`s and never past `cap`.
@@ -432,11 +437,13 @@ impl Renderer {
                 None => &self.bind_group,
             };
             pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
-            pass.set_pipeline(composite);
             pass.set_bind_group(0, bind, &[]);
             pass.set_bind_group(1, &pyramid.result, &[(record.slot * SLOTS) as u32 * SLOT as u32]);
             pass.set_vertex_buffer(0, self.instances.slice(..));
-            pass.draw(0..4, at..at + 1);
+            for pipeline in composite {
+                pass.set_pipeline(pipeline);
+                pass.draw(0..4, at..at + 1);
+            }
         }
         pass.set_scissor(scope, size);
     }

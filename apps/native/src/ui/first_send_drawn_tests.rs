@@ -238,3 +238,167 @@ fn a_blank_first_send_draws_no_turn() {
     let conversation = s.conversations.get("tm_codec").unwrap_or(&fresh);
     assert_eq!(first_send_on_screen(s, &s.teammates[0], conversation), None);
 }
+
+// A follow-up in a conversation already on screen (Big Brother's walk, 18 Dec, exec 3cd29e85e): after Send the thread
+// kept only the turns before it and said "Codec: Sending…" under it, with neither the sent words nor a starting line,
+// until the record had the new turn. Electron's press makes the same `starting` run for a follow-up as for a first
+// send (App.tsx:5871-5885 `withNewRun`, `setShownKey`), so the words and "Starting…" are drawn at once.
+const FOLLOW_UP: &str = "Now say it in French.";
+
+fn read_pane(header: Teammate, after_tip: Option<&str>, title: &str) -> LedgerPane {
+    LedgerPane {
+        header,
+        conversation: Conversation { conversation_id: Some("m_old".into()), turns: vec![("You".into(), title.into())] },
+        items: vec![
+            ledger::Item::User("Reply with the single word ok.".into()),
+            ledger::Item::Assistant { item_id: "a1".into(), text: "ok".into(), r#final: true },
+        ],
+        dir: std::env::temp_dir(),
+        worker: None,
+        snapshot: ledger::Snapshot { tip: "t1".into(), ..ledger::Snapshot::default() },
+        cold_tip: None,
+        due: f64::MAX,
+        loading: false,
+        after_tip: after_tip.map(str::to_owned),
+        after_tip_deadline: None,
+        backoff: 0.0,
+    }
+}
+
+fn shows_the_follow_up_once(rt: &Runtime<State>, words: &str) {
+    let drawn = texts(rt);
+    assert!(drawn.iter().any(|t| t == "ok"), "the turns before it stay: {drawn:?}");
+    assert_eq!(drawn.iter().filter(|t| *t == words).count(), 1, "the sent words are drawn once: {drawn:?}");
+    let label = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("live-step-label"));
+    assert_eq!(label.and_then(|e| e.text.or(e.label)).as_deref(), Some("Starting\u{2026}"), "App.tsx:5871 `phase: 'starting'`");
+}
+
+#[test]
+fn a_follow_up_is_drawn_under_the_thread_at_the_press() {
+    let (_dirs, _hook, mut rt) = fresh_window();
+    rt.update(|s, _| {
+        let header = s.teammates[0].clone();
+        s.ledger = Some(read_pane(header.clone(), None, "Reply with the single word ok."));
+        // main.rs `send`: the flight holds the words and the tip the record had at the press.
+        s.flight = Some(Flight {
+            teammate_id: header.id.clone(),
+            conversation_id: Some("m_old".into()),
+            header: Some(header),
+            after_tip: Some("t1".into()),
+            message: Some(FOLLOW_UP.into()),
+        });
+    });
+    rt.frame(0.016);
+    rt.frame(0.016);
+    shows_the_follow_up_once(&rt, FOLLOW_UP);
+}
+
+#[test]
+fn an_accepted_follow_up_stays_drawn_until_its_record_is_read() {
+    // main.rs, the send's answer: `begin_ledger` reopens the same conversation titled with the words and waiting on the
+    // tip it had (`after_tip`), and the flight goes on with no message.
+    let (_dirs, _hook, mut rt) = fresh_window();
+    rt.update(|s, _| {
+        let header = s.teammates[0].clone();
+        s.ledger = Some(read_pane(header.clone(), Some("t1"), FOLLOW_UP));
+        s.flight = Some(Flight { teammate_id: header.id.clone(), conversation_id: Some("m_old".into()), header: Some(header), after_tip: None, message: None });
+    });
+    rt.frame(0.016);
+    rt.frame(0.016);
+    shows_the_follow_up_once(&rt, FOLLOW_UP);
+}
+
+#[test]
+fn a_follow_up_read_back_is_drawn_from_its_record_alone() {
+    let (_dirs, _hook, mut rt) = fresh_window();
+    rt.update(|s, _| {
+        let header = s.teammates[0].clone();
+        let mut pane = read_pane(header.clone(), None, FOLLOW_UP);
+        pane.items.push(ledger::Item::User(FOLLOW_UP.into()));
+        pane.snapshot.tip = "t2".into();
+        s.ledger = Some(pane);
+        s.flight = Some(Flight { teammate_id: header.id.clone(), conversation_id: Some("m_old".into()), header: Some(header), after_tip: None, message: None });
+    });
+    rt.frame(0.016);
+    let drawn = texts(&rt);
+    assert_eq!(drawn.iter().filter(|t| *t == FOLLOW_UP).count(), 1, "{drawn:?}");
+}
+
+#[test]
+fn a_conversation_read_with_nothing_sent_draws_only_its_record() {
+    let (_dirs, _hook, mut rt) = fresh_window();
+    rt.update(|s, _| {
+        let header = s.teammates[0].clone();
+        s.ledger = Some(read_pane(header, None, "Reply with the single word ok."));
+    });
+    rt.frame(0.016);
+    let drawn = texts(&rt);
+    assert!(drawn.iter().any(|t| t == "ok"), "{drawn:?}");
+    assert_eq!(drawn.iter().filter(|t| *t == "Reply with the single word ok.").count(), 1, "{drawn:?}");
+    assert!(!has_key(&rt, "live-step-label"), "no starting line with nothing sent");
+}
+
+#[test]
+fn another_conversations_send_adds_nothing_to_this_one() {
+    let (_dirs, _hook, mut rt) = fresh_window();
+    rt.update(|s, _| {
+        let header = s.teammates[0].clone();
+        s.ledger = Some(read_pane(header.clone(), None, "Reply with the single word ok."));
+        s.flight = Some(Flight {
+            teammate_id: header.id.clone(),
+            conversation_id: Some("m_other".into()),
+            header: Some(header),
+            // The same tip, so only the conversation tells them apart.
+            after_tip: Some("t1".into()),
+            message: Some(FOLLOW_UP.into()),
+        });
+    });
+    rt.frame(0.016);
+    let drawn = texts(&rt);
+    assert!(!drawn.iter().any(|t| t == FOLLOW_UP), "{drawn:?}");
+}
+
+#[test]
+fn a_follow_up_whose_record_already_runs_is_drawn_from_the_record() {
+    // The record can show the turn before the send's answer comes back: then the record draws it, not the press.
+    let (_dirs, _hook, mut rt) = fresh_window();
+    rt.update(|s, _| {
+        let header = s.teammates[0].clone();
+        let mut pane = read_pane(header.clone(), None, "Reply with the single word ok.");
+        pane.snapshot.running = true;
+        s.ledger = Some(pane);
+        s.flight = Some(Flight {
+            teammate_id: header.id.clone(),
+            conversation_id: Some("m_old".into()),
+            header: Some(header),
+            after_tip: Some("t1".into()),
+            message: Some(FOLLOW_UP.into()),
+        });
+    });
+    rt.frame(0.016);
+    let drawn = texts(&rt);
+    assert!(!drawn.iter().any(|t| t == FOLLOW_UP), "{drawn:?}");
+}
+
+#[test]
+fn a_follow_up_the_record_has_moved_past_is_drawn_from_the_record_once() {
+    // The send's answer has not come back, but the record already holds the turn and is quiet again: the press's copy goes.
+    let (_dirs, _hook, mut rt) = fresh_window();
+    rt.update(|s, _| {
+        let header = s.teammates[0].clone();
+        let mut pane = read_pane(header.clone(), None, "Reply with the single word ok.");
+        pane.items.push(ledger::Item::User(FOLLOW_UP.into()));
+        pane.snapshot.tip = "t2".into();
+        s.ledger = Some(pane);
+        s.flight = Some(Flight {
+            teammate_id: header.id.clone(),
+            conversation_id: Some("m_old".into()),
+            header: Some(header),
+            after_tip: Some("t1".into()),
+            message: Some(FOLLOW_UP.into()),
+        });
+    });
+    rt.frame(0.016);
+    let drawn = texts(&rt);
+    assert_eq!(drawn.iter().filter(|t| *t == FOLLOW_UP).count(), 1, "{drawn:?}");
+}

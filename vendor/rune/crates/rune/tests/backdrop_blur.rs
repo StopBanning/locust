@@ -250,3 +250,40 @@ fn inside_a_layer_the_blur_reads_the_layer() {
     assert!(spread(&px, 200, 60, 60, 140) <= 3, "blurred inside: {}", spread(&px, 200, 60, 60, 140));
     assert!(spread(&px, 200, 10, 60, 140) > 60, "faded stripes outside");
 }
+
+/// White 4 pt stripes on nothing, as text sits on a window whose ground is a native material (Liquid glass: the
+/// element backed by the material paints no fill), under one frosted bar.
+fn clear_stripes(_: &Clear, _: &mut Cx<Clear>) -> El {
+    let stripes = row().size(200.0, 120.0).absolute(0.0, 0.0)
+        .children((0..50).map(|i| el().size(4.0, 120.0).fill(if i % 2 == 0 { Color::TRANSPARENT } else { Color::WHITE })));
+    el().size(200.0, 120.0).child(stripes)
+        .child(el().absolute(BAR.rect[0], BAR.rect[1]).size(BAR.rect[2], BAR.rect[3]).radius(16.0).backdrop_blur(BAR.blur))
+}
+
+#[derive(Clone)]
+struct Clear;
+
+#[test]
+fn over_a_see_through_ground_the_blur_replaces_what_is_behind() {
+    // CSS `backdrop-filter`: inside the element the backdrop is the filtered one, never the sharp one with the blur
+    // laid over it. Over an opaque ground the two agree; over a see-through one (the Mac's Liquid window, 18 Dec) the
+    // sharp stripes showed through the half-clear blur.
+    let gpu = Gpu::headless();
+    let mut rt = Runtime::new(Clear, clear_stripes, (200.0, 120.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let target = Offscreen::new(&gpu.device, 200, 120);
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (200, 120));
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    renderer.draw(&mut encoder, &target.view, [0.0, 0.0, 0.0, 0.0]);
+    target.copy(&mut encoder);
+    gpu.queue.submit([encoder.finish()]);
+    let px = target.read(&gpu.device);
+    let alphas: Vec<i32> = (60..140).map(|x| at(&px, 200, x, 60)[3] as i32).collect();
+    let alpha_spread = alphas.iter().max().unwrap() - alphas.iter().min().unwrap();
+    assert!(spread(&px, 200, 60, 60, 140) <= 3 && alpha_spread <= 3,
+        "the sharp stripes show through the blur: red spread {}, alpha spread {alpha_spread}", spread(&px, 200, 60, 60, 140));
+    // Outside the bar, untouched: a clear stripe stays clear, a white one white.
+    assert_eq!(at(&px, 200, 2, 10)[3], 0);
+    assert_eq!(at(&px, 200, 6, 10), [255, 255, 255, 255]);
+}

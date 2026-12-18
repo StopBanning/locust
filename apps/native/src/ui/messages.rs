@@ -1369,6 +1369,10 @@ fn live_for_thread(s: &State) -> Option<locust_core::thread_view::LiveLine> {
     match &s.ledger {
         // A first send accepted but not read back yet keeps Electron's `starting` line: its run has no events
         // (App.tsx:5871 `phase: 'starting', events: []`), and a pane opened for it has no snapshot yet.
+        // A follow-up sent and not read back yet is `starting` too (App.tsx:5871, the same run for any send).
+        Some(pane) if crate::thread_view::follow_up_on_screen(s, &pane.header.id).is_some() => {
+            locust_core::thread_view::live_line(&[], true, &chrono::Utc::now().to_rfc3339(), false)
+        }
         Some(pane) if !(pane.loading && pane.items.is_empty() && s.flight.is_some()) => pane.snapshot.live.clone(),
         _ => s.flight.as_ref().and_then(|_| {
             locust_core::thread_view::live_line(&[], true, &chrono::Utc::now().to_rfc3339(), false)
