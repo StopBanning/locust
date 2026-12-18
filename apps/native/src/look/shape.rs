@@ -376,3 +376,6 @@ pub(crate) const COMPARE_VOTE_DOT: f32 = 3.0;
 
 /// Square overflow clip on the CLI inventory (Electron shell.css:2919–2926).
 pub(crate) const CLI_ARTIFACTS_OVERFLOW_CLIP: f32 = 0.0;
+
+/// StarterList's Compare control, shell.css:6610–6622.
+pub(crate) const HOME_STARTER_COMPARE_CORNER: f32 = 999.0;

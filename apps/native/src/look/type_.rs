@@ -297,7 +297,7 @@ pub const HOME_SECTION_TITLE_PX: f32 = 14.0;
 /// Home shortcut chip label.
 pub const HOME_SHORTCUT_CHIP_LABEL_PX: f32 = 13.0;
 /// Home starter label.
-pub const HOME_STARTER_LABEL_PX: f32 = 13.5;
+pub const HOME_STARTER_LABEL: TextStyle = TextStyle::new(13.5, 500.0); // shell.css:24–30,6594–6598; tokens.css text-body.
 /// Keyboard sheet cap. See Electron shell.css:25270–25285 (c39072cb9).
 pub const KEYBOARD_SHEET_CAP_PX: f32 = 11.5;
 /// Look picker option.

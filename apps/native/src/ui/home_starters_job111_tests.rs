@@ -222,7 +222,10 @@ fn mounted_starters_keep_electrons_grid_and_control_paint() {
         rt.pointer_move(x, y);
         for _ in 0..6 { rt.frame(0.04); }
         assert_eq!(shape(&rt, "starter-compare-plan").opacity, 1.0);
-        assert_eq!(shape(&rt, "home-start-button-plan").fill, l.c("hover-surface-strong"));
+        let main = shape(&rt, "home-start-button-plan");
+        let wash = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("starter-main-wash") && e.path.starts_with(&format!("{}/", main.path))).unwrap();
+        assert_eq!(wash.fill, l.c("hover-surface-strong"));
+        assert_eq!(wash.opacity, 1.0);
         let (x, y) = rt.find("starter-compare-plan").unwrap();
         rt.pointer_move(x, y);
         for _ in 0..6 { rt.frame(0.04); }
