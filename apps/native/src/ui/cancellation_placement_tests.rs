@@ -369,6 +369,6 @@ fn draw_job161_stopped_shell_words() {
         })
     }).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
     rune::tooling::headless(app, rune::tooling::Args::parse_from(
-        ["--snap", &path, "--scale", "1", "--at", "0", "--theme", &theme].map(str::to_owned).into()
+        ["--snap", &path, "--scale", "1", "--at", "0.35", "--theme", &theme].map(str::to_owned).into()
     ));
 }
