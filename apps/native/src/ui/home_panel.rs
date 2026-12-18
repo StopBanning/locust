@@ -2917,7 +2917,7 @@ pub(super) fn changelog_section(s: &State, p: &Palette, key: &str) -> El {
     let version = if s.home.current_version.is_empty() { "the one running" } else { &s.home.current_version };
     let lede = format!("Every version of Locust, newest first. This is {version}.");
     crate::settings_panel::components::settings_box(&l, key, col().w_full()
-        .child(text("Changelog").role("heading").level(2).font(type_::BODY.weight(600.0))
+        .child(text("Changelog").role("heading").level(2).font(rune::TextStyle { weight: 600.0, ..type_::BODY })
             .color(l.c("text-primary")).mb(l.t.px("space-2")))
         .child(changelog_note(&l, &lede).key("settings-changelog-lede").mb(10.0))
         .child(whats_new_settings(s, p)))
