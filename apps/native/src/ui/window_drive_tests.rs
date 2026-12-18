@@ -1406,10 +1406,15 @@ fn the_ai_agents_page_lists_each_agent_usable_first_with_what_to_do() {
     let at = |id: &str| rt.presented(&format!("agents-row-{id}"))
         .unwrap_or_else(|| panic!("missing runtime row {id}:\n{words}")).0[1];
     assert!(at("codex") < at("claude") && at("claude") < at("opencode") && at("opencode") < at("gemini"), "{words}");
-    // A ready row says nothing more; the others say what to do, with the line to copy.
+    // Screens.tsx:2481 mounts one SignInButton; SignInButton.tsx:102–112 keeps its command in the help.
     assert!(!words.contains("Signed in on this machine"), "said once, in the lede");
     assert!(words.contains("Installed, but Claude Code is not signed in."), "{words}");
-    assert!(words.contains("claude") && rt.find("agents-copy-sign-in-claude").is_some(), "the sign-in line, with Copy");
+    let elements = rt.elements();
+    let sign_in = elements.iter().find(|e| e.key.as_deref() == Some("agents-sign-in-claude")).expect("Claude's Sign in");
+    let status = elements.iter().find(|e| e.key.as_deref() == Some("agents-status-claude")).expect("Claude's status");
+    assert_eq!(sign_in.parent, status.parent, "Sign in sits beside Claude's status, not below its detail");
+    assert_eq!((sign_in.label.as_deref(), sign_in.help.as_deref()), (Some("Sign in"), Some("Opens a window that runs: claude")));
+    assert!(rt.find("agents-copy-sign-in-claude").is_none(), "do not duplicate the command with a Copy control");
     // And Sign in, which opens a Terminal running the agent's own sign-in (recorded here, never opened).
     click(&mut rt, "agents-sign-in-claude");
     assert_eq!(rt.state.agents_signed_in, vec!["claude".to_owned()]);

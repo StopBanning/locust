@@ -317,3 +317,68 @@ fn offers_nothing_of_the_kind_otherwise() {
     let (_, d) = failed_turn("opencode", "opencode/beam-free", json!({ "kind": "authentication-failed", "message": "Unauthorized." }), |_| {});
     assert!(!d.has("is signed out") && !d.key("sign-in-action"), "{:?}", d.texts);
 }
+
+// case: Thread.tsx:2150-2154; SignInButton.tsx:102-112 — command on hover, not in the idle failure row.
+#[test]
+fn job153_failure_sign_in_has_the_same_short_label_and_command_title() {
+    let payload = json!({ "kind": "authentication-failed", "message": "Your access token could not be refreshed. Please log out and sign in again." });
+    let (rt, _) = failed_turn("codex", "gpt-5", payload, |_| {});
+    let action = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sign-in-action")).unwrap();
+    assert_eq!((action.label.as_deref(), action.help.as_deref()), (Some("Sign in"), Some("Opens a window that runs: codex")));
+}
+
+// case: Thread.tsx:2150-2154; SignInButton.tsx:56-61,102-112 — render the entire SignInButton beside the failure.
+#[test]
+fn job153_thread_failure_draws_the_command_with_the_refusal_help_in_place_of_its_press() {
+    let payload = json!({ "kind": "authentication-failed", "message": "Your access token could not be refreshed. Please log out and sign in again." });
+    let (mut rt, _) = failed_turn("codex", "gpt-5", payload, |_| {});
+    let read = |rt: &rune::Runtime<State>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting);
+    const HELP: &str = "The sign-in window could not be opened. Run the command shown in a terminal.";
+    rt.update(|s, _| {
+        s.agents_sign_in_rows.insert("codex".into(), crate::agents_section::SignInRow::Failed { again: false, why: "A different press in Settings".into() });
+    });
+    rt.frame(0.0);
+    assert!(read(&rt, "sign-in-action").is_some(), "a Settings refusal does not replace Thread’s Sign in");
+    let (wake, woke) = std::sync::mpsc::channel();
+    rt.update(|s, _| {
+        s.settings_panel.agents_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+        crate::agents_section::sign_in_test_opener(s, std::sync::Arc::new(|program, args| {
+            assert_eq!(program, "codex");
+            assert!(args.is_empty(), "the failure offers first sign-in, not re-sign-in");
+            Err(HELP.into())
+        }));
+    });
+    press(&mut rt, "sign-in-action");
+    woke.recv_timeout(std::time::Duration::from_secs(10)).expect("sign-in worker answered");
+    assert!(rt.update_if(|s, _| crate::agents_section::poll(s)), "real poll lands the refusal");
+    for _ in 0..8 { rt.frame(0.016); }
+    assert!(read(&rt, "sign-in-action").is_none(), "the failed press is replaced, not reoffered");
+    let command = read(&rt, "sign-in-action-failed").expect("standalone fallback command");
+    assert_eq!((command.text.as_deref(), command.help.as_deref()), (Some("run codex"), Some(HELP)));
+    assert!(command.path.contains("/sign-in/"), "the refusal belongs to the failure offer");
+    assert!(!drawn(&rt).texts.iter().any(|s| s.contains(HELP)), "explanation is help, not an extra visible warning");
+    rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.turn_metas.last_mut().unwrap().mission_id = "another_failed_turn".into());
+    rt.frame(0.0);
+    assert!(read(&rt, "sign-in-action-failed").is_none(), "another failed turn does not inherit this refusal");
+    assert!(read(&rt, "sign-in-action").is_some());
+}
+
+#[test]
+fn render_job153_failure_reference() {
+    let Some(dir) = std::env::var_os("LOCUST_JOB153_RUST_PICTURES").map(std::path::PathBuf::from) else { return };
+    let state = || {
+        let payload = json!({ "kind": "authentication-failed", "message": "Your access token could not be refreshed. Please log out and sign in again." });
+        failed_turn("codex", "gpt-5", payload, |s| {
+            crate::pages::show(s, crate::pages::Page::Conversation);
+            s.appearance = Some(true);
+        }).0.state
+    };
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Thread sign-in evidence", (1215.0, 900.0), state, crate::view)
+    };
+    let img = dir.join("signin-failure.png");
+    let args = ["--snap", img.to_str().unwrap(), "--crop", "sign-in", "--theme", "dark", "--at", "0.2", "--scale", "1"];
+    rune::tooling::headless(rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING),
+        rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+}

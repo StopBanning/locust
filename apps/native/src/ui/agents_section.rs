@@ -597,6 +597,7 @@ pub(super) struct Installing {
     vendor_visit: VendorVisit,
     /// Independent results keep one agent's pending sign-in from replacing another's.
     sign_ins: std::collections::HashMap<String, Latest<Result<(), String>>>,
+    sign_in_threads: std::collections::HashMap<String, String>,
     #[cfg(test)]
     sign_in_fixture: Option<SignInFixture>,
 }
@@ -868,19 +869,27 @@ pub(crate) enum SignInRow {
 #[cfg(test)]
 type SignInFixture = std::sync::Arc<dyn Fn(&str, &[String]) -> Result<(), String> + Send + Sync>;
 
+#[cfg(test)]
+pub(super) fn sign_in_test_opener(s: &mut State, open: SignInFixture) {
+    s.agents_install.sign_in_fixture = Some(open);
+}
+
 /// Sign in from a button (SignInButton.tsx:63–74): only the command discovered by the
 /// runtime facts is allowed, and the host opens it without blocking the window.
-pub(crate) fn sign_in(s: &mut State, id: &str, again: bool) {
-    if matches!(s.agents_sign_in_rows.get(id), Some(SignInRow::Opening { .. })) {
+fn sign_in(s: &mut State, id: &str, state_key: &str, again: bool, mission: Option<&str>) {
+    if matches!(s.agents_sign_in_rows.get(state_key), Some(SignInRow::Opening { .. })) {
         return;
     }
-    if again && !matches!(s.agents_sign_in_rows.get(id), Some(SignInRow::Confirm)) {
+    if again && !matches!(s.agents_sign_in_rows.get(state_key), Some(SignInRow::Confirm)) {
         return;
     }
     let Some(line) = agents::sign_in_command(id, again) else { return };
     let Some(args) = agents::sign_in_args(id, again) else { return };
     let Some(program) = line.strip_prefix("run ").unwrap_or(&line).split([',', ' ']).next().map(str::to_owned) else { return };
 
+    if let Some(mission) = mission {
+        s.agents_install.sign_in_threads.insert(id.to_owned(), mission.to_owned());
+    }
     // Existing window test drivers don't open a real terminal. A test which needs the job
     // and its pending state supplies an instance-local opener and drives the same poll.
     #[cfg(test)]
@@ -888,11 +897,11 @@ pub(crate) fn sign_in(s: &mut State, id: &str, again: bool) {
     #[cfg(test)]
     if fixture.is_none() {
         s.agents_signed_in.push(format!("{program} {}", args.join(" ")).trim().to_owned());
-        finish_sign_in(s, id, again, Ok(()));
+        finish_sign_in(s, state_key, again, Ok(()));
         return;
     }
 
-    s.agents_sign_in_rows.insert(id.to_owned(), SignInRow::Opening { again });
+    s.agents_sign_in_rows.insert(state_key.to_owned(), SignInRow::Opening { again });
     s.agents_sign_in_said = None;
     let job = s.settings_panel.agents_job.sibling();
     let store = s.data.clone();
@@ -911,7 +920,7 @@ pub(crate) fn sign_in(s: &mut State, id: &str, again: bool) {
                 })
         })
     });
-    s.agents_install.sign_ins.insert(id.to_owned(), job);
+    s.agents_install.sign_ins.insert(state_key.to_owned(), job);
 }
 
 fn finish_sign_in(s: &mut State, id: &str, again: bool, result: Result<(), String>) {
@@ -1002,72 +1011,133 @@ fn quiet_sign_in(s: &State, l: &crate::look::controls::Look, words: &'static str
     }
 }
 
-/// A row's Sign in or Sign in again, as SignInButton draws it: the button, the warning with Open it and Cancel, or the
-/// line saying to finish in the window that opened.
-fn sign_in_part(s: &State, l: &crate::look::controls::Look, f: &Found, again: bool, for_home: bool) -> El {
-    use crate::look::controls::{Tone, button};
-    let id = f.id.clone();
-    let command = agents::sign_in_command(&id, again).unwrap_or_default();
+/// The framed action is SignInButton's .lc-runtimecell__install, not .lc-button
+/// (shell.css:5820–5841). Keep the general Install, Update and other controls unchanged.
+fn first_sign_in(s: &State, l: &crate::look::controls::Look, key: String, disabled: bool) -> El {
+    const WORDS: &str = "Sign in"; // SignInButton.tsx:111.
+    let hot = !disabled && s.hover.is_open(&key);
+    let hover_key = key.clone();
+    let ink = if disabled { "text-muted" } else if hot { "text-primary" } else { "text-control-fg" };
+    let action = row().key(key).child(text(WORDS).font(type_::BODY).color(l.c(ink)).single_line())
+        .self_start().center_y().px(12.0).py(4.0)
+        .radius(l.t.px("radius-control")).fill(l.c("bg-control"))
+        .border(1.0, l.c(if hot { "border-hover" } else { "border-control" })).border_layout()
+        .label(WORDS).role("button").focusable(!disabled).disabled(disabled)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"));
+    if disabled { action } else {
+        action.cursor(rune::Cursor::Pointer)
+            .on_hover_change(move |s: &mut State, on, _| s.hover.set(&hover_key, on))
+    }
+}
+
+/// shell.css:6171–6175, and :5853–5856 for the one wrapping receipt (the warning).
+fn sign_in_receipt(l: &crate::look::controls::Look, words: String, mono: bool, warning: bool) -> El {
+    let size = l.t.px("text-mono-label");
+    let ty = rune::TextStyle { size, line_height: size * type_::LEADING, ..type_::BODY };
+    let e = text(words).font(if mono { ty.mono() } else { ty }).color(l.c("text-muted"));
+    if warning { e.wrap().shrink().align(rune::Align::End) } else { e.single_line() }
+}
+
+/// SignInButton.tsx:51–112. Settings and Home supply a runtime row, and Thread
+/// supplies its failure action slot. No runtime command means no button at all.
+#[derive(Clone, Copy)]
+pub(super) enum SignInSurface<'a> {
+    Settings,
+    Home,
+    Failure(&'a str),
+}
+
+pub(super) fn sign_in_part(
+    s: &State,
+    l: &crate::look::controls::Look,
+    runtime: &str,
+    display_name: &str,
+    again: bool,
+    surface: SignInSurface<'_>,
+) -> Option<El> {
+    let command = agents::sign_in_command(runtime, again)?;
+    let id = runtime.to_owned();
     let title = sign_in_title(&command, again);
-    let key = if again { format!("agents-sign-in-again-{id}") } else { format!("agents-sign-in-{id}") };
-    let words = if again { "Sign in again" } else { "Sign in" };
-    let quiet = again && !for_home;
-    let choice = |words: &'static str, key: String, disabled| {
-        if quiet { quiet_sign_in(s, l, words, key, disabled) }
-        else { button(l, words, Tone::Neutral, disabled).key(key).self_start() }
+    let thread = match surface {
+        SignInSurface::Failure(mission) => Some(mission.to_owned()),
+        _ => None,
     };
-    // SignInButton.tsx:53–60; shell.css:6171–6175. The right-side receipt shares the
-    // quiet sign-in ink and size, with only the failed command in the mono face.
-    let receipt = |words: String, mono: bool| {
-        let e = text(words).wrap();
-        if quiet {
-            let size = l.t.px("text-mono-label");
-            let ty = rune::TextStyle { size, line_height: size * type_::LEADING, ..type_::BODY };
-            e.font(if mono { ty.mono() } else { ty }).color(l.c("text-muted")).shrink()
-        } else {
-            e.font(if mono { l.ty.mono } else { l.ty.body }).color(l.c("text-secondary"))
+    let in_thread = thread.is_some();
+    let state_key = match surface {
+        SignInSurface::Settings => id.clone(),
+        SignInSurface::Home => format!("home:{runtime}"),
+        SignInSurface::Failure(_) => format!("failure:{runtime}"),
+    };
+    let key = if in_thread { "sign-in-action".to_owned() } else if again {
+        format!("agents-sign-in-again-{id}")
+    } else {
+        format!("agents-sign-in-{id}")
+    };
+    let choice = |disabled| {
+        if again { quiet_sign_in(s, l, "Sign in again", key.clone(), disabled) }
+        else { first_sign_in(s, l, key.clone(), disabled) }
+    };
+    let receipt_in_slot = |receipt: El| {
+        if in_thread { row().grow(1.0).min_w(0.0).child(receipt) } else { receipt }
+    };
+    // A failure's button behaves like a mounted SignInButton: do not inherit
+    // another conversation's receipt. Keep one in-thread receipt per runtime.
+    let belongs_here = thread.as_deref().is_none_or(|mission| {
+        s.agents_install.sign_in_threads.get(runtime).is_some_and(|owner| owner == mission)
+    });
+    Some(match s.agents_sign_in_rows.get(&state_key).filter(|_| belongs_here) {
+        Some(SignInRow::Opening { .. }) => choice(true).help(title),
+        Some(SignInRow::Failed { again: failed_again, why }) if *failed_again == again => {
+            let receipt_key = if in_thread { format!("{key}-failed") } else { format!("agents-sign-in-failed-{id}") };
+            receipt_in_slot(sign_in_receipt(l, command, true, false).key(receipt_key).help(why.clone()))
         }
-    };
-    match s.agents_sign_in_rows.get(&f.id) {
-        Some(SignInRow::Opening { .. }) => choice(words, key, true).help(title),
-        Some(SignInRow::Failed { again: failed_again, why }) if *failed_again == again => receipt(command, true)
-            .key(format!("agents-sign-in-failed-{id}")).help(why.clone()),
         Some(SignInRow::Opened { again: opened_again, .. }) if *opened_again == again => {
-            receipt(agents::sign_in_opened_line(&f.id, again), false).key(format!("agents-sign-in-opened-{}", f.id))
+            let receipt_key = if in_thread { format!("{key}-opened") } else { format!("agents-sign-in-opened-{id}") };
+            receipt_in_slot(sign_in_receipt(l, agents::sign_in_opened_line(runtime, again), false, false).key(receipt_key))
         }
         Some(SignInRow::Confirm) if again => {
             let open = id.clone();
-            let open_it = choice("Open it", format!("agents-sign-in-again-open-{}", f.id), false)
-                .on_press(move |s: &mut State| sign_in(s, &open, true));
-            let cancel = choice("Cancel", format!("agents-sign-in-again-cancel-{}", f.id), false)
+            let open_key = state_key.clone();
+            let open_it = quiet_sign_in(s, l, "Open it", format!("agents-sign-in-again-open-{id}"), false)
+                .on_press(move |s: &mut State| sign_in(s, &open, &open_key, true, None));
+            let cancel = quiet_sign_in(s, l, "Cancel", format!("agents-sign-in-again-cancel-{id}"), false)
                 .on_press(move |s: &mut State| {
-                    if matches!(s.agents_sign_in_rows.get(&id), Some(SignInRow::Confirm)) {
-                        s.agents_sign_in_rows.remove(&id);
+                    if matches!(s.agents_sign_in_rows.get(&state_key), Some(SignInRow::Confirm)) {
+                        s.agents_sign_in_rows.remove(&state_key);
                     }
                 });
-            let warning = receipt(agents::sign_in_again_warning(&f.id, &f.display_name), false);
-            // .lc-runtimecell__confirm, shell.css:5843–5856: the warning can wrap,
-            // and the choices sit at the end of the same right-aligned flex row.
-            let group = if quiet {
-                const CONFIRM_MAX: f32 = 320.0;
-                row().max_w(CONFIRM_MAX).min_w(0.0).shrink().center_y().justify_end().flex_wrap()
-                    .gaps(l.t.px("space-1"), l.t.px("space-2"))
-                    .child(warning.align(rune::Align::End)).child(open_it).child(cancel)
-            } else {
-                col().gap(6.0).child(warning).child(row().gap(8.0).child(open_it).child(cancel))
-            };
-            group.key(format!("agents-sign-in-again-confirm-{}", f.id))
-                .role("group").label(format!("Sign in to {} again", f.display_name))
+            let warning = sign_in_receipt(l, agents::sign_in_again_warning(runtime, display_name), false, true)
+                .key(format!("agents-sign-in-warning-{id}"));
+            // .lc-runtimecell__confirm, shell.css:5844–5856.
+            const CONFIRM_MAX: f32 = 320.0;
+            row().max_w(CONFIRM_MAX).min_w(0.0).shrink().center_y().justify_end().flex_wrap()
+                .gaps(l.t.px("space-1"), l.t.px("space-2"))
+                .child(warning).child(open_it).child(cancel)
+                .key(format!("agents-sign-in-again-confirm-{id}"))
+                .role("group").label(format!("Sign in to {display_name} again"))
         }
-        _ if again => choice(words, key, false).help(title)
+        _ if again => choice(false).help(title)
             .on_press(move |s: &mut State| {
-                if !matches!(s.agents_sign_in_rows.get(&id), Some(SignInRow::Opening { .. } | SignInRow::Opened { again: true, .. })) {
-                    s.agents_sign_in_rows.insert(id.clone(), SignInRow::Confirm);
+                if !matches!(s.agents_sign_in_rows.get(&state_key), Some(SignInRow::Opening { .. } | SignInRow::Opened { again: true, .. })) {
+                    s.agents_sign_in_rows.insert(state_key.clone(), SignInRow::Confirm);
                 }
             }),
-        _ => choice(words, key, false).help(title)
-            .on_press(move |s: &mut State| sign_in(s, &id, false)),
-    }
+        _ => choice(false).help(title)
+            .on_press(move |s: &mut State| sign_in(s, &id, &state_key, false, thread.as_deref())),
+    })
+}
+
+/// FirstLaunch.tsx:309,782–789. Only Home presents the shortened version in its Ready slot.
+fn home_ready(l: &crate::look::controls::Look, version: Option<&str>) -> El {
+    let name = version.map(|v| {
+        let short = v.rsplit_once('-')
+            .filter(|(_, suffix)| suffix.len() >= 6 && suffix.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map_or(v, |(head, _)| head);
+        format!("Ready · {short}")
+    }).unwrap_or_else(|| "Ready".to_owned());
+    // .lc-runtimecell__version, shell.css:6404–6408; the ready cell lifts the ink (:7637–7639).
+    let ty = type_::RUNTIME_CELL_VERSION;
+    text(name).font(ty).color(l.c("green-text")).single_line()
 }
 
 /// What a row discovery gave up on says (FirstLaunch.tsx's `need.detail`).
@@ -1154,11 +1224,21 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
     };
     for (i, (f, status)) in drawn.into_iter().enumerate() {
         let stuck = gave_up && waiting(&f, &status);
-        let mut name = row()
-            .gap(8.0)
-            .center_y()
+        let ready_on_home = for_home && agents::connected(&f);
+        let mut name = row().gap(8.0).center_y()
             .child(text(f.display_name.clone()).font(l.ty.control).color(l.c("text-primary")));
-        if let Some(v) = &f.version {
+        if ready_on_home {
+            // FirstLaunch.tsx:749–755 and shell.css:6345–6372,6388–6407:
+            // the connected dot, the marked name and the version in that order.
+            let ink = l.c("text-name");
+            let named = row().w(128.0).gap(6.0).center_y()
+                .children(crate::look::controls::runtime_mark(&l, &f.id, 13.0, ink, None, false))
+                .child(text(f.display_name.clone()).font(type_::BODY).color(ink).single_line());
+            name = row().gap(12.0).center_y()
+                .child(el().size(6.0, 6.0).radius(crate::look::shape::AGENTS_SECTION_HOME_READY_DOT).fill(l.c("green")).a11y_hidden().key(format!("agents-ready-dot-{}", f.id)))
+                .child(named)
+                .child(home_ready(&l, f.version.as_deref()).key(format!("agents-ready-version-{}", f.id)));
+        } else if let Some(v) = &f.version {
             name = name.child(text(v.clone()).font(l.ty.mono).color(l.c("text-muted")));
         }
         let mut words = col().gap(4.0).grow(1.0).shrink().min_w(0.0).child(name);
@@ -1233,19 +1313,10 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
                 words = words.child(text(why.clone()).role("alert").font(l.ty.body).color(l.c("amber-text")).wrap());
             }
         }
-        if status.tag == "SIGN IN"
-            && let Some(line) = agents::sign_in_command(&f.id, false)
-        {
-            let command = line.strip_prefix("run ").unwrap_or(&line).to_owned();
-            words = words.child(copy_line(&l, format!("agents-copy-sign-in-{}", f.id), command)).child(sign_in_part(s, &l, &f, false, for_home));
-        }
-        // Screens.tsx:2482–2483: the Settings action follows the status at
-        // the top-right edge, separate from the descriptive column and its accounts.
-        let again = matches!(status.tag, "READY" | "ACTIVE") && f.auth == agents::Auth::Authenticated
-            && agents::sign_in_command(&f.id, true).is_some();
-        if for_home && again {
-            words = words.child(sign_in_part(s, &l, &f, true, for_home));
-        }
+        // FirstLaunch.tsx:782–789; Screens.tsx:2481–2483. Home offers first
+        // sign-in only. The re-sign-in action belongs to the Settings status slot.
+        let again = !for_home && matches!(status.tag, "READY" | "ACTIVE") && f.auth == agents::Auth::Authenticated;
+        let sign_in = status.tag == "SIGN IN" || again;
         if let Some(setup) = setup_part(s, &l, &f) {
             words = words.child(setup);
         }
@@ -1270,8 +1341,8 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
         } else {
             settings_runtime_tag(&l, &f.id, tag_words)
         };
-        let runtime_row = row().gap(l.t.px("space-5")).w_full().child(words).child(tag)
-            .children((!for_home && again).then(|| sign_in_part(s, &l, &f, true, for_home)))
+        let runtime_row = row().gap(l.t.px("space-5")).w_full().child(words).children((!ready_on_home).then_some(tag))
+            .children(sign_in.then(|| sign_in_part(s, &l, &f.id, &f.display_name, again, if for_home { SignInSurface::Home } else { SignInSurface::Settings })).flatten())
             .key(format!("agents-row-{}", f.id));
         if for_home {
             list = list.child(runtime_row.padding(12.0));

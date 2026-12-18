@@ -48,19 +48,9 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         };
         return Some(line("next-model", sentence.to_owned(), press));
     }
-    // signInCommand: a runtime with no sign-in of its own offers none.
-    locust_core::agents::sign_in_command(&runtime, false)?;
-    let press = match s.agents_sign_in_rows.get(&runtime) {
-        Some(crate::agents_section::SignInRow::Opened { again: false, .. }) => {
-            text(locust_core::agents::sign_in_opened_line(&runtime, false)).font(type_::LABEL).color(p.muted)
-        }
-        _ => {
-            let id = runtime.clone();
-            crate::look::controls::button(&l, "Sign in", crate::look::controls::Tone::Neutral, false)
-                .key("sign-in-action")
-                .on_press(move |s: &mut State| crate::agents_section::sign_in(s, &id, false))
-        }
-    };
+    // Thread.tsx:2150–2154 mounts SignInButton, not a separate thread button.
+    let turn = pane.snapshot.turn_metas.last().map_or("", |meta| meta.mission_id.as_str());
+    let press = crate::agents_section::sign_in_part(s, &l, &runtime, "", false, crate::agents_section::SignInSurface::Failure(turn))?;
     Some(line("sign-in", locust_core::failure_words::signed_out_sentence(&runtime), press))
 }
 
