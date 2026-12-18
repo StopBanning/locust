@@ -111,12 +111,17 @@ fn main_window_a_modal_dialog_is_found_where_this_test_looks() {
         assert!(include_str!("home_panel.rs").contains(".key(\"dialog-scrim-splash\")"), "the splash's scrim key");
         drawn.push("dialog-scrim-splash".into());
     }
+    // TeammateSetup.tsx:25–26 owns a scrim below the titlebar, not the generic full window one.
+    if source.contains("app.children(setup_card::layer(s, &p))") {
+        assert!(include_str!("setup_card.rs").contains(".key(\"dialog-scrim-setup\")"), "the setup scrim key");
+        drawn.push("dialog-scrim-setup".into());
+    }
     let listed: Vec<&str> = dialogs().iter().map(|d| d.within).collect();
     assert!(drawn.len() >= 11, "the dialogs drawn over the window: {drawn:?}");
     for name in &drawn {
         assert!(listed.contains(&name.as_str()), "{name} is drawn over the window and is not checked here");
     }
-    for wanted in ["dialog-scrim-team-card", "dialog-scrim-save-record", "dialog-scrim-splash"] {
+    for wanted in ["dialog-scrim-team-card", "dialog-scrim-save-record", "dialog-scrim-splash", "dialog-scrim-setup"] {
         assert!(listed.contains(&wanted), "{wanted}");
     }
     // And each one, opened in the window, is there.
