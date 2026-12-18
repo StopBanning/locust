@@ -793,11 +793,21 @@ fn build_title_bar(
     s: &State, p: &Palette, (browser, terminal): (bool, bool), running: usize, needs_you: usize, has_list: bool,
 ) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    // App.tsx:9344–9347 / main/index.ts:9438 name the folder the window's turns run in. Rust runs a conversation in
-    // its own folder (thread_view::conversation_run_folder, e6f62f322, 2 Dec), so the title names that folder, as the
-    // chip does: basename, or the path itself at a root.
-    let run_folder = super::thread_view::chip_folder(&super::thread_view::conversation_run_folder(s, None)).0;
-    let name = run_folder.as_deref().filter(|path| !path.is_empty()).map(|path| {
+    // Electron's title reads the window workspace (App.tsx:3602–3603,7471–7473,9372–9381;
+    // main/index.ts:9488 at 3f8b2e0b2). A page covering the workroom does not make its hidden
+    // conversation the workspace. While the conversation is visible, preserve Native's
+    // own-folder title so it agrees with where the turn actually runs.
+    let conversation_folder = if pages::is(s, pages::Page::Conversation) {
+        super::thread_view::chip_folder(&super::thread_view::conversation_run_folder(s, None)).0
+    } else {
+        None
+    };
+    let folder = if pages::is(s, pages::Page::Conversation) {
+        conversation_folder.as_deref()
+    } else {
+        s.home.folder_path.as_deref()
+    };
+    let name = folder.filter(|path| !path.is_empty()).map(|path| {
         std::path::Path::new(path).file_name().map(|leaf| leaf.to_string_lossy().into_owned()).unwrap_or_else(|| path.into())
     }).unwrap_or_else(|| {
         if s.home.current_version.is_empty() { "Locust".into() } else { format!("Locust {}", s.home.current_version) }
