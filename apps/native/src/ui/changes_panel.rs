@@ -762,6 +762,7 @@ fn render_file_tree(
     folder: &changes::TreeFolder,
     files: &[changes::File],
     closed: &HashSet<String>,
+    beside_folder: Option<&std::path::Path>,
     prefix: &str,
     depth: usize,
     p: &Palette,
@@ -794,7 +795,7 @@ fn render_file_tree(
                 }),
         );
         if open {
-            render_file_tree(child, files, closed, &key, depth + 1, p, out);
+            render_file_tree(child, files, closed, beside_folder, &key, depth + 1, p, out);
         }
     }
     for &i in &folder.files {
@@ -805,8 +806,7 @@ fn render_file_tree(
         let l = crate::look::controls::Look::new(p.dark);
         // ChangesPanel.tsx:357–373 and shell.css:7983–8014. FileTypeIcon is an activity-row detail;
         // this tree has only a file name and counts.
-        out.push(
-            row().w_full().pl(20.0 + depth as f32 * 12.0).pr(8.0).py(3.0).gap(6.0).center_y()
+        let row = row().w_full().pl(20.0 + depth as f32 * 12.0).pr(8.0).py(3.0).gap(6.0).center_y()
                 .focusable(true).role("button").label(display_name.to_owned()).help(path.clone())
                 .key(format!("changes-tree-file-{i}"))
                 .hover(l.c("hover-surface"))
@@ -818,17 +818,23 @@ fn render_file_tree(
                     let Some(active) = diff.files.iter().position(|file| file.path == path) else { return };
                     s.changes.folded.remove(&active);
                     tx.scroll_into_view_in("changes-diffs", format!("changes-file-{active}"));
-                }),
-        );
+                });
+        out.push(if let Some(folder) = beside_folder {
+            let folder = folder.to_owned();
+            let path = f.path.clone();
+            row.on_secondary_press(move |s: &mut State, at, _| {
+                crate::reply_actions::open_changes_file_menu(s, &folder, &path, at);
+            })
+        } else { row });
     }
 }
 
 /// The file tree and commits occupy a 190-point rail, separate from the diff scroller (shell.css:7969–8046).
-fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette) -> El {
+fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette, beside: bool) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let tree = changes::tree_of(&diff.files);
     let mut rows = Vec::new();
-    render_file_tree(&tree, &diff.files, &panel.closed_folders, "", 0, p, &mut rows);
+    render_file_tree(&tree, &diff.files, &panel.closed_folders, beside.then_some(panel.folder.as_path()), "", 0, p, &mut rows);
     let mut files = col().w(190.0).h_full().min_h(0.0)
         .key("changes-side")
         .label("Changed files")
@@ -1018,7 +1024,7 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>) -> El {
                 )
             }
             if panel.files && (!beside || !clean_folder(diff)) {
-                side = Some(changed_files(panel, diff, p));
+                side = Some(changed_files(panel, diff, p, beside));
             }
             let teammate = selected_conversation(s).map_or_else(|| "Your teammate".to_owned(), |(t, _)| t.name.clone());
             if let Some(walk) = &panel.walk {
@@ -1082,6 +1088,13 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>) -> El {
                             s.changes.folded.insert(i);
                         }
                     });
+                let file_head = if beside {
+                    let folder = panel.folder.clone();
+                    let path = f.path.clone();
+                    file_head.on_secondary_press(move |s: &mut State, at, _| {
+                        crate::reply_actions::open_changes_file_menu(s, &folder, &path, at);
+                    })
+                } else { file_head };
                 let mut file = col().w_full().key(format!("changes-section-{i}")).child(file_head);
                 if position > 0 {
                     file = file.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();

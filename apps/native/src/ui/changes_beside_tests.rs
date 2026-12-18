@@ -126,3 +126,37 @@ fn beside_changes_more_overlays_the_diffs_and_controls_their_disclosure() {
         assert_eq!(element(&rt, &format!("changes-file-{i}")).expanded, Some(true));
     }
 }
+
+fn right_click(rt: &mut Runtime<State>, control: &str) {
+    let (x, y) = rt.find(control).unwrap_or_else(|| panic!("missing {control}"));
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(0.0);
+}
+
+// case: apps/desktop/src/renderer/src/components/ChangesPanel.tsx:247,365 and App.tsx:2822–2845.
+#[test]
+fn beside_changes_header_and_tree_open_the_same_folder_file_menu() {
+    let mut rt = mount(Some(Ok(diff_fixture())), true);
+    let folder = std::env::temp_dir().join("locust-changes-fixture");
+    rt.state.home.folder_path = Some(folder.to_string_lossy().into_owned());
+    rt.state.changes.folder = folder;
+    rt.frame(0.0);
+    assert!(in_slot(&rt.state), "the visible Changes pane owns the menu paths");
+    right_click(&mut rt, "changes-file-0");
+    let header = rt.state.row_menu.take().expect("the diff file offers its menu");
+    assert_eq!(header.title, "added.txt");
+    click(&mut rt, "changes-files");
+    right_click(&mut rt, "changes-tree-file-0");
+    let tree = rt.state.row_menu.take().expect("the file tree offers the menu too");
+    assert_eq!(tree.target, header.target, "both offers refer to the same folder and file");
+    assert_eq!(
+        tree.items.last().map(|item| item.label.as_str()),
+        Some("Copy file name"),
+    );
+
+    rt.state.home.folder_path = Some("/another-folder".into());
+    // Use the still-drawn file row; the currently active workspace has changed.
+    right_click(&mut rt, "changes-tree-file-0");
+    assert!(rt.state.row_menu.is_none(), "the old row no longer owns an action");
+}

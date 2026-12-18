@@ -12,6 +12,7 @@ pub(super) fn span_id(words: &str) -> Option<String> {
 pub(super) struct Owner {
     draft: String,
     folder: Option<String>,
+    changes: bool,
 }
 
 pub(super) fn owner(s: &State) -> Option<Owner> {
@@ -21,7 +22,18 @@ pub(super) fn owner(s: &State) -> Option<Owner> {
         locust_core::native::RunFolder::Here(path) if path.is_absolute() => path.to_str().map(str::to_owned),
         _ => None,
     };
-    Some(Owner { draft, folder })
+    Some(Owner { draft, folder, changes: false })
+}
+
+fn changes_owner(s: &State) -> Option<Owner> {
+    if !crate::changes_panel::in_slot(s) {
+        return None;
+    }
+    let draft = crate::composer_wiring::conversation_draft_key(s)?;
+    let folder = s.changes.folder.to_str().filter(|path| Path::new(path).is_absolute())?;
+    (s.home.folder_path.as_deref() == Some(folder)).then(|| Owner {
+        draft, folder: Some(folder.to_owned()), changes: true,
+    })
 }
 
 struct Request {
@@ -31,11 +43,11 @@ struct Request {
 
 impl Request {
     fn pack(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string(&(&self.owner.draft, &self.owner.folder, &self.path))
+        serde_json::to_string(&(&self.owner.draft, &self.owner.folder, &self.path, self.owner.changes))
     }
     fn unpack(packed: &str) -> Result<Self, serde_json::Error> {
-        let (draft, folder, path) = serde_json::from_str(packed)?;
-        Ok(Self { owner: Owner { draft, folder }, path })
+        let (draft, folder, path, changes) = serde_json::from_str(packed)?;
+        Ok(Self { owner: Owner { draft, folder, changes }, path })
     }
 }
 
@@ -55,6 +67,16 @@ fn action_for(id: FileMenuId) -> &'static str {
 pub(super) fn open(s: &mut State, expected: Option<&Owner>, id: &str, at: rune::PointerPress) {
     let Some(path) = id.strip_prefix(INLINE_ID).filter(|path| file_menu::looks_like_file_path(path)) else { return };
     let Some(current) = owner(s).filter(|now| Some(now) == expected) else { return };
+    open_for(s, current, path, at);
+}
+
+/// ChangesPanel.tsx:247,365 passes the known path from git to the same menu as replies.
+pub(super) fn open_changes(s: &mut State, folder: &Path, path: &str, at: rune::PointerPress) {
+    let Some(current) = changes_owner(s).filter(|_| s.changes.folder == folder) else { return };
+    open_for(s, current, path, at);
+}
+
+fn open_for(s: &mut State, current: Owner, path: &str, at: rune::PointerPress) {
     let platform = locust_core::installed_editors::this_platform();
     let editors = locust_core::installed_editors::installed_editors();
     let editor_ids: Vec<_> = editors.iter().map(|e| e.id.as_str()).collect();
@@ -82,7 +104,8 @@ fn local_file(request: &Request) -> Option<PathBuf> {
 pub(crate) fn run(s: &mut State, packed: &str, action: &str, tx: &mut Tx) -> bool {
     let Some(action) = action.strip_prefix("inline-file:") else { return false };
     let Ok(request) = Request::unpack(packed) else { return true };
-    if owner(s).as_ref() != Some(&request.owner) { return true; }
+    let current = if request.owner.changes { changes_owner(s) } else { owner(s) };
+    if current.as_ref() != Some(&request.owner) { return true; }
     let platform = locust_core::installed_editors::this_platform();
     let copied = match action {
         "copy-path" => Some(file_menu::system_path(&request.path, platform)),
