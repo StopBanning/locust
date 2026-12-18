@@ -279,7 +279,8 @@ fn a_file_url_image_span_draws_by_its_path() {
     // case: draws a file-URL image span by its path, so the host is never handed a URL
     let (s, dir) = state_in_folder();
     let (pictures, _) = reply_drawn(&format!("![Revenue chart](file://{})", dir.0.join("chart.png").to_string_lossy()), s);
-    assert_eq!(pictures, [format!("Open file://{}", dir.0.join("chart.png").display())]);
+    // ThreadItems.tsx:294 normalizes the URL before ThreadImage.tsx:11 uses it as the action and title.
+    assert_eq!(pictures, [format!("Open {}", dir.0.join("chart.png").display())]);
 }
 
 /// The same reply drawn where Electron gives `AgentText` no `pictures` (a document, a file, a cloud answer): through
