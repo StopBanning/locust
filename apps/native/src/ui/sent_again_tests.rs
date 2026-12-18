@@ -439,3 +439,37 @@ fn render_job154_thread_failure_reference() {
             rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
     }
 }
+
+// case: Electron 3f8b2e0b2 apps/desktop/src/renderer/src/components/Thread.tsx:1688,2135–2139;
+// shell.css:741–747,16494–16504,16527–16529,17084–17087.
+#[test]
+fn the_mounted_sign_in_offer_shares_the_measured_transcript_width() {
+    let mut seen = Vec::new();
+    for window_width in [1180.0, 1500.0] {
+        let mut s = failed_turn("codex", "gpt-5",
+            json!({ "kind": "authentication-failed", "message": "Unauthorized." }), |_| {}
+        ).0.state;
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+        s.browser.initialized = true;
+        let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        let mut rt = rune::Runtime::with_text(s, crate::view, (window_width, 900.0),
+            rune::Env::new(true, 1.0), fonts);
+        for _ in 0..5 { rt.frame(0.016); }
+        let nodes = rt.elements();
+        let offer = nodes.iter().find(|e| e.key.as_deref() == Some("sign-in-column") && !e.exiting)
+            .expect("the failed turn shows its sign-in offer in the real window");
+        let common = offer.parent.expect("the offer is inside the thread");
+        let mut transcript = nodes.iter().position(|e| !e.exiting && e.text.as_deref() == Some("Summarize the turns"))
+            .expect("the failed turn's original message is drawn");
+        while nodes[transcript].parent != Some(common) {
+            transcript = nodes[transcript].parent.expect("the message is inside the same thread as the offer");
+        }
+        let column = &nodes[transcript];
+        assert!(nodes[common].rect[2] > column.rect[2] + 1.0,
+            "fixture must leave spare width outside the transcript");
+        assert!((offer.rect[2] - column.rect[2]).abs() < 0.5 && (offer.rect[0] - column.rect[0]).abs() < 0.5,
+            "sign-in offer must share the measured transcript column: offer {:?}; transcript {:?}", offer.rect, column.rect);
+        seen.push(offer.rect[2]);
+    }
+    assert!(seen[1] > seen[0] + 1.0, "the sign-in offer follows the thread as it gets wider: {seen:?}");
+}
