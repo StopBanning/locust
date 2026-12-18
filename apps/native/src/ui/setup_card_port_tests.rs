@@ -646,6 +646,28 @@ fn draw_at(s: State, w: f32, h: f32, dark: bool) -> Runtime<State> {
 }
 
 #[test]
+fn setup_scrim_blurs_the_workroom_in_both_themes() {
+    // Electron: TeammateSetup.tsx:25 mounts .lc-scrim; shell.css:10666 uses
+    // backdrop-filter: blur(var(--lc-scrim-blur)), defined in tokens.css:777.
+    let property = setup_css_value(".lc-scrim", "backdrop-filter");
+    let token = property.strip_prefix("blur(var(").unwrap().strip_suffix("))").unwrap();
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let expected = tokens.lines().filter_map(|line| line.trim().split_once(':'))
+        .find(|(name, _)| *name == token).unwrap().1.trim()
+        .strip_suffix("px;").unwrap().parse::<f32>().unwrap();
+
+    for dark in [true, false] {
+        let rt = draw_at(state(Some(card())), 1100.0, 720.0, dark);
+        let scrim = item(&rt, "dialog-scrim-setup").rect;
+        let mut passes = rt.instances.iter().filter(|pass|
+            pass.params[1] == rune::render::KIND_BACKDROP_BLUR && pass.rect == scrim);
+        let blur = passes.next().expect("mounted Setup scrim must blur the workroom behind it");
+        assert_eq!(blur.params[0] / blur.params[3], expected, "Setup uses Electron's scrim blur radius");
+        assert!(passes.next().is_none(), "the Setup scrim should draw one backdrop blur");
+    }
+}
+
+#[test]
 fn setup_matches_electrons_content_height_and_centers_below_the_titlebar() {
     assert!(setup_css_value(".lc-scrim", "inset").starts_with("var(--lc-titlebar-height)"));
     let width = setup_css_value(".lc-setup", "width");
