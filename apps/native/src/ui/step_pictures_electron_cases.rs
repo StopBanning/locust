@@ -204,3 +204,169 @@ fn bounds_the_picture_to_the_column_width_and_320_pixels_without_cropping() {
         assert_eq!(image.target, button.target, "the whole picture and its press target fit the same bounds");
     }
 }
+
+const THREAD_IMAGE_CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const THREAD_IMAGE_TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+
+fn image_rule(rule: &str) -> &'static str {
+    THREAD_IMAGE_CSS.split_once(rule).unwrap().1.split_once('}').unwrap().0
+}
+
+fn css_prop<'a>(css: &'a str, property: &str) -> &'a str {
+    css.split(';').filter_map(|declaration| declaration.trim().split_once(':'))
+        .find_map(|(name, value)| (name.trim() == property).then(|| value.trim()))
+        .unwrap_or_else(|| panic!("no {property} in {css}"))
+}
+
+fn px(value: &str) -> f32 {
+    value.strip_suffix("px").unwrap().parse().unwrap()
+}
+
+fn space(level: usize) -> f32 {
+    let token = format!("--lc-space-{level}: ");
+    px(THREAD_IMAGE_TOKENS.split_once(&token).unwrap().1.split_once(';').unwrap().0)
+}
+
+fn near(actual: f32, expected: f32) {
+    assert!((actual - expected).abs() < 0.8, "{actual} vs {expected}");
+}
+
+fn node<T: 'static>(rt: &rune::Runtime<T>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}"))
+}
+
+// Electron ActivityCard.tsx:550–555,1016–1018. Closing the group removes all its pictures.
+#[test]
+fn threadimage_activity_shows_only_while_the_enclosing_disclosure_is_open() {
+    let (s, _folder) = state_in_folder();
+    let mut rt = step(s, vec![tool("read", "Read", "chart.png")], 700.0);
+    assert!(!picture(&rt, "chart.png"), "folded steps draw only the summary");
+    let (x, y) = rt.find("fold/conv/group/read").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0);
+    assert!(picture(&rt, "chart.png"), "the expanded file row has its thumbnail");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0);
+    assert!(!picture(&rt, "chart.png"), "refolding removes the thumbnail");
+}
+
+// ActivityCard.tsx:1016–1024: one per shown entry, including two reads of one path.
+// shell.css:23423–23425: each picture sits under the row's name, not two per summary strip.
+#[test]
+fn threadimage_activity_puts_each_read_in_order_without_a_second_picture_cap() {
+    let (mut s, _folder) = state_in_folder();
+    open(&mut s, "first");
+    let rt = step(s, (0..8).map(|n| {
+        tool(if n == 0 { "first" } else { ["r1", "r2", "r3", "r4", "r5", "r6", "r7"][n - 1] },
+            "Read", if n == 5 { "after.png" } else { "chart.png" })
+    }).collect(), 700.0);
+    let pics: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "image").collect();
+    assert_eq!(pics.iter().map(|e| e.label.as_deref().unwrap()).collect::<Vec<_>>(),
+        ["chart.png", "chart.png", "chart.png", "chart.png", "chart.png", "after.png", "chart.png", "chart.png"]);
+    assert!(pics.windows(2).all(|pair| pair[1].target[1] > pair[0].target[1] + pair[0].target[3]),
+        "the pictures belong to successive rows");
+    let elements = rt.elements();
+    let strip = &elements[elements[pics[0].parent.unwrap()].parent.unwrap()];
+    near(pics[0].target[0] - strip.target[0], space(5) * 2.0 + 14.0); // shell.css:23424 uses the 14px icon
+    near(pics[0].target[1] - strip.target[1], space(1));
+    near(strip.target[3] - pics[0].target[3], space(1) + space(4));
+    assert_eq!(css_prop(image_rule(":is(.lc-filerow, .lc-filerow__line) + .lc-threadimage {"), "margin"),
+        "2px var(--lc-space-5) var(--lc-space-4) calc(var(--lc-space-5) * 2 + 14px)");
+}
+
+// ThreadItems.tsx:279–289 and shell.css:23401–23405: one wide picture may use the whole reply width.
+#[test]
+fn threadimage_reply_uses_the_real_column_and_the_css_height_limit() {
+    let (s, folder) = state_in_folder();
+    ::image::RgbaImage::from_pixel(960, 300, ::image::Rgba([200, 35, 60, 255])).save(folder.0.join("wide.png")).unwrap();
+    let rt = reply(s, "![Wide render](wide.png)");
+    let image = node(&rt, "picture-image:wide.png");
+    let button = node(&rt, "picture:wide.png");
+    assert_eq!(image.target, button.target);
+    assert!(image.target[2] >= 680.0 && image.target[2] <= 700.0, "a 700-point thread can use its full measured column: {:?}", image.target);
+    near(image.target[3], image.target[2] * 300.0 / 960.0);
+    let caption = node(&rt, "picture-caption");
+    near(caption.target[1] - (image.target[1] + image.target[3]),
+        px(css_prop(image_rule(".lc-threadimage__caption {"), "margin-top")));
+}
+
+// ThreadImage.tsx:10–14, shell.css:23403–23405: a transparent button with a rounded image.
+// The only authored pointer state is cursor:pointer; hover/press don't restyle it.
+#[test]
+fn threadimage_open_button_has_no_card_chrome_and_uses_the_same_shell_on_hover_and_press() {
+    for dark in [true, false] {
+        let (s, _folder) = state_in_folder();
+        let mut rt = rune::Runtime::new(
+            s, |s, cx| crate::reply_actions::reply_in_thread(s, "![Chart](chart.png)", false, false, &Palette::new(cx.system_dark())),
+            (700.0, 400.0), rune::Env::new(dark, 1.0),
+        );
+        let css = image_rule(".lc-threadimage__open {");
+        assert_eq!(css_prop(css, "border"), "0");
+        assert_eq!(css_prop(css, "background"), "none");
+        assert_eq!(css_prop(css, "cursor"), "pointer");
+        rt.frame(0.0);
+        let image = node(&rt, "picture-image:chart.png");
+        near(image.radius, px(css_prop(image_rule(".lc-threadimage__picture {"), "border-radius")));
+        let (x, y) = rt.find("picture:chart.png").unwrap();
+        let button = |rt: &rune::Runtime<State>| {
+            let button = node(rt, "picture:chart.png");
+            near(button.border_width, 0.0);
+            assert_eq!(button.fill.a, 0.0);
+            assert!(button.focusable);
+            assert_eq!(button.label.as_deref(), Some("Open chart.png"));
+            assert_eq!(button.help.as_deref(), Some("chart.png"));
+        };
+        button(&rt);
+        rt.pointer_move(x, y);
+        rt.frame(0.1);
+        assert_eq!(rt.cursor(), rune::Cursor::Pointer);
+        button(&rt);
+        rt.pointer_down(x, y);
+        rt.frame(0.1);
+        button(&rt);
+        rt.pointer_up(x, y);
+        rt.frame(0.1);
+        assert_eq!(rt.state.file_view.as_ref().unwrap().0.path, "chart.png");
+    }
+}
+
+// ThreadImage.tsx:11–14: a render without onOpenFile has no button, and a defined empty caption is still mounted.
+#[test]
+fn threadimage_passive_picture_keeps_its_alt_without_inventing_an_open_button() {
+    let (s, _folder) = state_in_folder();
+    let mut rt = rune::Runtime::new(
+        s, |s, _| crate::reply_actions::reply_with_copy(s, "![](chart.png)", false, false, &Palette::new(true)),
+        (700.0, 400.0), rune::Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    let picture = node(&rt, "picture:chart.png");
+    assert_ne!(picture.role, "button");
+    assert!(!picture.focusable && picture.help.is_none());
+    let image = node(&rt, "picture-image:chart.png");
+    assert_eq!(image.label.as_deref(), Some(""));
+    node(&rt, "picture-caption");
+}
+
+// Thread.tsx:331 supplies its own workspacePath; AttachedImage.tsx:37–52 keys the read by folder and path.
+#[test]
+fn threadimage_uses_the_active_workroom_folder_and_drops_its_previous_folder_answer() {
+    let (mut s, folder) = state_in_folder();
+    let first = folder.0.join("one");
+    let second = folder.0.join("two");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    std::fs::copy(folder.0.join("chart.png"), first.join("chart.png")).unwrap();
+    s.teammates[0].folder = None;
+    s.home.folder_path = Some(first.to_string_lossy().into_owned());
+    let mut rt = reply(s, "![A chart](chart.png)");
+    assert!(picture(&rt, "chart.png"), "the workroom folder is used even without a teammate folder");
+    rt.update(|(s, _), _| s.home.folder_path = Some(second.to_string_lossy().into_owned()));
+    rt.frame(1.0);
+    assert!(!picture(&rt, "chart.png"), "the previous folder's result cannot paint in the new folder");
+    assert!(!rt.state.0.thread_pictures.borrow().contains_key(&(first.clone(), "chart.png".into())));
+    rt.update(|(s, _), _| s.home.folder_path = Some(first.to_string_lossy().into_owned()));
+    rt.frame(1.0);
+    assert!(picture(&rt, "chart.png"));
+}
