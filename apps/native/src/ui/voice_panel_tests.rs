@@ -246,6 +246,10 @@ fn escape_during_transcription_discards_a_late_result() {
         http.called.load(Ordering::Acquire) == 1
     });
     rt.key(Key::Escape.into());
+    // VoiceButton.tsx:35–47 dispatches Escape (and invalidates the generation) before
+    // a late promise resolves. Dispatch the queued key at this instant: a headless
+    // clock catch-up can otherwise run media polls before that future input frame.
+    rt.frame(0.0);
     resume.send(()).unwrap();
     rt.frame(0.15);
     assert!(rt.state.voice.capture.is_none());
@@ -703,4 +707,368 @@ fn an_ended_voice_receipt_does_not_return_after_visiting_another_conversation() 
     rt.frame(0.05);
     assert_eq!(panel_status(&mut rt), None, "switching back must not resurrect the ended strip");
     assert!(rt.state.voice.ended_call.is_none());
+}
+
+// case: apps/desktop/src/renderer/src/components/VoiceButton.tsx:83–91 — empty recognition reports no words
+#[test]
+fn empty_transcription_reports_no_words_and_keeps_the_selection() {
+    let (mut s, _profile, _) = state("darwin", true, true);
+    s.draft = rune::TextEdit::new("Keep these words");
+    s.draft.anchor = 5;
+    s.draft.focus = 10;
+    let (send, receive) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    s.voice.capture = Some(Capture { cancel, target: conversation_draft_key(&s), state: CaptureState::Transcribing(receive) });
+    let mut rt = window(s);
+    send.send(Ok(" \n ".into())).unwrap();
+    pump(&mut rt, "empty recognition", |s| s.voice.capture.is_none());
+    assert_eq!(rt.state.draft.text, "Keep these words");
+    assert_eq!(rt.state.draft.range(), (5, 10));
+    assert_eq!(rt.state.voice.note.as_deref(), Some("No words were heard. Your message is unchanged; try again."));
+}
+
+// case: apps/desktop/src/renderer/src/components/Composer.tsx:2298–2303 — return focus at the end of inserted words
+#[test]
+fn transcription_restores_focus_to_the_box_after_the_inserted_words() {
+    let (mut s, _profile, _) = state("darwin", true, true);
+    s.draft = rune::TextEdit::new("before old after");
+    s.draft.anchor = 7;
+    s.draft.focus = 10;
+    s.voice.transcriber = Some(words(200));
+    let mut rt = window(s);
+    open(&mut rt);
+    click(&mut rt, "voice-typing");
+    pump(&mut rt, "the transcription to finish", |s| s.voice.capture.is_none());
+    assert_eq!(rt.state.draft.text, "before Local words. after");
+    assert_eq!(rt.state.draft.range(), (19, 19));
+    assert!(rt.state.draft.focused);
+}
+
+fn voice_element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn popover_window(mut s: State, dark: bool) -> Runtime<State> {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    s.home.folder_path = None;
+    s.appearance = Some(dark);
+    let mut rt = Runtime::new(s, |s, _| {
+        let p = Palette::new(s.appearance.unwrap_or(true));
+        col().pt(200.0).pl(300.0)
+            .child(row().children(controls(s, &p)))
+            .children(notices(s, &p))
+    }, (1000.0, 750.0), Env::new(dark, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn voice_css_rule() -> &'static str {
+    include_str!("../../../desktop/src/renderer/src/shell.css")
+        .lines().find(|line| line.starts_with(".lc-voice__ask, .lc-voice__message {")).unwrap()
+}
+
+fn css_px(rule: &str, property: &str) -> f32 {
+    rule.split(';').find_map(|part| part.trim().strip_prefix(property))
+        .and_then(|raw| raw.trim().strip_suffix("px"))
+        .and_then(|raw| raw.trim().parse().ok()).unwrap_or_else(|| panic!("{property} in {rule}"))
+}
+
+fn assert_mic_popover(rt: &Runtime<State>, key: &str, dark: bool) {
+    let note = voice_element(rt, key);
+    let mic = voice_element(rt, "voice-typing");
+    let l = crate::look::controls::Look::new(dark);
+    let css = voice_css_rule();
+    let offset: f32 = css.split_once("bottom: calc(100% + ").unwrap().1
+        .split_once("px)").unwrap().0.parse().unwrap();
+    assert!(css.contains("right: 0"));
+    assert!((note.rect[0] + note.rect[2] - (mic.rect[0] + mic.rect[2])).abs() <= 1.);
+    assert!((mic.rect[1] - (note.rect[1] + note.rect[3]) - offset).abs() <= 1.);
+    assert_eq!(note.rect[2], css_px(css, "width:"));
+    assert_eq!(note.radius, css_px(css, "border-radius:"));
+    assert_eq!(note.fill, l.c("bg-control"));
+    assert_eq!(note.border, l.c("border-control"));
+    assert_eq!(note.border_width, 1.);
+}
+
+// case: apps/desktop/src/renderer/src/shell.css:23661–23663 — frame and anchor for both microphone overlays
+#[test]
+fn consent_and_failure_each_float_over_the_microphone() {
+    for dark in [true, false] {
+        let (mut s, _profile, _) = state("darwin", true, false);
+        s.voice.consent_for = Some(None);
+        let mut rt = popover_window(s, dark);
+        assert_mic_popover(&rt, "voice-consent", dark);
+        let l = crate::look::controls::Look::new(dark);
+        let allow = voice_element(&rt, "voice-consent-allow");
+        let cancel = voice_element(&rt, "voice-consent-not-now");
+        let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+        let chip = css.split_once(".lc-composer__controls .lc-control--boxed,").unwrap().1
+            .split_once('{').unwrap().1.split_once('}').unwrap().0;
+        assert!(chip.contains("background: var(--lc-chip-bg);"));
+        assert_eq!(allow.rect[3], css_px(chip, "height:"));
+        assert_eq!(allow.radius, css_px(chip, "border-radius:"));
+        assert_eq!(allow.fill, l.c("chip-bg"));
+        assert_eq!(allow.border_width, 0.);
+        let pose = rt.presented_pose("voice-consent-allow").unwrap();
+        let [ring, highlight] = pose.shadows() else { panic!("chip ring and highlight") };
+        assert!(ring.inset && highlight.inset);
+        assert_eq!((ring.spread, ring.color), (1., l.c("chip-ring")));
+        assert_eq!((highlight.y, highlight.color), (1., l.c("chip-highlight")));
+        assert_eq!(cancel.border_width, 0.);
+        assert_eq!(cancel.fill, rune::Color::TRANSPARENT);
+        let hover = css.split_once(".lc-composer__controls .lc-control--boxed:hover:not(:disabled),")
+            .unwrap().1.split_once('}').unwrap().0;
+        assert!(hover.contains("background: var(--lc-chip-bg-hover);"));
+        for (key, want) in [("voice-consent-allow", l.c("chip-bg-hover")), ("voice-consent-not-now", l.c("hover-surface"))] {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.frame(0.3);
+            rt.settle_all();
+            rt.frame(0.05);
+            let got = rt.painted_fill(key).unwrap().premul(1.0);
+            let want = want.premul(1.0);
+            assert!((0..4).all(|i| (got[i] - want[i]).abs() < 0.002), "{key}: {got:?} != {want:?}");
+        }
+        let (mut s, _profile, _) = state("darwin", false, false);
+        s.voice.note = Some("Your message is unchanged.".into());
+        let rt = popover_window(s, dark);
+        assert_mic_popover(&rt, "voice-note", dark);
+        assert_eq!(voice_element(&rt, "voice-note").text_color, Some(l.c("text-primary")));
+    }
+}
+
+// case: apps/desktop/src/renderer/src/components/VoiceCall.tsx:322–331 and VoiceOrb.tsx:62–77 — native halftone discs
+#[test]
+fn home_orb_is_a_real_halftone_while_calling_and_absent_in_the_receipt() {
+    let mut s = State::default();
+    let (_started, events) = on_call(&mut s, "m_home_orb", false);
+    let mut rt = window(s);
+    let orb = voice_element(&rt, "voice-chatgpt-orb");
+    let status = voice_element(&rt, "voice-call-status");
+    assert_eq!(orb.rect[2], 28.);
+    assert_eq!(orb.rect[3], 28.);
+    assert!(orb.rect[0] + orb.rect[2] <= status.rect[0]);
+    let dots: Vec<_> = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|key| key.starts_with("voice-orb-dot-"))).collect();
+    assert!(dots.len() > 40);
+    assert!(dots.iter().all(|dot| dot.radius > 0. && (dot.rect[2] - 2. * dot.radius).abs() <= 1.));
+    events.send(CallEvent::Ended(None)).unwrap();
+    rt.update(|s, tx| { poll_call(s, 5.0, tx); });
+    rt.frame(0.05);
+    assert!(rt.find("voice-chatgpt-orb").is_none());
+}
+
+// case: apps/desktop/src/renderer/src/components/VoiceOrb.tsx:25–27,48–67 — idle live breath, reduced motion still
+#[test]
+fn the_live_halftone_breathes_but_reduced_motion_does_not() {
+    for reduced in [false, true] {
+        let mut s = State::default();
+        s.reduced_motion.set(reduced);
+        let (started, _events) = on_call(&mut s, "m_home_orb", false);
+        let mut rt = window(s);
+        rt.poll = None;
+        started.send(Ok("answer".into())).unwrap();
+        let mut radius_at = |now: f64| {
+            rt.update(|s, tx| { poll_call(s, now, tx); });
+            rt.frame(0.05);
+            voice_element(&rt, "voice-orb-dot-3-3").radius
+        };
+        let first = radius_at(0.0);
+        let second = radius_at(0.98);
+        if reduced {
+            assert_eq!(first, second);
+        } else {
+            assert_ne!(first, second);
+        }
+    }
+}
+
+struct MeteredPeer([f32; 2]);
+impl AudioPeer for MeteredPeer {
+    fn set_muted(&mut self, _: bool) {}
+    fn offer(&self) -> &str { "v=0" }
+    fn accept(&mut self, _: &str) -> Result<(), String> { Ok(()) }
+    fn take_levels(&self) -> [f32; 2] { self.0 }
+}
+
+// case: apps/desktop/src/renderer/src/components/VoiceCall.tsx:294,328–331 and VoiceOrb.tsx:37–40,58–59
+#[test]
+fn the_speaking_halftone_uses_lime_and_the_listening_orb_does_not() {
+    for dark in [true, false] {
+        let l = crate::look::controls::Look::new(dark);
+        let mut s = State::default();
+        s.reduced_motion.set(true);
+        s.voice.platform = Some("darwin");
+        let (started, _events) = on_call(&mut s, "m_voice_orb", false);
+        let mut rt = popover_window(s, dark);
+        let key = "voice-orb-dot-3-3";
+        let before = voice_element(&rt, key);
+        rt.update(|s, _| {
+            if let Some(Talk { state: TalkState::Connected(peer, ..), .. }) = &mut s.voice.call {
+                *peer = Box::new(MeteredPeer([0.1, 0.65]));
+            }
+        });
+        started.send(Ok("answer".into())).unwrap();
+        rt.update(|s, tx| { poll_call(s, 1.0, tx); });
+        rt.frame(0.05);
+        let speaking = voice_element(&rt, key);
+        assert_eq!((speaking.fill.r, speaking.fill.g, speaking.fill.b), (l.c("lime").r, l.c("lime").g, l.c("lime").b));
+        assert!(speaking.radius > before.radius, "output level swells the circle");
+        rt.update(|s, tx| {
+            if let Some(Talk { state: TalkState::Connected(peer, ..), .. }) = &mut s.voice.call {
+                *peer = Box::new(MeteredPeer([0.4, 0.0]));
+            }
+            poll_call(s, 2.0, tx);
+        });
+        rt.frame(0.05);
+        let listening = voice_element(&rt, key);
+        assert_eq!((listening.fill.r, listening.fill.g, listening.fill.b),
+            (l.c("text-secondary").r, l.c("text-secondary").g, l.c("text-secondary").b));
+        assert!(listening.radius > before.radius && listening.radius < speaking.radius);
+    }
+}
+
+thread_local! {
+    static PICTURE_CHANNELS: std::cell::RefCell<Vec<Box<dyn std::any::Any>>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
+}
+
+fn picture_voice(s: &mut State) {
+    crate::scenes::empty_scene(s);
+    s.browser.initialized = true;
+    s.appearance = None;
+    let state = std::env::var("LOCUST_JOB155_VOICE_LOOK").unwrap_or_else(|_| "rest".into());
+    s.voice.platform = Some("darwin");
+    // Demo keeps the run from touching a person’s workspace or loading a real audio bridge.
+    // State constructors below feed only inert mic and peer leases.
+    s.demo = false;
+    if state != "disabled" {
+        s.voice.audio = Some(Arc::new(AudioFixture(Arc::default())));
+        s.voice.transcriber = Some(words(200));
+    }
+    if matches!(state.as_str(), "opening" | "transcribing" | "recording") {
+        let capture_state = match state.as_str() {
+            "opening" => {
+                let (send, recv) = mpsc::channel();
+                PICTURE_CHANNELS.with(|slots| slots.borrow_mut().push(Box::new(send)));
+                CaptureState::Opening(recv)
+            }
+            "transcribing" => {
+                let (send, recv) = mpsc::channel();
+                PICTURE_CHANNELS.with(|slots| slots.borrow_mut().push(Box::new(send)));
+                CaptureState::Transcribing(recv)
+            }
+            _ => CaptureState::Recording(Mode::OpenAi, Box::new(Mic(Arc::default())),
+                RecordingClock { started: 0.0, seconds: 0 }),
+        };
+        s.voice.capture = Some(Capture {
+            cancel: Arc::default(), target: conversation_draft_key(s), state: capture_state
+        });
+    }
+    match state.as_str() {
+        "consent" => s.voice.consent_for = Some(conversation_draft_key(s)),
+        "missing-key" => s.voice.note = Some("Add your OpenAI API key in Settings > General. Your message is unchanged.".into()),
+        "empty" => s.voice.note = Some(NO_WORDS.into()),
+        "orb-calling" | "orb-listening" | "orb-speaking" | "orb-reduced" | "orb-ended" => {
+            crate::pages::show(s, crate::pages::Page::Home);
+            s.home.folder_path = Some("/tmp/voice-example".into());
+            let target = conversation_draft_key(s);
+            if state == "orb-ended" {
+                s.voice.ended_call = Some(EndedCall {
+                    lease: Arc::default(), target, name: None, seconds: 0, home: HomeCallWords::default()
+                });
+            } else {
+                let (started_tx, started) = mpsc::channel();
+                let (_events_tx, events) = mpsc::channel();
+                let levels = if state == "orb-speaking" { [0.0, 0.65] } else { [0.65, 0.0] };
+                s.voice.call = Some(Talk {
+                    cancel: Arc::default(), target, conversation: None,
+                    state: TalkState::Connected(Box::new(MeteredPeer(levels)), CallWindow { started, events }, state != "orb-calling"),
+                });
+                if state == "orb-calling" { PICTURE_CHANNELS.with(|slots| slots.borrow_mut().push(Box::new(started_tx))); }
+                else { s.voice.call_clock = Some(RecordingClock { started: 0.0, seconds: 0 }); }
+            }
+        }
+        _ => {}
+    }
+}
+
+// Optional paired reference, with the app's actual workroom and its actual composer ground.
+#[test]
+#[ignore = "Job 155 capture: LOCUST_JOB155_VOICE_PNG, LOCUST_JOB155_VOICE_LOOK and LOCUST_JOB155_THEME"]
+fn render_job155_voice_surface() {
+    let Ok(path) = std::env::var("LOCUST_JOB155_VOICE_PNG") else { return };
+    let theme = std::env::var("LOCUST_JOB155_THEME").unwrap_or_else(|_| "dark".into());
+    let mut args: Vec<String> = ["--scene", "voice", "--snap", &path, "--at", "0.40", "--scale", "1", "--theme", &theme]
+        .into_iter().map(str::to_owned).collect();
+    if let Ok(script) = std::env::var("LOCUST_JOB155_VOICE_SCRIPT") {
+        args.extend(["--script".into(), script]);
+    }
+    if let Ok(tree) = std::env::var("LOCUST_JOB155_VOICE_TREE") {
+        args.extend(["--tree".into(), tree]);
+    }
+    // Keep the real main-window drawing and its ground. Only the host callbacks
+    // are replaced: this fixture installs inert PCM leases, not a profile reader
+    // or a conversation feed (which would overwrite the seeded workspace).
+    crate::HEADLESS.store(true, Ordering::Relaxed);
+    let app = crate::main_window_look(rune::App::new(rune::tooling::AppSpec {
+        scenes: &[("voice", picture_voice)],
+        poll: Some(tick), on_key: Some(crate::on_key),
+        fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Locust", (1215.0, 800.0), State::default, |s, cx| {
+            if std::env::var("LOCUST_JOB155_VOICE_LOOK").as_deref() == Ok("orb-reduced") {
+                cx.reduced_motion(true);
+            }
+            crate::view(s, cx)
+        })
+    })).tab_visits_controls(true); // capture the host's keyboard-navigation enabled case
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args));
+    PICTURE_CHANNELS.with(|slots| slots.borrow_mut().clear());
+}
+
+// case: apps/desktop/src/renderer/src/components/VoiceOrb.tsx:25–27,49–54,81 — reduce steps the redraw, not the amplitude
+#[test]
+fn the_still_halftone_holds_the_raw_level_until_it_enters_the_next_bucket() {
+    let prior = OrbFrame::sample(OrbFrame::default(), [0., 0.31], 0., true);
+    assert!((prior.shown - 0.31).abs() < 0.0001);
+    let same = OrbFrame::sample(prior, [0., 0.34], 10., true);
+    assert_eq!(same.shown, prior.shown);
+    let next = OrbFrame::sample(same, [0., 0.36], 20., true);
+    assert!((next.shown - 0.36).abs() < 0.0001);
+    assert!(next.speaking);
+    assert!(!next.moving);
+}
+
+// case: apps/desktop/src/renderer/src/tokens.css:1006–1021 — the VoiceButton's keyboard-only outline
+#[test]
+fn the_voice_microphone_focus_ring_reads_the_global_keyboard_rule() {
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let rule = tokens.split_once("button:focus-visible,").unwrap().1.split_once('}').unwrap().0;
+    let width: f32 = rule.split_once("outline: ").unwrap().1.split_once("px").unwrap().0.parse().unwrap();
+    let offset: f32 = rule.split_once("outline-offset: ").unwrap().1.split_once("px").unwrap().0.parse().unwrap();
+    for dark in [true, false] {
+        let (s, _profile, _) = state("darwin", false, false);
+        let l = crate::look::controls::Look::new(dark);
+        let mut rt = popover_window(s, dark);
+        rt.set_tab_visits_controls(true);
+        let color = l.c("focus-ring").premul(1.0);
+        let ring = |rt: &Runtime<State>| {
+            let mic = voice_element(rt, "voice-typing").rect;
+            rt.instances.iter().any(|i| {
+                (i.params[0] - width).abs() < 0.01 &&
+                (0..4).all(|k| (color[k] - i.border[k]).abs() < 0.003) &&
+                (mic[0] - i.rect[0] - width - offset).abs() <= 0.5
+            })
+        };
+        assert!(!ring(&rt), "unfocused");
+        rt.key(Key::Tab.into());
+        rt.frame(0.05);
+        assert!(voice_element(&rt, "voice-typing").focus_visible);
+        assert!(ring(&rt), "keyboard gets a {width}px ring {offset}px out");
+        let (x, y) = rt.find("voice-typing").unwrap();
+        rt.pointer_down(x, y);
+        rt.frame(0.05);
+        assert!(!ring(&rt), "pointer does not get the outline");
+        rt.pointer_up(x, y);
+    }
 }

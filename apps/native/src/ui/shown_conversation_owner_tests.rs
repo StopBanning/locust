@@ -118,3 +118,127 @@ fn opening_an_unowned_conversation_clears_a_previous_teammate_but_keeps_the_conv
     open(&mut s, "mission_still_nobody");
     assert_owner(&s, "mission_still_nobody", None);
 }
+
+fn mount_header(mut s: State, dark: bool) -> rune::Runtime<State> {
+    s.demo = true;
+    s.browser.initialized = true;
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+    let mut rt = rune::Runtime::with_text(s, crate::view, (1360.0, 900.0), rune::Env::new(dark, 1.0), fonts);
+    rt.frame(0.016);
+    rt
+}
+
+fn heading(rt: &rune::Runtime<State>, key: &str) -> String {
+    rt.elements().into_iter().find(|el| !el.exiting && el.key.as_deref() == Some(key))
+        .and_then(|el| el.text).unwrap_or_else(|| panic!("mounted header is missing {key}"))
+}
+
+fn has_heading_face(rt: &rune::Runtime<State>, key: &str) -> bool {
+    rt.elements().iter().any(|el| !el.exiting && el.key.as_deref() == Some(key))
+}
+
+// case: Electron 3f8b2e0b2 App.tsx:4367–4369, 8945–8950, 10161–10208; shell.css:569–579, 621–664.
+#[test]
+fn a_lane_header_names_the_teammate_when_the_shown_runs_owner_arrives() {
+    for dark in [true, false] {
+        let (_profile, _hook, mut s) = window(serde_json::json!({}));
+        open(&mut s, "mission_lane");
+        let mut rt = mount_header(s, dark);
+        assert_eq!(heading(&rt, "thread-header-name"), "Prove the target", "an unowned lane uses its sidebar title");
+        assert!(has_heading_face(&rt, "thread-header-plain-face"), "a lane wears the ordinary chat face");
+
+        // The view already holds the conversation; the next history batch brings the host's owner map
+        // (main.rs's recents landing), without asking the person to close and reopen the thread.
+        rt.update(|s, _| { s.mission_owners.insert("mission_lane".into(), "tm_booty".into()); });
+        rt.frame(0.016);
+        assert_eq!(heading(&rt, "thread-header-name"), "Booty", "use the shown run’s recorded owner");
+        assert_eq!(heading(&rt, "thread-header-role"), "Code & Migrations · Codex CLI", "the owner’s role belongs before the run’s runtime");
+        assert!(has_heading_face(&rt, "thread-header-face"), "the same owner supplies the teammate’s face");
+    }
+}
+
+// case: Electron 3f8b2e0b2 App.tsx:8945–8950, 10161–10208; shell.css:569–579, 621–664.
+#[test]
+fn an_open_header_looks_up_the_current_roster_not_the_frozen_pane() {
+    let (_profile, _hook, mut s) = window(serde_json::json!({"mission_wren": "tm_wren"}));
+    open(&mut s, "mission_wren");
+    let mut rt = mount_header(s, true);
+    assert_eq!(heading(&rt, "thread-header-name"), "Wren");
+    rt.update(|s, _| {
+        s.teammates[0].name = "Claude".into();
+        s.teammates[0].role = "Docs & QA".into();
+    });
+    rt.frame(0.016);
+    assert_eq!(heading(&rt, "thread-header-name"), "Claude", "the current roster owns the header’s name");
+    assert_eq!(heading(&rt, "thread-header-role"), "Docs & QA · Codex CLI", "the current role does not replace the recorded runtime");
+
+    rt.update(|s, _| { s.teammates.remove(0); });
+    rt.frame(0.016);
+    assert_eq!(heading(&rt, "thread-header-name"), "Prove the target", "a removed owner falls through to the shown title");
+    assert_eq!(heading(&rt, "thread-header-role"), "Codex CLI");
+    assert!(has_heading_face(&rt, "thread-header-plain-face"));
+}
+
+// case: Electron 3f8b2e0b2 App.tsx:792–812, 8397–8398, 10193–10195; conversationList.ts:194–202; missionView.ts:5798–5802.
+#[test]
+fn an_unlisted_lane_header_titles_only_the_first_line_of_what_was_typed() {
+    let (_profile, _hook, mut s) = window(serde_json::json!({}));
+    open(&mut s, "mission_unlisted");
+    s.recent.clear();
+    s.ledger_summaries.clear();
+    s.ledger.as_mut().unwrap().conversation.turns[0].1 = "  Inspect the release\nThen write the follow-up.".into();
+    let rt = mount_header(s, false);
+    assert_eq!(heading(&rt, "thread-header-name"), "Inspect the release", "fall back to missionTitle(shownPrompt), not the whole prompt");
+}
+
+// case: Electron 3f8b2e0b2 App.tsx:4367–4369, 8945–8950, 10193–10207.
+#[test]
+fn a_local_start_takes_its_own_owner_but_a_later_tip_uses_its_record() {
+    let (_profile, _hook, mut s) = window(serde_json::json!({"mission_root":"tm_wren"}));
+    open(&mut s, "mission_root");
+    s.own_turn = Some(OwnTurn { conversation: "mission_root".into(), tip: Some("mission_root".into()), before: None });
+    s.mission_owners.insert("mission_root".into(), "tm_wren".into());
+    running(&mut s, "mission_root", 1);
+    let mut rt = mount_header(s, false);
+    assert_eq!(heading(&rt, "thread-header-name"), "Booty", "an explicit owner for this start beats the saved owner");
+
+    rt.update(|s, _| {
+        s.ledger.as_mut().unwrap().snapshot.tip = "mission_later".into();
+        s.mission_owners.insert("mission_later".into(), "tm_wren".into());
+    });
+    assert_eq!(rt.state.ledger.as_ref().unwrap().conversation.conversation_id.as_deref(), Some("mission_root"));
+    rt.frame(0.016);
+    assert_eq!(heading(&rt, "thread-header-name"), "Wren", "a different run’s owner must not leak into the shown tip");
+}
+
+#[cfg(feature = "tooling")]
+#[test]
+#[ignore = "optional Job 158 screenshot; run with LOCUST_JOB158_HEADER_PNG"]
+fn draw_job158_conversation_header() {
+    let Ok(path) = std::env::var("LOCUST_JOB158_HEADER_PNG") else { return };
+    let theme = std::env::var("LOCUST_JOB158_HEADER_THEME").unwrap_or_else(|_| "dark".into());
+    let owned = std::env::var("LOCUST_JOB158_HEADER_OWNER").as_deref() == Ok("recorded");
+    let (_profile, _hook, mut s) = window(serde_json::json!({}));
+    s.teammates[1].id = "codec".into();
+    s.teammates[1].name = "Claude".into();
+    s.teammates[1].runtime = Some("claude".into());
+    open(&mut s, "mission_lane");
+    let summary = s.ledger_summaries.get("mission_lane").unwrap().clone();
+    s.ledger_summaries.insert("mission_lane".into(), ledger::Summary { runtime: "claude".into(), ..summary });
+    s.ledger.as_mut().unwrap().header.runtime = Some("claude".into());
+    s.demo = true;
+    s.browser.initialized = true;
+    if owned {
+        s.mission_owners.insert("mission_lane".into(), "codec".into());
+    }
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Conversation header", (1240.0, 840.0), State::default, crate::view)
+    };
+    let mut once = Some(s);
+    let app = rune::App::new(spec).init(move || once.take().unwrap()).srgb_blend(true).tab_visits_controls(true)
+        .font_smoothing(crate::look::type_::SMOOTHING);
+    let tree = std::path::Path::new(&path).with_extension("json");
+    let args = ["--snap", &path, "--tree", tree.to_str().unwrap(), "--at", "0.6", "--scale", "1", "--theme", &theme];
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
+}

@@ -149,9 +149,25 @@ fn the_start_screen_has_no_workroom_header_and_its_browser_and_terminal_sit_in_t
         assert_eq!((button.rect[2], button.rect[3]), (30.0, 30.0), "{:?}", button.rect);
     }
     assert!(browser.rect[0] < terminal.rect[0], "Browser, then Terminal (TitleBar.tsx:37-38)");
-    // Once the conversation has a turn, the workroom header is back and holds them.
-    let talked = window_with_turns(vec![("You".into(), "hello".into())]);
+    // App.tsx:3030,9379–9380 (3f8b2e0b2): a saved turn is not itself
+    // runs.get(shownKey). Before the shown run is held, Terminal stays up top.
+    let history_only = window_with_turns(vec![("You".into(), "hello".into())]);
+    let terminal = shown(&history_only, &|e| e.key.as_deref() == Some("terminal-toggle"))
+        .expect("Terminal while there are saved turns but no held run");
+    assert!(terminal.path.contains("/titlebar/"), "saved turns do not move Terminal: {}", terminal.path);
+
+    // App.tsx:10383 mounts the other Terminal in the workroom header for
+    // a run the window holds. Use the real approval ledger fixture here.
+    let mut s = State::default();
+    crate::scenes::approval_scene_dark(&mut s);
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    assert!(s.ledger.is_some(), "the workroom checks a mounted ledger");
+    let mut rt = Runtime::with_text(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0),
+        TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+    for _ in 0..8 { rt.frame(0.05); }
+    let talked = rt.elements();
     assert!(shown(&talked, &|e| e.key.as_deref() == Some("thread-header")).is_some());
     let terminal = shown(&talked, &|e| e.key.as_deref() == Some("terminal-toggle")).expect("the terminal button");
+    assert!(terminal.path.contains("/thread-header-actions/"), "the held run owns Terminal: {}", terminal.path);
     assert!(terminal.rect[1] >= 38.0, "back in the workroom header: {:?}", terminal.rect);
 }

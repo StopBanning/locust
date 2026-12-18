@@ -8,17 +8,26 @@ fn same(a: Color, b: Color) -> bool {
     (a.r - b.r).abs() < 2e-3 && (a.g - b.g).abs() < 2e-3 && (a.b - b.b).abs() < 2e-3
 }
 
-fn drawn(s: &(TerminalSeam, bool), _: &mut rune::Cx<(TerminalSeam, bool)>) -> El {
+fn drawn(s: &(TerminalSeam, bool), cx: &mut rune::Cx<(TerminalSeam, bool)>) -> El {
     col()
         .w_full()
-        .child(el().key("above").w_full().h(10.0))
-        .child(crate::terminal_divider::view_with(&s.0, s.1, &Palette::new(true)).key("seam"))
+        .child(el().key("above").w_full().h(10.0).child(
+            // Width of one body-text zero, measured with the same active fonts as the mounted seam.
+            el().key("body-zero").w(rune::text::advance("0", type_::BODY_INHERITED)),
+        ))
+        .child(crate::terminal_divider::view_with(&s.0, s.1, &Palette::new(cx.system_dark())).key("seam"))
         .child(el().key("below").w_full().h(10.0))
 }
 
 /// The seam between two blocks, in a column `w` wide.
 fn seam(seam: TerminalSeam, background: bool, w: f32) -> rune::Runtime<(TerminalSeam, bool)> {
-    let mut rt = rune::Runtime::new((seam, background), drawn, (w, 400.0), rune::Env::new(true, 1.0));
+    seam_in(seam, background, w, true)
+}
+
+fn seam_in(seam: TerminalSeam, background: bool, w: f32, dark: bool) -> rune::Runtime<(TerminalSeam, bool)> {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = rune::Runtime::with_text((seam, background), drawn, (w, 400.0), rune::Env::new(dark, 1.0), fonts);
     rt.frame(0.0);
     rt
 }
@@ -83,10 +92,14 @@ fn the_title_is_the_bodys_thirteen_and_a_half_and_the_note_thirteen() {
     let rt = seam(TerminalSeam::Into("claude".into()), false, 1400.0);
     let title = said(&rt, "In Claude Code's terminal");
     let note = said(&rt, "Typed there and brought back. Claude Code ran it with its own permissions, not this conversation's mode.");
-    assert!((title.rect[3] - 13.5 * 1.55).abs() < 0.6, "title line {}", title.rect[3]);
-    assert!((note.rect[3] / (note.rect[3] / (13.0 * 1.55)).round() - 13.0 * 1.55).abs() < 0.6, "note lines {}", note.rect[3]);
-    assert_eq!(type_::BODY_INHERITED.size, 13.5);
-    assert_eq!(type_::BODY.size, 13.0);
+    let body_size = css_px(css("--lc-text-body", TOKENS));
+    let note_size = css_px(css("--lc-text-description", TOKENS));
+    let leading: f32 = css("--lc-leading-prose", TOKENS).parse().unwrap();
+    assert_eq!(css("font-size", handoff_rule(".lc-handoff__note {")), "var(--lc-text-description)");
+    assert!((title.rect[3] - body_size * leading).abs() < 0.6, "title line {}", title.rect[3]);
+    assert!((note.rect[3] / (note.rect[3] / (note_size * leading)).round() - note_size * leading).abs() < 0.6, "note lines {}", note.rect[3]);
+    assert_eq!(type_::BODY_INHERITED.size, body_size);
+    assert_eq!(type_::BODY.size, note_size);
 }
 
 /// `.lc-handoff__body { max-width: 46ch; text-align: center }` (shell.css:15411-15419): the body never passes 46 of the
@@ -95,8 +108,9 @@ fn the_title_is_the_bodys_thirteen_and_a_half_and_the_note_thirteen() {
 fn the_body_is_at_most_forty_six_ch_and_centred() {
     let rt = seam(TerminalSeam::Into("claude".into()), false, 1400.0);
     let body = info(&rt, "terminal-seam-body");
-    let ch = rune::text::advance("0", type_::BODY_INHERITED);
-    assert!(body.rect[2] <= 46.0 * ch + 0.5, "{} against 46ch = {}", body.rect[2], 46.0 * ch);
+    let ch = info(&rt, "body-zero").rect[2];
+    let cap: f32 = css("max-width", handoff_rule(".lc-handoff__body {")).strip_suffix("ch").unwrap().parse().unwrap();
+    assert!((body.rect[2] - cap * ch).abs() < 0.75, "{} against {cap}ch = {}", body.rect[2], cap * ch);
     let s = info(&rt, "seam");
     let mid = |r: [f32; 4]| r[0] + r[2] / 2.0;
     assert!((mid(body.rect) - mid(s.rect)).abs() < 1.0, "centred in the seam");
@@ -138,4 +152,127 @@ fn a_turn_is_from_the_background_when_a_run_brought_it_in() {
     s.background_runs.runs.push(run);
     assert!(crate::terminal_divider::brought_in_from_background(&s, "mission_back"));
     assert!(!crate::terminal_divider::brought_in_from_background(&s, "mission_other"));
+}
+
+const SHELL: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+
+fn css<'a>(name: &str, source: &'a str) -> &'a str {
+    source.lines().find_map(|line| line.trim().strip_prefix(name)?.strip_prefix(':'))
+        .unwrap_or_else(|| panic!("missing CSS property {name}")).trim().trim_end_matches(';')
+}
+
+fn css_px(s: &str) -> f32 { s.strip_suffix("px").unwrap().parse().unwrap() }
+
+fn handoff_rule(selector: &str) -> &'static str {
+    SHELL.split_once(selector).unwrap().1.split_once('}').unwrap().0
+}
+
+fn last_line_ink<S: 'static>(rt: &rune::Runtime<S>, rect: [f32; 4]) -> Option<f32> {
+    let [x, y, w, h] = rect;
+    let line_h = type_::BODY.size * type_::LEADING;
+    let mut glyphs = rt.instances.iter().filter(|i| {
+        let [left, top, wide, high] = i.rect;
+        let mid = top + high / 2.0;
+        i.uv[0] != i.uv[2] && i.fill[3] > 0.0
+            && left >= x - 2.0 && left + wide <= x + w + 2.0
+            && mid >= y + h - line_h && mid < y + h
+    }).peekable();
+    glyphs.peek()?;
+    let (lo, hi) = glyphs.fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), i| {
+        (lo.min(i.rect[0]), hi.max(i.rect[0] + i.rect[2]))
+    });
+    Some(hi - lo)
+}
+
+// case: shell.css:15466-15470, TerminalDivider.tsx:59 — the mounted note uses pretty wrapping, not a last-word orphan.
+#[test]
+fn job154_terminal_divider_pretty_wraps_its_real_permissions_note() {
+    assert!(handoff_rule(".lc-handoff__note {").contains("text-wrap: pretty;"));
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let style = type_::BODY;
+    let seam_state = TerminalSeam::Into("claude".into());
+    let (_, note) = crate::terminal_divider::words(&seam_state);
+    let note = note.unwrap();
+    let fonts = || rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut reference = fonts();
+    let mut rt = rune::Runtime::with_text((seam_state, false), drawn, (440.0, 400.0), rune::Env::new(true, 1.0), fonts());
+    // Select widths from the app's own font metrics, not the platform's font fallback or a fixture's pixels.
+    for width in (120..440).step_by(3) {
+        rt.set_viewport((width as f32, 400.0), 1.0);
+        rt.frame(0.0);
+        let note_box = said(&rt, &note).rect;
+        let w = note_box[2];
+        let options = rune::text::RichLayoutOptions::new();
+        let greedy = reference.layout_rich_with(&note, &[], style, 1.0, Some(w), options);
+        let pretty = reference.layout_rich_with(&note, &[], style, 1.0, Some(w), options.pretty_lines());
+        let g = greedy.lines().last().map(|l| l.metrics().advance - l.metrics().hanging_advance).unwrap_or_default();
+        let p = pretty.lines().last().map(|l| l.metrics().advance - l.metrics().hanging_advance).unwrap_or_default();
+        if p > g + 13.0 {
+            let drawn = last_line_ink(&rt, note_box).expect("the mounted production note painted its last line");
+            assert!((drawn - p).abs() < (drawn - g).abs(), "mounted last line {drawn} at {w}px is greedy {g}, not pretty {p}");
+            return;
+        }
+    }
+    panic!("a width where the real note's orphan can move");
+}
+
+// case: TerminalDivider.tsx:19-27,34-44,48-61 — a conversation separator is not a resize handle.
+#[test]
+fn job154_terminal_divider_does_not_react_to_hover_or_drag() {
+    let mut rt = seam(TerminalSeam::Into("claude".into()), false, 800.0);
+    let before = info(&rt, "seam");
+    let body = info(&rt, "terminal-seam-body").rect;
+    let ink = rt.painted_fill("seam");
+    assert_eq!(before.role, "separator");
+    assert!(!before.focusable);
+    let x = body[0] + body[2] / 2.0;
+    let y = body[1] + body[3] / 2.0;
+    rt.pointer_move(x, y);
+    rt.frame(0.25);
+    assert_eq!(rt.painted_fill("seam"), ink);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 70.0, y + 5.0);
+    rt.frame(0.016);
+    assert_eq!(info(&rt, "terminal-seam-body").rect, body);
+    assert_eq!(rt.painted_fill("seam"), ink);
+    rt.pointer_up(x + 70.0, y + 5.0);
+    rt.frame(0.016);
+    let after = info(&rt, "seam");
+    assert_eq!((after.rect, after.fill, after.label), (before.rect, before.fill, before.label));
+}
+
+#[test]
+#[ignore = "Job 154 optional capture: set LOCUST_JOB154_DIVIDER_PNG, LOCUST_JOB154_THEME and LOCUST_JOB154_DIVIDER_LOOK"]
+fn render_job154_terminal_divider() {
+    let Ok(path) = std::env::var("LOCUST_JOB154_DIVIDER_PNG") else { return };
+    let theme = std::env::var("LOCUST_JOB154_THEME").unwrap_or_else(|_| "dark".into());
+    let look = std::env::var("LOCUST_JOB154_DIVIDER_LOOK").unwrap_or_else(|_| "enter".into());
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Terminal divider", (846.0, 86.0), || Look::Enter, |look, cx| {
+            let p = Palette::new(cx.system_dark());
+            let l = crate::look::controls::Look::new(p.dark);
+            let seam = match look {
+                Look::Back => TerminalSeam::Back,
+                Look::Enter | Look::Background => TerminalSeam::Into("claude".into()),
+            };
+            col().w_full().h_full().padding(10.0).fill(l.c("bg-app")).justify_center().child(
+                crate::terminal_divider::view_with(&seam, matches!(look, Look::Background), &p),
+            )
+        })
+    };
+    #[derive(Clone, Copy)]
+    enum Look { Back, Enter, Background }
+    let look = match look.as_str() {
+        "enter" | "into" => Look::Enter,
+        "background" => Look::Background,
+        "back" => Look::Back,
+        _ => panic!("unknown TerminalDivider fixture"),
+    };
+    let app = rune::App::new(spec).init(move || look).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    let mut args = vec!["--snap", &path, "--at", "0.2", "--scale", "1", "--theme", &theme];
+    let script = std::env::var("LOCUST_JOB154_DIVIDER_SCRIPT").ok();
+    if let Some(script) = &script { args.extend(["--script", script]); }
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
 }

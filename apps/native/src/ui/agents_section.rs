@@ -1136,8 +1136,7 @@ fn home_ready(l: &crate::look::controls::Look, version: Option<&str>) -> El {
         format!("Ready · {short}")
     }).unwrap_or_else(|| "Ready".to_owned());
     // .lc-runtimecell__version, shell.css:6404–6408; the ready cell lifts the ink (:7637–7639).
-    let ty = type_::RUNTIME_CELL_VERSION;
-    text(name).font(ty).color(l.c("green-text")).single_line()
+    text(name).font(type_::HOME_RUNTIME_VERSION).color(l.c("green-text")).single_line()
 }
 
 /// What a row discovery gave up on says (FirstLaunch.tsx's `need.detail`).
@@ -1212,8 +1211,17 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
     } else {
         (rows, Vec::new())
     };
+    use crate::look::shape::{
+        HOME_RUNTIME_CELL_EDGE, HOME_RUNTIME_CELL_GAP, HOME_RUNTIME_CELL_HEIGHT, HOME_RUNTIME_CELL_X,
+        HOME_RUNTIME_CELL_Y, HOME_RUNTIME_DOT, HOME_RUNTIME_NAME_WIDTH, HOME_RUNTIME_PANEL_EDGE,
+        HOME_RUNTIME_PANEL_RADIUS_TOKEN,
+    };
     let mut list = if for_home {
-        col().gap(0.0).radius(l.t.px("radius-card")).fill(l.c("bg-raised")).border(1.0, l.c("border-card"))
+        // FirstLaunch's .lc-runtimepanel, shell.css:6323–6343: one raised
+        // clipped card around the grid; the cells own only their separators.
+        let radius = l.t.px(HOME_RUNTIME_PANEL_RADIUS_TOKEN);
+        col().key("home-agents-card").w_full().radius(radius).clip_rounded(radius)
+            .fill(l.c("bg-raised")).border(HOME_RUNTIME_PANEL_EDGE, l.c("border-card")).border_layout()
     } else {
         // Screens.tsx:2371; shell.css:25890–25906. The Settings list has an inset shell,
         // not the raised card used on Home.
@@ -1222,22 +1230,38 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
                 inset: true, spread: 0.5, color: l.c("text-primary").alpha(0.07), ..Default::default()
             })
     };
+    let mut home_first_cell = None;
     for (i, (f, status)) in drawn.into_iter().enumerate() {
         let stuck = gave_up && waiting(&f, &status);
         let ready_on_home = for_home && agents::connected(&f);
+        let sign_in_on_home = for_home && !ready_on_home && status.tag == "SIGN IN";
         let mut name = row().gap(8.0).center_y()
             .child(text(f.display_name.clone()).font(l.ty.control).color(l.c("text-primary")));
-        if ready_on_home {
-            // FirstLaunch.tsx:749–755 and shell.css:6345–6372,6388–6407:
-            // the connected dot, the marked name and the version in that order.
-            let ink = l.c("text-name");
-            let named = row().w(128.0).gap(6.0).center_y()
-                .children(crate::look::controls::runtime_mark(&l, &f.id, 13.0, ink, None, false))
+        if ready_on_home || sign_in_on_home {
+            // FirstLaunch.tsx:729–789: the dot and marked name lead; the other
+            // cell can read "not signed in" without making the ready pair taller.
+            let ink = l.c(if ready_on_home { "text-name" } else { "text-secondary" });
+            let named = row().w(HOME_RUNTIME_NAME_WIDTH).gap(6.0).center_y()
+                .help(status.detail.clone())
+                .children(crate::look::controls::runtime_mark(&l, &f.id, 13.0, ink, None, !ready_on_home))
                 .child(text(f.display_name.clone()).font(type_::BODY).color(ink).single_line());
-            name = row().gap(12.0).center_y()
-                .child(el().size(6.0, 6.0).radius(crate::look::shape::AGENTS_SECTION_HOME_READY_DOT).fill(l.c("green")).a11y_hidden().key(format!("agents-ready-dot-{}", f.id)))
+            let fact = if ready_on_home {
+                home_ready(&l, f.version.as_deref()).key(format!("agents-ready-version-{}", f.id))
+            } else {
+                // FirstLaunch.tsx:737–738,748,770–779; shell.css:7601–7620.
+                let details = agents::runtime_install_facts(&f.id).and_then(|facts| facts.account)
+                    .map_or_else(|| "not signed in · installed".to_owned(),
+                        |account| format!("not signed in · installed; signs in with {account}"));
+                text("not signed in").font(type_::BODY).color(l.c("text-secondary"))
+                    .single_line().truncate().min_w(0.0).shrink().help(details)
+            };
+            name = row().gap(HOME_RUNTIME_CELL_GAP).center_y()
+                .child(el().size(HOME_RUNTIME_DOT, HOME_RUNTIME_DOT)
+                    .radius(crate::look::shape::disc_radius(HOME_RUNTIME_DOT))
+                    .fill(l.c(if ready_on_home { "green" } else { "red" })).a11y_hidden()
+                    .key(format!("agents-{}-dot-{}", if ready_on_home { "ready" } else { "sign-in" }, f.id)))
                 .child(named)
-                .child(home_ready(&l, f.version.as_deref()).key(format!("agents-ready-version-{}", f.id)));
+                .child(fact);
         } else if let Some(v) = &f.version {
             name = name.child(text(v.clone()).font(l.ty.mono).color(l.c("text-muted")));
         }
@@ -1260,7 +1284,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
                     .self_start()
                     .on_press(check_again),
             );
-        } else if status.tag != "READY" && !waiting(&f, &status) {
+        } else if !sign_in_on_home && status.tag != "READY" && !waiting(&f, &status) {
             words = words.child(text(shown_detail(&f, &status)).font(l.ty.body).color(l.c("text-secondary")).wrap());
         }
         // Kept current (runtime-updates.ts): a newer version, an update under way, one that landed.
@@ -1341,11 +1365,22 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
         } else {
             settings_runtime_tag(&l, &f.id, tag_words)
         };
-        let runtime_row = row().gap(l.t.px("space-5")).w_full().child(words).children((!ready_on_home).then_some(tag))
+        let runtime_row = row().gap(l.t.px("space-5")).w_full().child(words).children((!ready_on_home && !sign_in_on_home).then_some(tag))
             .children(sign_in.then(|| sign_in_part(s, &l, &f.id, &f.display_name, again, if for_home { SignInSurface::Home } else { SignInSurface::Settings })).flatten())
             .key(format!("agents-row-{}", f.id));
         if for_home {
-            list = list.child(runtime_row.padding(12.0));
+            // The first pair has no top stroke. Later pairs (and an odd
+            // last cell) have one; only a right-hand cell has a left stroke.
+            let top = if i >= 2 { HOME_RUNTIME_CELL_EDGE } else { 0.0 };
+            let left = if i % 2 != 0 { HOME_RUNTIME_CELL_EDGE } else { 0.0 };
+            let cell = runtime_row.min_w(0.0).min_h(HOME_RUNTIME_CELL_HEIGHT)
+                .px(HOME_RUNTIME_CELL_X).py(HOME_RUNTIME_CELL_Y).center_y()
+                .border_sides([top, 0.0, 0.0, left], l.c("border-hairline")).border_layout();
+            if let Some(first) = home_first_cell.take() {
+                list = list.child(el().w_full().equal_columns(2).child(first).child(cell));
+            } else {
+                home_first_cell = Some(cell);
+            }
         } else {
             // shell.css:7693–7717 and 25795–25806. The status is a sibling of the
             // text column, never at the right of the account controls.
@@ -1354,6 +1389,9 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
             }
             list = list.child(runtime_row.items_start().py(11.0));
         }
+    }
+    if let Some(odd) = home_first_cell {
+        list = list.child(odd);
     }
     if let Some(said) = &s.agents_sign_in_said {
         body = body.child(text(said.clone()).font(l.ty.body).color(l.c("amber-text")).wrap());

@@ -382,3 +382,99 @@ fn render_job153_failure_reference() {
     rune::tooling::headless(rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING),
         rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
 }
+
+// case: apps/desktop/src/renderer/src/components/Thread.tsx:2150-2154; shell.css:742-746,16494-16529
+#[test]
+fn job154_thread_sign_in_offer_is_the_inset_left_ruled_note_in_both_themes() {
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let rule = CSS.split_once(".lc-rerun {").unwrap().1.split_once('}').unwrap().0;
+    let property = |name: &str| {
+        rule.split_once(&format!("  {name}: ")).unwrap().1.split_once(';').unwrap().0
+    };
+    let px = |s: &str| s.trim_end_matches("px").parse::<f32>().unwrap();
+    let token = |s: &'static str| s.strip_prefix("var(--lc-").unwrap().strip_suffix(')').unwrap();
+    let left = property("border-left").split_whitespace().collect::<Vec<_>>();
+    let padding = property("padding").split_whitespace().collect::<Vec<_>>();
+    assert!(!rule.contains("background:"), "the note inherits its shell's ground, not a boxed fill");
+    let fixture = || failed_turn("codex", "gpt-5", json!({ "kind": "authentication-failed", "message": "Unauthorized." }), |_| {}).0.state;
+    for dark in [true, false] {
+        let mut rt = rune::Runtime::new(fixture(), |s, cx| crate::thread_view::thread_view(s, &Palette::new(cx.system_dark())),
+            (1200.0, 3000.0), rune::Env::new(dark, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.05);
+        let nodes = rt.elements();
+        let find = |key: &str| nodes.iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap();
+        let offer = find("sign-in");
+        let press = find("sign-in-action");
+        let words = nodes.iter().find(|e| e.text.as_deref().is_some_and(|text| text.contains("is signed out. Sign in again"))).unwrap();
+        let tokens = crate::look::tokens(dark);
+        let close = |got: f32, want: f32| assert!((got - want).abs() < 0.6, "got {got}, want {want}");
+        close(offer.border_width, px(left[0]));
+        assert_eq!(offer.border, tokens.color(token(left[2])));
+        assert_eq!(offer.fill, rune::Color::TRANSPARENT);
+        close(offer.radius, px(property("border-radius")));
+        close(offer.rect[0] - find("sign-in-column").rect[0], px(property("margin-left")) + 24.0); // Native message_column's extra gutter.
+        close(words.rect[0] - offer.rect[0], px(padding[3]) + px(left[0]));
+        close(offer.rect[3], press.rect[3] + 2.0 * tokens.px(token(padding[0])));
+        close(press.rect[0] - (words.rect[0] + words.rect[2]), tokens.px(token(property("gap"))));
+        assert_eq!(words.text_color, Some(tokens.color(token(property("color")))));
+    }
+}
+
+#[test]
+fn render_job154_thread_failure_reference() {
+    let Some(dir) = std::env::var_os("LOCUST_JOB154_RUST_PICTURES").map(std::path::PathBuf::from) else { return };
+    let state = || {
+        let payload = json!({ "kind": "authentication-failed", "message": "Your access token could not be refreshed. Please log out and sign in again." });
+        failed_turn("codex", "gpt-5", payload, |s| crate::pages::show(s, crate::pages::Page::Conversation)).0.state
+    };
+    for theme in ["dark", "light"] {
+        let spec = rune::tooling::AppSpec {
+            fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+            ..rune::tooling::AppSpec::new("Thread sign-in note reference", (1215.0, 900.0), state, crate::view)
+        };
+        let img = dir.join(format!("thread-failure-{theme}.png"));
+        let args = ["--snap", img.to_str().unwrap(), "--crop", "sign-in", "--theme", theme, "--at", "0.2", "--scale", "1"];
+        rune::tooling::headless(rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING),
+            rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+    }
+}
+
+// case: Electron 3f8b2e0b2 apps/desktop/src/renderer/src/components/Thread.tsx:1688,2135–2139;
+// shell.css:741–747,16494–16504,16527–16529,17084–17087.
+#[test]
+fn the_mounted_sign_in_offer_shares_the_measured_transcript_width() {
+    let mut seen = Vec::new();
+    for window_width in [1180.0, 1500.0] {
+        let mut s = failed_turn("codex", "gpt-5",
+            json!({ "kind": "authentication-failed", "message": "Unauthorized." }), |_| {}
+        ).0.state;
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+        // Hold the workroom's wide layout while resizing; in auto, one
+        // viewport would switch to the rail and both columns hit the cap.
+        s.layout_pref = "wide".into();
+        s.browser.initialized = true;
+        let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        let mut rt = rune::Runtime::with_text(s, crate::view, (window_width, 900.0),
+            rune::Env::new(true, 1.0), fonts);
+        for _ in 0..5 { rt.frame(0.016); }
+        let nodes = rt.elements();
+        let offer = nodes.iter().find(|e| e.key.as_deref() == Some("sign-in-column") && !e.exiting)
+            .expect("the failed turn shows its sign-in offer in the real window");
+        let (common, _) = offer.path.rsplit_once('/').expect("the offer is inside the thread");
+        let prefix = format!("{common}/");
+        let message = nodes.iter().find(|e| !e.exiting && e.path.starts_with(&prefix)
+            && e.text.as_deref() == Some("Summarize the turns"))
+            .expect("the original message is drawn in the same thread as the offer");
+        let sibling = message.path.strip_prefix(&prefix).unwrap().split('/').next().unwrap();
+        let sibling_path = format!("{prefix}{sibling}");
+        let column = nodes.iter().find(|e| !e.exiting && e.path == sibling_path).unwrap();
+        let parent = nodes.iter().find(|e| !e.exiting && e.path == common).unwrap();
+        assert!(parent.rect[2] > column.rect[2] + 1.0,
+            "fixture must leave spare width outside the transcript");
+        assert!((offer.rect[2] - column.rect[2]).abs() < 0.5 && (offer.rect[0] - column.rect[0]).abs() < 0.5,
+            "sign-in offer must share the measured transcript column: offer {:?}; transcript {:?}", offer.rect, column.rect);
+        seen.push(offer.rect[2]);
+    }
+    assert!(seen[1] > seen[0] + 1.0, "the sign-in offer follows the thread as it gets wider: {seen:?}");
+}

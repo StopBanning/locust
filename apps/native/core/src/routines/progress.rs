@@ -259,7 +259,11 @@ pub fn record_run(store: &Store, id: &str, attempt: &str, staged: Option<Value>,
         }
         let runs = o.get("runs").and_then(Value::as_u64).unwrap_or(0);
         o.insert("runs".into(), json!(runs + 1));
-        o.insert("lastRunAt".into(), json!(now()));
+        // lastRunAt also drives the scheduler and may be advanced by Keep or a missed slot.
+        // Store the completion separately in this same atomic receipt.
+        let completed_at = now();
+        o.insert("lastRunAt".into(), json!(completed_at));
+        o.insert("lastCompletedAt".into(), json!(completed_at));
         if let Some(passed) = passed {
             let due = passed.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
             o.insert("missedAt".into(), json!(due));

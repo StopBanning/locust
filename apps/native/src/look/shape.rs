@@ -29,6 +29,23 @@ pub(crate) const AGENTS_SECTION_SECTION_INNER_AGENTS_SETTINGS_LIST: f32 = 12.0;
 pub(crate) const AGENTS_SECTION_SECTION_INNER_CORNER: f32 = 6.0;
 pub(crate) const AGENTS_SECTION_SECTION_INNER_CORNER_DETAIL: f32 = 4.0;
 pub(crate) const AGENTS_SECTION_SECTION_INNER_PILL: f32 = 999.0;
+// FirstLaunch's .lc-runtimepanel and .lc-runtimecell, shell.css:6323–6367.
+pub(crate) const HOME_RUNTIME_PANEL_EDGE: f32 = 1.0;
+pub(crate) const HOME_RUNTIME_PANEL_RADIUS_TOKEN: &str = "radius-card";
+pub(crate) const HOME_RUNTIME_CELL_EDGE: f32 = 1.0;
+pub(crate) const HOME_RUNTIME_CELL_HEIGHT: f32 = 44.0;
+pub(crate) const HOME_RUNTIME_CELL_X: f32 = 14.0;
+pub(crate) const HOME_RUNTIME_CELL_Y: f32 = 8.0;
+pub(crate) const HOME_RUNTIME_CELL_GAP: f32 = 12.0;
+pub(crate) const HOME_RUNTIME_DOT: f32 = 6.0;
+pub(crate) const HOME_RUNTIME_NAME_WIDTH: f32 = 128.0; // shell.css:6388–6395.
+
+// Thread's left-ruled .lc-rerun note, shell.css:16494–16505.
+pub(crate) const THREAD_FAILURE_NOTE_INDENT: f32 = 36.0;
+pub(crate) const THREAD_FAILURE_NOTE_LEFT_PAD: f32 = 10.0;
+pub(crate) const THREAD_FAILURE_NOTE_RULE: f32 = 2.0;
+// Native wraps the reply column with this extra gutter (messages.rs message_column).
+pub(crate) const THREAD_FAILURE_NOTE_GUTTER: f32 = 24.0;
 pub(crate) const AGENT_ACCOUNTS_CARD_REMOVE_CONFIRMATION_ASKED: f32 = 8.0;
 // Existing Electron reference: shell.css:26194.
 pub(crate) const ATTACHMENT_SATELLITE_LABEL: f32 = 9.0;
@@ -44,8 +61,6 @@ pub(crate) const BESIDE_BESIDE_PANEL_CORNER: f32 = 8.0;
 pub(crate) const BOOT_SCREEN_BOOT_BEZEL: f32 = 24.0;
 pub(crate) const BOOT_SCREEN_BOOT_GLASS: f32 = 12.0;
 pub(crate) const BOOT_SCREEN_BOOT_LED: f32 = 2.5;
-// `.lc-runtimecell__dot`: 6px, border-radius 50% (shell.css:6363–6366).
-pub(crate) const AGENTS_SECTION_HOME_READY_DOT: f32 = 3.0;
 pub(crate) const BOOT_SCREEN_RUNTIME_ROW_BOOT_DOT: f32 = 3.0;
 // Existing Electron reference: shell.css:24689.
 pub(crate) const BROWSER_PANEL_HUE_DOT_CORNER: f32 = 3.0;
@@ -242,8 +257,8 @@ pub(crate) const SCOUT_CARDS_HOME_SECTION_WATCHING_RECEIPT: f32 = 8.0;
 pub(crate) const SCOUT_CARDS_INVITE_DIALOG_CORNER: f32 = 12.0;
 pub(crate) const SCOUT_CARDS_INVITE_TEAM_TILE_CORNER: f32 = 10.0;
 pub(crate) const SCOUT_CARDS_INVITE_TEAM_TILE_DISMISS_BTN: f32 = 6.0;
-pub(crate) const SCOUT_CARDS_RENDER_CARD_ACTION_CHIP: f32 = 6.0;
-pub(crate) const SCOUT_CARDS_RENDER_CARD_BOX_EL: f32 = 10.0;
+/// Scout cards emit ordinary .lc-status pills (shell.css:8235–8242 at 3f8b2e0b2).
+pub(crate) const SCOUT_CARDS_RENDER_CARD_ACTION_CHIP: f32 = 999.0;
 pub(crate) const SCOUT_CARDS_RENDER_CARD_CORNER: f32 = 8.0;
 pub(crate) const SCOUT_CARDS_RENDER_CARD_POST_BOX: f32 = 8.0;
 pub(crate) const SCOUT_CARDS_RENDER_CARD_QUOTATION: f32 = 6.0;
@@ -296,7 +311,7 @@ pub(crate) const SKILLS_FROM_GITHUB_LOOK_BOX_SURFACE: f32 = 8.0;
 pub(crate) const SKILLS_FROM_GITHUB_SECTION_LIST: f32 = 10.0;
 pub(crate) const SKILLS_FROM_GITHUB_SKILL_ROW_CHECK: f32 = 3.0;
 pub(crate) const SKILLS_FROM_GITHUB_SKILL_ROW_SURFACE: f32 = 7.0;
-pub(crate) const STEP_PICTURES_CARD_PICTURE: f32 = 10.0;
+pub(crate) const STEP_PICTURES_CARD_PICTURE: f32 = 4.0; // shell.css:23404
 pub(crate) const STEP_PICTURES_REPLY_LINK_STRIP_FRAME: f32 = 6.0;
 pub(crate) const TERMINAL_PANEL_VIEW_IN_TERMINAL_SCREEN: f32 = 0.0;
 pub(crate) const THREAD_VIEW_ATTACHMENT_CHIP: f32 = 4.0;
@@ -327,8 +342,11 @@ pub(crate) const USAGE_PANEL_PLAN_METER_CORNER: f32 = 3.0; // shell.css:24126
 // The usage dialog's interior clip: its 14px corner (shell.css:10713) inside the 1px dialog edge.
 pub(crate) const USAGE_PANEL_DIALOG_CLIP: f32 = CONTROLS_DIALOG_SURFACE - 1.0;
 pub(crate) const VOICE_PANEL_CONNECTOR_CARDS_VOICE_QUESTION: f32 = 8.0;
-pub(crate) const VOICE_PANEL_NOTICES_VOICE_CONSENT: f32 = 8.0;
+// shell.css:23661, .lc-voice__ask and .lc-voice__message.
+pub(crate) const VOICE_PANEL_NOTICES_VOICE_CONSENT: f32 = 12.0;
 // Existing Electron reference: shell.css:26142–26175.
+// Chromium's <summary> focus outline, captured against shell.css:12515–12518.
+pub(crate) const STOP_SUMMARY_FOCUS_CORNER: f32 = 2.0;
 pub(crate) const WHAT_LOCUST_CAN_STOP_UI_DETAILS_STOPS: f32 = 3.0;
 pub(crate) const WINDOW_GLASS_PANE: f32 = 16.0;
 
@@ -358,3 +376,6 @@ pub(crate) const COMPARE_VOTE_DOT: f32 = 3.0;
 
 /// Square overflow clip on the CLI inventory (Electron shell.css:2919–2926).
 pub(crate) const CLI_ARTIFACTS_OVERFLOW_CLIP: f32 = 0.0;
+
+/// StarterList's Compare control, shell.css:6610–6622.
+pub(crate) const HOME_STARTER_COMPARE_CORNER: f32 = 999.0;

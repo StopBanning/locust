@@ -122,7 +122,6 @@ const WRITES_ITS_OWN_SIZE: &[(&str, usize)] = &[
     ("thread_view.rs", 3),
     ("tune_teammate.rs", 4),
     ("working_shimmer.rs", 1),
-    ("working_spark.rs", 1),
 ];
 
 /// Every `.rs` file directly under src/ui and the number of `TextStyle::new(` in it.

@@ -165,7 +165,20 @@ fn the_mounted_frame_has_the_electron_header_fact_cells_and_footer() {
     assert_eq!(model.fill, color("#191c1d"));
     assert_eq!(label.rect[3], 21.0);
     assert_eq!(fact.rect[3], 4.0 + 21.0 + 4.0);
-    assert!((label.rect[2] - 120.0).abs() < 0.5, "120px minimum applies on the native side mount: {label:?}");
+    // The old 380px side mount hit the 120px minimum. Electron shell.css:25098
+    // uses the 34% track at this width, counting the fact's horizontal padding out.
+    let row = setup_css_value(".lc-setup__row", "grid-template-columns");
+    let (min, share) = row.strip_prefix("minmax(").unwrap().split_once("px, ").unwrap();
+    let min = min.parse::<f32>().unwrap();
+    let share = share.split_once('%').unwrap().0.parse::<f32>().unwrap() / 100.0;
+    assert!((label.rect[2] - ((fact.rect[2] - 2.0 * 6.0) * share).max(min)).abs() < 0.5);
+    let mut short_model = state(Some(card()));
+    short_model.teammates[0].runtime = Some("codex".into());
+    short_model.teammates[0].model = Some("o3".into());
+    short_model.teammates[0].runs_in = "ask".into();
+    let narrow = draw_at(short_model, 450.0, 720.0, true);
+    assert!((item(&narrow, "setup-model-label-0").rect[2] - min).abs() < 0.5,
+        "the same mounted dialog uses the 120px minimum when its grid narrows");
     assert!((label.rect[0] - fact.rect[0] - 6.0).abs() < 0.5);
     assert_eq!(ghost.rect[3], 32.0);
     assert_eq!(edit.rect[3], 32.0);
@@ -262,7 +275,10 @@ fn mounted_pretty_note(c: SetupCard, name: &str, dark: bool, smoothing: rune::Fo
     s.teammates[0].name = name.into();
     let mut rt = Runtime::with_text(s, |s, cx| {
         let p = Palette::new(cx.system_dark());
-        col().w_full().h_full().children(super::view(s, &p))
+        // These fixtures' Electron line lengths were measured in a 380px dialog.
+        // A narrow host still gives the same CSS body and keeps the wrapping witness.
+        col().w_full().h_full()
+            .child(col().w(380.0).h_full().children(super::view(s, &p)))
     }, (800.0, 800.0), Env::new(dark, 1.0), fonts);
     settle(&mut rt);
     rt
@@ -327,7 +343,8 @@ fn draw_the_real_setup_note_for_the_side_by_side() {
     let spec = rune::tooling::AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES,
         ..rune::tooling::AppSpec::new("Setup wrapping", (438.0, 800.0), State::default, |s, cx| {
             let p = Palette::new(cx.system_dark());
-            col().w_full().h_full().items_center().fill(p.bg).children(super::view(s, &p))
+            col().w_full().h_full().items_center().fill(p.bg)
+                .child(col().w(380.0).children(super::view(s, &p)))
         })
     };
     let tree = std::path::Path::new(&path).with_extension("json");
@@ -350,7 +367,9 @@ fn setup_scrim_covers_the_window_without_reflowing_the_conversation() {
     settle(&mut rt);
     let scrim = item(&rt, "dialog-scrim-setup").rect;
     let dialog = item(&rt, "setup-card").rect;
-    assert_eq!(scrim[2..], [1100.0, 720.0]);
+    let titlebar = crate::look::controls::Look::new(true).t.px("titlebar-height");
+    // Electron shell.css:10663 places the absolute scrim below the titlebar.
+    assert_eq!(scrim, [0.0, titlebar, 1100.0, 720.0 - titlebar]);
     assert!((dialog[0] + dialog[2] * 0.5 - (scrim[0] + scrim[2] * 0.5)).abs() < 1.0);
     assert_eq!(item(&rt, "app-panes").rect, thread, "the dialog must not consume thread width");
     assert!(item(&rt, "composer").inert);
@@ -608,4 +627,241 @@ fn mounted_setup_reads_an_owned_turn_fresh_and_does_not_seed_or_write_either_pro
         assert_eq!(fs::read_to_string(source.join(name)).unwrap(), *bytes);
         assert!(!native.join(name).exists(), "opening Setup must not seed {name}");
     }
+}
+
+// TeammateSetup.tsx:25–32; shell.css:10661–10717,25092.
+const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+fn setup_css_value<'a>(selector: &str, property: &str) -> &'a str {
+    let start = format!("{selector} {{");
+    CSS.split_once(&start).unwrap().1.split_once('}').unwrap().0
+        .split(';').filter_map(|d| d.trim().split_once(':'))
+        .find(|(name, _)| name.trim() == property).unwrap().1.trim()
+}
+
+fn draw_at(s: State, w: f32, h: f32, dark: bool) -> Runtime<State> {
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, crate::view, (w, h), Env::new(dark, 1.0), fonts);
+    settle(&mut rt);
+    rt
+}
+
+#[test]
+fn setup_scrim_blurs_the_workroom_in_both_themes() {
+    // Electron: TeammateSetup.tsx:25 mounts .lc-scrim; shell.css:10666 uses
+    // backdrop-filter: blur(var(--lc-scrim-blur)), defined in tokens.css:777.
+    let property = setup_css_value(".lc-scrim", "backdrop-filter");
+    let token = property.strip_prefix("blur(var(").unwrap().strip_suffix("))").unwrap();
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let expected = tokens.lines().filter_map(|line| line.trim().split_once(':'))
+        .find(|(name, _)| *name == token).unwrap().1.trim()
+        .strip_suffix("px;").unwrap().parse::<f32>().unwrap();
+
+    for dark in [true, false] {
+        let rt = draw_at(state(Some(card())), 1100.0, 720.0, dark);
+        let scrim = item(&rt, "dialog-scrim-setup").rect;
+        let mut passes = rt.instances.iter().filter(|pass|
+            pass.params[1] == rune::render::KIND_BACKDROP_BLUR && pass.rect == scrim);
+        let blur = passes.next().expect("mounted Setup scrim must blur the workroom behind it");
+        assert_eq!(blur.params[0] / blur.params[3], expected, "Setup uses Electron's scrim blur radius");
+        assert!(passes.next().is_none(), "the Setup scrim should draw one backdrop blur");
+    }
+}
+
+#[test]
+fn setup_matches_electrons_content_height_and_centers_below_the_titlebar() {
+    assert!(setup_css_value(".lc-scrim", "inset").starts_with("var(--lc-titlebar-height)"));
+    let width = setup_css_value(".lc-setup", "width");
+    let (wide, rest) = width.strip_prefix("min(").unwrap().split_once("px").unwrap();
+    let wide = wide.parse::<f32>().unwrap();
+    let edge = rest.split_once("100vw - ").unwrap().1.split_once("px").unwrap().0.parse::<f32>().unwrap();
+    let titlebar = crate::look::controls::Look::new(true).t.px("titlebar-height");
+    for (w, h, dark) in [(1100.0, 720.0, true), (560.0, 520.0, false)] {
+        let rt = draw_at(state(Some(card())), w, h, dark);
+        let scrim = item(&rt, "dialog-scrim-setup");
+        assert_eq!(scrim.rect, [0.0, titlebar, w, h - titlebar]);
+        let l = crate::look::controls::Look::new(dark);
+        assert_eq!(scrim.fill, l.c("overlay-scrim"));
+        let [x, y, width, height] = item(&rt, "setup-card").rect;
+        assert_eq!(width, wide.min(w - edge));
+        assert!((x + width / 2.0 - w / 2.0).abs() < 1.0);
+        assert!((y + height / 2.0 - (h + titlebar) / 2.0).abs() < 1.0);
+        let head = item(&rt, "setup-head").rect;
+        let foot = item(&rt, "setup-foot").rect;
+        assert!(head[1] >= titlebar && foot[1] + foot[3] < h);
+        assert!(height < 220.0, "the short Reading body must not stretch to fill the window");
+    }
+}
+
+#[test]
+fn setup_only_scrolls_the_facts_when_the_window_is_short() {
+    // TeammateSetup.tsx:27–58; shell.css:10705–10726,10784–10794,11262–11271.
+    let mut c = card();
+    c.setup = Some(setup());
+    let mut rt = draw_at(state(Some(c)), 680.0, 420.0, true);
+    let scrim = item(&rt, "dialog-scrim-setup").rect;
+    let frame = item(&rt, "setup-card").rect;
+    let head = item(&rt, "setup-head").rect;
+    let foot = item(&rt, "setup-foot").rect;
+    let limit = crate::look::controls::Look::new(true).t.px("space-8");
+    assert!((frame[3] - (scrim[3] - limit)).abs() < 1.0);
+    assert!(head[1] >= frame[1]);
+    assert!(foot[1] > head[1] + head[3]);
+    assert!(foot[1] + foot[3] <= frame[1] + frame[3]);
+    assert!(item(&rt, "setup-body").rect[3] > foot[1] - head[1] - head[3]);
+    let before = item(&rt, "setup-model").rect;
+    let (x, y) = rt.find("setup-scroll").expect("body has a viewport");
+    rt.wheel(x, y, -120.0);
+    settle(&mut rt);
+    assert!(item(&rt, "setup-model").rect[1] < before[1] - 10.0, "the real body scrolls");
+    assert_eq!(item(&rt, "setup-head").rect, head, "scrolling the facts does not move the header");
+    assert_eq!(item(&rt, "setup-foot").rect, foot, "scrolling the facts does not move the footer");
+}
+
+#[test]
+fn setup_header_uses_electrons_close_character() {
+    let rt = draw_at(state(Some(card())), 1100.0, 720.0, true);
+    let component = include_str!("../../../desktop/src/renderer/src/components/TeammateSetup.tsx");
+    let x = component.lines().find(|line| line.contains("lc-dialog__close")).unwrap()
+        .split_once("onClick={onClose}>").unwrap().1.split_once("</button>").unwrap().0;
+    assert_eq!(item(&rt, "setup-close-glyph").text.as_deref(), Some(x));
+}
+
+fn setup_paint_matches(rt: &Runtime<State>, key: &str, tint: Color) -> bool {
+    rt.painted_fill(key).is_some_and(|paint|
+        paint.premul(1.0).into_iter().zip(tint.premul(1.0)).all(|(a,b)| (a - b).abs() < 0.0005))
+}
+
+// TeammateSetup.tsx:30; shell.css:10753–10783; controls use the common keyboard ring from tokens.css:1007–1022.
+#[test]
+fn header_close_matches_rest_hover_held_and_keyboard() {
+    for dark in [true, false] {
+        let mut rt = draw_at(state(Some(card())), 1100.0, 720.0, dark);
+        let l = crate::look::controls::Look::new(dark);
+        for (selector, token) in [(".lc-dialog__close:hover", "hover-surface-strong"), (".lc-dialog__close:active", "lime-tint-strong")] {
+            assert_eq!(setup_css_value(selector, "background"), format!("var(--lc-{token})"));
+        }
+        assert_eq!(item(&rt, "setup-close-glyph").text_color, Some(l.c("text-muted")));
+        assert!(!setup_paint_matches(&rt, "setup-close", l.c("hover-surface-strong")));
+        let (x, y) = rt.find("setup-close").unwrap();
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        assert!(setup_paint_matches(&rt, "setup-close", l.c("hover-surface-strong")), "the close hover paints the CSS wash");
+        rt.pointer_down(x, y);
+        settle(&mut rt);
+        assert!(setup_paint_matches(&rt, "setup-close", l.c("lime-tint-strong")), "holding replaces the hover wash");
+        assert!(rt.state.setup_card.is_some(), "the down event does not close the modal");
+        rt.pointer_move(2.0, 2.0);
+        rt.pointer_up(2.0, 2.0);
+        settle(&mut rt);
+        let mut rt = draw_at(state(Some(card())), 1100.0, 720.0, dark);
+        for _ in 0..4 {
+            if item(&rt, "setup-close").focus_visible { break; }
+            rt.key(rune::Key::Tab.into());
+            settle(&mut rt);
+        }
+        assert!(item(&rt, "setup-close").focus_visible);
+        assert!(!setup_paint_matches(&rt, "setup-close", l.c("hover-surface-strong")), "keyboard focus uses a ring, not the pointer wash");
+        let [x, y, w, h] = item(&rt, "setup-close").rect;
+        // tokens.css:1007–1015: a 2px ring with a 2px clear offset, outside the snapped target.
+        let ring = [x.round() - 4.0, y.round() - 4.0, (x + w).round() - x.round() + 8.0, (y + h).round() - y.round() + 8.0];
+        assert!(rt.instances.iter().any(|i| i.params[0] == 2.0 && i.fill == [0.0; 4]
+            && i.rect.into_iter().zip(ring).all(|(a,b)| (a - b).abs() < 0.6)
+            && i.border.into_iter().zip(l.c("focus-ring").premul(1.0)).all(|(a,b)| (a - b).abs() < 0.002)),
+            "keyboard focus paints the CSS outline");
+    }
+}
+
+// TeammateSetup.tsx:56–59; shell.css:11262–11288,11317–11337.
+// No disabled state is rendered by this component; both actions are always available.
+#[test]
+fn setup_footer_uses_each_buttons_own_electron_ink_on_hover_and_hold() {
+    for dark in [true, false] {
+        let mut rt = draw_at(state(Some(card())), 1100.0, 720.0, dark);
+        let l = crate::look::controls::Look::new(dark);
+        assert_eq!(setup_css_value(".lc-ghostbutton:hover", "background"), "var(--lc-hover-surface-strong)");
+        assert_eq!(setup_css_value(".lc-primarybutton:hover:not(:disabled)", "background"), "var(--lc-primary-bg-hover)");
+        assert!(!setup_paint_matches(&rt, "setup-close-foot", l.c("hover-surface-strong")));
+        assert!(setup_paint_matches(&rt, "setup-edit", l.c("primary-bg")));
+        let (x, y) = rt.find("setup-close-foot").unwrap();
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        assert!(setup_paint_matches(&rt, "setup-close-foot", l.c("hover-surface-strong")));
+        rt.pointer_down(x, y);
+        settle(&mut rt);
+        assert!(setup_paint_matches(&rt, "setup-close-foot", l.c("hover-surface-strong")));
+        assert_eq!(item(&rt, "setup-close-foot").scale, 1.0, "Electron’s ghost button does not shrink while held");
+        let (x, y) = rt.find("setup-edit").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(setup_paint_matches(&rt, "setup-edit", l.c("primary-bg-hover")));
+        rt.pointer_down(x, y);
+        settle(&mut rt);
+        assert!(setup_paint_matches(&rt, "setup-edit", l.c("primary-bg-hover")));
+        let active_scale = setup_css_value(".lc-primarybutton:active:not(:disabled)", "transform")
+            .strip_prefix("scale(").unwrap().strip_suffix(')').unwrap().parse::<f32>().unwrap();
+        assert!((item(&rt, "setup-edit").scale - active_scale).abs() < 0.003, "the active primary action uses Electron's scale");
+        assert!(rt.state.setup_card.is_some(), "neither pointer-down dispatches the action");
+    }
+}
+
+// Optional visual proof; production app view on bg-window, like the Electron fixture.
+#[test]
+#[ignore = "optional Job 157 screenshot, run with LOCUST_JOB157_SETUP_PNG"]
+fn draw_job157_setup_dialog() {
+    let Ok(path) = std::env::var("LOCUST_JOB157_SETUP_PNG") else { return };
+    let theme = std::env::var("LOCUST_JOB157_SETUP_THEME").unwrap_or("dark".into());
+    let show = std::env::var("LOCUST_JOB157_SETUP_STATE").unwrap_or("rest".into());
+    let size = match show.as_str() { "narrow" => (560.0, 520.0), "scroll" => (680.0, 420.0), _ => (1100.0, 720.0) };
+    let mut c = card();
+    if !matches!(show.as_str(), "reading" | "error" | "fallback") {
+        c.setup = Some(setup());
+    }
+    if show == "error" { c.problem = Some(PROBLEM.to_owned()); }
+    let spec = rune::tooling::AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Teammate setup", size, State::default, |s, cx| {
+            let p = Palette::new(cx.system_dark());
+            // The window ground, not the sidebar or an artificial comparison colour.
+            col().w_full().h_full().fill(p.bg).children(super::layer(s, &p))
+        })
+    };
+    let tree = std::path::Path::new(&path).with_extension("json");
+    let mut args = vec!["--snap", &path, "--tree", tree.to_str().unwrap(), "--at", "0.65", "--scale", "1", "--theme", &theme];
+    let script = std::env::var("LOCUST_JOB157_SETUP_SCRIPT").ok();
+    if let Some(script) = &script { args.extend(["--script", script]); }
+    let app = rune::App::new(spec).init(move || {
+        let mut s = state(Some(c));
+        if show == "fallback" {
+            s.teammates[0].runtime = None;
+            s.teammates[0].model = None;
+            crate::pick_composer_model(&mut s, ID, TurnPick {
+                runtime: Some("claude".into()), model: "haiku".into(), effort: None, account: None
+            });
+        }
+        s
+    }).srgb_blend(true).tab_visits_controls(true)
+        .font_smoothing(crate::look::type_::SMOOTHING);
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
+}
+
+// Electron useModal.ts:43–54,68–87; App.tsx:4948–4959. Restoring focus is part
+// of dismissing /setup, and must restore the field that actually opened it.
+#[test]
+fn slash_setup_gives_the_keyboard_back_to_its_composer() {
+    let mut rt = draw(state(None));
+    queue_press(&mut rt, "composer");
+    settle(&mut rt);
+    let focused = |rt: &Runtime<State>| rt.elements().into_iter()
+        .find(|e| !e.exiting && e.focused).map(|e| e.path);
+    let opener = focused(&rt).filter(|p| p.contains("composer")).expect("composer has focus");
+    rt.paste("/setup");
+    rt.frame(0.016);
+    rt.key(rune::Key::Enter.into());
+    settle(&mut rt);
+    assert!(rt.state.setup_card.is_some(), "/setup opens for the composer’s teammate");
+    assert!(focused(&rt).is_some_and(|p| p.contains("setup-card")), "focus moves into Setup");
+    rt.key(rune::Key::Escape.into());
+    settle(&mut rt);
+    assert!(rt.state.setup_card.is_none());
+    assert_eq!(focused(&rt).as_deref(), Some(opener.as_str()));
 }

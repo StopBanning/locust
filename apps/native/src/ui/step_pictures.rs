@@ -1,18 +1,10 @@
-//! A step's pictures, and a reply's local Markdown pictures, drawn as rounded cards (Electron's `ThreadImage`, laid
-//! out the way Claude's own app shows a turn's screenshots). Which paths a step brings is
-//! `locust_core::step_pictures`; whether one may be drawn is `workspace_image` (inside the conversation's folder, 8 MB,
-//! never SVG). A picture that may not be drawn, or does not decode, leaves its row exactly as it was.
+//! Local ThreadImage thumbnails under individual activity rows and in Markdown replies.
+//! Files that are missing, denied, unsupported or undecodable leave their row untouched.
 
 use super::*;
 
 /// Electron's `.lc-threadimage__picture`: never taller than 320 points, never cropped.
 pub(super) const PICTURE_MAX_HEIGHT: f32 = 320.0;
-/// Two pictures side by side are each held lower, so a pair reads as one strip.
-pub(super) const PAIR_MAX_HEIGHT: f32 = 220.0;
-/// The widest a lone picture draws.
-pub(super) const PICTURE_MAX_WIDTH: f32 = 560.0;
-/// The widest each of a pair draws.
-pub(super) const PAIR_MAX_WIDTH: f32 = 300.0;
 /// The picture viewer's width inside its 340-point pane, until the pane has been laid out and measured.
 pub(super) const VIEWER_WIDTH: f32 = 308.0;
 /// The picture viewer's pane height, until the pane has been laid out and measured.
@@ -66,8 +58,6 @@ pub(super) fn zoom_around(view: ImageView, factor: f64, px: f64, py: f64, min_sc
         y: py - (py - view.y) * ratio,
     }
 }
-/// How many pictures a step shows; the rest stay as their rows.
-pub(super) const STEP_PICTURES_SHOWN: usize = 6;
 type PictureKey = (std::path::PathBuf, String);
 type Stamp = crate::workspace_image::PictureStamp;
 type Stamps = std::sync::Arc<std::sync::Mutex<HashMap<PictureKey, (std::path::PathBuf, Option<Stamp>)>>>;
@@ -82,8 +72,13 @@ pub(super) struct PictureChecks {
 }
 
 fn scope(s: &State, folder: &std::path::Path) {
-    let Some((teammate, thread)) = selected_conversation(s) else { return };
-    let next = (teammate.id.clone(), thread.conversation_id.clone(), folder.to_owned());
+    let selected = selected_conversation(s);
+    let next = (
+        selected.map(|(teammate, _)| teammate.id.clone()).unwrap_or_default(),
+        s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone())
+            .or_else(|| selected.and_then(|(_, thread)| thread.conversation_id.clone())),
+        folder.to_owned(),
+    );
     let mut previous = s.picture_checks.scope.borrow_mut();
     if previous.as_ref() != Some(&next) {
         if previous.is_some() {
@@ -138,7 +133,7 @@ pub(super) fn fitted(size: [u32; 2], max_w: f32, max_h: f32) -> (f32, f32) {
 
 /// The picture for `path` in this conversation, when it may be drawn and has decoded.
 pub(super) fn thread_picture(s: &State, path: &str) -> Option<rune::Image> {
-    let folder = std::path::PathBuf::from(selected_conversation(s)?.0.folder.as_deref()?);
+    let folder = std::path::PathBuf::from(crate::activity_drawers::foot_workspace(s)?);
     let cache = s.image_cache.as_ref()?;
     scope(s, &folder);
     let key = (folder.clone(), path.to_owned());
@@ -157,26 +152,28 @@ pub(super) fn thread_picture(s: &State, path: &str) -> Option<rune::Image> {
     (image.is_ready() && image.error().is_none()).then_some(image)
 }
 
-fn card(image: &rune::Image, path: &str, alt: &str, max_w: f32, max_h: f32, p: &Palette) -> Option<El> {
-    let (w, h) = fitted(image.size()?, max_w, max_h);
-    let target = crate::reply_actions::FileTarget { path: path.to_owned(), start: 0, end: 0 };
-    Some(
-        el().key(format!("picture:{path}"))
-            // shell.css .lc-threadimage__picture: fit the column and keep the image's shape.
-            .max_w(w)
-            .max_h(h)
-            .aspect_fit(w / h)
-            .child(el().key(format!("picture-image:{path}")).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .pixels(image.pixels()).role("image").label(alt))
+fn card(image: &rune::Image, path: &str, caption: Option<&str>, open: bool, focus: Color) -> Option<El> {
+    let [source_w, source_h] = image.size()?;
+    let (source_w, source_h) = (source_w.max(1) as f32, source_h.max(1) as f32);
+    let scale = (PICTURE_MAX_HEIGHT / source_h).min(1.0);
+    let (w, h) = (source_w * scale, source_h * scale);
+    let image_box = el().key(format!("picture:{path}")).max_w(w).max_h(h).aspect_fit(w / h)
+        .child(el().key(format!("picture-image:{path}")).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .pixels(image.pixels()).role("image").label(caption.unwrap_or(path))
             .radius(crate::look::shape::STEP_PICTURES_CARD_PICTURE)
-            .border(1.0, p.hairline)
-            .role("button")
-            .label(format!("Open {path}"))
-            .focusable(true)
-            .help(path.to_owned())
-            // ThreadImage's button: press for the larger view beside the conversation.
-            .on_press(move |s: &mut State| crate::reply_actions::open_file(s, target.clone())),
-    )
+            .clip_rounded(crate::look::shape::STEP_PICTURES_CARD_PICTURE));
+    if !open {
+        return Some(image_box);
+    }
+    // ThreadItems.tsx:294 passes the decoded local path to ThreadImage, not the Markdown URL.
+    let open_path = locust_core::reply_pictures::local_image_path(path).unwrap_or_else(|| path.to_owned());
+    let target = crate::reply_actions::FileTarget { path: open_path.clone(), start: 0, end: 0 };
+    // ThreadImage.tsx:11–13 and shell.css:23403: a plain button, not a filled or bordered card.
+    // tokens.css:1006–1023 gives buttons a shared keyboard-only focus ring.
+    Some(image_box.role("button").label(format!("Open {open_path}")).focusable(true).help(open_path)
+        .cursor(rune::Cursor::Pointer)
+        .focus_ring(2.0, 2.0, focus)
+        .on_press(move |s: &mut State| crate::reply_actions::open_file(s, target.clone())))
 }
 
 /// The shared surface around the zoom controls. Liquid floats over the picture (shell.css:25376-25409,
@@ -389,31 +386,28 @@ pub(super) fn viewer_picture(s: &State, image: &rune::Image, path: &str, p: &Pal
     Some(el().key("viewer-zoom").w_full().grow(1.0).min_h(240.0).child(pane_el).child(tools))
 }
 
-/// The strip under a step's line: its pictures in pairs, each a rounded card, or nothing when it has none to draw.
-pub(super) fn step_picture_strip(
-    s: &State, items: &[ledger::Item], entries: &[(usize, locust_core::activity_entries::FileEntry)], scope: &str, p: &Palette,
-) -> Option<El> {
-    let workspace = selected_conversation(s).and_then(|(t, _)| t.folder.as_deref());
-    let shown: Vec<(String, rune::Image)> = locust_core::step_pictures::step_picture_paths_of(items, workspace, entries)
-        .into_iter()
-        .filter_map(|path| thread_picture(s, &path).map(|image| (path, image)))
-        .take(STEP_PICTURES_SHOWN)
-        .collect();
-    if shown.is_empty() {
-        return None;
-    }
-    let (max_w, max_h) = if shown.len() == 1 { (PICTURE_MAX_WIDTH, PICTURE_MAX_HEIGHT) } else { (PAIR_MAX_WIDTH, PAIR_MAX_HEIGHT) };
-    let mut strip = col().key(format!("{scope}/pictures")).w_full().gap(8.0).pt(4.0).pb(4.0);
-    for pair in shown.chunks(2) {
-        let mut line = row().w_full().gap(8.0);
-        for (path, image) in pair {
-            if let Some(card) = card(image, path, path, max_w, max_h, p) {
-                line = line.child(card);
-            }
-        }
-        strip = strip.child(line);
-    }
-    Some(strip)
+/// ThreadImage directly after its file row. These insets include the row icon and its two gaps
+/// (shell.css:23423–23425); the image itself then fits the remaining column without cropping.
+pub(super) fn activity_picture(s: &State, path: &str, p: &Palette) -> Option<El> {
+    activity_file_picture(s, path, false, p)
+}
+
+pub(super) fn activity_file_picture(s: &State, path: &str, after_preview: bool, p: &Palette) -> Option<El> {
+    // AttachedImage.tsx:9 checks the image type before asking the workspace reader.
+    if !locust_core::image_files::is_image_path(path) { return None; }
+    let image = thread_picture(s, path)?;
+    let l = crate::look::controls::Look::new(p.dark);
+    let gap = l.t.px("space-5");
+    let card = card(&image, path, None, true, l.c("focus-ring"))?;
+    let frame = row().key(format!("activity-picture:{path}")).w_full();
+    // If a diff/preview sits between the row and the thumbnail (ActivityCard.tsx:651–660,1016),
+    // the adjacent-sibling inset no longer applies. It has ThreadImage's ordinary 8px block margins.
+    let frame = if after_preview {
+        frame.py(l.t.px("space-4"))
+    } else {
+        frame.pt(l.t.px("space-1")).pr(gap).pb(l.t.px("space-4")).pl(gap * 2.0 + 14.0)
+    };
+    Some(frame.child(card))
 }
 
 /// The pictures a reply's `![alt](path)` images name inside the conversation's folder, decoded, for Markdown's image
@@ -435,14 +429,13 @@ pub(super) fn reply_pictures(s: &State, body: &str) -> HashMap<String, rune::Ima
     out
 }
 
-/// A reply's picture as a card, with its alt text as the caption below it (`.lc-threadimage__caption`).
-pub(super) fn reply_picture_card(image: &rune::Image, src: &str, alt: &str, p: &Palette) -> Option<El> {
-    let picture = card(image, src, alt, PICTURE_MAX_WIDTH, PICTURE_MAX_HEIGHT, p)?;
-    let mut out = col().w_full().gap(6.0).py(8.0).child(row().w_full().child(picture));
-    if !alt.is_empty() {
-        out = out.child(text(alt).font(type_::LABEL).color(p.muted));
-    }
-    Some(out)
+/// A local Markdown picture with the caption (even an explicitly empty one) beneath it.
+pub(super) fn reply_picture_card(image: &rune::Image, src: &str, alt: &str, open: bool, p: &Palette) -> Option<El> {
+    let l = crate::look::controls::Look::new(p.dark);
+    let picture = card(image, src, Some(alt), open, l.c("focus-ring"))?;
+    Some(col().w_full().gap(l.t.px("space-2")).py(l.t.px("space-4"))
+        .child(row().w_full().child(picture))
+        .child(text(alt).font(type_::LABEL).color(l.c("text-muted")).key("picture-caption")))
 }
 
 /// How tall each picture in a reply's link strip is framed (Electron's `.lc-replypicture__frame`: one height, so a row
@@ -466,7 +459,7 @@ pub(super) enum LinkPicture {
 /// hundreds of megabytes on a well-used machine -- so it runs on a thread of its own, and the frame says "decoding"
 /// until it answers; the decode it starts there wakes the window when the picture is ready.
 pub(super) fn link_picture(s: &State, path: &str) -> LinkPicture {
-    let Some(folder) = selected_conversation(s).and_then(|(t, _)| t.folder.clone()).filter(|f| !f.is_empty()) else {
+    let Some(folder) = crate::activity_drawers::foot_workspace(s) else {
         return LinkPicture::Refused("No workspace.");
     };
     let Some(cache) = s.image_cache.clone() else { return LinkPicture::Decoding };
@@ -600,3 +593,7 @@ mod zoomable_image_liquid_tests;
 #[cfg(test)]
 #[path = "step_pictures_electron_cases.rs"]
 mod electron_cases;
+
+#[cfg(test)]
+#[path = "files_card_picture_gate_tests.rs"]
+mod files_card_picture_gate_tests;

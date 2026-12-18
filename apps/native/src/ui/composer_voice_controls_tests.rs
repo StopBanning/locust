@@ -294,3 +294,86 @@ fn the_plus_exposes_the_two_named_actions_only_while_open() {
         assert_eq!(item(rt, "plus-folder").label.as_deref(), Some("Choose a folder — none is chosen yet"));
     });
 }
+
+// case: apps/desktop/src/renderer/src/components/VoiceButton.tsx:149–159; shell.css:23661–23663
+#[test]
+fn the_real_composer_anchors_a_mic_refusal_without_moving_its_box() {
+    let (s, _profile) = ready();
+    let mut rt = thread(s);
+    let before = item(&rt, "composer-box").rect;
+    rt.update(|s, _| s.voice.note = Some(NO_WORDS.into()));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(item(&rt, "composer-box").rect, before);
+    assert_mic_popover(&rt, "voice-note", true);
+    assert_eq!(item(&rt, "voice-note").text.as_deref(), Some(NO_WORDS));
+}
+
+// case: apps/desktop/src/renderer/src/components/VoiceButton.tsx:150–153; shell.css:9110–9112,9153–9156
+#[test]
+fn the_disabled_microphone_stays_muted_when_the_pointer_enters() {
+    for phase in ["opening", "transcribing"] {
+        let (mut s, _profile) = ready();
+        let _opening;
+        let _transcribing;
+        let word = if phase == "opening" {
+            _opening = opening(&mut s);
+            "Starting…"
+        } else {
+            let (_sender, receive) = mpsc::channel();
+            _transcribing = _sender;
+            s.voice.capture = Some(Capture {
+                cancel: Arc::default(), target: conversation_draft_key(&s), state: CaptureState::Transcribing(receive),
+            });
+            "Typing…"
+        };
+        let mut rt = thread(s);
+        let l = crate::look::controls::Look::new(true);
+        assert!(rule(".lc-control:disabled {").contains("color: var(--lc-text-muted);"));
+        let (x, y) = rt.find("voice-typing").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.3);
+        assert_ne!(rt.painted_fill("voice-typing"), Some(l.c("hover-surface")));
+        assert_eq!(rt.cursor(), rune::Cursor::Default);
+        assert_eq!(shown(&rt, word).text_color, Some(l.c("text-muted")));
+        assert!(!item(&rt, "voice-typing").focusable);
+    }
+}
+
+// case: apps/desktop/src/renderer/src/shell.css:9095–9112 — the usable mic fills only on hover
+#[test]
+fn the_idle_microphone_paints_its_hover_only_when_pointed_at() {
+    let (s, _profile) = ready();
+    let mut rt = thread(s);
+    let l = crate::look::controls::Look::new(true);
+    assert!(rule(".lc-control:hover:not(:disabled) {").contains("background: var(--lc-hover-surface);"));
+    assert_eq!(rt.painted_fill("voice-typing"), Some(rune::Color::TRANSPARENT));
+    let (x, y) = rt.find("voice-typing").unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(0.3);
+    rt.settle_all();
+    rt.frame(0.05);
+    assert_eq!(rt.painted_fill("voice-typing"), Some(l.c("hover-surface")));
+    rt.pointer_move(1., 1.);
+    rt.frame(0.3);
+    rt.settle_all();
+    rt.frame(0.05);
+    assert_eq!(rt.painted_fill("voice-typing"), Some(rune::Color::TRANSPARENT));
+}
+
+// case: apps/desktop/src/renderer/src/components/VoiceButton.tsx:150 — pointer-down leaves the draft focused
+#[test]
+fn the_mic_starts_without_taking_pointer_focus_from_the_composer() {
+    let (mut s, _profile) = ready();
+    s.draft = rune::TextEdit::new("My own words");
+    s.draft.focused = true;
+    let mut rt = thread(s);
+    assert!(rt.state.draft.focused);
+    let (x, y) = rt.find("voice-typing").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(0.05);
+    assert!(rt.state.draft.focused);
+    rt.pointer_up(x, y);
+    rt.frame(0.05);
+    assert!(rt.state.voice.capture.is_some());
+}

@@ -59,7 +59,7 @@ fn drawn_failure(payload: serde_json::Value) -> Runtime<State> {
     });
     let mut rt = Runtime::new(
         s,
-        |s, _| col().w_full().h_full().children(view(s, &Palette::new(true))),
+        |s, _| col().w_full().h_full().children(view(s, &Palette::new(true), 800.0)),
         (800.0, 200.0),
         Env::new(true, 1.0),
     );

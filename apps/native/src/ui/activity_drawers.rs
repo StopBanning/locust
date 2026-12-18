@@ -674,6 +674,11 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
                 _ => super::review_changes::file_diff_reported(s, None, false, &entry.file, entry.truncated, entry.reported, p),
             });
         }
+        if authority.show_disk_actions() && entry.file.status != "DELETED"
+            && let Some(pic) = crate::step_pictures::activity_file_picture(s, &entry.file.path, open, p)
+        {
+            card = card.child(pic);
+        }
         rows = rows.child(card);
     }
     // ActivityCard.tsx `revealNotice`: a Show the host refused says why under the rows, in the host's words; a Show that
@@ -687,78 +692,17 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
 }
 
 fn compact_sheet_preview(entry: &locust_core::activity_entries::FileEntry, p: &Palette) -> El {
-    use locust_core::office::{SheetCellKind, column_name, read_csv};
     let name = crate::file_menu::file_base_name(&entry.file.path);
     let tsv = crate::file_menu::file_extension(&entry.file.path) == "tsv";
-    let workbook = read_csv(&name, &locust_core::changes::document_text_of(&entry.file), tsv);
-    let l = crate::look::controls::Look::new(p.dark);
-    let t = l.t;
-    // DocPreview.tsx:125–128 and SheetView.tsx:22–63: only the compact grid scrolls.
-    let mut preview = col().key("activity-sheet-preview").w_full().gap(t.px("space-3"));
-    let note = |words: String| text(words).key("activity-sheet-preview/note").font(type_::BODY)
-        .color(l.c("text-muted")).pretty_lines();
-    let Some(sheet) = workbook.sheets.first() else {
-        return col().w_full().child(preview.child(note("This workbook has no sheets.".into())));
-    };
-    let rows = &sheet.rows[..sheet.rows.len().min(8)];
-    if rows.is_empty() {
-        preview = preview.child(note(format!("{} is empty.", sheet.name)));
-    } else {
-        // shell.css:21284–21354: a framed, ruled grid with intrinsic columns, sticky heads,
-        // and a 280px maximum for cell text. CSV/TSV produces text and numeric cells only.
-        let label = type_::AWAY_LINE.lh(type_::AWAY_LINE.size * type_::LEADING);
-        let face = type_::BODY.features("'tnum' 1");
-        let hairline = l.c("border-hairline");
-        let ruled = |e: El| e.border_sides([0.0, 1.0, 1.0, 0.0], hairline).border_layout();
-        let letters: Vec<_> = (0..sheet.rows[0].len()).map(column_name).collect();
-        let mut widths: Vec<_> = letters.iter().map(|name| rune::text::advance(name, label) + 17.0).collect();
-        let one_line = |words: &str| words.split([' ', '\t', '\n', '\r', '\u{000C}']).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
-        for cells in rows {
-            for (cell, width) in cells.iter().zip(&mut widths) {
-                *width = width.max((rune::text::advance(&one_line(&cell.text), face) + 21.0).min(280.0));
-            }
-        }
-        let head_h = label.line_height + 5.0;
-        let cell_h = face.line_height + 9.0;
-        let row_head = |words: String, w: f32, h: f32, align: Align, role: &'static str| ruled(text(words).role(role)
-            .font(label).color(l.c("text-muted")).fill(l.c("bg-raised")).w(w).h(h).align(align)
-            .px(8.0).py((h - label.line_height - 1.0) / 2.0));
-        // The corner pins on both axes; leave the column headers themselves accessible.
-        let mut top = row().role("row").sticky_top(1.0).child(ruled(el().key("activity-sheet-preview/corner")
-            .w(34.0).h(head_h).fill(l.c("bg-raised"))).a11y_hidden().sticky_left(1.0));
-        for (name, w) in letters.iter().zip(&widths) {
-            top = top.child(row_head(name.clone(), *w, head_h, Align::Center, "columnheader"));
-        }
-        let grid_w = 34.0 + widths.iter().sum::<f32>();
-        let mut grid = col().role("table").label(sheet.name.clone()).min_w(grid_w).w(grid_w).child(top);
-        for (n, cells) in rows.iter().enumerate() {
-            let mut line = row().role("row").child(row_head((n + 1).to_string(), 34.0, cell_h, Align::End, "rowheader").sticky_left(1.0));
-            for (column, (cell, width)) in cells.iter().zip(&widths).enumerate() {
-                let number = cell.kind == SheetCellKind::Number;
-                let mut e = text(one_line(&cell.text)).w(*width).h(cell_h).px(10.0).py(4.0).font(face)
-                    .color(l.c("text-primary")).align(if number { Align::End } else { Align::Start })
-                    .truncate().role("cell").key(format!("sheet-{}/{column}", if number { "number" } else { "text" }));
-                if cell.text.encode_utf16().count() > 24 { e = e.help(cell.text.clone()); }
-                line = line.child(ruled(e));
-            }
-            grid = grid.child(line);
-        }
-        let radius = t.px("radius-control");
-        preview = preview.child(col().key("activity-sheet-preview/scroll").w_full()
-            .radius(radius).border(1.0, hairline).border_layout().clip_rounded(radius)
-            .scroll_x().child(grid));
-    }
-    let hidden = sheet.more_rows + sheet.rows.len() - rows.len();
-    let columns = sheet.more_columns;
-    let mut more = Vec::new();
-    if hidden > 0 { more.push(format!("{hidden} more {}", if hidden == 1 { "row" } else { "rows" })); }
-    if columns > 0 { more.push(format!("{columns} more {}", if columns == 1 { "column" } else { "columns" })); }
-    if !more.is_empty() {
-        // SheetView.tsx:80–89 says what did not fit outside the scroll viewport.
-        preview = preview.child(note(format!("{} in the file.", more.join(" · "))));
-    }
-    // The document inset wraps the preview itself, including the note below its scroll frame.
-    col().w_full().child(preview)
+    let workbook = locust_core::office::read_csv(&name, &locust_core::changes::document_text_of(&entry.file), tsv);
+    crate::sheet_view::compact(&workbook, p)
+}
+
+// ActivityCard.tsx:1017–1018 and missionView.ts:557: a request turned down before running never adds a picture,
+// even if the path already names a readable file in the workspace.
+fn tool_allows_picture(item: &ledger::Item) -> bool {
+    matches!(item, ledger::Item::Tool { status, detail, .. }
+        if *status != ledger::Status::Failed && !matches!(detail.runtime_status.as_str(), "declined" | "refused"))
 }
 
 fn file_without_diff(item: &ledger::Item, path: &str, observed: bool, s: &State, p: &Palette, scope: &str, authority: &CloudFileAuthority) -> El {
@@ -1426,6 +1370,11 @@ fn finished_file_row(
             _ => super::review_changes::file_diff_reported(s, None, false, &entry.file, entry.truncated, entry.reported, p),
         });
     }
+    if guard.file_authority.show_disk_actions() && entry.file.status != "DELETED"
+        && let Some(pic) = crate::step_pictures::activity_file_picture(s, path, open, p)
+    {
+        card = card.child(pic);
+    }
     opens_inside(&key, card)
 }
 
@@ -1581,7 +1530,7 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
         let shown = if capped { &foot.rows[..FILE_ROWS_SHOWN] } else { &foot.rows[..] };
         let mut list = col().w_full().border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
         for row in shown {
-            list = list.child(match row {
+            let shown = match row {
                 Row::File { entry, .. } => {
                     let dup = named[&crate::file_menu::file_base_name(&entry.file.path).to_lowercase()] > 1;
                     finished_file_row(entry, page.as_deref(), dup, &guard, p, s, scope)
@@ -1591,7 +1540,17 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
                     let dup = named[&crate::file_menu::file_base_name(path).to_lowercase()] > 1;
                     finished_seen_row(&turn[*at], path, dup, &guard, p, scope)
                 }
-            });
+            };
+            let picture_path = match row {
+                Row::Unreported { at, path, .. } if tool_allows_picture(&turn[*at]) => Some(path.as_str()),
+                _ => None,
+            };
+            list = list.child(shown);
+            if guard.file_authority.show_disk_actions() && let Some(path) = picture_path
+                && let Some(pic) = crate::step_pictures::activity_picture(s, path, p)
+            {
+                list = list.child(pic);
+            }
         }
         if capped {
             let words = format!("Show {} more", foot.rows.len() - FILE_ROWS_SHOWN);
@@ -1771,11 +1730,6 @@ pub(super) fn activity_group_for_thread(
             })
     };
     let mut group = col().w_full().key(group_key).child(heading);
-    // The pictures the step read or made, under its line whether or not it is open (ThreadImage, laid out as Claude's
-    // app shows a turn's screenshots).
-    if authority.show_disk_actions() && let Some(strip) = crate::step_pictures::step_picture_strip(s, items, &entries, scope, p) {
-        group = group.child(strip.mt(4.0));
-    }
     if listed.is_empty() {
         return opens_inside(&clip_key, group);
     }
@@ -1802,12 +1756,35 @@ pub(super) fn activity_group_for_thread(
                 }
                 let paths = locust_core::activity_summary::unreported_paths(item);
                 if paths.is_empty() {
-                    let files = entries.iter().filter(|(at, _)| *at == i).map(|(_, f)| f.clone()).collect();
+                    let files: Vec<_> = entries.iter().filter(|(at, _)| *at == i).map(|(_, f)| f.clone()).collect();
+                    // ActivityCard.tsx:1018: the image of a successful Read sits under the actual call, not under the fold.
+                    let picture_path = match item {
+                        ledger::Item::Tool { name, summary, detail, .. }
+                            if files.is_empty() && tool_allows_picture(item)
+                                && locust_core::activity_entries::file_tool_word(name) == "Read" =>
+                        {
+                            [summary.as_str(), detail.arguments.as_str()].into_iter().map(str::trim).find(|s| !s.is_empty())
+                        }
+                        ledger::Item::Tool { .. } if files.is_empty() && tool_allows_picture(item) =>
+                            locust_core::activity_entries::unreported(item).map(|(path, _, _)| path),
+                        _ => None,
+                    };
                     list = list.child(activity_item_with_files(item, p, s, scope, files, &authority));
+                    if authority.show_disk_actions() && let Some(path) = picture_path
+                        && let Some(pic) = crate::step_pictures::activity_picture(s, path, p)
+                    {
+                        list = list.child(pic);
+                    }
                 } else {
-                    let mut rows = col().w_full().gap(4.0);
+                    let mut rows = col().w_full();
                     for path in paths {
                         rows = rows.child(file_without_diff(item, &path, false, s, p, scope, &authority));
+                        // ActivityCard.tsx:1017: a failed/refused change does not get a thumbnail.
+                        if authority.show_disk_actions() && tool_allows_picture(item)
+                            && let Some(pic) = crate::step_pictures::activity_picture(s, &path, p)
+                        {
+                            rows = rows.child(pic);
+                        }
                     }
                     list = list.child(rows);
                 }

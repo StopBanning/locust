@@ -43,7 +43,11 @@ pub(super) struct Panel {
     /// after it an empty one says the build shipped without it.
     pub changelog_read: bool,
     pub splash_entries: Vec<ChangelogEntry>,
+    /// Loaded once for this window; keep the original comparison range while a splash is on screen.
     pub seen_version: Option<String>,
+    seen_version_loaded: bool,
+    changelog_marked: bool,
+    splash_closed: bool,
     pub current_version: String,
     pub first_launch_done: bool,
     /// The cover's parts' clock (coverScript.ts): runs while the cover plays, banked while it is held.
@@ -54,6 +58,9 @@ pub(super) struct Panel {
     pub agents_open: bool,
     /// StarterList shows the brief only in its single-column window mode (shell.css:6554–6561).
     pub(super) starter_single_column: std::cell::Cell<bool>,
+    // Visibility follows row hover or focus-within; the Compare stroke follows row hover or its own keyboard focus.
+    starter_pointer_row: Option<String>,
+    starter_pointer_compare: Option<String>,
     /// Whole-window short Home rules (shell.css:23992–24026), not measured from the scroll pane itself.
     pub(super) short_window: std::cell::Cell<bool>,
     hovered_agent_mark: Option<String>,
@@ -207,22 +214,31 @@ pub(super) fn open_boot(s: &mut State) {
         .unwrap_or(true);
 }
 
-fn refresh_changelog(s: &mut State) {
-    let resources = std::env::current_exe()
+pub(super) fn refresh_changelog(s: &mut State) {
+    let executable = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
         .unwrap_or_else(|| std::path::PathBuf::from("."));
-    let paths = changelog::changelog_paths(&resources, &resources);
-    let text = changelog::read_changelog(&paths).unwrap_or_else(|| changelog::native_notes(None));
-    s.home.changelog = changelog::entries(&text);
+    let resources = if executable.file_name().is_some_and(|part| part == "MacOS") {
+        executable.join("..").join("Resources")
+    } else {
+        executable.clone()
+    };
+    let paths = changelog::changelog_paths(&resources, &executable);
+    s.home.changelog = changelog::read_changelog(&paths).as_deref().map(changelog::entries).unwrap_or_default();
     s.home.changelog_read = true;
     if s.home.changelog_shown == 0 {
         s.home.changelog_shown = changelog::WHATS_NEW_PAGE;
     }
     if s.home.current_version.is_empty() {
-        // The app's own version (Electron's `app.getVersion()`), never the notes' newest heading: a build the notes
-        // do not carry lists every entry still and shows no splash (`splash_entries` finds no running entry).
+        // main/index.ts:9442: the app's own version, never the newest heading in the file.
         s.home.current_version = env!("CARGO_PKG_VERSION").to_owned();
+    }
+    if !s.home.seen_version_loaded {
+        if s.home.seen_version.is_none() {
+            s.home.seen_version = s.data.as_ref().and_then(|store| previous_seen(store.root()));
+        }
+        s.home.seen_version_loaded = true;
     }
     let splash = changelog::splash_entries(
         &s.home.changelog,
@@ -230,7 +246,63 @@ fn refresh_changelog(s: &mut State) {
         &s.home.current_version,
     );
     s.home.splash_entries = splash.into_iter().cloned().collect();
-    s.home.splash_open = !s.home.splash_entries.is_empty();
+}
+
+/// Just this profile's one-line receipt, not a seeded copy from Electron (main/index.ts:9438,9445,9486).
+const SEEN_VERSION_FILE: &str = "seen-version.json";
+
+fn previous_seen(folder: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let path = folder.join(SEEN_VERSION_FILE);
+    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path).ok()?.take(4096).read_to_string(&mut text).ok()?;
+    serde_json::from_str::<serde_json::Value>(&text).ok()?["version"].as_str().map(str::to_owned)
+}
+
+fn changelog_workroom(s: &State) -> bool {
+    matches!(s.page, crate::pages::Page::Home | crate::pages::Page::Conversation)
+}
+
+/// App.tsx:8969–8970: after discovery, a ready system account or added account is enough.
+fn ready_for_changelog(s: &State) -> bool {
+    s.settings_panel.agents.as_ref().is_some_and(|agents| {
+        agents.iter().any(|a| a.ready && a.status == locust_core::agents::Probe::Ready)
+            || s.agent_accounts.accounts.iter().any(|a| a.state == locust_core::agent_accounts::AccountState::Ready)
+    })
+}
+
+/// App.tsx:8987–8988. An open dialog remains open through the seen write until the person closes it.
+pub(super) fn splash_shown(s: &State) -> bool {
+    // Explicit demo fixtures mount the same component without a profile/read receipt.
+    if s.home.splash_open && !s.home.seen_version_loaded {
+        return true;
+    }
+    !s.home.splash_closed && !s.home.splash_entries.is_empty() && changelog_workroom(s)
+        && ready_for_changelog(s) && !terminal_panel::has_shown_run(s)
+}
+
+pub(super) fn update_whats_new(s: &mut State, tx: &Tx) -> bool {
+    if !s.home.seen_version_loaded || s.demo {
+        return false;
+    }
+    let open = splash_shown(s);
+    let changed = s.home.splash_open != open;
+    s.home.splash_open = open;
+    // App.tsx:8994–9007: never spend the receipt while reading, signed out, outside the
+    // workroom, or while a big update is waiting for this window to return to Home.
+    if tx.shown() && !s.home.changelog_marked && changelog_workroom(s) && ready_for_changelog(s)
+        && s.home.seen_version.as_deref() != Some(s.home.current_version.as_str())
+        && (s.home.splash_entries.is_empty() || open)
+    {
+        s.home.changelog_marked = true;
+        if let Some(store) = &s.data {
+            let _ = store.save_json(SEEN_VERSION_FILE, &serde_json::json!({ "version": s.home.current_version }));
+        }
+    }
+    changed
 }
 
 fn refresh_away(s: &mut State) {
@@ -666,31 +738,39 @@ pub(super) fn poll_templates(s: &mut State) -> bool {
 }
 
 /// TeamTemplates.tsx:40–101: the three choices share a section, and each whole card is one button.
-fn team_templates(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
+fn team_templates(s: &State, l: &crate::look::controls::Look) -> El {
     let make = s.home.template_job.as_ref().map(|(id, _, _)| *id);
-    let boxed = || row().gap(l.t.px("space-2")).center_y().px(l.t.px("space-3"))
-        .h(26.0).radius(l.t.px("radius-control")).border(1.0, l.c("border-card"))
-        .hover(l.c("hover-surface")).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).role("button");
-    let header = row().key("home-templates-top").w_full().gap(l.t.px("space-3")).center_y()
-        .child(text(START_WITH_A_TEAM.to_owned()).font(type_::TITLE).color(p.text).grow(1.0))
-        .child(boxed().key("home-team-from-image").label(TEAM_FROM_IMAGE)
-            .child(text(TEAM_FROM_IMAGE.to_owned()).font(type_::LABEL).color(p.text))
+    // The grid listens to its section's width, not the containing window (shell.css:7291–7295).
+    let stack = rune::memo::layout_with("home-templates", |r| r[2] <= 600.0).unwrap_or(false);
+    let short = window_short();
+    // The template is also a Home card (shell.css:7353): both edges use the existing 140ms ease.
+    let hover_ms = l.t.raw("motion-hover").trim_end_matches("ms").parse()
+        .unwrap_or(crate::look::motion::HOME_TEAM_HOVER_FALLBACK_MS);
+    let ease = rune::Curve::tween(crate::look::motion::seconds_from_millis(hover_ms), rune::Easing::EASE);
+    let tight = s.home.fit.tight;
+    let gap = l.t.px("space-3");
+    let header = row().key("home-templates-top").w_full().gap(l.t.px("space-4")).center_y()
+        .child(text(START_WITH_A_TEAM).key("home-templates-heading").role("heading").level(2)
+            .font(type_::HOME_SECTION_HEAD.lh(type_::HOME_SECTION_HEAD.size * type_::LEADING))
+            .color(l.c("text-secondary")).grow(1.0))
+        .child(chip_button(l, TEAM_FROM_IMAGE).key("home-team-from-image").cursor(rune::Cursor::Pointer)
             .on_press_tx(|s: &mut State, tx: &mut Tx| {
                 if crate::pages::is(s, crate::pages::Page::Home) && templates_reachable(s) {
                     crate::people_panel::import_team_from_image(tx);
                 }
             }))
-        .child(boxed().key("home-templates-new-teammate").label(NEW_TEAMMATE)
-            // TeamTemplates.tsx:48–50: the PLUS glyph is not part of the button's name.
-            .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 13.0, Some(p.text))
+        // TeamTemplates.tsx:48–50 and shell.css:22373–22375: the icon is not part of the button's name.
+        .child(chip_surface(l, NEW_TEAMMATE).key("home-templates-new-teammate").ml(gap).cursor(rune::Cursor::Pointer)
+            .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 13.0, Some(l.c("chip-text")))
                 .key("home-templates-new-plus").a11y_hidden())
-            .child(text(NEW_TEAMMATE.to_owned()).font(type_::LABEL).color(p.text))
+            .child(text(NEW_TEAMMATE).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
             .on_press(|s: &mut State| {
                 if crate::pages::is(s, crate::pages::Page::Home) && templates_reachable(s) {
                     crate::people_panel::open_home_new(s);
                 }
             }));
-    let choices = row().w_full().gap(l.t.px("space-3")).children(TEAM_TEMPLATES.iter().map(|template| {
+    let choices = if stack { col() } else { row() };
+    let choices = choices.w_full().gap(gap).children(TEAM_TEMPLATES.iter().map(|template| {
         use crate::look::faces::{BotFaceOpts, bot_face_with_look};
         use locust_core::bot_rig::{BotMotionLevel, FaceActivity};
         let id = template.template_id;
@@ -698,7 +778,7 @@ fn team_templates(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El
         let disabled = make.is_some();
         let names = || template.teammates.iter().map(|mate| mate.name);
         let activity = if working { FaceActivity::Working } else { FaceActivity::Idle };
-        let faces = row().key(format!("home-template-faces-{id}")).gap(l.t.px("space-3")).center_y()
+        let faces = row().key(format!("home-template-faces-{id}")).gap(gap).center_y()
             .a11y_hidden().children(template.teammates.iter().map(|mate| {
                 let avatar = template_avatar(id, mate);
                 let look = native::FaceLook {
@@ -708,29 +788,39 @@ fn team_templates(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El
                     ..Default::default()
                 };
                 let face_key = format!("home-template-{id}-{}", mate.name);
-                bot_face_with_look(s, &face_key, &face_key, Some(&look), 30.0,
+                // TeamTemplates.tsx:76–82 leaves out name and teammateId, so TeammateBot.tsx:375 seeds the rig by shape.
+                // Keep the slot distinct so previews of one shape never share the same stage.
+                bot_face_with_look(s, &face_key, mate.bot.0, Some(&look), 30.0,
                     BotFaceOpts { activity, motion: BotMotionLevel::Subtle, ..Default::default() }, l)
             }));
         let title = text(if working { "Adding the team…" } else { template.title })
             .key(format!("home-template-title-{id}"))
-            .font(type_::TEAMMATE_NAME).color(l.c("text-name")).wrap();
+            .font(card_line(type_::TEAMMATE_NAME)).color(l.c("text-name")).wrap();
         let title = if working { title.live_region(rune::LiveRegion::Polite) } else { title };
-        let card = col().grow(1.0).min_w(0.0).gap(l.t.px("space-4")).padding(l.t.px("space-5"))
-            .radius(l.t.px("radius-card")).fill(l.c("bg-raised")).border(1.0, l.c("border-card"))
+        // shell.css:7339–7353,7409–7415,23856–23860,24007–24011: tight wins on the
+        // vertical inset and minimum; the short-window rule still sets the lateral inset.
+        let pad_y = if tight { 8.0 } else if short { 6.0 } else { 14.0 };
+        let (left, right) = if short { (12.0, 10.0) } else { (14.0, 14.0) };
+        let height = if tight { 66.0 } else if short { 0.0 } else { 76.0 };
+        let card = col().min_w(0.0).min_h(height).gap(10.0).py(pad_y).pl(left).pr(right)
+            .radius(l.t.px("radius-card")).fill(l.c("bg-raised")).border(1.0, l.c("border-card")).border_layout()
             .key(format!("home-template-{id}")).role("button")
             .label(format!("Start with the {} team: {}", template.title, names().collect::<Vec<_>>().join(", ")))
-            .focusable(!disabled).disabled(disabled)
+            .focusable(!disabled).disabled(disabled).a11y_busy(working)
+            // Electron's card :hover applies even while disabled; the cursor and press do not.
+            .hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease)
             .child(faces)
-            .child(col().gap(l.t.px("space-2")).child(title)
-                .child(text(template.line.to_owned()).font(type_::LABEL).color(l.c("text-secondary")).wrap())
+            .child(col().gap(l.t.px("space-1")).child(title)
+                .child(text(template.line).key(format!("home-template-line-{id}"))
+                    .font(type_::BODY.lh(type_::BODY.size * 1.45)).color(l.c("text-secondary")).wrap())
                 .child(text(names().collect::<Vec<_>>().join(" · ")).key(format!("home-template-names-{id}"))
-                    .font(type_::LABEL).color(l.c("text-muted")).wrap()));
+                    .font(card_line(type_::HOME_ROUTE)).color(l.c("text-muted")).truncate()));
+        let card = if stack { card.w_full() } else { card.w(0.0).grow(1.0) };
         if disabled {
-            // shell.css:7443–7444: keep the working card undimmed; the other two cannot be used.
+            // shell.css:7429–7436: keep the working card undimmed; the other two cannot be used.
             if working { card } else { card.opacity(0.55) }
         } else {
-            card.hover(l.c("hover-surface")).hover_border(l.c("hover-border"))
-                .focus_ring(2.0, 2.0, l.c("lime-border-strong"))
+            card.cursor(rune::Cursor::Pointer).focus_ring(2.0, 2.0, l.c("lime-border-strong"))
                 .on_press(move |s: &mut State| apply_template(s, id))
                 .on_key(move |s: &mut State, event, tx| {
                     if event.key != rune::Key::Enter || event.mods != rune::Mods::default() { return false; }
@@ -739,26 +829,36 @@ fn team_templates(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El
                 })
         }
     }));
-    col().w_full().gap(l.t.px("space-3")).key("home-templates").role("region").label(START_WITH_A_TEAM)
+    col().w_full().gap(gap).key("home-templates").role("region").label(START_WITH_A_TEAM)
         .child(header).child(choices)
         .children(s.home.template_problem.as_ref().map(|why|
             text(why.clone()).key("home-templates-problem").role("alert")
-                .font(type_::LABEL).color(l.c("amber-text")).wrap()))
-        .child(text(TEMPLATES_NOTE.to_owned()).key("home-templates-note").font(type_::LABEL).color(p.muted).wrap())
+                .font(type_::BODY).color(l.c("amber-text")).pretty_lines()))
+        .child(text(TEMPLATES_NOTE).key("home-templates-note").font(type_::BODY).color(l.c("text-muted")).pretty_lines())
 }
+
+// StarterList.tsx:89–97: the page is a browser window with a headline, not a file.
+static STARTER_PAGE: rune::Icon = rune::Icon {
+    name: "starter-page",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 8.5h18 M7 12.5h10 M7 15.5h6"/></g>"#,
+};
 
 /// The icon StarterList.tsx gives each starter.
 fn starter_icon(label: &str) -> &'static rune::Icon {
     use crate::look::icons;
     match label {
-        "Plan before building" => &icons::ROUTE,
+        "Plan before building" | "Plan before making" => &icons::ROUTE,
         "Debug an issue" => &icons::TARGET,
         "Review my changes" | "Check a document" => &icons::EYE,
-        "Build a landing page" => &icons::FILE,
+        "Build a landing page" => &STARTER_PAGE,
         "Research a question" => &icons::SEARCH,
         "Work out the numbers" => &icons::GRID,
         "Ask the whole team" => &icons::USERS,
         "Put it on a schedule" => &icons::CLOCK,
+        "Write a first draft" => &icons::PENCIL,
+        "Make a design" => &icons::PALETTE,
+        "Edit for clarity" => &icons::CHECK,
         _ => &icons::SPARK,
     }
 }
@@ -1477,19 +1577,6 @@ fn lockup_tube(l: &crate::look::controls::Look, lit: crate::look::lockup::Lockup
         .child(sweep)
 }
 
-/// A Home section's head: its title, a count when it has one, and what sits at its right.
-fn section_head(l: &crate::look::controls::Look, title: &str, count: Option<usize>, right: Option<El>) -> El {
-    let mut head = row().w_full().center_y().gap(8.0).pt(10.0).child(text(title.to_owned()).font(rune::TextStyle::new(crate::look::type_::HOME_SECTION_TITLE_PX, 500.0)).color(l.c("text-primary")));
-    if let Some(n) = count {
-        head = head.child(text(n.to_string()).font(l.ty.mono).color(l.c("text-muted")));
-    }
-    head = head.child(rune::spacer());
-    if let Some(right) = right {
-        head = head.child(right);
-    }
-    head
-}
-
 /// Use the latest discovery answer without turning a pending probe into a sign-in wall.
 pub(super) fn runtime_blocked_label(s: &State, runtime: Option<&str>) -> Option<&'static str> {
     if let Some(agents) = &s.settings_panel.agents {
@@ -1891,6 +1978,11 @@ fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
 /// The plus is still typed into the words ("+  New teammate"), not Electron's 13px `plus` icon (HomeTeam.tsx:97):
 /// empty_home_team_tests pins those words on the team's head.
 fn chip_button(l: &crate::look::controls::Look, words: &str) -> El {
+    chip_surface(l, words)
+        .child(text(words.to_owned()).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
+}
+
+fn chip_surface(l: &crate::look::controls::Look, words: &str) -> El {
     let ring = rune::Shadow { spread: 1.0, color: l.c("chip-ring"), inset: true, ..rune::Shadow::default() };
     let highlight = rune::Shadow { y: 1.0, color: l.c("chip-highlight"), inset: true, ..rune::Shadow::default() };
     row()
@@ -1904,7 +1996,6 @@ fn chip_button(l: &crate::look::controls::Look, words: &str) -> El {
         .box_shadow(ring)
         .box_shadow(highlight)
         .hover(over_fill(l.c("chip-bg"), l.c("chip-bg-hover")))
-        .child(text(words.to_owned()).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
         .focusable(true)
         .focus_ring(2.0, 2.0, l.c("lime-border-strong"))
         .role("button")
@@ -2306,7 +2397,7 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         // Show the reader's failure instead of asking the person to replace their team.
         body = body.child(home_roster_notice(&l));
     } else if templates_reachable(s) {
-        body = body.child(team_templates(s, &l, p));
+        body = body.child(team_templates(s, &l));
     } else if !s.teammates.is_empty() {
         if let Some(scout) = crate::scout_cards::home_section(s, &l) {
             body = body.child(scout);
@@ -2331,12 +2422,8 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
 
     if home_starters_shown(s) {
         let (head, list) = home_starters(s, &l);
-        // StarterList.tsx:112–155 and main shell.css:6503–6507: one measured section, a 4px gap inside.
-        body = if s.home.short_window.get() {
-            body.child(col().w_full().gap(l.t.px("space-2")).key("home-starters-section").child(head).child(list))
-        } else {
-            body.child(head).child(list)
-        };
+        // StarterList.tsx:112–155 and shell.css:6503–6507: one measured section, a 4px gap inside.
+        body = body.child(col().w_full().gap(l.t.px("space-2")).key("home-starters-section").child(head).child(list));
     }
 
     // What in the column does not move with the cover: the sections' own height as drawn, less the gaps between them
@@ -2394,35 +2481,52 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         })
 }
 
-/// Home's column, counting what it holds: the measure needs the number of its gaps (FirstLaunch.tsx `children.length`).
+/// StarterList.tsx:121–132 / shell.css:6643–6668: unfilled links, not composer chips.
+fn starter_head_link(l: &crate::look::controls::Look, key: &str, label: &'static str, icon: &'static rune::Icon, leading: bool) -> El {
+    let secondary = l.c("text-secondary");
+    let primary = l.c("text-primary");
+    let hover = starter_hover_motion();
+    let mark = crate::look::controls::glyph(l, icon, 12.0, Some(secondary)).group_color(primary);
+    let words = text(label).font(type_::BODY).color(secondary).group_color(primary);
+    row().key(key.to_owned()).center_y().gap(if leading { 6.0 } else { 4.0 })
+        .pl(8.0).py(4.0).hover_group_focus().hover_motion(hover, hover)
+        .role("button").label(label).focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .child(if leading { mark.clone() } else { words.clone() })
+        .child(if leading { words } else { mark })
+}
+
+fn starter_hover_motion() -> rune::Curve {
+    rune::Curve::tween(crate::look::motion::HOME_STARTER_HOVER_SECONDS, rune::Easing::EASE)
+}
+
 fn home_starters(s: &State, l: &crate::look::controls::Look) -> (El, El) {
     use crate::look::{controls, icons};
     let single = s.home.starter_single_column.get();
     let roles = s.teammates.iter().map(|t| t.role.as_str()).collect::<Vec<_>>();
-    let mut links = row().gap(4.0);
+    // shell.css:6509–6516,6647–6649,25939–25966,26074–26077.
+    let mut head = row().w_full().center_y().gap(l.t.px("space-4")).key("home-starters-head")
+        .child(text(START_A_CONVERSATION).font(type_::HOME_SECTION_HEAD.lh(type_::HOME_SECTION_HEAD.size * type_::LEADING))
+            .color(l.c("text-secondary")))
+        .child(rune::spacer());
+    // With the issue link present, the heading's 8px flex gap and the compare link's space-5 margin add up.
+    let mut links = row().gap(l.t.px("space-4") + l.t.px("space-5"));
     if crate::issue_list::offered(s) {
         links = links.child(
-            controls::composer_chip(l, Some(controls::glyph(l, &icons::INBOX, 12.0, Some(l.c("text-muted")))), START_FROM_ISSUE, false)
-                .key("home-start-from-issue")
+            starter_head_link(l, "home-start-from-issue", START_FROM_ISSUE, &icons::INBOX, true)
                 .help("An open GitHub issue in this folder, with its text and pictures. Choosing one fills the box; nothing is sent until you press Send.")
                 .on_press(|s: &mut State| { if home_starters_shown(s) { crate::issue_list::open_list(s); } }),
         );
     }
-    let links = links.child(
-        controls::composer_chip(l, None, COMPARE_MODELS, false)
-            .key("home-compare-models")
+    links = links.child(
+        starter_head_link(l, "home-compare-models", COMPARE_MODELS, &icons::CHEVRON_RIGHT, false)
             .help("Ask two or three models anything and see the answers side by side")
-            .child(controls::glyph(l, &icons::CHEVRON_RIGHT, 12.0, Some(l.c("text-muted"))))
             .on_press(compare_own_words),
     );
-    let head = section_head(l, START_A_CONVERSATION, None, Some(links)).key("home-starters-head");
-    let short = s.home.short_window.get();
+    head = head.child(links);
     // Horizontal gutter only (shell.css:6518–6524; tokens.css:579). Rune's gaps() takes row then column.
-    let mut list = if short {
-        col().equal_columns(if single { 1 } else { 2 }).gaps(0.0, l.t.px("space-7"))
-    } else {
-        row().gap(0.0).flex_wrap()
-    }.key("home-starters").w_full();
+    let mut list = col().equal_columns(if single { 1 } else { 2 }).gaps(0.0, l.t.px("space-7"))
+        .key("home-starters").w_full();
     let starters = starters::starters_for_roles(&roles);
     let last = starters.len().saturating_sub(1);
     for (idx, starter) in starters.into_iter().enumerate() {
@@ -2437,47 +2541,68 @@ fn home_starters(s: &State, l: &crate::look::controls::Look) -> (El, El) {
         } else {
             "Two models answer this side by side"
         };
-        // shell.css:6563–6598 and :23862–23865: actual press target keeps its 18px icon seat and tight padding.
-        let start = row().grow(1.0).gap(12.0).center_y();
-        let start = if short {
-            start.min_w(0.0).px(8.0).py(if s.home.fit.tight { 4.0 } else { 6.0 })
-                .child(row().size(18.0, 18.0).center()
-                    .child(controls::glyph(l, starter_icon(starter.label), 16.0, Some(l.c("text-secondary")))))
-        } else {
-            start.child(controls::glyph(l, starter_icon(starter.label), 15.0, Some(l.c("text-muted"))))
-        }
-            .child(text(starter.label).font(rune::TextStyle::new(crate::look::type_::HOME_STARTER_LABEL_PX, 400.0))
-                .color(l.c("text-primary")).grow(1.0))
-            .children(single.then(|| text(starter.line).font(type_::LABEL).color(l.c("text-muted")).wrap()))
+        // shell.css:6563–6598 and :23862–23865: the 18px icon seat and normal/tight padding.
+        let hover = starter_hover_motion();
+        let radius = l.t.px("radius-control");
+        let wash = l.c("hover-surface-strong");
+        let start = row().grow(1.0).min_w(0.0).gap(12.0).center_y()
+            .px(8.0).py(if s.home.fit.tight { 4.0 } else { 6.0 }).radius(radius)
+            .hover_group_focus().hover_motion(hover, hover)
+            .child(rune::el().a11y_hidden().key("starter-main-wash")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .radius(radius).fill(wash).group_opacity(0.0, 1.0))
+            .child(row().size(18.0, 18.0).center()
+                .child(controls::glyph(l, starter_icon(starter.label), 16.0, Some(l.c("text-secondary")))))
+            .child(text(starter.label)
+                .font(type_::HOME_STARTER_LABEL.lh(type_::HOME_STARTER_LABEL.size * type_::LEADING))
+                .color(l.c("text-primary")).shrink_weight(0.0))
+            .children(single.then(|| text(starter.line).font(type_::BODY)
+                .color(l.c("text-muted")).min_w(0.0).shrink().truncate()))
             .role("button").label(starter.label).focusable(true).help(help)
+            .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .key(format!("home-start-button-{id}"))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| apply_starter(s, &id, prompt, mode, tx));
-        // shell.css:6610–6625. Reserve the mouse/keyboard target even while Compare's ink is hidden.
-        let compare = if short {
-            row().gap(6.0).center_y().px(10.0).py(3.0)
-                .border(1.0, l.c("border-hairline").alpha(0.0)).border_layout()
-        } else {
-            row().gap(l.t.px("space-2")).center_y()
-        }
-            .child(controls::glyph(l, &icons::COLUMNS, 13.0, Some(l.c("text-muted"))))
-            .child(text(COMPARE).font(l.ty.mono).color(l.c("text-muted")))
+        // shell.css:6610–6636,25588–25597. The button takes the same space when its ink is hidden.
+        // The ancestor hover selector has higher specificity than Compare:hover. Capture confirms that
+        // the visible border stays card-edge and the ink stays secondary on direct pointer hover.
+        let edge = l.c("border-card");
+        let row_pointer = s.home.starter_pointer_row.as_deref() == Some(starter.id.as_str());
+        let on_compare = s.home.starter_pointer_compare.as_deref() == Some(starter.id.as_str());
+        let secondary = l.c("text-secondary");
+        let words_ink = if row_pointer { secondary } else { l.c("text-muted") };
+        let compare_radius = crate::look::shape::HOME_STARTER_COMPARE_CORNER;
+        let compare_edge = 1.0;
+        let compare_id = starter.id.clone();
+        let compare = row().gap(6.0).center_y().px(10.0).py(3.0).shrink_weight(0.0)
+            .radius(compare_radius).fill(if on_compare { wash } else { Color::TRANSPARENT })
+            .border(compare_edge, if row_pointer { edge } else { Color::TRANSPARENT }).border_layout()
+            .hover_group_focus().hover_motion(hover, hover)
+            .children((!row_pointer).then(|| rune::el().a11y_hidden().key("starter-compare-keyboard-edge")
+                // Rune pins to the padding box; draw CSS's retained one-pixel border at the actual edge.
+                .pin(Some(-compare_edge), Some(-compare_edge), Some(-compare_edge), Some(-compare_edge))
+                .radius(compare_radius).border(compare_edge, edge).group_opacity(0.0, 1.0)))
+            .child(controls::glyph(l, &icons::COLUMNS, 13.0, Some(words_ink)).group_color(secondary))
+            .child(text(COMPARE).font(type_::BODY).color(words_ink).group_color(secondary))
             .role("button").label(format!("Compare models on: {}", starter.label))
             .focusable(true).help(compare_help).key(format!("starter-compare-{}", starter.id))
-            .group_opacity(0.0, 1.0)
+            .focus_ring(2.0, 2.0, l.c("focus-ring")).group_opacity(0.0, 1.0)
+            .on_hover_change(move |s: &mut State, over, tx| {
+                if over { s.home.starter_pointer_compare = Some(compare_id.clone()); }
+                else if s.home.starter_pointer_compare.as_ref() == Some(&compare_id) { s.home.starter_pointer_compare = None; }
+                tx.motion_curve(starter_hover_motion());
+            })
             .on_press(move |s: &mut State| compare_starter(s, prompt, changes));
-        // StarterList.tsx:137–152; shell.css:25667–25677 reveals this sibling on hover or focus-within.
-        let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
+        let row_id = starter.id.clone();
         let last_row = if single { idx == last } else { idx / 2 == last / 2 };
-        let line = if short {
-            row().w_full().min_w(0.0).gap(l.t.px("space-4")).center_y()
-                .border_sides([0.0, 0.0, if last_row { 0.0 } else { 1.0 }, 0.0], l.c("border-hairline"))
-                .border_layout()
-        } else {
-            row().w_full().gap(12.0).py(9.0).px(4.0).center_y()
-                .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-        }.hover(l.c("hover-surface")).hover_group_focus_within().hover_motion(hover, hover)
+        let line = row().w_full().min_w(0.0).gap(l.t.px("space-4")).center_y()
+            .border_sides([0.0, 0.0, if last_row { 0.0 } else { 1.0 }, 0.0], l.c("border-hairline"))
+            .border_layout().hover_group_focus_within().hover_motion(hover, hover)
+            .on_hover_change(move |s: &mut State, over, tx| {
+                if over { s.home.starter_pointer_row = Some(row_id.clone()); }
+                else if s.home.starter_pointer_row.as_ref() == Some(&row_id) { s.home.starter_pointer_row = None; }
+                tx.motion_curve(starter_hover_motion());
+            })
             .child(start).child(compare);
-        let line = if short { line } else { row().w_frac(if single { 1.0 } else { 0.5 }).pr(24.0).child(line) };
         list = list.child(line.key(format!("starter-{}", starter.id)));
     }
     (head, list)
@@ -2842,21 +2967,38 @@ const TEMPLATES_NOTE: &str = "Each is an ordinary teammate: rename them, change 
 /// AwayList's `SHOWN`: rows of each kind drawn before the rest are counted.
 const AWAY_SHOWN: usize = 6;
 
-pub(super) fn whats_new_settings(s: &State, p: &Palette) -> El {
-    use crate::look::controls::{self, Look, Tone};
-    let l = Look::new(p.dark);
+/// Screens.tsx:3810–3815, shell.css:25628–25637,25727–25733,25743–25759.
+pub(super) fn changelog_section(s: &State, p: &Palette, key: &str) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let version = if s.home.current_version.is_empty() { "the one running" } else { &s.home.current_version };
+    let lede = format!("Every version of Locust, newest first. This is {version}.");
+    // The lede's bottom margin and its next block's top margin collapse in CSS.
+    // Account for the list's own 8px margin; the note paragraph's 1em is 12px.
+    let after_lede = if s.home.changelog.is_empty() { type_::WHATS_NEW_NOTE.size } else { 10.0 - l.t.px("space-4") };
+    crate::settings_panel::components::settings_box(&l, key, col().w_full()
+        .child(text("Changelog").role("heading").level(2).font(rune::TextStyle { weight: 600.0, ..type_::BODY })
+            .color(l.c("text-primary")).mb(l.t.px("space-2")))
+        .child(changelog_note(&l, &lede).key("settings-changelog-lede").mb(after_lede))
+        .child(whats_new_settings(s, p)))
+}
+
+fn whats_new_settings(s: &State, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    if !s.home.changelog_read && s.home.changelog.is_empty() {
+        return changelog_note(&l, changelog::READING);
+    }
     if s.home.changelog.is_empty() {
         // .lc-settings__note (shell.css:12872–12876).
-        return text(changelog::EMPTY.to_owned()).font(type_::BODY).color(l.c("text-secondary")).wrap();
+        return changelog_note(&l, changelog::EMPTY);
     }
     // .lc-whatsnew (shell.css:6045–6049).
     let mut body = col().key("whats-new-list").w_full().mt(8.0);
     for (index, entry) in s.home.changelog.iter().take(s.home.changelog_shown).enumerate() {
-        body = body.child(release_notes(entry, p, index == 0));
+        body = body.child(release_notes(entry, p, index == 0, &s.settings_panel.settings.reply_size));
     }
     if s.home.changelog_shown < s.home.changelog.len() {
-        body = body.child(controls::button(&l, changelog::SHOW_OLDER, Tone::Neutral, false)
-            .key("whats-new-older").self_start().mt(16.0).on_press(|s: &mut State| {
+        body = body.child(changelog_button(s, &l, "whats-new-older", changelog::SHOW_OLDER)
+            .self_start().mt(l.t.px("space-6")).on_press(|s: &mut State| {
                 s.home.changelog_shown =
                     (s.home.changelog_shown + changelog::WHATS_NEW_MORE).min(s.home.changelog.len());
             }));
@@ -2864,8 +3006,30 @@ pub(super) fn whats_new_settings(s: &State, p: &Palette) -> El {
     body
 }
 
+/// shell.css:686–707: :hover replaces even an opaque rest fill, so the translucent token
+/// shows the surface behind it instead of lightening the rest fill.
+fn changelog_button(s: &State, l: &crate::look::controls::Look, key: &'static str, words: &str) -> El {
+    let over = s.hover.is_open(key);
+    let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
+    crate::look::controls::button(l, words, crate::look::controls::Tone::Neutral, false)
+        .key(key).hover(rune::Color::TRANSPARENT)
+        .fill(l.c(if over { "hover-surface" } else { "bg-control" }))
+        .border(1.0, l.c(if over { "hover-border" } else { "border-control" }))
+        .on_hover_change(move |s: &mut State, on, tx| {
+            s.hover.set(key, on);
+            tx.motion_curve(hover);
+        })
+}
+
+fn changelog_note(l: &crate::look::controls::Look, note: &str) -> El {
+    let family = type_::WHATS_NEW_NOTE;
+    let one_ch = rune::text::measure("0", &[], family, None).0;
+    text(note.to_owned()).key("whats-new-note").font(family).color(l.c("text-secondary"))
+        .self_start().w_full().max_w(58.0 * one_ch).pretty_lines()
+}
+
 /// WhatsNew.tsx ReleaseNotes; shell.css:6051–6104 and the label override at 25947–25952.
-fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool) -> El {
+fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool, reply_size: &str) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let version = entry.version.clone();
     let heading = entry
@@ -2878,10 +3042,11 @@ fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool) -> El {
     if !first {
         notes = notes.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"));
     }
-    // shell.css:6071–6075 specifies 15px/600. Until the shared scale has that exact pair, HEADING_1 is 14.95px/600.
-    let release_date = type_::HEADING_1.lh(type_::HEADING_1.size * type_::LEADING);
+    // shell.css:6071–6075: the prose-size token follows the chosen reply scale, in the UI face.
+    let size = type_::prose_px(reply_size);
+    let release_date = rune::TextStyle { size, ..type_::WHATS_NEW_TITLE }.lh(size * type_::LEADING);
     notes = notes.child(
-        row().w_full().gap(16.0).items_end().justify_between()
+        row().key(format!("release-head-{version}")).w_full().gap(l.t.px("space-6")).items_baseline().justify_between()
             .child(text(heading).font(release_date)
                 .color(l.c("text-primary")).wrap().shrink().key(format!("release-date-{version}")))
             .child(text(version.clone()).font(type_::BODY.mono()).color(l.c("text-secondary"))
@@ -2894,15 +3059,20 @@ fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool) -> El {
             section = section.child(text(label.clone()).font(type_::FACT_LABEL.lh(12.0 * type_::LEADING)).color(l.c("text-secondary"))
                 .mt(4.0).key(format!("release-label-{version}-{index}")));
         }
-        // AgentText is outside a reply column here. Raw paragraphs and lists retain Chromium's
-        // block margins of 1em in the inherited 13.5px body face (WhatsNew.tsx:49–51, shell.css:24–30,17155–17157).
+        // AgentText is outside a reply column here: paragraphs retain the browser's
+        // one-em margins, but .lc-list has zero margin and outside markers everywhere
+        // (WhatsNew.tsx:49–51, ThreadItems.tsx:392–407, shell.css:16327–16343).
         let body = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING);
         let style = markdown_style(p)
             .text(l.c("text-secondary"))
             .body_font(body)
+            .list(20.0, l.t.px("space-2"))
+            .list_markers_outside(true)
+            .list_marker_font(type_::REPLY_LIST_MARKER)
+            .list_bullet_dot(type_::REPLY_LIST_BULLET[0], type_::REPLY_LIST_BULLET[1])
             .block_flow(rune_kit::markdown::BlockFlow {
-                para: [13.5; 2],
-                list: [13.5; 2],
+                para: [body.size; 2],
+                list: [0.0; 2],
                 heading: [4.0, 0.0],
                 ..Default::default()
             });
@@ -2912,13 +3082,34 @@ fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool) -> El {
     notes
 }
 
-pub(super) fn splash_view(s: &State, p: &Palette) -> El {
-    use crate::look::controls::{self, Look, Tone};
+/// shell.css:10661–10670,10705–10717: the titlebar stays outside the blurred scrim.
+pub(super) fn splash_layer(s: &State, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let clearance = l.t.px("space-8") / 2.0;
+    col().key("dialog-scrim-splash")
+        .pin(Some(0.0), Some(l.t.px("titlebar-height")), Some(0.0), Some(0.0))
+        .padding(clearance).fill(l.c("overlay-scrim"))
+        .backdrop_blur(l.t.px("scrim-blur")).center()
+        .transition(rune::Transition::asymmetric(
+            rune::Transition::opacity().springs(crate::look::motion::WHATS_NEW_SCRIM_IN),
+            rune::Transition::none(),
+        ))
+        .child(splash_view(s, p).modal(true, close_whats_new))
+}
+
+fn splash_view(s: &State, p: &Palette) -> El {
+    use crate::look::controls::{self, Look};
     let l = Look::new(p.dark);
     // The later .lc-dialog wins the width over .lc-whatsnew__splash at equal specificity
     // (shell.css:6112–6114,10705–10717). The 1px edge consumes layout space in CSS.
+    let radius = crate::look::shape::HOME_PANEL_SPLASH_WHATS_NEW_SPLASH;
     let mut panel = col().key("whats-new-splash").role("dialog").label(changelog::SPLASH_TITLE)
-        .w(560.0).shrink().mx(16.0).my(16.0).padding(1.0).radius(crate::look::shape::HOME_PANEL_SPLASH_WHATS_NEW_SPLASH)
+        .w_full().max_w(560.0).shrink().min_h(0.0).padding(1.0).radius(radius)
+        .transition(rune::Transition::asymmetric(
+            rune::Transition::scale(0.98).combined(rune::Transition::offset(0.0, 8.0))
+                .springs(crate::look::motion::WHATS_NEW_DIALOG_IN),
+            rune::Transition::none(),
+        ))
         .fill(l.c("bg-raised-2")).border(1.0, l.c("dialog-edge"))
         .box_shadow(rune::Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..Default::default() });
     for shadow in l.t.shadows("shadow-palette") {
@@ -2926,36 +3117,42 @@ pub(super) fn splash_view(s: &State, p: &Palette) -> El {
     }
     let close = row().key("whats-new-close").label("Close").role("button").focusable(true)
         .size(28.0, 28.0).center().radius(l.t.px("radius-button"))
-        .hover(l.c("hover-surface-strong")).group_color(l.c("text-primary")).hover_group()
-        .focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .child(controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted"))))
+        .fill(rune::Color::TRANSPARENT) // shell.css:10763.
+        .hover(l.c("hover-surface-strong")) // shell.css:10776–10779.
+        .press(controls::over_to(l.c("hover-surface-strong"), l.c("lime-tint-strong")))
+        .hover_motion(rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE),
+            rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE))
+        .hover_group()
+        .focus_ring(2.0, 2.0, l.c("focus-ring")) // tokens.css:1007–1015.
+        .child(controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted")))
+            .group_color(l.c("text-primary")))
         .on_press(close_whats_new);
     let head = row().key("whats-new-head").w_full().min_h(56.0).pl(20.0).pr(12.0).py(12.0)
         .gap(10.0).center_y().justify_between().border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
         .child(text(changelog::SPLASH_TITLE.to_owned()).font(
-            type_::HEADING_1.lh(type_::HEADING_1.size * type_::LEADING).tracking(-0.01 * type_::HEADING_1.size),
+            type_::WHATS_NEW_TITLE.tracking(-0.01 * type_::WHATS_NEW_TITLE.size),
         )
             .color(l.c("text-name")).shrink().wrap())
         .child(close);
     let body = col().key("whats-new-body").w_full().padding(18.0).gap(18.0).min_h(0.0).shrink()
         .scroll(ScrollSpec { stick_bottom: false })
-        .children(s.home.splash_entries.iter().enumerate().map(|(index, entry)| release_notes(entry, p, index == 0)));
+        .children(s.home.splash_entries.iter().enumerate().map(|(index, entry)| release_notes(entry, p, index == 0, &s.settings_panel.settings.reply_size)));
     let foot = row().key("whats-new-foot").w_full().gap(10.0).pl(20.0).pr(16.0).pt(13.0).pb(12.0).center_y()
         .fill(l.c("bg-raised")).border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
-        .child(controls::button(&l, changelog::SEE_EVERY, Tone::Neutral, false).key("whats-new-all")
+        .child(changelog_button(s, &l, "whats-new-all", changelog::SEE_EVERY)
             .on_press(|s: &mut State| {
                 close_whats_new(s);
                 crate::settings_panel::open(s);
                 s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
-                refresh_changelog(s);
             }))
         .child(controls::primary_button(&l, changelog::GOT_IT, false).key("whats-new-got-it").on_press(close_whats_new));
-    panel.child(head).child(body).child(foot)
+    panel.child(col().w_full().shrink().min_h(0.0).clip_rounded(radius)
+        .child(head).child(body).child(foot))
 }
 
-fn close_whats_new(s: &mut State) {
+pub(super) fn close_whats_new(s: &mut State) {
     s.home.splash_open = false;
-    s.home.seen_version = Some(s.home.current_version.clone());
+    s.home.splash_closed = true;
 }
 
 pub(super) fn home_scene(s: &mut State) {
@@ -4003,3 +4200,7 @@ mod home_team_template_126_cases;
 #[cfg(test)]
 #[path = "home_board_pet_tests.rs"]
 mod home_board_pet_tests;
+
+#[cfg(test)]
+#[path = "team_templates_parity_tests.rs"]
+mod team_templates_parity_tests;

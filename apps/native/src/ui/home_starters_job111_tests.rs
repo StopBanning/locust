@@ -184,3 +184,286 @@ fn an_unmatched_starter_keeps_the_message_in_the_home_box() {
     assert_eq!(rt.state.draft.text, "Read the code first, change nothing, and plan how to: ");
     assert!(rt.state.flight.is_none());
 }
+
+// case: StarterList.tsx:112–152; shell.css:6503–6668,23862–23865,25588–25597; tokens.css:579,583.
+// Compare the actual app's mounted row and button, not an independently assembled control.
+#[test]
+fn mounted_starters_keep_electrons_grid_and_control_paint() {
+    for width in [740.0, 1215.0] {
+        let mut state = State::default();
+        home_reference_scene(&mut state);
+        state.home.splash_open = false;
+        state.scene_live_now_ms = Some(1_800_000_000_000);
+        let mut rt = rune::Runtime::with_text(state, crate::view, (width, 2000.0), rune::Env::new(true, 1.0),
+            rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+        rt.set_tab_visits_controls(true);
+        for _ in 0..8 { rt.frame(0.05); }
+        let sheet = include_str!("../../../desktop/src/renderer/src/shell.css");
+        let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+        let rule = |selector: &str| sheet.split_once(selector).unwrap().1.split_once('}').unwrap().0;
+        let px = |pair: &str| pair.trim().trim_end_matches("px").parse::<f32>().unwrap();
+        let value = |rule: &str, property: &str| {
+            rule.split_once(property).unwrap().1.split_once(';').unwrap().0.trim().to_owned()
+        };
+        let plan = shape(&rt, "starter-plan");
+        let debug = shape(&rt, "starter-debug");
+        let review = shape(&rt, "starter-review");
+        let start = shape(&rt, "home-start-button-plan");
+        let compare = shape(&rt, "starter-compare-plan");
+        let l = crate::look::controls::Look::new(true);
+        assert_eq!(start.radius, px(tokens.split_once("--lc-radius-control:").unwrap().1.split_once(';').unwrap().0));
+        let padding = value(rule(".lc-homestart__start {"), "padding:");
+        let uniform = padding.split_whitespace().next().map(px).unwrap();
+        let seat = px(&value(rule(".lc-homestart__icon {"), "height:"));
+        let body_px = px(tokens.split_once("--lc-text-body:").unwrap().1.split_once(';').unwrap().0);
+        let leading: f32 = tokens.split_once("--lc-leading-prose:").unwrap().1.split_once(';').unwrap().0.trim().parse().unwrap();
+        assert!((start.rect[3] - seat.max(body_px * leading) - uniform * 2.0).abs() < 0.6,
+            "normal button must have the body's actual line box plus Electron's padding, got {:?}", start.rect);
+        if width <= 760.0 {
+            assert_eq!(plan.rect[0], debug.rect[0]);
+            assert!(debug.rect[1] > plan.rect[1]);
+        } else {
+            let gap = px(tokens.split_once("--lc-space-7:").unwrap().1.split_once(';').unwrap().0);
+            assert!((debug.rect[0] - plan.rect[0] - plan.rect[2] - gap).abs() < 0.6, "column-gap belongs between rows only");
+            assert_eq!(review.rect[0], plan.rect[0]);
+        }
+        assert_eq!(compare.opacity, 0.0, "fine pointer at rest");
+        let (x, y) = rt.find("home-start-button-plan").unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..6 { rt.frame(0.04); }
+        assert_eq!(shape(&rt, "starter-compare-plan").opacity, 1.0);
+        let main = shape(&rt, "home-start-button-plan");
+        let wash = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("starter-main-wash") && e.path.starts_with(&format!("{}/", main.path))).unwrap();
+        assert_eq!(wash.fill, l.c("hover-surface-strong"));
+        assert_eq!(wash.opacity, 1.0);
+        let (x, y) = rt.find("starter-compare-plan").unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..16 { rt.frame(0.04); }
+        let compare = shape(&rt, "starter-compare-plan");
+        let same_paint = |a: Color, b: Color| a.premul(1.0).into_iter()
+            .zip(b.premul(1.0)).all(|(x, y)| (x - y).abs() < 0.0005);
+        assert!(same_paint(compare.fill, l.c("hover-surface-strong")), "Compare hover wash: {:?}", compare.fill);
+        // The hovered row's more specific rule wins over the button-only hover rule.
+        assert!(same_paint(compare.border, l.c("border-card")), "Compare hover edge: {:?}", compare.border);
+    }
+}
+
+#[test]
+#[ignore = "Job 157 visual fixture: LOCUST_JOB157_STARTER_PNG and optional LOCUST_JOB157_STARTER_SCRIPT"]
+fn render_job157_starter_list() {
+    let Ok(path) = std::env::var("LOCUST_JOB157_STARTER_PNG") else { return };
+    let theme = std::env::var("LOCUST_JOB157_THEME").unwrap_or_else(|_| "dark".into());
+    let view = std::env::var("LOCUST_JOB157_STARTER_STATE").unwrap_or_default();
+    let narrow = view == "narrow";
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS,
+        families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("StarterList", (if narrow { 740.0 } else { 1215.0 }, 390.0),
+            || {
+                let view = std::env::var("LOCUST_JOB157_STARTER_STATE").unwrap_or_default();
+                let narrow = view == "narrow";
+                let issue = view.starts_with("header") || view == "held-header";
+                let tight = view == "tight";
+                let roles = view == "roles";
+                let mut s = State::default();
+                home_reference_scene(&mut s);
+                s.home.fit.tight = tight;
+                s.home.starter_single_column.set(narrow);
+                if roles {
+                    for (mate, role) in s.teammates.iter_mut().zip(["Writer", "Designer", "Editor"]) {
+                        mate.role = role.to_owned();
+                    }
+                }
+                if issue {
+                    let folder = std::path::PathBuf::from("/Users/person/work");
+                    s.home.folder_path = Some(folder.display().to_string());
+                    s.issues.ready = Some((folder, true));
+                }
+                s
+            },
+            |state, cx| {
+                let width = if state.home.starter_single_column.get() { 668.0 } else { 726.0 };
+                let p = Palette::new(cx.system_dark());
+                let l = crate::look::controls::Look::new(p.dark);
+                let (head, list) = home_starters(state, &l);
+                col().w_full().h_full().pl(20.0).pt(30.0).fill(p.bg)
+                    .child(col().w(width).gap(l.t.px("space-2")).child(head).child(list))
+            })
+    };
+    let app = rune::App::new(spec).srgb_blend(true).tab_visits_controls(true).font_smoothing(type_::SMOOTHING);
+    let script = std::env::var("LOCUST_JOB157_STARTER_SCRIPT").ok();
+    let mut args = vec!["--snap", &path, "--at", "0.6", "--scale", "1", "--theme", &theme];
+    if let Some(script) = &script { args.extend(["--script", script]); }
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
+}
+
+fn modern_starters_fixture(dark: bool, tight: bool) -> rune::Runtime<State> {
+    let mut s = State::default();
+    home_reference_scene(&mut s);
+    s.home.fit.tight = tight;
+    let folder = std::path::PathBuf::from("/Users/person/work");
+    s.home.folder_path = Some(folder.display().to_string());
+    s.issues.ready = Some((folder, true));
+    let mut rt = rune::Runtime::with_text(s, |s, cx| {
+        let l = crate::look::controls::Look::new(cx.system_dark());
+        let (head, list) = home_starters(s, &l);
+        col().w_full().gap(l.t.px("space-2")).child(head).child(list)
+    }, (726.0, 390.0), rune::Env::new(dark, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+    rt.set_tab_visits_controls(true);
+    rt.frame(0.05);
+    rt
+}
+
+fn starter_wash(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+    let owner = shape(rt, key);
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some("starter-main-wash")
+        && e.path.starts_with(&format!("{}/", owner.path))).unwrap()
+}
+
+// case: StarterList.tsx:138–152 and shell.css:6580–6583,6610–6636,25588–25597 — actual pointer,
+// keyboard and held paint. Compare is visible throughout focus-within but its ring is not.
+#[test]
+fn starter_main_and_compare_paint_their_own_pointer_focus_and_held_states() {
+    for dark in [true, false] {
+        let mut rt = modern_starters_fixture(dark, false);
+        let l = crate::look::controls::Look::new(dark);
+        let main = "home-start-button-plan";
+        let compare = "starter-compare-plan";
+        let main_wash = || l.c("hover-surface-strong");
+        assert_eq!(starter_wash(&rt, main).opacity, 0.0, "clear rest");
+        assert_eq!(shape(&rt, compare).opacity, 0.0, "mouse-rest Compare is invisible");
+        let to = rt.find(main).unwrap();
+        rt.pointer_move(to.0, to.1);
+        for _ in 0..10 { rt.frame(0.03); }
+        assert!(!shape(&rt, main).focused);
+        assert_eq!(starter_wash(&rt, main).opacity, 1.0);
+        assert_eq!(starter_wash(&rt, main).fill, main_wash());
+        assert_eq!(shape(&rt, compare).border, l.c("border-card"), "sibling only gets card edge");
+        rt.pointer_down(to.0, to.1);
+        for _ in 0..10 { rt.frame(0.03); }
+        assert_eq!(rt.painted_fill(main).unwrap().a, 0.0, "held has no extra fill");
+        assert_eq!(starter_wash(&rt, main).opacity, 1.0, "held preserves hover wash");
+        assert!(rt.state.draft.text.is_empty(), "press on release only");
+        rt.pointer_up(725.0, 380.0);
+        rt.pointer_move(725.0, 380.0);
+        for _ in 0..10 { rt.frame(0.03); }
+        for _ in 0..12 {
+            if shape(&rt, main).focus_visible { break; }
+            rt.key(rune::Key::Tab.into());
+            rt.frame(0.05);
+        }
+        for _ in 0..10 { rt.frame(0.03); }
+        assert!(shape(&rt, main).focus_visible, "main button is reachable without a pointer");
+        assert_eq!(starter_wash(&rt, main).opacity, 1.0, "keyboard focus paints main wash");
+        assert_eq!(shape(&rt, compare).opacity, 1.0, "focus-within reveals Compare");
+        assert_eq!(shape(&rt, compare).border.a, 0.0, "focused main does not stroke Compare");
+        rt.key(rune::Key::Tab.into());
+        for _ in 0..10 { rt.frame(0.03); }
+        assert!(shape(&rt, compare).focus_visible, "Compare itself remains a Tab stop");
+        let outline = shape(&rt, "starter-compare-keyboard-edge");
+        assert_eq!(outline.border, l.c("border-card"), "focus on Compare paints its card stroke");
+        assert_eq!(outline.target, shape(&rt, compare).target, "the keyboard stroke traces the same outer border");
+        assert_eq!(shape(&rt, compare).fill.a, 0.0, "focus-only Compare does not paint hover fill");
+        let at = rt.find(compare).unwrap();
+        rt.pointer_move(at.0, at.1);
+        for _ in 0..10 { rt.frame(0.03); }
+        rt.pointer_down(at.0, at.1);
+        for _ in 0..10 { rt.frame(0.03); }
+        assert_eq!(shape(&rt, compare).fill, main_wash(), "held Compare keeps its hover fill");
+        assert!(rt.state.draft.text.is_empty(), "Compare also acts on release only");
+    }
+}
+
+// case: StarterList.tsx:114–132 and shell.css:6503–6516,6643–6668,23862–23865 — header links are
+// unfilled in all states, and tight only trims 2px from each edge of the main starter.
+#[test]
+fn starter_header_links_and_tight_rows_keep_electrons_padding() {
+    let source = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let section = |name: &str| source.split_once(name).unwrap().1.split_once('}').unwrap().0;
+    let parse_px = |part: &str| part.trim().trim_end_matches("px").parse::<f32>().unwrap();
+    let round = |f: f32| f.round();
+    let normal = parse_px(section(".lc-homestart__start {").split_once("padding:").unwrap().1.split_whitespace().next().unwrap());
+    let tight = parse_px(section(".lc-empty.is-tight .lc-homestart__start {").split_once("padding-top:").unwrap().1.split(';').next().unwrap());
+    let mut rt = modern_starters_fixture(true, false);
+    let compact = modern_starters_fixture(true, true);
+    let issue = "home-start-from-issue";
+    let compare = "home-compare-models";
+    let regular = shape(&rt, "home-start-button-plan");
+    let small = shape(&compact, "home-start-button-plan");
+    assert_eq!(round(regular.rect[3] - small.rect[3]), 2.0 * (normal - tight));
+    let a = shape(&rt, issue);
+    let b = shape(&rt, compare);
+    assert_eq!(a.radius, 0.0);
+    assert_eq!(b.radius, 0.0);
+    let l = crate::look::controls::Look::new(true);
+    let head_gap = parse_px(section(".lc-homestarts__head {").split_once("gap:").unwrap().1.split(';').next().unwrap());
+    assert_eq!(round(b.rect[0] - (a.rect[0] + a.rect[2])), head_gap + l.t.px("space-5"));
+    assert!(a.help.as_ref().unwrap().ends_with("nothing is sent until you press Send."));
+    assert_eq!(rt.painted_fill(issue).unwrap().a, 0.0);
+    rt.key(rune::Key::Tab.into());
+    rt.frame(0.05);
+    assert!(shape(&rt, issue).focus_visible);
+    assert_eq!(rt.painted_fill(issue).unwrap().a, 0.0);
+    let at = rt.find(issue).unwrap();
+    rt.pointer_move(at.0, at.1);
+    for _ in 0..10 { rt.frame(0.03); }
+    assert_eq!(rt.painted_fill(issue).unwrap().a, 0.0);
+    rt.pointer_down(at.0, at.1);
+    for _ in 0..10 { rt.frame(0.03); }
+    assert_eq!(rt.painted_fill(issue).unwrap().a, 0.0);
+    assert!(!rt.state.issues.open, "hold is not activation");
+}
+
+// case: StarterList.tsx:143–152, shell.css:6610–6630,25574–25582 at 3f8b2e0b2 — focus-within
+// reveals Compare, but only hovering the row or focusing Compare itself changes its ink.
+#[test]
+fn compare_ink_stays_muted_on_a_keyboard_revealed_row_and_changes_on_hover() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let token = |selector| {
+        css.split_once(selector).unwrap().1.split('}').next().unwrap()
+            .split_once("color: var(--lc-").unwrap().1.split(')').next().unwrap()
+    };
+    let muted = token(".lc-homestart__compare {");
+    let highlighted = token(".lc-homestart__compare:focus-visible {");
+    for dark in [true, false] {
+        let mut rt = modern_starters_fixture(dark, false);
+        let l = crate::look::controls::Look::new(dark);
+        let main = "home-start-button-plan";
+        let compare = "starter-compare-plan";
+        let check_ink = |rt: &rune::Runtime<State>, wanted: &str| {
+            let button = shape(rt, compare);
+            let prefix = format!("{}/", button.path);
+            let words = rt.elements().into_iter().find(|e| e.path.starts_with(&prefix)
+                && e.text.as_deref() == Some("Compare")).unwrap();
+            let [x, y, w, h] = words.rect;
+            let color = l.c(wanted).premul(1.0);
+            assert!(rt.instances.iter().any(|i| {
+                let [ix, iy, iw, ih] = i.rect;
+                ix >= x - 1.0 && iy >= y - 1.0 && ix + iw <= x + w + 1.0 && iy + ih <= y + h + 1.0
+                    && iw < w - 1.0 && iw > 0.0 && ih > 0.0
+                    && i.fill.iter().zip(color).all(|(actual, expected)| (*actual - expected).abs() < 0.001)
+            }), "Compare words must actually paint with {wanted}");
+        };
+        assert_eq!(shape(&rt, compare).opacity, 0.0, "fine-pointer rest");
+        for _ in 0..8 {
+            if shape(&rt, main).focus_visible { break; }
+            rt.key(rune::Key::Tab.into());
+            rt.frame(0.05);
+        }
+        for _ in 0..10 { rt.frame(0.03); }
+        assert!(shape(&rt, main).focus_visible);
+        assert!(!shape(&rt, compare).focused);
+        assert_eq!(shape(&rt, compare).opacity, 1.0, "keyboard focus reveals the sibling");
+        check_ink(&rt, muted);
+
+        let (x, y) = rt.find(main).unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..10 { rt.frame(0.03); }
+        check_ink(&rt, highlighted);
+
+        rt.pointer_move(725.0, 380.0);
+        for _ in 0..10 { rt.frame(0.03); }
+        check_ink(&rt, muted);
+    }
+}

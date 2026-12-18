@@ -23,7 +23,8 @@ fn spark_window(reduced: bool) -> Runtime<bool> {
         let l = crate::look::controls::Look::new(true);
         row().padding(20.0).child(working_spark(&l, "spark"))
     }
-    let mut rt = Runtime::new(reduced, view, (100.0, 100.0), Env::new(true, 1.0));
+    let mut rt = Runtime::with_text(reduced, view, (100.0, 100.0), Env::new(true, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
     rt.set_system_reduced_motion(reduced);
     rt.frame(0.0);
     rt
@@ -198,7 +199,7 @@ fn snapshot(running: bool) -> locust_core::ledger::Snapshot {
 }
 
 /// A benchmark (one comparison run again once) whose column A and judge are `working`, and a rerun `going`.
-fn benchmark(working: bool, going: bool) -> State {
+pub(crate) fn benchmark(working: bool, going: bool) -> State {
     let mut s = State::default();
     s.demo = true;
     s.compare.compares = vec![comparison("cmp_origin", vec!["cmp_rerun".into()], None), comparison("cmp_rerun", vec![], Some("cmp_origin".into()))];
@@ -219,7 +220,7 @@ fn benchmark(working: bool, going: bool) -> State {
     s
 }
 
-fn sparks<S: 'static>(rt: &Runtime<S>) -> Vec<String> {
+pub(crate) fn sparks<S: 'static>(rt: &Runtime<S>) -> Vec<String> {
     let mut keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).filter(|k| k.ends_with("-spark")).collect();
     keys.sort();
     keys.dedup();
@@ -260,4 +261,80 @@ fn a_benchmark_running_again_wears_the_spark_in_its_chip() {
     let rt = draw(benchmark(false, false));
     assert!(sparks(&rt).is_empty());
     assert_eq!(rt.wake_deadline(), None);
+}
+
+const SPARK_CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const SPARK_TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+
+fn spark_rules() -> &'static str {
+    SPARK_CSS.split_once(".lc-spark::before {").unwrap().1.split_once("\n}").unwrap().0
+}
+
+#[test]
+fn job155_spark_wakes_on_css_slots_and_not_between_them() {
+    // case: apps/desktop/src/main/the-working-spark-is-claude-codes.test.ts:28
+    // shell.css:21805–21821: one held step per slot; no extra wake between slots.
+    let secs = spark_rules().split_once("animation: lc-spark ").unwrap().1
+        .split_once("s steps(1, end)").unwrap().0.parse::<f64>().unwrap();
+    let slot = secs / ELECTRON_FRAMES.len() as f64;
+    let mut rt = spark_window(false);
+    let mut now = 0.0;
+    for (step, glyph) in ELECTRON_FRAMES.into_iter().cycle().take(24).enumerate() {
+        assert_eq!(lit(&rt, "spark"), [glyph], "slot {step} at {now}");
+        let next = rt.wake_deadline().expect("a visible spark wakes at its next slot");
+        let expected = (step + 1) as f64 * slot;
+        assert!((next - expected).abs() < 0.000_12, "slot {step}: expected wake at {expected}, got {next}");
+        rt.frame(next - now);
+        now = next;
+    }
+}
+
+#[test]
+fn job155_spark_uses_the_css_symbol_stack_and_tight_line_box() {
+    // case: apps/desktop/src/main/the-working-spark-is-claude-codes.test.ts:44
+    // shell.css:21793–21805, tokens.css:472: compare the drawn text's dimensions against that
+    // named family, not the app's default prose family.
+    let stack = SPARK_TOKENS.split_once("--lc-font-symbol:").unwrap().1.split_once(';').unwrap().0
+        .trim().replace(['"', '\''], "");
+    let stack: &'static str = Box::leak(stack.into_boxed_str());
+    let px = spark_rules().split_once("font-size: ").unwrap().1.split_once("px;").unwrap().0.parse::<f32>().unwrap();
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let rt = spark_window(false);
+    for e in rt.elements().into_iter().filter(|e| e.text.is_some()) {
+        let glyph = e.text.as_deref().unwrap();
+        let expected = rune::text::measure(glyph, &[],
+            rune::TextStyle { size: px, ..crate::look::type_::BODY }.lh(px).family(rune::Family::Named(stack)), None);
+        assert!((e.rect[2] - expected.0).abs() <= 0.05 && (e.rect[3] - expected.1).abs() <= 0.05,
+            "{glyph}: {:?}, symbol-stack text {expected:?}", e.rect);
+    }
+}
+
+
+#[test]
+#[ignore = "155 optional real-ground visual fixture"]
+fn render_job155_spark() {
+    let Ok(path) = std::env::var("LOCUST_JOB155_SPARK_PNG") else { return };
+    let theme = std::env::var("LOCUST_JOB155_THEME").unwrap_or_else(|_| "dark".into());
+    let at = std::env::var("LOCUST_JOB155_SPARK_AT").unwrap_or_else(|_| "0.06".into());
+    let reduced = std::env::var_os("LOCUST_JOB155_SPARK_REDUCED").is_some();
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Compare working spark", (800.0, 100.0), || (State::default(), false), |fixture, cx| {
+            let (state, reduced) = fixture;
+            cx.reduced_motion(*reduced);
+            let p = Palette::new(cx.system_dark());
+            let l = crate::look::controls::Look::new(p.dark);
+            let line = row().gap(l.t.px("space-1")).center_y()
+                .child(working_spark(&l, "compare-draft-spark"))
+                .child(text("Model is drafting the points from your question…").font(type_::LABEL).color(l.c("text-muted")));
+            crate::window_glass::window_ground(
+                col().w_full().h_full().px(80.0).pt(44.0).fill(crate::window_glass::pane_ground(state, &p)).child(line),
+                state, &p,
+            )
+        })
+    };
+    let app = rune::App::new(spec).init(move || (State::default(), reduced))
+        .srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    let args = ["--snap", &path, "--at", &at, "--scale", "1", "--theme", &theme];
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
 }

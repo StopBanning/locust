@@ -152,11 +152,8 @@ pub(super) fn open(s: &mut State) {
     s.settings_panel.landed = (Some(SettingsPageId::App), None);
     reload(s);
     build_update_service(s);
-    if s.home.changelog.is_empty() && !s.home.changelog_read {
-        let text = crate::changelog::native_notes(None);
-        s.home.changelog = crate::changelog::entries(&text);
-        s.home.changelog_shown = crate::changelog::WHATS_NEW_PAGE;
-        s.home.changelog_read = true;
+    if !s.home.changelog_read {
+        crate::home_panel::refresh_changelog(s);
     }
 }
 
@@ -2088,27 +2085,8 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
         SettingsPageId::Workspace => return project_folder_settings::section(s, p),
         SettingsPageId::Relay => body = body.child(between_teammates(s, p)),
         SettingsPageId::WhatsNew => {
-            // Screens.tsx: "Changelog", and which version is running.
-            let version = if s.home.current_version.is_empty() { "the one running".to_owned() } else { s.home.current_version.clone() };
-            body = body.child(section_heading("Changelog", p)).child(
-                text(format!("Every version of Locust, newest first. This is {version}."))
-                    .key("settings-changelog-lede")
-                    .font(type_::LABEL)
-                    .color(p.secondary)
-                    .wrap()
-                    .px(10.0),
-            );
-            if s.home.changelog.is_empty() && !s.home.changelog_read {
-                body = body.child(
-                    text(crate::changelog::READING.to_owned())
-                        .font(type_::LABEL)
-                        .color(p.muted)
-                        .wrap()
-                        .padding(10.0),
-                );
-            } else {
-                body = body.child(crate::home_panel::whats_new_settings(s, p));
-            }
+            // Screens.tsx:3810–3815 is a regular Settings section below the page heading.
+            return crate::home_panel::changelog_section(s, p, &section_key("Changelog"));
         }
 
         SettingsPageId::Models => {

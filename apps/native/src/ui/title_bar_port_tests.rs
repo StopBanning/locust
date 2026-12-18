@@ -196,3 +196,119 @@ fn nothing_running_says_nothing() {
     assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("titlebar-running")
         && !e.text.as_deref().is_some_and(|t| t.ends_with("running"))));
 }
+
+fn window_info(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)
+        && (key == "titlebar" || e.path.contains("/titlebar/"))).unwrap_or_else(|| panic!("no title-bar {key}"))
+}
+
+fn settle_title(rt: &mut Runtime<State>) {
+    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+}
+
+fn title_controls(rt: &Runtime<State>) -> [[f32; 4]; 2] {
+    ["browser-toggle", "terminal-toggle"].map(|key| window_info(rt, key).rect)
+}
+
+fn filter_for_scout(s: &mut State) {
+    s.sidebar_face_filter = Some("scout".into()); // Argon is the only working teammate in the mounted team scene.
+}
+
+fn test_window() -> Runtime<State> {
+    let mut s = State::default();
+    crate::home_panel::home_reference_scene(&mut s);
+    let mut rt = Runtime::with_text(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0), fonts());
+    settle_title(&mut rt);
+    rt
+}
+
+fn pin_title_position(rt: &Runtime<State>, expected: [[f32; 4]; 2]) {
+    let [browser, terminal] = title_controls(rt);
+    let [want_browser, want_terminal] = expected;
+    close(browser[0], want_browser[0], "Browser x stays in the common title bar");
+    close(terminal[0], want_terminal[0], "Terminal x stays in the common title bar");
+    close(terminal[0] - right(browser), length(&css(".lc-titlebar__right", "gap")), "title-bar icon gap");
+    close(browser[2], length(&css(".lc-headicon", "width")), "Browser width");
+    close(terminal[2], length(&css(".lc-headicon", "width")), "Terminal width");
+    let count = window_info(rt, "titlebar-running-words");
+    assert_eq!(count.text.as_deref(), Some("1 running"));
+    let pad = css(".lc-titlebar", "padding");
+    let trailing = length(pad.split_whitespace().last().unwrap());
+    let bar = window_info(rt, "titlebar");
+    close(right(bar.rect) - right(count.rect), trailing, "global running badge to window edge");
+}
+
+// App.tsx:7258,9436–9447 and TitleBar.tsx:34–48: the global live count, not the visible
+// sidebar list, precedes the same right-anchored title-bar actions on all screens.
+#[test]
+fn routines_title_actions_stay_put_when_sidebar_filters_out_the_working_teammate() {
+    let mut rt = test_window();
+    assert_eq!(rt.state.page, pages::Page::Home);
+    let start = title_controls(&rt);
+    for page in [pages::Page::Routines, pages::Page::Settings, pages::Page::Home] {
+        rt.update(move |s, _| {
+            crate::pages::show(s, page);
+            filter_for_scout(s);
+        });
+        settle_title(&mut rt);
+        assert_eq!(rt.state.page, page);
+        assert!(crate::sidebar_missions_now(&rt.state).iter().all(|row| row.phase != "running"),
+            "the sidebar really does hide the live row on {page:?}");
+        pin_title_position(&rt, start);
+    }
+}
+
+// App.tsx:7258,9436–9447 and shell.css:60–90: searching rows is not settling a run.
+#[test]
+fn routines_title_actions_stay_put_while_searching_and_move_when_work_ends() {
+    let mut rt = test_window();
+    let start = title_controls(&rt);
+    rt.update(|s, _| {
+        crate::pages::show(s, pages::Page::Routines);
+        s.sidebar_query.replace_text("a search excluding every live run");
+    });
+    settle_title(&mut rt);
+    assert!(crate::sidebar_missions_now(&rt.state).is_empty());
+    pin_title_position(&rt, start);
+    rt.update(|s, _| s.recent.iter_mut().filter(|row| row.state == "running").for_each(|row| row.state = "completed".into()));
+    settle_title(&mut rt);
+    assert!(rt.find("titlebar-running-words").is_none(), "a settled window needs no count");
+    let [browser, terminal] = title_controls(&rt);
+    assert!(browser[0] > start[0][0] && terminal[0] > start[1][0], "only the disappearance of the count moves the icons");
+    let pad = css(".lc-titlebar", "padding");
+    close(right(window_info(&rt, "titlebar").rect) - right(terminal), length(pad.split_whitespace().last().unwrap()),
+        "the last icon is right-anchored without a badge");
+}
+
+#[cfg(feature = "tooling")]
+#[test]
+#[ignore = "Job 158 window capture: set LOCUST_JOB158_TITLE_SNAP, LOCUST_JOB158_TITLE_TREE, and LOCUST_JOB158_PAGE"]
+fn capture_job158_global_title_controls() {
+    let Ok(out) = std::env::var("LOCUST_JOB158_TITLE_SNAP") else { return };
+    let theme = std::env::var("LOCUST_JOB158_THEME").unwrap_or_else(|_| "dark".into());
+    let page = std::env::var("LOCUST_JOB158_PAGE").unwrap_or_else(|_| "routines".into());
+    let filter = std::env::var_os("LOCUST_JOB158_FILTER_SIDEBAR").is_some();
+    let dark = theme == "dark";
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS,
+        families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Title controls", (1215.0, 800.0), State::default, crate::view)
+    };
+    let app = rune::App::new(spec)
+        .init(move || {
+            let mut s = State::default();
+            match page.as_str() {
+                "settings" => crate::settings_panel::scene(&mut s),
+                "home" => crate::home_panel::home_reference_scene(&mut s),
+                _ => crate::routines_panel::scene(&mut s),
+            }
+            s.appearance = Some(dark);
+            if filter { filter_for_scout(&mut s); }
+            s
+        })
+        .srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    let mut args = vec!["--snap", &out, "--at", "0.5", "--scale", "1", "--theme", &theme];
+    let tree = std::env::var("LOCUST_JOB158_TITLE_TREE").ok();
+    if let Some(tree) = &tree { args.extend(["--tree", tree]); }
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
+}

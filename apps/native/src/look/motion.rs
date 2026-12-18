@@ -115,8 +115,9 @@ pub const WORKING_SHIMMER_FRAME_MS: u64 = 50;
 /// shell.css:20136 (.lc-conv__title.is-working).
 pub const WORKING_SHIMMER_PASS_SECONDS: f64 = 2.0;
 /// shell.css:21898 (.lc-spark).
-pub const WORKING_SPARK_CYCLE_SECONDS: f32 = 1.44;
-pub const WORKING_SPARK_FRAME_FPS: f32 = 25.0;
+pub const WORKING_SPARK_CYCLE_SECONDS: f64 = 1.44; // shell.css:21805
+/// shell.css:21808–21821: twelve equal steps over one spark turn.
+pub const WORKING_SPARK_SLOTS: u16 = 12;
 
 /// Fallback only: Home still reads --lc-motion-hover (tokens.css:586).
 pub const HOME_TEAM_HOVER_FALLBACK_MS: f32 = 140.0;
@@ -180,3 +181,11 @@ pub const CHAT_APPS_MORE_DISCLOSURE_SECONDS: f32 = 0.12;
 #[cfg(test)]
 #[path = "motion_tests.rs"]
 mod motion_tests;
+
+/// shell.css:10670–10676: the scrim fades in over 160ms, no exit animation.
+pub const WHATS_NEW_SCRIM_IN: rune::SpringPair = rune::SpringPair::new(rune::Spring::smooth(0.160, 0.0), rune::Spring::NONE);
+/// shell.css:10678–10681,10716: the dialog enters over 220ms, no exit animation.
+pub const WHATS_NEW_DIALOG_IN: rune::SpringPair = rune::SpringPair::new(rune::Spring::smooth(0.220, 0.0), rune::Spring::NONE);
+
+/// StarterList's reveals, shell.css:6577,6624,25589–25591 and tokens.css:600.
+pub(crate) const HOME_STARTER_HOVER_SECONDS: f32 = 0.140;

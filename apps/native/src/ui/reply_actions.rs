@@ -303,9 +303,11 @@ fn copy_button_after_reading_label(label: &'static str, body: String, p: &Palett
 }
 
 pub(super) fn open_file(s: &mut State, target: FileTarget) {
-    let root = selected_conversation(s)
-        .and_then(|(t, _)| t.folder.as_ref())
-        .map(PathBuf::from);
+    let root = if locust_core::image_files::is_image_path(&target.path) {
+        crate::activity_drawers::foot_workspace(s).map(PathBuf::from)
+    } else {
+        selected_conversation(s).and_then(|(t, _)| t.folder.as_ref()).map(PathBuf::from)
+    };
     let body = root
         .ok_or_else(|| "This conversation has no folder.".into())
         // A picture is drawn by the viewer itself (step_pictures::thread_picture), never read as text.
@@ -1453,7 +1455,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                 if !framed.contains(frame.src) {
                     return shown;
                 }
-                crate::step_pictures::reply_picture_card(frame.image, frame.src, frame.alt, &picture_palette).unwrap_or(shown)
+                crate::step_pictures::reply_picture_card(frame.image, frame.src, frame.alt, can_draft, &picture_palette).unwrap_or(shown)
             })
             // ThreadImage/AttachedImage mount nothing when the preview host returns no image.
             .omit_unavailable_images()
@@ -1648,16 +1650,26 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
     )
 }
 
+#[cfg(test)]
 pub(super) fn viewer(s: &State, p: &Palette) -> Option<El> {
+    viewer_with_height(s, p, None)
+}
+
+pub(super) fn viewer_with_height(s: &State, p: &Palette, viewport_height: Option<f32>) -> Option<El> {
     // installed-editors.ts: only the editors whose command is on PATH are offered.
     let editors = locust_core::installed_editors::installed_editors();
     let editor_ids: Vec<&str> = editors.iter().map(|e| e.id.as_str()).collect();
-    viewer_on(s, p, locust_core::installed_editors::this_platform(), &editor_ids)
+    viewer_on_with_height(s, p, locust_core::installed_editors::this_platform(), &editor_ids, viewport_height)
 }
 
 /// The viewer on `platform` (Node's name) with `editor_ids` installed: its menu (file-menu.ts) and what each choice
 /// copies, in that system's words and separator.
+#[cfg(test)]
 pub(super) fn viewer_on(s: &State, p: &Palette, platform: &'static str, editor_ids: &[&str]) -> Option<El> {
+    viewer_on_with_height(s, p, platform, editor_ids, None)
+}
+
+fn viewer_on_with_height(s: &State, p: &Palette, platform: &'static str, editor_ids: &[&str], viewport_height: Option<f32>) -> Option<El> {
     let (target, body) = s.file_view.as_ref()?;
     let folder = selected_conversation(s)
         .and_then(|(t, _)| t.folder.clone());
@@ -1801,7 +1813,7 @@ pub(super) fn viewer_on(s: &State, p: &Palette, platform: &'static str, editor_i
     // A PDF is shown as the pages Locust drew of it (PdfPages, 0.714); its words stay its text when none were drawn.
     let pdf_pages = if body.is_ok() && crate::pdf::is_pdf_path(&target.path) { crate::pdf_pages_ui::pages(s, &target.path, p) } else { None };
     // A spreadsheet is shown as its grid (SheetView, 0.364).
-    let sheet = if body.is_ok() { crate::sheet_view::grid(s, &target.path, p) } else { None };
+    let sheet = if body.is_ok() { crate::sheet_view::grid(s, &target.path, p, viewport_height) } else { None };
     let office = if body.is_ok() { office_document_view(s, &target.path, p) } else { None };
     match body {
         Ok(_) if pdf_pages.is_some() => pane = pane.children(pdf_pages),

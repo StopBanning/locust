@@ -49,6 +49,34 @@ enum TalkState {
     Closing(CallWindow),
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+struct OrbFrame {
+    shown: f32,
+    time: f32,
+    speaking: bool,
+    moving: bool,
+}
+
+impl OrbFrame {
+    fn sample(previous: Self, [you, voice]: [f32; 2], now: f64, reduced: bool) -> Self {
+        // VoiceCall.tsx:294,331; VoiceOrb.tsx:25–27,48–59. Use the existing voice
+        // media poll; no wake is installed by the drawing or while the call is idle.
+        let speaking = voice > 0.08;
+        let wanted = if speaking { voice } else { you * 0.6 };
+        let gain = if wanted > previous.shown { 0.35 } else { 0.12 };
+        let shown = if reduced {
+            if !previous.moving && (wanted * 10.0).round() == (previous.shown * 10.0).round() {
+                previous.shown
+            } else {
+                wanted
+            }
+        } else {
+            previous.shown + (wanted - previous.shown) * gain
+        };
+        Self { shown, time: if reduced { 0.0 } else { now as f32 }, speaking, moving: !reduced }
+    }
+}
+
 struct EndedCall {
     lease: Arc<AtomicBool>,
     target: Option<String>,
@@ -202,6 +230,7 @@ pub(super) struct Panel {
     capture: Option<Capture>,
     call: Option<Talk>,
     note: Option<String>,
+    call_note: Option<String>,
     consent_for: Option<Option<String>>,
     words: Option<LiveWords>,
     questions: Vec<PendingAsk>,
@@ -209,6 +238,7 @@ pub(super) struct Panel {
     call_clock: Option<RecordingClock>,
     call_working: bool,
     call_muted: bool,
+    orb_frame: OrbFrame,
     home_words: HomeCallWords,
     ended_call: Option<EndedCall>,
 }
@@ -263,6 +293,9 @@ fn platform(s: &State) -> &'static str {
     })
 }
 
+// VoiceButton.tsx:89, for both an empty result and a capture with no samples.
+const NO_WORDS: &str = "No words were heard. Your message is unchanged; try again.";
+
 fn mic(s: &mut State, tx: &mut Tx) {
     let Some(store) = s.data.clone() else { return };
     if s.voice.call.is_some() || s.voice.consent_for.is_some() {
@@ -285,7 +318,7 @@ fn mic(s: &mut State, tx: &mut Tx) {
                     .unwrap_or_else(locust_core::own_models::secrets);
                 std::thread::spawn(move || {
                     let outcome = recording.finish().and_then(|samples| {
-                        let wav = voice_typing::wav(&samples).ok_or("No speech was recorded.")?;
+                        let wav = voice_typing::wav(&samples).ok_or(NO_WORDS)?;
                         VoiceSettings::new(&store, secrets.as_ref(), platform).transcribe(
                             &wav,
                             mode,
@@ -411,6 +444,7 @@ fn poll_capture(s: &mut State, now: f64) -> bool {
             }
         },
         CaptureState::Transcribing(receive) => match receive.try_recv() {
+            Ok(Ok(words)) if words.trim().is_empty() => Some(NO_WORDS.into()),
             Ok(Ok(words)) => {
                 let (start, end) = s.draft.range();
                 let (text, cursor) = voice_typing::insert_text(
@@ -424,6 +458,8 @@ fn poll_capture(s: &mut State, now: f64) -> bool {
                 let inserted = &text[start..cursor];
                 if !inserted.is_empty() {
                     s.draft.insert(inserted);
+                    // Composer.tsx:2298–2303 returns focus with the caret after the new words.
+                    s.draft.focused = true;
                 }
                 None
             }
@@ -524,12 +560,12 @@ fn talk(s: &mut State, tx: &mut Tx) {
     }
     cancel(s);
     let Some(audio) = s.voice.audio.clone() else {
-        s.voice.note = Some("Talk needs native microphone, playback and WebRTC support.".into());
+        s.voice.call_note = Some("Talk needs native microphone, playback and WebRTC support.".into());
         return;
     };
     let Some(store) = s.data.clone() else { return };
     let Some(options) = call_options(s, &store) else {
-        s.voice.note = Some("Pick a folder first.".into());
+        s.voice.call_note = Some("Pick a folder first.".into());
         return;
     };
     if s.voice.service.is_none() {
@@ -540,7 +576,7 @@ fn talk(s: &mut State, tx: &mut Tx) {
             store, exe,
         )))));
     }
-    s.voice.note = None;
+    s.voice.call_note = None;
     let (send, receive) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let cancelled = cancel.clone();
@@ -564,6 +600,7 @@ fn talk(s: &mut State, tx: &mut Tx) {
 }
 
 fn remember_ended_call(s: &mut State, call: &Talk) {
+    s.voice.orb_frame = OrbFrame::default();
     s.voice.ended_call = Some(EndedCall {
         lease: call.cancel.clone(),
         target: call.target.clone(),
@@ -603,18 +640,18 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         call.state = TalkState::Connected(peer, window, false);
                     }
                     Err(why) => {
-                        s.voice.note = Some(why);
+                        s.voice.call_note = Some(why);
                         ended = true;
                     }
                 }
                 changed = true;
             }
             Ok(Err(why)) => {
-                s.voice.note = Some(why);
+                s.voice.call_note = Some(why);
                 ended = true;
             }
             Err(TryRecvError::Disconnected) => {
-                s.voice.note = Some("Talk could not open the microphone.".into());
+                s.voice.call_note = Some("Talk could not open the microphone.".into());
                 ended = true;
             }
             Err(TryRecvError::Empty) => {}
@@ -628,21 +665,26 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                             s.voice.call_clock = Some(RecordingClock { started: now, seconds: 0 });
                         },
                         Err(why) => {
-                            s.voice.note = Some(why);
+                            s.voice.call_note = Some(why);
                             ended = true;
                         }
                     },
                     Ok(Err(why)) => {
-                        s.voice.note = Some(why);
+                        s.voice.call_note = Some(why);
                         ended = true;
                     }
                     Err(TryRecvError::Disconnected) => {
-                        s.voice.note = Some("Talk could not start.".into());
+                        s.voice.call_note = Some("Talk could not start.".into());
                         ended = true;
                     }
                     Err(TryRecvError::Empty) => {}
                 }
                 changed |= *connected;
+            }
+            if *connected && s.voice.call_name.is_none() {
+                let next = OrbFrame::sample(s.voice.orb_frame, peer.take_levels(), now, s.reduced_motion.get());
+                changed |= s.voice.orb_frame != next;
+                s.voice.orb_frame = next;
             }
             if let Some(clock) = &mut s.voice.call_clock {
                 let seconds = (now - clock.started).max(0.0).floor() as u64;
@@ -672,11 +714,11 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     CallEvent::Asked { id, .. } => s.voice.questions.retain(|ask| ask.id != id),
                     CallEvent::Ended(why) => {
                         if why.is_some() {
-                            s.voice.note = why;
+                            s.voice.call_note = why;
                         }
                         ended = true;
                     }
-                    CallEvent::Error(why) => s.voice.note = Some(why),
+                    CallEvent::Error(why) => s.voice.call_note = Some(why),
                 }
                 changed = true;
             }
@@ -760,7 +802,7 @@ pub(super) fn controls(s: &State, p: &Palette) -> Vec<El> {
         || s.voice.consent_for.is_some();
     let queue_waiting = turn_running(s) && queue_key_now(s)
         .is_some_and(|key| s.queue_rows.iter().any(|row| row.key == key));
-    let disabled = unavailable || busy || queue_waiting;
+    let disabled = unavailable || s.voice.transcriber.is_none() || busy || queue_waiting;
     // VoiceButton.tsx keeps the accessible name stable while opening or typing. Only recording changes the action.
     let (mic_label, mic_help) = if recording {
         ("Stop voice typing", "Stop and insert the words. Esc cancels.")
@@ -777,7 +819,12 @@ pub(super) fn controls(s: &State, p: &Palette) -> Vec<El> {
     let mic_look = if recording { VoiceLook::Recording } else if disabled { VoiceLook::Disabled } else { VoiceLook::Rest };
     let mic_button = voice_control(&l, &crate::look::icons::MIC, mic_word.as_deref(), mic_label, mic_help, mic_look)
         .key("voice-typing")
-        .focusable(!disabled).checked(recording);
+        .cursor(if disabled { rune::Cursor::Default } else { rune::Cursor::Pointer })
+        // VoiceButton.tsx:150 prevents pointer focus theft, but keyboard activation still works.
+        .keeps_text_selection().preserve_focus_on_press(true)
+        .focusable(!disabled).checked(recording)
+        // The CSS flex gap still exists during consent: VoiceButton.tsx:152 emits an empty span.
+        .children(s.voice.consent_for.is_some().then(|| el().size(0.0, 0.0)));
     let mut controls = vec![if disabled { mic_button.disabled(true) } else { mic_button.on_press_tx(mic) }];
     if !unavailable && (s.ledger.as_ref().is_some_and(|pane| pane.header.folder.is_some())
         || s.home.folder_path.is_some()
@@ -837,14 +884,18 @@ pub(super) fn voice_control(
         VoiceLook::Recording => (l.c("text-primary"), Some(l.c("hover-surface")), Some(l.c("text-primary"))),
         VoiceLook::OnCall => (l.c("lime-text"), Some(l.c("lime-tint")), Some(l.c("lime-border"))),
     };
+    // VoiceButton.tsx:151 and shell.css:9095–9108,23659.
+    const GLYPH: f32 = 17.0;
     let mut button = row()
-        .py(4.0)
-        .px(6.0)
-        .gap(4.0)
+        .py(l.t.px("space-2"))
+        .px(l.t.px("space-3"))
+        .gap(l.t.px("space-2"))
         .center_y()
         .radius(l.t.px("radius-control"))
-        .child(crate::look::controls::glyph(l, glyph, 17.0, Some(ink)))
-        .children(busy_word.map(|word| text(word.to_owned()).font(l.ty.control.features("'tnum' 1")).color(ink)))
+        // tokens.css:1006–1014, keyboard only.
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .child(crate::look::controls::glyph(l, glyph, GLYPH, Some(ink)))
+        .children(busy_word.map(|word| text(word.to_owned()).font(l.ty.control.lh(l.ty.control.size * type_::LEADING).features("'tnum' 1")).color(ink)))
         .role("button")
         .label(label.to_owned())
         .description(help.to_owned())
@@ -907,6 +958,8 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
             "Waiting for you to allow it".into()
         } else if s.voice.call_working {
             name.map_or("Working on it…".into(), |name| format!("{name} is on it…"))
+        } else if name.is_none() && s.voice.orb_frame.speaking {
+            "ChatGPT is speaking".into()
         } else if s.voice.call_muted {
             "Muted".into()
         } else {
@@ -923,8 +976,12 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
         let mute_lease = lease.clone();
         let muted = s.voice.call_muted;
         let status = status(word).role("status").live_region(rune::LiveRegion::Polite);
-        return Some(strip.child(group
-            .children(name.is_none().then(|| home_voice_orb(p)))
+        // A media poll can redraw before Rune dispatches an already queued release. A new
+        // call must not inherit that release via the old End/Mute slot. The old handler
+        // retains the Arc, so its allocation can't be reused while it is still actionable.
+        let live_lease_scope = col().w_full().key(format!("voice-call-lease:{:p}", Arc::as_ptr(&lease)));
+        return Some(strip.child(live_lease_scope.child(group
+            .children(name.is_none().then(|| home_voice_orb(p, if live { s.voice.orb_frame } else { OrbFrame::default() })))
             .child(status)
             .child(acts.children(live.then(|| {
                 let label = if muted { "Unmute" } else { "Mute" };
@@ -946,7 +1003,7 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
                     if target == conversation_draft_key(s) && same_call(s, Some(&lease)) {
                         talk(s, tx);
                     }
-                }))))
+                })))))
             .children(name.is_none().then(|| s.voice.home_words.draw(None, s, p)).into_iter().flatten()));
     }
     let call = s.voice.ended_call.as_ref().filter(|call| call.target == target)?;
@@ -990,31 +1047,65 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
         .children(call.name.is_none().then(|| call.home.draw(Some(call), s, p)).into_iter().flatten()))
 }
 
-pub(super) fn notices(s: &State, p: &Palette) -> Vec<El> {
-    let mut notices = Vec::new();
+// VoiceButton.tsx:149–159; shell.css:23661–23663. The 300px box includes its own padding
+// and edge (CSS global border-box). This overlay is not part of the composer's layout.
+fn mic_popover(l: &crate::look::controls::Look, content: El) -> El {
+    const WIDTH: f32 = 300.0;
+    const OFFSET: f32 = 12.0;
+    const PAD: f32 = 12.0;
+    content.w(WIDTH).padding(PAD)
+        .radius(crate::look::shape::VOICE_PANEL_NOTICES_VOICE_CONSENT)
+        .fill(l.c("bg-control")).border(1.0, l.c("border-control")).border_layout()
+        .anchored("voice-typing", rune::Side::Top, rune::Align::End, OFFSET)
+        .raise()
+}
+
+// The composing ancestor changes Allow, not Not now. This later selector beats
+// .lc-control--boxed: shell.css:21845–21863; the same radius/type as Home's chip.
+fn mic_allow(l: &crate::look::controls::Look) -> El {
+    const HEIGHT: f32 = 36.0;
+    let rest = l.c("chip-bg");
+    let hover = l.c("chip-bg-hover");
+    // The two theme tokens are the same ink at different alphas. Rune overlays
+    // hover on fill; solve source-over to match CSS's replacement exactly.
+    let wash = hover.alpha((hover.a - rest.a) / (1.0 - rest.a));
+    row().key("voice-consent-allow").role("button").label("Allow")
+        .h(HEIGHT).pl(14.0).pr(10.0).center_y()
+        .radius(crate::look::shape::HOME_PANEL_CHIP_BUTTON_PILL)
+        .fill(rest).hover(wash)
+        .box_shadow(rune::Shadow { spread: 1.0, color: l.c("chip-ring"), inset: true, ..Default::default() })
+        .box_shadow(rune::Shadow { y: 1.0, color: l.c("chip-highlight"), inset: true, ..Default::default() })
+        .child(text("Allow").font(type_::CHIP_BUTTON).color(l.c("chip-text")))
+        .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).cursor(rune::Cursor::Pointer)
+        .on_press_tx(allow_openai)
+}
+
+pub(super) fn mic_notice(s: &State, p: &Palette) -> Option<El> {
+    let l = crate::look::controls::Look::new(p.dark);
     if s.voice.consent_for.is_some() {
-        let controls = crate::look::controls::Look::new(p.dark);
-        use crate::look::controls::{button, Tone};
-        notices.push(
+        Some(mic_popover(&l,
             col().key("voice-consent").role("dialog").label("Allow OpenAI voice typing")
-                .gap(8.0).padding(10.0).radius(crate::look::shape::VOICE_PANEL_NOTICES_VOICE_CONSENT).fill(p.raised)
-                .child(text(OPENAI_ASK).font(type_::LABEL).color(p.text).wrap())
-                .child(row().gap(8.0)
-                    .child(button(&controls, "Allow", Tone::Active, false)
-                        .key("voice-consent-allow").on_press_tx(allow_openai))
-                    .child(button(&controls, "Not now", Tone::Neutral, false)
+                .gap(10.0)
+                .child(text(OPENAI_ASK).font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING)).color(p.text).wrap())
+                .child(row().center_y().gap(4.0)
+                    .child(mic_allow(&l))
+                    .child(strip_control(&l, "Not now", "text-secondary", false, None)
                         .key("voice-consent-not-now").on_press(|s: &mut State| { cancel(s); }))),
-        );
-    } else if let Some(note) = &s.voice.note {
-        notices.push(
-            text(note.clone())
-                .key("voice-note")
-                .role("status")
-                .live_region(rune::LiveRegion::Polite)
-                .font(type_::LABEL)
-                .color(p.muted)
-                .wrap(),
-        );
+        ))
+    } else {
+        s.voice.note.as_ref().map(|note| mic_popover(&l,
+            text(note.clone()).key("voice-note")
+                .role("status").live_region(rune::LiveRegion::Polite)
+                .font(type_::LABEL).color(l.c("text-primary")).wrap(),
+        ))
+    }
+}
+
+pub(super) fn call_notices(s: &State, p: &Palette) -> Vec<El> {
+    let mut notices = Vec::new();
+    if let Some(note) = &s.voice.call_note {
+        notices.push(text(note.clone()).key("voice-call-note").role("status")
+            .live_region(rune::LiveRegion::Polite).font(type_::LABEL).color(p.muted).wrap());
     }
     notices.extend(call_strip(s, p));
     if let Some(live) = live_thread_call(s) {
@@ -1032,28 +1123,47 @@ pub(super) fn notices(s: &State, p: &Palette) -> Vec<El> {
     notices
 }
 
-// The quiet halftone sphere from VoiceOrb.tsx. Native media does not expose a level yet.
-fn home_voice_orb(p: &Palette) -> El {
+#[cfg(test)]
+fn notices(s: &State, p: &Palette) -> Vec<El> {
+    call_notices(s, p).into_iter().chain(mic_notice(s, p)).collect()
+}
+
+// VoiceOrb.tsx:37–84: nine across at strip size, a true circle at each lit point.
+fn home_voice_orb(p: &Palette, frame: OrbFrame) -> El {
     const SIZE: f32 = 28.;
-    let pitch = SIZE / 9.;
+    const ACROSS: usize = 9;
+    let pitch = SIZE / ACROSS as f32;
     let center = SIZE / 2.;
-    let mut shape = rune::Shape::new().view_box(SIZE, SIZE);
+    let breath = if frame.moving { 0.04 * (frame.time * 1.6).sin() } else { 0.0 };
+    let reach = center * (0.8 + 0.2 * frame.shown + breath);
+    let ink = if frame.speaking { crate::look::controls::Look::new(p.dark).c("lime") } else { p.secondary };
+    let mut orb = el().size(SIZE, SIZE).shrink_weight(0.0).key("voice-chatgpt-orb").label("Voice")
+        .a11y_hidden().instant_changes();
     for row in 0..11 {
-        for column in 0..=9 {
+        for column in 0..=ACROSS {
             let x = (column as f32 + if row % 2 == 0 { 0.5 } else { 0. }) * pitch;
             let y = center + (row as f32 - 5.) * pitch * 0.866;
-            let distance = (x - center).hypot(y - center) / (center * 0.8);
+            let distance = (x - center).hypot(y - center) / reach;
             if distance >= 1. { continue; }
-            let r = (pitch * 0.48 * (1. - distance * distance).powf(0.9) * 0.72).clamp(0.35, pitch * 0.5);
+            let mut radius = pitch * 0.48 * (1. - distance * distance).powf(0.9);
+            if frame.moving && frame.speaking {
+                radius *= 1. + 0.22 * frame.shown * (frame.time * 7. - distance * 6.).sin();
+            }
+            radius *= 0.72 + 0.45 * frame.shown;
+            let radius = radius.clamp(0.35, pitch * 0.5);
+            let diameter = radius * 2.;
             let light = 1. - (x - center * 0.62).hypot(y - center * 0.62) / (SIZE * 1.05);
-            let dots: Vec<_> = (0..12).map(|i| {
-                let a = i as f32 * std::f32::consts::TAU / 12.;
-                [x + r * a.cos(), y + r * a.sin()]
-            }).collect();
-            shape = shape.fill(dots, p.secondary.alpha((0.35 + 0.75 * light).clamp(0.18, 1.)));
+            orb = orb.child(el().absolute(x - radius, y - radius).size(diameter, diameter)
+                .key(format!("voice-orb-dot-{row}-{column}"))
+                .pixel_snap(false)
+                // The canvas draws the sampled RGB/radius directly (VoiceOrb.tsx:57–77).
+                // Do not add Rune's ordinary colour easing to this frame's media envelope.
+                .motion(rune::Spring::NONE)
+                .radius(crate::look::shape::disc_radius(diameter))
+                .fill(ink.alpha((0.35 + 0.75 * light).clamp(0.18, 1.))));
         }
     }
-    rune::canvas(shape).size(SIZE, SIZE).key("voice-chatgpt-orb").label("Voice").a11y_hidden()
+    orb
 }
 
 fn owns_open_call(s: &State) -> bool {

@@ -59,6 +59,8 @@ pub const TERMINAL_SCREEN: TextStyle = TextStyle::new(13.0, 400.0).mono();
 /// A teammate's branch in Settings: `.lc-worktreerow__branch { font-size: 11px }` in `.lc-mono`, the code font
 /// (shell.css:4004-4010 and :54-56 at 3f8b2e0b2).
 pub const WORKTREE_BRANCH: TextStyle = TextStyle::new(11.0, 400.0).mono();
+/// A ready runtime's version in FirstLaunch, .lc-runtimecell__version (shell.css:6404–6408).
+pub const HOME_RUNTIME_VERSION: TextStyle = TextStyle::new(11.0, 400.0).lh(11.0 * LEADING).mono();
 /// The zoom tools' figures: `--lc-text-description` (13, tokens.css:545) with `font-variant-numeric: tabular-nums`
 /// (`.lc-zoomimage__percent`, shell.css:21654-21665 at 3f8b2e0b2), so "Fit", "125%" and "100%" keep one width per digit.
 pub const ZOOM_FIGURES: TextStyle = BODY.features("'tnum' 1");
@@ -290,12 +292,10 @@ pub const CONTROL_TAG_PX: f32 = 11.0;
 pub const DIALOG_FRAME_TITLE_PX: f32 = 15.0;
 /// Github pairing code.
 pub const GITHUB_PAIRING_CODE_PX: f32 = 16.0;
-/// Home section title.
-pub const HOME_SECTION_TITLE_PX: f32 = 14.0;
 /// Home shortcut chip label.
 pub const HOME_SHORTCUT_CHIP_LABEL_PX: f32 = 13.0;
 /// Home starter label.
-pub const HOME_STARTER_LABEL_PX: f32 = 13.5;
+pub const HOME_STARTER_LABEL: TextStyle = TextStyle::new(13.5, 500.0); // shell.css:24–30,6594–6598; tokens.css text-body.
 /// Keyboard sheet cap. See Electron shell.css:25270–25285 (c39072cb9).
 pub const KEYBOARD_SHEET_CAP_PX: f32 = 11.5;
 /// Look picker option.
@@ -344,8 +344,6 @@ pub const RAIL_FLYOUT_NAME_PX: f32 = 14.5;
 pub const RAIL_FLYOUT_NOTICE_PX: f32 = 13.0;
 /// Rail flyout route.
 pub const RAIL_FLYOUT_ROUTE_PX: f32 = 10.5;
-/// `.lc-runtimecell__version` (shell.css:6404–6408): the ready row's version, mono at 11px.
-pub const RUNTIME_CELL_VERSION: TextStyle = TextStyle::new(11.0, 400.0).lh(11.0 * LEADING).mono();
 /// Usage heatmap month labels and legend, `.lc-heat__months` / legend (shell.css:24196, 24271).
 pub const USAGE_HEAT_MONTH_PX: f32 = 10.5;
 /// Usage heatmap weekday labels, `.lc-heat__weekdays` (shell.css:24217).
@@ -358,24 +356,22 @@ pub const RAIL_WINDOW_MENU_LABEL_PX: f32 = 13.0;
 pub const REVIEW_FILE_PATH_PX: f32 = 12.0;
 /// Room title.
 pub const ROOM_TITLE_PX: f32 = 16.0;
-/// Scout card chip.
-pub const SCOUT_CARD_CHIP_PX: f32 = 11.5;
+/// The evidence list and status chip line height (shell.css:8235–8242,25109 at 3f8b2e0b2).
+pub const SCOUT_CARD_LIST_LEADING: f32 = 1.5;
 /// Scout card detail.
 pub const SCOUT_CARD_DETAIL_PX: f32 = 12.5;
 /// Scout card error.
 pub const SCOUT_CARD_ERROR_PX: f32 = 12.0;
-/// Scout card kind.
-pub const SCOUT_CARD_KIND_PX: f32 = 11.5;
+/// Scout card kind, text-control in the UI face (shell.css:7089, tokens.css:544).
+pub const SCOUT_CARD_KIND: TextStyle = TextStyle::new(14.0, 600.0).lh(14.0 * LEADING);
 /// Scout card quote.
 pub const SCOUT_CARD_QUOTE_PX: f32 = 12.0;
 /// Scout card reading.
 pub const SCOUT_CARD_READING_PX: f32 = 12.0;
 /// Scout card review.
 pub const SCOUT_CARD_REVIEW_PX: f32 = 12.5;
-/// Scout card stamp.
-pub const SCOUT_CARD_STAMP_PX: f32 = 11.5;
-/// Scout card title.
-pub const SCOUT_CARD_TITLE_PX: f32 = 14.0;
+/// Scout card byline in the chosen code face (ScoutCards.tsx:117, shell.css:7090 and tokens.css:565).
+pub const SCOUT_CARD_STAMP: TextStyle = TextStyle::new(11.5, 400.0).lh(11.5 * LEADING).mono();
 /// Scout draft editor.
 pub const SCOUT_DRAFT_EDITOR_PX: f32 = 12.5;
 /// Scout draft text.
@@ -432,8 +428,11 @@ pub const SIDEBAR_ROOM_NAME_PX: f32 = 14.0;
 pub const SIDEBAR_SEARCH_PX: f32 = 13.0;
 /// Working shimmer.
 pub const WORKING_SHIMMER_PX: f32 = 14.0;
-/// Working spark glyph.
+/// WorkingSpark: shell.css:21799–21800, tokens.css:472 (symbol stack, line-height: 1).
 pub const WORKING_SPARK_GLYPH_PX: f32 = 13.0;
+pub const WORKING_SPARK: TextStyle = TextStyle::new(WORKING_SPARK_GLYPH_PX, 400.0)
+    .lh(WORKING_SPARK_GLYPH_PX)
+    .family(rune::Family::Named("Segoe UI Symbol, Apple Symbols, Noto Sans Symbols 2, DejaVu Sans, sans-serif"));
 
 /// Native math renderer sizes, retained for display and inline layout respectively.
 pub const DISPLAY_MATH_PX: f32 = 22.0;
@@ -467,3 +466,9 @@ pub const COMPARE_KEPT_NOTE: TextStyle = SIDEBAR_MONO_CAPTION.lh(11.5 * LEADING)
 // shell.css:23692,23705 (.lc-call__line / .lc-call__who).
 pub const VOICE_CALL_LINE: TextStyle = TextStyle::new(13.0, 400.0).lh(13.0 * 1.45);
 pub const VOICE_CALL_SPEAKER: TextStyle = TextStyle::new(12.0, 600.0);
+
+/// shell.css:10729–10735: dialog title, in the UI face at 15px/600.
+pub const WHATS_NEW_TITLE: TextStyle = TextStyle::new(DIALOG_FRAME_TITLE_PX, 600.0).lh(DIALOG_FRAME_TITLE_PX * LEADING);
+
+/// shell.css:25743–25749: the Settings pane overrides the description token.
+pub const WHATS_NEW_NOTE: TextStyle = TextStyle::new(SETTINGS_NOTE_PX, 400.0).lh(SETTINGS_NOTE_PX * 1.42);

@@ -1217,6 +1217,9 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
         agents_section::request(s);
     }
     startup_mark!("discovery_asked");
+    if startup && !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
+        home_panel::refresh_changelog(s);
+    }
     sync_draft_key(s);
     // Home shows the folder Locust has open: --workspace, launch folder (unless unsafe), else remembered/default.
     // A `--scene` render draws only the scene's own made-up state: it never takes the shell's folder.
@@ -2333,7 +2336,11 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if terminal_panel::is_toggle_key(event) {
-        terminal_panel::toggle_open(s);
+        // App.tsx:2155–2162: an OS repeat of Control+backquote is not a toggle.
+        // Keep the chord out of focused inputs, including the terminal itself.
+        if !tx.key_repeat() {
+            terminal_panel::toggle_open(s);
+        }
         return true;
     }
     if event.key == Key::Escape {
@@ -2356,9 +2363,8 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             pages::show(s, pages::Page::Conversation);
             return true;
         }
-        if s.home.splash_open {
-            s.home.splash_open = false;
-            s.home.seen_version = Some(s.home.current_version.clone());
+        if home_panel::splash_shown(s) {
+            home_panel::close_whats_new(s);
             return true;
         }
         if crate::pages::is(s, crate::pages::Page::Boot) {
@@ -2970,6 +2976,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= phone_section::poll(s);
     changed |= settings_panel::sync_code_font(s, tx);
     changed |= agent_accounts_card::poll(s);
+    changed |= home_panel::update_whats_new(s, tx);
     changed |= usage_line::poll(s);
     changed |= usage_panel::poll(s);
     changed |= agent_card_ui::poll(s);
@@ -3744,8 +3751,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(tune_modal) = tune_teammate::view(s, &p) {
         right = right.child(tune_modal);
     }
-    if let Some(viewer) = reply_actions::viewer(s, &p) {
-        right = right.child(viewer);
+    if s.file_view.is_some() {
+        // SheetView's scroll frame is capped by the whole viewport, not the remaining pane.
+        let height = cx.layout_with("app-window", |r| r[3]);
+        if let Some(viewer) = reply_actions::viewer_with_height(s, &p, height) {
+            right = right.child(viewer);
+        }
     }
     if let Some(bg) = background_runs::view(s, &p) {
         right = right.child(bg);
@@ -3758,7 +3769,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         page_shown(s),
         pages::Page::Conversation | pages::Page::Benchmarks | pages::Page::Compare | pages::Page::Rooms
     );
-    let running = sidebar_missions_now(s).iter().filter(|m| m.phase == "running").count();
+    // App.tsx:7258,9436–9447: title chrome counts live runs independent of sidebar
+    // filters. Keep counting the window's live conversation projection even while a
+    // search, face, or source filter hides those conversations in the Sidebar.
+    let running = sidebar::recent_missions(s).iter().filter(|m| m.phase == "running").count();
     let mut body = row()
         .key("app-body")
         .w_full()
@@ -3796,13 +3810,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         let measured = cx.layout("row-menu").map(|r| (r[2], r[3]));
         app = app.children(context_menu::view(s, &p, win, measured));
     }
-    if s.home.splash_open {
-        app = app.child(
-            dialog_scrim("splash").child(home_panel::splash_view(s, &p).modal(true, |s: &mut State| {
-                s.home.splash_open = false;
-                s.home.seen_version = Some(s.home.current_version.clone());
-            })),
-        );
+    if home_panel::splash_shown(s) {
+        app = app.child(home_panel::splash_layer(s, &p));
     }
     if s.usage_panel.open {
         app = app.child(usage_panel::layer(s, &p));
@@ -3821,9 +3830,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             dialog_scrim("team-card").child(people_panel::share_card_dialog(s, &p)),
         );
     }
-    if let Some(setup) = setup_card::view(s, &p) {
-        app = app.child(dialog_scrim("setup").child(setup));
-    }
+    app = app.children(setup_card::layer(s, &p));
     if s.save_record.open {
         app = app.child(
             dialog_scrim("save-record").child(

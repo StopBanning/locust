@@ -437,6 +437,21 @@ pub(crate) fn composer_footer_chip(l: &Look, lead: Option<El>, words: &str, chev
     e.role("button").label(words)
 }
 
+/// The under-box folder chip (Composer.tsx:2693–2711; shell.css:9224–9246,
+/// 13375–13387,25224–25243 at 3f8b2e0b2). The caption alone gives ground;
+/// the 13px mark and the full accessible name and path remain reachable.
+pub(crate) fn composer_folder_chip(l: &Look, lead: El, words: &str, icon_only: bool, hovered: bool) -> El {
+    let mut e = composer_footer_row(l, Some(lead.key("folder-chip-mark")), 6.0, hovered)
+        .min_w(0.0).shrink();
+    if !icon_only {
+        let writing = super::type_::COMPOSER_CHIP;
+        let cap = rune::text::advance("0", writing) * 16.0;
+        e = e.child(text(words.to_owned()).key("folder-chip-name").font(writing)
+            .color(composer_footer_ink(l, hovered)).truncate().min_w(0.0).shrink().max_w(cap));
+    }
+    e.role("button").label(words)
+}
+
 /// The under-box model chip. Only the model can give way to the other items in this control.
 pub(crate) fn composer_route_chip(
     l: &Look, lead: Option<El>, accessible: &str, runtime: Option<&str>, model: &str,
@@ -542,6 +557,13 @@ pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
         e = super::press::pressed_scale(e, super::motion::SEND_PRESS_SCALE);
     }
     focusable(l, e.child(inner), label, state == SendState::Idle)
+}
+
+/// MetalSend.tsx:272 returns the plain button when the shader is off or
+/// unavailable. shell.css:22137–22144 lights the disc from within; :8862–8865
+/// dims the whole disabled control. The MetalFx path owns its own depth.
+pub fn plain_disabled_send_inset(l: &Look, button: El) -> El {
+    button.box_shadow(Shadow { blur: STOP_GLOW_BLUR, color: l.c("stop-glow"), inset: true, ..Shadow::default() })
 }
 
 /// `.lc-composer__box`: the rounded box a message is written in, radius 20 on the chat fill. One row, as Claude Code's:

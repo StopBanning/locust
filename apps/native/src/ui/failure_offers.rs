@@ -12,14 +12,14 @@ fn route(s: &State) -> Option<(String, String)> {
     Some((runtime, model))
 }
 
-pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
+pub(super) fn view(s: &State, p: &Palette, column_width: f32) -> Option<El> {
     let pane = s.ledger.as_ref()?;
     if !(pane.snapshot.next_model || pane.snapshot.sign_in) || turn_running(s) || s.flight.is_some() || s.sending.is_pending() {
         return None;
     }
     let (runtime, model) = route(s)?;
     let l = crate::look::controls::Look::new(p.dark);
-    // `.lc-rerun`: the sentence in muted words beside one press.
+    // The free-model offer is unchanged; this pass is the Thread sign-in note.
     let line = |key: &'static str, sentence: String, press: El| {
         row()
             .key(key)
@@ -51,7 +51,25 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     // Thread.tsx:2150–2154 mounts SignInButton, not a separate thread button.
     let turn = pane.snapshot.turn_metas.last().map_or("", |meta| meta.mission_id.as_str());
     let press = crate::agents_section::sign_in_part(s, &l, &runtime, "", false, crate::agents_section::SignInSurface::Failure(turn))?;
-    Some(line("sign-in", locust_core::failure_words::signed_out_sentence(&runtime), press))
+    Some(sign_in_note(&l, column_width, locust_core::failure_words::signed_out_sentence(&runtime), press))
+}
+
+/// Thread.tsx:2150–2154, shell.css:742–746 and 16494–16529. This is a square,
+/// left-ruled note on the thread's existing ground, not a filled card.
+fn sign_in_note(l: &crate::look::controls::Look, column_width: f32, sentence: String, press: El) -> El {
+    use crate::look::shape::{
+        THREAD_FAILURE_NOTE_GUTTER, THREAD_FAILURE_NOTE_INDENT, THREAD_FAILURE_NOTE_LEFT_PAD,
+        THREAD_FAILURE_NOTE_RULE,
+    };
+    col().key("sign-in-column").w_full().max_w(column_width + 2.0 * THREAD_FAILURE_NOTE_GUTTER)
+        .px(THREAD_FAILURE_NOTE_GUTTER)
+        .child(row().key("sign-in")
+            .ml(THREAD_FAILURE_NOTE_INDENT).pl(THREAD_FAILURE_NOTE_LEFT_PAD)
+            .py(l.t.px("space-3")).gap(l.t.px("space-5"))
+            .center_y().flex_wrap()
+            .border_sides([0.0, 0.0, 0.0, THREAD_FAILURE_NOTE_RULE], l.c("green-border")).border_layout()
+            .child(text(sentence).font(type_::BODY).color(l.c("text-muted")).grow(1.0).min_w(0.0).shrink().pretty_lines())
+            .child(press))
 }
 
 /// Switch to the next model: the teammate's next turn goes there, and the person's words go back in the chat box, to

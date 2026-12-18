@@ -537,7 +537,7 @@ impl<S: 'static> Runtime<S> {
                 && self.loop_active_here(track) && track.requests_own_frames()
             {
                 let node_k = self.scene.store().node_time_scale(n.id) as f64;
-                if let Some(dt) = track.frame_interval().filter(|_| track.active(lnow)) {
+                if let Some(dt) = track.stepped_wake_in(wall).or_else(|| track.frame_interval()).filter(|_| track.active(lnow)) {
                     ambient = Some(ambient.map_or(dt as f32, |a| a.min(dt as f32)));
                     let wake = self.clock + dt;
                     if self.loop_wake.is_none_or(|w| wake < w.0) {

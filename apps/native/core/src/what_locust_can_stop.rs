@@ -6,8 +6,7 @@
 //! from Electron the sentence says what this engine does:
 //! - Claude Code: this engine loads none of the account's connectors (`--strict-mcp-config`), so no connector call is
 //!   made and none is asked about; Electron's connector clauses are left out.
-//! - Antigravity: Electron's "what it refused is listed after the run" is not built here, so it is not said.
-//! - The on-device model (Apple) only talks, and has a row of its own.
+//! - The on-device model (Apple) only talks, and has a row of its own in this document.
 
 /// How much of a run Locust's card can stop, at most.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,8 +70,8 @@ pub const WHAT_LOCUST_CAN_STOP: &[StopRow] = &[
     StopRow {
         runtime: "copilot",
         reach: StopReach::EachAction,
-        asks: "In Approve each action: every action Copilot asks about, before it runs: its commands and file changes, and each fetch or place outside this folder.",
-        without: "Reading files, in every mode. In Ask and Plan, no file changes, no commands and none of the MCP servers in your Copilot settings. In Edit, commands and changes in this folder. In Auto, everything.",
+        asks: "In Approve each action: every command and file change, and each fetch or place outside this folder, before it runs.",
+        without: "Reading files, in every mode. In Ask and Plan, no file changes, no commands and none of the MCP servers in your Copilot settings; in Edit, commands and changes in this folder. In Auto, everything.",
         always: Some(KEPT_BY_LOCUST),
     },
     StopRow {
@@ -85,8 +84,8 @@ pub const WHAT_LOCUST_CAN_STOP: &[StopRow] = &[
     StopRow {
         runtime: "antigravity",
         reach: StopReach::QuestionsOnly,
-        asks: "Only its questions, which it puts to you in the conversation. It never asks before an action.",
-        without: "In Ask and Plan, no file changes and no commands; in Edit, file changes and no commands; in Auto, everything.",
+        asks: "Only its questions, which you answer on a card. It never asks before an action.",
+        without: "In Ask and Plan, no file changes and no commands; in Edit, file changes and no commands; in Auto, everything. What it refused is listed after the run.",
         always: None,
     },
     StopRow {
@@ -100,7 +99,7 @@ pub const WHAT_LOCUST_CAN_STOP: &[StopRow] = &[
         runtime: "muse",
         reach: StopReach::Nothing,
         asks: "Nothing: Muse runs without asking Locust.",
-        without: "In Ask and Plan, no file changes and no commands. In Edit, changes in this folder and commands inside Muse\u{2019}s own sandbox. In Auto, everything, with commands outside that sandbox.",
+        without: "In Ask and Plan, no file changes and no commands. In Edit, changes in this folder, commands inside Muse’s own sandbox, and the web. In Auto, everything, with commands outside that sandbox.",
         always: None,
     },
     StopRow {

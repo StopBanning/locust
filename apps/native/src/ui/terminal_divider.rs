@@ -66,7 +66,7 @@ pub(super) fn view_with(seam: &TerminalSeam, background: bool, p: &Palette) -> E
     let widest = 46.0 * rune::text::advance("0", type_::BODY_INHERITED);
     let mut body = col().key("terminal-seam-body").center().gap(l.t.px("space-2")).max_w(widest).shrink().child(title);
     if let Some(note) = note {
-        body = body.child(text(note).font(type_::BODY).color(muted).wrap().align(rune::Align::Center));
+        body = body.child(text(note).font(type_::BODY).color(muted).pretty_lines().align(rune::Align::Center));
     }
     let rule = || el().grow(1.0).h(1.0).fill(l.c("border-hairline"));
     row()

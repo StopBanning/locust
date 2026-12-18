@@ -404,3 +404,34 @@ fn muting_talk_holds_back_a_frame_already_queued_before_the_press() {
     let fed = shared.lock().unwrap().fed.clone();
     assert_eq!(fed, [vec![0.1], vec![0.3]]);
 }
+
+// case: apps/desktop/src/renderer/src/voiceCall.ts:56–62,189–192 — measure the actual PCM lane, not transcript events
+#[test]
+fn talk_peer_measures_recent_outgoing_and_incoming_pcm_and_consumes_the_levels() {
+    let (audio, shared) = fixture(false, None);
+    let mut call = audio.call(&AtomicBool::new(false)).unwrap();
+    call.accept("loopback answer").unwrap();
+    shared.lock().unwrap().input.as_ref().unwrap().samples(&[0.04, -0.12]);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if next_sample(&shared) != 0. { break; }
+        assert!(Instant::now() < deadline, "loopback PCM never reached the speaker");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The two directions have the same RMS even though the loopback reverses the samples.
+    let expected = (0.008_f32).sqrt() * 5.;
+    let mut read = [0.0_f32; 2];
+    loop {
+        let levels = call.take_levels();
+        read = [read[0].max(levels[0]), read[1].max(levels[1])];
+        if read.iter().all(|level| *level > 0.0) { break; }
+        // The audio consumer can collect the chunk before the worker publishes its
+        // meter. Wait for the worker, rather than depending on the thread interleave.
+        assert!(Instant::now() < deadline, "one media direction never published a measured level: {read:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let [you, voice] = read;
+    assert!((you - expected).abs() < 0.001);
+    assert!((voice - expected).abs() < 0.001);
+    assert_eq!(call.take_levels(), [0.0, 0.0], "old samples cannot hold the orb on");
+}

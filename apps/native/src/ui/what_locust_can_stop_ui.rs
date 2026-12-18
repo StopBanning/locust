@@ -4,6 +4,7 @@
 //! this engine's own run code.
 use super::*;
 use crate::look::controls::{Look, agent_mark};
+use crate::settings_panel::components::{setting_lede, settings_box};
 use locust_core::what_locust_can_stop::{StopReach, StopRow, WHAT_LOCUST_CAN_STOP, WHAT_LOCUST_CAN_STOP_LEDE};
 
 pub(super) const HEADING: &str = "What Locust can stop";
@@ -14,24 +15,28 @@ fn open_key(runtime: &str) -> String {
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
     let l = Look::new(p.dark);
-    let lede_style = type_::LABEL.lh(type_::LABEL.size * 1.42);
-    let lede_measure = 58.0 * rune::text::advance("0", lede_style);
-
-    // Kept as approved: the Runtimes rows sit on the pane, even where Electron wraps this section
-    // (Screens.tsx:2721–2727). Use only a hairline between rows, as the Settings pane guard requires.
-    let mut list = col().w_full().gap(0.0).key("stop-rules-card");
-    for (i, r) in WHAT_LOCUST_CAN_STOP.iter().enumerate() {
-        list = list.child(details(s, &l, r, i == 0));
-    }
-    // shell.css:25606–25623 (section), 25714–25719,25730–25740 (heading and lede).
-    col()
-        .w_full()
-        .max_w(680.0)
-        .key("what-locust-can-stop")
-        .child(text(HEADING).role("heading").level(2).font(type_::HOME_SECTION_HEAD).color(l.c("text-primary")).mb(4.0))
-        .child(text(WHAT_LOCUST_CAN_STOP_LEDE).font(lede_style).color(l.c("text-secondary"))
-            .max_w(lede_measure).wrap().mb(10.0).key("stop-rules-lede"))
-        .child(list)
+    // Screens.tsx:2721–2727 mounts the list inside a later Settings section, not
+    // as the first page section. shell.css:25606–25623 boxes the outer section;
+    // :12945–12952,25775–25779 keep the inner list transparent and unboxed.
+    let list = col().w_full().key("stop-rules-card").children(
+        WHAT_LOCUST_CAN_STOP.iter()
+            // The on-device runtime is described in Native's runtime document; Electron's
+            // shared/what-locust-can-stop.ts:50–114 lists no Apple row in this Settings section.
+            .filter(|r| r.runtime != "apple")
+            .enumerate()
+            .map(|(i, r)| details(s, &l, r, i == 0)),
+    );
+    // shell.css:25714–25719 on this heading; the lede's 10px bottom margin
+    // (:25738–25739) takes precedence over the list's collapsed 4px top margin.
+    let heading = rune::TextStyle {
+        size: type_::SETTINGS_BOX_HEADING_PX, weight: 600.0, tracking: 0.0,
+        line_height: type_::SETTINGS_BOX_HEADING_PX * type_::LEADING, ..l.ty.body
+    };
+    settings_box(&l, "what-locust-can-stop", col().w_full()
+        .child(text(HEADING).role("heading").level(2).font(heading)
+            .color(l.c("text-primary")).mb(4.0).key("stop-rules-heading"))
+        .child(setting_lede(&l, "stop-rules-lede", WHAT_LOCUST_CAN_STOP_LEDE).pretty_lines().mb(10.0))
+        .child(list))
 }
 
 fn details(s: &State, l: &Look, r: &StopRow, first: bool) -> El {
@@ -46,7 +51,8 @@ fn details(s: &State, l: &Look, r: &StopRow, first: bool) -> El {
         .child(text(r.reach.label()).key(format!("stops-{}-reach", r.runtime))
             .font(type_::STATE_PILL.lh(type_::STATE_PILL.size * type_::LEADING)).color(ink));
 
-    // shell.css:12498–12525,419–421. Keyboard focus and pointer hover both take the hover tint.
+    // shell.css:12515–12518: pointer hover and keyboard focus both take the
+    // same tint, but pointer motion does not move focus to this summary.
     let head = row()
         .w_full()
         .gap(l.t.px("space-3"))
@@ -58,7 +64,9 @@ fn details(s: &State, l: &Look, r: &StopRow, first: bool) -> El {
         .label(format!("{name}: {}", r.reach.label()))
         .expanded(open)
         .focusable(true)
-        .focus_highlight(l.c("hover-surface"))
+        .hover_group_focus()
+        .child(summary_focus_ring())
+        .hover(l.c("hover-surface"))
         .cursor(rune::Cursor::Pointer)
         .children(agent_mark(l, r.runtime, 14.0, l.c("text-primary")).map(|m| m.mr(0.42 * l.t.px("text-body")).key(format!("{key}/mark"))))
         .child(text(name).font(l.ty.control.lh(l.t.px("text-control") * type_::LEADING))
@@ -70,12 +78,25 @@ fn details(s: &State, l: &Look, r: &StopRow, first: bool) -> El {
         });
     let mut entry = col().w_full().key(format!("stop-rules-row-{}", r.runtime)).child(head);
     if !first {
-        entry = entry.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
+        entry = entry.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-card")).border_layout();
     }
     if open {
         entry = entry.child(facts(l, r));
     }
     entry
+}
+
+// <summary> keeps Chromium's native outline (shell.css:12515–12518 only
+// changes the wash). In the Electron 44.7 capture both themes have a two-
+// pixel amber band straddling the edge, backed by one white pixel outside.
+fn summary_focus_ring() -> El {
+    let stretch = || el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(crate::look::shape::STOP_SUMMARY_FOCUS_CORNER)
+        .a11y_hidden();
+    stretch().key("stop-summary-focus-outer")
+        .focus_ring(1.0, 1.0, Color::WHITE)
+        .child(stretch().key("stop-summary-focus-inner")
+            .focus_ring(2.0, -1.0, rune::color::hex("#e59700").expect("captured Chromium focus amber")))
 }
 
 fn facts(l: &Look, r: &StopRow) -> El {
@@ -87,7 +108,7 @@ fn facts(l: &Look, r: &StopRow) -> El {
         row().w_full().gap(l.t.px("space-5"))
             .child(text(label).font(style).color(l.c("text-muted")).w(width))
             .child(col().grow(1.0).shrink().child(
-                text(said).font(l.ty.body.lh(value_size * 1.5)).color(l.c("text-secondary")).wrap(),
+                text(said).font(l.ty.body.lh(value_size * 1.5)).color(l.c("text-secondary")).pretty_lines(),
             ))
     };
     let mut body = col()

@@ -737,7 +737,7 @@ fn chip_colors(tone: ScoutTone, l: &Look) -> (Color, Color, Color) {
         ScoutTone::Red => (l.c("red-text"), l.c("red-tint"), l.c("red-border")),
         ScoutTone::Green => (l.c("green-text"), l.c("green-tint"), l.c("green-border")),
         ScoutTone::Blue => (l.c("blue-text"), l.c("blue-tint"), l.c("blue-border")),
-        ScoutTone::Quiet => (l.c("chip-text"), l.c("chip-bg"), l.c("border-card")),
+        ScoutTone::Quiet => (l.c("text-muted"), Color::TRANSPARENT, l.c("border-hairline")),
     }
 }
 
@@ -845,6 +845,7 @@ fn render_card(
     now_ms: i64,
     panel: &Panel,
     name: &str,
+    reply_size: &str,
     l: &Look,
 ) -> El {
     let urgent = card.fact.urgency == ScoutUrgency::Now;
@@ -853,15 +854,17 @@ fn render_card(
     } else {
         l.c("border-card")
     };
-    let fill = if urgent {
-        l.c("amber-tint")
-    } else {
-        l.c("bg-raised")
+    // ScoutCards.tsx:108–113, shell.css:1891–1895,1924–1937: an ended notice is recessed rather
+    // than white, and a card that needs the person uses the raised pending surface.
+    let (surface, shadow) = match card.fact.urgency {
+        ScoutUrgency::Now => ("bg-pending", Some("shadow-pending")),
+        ScoutUrgency::Soon => ("bg-raised", None),
+        ScoutUrgency::Later => ("bg-terminal", Some("shadow-terminal")),
     };
     let kind_color = if urgent {
         l.c("amber-text")
     } else {
-        l.c("text-muted")
+        l.c("text-primary")
     };
     let time = view::ago(&card.at, now_ms);
     let stamp = if time.is_empty() {
@@ -870,13 +873,14 @@ fn render_card(
         format!("{name} · {time}")
     };
 
+    // ScoutCards.tsx:114–123; shell.css:7087–7093. Use the window’s installed prose fallback
+    // when Anthropic Sans is not available to Native (look/mod.rs), not bolder interface text.
+    let summary_size = type_::prose_px(reply_size);
     let mut box_el = col()
         .w_full()
-        .gap(8.0)
-        .padding(14.0)
-        .radius(crate::look::shape::SCOUT_CARDS_RENDER_CARD_BOX_EL)
-        .fill(fill)
-        .border(if focused { 1.5 } else { 1.0 }, border)
+        .gap(l.t.px("space-3")).px(l.t.px("space-5")).py(l.t.px("space-4"))
+        .radius(l.t.px("radius-card")).fill(l.c(surface))
+        .border(if focused { 1.5 } else { 1.0 }, border).border_layout()
         .key(format!("scout-card-{}", card.card_id))
         .child(
             row()
@@ -884,29 +888,43 @@ fn render_card(
                 .center_y()
                 .child(
                     text(view::card_kind(card).to_owned())
-                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_KIND_PX, 600.0))
+                        .font(type_::SCOUT_CARD_KIND)
                         .color(kind_color)
                         .grow(1.0),
                 )
                 .child(
                     text(stamp)
-                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_STAMP_PX, 400.0))
+                        .font(type_::SCOUT_CARD_STAMP)
                         .color(l.c("text-muted")),
                 ),
         )
         .child(
             text(card.fact.said.clone())
-                .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_TITLE_PX, 600.0))
+                .font(rune::TextStyle::new(summary_size, 400.0).lh(summary_size * type_::LEADING))
                 .color(l.c("text-primary"))
-                .wrap(),
+                .pretty_lines(),
         );
+    if let Some(shadow) = shadow {
+        for layer in l.t.shadows(shadow) { box_el = box_el.box_shadow(layer); }
+    }
+    if urgent {
+        // .lc-card.is-pending.is-amber (shell.css:1929–1932).
+        box_el = box_el.box_shadow(rune::Shadow {
+            spread: 3.0, color: l.c("amber-tint"), ..Default::default()
+        });
+    }
 
+    // Weekly receipts (and morning briefs) keep a plain-text copy of their bullets for Scout's
+    // model and notifications. ScoutCards.tsx:119–123 draws the bullets, not that second copy.
     if let Some(detail) = card
         .fact
         .detail
         .as_deref()
         .map(str::trim)
         .filter(|d| !d.is_empty() && *d != card.fact.said.trim())
+        .filter(|d| !card.fact.lines.as_deref().is_some_and(|lines| {
+            d.lines().map(str::trim).eq(lines.iter().map(|line| line.trim()))
+        }))
     {
         box_el = box_el.child(
             text(detail.to_owned())
@@ -919,15 +937,15 @@ fn render_card(
     if let Some(lines) = &card.fact.lines
         && !lines.is_empty()
     {
-        // ScoutCards.tsx:119–123; shell.css:25123: a list under the sentence,
-        // body text on 1.5 leading, space-1 between items and 16+2 inset.
-        let evidence = crate::look::type_::BODY_INHERITED;
+        // ScoutCards.tsx:119–123; shell.css:25109: the 18px padding goes to the evidence text.
+        // The marker sits *outside* its list item rather than taking another column of that padding.
+        let evidence = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::SCOUT_CARD_LIST_LEADING);
         let mut lines_col = col().w_full().role("list").key(format!("scout-lines-{}", card.card_id))
-            .gap(l.t.px("space-1")).pl(l.t.px("space-6") + l.t.px("space-1"));
+            .gap(l.t.px("space-1")).pl(18.0);
         for line in lines {
-            lines_col = lines_col.child(row().w_full().role("listitem").gap(l.t.px("space-2"))
-                .child(text("•").font(evidence).color(l.c("text-primary")).a11y_hidden())
-                .child(text(line.clone()).font(evidence.lh(evidence.size * crate::look::type_::LEADING))
+            lines_col = lines_col.child(row().w_full().role("listitem")
+                .child(text("•").font(evidence).color(l.c("text-primary")).a11y_hidden().absolute(-16.0, 0.0))
+                .child(text(line.clone()).font(evidence)
                     .color(l.c("text-primary")).shrink().wrap()));
         }
         box_el = box_el.child(lines_col);
@@ -959,18 +977,19 @@ fn render_card(
     if let Some(chips) = &card.fact.chips
         && !chips.is_empty()
     {
-        let mut chips_row = row().gap(6.0).wrap();
+        // ScoutCards.tsx:125–126 / .lc-status (shell.css:8235–8263,8291–8294).
+        let mut chips_row = row().gap(l.t.px("space-2")).wrap();
         for chip in chips {
             let (fg, bg, brd) = chip_colors(chip.tone, l);
             chips_row = chips_row.child(
                 row()
-                    .padding(6.0)
+                    .px(8.0).py(1.0)
                     .radius(crate::look::shape::SCOUT_CARDS_RENDER_CARD_ACTION_CHIP)
                     .fill(bg)
-                    .border(1.0, brd)
+                    .border(1.0, brd).border_layout()
                     .child(
                         text(chip.text.clone())
-                            .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_CHIP_PX, 500.0))
+                            .font(type_::BODY.lh(type_::BODY.size * type_::SCOUT_CARD_LIST_LEADING))
                             .color(fg),
                     ),
             );
@@ -1358,7 +1377,7 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
     for entry in shown {
         let focused = s.scout.focus_card_id.as_deref().is_some_and(|id| entry.holds(id));
         list = list.child(match entry {
-            noticed_rows::Entry::Card(card) => render_card(card, focused, now_ms, &s.scout, name, l),
+            noticed_rows::Entry::Card(card) => render_card(card, focused, now_ms, &s.scout, name, &s.settings_panel.settings.reply_size, l),
             noticed_rows::Entry::Row(notice) => noticed_rows::row_view(&notice, focused, now_ms, l),
         });
     }
@@ -2332,6 +2351,205 @@ pub(super) mod tests {
             let buttons: Vec<_> = els.iter().filter(|e| e.role == "button").filter_map(|e| e.label.as_deref()).collect();
             assert_eq!(buttons, ["Dismiss"]);
         }
+    }
+
+    fn quiet_week_home(every_minutes: u32, dark: bool) -> State {
+        use locust_core::scout::types::{card_of, empty_week, week_fact};
+        let mut s = base_state(true);
+        crate::home_panel::home_reference_scene(&mut s);
+        s.appearance = Some(dark);
+        s.scene_live_now_ms = Some(1_790_015_760_000);
+        s.scout.now_ms = s.scene_live_now_ms;
+        let mut week = empty_week("2026-09-15");
+        week.looks = 40;
+        let st = s.scout.state.as_mut().unwrap();
+        st.settings.every_minutes = every_minutes;
+        st.cards.push(card_of(week_fact(&week, every_minutes, st.settings.watches), "card_quiet_week",
+            chrono::DateTime::parse_from_rfc3339("2026-09-22T14:35:00Z").unwrap(), false));
+        s
+    }
+
+    // case: ScoutCards.tsx:119–123,155–157 and shared/scout.ts:805–827 — only the evidence bullets,
+    // never the duplicate detail used when Scout's model reads the receipt.
+    #[test]
+    fn quiet_week_is_said_once_in_the_real_home_card() {
+        for dark in [true, false] {
+            for minutes in [10, 30] {
+                let s = quiet_week_home(minutes, dark);
+                let fact = &s.scout.state.as_ref().unwrap().cards[0].fact;
+                let lines = fact.lines.as_ref().unwrap().clone();
+                assert_eq!(fact.detail.as_deref(), Some(lines.join("\n").as_str()), "keep the receipt for prompt and notification consumers");
+                let mut rt = Runtime::with_text(s, crate::view, (1215.0, 1400.0), Env::new(dark, 1.0),
+                    rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+                for _ in 0..3 { rt.frame(0.05); }
+                let card = scout_element(&rt, "scout-card-card_quiet_week");
+                let children = rt.elements();
+                let prefix = format!("{}/", card.path);
+                let shown: Vec<_> = children.iter().filter(|e| e.path.starts_with(&prefix) && e.visible[3] > 0.0).collect();
+                let text: Vec<_> = shown.iter().filter_map(|e| e.text.as_deref()).collect();
+                let quiet = "Nothing needed you.";
+                let cadence = "Looking every 30 minutes would have found the same, with fewer looks.";
+                assert_eq!(text.iter().map(|word| word.matches(quiet).count()).sum::<usize>(), 1, "{text:?}");
+                assert_eq!(text.iter().map(|word| word.matches(cadence).count()).sum::<usize>(), usize::from(minutes < 30), "{text:?}");
+                assert_eq!(text.iter().filter(|&&word| word == "This week: 40 looks, none of them needing its model.").count(), 1);
+                let evidence = scout_element(&rt, "scout-lines-card_quiet_week");
+                assert_eq!(evidence.role, "list");
+                let rows: Vec<_> = shown.iter().filter(|e| e.role == "listitem").collect();
+                assert_eq!(rows.len(), lines.len());
+                for (row, line) in rows.into_iter().zip(&lines) {
+                    assert!(shown.iter().any(|e| e.path.starts_with(&format!("{}/", row.path))
+                        && e.text.as_deref() == Some(line.as_str())), "{line}");
+                }
+                let buttons: Vec<_> = shown.iter().filter(|e| e.role == "button").filter_map(|e| e.label.as_deref()).collect();
+                assert_eq!(buttons, if minutes < 30 { vec!["Look every 30 minutes", "Dismiss"] } else { vec!["Dismiss"] });
+            }
+        }
+    }
+
+    #[test]
+    fn scout_does_not_remove_a_detail_just_because_some_of_it_matches() {
+        let mut s = base_state(true);
+        let a = "The first check passed.";
+        let b = "The second check failed.";
+        let distinct_details = format!("{a}\nIt failed on main.");
+        let mut separate = make_card("separate", ScoutUrgency::Soon, "Two checks ran");
+        separate.fact.detail = Some(distinct_details.clone());
+        separate.fact.lines = Some(vec![a.into(), b.into()]);
+        // An urgent receipt stays a card even with no bullets. A plain Soon notice instead
+        // routes to noticed_rows::row_view, which intentionally doesn't mount card detail.
+        let mut only_detail = make_card("detail", ScoutUrgency::Now, "Another check ran");
+        only_detail.fact.detail = Some(a.into());
+        only_detail.fact.lines = Some(vec![]);
+        s.scout.state.as_mut().unwrap().cards = vec![separate, only_detail];
+        let rt = render_state(s, home_sec_el);
+        let elements = rt.elements();
+        let child_words = |key: &str| {
+            let prefix = format!("{}/", scout_element(&rt, key).path);
+            elements.iter().filter(|e| e.path.starts_with(&prefix)).filter_map(|e| e.text.as_deref()).collect::<Vec<_>>()
+        };
+        assert!(child_words("scout-card-separate").contains(&distinct_details.as_str()));
+        assert!(child_words("scout-card-detail").contains(&"Needs you"));
+        assert!(child_words("scout-card-detail").contains(&a));
+    }
+
+    // case: ScoutCards.tsx:113–127 and shell.css:1891–1895,1924–1937,7087–7093,8235–8242,25109
+    // at Electron 3f8b2e0b2. Draw Later, Soon and Now through the real mounted Home.
+    #[test]
+    fn home_scout_cards_use_electrons_type_evidence_chip_and_weight() {
+        let sheet = include_str!("../../../desktop/src/renderer/src/shell.css");
+        let rule = |selector: &str, property: &str| {
+            sheet.split_once(selector).unwrap().1.split('}').next().unwrap()
+                .split_once(property).unwrap().1.split(';').next().unwrap().trim()
+        };
+        let px = |s: &str| s.trim_end_matches("px").parse::<f32>().unwrap();
+        let v = |s: &str| s.strip_prefix("var(--lc-").unwrap().strip_suffix(')').unwrap().to_owned();
+        for dark in [true, false] {
+            for (urgency, surface_rule, head) in [
+                (ScoutUrgency::Later, ".lc-card.is-terminal {", "Your week"),
+                (ScoutUrgency::Soon, ".lc-card {", "Your week"),
+                (ScoutUrgency::Now, ".lc-card.is-pending {", "Needs you"),
+            ] {
+                let mut state = quiet_week_home(30, dark);
+                state.scout.state.as_mut().unwrap().cards[0].fact.urgency = urgency;
+                let mut rt = Runtime::with_text(state, crate::view, (1215.0, 1400.0), Env::new(dark, 1.0),
+                    rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+                for _ in 0..3 { rt.frame(0.05); }
+                let card = scout_element(&rt, "scout-card-card_quiet_week");
+                let elements = rt.elements();
+                let prefix = format!("{}/", card.path);
+                let item = |word: &str| elements.iter().find(|e| e.path.starts_with(&prefix)
+                    && e.text.as_deref() == Some(word)).unwrap();
+                let title = item("This week: 40 looks, none of them needing its model.");
+                let kind = item(head);
+                let stamp = item("Scout · just now");
+                let evidence = item("Nothing needed you.");
+                let chip_text = item("weekly tune-up");
+                let chip = &elements[chip_text.parent.unwrap()];
+                let l = Look::new(dark);
+                let close = |actual: f32, wanted: f32, which: &str| {
+                    assert!((actual - wanted).abs() < 0.65, "{which}: {actual} vs {wanted}");
+                };
+                assert_eq!(card.fill.hex(), l.c(&v(rule(surface_rule, "background:"))).hex(), "{head} surface");
+                assert_eq!(kind.text_color.unwrap().hex(), l.c(if matches!(urgency, ScoutUrgency::Now) {
+                    "amber-text"
+                } else { "text-primary" }).hex());
+                let leading = l.t.raw("leading-prose").parse::<f32>().unwrap();
+                close(kind.rect[3], l.t.px(&v(rule(".lc-scoutcard__kind {", "font-size:"))) * leading, "card kind line");
+                let ts = l.t.px(&v(rule(".lc-scoutcard__when {", "font-size:")));
+                close(stamp.rect[3], ts * leading, "byline height");
+                // Geist Mono has a known fixed advance; compare the mounted byline to its length with app fonts.
+                let mut mono = Runtime::with_text(ts, |size, _| {
+                    row().child(text("Scout · just now").font(rune::TextStyle::new(*size, 400.0).mono()).key("mono"))
+                }, (300.0, 80.0), Env::new(dark, 1.0), rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+                mono.frame(0.0);
+                close(stamp.rect[2], mono.elements().into_iter().find(|e| e.key.as_deref() == Some("mono")).unwrap().rect[2], "byline mono advance");
+                let title_rule = ".lc-scoutcard__said {";
+                close(title.rect[3], l.t.px(&v(rule(title_rule, "font-size:"))) * rule(title_rule, "line-height:").parse::<f32>().unwrap(), "summary line");
+                close(evidence.rect[0] - title.rect[0], px(rule(".lc-scoutcard__lines {", "padding-left:")), "list text inset");
+                close(chip.radius, px(rule(".lc-status {", "border-radius:")), "status pill radius");
+                fn ink_right<S: 'static>(runtime: &Runtime<S>, rect: [f32; 4], ink: Color) -> f32 {
+                    let [x, y, w, h] = rect;
+                    let premul = ink.premul(1.0);
+                    runtime.instances.iter()
+                        .filter(|instance| {
+                            let [ix, iy, iw, ih] = instance.rect;
+                            ix >= x - 1.0 && iy >= y - 1.0 && ix + iw <= x + w + 1.0 && iy + ih <= y + h + 1.0
+                                && iw > 0.0 && iw < w - 1.0 && ih > 0.0
+                                && instance.fill.iter().zip(premul).all(|(a,b)| (*a-b).abs() < 0.001)
+                        })
+                        .map(|instance| instance.rect[0] + instance.rect[2] - x)
+                        .reduce(f32::max).expect("the heading painted its glyphs")
+                }
+                assert!(!sheet.split_once(title_rule).unwrap().1.split('}').next().unwrap().contains("font-weight:"));
+                let want_size = l.t.px(&v(rule(title_rule, "font-size:")));
+                let want_weight: f32 = rule(".lc-scoutcard__kind {", "font-weight:").parse().unwrap();
+                let kind_size = l.t.px(&v(rule(".lc-scoutcard__kind {", "font-size:")));
+                // Use the same installed fonts but lay out independent CSS-weight references. Read
+                // pixels' glyph extents, not ElementInfo's text box, which can grow to the card width.
+                let mut expected = Runtime::with_text(((), head, kind_size, want_weight, want_size, dark), |item, _| {
+                    let look = Look::new(item.5);
+                    col().w_full()
+                        .child(text(item.1).font(rune::TextStyle::new(item.2, item.3).lh(item.2 * type_::LEADING))
+                            .color(look.c(if item.1 == "Needs you" { "amber-text" } else { "text-primary" })).key("kind"))
+                        .child(text("This week: 40 looks, none of them needing its model.")
+                            .font(rune::TextStyle::new(item.4, 400.0).lh(item.4 * type_::LEADING))
+                            .color(look.c("text-primary")).key("summary"))
+                }, (700.0, 100.0), Env::new(dark, 1.0), rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+                expected.frame(0.0);
+                let reference = expected.elements();
+                // Compare the real rendered heading and summary, rather than a declared font token.
+                for (actual, reference_key) in [(kind, "kind"), (title, "summary")] {
+                    let rect = reference.iter().find(|r| r.key.as_deref() == Some(reference_key)).unwrap().rect;
+                    let ink = actual.text_color.unwrap();
+                    let reference_ink = ink_right(&expected, rect, ink);
+                    assert!((ink_right(&rt, actual.rect, ink) - reference_ink).abs() < 1.0,
+                        "Scout {reference_key} uses Electron's weight; glyph advance differs");
+                }
+                let chip_y = px(rule(".lc-status {", "padding:").split_whitespace().next().unwrap());
+                close(chip.rect[3], l.t.px(&v(rule(".lc-status {", "font-size:"))) * rule(".lc-status {", "line-height:").parse::<f32>().unwrap()
+                    + 2.0 * (chip_y + chip.border_width), "status pill height");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "Job 158 capture: LOCUST_JOB158_WEEK_PNG and LOCUST_JOB158_THEME"]
+    fn render_job158_quiet_week() {
+        let Ok(out) = std::env::var("LOCUST_JOB158_WEEK_PNG") else { return };
+        let theme = std::env::var("LOCUST_JOB158_THEME").unwrap_or_else(|_| "dark".into());
+        let spec = rune::tooling::AppSpec {
+            fonts: crate::look::FONTS,
+            families: crate::look::FAMILIES,
+            ..rune::tooling::AppSpec::new("Your week", (720.0, 340.0),
+                || quiet_week_home(30, std::env::var("LOCUST_JOB158_THEME").as_deref() != Ok("light")),
+                |s, cx| {
+                    let l = Look::new(cx.system_dark());
+                    col().w_full().h_full().padding(20.0).fill(l.c("bg-window")).child(home_section(s, &l).unwrap())
+                })
+        };
+        let app = rune::App::new(spec).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+        let args = ["--snap", &out, "--at", "0.6", "--scale", "1", "--theme", &theme].into_iter().map(str::to_owned).collect();
+        rune::tooling::headless(app, rune::tooling::Args::parse_from(args));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! A TEAMMATE'S SETUP (`TeammateSetup.tsx`, `App.tsx` `openSetup`).
 //!
-//! `/setup` in its conversation, or Setup on its card in Team: reads what shapes its turns
+//! `/setup` in its conversation reads what shapes its turns
 //! fresh from disk, in the order a turn is given them. It changes nothing; Edit teammate is
 //! one press away.
 
@@ -63,7 +63,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     true
 }
 
-// App.tsx:11614–11621: only a real saved route earns a mode suffix. A teammate
+// App.tsx:11600–11608: only a real saved route earns a mode suffix. A teammate
 // without one reads the same route the conversation's composer can offer now.
 fn setup_route(s: &State, teammate: &Teammate) -> (String, String) {
     use locust_core::{carry_on::display_name, teammate_tooltip::route_model_name};
@@ -176,19 +176,32 @@ fn facts(l: &crate::look::controls::Look, key: &str, rows: impl IntoIterator<Ite
     box_
 }
 
+/// TeammateSetup.tsx:25–26; shell.css:10661–10671,10705–10717,25078. The dialog
+/// stays below the titlebar; its own width rule leaves 24px on either side.
+pub(super) fn layer(s: &State, p: &Palette) -> Option<El> {
+    let frame = view(s, p)?;
+    let l = crate::look::controls::Look::new(p.dark);
+    Some(col().key("dialog-scrim-setup")
+        .pin(Some(0.0), Some(l.t.px("titlebar-height")), Some(0.0), Some(0.0))
+        .px(24.0).py(l.t.px("space-8") / 2.0)
+        .fill(l.c("overlay-scrim")).backdrop_blur(l.t.px("scrim-blur"))
+        .center()
+        .child(frame))
+}
+
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let card = s.setup_card.as_ref()?;
     // App.tsx:11614–11621 reads the roster on each render, not the answer's old name.
     let teammate = s.teammates.iter().find(|mate| mate.id == card.teammate_id)?;
     let (runtime_display, model_line) = setup_route(s, teammate);
     let l = crate::look::controls::Look::new(p.dark);
-    // .lc-dialog__body padding at 10784–10793; .lc-setup__body supplies its own 12px gap at 25079.
-    let mut body = col().key("setup-body").w_full().padding(18.0).gap(l.t.px("space-5"))
+    // .lc-dialog__body padding at 10784–10793; .lc-setup__body supplies its own gap at 25079.
+    let mut body = col().key("setup-body").w_full().gap(l.t.px("space-5"))
         .child(facts(&l, "setup-model", [("Model".to_owned(), model_line)]));
     let note_style = l.ty.body.lh(l.t.px("text-description") * 1.5);
     if let Some(problem) = &card.problem {
         body = body.child(text(problem.clone()).key("setup-error").role("alert")
-            .font(l.ty.body).color(l.c("red-text")).wrap());
+            .font(l.ty.body.lh(l.t.px("text-description") * 1.55)).color(l.c("red-text")).wrap());
     } else if let Some(setup) = &card.setup {
         for (i, section) in setup_sections(setup, &teammate.name, &runtime_display).into_iter().enumerate() {
             // .lc-fieldlabel and .lc-dialog__note with .lc-setup__title/section overrides, shell.css:10815–10819,
@@ -196,7 +209,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             let key = format!("setup-facts-{i}");
             body = body.child(
                 col().w_full().gap(l.t.px("space-2")).role("group").label(section.title.clone())
-                    .child(text(section.title).font(l.ty.body.mono()).color(l.c("text-secondary")))
+                    .child(text(section.title).font(l.ty.body.mono().lh(l.t.px("text-description") * 1.55)).color(l.c("text-secondary")))
                     .child(text(section.note).key(format!("setup-note-{i}")).font(note_style).color(l.c("text-muted")).pretty_lines())
                     .child(facts(&l, &key, section.rows.into_iter().map(|r| (r.label, r.value)))),
             );
@@ -212,41 +225,51 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let modal_opening = card.opening.clone();
     // The shared scrim mounts this dialog above the window. Electron shell.css:10670–10748.
     let title = rune::TextStyle {
-        tracking: -0.15, line_height: 15.0 * type_::LEADING, ..crate::people_panel::dialog_title_style(&l)
+        tracking: -crate::look::type_::PEOPLE_DIALOG_TITLE_PX * 0.01,
+        line_height: crate::look::type_::PEOPLE_DIALOG_TITLE_PX * 1.55,
+        ..crate::people_panel::dialog_title_style(&l)
     };
+    let hover_ease = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
     let head = row().key("setup-head").w_full().min_h(56.0)
         .pl(20.0).pr(12.0).py(12.0).center_y().gap(10.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
         .child(text("Setup").font(title).color(l.c("text-name")))
-        .child(text(teammate.name.clone()).font(l.ty.body.lh(l.t.px("text-description") * type_::LEADING))
+        .child(text(teammate.name.clone()).font(l.ty.body.lh(l.t.px("text-description") * 1.55))
             .color(l.c("text-muted")).grow(1.0).shrink().min_w(0.0).truncate())
         .child(
             row().key("setup-close").size(28.0, 28.0).center().radius(l.t.px("radius-button"))
-                .hover(l.c("hover-surface-strong")).hover_group().press(l.c("lime-tint-strong"))
+                .hover(l.c("hover-surface-strong")).hover_motion(hover_ease, hover_ease).hover_group()
+                .press(crate::look::controls::over_to(l.c("hover-surface-strong"), l.c("lime-tint-strong")))
                 .label("Close").role("button").focusable(true)
-                .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted")))
-                    .group_color(l.c("text-primary")))
+                .focus_ring(2.0, 2.0, l.c("focus-ring"))
+                // TeammateSetup.tsx:30 uses the typographic multiplication sign, not an SVG glyph.
+                .child(text("×").key("setup-close-glyph")
+                    .font(rune::TextStyle { size: l.t.px("text-body"), ..l.ty.body }.lh(l.t.px("text-body") * 1.55))
+                    .color(l.c("text-muted")).group_color(l.c("text-primary")))
                 .on_press(move |s: &mut State| close(s, &header_opening)),
         );
     let foot = row().key("setup-foot").w_full().pl(20.0).pr(16.0).py(12.0).gap(10.0).center_y().justify_end()
         .fill(l.c("bg-raised")).border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
         .child(crate::look::controls::ghost_button(&l, "Close").key("setup-close-foot")
-            .hover(l.c("hover-surface-strong")).hover_border(l.c("hover-border")).press_scale(1.0).border_layout()
+            .hover(l.c("hover-surface-strong")).hover_border(l.c("hover-border")).hover_motion(hover_ease, hover_ease).press_scale(1.0).border_layout()
             .on_press(move |s: &mut State| close(s, &footer_opening)))
         .child(crate::look::controls::primary_button(&l, "Edit teammate", false)
-            .key("setup-edit").border(1.0, rune::Color::TRANSPARENT).border_layout()
+            .key("setup-edit").hover_motion(hover_ease, hover_ease).border(1.0, rune::Color::TRANSPARENT).border_layout()
             .on_press(move |s: &mut State| edit_from_setup(s, &edit_opening)));
-    let mut frame = col().key("setup-card").w(380.0).h_full()
-        .fill(l.c("bg-raised-2")).radius(crate::look::shape::SETUP_CARD).clip_rounded(crate::look::shape::SETUP_CARD)
+    let radius = crate::look::shape::SETUP_CARD;
+    let mut frame = col().key("setup-card").w_full().max_w(620.0).min_h(0.0).shrink()
+        .fill(l.c("bg-raised-2")).radius(radius)
         .border(1.0, l.c("dialog-edge")).border_layout()
         .box_shadow(rune::Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..Default::default() });
     for shadow in l.t.shadows("shadow-palette") {
         frame = frame.box_shadow(shadow);
     }
     Some(frame.role("dialog").label(format!("{}’s setup", teammate.name))
-        .child(head)
-        .child(body.grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }))
-        .child(foot)
+        .child(col().w_full().shrink().min_h(0.0).clip_rounded(radius)
+            .child(head)
+            .child(col().key("setup-scroll").w_full().shrink().min_h(0.0).padding(18.0)
+                .scroll(ScrollSpec { stick_bottom: false }).child(body))
+            .child(foot))
         .modal(false, move |s: &mut State| close(s, &modal_opening)))
 }
 

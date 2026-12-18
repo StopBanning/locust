@@ -421,3 +421,76 @@ fn the_message_box_wears_its_liquid_rim_and_shadow_only_in_liquid() {
     assert!(rule.contains("inset 0 0 0 0.5px var(--lc-liquid-rim)") && rule.contains("0 10px 30px rgba(0, 0, 0, 0.22)"), "{rule}");
     assert_eq!(crate::window_glass::LIQUID_COMPOSER_RIM, 0.5);
 }
+
+// case: apps/desktop/src/renderer/src/components/MetalSend.tsx:272
+// shell.css:8862–8865,22137–22144: the plain, disabled button dims the entire
+// disc, including the faint inset. MetalFx instead normalizes away the button shadow.
+#[test]
+fn disabled_plain_send_paints_electrons_inset_and_keeps_its_dim_arrow() {
+    let shadow = value(css(DISC), "box-shadow");
+    let blur = shadow.split_whitespace().nth(3).unwrap()
+        .strip_suffix("px").unwrap().parse::<f32>().unwrap();
+    let dimmed = value(css(".lc-send:disabled"), "opacity").parse::<f32>().unwrap();
+    for dark in [true, false] {
+        let mut idle = state("");
+        idle.demo = false;
+        idle.settings_panel.settings.metal = "off".into();
+        let rt = drawn_send(idle, (1215., 800.), dark, rune::FontSmoothing::On);
+        let send = element(&rt, "send");
+        let [x,y,w,h] = send.rect;
+        let edge = value(css(DISC), "border").split_whitespace().next().unwrap()
+            .strip_suffix("px").unwrap().parse::<f32>().unwrap();
+        let bounds = [x.round()+edge, y.round()+edge,
+            (x+w).round()-x.round()-2.0*edge, (y+h).round()-y.round()-2.0*edge];
+        let layers = rt.instances.iter().enumerate()
+            .filter(|(_, i)| i.params[1] == rune::render::KIND_INSET && i.rect == bounds).collect::<Vec<_>>();
+        assert_eq!(layers.len(), 1, "plain disabled Send has one inset shadow");
+        let (at, inset) = layers[0];
+        assert_eq!(inset.params[2] * 2.0, blur, "painted blur diameter follows the CSS");
+        let expected = theme_color(dark, DISC, "box-shadow").premul(1.0);
+        assert!(inset.fill.into_iter().zip(expected).all(|(a,b)| (a-b).abs() < 0.0001),
+            "plain Send uses Electron's inset ink: {:?} vs {expected:?}", inset.fill);
+        // Like CSS, Rune draws the unattenuated fill/shadow inside the button's
+        // group and applies opacity once, when the layer is composited.
+        let mut scopes = Vec::new();
+        for draw in &rt.instances[..at] {
+            if draw.params[1] == rune::render::KIND_LAYER { scopes.push(draw.fill[3]); }
+            if draw.params[1] == rune::render::KIND_LAYER_END { scopes.pop(); }
+        }
+        assert!((scopes.into_iter().product::<f32>() - dimmed).abs() < 0.0001,
+            "plain Send's inset must dim along with the button");
+        assert_eq!(send.opacity, dimmed);
+        assert_eq!(element(&rt, "send-arrow").text_color, Some(theme_color(dark, DISC, "color")));
+        assert!(!send.focusable);
+    }
+}
+
+fn send_reference_scene() -> State {
+    let mode = std::env::var("LOCUST_JOB159_SEND_MODE").unwrap_or_else(|_| "empty".into());
+    let mut s = if mode == "stop" { running("") }
+        else { super::composer_footer_chip_tests::terminal_collision_scene() };
+    s.appearance = None;
+    s.draft.text = if mode == "enabled" { "Send now".into() } else { String::new() };
+    if mode == "enabled" {
+        s.demo = false;
+        s.selected_ready = true;
+        s.route_can_run = true;
+        s.nothing_installed = false;
+    }
+    s.settings_panel.settings.metal = std::env::var("LOCUST_JOB159_SEND_METAL").unwrap_or_else(|_| "silver".into());
+    s
+}
+
+#[test]
+#[ignore = "opt-in Job 159 real composer capture"]
+fn draw_job159_send_states() {
+    let Ok(path) = std::env::var("LOCUST_JOB159_SEND_PNG") else { return };
+    let theme = std::env::var("LOCUST_JOB159_THEME").unwrap_or_else(|_| "dark".to_owned());
+    let spec = rune::tooling::AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Send in the real composer", (1215.0, 800.0), send_reference_scene, crate::view)
+    };
+    let tree = std::path::Path::new(&path).with_extension("json");
+    let args = ["--snap", &path, "--tree", tree.to_str().unwrap(), "--scale", "1", "--theme", &theme, "--at", "0.8"];
+    let app = rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING);
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+}
