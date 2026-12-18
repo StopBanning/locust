@@ -171,7 +171,10 @@ fn capture_job161_composer_transition() {
             // Deterministic host frames for this capture only. The tests above and in stop_press_ui_tests
             // press through the real controls and poll the transport's reply.
             if s.status != "Stop requested" && s.flight.is_some() {
-                s.stopping.request("m_1".to_owned(), |id| (id, Ok("Stop requested".to_owned())));
+                s.stopping.request("m_1".to_owned(), |id| {
+                    std::thread::sleep(Duration::from_secs(8));
+                    (id, Ok("Stop requested".to_owned()))
+                });
                 s.status = "Stop requested".into();
                 s.status_tone = StatusTone::Muted;
                 return true;
@@ -182,9 +185,6 @@ fn capture_job161_composer_transition() {
                 pane.snapshot.running = false;
                 pane.snapshot.live = None;
                 return true;
-            }
-            if s.stopping.is_pending() {
-                return crate::poll_data(s, t, tx);
             }
             false
         }),
@@ -204,6 +204,8 @@ fn capture_job161_composer_transition() {
         pages::show(&mut s, pages::Page::Conversation);
         s.appearance = Some(dark);
         s.engine = Some(Kind::Native);
+        s.status = "Ready".into();
+        s.status_tone = StatusTone::Muted;
         s.home.splash_open = false;
         s.browser.initialized = true;
         s.flight = Some(Flight {
