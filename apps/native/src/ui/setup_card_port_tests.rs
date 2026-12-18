@@ -816,3 +816,25 @@ fn draw_job157_setup_dialog() {
         .font_smoothing(crate::look::type_::SMOOTHING);
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
 }
+
+// Electron useModal.ts:43–54,68–87; App.tsx:4948–4959. Restoring focus is part
+// of dismissing /setup, and must restore the field that actually opened it.
+#[test]
+fn slash_setup_gives_the_keyboard_back_to_its_composer() {
+    let mut rt = draw(state(None));
+    queue_press(&mut rt, "composer");
+    settle(&mut rt);
+    let focused = |rt: &Runtime<State>| rt.elements().into_iter()
+        .find(|e| !e.exiting && e.focused).map(|e| e.path);
+    let opener = focused(&rt).filter(|p| p.contains("composer")).expect("composer has focus");
+    rt.paste("/setup");
+    rt.frame(0.016);
+    rt.key(rune::Key::Enter.into());
+    settle(&mut rt);
+    assert!(rt.state.setup_card.is_some(), "/setup opens for the composer’s teammate");
+    assert!(focused(&rt).is_some_and(|p| p.contains("setup-card")), "focus moves into Setup");
+    rt.key(rune::Key::Escape.into());
+    settle(&mut rt);
+    assert!(rt.state.setup_card.is_none());
+    assert_eq!(focused(&rt).as_deref(), Some(opener.as_str()));
+}
