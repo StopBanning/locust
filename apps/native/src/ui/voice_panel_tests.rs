@@ -826,3 +826,28 @@ fn home_orb_is_a_real_halftone_while_calling_and_absent_in_the_receipt() {
     rt.frame(0.05);
     assert!(rt.find("voice-chatgpt-orb").is_none());
 }
+
+// case: apps/desktop/src/renderer/src/components/VoiceOrb.tsx:25–27,48–67 — idle live breath, reduced motion still
+#[test]
+fn the_live_halftone_breathes_but_reduced_motion_does_not() {
+    for reduced in [false, true] {
+        let mut s = State::default();
+        s.reduced_motion.set(reduced);
+        let (started, _events) = on_call(&mut s, "m_home_orb", false);
+        let mut rt = window(s);
+        rt.poll = None;
+        started.send(Ok("answer".into())).unwrap();
+        let mut radius_at = |now: f64| {
+            rt.update(|s, tx| { poll_call(s, now, tx); });
+            rt.frame(0.05);
+            voice_element(&rt, "voice-orb-dot-3-3").radius
+        };
+        let first = radius_at(0.0);
+        let second = radius_at(0.98);
+        if reduced {
+            assert_eq!(first, second);
+        } else {
+            assert_ne!(first, second);
+        }
+    }
+}
