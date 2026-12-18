@@ -3775,7 +3775,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if changes_shown {
         // .has-changes sets the same clamp as the wide Terminal viewer.
-        right = right.child(changes_panel::beside_view(s, &p, terminal_panel::panel_width(window)));
+        right = right.child(changes_panel::beside_view(s, &p, terminal_panel::panel_width(window), cx));
     } else if let Some(inspector) = inspector_panel::panel(s, &p) {
         right = right.child(inspector);
     }

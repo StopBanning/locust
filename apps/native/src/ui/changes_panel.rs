@@ -508,7 +508,7 @@ fn head(s: &State, p: &Palette, beside: bool) -> El {
                 .hover_group().hover(l.c("bg-control")).hover_motion(ease, ease)
                 .child(crate::look::controls::glyph(&l, &crate::look::icons::MESSAGE, 12.0, Some(l.c("text-secondary")))
                     .group_color(hover_ink))
-                .child(text("Walk me through it").font(type_::BODY).color(l.c("text-secondary")).group_color(hover_ink))
+                .child(text("Walk me through it").font(if beside { description(&l) } else { type_::BODY }).color(l.c("text-secondary")).group_color(hover_ink))
                 .key("changes-walk")
                 .role("button")
                 .label("Walk me through it")
@@ -848,7 +848,7 @@ fn render_file_tree(
 }
 
 /// The file tree and commits occupy a 190-point rail, separate from the diff scroller (shell.css:7969–8046).
-fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette, beside: bool) -> El {
+fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette, beside: bool, body_height: Option<f32>) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let tree = changes::tree_of(&diff.files);
     let mut rows = Vec::new();
@@ -867,7 +867,7 @@ fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette, beside: boo
                 .focusable(true).focus_ring(2.0, 1.0, l.c("focus-ring"))
                 .fill(if active { l.c("bg-control") } else { Color::TRANSPARENT })
                 .hover(l.c(if active { "bg-control" } else { "hover-surface" }))
-                .child(text(words).font(type_::BODY)
+                .child(text(words).font(if beside { description(&l) } else { type_::BODY })
                     .color(l.c(if active { "text-primary" } else { "text-secondary" })).truncate());
             if let Some(meta) = meta {
                 commit = commit.child(text(meta).font(rune::TextStyle { size: crate::look::type_::CHANGES_COMMIT_META_PX, line_height: crate::look::type_::CHANGES_COMMIT_META_PX * type_::LEADING, ..type_::LABEL.mono() }).color(l.c("text-muted")).truncate());
@@ -889,6 +889,14 @@ fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette, beside: boo
                 locust_core::home_team_state::ago_label(&detail.at, chrono::Utc::now()).unwrap_or_default(),
             ));
             commits = commits.child(commit_row(subject.clone(), sha.clone(), meta));
+        }
+        if beside {
+            // shell.css:8015–8020: a long commit list scrolls in its 40% share;
+            // the tree keeps the rest independently.
+            if let Some(h) = body_height {
+                commits = commits.max_h(h * 0.40);
+            }
+            commits = commits.scroll(ScrollSpec { stick_bottom: false });
         }
         files = files.child(commits);
     }
@@ -944,15 +952,15 @@ fn walkthrough_box(walk: &Walk, teammate: &str, p: &Palette) -> El {
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
-    panel_view(s, p, None)
+    panel_view(s, p, None, None)
 }
 
 /// App.tsx:11360–11366 mounts this reader beside the conversation.
-pub(super) fn beside_view(s: &State, p: &Palette, width: f32) -> El {
-    panel_view(s, p, Some(width))
+pub(super) fn beside_view(s: &State, p: &Palette, width: f32, cx: &Cx<State>) -> El {
+    panel_view(s, p, Some(width), cx.layout_with("changes-body", |rect| rect[3]))
 }
 
-fn panel_view(s: &State, p: &Palette, width: Option<f32>) -> El {
+fn panel_view(s: &State, p: &Palette, width: Option<f32>, body_height: Option<f32>) -> El {
     let beside = width.is_some();
     let panel = &s.changes;
     let mut head = col().w_full().gap(6.0).child(self::head(s, p, beside));
@@ -1042,7 +1050,7 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>) -> El {
                 )
             }
             if panel.files && (!beside || !clean_folder(diff)) {
-                side = Some(changed_files(panel, diff, p, beside));
+                side = Some(changed_files(panel, diff, p, beside, body_height));
             }
             let teammate = selected_conversation(s).map_or_else(|| "Your teammate".to_owned(), |(t, _)| t.name.clone());
             if let Some(walk) = &panel.walk {
@@ -1320,7 +1328,7 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>) -> El {
         }
         None => body = body.child(changes_note("Reading the folder’s changes…", p, beside)),
     }
-    let mut content = row().w_full().grow(1.0).min_h(0.0);
+    let mut content = row().key("changes-body").w_full().grow(1.0).min_h(0.0);
     if beside {
         // ChangesPanel.tsx:170–177 and changesKeys.ts:10–14: the shortcut is
         // handled in the body, not on whatever else is open beside it.

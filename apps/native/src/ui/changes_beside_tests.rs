@@ -20,7 +20,7 @@ fn mount(diff: Option<Result<changes::Folder, String>>, dark: bool) -> Runtime<S
         s,
         |s, cx| {
             if s.changes.open {
-                beside_view(s, &Palette::new(cx.system_dark()), 520.0)
+                beside_view(s, &Palette::new(cx.system_dark()), 520.0, cx)
             } else {
                 col()
             }
@@ -171,4 +171,22 @@ fn beside_changes_header_and_tree_open_the_same_folder_file_menu() {
     // Use the still-drawn file row; the currently active workspace has changed.
     right_click(&mut rt, "changes-tree-file-0");
     assert!(rt.state.row_menu.is_none(), "the old row no longer owns an action");
+}
+
+
+// case: apps/desktop/src/renderer/src/components/ChangesPanel.tsx:185–213; shell.css:7977–7981,8015–8020.
+#[test]
+fn beside_changes_caps_the_commits_and_keeps_the_tree() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let cap: f32 = css.split_once(".lc-changes__commits {").unwrap().1
+        .split_once("max-height: ").unwrap().1.split_once("%;").unwrap().0.parse().unwrap();
+    let mut fixture = diff_fixture();
+    fixture.commits = (0..42).map(|i| (format!("commit{i}"), format!("Commit number {i}"))).collect();
+    let mut rt = mount(Some(Ok(fixture)), true);
+    click(&mut rt, "changes-files");
+    for _ in 0..3 { rt.frame(0.03); }
+    let body = element(&rt, "changes-body").rect[3];
+    let commits = element(&rt, "changes-commits").rect[3];
+    assert!((commits - body * cap / 100.0).abs() <= 1.0, "commit list uses the 40% cap ({commits}/{body})");
+    assert!(element(&rt, "changes-tree").rect[3] >= body - commits - 1.0);
 }
