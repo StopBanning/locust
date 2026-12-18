@@ -113,7 +113,7 @@ fn sheet_view(book: &Workbook, shown: usize, key: Option<WorkbookKey>, p: &Palet
     }
     // Below the grid, as Excel keeps them; a workbook of one sheet has none.
     if let Some(key) = key.filter(|_| book.sheets.len() > 1) {
-        let mut tabs = row().key("sheet/tabs").role("tablist").label("Sheets").gap(4.0).w_full().wrap();
+        let mut tabs = row().key("sheet/tabs").role("tablist").label("Sheets").gap(4.0).w_full().flex_wrap();
         // The hover declaration replaces bg-control with a transparent CSS surface. Composite the
         // surface in CSS sRGB on the actual Native viewer's bg-sidebar before setting Rune's hover fill.
         let hover = theme.color("hover-surface");
