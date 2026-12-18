@@ -62,6 +62,16 @@ fn job155_compare_swaps_the_draft_action_for_a_model_named_status_and_spark() {
     use rune::{Env, Runtime};
     let mut state = benchmark(false, false);
     state.compare.compares[0].judge = None;
+    state.teammates.push(Teammate {
+        id: "judge-fixture".into(), name: "Judge fixture".into(), role: "Judge".into(),
+        runtime: Some("codex".into()), model: Some("account-default".into()), account: None,
+        busy: false, runs_in: "ask".into(), folder: None,
+    });
+    for mission in ["cmp_origin_a", "cmp_origin_b"] {
+        state.compare.snapshots.get_mut(mission).unwrap().items.push(ledger::Item::Assistant {
+            item_id: mission.into(), text: "A finished answer.".into(), r#final: true,
+        });
+    }
     let id = state.compare.active_id.clone().unwrap();
     let (choices, judges) = visible_judges(&state);
     let choice = choices.iter().find(|choice| judges.first() == Some(&choice.key)).expect("a comparison judge");

@@ -116,7 +116,8 @@ pub const WORKING_SHIMMER_FRAME_MS: u64 = 50;
 pub const WORKING_SHIMMER_PASS_SECONDS: f64 = 2.0;
 /// shell.css:21898 (.lc-spark).
 pub const WORKING_SPARK_CYCLE_SECONDS: f32 = 1.44;
-pub const WORKING_SPARK_FRAME_FPS: f32 = 25.0;
+/// shell.css:21808–21821: twelve equal steps over one spark turn.
+pub const WORKING_SPARK_SLOTS: u16 = 12;
 
 /// Fallback only: Home still reads --lc-motion-hover (tokens.css:586).
 pub const HOME_TEAM_HOVER_FALLBACK_MS: f32 = 140.0;

@@ -23,7 +23,8 @@ fn spark_window(reduced: bool) -> Runtime<bool> {
         let l = crate::look::controls::Look::new(true);
         row().padding(20.0).child(working_spark(&l, "spark"))
     }
-    let mut rt = Runtime::new(reduced, view, (100.0, 100.0), Env::new(true, 1.0));
+    let mut rt = Runtime::with_text(reduced, view, (100.0, 100.0), Env::new(true, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
     rt.set_system_reduced_motion(reduced);
     rt.frame(0.0);
     rt
@@ -308,3 +309,32 @@ fn job155_spark_uses_the_css_symbol_stack_and_tight_line_box() {
     }
 }
 
+
+#[test]
+#[ignore = "155 optional real-ground visual fixture"]
+fn render_job155_spark() {
+    let Ok(path) = std::env::var("LOCUST_JOB155_SPARK_PNG") else { return };
+    let theme = std::env::var("LOCUST_JOB155_THEME").unwrap_or_else(|_| "dark".into());
+    let at = std::env::var("LOCUST_JOB155_SPARK_AT").unwrap_or_else(|_| "0.06".into());
+    let reduced = std::env::var_os("LOCUST_JOB155_SPARK_REDUCED").is_some();
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Compare working spark", (800.0, 100.0), || (State::default(), false), |fixture, cx| {
+            let (state, reduced) = fixture;
+            cx.reduced_motion(*reduced);
+            let p = Palette::new(cx.system_dark());
+            let l = crate::look::controls::Look::new(p.dark);
+            let line = row().gap(l.t.px("space-1")).center_y()
+                .child(working_spark(&l, "compare-draft-spark"))
+                .child(text("Model is drafting the points from your question…").font(type_::LABEL).color(l.c("text-muted")));
+            crate::window_glass::window_ground(
+                col().w_full().h_full().px(80.0).pt(44.0).fill(crate::window_glass::pane_ground(state, &p)).child(line),
+                state, &p,
+            )
+        })
+    };
+    let app = rune::App::new(spec).init(move || (State::default(), reduced))
+        .srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    let args = ["--snap", &path, "--at", &at, "--scale", "1", "--theme", &theme];
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
+}

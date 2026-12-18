@@ -247,3 +247,5 @@ Move it on purpose, in its own commit, never alongside a feature.
   removed when the last glass image request goes away. Other platforms still
   draw the material's ordinary fallback fill. This is linked into the app; no
   Electron-style Node addon or external drive backdrop is required.
+
+- WorkingSpark uses an opt-in stepped opacity loop: Rune wakes on wall-clock slot boundaries, not a rate measured from the last paint. The existing continuous opacity cycles keep their pacing.

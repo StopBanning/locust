@@ -6,6 +6,8 @@ pub enum LoopKind {
     Opacity { low: f32, high: f32 },
     /// Piecewise-linear, wall-clock opacity with a bounded frame rate.
     OpacityCycle(Cycle),
+    /// Piecewise-constant wall-clock opacity, with a wake on each slot boundary.
+    SteppedOpacityCycle { cycle: Cycle, slots: std::num::NonZeroU16 },
     /// An eased cycle with its offset measured in points, not fractions of the box.
     ShiftedCycle { opacity: Cycle, y: Cycle, easing: Easing },
     /// An eased vertical keyframe cycle, in fractions of the node’s height.
@@ -38,6 +40,11 @@ impl LoopSpec {
     }
     pub fn cycle(cycle: Cycle) -> Self {
         Self { period: f64::from(cycle.period), delay: 0.0, kind: LoopKind::OpacityCycle(cycle), max_fps: None, while_unfocused: false }
+    }
+    /// Sample each equal slot once, and wake on wall-clock slot boundaries rather
+    /// than at a fixed interval from the previous paint (which can drift).
+    pub fn stepped_cycle(cycle: Cycle, slots: std::num::NonZeroU16) -> Self {
+        Self { kind: LoopKind::SteppedOpacityCycle { cycle, slots }, ..Self::cycle(cycle) }
     }
     /// Run an opacity and vertical-offset curve on the same clock, with easing between each pair of stops.
     pub fn shifted_cycle(opacity: Cycle, y: &'static [(f32, f32)], easing: Easing) -> Self {
@@ -164,6 +171,13 @@ impl LoopTrack {
     pub fn pending_start(&self, now: f64) -> Option<f64> {
         (!self.finished && self.amplitude.target() > 0.0 && now < self.epoch).then_some(self.epoch)
     }
+    /// The next fixed slot boundary, relative to the current wall-clock sample.
+    pub fn stepped_wake_in(&self, wall: f64) -> Option<f64> {
+        let LoopKind::SteppedOpacityCycle { slots, .. } = self.spec.kind else { return None };
+        let step = self.spec.period / f64::from(slots.get());
+        let slot = (wall / step + 1e-9).floor();
+        Some((slot + 1.0) * step - wall)
+    }
     /// Wall-clock cycles retain their cadence even when animation time is paused.
     pub fn frame_interval(&self) -> Option<f64> {
         match self.spec.kind {
@@ -180,6 +194,12 @@ impl LoopTrack {
         match self.spec.kind {
             LoopKind::Sequence(_) => self.pose(now, reduced).unwrap().opacity,
             LoopKind::OpacityCycle(c) => if reduced { c.still } else { c.sample(wall) },
+            LoopKind::SteppedOpacityCycle { cycle, slots } => {
+                if reduced { return cycle.still; }
+                let step = self.spec.period / f64::from(slots.get());
+                let slot = (wall / step + 1e-9).floor().rem_euclid(f64::from(slots.get()));
+                cycle.sample((slot + 0.5) * step)
+            }
             LoopKind::ShiftedCycle { opacity, easing, .. } => {
                 if reduced { opacity.still }
                 else if now < self.epoch { 1.0 }

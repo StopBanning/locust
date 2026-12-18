@@ -432,8 +432,11 @@ pub const SIDEBAR_ROOM_NAME_PX: f32 = 14.0;
 pub const SIDEBAR_SEARCH_PX: f32 = 13.0;
 /// Working shimmer.
 pub const WORKING_SHIMMER_PX: f32 = 14.0;
-/// Working spark glyph.
+/// WorkingSpark: shell.css:21799–21800, tokens.css:472 (symbol stack, line-height: 1).
 pub const WORKING_SPARK_GLYPH_PX: f32 = 13.0;
+pub const WORKING_SPARK: TextStyle = TextStyle::new(WORKING_SPARK_GLYPH_PX, 400.0)
+    .lh(WORKING_SPARK_GLYPH_PX)
+    .family(rune::Family::Named("Segoe UI Symbol, Apple Symbols, Noto Sans Symbols 2, DejaVu Sans, sans-serif"));
 
 /// Native math renderer sizes, retained for display and inline layout respectively.
 pub const DISPLAY_MATH_PX: f32 = 22.0;

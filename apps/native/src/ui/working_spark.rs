@@ -4,7 +4,7 @@
 //! benchmark's rerun and the post-edit check wear.
 //!
 //! Electron steps a pseudo-element's `content` with CSS, so running marks cost no renders. Here each of the six
-//! glyphs is a layer on the window's own frame clock (a wall-clock opacity `Cycle`), lit only in its 120 ms slots:
+//! glyphs is a layer on the window's own frame clock (a stepped wall-clock opacity loop), lit only in its 120 ms slots:
 //! Rune wakes the window for them only while a spark is drawn, and none is drawn when nothing works. Under reduced
 //! motion Rune holds every layer at its `still`, which is the spark at rest, ✻ (`.lc-spark::before`'s own content).
 
@@ -33,8 +33,7 @@ pub(super) const PERIOD_SECONDS: f32 = crate::look::motion::WORKING_SPARK_CYCLE_
 pub(super) const STILL: &str = "\u{273B}\u{FE0E}";
 /// The footprint, the finished dot's (`.lc-spark`: 6 by 6, the glyph spilling out of it).
 pub(super) const FOOTPRINT: f32 = 6.0;
-/// How often the window wakes for a spark: three times a slot, so a frame turns at most 40 ms late.
-const WAKES_PER_SECOND: f32 = crate::look::motion::WORKING_SPARK_FRAME_FPS;
+const SLOTS: u16 = crate::look::motion::WORKING_SPARK_SLOTS;
 
 const S: f32 = 1.0 / 12.0;
 /// Glyph `i` of the first six frames is lit in slots `i` and `11 - i`; the middle two slots are both ✽.
@@ -51,7 +50,7 @@ const LIT: [&[(f32, f32)]; 6] = [
 fn layers() -> impl Iterator<Item = (&'static str, Cycle)> {
     FRAMES[..6].iter().zip(LIT).map(|(glyph, stops)| {
         let still = if *glyph == STILL { 1.0 } else { 0.0 };
-        (*glyph, Cycle { period: PERIOD_SECONDS, phase: 0.0, stops, still, fps: WAKES_PER_SECOND })
+        (*glyph, Cycle { period: PERIOD_SECONDS, phase: 0.0, stops, still, fps: SLOTS as f32 / PERIOD_SECONDS })
     })
 }
 
@@ -60,12 +59,12 @@ fn layers() -> impl Iterator<Item = (&'static str, Cycle)> {
 pub(super) fn working_spark(l: &crate::look::controls::Look, key: impl Into<String>) -> El {
     const BOX: f32 = 20.0;
     let ink = l.c("text-primary");
-    let mut glyphs = el().absolute((FOOTPRINT - BOX) / 2.0, (FOOTPRINT - BOX) / 2.0 - 0.02 * 13.0).size(BOX, BOX);
+    let mut glyphs = el().absolute((FOOTPRINT - BOX) / 2.0, (FOOTPRINT - BOX) / 2.0 - 0.02 * crate::look::type_::WORKING_SPARK_GLYPH_PX).size(BOX, BOX);
     for (index, (glyph, cycle)) in layers().enumerate() {
         glyphs = glyphs.child(
             row().absolute(0.0, 0.0).size(BOX, BOX).center()
-                .child(text(glyph).font(rune::TextStyle::new(crate::look::type_::WORKING_SPARK_GLYPH_PX, 400.0).lh(13.0)).color(ink))
-                .cycle(cycle)
+                .child(text(glyph).font(crate::look::type_::WORKING_SPARK).color(ink))
+                .looping(rune::LoopSpec::stepped_cycle(cycle, SLOTS.try_into().expect("spark has slots")))
                 .key(format!("spark-glyph-{index}")),
         );
     }
