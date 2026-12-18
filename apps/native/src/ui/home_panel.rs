@@ -788,7 +788,9 @@ fn team_templates(s: &State, l: &crate::look::controls::Look) -> El {
                     ..Default::default()
                 };
                 let face_key = format!("home-template-{id}-{}", mate.name);
-                bot_face_with_look(s, &face_key, &face_key, Some(&look), 30.0,
+                // TeamTemplates.tsx:76–82 leaves out name and teammateId, so TeammateBot.tsx:375 seeds the rig by shape.
+                // Keep the slot distinct so previews of one shape never share the same stage.
+                bot_face_with_look(s, &face_key, mate.bot.0, Some(&look), 30.0,
                     BotFaceOpts { activity, motion: BotMotionLevel::Subtle, ..Default::default() }, l)
             }));
         let title = text(if working { "Adding the team…" } else { template.title })
