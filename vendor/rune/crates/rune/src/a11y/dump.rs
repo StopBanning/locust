@@ -70,6 +70,7 @@ impl Tree<'_> {
         let mut states = Vec::new();
         if id == self.focus && !root { states.push("focused"); }
         if n.is_disabled() { states.push("disabled"); }
+        if n.is_busy() { states.push("busy"); }
         if n.is_read_only() { states.push("read-only"); }
         if n.invalid().is_some() { states.push("invalid"); }
         if n.is_modal() { states.push("modal"); }

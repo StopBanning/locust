@@ -55,6 +55,8 @@ pub(crate) struct A11yMore {
     pub menu_popup: bool,
     /// This control represents the page currently shown (native ARIA current=page equivalent).
     pub current_page: bool,
+    /// The element is being updated (native ARIA busy equivalent).
+    pub busy: bool,
 }
 
 /// Accessibility state beyond role and label (`El::level`, `El::expanded`, `El::secure`, and
@@ -122,6 +124,15 @@ impl El {
     pub fn current_page(mut self, on: bool) -> Self {
         if on || self.a11y.more.is_some() {
             self.a11y.more().current_page = on;
+        }
+        self
+    }
+
+    /// Reports a pending update to native assistive technology (ARIA `aria-busy`).
+    /// This neither disables the control nor changes its paint.
+    pub fn a11y_busy(mut self, on: bool) -> Self {
+        if on || self.a11y.more.is_some() {
+            self.a11y.more().busy = on;
         }
         self
     }

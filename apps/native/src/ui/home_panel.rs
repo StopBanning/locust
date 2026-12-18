@@ -806,7 +806,7 @@ fn team_templates(s: &State, l: &crate::look::controls::Look) -> El {
             .radius(l.t.px("radius-card")).fill(l.c("bg-raised")).border(1.0, l.c("border-card")).border_layout()
             .key(format!("home-template-{id}")).role("button")
             .label(format!("Start with the {} team: {}", template.title, names().collect::<Vec<_>>().join(", ")))
-            .focusable(!disabled).disabled(disabled)
+            .focusable(!disabled).disabled(disabled).a11y_busy(working)
             // Electron's card :hover applies even while disabled; the cursor and press do not.
             .hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease)
             .child(faces)
