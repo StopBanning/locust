@@ -112,6 +112,7 @@ fn codec_working(dark: bool) -> State {
     s.appearance = Some(dark);
     s.browser.initialized = true;
     s.home.splash_open = false;
+    s.home.folder_path = Some("/tmp/locust-job161-work".into());
     let pane = s.ledger.as_mut().unwrap();
     pane.header.role = "Code & Migrations".into();
     pane.header.runtime = Some("codex".into());
