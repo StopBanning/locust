@@ -17,6 +17,13 @@ fn pressing_a_steps_picture_opens_it_beside_the_conversation() {
         rune::Env::new(true, 1.0),
     );
     rt.frame(0.0);
+    // ActivityCard.tsx:550,554–555,1016–1024: the picture belongs to the
+    // opened list. Press the disclosure before pressing the picture.
+    assert!(rt.find("picture:chart.png").is_none(), "collapsed steps have no picture button");
+    let (x, y) = rt.find("fold/conv/group/t1").expect("the actual step disclosure");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..25 { rt.frame(0.016); }
     let elements = rt.elements();
     let button = elements.iter().find(|e| e.key.as_deref() == Some("picture:chart.png")).unwrap();
     assert_eq!((button.role, button.label.as_deref(), button.focusable), ("button", Some("Open chart.png"), true));
