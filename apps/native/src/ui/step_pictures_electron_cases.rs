@@ -516,6 +516,18 @@ fn render_job155_threadimage() {
             let p = Palette::new(cx.system_dark());
             let body = match mode.as_str() {
                 "plain" => crate::step_pictures::activity_picture(s, "study.png", &p).unwrap_or_else(col),
+                "activity-file-open" | "activity-file-closed" => {
+                    let mut item = tool("patch", "Write", "study.png");
+                    if let ledger::Item::Tool { detail, .. } = &mut item {
+                        detail.patch = Some(locust_core::activity_entries::Patch {
+                            text: "diff --git a/study.png b/study.png\n--- a/study.png\n+++ b/study.png\n@@ -1 +1 @@\n-old\n+new\n".into(),
+                            added: 1, removed: 1, truncated: false,
+                        });
+                    }
+                    crate::activity_drawers::activity_group_for_thread(
+                        &[item], &p, s, "conv", locust_core::steps_fold::GroupPosition::Ordinary, None,
+                    )
+                }
                 "activity-open" | "activity-closed" => crate::activity_drawers::activity_group_for_thread(
                     &[tool("read", "Read", "study.png")], &p, s, "conv",
                     locust_core::steps_fold::GroupPosition::Ordinary, None,
@@ -536,6 +548,10 @@ fn render_job155_threadimage() {
         let (mut s, folder) = state_in_folder();
         std::fs::copy(&fixture, folder.0.join("study.png")).unwrap();
         if mode == "activity-open" { open(&mut s, "read"); }
+        if mode.starts_with("activity-file-") {
+            open(&mut s, "patch");
+            s.activity_open.insert("conv/patch/file/0".into(), mode == "activity-file-open");
+        }
         (s, folder, mode.clone())
     }).tab_visits_controls(true).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
     let mut args = vec!["--snap", &out, "--at", "0.4", "--scale", "1", "--theme", &theme];
