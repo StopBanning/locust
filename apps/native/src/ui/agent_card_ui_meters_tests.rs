@@ -113,7 +113,7 @@ fn say_what_is_left_when_the_runtime_reported_what_it_used() {
         |_, _| {
             let l = crate::look::controls::Look::new(true);
             let now = chrono::DateTime::parse_from_rfc3339("2026-10-10T12:00:00.000Z").unwrap().with_timezone(&chrono::Utc);
-            usage_meters(&l, "weekly window 33% used · 5-hour window 0% used", now)
+            settings_meters(&l, "weekly window 33% used · 5-hour window 0% used", now)
         },
         (900.0, 200.0),
         Env::new(true, 1.0),

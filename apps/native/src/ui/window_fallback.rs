@@ -92,6 +92,10 @@ fn failed(dark: bool) -> El {
     // CSS ch is the advance of "0" in this face, not a fraction of the font size.
     let measure = 44.0 * rune::text::measure("0", &[], body_font, None).0;
     const RELOAD: &str = "Reload the window";
+    // shell.css:23048–23049. Rune paints the ring inside the box; CSS lays out the border in addition to the padding.
+    const RELOAD_BORDER: f32 = 1.0;
+    const RELOAD_PAD_X: f32 = 14.0;
+    const RELOAD_PAD_Y: f32 = 6.0;
     let now = rune::Transition::none();
     col()
         .key("window-failed")
@@ -128,11 +132,11 @@ fn failed(dark: bool) -> El {
             row()
                 .key("window-reload")
                 .transition(now)
-                .px(14.0)
-                .py(6.0)
+                .px(RELOAD_PAD_X + RELOAD_BORDER)
+                .py(RELOAD_PAD_Y + RELOAD_BORDER)
                 .center()
                 .radius(l.t.px("radius-control"))
-                .border(1.0, l.c("border-control"))
+                .border(RELOAD_BORDER, l.c("border-control"))
                 .hover_border(l.c("border-hover"))
                 .fill(l.c("bg-control"))
                 .hover_group()
@@ -147,7 +151,18 @@ fn failed(dark: bool) -> El {
                         .color(l.c("text-control-fg"))
                         .group_color(l.c("text-primary")),
                 )
-                .on_press(reload),
+                .on_press(reload)
+                // An HTML button clicks on Enter when focused (WindowFallback.tsx:37–39).
+                // Rune already handles Space; don't make Reload the unfocused window's default.
+                .on_key(|s: &mut State, event, tx| {
+                    if event.key != Key::Enter || event.mods != rune::Mods::default() {
+                        return false;
+                    }
+                    if !tx.key_repeat() {
+                        reload(s);
+                    }
+                    true
+                }),
         )
 }
 

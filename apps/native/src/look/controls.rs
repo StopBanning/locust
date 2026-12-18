@@ -26,8 +26,11 @@ impl Look {
     pub(crate) fn window_fallback_type(&self) -> (TextStyle, TextStyle, TextStyle) {
         let body = self.t.px("text-body");
         let regular = TextStyle::new(body, 400.0);
-        let heading = TextStyle::new(self.t.px("text-screen-title"), 500.0);
-        (heading, regular.lh(body * 1.5), regular)
+        let title = self.t.px("text-screen-title");
+        // The title and button inherit the body’s unitless leading (shell.css:25,23033–23037,23053).
+        let leading: f32 = self.t.raw("leading-prose").parse().expect("the unitless prose leading");
+        let heading = TextStyle::new(title, 500.0).lh(title * leading);
+        (heading, regular.lh(body * 1.5), regular.lh(body * leading))
     }
 }
 

@@ -984,52 +984,88 @@ pub(super) fn window_focused(s: &mut State, now: std::time::Instant) {
     }
 }
 
+/// SignInButton.tsx:91–112 and shell.css:5858–5881: the Settings row's quiet action,
+/// including the two choices after it asks, is text with a focus ring, not a filled button.
+fn quiet_sign_in(s: &State, l: &crate::look::controls::Look, words: &'static str, key: String, disabled: bool) -> El {
+    let hot = !disabled && s.hover.is_open(&key);
+    let ink = l.c(if hot { "text-primary" } else { "text-muted" });
+    let label = text(words).font(type_::BODY).color(ink)
+        .spans(hot.then(|| rune::Span::new(0, words.len()).underline(ink)).into_iter().collect::<Vec<_>>());
+    let hover_key = key.clone();
+    let action = row().key(key).child(label).self_start()
+        .px(l.t.px("space-3")).py(l.t.px("space-2"))
+        .label(words).role("button").focusable(!disabled).disabled(disabled)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"));
+    if disabled { action } else {
+        action.cursor(rune::Cursor::Pointer)
+            .on_hover_change(move |s: &mut State, on, _| s.hover.set(&hover_key, on))
+    }
+}
+
 /// A row's Sign in or Sign in again, as SignInButton draws it: the button, the warning with Open it and Cancel, or the
 /// line saying to finish in the window that opened.
-fn sign_in_part(s: &State, l: &crate::look::controls::Look, f: &Found, again: bool) -> El {
+fn sign_in_part(s: &State, l: &crate::look::controls::Look, f: &Found, again: bool, for_home: bool) -> El {
     use crate::look::controls::{Tone, button};
     let id = f.id.clone();
     let command = agents::sign_in_command(&id, again).unwrap_or_default();
     let title = sign_in_title(&command, again);
     let key = if again { format!("agents-sign-in-again-{id}") } else { format!("agents-sign-in-{id}") };
     let words = if again { "Sign in again" } else { "Sign in" };
+    let quiet = again && !for_home;
+    let choice = |words: &'static str, key: String, disabled| {
+        if quiet { quiet_sign_in(s, l, words, key, disabled) }
+        else { button(l, words, Tone::Neutral, disabled).key(key).self_start() }
+    };
+    // SignInButton.tsx:53–60; shell.css:6171–6175. The right-side receipt shares the
+    // quiet sign-in ink and size, with only the failed command in the mono face.
+    let receipt = |words: String, mono: bool| {
+        let e = text(words).wrap();
+        if quiet {
+            let size = l.t.px("text-mono-label");
+            let ty = rune::TextStyle { size, line_height: size * type_::LEADING, ..type_::BODY };
+            e.font(if mono { ty.mono() } else { ty }).color(l.c("text-muted")).shrink()
+        } else {
+            e.font(if mono { l.ty.mono } else { l.ty.body }).color(l.c("text-secondary"))
+        }
+    };
     match s.agents_sign_in_rows.get(&f.id) {
-        Some(SignInRow::Opening { .. }) => button(l, words, Tone::Neutral, true).key(key).help(title).self_start(),
-        Some(SignInRow::Failed { again: failed_again, why }) if *failed_again == again => text(command)
-            .font(l.ty.mono).color(l.c("text-secondary")).wrap()
+        Some(SignInRow::Opening { .. }) => choice(words, key, true).help(title),
+        Some(SignInRow::Failed { again: failed_again, why }) if *failed_again == again => receipt(command, true)
             .key(format!("agents-sign-in-failed-{id}")).help(why.clone()),
-        Some(SignInRow::Opened { again: opened_again, .. }) if *opened_again == again => text(agents::sign_in_opened_line(&f.id, again))
-            .font(l.ty.body)
-            .color(l.c("text-secondary"))
-            .wrap()
-            .key(format!("agents-sign-in-opened-{}", f.id)),
+        Some(SignInRow::Opened { again: opened_again, .. }) if *opened_again == again => {
+            receipt(agents::sign_in_opened_line(&f.id, again), false).key(format!("agents-sign-in-opened-{}", f.id))
+        }
         Some(SignInRow::Confirm) if again => {
             let open = id.clone();
-            col()
-                .gap(6.0)
-                .key(format!("agents-sign-in-again-confirm-{}", f.id))
-                .role("group")
-                .label(format!("Sign in to {} again", f.display_name))
-                .child(text(agents::sign_in_again_warning(&f.id, &f.display_name)).font(l.ty.body).color(l.c("text-secondary")).wrap())
-                .child(
-                    row()
-                        .gap(8.0)
-                        .child(button(l, "Open it", Tone::Neutral, false).key(format!("agents-sign-in-again-open-{}", f.id)).on_press(move |s: &mut State| sign_in(s, &open, true)))
-                        .child(button(l, "Cancel", Tone::Neutral, false).key(format!("agents-sign-in-again-cancel-{}", f.id)).on_press(move |s: &mut State| {
-                            if matches!(s.agents_sign_in_rows.get(&id), Some(SignInRow::Confirm)) {
-                                s.agents_sign_in_rows.remove(&id);
-                            }
-                        })),
-                )
+            let open_it = choice("Open it", format!("agents-sign-in-again-open-{}", f.id), false)
+                .on_press(move |s: &mut State| sign_in(s, &open, true));
+            let cancel = choice("Cancel", format!("agents-sign-in-again-cancel-{}", f.id), false)
+                .on_press(move |s: &mut State| {
+                    if matches!(s.agents_sign_in_rows.get(&id), Some(SignInRow::Confirm)) {
+                        s.agents_sign_in_rows.remove(&id);
+                    }
+                });
+            let warning = receipt(agents::sign_in_again_warning(&f.id, &f.display_name), false);
+            // .lc-runtimecell__confirm, shell.css:5843–5856: the warning can wrap,
+            // and the choices sit at the end of the same right-aligned flex row.
+            let group = if quiet {
+                const CONFIRM_MAX: f32 = 320.0;
+                row().max_w(CONFIRM_MAX).min_w(0.0).shrink().center_y().justify_end().flex_wrap()
+                    .gaps(l.t.px("space-1"), l.t.px("space-2"))
+                    .child(warning.align(rune::Align::End)).child(open_it).child(cancel)
+            } else {
+                col().gap(6.0).child(warning).child(row().gap(8.0).child(open_it).child(cancel))
+            };
+            group.key(format!("agents-sign-in-again-confirm-{}", f.id))
+                .role("group").label(format!("Sign in to {} again", f.display_name))
         }
-        _ if again => button(l, words, Tone::Neutral, false)
-            .key(key).help(title).self_start()
+        _ if again => choice(words, key, false).help(title)
             .on_press(move |s: &mut State| {
                 if !matches!(s.agents_sign_in_rows.get(&id), Some(SignInRow::Opening { .. } | SignInRow::Opened { again: true, .. })) {
                     s.agents_sign_in_rows.insert(id.clone(), SignInRow::Confirm);
                 }
             }),
-        _ => button(l, words, Tone::Neutral, false).key(key).help(title).self_start()
+        _ => choice(words, key, false).help(title)
             .on_press(move |s: &mut State| sign_in(s, &id, false)),
     }
 }
@@ -1201,11 +1237,14 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
             && let Some(line) = agents::sign_in_command(&f.id, false)
         {
             let command = line.strip_prefix("run ").unwrap_or(&line).to_owned();
-            words = words.child(copy_line(&l, format!("agents-copy-sign-in-{}", f.id), command)).child(sign_in_part(s, &l, &f, false));
+            words = words.child(copy_line(&l, format!("agents-copy-sign-in-{}", f.id), command)).child(sign_in_part(s, &l, &f, false, for_home));
         }
-        // Signed in: Sign in again, to change accounts with the CLI's own command (Colin, 2026-10-02).
-        if matches!(status.tag, "READY" | "ACTIVE") && f.auth == agents::Auth::Authenticated && agents::sign_in_command(&f.id, true).is_some() {
-            words = words.child(sign_in_part(s, &l, &f, true));
+        // Screens.tsx:2482–2483: the Settings action follows the status at
+        // the top-right edge, separate from the descriptive column and its accounts.
+        let again = matches!(status.tag, "READY" | "ACTIVE") && f.auth == agents::Auth::Authenticated
+            && agents::sign_in_command(&f.id, true).is_some();
+        if for_home && again {
+            words = words.child(sign_in_part(s, &l, &f, true, for_home));
         }
         if let Some(setup) = setup_part(s, &l, &f) {
             words = words.child(setup);
@@ -1231,7 +1270,9 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
         } else {
             settings_runtime_tag(&l, &f.id, tag_words)
         };
-        let runtime_row = row().gap(12.0).w_full().child(words).child(tag).key(format!("agents-row-{}", f.id));
+        let runtime_row = row().gap(l.t.px("space-5")).w_full().child(words).child(tag)
+            .children((!for_home && again).then(|| sign_in_part(s, &l, &f, true, for_home)))
+            .key(format!("agents-row-{}", f.id));
         if for_home {
             list = list.child(runtime_row.padding(12.0));
         } else {
@@ -1240,7 +1281,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
             if i > 0 {
                 list = list.child(el().w_full().h(1.0).fill(l.c("text-primary").alpha(0.08)).a11y_hidden());
             }
-            list = list.child(runtime_row.py(11.0));
+            list = list.child(runtime_row.items_start().py(11.0));
         }
     }
     if let Some(said) = &s.agents_sign_in_said {
@@ -1597,8 +1638,10 @@ mod tests {
         ]);
         assert_eq!(drawn_order(&rt), ["codex", "antigravity", "claude", "muse", "gemini", "omniroute"]);
         let tags: Vec<String> = drawn_order(&rt).iter().map(|id| row_words(&rt, id)).collect();
-        for (words, tag) in tags.iter().zip(["Ready", "Experimental", "Sign in", "Not installed", "Planned", "Planned"]) {
-            assert!(words.ends_with(tag), "{words} should carry {tag}");
+        // Screens.tsx:2472–2483: READY precedes the signed-in action in Settings.
+        // Rows without that action still end with the tag.
+        for (words, suffix) in tags.iter().zip(["Ready | Sign in again", "Experimental", "Sign in", "Not installed", "Planned", "Planned"]) {
+            assert!(words.ends_with(suffix), "{words} should end with {suffix}");
         }
     }
 
@@ -1622,9 +1665,9 @@ mod tests {
         ]);
         recheck(&mut rt, vec![agents::pending_found("claude", "Claude Code"), agent("codex", "Codex CLI", None, Auth::Authenticated, Probe::Ready)]);
         let claude = row_words(&rt, "claude");
-        // A signed-in row carries Sign in again, to change accounts (SignInButton `again`).
-        assert_eq!(claude, "Claude Code | 2.1.270 | Sign in again | Ready");
-        assert_eq!(row_words(&rt, "codex"), "Codex CLI | 0.153.0 | Sign in again | Ready");
+        // Screens.tsx:2472–2483: a signed-in row's tag comes before Sign in again.
+        assert_eq!(claude, "Claude Code | 2.1.270 | Ready | Sign in again");
+        assert_eq!(row_words(&rt, "codex"), "Codex CLI | 0.153.0 | Ready | Sign in again");
     }
 
     // case: takes every DEFINITE answer at once, including the unwelcome ones
@@ -1647,7 +1690,7 @@ mod tests {
         assert!(row_words(&rt, "cursor").ends_with("Not installed"), "{}", row_words(&rt, "cursor"));
         assert!(!row_words(&rt, "cursor").contains("1.0"), "{}", row_words(&rt, "cursor"));
         assert_eq!(row_words(&rt, "opencode"), "OpenCode | 1.18.27 | Ready");
-        assert_eq!(row_words(&rt, "codex"), "Codex CLI | 0.58.0 | Sign in again | Ready");
+        assert_eq!(row_words(&rt, "codex"), "Codex CLI | 0.58.0 | Ready | Sign in again");
     }
 }
 
@@ -1671,3 +1714,7 @@ mod agent_runtime_tag_geometry_tests;
 #[cfg(test)]
 #[path = "agents_inline_usage_tests.rs"]
 mod agents_inline_usage_tests;
+
+#[cfg(test)]
+#[path = "agents_regular_account_tests.rs"]
+mod agents_regular_account_tests;
