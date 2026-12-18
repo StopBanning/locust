@@ -102,7 +102,10 @@ fn sheet_view(book: &Workbook, shown: usize, key: Option<WorkbookKey>, p: &Palet
     let sheet = &book.sheets[shown];
     let theme = crate::look::tokens(p.dark);
     // .lc-sheet is a 6px stack; a short workbook needn't fill the viewer's available height.
-    let mut view = col().key(mode.key("")).w_full().gap(theme.px("space-3")).min_h(0.0).shrink();
+    let mut view = col().key(mode.key("")).w_full().gap(theme.px("space-3")).min_h(0.0);
+    if matches!(mode, Mode::Viewer { viewport_height: None }) {
+        view = view.shrink();
+    }
     if sheet.rows.is_empty() {
         view = view.child(sheet_note(format!("{} is empty.", sheet.name), p, mode));
     } else {
@@ -250,15 +253,16 @@ fn sheet_grid(sheet: &SheetTable, p: &Palette, mode: Mode) -> El {
     }
     // Shell.css:21284–21292. Width is this pane's, not the table's. Compact has no height cap.
     let radius = theme.px("radius-control");
-    let frame = col().h(grid_h + 2.0).min_h(0.0).shrink().w_full()
+    let frame = col().min_h(0.0).w_full()
         .radius(radius).border(1.0, hairline).border_layout().clip_rounded(radius).child(table);
     match mode {
-        Mode::Compact => frame.key(mode.key("scroll")).scroll_x(),
+        Mode::Compact => frame.h(grid_h + 2.0).key(mode.key("scroll")).scroll_x(),
         Mode::Viewer { viewport_height } => {
             let frame = frame.key(mode.key("grid")).scroll_xy();
             match viewport_height {
-                Some(height) => frame.max_h((height - VIEWPORT_CLEARANCE).max(0.0)),
-                None => frame,
+                // An explicit bounded basis keeps flex from shrinking the oversized content a second time.
+                Some(height) => frame.h((grid_h + 2.0).min((height - VIEWPORT_CLEARANCE).max(0.0))),
+                None => frame.h(grid_h + 2.0).shrink(),
             }
         }
     }
