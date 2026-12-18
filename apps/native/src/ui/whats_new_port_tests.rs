@@ -403,7 +403,7 @@ fn job156_a_long_splash_scrolls_just_its_body_in_a_short_window() {
     assert!(panel.rect[3] <= 420.0 - l.t.px("titlebar-height") - l.t.px("space-8") + 0.5, "the panel is capped");
     let (x, y) = (body.rect[0] + body.rect[2] / 2.0, body.rect[1] + body.rect[3] / 2.0);
     rt.pointer_move(x, y);
-    rt.wheel(x, y, 240.0);
+    rt.wheel(x, y, -240.0);
     settled(&mut rt);
     assert_eq!(item(&rt, "whats-new-head").rect, head.rect);
     assert_eq!(item(&rt, "whats-new-foot").rect, foot.rect);
