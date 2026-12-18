@@ -1243,7 +1243,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .children(target.ledger.and_then(|_| crate::edit_message::line(s, p)))
             .child(
                 // shell.css:25131: four pixels from the box to the row of quiet controls.
-                col().w_full().gap(4.0).child(crate::window_glass::liquid_composer(s, p.dark, crate::look::controls::composer_box(&l)).key("composer-box")
+                col().key("composer-form-layout").w_full().gap(4.0).child(crate::window_glass::liquid_composer(s, p.dark, crate::look::controls::composer_box(&l)).key("composer-box")
                     // The + in a slot as tall as the send, so on the last line both share the line's centre.
                     .child(row().h(crate::look::controls::SEND_SIZE).center_y().child(plus_seat(s, &l)))
                     .child(composer)
@@ -1337,7 +1337,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .child(terminal_panel::commands(s, p))
             .child(commit_panel::view(s, p).map_or_else(row, |panel| row().w_full().px(24.0).pb(8.0).child(panel)))
             .child(column(picker, width))
-            .child(column(composer_with_status(composer_stack, status), width))
+            .child(column(composer_with_status(composer_stack, status), width).key("thread-composer-layout"))
             .children(overlays)
     } else {
         col()
@@ -2083,13 +2083,12 @@ fn composer_status(s: &State, p: &Palette) -> Option<El> {
 // and message box share one centered, bounded composer column.
 const COMPOSER_GUTTER: f32 = 24.0;
 fn composer_with_status(composer: El, status: Option<El>) -> El {
-    if let Some(status) = status {
-        col().key("composer-with-status").w_full().min_w(0.0).shrink()
-            .child(col().w_full().min_w(0.0).px(COMPOSER_GUTTER).child(status))
-            .child(composer)
-    } else {
-        composer
-    }
+    // Composer.tsx:1791–1828 keeps the composer in the same tree while a
+    // notice, or an earlier part of the thread, comes and goes.
+    col().key("composer-with-status").w_full().min_w(0.0).shrink()
+        .children(status.map(|status| col().key("composer-status-lane").w_full().min_w(0.0)
+            .px(COMPOSER_GUTTER).child(status)))
+        .child(composer)
 }
 
 /// The CSS content width, before each column's 24-point gutters.

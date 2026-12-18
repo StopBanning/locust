@@ -76,7 +76,8 @@ fn assert_starting_in_thread(rt: &rune::Runtime<State>) {
     let clock = shown(rt, "live-step-time");
     assert_eq!(clock.text.as_deref(), Some("· 0s"));
     assert!(clock.rect[0] >= words.rect[0] + words.rect[2], "clock follows the starting word");
-    assert!(words.rect[1] < shown(rt, "composer-box").rect[1], "Starting belongs in the thread");
+    assert!(words.path.contains("/messages/") && !words.path.contains("/composer-box/"),
+        "Starting belongs in the thread, not the composer: {}", words.path);
 }
 
 // Electron 3f8b2e0b2 App.tsx:5827–5843; Thread.tsx:527–545; missionView.ts:4393;

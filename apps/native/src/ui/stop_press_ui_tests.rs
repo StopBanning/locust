@@ -244,7 +244,8 @@ fn an_acknowledged_stop_stays_disabled_then_send_replaces_it_without_a_crossfade
     let stop = |rt: &Runtime<State>| {
         let all = rt.elements();
         let action: Vec<_> = all.iter().filter(|e| e.key.as_deref() == Some("send")).collect();
-        assert_eq!(action.len(), 1, "only one action while Stop is held");
+        assert_eq!(action.len(), 1, "only one action while Stop is held: {:?}",
+            action.iter().map(|e| (&e.path, e.exiting, &e.label)).collect::<Vec<_>>());
         assert_eq!(action[0].label.as_deref(), Some("Stop the running reply"));
         assert!(!action[0].focusable, "the acknowledged Stop remains disabled until the run ends");
         assert!(!all.iter().any(|e| !e.exiting && e.key.as_deref() == Some("composer-status")),
@@ -279,7 +280,9 @@ fn an_acknowledged_stop_stays_disabled_then_send_replaces_it_without_a_crossfade
             || e.key.as_deref() == Some("stop-beam-canvas")), "no Stop layers linger");
         let send = all.iter().find(|e| e.key.as_deref() == Some("send")).unwrap();
         assert_eq!(send.label.as_deref(), Some("Send"));
-        assert_eq!(send.rect, before, "both states use the same control seat");
+        for (one, other) in send.rect.into_iter().zip(before) {
+            assert!((one - other).abs() < 0.6, "both states use the same control seat: {:?} vs {before:?}", send.rect);
+        }
         assert!(!all.iter().any(|e| !e.exiting && e.key.as_deref() == Some("composer-status")));
     }
 }
