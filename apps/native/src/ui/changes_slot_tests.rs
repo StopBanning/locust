@@ -182,6 +182,8 @@ fn capture_job163_changes() {
             mission_id: "m_1".into(), prompt: prompt.into(), runtime: "codex".into(),
             model: "gpt-6.1-sol".into(), created_at: at.into(), ..Default::default()
         }];
+        pane.header.id = "codec".into();
+        s.teammates[0].id = "codec".into();
         pane.snapshot.started_at = at.into();
         pane.snapshot.run_end = Some(ledger::RunEnd::Completed);
         s.ledger_restored = true;
@@ -191,12 +193,12 @@ fn capture_job163_changes() {
         }];
         s.teammates.extend([
             Teammate {
-                id: "tm_argon".into(), name: "Argon".into(), role: "Code & Migrations".into(),
+                id: "argon".into(), name: "Argon".into(), role: "Code & Migrations".into(),
                 runtime: Some("antigravity".into()), model: Some("Gemini 3.8 Flash".into()),
                 ..pane.header.clone()
             },
             Teammate {
-                id: "tm_scout".into(), name: "Scout".into(), role: "Custom".into(),
+                id: "scout".into(), name: "Scout".into(), role: "Custom".into(),
                 runtime: Some("opencode".into()), model: Some("deepseek-v4.1-flash-free".into()),
                 ..pane.header.clone()
             },

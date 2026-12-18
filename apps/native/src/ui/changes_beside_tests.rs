@@ -16,7 +16,7 @@ fn mount(diff: Option<Result<changes::Folder, String>>, dark: bool) -> Runtime<S
     s.changes.open = true;
     s.changes.diff = diff;
     s.changes.files = false;
-    let mut rt = Runtime::new(
+    let mut rt = Runtime::with_text(
         s,
         |s, cx| {
             if s.changes.open {
@@ -27,6 +27,7 @@ fn mount(diff: Option<Result<changes::Folder, String>>, dark: bool) -> Runtime<S
         },
         (520.0, 640.0),
         Env::new(dark, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES),
     );
     let (sans, mono) = crate::look::FAMILIES;
     rt.set_font_families(sans, mono);
@@ -229,4 +230,27 @@ fn beside_changes_keeps_the_disclosure_with_its_path_when_git_reorders_files() {
     assert!(moved.label.as_deref().unwrap().starts_with("src/modified.txt"));
     assert_eq!(moved.expanded, Some(false), "the same path stays folded at its new position");
     assert_eq!(element(&rt, "changes-file-1").expanded, Some(true), "the row at the old index is unrelated");
+}
+
+
+// case: apps/desktop/src/renderer/src/components/DiffView.tsx:53–64; shell.css:2500–2505,2623–2629.
+#[test]
+fn beside_changes_wraps_only_when_the_code_exceeds_its_column() {
+    let mut rt = mount(Some(Ok(diff_fixture())), true);
+    click(&mut rt, "changes-files");
+    let line = |rt: &Runtime<State>, key: &str| {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)
+            && e.path.contains("/changes-section-1/")).expect("the modified file's line").rect
+    };
+    let short = line(&rt, "diff-row-0-0");
+    let neighbor = line(&rt, "diff-row-0-3");
+    assert!((short[3] - neighbor[3]).abs() < 0.5, "a short context line fits the same row as its neighbor");
+    rt.update(|s, _| {
+        let Some(Ok(diff)) = &mut s.changes.diff else { panic!("fixture diff"); };
+        diff.files[1].hunks[0].rows[0].text = "long context line ".repeat(30);
+    });
+    rt.frame(0.016);
+    let long = line(&rt, "diff-row-0-0");
+    assert!((long[2] - short[2]).abs() < 0.5, "a long line does not widen the grid");
+    assert!(long[3] > short[3] * 2.0, "the remaining column wraps a genuinely long line");
 }
