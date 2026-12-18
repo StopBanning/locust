@@ -144,7 +144,10 @@ fn pressing_the_split_changes_button_opens_the_windows_folder() {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     draw(&mut rt);
-    assert_eq!(rt.state.page, crate::pages::Page::Changes);
+    // Electron App.tsx:10405–10411 toggles the side panel, not the screen.
+    assert_eq!(rt.state.page, crate::pages::Page::Conversation);
+    assert!(rt.find("changes-panel").is_some(), "the Changes button mounts the real panel");
+    assert!(rt.find("composer").is_some(), "the shown thread still has its message box");
     assert_eq!(rt.state.changes.folder, PathBuf::from(FOLDER));
     assert!(!rt.state.inspector_open, "Changes replaces Activity");
 }
