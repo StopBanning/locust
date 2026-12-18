@@ -139,3 +139,79 @@ fn a_turn_is_from_the_background_when_a_run_brought_it_in() {
     assert!(crate::terminal_divider::brought_in_from_background(&s, "mission_back"));
     assert!(!crate::terminal_divider::brought_in_from_background(&s, "mission_other"));
 }
+
+const SHELL: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+
+fn handoff_rule(selector: &str) -> &'static str {
+    SHELL.split_once(selector).unwrap().1.split_once('}').unwrap().0
+}
+
+fn last_line_ink<S: 'static>(rt: &rune::Runtime<S>, rect: [f32; 4]) -> Option<f32> {
+    let [x, y, w, h] = rect;
+    let line_h = type_::BODY.size * type_::LEADING;
+    let mut glyphs = rt.instances.iter().filter(|i| {
+        let [left, top, wide, high] = i.rect;
+        let mid = top + high / 2.0;
+        i.uv[0] != i.uv[2] && i.fill[3] > 0.0
+            && left >= x - 2.0 && left + wide <= x + w + 2.0
+            && mid >= y + h - line_h && mid < y + h
+    }).peekable();
+    glyphs.peek()?;
+    let (lo, hi) = glyphs.fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), i| {
+        (lo.min(i.rect[0]), hi.max(i.rect[0] + i.rect[2]))
+    });
+    Some(hi - lo)
+}
+
+// case: shell.css:15466-15470, TerminalDivider.tsx:59 — the mounted note uses pretty wrapping, not a last-word orphan.
+#[test]
+fn job154_terminal_divider_pretty_wraps_its_real_permissions_note() {
+    assert!(handoff_rule(".lc-handoff__note {").contains("text-wrap: pretty;"));
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let style = type_::BODY;
+    let seam_state = TerminalSeam::Into("claude".into());
+    let (_, note) = crate::terminal_divider::words(&seam_state);
+    let note = note.unwrap();
+    let fonts = || rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut reference = fonts();
+    // Select widths from the app's own font metrics, not the platform's font fallback or a fixture's pixels.
+    for width in (120..440).step_by(3) {
+        let mut rt = rune::Runtime::with_text((seam_state.clone(), false), drawn, (width as f32, 400.0), rune::Env::new(true, 1.0), fonts());
+        rt.frame(0.0);
+        let note_box = said(&rt, &note).rect;
+        let w = note_box[2];
+        let options = rune::text::RichLayoutOptions::new();
+        let greedy = reference.layout_rich_with(&note, &[], style, 1.0, Some(w), options);
+        let pretty = reference.layout_rich_with(&note, &[], style, 1.0, Some(w), options.pretty_lines());
+        let g = greedy.lines().last().map(|l| l.metrics().advance - l.metrics().hanging_advance).unwrap_or_default();
+        let p = pretty.lines().last().map(|l| l.metrics().advance - l.metrics().hanging_advance).unwrap_or_default();
+        if p > g + 13.0 {
+            let drawn = last_line_ink(&rt, note_box).expect("the mounted production note painted its last line");
+            assert!((drawn - p).abs() < (drawn - g).abs(), "mounted last line {drawn} at {w}px is greedy {g}, not pretty {p}");
+            return;
+        }
+    }
+    panic!("a width where the real note's orphan can move");
+}
+
+// case: TerminalDivider.tsx:19-27,34-44,48-61 — a conversation separator is not a resize handle.
+#[test]
+fn job154_terminal_divider_does_not_react_to_hover_or_drag() {
+    let mut rt = seam(TerminalSeam::Into("claude".into()), false, 800.0);
+    let before = info(&rt, "seam");
+    let body = info(&rt, "terminal-seam-body").rect;
+    assert_eq!(before.role, "separator");
+    assert!(!before.focusable);
+    let x = body[0] + body[2] / 2.0;
+    let y = body[1] + body[3] / 2.0;
+    rt.pointer_move(x, y);
+    rt.frame(0.016);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 70.0, y + 5.0);
+    rt.frame(0.016);
+    assert_eq!(info(&rt, "terminal-seam-body").rect, body);
+    rt.pointer_up(x + 70.0, y + 5.0);
+    rt.frame(0.016);
+    let after = info(&rt, "seam");
+    assert_eq!((after.rect, after.fill, after.label), (before.rect, before.fill, before.label));
+}
