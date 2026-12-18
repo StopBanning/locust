@@ -152,7 +152,7 @@ pub(super) fn thread_picture(s: &State, path: &str) -> Option<rune::Image> {
     (image.is_ready() && image.error().is_none()).then_some(image)
 }
 
-fn card(image: &rune::Image, path: &str, caption: Option<&str>, open: bool) -> Option<El> {
+fn card(image: &rune::Image, path: &str, caption: Option<&str>, open: bool, focus: Color) -> Option<El> {
     let [source_w, source_h] = image.size()?;
     let (source_w, source_h) = (source_w.max(1) as f32, source_h.max(1) as f32);
     let scale = (PICTURE_MAX_HEIGHT / source_h).min(1.0);
@@ -169,8 +169,10 @@ fn card(image: &rune::Image, path: &str, caption: Option<&str>, open: bool) -> O
         path: locust_core::reply_pictures::local_image_path(path).unwrap_or_else(|| path.to_owned()), start: 0, end: 0,
     };
     // ThreadImage.tsx:11–13 and shell.css:23403: a plain button, not a filled or bordered card.
+    // tokens.css:1006–1023 gives buttons a shared keyboard-only focus ring.
     Some(image_box.role("button").label(format!("Open {path}")).focusable(true).help(path.to_owned())
         .cursor(rune::Cursor::Pointer)
+        .focus_ring(2.0, 2.0, focus)
         .on_press(move |s: &mut State| crate::reply_actions::open_file(s, target.clone())))
 }
 
@@ -390,7 +392,7 @@ pub(super) fn activity_picture(s: &State, path: &str, p: &Palette) -> Option<El>
     let image = thread_picture(s, path)?;
     let l = crate::look::controls::Look::new(p.dark);
     let gap = l.t.px("space-5");
-    let card = card(&image, path, None, true)?;
+    let card = card(&image, path, None, true, l.c("focus-ring"))?;
     Some(row().key(format!("activity-picture:{path}")).w_full().pt(l.t.px("space-1")).pr(gap).pb(l.t.px("space-4")).pl(gap * 2.0 + 14.0).child(card))
 }
 
@@ -415,8 +417,8 @@ pub(super) fn reply_pictures(s: &State, body: &str) -> HashMap<String, rune::Ima
 
 /// A local Markdown picture with the caption (even an explicitly empty one) beneath it.
 pub(super) fn reply_picture_card(image: &rune::Image, src: &str, alt: &str, open: bool, p: &Palette) -> Option<El> {
-    let picture = card(image, src, Some(alt), open)?;
     let l = crate::look::controls::Look::new(p.dark);
+    let picture = card(image, src, Some(alt), open, l.c("focus-ring"))?;
     Some(col().w_full().gap(l.t.px("space-2")).py(l.t.px("space-4"))
         .child(row().w_full().child(picture))
         .child(text(alt).font(type_::LABEL).color(l.c("text-muted")).key("picture-caption")))
