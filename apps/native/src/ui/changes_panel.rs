@@ -453,7 +453,7 @@ fn head(s: &State, p: &Palette, beside: bool) -> El {
         .key("changes-files");
     let files = if panel.files { files.fill(l.c("bg-control")) } else { files };
     let branch = match &panel.diff {
-        Some(Ok(diff)) => format!("{} → {}", diff.base, diff.branch),
+        Some(Ok(diff)) if !beside || !clean_folder(diff) => format!("{} → {}", diff.base, diff.branch),
         _ => "Changes".into(),
     };
     let mut row_ = row()
@@ -871,6 +871,12 @@ fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette) -> El {
     files
 }
 
+// Electron's folder-commit.ts:384 reports kind:none before the panel sees an
+// empty patch with no commits; Native's git reader keeps those as a Folder.
+fn clean_folder(diff: &changes::Folder) -> bool {
+    diff.files.is_empty() && diff.commits.is_empty() && diff.raw.trim().is_empty()
+}
+
 fn description(l: &crate::look::controls::Look) -> rune::TextStyle {
     let size = l.t.px("text-description");
     rune::TextStyle { size, line_height: size * type_::LEADING, ..type_::BODY }
@@ -1004,10 +1010,14 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>) -> El {
         Some(Ok(diff)) => {
             if diff.files.is_empty() {
                 body = body.child(
-                    changes_note(changes::empty_diff_words(diff.commits.len()), p, beside),
+                    changes_note(if beside && !clean_folder(diff) {
+                        "This commit changes no files Locust can show."
+                    } else {
+                        changes::empty_diff_words(diff.commits.len())
+                    }, p, beside),
                 )
             }
-            if panel.files {
+            if panel.files && (!beside || !clean_folder(diff)) {
                 side = Some(changed_files(panel, diff, p));
             }
             let teammate = selected_conversation(s).map_or_else(|| "Your teammate".to_owned(), |(t, _)| t.name.clone());

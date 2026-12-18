@@ -59,6 +59,8 @@ fn beside_changes_keeps_its_frame_and_close_in_loading_clean_and_no_repository_s
             assert_eq!(pane.fill, l.c("bg-chrome"));
             assert_eq!(pane.border, l.c("border-hairline"));
             assert!(says(&rt, words), "expected {words:?}");
+            assert!(says(&rt, "Changes"));
+            click(&mut rt, "changes-files");
             assert!(rt.find("changes-side").is_none());
             click(&mut rt, "changes-close");
             assert!(rt.find("changes-panel").is_none());
