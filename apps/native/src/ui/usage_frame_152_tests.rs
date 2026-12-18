@@ -116,6 +116,23 @@ fn live_usage_returns_to_a_read_range_without_discarding_its_result() {
 }
 
 #[test]
+fn a_reopened_usage_dialog_keeps_no_range_read_in_the_last_visit() {
+    // case: UsageDialog.tsx:55–75. The results kept per range live in the mounted dialog's own state, so closing it
+    // drops every one of them: a range read in the last visit is read again, never drawn from that visit.
+    let mut s = State::default();
+    scene(&mut s);
+    let mut rt = mounted(s, (1120.0, 800.0), true);
+    click(&mut rt, "usage-range-7d");
+    click(&mut rt, "usage-close-head");
+    assert!(!rt.state.usage_panel.open);
+    rt.update(|s, _| open(s));
+    rt.frame(0.0);
+    click(&mut rt, "usage-range-7d");
+    click(&mut rt, "usage-range-30d");
+    assert!(rt.find("usage-activity-facts").is_none(), "the 30-day result of the last visit is not this visit's");
+}
+
+#[test]
 fn live_usage_keeps_electrons_shared_segment_geometry_and_hover() {
     // case: UsageDialog.tsx:87–99; shell.css:3608–3649.
     let mut s = State::default();
