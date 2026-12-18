@@ -896,3 +896,75 @@ fn the_speaking_halftone_uses_lime_and_the_listening_orb_does_not() {
         assert!(listening.radius > before.radius && listening.radius < speaking.radius);
     }
 }
+
+fn picture_voice(s: &mut State) {
+    crate::scenes::empty_scene(s);
+    s.browser.initialized = true;
+    let state = std::env::var("LOCUST_JOB155_VOICE_LOOK").unwrap_or_else(|_| "rest".into());
+    s.voice.platform = Some("darwin");
+    // Demo keeps the run from touching a person’s workspace or loading a real audio bridge.
+    // State constructors below feed only inert mic and peer leases.
+    s.demo = false;
+    if state != "disabled" {
+        s.voice.audio = Some(Arc::new(AudioFixture(Arc::default())));
+        s.voice.transcriber = Some(words(200));
+    }
+    if matches!(state.as_str(), "opening" | "transcribing" | "recording") {
+        let capture_state = match state.as_str() {
+            "opening" => {
+                let (send, recv) = mpsc::channel();
+                std::mem::forget(send);
+                CaptureState::Opening(recv)
+            }
+            "transcribing" => {
+                let (send, recv) = mpsc::channel();
+                std::mem::forget(send);
+                CaptureState::Transcribing(recv)
+            }
+            _ => CaptureState::Recording(Mode::OpenAi, Box::new(Mic(Arc::default())),
+                RecordingClock { started: -65.0, seconds: 65 }),
+        };
+        s.voice.capture = Some(Capture {
+            cancel: Arc::default(), target: conversation_draft_key(s), state: capture_state
+        });
+    }
+    match state.as_str() {
+        "consent" => s.voice.consent_for = Some(conversation_draft_key(s)),
+        "missing-key" => s.voice.note = Some("Add your OpenAI API key in Settings > General. Your message is unchanged.".into()),
+        "empty" => s.voice.note = Some(NO_WORDS.into()),
+        "orb-calling" | "orb-listening" | "orb-speaking" | "orb-reduced" | "orb-ended" => {
+            let target = conversation_draft_key(s);
+            s.reduced_motion.set(state == "orb-reduced");
+            if state == "orb-ended" {
+                s.voice.ended_call = Some(EndedCall {
+                    lease: Arc::default(), target, name: None, seconds: 65, home: HomeCallWords::default()
+                });
+            } else {
+                let (started_tx, started) = mpsc::channel();
+                let (_events_tx, events) = mpsc::channel();
+                let levels = if matches!(state.as_str(), "orb-speaking" | "orb-reduced") { [0.1, 0.65] } else { [0.30, 0.0] };
+                s.voice.call = Some(Talk {
+                    cancel: Arc::default(), target, conversation: None,
+                    state: TalkState::Connected(Box::new(MeteredPeer(levels)), CallWindow { started, events }, state != "orb-calling"),
+                });
+                if state == "orb-calling" { std::mem::forget(started_tx); }
+                else { s.voice.call_clock = Some(RecordingClock { started: -65.0, seconds: 65 }); }
+            }
+        }
+        _ => {}
+    }
+}
+
+// Optional paired reference, with the app's actual workroom and its actual composer ground.
+#[test]
+#[ignore = "Job 155 capture: LOCUST_JOB155_VOICE_PNG, LOCUST_JOB155_VOICE_LOOK and LOCUST_JOB155_THEME"]
+fn render_job155_voice_surface() {
+    let Ok(path) = std::env::var("LOCUST_JOB155_VOICE_PNG") else { return };
+    let theme = std::env::var("LOCUST_JOB155_THEME").unwrap_or_else(|_| "dark".into());
+    let mut args: Vec<String> = ["--scene", "voice", "--snap", &path, "--at", "0.40", "--scale", "1", "--theme", &theme]
+        .into_iter().map(str::to_owned).collect();
+    if let Ok(script) = std::env::var("LOCUST_JOB155_VOICE_SCRIPT") {
+        args.extend(["--script".into(), script]);
+    }
+    crate::picture_render(&[("voice", picture_voice)], args);
+}
