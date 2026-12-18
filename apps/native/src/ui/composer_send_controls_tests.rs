@@ -458,6 +458,7 @@ fn send_reference_scene() -> State {
     let mode = std::env::var("LOCUST_JOB159_SEND_MODE").unwrap_or_else(|_| "empty".into());
     let mut s = if mode == "stop" { running("") }
         else { super::composer_footer_chip_tests::terminal_collision_scene() };
+    s.appearance = None;
     s.draft.text = if mode == "enabled" { "Send now".into() } else { String::new() };
     if mode == "enabled" {
         s.demo = false;
