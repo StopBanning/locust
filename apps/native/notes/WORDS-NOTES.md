@@ -80,11 +80,15 @@ Fix (Rust only), `core/src/teammate_work.rs`:
   once when the Team screen loads (`people_panel::reload` keeps them in `people_panel.last_runs`), never per frame. Ids
   that are not file names (`ledger::safe_id`) are skipped.
 - `last_run(listed, recorded)`: the later of the listed conversations' newest and the records'.
-- `last_run_words(runs, at, ago)`: how long ago; "never" only for a teammate with no runs; "unknown" for a time that
-  cannot be read, or for runs whose records are gone (trashed), so a card with runs never says "never".
+- `last_run_words(at, ago)`: how long ago. Job 158 follows Electron's distinction: "never" when no time is
+  available, "unknown" when a supplied date cannot be read. The ownership count doesn't decide the words.
+- `last_completed_routine_at(routines, owner)`: if neither source provides a readable mission clock, recover the
+  age from the latest saved completion for that teammate. A missed slot can also stamp the routine schedule,
+  but it must not look like a run.
 
-**Electron has the same bug** (Screens.tsx:691 vs :795, `teammateWork.ts:60` reads `theirs[0]?.lastUpdatedAt` from the
-recovered missions only). Not fixed there, as the brief says.
+**Electron reads only recovered mission dates** (Screens.tsx:692,795, `teammateWork.ts:60`). With the same owner
+and completion but no recovered mission it says "never". Native already checked recorded file times as well;
+Job 158 also reads the completed routine receipt so a recorded run doesn't lose its age when its mission is absent.
 
 Tests: `core/src/teammate_last_run_tests.rs` (6), `src/ui/team_last_run_tests.rs` (3, the Team screen over a real store).
 
