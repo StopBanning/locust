@@ -983,23 +983,22 @@ fn render_job155_voice_surface() {
     if let Ok(tree) = std::env::var("LOCUST_JOB155_VOICE_TREE") {
         args.extend(["--tree".into(), tree]);
     }
-    if std::env::var("LOCUST_JOB155_VOICE_LOOK").as_deref() == Ok("orb-reduced") {
-        // The only override is the host's reduced-motion preference. Then draw
-        // the actual window view with its usual layout, theme and component.
-        crate::HEADLESS.store(true, Ordering::Relaxed);
-        let app = crate::main_window_look(rune::App::new(rune::tooling::AppSpec {
-            scenes: &[("voice", picture_voice)],
-            setup: Some(crate::setup), poll: Some(crate::poll), on_key: Some(crate::on_key),
-            fonts: crate::look::FONTS, families: crate::look::FAMILIES,
-            ..rune::tooling::AppSpec::new("Locust", (1215.0, 800.0), State::default, |s, cx| {
+    // Keep the real main-window drawing and its ground. Only the host callbacks
+    // are replaced: this fixture installs inert PCM leases, not a profile reader
+    // or a conversation feed (which would overwrite the seeded workspace).
+    crate::HEADLESS.store(true, Ordering::Relaxed);
+    let app = crate::main_window_look(rune::App::new(rune::tooling::AppSpec {
+        scenes: &[("voice", picture_voice)],
+        poll: Some(tick), on_key: Some(crate::on_key),
+        fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Locust", (1215.0, 800.0), State::default, |s, cx| {
+            if std::env::var("LOCUST_JOB155_VOICE_LOOK").as_deref() == Ok("orb-reduced") {
                 cx.reduced_motion(true);
-                crate::view(s, cx)
-            })
-        }));
-        rune::tooling::headless(app, rune::tooling::Args::parse_from(args));
-    } else {
-        crate::picture_render(&[("voice", picture_voice)], args);
-    }
+            }
+            crate::view(s, cx)
+        })
+    }));
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args));
     PICTURE_CHANNELS.with(|slots| slots.borrow_mut().clear());
 }
 
