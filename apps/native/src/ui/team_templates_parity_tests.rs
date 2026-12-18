@@ -88,9 +88,22 @@ fn templates_home_header_has_electrons_frosted_chips_in_order() {
         let image = find(&rt, "home-team-from-image");
         let plus = find(&rt, "home-templates-new-plus");
         let header = find(&rt, "home-templates-top");
-        assert!(TEMPLATE.contains("Team from an image") && TEMPLATE.contains("size={13}"));
+        let icon_size = TEMPLATE.split_once("name=\"plus\" size={").unwrap().1.split_once('}').unwrap().0.parse().unwrap();
+        close(plus.rect[2], icon_size, "New teammate's plus size");
+        assert!(TEMPLATE.contains("Team from an image") && TEMPLATE.contains("New teammate"));
+        assert_eq!(image.label.as_deref(), Some("Team from an image"));
+        assert_eq!(new.label.as_deref(), Some("New teammate"));
         assert_eq!(heading.text.as_deref(), Some("Start with a team"));
+        let head = rule(".lc-agenthead__label,\n.lc-hometeam__head {");
+        close(heading.rect[3], px(head.split_once("font-size: ").unwrap().1.split_once(';').unwrap().0, &l) * type_::LEADING,
+            "the last Home section heading declaration wins");
         paint(heading.text_color.unwrap(), l.c("text-secondary"), "heading ink");
+        let shadow = rule(".lc-chipbutton {\n  height: 36px;").split_once("box-shadow:").unwrap().1.split_once(';').unwrap().0;
+        let mut shadows = shadow.trim().split(',').map(|entry| entry.split_whitespace().collect::<Vec<_>>());
+        let ring = shadows.next().unwrap();
+        let highlight = shadows.next().unwrap();
+        let shadow_ring = (px(ring[4], &l), color(&l, ring[5]));
+        let shadow_highlight = (px(highlight[2], &l), color(&l, highlight[5]));
         for control in [&image, &new] {
             close(control.rect[3], height, "chip height");
             close(control.radius, px(f("border-radius"), &l), "chip radius");
@@ -98,8 +111,8 @@ fn templates_home_header_has_electrons_frosted_chips_in_order() {
             paint(control.fill, color(&l, f("background")), "chip resting fill");
             let key = control.key.as_deref().unwrap();
             let shadows = rt.presented_pose(key).unwrap();
-            assert!(shadows.shadows().iter().any(|s| s.inset && s.spread == 1.0 && s.color == l.c("chip-ring")), "chip ring");
-            assert!(shadows.shadows().iter().any(|s| s.inset && s.y == 1.0 && s.color == l.c("chip-highlight")), "chip highlight");
+            assert!(shadows.shadows().iter().any(|s| s.inset && s.spread == shadow_ring.0 && s.color == shadow_ring.1), "chip ring");
+            assert!(shadows.shadows().iter().any(|s| s.inset && s.y == shadow_highlight.0 && s.color == shadow_highlight.1), "chip highlight");
             let at = rt.find(key).expect(key);
             rt.pointer_move(at.0, at.1);
             settle(&mut rt);
