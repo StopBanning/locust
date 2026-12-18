@@ -210,3 +210,19 @@ fn beside_changes_show_files_chord_belongs_to_the_panel_body() {
     rt.frame(0.016);
     assert!(rt.find("changes-side").is_none(), "the panel header is outside the shortcut's body");
 }
+
+// case: apps/desktop/src/renderer/src/components/ChangesPanel.tsx:40,63–80,93–99,239.
+#[test]
+fn beside_changes_keeps_the_disclosure_with_its_path_when_git_reorders_files() {
+    let mut rt = mount(Some(Ok(diff_fixture())), true);
+    click(&mut rt, "changes-file-1");
+    assert_eq!(element(&rt, "changes-file-1").expanded, Some(false));
+    let mut next = diff_fixture();
+    next.files.swap(0, 1);
+    rt.update(move |s, _| s.changes.diff = Some(Ok(next)));
+    rt.frame(0.016);
+    let moved = element(&rt, "changes-file-0");
+    assert!(moved.label.as_deref().unwrap().starts_with("src/modified.txt"));
+    assert_eq!(moved.expanded, Some(false), "the same path stays folded at its new position");
+    assert_eq!(element(&rt, "changes-file-1").expanded, Some(true), "the row at the old index is unrelated");
+}

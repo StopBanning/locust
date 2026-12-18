@@ -10,6 +10,8 @@ pub(super) struct Panel {
     pub folder: PathBuf,
     pub diff: Option<Result<changes::Folder, String>>,
     pub folded: HashSet<usize>,
+    /// The beside pane keeps a disclosure with its path across a Git reread.
+    folded_paths: HashSet<String>,
     pub expanded: HashSet<usize>,
     /// Open context folds keyed by (file, hunk, first-hidden-row index), matching Electron per-segment folds.
     pub contexts: HashSet<(usize, usize, usize)>,
@@ -347,6 +349,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         if let Some(folder) = s.home.folder_path.as_ref().map(PathBuf::from) {
             s.changes.folder = folder;
             s.changes.diff = None;
+            s.changes.folded_paths.clear();
             if !turn_running(s) {
                 refresh(s, None);
             }
@@ -584,10 +587,17 @@ fn more_menu(s: &State, p: &Palette, beside: bool) -> El {
             .child(item(files_words, |s| s.changes.files = !s.changes.files))
             .child(item("Collapse all files", |s| {
                 if let Some(Ok(d)) = &s.changes.diff {
-                    s.changes.folded = (0..d.files.len()).collect()
+                    if s.changes.open {
+                        s.changes.folded_paths = d.files.iter().map(|f| f.path.clone()).collect();
+                    } else {
+                        s.changes.folded = (0..d.files.len()).collect();
+                    }
                 }
             }))
-            .child(item("Expand all files", |s| s.changes.folded.clear()))
+            .child(item("Expand all files", |s| {
+                s.changes.folded_paths.clear();
+                s.changes.folded.clear();
+            }))
             .child(item("Refresh", |s| {
                 let showing = s.changes.diff.as_ref().and_then(|d| d.as_ref().ok())
                     .map(|d| d.showing.clone()).filter(|sha| sha != "all");
@@ -834,7 +844,11 @@ fn render_file_tree(
                     // A refresh can reorder rows between drawing the tree and pressing it.
                     let Some(Ok(diff)) = &s.changes.diff else { return };
                     let Some(active) = diff.files.iter().position(|file| file.path == path) else { return };
-                    s.changes.folded.remove(&active);
+                    if beside {
+                        s.changes.folded_paths.remove(&path);
+                    } else {
+                        s.changes.folded.remove(&active);
+                    }
                     tx.scroll_into_view_in("changes-diffs", format!("changes-file-{active}"));
                 });
         out.push(if let Some(folder) = beside_folder {
@@ -1064,7 +1078,11 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>, body_height: Option<f3
             for (position, i) in locust_core::walkthrough::reading_order(&paths, shown).into_iter().enumerate() {
                 let f = &diff.files[i];
                 let (a, d) = f.counts();
-                let open = !panel.folded.contains(&i);
+                let open = if beside {
+                    !panel.folded_paths.contains(&f.path)
+                } else {
+                    !panel.folded.contains(&i)
+                };
                 // .lc-changes__filehead, .lc-changes__filename and .lc-changes__filedir (shell.css:8171–8201).
                 let l = crate::look::controls::Look::new(p.dark);
                 let chevron = if open { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
@@ -1110,7 +1128,11 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>, body_height: Option<f3
                         {
                             return;
                         }
-                        if !s.changes.folded.remove(&i) {
+                        if beside {
+                            if !s.changes.folded_paths.remove(&path) {
+                                s.changes.folded_paths.insert(path.clone());
+                            }
+                        } else if !s.changes.folded.remove(&i) {
                             s.changes.folded.insert(i);
                         }
                     });
