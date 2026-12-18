@@ -30,6 +30,14 @@ pub fn shell_command_text(command: &str) -> String {
     unquoted.replace("\\\"", "\"").replace("\"\"", "\"").replace("''", "'").trim().to_owned()
 }
 
+/// Draw the shell detail from missionView.ts:3441–3446 followed by the
+/// activity entry's shellCommandText (:410–415). Leave the ledger text intact:
+/// its cancellation receipt intentionally says what the runtime recorded.
+pub fn displayed_command(command: &str) -> String {
+    let windows = shell_command_text(command);
+    if windows == command { without_shell_wrapper(command) } else { windows }
+}
+
 /// A running step names the command, not the thing that launched it (Electron `missionView.ts` `withoutShellWrapper`):
 /// `cmd /c`, `powershell -Command`, `bash -lc`, `/bin/sh -c` come off the front, and one pair of quotes comes off only
 /// when it encloses the whole rest. Anything else comes back trimmed and otherwise untouched; a wrapper with nothing

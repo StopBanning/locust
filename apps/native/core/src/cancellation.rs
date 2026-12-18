@@ -54,7 +54,14 @@ pub fn summary_with_planned(items: &[Item], runtime: &str, workspace: Option<&st
     let tools: Vec<(&Status, String)> = items
         .iter()
         .filter_map(|item| match item {
-            Item::Tool { status, summary, name, detail } if !detail.helper => Some((status, if summary.is_empty() { name.clone() } else { summary.clone() })),
+            Item::Tool { status, summary, name, detail } if !detail.helper => {
+                // The stopped receipt names the recorded command, not the
+                // title the activity row used (missionView.ts:4565–4583).
+                let recorded = if crate::command_outcomes::is_shell(name) && !detail.arguments.is_empty() {
+                    &detail.arguments
+                } else if summary.is_empty() { name } else { summary };
+                Some((status, recorded.clone()))
+            },
             _ => None,
         })
         .collect();

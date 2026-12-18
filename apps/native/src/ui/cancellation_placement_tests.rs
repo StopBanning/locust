@@ -256,3 +256,112 @@ fn draw_job160_stopped_receipt() {
         ["--snap", &path, "--scale", "1", "--at", "0", "--theme", &theme].map(str::to_owned).into()
     ));
 }
+
+const SLEEP_COMMAND: &str = "sleep 20 && echo done";
+const SLEEP_RECORD: &str = "/bin/zsh -lc 'sleep 20 && echo done'";
+const STAMP: &str = "2026-11-08T21:08:00Z";
+
+fn recorded_shell(running: bool, title: Option<&str>) -> State {
+    let mut s = fixture(false);
+    let mut payload = json!({"itemId":"sleep-step","name":"shell","toolKind":"command_execution","command":SLEEP_RECORD});
+    if let Some(title) = title { payload["title"] = json!(title); }
+    let event = |sequence, kind, payload| json!({"sequence":sequence,"type":kind,"sourceAdapter":"codex",
+        "occurredAt":STAMP,"payload":payload});
+    let mut events = vec![event(1, "run.started", json!({})), event(2, "tool.started", payload)];
+    if !running { events.push(event(3, "run.cancelled", json!({}))); }
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(events.iter().cloned().map(|event| json!({"event":event})).collect());
+    let pane = s.ledger.as_mut().unwrap();
+    pane.snapshot.running = running;
+    pane.snapshot.live = locust_core::thread_view::live_line(&events, running, STAMP, false);
+    pane.items = std::iter::once(ledger::Item::User("Wait, then say done.".into())).chain(transcript.items).collect();
+    s
+}
+
+fn open_shell_steps(rt: &mut rune::Runtime<State>) {
+    let key = rt.elements().into_iter().find_map(|e| e.key.filter(|k| k.starts_with("fold/") && k.ends_with("/sleep-step")))
+        .expect("the recorded command's steps disclosure");
+    let (x, y) = rt.find(&key).expect("the disclosure draws");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+}
+
+// Electron missionView.ts:3441–3446 normalizes a Steps detail, ActivityCard.tsx:790–822
+// draws its row, while cancellationSummary :4562–4583 uses the unmodified receipt command.
+#[test]
+fn a_stopped_steps_row_hides_the_launcher_but_cut_off_keeps_the_record() {
+    let mut rt = window(recorded_shell(false, None), true, rune::FontSmoothing::Off);
+    let before = rt.elements();
+    let label = before.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("fold/") && k.ends_with("/sleep-step")))
+        .and_then(|e| e.label.as_deref()).expect("the shell steps label");
+    assert!(label.contains(SLEEP_COMMAND) && !label.contains("/bin/zsh"), "stopped steps label: {label}");
+    open_shell_steps(&mut rt);
+    let elements = rt.elements();
+    let receipt = elements.iter().find(|e| e.key.as_deref() == Some("stopped-rule")).unwrap();
+    let receipt = &elements[receipt.parent.unwrap()].path;
+    let cut_off = elements.iter().find(|e| e.text.as_deref() == Some(SLEEP_RECORD)
+        && e.path.starts_with(&format!("{receipt}/stopped-facts/stopped-fact-Cut off/")));
+    assert!(cut_off.is_some(), "Cut off is a receipt of the raw recorded command");
+    let labels = elements.iter().filter(|e| !e.path.starts_with(receipt)).filter_map(|e| e.text.as_deref()).collect::<Vec<_>>();
+    assert!(labels.contains(&SLEEP_COMMAND), "opened row: {labels:?}");
+    assert!(!labels.contains(&SLEEP_RECORD), "there is no raw launcher in the activity row: {labels:?}");
+}
+
+// Electron missionView.ts:410–415 and ActivityCard.tsx:790–822: a real title
+// heads the row, and the command behind it is still the normalized command.
+#[test]
+fn an_opened_stopped_shell_title_keeps_the_unwrapped_command_under_it() {
+    let mut rt = window(recorded_shell(false, Some("Waiting for the check")), true, rune::FontSmoothing::Off);
+    open_shell_steps(&mut rt);
+    let key = rt.elements().into_iter().filter(|e| e.role == "button")
+        .find_map(|e| e.key.filter(|k| !k.starts_with("fold/") && k.ends_with("/sleep-step")))
+        .expect("the opened steps show the command row");
+    let (x, y) = rt.find(&key).expect("the actual shell disclosure");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    let elements = rt.elements();
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Waiting for the check")));
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some(SLEEP_COMMAND)), "the command preview leaves off the launcher");
+    let raw: Vec<_> = elements.iter().filter(|e| e.text.as_deref() == Some(SLEEP_RECORD)).collect();
+    assert_eq!(raw.len(), 1, "only the cancellation receipt keeps the raw launcher");
+    assert!(raw[0].path.contains("/stopped-card/stopped-facts/stopped-fact-Cut off/"));
+}
+
+// Electron missionView.ts:2025–2047,3441–3446, and Thread.tsx:682–688:
+// the already-short live action and the finished turn foot say the same command.
+#[test]
+fn the_same_wrapped_shell_record_reads_short_live_and_in_the_stopped_foot() {
+    let running = window(recorded_shell(true, None), true, rune::FontSmoothing::Off);
+    assert!(running.elements().iter().any(|e| e.text.as_deref() == Some("Running sleep 20 && echo done")));
+    let stopped = window(recorded_shell(false, None), true, rune::FontSmoothing::Off);
+    let elements = stopped.elements();
+    let footer = elements.iter().find(|e| e.key.as_deref().is_some_and(|k| k.contains("/trace-words/") && k.ends_with("/commands/words")))
+        .and_then(|e| e.text.as_deref()).expect("the stopped run's command foot");
+    assert!(footer.starts_with("ran sleep 20 && echo done") && !footer.contains("/bin/zsh"), "the command foot reads {footer}");
+}
+
+#[test]
+#[ignore = "opt-in Job 161 screenshot: set JOB161_COMMAND_PNG and JOB161_COMMAND_THEME"]
+fn draw_job161_stopped_shell_words() {
+    let Ok(path) = std::env::var("JOB161_COMMAND_PNG") else { return };
+    let theme = std::env::var("JOB161_COMMAND_THEME").unwrap_or_else(|_| "dark".into());
+    let app = App::new(AppSpec {
+        fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..AppSpec::new("Stopped shell words", (720.0, 410.0), || {
+            let mut s = recorded_shell(false, None);
+            s.activity_open.insert("m_1/group/sleep-step".into(), true);
+            s
+        }, |s, cx| {
+            let dark = cx.system_dark();
+            let l = crate::look::controls::Look::new(dark);
+            col().w_full().h_full().fill(l.c("bg-window")).child(view(s, cx))
+        })
+    }).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(
+        ["--snap", &path, "--scale", "1", "--at", "0", "--theme", &theme].map(str::to_owned).into()
+    ));
+}
