@@ -305,6 +305,10 @@ fn a_stopped_steps_row_hides_the_launcher_but_cut_off_keeps_the_record() {
         && e.path.starts_with(&format!("{receipt}/stopped-facts/stopped-fact-Cut off/")));
     assert!(cut_off.is_some(), "Cut off is a receipt of the raw recorded command");
     let labels = elements.iter().filter(|e| !e.path.starts_with(receipt)).filter_map(|e| e.text.as_deref()).collect::<Vec<_>>();
+    let command = elements.iter().find(|e| e.key.as_deref().is_some_and(|k| k.ends_with("/sleep-step/command")))
+        .expect("the open steps draw a shell row");
+    assert_eq!(command.text.as_deref(), Some(SLEEP_COMMAND));
+    assert_ne!(elements[command.parent.unwrap()].role, "button", "a raw copy of the one-line command isn't another disclosure");
     assert!(labels.contains(&SLEEP_COMMAND), "opened row: {labels:?}");
     assert!(!labels.contains(&SLEEP_RECORD), "there is no raw launcher in the activity row: {labels:?}");
 }
