@@ -3827,9 +3827,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             dialog_scrim("team-card").child(people_panel::share_card_dialog(s, &p)),
         );
     }
-    if let Some(setup) = setup_card::view(s, &p) {
-        app = app.child(dialog_scrim("setup").child(setup));
-    }
+    app = app.children(setup_card::layer(s, &p));
     if s.save_record.open {
         app = app.child(
             dialog_scrim("save-record").child(
