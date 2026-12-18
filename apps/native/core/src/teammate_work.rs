@@ -57,6 +57,22 @@ pub fn last_run<'a>(listed: Option<&'a str>, recorded: Option<&'a str>) -> Optio
     }
 }
 
+/// A fallback when the card cannot read its mission time, not a new way to count owned runs.
+pub fn last_completed_routine_at<'a>(routines: &'a serde_json::Value, owner: &str) -> Option<&'a str> {
+    routines["routines"].as_array()?.iter()
+        .filter(|r| r["teammateId"] == owner && r["runs"].as_u64().unwrap_or(0) > 0)
+        .filter_map(|r| {
+            let iso = r["lastRunAt"].as_str()?;
+            let completed = chrono::DateTime::parse_from_rfc3339(iso).ok()?;
+            // routine-store.ts:521–546 stamps a completed run, but :616–625 also sets lastRunAt to a
+            // skipped scheduled slot. The latter is not evidence that a run happened then.
+            let missed = r["missedAt"].as_str().and_then(|iso| chrono::DateTime::parse_from_rfc3339(iso).ok());
+            (missed != Some(completed)).then_some((completed, iso))
+        })
+        .max_by_key(|(when, _)| *when)
+        .map(|(_, iso)| iso)
+}
+
 /// What a card's "Last run" says (Screens.tsx:795): how long ago, from `ago`; "never" only for a teammate with no runs;
 /// "unknown" for a time that cannot be read, or runs whose records are gone, so a card with runs never says "never".
 pub fn last_run_words(runs: usize, at: Option<&str>, ago: impl Fn(&str) -> Option<String>) -> String {
