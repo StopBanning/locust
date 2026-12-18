@@ -3769,7 +3769,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         page_shown(s),
         pages::Page::Conversation | pages::Page::Benchmarks | pages::Page::Compare | pages::Page::Rooms
     );
-    let running = sidebar_missions_now(s).iter().filter(|m| m.phase == "running").count();
+    // App.tsx:7258,9436–9447: title chrome counts live runs independent of sidebar
+    // filters. Keep counting the window's live conversation projection even while a
+    // search, face, or source filter hides those conversations in the Sidebar.
+    let running = sidebar::recent_missions(s).iter().filter(|m| m.phase == "running").count();
     let mut body = row()
         .key("app-body")
         .w_full()
