@@ -666,6 +666,11 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
                 }));
         }
         let mut card = col().w_full().child(heading);
+        if authority.show_disk_actions() && entry.file.status != "DELETED"
+            && let Some(pic) = crate::step_pictures::activity_picture(s, &entry.file.path, p)
+        {
+            card = card.child(pic);
+        }
         if open {
             card = card.child(match locust_core::changes::new_document(&entry.file) {
                 Some(locust_core::changes::NewDocument::Markdown) => doc_preview_with_disk(s, &key, entry, p, DocKind::Document, authority),
@@ -1577,7 +1582,7 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
         });
         let mut list = col().w_full().border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
         for row in shown {
-            list = list.child(match row {
+            let shown = match row {
                 Row::File { entry, .. } => {
                     let dup = named[&crate::file_menu::file_base_name(&entry.file.path).to_lowercase()] > 1;
                     finished_file_row(entry, page.as_deref(), dup, &guard, p, s, scope)
@@ -1587,7 +1592,18 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
                     let dup = named[&crate::file_menu::file_base_name(path).to_lowercase()] > 1;
                     finished_seen_row(&turn[*at], path, dup, &guard, p, scope)
                 }
-            });
+            };
+            let picture_path = match row {
+                Row::File { entry, .. } if entry.file.status != "DELETED" => Some(entry.file.path.as_str()),
+                Row::Unreported { at, path, .. } if !matches!(&turn[*at], ledger::Item::Tool { status: ledger::Status::Failed, .. }) => Some(path.as_str()),
+                _ => None,
+            };
+            list = list.child(shown);
+            if guard.file_authority.show_disk_actions() && let Some(path) = picture_path
+                && let Some(pic) = crate::step_pictures::activity_picture(s, path, p)
+            {
+                list = list.child(pic);
+            }
         }
         if capped {
             let words = format!("Show {} more", foot.rows.len() - FILE_ROWS_SHOWN);
@@ -1767,11 +1783,6 @@ pub(super) fn activity_group_for_thread(
             })
     };
     let mut group = col().w_full().key(group_key).child(heading);
-    // The pictures the step read or made, under its line whether or not it is open (ThreadImage, laid out as Claude's
-    // app shows a turn's screenshots).
-    if authority.show_disk_actions() && let Some(strip) = crate::step_pictures::step_picture_strip(s, items, &entries, scope, p) {
-        group = group.child(strip.mt(4.0));
-    }
     if listed.is_empty() {
         return opens_inside(&clip_key, group);
     }
@@ -1798,12 +1809,35 @@ pub(super) fn activity_group_for_thread(
                 }
                 let paths = locust_core::activity_summary::unreported_paths(item);
                 if paths.is_empty() {
-                    let files = entries.iter().filter(|(at, _)| *at == i).map(|(_, f)| f.clone()).collect();
+                    let files: Vec<_> = entries.iter().filter(|(at, _)| *at == i).map(|(_, f)| f.clone()).collect();
+                    // ActivityCard.tsx:1018: the image of a successful Read sits under the actual call, not under the fold.
+                    let picture_path = match item {
+                        ledger::Item::Tool { name, status, summary, detail }
+                            if files.is_empty() && *status != ledger::Status::Failed
+                                && locust_core::activity_entries::file_tool_word(name) == "Read" =>
+                        {
+                            [summary.as_str(), detail.arguments.as_str()].into_iter().map(str::trim).find(|s| !s.is_empty())
+                        }
+                        ledger::Item::Tool { status, .. } if files.is_empty() && *status != ledger::Status::Failed =>
+                            locust_core::activity_entries::unreported(item).map(|(path, _, _)| path),
+                        _ => None,
+                    };
                     list = list.child(activity_item_with_files(item, p, s, scope, files, &authority));
+                    if authority.show_disk_actions() && let Some(path) = picture_path
+                        && let Some(pic) = crate::step_pictures::activity_picture(s, path, p)
+                    {
+                        list = list.child(pic);
+                    }
                 } else {
-                    let mut rows = col().w_full().gap(4.0);
+                    let mut rows = col().w_full();
                     for path in paths {
                         rows = rows.child(file_without_diff(item, &path, false, s, p, scope, &authority));
+                        // ActivityCard.tsx:1017: a failed/refused change does not get a thumbnail.
+                        if authority.show_disk_actions() && !matches!(item, ledger::Item::Tool { status: ledger::Status::Failed, .. })
+                            && let Some(pic) = crate::step_pictures::activity_picture(s, &path, p)
+                        {
+                            rows = rows.child(pic);
+                        }
                     }
                     list = list.child(rows);
                 }

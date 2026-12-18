@@ -303,9 +303,11 @@ fn copy_button_after_reading_label(label: &'static str, body: String, p: &Palett
 }
 
 pub(super) fn open_file(s: &mut State, target: FileTarget) {
-    let root = selected_conversation(s)
-        .and_then(|(t, _)| t.folder.as_ref())
-        .map(PathBuf::from);
+    let root = if locust_core::image_files::is_image_path(&target.path) {
+        crate::activity_drawers::foot_workspace(s).map(PathBuf::from)
+    } else {
+        selected_conversation(s).and_then(|(t, _)| t.folder.as_ref()).map(PathBuf::from)
+    };
     let body = root
         .ok_or_else(|| "This conversation has no folder.".into())
         // A picture is drawn by the viewer itself (step_pictures::thread_picture), never read as text.
@@ -1453,7 +1455,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                 if !framed.contains(frame.src) {
                     return shown;
                 }
-                crate::step_pictures::reply_picture_card(frame.image, frame.src, frame.alt, &picture_palette).unwrap_or(shown)
+                crate::step_pictures::reply_picture_card(frame.image, frame.src, frame.alt, can_draft, &picture_palette).unwrap_or(shown)
             })
             // ThreadImage/AttachedImage mount nothing when the preview host returns no image.
             .omit_unavailable_images()
