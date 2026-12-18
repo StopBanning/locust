@@ -184,14 +184,16 @@ fn bounds_the_picture_to_the_column_width_and_320_pixels_without_cropping() {
     // case: bounds the picture to the column width and 320 pixels without cropping
     // a-thread-shows-local-pictures.test.tsx:74–80; shell.css:23404.
     for (width, source, width_limited) in [(200.0, (440, 220), true), (700.0, (220, 440), false)] {
-        let (s, folder) = state_in_folder();
+        let (mut s, folder) = state_in_folder();
+        open(&mut s, "picture");
         let (w, h) = source;
         rune::render::write_png(&folder.0.join("big.png"), w, h, &vec![255; (w * h * 4) as usize]).unwrap();
         let rt = step(s, vec![tool("picture", "Read", "big.png")], width);
         let elements = rt.elements();
         let image = elements.iter().find(|e| e.key.as_deref() == Some("picture-image:big.png")).expect("the large local picture");
-        let column = elements.iter().find(|e| e.key.as_deref() == Some("conv/pictures")).expect("the thread picture column");
-        let cw = column.target[2];
+        let column = elements.iter().find(|e| e.key.as_deref() == Some("activity-picture:big.png")).expect("the thread picture row");
+        // shell.css:23423–23425: remove the 14px icon and the three space-5 margins.
+        let cw = column.target[2] - (space(5) * 3.0 + 14.0);
         let fitted = if width_limited {
             assert!(cw > 100.0 && cw < w as f32, "the measured column is narrower than its source image");
             (cw, cw / 2.0)

@@ -64,24 +64,27 @@ fn pictures_drawn(items: &[ledger::Item], s: State) -> (Vec<String>, String) {
     (pictures, words)
 }
 
+// ActivityCard.tsx:550–555,1018: thumbnails are children of the open disclosure, never the folded line.
 #[test]
-fn a_step_that_read_a_picture_shows_it_while_folded_and_keeps_its_line() {
+fn a_step_that_read_a_picture_keeps_its_line_while_folded() {
     let (s, _dir) = state_in_folder();
     let (pictures, words) = pictures_drawn(&[tool("t1", "Read", "chart.png"), tool("t2", "Bash", "ls")], s);
-    assert_eq!(pictures, ["Open chart.png"]);
+    assert!(pictures.is_empty(), "{pictures:?}");
     assert!(words.contains("Read a file, listed a folder"), "{words}");
 }
 
 #[test]
-fn two_pictures_sit_side_by_side_as_one_strip() {
-    let (s, _dir) = state_in_folder();
+fn two_pictures_show_in_their_expanded_rows() {
+    let (mut s, _dir) = state_in_folder();
+    s.activity_open.insert("conv/group/t1".into(), true);
     let (pictures, _) = pictures_drawn(&[tool("t1", "Read", "chart.png"), tool("t2", "view_file", "after.png")], s);
     assert_eq!(pictures, ["Open chart.png", "Open after.png"]);
 }
 
 #[test]
 fn a_picture_that_may_not_be_drawn_leaves_the_step_as_it_was() {
-    let (s, _dir) = state_in_folder();
+    let (mut s, _dir) = state_in_folder();
+    s.activity_open.insert("conv/group/t1".into(), true);
     let (pictures, _) = pictures_drawn(
         &[tool("t1", "Read", "../outside.png"), tool("t2", "Read", "missing.png"), tool("t3", "Read", "notes.md"), tool("t4", "Grep", "chart.png")],
         s,
@@ -91,23 +94,26 @@ fn a_picture_that_may_not_be_drawn_leaves_the_step_as_it_was() {
 
 #[test]
 fn a_picture_is_held_to_320_points_and_never_enlarged_or_cropped() {
-    assert_eq!(fitted([4, 2], PICTURE_MAX_WIDTH, PICTURE_MAX_HEIGHT), (4.0, 2.0), "never enlarged");
-    assert_eq!(fitted([1000, 2000], PICTURE_MAX_WIDTH, PICTURE_MAX_HEIGHT), (160.0, 320.0), "a tall screenshot keeps its shape");
-    assert_eq!(fitted([2400, 1200], PICTURE_MAX_WIDTH, PICTURE_MAX_HEIGHT), (560.0, 280.0), "a wide one is held to the column");
-    assert_eq!(fitted([1000, 2000], PAIR_MAX_WIDTH, PAIR_MAX_HEIGHT), (110.0, 220.0));
+    // shell.css:23404: the cap is the available column, not an independent fixed width.
+    let column = 700.0;
+    assert_eq!(fitted([4, 2], column, PICTURE_MAX_HEIGHT), (4.0, 2.0), "never enlarged");
+    assert_eq!(fitted([1000, 2000], column, PICTURE_MAX_HEIGHT), (160.0, 320.0), "a tall screenshot keeps its shape");
+    assert_eq!(fitted([2400, 1200], column, PICTURE_MAX_HEIGHT), (640.0, 320.0), "height binds before width");
 }
 
 #[test]
-fn a_step_shows_at_most_six_pictures() {
-    let (s, dir) = state_in_folder();
+fn a_step_has_no_separate_six_picture_cap() {
+    // ActivityCard.tsx:1016–1024: every shown eligible row gets its own picture.
+    let (mut s, dir) = state_in_folder();
     let items: Vec<ledger::Item> = (0..8)
         .map(|n| {
             std::fs::write(dir.0.join(format!("shot{n}.png")), tiny_png()).unwrap();
             tool(&format!("t{n}"), "Read", &format!("shot{n}.png"))
         })
         .collect();
+    s.activity_open.insert("conv/group/t0".into(), true);
     let (pictures, _) = pictures_drawn(&items, s);
-    assert_eq!(pictures.len(), STEP_PICTURES_SHOWN);
+    assert_eq!(pictures.len(), items.len());
 }
 
 fn reply_drawn(body: &str, s: State) -> (Vec<String>, String) {
@@ -339,10 +345,11 @@ fn reads_through_the_host_reader_only_never_the_network_and_drops_a_late_answer(
 
 #[test]
 fn a_second_build_of_a_hundred_step_pictures_does_no_workspace_disk_work() {
-    let (s, dir) = state_in_folder();
+    let (mut s, dir) = state_in_folder();
     let items: Vec<_> = (0..100).map(|n| {
         let path = format!("step-{n}.png");
         std::fs::write(dir.0.join(&path), tiny_png()).unwrap();
+        s.activity_open.insert(format!("conv-{n}/group/picture-tool-{n}"), true);
         tool(&format!("picture-tool-{n}"), "Read", &path)
     }).collect();
     let mut rt = rune::Runtime::new(
@@ -369,6 +376,7 @@ fn a_second_build_of_a_hundred_step_pictures_does_no_workspace_disk_work() {
 fn a_picture_changed_on_disk_gets_a_new_decode_after_the_data_poll() {
     let (mut s, dir) = state_in_folder();
     s.browser.initialized = true;
+    s.activity_open.insert("conv/group/picture".into(), true);
     let path = dir.0.join("chart.png");
     let mut rt = rune::Runtime::new(
         s, |s, _| activity_group(&[tool("picture", "Read", "chart.png")], &Palette::new(true), s, "conv"),
