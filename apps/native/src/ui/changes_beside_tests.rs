@@ -1,6 +1,14 @@
 use super::*;
 use rune::{ElementInfo, Env, Runtime};
 
+fn css_px(rule: &str, property: &str) -> f32 {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let block = css.split_once(rule).unwrap().1.split_once('}').unwrap().0;
+    block.lines().find_map(|line| {
+        line.trim_start().strip_prefix(property)?.trim().strip_suffix("px;")?.parse().ok()
+    }).unwrap()
+}
+
 fn mount(diff: Option<Result<changes::Folder, String>>, dark: bool) -> Runtime<State> {
     let mut s = State::default();
     scene(&mut s);
@@ -98,7 +106,11 @@ fn beside_changes_folds_each_file_and_tree_press_reopens_that_file() {
     assert_eq!(element(&rt, "changes-file-1").expanded, Some(false));
     assert_eq!(labels(&rt), [regions()[0], regions()[2]]);
     click(&mut rt, "changes-files");
-    assert_eq!(element(&rt, "changes-side").rect[2], 190.0);
+    assert_eq!(element(&rt, "changes-side").rect[2], css_px(".lc-changes__side {", "width:"));
+    assert_eq!(element(&rt, "changes-tree-folder-src/").expanded, Some(true));
+    click(&mut rt, "changes-tree-folder-src/");
+    assert!(rt.find("changes-tree-file-1").is_none());
+    click(&mut rt, "changes-tree-folder-src/");
     click(&mut rt, "changes-tree-file-1");
     assert_eq!(element(&rt, "changes-file-1").expanded, Some(true));
     assert_eq!(labels(&rt), regions());

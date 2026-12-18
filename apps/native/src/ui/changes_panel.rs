@@ -769,6 +769,7 @@ fn render_file_tree(
     out: &mut Vec<El>,
 ) {
     let l = crate::look::controls::Look::new(p.dark);
+    let beside = beside_folder.is_some();
     for (name, child) in &folder.folders {
         let key = format!("{prefix}{name}/");
         let open = !closed.contains(&key);
@@ -778,22 +779,25 @@ fn render_file_tree(
             &crate::look::icons::CHEVRON_RIGHT
         };
         let toggle_key = key.clone();
-        out.push(
-            row()
+        let group = row()
                 .pl(8.0 + depth as f32 * 12.0)
                 .gap(6.0)
                 .py(3.0)
                 .center_y()
-                .child(crate::look::controls::glyph(&l, chevron, 11.0, Some(l.c("text-muted"))))
-                .child(text(name.clone()).font(type_::LABEL).color(p.secondary))
+                .child(crate::look::controls::glyph(&l, chevron, 11.0, Some(l.c(if beside { "text-secondary" } else { "text-muted" }))))
+                .child(text(name.clone()).font(if beside { description(&l) } else { type_::LABEL })
+                    .color(if beside { l.c("text-secondary") } else { p.secondary }))
                 .role("button")
                 .label(format!("Folder {name}"))
                 .on_press(move |s: &mut State| {
                     if !s.changes.closed_folders.remove(&toggle_key) {
                         s.changes.closed_folders.insert(toggle_key.clone());
                     }
-                }),
-        );
+                });
+        out.push(if beside {
+            group.w_full().pr(8.0).key(format!("changes-tree-folder-{key}"))
+                .expanded(open).focusable(true).hover(l.c("hover-surface"))
+        } else { group });
         if open {
             render_file_tree(child, files, closed, beside_folder, &key, depth + 1, p, out);
         }
@@ -810,7 +814,8 @@ fn render_file_tree(
                 .focusable(true).role("button").label(display_name.to_owned()).help(path.clone())
                 .key(format!("changes-tree-file-{i}"))
                 .hover(l.c("hover-surface"))
-                .child(text(display_name.to_owned()).font(l.ty.body).color(l.c("text-secondary")).grow(1.0).truncate())
+                .child(text(display_name.to_owned()).font(if beside { description(&l) } else { l.ty.body })
+                    .color(l.c("text-secondary")).grow(1.0).truncate())
                 .child(line_count_marks_at(a, d, p, 11.0, type_::LEADING))
                 .on_press_tx(move |s: &mut State, tx| {
                     // A refresh can reorder rows between drawing the tree and pressing it.
