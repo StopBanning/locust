@@ -354,6 +354,8 @@ fn threadimage_open_button_has_no_card_chrome_and_uses_the_same_shell_on_hover_a
             let button = node(rt, "picture:chart.png");
             near(button.border_width, 0.0);
             assert_eq!(button.fill.a, 0.0);
+            assert_eq!(rt.painted_fill("picture:chart.png"), Some(Color::TRANSPARENT),
+                "shell.css:23403 does not paint a background, including the composited hover and press");
             assert!(button.focusable);
             assert_eq!(button.label.as_deref(), Some("Open chart.png"));
             assert_eq!(button.help.as_deref(), Some("chart.png"));
@@ -364,7 +366,8 @@ fn threadimage_open_button_has_no_card_chrome_and_uses_the_same_shell_on_hover_a
         assert_eq!(rt.cursor(), rune::Cursor::Pointer);
         button(&rt);
         rt.pointer_down(x, y);
-        rt.frame(0.1);
+        // Hold long enough to see paint even if a press colour is introduced with its easing.
+        for _ in 0..4 { rt.frame(0.05); }
         button(&rt);
         rt.pointer_up(x, y);
         rt.frame(0.1);
