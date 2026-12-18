@@ -389,6 +389,8 @@ pub(super) fn viewer_picture(s: &State, image: &rune::Image, path: &str, p: &Pal
 /// ThreadImage directly after its file row. These insets include the row icon and its two gaps
 /// (shell.css:23423–23425); the image itself then fits the remaining column without cropping.
 pub(super) fn activity_picture(s: &State, path: &str, p: &Palette) -> Option<El> {
+    // AttachedImage.tsx:9 checks the image type before asking the workspace reader.
+    if !locust_core::image_files::is_image_path(path) { return None; }
     let image = thread_picture(s, path)?;
     let l = crate::look::controls::Look::new(p.dark);
     let gap = l.t.px("space-5");

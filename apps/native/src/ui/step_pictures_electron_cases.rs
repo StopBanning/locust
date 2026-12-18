@@ -412,6 +412,27 @@ fn threadimage_uses_the_active_workroom_folder_and_drops_its_previous_folder_ans
     assert!(picture(&rt, "chart.png"));
 }
 
+// ActivityCard.tsx:1017–1018 and missionView.ts:557: the host doesn't ask for an image if this tool never ran.
+#[test]
+fn threadimage_failed_refused_and_declined_tool_rows_do_not_draw_existing_pictures() {
+    for (name, status, runtime_status) in [
+        ("Read", ledger::Status::Failed, ""),
+        ("read_file", ledger::Status::Done, "declined"),
+        ("write_file", ledger::Status::Done, "refused"),
+    ] {
+        let (mut s, _folder) = state_in_folder();
+        open(&mut s, "read");
+        let mut item = tool("read", name, "chart.png");
+        if let ledger::Item::Tool { status: at, detail, .. } = &mut item {
+            *at = status;
+            detail.runtime_status = runtime_status.into();
+        }
+        let rt = step(s, vec![item], 700.0);
+        assert!(!picture(&rt, "chart.png"), "the {name} {runtime_status:?} row cannot use an unrelated on-disk picture");
+        assert!(words(&rt).contains("chart.png"), "the refusal keeps the existing row's own words");
+    }
+}
+
 // Thread.tsx:331: the conversation supplies the folder even when the teammate is now working elsewhere.
 #[test]
 fn threadimage_uses_the_conversations_recorded_folder_not_its_teammates_new_folder() {

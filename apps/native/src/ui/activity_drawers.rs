@@ -766,6 +766,13 @@ fn compact_sheet_preview(entry: &locust_core::activity_entries::FileEntry, p: &P
     col().w_full().child(preview)
 }
 
+// ActivityCard.tsx:1017–1018 and missionView.ts:557: a request turned down before running never adds a picture,
+// even if the path already names a readable file in the workspace.
+fn tool_allows_picture(item: &ledger::Item) -> bool {
+    matches!(item, ledger::Item::Tool { status, detail, .. }
+        if *status != ledger::Status::Failed && !matches!(detail.runtime_status.as_str(), "declined" | "refused"))
+}
+
 fn file_without_diff(item: &ledger::Item, path: &str, observed: bool, s: &State, p: &Palette, scope: &str, authority: &CloudFileAuthority) -> El {
     let ledger::Item::Tool { name, status, detail, .. } = item else { return el() };
     let teammate = selected_conversation(s).map(|(teammate, _)| teammate);
@@ -1595,7 +1602,7 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
             };
             let picture_path = match row {
                 Row::File { entry, .. } if entry.file.status != "DELETED" => Some(entry.file.path.as_str()),
-                Row::Unreported { at, path, .. } if !matches!(&turn[*at], ledger::Item::Tool { status: ledger::Status::Failed, .. }) => Some(path.as_str()),
+                Row::Unreported { at, path, .. } if tool_allows_picture(&turn[*at]) => Some(path.as_str()),
                 _ => None,
             };
             list = list.child(shown);
@@ -1812,13 +1819,13 @@ pub(super) fn activity_group_for_thread(
                     let files: Vec<_> = entries.iter().filter(|(at, _)| *at == i).map(|(_, f)| f.clone()).collect();
                     // ActivityCard.tsx:1018: the image of a successful Read sits under the actual call, not under the fold.
                     let picture_path = match item {
-                        ledger::Item::Tool { name, status, summary, detail }
-                            if files.is_empty() && *status != ledger::Status::Failed
+                        ledger::Item::Tool { name, summary, detail, .. }
+                            if files.is_empty() && tool_allows_picture(item)
                                 && locust_core::activity_entries::file_tool_word(name) == "Read" =>
                         {
                             [summary.as_str(), detail.arguments.as_str()].into_iter().map(str::trim).find(|s| !s.is_empty())
                         }
-                        ledger::Item::Tool { status, .. } if files.is_empty() && *status != ledger::Status::Failed =>
+                        ledger::Item::Tool { .. } if files.is_empty() && tool_allows_picture(item) =>
                             locust_core::activity_entries::unreported(item).map(|(path, _, _)| path),
                         _ => None,
                     };
@@ -1833,7 +1840,7 @@ pub(super) fn activity_group_for_thread(
                     for path in paths {
                         rows = rows.child(file_without_diff(item, &path, false, s, p, scope, &authority));
                         // ActivityCard.tsx:1017: a failed/refused change does not get a thumbnail.
-                        if authority.show_disk_actions() && !matches!(item, ledger::Item::Tool { status: ledger::Status::Failed, .. })
+                        if authority.show_disk_actions() && tool_allows_picture(item)
                             && let Some(pic) = crate::step_pictures::activity_picture(s, &path, p)
                         {
                             rows = rows.child(pic);
