@@ -23,7 +23,7 @@ pub fn placeholder(input: PlaceholderInput<'_>) -> String {
         return if input.queued {
             "Edit the queued message to change it…".into()
         } else {
-            format!("Queue a message for {}…", input.working_name)
+            format!("Say what is next — it goes to {} when this finishes…", input.working_name)
         };
     }
     if !input.route_can_run {
