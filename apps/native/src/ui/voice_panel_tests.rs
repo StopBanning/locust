@@ -796,7 +796,7 @@ fn consent_and_failure_each_float_over_the_microphone() {
     for dark in [true, false] {
         let (mut s, _profile, _) = state("darwin", true, false);
         s.voice.consent_for = Some(None);
-        let rt = popover_window(s, dark);
+        let mut rt = popover_window(s, dark);
         assert_mic_popover(&rt, "voice-consent", dark);
         let l = crate::look::controls::Look::new(dark);
         let allow = voice_element(&rt, "voice-consent-allow");
@@ -805,6 +805,16 @@ fn consent_and_failure_each_float_over_the_microphone() {
         assert_eq!(allow.border_width, 1.);
         assert_eq!(cancel.border_width, 0.);
         assert_eq!(cancel.fill, rune::Color::TRANSPARENT);
+        let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+        assert!(css.contains(".lc-control--boxed:hover:not(:disabled) {\n  border-color: var(--lc-border-hover);\n  background: var(--lc-hover-surface);"));
+        for key in ["voice-consent-allow", "voice-consent-not-now"] {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.frame(0.3);
+            rt.settle_all();
+            rt.frame(0.05);
+            assert_eq!(rt.painted_fill(key), Some(l.c("hover-surface")), "{key}");
+        }
         let (mut s, _profile, _) = state("darwin", false, false);
         s.voice.note = Some("Your message is unchanged.".into());
         let rt = popover_window(s, dark);

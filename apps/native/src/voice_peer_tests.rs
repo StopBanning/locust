@@ -420,7 +420,17 @@ fn talk_peer_measures_recent_outgoing_and_incoming_pcm_and_consumes_the_levels()
     }
     // The two directions have the same RMS even though the loopback reverses the samples.
     let expected = (0.008_f32).sqrt() * 5.;
-    let [you, voice] = call.take_levels();
+    let mut read = [0.0_f32; 2];
+    loop {
+        let levels = call.take_levels();
+        read = [read[0].max(levels[0]), read[1].max(levels[1])];
+        if read.iter().all(|level| *level > 0.0) { break; }
+        // The audio consumer can collect the chunk before the worker publishes its
+        // meter. Wait for the worker, rather than depending on the thread interleave.
+        assert!(Instant::now() < deadline, "one media direction never published a measured level: {read:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let [you, voice] = read;
     assert!((you - expected).abs() < 0.001);
     assert!((voice - expected).abs() < 0.001);
     assert_eq!(call.take_levels(), [0.0, 0.0], "old samples cannot hold the orb on");
