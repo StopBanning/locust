@@ -130,12 +130,13 @@ const APP: &str = include_str!("../../../desktop/src/renderer/src/App.tsx");
 const WHATS_NEW: &str = include_str!("../../../desktop/src/renderer/src/components/WhatsNew.tsx");
 
 fn declaration(source: &'static str, selector: &str, name: &str) -> &'static str {
-    let at = source.match_indices(selector).filter(|(i, _)| *i == 0 || source.as_bytes()[*i - 1] == b'\n')
-        .last().unwrap().0 + selector.len();
-    let block = source[at..].split_once('}').unwrap().0;
-    let text = block.lines().map(str::trim).find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))
-        .unwrap_or_else(|| panic!("no {name} in {selector}")).trim().trim_end_matches(';');
-    text
+    source.match_indices(selector)
+        .filter(|(i, _)| *i == 0 || source.as_bytes()[*i - 1] == b'\n')
+        .filter_map(|(i, _)| {
+            let block = source[i + selector.len()..].split_once('}')?.0;
+            block.lines().map(str::trim).find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))
+        })
+        .last().unwrap_or_else(|| panic!("no {name} in {selector}")).trim().trim_end_matches(';')
 }
 
 fn css_px(value: &str) -> f32 {
