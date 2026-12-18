@@ -493,3 +493,27 @@ fn render_job156_whats_new() {
         }
     }
 }
+
+// case: shell.css:6064–6086; tokens.css:534,989–997 — use the actual first baseline at each reply size.
+#[test]
+fn job156_release_date_and_badge_share_the_first_baseline_at_every_reply_size() {
+    assert_eq!(declaration(CSS, ".lc-release__head {", "align-items"), "baseline");
+    for (mode, root) in [("normal", ":root {"), ("large", ":root[data-replysize='large'] {"), ("largest", ":root[data-replysize='largest'] {")] {
+        let size = css_px(declaration(TOKENS, root, "--lc-text-prose"));
+        let mut rt = settings();
+        rt.update(|s, _| s.settings_panel.settings.reply_size = mode.into());
+        settled(&mut rt);
+        let date = item(&rt, "release-date-0.281.0");
+        let badge = item(&rt, "release-version-0.281.0");
+        let mut ts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        let mut baseline = |e: &rune::ElementInfo, f| {
+            ts.layout_rich(e.text.as_deref().unwrap(), &[], f, 1.0, None).get(0).unwrap().metrics().baseline
+        };
+        let date_f = rune::TextStyle { size, ..type_::WHATS_NEW_TITLE }.lh(size * type_::LEADING);
+        let edge = declaration(CSS, ".lc-release__version {", "border").split_ascii_whitespace().next().unwrap();
+        let pad = declaration(CSS, ".lc-release__version {", "padding").split_ascii_whitespace().next().unwrap();
+        let a = date.rect[1] + baseline(&date,date_f);
+        let b = badge.rect[1] + css_px(edge) + css_px(pad) + baseline(&badge,type_::BODY.mono());
+        assert!((a-b).abs() < 0.6, "{mode} first baseline date={a}, badge={b}");
+    }
+}
