@@ -114,6 +114,9 @@ fn template_press_waits_off_frame_and_its_refusal_stays_in_section() {
         Err("The fixture refused Wren.".into())
     }));
     let mut rt = render(s);
+    // TeamTemplates.tsx:54–61: only the chosen card reports aria-busy while
+    // all three are disabled. Test what the mounted OS accessibility tree sees.
+    assert!(!template_is_busy(&rt, "software"), "no busy card before choosing");
     press(&mut rt, "home-template-software");
     let (worker, first) = start.recv_timeout(Duration::from_secs(3)).expect("full-card press must reach the save");
     assert_ne!(worker, std::thread::current().id());
@@ -122,6 +125,7 @@ fn template_press_waits_off_frame_and_its_refusal_stays_in_section() {
     assert_eq!(item(&rt, "home-template-title-money").unwrap().text.as_deref(), Some("Research & money"));
     for id in ["software", "money", "writing"] {
         assert!(disabled(&rt, &format!("home-template-{id}")), "{id} is disabled during the write");
+        assert_eq!(template_is_busy(&rt, id), id == "software", "{id}: only the chosen card is busy");
     }
     assert_eq!(rt.state.bot_stage.desired_activity("home-template-software-Wren"), Some(FaceActivity::Working));
     assert_eq!(rt.state.bot_stage.desired_activity("home-template-money-Sable"), Some(FaceActivity::Idle));
@@ -137,6 +141,15 @@ fn template_press_waits_off_frame_and_its_refusal_stays_in_section() {
     assert_eq!(rt.state.status, "An existing window receipt.");
     assert!(rt.state.teammates.is_empty());
     assert!(!disabled(&rt, "home-template-software"));
+    assert!(!template_is_busy(&rt, "software"), "the refusal clears busy");
+}
+
+fn template_is_busy(rt: &rune::Runtime<State>, id: &str) -> bool {
+    let key = format!("home-template-{id}");
+    rt.accessibility_tree().nodes.iter()
+        .find(|(_, node)| node.author_id() == Some(key.as_str()))
+        .unwrap_or_else(|| panic!("the window must report {key} to assistive technology"))
+        .1.is_busy()
 }
 
 // case: App.tsx:6656–6676 — ordinary teammates saved in order replace the chooser, with no separate success toast.
