@@ -275,3 +275,80 @@ fn sheet_tab_focus_visible_draws_electrons_ring_without_changing_the_ground() {
         && (0..4).all(|k| (i.border[k] - target[k]).abs() < 0.004)), "CSS focus outline around {:?}", tab.rect);
     same_paint(painted_tab(&rt, "sheet/tab/0")[0], crate::look::tokens(true).color("bg-control"));
 }
+
+#[cfg(feature = "tooling")]
+#[test]
+#[ignore = "Job 156 sheet capture: set LOCUST_JOB156_SHEET_PNG, LOCUST_JOB156_SHEET_MODE and LOCUST_JOB156_THEME"]
+fn render_job156_sheet_on_its_own_ground() {
+    let Ok(out) = std::env::var("LOCUST_JOB156_SHEET_PNG") else { return };
+    let mode = std::env::var("LOCUST_JOB156_SHEET_MODE").unwrap_or_else(|_| "full".into());
+    let theme = std::env::var("LOCUST_JOB156_THEME").unwrap_or_else(|_| "dark".into());
+    let app = rune::App::new(rune::tooling::AppSpec {
+        fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("SheetView", (408.0, 800.0), || {
+            let dir = temp("sheet-ref");
+            (conversation_in(&dir.0), dir, String::new())
+        }, |(s, _, mode), cx| {
+            cx.focus_on_activation_keys();
+            let p = Palette::new(cx.system_dark());
+            let mut content = row().key("app-window").w_full().h_full();
+            if mode.starts_with("compact") {
+                let empty = mode == "compact-empty";
+                let rows: Vec<String> = if empty { vec!["+".into()] } else {
+                    (0..11).map(|i| if i == 0 { "+Category,Budgeted".into() } else { format!("+Item {i},{i}") }).collect()
+                };
+                let item = ledger::Item::Tool {
+                    name: "edit".into(), summary: "budget.csv".into(), status: ledger::Status::Done,
+                    detail: Box::new(ledger::ToolDetail {
+                        id: "sheet-ref".into(), finished: true,
+                        patch: Some(locust_core::activity_entries::Patch {
+                            text: format!("--- /dev/null\n+++ b/budget.csv\n@@ -0,0 +1,{} @@\n{}", rows.len(), rows.join("\n")),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                };
+                content = content.child(col().w_full().px(28.0).pt(16.0)
+                    .fill(crate::window_glass::pane_ground(s, &p))
+                    .child(crate::activity_drawers::activity_item(&item, &p, s, "sheet-ref")));
+            } else {
+                let viewport = cx.layout_with("app-window", |r| r[3]);
+                content = content.children(crate::reply_actions::viewer_with_height(s, &p, viewport));
+            }
+            crate::window_glass::window_ground(content, s, &p)
+        })
+    }).init(move || {
+        use SheetCellKind::*;
+        let dir = temp("sheet-ref");
+        let mut s = conversation_in(&dir.0);
+        let mut book = budget();
+        let rows = vec![
+            vec![cell("Category", Text), cell("US Dollars", Text), cell("Paid?", Text)],
+            vec![cell("Rent", Text), cell("1400.00", Number), cell("TRUE", Boolean)],
+            vec![cell("A very long descriptive label that needs its complete contents in the title", Text), cell("=SUM(B2:B2)", Formula), cell("#N/A", Error)],
+        ];
+        book.sheets[0].rows = match mode.as_str() {
+            "empty" => Vec::new(),
+            "scroll" => (0..40).map(|i| {
+                let mut row = rows[i % 3].clone();
+                row.push(cell("A second long column for horizontal overflow", Text));
+                row
+            }).collect(),
+            _ => rows,
+        };
+        if mode == "scroll" { book.sheets[0].more_rows = 5; }
+        if mode == "no-sheets" { book.sheets.clear(); }
+        if mode == "wrap" {
+            for name in ["A second long year of detailed notes", "Notes continued"] {
+                book.sheets.push(SheetTable { name: name.into(), rows: vec![], more_rows: 0, more_columns: 0 });
+            }
+        }
+        keep(&dir.0, "budget.xlsx", book);
+        s.file_view = Some((crate::reply_actions::FileTarget { path: "budget.xlsx".into(), start: 0, end: 0 }, Ok("sheet-ref".into())));
+        (s, dir, mode.clone())
+    }).tab_visits_controls(true).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    let mut args = vec!["--snap", &out, "--at", "0.5", "--scale", "1", "--theme", &theme];
+    let script = std::env::var("LOCUST_JOB156_SHEET_SCRIPT").ok();
+    if let Some(script) = &script { args.extend(["--script", script]); }
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
+}
