@@ -149,7 +149,7 @@ fn a_lane_header_names_the_teammate_when_the_shown_runs_owner_arrives() {
 
         // The view already holds the conversation; the next history batch brings the host's owner map
         // (main.rs's recents landing), without asking the person to close and reopen the thread.
-        rt.state.mission_owners.insert("mission_lane".into(), "tm_booty".into());
+        rt.update(|s, _| { s.mission_owners.insert("mission_lane".into(), "tm_booty".into()); });
         rt.frame(0.016);
         assert_eq!(heading(&rt, "thread-header-name"), "Booty", "use the shown run’s recorded owner");
         assert_eq!(heading(&rt, "thread-header-role"), "Code & Migrations · Codex CLI", "the owner’s role belongs before the run’s runtime");
@@ -164,13 +164,15 @@ fn an_open_header_looks_up_the_current_roster_not_the_frozen_pane() {
     open(&mut s, "mission_wren");
     let mut rt = mount_header(s, true);
     assert_eq!(heading(&rt, "thread-header-name"), "Wren");
-    rt.state.teammates[0].name = "Claude".into();
-    rt.state.teammates[0].role = "Docs & QA".into();
+    rt.update(|s, _| {
+        s.teammates[0].name = "Claude".into();
+        s.teammates[0].role = "Docs & QA".into();
+    });
     rt.frame(0.016);
     assert_eq!(heading(&rt, "thread-header-name"), "Claude", "the current roster owns the header’s name");
     assert_eq!(heading(&rt, "thread-header-role"), "Docs & QA · Codex CLI", "the current role does not replace the recorded runtime");
 
-    rt.state.teammates.remove(0);
+    rt.update(|s, _| { s.teammates.remove(0); });
     rt.frame(0.016);
     assert_eq!(heading(&rt, "thread-header-name"), "Prove the target", "a removed owner falls through to the shown title");
     assert_eq!(heading(&rt, "thread-header-role"), "Codex CLI");
@@ -200,8 +202,10 @@ fn a_local_start_takes_its_own_owner_but_a_later_tip_uses_its_record() {
     let mut rt = mount_header(s, false);
     assert_eq!(heading(&rt, "thread-header-name"), "Booty", "an explicit owner for this start beats the saved owner");
 
-    rt.state.ledger.as_mut().unwrap().snapshot.tip = "mission_later".into();
-    rt.state.mission_owners.insert("mission_later".into(), "tm_wren".into());
+    rt.update(|s, _| {
+        s.ledger.as_mut().unwrap().snapshot.tip = "mission_later".into();
+        s.mission_owners.insert("mission_later".into(), "tm_wren".into());
+    });
     assert_eq!(rt.state.ledger.as_ref().unwrap().conversation.conversation_id.as_deref(), Some("mission_root"));
     rt.frame(0.016);
     assert_eq!(heading(&rt, "thread-header-name"), "Wren", "a different run’s owner must not leak into the shown tip");
