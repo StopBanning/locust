@@ -9,7 +9,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     time::{Duration, Instant},
@@ -51,8 +51,6 @@ pub struct Codex {
     input: SyncSender<Vec<u8>>,
     control: Arc<Control>,
     lines: Receiver<io::Result<Wire>>,
-    /// How many lines the run loop has taken off `lines`: the reader waits for room while this moves.
-    taken: Arc<AtomicU64>,
     normal: Normalizer,
     compact_limit_override: bool,
     queued: VecDeque<Event>,
@@ -116,28 +114,25 @@ fn err(message: impl ToString) -> io::Error {
 /// What became of a line handed to the run loop.
 enum Queued {
     Taken,
-    /// The queue stayed full and the loop took nothing from it in `STALLED_WITHIN`.
+    /// The queue stayed full, the loop taking nothing from it, for `STALLED_WITHIN`.
     Stalled,
     /// The run loop is gone.
     Gone,
 }
 
 /// Hand a line to the run loop. With the queue full the reader waits for room, and the server's pipe fills behind it,
-/// so the server waits: as long as the loop takes lines. A loop that took none in `STALLED_WITHIN` is not draining, and
-/// the run is stopped rather than leave a gap in its record.
-fn queue(tx: &SyncSender<io::Result<Wire>>, mut value: io::Result<Wire>, taken: &AtomicU64) -> Queued {
-    let mut seen = taken.load(Ordering::Relaxed);
-    let mut since = Instant::now();
+/// so the server waits: as long as the loop takes lines, since each one taken makes room. A line that finds none in
+/// `STALLED_WITHIN` means the loop took nothing all that while: it is not draining, and the run is stopped rather than
+/// leave a gap in its record.
+fn queue(tx: &SyncSender<io::Result<Wire>>, mut value: io::Result<Wire>) -> Queued {
+    let since = Instant::now();
     loop {
         match tx.try_send(value) {
             Ok(()) => return Queued::Taken,
             Err(mpsc::TrySendError::Disconnected(_)) => return Queued::Gone,
             Err(mpsc::TrySendError::Full(back)) => value = back,
         }
-        let now = taken.load(Ordering::Relaxed);
-        if now != seen {
-            (seen, since) = (now, Instant::now());
-        } else if since.elapsed() >= STALLED_WITHIN {
+        if since.elapsed() >= STALLED_WITHIN {
             return Queued::Stalled;
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -187,8 +182,6 @@ impl Codex {
             .expect("spawn configured this pipe and it has not been taken");
         let (tx, lines) = mpsc::sync_channel(MAX_QUEUED_RECORDS);
         let reader_control = control.clone();
-        let taken = Arc::new(AtomicU64::new(0));
-        let reader_taken = taken.clone();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(output);
             loop {
@@ -225,7 +218,7 @@ impl Codex {
                         channel.release(mission);
                     }
                 }
-                match queue(&tx, value, &reader_taken) {
+                match queue(&tx, value) {
                     Queued::Taken => {}
                     Queued::Stalled => {
                         reader_control.fail(OVERFLOW_MESSAGE);
@@ -245,7 +238,6 @@ impl Codex {
             input,
             control,
             lines,
-            taken,
             normal: Normalizer::default(),
             compact_limit_override,
             queued: VecDeque::new(),
@@ -323,11 +315,7 @@ impl Codex {
         if let Some(message) = self.control.failure() {
             return Err(err(message));
         }
-        let line = self.lines.recv_timeout(super::line_wait());
-        if line.is_ok() {
-            self.taken.fetch_add(1, Ordering::Relaxed);
-        }
-        match line {
+        match self.lines.recv_timeout(super::line_wait()) {
             Ok(Ok(Wire::Message(v))) => Ok(Some(v)),
             Ok(Ok(Wire::Malformed(line))) => {
                 let event = self.normal.malformed(&line);
@@ -344,11 +332,7 @@ impl Codex {
             return Err(err(message));
         }
         loop {
-            let line = self.lines.try_recv();
-            if line.is_ok() {
-                self.taken.fetch_add(1, Ordering::Relaxed);
-            }
-            match line {
+            match self.lines.try_recv() {
                 Ok(Ok(Wire::Message(v))) => return Ok(Some(v)),
                 // A line that is not JSON is said and skipped, as `receive` does, so draining goes on past it.
                 Ok(Ok(Wire::Malformed(line))) => {
@@ -1222,6 +1206,43 @@ mod tests {
         }
         assert_eq!(kept, 4_095);
         assert_eq!(runtime.control.failure(), None);
+    }
+    /// The queue kept full past `STALLED_WITHIN` by a loop that still takes lines, slowly: the reader waits for room
+    /// all that while and the server waits on its pipe, and every line is had, in order (round 38, Colin's ask: a long
+    /// run that gets ahead of the disk is never failed for it).
+    #[test]
+    fn a_queue_a_slow_loop_keeps_full_waits_for_it_rather_than_stopping_the_run() {
+        let over = 300;
+        let mut command = Command::new("python3");
+        command.args([
+            "-c",
+            &format!("import json, sys\nfor i in range({}):\n    sys.stdout.write(json.dumps({{'method':'item/agentMessage/delta','params':{{'itemId':'m1','delta':str(i) + ' '}}}}) + '\\n')\nsys.stdout.flush()\nsys.stdin.readline()", MAX_QUEUED_RECORDS + over),
+        ]);
+        let mut runtime = Codex::spawn(&mut command).unwrap();
+        let mut said = Vec::new();
+        let slow_until = Instant::now() + STALLED_WITHIN + Duration::from_millis(800);
+        while Instant::now() < slow_until {
+            std::thread::sleep(Duration::from_millis(10));
+            if let Some(ev) = runtime.next_event().unwrap() {
+                assert_ne!(ev.kind, "run.failed", "stopped after {} lines: {:?}", said.len(), ev.payload);
+                if ev.kind == "message.delta" {
+                    said.push(ev.payload["text"].as_str().unwrap_or_default().trim().to_owned());
+                }
+            }
+            assert_eq!(runtime.control.failure(), None, "after {} lines", said.len());
+        }
+        assert!(said.len() < over, "the queue stayed full while the loop was slow: {} taken", said.len());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while said.len() < MAX_QUEUED_RECORDS + over {
+            assert!(Instant::now() < deadline, "timed out after {} lines", said.len());
+            if let Some(ev) = runtime.next_event().unwrap()
+                && ev.kind == "message.delta"
+            {
+                said.push(ev.payload["text"].as_str().unwrap_or_default().trim().to_owned());
+            }
+        }
+        assert_eq!(runtime.control.failure(), None);
+        assert!(said.iter().enumerate().all(|(i, n)| *n == i.to_string()), "every line, in order");
     }
     #[test]
     fn burst_one_over_cap_ends_the_run_with_electrons_words() {
