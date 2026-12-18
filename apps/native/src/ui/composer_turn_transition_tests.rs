@@ -163,7 +163,7 @@ fn capture_job161_composer_transition() {
         families: crate::look::FAMILIES,
         poll: Some(|s: &mut State, t, tx| {
             if t < 0.50 { return false }
-            if s.engine != Some(Kind::Native) {
+            if s.test_send.is_some() {
                 if s.flight.is_some() { return false }
                 submit_composer(s, tx, false);
                 return true;
@@ -181,6 +181,7 @@ fn capture_job161_composer_transition() {
             }
             if t >= 0.62 && s.flight.take().is_some() {
                 s.stopping.cancel();
+                s.own_turn = None;
                 let pane = s.ledger.as_mut().unwrap();
                 pane.snapshot.running = false;
                 pane.snapshot.live = None;
@@ -203,7 +204,9 @@ fn capture_job161_composer_transition() {
         let mut s = crate::messages::tests_live_state();
         pages::show(&mut s, pages::Page::Conversation);
         s.appearance = Some(dark);
-        s.engine = Some(Kind::Native);
+        // Reuse the window's owned-run view fixture without starting a real engine.
+        // The fake Native engine and its real acknowledgement are tested separately.
+        s.own_turn = Some(OwnTurn { conversation: "m_1".into(), tip: Some("m_1".into()), before: None });
         s.status = "Ready".into();
         s.status_tone = StatusTone::Muted;
         s.home.splash_open = false;
