@@ -18,9 +18,9 @@ fn mount(diff: Option<Result<changes::Folder, String>>, dark: bool) -> Runtime<S
     s.changes.files = false;
     let mut rt = Runtime::new(
         s,
-        move |s, _| {
+        |s, cx| {
             if s.changes.open {
-                beside_view(s, &Palette::new(dark), 520.0)
+                beside_view(s, &Palette::new(cx.system_dark()), 520.0)
             } else {
                 col()
             }
