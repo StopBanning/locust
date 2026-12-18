@@ -773,7 +773,7 @@ fn file_without_diff(item: &ledger::Item, path: &str, observed: bool, s: &State,
         // (ActivityCard.tsx:949–1012). Keep the steps and finished receipt in the same words.
         if matches!(name.as_str(), "write_file" | "edit_file") {
             let reported_by = (!detail.reported_by.is_empty()).then_some(detail.reported_by.as_str());
-            return unreported_file_row(item, path, folder, p, reported_by.or(runtime), authority.here.is_some(), detail.finished || s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running));
+            return unreported_file_row(item, path, folder, p, reported_by.map(locust_core::carry_on::display_name).or(runtime), authority.here.is_some(), detail.finished || s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running));
         }
         let words = if detail.runtime_status == "result too large to keep" { "result too large to keep".into() }
         else if *status == ledger::Status::Running { "not confirmed".into() }
