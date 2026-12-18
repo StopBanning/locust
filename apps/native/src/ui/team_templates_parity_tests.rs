@@ -252,9 +252,15 @@ fn templates_card_hover_held_focus_and_disabled_have_electrons_state_paints() {
         rt.pointer_move(x, y);
         assert!(value(".lc-hometeam__card {", "transition").contains("var(--lc-motion-hover) var(--lc-ease)"));
         let hover_ms: f64 = l.t.raw("motion-hover").trim_end_matches("ms").parse().unwrap();
-        rt.frame(hover_ms / 4000.0);
-        let phase = find(&rt, key).hover;
-        assert!(phase > 0.0 && phase < 1.0, "same Home-card transition token, not an instant pointer wash: {phase}");
+        // The first frame may only deliver the pointer to the measured row.
+        // Sample within the CSS duration (shell.css:7353); an instant wash has
+        // no intermediate sample even if delivery is one frame later.
+        let saw_tween = (0..8).any(|_| {
+            rt.frame(hover_ms / 8000.0);
+            let phase = find(&rt, key).hover;
+            phase > 0.0 && phase < 1.0
+        });
+        assert!(saw_tween, "same Home-card transition token, not an instant pointer wash");
         settle(&mut rt);
         paint(rt.painted_fill(key).unwrap(), over(base, wash), "card hover wash");
         paint(find(&rt, key).border, color(&l, value(".lc-hometeam__card:hover {", "border-color")), "card hover edge");
