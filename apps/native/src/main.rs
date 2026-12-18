@@ -503,6 +503,9 @@ fn begin_ledger(
     after_tip: Option<String>,
     tx: &mut Tx,
 ) {
+    // Opening a conversation swaps the whole thread at once, as React does: no fade of the one left behind under the
+    // one opened, nor two model names in the message box mid-fade (Rune's `Tx::settle`, opening a session).
+    tx.settle();
     // App.tsx: a run built from the saved record is `restored`; one this window is waiting on is live.
     s.ledger_restored = after_tip.is_none();
     let Some(dir) = ledger_dir() else {
@@ -515,6 +518,9 @@ fn begin_ledger(
     if s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_deref()) != Some(id.as_str()) {
         s.earlier_turn_budgets.clear();
         s.calls = call_words::ThreadCalls::default();
+        // Scrolled up in the conversation left behind is not scrolled up in this one: the way back down waits for this
+        // one's own scroll (JumpToBottom.tsx `away`, set by the thread it sits in), as leave_ledger clears it.
+        s.thread_away = false;
     }
     let folder = header.folder.clone();
     // Preserve existing Session and transcript items when continuing the same ledger conversation.
@@ -680,6 +686,8 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
         return;
     };
     let previous_key = conversation_draft_key(s);
+    // A teammate's conversation replaces the screen at once, as begin_ledger does.
+    tx.settle();
     leave_ledger(s);
     s.model_menu = None;
     // Picking a teammate picks their mode, as Electron's composer does.
@@ -815,6 +823,11 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         {
                             s.own_turn = None;
                         }
+                    }
+                    // The first read of an opened conversation replaces "Loading conversation…" in one frame: React
+                    // swaps the thread's items with no transition, and Rune's default fade would show both at once.
+                    if pane.loading {
+                        tx.settle();
                     }
                     pane.items = snapshot.items.clone();
                     s.changes.invalidate_history_turns();
@@ -2205,6 +2218,8 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
         s.model_menu = None;
         // A mode picked in the conversation left behind is not this one's (App.tsx `followRouteOf` replaces it).
         s.composer_mode = None;
+        // Nor is its open mode menu, as select_teammate closes it.
+        s.mode_menu = false;
         // The teammate selection, thread header and composer all come from this one owner.
         // An unowned conversation must not leave the previous teammate selected.
         s.selected = s.teammates.iter().position(|mate| mate.id == header.id).unwrap_or(usize::MAX);
@@ -4932,6 +4947,9 @@ mod send_away_tests;
 #[cfg(test)]
 #[path = "ui/daily_controls_tests.rs"]
 mod daily_controls_tests;
+#[cfg(test)]
+#[path = "ui/a_conversation_opens_at_once_tests.rs"]
+mod a_conversation_opens_at_once_tests;
 
 #[cfg(test)]
 #[path = "ui/native_window_tests.rs"]

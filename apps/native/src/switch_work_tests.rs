@@ -136,3 +136,18 @@ fn a_conversation_the_list_has_not_read_yet_is_read_into_it_on_its_first_read() 
     assert_eq!(shown(&f.state).map(|(id, loading, _)| (id, loading)), Some(("m_fourth", false)));
     assert_eq!(other_reads(&f.state), ["list", "usage", "rooms"], "the list reads the conversation it lacks");
 }
+
+// case: App.tsx openLedgerRow — the opened conversation's first read replaces "Loading conversation…" in one render,
+// with no fade of the loading words over the thread (seen 18 Dec on exec 3cd29e85e)
+#[test]
+fn the_first_read_of_an_opened_conversation_lands_at_once() {
+    let mut f = seeded(&IDS);
+    open_recent(&mut f.state, row("m_second"), &mut Tx::default());
+    assert_eq!(shown(&f.state).map(|(_, loading, _)| loading), Some(true), "opened, still loading");
+    ledger_tick(&mut f.state, 1.0, &mut Tx::default());
+    f.read.recv_timeout(Duration::from_secs(60)).expect("the conversation was read");
+    let mut landing = Tx::default();
+    ledger_tick(&mut f.state, 1.0, &mut landing);
+    assert_eq!(shown(&f.state).map(|(_, loading, _)| loading), Some(false), "the read landed");
+    assert!(landing.settles(), "the thread faded in over the loading words instead of replacing them");
+}
