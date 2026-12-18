@@ -205,3 +205,28 @@ fn held_enter_does_not_apply_a_template_again_after_its_first_receipt() {
     assert_eq!(saved.recv_timeout(Duration::from_secs(3)).unwrap(), "Wren");
     settle(&mut rt, &ready);
 }
+
+// case: TeamTemplates.tsx:62–70 and App.tsx:6713–6724 — a mid-template refusal refreshes the actual roster.
+#[test]
+fn template_refusal_after_one_save_refreshes_the_partial_team_without_a_receipt() {
+    let mut s = home(true);
+    let (_store, ready) = with_store(&mut s);
+    let (wrote, writes) = mpsc::channel();
+    s.home.template_test_save = Some(Arc::new(move |store, entry| {
+        let name = entry["name"].as_str().unwrap();
+        wrote.send(name.to_owned()).unwrap();
+        if name == "Wren" {
+            people::save_teammate(store, entry)
+        } else {
+            Err("The fixture refused Juno.".into())
+        }
+    }));
+    let mut rt = render(s);
+    press(&mut rt, "home-template-software");
+    settle(&mut rt, &ready);
+    assert_eq!(writes.try_iter().collect::<Vec<_>>(), ["Wren", "Juno"], "stop after the first refusal");
+    assert_eq!(rt.state.teammates.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Wren"]);
+    assert!(item(&rt, "home-templates").is_none(), "the saved teammate replaces the chooser");
+    assert_eq!(rt.state.home.template_problem.as_deref(), Some("The fixture refused Juno."));
+    assert_eq!(rt.state.status, "An existing window receipt.", "the partial roster is not a new toast");
+}
