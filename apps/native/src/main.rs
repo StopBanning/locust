@@ -2333,7 +2333,11 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if terminal_panel::is_toggle_key(event) {
-        terminal_panel::toggle_open(s);
+        // App.tsx:2155–2162: an OS repeat of Control+backquote is not a toggle.
+        // Keep the chord out of focused inputs, including the terminal itself.
+        if !tx.key_repeat() {
+            terminal_panel::toggle_open(s);
+        }
         return true;
     }
     if event.key == Key::Escape {

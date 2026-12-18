@@ -774,9 +774,10 @@ pub(super) const NEEDS_YOU_EDGE: f32 = 1.0;
 /// TitleBar.tsx: the folder's name (or `Locust` and the build with none), the toggles while no conversation is open,
 /// what needs you (before what is running), and how many turns are running.
 pub(super) fn title_bar(s: &State, p: &Palette, toggles: bool, running: usize) -> El {
-    title_bar_with_needs_you(s, p, toggles, running, needs_you_items(s).len(), true)
+    build_title_bar(s, p, (toggles, !terminal_panel::has_shown_run(s)), running, needs_you_items(s).len(), true)
 }
 
+#[cfg(test)]
 pub(super) fn title_bar_with_needs_you(
     s: &State,
     p: &Palette,
@@ -784,6 +785,12 @@ pub(super) fn title_bar_with_needs_you(
     running: usize,
     needs_you: usize,
     has_list: bool,
+) -> El {
+    build_title_bar(s, p, (toggles, !terminal_panel::has_shown_run(s)), running, needs_you, has_list)
+}
+
+fn build_title_bar(
+    s: &State, p: &Palette, (browser, terminal): (bool, bool), running: usize, needs_you: usize, has_list: bool,
 ) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     // App.tsx:9344–9347 / main/index.ts:9438 name the folder the window's turns run in. Rust runs a conversation in
@@ -796,9 +803,13 @@ pub(super) fn title_bar_with_needs_you(
         if s.home.current_version.is_empty() { "Locust".into() } else { format!("Locust {}", s.home.current_version) }
     });
     let mut right = row().gap(12.0).center_y();
-    if toggles {
-        // `.lc-headicon` (shell.css:15965-15975): 30 square, as the workroom header boxes it (thread_view.rs).
-        right = right.child(browser_panel::toggle(s, p).w(30.0).h(30.0)).child(terminal_panel::toggle(s, p));
+    if browser {
+        // `.lc-headicon` (shell.css:15856–15869): 30 square, as the workroom header boxes it.
+        right = right.child(browser_panel::toggle(s, p).w(30.0).h(30.0));
+    }
+    if terminal {
+        // App.tsx:9444: show Terminal in this slot only before a run is shown.
+        right = right.child(terminal_panel::toggle(s, p));
     }
     if needs_you > 0 && has_list {
         // `.lc-needsyou` (shell.css:107 at 3f8b2e0b2): the running line's mono caption in `--lc-amber-text`, gap 6,
