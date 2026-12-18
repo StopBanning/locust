@@ -147,7 +147,7 @@ const COLLISION_SHELL: &str = include_str!("../../../desktop/src/renderer/src/sh
 const COLLISION_FOLDER: &str = "locust-long-folder-name-for-a-terminal-composer-layout-probe";
 const COLLISION_MODEL: &str = "Mystic Nova Workshop Contributor Special Release Free";
 
-fn terminal_collision_scene() -> State {
+pub(super) fn terminal_collision_scene() -> State {
     let mut s = State::default();
     s.appearance = None;
     s.layout_pref = "wide".into();
