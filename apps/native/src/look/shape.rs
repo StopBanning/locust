@@ -345,6 +345,8 @@ pub(crate) const VOICE_PANEL_CONNECTOR_CARDS_VOICE_QUESTION: f32 = 8.0;
 // shell.css:23661, .lc-voice__ask and .lc-voice__message.
 pub(crate) const VOICE_PANEL_NOTICES_VOICE_CONSENT: f32 = 12.0;
 // Existing Electron reference: shell.css:26142–26175.
+// Chromium's <summary> focus outline, captured against shell.css:12515–12518.
+pub(crate) const STOP_SUMMARY_FOCUS_CORNER: f32 = 2.0;
 pub(crate) const WHAT_LOCUST_CAN_STOP_UI_DETAILS_STOPS: f32 = 3.0;
 pub(crate) const WINDOW_GLASS_PANE: f32 = 16.0;
 

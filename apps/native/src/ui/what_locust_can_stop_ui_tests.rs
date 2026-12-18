@@ -297,6 +297,55 @@ fn held_stop_summary_has_only_electrons_hover_wash_until_release() {
     }
 }
 
+// case: WhatLocustCanStop.tsx:21–25, shell.css:12515–12518 — Chromium's own summary focus indicator.
+#[test]
+fn stop_summary_matches_the_two_chromium_focus_bands_without_a_pointer_ring() {
+    // Captured from the actual Electron <summary> at 1×, in both themes.
+    // Computed outline is rgb(229, 151, 0) auto 1px; the pixels at the
+    // straight sides are one white pixel outside two amber pixels.
+    let amber = rune::color::hex("#e59700").unwrap();
+    let white = rune::Color::WHITE;
+    let tab = || rune::KeyEvent { key: rune::Key::Tab, mods: rune::Mods::default() };
+    for dark in [true, false] {
+        let mut rt = page_appearance(dark);
+        let bands = |rt: &Runtime<State>, ink: Color, width: f32, outset: f32| {
+            let [x, y, w, h] = item(rt, "stops-codex").rect;
+            let rect = [x.round() - outset, y.round() - outset,
+                (x + w).round() - x.round() + 2.0 * outset,
+                (y + h).round() - y.round() + 2.0 * outset];
+            rt.instances.iter().filter(|part| {
+                part.params[0] == width && part.fill == [0.0; 4]
+                    && part.rect.into_iter().zip(rect).all(|(a, b)| (a - b).abs() < 0.6)
+                    && part.border.into_iter().zip(ink.premul(1.0)).all(|(a, b)| (a - b).abs() < 0.002)
+            }).count()
+        };
+        assert_eq!(bands(&rt, amber, 2.0, 1.0), 0, "rest: no amber band");
+        let (x, y) = rt.find("stops-codex").unwrap();
+        rt.pointer_move(x, y);
+        settle_pointer(&mut rt);
+        assert_eq!(bands(&rt, amber, 2.0, 1.0), 0, "hover: no amber band");
+        rt.pointer_down(x, y);
+        settle_pointer(&mut rt);
+        assert_eq!(bands(&rt, white, 1.0, 2.0), 0, "held: no white band");
+        rt.pointer_up(x, y);
+        rt = page_appearance(dark);
+        for _ in 0..96 {
+            if item(&rt, "stops-codex").focus_visible { break; }
+            rt.key(tab());
+            rt.frame(1.0 / 60.0);
+        }
+        settle_pointer(&mut rt);
+        assert!(item(&rt, "stops-codex").focus_visible);
+        assert_eq!(bands(&rt, amber, 2.0, 1.0), 1, "focus: measured amber inset band");
+        assert_eq!(bands(&rt, white, 1.0, 2.0), 1, "focus: measured white outer band");
+        rt.key(tab());
+        rt.frame(1.0 / 60.0);
+        assert!(!item(&rt, "stops-codex").focus_visible);
+        assert_eq!(bands(&rt, amber, 2.0, 1.0), 0, "blur: no amber band");
+        assert_eq!(bands(&rt, white, 1.0, 2.0), 0, "blur: no white band");
+    }
+}
+
 // case: shared/what-locust-can-stop.ts:75–76,88–89,101 — facts that the two engines enforce the same way.
 #[test]
 fn shared_stop_facts_use_the_electron_sentences_after_opening() {

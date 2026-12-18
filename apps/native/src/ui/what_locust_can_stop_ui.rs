@@ -65,6 +65,7 @@ fn details(s: &State, l: &Look, r: &StopRow, first: bool) -> El {
         .expanded(open)
         .focusable(true)
         .hover_group_focus()
+        .child(summary_focus_ring())
         .hover(l.c("hover-surface"))
         .cursor(rune::Cursor::Pointer)
         .children(agent_mark(l, r.runtime, 14.0, l.c("text-primary")).map(|m| m.mr(0.42 * l.t.px("text-body")).key(format!("{key}/mark"))))
@@ -83,6 +84,19 @@ fn details(s: &State, l: &Look, r: &StopRow, first: bool) -> El {
         entry = entry.child(facts(l, r));
     }
     entry
+}
+
+// <summary> keeps Chromium's native outline (shell.css:12515–12518 only
+// changes the wash). In the Electron 44.7 capture both themes have a two-
+// pixel amber band straddling the edge, backed by one white pixel outside.
+fn summary_focus_ring() -> El {
+    let stretch = || el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(crate::look::shape::STOP_SUMMARY_FOCUS_CORNER)
+        .a11y_hidden();
+    stretch().key("stop-summary-focus-outer")
+        .focus_ring(1.0, 1.0, Color::WHITE)
+        .child(stretch().key("stop-summary-focus-inner")
+            .focus_ring(2.0, -1.0, rune::color::hex("#e59700").expect("captured Chromium focus amber")))
 }
 
 fn facts(l: &Look, r: &StopRow) -> El {
