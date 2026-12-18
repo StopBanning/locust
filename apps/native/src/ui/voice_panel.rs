@@ -890,6 +890,8 @@ pub(super) fn voice_control(
         .gap(l.t.px("space-2"))
         .center_y()
         .radius(l.t.px("radius-control"))
+        // tokens.css:1006–1014, keyboard only.
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
         .child(crate::look::controls::glyph(l, glyph, GLYPH, Some(ink)))
         .children(busy_word.map(|word| text(word.to_owned()).font(l.ty.control.features("'tnum' 1")).color(ink)))
         .role("button")

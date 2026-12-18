@@ -990,3 +990,37 @@ fn the_still_halftone_holds_the_raw_level_until_it_enters_the_next_bucket() {
     assert!(next.speaking);
     assert!(!next.moving);
 }
+
+// case: apps/desktop/src/renderer/src/tokens.css:1006–1021 — the VoiceButton's keyboard-only outline
+#[test]
+fn the_voice_microphone_focus_ring_reads_the_global_keyboard_rule() {
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let rule = tokens.split_once("button:focus-visible,").unwrap().1.split_once('}').unwrap().0;
+    let width: f32 = rule.split_once("outline: ").unwrap().1.split_once("px").unwrap().0.parse().unwrap();
+    let offset: f32 = rule.split_once("outline-offset: ").unwrap().1.split_once("px").unwrap().0.parse().unwrap();
+    for dark in [true, false] {
+        let (s, _profile, _) = state("darwin", false, false);
+        let l = crate::look::controls::Look::new(dark);
+        let mut rt = popover_window(s, dark);
+        rt.set_tab_visits_controls(true);
+        let color = l.c("focus-ring").premul(1.0);
+        let ring = |rt: &Runtime<State>| {
+            let mic = voice_element(rt, "voice-typing").rect;
+            rt.instances.iter().any(|i| {
+                (i.params[0] - width).abs() < 0.01 &&
+                (0..4).all(|k| (color[k] - i.border[k]).abs() < 0.003) &&
+                (mic[0] - i.rect[0] - width - offset).abs() <= 0.5
+            })
+        };
+        assert!(!ring(&rt), "unfocused");
+        rt.key(Key::Tab.into());
+        rt.frame(0.05);
+        assert!(voice_element(&rt, "voice-typing").focus_visible);
+        assert!(ring(&rt), "keyboard gets a {width}px ring {offset}px out");
+        let (x, y) = rt.find("voice-typing").unwrap();
+        rt.pointer_down(x, y);
+        rt.frame(0.05);
+        assert!(!ring(&rt), "pointer does not get the outline");
+        rt.pointer_up(x, y);
+    }
+}
