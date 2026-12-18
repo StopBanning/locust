@@ -1296,7 +1296,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
                     .child(if let Some(owner) = owner {
                         if crate::decision_card::waits_for_completed_decision(s) {
-                            // App.tsx:9400–9418,10219–10253: the shown decision gives its owner the waiting pose.
+                            // App.tsx:10163–10189 (3f8b2e0b2): the shown decision gives its owner the waiting pose.
                             crate::look::faces::bot_face(s, "thread-header-face", &owner.id, 40.0,
                                 crate::look::faces::BotFaceOpts {
                                     activity: locust_core::bot_rig::FaceActivity::Waiting,
@@ -1306,7 +1306,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                 }, &l)
                                 .key("thread-header-face")
                         } else {
-                            // App.tsx:10229 uses botSizes.ts's workroomHeader (40px).
+                            // App.tsx:10169 (3f8b2e0b2) uses botSizes.ts's workroomHeader (40px).
                             crate::look::faces::face(s.image_cache.as_deref(), &owner.id, &owner.name, s.looks.get(&owner.id), 40.0, s.settings_panel.settings.terminal_faces, &l)
                                 .key("thread-header-face")
                         }
@@ -2148,7 +2148,7 @@ fn conversation_header_identity(s: &State, teammate: &Teammate, owner: Option<&T
     )
 }
 
-/// App.tsx:4373–4375, 9011–9014: the shown run, not the composer selection, chooses the
+/// App.tsx:4367–4369, 8945–8950 (3f8b2e0b2): the shown run, not the composer selection, chooses the
 /// owner, and the current roster supplies their face, name and role. Use the owner captured
 /// on open/first send until the history batch can supply the owner of the shown tip.
 fn shown_header_owner<'a>(s: &'a State, opened: &'a Teammate) -> Option<&'a Teammate> {
@@ -2168,7 +2168,7 @@ fn shown_header_run(s: &State) -> Option<&str> {
         .or_else(|| selected_conversation(s).and_then(|(_, conversation)| conversation.conversation_id.as_deref()))
 }
 
-/// App.tsx:8461–8462, 10257–10259: owner, then the (possibly renamed) sidebar row, then
+/// App.tsx:8397–8398, 10193–10197 (3f8b2e0b2): owner, then the (possibly renamed) sidebar row, then
 /// missionTitle(shownPrompt). The selected composer target is not an alternative owner or title.
 #[cfg(test)]
 pub(super) fn header_name(s: &State, opened: &Teammate) -> String {

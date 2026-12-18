@@ -137,7 +137,7 @@ fn has_heading_face(rt: &rune::Runtime<State>, key: &str) -> bool {
     rt.elements().iter().any(|el| !el.exiting && el.key.as_deref() == Some(key))
 }
 
-// case: Electron App.tsx:4373–4375, 9011–9014, 10222–10268; shell.css:610–679.
+// case: Electron 3f8b2e0b2 App.tsx:4367–4369, 8945–8950, 10161–10208; shell.css:569–579, 621–664.
 #[test]
 fn a_lane_header_names_the_teammate_when_the_shown_runs_owner_arrives() {
     for dark in [true, false] {
@@ -157,7 +157,7 @@ fn a_lane_header_names_the_teammate_when_the_shown_runs_owner_arrives() {
     }
 }
 
-// case: Electron App.tsx:9011–9014, 10222–10268; shell.css:610–679.
+// case: Electron 3f8b2e0b2 App.tsx:8945–8950, 10161–10208; shell.css:569–579, 621–664.
 #[test]
 fn an_open_header_looks_up_the_current_roster_not_the_frozen_pane() {
     let (_profile, _hook, mut s) = window(serde_json::json!({"mission_wren": "tm_wren"}));
@@ -177,7 +177,7 @@ fn an_open_header_looks_up_the_current_roster_not_the_frozen_pane() {
     assert!(has_heading_face(&rt, "thread-header-plain-face"));
 }
 
-// case: Electron App.tsx:794–814, 8461–8462, 10257–10259; conversationList.ts:199–203.
+// case: Electron 3f8b2e0b2 App.tsx:792–812, 8397–8398, 10193–10195; conversationList.ts:194–202; missionView.ts:5798–5802.
 #[test]
 fn an_unlisted_lane_header_titles_only_the_first_line_of_what_was_typed() {
     let (_profile, _hook, mut s) = window(serde_json::json!({}));
@@ -189,7 +189,7 @@ fn an_unlisted_lane_header_titles_only_the_first_line_of_what_was_typed() {
     assert_eq!(heading(&rt, "thread-header-name"), "Inspect the release", "fall back to missionTitle(shownPrompt), not the whole prompt");
 }
 
-// case: Electron App.tsx:4373–4375, 9011–9014, 10257–10268.
+// case: Electron 3f8b2e0b2 App.tsx:4367–4369, 8945–8950, 10193–10207.
 #[test]
 fn a_local_start_takes_its_own_owner_but_a_later_tip_uses_its_record() {
     let (_profile, _hook, mut s) = window(serde_json::json!({"mission_root":"tm_wren"}));
