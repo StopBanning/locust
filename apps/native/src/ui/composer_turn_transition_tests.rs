@@ -137,3 +137,76 @@ fn an_actual_error_keeps_its_own_status_even_if_it_uses_the_same_word() {
     assert!(has(&rt, "composer-status"), "the filter only removes the window's muted progress message");
     assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("Codec: Sending…")));
 }
+
+#[test]
+#[ignore = "Job 161 comparison frames; set JOB161_COMPOSER_SNAP, JOB161_COMPOSER_THEME and JOB161_COMPOSER_PHASE"]
+fn capture_job161_composer_transition() {
+    let Ok(out) = std::env::var("JOB161_COMPOSER_SNAP") else { return };
+    let theme = std::env::var("JOB161_COMPOSER_THEME").unwrap_or_else(|_| "dark".into());
+    let phase = std::env::var("JOB161_COMPOSER_PHASE").unwrap_or_else(|_| "send".into());
+    let at = if phase == "settled" { "0.64" } else { "0.55" };
+    let tree = std::path::Path::new(&out).with_extension("json");
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS,
+        families: crate::look::FAMILIES,
+        poll: Some(|s: &mut State, t, tx| {
+            if t < 0.50 { return false }
+            if s.engine != Some(Kind::Native) {
+                if s.flight.is_some() { return false }
+                submit_composer(s, tx, false);
+                return true;
+            }
+            // Deterministic host frames for this capture only. The tests above and in stop_press_ui_tests
+            // press through the real controls and poll the transport's reply.
+            if s.status != "Stop requested" && s.flight.is_some() {
+                s.stopping.request("m_1".to_owned(), |id| (id, Ok("Stop requested".to_owned())));
+                s.status = "Stop requested".into();
+                s.status_tone = StatusTone::Muted;
+                return true;
+            }
+            if s.stopping.is_pending() {
+                return crate::poll(s, t, tx);
+            }
+            if t >= 0.62 && s.flight.take().is_some() {
+                let pane = s.ledger.as_mut().unwrap();
+                pane.snapshot.running = false;
+                pane.snapshot.live = None;
+                return true;
+            }
+            false
+        }),
+        ..rune::tooling::AppSpec::new("Composer transition", (1215.0, 800.0), State::default, crate::view)
+    };
+    let dark = theme == "dark";
+    let app = rune::App::new(spec).init(move || {
+        if phase == "send" {
+            let mut s = send_state(false, dark);
+            s.test_send = Some(Arc::new(|_, _| {
+                std::thread::sleep(Duration::from_secs(8));
+                Err(REFUSAL.to_owned())
+            }));
+            return s;
+        }
+        let mut s = crate::messages::tests_live_state();
+        pages::show(&mut s, pages::Page::Conversation);
+        s.appearance = Some(dark);
+        s.engine = Some(Kind::Native);
+        s.browser.initialized = true;
+        s.flight = Some(Flight {
+            teammate_id: "tm_codec".into(), conversation_id: Some("m_1".into()),
+            header: None, after_tip: None, message: None,
+        });
+        let pane = s.ledger.as_mut().unwrap();
+        pane.snapshot.tip = "m_1".into();
+        pane.due = f64::INFINITY;
+        pane.items = vec![ledger::Item::User(WORDS.into())];
+        s.teammates = vec![pane.header.clone()];
+        let events = [crate::scenes::live_event("tool.started", serde_json::json!({
+            "itemId":"tool", "name":"shell", "toolKind":"command_execution", "command":"sleep 20 && echo done"
+        }))];
+        crate::scenes::live_from(&mut s, &events, 0);
+        s
+    }).srgb_blend(true).font_smoothing(type_::SMOOTHING);
+    let args = ["--snap", &out, "--tree", tree.to_str().unwrap(), "--scale", "1", "--at", at, "--theme", &theme];
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+}
