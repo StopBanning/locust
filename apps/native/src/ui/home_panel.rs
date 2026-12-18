@@ -2916,10 +2916,13 @@ pub(super) fn changelog_section(s: &State, p: &Palette, key: &str) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let version = if s.home.current_version.is_empty() { "the one running" } else { &s.home.current_version };
     let lede = format!("Every version of Locust, newest first. This is {version}.");
+    // The lede's bottom margin and its next block's top margin collapse in CSS.
+    // Account for the list's own 8px margin; the note paragraph's 1em is 12px.
+    let after_lede = if s.home.changelog.is_empty() { type_::WHATS_NEW_NOTE.size } else { 10.0 - l.t.px("space-4") };
     crate::settings_panel::components::settings_box(&l, key, col().w_full()
         .child(text("Changelog").role("heading").level(2).font(rune::TextStyle { weight: 600.0, ..type_::BODY })
             .color(l.c("text-primary")).mb(l.t.px("space-2")))
-        .child(changelog_note(&l, &lede).key("settings-changelog-lede").mb(10.0))
+        .child(changelog_note(&l, &lede).key("settings-changelog-lede").mb(after_lede))
         .child(whats_new_settings(s, p)))
 }
 
@@ -2966,7 +2969,7 @@ fn changelog_note(l: &crate::look::controls::Look, note: &str) -> El {
     let family = type_::WHATS_NEW_NOTE;
     let one_ch = rune::text::measure("0", &[], family, None).0;
     text(note.to_owned()).key("whats-new-note").font(family).color(l.c("text-secondary"))
-        .self_start().max_w(58.0 * one_ch).pretty_lines()
+        .self_start().w_full().max_w(58.0 * one_ch).pretty_lines()
 }
 
 /// WhatsNew.tsx ReleaseNotes; shell.css:6051–6104 and the label override at 25947–25952.
@@ -3000,15 +3003,20 @@ fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool, reply_size: &
             section = section.child(text(label.clone()).font(type_::FACT_LABEL.lh(12.0 * type_::LEADING)).color(l.c("text-secondary"))
                 .mt(4.0).key(format!("release-label-{version}-{index}")));
         }
-        // AgentText is outside a reply column here. Raw paragraphs and lists retain Chromium's
-        // block margins of 1em in the inherited 13.5px body face (WhatsNew.tsx:49–51, shell.css:24–30,17155–17157).
+        // AgentText is outside a reply column here: paragraphs retain the browser's
+        // one-em margins, but .lc-list has zero margin and outside markers everywhere
+        // (WhatsNew.tsx:49–51, ThreadItems.tsx:392–407, shell.css:16327–16343).
         let body = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING);
         let style = markdown_style(p)
             .text(l.c("text-secondary"))
             .body_font(body)
+            .list(20.0, l.t.px("space-2"))
+            .list_markers_outside(true)
+            .list_marker_font(type_::REPLY_LIST_MARKER)
+            .list_bullet_dot(type_::REPLY_LIST_BULLET[0], type_::REPLY_LIST_BULLET[1])
             .block_flow(rune_kit::markdown::BlockFlow {
-                para: [13.5; 2],
-                list: [13.5; 2],
+                para: [body.size; 2],
+                list: [0.0; 2],
                 heading: [4.0, 0.0],
                 ..Default::default()
             });

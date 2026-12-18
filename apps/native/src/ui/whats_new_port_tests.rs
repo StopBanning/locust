@@ -517,3 +517,20 @@ fn job156_release_date_and_badge_share_the_first_baseline_at_every_reply_size() 
         assert!((a-b).abs() < 0.6, "{mode} first baseline date={a}, badge={b}");
     }
 }
+
+// case: WhatsNew.tsx:49–51, ThreadItems.tsx:392–407, shell.css:16327–16343 — AgentText's
+// global list rule also applies in Settings, not the browser's one-em default list margins.
+#[test]
+fn job156_release_notes_use_the_global_zero_margin_list_with_outside_markers() {
+    let rt = settings();
+    let release = item(&rt, "release-0.281.0");
+    let label = item(&rt, "release-label-0.281.0-0");
+    let list = rt.elements().into_iter().find(|e| !e.exiting && e.role == "list" && e.path.contains("release-0.281.0")).unwrap();
+    let message = rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref() == Some("Change 0.")).unwrap();
+    let l = crate::look::controls::Look::new(true);
+    assert_eq!(declaration(CSS, ".lc-list {", "margin"), "0");
+    let list_indent = css_px(declaration(CSS, ".lc-list {", "padding-left"));
+    assert!((list.rect[1] - label.rect[1] - label.rect[3] - l.t.px("space-2")).abs() < 0.6,
+        "the list adds no top margin after the group label");
+    assert!((message.rect[0] - release.rect[0] - list_indent).abs() < 0.6, "agent list text inset");
+}
