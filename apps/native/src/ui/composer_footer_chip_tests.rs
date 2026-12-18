@@ -195,7 +195,7 @@ fn collision_css(selector: &str, property: &str, source: &str) -> f32 {
 #[test]
 fn terminal_narrows_the_real_composer_and_the_folder_steps_down_to_its_icon() {
     let _families = rune::text::with_families("Figtree", "Geist Mono");
-    let (before, compact) = COLLISION_SHELL.split_once("@container (max-width: 480px)").unwrap();
+    let (before, compact) = COLLISION_SHELL.rsplit_once("@container (max-width: 480px)").unwrap();
     assert!(compact.contains(".lc-control--folder:not(.is-missing) .lc-control__folder"));
     let gap = collision_css(".lc-composer__under", "gap", before);
     let cap = collision_css(".lc-composer__under .lc-control__model", "max-width",
