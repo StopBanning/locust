@@ -313,3 +313,89 @@ fn initial_chip_prefers_claude_then_codex_then_opencode_then_other_supported_age
     expect_initial_route(unpicked(Some(&[("codex", false, Missing), ("opencode", true, Ready), ("claude", false, Missing)])), "opencode", "OpenCode");
     expect_initial_route(unpicked(Some(&[("gemini", true, Ready), ("cursor", true, Ready), ("opencode", false, Missing)])), "cursor", "Cursor");
 }
+
+struct FirstFrameProfile(std::path::PathBuf);
+
+impl Drop for FirstFrameProfile {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+
+fn open_argon_from_history(dark: bool, recorded: Option<&str>) -> (FirstFrameProfile, native::hooks::Guard, Runtime<State>) {
+    let id = "mission_argon_effort";
+    let date = chrono::Utc::now().to_rfc3339();
+    let root = FirstFrameProfile(std::env::temp_dir().join(format!("locust-effort-open-{}", locust_core::invariants::unique_nanos())));
+    let electron = root.0.join("desktop");
+    let dir = electron.join("mission-ledger");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(electron.join("teammates.json"), json!({"missionOwners":{id:"tm_codec"}}).to_string()).unwrap();
+    let header = json!({
+        "schemaVersion":27, "recordType":"mission.created", "ledgerSequence":1, "occurredAt":date,
+        "metadata":{"missionId": id, "runId":"run_argon", "runtime":"codex", "model":"gpt-6.1-sol",
+            "effort":recorded, "prompt":"Argon's saved conversation", "createdAt":date, "sandbox":"workspace-write"}
+    });
+    let done = json!({
+        "schemaVersion":27, "recordType":"mission.event", "ledgerSequence":2, "occurredAt":date,
+        "event":{"id":"run_argon:1", "runId":"run_argon", "missionId":id, "sequence":1,
+            "occurredAt":date, "sourceAdapter":"codex", "type":"run.completed", "payload":{}}
+    });
+    std::fs::write(dir.join(format!("{id}.jsonl")), format!("{header}\n{done}\n")).unwrap();
+    let store = store::Store::new(root.0.join("native"), electron.clone()).unwrap();
+    let hook = native::hooks::install(store.clone(), None);
+    let mut s = ready("codex", "gpt-6.1-sol");
+    s.teammates[0].name = "Argon".into();
+    s.data = Some(store);
+    s.demo = true;
+    s.appearance = Some(dark);
+    s.browser.initialized = true;
+    s.people_panel.team = json!({"teammates":[{"teammateId":"tm_codec","route":{"runtime":"codex","model":"gpt-6.1-sol","effort":"medium"}}]});
+    catalogue(&mut s, &codex_model(), true);
+    let summary = locust_core::history_cache::HistoryCache::new().list_recent_summaries(&dir, 2).unwrap().pop().expect("read the saved run's lightweight history");
+    s.ledger_summaries.insert(id.into(), summary);
+    s.recent.push(ConversationRow { id:id.into(), teammate:"Argon".into(), title:"Argon's saved conversation".into(), started_by:"ledger".into(), state:"completed".into(), updated:date });
+    pages::show(&mut s, pages::Page::Home);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, crate::view, (1215.0, 800.0), Env::new(dark, 1.0), fonts);
+    rt.frame(0.0);
+    let (x,y) = rt.find("conversation-open-mission_argon_effort").expect("listed Argon conversation");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.04);
+    assert!(rt.state.ledger.as_ref().is_some_and(|pane| pane.loading && pane.snapshot.tip.is_empty()), "capture the first mounted frame, before the detailed ledger arrives");
+    (root, hook, rt)
+}
+
+fn effort_chip_words(rt: &Runtime<State>) -> Vec<String> {
+    let ([x,y,w,h], _) = rt.presented("model-chip").expect("composer chip on the first thread frame");
+    rt.elements().into_iter().filter(|e| !e.exiting
+        && (x..=x+w).contains(&(e.rect[0]+e.rect[2]/2.0))
+        && (y..=y+h).contains(&(e.rect[1]+e.rect[3]/2.0)))
+        .filter_map(|e| e.text).collect()
+}
+
+// App.tsx@3f8b2e0b2:7619–7626 opens from the saved history and follows its route
+// before reading the detailed turns. :4339–4357 restores that conversation's held effort;
+// :7448 falls back to the teammate route only when the record does not have the choice.
+#[test]
+fn a_cold_open_shows_the_conversations_effort_before_the_detailed_record_arrives() {
+    for dark in [true, false] {
+        let (_root, _hook, mut rt) = open_argon_from_history(dark, Some("high"));
+        assert_eq!(effort_chip_words(&rt), ["GPT-6.1-Sol", "· High"], "no frame with Argon's Medium default");
+        for _ in 0..100 {
+            if !rt.state.ledger.as_ref().unwrap().loading { break; }
+            rt.update(|s, tx| { ledger_tick(s, 1.0, tx); });
+            std::thread::sleep(Duration::from_millis(2));
+            rt.frame(0.016);
+            assert_eq!(effort_chip_words(&rt), ["GPT-6.1-Sol", "· High"], "landing the record must not change the level");
+        }
+        let pane = rt.state.ledger.as_ref().unwrap();
+        assert!(!pane.loading);
+        assert_eq!(pane.snapshot.tip, "mission_argon_effort");
+        assert_eq!(pane.snapshot.turn_metas.last().and_then(|m| m.effort.as_deref()), Some("high"));
+    }
+}
+
+#[test]
+fn a_cold_open_without_recorded_effort_falls_back_to_its_own_teammate() {
+    let (_root, _hook, rt) = open_argon_from_history(true, None);
+    assert_eq!(effort_chip_words(&rt), ["GPT-6.1-Sol", "· Medium"]);
+}
