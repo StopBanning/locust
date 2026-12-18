@@ -278,10 +278,20 @@ fn draws_cell_text_as_text_never_markup() {
     let rt = opened(&dir.0, "x.csv");
     assert_eq!(at(&rt, "sheet/B1/text").as_deref(), Some("<img src=x onerror=alert(1)>"), "{:?}", texts(&rt));
     // A quoted field keeps its comma, its doubled quote and its line break.
-    std::fs::write(dir.0.join("q.csv"), "name,said\r\nRent,\"1,400\"\r\nPenny,\"she said \"\"hi\"\"\nthen left\"\r\n").unwrap();
+    std::fs::write(dir.0.join("q.csv"), "name,said\r\nRent,\"1,400\"\r\nPenny,\"she said \"\"hi\"\"\nthen left\"\r\nLark,\"a longer line\nwith another phrase\"\r\n").unwrap();
     let rt = opened(&dir.0, "q.csv");
     assert_eq!(at(&rt, "sheet/B2/number").as_deref(), Some("1,400"), "{:?}", texts(&rt));
-    assert_eq!(at(&rt, "sheet/B3/text").as_deref(), Some("she said \"hi\"\nthen left"), "{:?}", texts(&rt));
+    // SheetView.tsx:54–56 preserves the authored value for title; shell.css:21343 collapses
+    // whitespace for display. Verify both paths, rather than requiring a drawn newline.
+    let original = "she said \"hi\"\nthen left";
+    let raw = READ.lock().unwrap().get(&(dir.0.clone(), "q.csv".into())).unwrap().sheets[0].rows[2][1].text.clone();
+    assert_eq!(raw, original);
+    let item = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sheet/B3/text")).unwrap();
+    assert_eq!(item.text.as_deref(), Some("she said \"hi\" then left"));
+    assert!(item.help.is_none(), "a 23-unit value has no title");
+    let long = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sheet/B4/text")).unwrap();
+    assert_eq!(long.text.as_deref(), Some("a longer line with another phrase"));
+    assert_eq!(long.help.as_deref(), Some("a longer line\nwith another phrase"));
     // Never a control character, and a long cell bounded.
     let long = "x".repeat(400);
     let bounded = format!("{}…", "x".repeat(299));
