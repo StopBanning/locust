@@ -2497,7 +2497,7 @@ fn starter_head_link(l: &crate::look::controls::Look, key: &str, label: &'static
     let secondary = l.c("text-secondary");
     let primary = l.c("text-primary");
     let hover = starter_hover_motion();
-    let mark = controls::glyph(l, icon, 12.0, Some(secondary)).group_color(primary);
+    let mark = crate::look::controls::glyph(l, icon, 12.0, Some(secondary)).group_color(primary);
     let words = text(label).font(type_::BODY).color(secondary).group_color(primary);
     row().key(key.to_owned()).center_y().gap(if leading { 6.0 } else { 4.0 })
         .pl(8.0).py(4.0).hover_group_focus().hover_motion(hover, hover)
