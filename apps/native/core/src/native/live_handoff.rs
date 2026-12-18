@@ -9,6 +9,9 @@ pub(super) static BEFORE_SUCCESSOR: Mutex<Option<Box<dyn FnOnce() + std::marker:
 pub const SWITCHING: &str = "Handing it over";
 pub const NOT_ACTIVE: &str = "That mission is no longer active, so there is nothing to hand off.";
 const STOPPED_UNSAFE: &str = "The mission was stopped, but it could not be reconciled, so nothing was handed off.";
+/// codex-mission.ts:3769-3774 over mission-store's checkpoint.ts:215-219: a ledger that stops short of its end is
+/// reconciled `unsafe`, and a brief from it would carry that damage into the next run.
+const STOPPED_TORN: &str = "The mission was stopped, but it could not be handed off safely: The mission ledger stopped short of its end during recovery, so the recorded history is incomplete.";
 // The prior turn can have a post-edit check to write after its runtime closes. Never time out sooner than the
 // ordinary check would have spent; tests that deliberately break the notification still have a short watchdog.
 const WRITER_WAIT: Duration = if cfg!(test) { Duration::from_secs(22) } else {
@@ -107,6 +110,9 @@ impl Reservation {
         }
         let id = &self.receipt.mission;
         let path = store.write_path(id).map_err(|_| STOPPED_UNSAFE)?;
+        if crate::ledger::read_ledger(&path).is_ok_and(|read| !read.unreadable && !read.issues.is_empty()) {
+            return Err(STOPPED_TORN.to_owned());
+        }
         let settled = crate::ledger::read_settled_handoff(&path, id).map_err(|_| STOPPED_UNSAFE)?;
         self.validated = true;
         #[cfg(test)]

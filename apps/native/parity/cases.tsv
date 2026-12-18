@@ -1921,7 +1921,7 @@ apps/desktop/src/main/codex-mission.test.ts	explains a refusal when one actually
 apps/desktop/src/main/codex-mission.test.ts	explains it once, however many reads are refused	yes
 apps/desktop/src/main/codex-mission.test.ts	never writes it to the ledger, which once broke every run in such a folder	no
 apps/desktop/src/main/codex-mission.test.ts	refuses a forbidden Cursor effort variant before recording or dispatching a turn	yes
-apps/desktop/src/main/codex-mission.test.ts	keeps a running mission untouched when organization policy refuses the handoff target	no
+apps/desktop/src/main/codex-mission.test.ts	keeps a running mission untouched when organization policy refuses the handoff target	yes
 apps/desktop/src/main/codex-mission.test.ts	does not spawn a run the app stopped while it looked at the tree	no
 apps/desktop/src/main/codex-mission.test.ts	runs one fixed read-only Codex route and streams normalized events	yes
 apps/desktop/src/main/codex-mission.test.ts	rejects invalid prompts before discovery or process launch	yes
@@ -1984,15 +1984,15 @@ apps/desktop/src/main/codex-mission.test.ts	still persists every event before an
 apps/desktop/src/main/codex-mission.test.ts	sends a chosen model to the runtime and records it	yes
 apps/desktop/src/main/codex-mission.test.ts	treats account-default as "send no model", not as a model id	yes
 apps/desktop/src/main/codex-mission.test.ts	sends no model when none was chosen	yes
-apps/desktop/src/main/codex-mission.test.ts	starts a NEW mission that records what it continues from	no
-apps/desktop/src/main/codex-mission.test.ts	reconciles only after the stopped run has settled	no
-apps/desktop/src/main/codex-mission.test.ts	refuses a handoff to the runtime already running it, without stopping anything	no
-apps/desktop/src/main/codex-mission.test.ts	refuses when the ledger cannot be reconciled, and says the run is stopped	no
-apps/desktop/src/main/codex-mission.test.ts	says both things when the stop worked and the new run did not start	no
-apps/desktop/src/main/codex-mission.test.ts	refuses a handoff to %s before stopping anything	no
-apps/desktop/src/main/codex-mission.test.ts	hands off to Cursor read-only on Windows too, in %s (0.485: its ask mode holds)	no
-apps/desktop/src/main/codex-mission.test.ts	still hands off to Cursor on Windows when the run may edit	no
-apps/desktop/src/main/codex-mission.test.ts	refuses when there is no active run to hand off	no
+apps/desktop/src/main/codex-mission.test.ts	starts a NEW mission that records what it continues from	yes
+apps/desktop/src/main/codex-mission.test.ts	reconciles only after the stopped run has settled	yes
+apps/desktop/src/main/codex-mission.test.ts	refuses a handoff to the runtime already running it, without stopping anything	yes
+apps/desktop/src/main/codex-mission.test.ts	refuses when the ledger cannot be reconciled, and says the run is stopped	yes
+apps/desktop/src/main/codex-mission.test.ts	says both things when the stop worked and the new run did not start	yes
+apps/desktop/src/main/codex-mission.test.ts	refuses a handoff to %s before stopping anything	yes
+apps/desktop/src/main/codex-mission.test.ts	hands off to Cursor read-only on Windows too, in %s (0.485: its ask mode holds)	yes
+apps/desktop/src/main/codex-mission.test.ts	still hands off to Cursor on Windows when the run may edit	yes
+apps/desktop/src/main/codex-mission.test.ts	refuses when there is no active run to hand off	yes
 apps/desktop/src/main/codex-mission.test.ts	quotes a waiting message into the prompt as a claim, records it, and marks it delivered only once the runtime starts	yes
 apps/desktop/src/main/codex-mission.test.ts	plans in the plan MODE, and only where the sandbox already refuses writes	yes
 apps/desktop/src/main/codex-mission.test.ts	tells a read-only OpenCode run it has no shell, and no other run (A2.20)	yes
@@ -2008,7 +2008,7 @@ apps/desktop/src/main/codex-mission.test.ts	shares nothing from a mission that b
 apps/desktop/src/main/codex-mission.test.ts	runs two teammates’ missions at once, and stops each by its own run id	yes
 apps/desktop/src/main/codex-mission.test.ts	starts a second conversation with the same teammate, and holds a reply to a turn still running (0.551)	no
 apps/desktop/src/main/codex-mission.test.ts	caps how many missions can be live at once, and says the number	yes
-apps/desktop/src/main/codex-mission.test.ts	hands off one teammate’s run without waiting for another teammate’s to finish	no
+apps/desktop/src/main/codex-mission.test.ts	hands off one teammate’s run without waiting for another teammate’s to finish	yes
 apps/desktop/src/main/codex-mission.test.ts	resumes the earlier mission’s own session, and records what it continued	yes
 apps/desktop/src/main/codex-mission.test.ts	starts cold when the mode changed, so the chip is not lying about the run	yes
 apps/desktop/src/main/codex-mission.test.ts	tells a reply it cannot resume what was said before (0.495)	yes
