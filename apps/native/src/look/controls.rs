@@ -559,6 +559,13 @@ pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
     focusable(l, e.child(inner), label, state == SendState::Idle)
 }
 
+/// MetalSend.tsx:272 returns the plain button when the shader is off or
+/// unavailable. shell.css:22137–22144 lights the disc from within; :8862–8865
+/// dims the whole disabled control. The MetalFx path owns its own depth.
+pub fn plain_disabled_send_inset(l: &Look, button: El) -> El {
+    button.box_shadow(Shadow { blur: STOP_GLOW_BLUR, color: l.c("stop-glow"), inset: true, ..Shadow::default() })
+}
+
 /// `.lc-composer__box`: the rounded box a message is written in, radius 20 on the chat fill. One row, as Claude Code's:
 /// the + and the buttons sit on the field's last line as it grows (`align-items: end`), and while the box has focus its
 /// edge is `--lc-focus-edge-box`, 1 point outside with a separate 3-point glow. Hover shows only the hairline.

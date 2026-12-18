@@ -399,6 +399,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             button = with_send_metal(s, button, true, p.dark);
         } else {
             crate::look::send_metal::forget();
+            if send_state == SendState::Idle {
+                button = crate::look::controls::plain_disabled_send_inset(&l, button);
+            }
         }
 
         let id = teammate.id.clone();
