@@ -11,7 +11,10 @@ fn same(a: Color, b: Color) -> bool {
 fn drawn(s: &(TerminalSeam, bool), cx: &mut rune::Cx<(TerminalSeam, bool)>) -> El {
     col()
         .w_full()
-        .child(el().key("above").w_full().h(10.0))
+        .child(el().key("above").w_full().h(10.0).child(
+            // Width of one body-text zero, measured with the same active fonts as the mounted seam.
+            el().key("body-zero").w(rune::text::advance("0", type_::BODY_INHERITED)),
+        ))
         .child(crate::terminal_divider::view_with(&s.0, s.1, &Palette::new(cx.system_dark())).key("seam"))
         .child(el().key("below").w_full().h(10.0))
 }
@@ -105,8 +108,7 @@ fn the_title_is_the_bodys_thirteen_and_a_half_and_the_note_thirteen() {
 fn the_body_is_at_most_forty_six_ch_and_centred() {
     let rt = seam(TerminalSeam::Into("claude".into()), false, 1400.0);
     let body = info(&rt, "terminal-seam-body");
-    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
-    let ch = rune::text::advance("0", type_::BODY_INHERITED);
+    let ch = info(&rt, "body-zero").rect[2];
     let cap: f32 = css("max-width", handoff_rule(".lc-handoff__body {")).strip_suffix("ch").unwrap().parse().unwrap();
     assert!((body.rect[2] - cap * ch).abs() < 0.75, "{} against {cap}ch = {}", body.rect[2], cap * ch);
     let s = info(&rt, "seam");
