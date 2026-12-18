@@ -463,3 +463,44 @@ fn render_job153_settings_references() {
             rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
     }
 }
+
+// case: SignInButton.tsx:107 (`disabled={state === 'opening' ...}`); shell.css:5838–5841 — a button whose window is
+// opening keeps Electron's muted :disabled ink, not the control's own.
+#[test]
+fn a_sign_in_whose_window_is_opening_wears_the_disabled_ink_in_both_themes() {
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let disabled = css_decl(SIGN_IN_CSS, ".lc-runtimecell__install:disabled", "color");
+    let idle = css_decl(SIGN_IN_CSS, ".lc-runtimecell__install", "color");
+    for dark in [true, false] {
+        let look = crate::look::controls::Look::new(dark);
+        let mut rt = first_sign_in_window(dark);
+        rt.update(|s, _| { s.agents_sign_in_rows.insert("claude".into(), SignInRow::Opening { again: false }); });
+        settle(&mut rt);
+        let ink = child_label(&rt, "agents-sign-in-claude", "Sign in").text_color;
+        assert_eq!(ink, Some(look.c(token(disabled))), "opening: {disabled}");
+        assert_ne!(ink, Some(look.c(token(idle))), "not the ready control's {idle}");
+    }
+}
+
+// case: SignInButton.tsx:56–61 — a refused sign-in leaves the runtime's command in `.lc-mono`, at the receipt's
+// size (shell.css:6171–6175), with the reason on hover.
+#[test]
+fn a_refused_sign_in_shows_its_command_in_the_mono_face() {
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    assert!(SIGN_IN_TSX.contains(r#"<span className="lc-mono">{command}</span>"#));
+    let mut rt = first_sign_in_window(true);
+    rt.update(|s, _| {
+        s.agents_sign_in_rows.insert("claude".into(), SignInRow::Failed { again: false, why: "no window".into() });
+    });
+    settle(&mut rt);
+    let receipt = sign_in_node(&rt, "agents-sign-in-failed-claude");
+    let said = receipt.text.clone().unwrap();
+    assert_eq!(said, sign_in_command("claude", false).unwrap());
+    let look = crate::look::controls::Look::new(true);
+    let size = look.t.px(token(css_decl(SIGN_IN_CSS, ".lc-runtimecell__signin", "font-size")));
+    let ty = rune::TextStyle { size, line_height: size * type_::LEADING, ..type_::BODY };
+    let mono = rune::text::measure(&said, &[], ty.mono(), None).0;
+    let sans = rune::text::measure(&said, &[], ty, None).0;
+    assert!((mono - sans).abs() > 2.0, "the two faces must differ on {said:?} for this test to say anything");
+    close(receipt.rect[2], mono);
+}
