@@ -1252,7 +1252,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                             .children(crate::voice_panel::controls(s, p))
                             // Composer.tsx:2315–2346,2375–2410 swaps these branches,
                             // with no presence transition between Stop, Queue and Send.
-                            .child(row().key("composer-send-seat").instant_changes().child(button)),
+                            .child(button.transition(rune::Transition::none()).instant_changes()),
                     ))
                     .child(footer),
             );
