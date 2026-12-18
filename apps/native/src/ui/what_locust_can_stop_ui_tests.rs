@@ -14,8 +14,13 @@ fn page_appearance(dark: bool) -> Runtime<State> {
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
     let mut rt = Runtime::with_text(s, crate::view, (1450.0, 2400.0), Env::new(dark, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+    rt.set_tab_visits_controls(true);
     rt.frame(0.0);
     rt
+}
+
+fn shown_rows() -> impl Iterator<Item = &'static StopRow> {
+    WHAT_LOCUST_CAN_STOP.iter().filter(|r| r.runtime != "apple")
 }
 
 fn keys(rt: &Runtime<State>) -> Vec<String> {
@@ -32,7 +37,7 @@ fn is_one_folded_row_per_ai_agent_named_with_how_much_a_card_can_stop() {
     let rt = page();
     let keys = keys(&rt);
     let said = texts(&rt);
-    for r in WHAT_LOCUST_CAN_STOP {
+    for r in shown_rows() {
         assert!(keys.contains(&format!("stops-{}", r.runtime)), "{}", r.runtime);
         assert!(said.iter().any(|t| t == locust_core::carry_on::display_name(r.runtime)), "{}", r.runtime);
         assert!(!keys.contains(&format!("stops-{}-open", r.runtime)), "folded: {}", r.runtime);
@@ -54,18 +59,19 @@ fn is_one_folded_row_per_ai_agent_named_with_how_much_a_card_can_stop() {
         assert_eq!(item(&rt, &format!("stops-{runtime}")).expanded, Some(false));
     }
     let rows = keys.iter().filter(|k| k.starts_with("stops-") && !k.ends_with("-reach") && !k.ends_with("-open")).count();
-    assert_eq!(rows, WHAT_LOCUST_CAN_STOP.len());
+    assert_eq!(rows, shown_rows().count());
+    assert!(!keys.iter().any(|key| key == "stops-apple"), "Electron's Settings table does not expose the native-only model");
     // Electron shell.css:2881–2884 uses --lc-green-text (tokens.css:291), not --lc-green.
     let green = Look::new(true).c("green-text");
     let greens = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.ends_with("-reach")) && e.text_color == Some(green)).count();
-    assert_eq!(greens, WHAT_LOCUST_CAN_STOP.iter().filter(|r| r.reach == StopReach::EachAction).count());
+    assert_eq!(greens, shown_rows().filter(|r| r.reach == StopReach::EachAction).count());
 }
 
 // case: opens to the same sentences the document holds
 #[test]
 fn opens_to_the_same_sentences_the_document_holds() {
     let mut rt = page();
-    for r in WHAT_LOCUST_CAN_STOP {
+    for r in shown_rows() {
         let (x, y) = rt.find(&format!("stops-{}", r.runtime)).expect("the row");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -82,12 +88,12 @@ fn opens_to_the_same_sentences_the_document_holds() {
     ] {
         assert!(said.iter().any(|t| t == expected), "{expected}");
     }
-    for r in WHAT_LOCUST_CAN_STOP {
+    for r in shown_rows() {
         for sentence in [Some(r.asks), Some(r.without), r.always].into_iter().flatten() {
             assert!(said.iter().any(|t| t == sentence), "{}: {sentence}", r.runtime);
         }
     }
-    assert_eq!(said.iter().filter(|t| *t == "Always").count(), WHAT_LOCUST_CAN_STOP.iter().filter(|r| r.always.is_some()).count());
+    assert_eq!(said.iter().filter(|t| *t == "Always").count(), shown_rows().filter(|r| r.always.is_some()).count());
 }
 
 
@@ -127,10 +133,10 @@ fn one_settings_box_keeps_padded_brand_mark_rows_and_dot_reach() {
         let plain = item(&rt, "stops-cursor-reach");
         let l = Look::new(dark);
 
-        let panel = rule(".lc-settings__section--line {");
+        let panel = rule(".lc-settings__pane .lc-settings__section--line {\n  max-width:");
         let vars = rule(".lc-settings__pane {\n  --lc-settings-box:");
         near(box_.radius, css_px(panel, "border-radius: "));
-        near(box_.target[2], css_px(panel, "max-width: "));
+        near(box_.target[2], panel.split_once("px").unwrap().0.trim().parse().unwrap());
         assert_eq!(box_.fill, l.c("text-primary").alpha(css_pct(vars, "var(--lc-text-primary) ")));
         assert_eq!(box_.border_width, 0.0, "the CSS inset shadow does not consume layout");
         let pose = rt.presented_pose("what-locust-can-stop").expect("box painter");
@@ -145,7 +151,7 @@ fn one_settings_box_keeps_padded_brand_mark_rows_and_dot_reach() {
         assert_eq!(first_row.border_width, 0.0);
         assert_eq!(next_row.border_width, 1.0);
         assert_eq!(next_row.border, l.c("border-card"));
-        near(card.target[1] - (lede.target[1] + lede.target[3]), 14.0);
+        near(card.target[1] - (lede.target[1] + lede.target[3]), css_px(rule(".lc-settings__pane .lc-settings__section > .lc-settings__lede {"), "margin: 0 0 "));
         assert_eq!(card.fill, rune::Color::TRANSPARENT);
         assert_eq!(card.border_width, 0.0);
 
@@ -224,9 +230,8 @@ fn settle_pointer(rt: &mut Runtime<State>) {
 }
 
 fn row_has_wash(rt: &Runtime<State>, key: &str, tint: Color) -> bool {
-    let row = item(rt, key);
-    rt.instances.iter().any(|paint| paint.rect == row.rect &&
-        paint.fill.into_iter().zip(tint.premul(1.0)).all(|(a,b)| (a - b).abs() < 0.002))
+    rt.painted_fill(key).is_some_and(|paint|
+        paint.premul(1.0).into_iter().zip(tint.premul(1.0)).all(|(a,b)| (a - b).abs() < 0.002))
 }
 
 // case: WhatLocustCanStop.tsx:21–25, shell.css:12502–12518 — rest is clear and hover does not take keyboard focus.
@@ -273,22 +278,60 @@ fn stop_summary_keyboard_focus_paints_the_wash_and_space_toggles_the_facts() {
     assert!(item(&rt, "stops-codex").expanded == Some(false));
 }
 
+// case: WhatLocustCanStop.tsx:21–37, shell.css:12514–12518 — holding adds no active paint; release opens.
+#[test]
+fn held_stop_summary_has_only_electrons_hover_wash_until_release() {
+    for dark in [true, false] {
+        let mut rt = page_appearance(dark);
+        let tint = Look::new(dark).c("hover-surface");
+        let (x, y) = rt.find("stops-codex").unwrap();
+        rt.pointer_move(x, y);
+        settle_pointer(&mut rt);
+        rt.pointer_down(x, y);
+        settle_pointer(&mut rt);
+        assert!(row_has_wash(&rt, "stops-codex", tint), "holding paints only the hover tint");
+        assert_eq!(item(&rt, "stops-codex").expanded, Some(false), "hold does not open");
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(item(&rt, "stops-codex").expanded, Some(true), "release opens");
+    }
+}
+
 // case: shared/what-locust-can-stop.ts:75–76,88–89,101 — facts that the two engines enforce the same way.
 #[test]
 fn shared_stop_facts_use_the_electron_sentences_after_opening() {
     fn field(runtime: &str, field: &str) -> &'static str {
         WORDS.split_once(&format!("runtime: '{runtime}'")).unwrap().1.split_once(&format!("{field}: '")).unwrap().1
-            .split_once("',").map_or_else(|| panic!("missing {runtime} {field}"), |(line, _)| line)
+            .split('\'').next().unwrap()
     }
     let mut rt = page();
     for runtime in ["copilot", "antigravity", "muse"] {
         press(&mut rt, &format!("stops-{runtime}"), 1.0 / 60.0);
     }
     let said = texts(&rt);
-    for (runtime, property) in [("copilot", "without"), ("antigravity", "asks"), ("muse", "without")] {
+    for (runtime, property) in [("copilot", "asks"), ("copilot", "without"), ("antigravity", "asks"), ("muse", "without")] {
         let want = field(runtime, property);
         assert!(said.iter().any(|text| text == want), "{runtime} {property}: {want}");
     }
     let want = field("antigravity", "without");
     assert!(said.iter().any(|text| text == want), "Antigravity: {want}");
+}
+
+#[test]
+#[ignore = "Job 156 visual fixture: LOCUST_JOB156_STOP_PNG and optional LOCUST_JOB156_STOP_SCRIPT"]
+fn render_job156_what_locust_can_stop() {
+    let Ok(path) = std::env::var("LOCUST_JOB156_STOP_PNG") else { return };
+    let theme = std::env::var("LOCUST_JOB156_THEME").unwrap_or_else(|_| "dark".into());
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("What Locust can stop", (720.0, 840.0), State::default, |state, cx| {
+            let p = Palette::new(cx.system_dark());
+            col().w_full().h_full().padding(20.0).pr(36.0).fill(p.bg).child(section(state, &p))
+        })
+    };
+    let app = rune::App::new(spec).srgb_blend(true).tab_visits_controls(true).font_smoothing(type_::SMOOTHING);
+    let script = std::env::var("LOCUST_JOB156_STOP_SCRIPT").ok();
+    let mut args = vec!["--snap", &path, "--at", "0.6", "--scale", "1", "--theme", &theme];
+    if let Some(script) = &script { args.extend(["--script", script]); }
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
 }
