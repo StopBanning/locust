@@ -13,13 +13,20 @@ fn the_page_starter_asks_for_one_named_html_file() {
     crate::scenes::seed_picture_agents(&mut s);
     let mut rt = rune::Runtime::new(s, crate::view, (1200.0, 3000.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
-    // The rows Home drew whose glyph is the page.
+    // StarterList.tsx:89–97,139: the page wears the browser-and-headline glyph, not the generic file.
+    let electron = include_str!("../../../desktop/src/renderer/src/components/StarterList.tsx");
+    let page_icon = electron.split_once("function PageIcon()").expect("Electron PageIcon").1.split_once("</svg>").unwrap().0;
+    let page = starter_icon("Build a landing page");
+    for path in ["M3 8.5h18", "M7 12.5h10", "M7 15.5h6"] {
+        assert!(page_icon.contains(path) && page.body.contains(path), "page SVG path: {path}");
+    }
+    // The rows Home drew whose glyph is that same page.
     let drawn: Vec<rune::ElementInfo> = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("starter-"))).collect();
     let pages: Vec<String> = drawn
         .iter()
         .filter_map(|e| {
             let label = rt.elements().into_iter().find(|x| x.path.starts_with(&format!("{}/", e.path)) && x.role == "button")?.label?;
-            std::ptr::eq(starter_icon(&label), &crate::look::icons::FILE).then_some(label)
+            std::ptr::eq(starter_icon(&label), page).then_some(label)
         })
         .collect();
     assert_eq!(pages, ["Build a landing page"]);
