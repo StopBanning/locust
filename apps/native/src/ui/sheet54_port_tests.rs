@@ -355,12 +355,16 @@ fn render_job156_sheet_on_its_own_ground() {
     let Ok(out) = std::env::var("LOCUST_JOB156_SHEET_PNG") else { return };
     let mode = std::env::var("LOCUST_JOB156_SHEET_MODE").unwrap_or_else(|_| "full".into());
     let theme = std::env::var("LOCUST_JOB156_THEME").unwrap_or_else(|_| "dark".into());
+    thread_local! {
+        static CAPTURE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
+    CAPTURE.with(|c| *c.borrow_mut() = mode.clone());
+    let dir = temp("sheet-ref");
+    let folder = dir.0.clone();
     let app = rune::App::new(rune::tooling::AppSpec {
         fonts: crate::look::FONTS, families: crate::look::FAMILIES,
-        ..rune::tooling::AppSpec::new("SheetView", (408.0, 800.0), || {
-            let dir = temp("sheet-ref");
-            (conversation_in(&dir.0), dir, String::new())
-        }, |(s, _, mode), cx| {
+        ..rune::tooling::AppSpec::new("SheetView", (408.0, 800.0), State::default, |s, cx| {
+            let mode = CAPTURE.with(|m| m.borrow().clone());
             cx.focus_on_activation_keys();
             let p = Palette::new(cx.system_dark());
             let mut content = row().key("app-window").w_full().h_full();
@@ -391,8 +395,7 @@ fn render_job156_sheet_on_its_own_ground() {
         })
     }).init(move || {
         use SheetCellKind::*;
-        let dir = temp("sheet-ref");
-        let mut s = conversation_in(&dir.0);
+        let mut s = conversation_in(&folder);
         let mut book = budget();
         let rows = vec![
             vec![cell("Category", Text), cell("US Dollars", Text), cell("Paid?", Text), cell("Notes", Text)],
@@ -416,9 +419,9 @@ fn render_job156_sheet_on_its_own_ground() {
                 book.sheets.push(SheetTable { name: name.into(), rows: vec![], more_rows: 0, more_columns: 0 });
             }
         }
-        keep(&dir.0, "budget.xlsx", book);
+        keep(&folder, "budget.xlsx", book);
         s.file_view = Some((crate::reply_actions::FileTarget { path: "budget.xlsx".into(), start: 0, end: 0 }, Ok("sheet-ref".into())));
-        (s, dir, mode.clone())
+        s
     }).tab_visits_controls(true).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
     let mut args = vec!["--snap", &out, "--at", "0.5", "--scale", "1", "--theme", &theme];
     let script = std::env::var("LOCUST_JOB156_SHEET_SCRIPT").ok();
