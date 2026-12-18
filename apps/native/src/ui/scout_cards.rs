@@ -2418,6 +2418,68 @@ pub(super) mod tests {
         assert!(child_words("scout-card-detail").contains(&a));
     }
 
+    // case: ScoutCards.tsx:113–127 and shell.css:1891–1895,1924–1937,7087–7093,8235–8242,25109
+    // at Electron 3f8b2e0b2. Draw Later, Soon and Now through the real mounted Home.
+    #[test]
+    fn home_scout_cards_use_electrons_type_evidence_chip_and_weight() {
+        let sheet = include_str!("../../../desktop/src/renderer/src/shell.css");
+        let rule = |selector: &str, property: &str| {
+            sheet.split_once(selector).unwrap().1.split('}').next().unwrap()
+                .split_once(property).unwrap().1.split(';').next().unwrap().trim()
+        };
+        let px = |s: &str| s.trim_end_matches("px").parse::<f32>().unwrap();
+        let v = |s: &str| s.strip_prefix("var(--lc-").unwrap().strip_suffix(')').unwrap().to_owned();
+        for dark in [true, false] {
+            for (urgency, surface_rule, head) in [
+                (ScoutUrgency::Later, ".lc-card.is-terminal {", "Your week"),
+                (ScoutUrgency::Soon, ".lc-card {", "Your week"),
+                (ScoutUrgency::Now, ".lc-card.is-pending {", "Needs you"),
+            ] {
+                let mut state = quiet_week_home(30, dark);
+                state.scout.state.as_mut().unwrap().cards[0].fact.urgency = urgency;
+                let mut rt = Runtime::with_text(state, crate::view, (1215.0, 1400.0), Env::new(dark, 1.0),
+                    rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+                for _ in 0..3 { rt.frame(0.05); }
+                let card = scout_element(&rt, "scout-card-card_quiet_week");
+                let elements = rt.elements();
+                let prefix = format!("{}/", card.path);
+                let item = |word: &str| elements.iter().find(|e| e.path.starts_with(&prefix)
+                    && e.text.as_deref() == Some(word)).unwrap();
+                let title = item("This week: 40 looks, none of them needing its model.");
+                let kind = item(head);
+                let stamp = item("Scout · just now");
+                let evidence = item("Nothing needed you.");
+                let chip_text = item("weekly tune-up");
+                let chip = &elements[chip_text.parent.unwrap()];
+                let l = Look::new(dark);
+                let close = |actual: f32, wanted: f32, which: &str| {
+                    assert!((actual - wanted).abs() < 0.65, "{which}: {actual} vs {wanted}");
+                };
+                assert_eq!(card.fill.hex(), l.c(&v(rule(surface_rule, "background:"))).hex(), "{head} surface");
+                assert_eq!(kind.text_color.unwrap().hex(), l.c(if matches!(urgency, ScoutUrgency::Now) {
+                    "amber-text"
+                } else { "text-primary" }).hex());
+                let leading = l.t.raw("leading-prose").parse::<f32>().unwrap();
+                close(kind.rect[3], l.t.px(&v(rule(".lc-scoutcard__kind {", "font-size:"))) * leading, "card kind line");
+                let ts = l.t.px(&v(rule(".lc-scoutcard__when {", "font-size:")));
+                close(stamp.rect[3], ts * leading, "byline height");
+                // Geist Mono has a known fixed advance; compare the mounted byline to its length with app fonts.
+                let mut mono = Runtime::with_text(ts, |size, _| {
+                    row().child(text("Scout · just now").font(rune::TextStyle::new(*size, 400.0).mono()).key("mono"))
+                }, (300.0, 80.0), Env::new(dark, 1.0), rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+                mono.frame(0.0);
+                close(stamp.rect[2], mono.elements().into_iter().find(|e| e.key.as_deref() == Some("mono")).unwrap().rect[2], "byline mono advance");
+                let title_rule = ".lc-scoutcard__said {";
+                close(title.rect[3], l.t.px(&v(rule(title_rule, "font-size:"))) * rule(title_rule, "line-height:").parse::<f32>().unwrap(), "summary line");
+                close(evidence.rect[0] - title.rect[0], px(rule(".lc-scoutcard__lines {", "padding-left:")), "list text inset");
+                close(chip.radius, px(rule(".lc-status {", "border-radius:")), "status pill radius");
+                let chip_y = px(rule(".lc-status {", "padding:").split_whitespace().next().unwrap());
+                close(chip.rect[3], l.t.px(&v(rule(".lc-status {", "font-size:"))) * rule(".lc-status {", "line-height:").parse::<f32>().unwrap()
+                    + 2.0 * (chip_y + chip.border_width), "status pill height");
+            }
+        }
+    }
+
     #[test]
     #[ignore = "Job 158 capture: LOCUST_JOB158_WEEK_PNG and LOCUST_JOB158_THEME"]
     fn render_job158_quiet_week() {
