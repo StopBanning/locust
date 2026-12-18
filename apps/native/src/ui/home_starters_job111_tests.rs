@@ -391,7 +391,8 @@ fn starter_header_links_and_tight_rows_keep_electrons_padding() {
     assert_eq!(a.radius, 0.0);
     assert_eq!(b.radius, 0.0);
     let l = crate::look::controls::Look::new(true);
-    assert_eq!(round(b.rect[0] - (a.rect[0] + a.rect[2])), l.t.px("space-5"));
+    let head_gap = parse_px(section(".lc-homestarts__head {").split_once("gap:").unwrap().1.split(';').next().unwrap());
+    assert_eq!(round(b.rect[0] - (a.rect[0] + a.rect[2])), head_gap + l.t.px("space-5"));
     assert!(a.help.as_ref().unwrap().ends_with("nothing is sent until you press Send."));
     assert_eq!(rt.painted_fill(issue).unwrap().a, 0.0);
     rt.key(rune::Key::Tab.into());

@@ -2500,7 +2500,8 @@ fn home_starters(s: &State, l: &crate::look::controls::Look) -> (El, El) {
         .child(text(START_A_CONVERSATION).font(type_::HOME_SECTION_HEAD.lh(type_::HOME_SECTION_HEAD.size * type_::LEADING))
             .color(l.c("text-secondary")))
         .child(rune::spacer());
-    let mut links = row().gap(l.t.px("space-5"));
+    // With the issue link present, the heading's 8px flex gap and the compare link's space-5 margin add up.
+    let mut links = row().gap(l.t.px("space-4") + l.t.px("space-5"));
     if crate::issue_list::offered(s) {
         links = links.child(
             starter_head_link(l, "home-start-from-issue", START_FROM_ISSUE, &icons::INBOX, true)
