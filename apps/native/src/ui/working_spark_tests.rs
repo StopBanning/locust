@@ -261,3 +261,78 @@ fn a_benchmark_running_again_wears_the_spark_in_its_chip() {
     assert!(sparks(&rt).is_empty());
     assert_eq!(rt.wake_deadline(), None);
 }
+
+const SPARK_CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const SPARK_TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+
+fn spark_rules() -> &'static str {
+    SPARK_CSS.split_once(".lc-spark::before {").unwrap().1.split_once("\n}").unwrap().0
+}
+
+#[test]
+fn job155_spark_wakes_on_css_slots_and_not_between_them() {
+    // case: apps/desktop/src/main/the-working-spark-is-claude-codes.test.ts:28
+    // shell.css:21805–21821: one held step per slot; no extra wake between slots.
+    let secs = spark_rules().split_once("animation: lc-spark ").unwrap().1
+        .split_once("s steps(1, end)").unwrap().0.parse::<f64>().unwrap();
+    let slot = secs / ELECTRON_FRAMES.len() as f64;
+    let mut rt = spark_window(false);
+    let mut now = 0.0;
+    for (step, glyph) in ELECTRON_FRAMES.into_iter().cycle().take(24).enumerate() {
+        assert_eq!(lit(&rt, "spark"), [glyph], "slot {step} at {now}");
+        let next = rt.wake_deadline().expect("a visible spark wakes at its next slot");
+        let expected = (step + 1) as f64 * slot;
+        assert!((next - expected).abs() < 0.000_12, "slot {step}: expected wake at {expected}, got {next}");
+        rt.frame(next - now);
+        now = next;
+    }
+}
+
+#[test]
+fn job155_spark_uses_the_css_symbol_stack_and_tight_line_box() {
+    // case: apps/desktop/src/main/the-working-spark-is-claude-codes.test.ts:44
+    // shell.css:21793–21805, tokens.css:472: compare the drawn text's dimensions against that
+    // named family, not the app's default prose family.
+    let stack = SPARK_TOKENS.split_once("--lc-font-symbol:").unwrap().1.split_once(';').unwrap().0
+        .trim().replace(['"', '\''], "");
+    let stack: &'static str = Box::leak(stack.into_boxed_str());
+    let px = spark_rules().split_once("font-size: ").unwrap().1.split_once("px;").unwrap().0.parse::<f32>().unwrap();
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let rt = spark_window(false);
+    for e in rt.elements().into_iter().filter(|e| e.text.is_some()) {
+        let glyph = e.text.as_deref().unwrap();
+        let expected = rune::text::measure(glyph, &[],
+            rune::TextStyle { size: px, ..crate::look::type_::BODY }.lh(px).family(rune::Family::Named(stack)), None);
+        assert!((e.rect[2] - expected.0).abs() <= 0.05 && (e.rect[3] - expected.1).abs() <= 0.05,
+            "{glyph}: {:?}, symbol-stack text {expected:?}", e.rect);
+    }
+}
+
+#[test]
+fn job155_compare_swaps_the_draft_action_for_a_model_named_status_and_spark() {
+    // Electron CompareView.tsx:735–737,782–797 (already mounted on the 155 base).
+    let mut state = benchmark(false, false);
+    state.compare.compares[0].judge = None;
+    let id = state.compare.active_id.clone().unwrap();
+    let choice = crate::compare_view::judge_choices(&state).into_iter().next().expect("a comparison judge");
+    let name = if choice.model == "account-default" { crate::compare_view::runtime_display_name(&choice.runtime) } else { &choice.label };
+    let wait = format!("{name} is drafting the points from your question…");
+    let draw = |s: State| {
+        let mut rt = Runtime::new(s, |s, _| crate::compare_view::view(s, &Palette::new(true)),
+            (1280.0, 2000.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt
+    };
+    state.compare.drafting = true;
+    state.compare.draft_compare_id = Some(id);
+    let mut rt = draw(state);
+    assert_eq!(sparks(&rt), ["compare-draft-spark"]);
+    assert!(rt.elements().iter().any(|e| e.role == "status" && e.key.as_deref() == Some("compare-draft-line")));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(wait.as_str())));
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("compare-draft-points")));
+    rt.update(|s, _| { s.compare.drafting = false; });
+    rt.frame(0.0);
+    assert!(sparks(&rt).is_empty());
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("compare-draft-points")));
+    assert_eq!(rt.wake_deadline(), None);
+}
