@@ -263,7 +263,8 @@ fn an_acknowledged_stop_stays_disabled_then_send_replaces_it_without_a_crossfade
     assert_eq!(*fake.calls.lock().unwrap(), ["m_1"]);
     assert!(!rt.state.stopping.is_pending(), "the real window poll took the successful reply");
     let before = stop(&rt);
-    rt.update(|s, _| {
+    rt.update(|s, tx| {
+        tx.animated(); // A data receipt can animate the rest of the conversation.
         s.flight = None;
         let pane = s.ledger.as_mut().unwrap();
         pane.snapshot.running = false;
