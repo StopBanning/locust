@@ -126,8 +126,10 @@ fn sheet_sticky_cells_clip_to_the_inside_of_the_frame_border() {
     let frame = item(&rt, "sheet/grid");
     let cell = item(&rt, "sheet/A1/text");
     assert!(cell.rect[0] < frame.rect[0] && cell.rect[1] < frame.rect[1], "fixture overflows both edges");
-    near(cell.visible[0], frame.rect[0] + frame.border_width, "clip starts inside the left rule");
-    near(cell.visible[1], frame.rect[1] + frame.border_width, "clip starts inside the top rule");
+    // At 1x the clip rectangle uses an outward-rounded device scissor. One full
+    // device pixel separates this edge from the old one at the outside of the frame.
+    near(cell.visible[0], (frame.rect[0] + frame.border_width).floor(), "clip starts inside the left rule");
+    near(cell.visible[1], (frame.rect[1] + frame.border_width).floor(), "clip starts inside the top rule");
 }
 
 fn selected(rt: &rune::Runtime<State>, key: &str) -> bool {
