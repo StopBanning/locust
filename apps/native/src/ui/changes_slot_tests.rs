@@ -144,8 +144,6 @@ fn changes_yields_to_viewer_beside_and_review_but_precedes_activity() {
 fn the_terminal_press_closes_changes_and_returning_does_not_revive_it() {
     let mut rt = Box::new(window(1219.0));
     open(&mut rt);
-    rt.update(|s, _| s.terminal.mounted = true); // no subprocess in the mount fixture
-    settle(&mut rt);
     click(&mut rt, "terminal-toggle");
     assert!(rt.state.terminal.open);
     assert!(find(&rt, "changes-panel").is_none());
