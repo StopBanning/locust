@@ -8,17 +8,23 @@ fn same(a: Color, b: Color) -> bool {
     (a.r - b.r).abs() < 2e-3 && (a.g - b.g).abs() < 2e-3 && (a.b - b.b).abs() < 2e-3
 }
 
-fn drawn(s: &(TerminalSeam, bool), _: &mut rune::Cx<(TerminalSeam, bool)>) -> El {
+fn drawn(s: &(TerminalSeam, bool), cx: &mut rune::Cx<(TerminalSeam, bool)>) -> El {
     col()
         .w_full()
         .child(el().key("above").w_full().h(10.0))
-        .child(crate::terminal_divider::view_with(&s.0, s.1, &Palette::new(true)).key("seam"))
+        .child(crate::terminal_divider::view_with(&s.0, s.1, &Palette::new(cx.system_dark())).key("seam"))
         .child(el().key("below").w_full().h(10.0))
 }
 
 /// The seam between two blocks, in a column `w` wide.
 fn seam(seam: TerminalSeam, background: bool, w: f32) -> rune::Runtime<(TerminalSeam, bool)> {
-    let mut rt = rune::Runtime::new((seam, background), drawn, (w, 400.0), rune::Env::new(true, 1.0));
+    seam_in(seam, background, w, true)
+}
+
+fn seam_in(seam: TerminalSeam, background: bool, w: f32, dark: bool) -> rune::Runtime<(TerminalSeam, bool)> {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = rune::Runtime::with_text((seam, background), drawn, (w, 400.0), rune::Env::new(dark, 1.0), fonts);
     rt.frame(0.0);
     rt
 }
@@ -83,10 +89,14 @@ fn the_title_is_the_bodys_thirteen_and_a_half_and_the_note_thirteen() {
     let rt = seam(TerminalSeam::Into("claude".into()), false, 1400.0);
     let title = said(&rt, "In Claude Code's terminal");
     let note = said(&rt, "Typed there and brought back. Claude Code ran it with its own permissions, not this conversation's mode.");
-    assert!((title.rect[3] - 13.5 * 1.55).abs() < 0.6, "title line {}", title.rect[3]);
-    assert!((note.rect[3] / (note.rect[3] / (13.0 * 1.55)).round() - 13.0 * 1.55).abs() < 0.6, "note lines {}", note.rect[3]);
-    assert_eq!(type_::BODY_INHERITED.size, 13.5);
-    assert_eq!(type_::BODY.size, 13.0);
+    let body_size = css_px(css("--lc-text-body", TOKENS));
+    let note_size = css_px(css("--lc-text-description", TOKENS));
+    let leading: f32 = css("--lc-leading-prose", TOKENS).parse().unwrap();
+    assert_eq!(css("font-size", handoff_rule(".lc-handoff__note {")), "var(--lc-text-description)");
+    assert!((title.rect[3] - body_size * leading).abs() < 0.6, "title line {}", title.rect[3]);
+    assert!((note.rect[3] / (note.rect[3] / (note_size * leading)).round() - note_size * leading).abs() < 0.6, "note lines {}", note.rect[3]);
+    assert_eq!(type_::BODY_INHERITED.size, body_size);
+    assert_eq!(type_::BODY.size, note_size);
 }
 
 /// `.lc-handoff__body { max-width: 46ch; text-align: center }` (shell.css:15411-15419): the body never passes 46 of the
@@ -95,8 +105,10 @@ fn the_title_is_the_bodys_thirteen_and_a_half_and_the_note_thirteen() {
 fn the_body_is_at_most_forty_six_ch_and_centred() {
     let rt = seam(TerminalSeam::Into("claude".into()), false, 1400.0);
     let body = info(&rt, "terminal-seam-body");
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let ch = rune::text::advance("0", type_::BODY_INHERITED);
-    assert!(body.rect[2] <= 46.0 * ch + 0.5, "{} against 46ch = {}", body.rect[2], 46.0 * ch);
+    let cap: f32 = css("max-width", handoff_rule(".lc-handoff__body {")).strip_suffix("ch").unwrap().parse().unwrap();
+    assert!((body.rect[2] - cap * ch).abs() < 0.75, "{} against {cap}ch = {}", body.rect[2], cap * ch);
     let s = info(&rt, "seam");
     let mid = |r: [f32; 4]| r[0] + r[2] / 2.0;
     assert!((mid(body.rect) - mid(s.rect)).abs() < 1.0, "centred in the seam");
@@ -141,6 +153,14 @@ fn a_turn_is_from_the_background_when_a_run_brought_it_in() {
 }
 
 const SHELL: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+
+fn css<'a>(name: &str, source: &'a str) -> &'a str {
+    source.lines().find_map(|line| line.trim().strip_prefix(name)?.strip_prefix(':'))
+        .unwrap_or_else(|| panic!("missing CSS property {name}")).trim().trim_end_matches(';')
+}
+
+fn css_px(s: &str) -> f32 { s.strip_suffix("px").unwrap().parse().unwrap() }
 
 fn handoff_rule(selector: &str) -> &'static str {
     SHELL.split_once(selector).unwrap().1.split_once('}').unwrap().0
@@ -201,16 +221,19 @@ fn job154_terminal_divider_does_not_react_to_hover_or_drag() {
     let mut rt = seam(TerminalSeam::Into("claude".into()), false, 800.0);
     let before = info(&rt, "seam");
     let body = info(&rt, "terminal-seam-body").rect;
+    let ink = rt.painted_fill("seam");
     assert_eq!(before.role, "separator");
     assert!(!before.focusable);
     let x = body[0] + body[2] / 2.0;
     let y = body[1] + body[3] / 2.0;
     rt.pointer_move(x, y);
-    rt.frame(0.016);
+    rt.frame(0.25);
+    assert_eq!(rt.painted_fill("seam"), ink);
     rt.pointer_down(x, y);
     rt.pointer_move(x + 70.0, y + 5.0);
     rt.frame(0.016);
     assert_eq!(info(&rt, "terminal-seam-body").rect, body);
+    assert_eq!(rt.painted_fill("seam"), ink);
     rt.pointer_up(x + 70.0, y + 5.0);
     rt.frame(0.016);
     let after = info(&rt, "seam");
