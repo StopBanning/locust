@@ -868,6 +868,11 @@ pub(crate) enum SignInRow {
 #[cfg(test)]
 type SignInFixture = std::sync::Arc<dyn Fn(&str, &[String]) -> Result<(), String> + Send + Sync>;
 
+#[cfg(test)]
+pub(super) fn sign_in_test_opener(s: &mut State, open: SignInFixture) {
+    s.agents_install.sign_in_fixture = Some(open);
+}
+
 /// Sign in from a button (SignInButton.tsx:63–74): only the command discovered by the
 /// runtime facts is allowed, and the host opens it without blocking the window.
 pub(crate) fn sign_in(s: &mut State, id: &str, again: bool) {

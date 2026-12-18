@@ -299,3 +299,158 @@ fn a_stale_open_it_press_cannot_sign_in_again_after_confirmation_disappears() {
     assert!(!rt.state.agents_sign_in_rows.contains_key("codex"));
     assert!(rt.find("agents-sign-in-again-codex").is_some(), "the row asks before opening again");
 }
+
+const SIGN_IN_CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const SIGN_IN_TSX: &str = include_str!("../../../desktop/src/renderer/src/components/SignInButton.tsx");
+
+fn css_decl(css: &'static str, selector: &str, property: &str) -> &'static str {
+    css.split_once(&format!("\n{selector} {{")).unwrap().1.split_once('}').unwrap().0
+        .lines().map(str::trim).find_map(|line| line.strip_prefix(&format!("{property}: ")))
+        .unwrap().trim_end_matches(';')
+}
+
+fn px(value: &str) -> f32 {
+    value.strip_suffix("px").unwrap().parse().unwrap()
+}
+
+fn token(value: &str) -> &str {
+    value.strip_prefix("var(--lc-").unwrap().strip_suffix(')').unwrap()
+}
+
+fn close(actual: f32, wanted: f32) {
+    assert!((actual - wanted).abs() < 0.55, "{actual} != {wanted}");
+}
+
+fn child_label(rt: &rune::Runtime<State>, key: &str, label: &str) -> rune::ElementInfo {
+    let parent = sign_in_node(rt, key);
+    rt.elements().into_iter().find(|e| e.path.starts_with(&(parent.path.clone() + "/")) && e.text.as_deref() == Some(label)).unwrap()
+}
+
+fn first_sign_in_window(dark: bool) -> rune::Runtime<State> {
+    let mut s = State::default();
+    s.settings_panel.agents = Some(vec![
+        agent("claude", "Claude Code", Auth::Unauthenticated, Probe::AuthRequired),
+        agent("codex", "Codex CLI", Auth::Authenticated, Probe::Ready),
+        agent("opencode", "OpenCode", Auth::NotApplicable, Probe::Ready),
+    ]);
+    let mut rt = rune::Runtime::with_text(s, |s, cx| section(s, &Palette::new(cx.system_dark())),
+        (1100.0, 1400.0), rune::Env::new(dark, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+    settle(&mut rt);
+    rt
+}
+
+// case: SignInButton.tsx:102-112; Screens.tsx:2481; shell.css:5820-5841 — initial action and hover.
+#[test]
+fn job153_idle_has_one_action_with_electrons_control_and_hover_in_both_themes() {
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    const RULE: &str = ".lc-runtimecell__install";
+    let prop = |name| css_decl(SIGN_IN_CSS, RULE, name);
+    let padding: Vec<_> = prop("padding").split_whitespace().map(px).collect();
+    let border: Vec<_> = prop("border").split_whitespace().collect();
+    let first = "agents-sign-in-claude";
+    for dark in [true, false] {
+        let look = crate::look::controls::Look::new(dark);
+        let mut rt = first_sign_in_window(dark);
+        assert!(rt.find("agents-copy-sign-in-claude").is_none(), "no duplicate copy control");
+        assert!(rt.find("agents-sign-in-opencode").is_none(), "no sign-in command, no control");
+        let action = sign_in_node(&rt, first);
+        let label = child_label(&rt, first, "Sign in");
+        let stroke = px(border[0]);
+        assert_eq!(action.border_width, stroke);
+        assert_eq!(action.border, look.c(token(border[2])));
+        assert_eq!(action.radius, look.t.px(token(prop("border-radius"))));
+        assert_eq!(action.fill, look.c(token(prop("background"))));
+        assert_eq!(label.text_color, Some(look.c(token(prop("color")))));
+        close(label.rect[0] - action.rect[0], padding[1] + stroke);
+        close(label.rect[1] - action.rect[1], padding[0] + stroke);
+        let (x, y) = rt.find(first).unwrap();
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        let hover = |name| css_decl(SIGN_IN_CSS, ".lc-runtimecell__install:hover:not(:disabled)", name);
+        let hot = sign_in_node(&rt, first);
+        assert_eq!(hot.border, look.c(token(hover("border-color"))));
+        assert_eq!(hot.fill, action.fill, "hover changes only stroke and ink");
+        assert_eq!(child_label(&rt, first, "Sign in").text_color, Some(look.c(token(hover("color")))));
+    }
+}
+
+// case: SignInButton.tsx:85-112; shell.css:5844-5882 — inline quiet confirm group.
+#[test]
+fn job153_confirm_wraps_at_the_css_cap_and_keeps_the_quiet_choices_right_aligned() {
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut rt = first_sign_in_window(true);
+    press(&mut rt, "agents-sign-in-again-codex");
+    let group = sign_in_node(&rt, "agents-sign-in-again-confirm-codex");
+    let open = sign_in_node(&rt, "agents-sign-in-again-open-codex");
+    let cancel = sign_in_node(&rt, "agents-sign-in-again-cancel-codex");
+    assert_eq!((group.role, group.label.as_deref()), ("group", Some("Sign in to Codex CLI again")));
+    assert!(SIGN_IN_TSX.contains("signs out as soon as this opens, and stays signed out until you finish there."));
+    let warning = child_label(&rt, "agents-sign-in-again-confirm-codex", "Codex CLI signs out as soon as this opens, and stays signed out until you finish there.");
+    let look = crate::look::controls::Look::new(true);
+    let rule = |property| css_decl(SIGN_IN_CSS, ".lc-runtimecell__confirm", property);
+    assert_eq!(group.rect[2], px(rule("max-width")));
+    let gaps: Vec<_> = rule("gap").split_whitespace().map(|v| look.t.px(token(v))).collect();
+    close(cancel.rect[0] - (open.rect[0] + open.rect[2]), gaps[1]);
+    close(open.rect[1] - (warning.rect[1] + warning.rect[3]), gaps[0] + (cancel.rect[3] - open.rect[3]) / 2.0);
+    close(cancel.rect[0] + cancel.rect[2], group.rect[0] + group.rect[2]);
+    assert_eq!(open.fill, rune::Color::TRANSPARENT);
+    assert_eq!(cancel.border_width, 0.0);
+    assert!(open.focusable && cancel.focusable);
+    let receipt_ink = css_decl(SIGN_IN_CSS, ".lc-runtimecell__signin", "color");
+    assert_eq!(warning.text_color, Some(look.c(token(receipt_ink))));
+    press(&mut rt, "agents-sign-in-again-cancel-codex");
+    assert!(rt.find("agents-sign-in-again-confirm-codex").is_none());
+    assert!(rt.find("agents-sign-in-again-codex").is_some());
+}
+
+// case: SignInButton.tsx:53-55; shell.css:6171-6175 — the opened hint is muted and a single line.
+#[test]
+fn job153_first_opened_hint_uses_the_muted_receipt_line_not_body_text() {
+    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut rt = first_sign_in_window(true);
+    press(&mut rt, "agents-sign-in-claude");
+    let receipt = sign_in_node(&rt, "agents-sign-in-opened-claude");
+    let look = crate::look::controls::Look::new(true);
+    let prop = |name| css_decl(SIGN_IN_CSS, ".lc-runtimecell__signin", name);
+    assert_eq!(receipt.text.as_deref(), Some(sign_in_opened_line("claude", false).as_str()));
+    assert_eq!(receipt.text_color, Some(look.c(token(prop("color")))));
+    assert_eq!(prop("white-space"), "nowrap");
+    close(receipt.rect[3], look.t.px(token(prop("font-size"))) * type_::LEADING);
+}
+
+#[test]
+fn render_job153_settings_references() {
+    let Some(dir) = std::env::var_os("LOCUST_JOB153_RUST_PICTURES").map(std::path::PathBuf::from) else { return };
+    fn fixture(dark: bool, row: Option<SignInRow>) -> State {
+        let mut s = State::default();
+        crate::agents_section::scene(&mut s);
+        s.appearance = Some(dark);
+        s.settings_panel.agents = Some(vec![
+            agent("claude", "Claude Code", Auth::Unauthenticated, Probe::AuthRequired),
+            agent("codex", "Codex CLI", Auth::Authenticated, Probe::Ready),
+        ]);
+        if let Some(row) = row { s.agents_sign_in_rows.insert("codex".into(), row); }
+        s
+    }
+    let states: [(&str, bool, fn() -> State); 5] = [
+        ("idle-dark", true, || fixture(true, None)),
+        ("idle-light", false, || fixture(false, None)),
+        ("confirm", true, || fixture(true, Some(SignInRow::Confirm))),
+        ("opened", true, || fixture(true, Some(SignInRow::Opened { again: true, at: std::time::Instant::now() }))),
+        ("refused", true, || fixture(true, Some(SignInRow::Failed {
+            again: true, why: "Locust could not find this runtime on the machine. Install it first, then sign in.".into(),
+        }))),
+    ];
+    for (scene, dark, state) in states {
+        let spec = rune::tooling::AppSpec {
+            fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+            ..rune::tooling::AppSpec::new("SignInButton Settings evidence", (1215.0, 900.0), state, crate::view)
+        };
+        let img = dir.join(format!("signin-{scene}.png"));
+        let crop = if scene.starts_with("idle-") { "agents-settings-list" } else { "agents-row-codex" };
+        let args = ["--snap", img.to_str().unwrap(), "--crop", crop, "--theme", if dark { "dark" } else { "light" }, "--at", "0.2", "--scale", "1"];
+        rune::tooling::headless(rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING),
+            rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+    }
+}
