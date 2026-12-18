@@ -151,7 +151,11 @@ fn capture_job161_composer_transition() {
     let Ok(out) = std::env::var("JOB161_COMPOSER_SNAP") else { return };
     let theme = std::env::var("JOB161_COMPOSER_THEME").unwrap_or_else(|_| "dark".into());
     let phase = std::env::var("JOB161_COMPOSER_PHASE").unwrap_or_else(|_| "send".into());
-    let at = if phase == "settled" { "0.64" } else { "0.55" };
+    let at = match phase.as_str() {
+        "send" => "0.94", // The engine is still held; let unrelated window motion settle.
+        "settled" => "0.64",
+        _ => "0.55",
+    };
     let tree = std::path::Path::new(&out).with_extension("json");
     let spec = rune::tooling::AppSpec {
         fonts: crate::look::FONTS,
@@ -171,14 +175,15 @@ fn capture_job161_composer_transition() {
                 s.status_tone = StatusTone::Muted;
                 return true;
             }
-            if s.stopping.is_pending() {
-                return crate::poll(s, t, tx);
-            }
             if t >= 0.62 && s.flight.take().is_some() {
+                s.stopping.cancel();
                 let pane = s.ledger.as_mut().unwrap();
                 pane.snapshot.running = false;
                 pane.snapshot.live = None;
                 return true;
+            }
+            if s.stopping.is_pending() {
+                return crate::poll_data(s, t, tx);
             }
             false
         }),
@@ -198,6 +203,7 @@ fn capture_job161_composer_transition() {
         pages::show(&mut s, pages::Page::Conversation);
         s.appearance = Some(dark);
         s.engine = Some(Kind::Native);
+        s.home.splash_open = false;
         s.browser.initialized = true;
         s.flight = Some(Flight {
             teammate_id: "tm_codec".into(), conversation_id: Some("m_1".into()),
