@@ -48,10 +48,29 @@ fn every_window(mut check: impl FnMut(&mut Runtime<State>, bool)) {
             s.conversations.insert(
                 "tm_row".into(),
                 Conversation {
-                    conversation_id: Some(id),
+                    conversation_id: Some(id.clone()),
                     turns: vec![("You".into(), "Check the folder".into())],
                 },
             );
+            // App.tsx:9954,10159–10161: press the workroom tools on a held
+            // conversation, rather than a saved sidebar row with no held run.
+            s.ledger = Some(crate::LedgerPane {
+                cold_tip: None,
+                header: s.teammates[0].clone(),
+                conversation: crate::Conversation {
+                    conversation_id: Some(id.clone()),
+                    turns: vec![("You".into(), "Check the folder".into())],
+                },
+                items: vec![ledger::Item::User("Check the folder".into())],
+                dir: std::path::PathBuf::new(),
+                worker: None,
+                snapshot: ledger::Snapshot { tip: id, ..Default::default() },
+                due: f64::INFINITY,
+                loading: false,
+                after_tip: None,
+                after_tip_deadline: None,
+                backoff: 0.0,
+            });
             let mut fonts =
                 rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
             fonts.set_font_smoothing(FontSmoothing::On);
