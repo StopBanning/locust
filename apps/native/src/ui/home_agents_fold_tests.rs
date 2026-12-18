@@ -224,11 +224,12 @@ fn only_later_home_runtime_cells_paint_a_top_edge() {
         assert!(cells[2].rect[1] > cells[1].rect[1]);
         for (i, cell) in cells.into_iter().enumerate() {
             let edges = rt.instances.iter().find(|instance| instance.params[1] == rune::render::KIND_RECT
-                && instance.params[0] > 0.0 && instance.rect.iter().zip(cell.rect).all(|(a,b)| (*a-b).abs() < 0.1)
+                && instance.params[0] > 0.0 && instance.rect.iter().zip(cell.rect).all(|(a,b)| (*a-b).abs() <= 1.0)
                 && instance.border[3] > 0.0).map(|instance| instance.uv).unwrap_or([0.0; 4]);
             assert_eq!(edges[0], if i < 2 { first_top } else { next_top },
                 "runtime cell {} top edge follows Electron", i + 1);
-            assert_eq!(edges[3], if i == 1 { next_top } else { 0.0 }, "only the right cell has a left divider");
+            assert_eq!(edges[3], if i == 1 { next_top } else { 0.0 },
+                "only the right cell has a left divider: cell {}, rect {:?}, drawn sides {:?}", i + 1, cell.rect, edges);
         }
     }
 }

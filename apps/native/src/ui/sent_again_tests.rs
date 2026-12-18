@@ -458,14 +458,16 @@ fn the_mounted_sign_in_offer_shares_the_measured_transcript_width() {
         let nodes = rt.elements();
         let offer = nodes.iter().find(|e| e.key.as_deref() == Some("sign-in-column") && !e.exiting)
             .expect("the failed turn shows its sign-in offer in the real window");
-        let common = offer.parent.expect("the offer is inside the thread");
-        let mut transcript = nodes.iter().position(|e| !e.exiting && e.text.as_deref() == Some("Summarize the turns"))
-            .expect("the failed turn's original message is drawn");
-        while nodes[transcript].parent != Some(common) {
-            transcript = nodes[transcript].parent.expect("the message is inside the same thread as the offer");
-        }
-        let column = &nodes[transcript];
-        assert!(nodes[common].rect[2] > column.rect[2] + 1.0,
+        let (common, _) = offer.path.rsplit_once('/').expect("the offer is inside the thread");
+        let prefix = format!("{common}/");
+        let message = nodes.iter().find(|e| !e.exiting && e.path.starts_with(&prefix)
+            && e.text.as_deref() == Some("Summarize the turns"))
+            .expect("the original message is drawn in the same thread as the offer");
+        let sibling = message.path.strip_prefix(&prefix).unwrap().split('/').next().unwrap();
+        let sibling_path = format!("{prefix}{sibling}");
+        let column = nodes.iter().find(|e| !e.exiting && e.path == sibling_path).unwrap();
+        let parent = nodes.iter().find(|e| !e.exiting && e.path == common).unwrap();
+        assert!(parent.rect[2] > column.rect[2] + 1.0,
             "fixture must leave spare width outside the transcript");
         assert!((offer.rect[2] - column.rect[2]).abs() < 0.5 && (offer.rect[0] - column.rect[0]).abs() < 0.5,
             "sign-in offer must share the measured transcript column: offer {:?}; transcript {:?}", offer.rect, column.rect);
