@@ -2487,6 +2487,44 @@ pub(super) mod tests {
                 close(title.rect[3], l.t.px(&v(rule(title_rule, "font-size:"))) * rule(title_rule, "line-height:").parse::<f32>().unwrap(), "summary line");
                 close(evidence.rect[0] - title.rect[0], px(rule(".lc-scoutcard__lines {", "padding-left:")), "list text inset");
                 close(chip.radius, px(rule(".lc-status {", "border-radius:")), "status pill radius");
+                fn ink_right<S: 'static>(runtime: &Runtime<S>, rect: [f32; 4], ink: Color) -> f32 {
+                    let [x, y, w, h] = rect;
+                    let premul = ink.premul(1.0);
+                    runtime.instances.iter()
+                        .filter(|instance| {
+                            let [ix, iy, iw, ih] = instance.rect;
+                            ix >= x - 1.0 && iy >= y - 1.0 && ix + iw <= x + w + 1.0 && iy + ih <= y + h + 1.0
+                                && iw > 0.0 && iw < w - 1.0 && ih > 0.0
+                                && instance.fill.iter().zip(premul).all(|(a,b)| (*a-b).abs() < 0.001)
+                        })
+                        .map(|instance| instance.rect[0] + instance.rect[2] - x)
+                        .reduce(f32::max).expect("the heading painted its glyphs")
+                }
+                assert!(!sheet.split_once(title_rule).unwrap().1.split('}').next().unwrap().contains("font-weight:"));
+                let want_size = l.t.px(&v(rule(title_rule, "font-size:")));
+                let want_weight: f32 = rule(".lc-scoutcard__kind {", "font-weight:").parse().unwrap();
+                let kind_size = l.t.px(&v(rule(".lc-scoutcard__kind {", "font-size:")));
+                // Use the same installed fonts but lay out independent CSS-weight references. Read
+                // pixels' glyph extents, not ElementInfo's text box, which can grow to the card width.
+                let mut expected = Runtime::with_text(((), head, kind_size, want_weight, want_size, dark), |item, _| {
+                    let look = Look::new(item.5);
+                    col().w_full()
+                        .child(text(item.1).font(rune::TextStyle::new(item.2, item.3).lh(item.2 * type_::LEADING))
+                            .color(look.c(if item.1 == "Needs you" { "amber-text" } else { "text-primary" })).key("kind"))
+                        .child(text("This week: 40 looks, none of them needing its model.")
+                            .font(rune::TextStyle::new(item.4, 400.0).lh(item.4 * type_::LEADING))
+                            .color(look.c("text-primary")).key("summary"))
+                }, (700.0, 100.0), Env::new(dark, 1.0), rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+                expected.frame(0.0);
+                let reference = expected.elements();
+                // Compare the real rendered heading and summary, rather than a declared font token.
+                for (actual, reference_key) in [(kind, "kind"), (title, "summary")] {
+                    let rect = reference.iter().find(|r| r.key.as_deref() == Some(reference_key)).unwrap().rect;
+                    let ink = actual.text_color.unwrap();
+                    let reference_ink = ink_right(&expected, rect, ink);
+                    assert!((ink_right(&rt, actual.rect, ink) - reference_ink).abs() < 1.0,
+                        "Scout {reference_key} uses Electron's weight; glyph advance differs");
+                }
                 let chip_y = px(rule(".lc-status {", "padding:").split_whitespace().next().unwrap());
                 close(chip.rect[3], l.t.px(&v(rule(".lc-status {", "font-size:"))) * rule(".lc-status {", "line-height:").parse::<f32>().unwrap()
                     + 2.0 * (chip_y + chip.border_width), "status pill height");
