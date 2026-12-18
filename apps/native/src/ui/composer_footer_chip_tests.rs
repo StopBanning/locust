@@ -200,9 +200,10 @@ fn terminal_narrows_the_real_composer_and_the_folder_steps_down_to_its_icon() {
     let gap = collision_css(".lc-composer__under", "gap", before);
     let cap = collision_css(".lc-composer__under .lc-control__model", "max-width",
         compact.split_once(".lc-composer__under .lc-control--folder").unwrap().1);
-    let advance = rune::text::advance("0", type_::COMPOSER_CHIP);
+    let seat = collision_css(".lc-control__anchor--folder", "min-width", before);
     for dark in [true, false] {
         let mut rt = collision_window(dark, false, false);
+        let advance = rune::text::advance("0", type_::COMPOSER_CHIP);
         assert!(item(&rt, "composer-box").rect[2] > 480.0);
         assert_eq!(folder_words(&rt).unwrap().text.as_deref(), Some(COLLISION_FOLDER));
         assert!(rt.find("model-chip-free").is_some());
@@ -215,6 +216,7 @@ fn terminal_narrows_the_real_composer_and_the_folder_steps_down_to_its_icon() {
         let folder = item(&rt, "folder-chip");
         let model = item(&rt, "model-chip");
         assert!(folder_words(&rt).is_none(), "a real folder keeps only its icon in Electron's narrow composer");
+        assert_eq!(item(&rt, "composer-folder-anchor").rect[2], seat, "the icon keeps Electron’s reserved folder seat");
         assert_eq!(folder.label.as_deref(), Some(COLLISION_FOLDER));
         assert!(folder.help.as_deref().unwrap().contains(COLLISION_FOLDER), "the full folder path is still available");
         assert!(folder.rect[0] + folder.rect[2] + gap <= model.rect[0] + 0.5, "the groups never collide");
