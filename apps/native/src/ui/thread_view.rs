@@ -360,10 +360,11 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             && (stop_press_ui::offered(s) || demo_own_turn_running(s))
             && !queueing
             && own_command::bang(&s.draft.text).is_none();
+        let cancelling = stop_press_ui::cancelling(s);
         let blocked = send_blocked_now(s);
         let send_enabled =
             (own_command::bang(&s.draft.text).is_some() || can_send(s) || queueing || stopping)
-                && !s.stopping.is_pending();
+                && !(stopping && cancelling);
         // Choose the action and its spoken name together. Queue is a deferral, not a solid Send.
         use crate::look::controls::SendState;
         let (send_state, button_label) = if stopping {
@@ -389,7 +390,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             };
         }
         if stopping {
-            let mode = crate::look::stop_beam::mode(s.stopping.is_pending(), s.reduced_motion.get());
+            let mode = crate::look::stop_beam::mode(cancelling, s.reduced_motion.get());
             button = crate::look::stop_beam::wrap(button, mode, p.dark);
         } else if send_state == SendState::Idle && !composer_running(s) && s.settings_panel.settings.metal != "off" {
             // A running turn without a local Stop action keeps the plain disabled disc.
@@ -1242,7 +1243,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .child(
                         row().key("composer-voice-send").gap(12.0).center_y()
                             .children(crate::voice_panel::controls(s, p))
-                            .child(button),
+                            // Composer.tsx:2315–2346,2375–2410 swaps these branches,
+                            // with no presence transition between Stop, Queue and Send.
+                            .child(row().key("composer-send-seat").instant_changes().child(button)),
                     ))
                     .child(footer),
             );
@@ -2056,7 +2059,7 @@ fn composer_status(s: &State, p: &Palette) -> Option<El> {
     // reserves its notice for something the person needs to read.
     let status = s.status.as_str();
     let words = status.rsplit_once(": ").map_or(status, |(_, words)| words);
-    if s.status_tone == StatusTone::Muted && words == "Sending…" {
+    if s.status_tone == StatusTone::Muted && matches!(words, "Sending…" | "Stopping…" | "Stop requested") {
         return None;
     }
     let working = locust_core::thread_view::sweep_text("working");

@@ -797,6 +797,12 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         changed = true;
                     }
                     let active = snapshot.running || pane.after_tip.is_some();
+                    if !active && s.stop_acknowledged.as_ref().is_some_and(|id| {
+                        id == &snapshot.tip || s.engine != Some(Kind::Native)
+                            && pane.conversation.conversation_id.as_ref() == Some(id)
+                    }) {
+                        s.stop_acknowledged = None;
+                    }
                     if let Some(own) = s.own_turn.as_mut()
                         && pane.conversation.conversation_id.as_deref()
                             == Some(own.conversation.as_str())
@@ -1781,7 +1787,9 @@ pub(crate) fn active_record_mission_id(s: &State) -> Option<String> {
 }
 
 fn can_stop(s: &State) -> bool {
-    if s.demo || live_handoff::holds_open_turn(s) || s.sending.is_pending() || s.flight.is_none() {
+    if s.demo || live_handoff::holds_open_turn(s) || s.sending.is_pending()
+        || s.flight.is_none() || stop_press_ui::acknowledged_here(s)
+    {
         return false;
     }
     if s.engine == Some(Kind::Native) {
@@ -3140,6 +3148,9 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
         match result {
             Ok(_) => {
+                // Electron App.tsx:6343–6352 keeps cancelling after the
+                // IPC reply; only the run's terminal update ends it.
+                s.stop_acknowledged = Some(id.clone());
                 if s.own_turn.as_ref().is_some_and(|o| o.conversation == id) {
                     if s.ledger.is_none() {
                         s.waiting.cancel();
