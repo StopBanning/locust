@@ -113,12 +113,17 @@ fn codec_working(dark: bool) -> State {
     s.browser.initialized = true;
     s.home.splash_open = false;
     let pane = s.ledger.as_mut().unwrap();
+    pane.header.role = "Code & Migrations".into();
     pane.header.runtime = Some("codex".into());
     pane.header.model = Some("gpt-6.1-sol".into());
     pane.items = vec![ledger::Item::User("Check the build output".into())];
     pane.snapshot.tip = "m_1".into();
     pane.due = f64::INFINITY;
     s.teammates = vec![pane.header.clone()];
+    let events = [crate::scenes::live_event("tool.started", serde_json::json!({
+        "itemId": "tool", "name": "shell", "toolKind": "command_execution", "command": "sleep 20 && echo done"
+    }))];
+    crate::scenes::live_from(&mut s, &events, 0);
     s.own_turn = Some(OwnTurn { conversation: "m_1".into(), tip: Some("m_1".into()), before: None });
     s.flight = Some(Flight {
         teammate_id: "tm_codec".into(),
