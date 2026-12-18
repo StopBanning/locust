@@ -230,7 +230,7 @@ fn templates_use_card_insets_face_gap_and_text_lines_in_both_window_heights() {
             let leading: f32 = value(".lc-teamtemplate__line {", "line-height").parse().unwrap();
             let size = px(value(".lc-teamtemplate__line {", "font-size"), &l);
             assert!((line.rect[3] / (size * leading) - (line.rect[3] / (size * leading)).round()).abs() < 0.05, "description line-height");
-            let roster_size = px(rule(".lc-hometeam__route {\n  font-size: ").split_once(';').unwrap().0, &l);
+            let roster_size = px(CSS.rsplit_once(".lc-hometeam__route {\n  font-size: ").unwrap().1.split_once(';').unwrap().0, &l);
             close(roster.rect[3], roster_size * if short { 1.2 } else { type_::LEADING }, "roster is one line in UI face");
         }
     }
