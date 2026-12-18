@@ -3786,12 +3786,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(cloud) = claude_cloud_panel::beside(s, &p) {
         right = right.child(cloud);
     }
-    // The title bar above both columns; its toggles only while no conversation fills the window (TitleBar.tsx).
-    let thread_shown = matches!(
-        page_shown(s),
-        pages::Page::Conversation | pages::Page::Benchmarks | pages::Page::Compare | pages::Page::Rooms
-    );
-    // App.tsx:7258,9436–9447: title chrome counts live runs independent of sidebar
+    // App.tsx:7235,9372–9381 (3f8b2e0b2): title chrome counts live runs independent of sidebar
     // filters. Keep counting the window's live conversation projection even while a
     // search, face, or source filter hides those conversations in the Sidebar.
     let running = sidebar::recent_missions(s).iter().filter(|m| m.phase == "running").count();
@@ -3810,8 +3805,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let side_width = if compact { rail::RAIL_WIDTH } else { window_glass::sidebar_width(s) };
     let mut app = window_glass::window_ground(col().key("app-window").w_full().h_full(), s, &p)
         .children(window_glass::liquid_panel(s, &p, side_width))
-        // TitleBar.tsx:36-38 carries the browser and terminal buttons wherever the workroom header does not.
-        .child(rail::title_bar(s, &p, !thread_shown || thread_view::start_screen_shown(s), running))
+        .child(rail::title_bar(s, &p, running))
         .children(restored_folders_card::card(s, &p))
         .children(backup_section::restore_notice_banner(s, &p))
         .children(remote_mcp_card::card(s, &p))

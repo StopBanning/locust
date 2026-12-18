@@ -771,10 +771,13 @@ pub(super) const NEEDS_YOU_RADIUS: f32 = crate::look::shape::RAIL_NEEDS_YOU_ROW;
 /// `border: 1px solid transparent`: Rune draws the edge inside the box, so its room is added to the padding.
 pub(super) const NEEDS_YOU_EDGE: f32 = 1.0;
 
-/// TitleBar.tsx: the folder's name (or `Locust` and the build with none), the toggles while no conversation is open,
-/// what needs you (before what is running), and how many turns are running.
-pub(super) fn title_bar(s: &State, p: &Palette, toggles: bool, running: usize) -> El {
-    build_title_bar(s, p, (toggles, !terminal_panel::has_shown_run(s)), running, needs_you_items(s).len(), true)
+/// App.tsx:3030,9372–9381 (3f8b2e0b2) puts both tools in the title only
+/// when the window has no run for its shown key, separately from the active
+/// count. Home clears that key (:9480–9486); a still-owned background follow-up
+/// can survive the navigation without becoming the run Home is showing.
+pub(super) fn title_bar(s: &State, p: &Palette, running: usize) -> El {
+    let tools = pages::is(s, pages::Page::Home) || !terminal_panel::has_shown_run(s);
+    build_title_bar(s, p, (tools, tools), running, needs_you_items(s).len(), true)
 }
 
 #[cfg(test)]
@@ -818,7 +821,7 @@ fn build_title_bar(
         right = right.child(browser_panel::toggle(s, p).w(30.0).h(30.0));
     }
     if terminal {
-        // App.tsx:9444: show Terminal in this slot only before a run is shown.
+        // App.tsx:9380: Terminal shares Browser’s mount condition.
         right = right.child(terminal_panel::toggle(s, p));
     }
     if needs_you > 0 && has_list {

@@ -105,9 +105,11 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
 
 /// The idle teammate's start screen is showing: a conversation picked with nothing in it yet and no ledger open
 /// (the same test `thread_view_with_layout` draws `idle_teammate::view` by).
-pub(crate) fn start_screen_shown(s: &State) -> bool {
+fn start_screen_shown(s: &State) -> bool {
     s.load_error.is_none()
-        && s.ledger.is_none()
+        // App.tsx:9954,10159–10161: a starting run also owns its workroom
+        // header, before its ledger or the first recorded turn is available.
+        && !terminal_panel::has_shown_run(s)
         && !crate::pages::is(s, crate::pages::Page::Home)
         && selected_conversation(s).is_some_and(|(_, c)| c.turns.is_empty())
 }
@@ -295,6 +297,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         // Electron shell.css:15847–15862; tokens.css:575. The actions are 30px boxes
         // with 6px between present controls, not gaps on either side of an absent one.
         let head_icon_box = |icon: El| icon.w(30.0).h(30.0);
+        // App.tsx:10159–10161,10383,10416: both tools live here while this run
+        // owns the shown key, and neither is duplicated above it.
+        let workroom_tools = crate::pages::is(s, crate::pages::Page::Conversation) && terminal_panel::has_shown_run(s);
         let actions = row()
             .key("thread-header-actions")
             .gap(6.0)
@@ -302,11 +307,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .child(pull_request_chip::control(s, p))
             .child(commit_panel::control(s, p))
             .children(inspector_panel::control(s, p).map(head_icon_box))
-            .children((crate::pages::is(s, crate::pages::Page::Conversation) && terminal_panel::has_shown_run(s))
-                .then(|| terminal_panel::toggle(s, p)))
+            .children(workroom_tools.then(|| terminal_panel::toggle(s, p)))
             .children(review_changes::control(s, p).map(head_icon_box))
             .children(teammate.folder.is_some().then(|| changes_panel::controls(s, p)))
-            .child(head_icon_box(browser_panel::toggle(s, p)))
+            .children(workroom_tools.then(|| head_icon_box(browser_panel::toggle(s, p))))
             .children(crate::header_menu::folder_control(s, p).map(head_icon_box))
             .child(crate::header_menu::control(p));
         // Electron has no row above the box at rest; a real status or the activity dot may still use it.
