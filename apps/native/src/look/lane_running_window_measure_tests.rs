@@ -536,6 +536,14 @@ fn a_running_orb_sleeps_behind_the_thread_clip_and_resumes_at_the_bottom() {
     assert_eq!(orb_frames_over_half_a_second(&mut rt), 0, "nothing redraws an invisible orb");
     assert!(rt.state.ledger.as_ref().unwrap().snapshot.running, "scrolling does not stop the turn");
 
+    // Still inside the window, but behind the edge of the messages viewport.
+    rt.update(|_, tx| tx.scroll_key_to("live-step-orb", scroller.rect[3] + 2.0));
+    for _ in 0..8 { rt.frame(VSYNC); }
+    let orb = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("live-step-orb")).unwrap();
+    assert!(orb.rect[1] >= scroller.rect[1] + scroller.rect[3] && orb.rect[1] < 780.0,
+        "the parent clips an otherwise on-screen orb: {:?} versus {:?}", orb.rect, scroller.rect);
+    assert_eq!(orb_frames_over_half_a_second(&mut rt), 0, "a window-only check misses the thread clip");
+
     scroll_witness(&mut rt, true);
     let shown = orb_frames_over_half_a_second(&mut rt);
     assert!((12..=18).contains(&shown), "the same live orb wakes on return: {shown}");
