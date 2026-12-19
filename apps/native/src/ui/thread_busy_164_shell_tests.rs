@@ -35,6 +35,8 @@ fn a_busy_codex_thread_keeps_the_command_and_badge_together_and_the_time_at_the_
         let key = rt.elements().into_iter().find(|el| !el.exiting &&
             el.label.as_deref() == Some("Ran 2 commands") && el.role == "button")
             .and_then(|el| el.key).expect("Job164 Codex command disclosure");
+        rt.update(|_, tx| tx.scroll_into_view_in("messages", key.clone()));
+        for _ in 0..8 { rt.frame(0.033); }
         press(&mut rt, &key);
         let l = crate::look::controls::Look::new(dark);
         for command in ["pwd", "git-status"] {
@@ -46,7 +48,7 @@ fn a_busy_codex_thread_keeps_the_command_and_badge_together_and_the_time_at_the_
             let px = l.t.px("space-5");
             let near = |a: f32, b: f32| (a - b).abs() < 0.5;
             assert_eq!(mark.rect[2], 14.0, "ActivityCard.tsx:772 terminal size");
-            assert!(near(mark.rect[0] - open.rect[0], px), "row padding: {mark:?} {open:?}");
+            assert!(near(mark.rect[0] - open.rect[0], l.t.px("space-4")), "row padding: {mark:?} {open:?}");
             assert!(near(gap(&mark, &title), px));
             assert!(near(gap(&title, &badge), px), "badge remains near the command");
             assert_eq!(timing.text.as_deref(), Some("1s"));

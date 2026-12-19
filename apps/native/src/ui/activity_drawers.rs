@@ -209,7 +209,7 @@ pub(super) fn shell_command_folded(summary: &str, arguments: &str) -> bool {
 
 /// `.lc-filerow.is-shell`: the command first, then its verdict in a green, red, amber or quiet badge, then the
 /// quiet words after it ("no output", the time it took). A chevron only when something is behind it (`is-static`).
-fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, badges: Vec<El>, took: Option<String>, expandable: bool, open: bool, p: &Palette) -> El {
+fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, badges: Vec<El>, took: Option<String>, in_steps: bool, expandable: bool, open: bool, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let marker = format!(" · {result}");
     let (title, rest) = match label.rfind(&marker) {
@@ -242,7 +242,9 @@ fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, ba
     if !suffix.is_empty() {
         details = details.child(text(suffix.to_owned()).font(mono).color(l.c("text-muted")).shrink_weight(0.0));
     }
-    let mut line = row().w_full().gap(gap).py(l.t.px("space-4")).px(gap).center_y()
+    // Inside the step's opened list its later rule wins (shell.css:2105–2108).
+    let inset = if in_steps { l.t.px("space-4") } else { gap };
+    let mut line = row().w_full().gap(gap).py(l.t.px("space-4")).px(inset).center_y()
         .label(label).child(mark).child(title).child(details);
     if let Some(took) = took {
         // Grow the elapsed-time element's parent, not the already complete title;
@@ -766,9 +768,9 @@ fn file_without_diff(item: &ledger::Item, path: &str, observed: bool, s: &State,
 }
 
 pub(super) fn activity_item(item: &ledger::Item, p: &Palette, s: &State, scope: &str) -> El {
-    activity_item_with_files(item, p, s, scope, locust_core::activity_entries::files(item), &CloudFileAuthority::default())
+    activity_item_with_files(item, p, s, scope, locust_core::activity_entries::files(item), &CloudFileAuthority::default(), false)
 }
-fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: &str, files: Vec<locust_core::activity_entries::FileEntry>, authority: &CloudFileAuthority) -> El {
+fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: &str, files: Vec<locust_core::activity_entries::FileEntry>, authority: &CloudFileAuthority, in_steps: bool) -> El {
     let finished = s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running);
     if let ledger::Item::Plan { id, steps, finished: ended, stopped, .. } = item
         && !steps.is_empty()
@@ -781,7 +783,7 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
         let key = format!("{scope}/step/{}", activity_id(item));
         let open = s.activity_open.get(&key).copied().unwrap_or(verbose(s));
         let mut step = col().w_full().child(disclosure(key, "Step change".into(), open, p));
-        if open { step = step.child(activity_item_with_files(item, p, s, scope, locust_core::activity_entries::files(item), authority)); }
+        if open { step = step.child(activity_item_with_files(item, p, s, scope, locust_core::activity_entries::files(item), authority, true)); }
         return step;
     }
     if !files.is_empty() {
@@ -864,7 +866,7 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
         _ => None,
     };
     let heading = if let Some((result, badge, badges, took)) = shell {
-        shell_heading(key.clone(), label, &result, badge, badges, took, expandable, open, p)
+        shell_heading(key.clone(), label, &result, badge, badges, took, in_steps, expandable, open, p)
     } else if expandable {
         disclosure(key.clone(), label, open, p)
     } else {
@@ -1788,7 +1790,7 @@ pub(super) fn activity_group_for_thread(
                             locust_core::activity_entries::unreported(item).map(|(path, _, _)| path),
                         _ => None,
                     };
-                    list = list.child(activity_item_with_files(item, p, s, scope, files, &authority));
+                    list = list.child(activity_item_with_files(item, p, s, scope, files, &authority, true));
                     if authority.show_disk_actions() && let Some(path) = picture_path
                         && let Some(pic) = crate::step_pictures::activity_picture(s, path, p)
                     {
