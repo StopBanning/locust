@@ -224,3 +224,29 @@ fn the_usage_close_fades_its_wash_and_glyph_together_before_reaching_hover() {
         assert_eq!(info(&rt, key).hover, 0.0);
     }
 }
+
+// UsageDialog.tsx:100–102, shell.css:10766–10783. The active background
+// replaces the hover background; CSS does not stack the two tints.
+#[test]
+fn the_usage_close_eases_to_only_the_active_tint_while_held() {
+    for dark in [false, true] {
+        let mut s = State::default();
+        scene(&mut s);
+        s.appearance = Some(dark);
+        let l = crate::look::controls::Look::new(dark);
+        let mut rt = mounted(s, (1219.0, 800.0), dark);
+        let key = "usage-close-head";
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..14 { rt.frame(0.016); }
+        rt.pointer_down(x, y);
+        for _ in 0..3 { rt.frame(0.016); }
+        let progress = info(&rt,key).press;
+        assert!(progress > 0.05 && progress < 0.95, "active begins on the background curve: {progress}");
+        for _ in 0..14 { rt.frame(0.016); }
+        let fill = rt.painted_fill(key).unwrap().premul(1.0);
+        let active = l.c("lime-tint-strong").premul(1.0);
+        assert!(fill.into_iter().zip(active).all(|(got,want)| (got-want).abs() < 0.004),
+            "the active CSS background replaces hover; {fill:?} vs {active:?}");
+    }
+}
