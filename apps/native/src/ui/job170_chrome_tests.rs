@@ -36,13 +36,18 @@ fn glyphs<S: 'static>(rt: &Runtime<S>, rect: [f32; 4]) -> Vec<&rune::render::Ins
     }).collect()
 }
 
-fn glyph_form<S: 'static>(rt: &Runtime<S>, rect: [f32; 4]) -> Vec<[f32; 2]> {
-    glyphs(rt, rect).iter().map(|i| [i.rect[2], i.rect[3]]).collect()
+fn glyph_form<S: 'static>(rt: &Runtime<S>, rect: [f32; 4], ink: Color) -> Vec<[f32; 2]> {
+    let ink = ink.premul(1.0);
+    // The Team heading flexes across the three action marks. Icons are
+    // atlas instances too; compare exactly the name ink, not those marks.
+    glyphs(rt, rect).into_iter()
+        .filter(|i| i.fill.iter().zip(ink).all(|(a,b)| (*a-b).abs() < 0.002))
+        .map(|i| [i.rect[2], i.rect[3]]).collect()
 }
 
-fn bare_reference(name: String, style: TextStyle, dark: bool) -> Runtime<(String, TextStyle)> {
-    let mut rt = Runtime::with_text((name, style), |(name, style), _| {
-        col().child(text(name.clone()).font(*style).key("typography-probe"))
+fn bare_reference(name: String, style: TextStyle, ink: Color, dark: bool) -> Runtime<(String, TextStyle, Color)> {
+    let mut rt = Runtime::with_text((name, style, ink), |(name, style, ink), _| {
+        col().child(text(name.clone()).font(*style).color(*ink).key("typography-probe"))
     }, (300.0, 80.0), Env::new(dark, 1.0), fonts());
     rt.frame(0.0);
     rt
@@ -62,13 +67,14 @@ fn job170_team_names_and_new_teammate_use_electrons_painted_weight() {
         let size_token = css(".lc-rostercard__name", "font-size").strip_prefix("var(--lc-").unwrap().strip_suffix(')').unwrap();
         let size = l.t.px(size_token);
         let weight = css(".lc-rostercard__name", "font-weight").parse().unwrap();
+        let ink = l.c(css(".lc-rostercard__name", "color").strip_prefix("var(--lc-").unwrap().strip_suffix(')').unwrap());
         for name in ["Wide Team MMMW", "New teammate"] {
             let node = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(name) && e.rect[0] > 268.0)
                 .unwrap_or_else(|| panic!("missing Team card title {name}"));
-            let actual = glyph_form(&rt, node.rect);
-            let expected = bare_reference(name.into(), TextStyle::new(size, weight).lh(size * type_::LEADING), dark);
+            let actual = glyph_form(&rt, node.rect, ink);
+            let expected = bare_reference(name.into(), TextStyle::new(size, weight).lh(size * type_::LEADING), ink, dark);
             let expected_rect = expected.elements().into_iter().find(|e| e.key.as_deref() == Some("typography-probe")).unwrap().rect;
-            let expected = glyph_form(&expected, expected_rect);
+            let expected = glyph_form(&expected, expected_rect, ink);
             assert!(!actual.is_empty() && actual.len() == expected.len(), "{name}: {actual:?} versus {expected:?}");
             assert_eq!(actual, expected, "{name}: the mounted text should paint the CSS-weight glyphs");
         }
