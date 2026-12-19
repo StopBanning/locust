@@ -170,7 +170,7 @@ pub struct Transition {
     pub pop_layout: bool,
     /// Enter and exit springs. Exits run 10–25 % shorter.
     pub springs: SpringPair,
-    /// An authored entry curve; other presence transitions keep their spring.
+    /// An authored independent entry curve; other presence transitions keep their spring.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub entry_curve: Option<Curve>,
 }
@@ -269,7 +269,7 @@ impl Transition {
     }
 
     pub(crate) fn entry(self) -> Curve {
-        self.entry_curve.unwrap_or(Curve::Spring(self.springs.enter))
+        self.entry_curve.unwrap_or_else(|| self.springs.enter.into())
     }
 
     pub fn springs(mut self, springs: SpringPair) -> Transition {

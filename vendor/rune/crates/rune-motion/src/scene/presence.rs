@@ -49,7 +49,11 @@ impl Scene {
         };
         let ins = spec.transition.insertion.kit_rules(false);
         // An entrance that changes nothing on screen (an identity insertion) has nothing to play.
-        let animate = mount == Mount::Animated && !rides_parent && !ins.shows_nothing();
+        // A caller with an authored curve can deliberately compose an independent entry
+        // under a fading parent, e.g. a CSS dialog rising while its scrim fades.
+        let animate = mount == Mount::Animated
+            && (!rides_parent || spec.transition.entry_curve.is_some())
+            && !ins.shows_nothing();
         let node = Node {
             id,
             parent,
