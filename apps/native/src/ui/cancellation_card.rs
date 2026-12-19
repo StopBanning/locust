@@ -111,10 +111,13 @@ pub(super) fn card(summary: &Summary, by_person: bool, stopped_at: Option<&str>,
         out = out.child(facts);
     }
     if activity {
-        let note = |words, colour| text(words).font(caption).color(colour).pretty_lines().px(inset).pb(inset);
-        out = out.child(note(cancellation::IN_THE_RECORD, muted));
+        // CancellationCard.tsx:160–188, shell.css:15317–15323: the
+        // paragraph has side and bottom padding, not the measured words.
+        let note = |key, words, colour| col().key(key).w_full().px(inset).pb(inset)
+            .child(text(words).font(caption).color(colour).pretty_lines());
+        out = out.child(note("stopped-record-note", cancellation::IN_THE_RECORD, muted));
         if !opencode {
-            out = out.child(note(cancellation::MAY_STILL_FINISH, amber));
+            out = out.child(note("stopped-command-warning", cancellation::MAY_STILL_FINISH, amber));
         }
     }
     out
