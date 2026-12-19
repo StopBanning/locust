@@ -70,7 +70,10 @@ fn adjacent_reply_paragraphs_keep_the_written_empty_lines() {
 fn extra_blank_source_lines_do_not_pad_structural_reply_blocks() {
     let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let source = "Before list.\n\n- Parent point\n  - Nested point\n\nAfter list.\n\n## A heading\n\nBefore code.\n\n```text\nleaf_code\n```\n\nAfter code.";
-    let tall = source.replace("\n\n", "\n\n\n\n");
+    // decision.ts:252–254 normalizes consecutive bare LF before the
+    // renderer. Include retained whitespace-only lines to reach the
+    // structural edge with more than one actual blank.
+    let tall = source.replace("\n\n", "\n \n\t\n\n");
     let words = ["Before list.", "Parent point", "Nested point", "After list.", "A heading", "Before code.", "leaf_code", "After code."];
     let measure = |body| {
         let rt = window(body, true);
