@@ -168,11 +168,11 @@ fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
         .child(text(USAGE_SUBTITLE).key("usage-subtitle").font(description(&l)).color(l.c("text-muted"))
             .grow(1.0).shrink().min_w(0.0).truncate())
         .child(crate::settings_panel::components::segmented(&l, "usage-range", "Which days", choices))
-        .child(row().key("usage-close-head").ml(4.0).size(28.0, 28.0).center().radius(l.t.px("radius-button"))
+        .child(controls::dialog_close_hover(row().key("usage-close-head").ml(4.0).size(28.0, 28.0).center().radius(l.t.px("radius-button"))
             .hover(l.c("hover-surface-strong")).hover_group().press(l.c("lime-tint-strong"))
             .role("button").label("Close").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
             .child(controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted")))
-                .group_color(l.c("text-primary")))
+                .group_color(l.c("text-primary"))))
             .on_press(close));
 
     let mut body = col().key("usage-body").w_full().gap(30.0)
