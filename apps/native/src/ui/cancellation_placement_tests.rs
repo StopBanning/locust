@@ -375,3 +375,21 @@ fn draw_job161_stopped_shell_words() {
         ["--snap", &path, "--scale", "1", "--at", "0.35", "--theme", &theme].map(str::to_owned).into()
     ));
 }
+
+/// Electron Thread.tsx:745–764,2186–2191 and electron-refs.mjs's stopped
+/// tape: a restored cancellation is news; it is not the quiet Details link.
+#[test]
+fn the_stopped_picture_record_opens_with_a_cancelled_durable_receipt() {
+    let mut s = State::default();
+    crate::scenes::thread_stopped_scene(&mut s);
+    let els = window(s, true, rune::FontSmoothing::Off).elements();
+    let keyed = |key| els.iter().find(|e| e.key.as_deref() == Some(key));
+    let card = keyed("durable-receipt").expect("the restored stop has a card, not Details");
+    let title = keyed("receipt-title").expect("the words in the card's head");
+    assert_eq!(title.text.as_deref(), Some("DURABLE RECEIPT"));
+    assert_eq!(keyed("receipt-tag").unwrap().text.as_deref(), Some("CANCELLED"));
+    assert_eq!(keyed("receipt-line").unwrap().text.as_deref(), Some("codex / gpt-6.1-sol · no checkpoints · record readable"));
+    assert!(keyed("receipt-details").is_none());
+    let stopped = keyed("stopped-rule").expect("CancellationCard before ReceiptCard");
+    assert!(card.rect[1] > stopped.rect[1] + stopped.rect[3]);
+}

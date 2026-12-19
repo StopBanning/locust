@@ -186,3 +186,32 @@ fn a_plan_mounting_into_a_thread_that_already_has_its_size_is_plain_on_its_first
     assert_eq!(control.text.as_deref(), Some("step 2 of 3"));
     assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("live-step-peek-chevron")));
 }
+
+/// Electron ThreadItems.tsx:1136–1144,1172–1183 and shell.css:10043–10047:
+/// after the whole plan, the action and the plain count share the padded live
+/// line. This is a different "Check the result" from the one in the card.
+#[test]
+fn the_action_and_plain_plan_count_sit_in_the_padded_live_line() {
+    let _clock = Clock::fixed();
+    let rt = window(false, false, FontSmoothing::Off);
+    let els = rt.elements();
+    let caption = keyed(&rt, "live-step-peek");
+    let action = keyed(&rt, "live-step-label");
+    assert_eq!(action.text.as_deref(), Some("Check the result"));
+    assert_eq!(caption.text.as_deref(), Some("step 2 of 3"));
+    let line = els[caption.parent.expect("the step caption is in the live line")].rect;
+    let thought = els.iter().find(|e| e.text.as_deref() == Some("Checking the fixture")
+        && e.key.as_deref().is_some_and(|k| k.starts_with("fold-words/"))).expect("the preceding folded thought");
+    let padding_rule = SHELL.split_once("\n.lc-livestep {").unwrap().1.split_once('}').unwrap().0;
+    assert!(padding_rule.contains("padding: var(--lc-space-3) 0"));
+    let pad = token_px("space-3");
+    let face = els.iter().filter(|e| e.parent == caption.parent)
+        .map(|e| e.rect[3]).fold(0.0, f32::max);
+    let center = |r: [f32; 4]| r[1] + r[3] * 0.5;
+    assert!((line[3] - (face + 2.0 * pad)).abs() < 0.08, "both vertical insets, live line {line:?}, face {face}");
+    for words in [action, caption] {
+        assert!((center(words.rect) - (line[1] + pad + face / 2.0)).abs() < 0.08,
+            "center inside the authored padding: {words:?}");
+        assert!(words.rect[1] > thought.rect[1] + thought.rect[3]);
+    }
+}
