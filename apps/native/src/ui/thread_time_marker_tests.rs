@@ -59,13 +59,18 @@ fn a_run_sent_here_has_no_started_marker_even_with_a_timestamp() {
 fn the_reopened_marker_keeps_its_own_turn_when_the_local_day_changes() {
     let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let mut s = fixture();
+    let start = chrono::DateTime::parse_from_rfc3339(SHOWN).unwrap().with_timezone(&Local);
+    let tomorrow = start.date_naive().succ_opt().unwrap().and_hms_opt(0, 0, 0).unwrap();
+    let tomorrow = Local.from_local_datetime(&tomorrow).earliest().unwrap();
     let pane = s.ledger.as_mut().unwrap();
-    pane.snapshot.started_label_minute = i64::MIN;
+    pane.snapshot.started_label_minute = tomorrow.timestamp().div_euclid(60) - 1;
     pane.due = f64::INFINITY;
+    let previous = crate::LABEL_WALL_BASE.with(|base| base.replace(Some(tomorrow.timestamp() as f64)));
     crate::ledger_tick(&mut s, 0.0, &mut Tx::default());
+    crate::LABEL_WALL_BASE.with(|base| base.set(previous));
     assert!(!s.ledger_job.is_pending());
     let rt = mounted(s);
-    word(&rt, &start_words(chrono::Local::now().naive_local()));
+    word(&rt, &start_words(tomorrow.naive_local()));
 }
 
 // missionView.ts:1017–1039 and Thread.tsx:1723–1734,1761–1763:
