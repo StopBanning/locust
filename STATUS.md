@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-19T00:10Z): piece 2 committed on duet/claude-models-1 4e0069443 (Claude's models named as Claude Code's picker names them; model-catalog.test.ts 32/32). Now its breaks, then full checks on both heads. Piece 3 (footer model label) sits in thread_view.rs and the dot's composer chip tests: edge only, hunks in the report.
+- Duet Track A (2026-12-19T02:37Z): claude-models-1 4e0069443 checked (6/6 breaks caught, lib+bins no head-only failure after reruns alone, gate 0, guard 0, integration 99/99). Now full checks on codex-mission-11 71a3407fa, then the report.
 - Duet Track B (2026-12-19T02:26Z): piece 2 committed: duet/partial-rows-10 6e3d3a04e (opencode-acp-profile 24 of 26 named; OpenCode 2 takes a message for its next prompt; overflow and failed-write words as Electron says them). store-feed-1 e16ef544d fully checked. Running piece 2's full checks now.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
