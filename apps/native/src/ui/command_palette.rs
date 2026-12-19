@@ -518,3 +518,7 @@ mod tests {
         assert_ne!(lit, dim);
     }
 }
+
+#[cfg(test)]
+#[path = "job171_palette_entry_tests.rs"]
+mod job171_palette_entry_tests;
