@@ -333,7 +333,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     let markers = s
         .ledger
         .as_ref()
-        .map(|pane| locust_core::time_marker::thread_markers(&pane.snapshot.timings))
+        .map(|pane| pane.snapshot.thread_time_markers())
         .unwrap_or_default();
     let (group_joins, group_leavings, active_group_id) = thread_group_lines(s);
     let conversation_key = conversation_history_key(s);

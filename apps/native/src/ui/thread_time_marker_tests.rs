@@ -129,6 +129,7 @@ fn a_mid_turn_handoff_does_not_create_another_gap_marker() {
             });
         }
     }
+    snap.items.clone_from(&pane.items);
     let rt = mounted(s);
     let markers = rt.elements().into_iter().filter_map(|e| e.text.filter(|t| t.contains(" · waited "))).collect::<Vec<_>>();
     assert_eq!(markers.len(), 1, "{markers:?}");

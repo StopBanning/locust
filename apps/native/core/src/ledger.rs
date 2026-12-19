@@ -2602,6 +2602,27 @@ impl Snapshot {
         }
     }
 
+    /// Thread.tsx:1404 uses conversationTurns (missionView.ts:5319–5343):
+    /// a mid-turn handoff replaces the timed record, not the place where
+    /// the person's turn starts. Keep the individual run clocks for receipts.
+    pub fn thread_time_markers(&self) -> Vec<crate::time_marker::ThreadMarker> {
+        let mut head = None;
+        let turns = self.timings.iter().enumerate().filter_map(|(i, timing)| {
+            let before = *head.get_or_insert(timing.before_item);
+            let continues_inside_turn = self.timings.get(i + 1)
+                .and_then(|next| next.before_item.checked_sub(1))
+                .and_then(|at| self.items.get(at))
+                .is_some_and(|item| matches!(item, Item::Handoff { .. }));
+            if continues_inside_turn {
+                None
+            } else {
+                head = None;
+                Some((before, timing))
+            }
+        });
+        crate::time_marker::thread_markers_for(turns)
+    }
+
     /// Index the assembled projection, without cloning link text or changing event order.
     pub fn index_peer_links(&mut self) {
         let mut by_mission = HashMap::<String, Vec<usize>>::new();
