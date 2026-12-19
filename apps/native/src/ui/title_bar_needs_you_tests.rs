@@ -59,7 +59,7 @@ fn says_how_many_things_wait_on_you_as_a_button_that_opens_their_list_before_wha
     let s = state_with_two_waiting();
     let mut rt = Runtime::new(
         s,
-        |s, _| col().w_full().child(title_bar(s, &Palette::new(true), false, 1)),
+        |s, _| col().w_full().child(title_bar(s, &Palette::new(true), 1)),
         (900.0, 200.0),
         Env::new(true, 1.0),
     );

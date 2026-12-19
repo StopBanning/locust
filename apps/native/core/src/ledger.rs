@@ -123,6 +123,9 @@ pub struct Summary {
     pub title: String,
     pub runtime: String,
     pub model: String,
+    /// Recorded workspace and mode, available before the full transcript is read.
+    pub workspace_id: Option<String>,
+    pub mode: Option<String>,
     /// Recorded effort available before a conversation's full transcript is read.
     pub effort: Option<String>,
     pub created_at: String,
@@ -2511,6 +2514,8 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
             title,
             runtime: m.runtime,
             model: m.model,
+            workspace_id: m.workspace_id,
+            mode: m.mode,
             effort: m.effort,
             created_at: m.created_at,
             running: running && fresh(Some(modified), SystemTime::now()),
@@ -2586,6 +2591,38 @@ pub struct Snapshot {
     pub damaged: bool,
 }
 impl Snapshot {
+    /// App.tsx:10720–10724 (3f8b2e0b2): the marker labels the restored
+    /// run, while the elapsed conversation clock still begins at the origin.
+    pub fn started_marker_at(&self) -> &str {
+        match self.turn_metas.last() {
+            Some(m) if m.mission_id == self.tip => &m.created_at,
+            // Older synthetic and single-record views already supply an instant.
+            _ if self.tip.is_empty() || self.turn_metas.is_empty() => &self.started_at,
+            _ => "",
+        }
+    }
+
+    /// Thread.tsx:1404 uses conversationTurns (missionView.ts:5319–5343):
+    /// a mid-turn handoff replaces the timed record, not the place where
+    /// the person's turn starts. Keep the individual run clocks for receipts.
+    pub fn thread_time_markers(&self) -> Vec<crate::time_marker::ThreadMarker> {
+        let mut head = None;
+        let turns = self.timings.iter().enumerate().filter_map(|(i, timing)| {
+            let before = *head.get_or_insert(timing.before_item);
+            let continues_inside_turn = self.timings.get(i + 1)
+                .and_then(|next| next.before_item.checked_sub(1))
+                .and_then(|at| self.items.get(at))
+                .is_some_and(|item| matches!(item, Item::Handoff { .. }));
+            if continues_inside_turn {
+                None
+            } else {
+                head = None;
+                Some((before, timing))
+            }
+        });
+        crate::time_marker::thread_markers_for(turns)
+    }
+
     /// Index the assembled projection, without cloning link text or changing event order.
     pub fn index_peer_links(&mut self) {
         let mut by_mission = HashMap::<String, Vec<usize>>::new();
@@ -2964,8 +3001,6 @@ impl Session {
             if index == 0 {
                 snapshot.started_at = reader.transcript.metadata.as_ref().map(|m| m.created_at.clone()).unwrap_or_default();
                 snapshot.started_label_minute = now.timestamp().div_euclid(60);
-                snapshot.started_label = reader.transcript.metadata.as_ref().and_then(|m|
-                    crate::time_marker::started_label(&m.created_at, now.with_timezone(&chrono::Local).naive_local()));
             }
             let mut stitched = false;
             if let Some(m) = &reader.transcript.metadata {
@@ -3137,6 +3172,9 @@ impl Session {
                 _ => None,
             };
         }
+        snapshot.started_label = crate::time_marker::started_label(
+            snapshot.started_marker_at(), now.with_timezone(&chrono::Local).naive_local(),
+        );
         snapshot.index_peer_links();
         self.last = Some(snapshot.clone());
         Ok(snapshot)
@@ -4134,7 +4172,7 @@ mod tests {
     }
 
     #[test]
-    fn mission_start_label_is_cached_from_the_original_turn_even_after_a_handoff() {
+    fn reopened_mission_start_label_uses_the_shown_record_even_after_a_handoff() {
         let temp = Temp::new();
         let mut first = created("m1", "first ask");
         first["metadata"]["createdAt"] = json!("2025-01-01T09:15:00Z");
@@ -4144,9 +4182,12 @@ mod tests {
         handed["metadata"]["continuesFrom"] = json!({"missionId":"m1","reason":"route-switch"});
         write(&temp.path("m2"), &[handed]);
         let snapshot = Session::new(temp.0.clone(), "m2".into()).poll().unwrap();
+        // The origin is still the first record, for readers of the whole conversation.
+        assert_eq!(snapshot.started_at, "2025-01-01T09:15:00Z");
+        // App.tsx:631–641,668–692,10720–10724 (3f8b2e0b2):
+        // Started formats the reopened mission, not the first in the chain.
         assert_eq!(snapshot.started_label, crate::time_marker::started_label(
-            "2025-01-01T09:15:00Z", chrono::Local::now().naive_local()));
-        assert!(snapshot.started_label.unwrap().contains("2025"));
+            "2026-09-02T23:25:00Z", chrono::Local::now().naive_local()));
     }
 
     #[test]

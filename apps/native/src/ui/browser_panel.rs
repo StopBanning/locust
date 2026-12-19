@@ -67,6 +67,7 @@ pub(super) fn toggle(s: &State, p: &Palette) -> El {
         return button;
     }
     button.on_press(|s: &mut State| {
+        crate::changes_panel::close(s);
         {
             let mut h = crate::invariants::lock(&s.browser.host);
             h.open = !h.open;

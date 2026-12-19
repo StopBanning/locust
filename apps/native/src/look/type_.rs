@@ -165,6 +165,10 @@ pub const MONO_ASCENT_EM: f32 = 1.005;
 /// 12): a dot 4 across whose bottom is 2 above the baseline.
 pub const REPLY_LIST_BULLET: [f32; 2] = disc_marker(REPLY_LIST_MARKER.size * MONO_ASCENT_EM);
 
+/// The stopped receipt's default outside disc, in the item's own mono face
+/// (CancellationCard.tsx:91–97,124–130; shell.css:54–56,2826–2836,15331–15337).
+pub const STOPPED_LIST_BULLET: [f32; 2] = disc_marker(BODY.size * MONO_ASCENT_EM);
+
 /// Chromium's disc marker for a marker font whose ascent is `ascent` pixels: `[diameter, lift above the baseline]`.
 const fn disc_marker(ascent: f32) -> [f32; 2] {
     let a = (ascent + 0.5) as i32;

@@ -5,10 +5,13 @@ use std::{
 };
 #[derive(Default)]
 pub(super) struct Panel {
+    pub open: bool,
     pub was_running: bool,
     pub folder: PathBuf,
     pub diff: Option<Result<changes::Folder, String>>,
     pub folded: HashSet<usize>,
+    /// The beside pane keeps a disclosure with its path across a Git reread.
+    folded_paths: HashSet<String>,
     pub expanded: HashSet<usize>,
     /// Open context folds keyed by (file, hunk, first-hidden-row index), matching Electron per-segment folds.
     pub contexts: HashSet<(usize, usize, usize)>,
@@ -51,7 +54,7 @@ impl Panel {
 /// Pick/poll work, not a paint callback. A patch/disk change recomputes only the
 /// selected version. A stable poll stats it but never rereads or reverses the file.
 fn refresh_history(s: &mut State) -> bool {
-    let Some(panel) = crate::pages::is(s, crate::pages::Page::Changes).then_some(&mut s.changes) else {
+    let Some(panel) = active(s).then_some(&mut s.changes) else {
         return false;
     };
     let items = s.ledger.as_ref().map(|pane| pane.items.as_slice()).unwrap_or(&[]);
@@ -131,34 +134,101 @@ fn button(label: impl Into<String>, p: &Palette) -> El {
         .padding(7.0)
 }
 fn root(s: &State) -> Option<PathBuf> {
-    selected_conversation(s)
-        .and_then(|(t, _)| t.folder.as_ref())
+    s.home.folder_path.as_ref()
+        .or_else(|| selected_conversation(s).and_then(|(t, _)| t.folder.as_ref()))
         .map(PathBuf::from)
 }
-pub(super) fn controls(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
-    let mut out = row().gap(2.0);
-    if let Some(folder) = root(s) {
-        // A teammate on its own branch has Review changes instead (Electron's header).
-        if !crate::review_changes::applies(s)
-            && s.changes_repo
-                .as_ref()
-                .is_some_and(|(p, yes)| p == &folder && *yes)
-        {
-            out = out.child(crate::look::press::head_icon(
-                &l,
-                crate::look::controls::head_icon(&crate::look::icons::DIFF, "Changes", "Changes in this folder")
-                    .on_press(|s: &mut State| open(s)),
-            ))
-        }
-        out = out.child(crate::look::press::head_icon(
-            &l,
-            crate::look::controls::head_icon(&crate::look::icons::ARROW_LEFT, "Undo", "Undo a turn's changes")
-                .on_press(|s: &mut State| open(s)),
-        ));
-    }
-    out
+
+// App.tsx:7197,10384–10415 (3f8b2e0b2): the window's workspace, except on a
+// teammate's own branch. An unanswered probe (or one for a different folder)
+// is not a reason to hide Changes. Undo belongs to its turn, not another icon.
+fn header_folder(s: &State) -> Option<PathBuf> {
+    let folder = PathBuf::from(s.home.folder_path.as_deref()?);
+    (!crate::review_changes::applies(s)
+        && !s.changes_repo.as_ref().is_some_and(|(path, repository)| path == &folder && !repository))
+        .then_some(folder)
 }
+
+/// ChangesPanel.tsx:39 starts with the files visible only at this window width.
+const FILES_AT_WIDTH: f32 = 1300.0;
+
+pub(super) fn active(s: &State) -> bool {
+    crate::pages::is(s, crate::pages::Page::Changes)
+        || (s.changes.open && crate::terminal_panel::shown_in_workroom(page_shown(s)))
+}
+
+pub(super) fn beside_available(s: &State) -> bool {
+    s.changes.open && crate::terminal_panel::shown_in_workroom(page_shown(s))
+        && s.home.folder_path.as_ref().is_some_and(|folder| {
+            !s.changes_repo.as_ref().is_some_and(|(path, yes)| path == std::path::Path::new(folder) && !yes)
+        })
+}
+
+/// App.tsx:9371,11144–11399. Changes occupies the workroom slot only
+/// when nothing earlier in that branch owns it. Inspector follows Changes.
+pub(super) fn in_slot(s: &State) -> bool {
+    beside_available(s)
+        && !s.terminal.open
+        && !crate::invariants::lock(&s.browser.host).open
+        && s.file_view.is_none()
+        && !s.background_runs.open
+        && !s.cloud.open
+        && s.side_chat.is_none()
+        && !crate::beside::beside_shown(s)
+        && s.review.is_none()
+}
+
+pub(super) fn close(s: &mut State) {
+    if !s.changes.open && !crate::pages::is(s, crate::pages::Page::Changes) {
+        return;
+    }
+    s.changes.open = false;
+    s.changes.menu = false;
+    s.changes.walk = None;
+    s.changes_job.cancel();
+    if crate::pages::is(s, crate::pages::Page::Changes) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
+}
+
+pub(super) fn control(s: &State, p: &Palette, window: Option<f32>) -> Option<El> {
+    let folder = header_folder(s)?;
+    let l = crate::look::controls::Look::new(p.dark);
+    Some(crate::look::controls::head_glyph(
+        &l, &crate::look::icons::DIFF, "Changes".into(),
+        "Changes: every file this folder's branch changed, against where it left its base".into(),
+        s.changes.open, false,
+    ).key("thread-header-changes").checked(s.changes.open).on_press(move |s: &mut State| {
+        if !crate::pages::is(s, crate::pages::Page::Conversation)
+            || !crate::terminal_panel::has_shown_run(s)
+            || header_folder(s).as_ref() != Some(&folder)
+        {
+            return;
+        }
+        // App.tsx:10405–10411 closes the competing panels when opening Changes.
+        s.review = None;
+        s.inspector_open = false;
+        s.terminal.open = false;
+        crate::invariants::lock(&s.browser.host).open = false;
+        if s.changes.open {
+            close(s);
+        } else {
+            let running = turn_running(s);
+            s.changes = Panel {
+                open: true,
+                folder: folder.clone(),
+                files: window.is_some_and(|w| w >= FILES_AT_WIDTH),
+                was_running: running,
+                ..Panel::default()
+            };
+            if !running {
+                refresh(s, None);
+            }
+        }
+    }))
+}
+// Legacy page entry is retained for tests of the existing Undo/history tools.
+#[cfg(test)]
 pub(super) fn open(s: &mut State) {
     if let Some(folder) = root(s) {
         crate::pages::show(s, crate::pages::Page::Changes);
@@ -170,9 +240,22 @@ pub(super) fn open(s: &mut State) {
         refresh(s, None)
     }
 }
+/// ChangesPanel.tsx:61–80 refreshes after a commit and keeps the previous
+/// reading while a replacement is in flight.
+pub(super) fn committed(s: &mut State, folder: &std::path::Path) {
+    if s.changes.open && s.changes.folder == folder && !turn_running(s) {
+        refresh(s, None);
+    }
+}
+
 fn refresh(s: &mut State, sha: Option<&str>) {
+    if s.changes.open && turn_running(s) {
+        return;
+    }
     let folder = s.changes.folder.clone();
-    s.changes.diff = None;
+    if !s.changes.open {
+        s.changes.diff = None;
+    }
     let sha = sha.map(str::to_owned);
     let store = native::store();
     s.changes_job
@@ -252,15 +335,26 @@ pub(super) fn poll(s: &mut State) -> bool {
         s.changes_repo = Some(answer.clone());
         // Electron hides Changes when the bound folder is not a repository.
         if crate::pages::is(s, crate::pages::Page::Changes) && answer.0 == s.changes.folder && !answer.1 {
-            if crate::pages::is(s, crate::pages::Page::Changes) {
-                crate::pages::show(s, crate::pages::Page::Conversation);
-            }
+            close(s);
         }
         changed = true;
     }
     if crate::pages::is(s, crate::pages::Page::Changes) && folder.as_ref() != Some(&s.changes.folder) {
         if crate::pages::is(s, crate::pages::Page::Changes) {
             crate::pages::show(s, crate::pages::Page::Conversation);
+        }
+        changed = true;
+    }
+    if s.changes.open && folder.as_ref() != Some(&s.changes.folder) {
+        if let Some(folder) = s.home.folder_path.as_ref().map(PathBuf::from) {
+            s.changes.folder = folder;
+            s.changes.diff = None;
+            s.changes.folded_paths.clear();
+            if !turn_running(s) {
+                refresh(s, None);
+            }
+        } else {
+            close(s);
         }
         changed = true;
     }
@@ -305,7 +399,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     if running && !s.changes.was_running && !matches!(s.changes.walk, Some(Walk::Asking)) {
         s.changes.walk = None;
     }
-    if crate::pages::is(s, crate::pages::Page::Changes) && s.changes.was_running && !running {
+    if active(s) && s.changes.was_running && !running {
         refresh(s, None);
         changed = true;
     }
@@ -364,7 +458,7 @@ fn viewer_action(p: &Palette, icon: &'static rune::Icon, name: &'static str, act
 
 /// ChangesPanel.tsx's head (`.lc-viewer__head`): the files toggle, the branch and the change's line counts, then More
 /// (show or hide files, collapse, expand, refresh) and Close, as icon buttons with their names.
-fn head(s: &State, p: &Palette) -> El {
+fn head(s: &State, p: &Palette, beside: bool) -> El {
     let panel = &s.changes;
     let l = crate::look::controls::Look::new(p.dark);
     let shortcut = if cfg!(target_os = "macos") { "Cmd+Shift+Y" } else { "Ctrl+Shift+Y" };
@@ -375,7 +469,7 @@ fn head(s: &State, p: &Palette) -> El {
         .key("changes-files");
     let files = if panel.files { files.fill(l.c("bg-control")) } else { files };
     let branch = match &panel.diff {
-        Some(Ok(diff)) => format!("{} → {}", diff.base, diff.branch),
+        Some(Ok(diff)) if !beside || !clean_folder(diff) => format!("{} → {}", diff.base, diff.branch),
         _ => "Changes".into(),
     };
     let mut row_ = row()
@@ -388,7 +482,8 @@ fn head(s: &State, p: &Palette) -> El {
         .key("changes-head")
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
         .child(files)
-        .child(text(branch).key("changes-branch").font(type_::BODY.mono()).color(l.c("text-secondary")).shrink().truncate());
+        .child(text(branch).key("changes-branch").font(if beside { description(&l).mono() } else { type_::BODY.mono() })
+            .color(l.c("text-secondary")).shrink().truncate());
     if let Some(Ok(diff)) = &panel.diff
         && !diff.files.is_empty()
     {
@@ -416,7 +511,7 @@ fn head(s: &State, p: &Palette) -> El {
                 .hover_group().hover(l.c("bg-control")).hover_motion(ease, ease)
                 .child(crate::look::controls::glyph(&l, &crate::look::icons::MESSAGE, 12.0, Some(l.c("text-secondary")))
                     .group_color(hover_ink))
-                .child(text("Walk me through it").font(type_::BODY).color(l.c("text-secondary")).group_color(hover_ink))
+                .child(text("Walk me through it").font(if beside { description(&l) } else { type_::BODY }).color(l.c("text-secondary")).group_color(hover_ink))
                 .key("changes-walk")
                 .role("button")
                 .label("Walk me through it")
@@ -424,7 +519,7 @@ fn head(s: &State, p: &Palette) -> El {
                 .focusable(true)
                 .focus_ring(2.0, 1.0, l.c("text-secondary"))
                 .on_press(move |s: &mut State| {
-                    if crate::pages::is(s, crate::pages::Page::Changes) && s.changes.folder == folder
+                    if active(s) && s.changes.folder == folder
                         && walk_target(s).is_some_and(|(_, id)| id == mission)
                     {
                         walk_through(s);
@@ -442,28 +537,37 @@ fn head(s: &State, p: &Palette) -> El {
         )
         .child(
             viewer_action(p, &crate::look::icons::CLOSE, "Close", false, 13.0)
-                .on_press(|s: &mut State| {
-                    if crate::pages::is(s, crate::pages::Page::Changes) {
-                        crate::pages::show(s, crate::pages::Page::Conversation);
+                .on_press(move |s: &mut State| {
+                    if beside {
+                        close(s);
+                    } else {
+                        if crate::pages::is(s, crate::pages::Page::Changes) {
+                            crate::pages::show(s, crate::pages::Page::Conversation);
+                        }
+                        s.changes.menu = false;
                     }
-                    s.changes.menu = false;
                 })
                 .key("changes-close"),
         )
 }
 
 /// The More menu, in Electron's words and order.
-fn more_menu(s: &State, p: &Palette) -> El {
+fn more_menu(s: &State, p: &Palette, beside: bool) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let item = |words: &'static str, run: fn(&mut State)| {
         row()
             .w_full()
-            .py(7.0)
+            .py(if beside { 6.0 } else { 7.0 })
             .px(10.0)
             .radius(crate::look::shape::CHANGES_PANEL_MORE_MENU_CORNER)
-            .hover(l.c("bg-selected"))
-            .child(text(words).font(l.ty.control).color(l.c("text-primary")))
+            .hover(l.c(if beside { "bg-control" } else { "bg-selected" }))
+            .hover_group()
+            .child(text(words).font(if beside { description(&l) } else { l.ty.control })
+                .color(l.c(if beside { "text-secondary" } else { "text-primary" }))
+                .group_color(l.c("text-primary")))
             .role("menuitem")
+            .focusable(true)
+            .key(format!("changes-menu-{words}"))
             .label(words)
             .on_press(move |s: &mut State| {
                 run(s);
@@ -471,25 +575,43 @@ fn more_menu(s: &State, p: &Palette) -> El {
             })
     };
     let files_words = if s.changes.files { "Hide files" } else { "Show files" };
-    row().w_full().justify_end().child(crate::window_glass::frosted_surface(s, p.dark,
-        col()
+    let menu = col()
             .key("changes-menu")
-            .w(200.0)
+            .w(if beside { 190.0 } else { 200.0 })
             .padding(4.0)
-            .radius(crate::look::shape::CHANGES_PANEL_MORE_MENU_CHANGES_MENU)
-            .fill(l.c("bg-raised-2"))
-            .border(1.0, l.c("border-strong"))
-            .box_shadow(l.t.shadows("shadow-menu").first().copied().unwrap_or_default())
+            .radius(if beside { crate::look::shape::CHANGES_PANEL_MORE_MENU_CORNER } else { crate::look::shape::CHANGES_PANEL_MORE_MENU_CHANGES_MENU })
+            .fill(l.c(if beside { "bg-raised" } else { "bg-raised-2" }))
+            .border(1.0, l.c(if beside { "border-hairline" } else { "border-strong" }))
+            .box_shadow(l.t.shadows(if beside { "shadow-dropdown" } else { "shadow-menu" }).first().copied().unwrap_or_default())
             .role("menu")
             .child(item(files_words, |s| s.changes.files = !s.changes.files))
             .child(item("Collapse all files", |s| {
                 if let Some(Ok(d)) = &s.changes.diff {
-                    s.changes.folded = (0..d.files.len()).collect()
+                    if s.changes.open {
+                        s.changes.folded_paths = d.files.iter().map(|f| f.path.clone()).collect();
+                    } else {
+                        s.changes.folded = (0..d.files.len()).collect();
+                    }
                 }
             }))
-            .child(item("Expand all files", |s| s.changes.folded.clear()))
-            .child(item("Refresh", |s| refresh(s, None)))),
-    )
+            .child(item("Expand all files", |s| {
+                s.changes.folded_paths.clear();
+                s.changes.folded.clear();
+            }))
+            .child(item("Refresh", |s| {
+                let showing = s.changes.diff.as_ref().and_then(|d| d.as_ref().ok())
+                    .map(|d| d.showing.clone()).filter(|sha| sha != "all");
+                refresh(s, showing.as_deref());
+            }));
+    if beside {
+        // The menu sits 4px below More's bottom edge and ends at its right edge
+        // (shell.css:7920–7939). Position it over the body, never put it in flow.
+        let action = 13.0 + 2.0 * 3.0;
+        menu.pin(None, Some(l.t.px("space-4") + action + 4.0),
+            Some(l.t.px("space-5") + action + l.t.px("space-3")), None)
+    } else {
+        row().w_full().justify_end().child(crate::window_glass::frosted_surface(s, p.dark, menu))
+    }
 }
 
 /// A Markdown document's change as passages, `DocumentChange.tsx` / shell.css:21554–21608.
@@ -663,12 +785,14 @@ fn render_file_tree(
     folder: &changes::TreeFolder,
     files: &[changes::File],
     closed: &HashSet<String>,
+    beside_folder: Option<&std::path::Path>,
     prefix: &str,
     depth: usize,
     p: &Palette,
     out: &mut Vec<El>,
 ) {
     let l = crate::look::controls::Look::new(p.dark);
+    let beside = beside_folder.is_some();
     for (name, child) in &folder.folders {
         let key = format!("{prefix}{name}/");
         let open = !closed.contains(&key);
@@ -678,24 +802,27 @@ fn render_file_tree(
             &crate::look::icons::CHEVRON_RIGHT
         };
         let toggle_key = key.clone();
-        out.push(
-            row()
+        let group = row()
                 .pl(8.0 + depth as f32 * 12.0)
                 .gap(6.0)
                 .py(3.0)
                 .center_y()
-                .child(crate::look::controls::glyph(&l, chevron, 11.0, Some(l.c("text-muted"))))
-                .child(text(name.clone()).font(type_::LABEL).color(p.secondary))
+                .child(crate::look::controls::glyph(&l, chevron, 11.0, Some(l.c(if beside { "text-secondary" } else { "text-muted" }))))
+                .child(text(name.clone()).font(if beside { description(&l) } else { type_::LABEL })
+                    .color(if beside { l.c("text-secondary") } else { p.secondary }))
                 .role("button")
                 .label(format!("Folder {name}"))
                 .on_press(move |s: &mut State| {
                     if !s.changes.closed_folders.remove(&toggle_key) {
                         s.changes.closed_folders.insert(toggle_key.clone());
                     }
-                }),
-        );
+                });
+        out.push(if beside {
+            group.w_full().pr(8.0).key(format!("changes-tree-folder-{key}"))
+                .expanded(open).focusable(true).hover(l.c("hover-surface"))
+        } else { group });
         if open {
-            render_file_tree(child, files, closed, &key, depth + 1, p, out);
+            render_file_tree(child, files, closed, beside_folder, &key, depth + 1, p, out);
         }
     }
     for &i in &folder.files {
@@ -706,31 +833,44 @@ fn render_file_tree(
         let l = crate::look::controls::Look::new(p.dark);
         // ChangesPanel.tsx:357–373 and shell.css:7983–8014. FileTypeIcon is an activity-row detail;
         // this tree has only a file name and counts.
-        out.push(
-            row().w_full().pl(20.0 + depth as f32 * 12.0).pr(8.0).py(3.0).gap(6.0).center_y()
+        let row = row().w_full().pl(20.0 + depth as f32 * 12.0).pr(8.0).py(3.0).gap(6.0).center_y()
                 .focusable(true).role("button").label(display_name.to_owned()).help(path.clone())
                 .key(format!("changes-tree-file-{i}"))
                 .hover(l.c("hover-surface"))
-                .child(text(display_name.to_owned()).font(l.ty.body).color(l.c("text-secondary")).grow(1.0).truncate())
+                .child(text(display_name.to_owned()).font(if beside { description(&l) } else { l.ty.body })
+                    .color(l.c("text-secondary")).grow(1.0).truncate())
                 .child(line_count_marks_at(a, d, p, 11.0, type_::LEADING))
                 .on_press_tx(move |s: &mut State, tx| {
                     // A refresh can reorder rows between drawing the tree and pressing it.
                     let Some(Ok(diff)) = &s.changes.diff else { return };
                     let Some(active) = diff.files.iter().position(|file| file.path == path) else { return };
-                    s.changes.folded.remove(&active);
+                    if beside {
+                        s.changes.folded_paths.remove(&path);
+                    } else {
+                        s.changes.folded.remove(&active);
+                    }
                     tx.scroll_into_view_in("changes-diffs", format!("changes-file-{active}"));
-                }),
-        );
+                });
+        out.push(if let Some(folder) = beside_folder {
+            let folder = folder.to_owned();
+            let path = f.path.clone();
+            row.on_secondary_press(move |s: &mut State, at, _| {
+                crate::reply_actions::open_changes_file_menu(s, &folder, &path, at);
+            })
+        } else { row });
     }
 }
 
-/// The file tree and commits occupy a 190-point rail, separate from the diff scroller (shell.css:7969–8046).
-fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette) -> El {
+/// shell.css:7969–7975, including the rail’s right hairline.
+const FILE_RAIL_WIDTH: f32 = 190.0;
+
+/// The file tree and commits occupy this rail, separate from the diff scroller (shell.css:7969–8046).
+fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette, beside: bool, body_height: Option<f32>) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let tree = changes::tree_of(&diff.files);
     let mut rows = Vec::new();
-    render_file_tree(&tree, &diff.files, &panel.closed_folders, "", 0, p, &mut rows);
-    let mut files = col().w(190.0).h_full().min_h(0.0)
+    render_file_tree(&tree, &diff.files, &panel.closed_folders, beside.then_some(panel.folder.as_path()), "", 0, p, &mut rows);
+    let mut files = col().w(FILE_RAIL_WIDTH).h_full().min_h(0.0)
         .key("changes-side")
         .label("Changed files")
         .border_sides([0.0, 1.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
@@ -744,7 +884,7 @@ fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette) -> El {
                 .focusable(true).focus_ring(2.0, 1.0, l.c("focus-ring"))
                 .fill(if active { l.c("bg-control") } else { Color::TRANSPARENT })
                 .hover(l.c(if active { "bg-control" } else { "hover-surface" }))
-                .child(text(words).font(type_::BODY)
+                .child(text(words).font(if beside { description(&l) } else { type_::BODY })
                     .color(l.c(if active { "text-primary" } else { "text-secondary" })).truncate());
             if let Some(meta) = meta {
                 commit = commit.child(text(meta).font(rune::TextStyle { size: crate::look::type_::CHANGES_COMMIT_META_PX, line_height: crate::look::type_::CHANGES_COMMIT_META_PX * type_::LEADING, ..type_::LABEL.mono() }).color(l.c("text-muted")).truncate());
@@ -767,15 +907,35 @@ fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette) -> El {
             ));
             commits = commits.child(commit_row(subject.clone(), sha.clone(), meta));
         }
+        if beside {
+            // shell.css:8015–8020: a long commit list scrolls in its 40% share;
+            // the tree keeps the rest independently.
+            if let Some(h) = body_height {
+                commits = commits.max_h(h * 0.40);
+            }
+            commits = commits.scroll(ScrollSpec { stick_bottom: false });
+        }
         files = files.child(commits);
     }
     files
 }
 
+// Electron's folder-commit.ts:384 reports kind:none before the panel sees an
+// empty patch with no commits; Native's git reader keeps those as a Folder.
+fn clean_folder(diff: &changes::Folder) -> bool {
+    diff.files.is_empty() && diff.commits.is_empty() && diff.raw.trim().is_empty()
+}
+
+fn description(l: &crate::look::controls::Look) -> rune::TextStyle {
+    let size = l.t.px("text-description");
+    rune::TextStyle { size, line_height: size * type_::LEADING, ..type_::BODY }
+}
+
 /// .lc-changes__note (shell.css:7964–7968).
-fn changes_note(words: impl Into<String>, p: &Palette) -> El {
+fn changes_note(words: impl Into<String>, p: &Palette, beside: bool) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    text(words.into()).font(type_::BODY).color(l.c("text-muted")).padding(l.t.px("space-5")).wrap()
+    text(words.into()).font(if beside { description(&l) } else { type_::BODY })
+        .color(l.c("text-muted")).padding(l.t.px("space-5")).wrap()
 }
 
 /// The same card owns the reading, refusal and summary. ChangesPanel.tsx:216–233 / shell.css:8093–8126.
@@ -809,17 +969,29 @@ fn walkthrough_box(walk: &Walk, teammate: &str, p: &Palette) -> El {
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
+    panel_view(s, p, None, None)
+}
+
+/// App.tsx:11360–11366 mounts this reader beside the conversation.
+pub(super) fn beside_view(s: &State, p: &Palette, width: f32, cx: &Cx<State>) -> El {
+    panel_view(s, p, Some(width), cx.layout_with("changes-body", |rect| rect[3]))
+}
+
+fn panel_view(s: &State, p: &Palette, width: Option<f32>, body_height: Option<f32>) -> El {
+    let beside = width.is_some();
     let panel = &s.changes;
-    let mut head = col().w_full().gap(6.0).child(self::head(s, p));
-    if panel.menu {
-        head = head.child(more_menu(s, p));
+    let mut head = col().w_full().gap(6.0).child(self::head(s, p, beside));
+    if panel.menu && !beside {
+        head = head.child(more_menu(s, p, beside));
     }
     let mut body = col().w_full();
     let mut side = None;
-    if let Some(result) = &panel.result {
+    if !beside && let Some(result) = &panel.result {
         body = body.child(text(result.clone()).color(p.amber).wrap())
     }
-    for (id, record) in &panel.records {
+    // ChangesPanel.tsx:179–278 draws only the current branch's change.
+    // Checkpoint receipts remain available in their own turn and in the legacy fixture.
+    for (id, record) in panel.records.iter().filter(|_| !beside) {
         if record["shared"] == true {
             continue;
         }
@@ -881,15 +1053,21 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         body = body.child(undo);
     }
     match &panel.diff {
-        Some(Err(e)) => body = body.child(changes_note(e.clone(), p)),
+        Some(Err(e)) => body = body.child(changes_note(if beside {
+            "This folder is not a git repository, so there are no changes to show.".to_owned()
+        } else { e.clone() }, p, beside)),
         Some(Ok(diff)) => {
             if diff.files.is_empty() {
                 body = body.child(
-                    changes_note(changes::empty_diff_words(diff.commits.len()), p),
+                    changes_note(if beside && !clean_folder(diff) {
+                        "This commit changes no files Locust can show."
+                    } else {
+                        changes::empty_diff_words(diff.commits.len())
+                    }, p, beside),
                 )
             }
-            if panel.files {
-                side = Some(changed_files(panel, diff, p));
+            if panel.files && (!beside || !clean_folder(diff)) {
+                side = Some(changed_files(panel, diff, p, beside, body_height));
             }
             let teammate = selected_conversation(s).map_or_else(|| "Your teammate".to_owned(), |(t, _)| t.name.clone());
             if let Some(walk) = &panel.walk {
@@ -903,11 +1081,19 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             for (position, i) in locust_core::walkthrough::reading_order(&paths, shown).into_iter().enumerate() {
                 let f = &diff.files[i];
                 let (a, d) = f.counts();
-                let open = !panel.folded.contains(&i);
+                let open = if beside {
+                    !panel.folded_paths.contains(&f.path)
+                } else {
+                    !panel.folded.contains(&i)
+                };
                 // .lc-changes__filehead, .lc-changes__filename and .lc-changes__filedir (shell.css:8171–8201).
                 let l = crate::look::controls::Look::new(p.dark);
                 let chevron = if open { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
                 let (folder, name) = f.path.rsplit_once('/').unwrap_or(("", f.path.as_str()));
+                let file_label = if beside {
+                    let style = description(&l);
+                    rune::TextStyle { weight: 600.0, ..style }
+                } else { type_::TITLE.lh(type_::BODY.line_height) };
                 let mut file_head = row()
                     .w_full()
                     .gap(6.0)
@@ -920,7 +1106,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
                     .border_layout()
                     .child(crate::look::controls::glyph(&l, chevron, 12.0, Some(l.c("text-primary"))))
-                    .child(text(name.to_owned()).font(type_::TITLE.lh(type_::BODY.line_height)).color(l.c("text-primary")).truncate());
+                    .child(text(name.to_owned()).font(file_label).color(l.c("text-primary")).truncate());
                 if !folder.is_empty() {
                     file_head = file_head.child(
                         text(folder.to_owned()).font(rune::TextStyle { size: crate::look::type_::CHANGES_FOLDER_PATH_PX, line_height: crate::look::type_::CHANGES_FOLDER_PATH_PX * type_::LEADING, ..type_::LABEL.mono() }).color(l.c("text-muted")).shrink().truncate(),
@@ -939,16 +1125,27 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     .focusable(true)
                     .focus_ring(2.0, 1.0, l.c("focus-ring"))
                     .on_press(move |s: &mut State| {
-                        if !crate::pages::is(s, crate::pages::Page::Changes) || s.changes.folder != folder_at_draw
+                        if !active(s) || s.changes.folder != folder_at_draw
                             || !matches!(&s.changes.diff, Some(Ok(d))
                                 if d.showing == showing_at_draw && d.files.get(i).is_some_and(|f| f.path == path))
                         {
                             return;
                         }
-                        if !s.changes.folded.remove(&i) {
+                        if beside {
+                            if !s.changes.folded_paths.remove(&path) {
+                                s.changes.folded_paths.insert(path.clone());
+                            }
+                        } else if !s.changes.folded.remove(&i) {
                             s.changes.folded.insert(i);
                         }
                     });
+                let file_head = if beside {
+                    let folder = panel.folder.clone();
+                    let path = f.path.clone();
+                    file_head.on_secondary_press(move |s: &mut State, at, _| {
+                        crate::reply_actions::open_changes_file_menu(s, &folder, &path, at);
+                    })
+                } else { file_head };
                 let mut file = col().w_full().key(format!("changes-section-{i}")).child(file_head);
                 if position > 0 {
                     file = file.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
@@ -990,7 +1187,18 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                             .child(words),
                     );
                 }
-                if open {
+                if let Some(w) = width.filter(|_| open) {
+                    // ChangesPanel.tsx:278 uses DiffView, including for Markdown.
+                    // DocumentChange and earlier-turn views belong to FileViewer.
+                    let copy = f.after().map(|after| reply_actions::copy_button(s.copy_feedback.as_ref(), after, p));
+                    // The left viewer hairline and optional file rail sit outside the
+                    // diff grid (shell.css:7971–7975,20896–20902).
+                    let diff_width = w - 1.0 - if panel.files { FILE_RAIL_WIDTH } else { 0.0 };
+                    file = file.child(crate::diff_view::diff_view(
+                        s, crate::diff_view::Place::Beside { file: i, diff_width }, f, false, None,
+                        (panel.folder.to_str(), crate::diff_notes_ui::may_note(s)), copy, p,
+                    ));
+                } else if open {
                     let selected = panel.history.get(&f.path);
                     let unselected_turns;
                     let turns = if let Some(version) = selected {
@@ -1142,21 +1350,41 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             }
             if diff.truncated {
                 body = body.child(
-                    changes_note("The rest is too large to show here. Your own git has all of it.", p),
+                    changes_note("The rest is too large to show here. Your own git has all of it.", p, beside),
                 );
             }
         }
-        None => body = body.child(changes_note("Reading the folder’s changes…", p)),
+        None => body = body.child(changes_note("Reading the folder’s changes…", p, beside)),
     }
-    let mut content = row().w_full().grow(1.0).min_h(0.0);
+    let mut content = row().key("changes-body").w_full().grow(1.0).min_h(0.0);
+    if beside {
+        // ChangesPanel.tsx:170–177 and changesKeys.ts:10–14: the shortcut is
+        // handled in the body, not on whatever else is open beside it.
+        content = content.on_key(|s: &mut State, event, _| {
+            let modifier = if cfg!(target_os = "macos") {
+                event.mods.cmd && !event.mods.ctrl
+            } else {
+                // Rune sets both cmd (primary shortcut) and ctrl here;
+                // logo is what Electron calls metaKey (changesKeys.ts:13).
+                event.mods.ctrl && !event.mods.logo
+            };
+            if active(s) && modifier && event.mods.shift && !event.mods.alt
+                && (event.is_command('y') || matches!(&event.key, rune::Key::Text(key) if key.eq_ignore_ascii_case("y")))
+            {
+                s.changes.files = !s.changes.files;
+                true
+            } else {
+                false
+            }
+        });
+    }
     if let Some(side) = side {
         content = content.child(side);
     }
     let l = crate::look::controls::Look::new(p.dark);
     // .lc-viewer, shell.css:20883–20902; the host still controls which pane contains it.
-    col()
+    let frame = col()
         .key("changes-panel")
-        .grow(1.0)
         .min_w(0.0)
         .h_full()
         .fill(l.c("bg-chrome"))
@@ -1165,7 +1393,13 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .child(head)
         .child(content.child(
             body.key("changes-diffs").grow(1.0).min_w(0.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }),
-        ))
+        ));
+    if let Some(width) = width {
+        let frame = frame.w(width).min_w(width).role("complementary").label("Changes");
+        if panel.menu { frame.child(more_menu(s, p, beside)) } else { frame }
+    } else {
+        frame.grow(1.0)
+    }
 }
 #[cfg(any(test, feature = "tooling"))]
 pub(super) fn scene(s: &mut State) {
@@ -1353,3 +1587,7 @@ mod changes_tree_file_ported_tests;
 #[cfg(test)]
 #[path = "changes_panel_redraw_tests.rs"]
 mod redraw_tests;
+
+#[cfg(test)]
+#[path = "changes_beside_tests.rs"]
+mod beside_tests;

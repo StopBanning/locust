@@ -213,7 +213,9 @@ fn the_header_uses_the_waiting_face_for_its_own_decision_only() {
     let mut stopped = state(true, false, true);
     stopped.ledger.as_mut().unwrap().snapshot.run_end = Some(ledger::RunEnd::Cancelled);
     let stopped = window(stopped, true);
-    assert!(!has(&stopped, "bot-thread-header-face"), "a cancelled turn's final text is not a waiting decision");
+    assert!(has(&stopped, "bot-thread-header-face"), "Electron keeps the owner mounted when the run is cancelled");
+    assert_eq!(crate::look::faces::drawn_presence("thread-header-face"), Some(None), "a cancelled turn's final text is not a waiting decision");
+    assert_ne!(stopped.state.bot_stage.desired_activity("thread-header-face"), Some(FaceActivity::Waiting));
     rt.update(|s, _| {
         let pane = s.ledger.as_mut().unwrap();
         pane.snapshot.tip = "another".into();
@@ -223,9 +225,9 @@ fn the_header_uses_the_waiting_face_for_its_own_decision_only() {
     });
     rt.frame(0.016);
     assert!(!has(&rt, "decision-option-1"), "a different conversation has no decision");
-    // Stages can keep the last desired state for a slot that stopped being
-    // drawn. The mounted header should no longer contain the waiting face.
-    assert!(!has(&rt, "bot-thread-header-face"), "the waiting face dismounts");
+    assert!(has(&rt, "bot-thread-header-face"), "the next conversation still has its owner's face");
+    assert_eq!(crate::look::faces::drawn_presence("thread-header-face"), Some(None), "the old waiting dot is gone");
+    assert_ne!(rt.state.bot_stage.desired_activity("thread-header-face"), Some(FaceActivity::Waiting));
 }
 
 // case: Electron main c29efbfd1 needsYou.ts:154–160: only a completed turn's decision is an ask. A failed or interrupted
@@ -238,7 +240,12 @@ fn a_failed_or_interrupted_turns_question_is_not_waiting() {
         snap.failed = failed;
         snap.interrupted = interrupted;
         let rt = window(s, true);
-        assert!(!has(&rt, "bot-thread-header-face"), "failed {failed} interrupted {interrupted}: no waiting face");
+        assert!(has(&rt, "bot-thread-header-face"), "failed {failed} interrupted {interrupted}: the owner is still shown");
+        assert_eq!(crate::look::faces::drawn_presence("thread-header-face"), Some(None),
+            "failed {failed} interrupted {interrupted}: no waiting dot");
+        assert_ne!(rt.state.bot_stage.desired_activity("thread-header-face"),
+            Some(locust_core::bot_rig::FaceActivity::Waiting),
+            "failed {failed} interrupted {interrupted}: no waiting pose");
         assert!(!has(&rt, "sidebar-needs-you"), "failed {failed} interrupted {interrupted}: no Needs you heading");
         assert!(!has(&rt, &format!("conversation-needs-you-{TIP}")), "failed {failed} interrupted {interrupted}: no tag");
     }

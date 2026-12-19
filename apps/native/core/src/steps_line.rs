@@ -70,7 +70,7 @@ fn last_part(path: &str) -> Option<String> {
 }
 
 fn first_line(command: &str) -> String {
-    crate::shell_words::shell_command_text(command).lines().next().unwrap_or("").trim().to_owned()
+    crate::shell_words::displayed_command(command).lines().next().unwrap_or("").trim().to_owned()
 }
 
 /// The word that says what a command is: its first, past any `cd <folder> &&` in front of it (`commandHead`).

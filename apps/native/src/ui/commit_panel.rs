@@ -113,6 +113,9 @@ pub(super) fn poll(s: &mut State) -> bool {
     if let Some((done_in, result)) = s.commit_job.take() {
         s.commit.working = None;
         if done_in == s.commit.folder {
+            if matches!(result, CommitResult::Done { .. }) {
+                crate::changes_panel::committed(s, &done_in);
+            }
             s.commit.result = Some(result);
             read(s, done_in);
         }

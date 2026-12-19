@@ -1,4 +1,4 @@
-//! speed-3 row 3: a conversation's started label ("Started 3 min ago") is read again once a minute. The window's poll
+//! speed-3 row 3: a restored conversation's Started label is read again once a minute. The window's poll
 //! asked a wake 60 s on from every poll while the label showed, so every frame of a busy minute (a running row's band,
 //! the rail's dot, a moving face, landing text) came back a minute later, asked again, and came back again: the window
 //! went on framing as often as it had while the lane ran, long after it ended. Now the window keeps one wake a minute,
@@ -20,8 +20,20 @@ fn state_a() -> Runtime<State> {
     let mut rt = window("m_other", false);
     rt.update(|s, _| {
         let pane = s.ledger.as_mut().expect("a conversation is open");
-        pane.snapshot.started_at = "2026-11-28T18:00:00.000Z".into();
-        pane.snapshot.started_label = Some("Started 3 min ago".into());
+        // App.tsx:10720–10724 (3f8b2e0b2) supplies the restored turn's
+        // createdAt to Thread. Seed that record, not just the origin clock.
+        let snapshot = &mut pane.snapshot;
+        let started_at = "2026-11-28T18:00:00.000Z";
+        snapshot.started_at = started_at.into();
+        let shown = snapshot.turn_metas.last_mut().expect("the shown turn has metadata");
+        assert_eq!(shown.mission_id, snapshot.tip);
+        shown.created_at = started_at.into();
+        let wall = chrono::DateTime::from_timestamp(WALL_BASE as i64, 0).unwrap();
+        snapshot.started_label = locust_core::time_marker::started_label(
+            started_at, wall.with_timezone(&chrono::Local).naive_local(),
+        );
+        assert!(snapshot.started_label.is_some());
+        s.ledger_restored = true;
     });
     rt.frame(0.0);
     rt

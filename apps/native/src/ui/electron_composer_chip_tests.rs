@@ -321,6 +321,10 @@ impl Drop for FirstFrameProfile {
 }
 
 fn open_argon_from_history(dark: bool, recorded: Option<&str>) -> (FirstFrameProfile, native::hooks::Guard, Runtime<State>) {
+    open_argon_with_context(dark, recorded, false)
+}
+
+fn open_argon_with_context(dark: bool, recorded: Option<&str>, different_folder: bool) -> (FirstFrameProfile, native::hooks::Guard, Runtime<State>) {
     let id = "mission_argon_effort";
     let date = chrono::Utc::now().to_rfc3339();
     let root = FirstFrameProfile(std::env::temp_dir().join(format!("locust-effort-open-{}", locust_core::invariants::unique_nanos())));
@@ -328,10 +332,21 @@ fn open_argon_from_history(dark: bool, recorded: Option<&str>) -> (FirstFramePro
     let dir = electron.join("mission-ledger");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(electron.join("teammates.json"), json!({"missionOwners":{(id):"tm_codec"}}).to_string()).unwrap();
+    let store = store::Store::new(root.0.join("native"), electron.clone()).unwrap();
+    let folder = different_folder.then(|| {
+        let old = root.0.join("look-1218b");
+        let new = root.0.join("dogfood");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        native::set_open_folder(&store, &old).unwrap();
+        let known = locust_core::folders::use_folder(&store, &new, &date).unwrap();
+        (old, known.id)
+    });
     let header = json!({
         "schemaVersion":27, "recordType":"mission.created", "ledgerSequence":1, "occurredAt":date,
         "metadata":{"missionId": id, "runId":"run_argon", "runtime":"codex", "model":"gpt-6.1-sol",
-            "effort":recorded, "prompt":"Argon's saved conversation", "createdAt":date, "sandbox":"workspace-write"}
+            "effort":recorded, "mode":different_folder.then_some("auto"),
+            "workspaceId":folder.as_ref().map(|(_, id)| id), "prompt":"Argon's saved conversation", "createdAt":date, "sandbox":"workspace-write"}
     });
     let done = json!({
         "schemaVersion":27, "recordType":"mission.event", "ledgerSequence":2, "occurredAt":date,
@@ -339,11 +354,15 @@ fn open_argon_from_history(dark: bool, recorded: Option<&str>) -> (FirstFramePro
             "occurredAt":date, "sourceAdapter":"codex", "type":"run.completed", "payload":{}}
     });
     std::fs::write(dir.join(format!("{id}.jsonl")), format!("{header}\n{done}\n")).unwrap();
-    let store = store::Store::new(root.0.join("native"), electron.clone()).unwrap();
     let hook = native::hooks::install(store.clone(), None);
     let mut s = ready("codex", "gpt-6.1-sol");
     s.teammates[0].name = "Argon".into();
     s.data = Some(store);
+    if let Some((old, _)) = folder {
+        s.home.folder_path = Some(old.to_string_lossy().into_owned());
+        s.teammates[0].runs_in = "accept-edits".into();
+        s.page_modes.insert(pages::Page::Home, "accept-edits".into());
+    }
     s.demo = true;
     s.appearance = Some(dark);
     s.browser.initialized = true;
@@ -427,12 +446,54 @@ fn a_first_frame_does_not_read_effort_from_a_different_route_or_the_parent_of_a_
     changed(&mut rt);
 }
 
+fn first_frame_element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("first frame mounts {key}"))
+}
+
+// Electron 3f8b2e0b2 App.tsx:7446–7447,7619–7626: opening follows the mode
+// on its recovered history row, before asking for the full transcript.
+#[test]
+fn a_cold_open_draws_the_saved_mode_before_the_full_conversation() {
+    let (_root, _hook, rt) = open_argon_with_context(true, Some("high"), true);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Loading conversation…")));
+    assert_eq!(first_frame_element(&rt, "mode-chip").label.as_deref(), Some("Mode: Auto"));
+    assert_eq!(effort_chip_words(&rt), ["GPT-6.1-Sol", "· High"]);
+}
+
+// Electron 3f8b2e0b2 App.tsx:7551–7556 takes the destination from the history
+// row, then :7471–7473 refreshes the shared folder used in :9375 and :10877.
+#[test]
+fn a_cold_open_uses_the_saved_folder_in_the_footer_before_the_full_conversation() {
+    let (_root, _hook, rt) = open_argon_with_context(true, Some("high"), true);
+    assert_eq!(first_frame_element(&rt, "folder-chip").label.as_deref(), Some("dogfood"));
+}
+
+#[test]
+fn a_cold_open_uses_the_saved_folder_in_the_title_before_the_full_conversation() {
+    let (_root, _hook, rt) = open_argon_with_context(false, Some("high"), true);
+    assert_eq!(first_frame_element(&rt, "titlebar-workspace-name").text.as_deref(), Some("dogfood"));
+}
+
+// Electron 3f8b2e0b2 App.tsx:4304–4310,7426–7427: a starting run uses its own
+// setup, not the restored route of the record that it follows.
+#[test]
+fn a_pending_follow_up_does_not_borrow_the_parent_history_chrome() {
+    let (_root, _hook, mut rt) = open_argon_with_context(true, Some("high"), true);
+    rt.update(|s, _| s.ledger.as_mut().unwrap().after_tip = Some("mission_argon_effort".into()));
+    rt.frame(0.016);
+    assert_eq!(first_frame_element(&rt, "mode-chip").label.as_deref(), Some("Mode: Edit"));
+    assert_eq!(first_frame_element(&rt, "folder-chip").label.as_deref(), Some("look-1218b"));
+    assert_eq!(effort_chip_words(&rt), ["GPT-6.1-Sol", "· Medium"]);
+}
+
 #[test]
 #[ignore = "Visual fixture: LOCUST_JOB158_EFFORT_PNG and LOCUST_JOB158_THEME"]
 fn render_job158_effort_on_the_first_opened_frame() {
     let Ok(path) = std::env::var("LOCUST_JOB158_EFFORT_PNG") else { return };
     let dark = std::env::var("LOCUST_JOB158_THEME").as_deref() != Ok("light");
-    let (_root, _hook, mut rt) = open_argon_from_history(dark, Some("high"));
+    let different_folder = std::env::var_os("LOCUST_JOB160_OPEN_CONTEXT").is_some();
+    let (_root, _hook, mut rt) = open_argon_with_context(dark, Some("high"), different_folder);
     // Let the page-change fade paint, without polling the deliberately held transcript read.
     // The mounted regression above still checks the chip on the very first opened frame.
     for _ in 0..36 { rt.frame(1.0 / 60.0); }

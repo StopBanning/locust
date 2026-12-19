@@ -146,3 +146,232 @@ fn render_job75_stopped_evidence() {
         ["--snap",&path,"--crop","stopped-card","--scale","1","--at","0","--theme",&theme].map(str::to_owned).into()
     ));
 }
+
+// The same two lists as the Electron CancellationCard fixture, through the real
+// thread's stopped-receipt call site (CancellationCard.tsx:45–52,86–130).
+fn command_receipt() -> State {
+    let mut s = fixture(false);
+    let pane = s.ledger.as_mut().unwrap();
+    let tool = |words: &str, status| ledger::Item::Tool {
+        status,
+        name: "Bash".into(),
+        summary: words.into(),
+        detail: Box::default(),
+    };
+    pane.items.splice(1..1, [
+        tool("rg --files", ledger::Status::Done),
+        tool("cargo test --locked", ledger::Status::Done),
+        tool("cargo clippy --all-targets", ledger::Status::Running),
+        tool("git diff --stat", ledger::Status::Running),
+    ]);
+    s
+}
+
+const STOPPED_SHELL: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+
+#[test]
+fn stopped_receipt_uses_outside_discs_and_mono_list_lines_in_the_mounted_thread() {
+    // The list CSS at 3f8b2e0b2 shell.css:15331–15337, and .lc-mono :54–56.
+    let (_, list) = STOPPED_SHELL.split_once("\n.lc-cancel__list {").unwrap();
+    let list = list.split_once('}').unwrap().0;
+    let gap: f32 = list.split_once("gap: ").unwrap().1.split_once("px;").unwrap().0.parse().unwrap();
+    assert!(list.contains("padding-left: var(--lc-space-6)"));
+    let inset = crate::look::controls::Look::new(true).t.px("space-6");
+    let near = |a: f32, b: f32| assert!((a-b).abs() < 0.55, "actual {a}, Electron {b}");
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
+    for dark in [true, false] {
+        let rt = window(command_receipt(), dark, rune::FontSmoothing::Off);
+        let es = rt.elements();
+        let l = crate::look::controls::Look::new(dark);
+        let rule = es.iter().find(|e| e.key.as_deref() == Some("stopped-rule")).unwrap();
+        near(rule.rect[2], 2.0); // shell.css:18229–18238
+        assert_eq!(rule.fill, l.c("border-card"));
+        let card = &es[rule.parent.unwrap()];
+        let marks = es.iter().filter(|e| e.key.as_deref() == Some("stopped-list-disc")
+            && e.path.starts_with(&format!("{}/", card.path))).collect::<Vec<_>>();
+        assert_eq!(marks.len(), 4, "the real cancellation receipt draws one outside disc per command");
+        let font = type_::BODY.mono();
+        let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        fonts.set_font_smoothing(rune::FontSmoothing::Off);
+        for (pair, ink) in [
+            (["rg --files", "cargo test --locked"], "text-secondary"),
+            (["cargo clippy --all-targets", "git diff --stat"], "amber-text"),
+        ] {
+            let mut last = None;
+            for name in pair {
+                // The normal command log may also draw this word; only read its receipt copy.
+                let line = es.iter().find(|el| el.text.as_deref() == Some(name)
+                    && el.path.starts_with(&format!("{}/", card.path))).unwrap();
+                let dot = marks.iter().find(|e| e.parent == line.parent).expect("the marker shares its command's row");
+                let d = 4.0; // Chromium's UA disc on a 13px Geist Mono li, measured in both themes.
+                near(dot.rect[2], d);
+                near(dot.rect[3], d);
+                near(dot.radius, d / 2.0);
+                // The capture starts each disc 8–8.5px below its line's top;
+                // allow the single-pixel raster difference between the engines.
+                let top = dot.rect[1] - line.rect[1];
+                assert!((top - 8.25).abs() < 1.0, "the outside disc sits on the first line, got {top}px");
+                near(line.rect[0] - dot.rect[0], inset);
+                near(line.rect[3], font.line_px());
+                // The list item is auto-filled across its grid cell. Read the rendered glyph extents
+                // using its first and last printed characters, not the available box width.
+                let span = fonts.measure(name, font, 1.0).0;
+                let x = line.rect[0];
+                let glyphs = rt.instances.iter().filter(|g| g.params[1] == rune::render::KIND_GLYPH
+                    && g.rect[0] >= x && g.rect[0] < x + span + 2.0
+                    && g.rect[1] >= line.rect[1] && g.rect[1] < line.rect[1] + line.rect[3])
+                    .collect::<Vec<_>>();
+                assert_eq!(glyphs.len(), name.bytes().filter(|b| *b != b' ').count(), "the command's actual monospace glyphs");
+                assert!(glyphs.iter().any(|g| g.rect[0] > x + span - 14.0), "mono draw reaches the expected end of {name}");
+                assert_eq!(dot.fill, l.c(ink));
+                assert_eq!(line.text_color, Some(l.c(ink)));
+                if let Some(bottom) = last {
+                    near(line.rect[1] - bottom, gap);
+                }
+                last = Some(line.rect[1] + line.rect[3]);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "opt-in Job 160 screenshot: set JOB160_STOP_PNG and JOB160_STOP_THEME"]
+fn draw_job160_stopped_receipt() {
+    let Ok(path) = std::env::var("JOB160_STOP_PNG") else { return };
+    let theme = std::env::var("JOB160_STOP_THEME").unwrap_or_else(|_| "dark".into());
+    let app = App::new(AppSpec {
+        fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..AppSpec::new("Stopped receipt", (720.0, 410.0), || locust_core::cancellation::Summary {
+            settled: vec!["rg --files".into(), "cargo test --locked".into()],
+            interrupted: vec!["cargo clippy --all-targets".into(), "git diff --stat".into()],
+            ..Default::default()
+        }, |summary, cx| {
+            let dark = cx.system_dark();
+            let l = crate::look::controls::Look::new(dark);
+            col().w_full().h_full().fill(l.c("bg-window"))
+                .child(crate::cancellation_card::card(summary, false, None, &Palette::new(dark)))
+        })
+    }).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(
+        ["--snap", &path, "--scale", "1", "--at", "0", "--theme", &theme].map(str::to_owned).into()
+    ));
+}
+
+const SLEEP_COMMAND: &str = "sleep 20 && echo done";
+const SLEEP_RECORD: &str = "/bin/zsh -lc 'sleep 20 && echo done'";
+const STAMP: &str = "2026-11-08T21:08:00Z";
+
+fn recorded_shell(running: bool, title: Option<&str>) -> State {
+    let mut s = fixture(false);
+    let mut payload = json!({"itemId":"sleep-step","name":"shell","toolKind":"command_execution","command":SLEEP_RECORD});
+    if let Some(title) = title { payload["title"] = json!(title); }
+    let event = |sequence, kind, payload| json!({"sequence":sequence,"type":kind,"sourceAdapter":"codex",
+        "occurredAt":STAMP,"payload":payload});
+    let mut events = vec![event(1, "run.started", json!({})), event(2, "tool.started", payload)];
+    if !running { events.push(event(3, "run.cancelled", json!({}))); }
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(events.iter().cloned().map(|event| json!({"event":event})).collect());
+    let pane = s.ledger.as_mut().unwrap();
+    pane.snapshot.running = running;
+    pane.snapshot.live = locust_core::thread_view::live_line(&events, running, STAMP, false);
+    pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming {
+        before_item: 1, first_at: Some(STAMP.into()), last_at: Some(STAMP.into()),
+    }];
+    pane.items = std::iter::once(ledger::Item::User("Wait, then say done.".into())).chain(transcript.items).collect();
+    s
+}
+
+fn open_shell_steps(rt: &mut rune::Runtime<State>) {
+    let key = rt.elements().into_iter().find_map(|e| e.key.filter(|k| k.starts_with("fold/") && k.ends_with("/sleep-step")))
+        .expect("the recorded command's steps disclosure");
+    let (x, y) = rt.find(&key).expect("the disclosure draws");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    // The group reveals its children behind a moving clip. Press the nested
+    // row only once the person could actually reach it.
+    for _ in 0..24 { rt.frame(1.0 / 60.0); }
+}
+
+// Electron missionView.ts:3441–3446 normalizes a Steps detail, ActivityCard.tsx:790–822
+// draws its row, while cancellationSummary :4562–4583 uses the unmodified receipt command.
+#[test]
+fn a_stopped_steps_row_hides_the_launcher_but_cut_off_keeps_the_record() {
+    let mut rt = window(recorded_shell(false, None), true, rune::FontSmoothing::Off);
+    let before = rt.elements();
+    let label = before.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("fold/") && k.ends_with("/sleep-step")))
+        .and_then(|e| e.label.as_deref()).expect("the shell steps label");
+    assert!(label.contains(SLEEP_COMMAND) && !label.contains("/bin/zsh"), "stopped steps label: {label}");
+    open_shell_steps(&mut rt);
+    let elements = rt.elements();
+    let receipt = elements.iter().find(|e| e.key.as_deref() == Some("stopped-rule")).unwrap();
+    let receipt = &elements[receipt.parent.unwrap()].path;
+    let cut_off = elements.iter().find(|e| e.text.as_deref() == Some(SLEEP_RECORD)
+        && e.path.starts_with(&format!("{receipt}/stopped-facts/stopped-fact-Cut off/")));
+    assert!(cut_off.is_some(), "Cut off is a receipt of the raw recorded command");
+    let labels = elements.iter().filter(|e| !e.path.starts_with(receipt)).filter_map(|e| e.text.as_deref()).collect::<Vec<_>>();
+    let command = elements.iter().find(|e| e.key.as_deref().is_some_and(|k| k.ends_with("/sleep-step/command")))
+        .expect("the open steps draw a shell row");
+    assert_eq!(command.text.as_deref(), Some(SLEEP_COMMAND));
+    assert_ne!(elements[command.parent.unwrap()].role, "button", "a raw copy of the one-line command isn't another disclosure");
+    assert!(labels.contains(&SLEEP_COMMAND), "opened row: {labels:?}");
+    assert!(!labels.contains(&SLEEP_RECORD), "there is no raw launcher in the activity row: {labels:?}");
+}
+
+// Electron missionView.ts:410–415 and ActivityCard.tsx:790–822: a real title
+// heads the row, and the command behind it is still the normalized command.
+#[test]
+fn an_opened_stopped_shell_title_keeps_the_unwrapped_command_under_it() {
+    let mut rt = window(recorded_shell(false, Some("Waiting for the check")), true, rune::FontSmoothing::Off);
+    open_shell_steps(&mut rt);
+    let key = rt.elements().into_iter().filter(|e| e.role == "button")
+        .find_map(|e| e.key.filter(|k| !k.starts_with("fold/") && k.ends_with("/sleep-step")))
+        .expect("the opened steps show the command row");
+    let (x, y) = rt.find(&key).expect("the actual shell disclosure");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..24 { rt.frame(1.0 / 60.0); }
+    assert_eq!(rt.state.activity_open.get(&key), Some(&true), "the person opened the nested shell row");
+    let elements = rt.elements();
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Waiting for the check")));
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some(SLEEP_COMMAND)), "the command preview leaves off the launcher");
+    let raw: Vec<_> = elements.iter().filter(|e| e.text.as_deref() == Some(SLEEP_RECORD)).collect();
+    assert_eq!(raw.len(), 1, "only the cancellation receipt keeps the raw launcher");
+    let rule = elements.iter().find(|e| e.key.as_deref() == Some("stopped-rule")).unwrap();
+    let receipt = &elements[rule.parent.unwrap()].path;
+    assert!(raw[0].path.starts_with(&format!("{receipt}/stopped-facts/stopped-fact-Cut off/")));
+}
+
+// Electron missionView.ts:2025–2047,3441–3446, and Thread.tsx:682–688:
+// the already-short live action and the finished turn foot say the same command.
+#[test]
+fn the_same_wrapped_shell_record_reads_short_live_and_in_the_stopped_foot() {
+    let running = window(recorded_shell(true, None), true, rune::FontSmoothing::Off);
+    assert!(running.elements().iter().any(|e| e.text.as_deref() == Some("Running sleep 20 && echo done")));
+    let stopped = window(recorded_shell(false, None), true, rune::FontSmoothing::Off);
+    let elements = stopped.elements();
+    let footer = elements.iter().find(|e| e.key.as_deref().is_some_and(|k| k.contains("/trace-words/") && k.ends_with("/commands/words")))
+        .and_then(|e| e.text.as_deref()).expect("the stopped run's command foot");
+    assert!(footer.starts_with("ran sleep 20 && echo done") && !footer.contains("/bin/zsh"), "the command foot reads {footer}");
+}
+
+#[test]
+#[ignore = "opt-in Job 161 screenshot: set JOB161_COMMAND_PNG and JOB161_COMMAND_THEME"]
+fn draw_job161_stopped_shell_words() {
+    let Ok(path) = std::env::var("JOB161_COMMAND_PNG") else { return };
+    let theme = std::env::var("JOB161_COMMAND_THEME").unwrap_or_else(|_| "dark".into());
+    let app = App::new(AppSpec {
+        fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+        ..AppSpec::new("Stopped shell words", (720.0, 520.0), || {
+            let mut s = recorded_shell(false, None);
+            s.activity_open.insert("m_1/group/sleep-step".into(), true);
+            s
+        }, |s, cx| {
+            let dark = cx.system_dark();
+            let l = crate::look::controls::Look::new(dark);
+            col().w_full().h_full().fill(l.c("bg-window")).child(view(s, cx))
+        })
+    }).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(
+        ["--snap", &path, "--scale", "1", "--at", "0.35", "--theme", &theme].map(str::to_owned).into()
+    ));
+}

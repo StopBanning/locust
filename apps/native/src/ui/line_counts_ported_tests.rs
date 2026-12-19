@@ -16,9 +16,9 @@ fn shown(a: usize, d: usize, dark: bool) -> Vec<ElementInfo> {
     state.changes.diff = Some(Ok(changes::Folder { files: changes::parse(&patch), ..Default::default() }));
     state.changes.folded.insert(0);
     let draw: fn(&State, &mut Cx<State>) -> El = if dark {
-        |s, _| head(s, &independent_status_ink(true))
+        |s, _| head(s, &independent_status_ink(true), false)
     } else {
-        |s, _| head(s, &independent_status_ink(false))
+        |s, _| head(s, &independent_status_ink(false), false)
     };
     let mut rt = Runtime::new(state, draw, (820.0, 100.0), Env::new(dark, 1.0));
     rt.frame(0.0);
@@ -73,7 +73,7 @@ fn line_counts_has_no_number_on_a_rename_with_no_changed_lines() {
     state.changes.diff = Some(Ok(changes::Folder { files: vec![changes::File {
         path: "renamed.ts".into(), status: "RENAMED".into(), hunks: Vec::new(),
     }], ..Default::default() }));
-    let mut rt = Runtime::new(state, |s, _| head(s, &Palette::new(true)), (820.0, 100.0), Env::new(true, 1.0));
+    let mut rt = Runtime::new(state, |s, _| head(s, &Palette::new(true), false), (820.0, 100.0), Env::new(true, 1.0));
     rt.frame(0.0);
     assert!(counts(&rt.elements()).is_empty());
 }

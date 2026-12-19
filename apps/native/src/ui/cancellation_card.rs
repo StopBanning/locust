@@ -64,10 +64,18 @@ pub(super) fn card(summary: &Summary, by_person: bool, stopped_at: Option<&str>,
                 .child(body.grow(1.0).shrink().max_w(value_cap))
         };
         let list = |names: &[String], colour| {
+            // .lc-cancel__list leaves Chromium's outside disc in the li's mono
+            // face. It draws a circle on the first baseline, not a prose glyph.
+            let font = caption.mono();
+            let [d, lift] = type_::STOPPED_LIST_BULLET;
+            let baseline = rune::text::ink("H", font).map_or(font.line_px() * 0.78, |i| i.bounds[1] + i.bounds[3]);
+            let top = (baseline - lift - d).max(0.0);
             names.iter().fold(col().gap(2.0), |c, n| {
+                let marker = el().key("stopped-list-disc").size(d, d).radius(crate::look::shape::disc_radius(d))
+                    .fill(colour).absolute(0.0, top).a11y_hidden();
                 c.child(row().pl(l.t.px("space-6"))
-                    .child(text("•").font(caption).color(colour).absolute(0.0, 0.0))
-                    .child(text(n.clone()).font(caption.mono()).color(colour).wrap_anywhere().shrink().grow(1.0)))
+                    .child(marker)
+                    .child(text(n.clone()).font(font).color(colour).wrap_anywhere().shrink().grow(1.0)))
             })
         };
         // .lc-receipt leaves Chromium's default dl block margins intact: 1em at its own 13px.

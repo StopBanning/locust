@@ -354,6 +354,7 @@ pub(super) fn close_competing_panes(s: &mut State) {
     if !shown_in_workroom(s.page) {
         crate::pages::show(s, crate::pages::Page::Conversation);
     }
+    crate::changes_panel::close(s);
     s.inspector_open = false;
     s.review = None;
     s.beside = None;
