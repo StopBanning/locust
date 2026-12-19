@@ -54,13 +54,19 @@ fn a_long_command_paints_glyphs_from_both_ends() {
     assert!(both > painted(head, blank), "the tail is visible");
 }
 
-// case: ActivityCard.tsx:794-800 and shell.css:2370-2377, the verdict, time and chevron stay on the right
+// case: ActivityCard.tsx:788–818 and shell.css:2233–2242,2380–2387, only the time pushes to the right.
 #[test]
 fn a_short_and_long_command_leave_the_same_space_for_the_right_column() {
     let short = drawn("ls");
     let long = drawn(LONG);
     for key in ["/details", "/badge"] {
-        assert!((keyed(&short, key).rect[0] - keyed(&long, key).rect[0]).abs() < 0.5, "{key} moved");
+        let l = crate::look::controls::Look::new(true);
+        for els in [&short, &long] {
+            let command = keyed(els, "/command").rect;
+            assert!((keyed(els, key).rect[0] - command[0] - command[2] - l.t.px("space-5")).abs() < 0.5,
+                "{key} keeps exactly one row gap after its command");
+        }
+        assert!(keyed(&short, key).rect[0] < keyed(&long, key).rect[0], "{key} follows the length of the command");
     }
     for find in [
         (|e: &&rune::ElementInfo| e.text.as_deref() == Some("3s")) as fn(&&rune::ElementInfo) -> bool,

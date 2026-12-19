@@ -2456,15 +2456,18 @@ mod tests {
         let path = els.iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("src/webhook.ts "))).expect("the file row");
         let (command_x, command_y) = x("rg handleLegacyWebhook src/");
         let (badge_x, badge_y) = x("exit 0");
-        assert_eq!(command_x, path.rect[0], "the command starts where the path does");
-        assert!(command_x < badge_x && command_y == badge_y, "the badge ends the row");
+        let terminal = els.iter().find(|e| e.key.as_deref() == Some("conv/c1/command-terminal"))
+            .expect("ActivityCard.tsx:772 draws the terminal mark instead of leaving its inset empty");
+        let gap = crate::look::controls::Look::new(true).t.px("space-5");
+        assert_eq!(command_x, terminal.rect[0] + terminal.rect[2] + gap, "the command follows its own icon");
+        assert!(command_x < badge_x && command_y == badge_y, "the badge follows the command on the same line");
         assert!(path.text.as_deref().unwrap().ends_with("+1 \u{2212}1"), "the path leads its row");
         // A command with nothing behind it keeps the same edge.
         let mut quiet = left_edge_items(false);
         if let ledger::Item::Tool { detail, .. } = &mut quiet[1] { detail.output = String::new(); }
         let els = group_elements(&quiet, "conv/group/e1");
         let command = els.iter().find(|e| e.text.as_deref() == Some("rg handleLegacyWebhook src/")).expect("the quiet command");
-        assert_eq!(command.rect[0], path.rect[0]);
+        assert_eq!(command.rect[0], command_x, "the static row keeps the same terminal mark and inset");
     }
 
     #[test]
