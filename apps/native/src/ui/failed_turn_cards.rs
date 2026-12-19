@@ -440,3 +440,7 @@ mod receipt_on_reopen_only_tests;
 #[cfg(test)]
 #[path = "codex_live_quota_129_tests.rs"]
 mod codex_live_quota_129_tests;
+
+#[cfg(test)]
+#[path = "job167_limit_parity_tests.rs"]
+mod job167_limit_parity_tests;

@@ -1,0 +1,53 @@
+//! A recovered run on the same synthetic wire tape as the Electron reference.
+use super::*;
+use rune::{Env, Runtime};
+
+fn mounted(id: &str, tape: &str, at: &str) -> Vec<rune::ElementInfo> {
+    let dir = std::env::temp_dir().join(format!("locust-job167-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join(format!("{id}.jsonl")), tape).unwrap();
+    let now = chrono::DateTime::parse_from_rfc3339(at).unwrap().to_utc();
+    let mut session = ledger::Session::new(dir.clone(), id.to_owned()).with_headless_replay(Some(now), false);
+    let recovered = session.poll();
+    std::fs::remove_dir_all(dir).unwrap();
+    let snapshot = recovered.unwrap();
+    assert!(snapshot.failed && !snapshot.damaged);
+    assert!(matches!(snapshot.run_end, Some(ledger::RunEnd::Failed { at_limit: true, .. })));
+    let mut s = crate::messages::tests_live_state();
+    s.flight = None;
+    s.own_turn = None;
+    s.scene_live_now_ms = Some(now.timestamp_millis());
+    s.ledger_restored = true;
+    let pane = s.ledger.as_mut().unwrap();
+    pane.conversation.conversation_id = Some(id.into());
+    pane.items = snapshot.items.clone();
+    pane.snapshot = snapshot;
+    let mut rt = Runtime::new(s, |s, cx| {
+        crate::messages::message_column(&s.ledger.as_ref().unwrap().items, "Codec", &Palette::new(cx.system_dark()), s)
+    }, (1219.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.elements()
+}
+
+// Electron Thread.tsx:548–564,668–688; missionView.ts:3830–3836,4141–4166;
+// ActivityCard.tsx:950–1013 and shell.css:2127–2140,2352–2359.
+#[test]
+fn an_antigravity_limit_lands_above_the_edited_card_and_its_turn_foot() {
+    let els = mounted("mission_agy_limit", include_str!("../../tests/fixtures/job167/mission_agy_limit.jsonl"), "2026-12-19T14:00:20Z");
+    let locate = |words: &str| els.iter().position(|e| e.text.as_deref() == Some(words)).unwrap_or_else(|| panic!("missing {words:?}"));
+    let limit = locate("Usage limit reached");
+    let limit_tag = locate("quota-exhausted");
+    assert!(limit < limit_tag);
+    assert!(els.iter().all(|e| !e.text.as_deref().is_some_and(|x| x.starts_with("Antigravity reached its"))));
+    let fold = els.iter().position(|e| e.key.as_deref().is_some_and(|k| k.starts_with("fold-words/") && e.text.as_deref() == Some("Edited 2 files"))).unwrap();
+    let edited = els.iter().position(|e| e.key.as_deref().is_some_and(|k| k.ends_with("/files-title"))).unwrap_or_else(|| {
+        els.iter().enumerate().skip(fold + 1).find(|(_,e)| e.text.as_deref() == Some("Edited 2 files")).unwrap().0
+    });
+    let edit = locate("main.ts");
+    let absent = locate("Antigravity did not report the change");
+    let foot = els.iter().position(|e| e.key.as_deref().is_some_and(|k| k.contains("/trace/"))).unwrap();
+    assert!(limit < fold && fold < edited && edited < edit && edit < absent && absent < foot,
+        "limit {limit}, steps {fold}, file card {edited}, named file {edit}, unreported {absent}, footer {foot}");
+    let sty = type_::SIDEBAR_MONO_CAPTION;
+    assert!((els[absent].rect[3] - sty.size * type_::LEADING).abs() < 0.08, "the result uses .lc-filerow's mono caption");
+}
