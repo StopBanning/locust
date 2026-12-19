@@ -191,10 +191,21 @@ fn team_and_appearance_paint_stock_eyes_without_the_legacy_visor() {
             else { crate::settings_panel::scene(&mut s); }
             s.appearance = Some(dark);
             s.settings_panel.settings.terminal_faces = false;
-            let _rt = window(s, dark);
+            let mut rt = window(s, dark);
             let shape = crate::look::faces::drawn_shape(key).expect("the mounted view painted the real vector face");
             let paint = format!("{shape:?}");
-            assert!(!shape.is_empty() && !paint.contains(&legacy), "{key} drew the old solid visor: {paint}");
+            assert!(!shape.is_empty() && !paint.contains(&legacy), "{key} drew the old solid visor");
+            if key.starts_with("team") {
+                rt.update(|s, tx| {
+                    s.bot_stage.set_hover(key, true);
+                    for frame in 1..=12 {
+                        let _ = s.bot_stage.poll(f64::from(frame) / 12.0, false, true, tx);
+                    }
+                });
+                let next = crate::look::faces::drawn_shape(key).unwrap();
+                assert_ne!(shape, next, "the actual Team rig advanced without rebuilding the window");
+                assert!(!format!("{next:?}").contains(&legacy), "the live paint put the old visor back");
+            }
         }
     }
 }
