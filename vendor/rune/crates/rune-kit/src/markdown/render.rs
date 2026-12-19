@@ -5,6 +5,8 @@ use super::*;
 
 pub(super) struct Renderer {
     pub(super) s: MarkdownStyle,
+    /// Written blank lines before each root block after the first; zero at a structural edge.
+    pub(super) prose_blanks: Vec<usize>,
     pub(super) highlights: Vec<(Vec<Range<usize>>, Highlight)>,
     pub(super) reveal: f32,
     pub(super) streaming: bool,
@@ -387,6 +389,14 @@ impl Renderer {
                     self.para(inl, inl_map, font, self.flow.get().ink.unwrap_or(self.s.text))
                 }
                 _ => self.block(b, maps.get(i).unwrap_or(&empty)),
+            };
+            let blanks = if top_level { i.checked_sub(1).and_then(|z| self.prose_blanks.get(z)).copied().unwrap_or(0) } else { 0 };
+            // The column already contributes its ordinary gap. Replace it only at a
+            // written prose boundary, not whenever a following block was separated in source.
+            let top = if blanks > 0 {
+                blanks as f32 * self.s.body.line_px() - flow.map_or(0.0, |f| f.gap)
+            } else {
+                top
             };
             let shown = shown.key(key).mt(top);
             c = c.child(if flow.is_some() { shown.mb(mb) } else { shown });

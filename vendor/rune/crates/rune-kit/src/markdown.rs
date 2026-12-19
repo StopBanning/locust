@@ -179,6 +179,7 @@ pub struct Markdown {
     highlights: Vec<(Vec<Range<usize>>, Highlight)>,
     autolink: bool,
     keep_lines: bool,
+    keep_prose_blanks: bool,
     reveal: f32,
     streaming: bool,
     on_link: Option<LinkWire>,
@@ -209,7 +210,7 @@ thread_local! {
 
 impl Markdown {
     pub fn new(src: impl Into<String>) -> Markdown {
-        Markdown { src: src.into(), style: None, block_keys: Vec::new(), highlights: Vec::new(), autolink: true, keep_lines: false, reveal: -1.0, streaming: false, on_link: None, on_link_secondary: None, link_look: None, passive_link: None, link_help: None, link_ring: None,
+        Markdown { src: src.into(), style: None, block_keys: Vec::new(), highlights: Vec::new(), autolink: true, keep_lines: false, keep_prose_blanks: false, reveal: -1.0, streaming: false, on_link: None, on_link_secondary: None, link_look: None, passive_link: None, link_help: None, link_ring: None,
             on_task: None, tasks_read_only: false, selectable: false, copy_source: false, scroll_wide: false, highlighter: Highlighter::builtin(),
             #[cfg(feature = "mermaid")]
             diagram_frame: None, code_frame: None, link_favicon: None, images: None, omit_unavailable_images: false, on_image: None }
@@ -241,6 +242,14 @@ impl Markdown {
     /// Preserve line breaks written inside prose without rewriting the Markdown source.
     pub fn prose_lines(mut self) -> Self {
         self.keep_lines = true;
+        self
+    }
+
+    /// Keep source blank lines between adjacent, top-level prose paragraphs, at the
+    /// body's line height instead of the block gap. Other block edges and all
+    /// text, source maps and selection groups are left alone.
+    pub fn prose_paragraph_gaps(mut self) -> Self {
+        self.keep_prose_blanks = true;
         self
     }
 
@@ -421,6 +430,7 @@ impl Markdown {
                 &self.highlights,
                 self.autolink,
                 self.keep_lines,
+                self.keep_prose_blanks,
                 self.reveal.to_bits(),
                 self.tasks_read_only,
                 self.selectable,
@@ -453,7 +463,20 @@ impl Markdown {
             starts.iter().map(|at| self.block_keys.iter().find(|(offset, _)| offset == at)
                 .map_or_else(String::new, |(_, key)| key.clone())).collect::<Vec<_>>()
         };
-        let r = Renderer { s: style.clone(), highlights: self.highlights, reveal: self.reveal, streaming: self.streaming, on_link: self.on_link, on_link_secondary: self.on_link_secondary, link_look: self.link_look, passive_link: self.passive_link, link_help: self.link_help, link_ring: self.link_ring,
+        let prose_blanks = if self.keep_prose_blanks {
+            starts.windows(2).zip(blocks.windows(2)).map(|(at, pair)| {
+                if matches!(pair, [Block::Para(_), Block::Para(_)]) {
+                    self.src.get(at[0]..at[1]).map_or(0, |between| {
+                        between.lines().rev().take_while(|line| line.trim_matches([' ', '\t']).is_empty()).count()
+                    })
+                } else {
+                    0
+                }
+            }).collect()
+        } else {
+            Vec::new()
+        };
+        let r = Renderer { s: style.clone(), prose_blanks, highlights: self.highlights, reveal: self.reveal, streaming: self.streaming, on_link: self.on_link, on_link_secondary: self.on_link_secondary, link_look: self.link_look, passive_link: self.passive_link, link_help: self.link_help, link_ring: self.link_ring,
             on_task: self.on_task, tasks_read_only: self.tasks_read_only, selectable: self.selectable, scroll_wide: self.scroll_wide,
             highlighter: self.highlighter, sources, next_source: Cell::new(0), tasks, next_task: Cell::new(0),
             current_block_key: RefCell::new("b0".into()),
@@ -465,6 +488,14 @@ impl Markdown {
         let src: Rc<str> = self.src.into();
         root.selection_copy(move |sel| source_copy(&src, &starts, &names, sel))
     }
+}
+
+/// Whether the first and last rendered blocks in a prose-lines chunk are
+/// paragraphs. Uses the same cached parse as its renderer so a host can
+/// reserve the right gap beside an inline widget without parsing twice.
+pub fn prose_edges(src: &str, streaming: bool) -> (bool, bool) {
+    let blocks = cache::line_cached(src, streaming).0;
+    (matches!(blocks.first(), Some(Block::Para(_))), matches!(blocks.last(), Some(Block::Para(_))))
 }
 
 #[cfg(test)]

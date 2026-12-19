@@ -68,6 +68,11 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- **Written prose gaps** (`Markdown::prose_paragraph_gaps`): opt-in root-paragraph spacing from
+  the parser's source offsets, at the prose line height (Electron `agentText.ts:219–224,420–424`,
+  `ThreadItems.tsx:589–594` and `shell.css:17152–17157`). Block keys, maps, links, selection,
+  and non-prose gaps stay as they were. `prose_edges` lets the app use the same cached
+  block classification at inline-math segment edges.
 - **Native busy accessibility state** (`El::a11y_busy`): opt-in AccessKit busy flag and
   tree-dump state, independent of disabled, matching `TeamTemplates.tsx:54–61`.
   The mounted `template_press_waits_off_frame_and_its_refusal_stays_in_section`

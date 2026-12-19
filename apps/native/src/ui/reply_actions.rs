@@ -721,7 +721,7 @@ pub(super) enum InlinePiece {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ReplySegment {
     Markdown(String),
-    InlineMathPara(Vec<InlinePiece>),
+    InlineMathPara { pieces: Vec<InlinePiece>, blank_lines_before: usize },
 }
 
 fn is_block_starter(line: &str) -> bool {
@@ -831,8 +831,10 @@ pub(super) fn split_inline_math_segments(
         }
         let para = std::mem::take(para_buf);
         if let Some(pieces) = parse_inline_math_pieces(para.trim_end_matches(['\r', '\n']), inline_math) {
+            // A blank-only buffer between two formulas will not draw any block.
+            let blank_lines_before = if md_buf.trim().is_empty() { md_buf.lines().count() } else { 0 };
             flush_md(segments, md_buf);
-            segments.push(ReplySegment::InlineMathPara(pieces));
+            segments.push(ReplySegment::InlineMathPara { pieces, blank_lines_before });
         } else {
             md_buf.push_str(&para);
         }
@@ -1423,6 +1425,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
         let file_menu_owner = file_menu_owner.clone();
         Markdown::new(chunk)
             .prose_lines()
+            .prose_paragraph_gaps()
             .streaming(live)
             .selectable(true)
             .on_inline_code_secondary(inline_file_menu::span_id, move |s: &mut State, id, at, _| {
@@ -1612,23 +1615,43 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
     {
         render_md_chunk(prepared)
     } else {
-        let mut stack = col().w_full().gap(12.0);
+        let mut stack = col().w_full();
+        let prose_font = type_::prose(&s.settings_panel.settings.reply_size);
+        let blank = |line: &&str| line.trim_matches([' ', '\t']).is_empty();
+        let mut previous = None;
         for seg in segments {
-            match seg {
-                ReplySegment::Markdown(md) => stack = stack.child(render_md_chunk(md)),
-                ReplySegment::InlineMathPara(pieces) => {
-                    stack = stack.child(render_inline_math_para(
+            let (starts_prose, ends_prose, leading, trailing, shown) = match seg {
+                ReplySegment::Markdown(md) => {
+                    let (first, last) = rune_kit::markdown::prose_edges(&md, live);
+                    let leading = md.lines().take_while(blank).count();
+                    let trailing = md.lines().rev().take_while(blank).count();
+                    (first, last, leading, trailing, render_md_chunk(md))
+                }
+                ReplySegment::InlineMathPara { pieces, blank_lines_before } => (
+                    true, true, blank_lines_before, 0,
+                    render_inline_math_para(
                         &pieces,
                         &math_pngs,
                         image_cache.as_ref(),
                         p,
-                        type_::prose(&s.settings_panel.settings.reply_size),
+                        prose_font,
                         can_draft,
                         chip_reply,
                         file_menu_owner.as_ref(),
-                    ));
+                    )
+                ),
+            };
+            // Math stays inline in its own paragraph. Its top-level prose edges
+            // follow agentText.ts:219–224,420–424 and shell.css:17152–17157 too.
+            let gap = match previous {
+                Some((true, written)) if starts_prose && (written + leading) > 0 => {
+                    (written + leading) as f32 * prose_font.line_px()
                 }
-            }
+                Some(_) => 12.0,
+                None => 0.0,
+            };
+            stack = stack.child(shown.mt(gap));
+            previous = Some((ends_prose, trailing));
         }
         stack
     };
@@ -2030,3 +2053,7 @@ mod inline_file_menu_130_tests;
 #[cfg(test)]
 #[path = "gemini_local_link_tests.rs"]
 mod gemini_local_link_tests;
+
+#[cfg(test)]
+#[path = "prose_spacing_tests.rs"]
+mod prose_spacing_tests;
