@@ -1422,7 +1422,12 @@ pub(super) fn model_picker(
     effort: Option<&str>,
     for_team: bool,
 ) -> El {
-    let mut list = col().key("model-menu").w_full().max_h(330.0).scroll(ScrollSpec { stick_bottom: false }).padding(6.0);
+    // .lc-picker__list (shell.css:14160–14164) with the shared thin auto scrollbar
+    // (18077–18085). The track does not take the fold's width until the list overflows.
+    let mut list = col().key("model-menu").w_full().max_h(330.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .auto_scrollbar_lane(crate::look::content_scrollbar(l.dark).strip())
+        .padding(l.t.px("space-3"));
     let Some(agents) = s.models.get(id).filter(|a| !a.is_empty()) else {
         let reading = picker_card(l, list.child(text("Reading the models…").font(l.ty.body).color(l.c("text-muted")).padding(10.0)), None);
         return crate::window_glass::frosted_surface(s, l.dark, reading);

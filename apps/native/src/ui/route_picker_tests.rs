@@ -792,7 +792,11 @@ fn job172_older_disclosure_uses_electrons_insets_and_turns_its_chevron_in_place(
     rt.frame(seconds);
     assert!((angle(&rt) - opened).abs() < 0.002);
     let after = fold_element(&rt, "picker-fold-claude").target;
-    assert_eq!(after, fold.target, "opening appends rows without moving the fold");
+    // shell.css:14160–14164,18077–18085: the auto track takes room once the
+    // open list overflows, but does not move either the fold or its words.
+    assert_eq!([after[0], after[1], after[3]], [fold.target[0], fold.target[1], fold.target[3]]);
+    let track = px(fold_rule("::-webkit-scrollbar", "width"));
+    assert!((fold.target[2] - after[2] - track).abs() < 0.02, "the open list reserves an auto scrollbar track");
     let old = fold_element(&rt, "model-claude-claude-opus-4-8").target;
     assert!((old[1] - after[1] - after[3]).abs() < 0.02, "the old rows follow at once, with no extra gap");
 }
