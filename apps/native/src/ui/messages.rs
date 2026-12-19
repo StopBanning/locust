@@ -1062,6 +1062,11 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         // (lc-livestep__label `min-width: 0; overflow: hidden`, lc-livestep__peek `flex: none`).
         // `.lc-livestep` (shell.css:10052): one row, its parts `--lc-space-4` (8) apart: the face, the orb and word, the
         // clock, the quiet note, the plan's step.
+        let tokens = crate::look::controls::Look::new(p.dark).t;
+        // In ThreadItems.tsx:1143–1171 the orb and word share the register:
+        // its space-3 gap (shell.css:10123–10129) plus the orb's 6px margin
+        // (:21743–21748). This Rune row already contributes its outer gap.
+        let orb_margin = 2.0 * tokens.px("space-3") - LIVE_GAP;
         let mut line = row().w_full().center_y().gap(LIVE_GAP)
             // .lc-livestep (shell.css:10043–10047) pads the face, action
             // and caption together, whether the whole plan is in sight or not.
@@ -1070,7 +1075,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             // The same live projection supplies the register, words and orb.
             .children(crate::look::orb::view(
                 "live-step-orb".into(), live.orb, crate::look::orb::Surface::Live, s, p.dark,
-            ).map(|orb| orb.mr(6.0)))
+            ).map(|orb| orb.mr(orb_margin)))
             // The headline is the label's hover title too, for a row that ellipsizes (lc-livestep__label's `title`).
             // The word sweeps (`.lc-sweep`): a painted word with a highlight passing over it, so it is never stale text.
             .child(crate::working_shimmer::live_word(&words, s.frame_clock, p.muted, crate::look::controls::Look::new(p.dark).c("text-name"), s.reduced_motion.get() || stopping, &s.peaks)
