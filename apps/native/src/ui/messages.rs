@@ -1,4 +1,5 @@
 use super::*;
+use std::borrow::Cow;
 
 pub(super) fn conversation_history_key(s: &State) -> String {
     s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone())
@@ -424,7 +425,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     // A turn stopped before it said anything and then sent again with the same words gives way to the one sent again:
     // one message, not two (Thread.tsx `sentAgainBy`, 0.496).
     let given_way = locust_core::sent_again::given_way(items);
-    let running_live = live_sweeping(s).then(|| live_for_thread(s)).flatten();
+    let running_live = visible_live_line(s);
     let full_plan = running_live.as_ref().filter(|live| live.plan.as_ref().is_some_and(|steps| !steps.is_empty()))
         .and_then(|live| items.iter().enumerate().skip(first_item).rev().find_map(|(index, item)| match item {
             ledger::Item::Plan { id, steps, .. } if !steps.is_empty()
@@ -1486,8 +1487,12 @@ pub(super) fn quiet_minutes(s: &State, live: &locust_core::thread_view::LiveLine
 
 /// The live line for the thread: the ledger snapshot's live projection when a ledger pane is open,
 /// else (just after Send, while `flight` is active before the record exists) Electron's initial
-/// "Starting…" line beside the breathing orb.
-fn live_for_thread(s: &State) -> Option<locust_core::thread_view::LiveLine> {
+/// "Starting…" line beside the breathing orb. The paint clock reads the recorded
+/// projection without copying the words or plan on each poll.
+fn live_for_thread(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLine>> {
+    let provisional = || locust_core::thread_view::live_line(
+        &[], true, &chrono::Utc::now().to_rfc3339(), false,
+    ).map(Cow::Owned);
     // App.tsx:5827–5843 (3f8b2e0b2): a follow-up gets a provisional line
     // while nothing from the new run is known. An already-live ledger is
     // better evidence than the pending send acknowledgement; keep its
@@ -1495,19 +1500,17 @@ fn live_for_thread(s: &State) -> Option<locust_core::thread_view::LiveLine> {
     if stop_press_ui::starting(s)
         && !s.ledger.as_ref().is_some_and(|p| p.snapshot.running && p.snapshot.live.is_some())
     {
-        return locust_core::thread_view::live_line(&[], true, &chrono::Utc::now().to_rfc3339(), false);
+        return provisional();
     }
     match &s.ledger {
         // A first send accepted but not read back yet keeps Electron's `starting` line: its run has no events
         // (App.tsx:5871 `phase: 'starting', events: []`), and a pane opened for it has no snapshot yet.
         // A follow-up sent and not read back yet is `starting` too (App.tsx:5871, the same run for any send).
-        Some(pane) if crate::thread_view::follow_up_on_screen(s, &pane.header.id).is_some() => {
-            locust_core::thread_view::live_line(&[], true, &chrono::Utc::now().to_rfc3339(), false)
+        Some(pane) if crate::thread_view::follow_up_on_screen(s, &pane.header.id).is_some() => provisional(),
+        Some(pane) if !(pane.loading && pane.items.is_empty() && s.flight.is_some()) => {
+            pane.snapshot.live.as_ref().map(Cow::Borrowed)
         }
-        Some(pane) if !(pane.loading && pane.items.is_empty() && s.flight.is_some()) => pane.snapshot.live.clone(),
-        _ => s.flight.as_ref().and_then(|_| {
-            locust_core::thread_view::live_line(&[], true, &chrono::Utc::now().to_rfc3339(), false)
-        }),
+        _ => s.flight.as_ref().and_then(|_| provisional()),
     }
 }
 
@@ -1528,8 +1531,12 @@ pub(super) fn live_clock_second(s: &State) -> Option<(u64, std::time::Duration)>
 /// Whether the thread has a live line, regardless of the scroll clip. Its paint callers
 /// intersect their own visible pieces, not the turn status.
 pub(super) fn live_sweeping(s: &State) -> bool {
+    visible_live_line(s).is_some()
+}
+
+fn visible_live_line(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLine>> {
     locust_core::thread_view::live_visible(turn_running(s), s.pending_approval.is_some())
-        && live_for_thread(s).is_some()
+        .then(|| live_for_thread(s)).flatten()
 }
 
 /// Thread.tsx under the current turn: a never-started run of the person's own words offers Run it again
