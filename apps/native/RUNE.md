@@ -284,3 +284,6 @@ The primary button uses CSS `transform var(--lc-motion-press) var(--lc-ease)` in
 controls without either opt-in retain Rune's existing default.
 
 - **Clipped canvas playback:** opt-in `El::on_intersection` reports the first sample and changes against the window and ancestor paint clips, including partial intersections. It leaves the existing half-visible `on_visible` rule intact. Locust binds the thread’s orb beat to this observer, as Electron’s `Orb.tsx:231–243` does.
+- Command palette entry uses an opt-in `Transition::entry_curve` through Rune's presence track so
+  Electron's fixed 160/200 ms CSS easing can run without changing existing spring-driven dialogs
+  or leaving an exit frame (shell.css:10670–10690,13268–13285).

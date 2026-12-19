@@ -192,3 +192,12 @@ pub(crate) const HOME_STARTER_HOVER_SECONDS: f32 = 0.140;
 
 /// .lc-iconbutton:active:not(:disabled), shell.css:267–269.
 pub(crate) const ICON_BUTTON_ACTIVE_SCALE: f32 = 0.94;
+
+
+// Command palette entry and scrim, shell.css:10670–10690,13284; tokens.css:784.
+pub(crate) const COMMAND_PALETTE_ENTRY: rune::Curve =
+    rune::Curve::tween(0.200, COMMAND_PALETTE_HEIGHT_EASE);
+pub(crate) const COMMAND_PALETTE_SCRIM_ENTRY: rune::Curve =
+    rune::Curve::tween(0.160, COMMAND_PALETTE_HEIGHT_EASE);
+pub(crate) const COMMAND_PALETTE_ENTRY_Y: f32 = 8.0;
+pub(crate) const COMMAND_PALETTE_ENTRY_SCALE: f32 = 0.98;

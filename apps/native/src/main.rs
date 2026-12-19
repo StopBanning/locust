@@ -3930,7 +3930,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.palette_open {
         app = app.child(
-            palette_scrim(&p).child(command_palette(s, &p).modal(true, |s: &mut State| s.palette_open = false)),
+            command_palette::palette_scrim_for(&p, s.reduced_motion.get()).child(command_palette(s, &p).modal(true, |s: &mut State| s.palette_open = false)),
         );
     }
     app
