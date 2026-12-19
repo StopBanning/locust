@@ -7,14 +7,6 @@ use crate::runtime::claude_commands::Wait;
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// What Claude Code listed is the session's, so each test puts it back as it found it: nothing listed.
-struct Forget;
-impl Drop for Forget {
-    fn drop(&mut self) {
-        forget_claude_listed_for_test();
-    }
-}
-
 fn hints(aliases: &[&str], efforts: &[&str]) -> Value {
     json!({"aliases": aliases, "efforts": efforts})
 }
@@ -118,7 +110,8 @@ fn settled() -> Wait {
 
 #[test]
 fn once_claude_code_has_listed_its_models_the_picker_names_them_its_way_and_before_as_today() {
-    let _forget = Forget;
+    // What Claude Code lists is the session's: a test keeps it to its own thread, so a test beside it never reads it.
+    let _own = own_claude_listed_for_this_thread();
     let stand = Stand::new();
     let claude = Listed { claude: Some(hints(&["fable", "opus", "sonnet"], &["low", "medium", "high"])), ..Listed::default() };
     // Claude Code's own rows: its account default is the catalog's row in front of them (with_account_defaults).
@@ -157,4 +150,40 @@ fn claude_code_is_asked_once_a_session_and_only_once_it_is_ready() {
     assert!(!crate::runtime_commands::ask_claude_once_with(true, ask()));
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(asks.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// The copied table's Claude rows (model-catalog.test.ts:400-436), as the window shows them before Claude Code answers.
+fn copied_table() -> [(String, String); 4] {
+    [("fable", "Fable 5.2"), ("opus", "Opus 5.5"), ("sonnet", "Sonnet 5.5"), ("haiku", "Haiku 5.5")].map(|(a, b)| (a.to_owned(), b.to_owned()))
+}
+
+// One-process `cargo test -p locust-core` (CI's linux-tests, 19 Dec): the list the test above adopted was in
+// models_tests::the_catalog_matches_electrons_model_for_model's catalog, run beside it on another thread (103 rows
+// read as 104). A list a test adopts stays its own thread's, so every other test reads the catalog with none, and the
+// window's read-again count does not move for them either.
+#[test]
+fn a_list_one_test_adopted_is_never_in_the_catalog_a_test_beside_it_reads() {
+    let claude = Listed { claude: Some(hints(&["fable", "opus", "sonnet"], &["low", "medium", "high"])), ..Listed::default() };
+    let of_claude = |models: Vec<Value>| models.into_iter().filter(|m| m["runtime"] == "claude" && m["id"] != ACCOUNT_DEFAULT).collect::<Vec<_>>();
+    let changes = catalog_changes();
+    let (adopted, has_adopted) = std::sync::mpsc::channel();
+    let (read, has_read) = std::sync::mpsc::channel::<()>();
+    let beside = {
+        let claude = claude.clone();
+        std::thread::spawn(move || {
+            let _own = own_claude_listed_for_this_thread();
+            assert!(adopt_claude_listed(listed()));
+            adopted.send(rows(&current(&of_claude(catalog(&claude))))).unwrap();
+            // Held while the other test reads.
+            has_read.recv().unwrap();
+        })
+    };
+    let theirs = has_adopted.recv().unwrap();
+    assert_eq!(theirs[3], ("haiku".to_owned(), "Haiku 6".to_owned()), "the test that adopted it reads its list");
+    let ours = of_claude(catalog(&claude));
+    assert_eq!(rows(&current(&ours)), copied_table(), "a test beside it reads the copied table");
+    assert!(!ours.iter().any(|m| m["displayName"] == "Haiku 6"));
+    assert_eq!(catalog_changes(), changes, "and is not told to read the models again");
+    read.send(()).unwrap();
+    beside.join().unwrap();
 }

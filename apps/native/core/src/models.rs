@@ -367,12 +367,29 @@ static CATALOG_CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 
 /// What Claude Code's own picker listed this session; nothing before its handshake answered.
 pub fn claude_listed() -> Vec<Value> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if let Some(listed) = OWN_CLAUDE_LISTED.with_borrow(|own| own.as_ref().map(|(listed, _)| listed.clone())) {
+        return listed.unwrap_or_default();
+    }
     crate::invariants::lock(&CLAUDE_LISTED).clone().unwrap_or_default()
 }
 
 /// index.ts `adoptClaudeListed`: a list that is not the one held is kept, the catalog read before it is set aside, and
 /// the window is told (`catalog_changes`). True when it was new.
 pub fn adopt_claude_listed(models: Vec<Value>) -> bool {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if let Some(new) = OWN_CLAUDE_LISTED.with_borrow_mut(|own| {
+        own.as_mut().map(|(held, changes)| {
+            let new = held.as_ref() != Some(&models);
+            if new {
+                *held = Some(models.clone());
+                *changes += 1;
+            }
+            new
+        })
+    }) {
+        return new;
+    }
     let mut held = crate::invariants::lock(&CLAUDE_LISTED);
     if held.as_ref() == Some(&models) {
         return false;
@@ -386,13 +403,38 @@ pub fn adopt_claude_listed(models: Vec<Value>) -> bool {
 
 /// How many times the catalog has been set aside for a new list: the window reads the models again when it moves.
 pub fn catalog_changes() -> u64 {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if let Some(changes) = OWN_CLAUDE_LISTED.with_borrow(|own| own.as_ref().map(|(_, changes)| *changes)) {
+        return changes;
+    }
     CATALOG_CHANGES.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Under test: forget what Claude Code listed, for a test that set it (a drop guard puts the store back).
+// Under test, a thread's own list and its own count of new lists, in place of the session's (see below).
 #[cfg(any(test, feature = "test-hooks"))]
-pub fn forget_claude_listed_for_test() {
-    *crate::invariants::lock(&CLAUDE_LISTED) = None;
+thread_local! {
+    static OWN_CLAUDE_LISTED: std::cell::RefCell<Option<(Option<Vec<Value>>, u64)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Under test: what Claude Code listed is the session's, and tests run side by side in one process (`cargo test`), so
+/// a list one test adopted was in the catalog of another (19 Dec, models_tests). A test that adopts one takes this
+/// first: until the guard goes, its thread holds a list and a count of its own, starting from none, and leaves the
+/// session's (and its kept catalog) alone, so every other thread reads the session's, which no test writes.
+#[cfg(any(test, feature = "test-hooks"))]
+#[must_use]
+pub struct OwnClaudeListed(());
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn own_claude_listed_for_this_thread() -> OwnClaudeListed {
+    OWN_CLAUDE_LISTED.with_borrow_mut(|own| *own = Some((None, 0)));
+    OwnClaudeListed(())
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl Drop for OwnClaudeListed {
+    fn drop(&mut self) {
+        OWN_CLAUDE_LISTED.with_borrow_mut(|own| *own = None);
+    }
 }
 
 const CURSOR_EFFORT_WORDS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];

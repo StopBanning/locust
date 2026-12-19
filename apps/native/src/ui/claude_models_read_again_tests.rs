@@ -8,11 +8,10 @@ thread_local! {
     static ASKED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// What Claude Code listed is the session's, and the models read stand-in the thread's: both put back after.
+/// The models read stand-in is the thread's: put back after.
 struct PutBack;
 impl Drop for PutBack {
     fn drop(&mut self) {
-        locust_core::models::forget_claude_listed_for_test();
         crate::MODEL_REQUEST.with(|r| r.set(None));
     }
 }
@@ -29,6 +28,8 @@ fn listing(runtime: &str, id: &str, name: &str) -> Vec<Models> {
 
 #[test]
 fn once_claude_code_lists_its_models_the_window_reads_the_shown_list_again_and_keeps_it_until_then() {
+    // What Claude Code lists is the session's: this test keeps it, and the window's read-again count, to its own thread.
+    let _own = locust_core::models::own_claude_listed_for_this_thread();
     let _put_back = PutBack;
     crate::MODEL_REQUEST.with(|r| r.set(Some(|_, id| ASKED.with(|a| a.borrow_mut().push(id)))));
     let mut s = State::default();
