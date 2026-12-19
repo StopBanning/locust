@@ -781,12 +781,14 @@ fn job172_older_disclosure_uses_electrons_insets_and_turns_its_chevron_in_place(
     let (x, y) = rt.find("picker-fold-claude").unwrap();
     let seconds = l.t.raw("motion-hover").trim_end_matches("ms").parse::<f64>().unwrap() / 1000.0;
     rt.pointer_move(x, y);
+    rt.frame(0.0);
     rt.frame(seconds / 4.0);
     assert!((0.01..0.99).contains(&fold_element(&rt, "picker-fold-claude").hover));
     rt.frame(seconds);
     assert!((fold_element(&rt, "picker-fold-claude").hover - 1.0).abs() < 0.002);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    rt.frame(0.0);
     rt.frame(seconds / 4.0);
     assert!((rest..opened).contains(&angle(&rt)) && angle(&rt) > rest + 0.01);
     rt.frame(seconds);
