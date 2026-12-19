@@ -762,11 +762,11 @@ fn session_row(s: &State, session: &ClaudeCloudSession, l: &crate::look::control
         .on_press(move |s: &mut State| home(s, &one)));
     let one = id.clone();
     actions = actions.child(
-        row().size(28.0, 28.0).center().radius(l.t.px("radius-button")).role("button").focusable(true)
+        crate::look::press::css_icon_button(row().size(28.0, 28.0).center().radius(l.t.px("radius-button")).role("button").focusable(true)
             .label(format!("Remove \"{}\" from this list", session.prompt))
             .help("Remove from this list (the session itself stays on claude.ai)")
-            .hover(l.c("hover-surface-strong")).press_scale(0.94).focus_ring(2.0, 2.0, l.c("focus-ring"))
-            .child(glyph(l, &icons::CLOSE, 13.0, Some(l.c("text-muted"))))
+            .hover(l.c("hover-surface-strong")).hover_group().focus_ring(2.0, 2.0, l.c("focus-ring"))
+            .child(glyph(l, &icons::CLOSE, 13.0, Some(l.c("text-muted"))).group_color(l.c("text-primary"))))
             .key(key("forget")).on_press(move |s: &mut State| forget(s, &one)),
     );
     el = el.child(actions);
