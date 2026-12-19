@@ -1080,20 +1080,22 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             // The word sweeps (`.lc-sweep`): a painted word with a highlight passing over it, so it is never stale text.
             .child(crate::working_shimmer::live_word(&words, s.frame_clock, p.muted, crate::look::controls::Look::new(p.dark).c("text-name"), s.reduced_motion.get() || stopping, &s.peaks)
                 .key("live-step-label").shrink().truncate().help(headline));
-        // ThreadItems.tsx (0.631): the clock sits right after the words, before the plan's "step N of M";
-        // `.lc-rail__meta.lc-livestep__clock` (shell.css:9470, 10166): mono caption, muted, "· " before it, never cut.
+        // ThreadItems.tsx:1233; shell.css:10157–10164: the duration is its own text
+        // after the generated dot and space, with no flex gap inside the caption.
         if let Some(ms) = elapsed {
-            line = line.child(text(format!("· {}", live_clock(ms))).key("live-step-time").font(RAIL_META).color(p.muted));
+            line = line.child(row().key("live-step-clock").center_y().shrink_weight(0.0)
+                .child(live_rail_dot("live-step-time-dot", p.muted))
+                .child(live_rail_text(live_clock(ms), p.muted).key("live-step-time")));
         }
-        // GONE QUIET (ThreadItems.tsx 0.758, quiet.ts): five whole minutes since the runtime last said anything, right
-        // after the clock in amber (`.lc-livestep__quiet`, shell.css:10176), with Stop beside it (`.lc-livestep__stop`,
-        // 10186: an underlined link, `--lc-space-2` to its left).
+        // ThreadItems.tsx:1239–1247; shell.css:10167–10180: the quiet caption
+        // puts the font-inheriting link exactly one space-2 after its own text.
         if !stopping && let Some(mins) = quiet_minutes(s, &live, now) {
             let amber = crate::look::controls::Look::new(p.dark).c("amber-text");
             line = line.child(
-                row().key("live-step-quiet").center_y().gap(STOP_GAP)
-                    .child(text(format!("· no word for {mins} min")).font(RAIL_META).color(amber))
-                    .child(text("Stop").key("live-step-quiet-stop").font(RAIL_META).color(amber)
+                row().key("live-step-quiet").center_y().shrink_weight(0.0)
+                    .child(live_rail_dot("live-step-quiet-dot", amber))
+                    .child(live_rail_text(format!("no word for {mins} min"), amber).key("live-step-quiet-note"))
+                    .child(live_rail_text("Stop", amber).key("live-step-quiet-stop").ml(STOP_GAP)
                         .spans(vec![rune::Span::new(0, 4).underline(amber)])
                         .role("button").label("Stop").focusable(true)
                         .on_press(stop)),
@@ -1413,6 +1415,23 @@ const LIVE_GAP: f32 = 8.0;
 const STOP_GAP: f32 = 4.0;
 /// `.lc-rail__meta` (shell.css:9470): the mono face at `--lc-text-mono-caption` (11.5), on the inherited prose leading.
 const RAIL_META: rune::TextStyle = type_::REPLY_CODE.lh(type_::REPLY_CODE.size * type_::LEADING);
+
+/// A browser's inline text takes the glyphs' fractional advance. Rune normally
+/// rounds a text cell up to the device pixel; fixed advances avoid accumulating
+/// that rounding between the dot, the note and the link (shell.css:10157–10179).
+fn live_rail_text(words: impl Into<String>, ink: rune::Color) -> El {
+    let words = words.into();
+    let advance = rune::text::advance(&words, RAIL_META);
+    text(words).font(RAIL_META).color(ink).w(advance)
+}
+
+/// `content: '· '` (:10162–10164, :10173–10175), with the CSS inline space.
+/// Shape it between two glyphs when measuring so a trailing space cannot trim.
+fn live_rail_dot(key: &'static str, ink: rune::Color) -> El {
+    let advance = rune::text::advance("· ·", RAIL_META) - rune::text::advance("·", RAIL_META);
+    live_rail_text("·", ink).key(key).w(advance)
+}
+
 
 #[cfg(test)]
 thread_local! {
