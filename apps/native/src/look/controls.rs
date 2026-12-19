@@ -606,28 +606,28 @@ pub fn composer_box(l: &Look) -> El {
 
 /// `.lc-ghostbutton`: an outlined choice beside the primary one, 32 high, the strong border, secondary words at 14.
 pub fn ghost_button(l: &Look, label: &str) -> El {
+    let hover = super::press::ease(super::motion::CONTROL_HOVER_SECONDS);
     let e = row()
         .h(32.0)
         .px(15.0)
         .center()
         .radius(l.t.px("radius-control"))
         .border(1.0, l.c("border-strong"))
-        .hover(l.c("hover-surface"))
-        .press_scale(0.98)
+        .hover(l.c("hover-surface-strong")).hover_motion(hover, hover)
         .child(text(label.to_owned()).font(l.ty.control).color(l.c("text-secondary")));
     focusable(l, e, label, false)
 }
 
 /// `.lc-denybutton`: the same, outlined and worded in red.
 pub fn deny_button(l: &Look, label: &str) -> El {
+    let hover = super::press::ease(super::motion::CONTROL_HOVER_SECONDS);
     let e = row()
         .h(32.0)
         .px(15.0)
         .center()
         .radius(l.t.px("radius-control"))
         .border(1.0, l.c("red-border"))
-        .hover(l.c("red-tint"))
-        .press_scale(0.98)
+        .hover(l.c("red-tint")).hover_motion(hover, hover)
         .child(text(label.to_owned()).font(l.ty.control).color(l.c("red-text")));
     focusable(l, e, label, false)
 }
