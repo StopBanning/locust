@@ -171,8 +171,10 @@ fn the_mounted_timer_keeps_its_css_pseudo_content_out_of_the_duration() {
     let els = turn(0.05, 0.0, &[started(), message("ONE", true)]);
     let elapsed = keyed(&els, "live-step-time").expect("the duration");
     assert_eq!(elapsed.text.as_deref(), Some("3s"));
+    assert_eq!(elapsed.text_color, Some(crate::look::tokens(true).color("text-muted")));
     let dot = keyed(&els, "live-step-time-dot").expect("the generated separator");
     assert_eq!(dot.text.as_deref(), Some("·"));
+    assert_eq!(dot.text_color, elapsed.text_color);
     let label = keyed(&els, "live-step-label").expect("the live word");
     let advance = rune::text::advance("· ·", RAIL_META) - rune::text::advance("·", RAIL_META);
     assert!((elapsed.rect[0] - dot.rect[0] - advance).abs() < 0.05, "one dot and its space");
@@ -195,6 +197,8 @@ fn the_mounted_quiet_stop_follows_the_unrounded_mono_note_at_the_css_margin() {
     let dot = keyed(&els, "live-step-quiet-dot").expect("the generated separator");
     assert_eq!(note.text.as_deref(), Some("no word for 7 min"));
     assert_eq!(dot.text.as_deref(), Some("·"));
+    let amber = Some(crate::look::tokens(true).color("amber-text"));
+    assert_eq!([dot.text_color, note.text_color, stop.text_color], [amber; 3]);
     let advance = rune::text::advance("· no word for 7 min", RAIL_META);
     assert!((stop.rect[0] - quiet.rect[0] - advance - token_px("space-2")).abs() < 0.05,
         "the inline quiet words use their own fractional advance, then the link's CSS margin");
