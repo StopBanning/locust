@@ -1,7 +1,7 @@
 //! Motion for the three cover characters. The shared rig and face conductor
 //! carry Bot.tsx's poses, eye changes, glances and hops.
 use super::bot_stage::{BotSnapshot, FaceDrawing};
-use super::bots::{BotDrawSpec, bot_body, draw_bot_face_shape};
+use super::bots::{BotDrawSpec, bot_body, draw_cover_bot_face_shape};
 use locust_core::bot_rig::{
     BodyConductor, BodyWants, BotAvatarSim, BotAvatarState, FaceChanges, GLAD_HOP, JumpSpec, Pull,
     ShownFace,
@@ -204,7 +204,7 @@ impl CoverBotMotion {
             ring: *ring,
             snap: &self.frame,
         };
-        let drawn = draw_bot_face_shape(&spec);
+        let drawn = draw_cover_bot_face_shape(&spec);
         let key = bot_body::rolled_key(&spec);
         if self.body_at != Some(key) {
             let rolled = bot_body::rolled_only(&spec);

@@ -857,16 +857,88 @@ fn draw_screen_light(
 }
 
 pub fn draw_bot_shape(spec: &BotDrawSpec<'_>) -> Shape {
-    draw_bot_shape_with(spec, false)
+    draw_bot_shape_with(spec, false, false)
 }
 
 /// What `draw_bot_shape` draws over a lit body (`draw_bot_body`): the ring, the chest mark, the face and the dot,
 /// without the vector body, its parts and its sheen.
 pub fn draw_bot_face_shape(spec: &BotDrawSpec<'_>) -> Shape {
-    draw_bot_shape_with(spec, true)
+    draw_bot_shape_with(spec, true, false)
 }
 
-fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool) -> Shape {
+
+/// HomeCover.tsx:541–560 asks for the stock rig; Bot.tsx:2212–2229 leaves
+/// optional screens to Terminal faces. Keep this paint choice at the cover,
+/// independent of how the app's other faces render when their screens are off.
+pub(crate) fn draw_cover_bot_face_shape(spec: &BotDrawSpec<'_>) -> Shape {
+    draw_bot_shape_with(spec, true, true)
+}
+
+/// The plain stock rig eye in bot-avatars 0.2.2 (drawBotAvatarFrame's `ii`,
+/// `ri` and `tr` in dist/index.es.js), in the chosen body's face ink
+/// (Electron Bot.tsx:2251–2253,2272–2279,2335–2345).
+fn draw_cover_eyes(
+    mut shape: Shape,
+    spec: &BotDrawSpec<'_>,
+    outline: &locust_core::bot_spec::Outline,
+    body: &str,
+    vt: ViewTransform,
+    to_points: f32,
+) -> Shape {
+    const SPHERE: f64 = 30.0;
+    const HALF_GAP: f64 = 12.5;
+    let pose = vt.pose;
+    let [idle, work, asleep] = pose.w;
+    let laugh = work * pose.laugh;
+    let awake = idle + work * (1.0 - pose.laugh);
+    let rise = (-pose.y).max(0.0) / 26.0;
+    let dead_zone = |value: f64, radius: f64| {
+        let value = value.clamp(-1.0, 1.0);
+        if value.abs() <= radius { 0.0 } else { value.signum() * (value.abs() - radius) / (1.0 - radius) }
+    };
+    let up = dead_zone(-pose.pitch / 0.26 - pose.look_y / 7.0, 0.34);
+    let wide = dead_zone(pose.look_x / 4.5, 0.4).abs();
+    let tall = (1.0 + 0.55 * up - 0.1 * wide).max(0.3);
+    let heavy = 1.0 - 0.05 * up + 0.12 * wide;
+    let y = if spec.face == BotFace::Mouth { -3.5 } else { 1.0 };
+    let ink = color_from_css(locust_core::bot_spec::auto_ink(body), 1.0);
+    // The rig already projects its bare eyes on a sphere, so the usual
+    // flat-visor yaw/pitch foreshortening must not be applied again.
+    let mut plane = vt;
+    plane.pose.yaw = 0.0;
+    plane.pose.pitch = 0.0;
+    for (side, blink) in [(-1.0, pose.blink_l), (1.0, pose.blink_r)] {
+        let open = (pose.eye_open * (1.0 - blink)).clamp(0.0, 1.0);
+        let pupil = awake * open;
+        let shut = awake * (1.0 - open);
+        let half = pupil * 0.01 + shut * 5.4 + laugh * 6.2 + asleep * 6.0;
+        let ends = pupil * 1.1 * tall + shut * 0.6 + laugh * (2.2 - rise * 1.5)
+            + asleep * (-0.9 + 0.5 * pose.breath);
+        let middle = pupil * -3.3 * tall + shut * 0.6 + laugh * (-11.4 - 4.0 * rise)
+            + asleep * (6.4 + pose.breath);
+        let weight = pupil * 12.6 * heavy + shut * 2.8 + laugh * 4.4 + asleep * 4.0;
+        let x = side * HALF_GAP + pose.look_x * (pupil + 0.5 * (shut + laugh));
+        let y = y + pose.look_y * (pupil + 0.5 * shut);
+        let az = (x / SPHERE).clamp(-1.0, 1.0).asin() + pose.yaw;
+        let el = (-y / SPHERE).clamp(-1.0, 1.0).asin() + pose.pitch;
+        let depth = az.cos() * el.cos();
+        if depth <= 0.02 || weight <= 0.01 { continue; }
+        let center = [SPHERE * az.sin() * el.cos(), -SPHERE * el.sin()];
+        let sx = az.cos().max(0.02);
+        let sy = el.cos().max(0.02);
+        let arc: Vec<_> = (0..=8).map(|i| {
+            let t = f64::from(i) / 8.0;
+            let x = center[0] + (2.0 * t - 1.0) * half * sx;
+            let y = center[1] + (ends + 2.0 * t * (1.0 - t) * (middle - ends)) * sy;
+            plane.map([outline.face_x + x * outline.face_scale, outline.face_y + y * outline.face_scale], 0.0)
+        }).collect();
+        shape = shape.stroke_with(arc, false, weight as f32 * outline.face_scale as f32 * vt.scale * to_points,
+            LineCap::Round, ink.alpha((depth * 5.0).min(1.0) as f32));
+    }
+    shape
+}
+
+fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool, cover_eyes: bool) -> Shape {
     let draw_size = draw_size_for(spec.size);
     let scale = draw_size / 100.0;
     // Rune takes stroke widths in the element's points, not the view box's units: a small bot's view box is drawn
@@ -1018,6 +1090,8 @@ fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool) -> Shape {
                 glow_sigma: Some(1.6 * stroke_px),
             },
         );
+    } else if cover_eyes {
+        s = draw_cover_eyes(s, spec, &outline, &body_css, vt, to_points);
     } else {
         s = s.fill(visor_poly, rgba8(14, 18, 26, 232));
         let eye_rx = (3.4 * outline.face_scale as f32) * scale;
