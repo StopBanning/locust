@@ -208,6 +208,9 @@ fn a_starter_keeps_the_existing_pair_and_switches_to_work_without_sending() {
     // App.tsx:10135–10146: keep two already chosen and set Compare Changes from the pressed row only.
     let mut rt = home();
     rt.update(|s, _| {
+        s.models.insert("job170-choices".into(), vec![
+            offer("codex", "gpt-6.1-sol"), offer("opencode", "opencode/second")
+        ]);
         s.compare.picks = vec![picked("codex", "chosen-a"), picked("codex", "chosen-b")];
     });
     rt.frame(0.15);
