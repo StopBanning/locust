@@ -992,6 +992,12 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         }
         return;
     }
+    // Paste and Return can reach this frame after the window's folder-line poll.
+    // Resolve the person's named project before checking the folder caution or
+    // preparing the prompt, as the Electron start handler does (index.ts:10262–10279).
+    if s.compare.composer_mode == compare_view::CompareComposerMode::Direct {
+        crate::folder_line_pick::poll(s, tx);
+    }
     if crate::folder_confirmation::hold_send(s) {
         return;
     }
