@@ -29,7 +29,7 @@ pub(super) fn said_by_the_limit_card(s: &State, items: &[Item], index: usize) ->
     match &items[index] {
         Item::Note { level, .. } if level == "error" => ended_on_limit(items, index),
         Item::CarryOn { why, .. } if why == "plan" => ended_on_limit(items, index)
-            && !turn_of(items, index).any(|at| antigravity_limit(s, items, at)),
+            && !turn_of(items, index).any(|at| recorded_limit(s, items, at)),
         _ => false,
     }
 }
@@ -45,12 +45,26 @@ fn runtime_of<'a>(s: &'a State, items: &[Item], index: usize) -> Option<&'a str>
     meta.map(|m| m.runtime.as_str()).filter(|r| !r.is_empty())
 }
 
-/// An Antigravity turn that actually stopped at quota. A meter update while
-/// the last turn is still working does not have a finished Files card.
-pub(super) fn antigravity_limit(s: &State, items: &[Item], index: usize) -> bool {
-    matches!(&items[index], Item::Limit { kind, .. } if kind == "quota-exhausted")
-        && runtime_of(s, items, index) == Some("antigravity")
-        && !live_turn_item(s, items, index)
+/// A quota recorded on a stopped Antigravity turn, or on a Codex turn
+/// whose account's named window has since reset. Only the current offer
+/// folds the separate carry-on row into the limit card.
+pub(super) fn recorded_limit(s: &State, items: &[Item], index: usize) -> bool {
+    let Item::Limit { kind, text } = &items[index] else { return false };
+    if kind != "quota-exhausted" || live_turn_item(s, items, index) {
+        return false;
+    }
+    match runtime_of(s, items, index) {
+        Some("antigravity") => true,
+        Some("codex") => locust_core::limits::limit_has_reset(text, s.scene_live_now_ms.unwrap_or_else(crate::messages::wall_now_ms)),
+        _ => false,
+    }
+}
+
+/// The separate historical carry-on offer belongs below its own finished work.
+pub(super) fn carry_after_foot(s: &State, items: &[Item], index: usize) -> bool {
+    let mut span = turn_of(items, index);
+    items[index + 1..span.end].iter().any(|item| matches!(item, Item::Trace(_)))
+        && span.any(|at| recorded_limit(s, items, at))
 }
 
 fn live_turn_item(s: &State, items: &[Item], index: usize) -> bool {
@@ -197,11 +211,7 @@ pub(super) fn limit(s: &State, items: &[Item], index: usize, key: &str, p: &Pale
         return diagnostic("warning", &locust_core::usage_words::usage_window_label(said, now), p);
     }
     let now_ms = s.scene_live_now_ms.unwrap_or_else(crate::messages::wall_now_ms);
-    let expired_codex = kind == "quota-exhausted"
-        && runtime_of(s, items, index) == Some("codex")
-        && !live_turn_item(s, items, index)
-        && locust_core::limits::limit_has_reset(said, now_ms);
-    if antigravity_limit(s, items, index) || expired_codex {
+    if recorded_limit(s, items, index) {
         let at = chrono::DateTime::from_timestamp_millis(now_ms).unwrap_or(now);
         return recorded_quota(kind, said, at, p);
     }
@@ -334,8 +344,8 @@ pub(super) fn note_live(s: &mut State) {
 
 /// The durable receipt under the newest turn. A routine one is the quiet "Details" link under the reply, on the reply's
 /// own edge, and pressing it puts the card in its place (Thread.tsx `routine && !open`, `.lc-receipt__quiet`). Under a
-/// usage limit the receipt is folded to "Details" too (review change 2: a limit is a wait, and the receipt folds as a
-/// finished turn's does); the press brings the card up under it.
+/// current usage limit the compact offer still folds the receipt (review change 2).
+/// A recorded failure keeps the durable receipt visible (Thread.tsx:745–760,2187).
 pub(super) fn receipt(s: &State, items: &[Item], p: &Palette) -> Option<El> {
     let snap = &s.ledger.as_ref()?.snapshot;
     let r = receipt_of(snap)?;
@@ -343,7 +353,7 @@ pub(super) fn receipt(s: &State, items: &[Item], p: &Palette) -> Option<El> {
     let cancelled = r.tone == "muted";
     let card = receipt_card(s, p, r)?;
     let newest = items.iter().rposition(|i| matches!(i, Item::User(_))).map_or(0, |at| at + 1);
-    let limit = !cancelled && items[newest..].iter().any(is_the_limit);
+    let limit = !cancelled && (newest..items.len()).any(|at| is_the_limit(&items[at]) && !recorded_limit(s, items, at));
     if !routine && !limit {
         return Some(card);
     }

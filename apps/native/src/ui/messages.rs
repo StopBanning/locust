@@ -414,7 +414,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     let mut steps_after_quota = std::collections::HashMap::new();
     for pair in pieces.windows(2) {
         if let [locust_core::steps_fold::Piece::Steps { run, .. }, locust_core::steps_fold::Piece::Item(index)] = pair
-            && crate::failed_turn_cards::antigravity_limit(s, items, *index)
+            && crate::failed_turn_cards::recorded_limit(s, items, *index)
             && *run >= first_item
             && let Some(lines) = steps_at.remove(run)
         {
@@ -446,6 +446,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     let mut memory_mission = None;
     let memory_receipt = |mission| crate::memory_card::view(s, mission, p);
     let mut stopped_receipt = None;
+    let mut historical_carry = None;
     // A turn's limit card is drawn above the turn's work (missionView.ts :3803-3836 pushes it before the steps lines at
     // :4071; `steps_fold::thread_pieces` puts it there): at the place of the piece that now follows it, not its own.
     let anchor = |piece: &locust_core::steps_fold::Piece| match piece {
@@ -986,8 +987,19 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             }
         };
         column_opened = true;
-        messages = messages.child(content.key(key));
+        let content = content.key(key);
+        if matches!(item, ledger::Item::CarryOn { .. }) && crate::failed_turn_cards::carry_after_foot(s, items, index) {
+            // Thread.tsx:2120–2132 puts its (separate) carry-on after the
+            // finished turn, not between the limit and that turn's files.
+            historical_carry = Some(content);
+        } else {
+            messages = messages.child(content);
+            if matches!(item, ledger::Item::Trace(_)) {
+                messages = messages.children(historical_carry.take());
+            }
+        }
     }
+    messages = messages.children(historical_carry);
     if user_index > hidden_turns && !turn_running(s) {
         messages = messages.children(cloud_readout(user_index - 1));
     }
