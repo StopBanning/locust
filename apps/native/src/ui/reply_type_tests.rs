@@ -369,3 +369,29 @@ fn recorded_reply_fences_paint_the_measured_json_and_bash_colors() {
         }
     }
 }
+
+// At referee 3f8b2e0b2, ThreadItems.tsx:366–407 mounts real nested <ul>/<ol>; shell.css:16327–16343
+// sets the marker font and ink, and :19224–19227 indents nested lists without replacing their markers.
+// The pinned Electron getComputedStyle(li, "::marker") reads disc, circle, then square; Blink's
+// html.css supplies the depth rules and TextFragmentPainter paints the circle with a 1px stroke.
+#[test]
+fn a_reply_draws_the_browser_bullet_shape_at_each_list_depth() {
+    for dark in [true, false] {
+        let rt = draw("- Outer\n  - Middle\n    - Inner\n\n5. Still numbered", dark, "standard");
+        let els = rt.elements();
+        let bullets: Vec<_> = els.iter().filter(|e| e.key.as_deref() == Some("bullet")).collect();
+        let [disc, circle, square] = bullets[..] else { panic!("one marker per bullet, not per number: {bullets:?}") };
+        let muted = crate::look::tokens(dark).color(var(&css(".lc-list li::marker", "color").unwrap()));
+        let d = type_::REPLY_LIST_BULLET[0];
+        assert_eq!((disc.radius, disc.fill, disc.border_width), (d / 2., muted, 0.), "top level is a filled disc, dark={dark}");
+        assert_eq!((circle.radius, circle.fill, circle.border, circle.border_width),
+            (d / 2., rune::Color::TRANSPARENT, muted, 1.), "second level is a hollow circle, dark={dark}");
+        assert_eq!((square.radius, square.fill, square.border_width), (0., muted, 0.), "third level is a filled square, dark={dark}");
+        for (bullet, word) in bullets.into_iter().zip(["Outer", "Middle", "Inner"]) {
+            assert_eq!([bullet.rect[2], bullet.rect[3]], [d, d], "same browser marker box at every depth");
+            assert!(bullet.rect[0] + d < with_text(&els, word).rect[0], "the marker is outside its item");
+        }
+        assert!(with_text(&els, "5.").rect[0] < with_text(&els, "Still numbered").rect[0],
+            "the ordered list still starts at the number the reply wrote");
+    }
+}
