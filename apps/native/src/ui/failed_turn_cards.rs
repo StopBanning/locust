@@ -196,8 +196,14 @@ pub(super) fn limit(s: &State, items: &[Item], index: usize, key: &str, p: &Pale
     if kind == "temporary-rate-limit" {
         return diagnostic("warning", &locust_core::usage_words::usage_window_label(said, now), p);
     }
-    if antigravity_limit(s, items, index) {
-        return recorded_quota(kind, said, now, p);
+    let now_ms = s.scene_live_now_ms.unwrap_or_else(crate::messages::wall_now_ms);
+    let expired_codex = kind == "quota-exhausted"
+        && runtime_of(s, items, index) == Some("codex")
+        && !live_turn_item(s, items, index)
+        && locust_core::limits::limit_has_reset(said, now_ms);
+    if antigravity_limit(s, items, index) || expired_codex {
+        let at = chrono::DateTime::from_timestamp_millis(now_ms).unwrap_or(now);
+        return recorded_quota(kind, said, at, p);
     }
     if live_turn_item(s, items, index) {
         return live_limit(kind, said, now, p);
