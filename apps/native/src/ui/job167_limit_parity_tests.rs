@@ -34,10 +34,17 @@ fn mounted(id: &str, tape: &str, at: &str, live: bool) -> Vec<rune::ElementInfo>
 }
 
 // Electron Thread.tsx:548–564,668–688; missionView.ts:3830–3836,4141–4166;
-// ActivityCard.tsx:950–1013 and shell.css:2127–2140,2352–2359.
+// ActivityCard.tsx:950–1013 and shell.css:2127–2140,2352–2359. Before the
+// recorded reset (15:00) the limit is current: Colin's amber card with Carry on
+// inside (166954d27). After it, Electron's historical record, in this order.
 #[test]
 fn an_antigravity_limit_lands_above_the_edited_card_and_its_turn_foot() {
-    let els = mounted("mission_agy_limit", include_str!("../../tests/fixtures/job167/mission_agy_limit.jsonl"), "2026-12-19T14:00:20Z", false);
+    let tape = include_str!("../../tests/fixtures/job167/mission_agy_limit.jsonl");
+    let current = mounted("mission_agy_limit", tape, "2026-12-19T14:00:20Z", false);
+    assert!(current.iter().any(|e| e.key.as_deref() == Some("limit-said")
+        && e.text.as_deref().is_some_and(|t| t.starts_with("Antigravity reached its"))), "Colin's amber card before the reset");
+    assert!(!current.iter().any(|e| e.text.as_deref() == Some("Usage limit reached")));
+    let els = mounted("mission_agy_limit", tape, "2026-12-19T15:00:00Z", false);
     let locate = |words: &str| els.iter().position(|e| e.text.as_deref() == Some(words)).unwrap_or_else(|| panic!("missing {words:?}"));
     let limit = locate("Usage limit reached");
     let limit_tag = locate("Quota-exhausted");

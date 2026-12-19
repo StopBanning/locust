@@ -45,17 +45,18 @@ fn runtime_of<'a>(s: &'a State, items: &[Item], index: usize) -> Option<&'a str>
     meta.map(|m| m.runtime.as_str()).filter(|r| !r.is_empty())
 }
 
-/// A quota recorded on a stopped Antigravity turn, or on a Codex turn
-/// whose account's named window has since reset. Only the current offer
-/// folds the separate carry-on row into the limit card.
+/// A quota on a stopped Antigravity or Codex turn whose named window has
+/// since reset: Electron's historical record (Thread.tsx:548–564). Until
+/// that reset the limit is current and stays Colin's one amber card with
+/// Carry on inside it (166954d27, approved 26 Nov over Electron's
+/// Thread.tsx:557–564). Only the current offer folds the carry-on row in.
 pub(super) fn recorded_limit(s: &State, items: &[Item], index: usize) -> bool {
     let Item::Limit { kind, text } = &items[index] else { return false };
     if kind != "quota-exhausted" || live_turn_item(s, items, index) {
         return false;
     }
     match runtime_of(s, items, index) {
-        Some("antigravity") => true,
-        Some("codex") => locust_core::limits::limit_has_reset(text, s.scene_live_now_ms.unwrap_or_else(crate::messages::wall_now_ms)),
+        Some("antigravity" | "codex") => locust_core::limits::limit_has_reset(text, s.scene_live_now_ms.unwrap_or_else(crate::messages::wall_now_ms)),
         _ => false,
     }
 }
