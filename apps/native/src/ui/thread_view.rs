@@ -1309,21 +1309,23 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .window_drag()
                     .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
                     .child(if let Some(owner) = owner {
-                        if crate::decision_card::waits_for_completed_decision(s) {
-                            // App.tsx:10163–10189 (3f8b2e0b2): the shown decision gives its owner the waiting pose.
-                            crate::look::faces::bot_face(s, "thread-header-face", &owner.id, 40.0,
-                                crate::look::faces::BotFaceOpts {
-                                    activity: locust_core::bot_rig::FaceActivity::Waiting,
-                                    presence: Some(crate::look::bot_stage::PresenceDot::Waiting),
-                                    hears: true,
-                                    ..Default::default()
-                                }, &l)
-                                .key("thread-header-face")
-                        } else {
-                            // App.tsx:10169 (3f8b2e0b2) uses botSizes.ts's workroomHeader (40px).
-                            crate::look::faces::face(s.image_cache.as_deref(), &owner.id, &owner.name, s.looks.get(&owner.id), 40.0, s.settings_panel.settings.terminal_faces, &l)
-                                .key("thread-header-face")
-                        }
+                        // App.tsx:10166–10188: the owner hears the composer; their
+                        // face and presence dot both use the shown run’s status,
+                        // not the status of a different run by the same teammate.
+                        let status = crate::teammate_faces::workroom_owner_view(s, owner);
+                        crate::look::faces::bot_face(s, "thread-header-face", &owner.id, 40.0,
+                            crate::look::faces::BotFaceOpts {
+                                // TeammateBot.tsx:369 receives hopsWhenDone=false here.
+                                activity: if status.activity == locust_core::bot_rig::FaceActivity::Done {
+                                    locust_core::bot_rig::FaceActivity::Idle
+                                } else {
+                                    status.activity
+                                },
+                                presence: crate::teammate_faces::presence_dot(&status),
+                                hears: true,
+                                ..Default::default()
+                            }, &l)
+                            .key("thread-header-face")
                     } else {
                         // A conversation no teammate owns wears the plain chat's pearl ghost, 32 (App.tsx
                         // `<AgentAvatar size={32} />`), as its replies do: never a face made up from its id.
