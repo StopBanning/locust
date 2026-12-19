@@ -2229,6 +2229,33 @@ mod tests {
         assert!(!thread_text(&items, &mut s).contains("Started "));
     }
 
+    // ThreadItems.tsx:1198,1233 reads the mounted register's words and elapsed
+    // time without walking the plan when the paint clock advances.
+    #[test]
+    fn live_paint_reads_the_held_register_without_copying_it() {
+        use std::borrow::Borrow;
+        use locust_core::thread_view::LiveLine;
+
+        let mut s = composition_state(None, true);
+        let events = [
+            serde_json::json!({"type":"tool.started","toolCallId":"c","toolName":"shell","command":"cargo test"}),
+        ];
+        let live = locust_core::thread_view::live_line(&events, true, "2026-09-04T21:47:00.000Z", false).unwrap();
+        s.ledger.as_mut().unwrap().snapshot.live = Some(live);
+        let held = s.ledger.as_ref().unwrap().snapshot.live.as_ref().unwrap();
+        let shown = live_for_thread(&s).unwrap();
+        assert!(std::ptr::eq::<LiveLine>(shown.borrow(), held), "read the held register, not a deep clone");
+
+        s.ledger = None;
+        s.flight = Some(Flight {
+            teammate_id: "tm_codec".into(), conversation_id: None, header: None, after_tip: None, message: None,
+        });
+        let provisional = live_for_thread(&s).unwrap();
+        let provisional: &LiveLine = provisional.borrow();
+        assert_eq!(provisional.label, "Starting");
+        assert!(!provisional.started_at.is_empty());
+    }
+
     /// the-live-line-says-which-plan-step.test.ts, drawn: the open call in words and the plan's step, on the line a
     /// person reads; and with nothing to say but the word, the word with its ellipsis.
     #[test]
