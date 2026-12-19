@@ -18,6 +18,9 @@ pub(super) struct Commands {
     pub by_runtime: BTreeMap<String, Vec<CommandInfo>>,
     pub asked: bool,
     pub was_running: bool,
+    /// The engine's `list_changes` and `catalog_changes` as this window last read them.
+    seen_lists: u64,
+    seen_catalog: u64,
     /// The context ring's menu is open.
     pub ring_open: bool,
     /// Claude Code's own `/context` estimate for the conversation's last finished turn (0.806), read when the menu
@@ -36,7 +39,9 @@ pub(super) struct Commands {
     compact_error: Option<String>,
 }
 
-/// Read the lists at start and after every turn ends.
+/// Read the lists at start, after every turn ends, and when Claude Code gave a new one. The engine asks Claude Code for
+/// its own the first time they are read with it ready (index.ts:6934-6939), and with them the models its picker lists:
+/// once it has, the models are read again (index.ts `models-changed`).
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = false;
     if let Some(lists) = s.runtime_commands_job.take() {
@@ -46,15 +51,50 @@ pub(super) fn poll(s: &mut State) -> bool {
     let running = turn_running(s);
     let ended = s.runtime_commands.was_running && !running;
     s.runtime_commands.was_running = running;
-    if (!s.runtime_commands.asked || ended) && !s.runtime_commands_job.is_pending()
+    let lists = locust_core::runtime_commands::list_changes();
+    let told = lists != s.runtime_commands.seen_lists;
+    if (!s.runtime_commands.asked || ended || told) && !s.runtime_commands_job.is_pending()
         && let Some(store) = s.data.clone()
     {
         s.runtime_commands.asked = true;
-        s.runtime_commands_job.request(store, |store| locust_core::runtime_commands::for_store(&store).list());
+        s.runtime_commands.seen_lists = lists;
+        let folder = commands_folder(s);
+        s.runtime_commands_job.request((store, folder), |(store, folder)| {
+            locust_core::runtime_commands::read_for_window(&store, &folder)
+        });
+    }
+    let catalog = locust_core::models::catalog_changes();
+    if catalog != s.runtime_commands.seen_catalog {
+        s.runtime_commands.seen_catalog = catalog;
+        read_models_again(s);
+        changed = true;
     }
     changed |= read_breakdown(s, running);
     changed |= read_compact_choice(s);
     changed
+}
+
+/// Where Claude Code is asked from (index.ts `workspacePath`): the conversation's teammate's folder, else the folder
+/// the app was started in.
+fn commands_folder(s: &State) -> std::path::PathBuf {
+    selected_conversation(s)
+        .and_then(|(teammate, _)| teammate.folder.clone())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default()
+}
+
+/// The catalog was set aside for Claude Code's own list: the list the composer shows stays until its new reading
+/// lands, and the others are read again when they are next shown.
+fn read_models_again(s: &mut State) {
+    let shown = crate::composer_target(s).map(|target| target.teammate.id.clone());
+    let others: Vec<String> = s.models.keys().filter(|id| Some(*id) != shown.as_ref()).cloned().collect();
+    for id in others {
+        s.models.remove(&id);
+    }
+    if let Some(id) = shown.filter(|id| s.models.contains_key(id)) {
+        crate::model_request()(s, id);
+    }
 }
 
 pub(super) fn compact_settings_possible(s: &State) -> bool {
@@ -456,3 +496,7 @@ mod context_menu_geometry_tests;
 #[cfg(test)]
 #[path = "runtime_commands_ui_context_tests.rs"]
 mod context_tests;
+
+#[cfg(test)]
+#[path = "claude_models_read_again_tests.rs"]
+mod claude_models_read_again_tests;

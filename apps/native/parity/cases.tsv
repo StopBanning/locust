@@ -2370,7 +2370,7 @@ apps/desktop/src/main/model-catalog.test.ts	offers each advertised alias, tagged
 apps/desktop/src/main/model-catalog.test.ts	offers the cheapest family the help leaves out, once, and only beside advertised ones	yes
 apps/desktop/src/main/model-catalog.test.ts	names the version each alias runs, from Claude Code's own alias table	yes
 apps/desktop/src/main/model-catalog.test.ts	offers the older versions after the current ones, marked for the fold	yes
-apps/desktop/src/main/model-catalog.test.ts	names the models the way Claude Code's own picker lists them, once it has (0.697)	no
+apps/desktop/src/main/model-catalog.test.ts	names the models the way Claude Code's own picker lists them, once it has (0.697)	yes
 apps/desktop/src/main/model-catalog.test.ts	keeps the account default's levels to the current models	yes
 apps/desktop/src/main/model-catalog.test.ts	offers nothing for a Claude that is not ready, or that advertised nothing	yes
 apps/desktop/src/main/model-catalog.test.ts	lists Claude models even when Codex cannot be read	yes
