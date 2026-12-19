@@ -5021,3 +5021,7 @@ mod job101_memory_screen_tests;
 #[cfg(test)]
 #[path = "share_team_card_tests.rs"]
 mod share_team_card_tests;
+
+#[cfg(test)]
+#[path = "job170_chrome_tests.rs"]
+mod job170_chrome_tests;
