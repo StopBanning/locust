@@ -5120,3 +5120,7 @@ mod face_window_presence_tests;
 #[cfg(test)]
 #[path = "ui/changes_slot_tests.rs"]
 mod changes_slot_tests;
+
+#[cfg(test)]
+#[path = "ui/fresh_route_171_tests.rs"]
+mod fresh_route_171_tests;
