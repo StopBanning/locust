@@ -253,7 +253,12 @@ fn the_live_word_takes_the_register_gap_not_the_thread_gap_after_its_orb() {
     let gap = token(gap.strip_prefix("var(").unwrap().strip_suffix(')').unwrap());
     let margin: f32 = value("\n.lc-livestep__register .lc-livestep__orb {", "margin-right:")
         .trim_end_matches("px").parse().unwrap();
-    let els = underway();
+    let mut state = State::default();
+    crate::scenes::thread_plan_scene(&mut state);
+    let mut rt = rune::Runtime::new(state, crate::view, (1215.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    let els = rt.elements();
     let orb = rect_of(&els, "live-step-orb");
     let word = rect_of(&els, "live-step-label");
     let seen = word[0] - orb[0] - orb[2];
