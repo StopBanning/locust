@@ -2984,7 +2984,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     // ThreadItems.tsx:1063–1070 reads the event's own time; while the scroller
     // clips it, there is no caption to redraw. Keep the last shown value so
     // the first poll on re-entry catches it up to wall time.
-    if tx.shown() && page_shown(s) == pages::Page::Conversation && s.live_clock_on_screen
+    if tx.shown() && s.view_memo.live_register().1 && s.live_clock_on_screen
         && let Some((shown, next)) = messages::live_clock_second(s)
     {
         changed |= s.live_clock_shown.replace(shown).is_some_and(|was| was != shown);
@@ -2999,7 +2999,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 }
 
 fn live_word_moving(s: &State) -> bool {
-    page_shown(s) == pages::Page::Conversation && s.live_word_on_screen
+    s.view_memo.live_register().0 && s.live_word_on_screen
         && !s.stopping.is_pending() && messages::live_sweeping(s)
 }
 

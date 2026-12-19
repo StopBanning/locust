@@ -21,6 +21,10 @@ pub(crate) struct ViewMemo {
     /// asks it on every poll, and answering it there built the sidebar's whole list each time (154 of the poll's 230
     /// samples). Any change that could turn it rebuilds the window, which sets it again.
     shimmer: Cell<Option<bool>>,
+    /// The main register and its timed caption, as the last build drew them.
+    /// A clipped piece still counts as mounted; the intersection handlers
+    /// track whether those mounted pieces have paint to update.
+    live_register: Cell<(bool, bool)>,
     /// The teammates file as last read, with the size and time it had on disk then. Kept across builds: a build whose
     /// file has not changed since takes it from here, so a window at work reads the file only when someone changes it.
     team_file: RefCell<Option<(TeamStamp, Rc<serde_json::Value>)>>,
@@ -46,6 +50,7 @@ impl ViewMemo {
         self.recent.borrow_mut().take();
         self.team.borrow_mut().take();
         self.open.set(true);
+        self.live_register.set((false, false));
         Open(self)
     }
 
@@ -98,6 +103,14 @@ impl ViewMemo {
     /// keep this call outside any memo.
     pub(crate) fn drew_shimmer(&self) {
         self.shimmer.set(Some(true));
+    }
+
+    pub(crate) fn drew_live_register(&self, has_clock: bool) {
+        self.live_register.set((true, has_clock));
+    }
+
+    pub(crate) fn live_register(&self) -> (bool, bool) {
+        self.live_register.get()
     }
 
     /// Whether the last build drew a shimmering row; `None` before the first build.
