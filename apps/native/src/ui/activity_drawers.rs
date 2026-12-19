@@ -675,7 +675,9 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
         };
         let mut filename = disclosure(key.clone(), label, open, p).grow(1.0).shrink().self_center();
         if !authority.show_disk_actions() { filename = filename.help(format!("{shown}\n{CLOUD_FILES_ELSEWHERE}")); }
-        let mut heading = row().w_full().center_y().gap(6.0).child(filename);
+        let mut heading = row().w_full().center_y().gap(6.0)
+            .child(row().grow(1.0).min_w(0.0).center_y().gap(crate::look::controls::Look::new(p.dark).t.px("space-5"))
+                .child(file_badge(&entry.file.path, p)).child(filename));
         if authority.show_disk_actions() && folder.is_some() {
             let open = authority.clone();
             let path = entry.file.path.clone();
@@ -757,10 +759,13 @@ fn file_without_diff(item: &ledger::Item, path: &str, observed: bool, s: &State,
         else if *status == ledger::Status::Running { "not confirmed".into() }
         else if authority.here.is_some() { "changed on your cloud computer".into() }
         else { runtime.map_or_else(|| "change not reported".into(), |name| format!("{name} did not report the change")) };
-        return text(format!("{shown} · {words}")).font(type_::LABEL).color(p.muted).w_full().wrap_anywhere();
+        return row().w_full().items_start().gap(crate::look::controls::Look::new(p.dark).t.px("space-5"))
+            .child(reported_file_badge(path, name, p))
+            .child(text(format!("{shown} · {words}")).font(type_::LABEL).color(p.muted).grow(1.0).shrink().wrap_anywhere());
     }
 
     let mut line = row().key(format!("{scope}/seen/{path}")).w_full().gap(6.0).center_y()
+        .child(file_badge(path, p))
         .child(text(shown.clone()).font(type_::LABEL).color(p.text));
     let tool = locust_core::activity_entries::file_tool_word(name);
     if detail.runtime_status.starts_with("reported by the runtime") && !matches!(tool, "" | "changed" | "observed_edit" | "edit") {
@@ -1237,7 +1242,18 @@ fn files_chevron(l: &crate::look::controls::Look, open: bool, key: &str) -> El {
 }
 
 fn file_badge(path: &str, p: &Palette) -> El {
-    super::file_icons::badge(path, p.dark)
+    super::file_icons::badge(path, p.dark).key(format!("filetype/{path}")).a11y_hidden()
+}
+
+/// A report can contain just a tool id and no path. That is not a
+/// file name. Named edits use the same Catppuccin set as counted edits.
+fn reported_file_badge(path: &str, tool: &str, p: &Palette) -> El {
+    if path.is_empty() || path == tool {
+        let l = crate::look::controls::Look::new(p.dark);
+        crate::look::controls::glyph(&l, &crate::look::icons::FILE, 14.0, Some(l.c("text-muted"))).a11y_hidden()
+    } else {
+        file_badge(path, p)
+    }
 }
 
 fn foot_icon(l: &crate::look::controls::Look, key: String, label: String, icon: &'static rune::Icon) -> El {
@@ -1444,7 +1460,7 @@ fn unreported_file_row(item: &ledger::Item, path: &str, workspace: Option<&str>,
         (format!("{} did not report the change", runtime.unwrap_or("the runtime")), "text-muted")
     };
     let mut line = row().w_full().center_y().gap(l.t.px("space-5")).px(l.t.px("space-5")).py(l.t.px("space-4"))
-        .child(crate::look::controls::glyph(&l, &crate::look::icons::FILE, 14.0, Some(l.c("text-muted"))))
+        .child(reported_file_badge(path, name, p))
         .child(text(shown).font(style).color(l.c("text-secondary")).help(path.to_owned()).shrink().truncate());
     // missionView.ts:556 (`tool: detail.tool === detail.name ? undefined : detail.tool`), ActivityCard.tsx:970: a call
     // that named no file is its name alone, not its name and the same word again.
