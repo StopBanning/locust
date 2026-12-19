@@ -20,6 +20,7 @@ pub(super) struct Folds {
 #[derive(Clone)]
 pub(super) enum Place {
     Panel(usize),
+    Beside { file: usize, diff_width: f32 },
     Free(String),
 }
 
@@ -34,13 +35,13 @@ impl Place {
     }
     fn expanded(&self, s: &State) -> bool {
         match self {
-            Place::Panel(i) => s.changes.expanded.contains(i),
+            Place::Panel(i) | Place::Beside { file: i, .. } => s.changes.expanded.contains(i),
             Place::Free(id) => s.diff_folds.expanded.contains(id),
         }
     }
     fn expand(&self, s: &mut State) {
         match self {
-            Place::Panel(i) => {
+            Place::Panel(i) | Place::Beside { file: i, .. } => {
                 s.changes.expanded.insert(*i);
             }
             Place::Free(id) => {
@@ -50,13 +51,13 @@ impl Place {
     }
     fn fold_open(&self, s: &State, hunk: usize, start: usize) -> bool {
         match self {
-            Place::Panel(i) => s.changes.contexts.contains(&(*i, hunk, start)),
+            Place::Panel(i) | Place::Beside { file: i, .. } => s.changes.contexts.contains(&(*i, hunk, start)),
             Place::Free(id) => s.diff_folds.contexts.contains(&(id.clone(), hunk, start)),
         }
     }
     fn open_fold(&self, s: &mut State, hunk: usize, start: usize) {
         match self {
-            Place::Panel(i) => {
+            Place::Panel(i) | Place::Beside { file: i, .. } => {
                 s.changes.contexts.insert((*i, hunk, start));
             }
             Place::Free(id) => {
@@ -160,7 +161,7 @@ pub(super) fn diff_view(
         .py(1.0).fill(l.c("diff-surface")).border_sides([1.0, 0.0, 1.0, 0.0], l.c("border-hairline"));
     // DiffView.tsx:53 labels each file's region. The Activity fold reserves the
     // region role for document previews (activity_drawers.rs:1463,1482).
-    if matches!(place, Place::Panel(_)) {
+    if matches!(place, Place::Panel(_) | Place::Beside { .. }) {
         out = out.role("region").label(format!("Changes to {}", f.path));
     }
     let shown = if place.expanded(s) { f.hunks.len() } else { 2.min(f.hunks.len()) };
@@ -200,7 +201,10 @@ pub(super) fn diff_view(
                 hidden = 0;
             }
             let line = painted_code_row(r, &r.text, offset, if r.kind == '-' { &bh } else { &ah },
-                marks[k].as_deref(), p, matches!(place, Place::Panel(_)) && s.changes.open)
+                marks[k].as_deref(), p, match &place {
+                    Place::Beside { diff_width, .. } => Some(*diff_width),
+                    _ => None,
+                })
                 .key(format!("diff-row-{j}-{k}"));
             out = crate::diff_notes_ui::append_noted_row(out, s, notes.0, notes.1, &f.path, r, line, p);
         }
@@ -264,7 +268,7 @@ pub(super) fn code_row(
     marks: Option<&[changes::Span]>,
     p: &Palette,
 ) -> El {
-    painted_code_row(r, line, offset, highlights, marks, p, false)
+    painted_code_row(r, line, offset, highlights, marks, p, None)
 }
 
 fn painted_code_row(
@@ -274,7 +278,7 @@ fn painted_code_row(
     highlights: &[rune_kit::syntax::Highlight],
     marks: Option<&[changes::Span]>,
     p: &Palette,
-    whole_cell: bool,
+    diff_width: Option<f32>,
 ) -> El {
     use rune_kit::syntax::{Paint, Syntax};
     let l = Look::new(p.dark);
@@ -303,7 +307,7 @@ fn painted_code_row(
             if x >= y || !line.is_char_boundary(x) || !line.is_char_boundary(y) {
                 continue;
             }
-            if whole_cell {
+            if diff_width.is_some() {
                 let span = rune::Span::new(x, y).color(c);
                 ink_spans.push(if w == 1 { span.bg(word, 0.0) } else { span });
             } else {
@@ -353,21 +357,26 @@ fn painted_code_row(
     if cursor < line.len() {
         spans = piece(spans, cursor, line.len(), ink)
     }
-    if whole_cell {
+    // The two numbers and the sign occupy the fixed tracks of the grid.
+    // shell.css:2500–2505.
+    const NUMBER_GUTTER: f32 = 44.0;
+    const SIGN_GUTTER: f32 = 18.0;
+    if let Some(width) = diff_width {
         // DiffView.tsx's code cell is a single text flow. Use the grid's whole
         // remaining column before wrapping it (shell.css:2500–2505,2623–2629),
         // not the intrinsic width of an individual token.
+        let code_width = (width - 2.0 * NUMBER_GUTTER - SIGN_GUTTER - l.t.px("space-6")).max(0.0);
         spans = spans.child(rune::rich(line.to_owned(), ink_spans).font(style).color(ink)
-            .grow(1.0).min_w(0.0).wrap_anywhere().selectable(true));
+            .w(code_width).min_w(0.0).wrap_anywhere().selectable(true));
     }
     let gutter = |key, n: Option<usize>| {
-        row().w(44.0).key(key).justify_end().pr(9.0)
+        row().w(NUMBER_GUTTER).key(key).justify_end().pr(9.0)
             .child(text(n.map(|n| n.to_string()).unwrap_or_default()).font(style).color(l.c("diff-gutter")))
     };
     row().w_full().items_start().fill(fill)
         .child(gutter("diff-old", r.old))
         .child(gutter("diff-new", r.new))
-        .child(row().w(18.0).key("diff-sign").justify_center().child(text(sign).font(style).color(sign_tone)))
+        .child(row().w(SIGN_GUTTER).key("diff-sign").justify_center().child(text(sign).font(style).color(sign_tone)))
         .child(spans)
 }
 

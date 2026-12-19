@@ -255,8 +255,8 @@ fn beside_changes_wraps_only_when_the_code_exceeds_its_column() {
         let Some(Ok(diff)) = &mut s.changes.diff else { panic!("fixture diff"); };
         diff.files[1].hunks[0].rows[0].text = "long context line ".repeat(30);
     });
-    rt.frame(0.016);
+    for _ in 0..15 { rt.frame(0.03); }
     let long = line(&rt, "diff-row-0-0");
     assert!((long[2] - short[2]).abs() < 0.5, "a long line does not widen the grid");
-    assert!(long[3] > short[3] * 2.0, "the remaining column wraps a genuinely long line");
+    assert!(long[3] > short[3] * 2.0, "the remaining column wraps a genuinely long line: {short:?} → {long:?}");
 }

@@ -861,13 +861,16 @@ fn render_file_tree(
     }
 }
 
-/// The file tree and commits occupy a 190-point rail, separate from the diff scroller (shell.css:7969–8046).
+/// shell.css:7969–7975, including the rail’s right hairline.
+const FILE_RAIL_WIDTH: f32 = 190.0;
+
+/// The file tree and commits occupy this rail, separate from the diff scroller (shell.css:7969–8046).
 fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette, beside: bool, body_height: Option<f32>) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let tree = changes::tree_of(&diff.files);
     let mut rows = Vec::new();
     render_file_tree(&tree, &diff.files, &panel.closed_folders, beside.then_some(panel.folder.as_path()), "", 0, p, &mut rows);
-    let mut files = col().w(190.0).h_full().min_h(0.0)
+    let mut files = col().w(FILE_RAIL_WIDTH).h_full().min_h(0.0)
         .key("changes-side")
         .label("Changed files")
         .border_sides([0.0, 1.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
@@ -1184,12 +1187,15 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>, body_height: Option<f3
                             .child(words),
                     );
                 }
-                if open && beside {
+                if let Some(w) = width.filter(|_| open) {
                     // ChangesPanel.tsx:278 uses DiffView, including for Markdown.
                     // DocumentChange and earlier-turn views belong to FileViewer.
                     let copy = f.after().map(|after| reply_actions::copy_button(s.copy_feedback.as_ref(), after, p));
+                    // The left viewer hairline and optional file rail sit outside the
+                    // diff grid (shell.css:7971–7975,20896–20902).
+                    let diff_width = w - 1.0 - if panel.files { FILE_RAIL_WIDTH } else { 0.0 };
                     file = file.child(crate::diff_view::diff_view(
-                        s, crate::diff_view::Place::Panel(i), f, false, None,
+                        s, crate::diff_view::Place::Beside { file: i, diff_width }, f, false, None,
                         (panel.folder.to_str(), crate::diff_notes_ui::may_note(s)), copy, p,
                     ));
                 } else if open {
