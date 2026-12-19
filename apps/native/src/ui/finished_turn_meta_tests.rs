@@ -16,7 +16,6 @@ fn token_px(name: &str) -> f32 {
 }
 
 fn draw(width: f32, smoothing: FontSmoothing, command: &str) -> Vec<ElementInfo> {
-    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
     let trace = Trace {
         segments: [
             ("duration", "42s", None),
@@ -65,6 +64,7 @@ fn last_baseline(e: &ElementInfo, font: rune::TextStyle) -> f32 {
 
 #[test]
 fn the_finished_trace_keeps_order_type_and_six_point_separator_margins() {
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
     // CSS-only measurement: Thread.tsx:682–688; shell.css:12359–12369,15072–15097.
     let trace = rule(".lc-turnfoot__trace");
     let sep = rule(".lc-turnfoot__trace .lc-trace__seg:has(+ .lc-trace__seg)::after");
@@ -105,6 +105,7 @@ fn the_finished_trace_keeps_order_type_and_six_point_separator_margins() {
 // case: wraps a turn's closing line by whole parts instead of cutting it at the Copy button
 #[test]
 fn the_closing_line_wraps_whole_parts_and_a_long_part_wraps_inside_itself() {
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
     // Electron main/the-thread-beside-the-browser-keeps-its-parts-whole.test.ts:34–40.
     let rule = rule(".lc-turnfoot__trace .lc-trace__seg:not(:first-child)");
     assert!(rule.contains("display: inline-block;") && rule.contains("max-width: 100%;"));
@@ -140,7 +141,6 @@ fn the_closing_line_wraps_whole_parts_and_a_long_part_wraps_inside_itself() {
 const STOP_WORDS: [&str; 3] = ["stopped at 20s", "nothing was changed", "ran sleep 20 && echo done · it did not report"];
 
 fn stopped_window(copy: bool, dark: bool, smoothing: FontSmoothing) -> Vec<ElementInfo> {
-    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
     let mut state = State::default();
     crate::scenes::reply_code_scene(&mut state);
     state.appearance = Some(dark);
@@ -177,6 +177,7 @@ fn stopped_piece<'a>(els: &'a [ElementInfo], words: &str) -> &'a ElementInfo {
 // its bottom aligns with the preceding text baseline (6.796875px lift at 1219px).
 #[test]
 fn a_stopped_footer_without_copy_aligns_the_amber_box_bottom() {
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
     let (ui, mono) = electron_trace_fonts();
     assert!(rule(".lc-trace__seg:last-child").contains("overflow: hidden;"));
     for dark in [true, false] {
@@ -200,6 +201,7 @@ fn a_stopped_footer_without_copy_aligns_the_amber_box_bottom() {
 // baseline rather than the bottom of its own box.
 #[test]
 fn a_stopped_footer_with_copy_aligns_the_amber_text_baseline() {
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
     let (ui, mono) = electron_trace_fonts();
     for dark in [true, false] {
         for smoothing in SMOOTH {
