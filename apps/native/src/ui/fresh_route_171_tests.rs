@@ -49,9 +49,10 @@ fn fresh_home_shows_and_sends_edit_and_account_default_without_erasing_an_explic
     }
     let (sender, receiver) = mpsc::channel();
     locust_core::engine_api::install(Arc::new(Capture(sender))).unwrap();
-    for (explicit, expected_mode, expected_model) in [
-        (false, Mode::AcceptEdits, "account-default"),
-        (true, Mode::Ask, "gpt-6.1-sol"),
+    for (explicit, acp, expected_mode, expected_model) in [
+        (false, false, Mode::AcceptEdits, "account-default"),
+        (true, false, Mode::Ask, "gpt-6.1-sol"),
+        (false, true, Mode::ApproveEach, "acp_fixture"),
     ] {
         let mut s = home(true);
         if explicit {
@@ -59,6 +60,13 @@ fn fresh_home_shows_and_sends_edit_and_account_default_without_erasing_an_explic
             pick_composer_model(&mut s, "codec", TurnPick {
                 runtime: Some("codex".into()), model: "gpt-6.1-sol".into(), effort: None, account: None,
             });
+        }
+        if acp {
+            // On this fallback destination the model ID is the configured agent ID.
+            // There is no provider default that can identify that agent (runtime/acp.rs:81–88).
+            s.teammates[0].runtime = Some("acp".into());
+            s.teammates[0].model = Some("acp_fixture".into());
+            s.teammates[0].runs_in = "approve-each".into();
         }
         s.draft.replace_text("Say hello.");
         let mut rt = Box::new(rune::Runtime::new(s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0)));
@@ -68,10 +76,12 @@ fn fresh_home_shows_and_sends_edit_and_account_default_without_erasing_an_explic
         let all = rt.elements();
         let mode = all.iter().find(|e| !e.exiting && e.key.as_deref() == Some("mode-chip")).unwrap();
         let model = all.iter().find(|e| !e.exiting && e.key.as_deref() == Some("model-chip")).unwrap();
-        assert_eq!(mode.label.as_deref(), Some(if explicit { "Mode: Ask" } else { "Mode: Edit" }));
-        let label = model.label.as_deref().unwrap();
-        if explicit { assert!(label.contains("GPT-6.1 Sol"), "{label}"); }
-        else { assert_eq!(label, "Codex", "do not advertise a saved teammate model"); }
+        if !acp {
+            assert_eq!(mode.label.as_deref(), Some(if explicit { "Mode: Ask" } else { "Mode: Edit" }));
+            let label = model.label.as_deref().unwrap();
+            if explicit { assert!(label.contains("GPT-6.1 Sol"), "{label}"); }
+            else { assert_eq!(label, "Codex", "do not advertise a saved teammate model"); }
+        }
         let reusable = group_settings_dialog::current_composer_route(&rt.state).expect("the visible route is usable");
         assert_eq!(reusable.model, expected_model);
         assert_eq!(reusable.mode, expected_mode.as_str());
@@ -82,7 +92,11 @@ fn fresh_home_shows_and_sends_edit_and_account_default_without_erasing_an_explic
         let (sent, origin) = receiver.recv_timeout(Duration::from_secs(3)).expect("the real Send reached the engine boundary");
         assert!(sent.conversation.is_none());
         assert_eq!(sent.prompt, "Say hello.");
-        assert_eq!(sent.model.as_deref(), Some(expected_model));
+        assert_eq!(sent.model.as_deref(), (!acp).then_some(expected_model));
+        if acp {
+            assert_eq!(sent.teammate.runtime.as_deref(), Some("acp"));
+            assert_eq!(sent.teammate.model.as_deref(), Some(expected_model));
+        }
         assert_eq!(origin.mode, Some(expected_mode));
     }
 }

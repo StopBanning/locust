@@ -1323,8 +1323,9 @@ impl<'a> ComposerTarget<'a> {
     }
 
     fn fresh_account_default(&self, runtime: &str) -> Option<&'static str> {
-        // App.tsx:2414,2656–2687. Leave the preferred named free routes alone.
-        (self.fresh_home() && !matches!(runtime, "opencode" | "kilo"))
+        // App.tsx:2414,2656–2687. Leave preferred named free routes alone.
+        // A configured ACP route is itself the agent selector (runtime/acp.rs:81–88).
+        (self.fresh_home() && !matches!(runtime, "opencode" | "kilo" | "acp"))
             .then_some(locust_core::models::ACCOUNT_DEFAULT)
     }
 
