@@ -29,10 +29,13 @@ fn ago(minutes: f64) -> String {
 fn turn(began: f64, heard: f64, events: &[serde_json::Value]) -> Vec<rune::ElementInfo> {
     let mut s = State::default();
     crate::scenes::ledger_scene(&mut s, true, false);
-    let started = ago(began);
+    let now = chrono::Utc::now();
+    let before = |minutes: f64| (now - chrono::Duration::milliseconds((minutes * 60_000.0) as i64)).to_rfc3339();
+    let started = before(began);
+    s.scene_live_now_ms = Some(now.timestamp_millis());
     let pane = s.ledger.as_mut().expect("a conversation");
     pane.snapshot.live = locust_core::thread_view::live_line(events, true, &started, false);
-    pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming { before_item: 0, first_at: Some(started.clone()), last_at: Some(ago(heard)) }];
+    pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming { before_item: 0, first_at: Some(started.clone()), last_at: Some(before(heard)) }];
     let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.05);
