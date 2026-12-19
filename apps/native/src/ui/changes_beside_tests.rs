@@ -242,21 +242,24 @@ fn beside_changes_keeps_the_disclosure_with_its_path_when_git_reorders_files() {
 // case: apps/desktop/src/renderer/src/components/DiffView.tsx:53–64; shell.css:2500–2505,2623–2629.
 #[test]
 fn beside_changes_wraps_only_when_the_code_exceeds_its_column() {
-    let mut rt = mount(Some(Ok(diff_fixture())), true);
-    click(&mut rt, "changes-files");
-    let line = |rt: &Runtime<State>, key: &str| {
-        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)
-            && e.path.contains("/changes-section-1/")).expect("the modified file's line").rect
+    let measure = |fixture| {
+        let mut rt = mount(Some(Ok(fixture)), true);
+        click(&mut rt, "changes-files");
+        let line = |key: &str| {
+            rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)
+                && e.path.contains("/changes-section-1/")).expect("the modified file's line").rect
+        };
+        let row = line("diff-row-0-0");
+        let grid = element(&rt, "changes-diffs").rect;
+        assert!((row[0] - grid[0]).abs() < 0.5 && (row[0] + row[2] - grid[0] - grid[2]).abs() < 0.5,
+            "the code row spans the diff, not the full pane: row {row:?}, diff {grid:?}");
+        (row, line("diff-row-0-3"))
     };
-    let short = line(&rt, "diff-row-0-0");
-    let neighbor = line(&rt, "diff-row-0-3");
+    let (short, neighbor) = measure(diff_fixture());
     assert!((short[3] - neighbor[3]).abs() < 0.5, "a short context line fits the same row as its neighbor");
-    rt.update(|s, _| {
-        let Some(Ok(diff)) = &mut s.changes.diff else { panic!("fixture diff"); };
-        diff.files[1].hunks[0].rows[0].text = "long context line ".repeat(30);
-    });
-    for _ in 0..15 { rt.frame(0.03); }
-    let long = line(&rt, "diff-row-0-0");
-    assert!((long[2] - short[2]).abs() < 0.5, "a long line does not widen the grid");
+    let mut fixture = diff_fixture();
+    fixture.files[1].hunks[0].rows[0].text = "long context line ".repeat(30);
+    let (long, _) = measure(fixture);
+    assert!(long[2] <= short[2] + 0.5, "a long line does not widen the grid: {short:?} → {long:?}");
     assert!(long[3] > short[3] * 2.0, "the remaining column wraps a genuinely long line: {short:?} → {long:?}");
 }
