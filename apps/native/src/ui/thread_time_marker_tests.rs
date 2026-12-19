@@ -99,14 +99,18 @@ fn the_gap_rule_marks_two_minutes_and_names_the_other_day_above_its_prompt() {
         e.label.as_deref().is_some_and(|s| s.ends_with("minutes in"))).count(), 2);
 }
 
-// Thread.tsx:682–688 and missionView.ts:1814–1817,1890–1894:
-// the footer measures that turn's recorded event span, not the quiet between turns.
+// Thread.tsx:682–688 and missionView.ts:1814–1817,4147–4162:
+// the foot is only for turns with activity, and measures that turn's events, not the quiet between turns.
 #[test]
 fn each_finished_turn_and_the_stopped_turn_keep_their_own_elapsed_time() {
     let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let rt = mounted(fixture());
-    assert_eq!(rt.elements().iter().filter(|e| e.text.as_deref() == Some("20s")).count(), 3);
+    assert_eq!(rt.elements().iter().filter(|e| e.text.as_deref() == Some("20s")).count(), 1,
+        "the two reply-only turns have no turn foot");
+    let duration = word(&rt, "20s").rect[1];
+    assert!(duration > word(&rt, "Check the workspace.").rect[1]);
     let stopped = word(&rt, "stopped at 20s");
+    assert!(duration < stopped.rect[1]);
     assert!(stopped.rect[1] > word(&rt, "Wait for the check to finish.").rect[1]);
     assert!(stopped.rect[1] < word(&rt, "What should I do next?").rect[1]);
 }
