@@ -360,19 +360,30 @@ fn receipt_card(s: &State, p: &Palette, r: Receipt) -> Option<El> {
             }
         }
     }
+    let cancelled = r.tone == "muted";
+    // The terminal card sits inside its one-pixel edge. The head's own
+    // control-size line is taller than either metadata caption in it.
+    // shell.css:1898–1905,1934–1937,2817–2823,9461–9465.
+    let rail = type_::COMMAND_NOTE.mono();
+    let head_line = l.ty.control.size * type_::LEADING;
+    let vertical = l.t.px("space-4");
+    let mut head = row().key("receipt-head").w_full().py(vertical).px(l.t.px("space-5")).gap(vertical).center_y();
+    if cancelled {
+        head = head.min_h(head_line + 2.0 * vertical);
+    }
     let mut card = col()
         .key("durable-receipt")
         .w_full()
         .radius(l.t.px("radius-card"))
         .border(1.0, border)
         .child(
-            row().w_full().py(8.0).px(12.0).gap(8.0).center_y()
+            head
                 .child(
                     row().gap(8.0).center_y().grow(1.0)
-                        .child(text("DURABLE RECEIPT").key("receipt-title").font(type_::LABEL.mono()).color(l.c("text-muted")))
+                        .child(text("DURABLE RECEIPT").key("receipt-title").font(if cancelled { rail } else { type_::LABEL.mono() }).color(l.c("text-muted")))
                         .child(text(r.tag).key("receipt-tag").font(type_::LABEL.mono()).color(tag_ink)),
                 )
-                .child(text("restored from local ledger").font(type_::LABEL).color(l.c("text-muted"))),
+                .child(text("restored from local ledger").font(if cancelled { rail } else { type_::LABEL }).color(l.c("text-muted"))),
         )
         .child(
             row().key("receipt-summary").role("button").w_full().px(12.0).pb(8.0).gap(10.0).center_y()
@@ -380,12 +391,12 @@ fn receipt_card(s: &State, p: &Palette, r: Receipt) -> Option<El> {
                     let now = s.activity_open.get(&toggle).copied().unwrap_or(false);
                     s.activity_open.insert(toggle.clone(), !now);
                 })
-                .child(text(summary).spans(summary_ink).key("receipt-line").font(type_::LABEL.mono()).color(l.c("text-muted")).grow(1.0).shrink().wrap_anywhere())
+                .child(text(summary).spans(summary_ink).key("receipt-line").font(if cancelled { rail } else { type_::LABEL.mono() }).color(l.c("text-muted")).grow(1.0).shrink().wrap_anywhere())
                 .child(crate::look::controls::glyph(&l, chevron, 12.0, Some(l.c("text-muted")))),
         );
-    if r.tone == "muted" {
+    if cancelled {
         // shell.css:1934–1937: the stopped record sits in the terminal recess.
-        card = l.t.shadows("shadow-terminal").into_iter().fold(card.fill(l.c("bg-terminal")), El::box_shadow);
+        card = l.t.shadows("shadow-terminal").into_iter().fold(card.border_layout().fill(l.c("bg-terminal")), El::box_shadow);
     }
     if open {
         let line = |label: &str, value: String| {
