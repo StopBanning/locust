@@ -27,6 +27,8 @@ fn view(s: &S, _: &mut rune::Cx<S>) -> El {
         .child(row().key("switch-lit").w(32.0).h(18.0).radius(999.0).fill(l.c("switch-off-hover")))
         .child(row().key("button-edge").w(60.0).h(30.0).radius(l.t.px("radius-control")).fill(l.c("bg-control")).border(1.0, l.c("hover-border")))
         .child(row().key("button-rest-edge").w(60.0).h(30.0).radius(l.t.px("radius-control")).fill(l.c("bg-control")).border(1.0, l.c("border-control")))
+        .child(chip(&l, "30 days", false).key("off-chip").on_press(|_: &mut S| {}))
+        .child(chip(&l, "90 days", true).key("on-chip").on_press(|_: &mut S| {}))
         .child(row().key("away").w(60.0).h(30.0))
 }
 
@@ -201,5 +203,30 @@ fn the_primary_button_hover_uses_the_background_transition_in_both_directions() 
         assert!(!near(early, rest) && !near(early, lit), "in flight on exit: {early:?}");
         run(&mut rt, seconds("motion-hover"));
         assert!(near(paint(&rt, "primary").0, rest));
+    }
+}
+
+// Screens.tsx:1135–1160 mounts the retention pills. The selected .lc-chip.is-on
+// comes after the equally specific :hover rule (shell.css:16033–16053).
+#[test]
+fn an_unselected_retention_chip_fades_and_a_selected_one_keeps_its_tint() {
+    let css = SHELL_170;
+    assert!(css.find(".lc-chip:hover {").unwrap() < css.find(".lc-chip.is-on {").unwrap());
+    for dark in [false, true] {
+        let mut rt = window(S { dark, on: false, disabled: false });
+        let t = seconds("motion-hover");
+        let selected = paint(&rt, "on-chip").0;
+        point_at(&mut rt, "off-chip");
+        let early = info(&rt, "off-chip").hover;
+        assert!(early > 0.0 && early < 1.0, "the retention pill is still fading: {early}");
+        run(&mut rt, t);
+        assert!(near(paint(&rt, "off-chip").0, Look::new(dark).c("bg-selected").premul(1.0)));
+        point_at(&mut rt, "on-chip");
+        run(&mut rt, t);
+        assert!(near(paint(&rt, "on-chip").0, selected), "is-on wins over hover");
+        let (x, y) = rt.find("on-chip").unwrap();
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(info(&rt, "on-chip").scale, 1.0, "Electron has no authored active transform for this class");
     }
 }
