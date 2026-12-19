@@ -105,8 +105,13 @@ impl ViewMemo {
         self.shimmer.set(Some(true));
     }
 
-    pub(crate) fn drew_live_register(&self, has_clock: bool) {
+    /// True when this register was drawn inside the main window's view.
+    /// A standalone transcript renderer must not install that window's
+    /// stateful scheduling handlers.
+    pub(crate) fn drew_live_register(&self, has_clock: bool) -> bool {
+        if !self.open.get() { return false; }
         self.live_register.set((true, has_clock));
+        true
     }
 
     pub(crate) fn live_register(&self) -> (bool, bool) {

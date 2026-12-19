@@ -1045,7 +1045,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         let now = s.scene_live_now_ms.unwrap_or_else(wall_now_ms);
         let elapsed = chrono::DateTime::parse_from_rfc3339(&live.started_at).ok()
             .map(|at| (now - at.timestamp_millis()).max(0) as u64);
-        s.view_memo.drew_live_register(elapsed.is_some());
+        let track_live_paint = s.view_memo.drew_live_register(elapsed.is_some());
         // PRESSING STOP SAYS SO AT ONCE (REVIEW-ui-changes-2026-11-26.md change 7, Colin's yes 26 Nov). Electron only dims
         // the Stop button (Composer.tsx:2315-2333) and its live line goes on saying what it was doing, orb turning, until
         // the agent answers, which can take seconds; here the line says "Stopping…" and stands still until it does.
@@ -1080,24 +1080,20 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             ).map(|orb| orb.mr(orb_margin)))
             // The headline is the label's hover title too, for a row that ellipsizes (lc-livestep__label's `title`).
             // The word sweeps (`.lc-sweep`): a painted word with a highlight passing over it, so it is never stale text.
-            .child(crate::working_shimmer::live_word(&words, s.frame_clock, p.muted, crate::look::controls::Look::new(p.dark).c("text-name"), s.reduced_motion.get() || stopping, &s.peaks)
-                .key("live-step-label").shrink().truncate().help(headline)
-                .on_intersection(|s: &mut State, on, tx| {
-                    s.live_word_on_screen = on;
-                    if on { tx.paint_after(std::time::Duration::ZERO); }
-                    tx.live_only();
-                }));
+            .child(watch_live_paint(
+                crate::working_shimmer::live_word(&words, s.frame_clock, p.muted, crate::look::controls::Look::new(p.dark).c("text-name"), s.reduced_motion.get() || stopping, &s.peaks)
+                    .key("live-step-label").shrink().truncate().help(headline),
+                track_live_paint, |s| &mut s.live_word_on_screen,
+            ));
         // ThreadItems.tsx:1233; shell.css:10157–10164: the duration is its own text
         // after the generated dot and space, with no flex gap inside the caption.
         if let Some(ms) = elapsed {
-            line = line.child(row().key("live-step-clock").center_y().shrink_weight(0.0)
-                .child(live_rail_dot("live-step-time-dot", p.muted))
-                .child(live_rail_text(live_clock(ms), p.muted).key("live-step-time"))
-                .on_intersection(|s: &mut State, on, tx| {
-                    s.live_clock_on_screen = on;
-                    if on { tx.paint_after(std::time::Duration::ZERO); }
-                    tx.live_only();
-                }));
+            line = line.child(watch_live_paint(
+                row().key("live-step-clock").center_y().shrink_weight(0.0)
+                    .child(live_rail_dot("live-step-time-dot", p.muted))
+                    .child(live_rail_text(live_clock(ms), p.muted).key("live-step-time")),
+                track_live_paint, |s| &mut s.live_clock_on_screen,
+            ));
         }
         // ThreadItems.tsx:1239–1247; shell.css:10167–10180: the quiet caption
         // puts the font-inheriting link exactly one space-2 after its own text.
@@ -1431,6 +1427,16 @@ const RAIL_META: rune::TextStyle = type_::REPLY_CODE.lh(type_::REPLY_CODE.size *
 /// A browser's inline text takes the glyphs' fractional advance. Rune normally
 /// rounds a text cell up to the device pixel; fixed advances avoid accumulating
 /// that rounding between the dot, the note and the link (shell.css:10157–10179).
+/// Give the main window's poll one chance to catch up on entering the clip.
+fn watch_live_paint(element: El, track: bool, shown: fn(&mut State) -> &mut bool) -> El {
+    if !track { return element; }
+    element.on_intersection(move |s: &mut State, on, tx| {
+        *shown(s) = on;
+        if on { tx.paint_after(std::time::Duration::ZERO); }
+        tx.live_only();
+    })
+}
+
 fn live_rail_text(words: impl Into<String>, ink: rune::Color) -> El {
     let words = words.into();
     let advance = rune::text::advance(&words, RAIL_META);
