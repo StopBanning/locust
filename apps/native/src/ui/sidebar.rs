@@ -2396,6 +2396,7 @@ pub(super) const FOOTER_EDGE: f32 = 1.0;
 fn footer(l: &crate::look::controls::Look, found: &[locust_core::agents::Found]) -> El {
     let ready = locust_core::agents::connected_count(found);
     let noun = if ready == 1 { "agent" } else { "agents" };
+    let hover = crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS);
     let cell = |icon: &'static rune::Icon, words: &'static str, help: String, press: fn(&mut State)| {
         row()
             .px(FOOTER_PAD_X)
@@ -2403,7 +2404,7 @@ fn footer(l: &crate::look::controls::Look, found: &[locust_core::agents::Found])
             .gap(FOOTER_GAP)
             .center()
             .radius(FOOTER_RADIUS)
-            .hover(l.c("hover-surface"))
+            .hover(l.c("hover-surface")).hover_motion(hover, hover)
             .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-secondary"))))
             // Inherits body's 1.55 unitless line-height (shell.css:29, tokens.css:570).
             .child(text(words).font(type_::SIDEBAR_FOOTER.lh(type_::SIDEBAR_FOOTER.size * type_::LEADING)).color(l.c("text-secondary")))
