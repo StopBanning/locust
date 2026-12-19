@@ -1720,8 +1720,7 @@ fn appearance_body(s: &State, p: &Palette) -> El {
                 let paper = s.settings_panel.settings.code_font == "paper";
                 let options = [("geist", "Geist Mono", "settings-code-font-geist", !paper), ("paper", "Paper Mono", "settings-code-font-paper", paper)]
                     .into_iter().map(|(value, label, key, on)| {
-                        components::segmented_choice_in_family(&l, key, label, on, Some(rune::Family::Named(label)))
-                            .on_press_tx(move |s: &mut State, tx| {
+                        components::segmented_font_choice(&l, key, label, on, rune::Family::Named(label), move |s: &mut State, tx| {
                             if appearance_row_active(s, "Code font") { set_code_font(s, value, tx); }
                         })
                     });
