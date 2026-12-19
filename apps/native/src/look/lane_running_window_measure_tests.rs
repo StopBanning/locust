@@ -600,3 +600,121 @@ fn measure_a_running_thread_with_only_the_live_line_moving() {
             shaped, rt.stats.layout_nodes, all_instances as f64 / f64::from(frames), crate::look::orb::frames_drawn() - start_orbs);
     }
 }
+
+/// The same real window, with a compact rail and its other animations still. The
+/// live register is the only animation source (or nothing while it is clipped).
+fn live_line_only_window(running: bool) -> Runtime<State> {
+    let mut rt = window("m_1", running);
+    rt.update(|s, _| {
+        for row in &mut s.recent { row.state = "completed".into(); }
+        s.window_focused = false;
+        s.layout_pref = "compact".into();
+        s.browser.initialized = true;
+        s.scene_live_now_ms = Some(LIVE_PROBE_START_MS + 12_000);
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(!crate::sidebar::shimmering_as_built(&rt.state), "no independent sidebar sweep");
+    rt
+}
+
+const LIVE_PROBE_START_MS: i64 = 1_788_558_420_000;
+
+fn register_is_below_clip(rt: &Runtime<State>) -> bool {
+    let nodes = rt.elements();
+    let bottom = nodes.iter().find(|n| n.key.as_deref() == Some("messages"))
+        .map(|n| n.rect[1] + n.rect[3]).unwrap();
+    ["live-step-label", "live-step-clock"].iter().all(|key| nodes.iter()
+        .find(|n| n.key.as_deref() == Some(*key)).is_some_and(|n| n.rect[1] >= bottom))
+}
+
+// ThreadItems.tsx:1060–1070 reads the elapsed time from the event; the
+// CSS highlight at shell.css:10273–10316 only paints the clipped live word.
+#[test]
+fn clipped_live_register_asks_no_sweep_or_clock_frames_and_catches_up_on_return() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let mut rt = live_line_only_window(true);
+    scroll_witness(&mut rt, true);
+    assert_eq!(rt.state.live_clock_shown, Some(12));
+    assert!(rt.state.band_wake.is_some(), "the visible word needs a sweep beat");
+    scroll_witness(&mut rt, false);
+    assert!(register_is_below_clip(&rt), "the register stays mounted, below the thread clip");
+    rt.state.scene_live_now_ms = Some(LIVE_PROBE_START_MS + 16_100);
+    for _ in 0..30 { rt.frame(VSYNC); }
+    assert!(rt.state.band_wake.is_none(), "a clipped word must not repaint the window");
+    assert!(rt.state.live_clock_wake.is_none(), "nothing schedules a clipped caption");
+    assert_eq!(rt.state.live_clock_shown, Some(12), "the invisible caption is not rebuilt");
+    assert!(crate::messages::live_sweeping(&rt.state), "a clipped line does not stop the turn");
+
+    scroll_witness(&mut rt, true);
+    assert!(rt.state.band_wake.is_some(), "the live highlight wakes again");
+    assert!(rt.state.live_clock_wake.is_some(), "the visible caption has its own next tick");
+    assert_eq!(rt.state.live_clock_shown, Some(16), "read elapsed from the event, not from scroll time");
+    assert!(rt.elements().iter().any(|n| n.key.as_deref() == Some("live-step-time") && n.text.as_deref() == Some("16s")));
+}
+
+// The intentionally frozen Native Stopping label has no highlight to paint.
+// Electron's reduced-motion sweep likewise leaves only the base word (shell.css:10310–10316).
+#[test]
+fn a_flat_stopping_word_keeps_the_visible_clock_but_does_not_ask_to_sweep() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let mut rt = live_line_only_window(true);
+    scroll_witness(&mut rt, true);
+    assert!(rt.state.band_wake.is_some());
+    rt.update(|s, _| {
+        s.stopping = rune::Latest::default().debounce(Duration::from_secs(60));
+        s.stopping.request("m_1".to_owned(), |id| (id, Ok("Stop requested".to_owned())));
+    });
+    for _ in 0..8 { rt.frame(VSYNC); }
+    assert!(rt.elements().iter().any(|n| n.key.as_deref() == Some("live-step-label") && n.text.as_deref() == Some("Stopping…")));
+    assert!(rt.state.live_clock_wake.is_some(), "the running turn still shows elapsed time");
+    assert!(rt.state.band_wake.is_none(), "a solid word needs no 50ms sweep wake");
+    rt.state.stopping.cancel();
+}
+
+#[test]
+#[ignore = "manual host-paced running thread probe"]
+fn measure_live_register_actual_frame_requests() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    for (name, running, bottom) in [
+        ("in view", true, true),
+        ("clipped", true, false),
+        ("settled", false, true),
+    ] {
+        let mut rt = live_line_only_window(running);
+        scroll_witness(&mut rt, bottom);
+        assert_eq!(rt.scroll_at_bottom("messages"), Some(bottom));
+        assert!(!running || bottom || register_is_below_clip(&rt));
+        // Start a new virtual epoch from what the setup frames advanced.
+        let mut logical = 8.0 * VSYNC;
+        let begin = logical;
+        let start = Instant::now();
+        let start_cpu = cpu_seconds();
+        let (commits, rasters) = (rt.stats.commits, crate::look::orb::frames_drawn());
+        let mut animating = false;
+        let mut frames = 0;
+        let mut instances = 0;
+        let mut samples = Vec::new();
+        while logical - begin < 4.0 {
+            let next = rt.wake_deadline().map(|due| due.max(logical + TIMER_FRAME));
+            let at = if animating { logical + VSYNC } else if let Some(soon) = next { soon } else { break };
+            let offset = at - begin;
+            if offset > 4.0 { break; }
+            if let Some(wait) = (start + Duration::from_secs_f64(offset)).checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+            rt.state.scene_live_now_ms = Some(LIVE_PROBE_START_MS + 12_000 + (offset * 1000.0) as i64);
+            let (ms, _, active) = step(&mut rt, &mut logical, at);
+            animating = active;
+            frames += 1;
+            instances += rt.instances.len();
+            samples.push(ms);
+        }
+        let cpu = cpu_seconds() - start_cpu;
+        assert_eq!(rt.scroll_at_bottom("messages"), Some(bottom));
+        samples.sort_by(f64::total_cmp);
+        println!("register {name}: frames={frames}/4s commits={} instances={instances} orb_rasters={} process_cpu_ms={:.1} frame_ms_p50={:.3} frame_ms_p90={:.3}",
+            rt.stats.commits - commits, crate::look::orb::frames_drawn() - rasters, 1000.0 * cpu,
+            quantile(&samples, 0.5), quantile(&samples, 0.9));
+    }
+}
