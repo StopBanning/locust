@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-19T20:35Z): piece 4 done (df5d4e0ed). Piece 5: OpenCode 2 command guard, Kilo one-click install, command file as prompt (parity rows).
+- Duet Track A (2026-12-19T20:36Z): piece 5 done (2eb528e0b). Piece 6: model-catalog, merging claude-models-1 cced117bd into duet/opencode-rows-1.
 - Duet Track B (2026-12-19T19:40Z): duet/door-rows-1 (exec 4d9093cb1). Pieces 1-6 read against Electron 3f8b2e0b2; tests written, breaks running, commits next. Piece 1 fixes a voice call's mode/model refusal words (door_tools.rs). Files: core door_tools.rs, other_apps_ask_teammates_tests.rs, shell_path.rs tests, routine_hooks_tests.rs, tests/standalone_locust.rs, parity rows. Piece 6 needs no Folder: code (core link reader only).
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
