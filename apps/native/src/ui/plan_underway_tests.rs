@@ -215,3 +215,22 @@ fn the_plan_keeps_its_border_head_and_each_steps_own_marker_box() {
         near(words[3], token("text-description") * leading, "inherited line-height");
     }
 }
+
+/// ThreadItems.tsx:869–905 and shell.css:9891–9922: the rows are a flex
+/// column, not spaced by the marker diameter. Measure the second and third
+/// from the first in the mounted conversation regardless of the scroll offset.
+#[test]
+fn the_second_and_third_plan_words_keep_the_card_row_pitch() {
+    const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let token = |name| TOKENS.split_once(&format!("--lc-{name}:")).unwrap().1
+        .split(';').next().unwrap().trim().trim_end_matches("px").parse::<f32>().unwrap();
+    let pitch = token("text-description") * token("leading-prose") + token("space-4");
+    for els in [underway(), drawn(state(false, None))] {
+        let y = |name| els.iter().find(|e| e.text.as_deref() == Some(name)).unwrap().rect[1];
+        let top = y(STEPS[0].0);
+        for (index, (word, _)) in STEPS.iter().enumerate().skip(1) {
+            assert!((y(word) - top - pitch * index as f32).abs() < 0.08,
+                "{word}: y {}, first {top}, CSS row pitch {pitch}", y(word));
+        }
+    }
+}

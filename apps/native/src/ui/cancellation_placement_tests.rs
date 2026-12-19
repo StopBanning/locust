@@ -393,3 +393,31 @@ fn the_stopped_picture_record_opens_with_a_cancelled_durable_receipt() {
     let stopped = keyed("stopped-rule").expect("CancellationCard before ReceiptCard");
     assert!(card.rect[1] > stopped.rect[1] + stopped.rect[3]);
 }
+
+/// ActivityCard.tsx's closed steps line and shell.css:2018–2029,741–747:
+/// the recorded stopped group's fold has prose leading. Its outcome is on
+/// that same line, and TurnFoot follows at the ordinary column gap.
+#[test]
+fn stopped_fold_and_its_outcome_leave_the_css_room_before_the_turn_foot() {
+    let mut s = State::default();
+    crate::scenes::thread_stopped_scene(&mut s);
+    let els = window(s, true, rune::FontSmoothing::Off).elements();
+    let main = els.iter().find(|e| e.text.as_deref() == Some("Listed a folder, ran a command")).unwrap();
+    let outcome = els.iter().find(|e| e.text.as_deref() == Some("1 did not report")).unwrap();
+    let fold = els[main.parent.unwrap()].rect;
+    let trace = els.iter().find(|e| e.key.as_deref().is_some_and(|k| k.contains("/trace/"))).unwrap().rect;
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let token = |name| TOKENS.split_once(&format!("--lc-{name}:")).unwrap().1
+        .split(';').next().unwrap().trim().trim_end_matches("px").parse::<f32>().unwrap();
+    let padding = CSS.split_once("\n.lc-steps__line {").unwrap().1
+        .split_once("padding: ").unwrap().1.split_once("px ").unwrap().0.parse::<f32>().unwrap();
+    let line = token("text-control") * token("leading-prose");
+    let near = |actual: f32, expected: f32, label| {
+        assert!((actual - expected).abs() < 0.1, "{label}: {actual} vs CSS {expected}")
+    };
+    near(fold[3], line + padding * 2.0, "closed stopped fold height");
+    near(main.rect[1], fold[1] + padding, "start of fold's text");
+    near(outcome.rect[1], main.rect[1], "outcome shares the headline's y");
+    near(trace[1] - (fold[1] + fold[3]), token("space-5"), "turn foot follows at the column gap");
+}
