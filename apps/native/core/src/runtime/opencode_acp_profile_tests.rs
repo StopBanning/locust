@@ -116,8 +116,11 @@ for line in sys.stdin:
                 answer(m, {'stopReason': 'end_turn'})
             continue
         if scenario == 'flood':
+            # Past the reader's bound (20 000 records) each chunk carries 32 KiB, so the flood's end lies further past
+            # the bound's record than a pipe and the reader's buffer hold (a pipe holds 64 KiB by default and 1 MiB at
+            # most; the reader reads 8 KiB ahead): its last chunk is written only if the reader queued past its bound.
             for i in range(20100):
-                text(f'Chunk {i}.')
+                text(f'Chunk {i}.' + (' ' * 32768 if i >= 20000 else ''))
             answer(m, {'stopReason': 'end_turn'})
             open('flooded', 'w').close()
             continue
@@ -647,7 +650,10 @@ fn stops_on_record_overflow_without_replacing_the_admitted_process() {
     let mut rt = OpenCode::spawn(&mut command(&t.0, "flood")).unwrap();
     rt.start(&turn(&t.0)).unwrap();
     // Nothing is read while the peer floods: the reader's bound (acp.rs `DEFAULT_MAX_QUEUED_RECORDS`, Electron's
-    // `maxQueuedRecords` default of 20 000) is passed and the process stopped.
+    // `maxQueuedRecords` default of 20 000) is passed and the process stopped. The peer writes `flooded` after its
+    // last chunk, which it reaches only if the reader queued past its bound. (Until 19 Dec the flood ended 100 short
+    // chunks past the bound, less than a Linux pipe holds: the peer could finish a pipe's worth ahead of the reader,
+    // and this test, reading from `flooded` on, kept the queue under its bound. CI's linux-tests saw run.completed.)
     let until = Instant::now() + crate::load_waits::UNDER_LOAD;
     loop {
         let pid = spawns(&t.0).first().and_then(|s| s["pid"].as_i64());
@@ -662,6 +668,7 @@ fn stops_on_record_overflow_without_replacing_the_admitted_process() {
         assert!(Instant::now() < until, "the flood never ended");
         std::thread::sleep(Duration::from_millis(20));
     }
+    assert!(!t.0.join("flooded").exists(), "the peer wrote its whole flood: the reader queued records past its bound");
     let events = drive(&mut rt);
     let last = events.last().unwrap();
     assert_eq!(last.kind, "run.failed", "{}", last.payload);
