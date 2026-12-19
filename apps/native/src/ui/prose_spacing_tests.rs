@@ -45,19 +45,22 @@ fn vertical_gap(a: &rune::ElementInfo, b: &rune::ElementInfo) -> f32 {
 
 // Electron agentText.ts:219–224,420–424; ThreadItems.tsx:589–594;
 // shell.css:1471,17152–17157. Several written empty lines are several prose
-// struts; leading/trailing padding is not a line in the paragraph.
+// struts. missionView.ts:3971–3974 and shared/decision.ts:252–254 first
+// normalize a run of bare newlines, but whitespace-only lines survive.
 #[test]
 fn adjacent_reply_paragraphs_keep_the_written_empty_lines() {
     let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     for dark in [true, false] {
-        let rt = window("\n\nFirst paragraph.\n\nSecond paragraph.\n\t\n \n\nThird paragraph.\n\n", dark);
+        let rt = window("\n\nFirst paragraph.\n\nSecond paragraph.\n\t\n \n\nThird paragraph.\n\n\n\nFourth paragraph.\n\n", dark);
         let first = word(&rt, "First paragraph.");
         let second = word(&rt, "Second paragraph.");
         let third = word(&rt, "Third paragraph.");
+        let fourth = word(&rt, "Fourth paragraph.");
         let line = electron_line();
         near(first.rect[3], line, "a single prose line");
         near(vertical_gap(&first, &second), line, "one blank line");
         near(vertical_gap(&second, &third), 3.0 * line, "three written blanks including whitespace-only lines");
+        near(vertical_gap(&third, &fourth), line, "the displayed reply uses Electron's normalized bare newline run");
     }
 }
 
@@ -102,7 +105,7 @@ fn inline_math_stays_in_its_sentence_between_written_prose_gaps() {
         (sentence.rect[1] - before.rect[1], after.rect[1] - sentence.rect[1])
     };
     let short = measure("Opening prose.\n\nFormula $c_1 = y$ follows.\n\nClosing prose.");
-    let long = measure("Opening prose.\n\n\nFormula $c_1 = y$ follows.\n\n\n\nClosing prose.");
+    let long = measure("Opening prose.\n \n\t\nFormula $c_1 = y$ follows.\n \n\t\n \nClosing prose.");
     near(long.0 - short.0, electron_line(), "one extra blank before inline math");
     near(long.1 - short.1, 2.0 * electron_line(), "two extra blanks after inline math");
 }
@@ -112,7 +115,7 @@ fn inline_math_stays_in_its_sentence_between_written_prose_gaps() {
 #[test]
 fn a_selection_crosses_the_written_prose_gap_without_losing_text() {
     let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
-    let mut rt = window("First selected paragraph.\n\n\nSecond selected paragraph.", true);
+    let mut rt = window("First selected paragraph.\n \n\t\nSecond selected paragraph.", true);
     let board = rune::clipboard::memory();
     rt.use_clipboard(&board);
     let a = word(&rt, "First selected paragraph.");
