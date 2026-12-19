@@ -870,11 +870,17 @@ fn slash_setup_gives_the_keyboard_back_to_its_composer() {
 // An overflow-only scroll lane changes the measure available to the actual pretty-wrapped note.
 #[test]
 fn job171_setup_notes_reflow_only_inside_the_overflowing_dialog_body() {
-    let px = |selector, property| {
-        setup_css_value(selector, property).strip_suffix("px").unwrap().parse::<f32>().unwrap()
+    let decl = |selector, property| {
+        let start = format!("\n{selector} {{");
+        CSS.split_once(&start).unwrap().1.split_once('}').unwrap().0
+            .split(';').filter_map(|d| d.trim().split_once(':'))
+            .find(|(name, _)| name.trim() == property).unwrap().1.trim()
     };
-    assert_eq!(setup_css_value(".lc-dialog__body", "overflow-y"), "auto");
-    assert_eq!(setup_css_value(".lc-dialog__note", "text-wrap"), "pretty");
+    let px = |selector, property| {
+        decl(selector, property).strip_suffix("px").unwrap().parse::<f32>().unwrap()
+    };
+    assert_eq!(decl(".lc-dialog__body", "overflow-y"), "auto");
+    assert_eq!(decl(".lc-dialog__note", "text-wrap"), "pretty");
     let pad = px(".lc-dialog__body", "padding");
     let gutter = px("::-webkit-scrollbar", "width");
     for (h, overflowing, dark) in [(800.0, true, true), (1250.0, false, false)] {
@@ -891,7 +897,7 @@ fn job171_setup_notes_reflow_only_inside_the_overflowing_dialog_body() {
         let expected = viewport[2] - 2.0 * pad - if overflowing { gutter } else { 0.0 };
         assert!((note[2] - expected).abs() < 0.1, "mounted wrapping measure {}, expected {expected}", note[2]);
         let line = crate::look::controls::Look::new(dark).t.px("text-description")
-            * setup_css_value(".lc-dialog__note", "line-height").parse::<f32>().unwrap();
+            * decl(".lc-dialog__note", "line-height").parse::<f32>().unwrap();
         assert!((note[3] - 2.0 * line).abs() < 0.1, "two authored lines");
     }
 }
