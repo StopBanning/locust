@@ -40,11 +40,11 @@ fn a_busy_codex_thread_keeps_the_command_and_badge_together_and_the_time_at_the_
         press(&mut rt, &key);
         let l = crate::look::controls::Look::new(dark);
         for command in ["pwd", "git-status"] {
-            let mark = words(&rt, &format!("/{command}/command-terminal"));
-            let title = words(&rt, &format!("/{command}/command"));
-            let badge = words(&rt, &format!("/{command}/badge"));
-            let timing = words(&rt, &format!("/{command}/took"));
-            let open = words(&rt, &format!("/{command}"));
+            let mark = words(&rt, &format!(":{command}/command-terminal"));
+            let title = words(&rt, &format!(":{command}/command"));
+            let badge = words(&rt, &format!(":{command}/badge"));
+            let timing = words(&rt, &format!(":{command}/took"));
+            let open = words(&rt, &format!(":{command}"));
             let px = l.t.px("space-5");
             let near = |a: f32, b: f32| (a - b).abs() < 0.5;
             assert_eq!(mark.rect[2], 14.0, "ActivityCard.tsx:772 terminal size");
@@ -57,7 +57,7 @@ fn a_busy_codex_thread_keeps_the_command_and_badge_together_and_the_time_at_the_
             assert_eq!(open.expanded, Some(false));
             assert!(open.focusable);
         }
-        let cmd = words(&rt, "/pwd");
+        let cmd = words(&rt, ":pwd");
         press(&mut rt, &cmd.key.unwrap());
         assert!(rt.elements().iter().any(|item| item.text.as_deref() == Some("/work/review-fixture")),
             "the real command row opens its recorded output");
