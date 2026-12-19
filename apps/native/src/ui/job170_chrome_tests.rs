@@ -137,7 +137,7 @@ fn job170_team_action_buttons_have_electrons_instant_press_and_tweened_wash() {
         crate::scenes::people_scene(&mut s);
         s.appearance = Some(dark);
         let mut rt = window(s, dark);
-        let mut last = None;
+        let mut last: Option<f32> = None;
         for action in ["message", "edit", "remove"] {
             let key = format!("team-{action}-argon");
             let node = scene_node(&rt, &key);
