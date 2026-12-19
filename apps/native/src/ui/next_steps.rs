@@ -30,7 +30,6 @@ const TASK_PAD_BOTTOM: f32 = 12.0;
 const WORDS_GAP: f32 = 3.0;
 /// `.lc-iconbutton { width: 28px; height: 28px }` (shell.css:17683-17688 at 3f8b2e0b2).
 const AWAY_SIZE: f32 = 28.0;
-/// `.lc-iconbutton:active:not(:disabled) { transform: scale(0.94) }` (shell.css:267-269 at 3f8b2e0b2).
 /// `.lc-nextstep__actions { gap: 6px }` (shell.css:7019).
 const ACTIONS_GAP: f32 = 6.0;
 

@@ -1000,7 +1000,7 @@ pub(super) fn press_remove(s: &mut State, id: &str) {
 /// glyph, its edge transparent, the button radius, muted; on hover the strong hover surface and the primary ink.
 fn icon_button(l: &crate::look::controls::Look, icon: &'static rune::Icon, label: String, help: &str) -> El {
     let side = 28.0;
-    row()
+    crate::look::press::css_icon_button(row()
         .size(side, side)
         .center()
         .radius(l.t.px("radius-button"))
@@ -1012,7 +1012,7 @@ fn icon_button(l: &crate::look::controls::Look, icon: &'static rune::Icon, label
         .role("button")
         .label(label)
         .help(help.to_owned())
-        .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-muted"))).group_color(l.c("text-primary")))
+        .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-muted"))).group_color(l.c("text-primary"))))
 }
 
 /// One routine as the Routines screen draws it (AutomationsScreen.tsx:289-436, `.lc-automations .lc-routinerow`,
@@ -1136,7 +1136,7 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
         let gone = id.clone();
         let blur = id.clone();
         let escape = id.clone();
-        remove
+        crate::look::press::css_icon_button(remove)
             // ArmedButton.tsx:54-58: leaving this button takes back only its own question.
             .on_focus_change_before_next_input(move |s: &mut State, focused, _| {
                 if !focused { disarm_remove(s, &blur); }
