@@ -4509,6 +4509,9 @@ mod start_cases;
 #[cfg(test)]
 #[path = "runtime_cases_tests.rs"]
 mod runtime_cases;
+#[cfg(test)]
+#[path = "skills_handed_tests.rs"]
+mod skills_handed;
 
 fn end_undo_case(t: &Temp, started: &str) {
     finished(started);
