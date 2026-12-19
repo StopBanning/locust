@@ -1365,7 +1365,7 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
             .focus_within_glow(3.0, l.c("focus-glow"))
             .fill(l.c("bg-raised"))
             .color(l.c("text-primary"))
-            .on_edit(|s: &mut State| bounded(&mut s.people_panel.fields[0], 40));
+            .on_edit(|s: &mut State| use_max_length(&mut s.people_panel.fields[0], 40));
         identity_fields = identity_fields.child(field_label(&l, "Name").key("team-label-name")).child(name_box);
         if let Some(taken) = clash {
             // `.lc-dialog__error` (shell.css:11256-11260).
