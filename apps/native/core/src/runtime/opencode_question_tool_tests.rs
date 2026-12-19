@@ -9,6 +9,7 @@ fn tools(config: &Value) -> Value {
     config["tools"].clone()
 }
 
+// case: on the server, ${sandbox}
 // case: on the server, read-only
 #[test]
 fn on_the_server_read_only() {

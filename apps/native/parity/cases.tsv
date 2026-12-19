@@ -8374,7 +8374,7 @@ packages/runtime-adapters/test/opencode-acp-profile.test.ts	stops on record over
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	settles a failed permission reply without an unhandled rejection or a second write	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	refuses an unadvertised model instead of silently changing the requested route	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	bounds staged pre-prompt permission receipts even when the inner queue keeps draining	yes
-packages/runtime-adapters/test/opencode-asks-with-the-question-card.test.ts	on the server, ${sandbox}	no
+packages/runtime-adapters/test/opencode-asks-with-the-question-card.test.ts	on the server, ${sandbox}	yes
 packages/runtime-adapters/test/opencode-asks-with-the-question-card.test.ts	on run, ${sandbox}	no
 packages/runtime-adapters/test/opencode-asks-with-the-question-card.test.ts	in Approve each, which asks for everything else	yes
 packages/runtime-adapters/test/opencode-asks-with-the-question-card.test.ts	in a worktree, beside the repository it may reach	yes
