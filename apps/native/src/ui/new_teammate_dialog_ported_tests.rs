@@ -753,3 +753,18 @@ fn job171_teammate_instructions_stop_at_the_html_limit_in_the_mounted_box() {
     rt.frame(0.0);
     assert_eq!(rt.state.people_panel.fields[2].text, "Check the new version.", "a selection makes room for its replacement");
 }
+
+// case: NewTeammateDialog.tsx:518–531 lets a replacement fit within the Name input's maxLength.
+#[test]
+fn job171_name_replacement_can_use_the_room_in_its_selection() {
+    let limit: usize = DIALOG_TSX.split_once("value={name}").unwrap().1
+        .split_once("maxLength={").unwrap().1.split_once('}').unwrap().0.parse().unwrap();
+    let mut s = state(Some(wren()));
+    s.people_panel.fields[0] = field(&"A".repeat(limit));
+    let mut rt = draw(s);
+    press(&mut rt, "person-field-0");
+    rt.key(rune::Key::Command('a').into());
+    rt.paste("B".repeat(limit + 1));
+    rt.frame(0.0);
+    assert_eq!(rt.state.people_panel.fields[0].text, "B".repeat(limit));
+}
