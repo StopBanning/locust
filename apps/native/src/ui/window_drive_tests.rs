@@ -7701,3 +7701,7 @@ mod outside_sidebar_start_tests;
 #[cfg(test)]
 #[path = "other_app_start_tests.rs"]
 mod other_app_start_tests;
+
+#[cfg(unix)]
+#[path = "folder_line_drive_tests.rs"]
+mod folder_line_drive_tests;
