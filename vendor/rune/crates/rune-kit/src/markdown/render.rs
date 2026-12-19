@@ -234,7 +234,7 @@ impl Renderer {
                         sp.color = own.color;
                     }
                     if in_link.is_none_or(|l| l.bg.is_none()) {
-                        sp = sp.bg(s.code_bg, s.inline_code_pad);
+                        (sp.bg, sp.bg_pad, sp.bg_font_box_pad) = (own.bg, own.bg_pad, own.bg_font_box_pad);
                     }
                 }
                 Style::CodePad => {

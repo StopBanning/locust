@@ -148,6 +148,9 @@ pub const INLINE_CODE_BORDER: f32 = 1.0;
 /// Room between inline code's words and its chip's outer edge: `padding: 1px 5px` (shell.css:16423) plus the border, as
 /// Rune measures a chip's padding from its outer edge and CSS inside the border.
 pub const INLINE_CODE_PAD: f32 = 5.0 + INLINE_CODE_BORDER;
+/// Same CSS rule at pinned Electron shell.css:1861–1869,16313–16320: 1px vertical padding
+/// plus the border outside the mono font box. The paragraph still owns line height.
+pub const REPLY_INLINE_CODE_PAD_Y: f32 = 1.0 + INLINE_CODE_BORDER;
 
 /// A list item's words in a reply: an `li`'s text is not a `p`, so `.lc-agentline p` never reaches it and it keeps the
 /// body's `--lc-text-body` (13.5) on `--lc-leading-prose`, at every reply size.

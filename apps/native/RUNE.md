@@ -272,3 +272,8 @@ Move it on purpose, in its own commit, never alongside a feature.
 hollow circle on the next level and a filled square thereafter, following Chromium's defaults on Electron's nested
 `<ul>`s (`ThreadItems.tsx:385–407`, `shell.css:16327–16343,19224–19227`). The existing dot's diameter, baseline and ink
 still apply; only the reply opts in. Numbered lists and other consumers are unchanged.
+
+**Reply code chip height (Job 169).** The Markdown `inline_code_font_box` style and span's vertical font-box padding
+are opt-in paint only: inline code in Native replies follows Electron's mono ascent/descent plus vertical padding and
+border (`shell.css:1861–1869,16313–16320`), including beside inline math. Default span decorations still use cap height
+and none of these values affect the text line's own metrics.

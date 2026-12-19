@@ -18,6 +18,9 @@ pub struct Span {
     /// Rounded background behind the span's runs (inline code), padded by `bg_pad` points.
     pub bg: Option<Color>,
     pub bg_pad: f32,
+    /// If set, paint around the run's font ascent/descent with this vertical padding,
+    /// rather than the default cap-height decoration. Does not change text layout.
+    pub bg_font_box_pad: Option<f32>,
     pub underline: Option<Color>,
     /// The family's italic face, or a synthetic oblique when it has none.
     pub italic: bool,
@@ -70,6 +73,12 @@ impl Span {
     pub fn bg(mut self, color: Color, pad: f32) -> Span {
         self.bg = Some(color);
         self.bg_pad = pad;
+        self
+    }
+
+    /// Paint the span background around its font box with this vertical padding.
+    pub fn bg_font_box(mut self, pad: f32) -> Span {
+        self.bg_font_box_pad = pad.is_finite().then_some(pad.max(0.0));
         self
     }
 
@@ -183,6 +192,7 @@ pub(crate) fn flatten_spans(spans: &[Span]) -> Vec<Span> {
             if s.bg.is_some() {
                 m.bg = s.bg;
                 m.bg_pad = s.bg_pad;
+                m.bg_font_box_pad = s.bg_font_box_pad;
             }
             if s.underline.is_some() {
                 m.underline = s.underline;
@@ -198,6 +208,7 @@ pub(crate) fn flatten_spans(spans: &[Span]) -> Vec<Span> {
                 && last.color == m.color
                 && last.bg == m.bg
                 && last.bg_pad == m.bg_pad
+                && last.bg_font_box_pad == m.bg_font_box_pad
                 && last.underline == m.underline
                 && last.italic == m.italic
             {

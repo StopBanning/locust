@@ -40,6 +40,7 @@ pub struct MarkdownStyle {
     pub(super) inline_code_scale: f32,
     pub(super) inline_code_weight: f32,
     pub(super) inline_code_pad: f32,
+    pub(super) inline_code_font_box_pad: Option<f32>,
     // Locust patch: inline code's own ink and a ring inside its chip (`inline_code_text`, `inline_code_ring`).
     pub(super) inline_code_text: Option<Color>,
     pub(super) inline_code_ring: Option<(Color, f32)>,
@@ -237,6 +238,7 @@ impl MarkdownStyle {
             inline_code_scale: 0.9,
             inline_code_weight: 400.0,
             inline_code_pad: 3.5,
+            inline_code_font_box_pad: None,
             inline_code_text: None,
             inline_code_ring: None,
             code_block_pad: [12.0, 12.0],
@@ -533,6 +535,13 @@ impl MarkdownStyle {
         self.inline_code_pad = pad;
         self
     }
+    /// Paint an inline-code background around the font box with this vertical padding,
+    /// without changing line metrics. (Locust patch.)
+    pub fn inline_code_font_box(mut self, pad: f32) -> Self {
+        self.inline_code_font_box_pad = pad.is_finite().then_some(pad.max(0.0));
+        self
+    }
+
     /// Inline code's words in `c` rather than the text around them's colour. Code in a link keeps
     /// the link's. (Locust patch.)
     pub fn inline_code_text(mut self, c: Color) -> Self {
@@ -551,7 +560,9 @@ impl MarkdownStyle {
     /// [`Markdown`] draws code through this. (Locust patch: lets an app's test hold it to its stylesheet.)
     pub fn inline_code_span_drawn(&self, start: usize, end: usize, size: f32) -> Span {
         let sp = Span { mono: true, weight: Some(self.inline_code_weight), size: Some(size * self.inline_code_scale), color: self.inline_code_text, ..Span::new(start, end) };
-        sp.bg(self.code_bg, self.inline_code_pad)
+        let mut sp = sp.bg(self.code_bg, self.inline_code_pad);
+        sp.bg_font_box_pad = self.inline_code_font_box_pad;
+        sp
     }
     /// [`Self::inline_code_ring`]'s colour and width, if set. (Locust patch, as [`Self::inline_code_span_drawn`].)
     pub fn inline_code_ring_drawn(&self) -> Option<(Color, f32)> {
@@ -738,6 +749,7 @@ impl std::hash::Hash for MarkdownStyle {
             inline_code_scale,
             inline_code_weight,
             inline_code_pad,
+            inline_code_font_box_pad,
             inline_code_text,
             inline_code_ring,
             code_block_pad,
@@ -798,7 +810,7 @@ impl std::hash::Hash for MarkdownStyle {
         flow.map(|BlockFlow { gap, para, heading, code, list, quote, table, rule, media }|
             (f32_bits(gap), [para, heading, code, list, quote, table, rule, media].map(|m| m.map(f32_bits)))).hash(state);
         (list_body, marker_font, small_heading_ink, emphasis_weight.map(f32_bits)).hash(state);
-        (inline_code_text, inline_code_ring.map(|(c, w)| (c, f32_bits(w))), bullet_dot.map(|b| b.map(f32_bits)), nested_bullet_stroke.map(f32_bits)).hash(state);
+        (inline_code_text, inline_code_font_box_pad.map(f32_bits), inline_code_ring.map(|(c, w)| (c, f32_bits(w))), bullet_dot.map(|b| b.map(f32_bits)), nested_bullet_stroke.map(f32_bits)).hash(state);
         [inline_code_scale, inline_code_weight, inline_code_pad, code_block_pad[0], code_block_pad[1], list_indent, list_gap, strong_weight, table_min_column]
             .map(f32_bits)
             .hash(state);

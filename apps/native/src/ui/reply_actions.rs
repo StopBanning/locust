@@ -897,7 +897,7 @@ pub(super) fn inline_markdown_spans(
     p: &Palette,
     font: rune::TextStyle,
 ) -> Vec<rune::Span> {
-    let style = markdown_style(p).emphasis_weight(REPLY_EMPHASIS_WEIGHT);
+    let style = reply_ink(p).emphasis_weight(REPLY_EMPHASIS_WEIGHT);
     let mut spans = Vec::new();
     for &(a, b, st) in &inl.spans {
         let mut sp = rune::Span::new(a, b);
@@ -1316,7 +1316,7 @@ const REPLY_EMPHASIS_WEIGHT: f32 = 500.0;
 pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
     use rune_kit::syntax::Syntax;
     let t = crate::look::tokens(p.dark);
-    markdown_style(p)
+    reply_ink(p)
         // shell.css:1544–1561 gives reply fences and diffs one Shiki palette. Rune still scans
         // the source; paint the categories both recognise without using Kit's unrelated hues.
         .syntax(Syntax::Keyword, t.color("violet-text"))
@@ -1372,6 +1372,11 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .small_heading(p.secondary)
         .rule_width(1.0)
         .block_flow(REPLY_FLOW)
+}
+
+/// The same painted code chip in ordinary prose and prose laid out with inline maths.
+fn reply_ink(p: &Palette) -> MarkdownStyle {
+    markdown_style(p).inline_code_font_box(type_::REPLY_INLINE_CODE_PAD_Y)
 }
 
 /// How a reply's blocks sit: `.lc-agentline__body` is a flex column with `gap: var(--lc-space-4)` (8), and its blocks'
