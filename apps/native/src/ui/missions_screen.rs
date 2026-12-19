@@ -246,6 +246,17 @@ fn delete_picked(s: &mut State) {
 pub(crate) fn meta(s: &State, entries: &[Entry], shown: &[Entry]) -> String {
     let n = entries.len();
     let mut line = format!("{n} {}", if n == 1 { "conversation" } else { "conversations" });
+    // The screen is the whole ledger and the sidebar only the open folder: how many of these are the folder's is said
+    // when the two differ (Screens.tsx:376-386); a conversation stands where its newest turn ran.
+    if let Some(here) = s.home.folder_path.as_deref().map(|folder| locust_core::people::workspace_id(std::path::Path::new(folder))) {
+        let elsewhere = entries
+            .iter()
+            .filter(|e| s.ledger_summaries.get(&e.leaf).and_then(|m| m.workspace_id.as_deref()) != Some(here.as_str()))
+            .count();
+        if elsewhere > 0 {
+            line.push_str(&format!(", {} in this folder", n - elsewhere));
+        }
+    }
     if let Some(damage) = s.recent_damage.words() {
         line.push_str(" · ");
         line.push_str(&damage);
@@ -635,3 +646,7 @@ mod integrity_tests;
 #[cfg(test)]
 #[path = "one_fact_one_surface_tests.rs"]
 mod one_fact_one_surface_tests;
+
+#[cfg(test)]
+#[path = "torn_ledger_header_tests.rs"]
+mod torn_ledger_header_tests;
