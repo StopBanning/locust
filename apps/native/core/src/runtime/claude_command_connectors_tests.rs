@@ -103,12 +103,27 @@ print(json.dumps({"type":"result","subtype":"success","is_error":False,"result":
     }
 }
 
-// Electron's second half, "where nothing was said", has no Rust form: the option is a plain yes or no, and no is the
-// default (Rust gives no teammate the person's connectors).
+// case: come along for a teammate that has them on, and where nothing was said
+// "Where nothing was said" is the builder's own default (commands.ts:1105: only `false` adds the flag). Electron's app
+// never leaves it unsaid: its one call (codex-mission.ts:2820) always passes connectorsOn, which is true only for a
+// teammate with a connector ticked (codex-mission.ts:1022-1024). Rust's option is that answer, a plain yes or no,
+// and its one turn call says it the same way (native::claude_args_for_turn).
 #[test]
 fn the_persons_connectors_come_along_for_a_teammate_that_has_them_on() {
     let a = args(PrintOptions { mode: Mode::AcceptEdits, bridge: Some(BRIDGE), account_connectors: true, ..Default::default() });
     assert!(!a.iter().any(|x| x == "--strict-mcp-config"), "{a:?}");
+    // Through the turn's own call: a teammate with one ticked has them, in every mode.
+    for mode in [Mode::Ask, Mode::AcceptEdits, Mode::Auto] {
+        let ticked = crate::native::claude_args_for_turn(
+            PrintOptions { mode, bridge: Some(BRIDGE), connectors: &["claude.ai Gmail"], ..Default::default() },
+            false,
+        )
+        .unwrap();
+        assert!(!ticked.iter().any(|x| x == "--strict-mcp-config"), "{mode:?}: {ticked:?}");
+        if mode != Mode::Auto {
+            assert_eq!(after(&ticked, "--mcp-config"), BRIDGE, "{mode:?}: Locust's own servers stay in");
+        }
+    }
 }
 
 // connector-allow-rules.test.ts

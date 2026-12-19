@@ -629,7 +629,10 @@ impl Normalizer {
                 let raw_message = p["error"]["message"].as_str().unwrap_or("The runtime reported an error.");
                 let message = &codex_said(&crate::provider_error::provider_error_sentence(raw_message, Some("codex")));
                 if p["willRetry"] == true {
-                    return vec![self.diagnostic(method, message)];
+                    // Said as one being retried, not a plain warning (app-server-events.ts:654-661).
+                    let mut retrying = self.diagnostic(method, message);
+                    retrying.payload["code"] = json!("app.retrying");
+                    return vec![retrying];
                 }
                 let info = p["error"]["codexErrorInfo"]
                     .as_str()
