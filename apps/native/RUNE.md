@@ -68,6 +68,9 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- **Last text baseline** (`text::line_descent`): exposes the room below a shaped line's baseline
+  for the wrapped turn footer. Locust uses it to align final lines or the clipped inline-block's
+  bottom (Electron `shell.css:12370–12373,15072–15097`).
 - **Written prose gaps** (`Markdown::prose_paragraph_gaps`): opt-in root-paragraph spacing from
   the parser's source offsets, at the prose line height (Electron `agentText.ts:219–224,420–424`,
   `ThreadItems.tsx:589–594` and `shell.css:17152–17157`). Block keys, maps, links, selection,
