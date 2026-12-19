@@ -1959,13 +1959,21 @@ fn team_grid(s: &State, p: &Palette) -> El {
     rows.child(line)
 }
 
-fn team_icon(l: &crate::look::controls::Look, icon: &'static rune::Icon, label: String, danger: bool) -> El {
-    // shell.css:16724–16755: 26px icon buttons, 14px marks, normal controls and the red removal hover.
-    row().size(26.0, 26.0).center().role("button").label(label).focusable(true)
-        .radius(l.t.px("radius-button")).hover_group()
-        .hover(l.c(if danger { "red-tint" } else { "hover-surface-strong" }))
-        .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-secondary")))
-            .group_color(l.c(if danger { "red-text" } else { "text-primary" })))
+fn team_icon(l: &crate::look::controls::Look, icon: &'static rune::Icon, label: String) -> El {
+    // Screens.tsx:732–759 uses both ghostbutton and iconbutton. shell.css:17683–17699
+    // wins the size, rest ink and even Remove's hover. The ghostbutton transitions
+    // only its background (:11272–11282); the icon ink and :active scale snap (:267–269).
+    let radius = l.t.px("radius-button");
+    let wash = crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS);
+    row().size(28.0, 28.0).center().role("button").label(label).focusable(true)
+        .radius(radius).hover_group().hover_motion(rune::Curve::Instant, rune::Curve::Instant)
+        .press_scale(crate::look::motion::SEND_PRESS_SCALE)
+        .press_motion(rune::Anim::INSTANT)
+        .child(el().key("team-action-wash").radius(radius).a11y_hidden()
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .hover(l.c("hover-surface-strong")).hover_motion(wash, wash))
+        .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-muted")))
+            .key("team-action-mark").group_color(l.c("text-primary")))
 }
 
 fn team_has(s: &State, id: &str) -> bool {
@@ -2058,7 +2066,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
         crate::look::faces::BotFaceOpts { presence, activity, ..Default::default() }, l);
     let (message, edit_id, remove_id) = (id.to_owned(), id.to_owned(), id.to_owned());
     let mut actions = row().key(format!("team-actions-{id}")).gap(l.t.px("space-1")).center_y()
-        .child(team_icon(l, &crate::look::icons::MESSAGE, format!("Message {name}"), false).help("Message teammate").key(format!("team-message-{id}"))
+        .child(team_icon(l, &crate::look::icons::MESSAGE, format!("Message {name}")).help("Message teammate").key(format!("team-message-{id}"))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 if !team_has(s, &message) { return; }
                 if crate::pages::is(s, crate::pages::Page::Team) {
@@ -2066,7 +2074,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
                 }
                 select_teammate(s, &message, tx);
             }))
-        .child(team_icon(l, &crate::look::icons::PENCIL, format!("Edit {name}"), false).help("Edit teammate").key(format!("team-edit-{id}"))
+        .child(team_icon(l, &crate::look::icons::PENCIL, format!("Edit {name}")).help("Edit teammate").key(format!("team-edit-{id}"))
             .on_press(move |s: &mut State| {
                 if team_has(s, &edit_id) { s.people_panel.removing = None; edit(s, Some(&edit_id)); }
             }));
@@ -2081,7 +2089,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
             .child(text(question).key(format!("team-remove-yes-{id}")).font(type_::LABEL).color(l.c("red-text")))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| confirm_team_removal(s, &remove_id, tx))
     } else {
-        team_icon(l, &crate::look::icons::CLOSE, format!("Remove {name}"), true).help("Remove teammate")
+        team_icon(l, &crate::look::icons::CLOSE, format!("Remove {name}")).help("Remove teammate")
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 if team_has(s, &remove_id) {
                     s.people_panel.removing = Some(remove_id.clone());
