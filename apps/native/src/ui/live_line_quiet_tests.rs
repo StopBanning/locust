@@ -157,3 +157,44 @@ fn the_quiet_notes_stop_stops_the_turn() {
     rt.frame(0.1);
     assert!(rt.state.stop_when_named.is_some(), "the press reached Stop: {:?}", rt.state.status);
 }
+
+#[test]
+fn the_mounted_timer_keeps_its_css_pseudo_content_out_of_the_duration() {
+    // ThreadItems.tsx:1233 and shell.css:10157–10164: the label contains
+    // just elapsed.label; the generated dot and following space take their
+    // inline advance before the duration, not another flex gap.
+    assert!(rule(".lc-livestep__clock").contains("white-space: nowrap;"));
+    assert!(rule(".lc-livestep__clock::before").contains("content: '· ';"));
+    let els = turn(0.05, 0.0, &[started(), message("ONE", true)]);
+    let elapsed = keyed(&els, "live-step-time").expect("the duration");
+    assert_eq!(elapsed.text.as_deref(), Some("3s"));
+    let dot = keyed(&els, "live-step-time-dot").expect("the generated separator");
+    assert_eq!(dot.text.as_deref(), Some("·"));
+    let label = keyed(&els, "live-step-label").expect("the live word");
+    let advance = rune::text::advance("· ·", RAIL_META) - rune::text::advance("·", RAIL_META);
+    assert!((elapsed.rect[0] - dot.rect[0] - advance).abs() < 0.05, "one dot and its space");
+    assert!((dot.rect[0] - label.rect[0] - label.rect[2] - token_px("space-4")).abs() < 0.05,
+        "only the clock group gets the live row's outer gap");
+    assert_eq!(dot.rect[1], elapsed.rect[1]);
+}
+
+#[test]
+fn the_mounted_quiet_stop_follows_the_unrounded_mono_note_at_the_css_margin() {
+    // ThreadItems.tsx:1239–1247, shell.css:4029–4037,10167–10179:
+    // generated dot, then the inline note, then a font-inheriting Stop button.
+    assert!(rule(".lc-livestep__quiet::before").contains("content: '· ';"));
+    assert!(rule(".lc-livestep__stop").contains("margin-left: var(--lc-space-2);"));
+    assert!(rule(".lc-linkbutton").contains("font: inherit;"));
+    let els = turn(10.0, 7.0, &[started(), message("ONE", true)]);
+    let quiet = keyed(&els, "live-step-quiet").expect("the quiet note group");
+    let note = keyed(&els, "live-step-quiet-note").expect("the visible note, without generated content");
+    let stop = keyed(&els, "live-step-quiet-stop").expect("the Stop button");
+    let dot = keyed(&els, "live-step-quiet-dot").expect("the generated separator");
+    assert_eq!(note.text.as_deref(), Some("no word for 7 min"));
+    assert_eq!(dot.text.as_deref(), Some("·"));
+    let advance = rune::text::advance("· no word for 7 min", RAIL_META);
+    assert!((stop.rect[0] - quiet.rect[0] - advance - token_px("space-2")).abs() < 0.05,
+        "the inline quiet words use their own fractional advance, then the link's CSS margin");
+    assert_eq!([note.rect[1], note.rect[3]], [stop.rect[1], stop.rect[3]],
+        "Stop and the note use the same inherited font and line box");
+}
