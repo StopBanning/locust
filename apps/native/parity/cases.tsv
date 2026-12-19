@@ -7776,7 +7776,7 @@ packages/runtime-adapters/test/a-run-is-handed-its-own-skills.test.ts	allows onl
 packages/runtime-adapters/test/a-run-is-handed-its-own-skills.test.ts	names the run's plugin on the print route and the ACP route, beside the command guard, and nowhere when there is none	yes
 packages/runtime-adapters/test/a-run-is-handed-its-own-skills.test.ts	adds the run's folder on every mode, as an absolute --add-dir, and still only lends a reference folder to a read-only run	yes
 packages/runtime-adapters/test/a-run-without-connectors-leaves-them-out.test.ts	stay out when the run is told so, on every model and in every mode, and Locust's own servers stay in	yes
-packages/runtime-adapters/test/a-run-without-connectors-leaves-them-out.test.ts	come along for a teammate that has them on, and where nothing was said	no
+packages/runtime-adapters/test/a-run-without-connectors-leaves-them-out.test.ts	come along for a teammate that has them on, and where nothing was said	yes
 packages/runtime-adapters/test/a-running-codex-turn-can-be-steered.test.ts	sends turn/steer on the thread, with the running turn's id, and says it was taken	yes
 packages/runtime-adapters/test/a-running-codex-turn-can-be-steered.test.ts	learns the turn from turn/started as well	yes
 packages/runtime-adapters/test/a-running-codex-turn-can-be-steered.test.ts	says no, without asking, before a turn has started	yes
