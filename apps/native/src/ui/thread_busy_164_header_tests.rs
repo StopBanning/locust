@@ -58,3 +58,18 @@ fn the_open_thread_face_uses_the_recorded_agent_and_active_card() {
     rt.frame(0.016);
     assert_eq!(drawn_presence("thread-header-face"), Some(Some(PresenceDot::Waiting)));
 }
+
+// App.tsx:9335–9349 at 3f8b2e0b2: the header reads the shown run's status. A send the same teammate has in flight in
+// another conversation is that conversation's run, so it neither dots nor poses this header.
+#[test]
+fn the_owner_sending_in_another_conversation_leaves_this_header_still() {
+    let mut s = State::default();
+    crate::scenes::thread_busy_164_scene::dark(&mut s);
+    let owner = s.teammates[s.selected].id.clone();
+    s.flight = Some(Flight {
+        teammate_id: owner, conversation_id: Some("another-conversation".into()),
+        header: None, after_tip: None, message: Some("Elsewhere".into()),
+    });
+    let _rt = window(s);
+    assert_eq!(drawn_presence("thread-header-face"), Some(None), "another conversation's send gives this header no dot");
+}
