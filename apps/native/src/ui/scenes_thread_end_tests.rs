@@ -142,3 +142,18 @@ fn thread_end_details_finishes_one_thread_padding_above_the_composer() {
     let gap = scroll.rect[1] + scroll.rect[3] - detail.rect[1] - detail.rect[3];
     assert!((gap - inset).abs() < 0.6, "the quiet receipt leaves only the CSS thread padding ({inset}), not a gap for an empty card ({gap})");
 }
+
+#[test]
+fn thread_end_waiting_approval_is_a_real_child_after_the_words() {
+    // Thread.tsx:1918–1926 keeps an actual request after the thread, beside the reply it stops.
+    let mut s = State::default();
+    crate::scenes::approval_scene(&mut s, false);
+    let mut rt = Runtime::with_text(s, crate::view, (1219.0, 800.0), Env::new(true, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+    for _ in 0..8 { rt.frame(0.05); }
+    let els = rt.elements();
+    let request = els.iter().find(|e| e.key.as_deref() == Some("approval-actions") && !e.exiting
+        && e.path.contains("/messages-scroll-area/")).expect("a real waiting request stays in the thread");
+    let bubble = els.iter().find(|e| e.key.as_deref().is_some_and(|k| k.ends_with("-person-bubble"))).expect("the person's words");
+    assert!(request.rect[1] > bubble.rect[1], "the active approval follows the user's turn");
+}
