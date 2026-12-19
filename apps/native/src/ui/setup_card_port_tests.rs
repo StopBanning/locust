@@ -892,7 +892,7 @@ fn job171_setup_notes_reflow_only_inside_the_overflowing_dialog_body() {
         let viewport = item(&rt, "setup-scroll").rect;
         let body = item(&rt, "setup-body").rect;
         let note = item(&rt, "setup-note-0").rect;
-        assert_eq!(body[3] + 2.0 * pad > viewport[3], overflowing);
+        assert_eq!(body[3] + 2.0 * pad > viewport[3] + 0.1, overflowing);
         assert!((note[0] - viewport[0] - pad).abs() < 0.1, "the scroll lane belongs on the right");
         let expected = viewport[2] - 2.0 * pad - if overflowing { gutter } else { 0.0 };
         assert!((note[2] - expected).abs() < 0.1, "mounted wrapping measure {}, expected {expected}", note[2]);
