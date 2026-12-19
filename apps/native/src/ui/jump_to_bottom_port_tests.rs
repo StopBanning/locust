@@ -251,3 +251,52 @@ fn the_working_dots_bob_on_real_frames_and_the_finished_button_asks_for_no_more(
         assert!(!rt.frame(1.0));
     }
 }
+
+// Thread.tsx:1685,2194 mounts the jump inside the actual padded scroller.
+// shell.css:721–734,19140–19164: bottom is the viewport padding plus
+// the sticky inset, and the overlay keeps the halo of the real ground.
+#[test]
+fn the_thread_jump_is_anchored_inside_its_padded_scroller_in_both_themes() {
+    let size_from_css = length(&css(".lc-jumpdown", "height"));
+    let end_padding = css(".lc-thread", "padding");
+    let padding_block = length(end_padding.split_whitespace().next().unwrap());
+    let inset = padding_block + length(&css(".lc-jumpdown", "bottom"));
+    let shadow = css(".lc-jumpdown", "box-shadow");
+    let (halo, elevation) = shadow.split_once(", ").unwrap();
+    let pieces = halo.split_whitespace().collect::<Vec<_>>();
+    for (dark, size) in [(true, (1219.0, 800.0)), (false, (1118.0, 716.0))] {
+        let mut s = State::default();
+        if dark { crate::scenes::thread_busy_164_scene::dark(&mut s); }
+        else { crate::scenes::thread_busy_164_scene::light(&mut s); }
+        s.layout_pref = "wide".into();
+        let mut rt = Box::new(rune::Runtime::with_text(s, crate::view, size, rune::Env::new(dark, 1.0),
+            rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES)));
+        for _ in 0..12 { rt.frame(1.0 / 60.0); }
+        assert!(rt.find("jump-to-bottom").is_none(), "at the latest reply the overlay is absent");
+        rt.update(|_, tx| tx.scroll_to_instant("messages", 0.0, 0.0));
+        for _ in 0..12 { rt.frame(1.0 / 60.0); }
+        let all = rt.elements();
+        let rect = |key: &str| all.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}")).rect;
+        let button = rect("jump-to-bottom");
+        let viewport = rect("messages-scroll-area");
+        let nearby = |actual: f32, wanted: f32| (actual - wanted).abs() < 0.51;
+        assert!(nearby(viewport[1] + viewport[3] - button[1] - button[3], inset),
+            "the actual thread includes both bottom insets: {button:?} in {viewport:?}, want {inset}");
+        assert!(nearby(button[0] + button[2] / 2.0, viewport[0] + viewport[2] / 2.0));
+        assert!(nearby(button[2], size_from_css) && nearby(button[3], size_from_css));
+        let tokens = crate::look::tokens(dark);
+        let mut expected = vec![rune::Shadow {
+            x: length(pieces[0]), y: length(pieces[1]), blur: length(pieces[2]),
+            spread: length(pieces[3]), color: tokens.color(var(pieces[4]).unwrap()), inset: false,
+        }];
+        expected.extend(tokens.shadows(var(elevation).unwrap()));
+        assert_eq!(rt.presented_pose("jump-to-bottom").unwrap().shadows(), expected);
+        let x = button[0] + button[2] / 2.0;
+        let y = button[1] + button[3] / 2.0;
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..20 { rt.frame(1.0 / 60.0); }
+        assert!(rt.find("jump-to-bottom").is_none(), "the actual click restores following the latest reply");
+    }
+}
