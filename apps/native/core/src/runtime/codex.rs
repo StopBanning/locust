@@ -18,6 +18,11 @@ const MAX_LINE: u64 = 8 * 1024 * 1024;
 /// Electron's `codex-app-server-run.ts` `DEFAULT_MAX_QUEUED_RECORDS` (4,096): a server that floods faster than the
 /// ledger can write ends the run rather than grow without limit or silently drop records.
 pub const MAX_QUEUED_RECORDS: usize = 4_096;
+/// How long the reader waits with the queue full while the run loop takes nothing from it, before the run is stopped
+/// for its pace. Electron reads the server's lines on the run loop's own thread, so a loop at work never falls behind
+/// its reader (the queue grows only while the loop waits for its disk, and codex-mission.ts:1233 bounds that wait);
+/// here the reader is a thread of its own, so it waits for room while the loop drains, and the server waits on its pipe.
+const STALLED_WITHIN: Duration = Duration::from_secs(2);
 /// Electron's `codex-app-server-run.ts` overflow words.
 pub const OVERFLOW_MESSAGE: &str = "Codex sent output faster than Locust could record it, so the run was stopped rather than leave a gap in its record. Sending it again usually works.";
 /// The words for a line past the size limit: Locust saw that cause itself, so the server's stderr is not added to it.
@@ -105,6 +110,34 @@ impl std::error::Error for SignInRefusal {}
 fn err(message: impl ToString) -> io::Error {
     io::Error::other(message.to_string())
 }
+
+/// What became of a line handed to the run loop.
+enum Queued {
+    Taken,
+    /// The queue stayed full, the loop taking nothing from it, for `STALLED_WITHIN`.
+    Stalled,
+    /// The run loop is gone.
+    Gone,
+}
+
+/// Hand a line to the run loop. With the queue full the reader waits for room, and the server's pipe fills behind it,
+/// so the server waits: as long as the loop takes lines, since each one taken makes room. A line that finds none in
+/// `STALLED_WITHIN` means the loop took nothing all that while: it is not draining, and the run is stopped rather than
+/// leave a gap in its record.
+fn queue(tx: &SyncSender<io::Result<Wire>>, mut value: io::Result<Wire>) -> Queued {
+    let since = Instant::now();
+    loop {
+        match tx.try_send(value) {
+            Ok(()) => return Queued::Taken,
+            Err(mpsc::TrySendError::Disconnected(_)) => return Queued::Gone,
+            Err(mpsc::TrySendError::Full(back)) => value = back,
+        }
+        if since.elapsed() >= STALLED_WITHIN {
+            return Queued::Stalled;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
 impl Codex {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
         let compact_limit_override = command.get_args().any(|arg|
@@ -185,13 +218,13 @@ impl Codex {
                         channel.release(mission);
                     }
                 }
-                match tx.try_send(value) {
-                    Ok(()) => {}
-                    Err(mpsc::TrySendError::Full(_)) => {
+                match queue(&tx, value) {
+                    Queued::Taken => {}
+                    Queued::Stalled => {
                         reader_control.fail(OVERFLOW_MESSAGE);
                         break;
                     }
-                    Err(mpsc::TrySendError::Disconnected(_)) => break,
+                    Queued::Gone => break,
                 }
                 if terminal {
                     break;
@@ -1173,6 +1206,43 @@ mod tests {
         }
         assert_eq!(kept, 4_095);
         assert_eq!(runtime.control.failure(), None);
+    }
+    /// The queue kept full past `STALLED_WITHIN` by a loop that still takes lines, slowly: the reader waits for room
+    /// all that while and the server waits on its pipe, and every line is had, in order (round 38, Colin's ask: a long
+    /// run that gets ahead of the disk is never failed for it).
+    #[test]
+    fn a_queue_a_slow_loop_keeps_full_waits_for_it_rather_than_stopping_the_run() {
+        let over = 300;
+        let mut command = Command::new("python3");
+        command.args([
+            "-c",
+            &format!("import json, sys\nfor i in range({}):\n    sys.stdout.write(json.dumps({{'method':'item/agentMessage/delta','params':{{'itemId':'m1','delta':str(i) + ' '}}}}) + '\\n')\nsys.stdout.flush()\nsys.stdin.readline()", MAX_QUEUED_RECORDS + over),
+        ]);
+        let mut runtime = Codex::spawn(&mut command).unwrap();
+        let mut said = Vec::new();
+        let slow_until = Instant::now() + STALLED_WITHIN + Duration::from_millis(800);
+        while Instant::now() < slow_until {
+            std::thread::sleep(Duration::from_millis(10));
+            if let Some(ev) = runtime.next_event().unwrap() {
+                assert_ne!(ev.kind, "run.failed", "stopped after {} lines: {:?}", said.len(), ev.payload);
+                if ev.kind == "message.delta" {
+                    said.push(ev.payload["text"].as_str().unwrap_or_default().trim().to_owned());
+                }
+            }
+            assert_eq!(runtime.control.failure(), None, "after {} lines", said.len());
+        }
+        assert!(said.len() < over, "the queue stayed full while the loop was slow: {} taken", said.len());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while said.len() < MAX_QUEUED_RECORDS + over {
+            assert!(Instant::now() < deadline, "timed out after {} lines", said.len());
+            if let Some(ev) = runtime.next_event().unwrap()
+                && ev.kind == "message.delta"
+            {
+                said.push(ev.payload["text"].as_str().unwrap_or_default().trim().to_owned());
+            }
+        }
+        assert_eq!(runtime.control.failure(), None);
+        assert!(said.iter().enumerate().all(|(i, n)| *n == i.to_string()), "every line, in order");
     }
     #[test]
     fn burst_one_over_cap_ends_the_run_with_electrons_words() {

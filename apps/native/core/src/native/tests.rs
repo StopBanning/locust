@@ -4384,6 +4384,10 @@ mod turn_end_reads;
 #[path = "a_streamed_batch_is_written_tests.rs"]
 mod a_streamed_batch_is_written_tests;
 
+#[cfg(test)]
+#[path = "a_long_run_reads_on_while_it_writes_tests.rs"]
+mod a_long_run_reads_on_while_it_writes_tests;
+
 // case: refuses a forbidden Cursor effort variant before recording or dispatching a turn
 #[test]
 fn b07_refuses_a_forbidden_cursor_variant_before_writing_the_handoff_file() {
