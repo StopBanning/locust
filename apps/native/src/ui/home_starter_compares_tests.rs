@@ -167,7 +167,7 @@ fn a_starter_replaces_one_partial_pick_with_the_two_that_can_edit() {
     };
     rt.update(move |s, _| {
         s.settings_panel.agents.as_mut().unwrap().push(ready_apple);
-        s.models.clear();
+        s.models = Default::default();
         s.models.insert("job170-choices".into(), vec![
             offer("codex", "gpt-6.1-sol"), offer("apple", "apple-chat"), offer("opencode", "opencode/second")
         ]);
@@ -190,7 +190,7 @@ fn a_starter_needing_one_more_model_keeps_the_partial_pick() {
     let mut rt = home();
     rt.update(|s, _| {
         s.settings_panel.agents.as_mut().unwrap().retain(|agent| agent.id == "codex");
-        s.models.clear();
+        s.models = Default::default();
         s.models.insert("job170-choices".into(), vec![offer("codex", "gpt-6.1-sol")]);
         s.recent_route_keys.clear();
         s.compare.picks = vec![picked("codex", "gpt-6.1-sol")];
