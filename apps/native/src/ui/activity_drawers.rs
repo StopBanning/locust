@@ -522,8 +522,10 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
     let l = crate::look::controls::Look::new(p.dark);
     let done = steps.iter().filter(|r| r.state == "done").count();
     let unreached = steps.len() - done;
-    let mono = |size: f32| rune::TextStyle::new(size, 400.0).mono();
-    let mut counts = row().gap(6.0).center_y().child(text(format!("{done} of {} done", steps.len())).font(mono(crate::look::type_::PLAN_DONE_COUNT_PX)).color(l.c("text-muted")));
+    // shell.css:29,9879–9888,9914–9927: both sizes inherit the unitless prose leading.
+    let mono = |size: f32| rune::TextStyle::new(size, 400.0).mono().lh(size * crate::look::type_::LEADING);
+    let head_mono = |size: f32| mono(size).tracking(0.08 * size);
+    let mut counts = row().gap(l.t.px("space-3")).center_y().child(text(format!("{done} of {} done", steps.len())).font(head_mono(crate::look::type_::PLAN_DONE_COUNT_PX)).color(l.c("text-muted")));
     // AMBER ONLY WHEN THE RUN STOPPED SHORT (0.368): after a run that completed, the count is said in the header's own
     // voice; amber says interrupted.
     if finished && unreached > 0 {
@@ -532,14 +534,17 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
         } else {
             (l.c("text-muted"), UNTICKED_ENDED, format!("{id}/plan-unreached"))
         };
-        let count = el().key(key.clone()).label(why).child(text(format!("{unreached} not checked off")).font(mono(crate::look::type_::PLAN_UNREACHED_COUNT_PX)).color(ink));
+        let count = el().key(key.clone()).label(why).child(text(format!("{unreached} not checked off")).font(head_mono(crate::look::type_::PLAN_UNREACHED_COUNT_PX)).color(ink));
         counts = counts
-            .child(text("·").font(mono(crate::look::type_::PLAN_COUNT_SEPARATOR_PX)).color(l.c("text-muted")))
+            .child(text("·").font(head_mono(crate::look::type_::PLAN_COUNT_SEPARATOR_PX)).color(l.c("text-muted")))
             .child(super::hover::tip(s, &l, &key, why, count));
     }
     use crate::look::orb::{Surface, view as orb};
     let underway = underway && !finished;
-    let head_orb = underway.then(|| orb(format!("{id}/plan-head-orb"), "solving", Surface::PlanHead, s, p.dark)).flatten();
+    // shell.css:9869–9877: keep the 24px drawing but subtract six on each side
+    // from its contribution to the flex line, so showing it cannot grow the head.
+    let head_orb = underway.then(|| orb(format!("{id}/plan-head-orb"), "solving", Surface::PlanHead, s, p.dark))
+        .flatten().map(|orb| orb.my(-l.t.px("space-3")));
     // `.lc-plancard__head { justify-content: space-between; gap: var(--lc-space-4) }`: its children spread across the
     // card, so with the orb (three children) "PLAN" stands in the middle, and without it "PLAN" is left, the count right.
     let head = row()
@@ -550,8 +555,8 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
         .px(12.0)
         .gap(8.0)
         .children(head_orb)
-        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-        .child(text("PLAN").font(mono(crate::look::type_::PLAN_CARD_TITLE_PX).tracking(0.9)).color(l.c("text-muted")).key(format!("{id}/plan-head-word")))
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
+        .child(text("PLAN").font(head_mono(crate::look::type_::PLAN_CARD_TITLE_PX)).color(l.c("text-muted")).key(format!("{id}/plan-head-word")))
         .child(counts.key(format!("{id}/plan-head-counts")));
     let mut list = col().w_full().gap(8.0).pt(12.0).px(12.0).pb(12.0);
     for (index, step) in steps.iter().enumerate() {
@@ -571,7 +576,7 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
         let orb = (running && underway).then(|| {
             orb(format!("{id}/plan-orb/{PLAN_ORB}"), PLAN_ORB, Surface::PlanStep, s, p.dark)
         }).flatten();
-        let marker = row().key(format!("{id}/plan-marker/{index}")).size(20.0, 20.0).center().child(orb.unwrap_or_else(|| {
+        let mark = orb.unwrap_or_else(|| {
             // A done step wears the check in its filled green ring (ThreadItems.tsx `<Icon name="check" size={11} />`),
             // never a dot, which read as one more pending step.
             let mut dot = if is_done {
@@ -582,24 +587,28 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
             if running {
                 dot = dot.cycle(Cycle { period: crate::look::motion::PLAN_DOT_CYCLE_SECONDS, phase: 0.0, stops: &[(0.0, 0.35), (0.5, 1.0), (1.0, 0.35)], still: 1.0, fps: crate::look::motion::PLAN_DOT_CYCLE_FPS }).key(format!("{id}/plan-dot/{index}/is-pulsing"));
             }
-            // `.lc-plan__step.is-running .lc-plan__marker` (shell.css:21718-21723, after :10036): the running step's
-            // marker is the orb's 20 box with its ring gone, whether the orb is in it or its lime dot is.
-            if is_running {
-                return dot;
-            }
-            let mut marker = row().size(16.0, 16.0).center().radius(crate::look::shape::ACTIVITY_DRAWERS_PLAN_CARD_MARKER).border(1.0, edge).child(dot);
+            dot
+        });
+        // shell.css:10012–10020,21718–21723: the 16px ring starts 2px below the
+        // words' box; only the running step takes the 20px box with no top inset.
+        let side = if is_running { 20.0 } else { 16.0 };
+        let mut marker = row().key(format!("{id}/plan-marker/{index}")).size(side, side)
+            .shrink_weight(0.0).center().child(mark);
+        if !is_running {
+            marker = marker.mt(2.0)
+                .radius(crate::look::shape::ACTIVITY_DRAWERS_PLAN_CARD_MARKER).border(1.0, edge);
             if let Some(fill) = fill {
                 marker = marker.fill(fill);
             }
-            marker
-        }));
-        let words = if is_running {
-            rune::TextStyle::new(crate::look::type_::PLAN_STEP_WORDS_PX, 500.0).mono()
-        } else {
-            mono(crate::look::type_::PLAN_STEP_WORDS_PX)
-        };
+        }
+        let words = rune::TextStyle {
+            weight: if is_running { 500.0 } else { 400.0 },
+            ..mono(crate::look::type_::PLAN_STEP_WORDS_PX)
+        }.tracking(-0.01 * crate::look::type_::PLAN_STEP_WORDS_PX);
         let ink_words = if is_running { l.c("text-primary") } else if is_done { l.c("text-secondary") } else { l.c("text-muted") };
-        let mut line = row().w_full().gap(8.0).child(marker).child(text(step.text.clone()).font(words).color(ink_words).grow(1.0).shrink().wrap());
+        let mut line = row().w_full().items_start()
+            .gap(l.t.px("space-4")).child(marker)
+            .child(text(step.text.clone()).font(words).color(ink_words).grow(1.0).shrink().wrap());
         if finished && !is_done {
             line = line.opacity(0.55);
         }
@@ -608,7 +617,7 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
     col()
         .w_full()
         .radius(crate::look::shape::ACTIVITY_DRAWERS_PLAN_CARD_SURFACE)
-        .border(1.0, l.c("border-card"))
+        .border(1.0, l.c("border-card")).border_layout()
         .fill(l.c("bg-raised"))
         .clip_rounded(crate::look::shape::ACTIVITY_DRAWERS_PLAN_CARD_SURFACE)
         .child(head)
