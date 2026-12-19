@@ -1,5 +1,5 @@
 //! The order of a finished turn's files card (Colin's ask 45, 6 Dec): Electron lists the rows as the turn recorded them,
-//! the edit calls that named no file first when they came first, then the files. missionView.ts:364-560
+//! the first edit call that named no file first when it came first, then the files. missionView.ts:364-560
 //! `activityEntries` walks the details in order and `netFileEntries` (missionView.ts:599-639) only filters them; the
 //! files card draws that list as it comes (ActivityCard.tsx:410, 566). Rust put every counted file above the rest.
 use super::*;
@@ -34,14 +34,18 @@ fn paths(foot: &Foot) -> Vec<String> {
 }
 
 #[test]
-fn the_edit_calls_that_named_no_file_come_first_when_the_turn_made_them_first() {
+fn the_first_unnamed_edit_keeps_its_place_separately_from_a_named_file() {
     let mut e = vec![];
     tool(&mut e, "t1", "edit_file", "", None);
     tool(&mut e, "t2", "write_file", "", None);
     tool(&mut e, "f1", "Edit", "src/receipt.ts", Some(changed("src/receipt.ts")));
-    tool(&mut e, "f2", "Edit", "src/rows.ts", Some(changed("src/rows.ts")));
+    tool(&mut e, "f2", "Edit", "edit_file", Some(changed("edit_file")));
     let foot = turn_foot(&items(e), Some("/work")).expect("a foot");
-    assert_eq!(paths(&foot), ["edit_file", "write_file", "src/receipt.ts", "src/rows.ts"]);
+    // missionView.ts:3441–3447,512–527,599–602,625–632: the two empty identities
+    // collapse, but a real file named like the fallback remains a separate row.
+    assert_eq!(paths(&foot), ["edit_file", "src/receipt.ts", "edit_file"]);
+    assert!(matches!(foot.rows.as_slice(), [Row::Unreported { at: 0, .. }, Row::File { at: 2, .. }, Row::File { at: 3, .. }]));
+    assert_eq!(foot.heading, "Edited 3 files");
 }
 
 #[test]

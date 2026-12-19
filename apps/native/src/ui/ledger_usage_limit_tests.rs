@@ -62,6 +62,9 @@ impl Drop for RecordedTurn {
 
 fn draw(snapshot: Snapshot) -> rune::Runtime<State> {
     let mut s = crate::messages::tests_live_state();
+    // All these recorded usage assertions are on the still-current
+    // window before its explicit 21:00 reset (App.tsx:3171–3172).
+    s.scene_live_now_ms = Some(chrono::DateTime::parse_from_rfc3339("2026-12-10T20:00:10Z").unwrap().timestamp_millis());
     let pane = s.ledger.as_mut().unwrap();
     pane.conversation.conversation_id = Some(ID.into());
     pane.items = snapshot.items.clone();

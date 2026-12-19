@@ -85,6 +85,7 @@ struct Drawn {
     with: Option<FaceDrawing>,
     live: Option<rune::LiveShape>,
     this_build: bool,
+    stock_eyes: bool,
     /// A bot's lit body (`bot_body`), behind `live`, and the pose and finish it was last warped for.
     body: Option<rune::Pixels>,
     body_at: Option<([u64; 9], bool)>,
@@ -99,7 +100,8 @@ struct Drawn {
 }
 
 impl Drawn {
-    fn hand_over(&mut self, with: FaceDrawing, shape: rune::Shape) -> rune::LiveShape {
+    fn hand_over(&mut self, with: FaceDrawing, shape: rune::Shape, stock_eyes: bool) -> rune::LiveShape {
+        self.stock_eyes = stock_eyes;
         if self.with.as_ref() != Some(&with) {
             self.body_at = None;
             self.turn_at = None;
@@ -154,7 +156,8 @@ impl Drawn {
             return false;
         };
         let spec = super::bots::BotDrawSpec { shape: &shape, face, hue: &hue, size, light_theme, presence, ring, snap };
-        let drawn = super::bots::draw_bot_face_shape(&spec);
+        let drawn = if self.stock_eyes { super::bots::draw_cover_bot_face_shape(&spec) }
+            else { super::bots::draw_bot_face_shape(&spec) };
         #[cfg(test)]
         super::faces::note_drawn(_slot_key, &drawn);
         live.set(drawn);
@@ -701,12 +704,16 @@ impl BotStage {
     /// (`rune::canvas_live`), which poll redraws as the face moves, so a moving face rebuilds nothing. None when the
     /// stage has no such face (its snapshot was not asked for this build): draw `shape` as it is.
     pub fn live_face(&self, slot_key: &str, with: FaceDrawing, shape: rune::Shape) -> Option<rune::LiveShape> {
+        self.live_face_styled(slot_key, with, shape, false)
+    }
+
+    pub(crate) fn live_face_styled(&self, slot_key: &str, with: FaceDrawing, shape: rune::Shape, stock_eyes: bool) -> Option<rune::LiveShape> {
         let mut inner = self.inner.borrow_mut();
         let drawn = match with {
             FaceDrawing::Bot { .. } => &mut inner.bots.get_mut(slot_key)?.drawn,
             FaceDrawing::Buddy { .. } => &mut inner.buddies.get_mut(slot_key)?.drawn,
         };
-        Some(drawn.hand_over(with, shape))
+        Some(drawn.hand_over(with, shape, stock_eyes))
     }
 
     /// The lit body behind the bot face in `slot_key` (`live_face` handed it over this build): the stage keeps it and
@@ -721,6 +728,12 @@ impl BotStage {
     #[cfg(test)]
     pub fn drawn_pose(&self, slot_key: &str) -> Option<BotAvatarPose> {
         self.inner.borrow().bots.get(slot_key).map(|slot| slot.cached.pose)
+    }
+
+    /// The material of the last drawn rig, for a mounted window witness.
+    #[cfg(test)]
+    pub fn drawn_plush(&self, slot_key: &str) -> Option<bool> {
+        self.inner.borrow().bots.get(slot_key).map(|slot| slot.cached.plush)
     }
 
     /// `live_body`, placed by the GPU: the picture is painted for the head's turn alone (`bot_body::turn_only`) and

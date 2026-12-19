@@ -432,7 +432,7 @@ pub(super) fn judge_choices(s: &State) -> Vec<ModelChoice> {
         .collect()
 }
 
-fn default_compare_picks(s: &State) -> Vec<ComparePick> {
+fn default_compare_picks(s: &State, changes: bool) -> Vec<ComparePick> {
     let composer = crate::group_settings_dialog::current_composer_route(s);
     let target = selected_conversation(s).map(|(teammate, _)| teammate.id.as_str());
     let mut catalogs: Vec<_> = s.models.iter().collect();
@@ -456,10 +456,10 @@ fn default_compare_picks(s: &State) -> Vec<ComparePick> {
             Some(_) => discovered.is_some_and(|agent| agent.ready),
             None => known || (s.selected_ready && composer.as_ref().is_some_and(|route| route.runtime == runtime)),
         };
-        let mode = if s.compare.changes { "accept-edits" } else { "ask" };
+        let mode = if changes { "accept-edits" } else { "ask" };
         if !ready || compare_refusal_of(runtime, discovered.is_none_or(|agent| agent.through_cli)).is_some()
             || !(locust_core::mode_facts::runs_on(mode, runtime)
-                || !s.compare.changes && locust_core::compare::compare_needs_copy(runtime))
+                || !changes && locust_core::compare::compare_needs_copy(runtime))
         {
             return;
         }
@@ -529,7 +529,22 @@ fn default_compare_picks(s: &State) -> Vec<ComparePick> {
 
 pub(super) fn ensure_default_picks(s: &mut State) {
     if s.compare.picks.is_empty() {
-        s.compare.picks = default_compare_picks(s);
+        s.compare.picks = default_compare_picks(s, s.compare.changes);
+    }
+}
+
+/// Home's starter asks for an edit-capable initial pair even when this row will compare answers.
+/// App.tsx:10135–10146 keeps a complete pair, and only opens the picker if the pair is still short.
+pub(super) fn prepare_starter_picks(s: &mut State) {
+    if s.compare.picks.len() < MIN_COMPARE_SLOTS {
+        let starting = default_compare_picks(s, true);
+        if starting.len() >= MIN_COMPARE_SLOTS {
+            s.compare.picks = starting;
+        }
+    }
+    s.compare.model_menu = (s.compare.picks.len() < MIN_COMPARE_SLOTS).then_some(s.compare.picks.len());
+    if s.compare.model_menu.is_some() {
+        read_catalog_if_needed(s);
     }
 }
 

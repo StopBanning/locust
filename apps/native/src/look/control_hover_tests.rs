@@ -19,7 +19,7 @@ fn view(s: &S, _: &mut rune::Cx<S>) -> El {
     let l = Look::new(s.dark);
     col()
         .padding(20.0)
-        .gap(20.0)
+        .gap(12.0)
         .child(switch(&l, s.on, "Scout", s.disabled).key("switch").on_press(|_: &mut S| {}))
         .child(button(&l, "Save", Tone::Neutral, s.disabled).key("button").on_press(|_: &mut S| {}))
         .child(primary_button(&l, "Send", s.disabled).key("primary").on_press(|_: &mut S| {}))
@@ -27,6 +27,10 @@ fn view(s: &S, _: &mut rune::Cx<S>) -> El {
         .child(row().key("switch-lit").w(32.0).h(18.0).radius(999.0).fill(l.c("switch-off-hover")))
         .child(row().key("button-edge").w(60.0).h(30.0).radius(l.t.px("radius-control")).fill(l.c("bg-control")).border(1.0, l.c("hover-border")))
         .child(row().key("button-rest-edge").w(60.0).h(30.0).radius(l.t.px("radius-control")).fill(l.c("bg-control")).border(1.0, l.c("border-control")))
+        .child(chip(&l, "30 days", false).key("off-chip").on_press(|_: &mut S| {}))
+        .child(chip(&l, "90 days", true).key("on-chip").on_press(|_: &mut S| {}))
+        .child(ghost_button(&l, "Cancel").key("ghost").on_press(|_: &mut S| {}))
+        .child(deny_button(&l, "Deny").key("deny").on_press(|_: &mut S| {}))
         .child(row().key("away").w(60.0).h(30.0))
 }
 
@@ -151,4 +155,122 @@ fn a_disabled_button_keeps_its_border_and_shows_the_arrow() {
     assert_eq!(rt.cursor(), Cursor::Default);
     point_at(&mut rt, "primary");
     assert_eq!(rt.cursor(), Cursor::Default, "a disabled primary button too");
+}
+
+// Electron shell.css:11315–11336 and tokens.css:599–602; What's New uses the
+// primary button (WhatsNew.tsx:116–118). Read both CSS times from the referee.
+const SHELL_170: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const TOKENS_170: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+
+fn seconds(name: &str) -> f32 {
+    TOKENS_170.lines().find_map(|l| l.trim().strip_prefix(&format!("--lc-{name}: "))).unwrap()
+        .strip_suffix("ms;").unwrap().parse::<f32>().unwrap() / 1000.0
+}
+
+#[test]
+fn the_primary_button_eases_to_its_active_scale_and_back_without_a_spring() {
+    let css = SHELL_170.split_once(".lc-primarybutton:active:not(:disabled) {").unwrap().1;
+    let active = css.split_once("scale(").unwrap().1.split_once(')').unwrap().0.parse::<f32>().unwrap();
+    assert!(SHELL_170.contains("transform var(--lc-motion-press) var(--lc-ease)"));
+    let mut rt = window(S { dark: true, on: false, disabled: false });
+    let (x, y) = rt.find("primary").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    let early = info(&rt, "primary").scale;
+    assert!(active + 0.001 < early && early < 1.0, "CSS transitions toward active: {early}");
+    run(&mut rt, seconds("motion-press"));
+    assert!((info(&rt, "primary").scale - active).abs() < 0.0001);
+    rt.pointer_up(x, y);
+    run(&mut rt, seconds("motion-press") / 2.0);
+    let mid = info(&rt, "primary").scale;
+    assert!(active + 0.001 < mid && mid < 1.0, "CSS transitions back toward rest: {mid}");
+    run(&mut rt, seconds("motion-press") / 2.0 + 1.0 / 60.0);
+    assert_eq!(info(&rt, "primary").scale, 1.0);
+}
+
+#[test]
+fn the_primary_button_hover_uses_the_background_transition_in_both_directions() {
+    for dark in [false, true] {
+        let mut rt = window(S { dark, on: false, disabled: false });
+        let rest = paint(&rt, "primary").0;
+        point_at(&mut rt, "primary");
+        let early = paint(&rt, "primary").0;
+        run(&mut rt, seconds("motion-hover"));
+        let lit = paint(&rt, "primary").0;
+        assert!(near(lit, Look::new(dark).c("primary-bg-hover").premul(1.0)));
+        assert!(!near(early, rest) && !near(early, lit), "in flight on entry: {early:?}");
+        point_at(&mut rt, "away");
+        let early = paint(&rt, "primary").0;
+        assert!(!near(early, rest) && !near(early, lit), "in flight on exit: {early:?}");
+        run(&mut rt, seconds("motion-hover"));
+        assert!(near(paint(&rt, "primary").0, rest));
+    }
+}
+
+// Screens.tsx:1135–1160 mounts the retention pills. The selected .lc-chip.is-on
+// comes after the equally specific :hover rule (shell.css:16033–16053).
+#[test]
+fn an_unselected_retention_chip_fades_and_a_selected_one_keeps_its_tint() {
+    let css = SHELL_170;
+    assert!(css.find(".lc-chip:hover {").unwrap() < css.find(".lc-chip.is-on {").unwrap());
+    for dark in [false, true] {
+        let mut rt = window(S { dark, on: false, disabled: false });
+        let t = seconds("motion-hover");
+        let selected = paint(&rt, "on-chip").0;
+        point_at(&mut rt, "off-chip");
+        let early = info(&rt, "off-chip").hover;
+        assert!(early > 0.0 && early < 1.0, "the retention pill is still fading: {early}");
+        run(&mut rt, t);
+        assert!(near(paint(&rt, "off-chip").0, Look::new(dark).c("bg-selected").premul(1.0)));
+        point_at(&mut rt, "on-chip");
+        run(&mut rt, t);
+        assert!(near(paint(&rt, "on-chip").0, selected), "is-on wins over hover");
+        let (x, y) = rt.find("on-chip").unwrap();
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(info(&rt, "on-chip").scale, 1.0, "Electron has no authored active transform for this class");
+    }
+}
+
+#[test]
+fn an_ordinary_button_does_not_tween_its_active_transform() {
+    // .lc-button transitions background/border only, shell.css:686–708.
+    let css = SHELL_170.split_once(".lc-button:active:not(:disabled) {").unwrap().1;
+    let active = css.split_once("scale(").unwrap().1.split_once(')').unwrap().0.parse::<f32>().unwrap();
+    let mut rt = window(S { dark: true, on: false, disabled: false });
+    let (x, y) = rt.find("button").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(0.0);
+    assert!((info(&rt, "button").scale - active).abs() < 0.0001);
+    rt.pointer_move(x + 160.0, y);
+    rt.pointer_up(x + 160.0, y);
+    rt.frame(0.0);
+    assert_eq!(info(&rt, "button").scale, 1.0);
+}
+
+// .lc-ghostbutton (shell.css:11272–11288) and .lc-denybutton
+// (:15248–15265) fade backgrounds, neither authors an active transform.
+#[test]
+fn the_ghost_and_deny_buttons_fade_their_wash_without_an_active_scale() {
+    for dark in [false,true] {
+        let l = Look::new(dark);
+        let mut rt = window(S { dark, on: false, disabled: false });
+        for (key, role) in [("ghost", "hover-surface-strong"), ("deny", "red-tint")] {
+            point_at(&mut rt, key);
+            run(&mut rt, seconds("motion-hover") / 4.0);
+            let mid = info(&rt, key).hover;
+            assert!(mid > 0.05 && mid < 0.95, "{key}: hover must be mid-transition: {mid}");
+            run(&mut rt, seconds("motion-hover"));
+            assert!(near(paint(&rt, key).0, l.c(role).premul(1.0)));
+            let (x,y) = rt.find(key).unwrap();
+            rt.pointer_down(x,y);
+            run(&mut rt, seconds("motion-press"));
+            assert_eq!(info(&rt,key).scale, 1.0, "{key} has no authored active transform");
+            rt.pointer_move(295.0,395.0);
+            rt.pointer_up(295.0,395.0);
+            run(&mut rt, seconds("motion-hover"));
+        }
+    }
 }

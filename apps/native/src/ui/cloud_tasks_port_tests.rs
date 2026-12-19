@@ -422,3 +422,28 @@ fn claude_cloud_close_hover_interpolates_its_ink_and_then_goes_idle() {
         assert!(!rt.frame(0.02), "settled leave requests no frame");
     }
 }
+
+// CloudTasks.tsx:432–434, shell.css:248–269 and :11272–11285. Check the
+// removal control without sending any provider request.
+#[test]
+fn cloud_remove_fades_the_hover_and_releases_its_active_scale_at_once() {
+    let mut s = state();
+    add_claude(&mut s);
+    let mut rt = draw(s);
+    let key = "cloud-session-forget-cloud_a";
+    let css = ELECTRON_SHELL.split_once(".lc-iconbutton:active:not(:disabled) {").unwrap().1;
+    let active = css.split_once("scale(").unwrap().1.split_once(')').unwrap().0.parse::<f32>().unwrap();
+    let (x, y) = rt.find(key).unwrap();
+    rt.pointer_move(x, y);
+    for _ in 0..3 { rt.frame(0.02); }
+    let hover = element(&rt, key).hover;
+    assert!(hover > 0.05 && hover < 0.95, "the CSS background is still changing: {hover}");
+    rt.pointer_down(x, y);
+    rt.frame(0.0);
+    assert!((element(&rt, key).scale - active).abs() < 0.0001);
+    rt.pointer_move(0.0, 0.0);
+    rt.pointer_up(0.0, 0.0);
+    rt.frame(0.0);
+    assert_eq!(element(&rt, key).scale, 1.0);
+    assert_eq!(rt.state.cloud.panel.claude.as_ref().unwrap().sessions.len(), 1);
+}

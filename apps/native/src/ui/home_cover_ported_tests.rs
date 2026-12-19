@@ -477,3 +477,80 @@ fn the_home_poll_holds_resumes_and_releases_the_cover_clock() {
     assert_eq!(rt.state.home.cover_clock.elapsed(1010.0), 2.0, "a hidden Home no longer ticks its canvas clock");
     super::COVER_CLOCK.with(|clock| clock.set(None));
 }
+
+#[test]
+fn the_home_glass_scan_uses_electrons_first_stripe_and_ink() {
+    let rt = home(false, false);
+    let rect = info(&rt, "home-cover-scan").rect;
+    let glass = info(&rt, "home-cover-glass").rect;
+    let edge = number(&decl(".lc-cover__glass", "border"));
+    // shell.css:5131–5142: the absolute inset 0 starts inside the glass's cold border (:5120).
+    assert!(near(rect[0], glass[0] + edge) && near(rect[1], glass[1] + edge)
+        && near(rect[2], glass[2] - 2.0 * edge) && near(rect[3], glass[3] - 2.0 * edge),
+        "scan {rect:?} belongs inside the {edge}px cold border of glass {glass:?}");
+    // shell.css:5131–5142 and tokens.css:430 at 3f8b2e0b2: repeating 0..1px of boot-scan, 1..3px clear.
+    let background = decl(".lc-cover__scan", "background");
+    let parts: Vec<_> = background
+        .trim_start_matches("repeating-linear-gradient(")
+        .trim_end_matches(')')
+        .split(", ")
+        .collect();
+    let (colour, start) = parts[1].rsplit_once(' ').unwrap();
+    let start = number(start);
+    let end = number(parts[2].rsplit_once(' ').unwrap().1);
+    let pitch = number(parts[4].trim().rsplit_once(' ').unwrap().1);
+    let ([w, h], drawn) = DRAWN_COVER_SCAN.with(|seen| seen.borrow().clone()).expect("the mounted scanner handed a shape to the canvas");
+    assert!(near(rect[2], w) && near(rect[3], h), "scan shape {w}×{h} must span the mounted glass {rect:?}");
+    let ink = Look::new(true).c(token(colour));
+    let mut expected = rune::Shape::new().view_box(w, h);
+    let mut at = start;
+    while at < h {
+        let lower = at + (end - start);
+        expected = expected.fill(vec![[0.0, at], [w, at], [w, lower], [0.0, lower]], ink);
+        at += pitch;
+    }
+    assert!(drawn == expected, "the mounted scanner must use CSS's {colour}, {start}..{end}px stripe and {pitch}px pitch");
+}
+
+#[test]
+fn the_home_teammate_card_mounts_the_same_rig_whether_idle_or_working() {
+    // HomeTeam.tsx:103–125 at 3f8b2e0b2 uses one 34px TeammateBot, with activity set from mate.working.
+    let mut state = State::default();
+    crate::scenes::home_cover_scene(&mut state);
+    state.demo = true;
+    let slot = "home-card-face-codec";
+    let mut rt = Runtime::new(state, crate::view, (1219.0, 800.0), Env::new(true, 1.0));
+    settle(&mut rt);
+    let bot = info(&rt, "bot-home-card-face-codec");
+    assert!(bot.path.contains("home-card-codec"), "{bot:?}");
+    assert!(near(bot.rect[2], 34.0) && near(bot.rect[3], 34.0), "{bot:?}");
+    let idle = rt.state.bot_stage.face_key(slot).expect("Home's plain teammate tile has a rig");
+    let idle_pose = rt.state.bot_stage.drawn_pose(slot).expect("Home's plain teammate tile is drawn by the rig");
+    assert!(!idle.contains("working"), "{idle}");
+    rt.update(|s, _| s.teammates.iter_mut().find(|t| t.id == "codec").unwrap().busy = true);
+    for frame in 1..=45 {
+        rt.update(move |s, tx| { s.bot_stage.poll(f64::from(frame) / 30.0, false, true, tx); });
+        rt.frame(1.0 / 30.0);
+    }
+    assert_ne!(rt.state.bot_stage.drawn_pose(slot), Some(idle_pose), "the working rig must move");
+    assert!(rt.state.bot_stage.face_key(slot).is_some_and(|key| key.contains("working")), "the same card must hand its working state to the rig");
+    assert!(info(&rt, "bot-home-card-face-codec").path.contains("home-card-codec"));
+}
+
+#[test]
+fn home_cards_keep_the_same_live_slot_when_plush_is_selected() {
+    // HomeTeam.tsx:123–125 mounts TeammateBot; Bot.tsx:2217–2219,2346 and 2517 draw the chosen material.
+    let mut state = State::default();
+    crate::scenes::home_cover_scene(&mut state);
+    state.demo = true;
+    let mut rt = Runtime::new(state, crate::view, (1219.0, 800.0), Env::new(false, 1.0));
+    settle(&mut rt);
+    let slot = "home-card-face-codec";
+    let key = "bot-home-card-face-codec";
+    let path = info(&rt, key).path;
+    assert_eq!(rt.state.bot_stage.drawn_plush(slot), Some(false));
+    rt.update(|s, _| s.settings_panel.settings.plush = true);
+    settle(&mut rt);
+    assert_eq!(rt.state.bot_stage.drawn_plush(slot), Some(true));
+    assert_eq!(info(&rt, key).path, path, "the card stays in its own place while changing material");
+}

@@ -826,7 +826,22 @@ fn render_after(scene: &str, script: &str) -> Image {
 #[test]
 fn a_reply_link_under_the_pointer_draws_its_underline_in_the_full_ink() {
     let rest = render_after("reply-links", r#"[{"t":0.2,"type":"move","x":40,"y":600}]"#);
-    for (name, (x, y), xs, ys) in [("design notes", (597, 191), 556..640, 180..215), ("window notes", (610, 227), 571..650, 217..243)] {
+    let measured = render("reply-links");
+    // shell.css:17152–17157 preserves the written blank line before the
+    // inline-math paragraph. Track each real text row instead of moving
+    // the probe to another set of coordinates when the paragraph moves.
+    for name in ["design notes", "window notes"] {
+        let link = measured.tree["elements"].as_array().unwrap().iter()
+            .find(|item| item["role"] == "link" && item["text"] == name)
+            .unwrap_or_else(|| panic!("no positioned link for {name}"));
+        let rect = link["rect"].as_array().unwrap();
+        let left = rect[0].as_f64().unwrap();
+        let top = rect[1].as_f64().unwrap();
+        let width = rect[2].as_f64().unwrap();
+        let height = rect[3].as_f64().unwrap();
+        let (x, y) = (left + width / 2.0, top + height / 2.0);
+        let xs = left.floor() as u32..(left + width).ceil() as u32;
+        let ys = top.floor() as u32..(top + height + 4.0).ceil() as u32;
         let hover = render_after("reply-links", &format!(r#"[{{"t":0.2,"type":"move","x":{x},"y":{y}}}]"#));
         let px = |img: &Image, x: u32, y: u32| {
             let i = ((y * img.width + x) * 3) as usize;

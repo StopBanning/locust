@@ -116,17 +116,22 @@ fn ctrl_slash_opens_and_closes_the_keyboard_shortcuts_sheet() {
     assert!(!drawn(&rt, "keyboard-sheet"));
 }
 
+// Electron App.tsx:4167–4170 toggles only Inspector. Terminal is
+// mounted separately at :11144–11146; the header press at :10373–10378
+// closes competing panels, but is not what the keyboard chord does.
 #[test]
-fn ctrl_i_opens_and_closes_the_inspector() {
+fn ctrl_i_opens_and_closes_the_inspector_without_closing_terminal() {
     let mut rt = window();
     rt.state.terminal.open = true;
     accel(&mut rt, 'i');
     assert!(rt.state.inspector_open);
-    assert!(!rt.state.terminal.open, "as the header's Activity button: the inspector takes the side");
+    assert!(rt.state.terminal.open, "the chord leaves Terminal open");
+    assert!(drawn(&rt, "terminal-panel"));
     assert!(drawn(&rt, "inspector-title"));
     accel(&mut rt, 'i');
     assert!(!rt.state.inspector_open);
     assert!(!drawn(&rt, "inspector-title"));
+    assert!(rt.state.terminal.open && drawn(&rt, "terminal-panel"), "only Activity toggles back off");
 }
 
 #[test]

@@ -1959,13 +1959,21 @@ fn team_grid(s: &State, p: &Palette) -> El {
     rows.child(line)
 }
 
-fn team_icon(l: &crate::look::controls::Look, icon: &'static rune::Icon, label: String, danger: bool) -> El {
-    // shell.css:16724–16755: 26px icon buttons, 14px marks, normal controls and the red removal hover.
-    row().size(26.0, 26.0).center().role("button").label(label).focusable(true)
-        .radius(l.t.px("radius-button")).hover_group()
-        .hover(l.c(if danger { "red-tint" } else { "hover-surface-strong" }))
-        .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-secondary")))
-            .group_color(l.c(if danger { "red-text" } else { "text-primary" })))
+fn team_icon(l: &crate::look::controls::Look, icon: &'static rune::Icon, label: String) -> El {
+    // Screens.tsx:732–759 uses both ghostbutton and iconbutton. shell.css:17683–17699
+    // wins the size, rest ink and even Remove's hover. The ghostbutton transitions
+    // only its background (:11272–11282); the icon ink and :active scale snap (:267–269).
+    let radius = l.t.px("radius-button");
+    let wash = crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS);
+    row().size(28.0, 28.0).center().role("button").label(label).focusable(true)
+        .radius(radius).hover_group().hover_motion(rune::Curve::Instant, rune::Curve::Instant)
+        .press_scale(crate::look::motion::SEND_PRESS_SCALE)
+        .press_motion(rune::Anim::INSTANT)
+        .child(el().key("team-action-wash").radius(radius).a11y_hidden()
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .hover(l.c("hover-surface-strong")).hover_motion(wash, wash))
+        .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-muted")))
+            .key("team-action-mark").group_color(l.c("text-primary")))
 }
 
 fn team_has(s: &State, id: &str) -> bool {
@@ -2055,10 +2063,10 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
         _ => (None, FaceActivity::Idle),
     };
     let face = crate::look::faces::bot_face(s, &format!("team-face-{id}"), id, 44.0,
-        crate::look::faces::BotFaceOpts { presence, activity, ..Default::default() }, l);
+        crate::look::faces::BotFaceOpts { presence, activity, stock_eyes: true, ..Default::default() }, l);
     let (message, edit_id, remove_id) = (id.to_owned(), id.to_owned(), id.to_owned());
     let mut actions = row().key(format!("team-actions-{id}")).gap(l.t.px("space-1")).center_y()
-        .child(team_icon(l, &crate::look::icons::MESSAGE, format!("Message {name}"), false).help("Message teammate").key(format!("team-message-{id}"))
+        .child(team_icon(l, &crate::look::icons::MESSAGE, format!("Message {name}")).help("Message teammate").key(format!("team-message-{id}"))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 if !team_has(s, &message) { return; }
                 if crate::pages::is(s, crate::pages::Page::Team) {
@@ -2066,7 +2074,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
                 }
                 select_teammate(s, &message, tx);
             }))
-        .child(team_icon(l, &crate::look::icons::PENCIL, format!("Edit {name}"), false).help("Edit teammate").key(format!("team-edit-{id}"))
+        .child(team_icon(l, &crate::look::icons::PENCIL, format!("Edit {name}")).help("Edit teammate").key(format!("team-edit-{id}"))
             .on_press(move |s: &mut State| {
                 if team_has(s, &edit_id) { s.people_panel.removing = None; edit(s, Some(&edit_id)); }
             }));
@@ -2081,7 +2089,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
             .child(text(question).key(format!("team-remove-yes-{id}")).font(type_::LABEL).color(l.c("red-text")))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| confirm_team_removal(s, &remove_id, tx))
     } else {
-        team_icon(l, &crate::look::icons::CLOSE, format!("Remove {name}"), true).help("Remove teammate")
+        team_icon(l, &crate::look::icons::CLOSE, format!("Remove {name}")).help("Remove teammate")
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 if team_has(s, &remove_id) {
                     s.people_panel.removing = Some(remove_id.clone());
@@ -2096,7 +2104,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
         })
         .on_key(move |s: &mut State, event, _| event.key == Key::Escape && disarm_team_removal(s, &escape)));
     let name_row = row().w_full().center_y().gap(l.t.px("space-5"))
-        .child(text(name.to_owned()).font(type_::TEAMMATE_NAME).color(l.c("text-name")).grow(1.0).min_w(0.0).truncate());
+        .child(text(name.to_owned()).font(type_::ROSTER_NAME).color(l.c("text-name")).grow(1.0).min_w(0.0).truncate());
     let mut identity = col().grow(1.0).min_w(0.0).gap(1.0)
         .child(if board { name_row } else { name_row.child(actions.clone()) })
         .child(text(role.to_owned()).font(type_::BODY).color(l.c("text-muted")).wrap());
@@ -2289,7 +2297,7 @@ fn team_new(l: &crate::look::controls::Look) -> El {
         .hover(l.c("hover-surface")).hover_border(l.c("hover-border"))
         .child(row().key("team-new-plus").size(32.0, 32.0).radius(crate::look::shape::PEOPLE_PANEL_TEAM_NEW_PLUS).fill(l.c("chip-bg")).center()
             .border(1.0, l.c("border-hairline")).child(text("+").font(type_::REPLY_HEADING_1).color(l.c("text-muted"))))
-        .child(text("New teammate").key("team-new-name").font(type_::TEAMMATE_NAME).color(l.c("text-name")))
+        .child(text("New teammate").key("team-new-name").font(type_::ROSTER_NAME).color(l.c("text-name")))
         .child(text("Name, role and avatar. Their conversations group under them.").font(type_::BODY).color(l.c("text-muted")).wrap())
         .on_press(|s: &mut State| { if team_is_shown(s) { edit(s, None); } })
 }
@@ -5021,3 +5029,7 @@ mod job101_memory_screen_tests;
 #[cfg(test)]
 #[path = "share_team_card_tests.rs"]
 mod share_team_card_tests;
+
+#[cfg(test)]
+#[path = "job170_chrome_tests.rs"]
+mod job170_chrome_tests;

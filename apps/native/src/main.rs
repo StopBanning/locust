@@ -2585,15 +2585,10 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         settings_panel::toggle_transcript_view(s);
         return true;
     }
-    // Ctrl+I is the inspector, as the header's Activity button opens it (App.tsx `setInspectorOpen`).
+    // App.tsx:4167–4170: Ctrl+I only toggles Activity. It is not the
+    // header press (:10373–10378) that also makes space for Activity.
     if event.is_command('i') {
-        if selected_conversation(s).is_some() {
-            s.inspector_open = !s.inspector_open;
-            if s.inspector_open {
-                s.review = None;
-                s.terminal.open = false;
-            }
-        }
+        s.inspector_open = !s.inspector_open;
         return true;
     }
     // Ctrl+/ opens and closes the Keyboard shortcuts sheet (App.tsx `setShortcutsOpen`).
@@ -3749,13 +3744,21 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // compact layout it floats over the right edge, and the conversation keeps clear of it (shell.css:9816).
     let terminal_shown = s.terminal.open && terminal_panel::shown_in_workroom(page_shown(s));
     let changes_shown = changes_panel::in_slot(s);
+    // App.tsx:11398–11400 holds the toggle on other screens without
+    // drawing Activity there. Only a shown conversation has a run to inspect.
+    let inspector = (!changes_shown && pages::is(s, pages::Page::Conversation))
+        .then(|| inspector_panel::panel(s, &p)).flatten();
     let window = if terminal_shown || changes_shown {
         cx.layout_with("app-window", |r| r[2])
     } else { None };
     // shell.css:7885–7887,9816–9818: the Changes width is reserved once,
     // even in compact. The thread takes the remaining width.
+    // App.tsx:11144–11146,11398–11400 can mount Terminal and Activity
+    // together after Ctrl+I. The normal workroom flex child has min-width:0
+    // (shell.css:563–567): both side panels keep their widths even there.
+    let reserve_two_panes = terminal_shown && inspector.is_some() && !s.layout_compact.get();
     let mut thread = col().grow(1.0).h_full()
-        .min_w(if changes_shown { 0.0 } else { 380.0 }).child(thread);
+        .min_w(if changes_shown || reserve_two_panes { 0.0 } else { 380.0 }).child(thread);
     if terminal_shown && s.layout_compact.get() {
         thread = thread.pr(terminal_panel::panel_width(window));
     }
@@ -3777,7 +3780,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if changes_shown {
         // .has-changes sets the same clamp as the wide Terminal viewer.
         right = right.child(changes_panel::beside_view(s, &p, terminal_panel::panel_width(window), cx));
-    } else if let Some(inspector) = inspector_panel::panel(s, &p) {
+    } else if let Some(inspector) = inspector {
         right = right.child(inspector);
     }
     if let Some(tune_modal) = tune_teammate::view(s, &p) {

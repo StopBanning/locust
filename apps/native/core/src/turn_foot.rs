@@ -13,6 +13,7 @@ pub enum Row {
 }
 
 impl Row {
+    #[cfg(test)]
     fn path(&self) -> &str {
         match self {
             Row::File { entry, .. } => &entry.file.path,
@@ -86,40 +87,46 @@ pub fn turn_foot(items: &[Item], workspace: Option<&str>) -> Option<Foot> {
     let in_folder: Vec<usize> = named.iter().copied().filter(|&i| path_in_workspace(&path_of(i), workspace)).collect();
     let edits = if in_folder.is_empty() { named } else { in_folder };
     let picked: Vec<Item> = edits.iter().map(|&i| items[i].clone()).collect();
-    let mut rows: Vec<Row> = net_entries(&picked, workspace)
+    // Keep the projected file identity separate from the words on screen.
+    // In Electron, an unnamed edit is one empty identity (missionView.ts:
+    // 3441–3447,512–527,599–602). Its tool is only a display fallback.
+    let mut rows: Vec<(Row, Option<String>)> = net_entries(&picked, workspace)
         .into_iter()
-        .map(|(at, entry)| Row::File { at: edits[at], observed: observed_status(&picked[at]) == "observed on disk", entry })
+        .map(|(at, entry)| {
+            let key = Some(path_key(&entry.file.path, workspace));
+            (Row::File { at: edits[at], observed: observed_status(&picked[at]) == "observed on disk", entry }, key)
+        })
         .collect();
-    let has_file = |rows: &[Row], path: &str| rows.iter().any(|r| matches!(r, Row::File { .. }) && path_key(r.path(), workspace) == path_key(path, workspace));
     for (at, item) in picked.iter().enumerate() {
         let Some((name, _, _)) = unreported(item) else { continue };
-        let paths: Vec<String> = {
-            let many = crate::activity_summary::unreported_paths(item);
-            if many.is_empty() { vec![name.to_owned()] } else { many }
-        };
+        let many = crate::activity_summary::unreported_paths(item);
+        let unnamed = many.is_empty()
+            && matches!(item, Item::Tool { summary, .. } if summary.is_empty());
+        let paths = if many.is_empty() { vec![name.to_owned()] } else { many };
         let observed = crate::invariants::regex(r"on disk|from disk").is_match(observed_status(item));
         for path in paths {
-            let key = path_key(&path, workspace);
+            let key = (!unnamed).then(|| path_key(&path, workspace));
             // A FILE THE HOST SAW CHANGE BUT COULD NOT READ (netFileEntries, 0.672): ONE step that changed it is its
             // net change and stands in for the host's row; several are not (each is part of it), so the host's word
             // stays and the steps' rows give way to it.
-            let steps = rows.iter().filter(|r| matches!(r, Row::File { observed: false, .. }) && path_key(r.path(), workspace) == key).count();
+            let is_step = |(row, identity): &(Row, Option<String>)| matches!(row, Row::File { observed: false, .. }) && *identity == key;
+            let steps = rows.iter().filter(|r| is_step(r)).count();
             if observed && steps > 1 {
-                rows.retain(|r| !(matches!(r, Row::File { observed: false, .. }) && path_key(r.path(), workspace) == key));
-            } else if has_file(&rows, &path) || rows.iter().any(|r| path_key(r.path(), workspace) == key) {
+                rows.retain(|r| !is_step(r));
+            } else if rows.iter().any(|(_, identity)| *identity == key) {
                 continue;
             }
-            rows.push(Row::Unreported { at: edits[at], path, observed });
+            rows.push((Row::Unreported { at: edits[at], path, observed }, key));
         }
     }
-    // As the turn recorded them (missionView.ts:364 `activityEntries` keeps the details' order and `netFileEntries`,
-    // :599-639, only filters it): a call that named no file, made first, is listed first (Colin's ask 45, 6 Dec).
-    rows.sort_by_key(|r| match r { Row::File { at, .. } | Row::Unreported { at, .. } => *at });
-    // One row per file, the first one (netFileEntries' last pass).
+    // netFileEntries only filters, leaving the original details' order (missionView.ts:625–632).
+    rows.sort_by_key(|(r, _)| match r { Row::File { at, .. } | Row::Unreported { at, .. } => *at });
     let mut kept = std::collections::HashSet::new();
-    rows.retain(|r| kept.insert(path_key(r.path(), workspace)));
-    let count = |seen: bool| rows.iter().filter(|r| r.observed() == seen).map(|r| path_key(r.path(), workspace)).collect::<std::collections::HashSet<_>>().len();
-    let (edited, seen) = (count(false), count(true));
+    let rows: Vec<Row> = rows.into_iter()
+        .filter_map(|(row, key)| kept.insert(key).then_some(row))
+        .collect();
+    let seen = rows.iter().filter(|r| r.observed()).count();
+    let edited = rows.len() - seen;
     (edited + seen > 0).then(|| Foot { heading: files_heading(edited, seen, false), edits, rows, edited, seen })
 }
 

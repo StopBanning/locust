@@ -138,3 +138,86 @@ fn each_home_compare_waits_for_its_own_row_to_be_hovered() {
     for _ in 0..8 { rt.frame(0.1); }
     assert_eq!(button(&rt, "plan").opacity, rest, "leaving the row hides its Compare again");
 }
+
+fn offer(runtime: &str, id: &str) -> locust_core::engine::Models {
+    locust_core::engine::Models {
+        teammate: None, runtime: runtime.into(), model: None, effort: None,
+        models: vec![locust_core::engine::Model { id: id.into(), name: id.into(), efforts: Vec::new() }],
+    }
+}
+
+fn picked(runtime: &str, id: &str) -> crate::compare_view::ComparePick {
+    crate::compare_view::ComparePick {
+        runtime: runtime.into(), model: id.into(), account: None, effort: None, label: Some(id.into()),
+    }
+}
+
+fn routes(rt: &rune::Runtime<State>) -> Vec<(&str, &str)> {
+    rt.state.compare.picks.iter().map(|p| (p.runtime.as_str(), p.model.as_str())).collect()
+}
+
+#[test]
+fn a_starter_replaces_one_partial_pick_with_the_two_that_can_edit() {
+    // Electron App.tsx:10135–10146: with less than a pair, ask startingPicks(true) even for Answers.
+    let mut rt = home();
+    let ready_apple = {
+        let mut ready = rt.state.settings_panel.agents.as_ref().unwrap().iter().find(|agent| agent.id == "codex").unwrap().clone();
+        ready.id = "apple".into();
+        ready
+    };
+    rt.update(move |s, _| {
+        s.settings_panel.agents.as_mut().unwrap().push(ready_apple);
+        s.models = Default::default();
+        s.models.insert("job170-choices".into(), vec![
+            offer("codex", "gpt-6.1-sol"), offer("apple", "apple-chat"), offer("opencode", "opencode/second")
+        ]);
+        s.recent_route_keys = vec!["codex:gpt-6.1-sol".into(), "apple:apple-chat".into(), "opencode:opencode/second".into()];
+        s.compare.picks = vec![picked("apple", "apple-chat")];
+    });
+    rt.frame(0.15);
+    press(&mut rt, "starter-compare-review", false);
+    assert_eq!(routes(&rt), [("codex", "gpt-6.1-sol"), ("opencode", "opencode/second")]);
+    assert!(!rt.state.compare.changes, "Review compares answers, though the seed was edit-capable");
+    assert!(rt.state.compare.model_menu.is_none(), "a complete pair waits for Send without a picker");
+    assert!(rt.state.draft.text.ends_with("Change nothing."));
+    assert!(rt.state.flight.is_none() && rt.state.compare.compares.is_empty());
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Home));
+}
+
+#[test]
+fn a_starter_needing_one_more_model_keeps_the_partial_pick() {
+    // App.tsx:10144–10146 and :4908–4913: if defaults cannot fill two, the picker adds to the present selection.
+    let mut rt = home();
+    rt.update(|s, _| {
+        s.settings_panel.agents.as_mut().unwrap().retain(|agent| agent.id == "codex");
+        s.models = Default::default();
+        s.models.insert("job170-choices".into(), vec![offer("codex", "gpt-6.1-sol")]);
+        s.recent_route_keys.clear();
+        s.compare.picks = vec![picked("codex", "gpt-6.1-sol")];
+    });
+    rt.frame(0.15);
+    press(&mut rt, "starter-compare-plan", false);
+    assert_eq!(routes(&rt), [("codex", "gpt-6.1-sol")]);
+    assert_eq!(rt.state.compare.model_menu, Some(1), "the first pick is not the one the chooser should replace");
+    assert_eq!(rt.state.draft.text, "Read the code first, change nothing, and plan how to: ");
+    assert!(rt.state.flight.is_none() && rt.state.compare.compares.is_empty());
+}
+
+#[test]
+fn a_starter_keeps_the_existing_pair_and_switches_to_work_without_sending() {
+    // App.tsx:10135–10146: keep two already chosen and set Compare Changes from the pressed row only.
+    let mut rt = home();
+    rt.update(|s, _| {
+        s.models.insert("job170-choices".into(), vec![
+            offer("codex", "gpt-6.1-sol"), offer("opencode", "opencode/second")
+        ]);
+        s.compare.picks = vec![picked("codex", "chosen-a"), picked("codex", "chosen-b")];
+    });
+    rt.frame(0.15);
+    press(&mut rt, "starter-compare-page", false);
+    assert_eq!(routes(&rt), [("codex", "chosen-a"), ("codex", "chosen-b")]);
+    assert!(rt.state.compare.changes);
+    assert!(rt.state.compare.model_menu.is_none());
+    assert!(rt.state.draft.text.ends_with("It is for: "));
+    assert!(rt.state.flight.is_none() && rt.state.compare.compares.is_empty());
+}

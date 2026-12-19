@@ -217,3 +217,46 @@ fn the_window_is_woken_when_an_icon_lands() {
     }
     assert!(woken.load(Ordering::SeqCst) > before, "the window was never woken when the icon landed");
 }
+
+// ActivityCard.tsx:567–574,906–921 identifies which opened step rows
+// are files. Native draws them with the same Catppuccin images as its foot.
+#[test]
+fn the_open_step_and_finished_card_both_paint_the_named_file_type() {
+    let _ = Kind::TypeScript.image(true).wait().unwrap();
+    let mut s = State::default();
+    crate::scenes::thread_files_turn(&mut s, false);
+    s.settings_panel.settings.transcript_view = "verbose".into();
+    let mut rt = Runtime::with_text(s, |s, cx| {
+        crate::messages::message_column(&s.ledger.as_ref().unwrap().items, "Codec", &Palette::new(cx.env().system_dark), s)
+    }, (1219.0, 1800.0), Env::new(true, 1.0), rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")));
+    rt.frame(0.0);
+    let icons: Vec<_> = rt.elements().into_iter().filter(|el| el.key.as_deref() == Some("filetype/src/receipt.ts")).collect();
+    assert!(icons.iter().any(|el| el.path.contains("/turn-foot/")), "the counted file has its type in the finished card");
+    assert!(icons.iter().any(|el| !el.path.contains("/turn-foot/")), "the same file has its type in the opened steps");
+    for el in icons {
+        assert!(rt.instances.iter().any(|i| i.params[1] == KIND_IMAGE
+            && (i.rect[0] + 7.0 - (el.rect[0] + el.rect[2] / 2.0)).abs() < 0.6
+            && (i.rect[1] + 7.0 - (el.rect[1] + el.rect[3] / 2.0)).abs() < 0.6));
+    }
+}
+
+// ActivityCard.tsx:945–1013 separates a named edit without a diff
+// and an unnamed operation. A real type icon is useful only for the former.
+#[test]
+fn a_named_edit_without_a_diff_has_an_icon_but_a_tool_without_a_path_does_not() {
+    let mut s = State::default();
+    crate::scenes::thread_files_turn(&mut s, false);
+    let pane = s.ledger.as_mut().unwrap();
+    let at = pane.items.iter().position(|i| matches!(i, crate::ledger::Item::Trace(_))).unwrap();
+    pane.items.insert(at, crate::ledger::Item::Tool {
+        name: "edit_file".into(), status: crate::ledger::Status::Done, summary: "src/no-result.rs".into(),
+        detail: Box::new(crate::ledger::ToolDetail { id: "missing-text-edit".into(), reported_by: "antigravity".into(), ..Default::default() }),
+    });
+    let mut rt = Runtime::with_text(s, |s, cx| {
+        crate::messages::message_column(&s.ledger.as_ref().unwrap().items, "Codec", &Palette::new(cx.env().system_dark), s)
+    }, (1219.0, 1600.0), Env::new(true, 1.0), rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")));
+    rt.frame(0.0);
+    let els = rt.elements();
+    assert!(els.iter().any(|el| el.key.as_deref() == Some("filetype/src/no-result.rs")), "lack of diff is not lack of a file type");
+    assert!(!els.iter().any(|el| el.key.as_deref() == Some("filetype/edit_file")), "a bare tool id is not a path");
+}

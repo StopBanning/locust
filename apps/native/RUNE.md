@@ -68,6 +68,14 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- **Last text baseline** (`text::line_descent`): exposes the room below a shaped line's baseline
+  for the wrapped turn footer. Locust uses it to align final lines or the clipped inline-block's
+  bottom (Electron `shell.css:12370–12373,15072–15097`).
+- **Written prose gaps** (`Markdown::prose_paragraph_gaps`): opt-in root-paragraph spacing from
+  the parser's source offsets, at the prose line height (Electron `agentText.ts:219–224,420–424`,
+  `ThreadItems.tsx:589–594` and `shell.css:17152–17157`). Block keys, maps, links, selection,
+  and non-prose gaps stay as they were. `prose_edges` lets the app use the same cached
+  block classification at inline-math segment edges.
 - **Native busy accessibility state** (`El::a11y_busy`): opt-in AccessKit busy flag and
   tree-dump state, independent of disabled, matching `TeamTemplates.tsx:54–61`.
   The mounted `template_press_waits_off_frame_and_its_refusal_stays_in_section`
@@ -259,3 +267,18 @@ Move it on purpose, in its own commit, never alongside a feature.
   Electron-style Node addon or external drive backdrop is required.
 
 - WorkingSpark uses an opt-in stepped opacity loop: Rune wakes on wall-clock slot boundaries, not a rate measured from the last paint. The existing continuous opacity cycles keep their pacing.
+
+**Nested reply markers (Job 169).** The Markdown style opt-in `browser_nested_bullets` keeps the outer disc but draws a
+hollow circle on the next level and a filled square thereafter, following Chromium's defaults on Electron's nested
+`<ul>`s (`ThreadItems.tsx:385–407`, `shell.css:16327–16343,19224–19227`). The existing dot's diameter, baseline and ink
+still apply; only the reply opts in. Numbered lists and other consumers are unchanged.
+
+**Reply code chip height (Job 169).** The Markdown `inline_code_font_box` style and span's vertical font-box padding
+are opt-in paint only: inline code in Native replies follows Electron's mono ascent/descent plus vertical padding and
+border (`shell.css:1861–1869,16313–16320`), including beside inline math. Default span decorations still use cap height
+and none of these values affect the text line's own metrics.
+
+**Primary control transform (Job 170).** `El::press_transition` opts into separate pointer-down and release curves.
+The primary button uses CSS `transform var(--lc-motion-press) var(--lc-ease)` in both directions
+(`shell.css:11327–11336`, `tokens.css:599–602`). Existing `press_motion` still lands on down and only eases out;
+controls without either opt-in retain Rune's existing default.

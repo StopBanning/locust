@@ -132,10 +132,14 @@ pub struct BotFaceOpts<'a> {
     pub glance: Option<GlanceSide>,
     pub presence: Option<PresenceDot>,
     pub runtime: Option<&'a str>,
+    /// The sidebar strip reveals the maker badge only on hover or keyboard focus.
+    pub sidebar_mark: bool,
     pub motion: BotMotionLevel,
     pub a11y_label: Option<&'a str>,
     /// The face you are typing to: it listens while you type in the composer (TeammateBot `hears`, faceLife.ts).
     pub hears: bool,
+    /// Electron’s stock rig has no glass behind an unscreened face.
+    pub(crate) stock_eyes: bool,
 }
 
 impl Default for BotFaceOpts<'_> {
@@ -145,9 +149,11 @@ impl Default for BotFaceOpts<'_> {
             glance: None,
             presence: None,
             runtime: None,
+            sidebar_mark: false,
             motion: BotMotionLevel::Subtle,
             a11y_label: None,
             hears: false,
+            stock_eyes: false,
         }
     }
 }
@@ -350,7 +356,8 @@ pub fn bot_face_with_look(
             super::bot_stage::LifeAsk { size, hears: opts.hears, live: false, moments_every: None },
         );
         let ring = opts.activity == FaceActivity::Waiting;
-        let drawn = draw_bot_face_shape(&BotDrawSpec {
+        let draw_face = if opts.stock_eyes { super::bots::draw_cover_bot_face_shape } else { draw_bot_face_shape };
+        let drawn = draw_face(&BotDrawSpec {
             shape: &shape_name,
             face: face_kind,
             hue: &hue,
@@ -370,7 +377,7 @@ pub fn bot_face_with_look(
     let hover_slot = slot_key.to_owned();
     let pointer_slot = slot_key.to_owned();
     // The stage keeps the drawing and redraws it as the face moves, so a moving face rebuilds nothing (speed-2 row 1).
-    let live = s.bot_stage.live_face(slot_key, drawing, shape.clone());
+    let live = s.bot_stage.live_face_styled(slot_key, drawing, shape.clone(), opts.stock_eyes);
     let spec_of = |snap, face, ring| BotDrawSpec {
         shape: &shape_name,
         face,
@@ -388,7 +395,10 @@ pub fn bot_face_with_look(
     let mut el = match (live, &body_snap) {
         (Some(live), _) => canvas_live(&live),
         // No stage for it: the whole vector drawing, body and all.
-        (None, Some((snap, face, ring))) => canvas(draw_bot_shape(&spec_of(snap, *face, *ring))),
+        (None, Some((snap, face, ring))) => {
+            let spec = spec_of(snap, *face, *ring);
+            canvas(if opts.stock_eyes { super::bots::draw_stock_bot_shape(&spec) } else { draw_bot_shape(&spec) })
+        },
         (None, None) => canvas(shape),
     }
         .key(format!("bot-{slot_key}"))
@@ -420,7 +430,9 @@ pub fn bot_face_with_look(
         .filter(|_| size >= MARKED_FACE_MIN)
         .and_then(|runtime| {
             let mark = (size * 0.24).round();
-            super::controls::agent_mark(l, runtime, mark, l.c("text-primary")).map(|icon| (runtime, mark, icon))
+            let ink = if opts.sidebar_mark { "text-secondary" } else { "text-primary" };
+            super::controls::agent_mark(l, runtime, mark, l.c(ink))
+                .map(|icon| (runtime, mark, if opts.sidebar_mark { icon.key("bot-maker-icon") } else { icon }))
         });
     #[cfg(test)]
     DRAWN_MARK.with(|d| {
@@ -428,19 +440,34 @@ pub fn bot_face_with_look(
     });
     let wrapped = match badge {
         Some((runtime, mark, icon)) => {
-            let disc = mark + 4.0;
-            rune::el().size(size, size).child(el).child(
-                row()
-                    .key(format!("bot-mark-{slot_key}-{runtime}"))
-                    .w(disc)
-                    .h(disc)
-                    .center()
-                    .radius(crate::look::shape::disc_radius(disc))
-                    .fill(l.c("bg-raised"))
-                    .border(1.0, l.c("border-hairline"))
-                    .child(icon)
-                    .absolute(size * 0.04, size - disc - size * 0.04),
-            )
+            let (disc, x, y) = if opts.sidebar_mark {
+                // CSS .lc-bot__mark at 5354–5369: 36% disc, anchored at the
+                // body's reflected dot, then translated (-64%, 58%).
+                let anchors = super::bots::sidebar_mark_anchor(&shape_name);
+                let disc = size * 0.36;
+                (disc, size * anchors.mark_left as f32 - disc * 0.64,
+                    size * anchors.dot.y as f32 - disc * (1.0 - 0.58))
+            } else {
+                let disc = mark + 4.0;
+                (disc, size * 0.04, size - disc - size * 0.04)
+            };
+            let mark = row()
+                .key(format!("bot-mark-{slot_key}-{runtime}"))
+                .size(disc, disc)
+                .center()
+                .radius(crate::look::shape::disc_radius(disc))
+                .child(icon)
+                .absolute(x, y);
+            let mark = if opts.sidebar_mark {
+                // shell.css:26204–26215 hides ordinary sidebar marks, not
+                // the route or the same teammate's mark in other surfaces.
+                mark.fill(l.c("bg-sidebar"))
+                    .box_shadow(rune::Shadow { spread: 1.0, color: l.c("border-hairline"), ..Default::default() })
+                    .group_opacity(0.0, 1.0)
+            } else {
+                mark.fill(l.c("bg-raised")).border(1.0, l.c("border-hairline"))
+            };
+            rune::el().size(size, size).child(el).child(mark)
         }
         None => el,
     };

@@ -105,3 +105,61 @@ fn a_runtime_switch_from_turn_metadata_draws_one_seam_before_the_next_prompt() {
     let next = elements.iter().find(|el| el.text.as_deref() == Some("Check the tests too.")).expect("the next prompt");
     assert!(seams[0].rect[1] < next.rect[1], "the handoff precedes the turn it explains");
 }
+
+fn claude_limit_note(model: &str, reason: &str, unsettled: usize) -> Vec<String> {
+    let mut s = State::default();
+    crate::scenes::carry_on_scene(&mut s);
+    let pane = s.ledger.as_mut().expect("mounted conversation");
+    let mut from = ledger::Metadata {
+        mission_id: "opus_before_switch".into(),
+        runtime: "claude".into(),
+        model: model.into(),
+        ..Default::default()
+    };
+    from.checkpoint_unsettled.insert(1, unsettled);
+    let to = ledger::Metadata {
+        mission_id: "codex_after_switch".into(),
+        runtime: "codex".into(),
+        model: "account-default".into(),
+        checkpoint_epoch: Some(1),
+        continues_reason: Some("route-switch".into()),
+        started_by_kind: Some("carry-on".into()),
+        carried_on_for: Some(reason.into()),
+        ..Default::default()
+    };
+    pane.items = vec![ledger::Item::Handoff { from: Box::new(from), to: Box::new(to) }];
+    pane.snapshot.items = pane.items.clone();
+    let mut rt = rune::Runtime::new(s, crate::view, (1215.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.elements().into_iter()
+        .filter(|el| !el.exiting && el.path.contains("/handoff-body/"))
+        .filter_map(|el| el.text)
+        .filter(|word| word.contains("half-done") || word.contains("hit its limit") || word.contains("failed") || word.contains("never reported back"))
+        .collect()
+}
+
+/// Colin's chosen words for a real Opus limit (Ask 15). HandoffDivider.tsx:71
+/// already resolves the departed model; :95–107 has the longer pinned copy.
+#[test]
+fn the_thread_names_opus_once_when_its_limit_leaves_nothing_half_done() {
+    for model in ["opus", "claude-opus-4-6"] {
+        assert_eq!(claude_limit_note(model, "plan", 0), ["Opus hit its limit. Nothing left half-done."], "{model}");
+    }
+}
+
+#[test]
+fn an_opus_limit_keeps_the_count_when_an_action_was_left_in_doubt() {
+    assert_eq!(claude_limit_note("opus", "plan", 1), [
+        "Opus hit its limit.",
+        "1 action had started and never reported back. Codex was told to check it before building on it.",
+    ]);
+}
+
+#[test]
+fn other_models_and_error_causes_keep_the_runtimes_words() {
+    assert_eq!(claude_limit_note("sonnet", "plan", 0), ["Claude Code hit its limit. Nothing left half-done."]);
+    assert_eq!(claude_limit_note("opus", "process", 0), [
+        "Claude Code’s process failed, so Locust carried the work on with Codex.",
+        "Nothing left half-done.",
+    ]);
+}

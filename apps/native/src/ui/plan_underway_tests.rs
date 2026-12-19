@@ -153,3 +153,114 @@ fn a_still_plans_head_has_plan_at_the_left_and_the_count_at_the_right() {
     assert!((word[0] - head[0] - 12.0).abs() < 0.6, "PLAN at the head's padding (--lc-space-5): {word:?} in {head:?}");
     assert!((head[0] + head[2] - 12.0 - (counts[0] + counts[2])).abs() < 0.6, "the count at the right: {counts:?} in {head:?}");
 }
+
+/// Electron ThreadItems.tsx:791–833,869–905; shell.css:29,9859–9902,
+/// 9914–9927,10012–10020,21718–21723 (3f8b2e0b2).
+#[test]
+fn the_plan_keeps_its_border_head_and_each_steps_own_marker_box() {
+    let css = |selector: &str| {
+        SHELL_CSS.rsplit_once(&format!("\n{selector} {{")).unwrap().1.split('}').next().unwrap()
+    };
+    let decl = |block: &'static str, property: &str| {
+        block.lines().map(str::trim).find_map(|line| line.strip_prefix(property))
+            .and_then(|value| value.strip_prefix(':')).unwrap().trim().trim_end_matches(';')
+    };
+    let token = |name: &str| -> f32 {
+        const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+        TOKENS.split_once(&format!("--lc-{name}:")).unwrap().1.split(';').next().unwrap()
+            .trim().trim_end_matches("px").parse().unwrap()
+    };
+    let px = |value: &str| -> f32 { value.trim_end_matches("px").parse().unwrap() };
+    let near = |a: f32, b: f32, meaning: &str| assert!((a - b).abs() < 0.08, "{meaning}: {a} vs {b}");
+    let head_css = css(".lc-plancard__head");
+    assert_eq!(decl(head_css, "padding"), "var(--lc-space-4) var(--lc-space-5)");
+    let border = px(decl(css(".lc-plancard"), "border").split_whitespace().next().unwrap());
+    let head_edge = px(decl(head_css, "border-bottom").split_whitespace().next().unwrap());
+    let leading = token("leading-prose");
+    let head_height = token("text-mono-caption") * leading + 2.0 * token("space-4") + head_edge;
+    let els = underway();
+    let head_index = |els: &[rune::ElementInfo]| {
+        els[at(els, "plan-head-word").expect("the plan's title")].parent.expect("the title belongs to the head")
+    };
+    let head = &els[head_index(&els)];
+    let [cx, cy, _, _] = els[head.parent.expect("the head belongs to the card")].rect;
+    let [hx, hy, _, hh] = head.rect;
+    near(hx - cx, border, "head inside card edge (x)");
+    near(hy - cy, border, "head inside card edge (y)");
+    near(hh, head_height, "orb does not expand the head");
+    let orb = rect_of(&els, "plan-head-orb");
+    near(orb[3], px(decl(css(".lc-plancard__orb"), "height")), "whole orb");
+    near(orb[1] + orb[3] / 2.0, hy + (hh - head_edge) / 2.0, "orb centered above divider");
+    let idle = drawn(state(false, None));
+    near(idle[head_index(&idle)].rect[3], head_height, "same head height without orb");
+    let list = css(".lc-plancard .lc-plan");
+    assert_eq!(decl(list, "padding-top"), "var(--lc-space-5)");
+    let marker_index = |i| at(&els, &format!("plan/plan-marker/{i}")).expect("the step's marker");
+    let row_of = |i| els[els[marker_index(i)].parent.expect("the marker belongs to the step")].rect;
+    let first = row_of(0);
+    near(first[1] - (hy + hh), token("space-5"), "list inset below divider");
+    for (index, (word, state)) in STEPS.into_iter().enumerate() {
+        let row = row_of(index);
+        let marker = els[marker_index(index)].rect;
+        let words = els.iter().find(|e| e.text.as_deref() == Some(word)).unwrap().rect;
+        let marker_css = css(if state == "running" {
+            ".lc-plan__step.is-running .lc-plan__marker"
+        } else {
+            ".lc-plan__marker"
+        });
+        near(marker[2], px(decl(marker_css, "width")), "marker width is its own grid box");
+        near(marker[3], px(decl(marker_css, "height")), "marker height");
+        near(marker[1] - row[1], px(decl(marker_css, "margin-top")), "marker top offset");
+        near(words[0] - (marker[0] + marker[2]), token("space-4"), "word gap");
+        near(words[3], token("text-description") * leading, "inherited line-height");
+    }
+}
+
+/// ThreadItems.tsx:869–905 and shell.css:9891–9922: the rows are a flex
+/// column, not spaced by the marker diameter. Measure the second and third
+/// from the first in the mounted conversation regardless of the scroll offset.
+#[test]
+fn the_second_and_third_plan_words_keep_the_card_row_pitch() {
+    const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let token = |name| TOKENS.split_once(&format!("--lc-{name}:")).unwrap().1
+        .split(';').next().unwrap().trim().trim_end_matches("px").parse::<f32>().unwrap();
+    let pitch = token("text-description") * token("leading-prose") + token("space-4");
+    for els in [underway(), drawn(state(false, None))] {
+        let y = |name| els.iter().find(|e| e.text.as_deref() == Some(name)).unwrap().rect[1];
+        let top = y(STEPS[0].0);
+        for (index, (word, _)) in STEPS.iter().enumerate().skip(1) {
+            assert!((y(word) - top - pitch * index as f32).abs() < 0.08,
+                "{word}: y {}, first {top}, CSS row pitch {pitch}", y(word));
+        }
+    }
+}
+
+/// ThreadItems.tsx:1143–1171,1198 and shell.css:10043–10047,
+/// 10123–10129,21743–21748: the orb and live word share a register.
+/// Its CSS gutter and the orb's own margin both apply; the outer row's
+/// wider gutter applies from the face to the register, not inside it.
+#[test]
+fn the_live_word_takes_the_register_gap_not_the_thread_gap_after_its_orb() {
+    const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let value = |selector: &str, property: &str| SHELL_CSS
+        .split_once(selector).unwrap().1.split('}').next().unwrap()
+        .split_once(property).unwrap().1.split(';').next().unwrap().trim();
+    let token = |name: &str| -> f32 {
+        TOKENS.split_once(&format!("{name}:")).unwrap().1.split(';').next().unwrap()
+            .trim().trim_end_matches("px").parse().unwrap()
+    };
+    let gap = value("\n.lc-livestep__register {", "gap:");
+    let gap = token(gap.strip_prefix("var(").unwrap().strip_suffix(')').unwrap());
+    let margin: f32 = value("\n.lc-livestep__register .lc-livestep__orb {", "margin-right:")
+        .trim_end_matches("px").parse().unwrap();
+    let mut state = State::default();
+    crate::scenes::thread_plan_scene(&mut state);
+    let mut rt = rune::Runtime::new(state, crate::view, (1215.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    let els = rt.elements();
+    let orb = rect_of(&els, "live-step-orb");
+    let word = rect_of(&els, "live-step-label");
+    let seen = word[0] - orb[0] - orb[2];
+    assert!((seen - (gap + margin)).abs() < 0.08, "live register gap {seen}, Electron {}", gap + margin);
+}

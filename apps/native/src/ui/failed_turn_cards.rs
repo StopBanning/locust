@@ -25,26 +25,52 @@ pub(super) fn ended_on_limit(items: &[Item], index: usize) -> bool {
 
 /// An item the limit card already says: the error line repeating the limit, and the carry-on card that now sits inside
 /// the limit card (review change 2: "no second line repeating the limit").
-pub(super) fn said_by_the_limit_card(items: &[Item], index: usize) -> bool {
+pub(super) fn said_by_the_limit_card(s: &State, items: &[Item], index: usize) -> bool {
     match &items[index] {
         Item::Note { level, .. } if level == "error" => ended_on_limit(items, index),
-        Item::CarryOn { why, .. } if why == "plan" => ended_on_limit(items, index),
+        Item::CarryOn { why, .. } if why == "plan" => ended_on_limit(items, index)
+            && !turn_of(items, index).any(|at| recorded_limit(s, items, at)),
         _ => false,
     }
 }
 
 /// The agent the turn this item is in ran on, as Locust names it in a sentence.
-fn agent_of(s: &State, items: &[Item], index: usize) -> String {
+fn runtime_of<'a>(s: &'a State, items: &[Item], index: usize) -> Option<&'a str> {
     let metas = s.ledger.as_ref().map(|pane| pane.snapshot.turn_metas.as_slice()).unwrap_or(&[]);
     let person_turns = items[..index].iter().filter(|i| matches!(i, Item::User(_))).count();
     let meta = person_turns
         .checked_sub(1)
         .and_then(|ui| metas.iter().filter(|m| locust_core::conversation_turns::fix_of_turn(m).is_none()).nth(ui))
         .or_else(|| metas.last());
-    match meta.map(|m| m.runtime.as_str()).filter(|r| !r.is_empty()) {
-        Some(runtime) => locust_core::carry_on::display_name(runtime).to_owned(),
-        None => "The agent".to_owned(),
+    meta.map(|m| m.runtime.as_str()).filter(|r| !r.is_empty())
+}
+
+/// A quota on a stopped Antigravity or Codex turn whose named window has
+/// since reset: Electron's historical record (Thread.tsx:548–564). Until
+/// that reset the limit is current and stays Colin's one amber card with
+/// Carry on inside it (166954d27, approved 26 Nov over Electron's
+/// Thread.tsx:557–564). Only the current offer folds the carry-on row in.
+pub(super) fn recorded_limit(s: &State, items: &[Item], index: usize) -> bool {
+    let Item::Limit { kind, text } = &items[index] else { return false };
+    if kind != "quota-exhausted" || live_turn_item(s, items, index) {
+        return false;
     }
+    match runtime_of(s, items, index) {
+        Some("antigravity" | "codex") => locust_core::limits::limit_has_reset(text, s.scene_live_now_ms.unwrap_or_else(crate::messages::wall_now_ms)),
+        _ => false,
+    }
+}
+
+/// The separate historical carry-on offer belongs below its own finished work.
+pub(super) fn carry_after_foot(s: &State, items: &[Item], index: usize) -> bool {
+    let mut span = turn_of(items, index);
+    items[index + 1..span.end].iter().any(|item| matches!(item, Item::Trace(_)))
+        && span.any(|at| recorded_limit(s, items, at))
+}
+
+fn live_turn_item(s: &State, items: &[Item], index: usize) -> bool {
+    s.ledger.as_ref().is_some_and(|pane| pane.snapshot.running)
+        && !items[index + 1..].iter().any(|item| matches!(item, Item::User(_) | Item::CheckFix { .. } | Item::Handoff { .. }))
 }
 
 /// "Claude Code reached its 5-hour limit · resets Wed 8:30 PM": the window that ran out, from the ledger's own
@@ -149,6 +175,34 @@ fn live_limit(kind: &str, reading: &str, now: chrono::DateTime<chrono::Utc>, p: 
                 .font(l.ty.body).color(l.c("text-secondary")).wrap_anywhere()))
 }
 
+/// The historical quota line: Thread.tsx:548–564 and shell.css:
+/// 1888–1907,1934–1947,26142–26175. The badge is a dot and a word,
+/// and the record has no action inside it.
+fn recorded_quota(kind: &str, said: &str, now: chrono::DateTime<chrono::Utc>, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let ink = l.c("red-text");
+    let font = type_::STOPPED_STATUS_TAG;
+    let control = l.ty.control.lh(l.ty.control.size * type_::LEADING);
+    let inset = l.t.px("space-5");
+    let pad = l.t.px("space-4");
+    let dot = l.t.px("space-3");
+    let raised = kind.chars().next().map_or(String::new(), |first| {
+        format!("{}{}", first.to_ascii_uppercase(), &kind[first.len_utf8()..])
+    });
+    let badge = row().pl(inset)
+        .child(el().size(dot, dot).radius(crate::look::shape::disc_radius(dot))
+            .absolute(0.0, font.line_px() * 0.55 - dot / 2.0).fill(ink).a11y_hidden())
+        .child(text(raised).font(font).color(ink));
+    let card = col().w_full().fill(l.c("red-tint")).border(1.0, l.c("red-border")).border_layout()
+        .radius(l.t.px("radius-card"))
+        .child(row().w_full().center_y().justify_between().gap(inset).px(inset).py(pad)
+            .child(text("Usage limit reached").font(control).color(l.c("text-primary")).shrink().wrap())
+            .child(badge))
+        .child(text(locust_core::usage_words::usage_window_label(said, now)).font(type_::BODY)
+            .color(l.c("text-secondary")).px(inset).pb(inset).wrap_anywhere());
+    l.t.shadows("shadow-terminal").into_iter().fold(card, El::box_shadow)
+}
+
 /// A temporary warning stays a line. A quota reading stays visible alongside live work, and a stopped turn shows
 /// its amber card with the carry-on offer inside when available.
 pub(super) fn limit(s: &State, items: &[Item], index: usize, key: &str, p: &Palette) -> El {
@@ -157,9 +211,12 @@ pub(super) fn limit(s: &State, items: &[Item], index: usize, key: &str, p: &Pale
     if kind == "temporary-rate-limit" {
         return diagnostic("warning", &locust_core::usage_words::usage_window_label(said, now), p);
     }
-    if s.ledger.as_ref().is_some_and(|pane| pane.snapshot.running)
-        && !items[index + 1..].iter().any(|item| matches!(item, Item::User(_) | Item::CheckFix { .. } | Item::Handoff { .. }))
-    {
+    let now_ms = s.scene_live_now_ms.unwrap_or_else(crate::messages::wall_now_ms);
+    if recorded_limit(s, items, index) {
+        let at = chrono::DateTime::from_timestamp_millis(now_ms).unwrap_or(now);
+        return recorded_quota(kind, said, at, p);
+    }
+    if live_turn_item(s, items, index) {
         return live_limit(kind, said, now, p);
     }
     let l = crate::look::controls::Look::new(p.dark);
@@ -171,7 +228,7 @@ pub(super) fn limit(s: &State, items: &[Item], index: usize, key: &str, p: &Pale
         .radius(l.t.px("radius-card"))
         .fill(l.c("amber-tint"))
         .border(1.0, l.c("amber-border"))
-        .child(text(limit_sentence(&agent_of(s, items, index), said, now)).key("limit-said").font(l.ty.control).color(l.c("text-primary")).wrap_anywhere());
+        .child(text(limit_sentence(runtime_of(s, items, index).map_or("The agent", locust_core::carry_on::display_name), said, now)).key("limit-said").font(l.ty.control).color(l.c("text-primary")).wrap_anywhere());
     // The carry-on offer for this turn, when its card was about to follow: inside, not beside, this card.
     let span = turn_of(items, index);
     let offer = items[span.start..span.end].iter().find_map(|i| match i {
@@ -288,8 +345,8 @@ pub(super) fn note_live(s: &mut State) {
 
 /// The durable receipt under the newest turn. A routine one is the quiet "Details" link under the reply, on the reply's
 /// own edge, and pressing it puts the card in its place (Thread.tsx `routine && !open`, `.lc-receipt__quiet`). Under a
-/// usage limit the receipt is folded to "Details" too (review change 2: a limit is a wait, and the receipt folds as a
-/// finished turn's does); the press brings the card up under it.
+/// current usage limit the compact offer still folds the receipt (review change 2).
+/// A recorded failure keeps the durable receipt visible (Thread.tsx:745–760,2187).
 pub(super) fn receipt(s: &State, items: &[Item], p: &Palette) -> Option<El> {
     let snap = &s.ledger.as_ref()?.snapshot;
     let r = receipt_of(snap)?;
@@ -297,7 +354,7 @@ pub(super) fn receipt(s: &State, items: &[Item], p: &Palette) -> Option<El> {
     let cancelled = r.tone == "muted";
     let card = receipt_card(s, p, r)?;
     let newest = items.iter().rposition(|i| matches!(i, Item::User(_))).map_or(0, |at| at + 1);
-    let limit = !cancelled && items[newest..].iter().any(is_the_limit);
+    let limit = !cancelled && (newest..items.len()).any(|at| is_the_limit(&items[at]) && !recorded_limit(s, items, at));
     if !routine && !limit {
         return Some(card);
     }
@@ -360,19 +417,30 @@ fn receipt_card(s: &State, p: &Palette, r: Receipt) -> Option<El> {
             }
         }
     }
+    let cancelled = r.tone == "muted";
+    // The terminal card sits inside its one-pixel edge. The head's own
+    // control-size line is taller than either metadata caption in it.
+    // shell.css:1898–1905,1934–1937,2817–2823,9461–9465.
+    let rail = type_::COMMAND_NOTE.mono();
+    let head_line = l.ty.control.size * type_::LEADING;
+    let vertical = l.t.px("space-4");
+    let mut head = row().key("receipt-head").w_full().py(vertical).px(l.t.px("space-5")).gap(vertical).center_y();
+    if cancelled {
+        head = head.min_h(head_line + 2.0 * vertical);
+    }
     let mut card = col()
         .key("durable-receipt")
         .w_full()
         .radius(l.t.px("radius-card"))
         .border(1.0, border)
         .child(
-            row().w_full().py(8.0).px(12.0).gap(8.0).center_y()
+            head
                 .child(
                     row().gap(8.0).center_y().grow(1.0)
-                        .child(text("DURABLE RECEIPT").key("receipt-title").font(type_::LABEL.mono()).color(l.c("text-muted")))
+                        .child(text("DURABLE RECEIPT").key("receipt-title").font(if cancelled { rail } else { type_::LABEL.mono() }).color(l.c("text-muted")))
                         .child(text(r.tag).key("receipt-tag").font(type_::LABEL.mono()).color(tag_ink)),
                 )
-                .child(text("restored from local ledger").font(type_::LABEL).color(l.c("text-muted"))),
+                .child(text("restored from local ledger").font(if cancelled { rail } else { type_::LABEL }).color(l.c("text-muted"))),
         )
         .child(
             row().key("receipt-summary").role("button").w_full().px(12.0).pb(8.0).gap(10.0).center_y()
@@ -380,12 +448,12 @@ fn receipt_card(s: &State, p: &Palette, r: Receipt) -> Option<El> {
                     let now = s.activity_open.get(&toggle).copied().unwrap_or(false);
                     s.activity_open.insert(toggle.clone(), !now);
                 })
-                .child(text(summary).spans(summary_ink).key("receipt-line").font(type_::LABEL.mono()).color(l.c("text-muted")).grow(1.0).shrink().wrap_anywhere())
+                .child(text(summary).spans(summary_ink).key("receipt-line").font(if cancelled { rail } else { type_::LABEL.mono() }).color(l.c("text-muted")).grow(1.0).shrink().wrap_anywhere())
                 .child(crate::look::controls::glyph(&l, chevron, 12.0, Some(l.c("text-muted")))),
         );
-    if r.tone == "muted" {
+    if cancelled {
         // shell.css:1934–1937: the stopped record sits in the terminal recess.
-        card = l.t.shadows("shadow-terminal").into_iter().fold(card.fill(l.c("bg-terminal")), El::box_shadow);
+        card = l.t.shadows("shadow-terminal").into_iter().fold(card.border_layout().fill(l.c("bg-terminal")), El::box_shadow);
     }
     if open {
         let line = |label: &str, value: String| {
@@ -429,3 +497,7 @@ mod receipt_on_reopen_only_tests;
 #[cfg(test)]
 #[path = "codex_live_quota_129_tests.rs"]
 mod codex_live_quota_129_tests;
+
+#[cfg(test)]
+#[path = "job167_limit_parity_tests.rs"]
+mod job167_limit_parity_tests;

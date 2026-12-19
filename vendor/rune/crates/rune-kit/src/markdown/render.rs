@@ -5,6 +5,8 @@ use super::*;
 
 pub(super) struct Renderer {
     pub(super) s: MarkdownStyle,
+    /// Written blank lines before each root block after the first; zero at a structural edge.
+    pub(super) prose_blanks: Vec<usize>,
     pub(super) highlights: Vec<(Vec<Range<usize>>, Highlight)>,
     pub(super) reveal: f32,
     pub(super) streaming: bool,
@@ -232,7 +234,7 @@ impl Renderer {
                         sp.color = own.color;
                     }
                     if in_link.is_none_or(|l| l.bg.is_none()) {
-                        sp = sp.bg(s.code_bg, s.inline_code_pad);
+                        (sp.bg, sp.bg_pad, sp.bg_font_box_pad) = (own.bg, own.bg_pad, own.bg_font_box_pad);
                     }
                 }
                 Style::CodePad => {
@@ -387,6 +389,14 @@ impl Renderer {
                     self.para(inl, inl_map, font, self.flow.get().ink.unwrap_or(self.s.text))
                 }
                 _ => self.block(b, maps.get(i).unwrap_or(&empty)),
+            };
+            let blanks = if top_level { i.checked_sub(1).and_then(|z| self.prose_blanks.get(z)).copied().unwrap_or(0) } else { 0 };
+            // The column already contributes its ordinary gap. Replace it only at a
+            // written prose boundary, not whenever a following block was separated in source.
+            let top = if blanks > 0 {
+                blanks as f32 * self.s.body.line_px() - flow.map_or(0.0, |f| f.gap)
+            } else {
+                top
             };
             let shown = shown.key(key).mt(top);
             c = c.child(if flow.is_some() { shown.mb(mb) } else { shown });
@@ -637,7 +647,12 @@ impl Renderer {
                         // Locust patch: a round dot (`list_bullet_dot`), its bottom `lift` above the item's first baseline.
                         (None, Some([d, lift])) => {
                             let base = rune::text::ink("H", item_font).map_or(item_font.line_px() * 0.78, |i| i.bounds[1] + i.bounds[3]);
-                            let dot = el().key("bullet").w(d).h(d).radius(d / 2.0).fill(s.muted);
+                            let dot = el().key("bullet").w(d).h(d);
+                            let dot = match (s.nested_bullet_stroke, flow.lists) {
+                                (Some(stroke), 1) => dot.radius(d / 2.0).border(stroke, s.muted),
+                                (Some(_), depth) if depth > 1 => dot.fill(s.muted),
+                                _ => dot.radius(d / 2.0).fill(s.muted),
+                            };
                             let m = row().w(indent).pt((base - lift - d).max(0.0)).child(dot);
                             if s.list_outside { m.justify_end().pr(space) } else { m.justify_center() }
                         }

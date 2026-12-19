@@ -30,8 +30,6 @@ const TASK_PAD_BOTTOM: f32 = 12.0;
 const WORDS_GAP: f32 = 3.0;
 /// `.lc-iconbutton { width: 28px; height: 28px }` (shell.css:17683-17688 at 3f8b2e0b2).
 const AWAY_SIZE: f32 = 28.0;
-/// `.lc-iconbutton:active:not(:disabled) { transform: scale(0.94) }` (shell.css:267-269 at 3f8b2e0b2).
-const AWAY_PRESSED: f32 = 0.94;
 /// `.lc-nextstep__actions { gap: 6px }` (shell.css:7019).
 const ACTIONS_GAP: f32 = 6.0;
 
@@ -268,15 +266,14 @@ pub(super) fn view(
         // strong hover surface and the × in `--lc-text-primary` (:17695-17699), held down it shrinks to 0.94 (`:active`,
         // :267-269);
         // `.lc-nextstep__away { align-self: start }`. Its hover words are NextSteps.tsx:49's `title="Put it away"`.
-        let away_btn = row()
+        let away_btn = crate::look::press::css_icon_button(row()
             .key(format!("next-step-away-{scope}-{idx}"))
             .w(AWAY_SIZE)
             .h(AWAY_SIZE)
             .center()
             .radius(l.t.px("radius-button"))
             .hover(l.c("hover-surface-strong"))
-            .hover_group()
-            .press_scale(AWAY_PRESSED)
+            .hover_group())
             .role("button")
             .focusable(true)
             .label(format!("Put away: {}", step.title))

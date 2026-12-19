@@ -86,6 +86,15 @@ pub(super) fn view(shown: bool, working: bool, hovered: bool, p: &Palette) -> Op
     )
 }
 
+/// Thread.tsx:1685,2194 (3f8b2e0b2): the button is inside the padded
+/// scroller. Native puts it over the scroller, so the overlay anchor must
+/// include the viewport's end padding (shell.css:728) as well as :19142.
+pub(super) fn in_thread(jump: El, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let inset = l.t.px("space-7") + l.t.px("space-4");
+    jump.pin(None, None, None, Some(inset))
+}
+
 #[cfg(test)]
 #[path = "jump_way_down_tests.rs"]
 mod jump_way_down_tests;

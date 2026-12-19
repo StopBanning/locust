@@ -562,16 +562,13 @@ fn compare_own_words(s: &mut State) {
     s.compare.model_menu = Some(0);
 }
 
-/// App.tsx:10118–10129. Stage the words and picks on Home; nothing sends here.
+/// App.tsx:10135–10146. Stage the words and picks on Home; nothing sends here.
 fn compare_starter(s: &mut State, prompt: &str, changes: bool) {
     if !home_starters_shown(s) { return; }
     s.compare.composer_mode = crate::compare_view::CompareComposerMode::Compare;
     s.compare.changes = changes;
-    crate::compare_view::ensure_default_picks(s);
-    if s.compare.picks.len() < locust_core::compare::MIN_COMPARE_SLOTS {
-        s.compare.model_menu = Some(0);
-    }
     s.draft.replace_text(prompt.to_owned());
+    crate::compare_view::prepare_starter_picks(s);
 }
 
 fn apply_starter(s: &mut State, starter_id: &str, prompt: &str, mode: Option<&str>, tx: &mut Tx) {
@@ -891,6 +888,8 @@ thread_local! {
     pub(super) static COVER_LIT_BODIES: std::cell::RefCell<Vec<(&'static str, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Whether each cover bot drew the face-only shape over its lit body (never the vector bot with its own body).
     pub(super) static COVER_FACE_SHAPES: std::cell::RefCell<Vec<(&'static str, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The exact viewbox and shape handed to the mounted Home canvas, before compositor-local placement.
+    static DRAWN_COVER_SCAN: std::cell::RefCell<Option<([f32; 2], rune::Shape)>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -1123,6 +1122,7 @@ pub(super) struct CoverDrawn {
     pub tone: locust_core::bot_spec::Phosphor,
     pub floating: bool,
     pub zzz: bool,
+    pub face_paint: rune::Shape,
 }
 
 /// What the cover's lockup was set in, for the window's own tests (shell.css's `.lc-lockup__*` rules).
@@ -1272,18 +1272,23 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         );
     }
     let screen = col().center().gap(16.0 * k).child(lockup_layer).child(claim);
-    // The tube's scanlines lie over the lockup and the claim, as the boot screen's do: drawn after them, so on top.
+    // `.lc-cover__scan` (shell.css:5131–5142 at 3f8b2e0b2): boot-scan from 0 to 1px, clear through 3px,
+    // over both the lockup and the claim. It is drawn after them, as the CSS z-index requires.
     let scan = rune::canvas({
         let (w, h) = (glass_w, m.height as f32 - 2.0 * 9.0 * k - 2.0);
         let mut shape = rune::Shape::new().view_box(w, h);
-        let mut y = 1.0;
+        let ink = l.c("boot-scan");
+        let mut y = 0.0;
         while y < h {
-            shape = shape.fill(vec![[0.0, y], [w, y], [w, y + 1.0], [0.0, y + 1.0]], rune::Color::BLACK.alpha(0.16));
+            shape = shape.fill(vec![[0.0, y], [w, y], [w, y + 1.0], [0.0, y + 1.0]], ink);
             y += 3.0;
         }
+        #[cfg(test)]
+        DRAWN_COVER_SCAN.with(|drawn| drawn.replace(Some(([w, h], shape.clone()))));
         shape
     })
-    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+    // CSS absolute inset:0 is inside the glass's 1px cold border, not at its outer edge.
+    .pin(Some(1.0), Some(1.0), Some(1.0), Some(1.0))
     .key("home-cover-scan")
     .a11y_hidden();
     // `.lc-cover__glass` (shell.css:5112 at 3f8b2e0b2): a radial tube, 130% by 100% of the glass, centred at 50% 40%,
@@ -1452,7 +1457,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         }
         #[cfg(test)]
         DRAWN_COVER.with(|d| d.borrow_mut().push(CoverDrawn {
-            key: mate.key, bot: mate.bot, hue: mate.hue, state: if ready { state } else { "still" }, beat: beat_name, eyes, screen, pose: motion.snapshot().pose, tone: beat.phosphor, floating, zzz: asleep,
+            key: mate.key, bot: mate.bot, hue: mate.hue, state: if ready { state } else { "still" }, beat: beat_name, eyes, screen, pose: motion.snapshot().pose, tone: beat.phosphor, floating, zzz: asleep, face_paint: _shape,
         }));
         card = card.child(slot);
     }
@@ -2013,7 +2018,7 @@ fn over_fill(under: Color, want: Color) -> Color {
     Color { r: ch(want.r, under.r), g: ch(want.g, under.g), b: ch(want.b, under.b), a }
 }
 
-/// HomeTeam.tsx:123–125 and BoardScreen.tsx:193–196 use the same pet-aware TeammateBot as the sidebar.
+/// BoardScreen.tsx:193–196: a pet-aware face on a Board card.
 fn card_face(
     s: &State,
     mate: &Teammate,
@@ -2171,8 +2176,12 @@ fn home_team_card(
             }
         })
         .child(crate::look::faces::tile(&mate.id, s.looks.get(&mate.id), l,
-            card_face(s, mate, || format!("home-card-face-{}", mate.id), 34.0,
-                if mate.busy { locust_core::bot_rig::FaceActivity::Working } else { locust_core::bot_rig::FaceActivity::Idle }, l)))
+            // HomeTeam.tsx:123–125: the same 34px TeammateBot in idle and working states, not a still for plain bots.
+            crate::look::faces::bot_face(s, &format!("home-card-face-{}", mate.id), &mate.id, 34.0,
+                crate::look::faces::BotFaceOpts {
+                    activity: if mate.busy { locust_core::bot_rig::FaceActivity::Working } else { locust_core::bot_rig::FaceActivity::Idle },
+                    ..Default::default()
+                }, l)))
         .child(col().gap(2.0).grow(1.0).shrink().min_w(0.0).child(name_row)
             // Electron's card has no presence dot (HomeTeam.tsx:139-141): kept here because renderer_runtime_tests pins
             // its "blocked" label on Home.

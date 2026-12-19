@@ -69,6 +69,15 @@ pub(crate) fn pressed_scale(e: El, scale: f32) -> El {
     let_go(e.press_scale(scale))
 }
 
+/// Electron's .lc-iconbutton transitions background/color, not transform
+/// (shell.css:248–269). Its callers choose the wash, glyph and dimensions.
+pub(crate) fn css_icon_button(e: El) -> El {
+    let hover = ease(motion::CONTROL_HOVER_SECONDS);
+    e.hover_motion(hover, hover)
+        .press_scale(motion::ICON_BUTTON_ACTIVE_SCALE)
+        .press_motion(rune::Anim::INSTANT)
+}
+
 /// The press on `e` lands on the down and lets go over `--lc-motion-press`. `pressed_wash` and `pressed_scale` give
 /// it; a control that gives its wash only some of the time keeps it all the time, so a press let go after the wash
 /// went still lets go on it.

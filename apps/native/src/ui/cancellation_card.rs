@@ -60,7 +60,9 @@ pub(super) fn card(summary: &Summary, by_person: bool, stopped_at: Option<&str>,
         let value_cap = rune::text::measure("0", &[], caption, None).0 * 60.0;
         let line = |words: &str, body: El| {
             row().key(format!("stopped-fact-{words}")).w_full().gap(l.t.px("space-6"))
-                .child(text(words.to_owned()).font(label).color(secondary).w(label_width).pt(2.0))
+                // A one-line label starts the value's row, but does not occupy
+                // the height of all its commands and notes (shell.css:2838–2849).
+                .child(text(words.to_owned()).font(label).color(secondary).w(label_width).pt(2.0).self_start())
                 .child(body.grow(1.0).shrink().max_w(value_cap))
         };
         let list = |names: &[String], colour| {
@@ -109,10 +111,13 @@ pub(super) fn card(summary: &Summary, by_person: bool, stopped_at: Option<&str>,
         out = out.child(facts);
     }
     if activity {
-        let note = |words, colour| text(words).font(caption).color(colour).pretty_lines().px(inset).pb(inset);
-        out = out.child(note(cancellation::IN_THE_RECORD, muted));
+        // CancellationCard.tsx:160–188, shell.css:15317–15323: the
+        // paragraph has side and bottom padding, not the measured words.
+        let note = |key, words, colour| col().key(key).w_full().px(inset).pb(inset)
+            .child(text(words).font(caption).color(colour).pretty_lines());
+        out = out.child(note("stopped-record-note", cancellation::IN_THE_RECORD, muted));
         if !opencode {
-            out = out.child(note(cancellation::MAY_STILL_FINISH, amber));
+            out = out.child(note("stopped-command-warning", cancellation::MAY_STILL_FINISH, amber));
         }
     }
     out

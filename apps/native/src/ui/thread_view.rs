@@ -283,7 +283,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 transcript_box = transcript_box.child(rail);
             }
             if let Some(jump) = jump_to_bottom::view(s.thread_away, turn_running(s), s.jump_hover, p) {
-                transcript_box = transcript_box.child(jump);
+                transcript_box = transcript_box.child(jump_to_bottom::in_thread(jump, p));
             }
         }
         if let Some(ask_chip) = side_chat::selection_ask_chip(s, p) {

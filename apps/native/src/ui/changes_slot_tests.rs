@@ -295,3 +295,101 @@ fn capture_job163_changes() {
         "--at", "2", "--theme", &theme, "--script", &script];
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
 }
+
+fn activity_chord_window(s: State) -> Box<rune::Runtime<State>> {
+    let size = (1219.0, 800.0);
+    let spec = rune::AppSpec {
+        fonts: crate::look::FONTS, families: crate::look::FAMILIES, on_key: Some(crate::on_key),
+        ..rune::AppSpec::new("Activity shortcut", size, State::default, crate::view)
+    };
+    let mut rt = Box::new(rune::App::new(spec).init(move || s).headless_runtime(size, rune::Env::new(true, 1.0)));
+    settle(&mut rt);
+    rt
+}
+
+fn press_activity_chord(rt: &mut rune::Runtime<State>) {
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Command('i'),
+        mods: rune::Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), logo: cfg!(target_os = "macos"), ..Default::default() },
+    });
+    settle(rt);
+}
+
+// Electron App.tsx:4167–4170 only changes the inspector toggle; the terminal
+// mounted separately at :11144–11146 stays open on both presses.
+#[test]
+fn the_activity_chord_does_not_close_the_terminal() {
+    let mut s = fixture(true, FOLDER);
+    s.terminal.open = true;
+    let mut rt = activity_chord_window(s);
+    assert!(find(&rt, "terminal-panel").is_some());
+    assert!(!rt.state.inspector_open);
+    press_activity_chord(&mut rt);
+    assert!(rt.state.inspector_open);
+    let terminal = find(&rt, "terminal-panel").expect("the Activity chord must not close Terminal");
+    let activity = find(&rt, "inspector-panel").expect("both side panes mount after the chord");
+    let window = find(&rt, "app-window").unwrap();
+    let right = |e: &rune::ElementInfo| e.rect[0] + e.rect[2];
+    let expected = crate::look::tokens(true).px("inspector-width");
+    assert!((activity.rect[2] - expected).abs() < 0.51);
+    assert!((right(&terminal) - activity.rect[0]).abs() < 0.51, "Terminal sits to the left of Activity");
+    assert!((right(&window) - right(&activity)).abs() < 0.51,
+        "the two panes still fit at the real Electron capture width: {:?}", activity.rect);
+    press_activity_chord(&mut rt);
+    assert!(!rt.state.inspector_open, "the same chord toggles Activity back off");
+    assert!(find(&rt, "terminal-panel").is_some());
+}
+
+// Electron App.tsx:4167–4170,11382–11400: Review owns the slot before
+// Inspector, but the shortcut still remembers the toggle behind Review.
+#[test]
+fn the_activity_chord_holds_inspector_behind_the_open_review() {
+    let mut s = fixture(true, FOLDER);
+    s.review = Some(crate::review_changes::Review {
+        teammate_id: "tm_codec".into(), name: "Codec".into(), folder: FOLDER.into(),
+        review: None, preview: None, problem: None, showing: None, turn_text: None,
+        note: None, editing: false, message: Default::default(), working: false, was_running: false,
+    });
+    let mut rt = activity_chord_window(s);
+    assert!(find(&rt, "review-changes").is_some());
+    press_activity_chord(&mut rt);
+    assert!(rt.state.inspector_open);
+    assert!(find(&rt, "review-changes").is_some(), "the Activity chord must not clear Review");
+    assert!(find(&rt, "inspector-panel").is_none(), "Review still owns the slot");
+    click(&mut rt, "review-close");
+    assert!(find(&rt, "review-changes").is_none());
+    assert!(find(&rt, "inspector-panel").is_some(), "the held Activity appears as soon as Review closes");
+}
+
+// Electron App.tsx:4167–4170,11399: the shortcut still owns the toggle
+// before any run is shown, but the pane requires a run in the workroom.
+#[test]
+fn the_activity_chord_remembers_the_toggle_even_with_no_selected_conversation() {
+    let mut s = State::default();
+    s.browser.initialized = true;
+    pages::show(&mut s, pages::Page::Home);
+    let mut rt = activity_chord_window(s);
+    assert!(selected_conversation(&rt.state).is_none());
+    press_activity_chord(&mut rt);
+    assert!(rt.state.inspector_open, "no selected conversation does not swallow the shortcut");
+    assert!(find(&rt, "inspector-panel").is_none(), "nothing is inspected on Home");
+    press_activity_chord(&mut rt);
+    assert!(!rt.state.inspector_open);
+}
+
+
+// App.tsx:4167–4170,11398–11400: the global chord doesn't mount Activity
+// over Settings, even if the window is still holding the conversation record.
+#[test]
+fn the_activity_chord_remembers_activity_outside_the_workroom_without_mounting_it() {
+    let mut s = fixture(true, FOLDER);
+    pages::show(&mut s, pages::Page::Settings);
+    let mut rt = activity_chord_window(s);
+    assert!(selected_conversation(&rt.state).is_some(), "the record remains held while Settings is shown");
+    press_activity_chord(&mut rt);
+    assert!(rt.state.inspector_open, "the chord still toggles the held state");
+    assert!(find(&rt, "inspector-panel").is_none(), "Activity cannot appear beside Settings");
+    rt.update(|s, _| pages::show(s, pages::Page::Conversation));
+    settle(&mut rt);
+    assert!(find(&rt, "inspector-panel").is_some(), "the held request follows the same conversation back");
+}

@@ -189,3 +189,6 @@ pub const WHATS_NEW_DIALOG_IN: rune::SpringPair = rune::SpringPair::new(rune::Sp
 
 /// StarterList's reveals, shell.css:6577,6624,25589–25591 and tokens.css:600.
 pub(crate) const HOME_STARTER_HOVER_SECONDS: f32 = 0.140;
+
+/// .lc-iconbutton:active:not(:disabled), shell.css:267–269.
+pub(crate) const ICON_BUTTON_ACTIVE_SCALE: f32 = 0.94;

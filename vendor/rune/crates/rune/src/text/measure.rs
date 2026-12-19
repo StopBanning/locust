@@ -219,6 +219,16 @@ pub fn content_widths(text: &str, spans: &[Span], style: TextStyle) -> (f32, f32
     })
 }
 
+/// The room below the baseline of a line in this style, in points. A view
+/// aligning the last baselines of wrapped, same-style runs can reserve this
+/// room at the bottom of each run without knowing how many lines it holds.
+pub fn line_descent(style: TextStyle) -> f32 {
+    with_text(|text| {
+        let layout = text.layout_rich("H", &[], style, 1.0, None);
+        layout.lines().next().map_or(0.0, |line| (style.line_px() - line.metrics().baseline).max(0.0))
+    })
+}
+
 /// The advance in points of `text` set on one line in `style`, unrounded: how much wider a row
 /// of [`El::advance_in`](crate::El::advance_in) cells gets for it, to within a device pixel.
 pub fn advance(text: &str, style: TextStyle) -> f32 {

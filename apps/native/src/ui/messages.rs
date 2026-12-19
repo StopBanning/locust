@@ -408,6 +408,19 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             steps_at.entry(*run).or_default().push(group.clone());
         }
     }
+    // Electron pushes the quota note as it lands, then flushes the edit
+    // fold still collecting at that point (missionView.ts:3830–3836).
+    // Move only that adjacent fold, not steps before a reply or another turn.
+    let mut steps_after_quota = std::collections::HashMap::new();
+    for pair in pieces.windows(2) {
+        if let [locust_core::steps_fold::Piece::Steps { run, .. }, locust_core::steps_fold::Piece::Item(index)] = pair
+            && crate::failed_turn_cards::recorded_limit(s, items, *index)
+            && *run >= first_item
+            && let Some(lines) = steps_at.remove(run)
+        {
+            steps_after_quota.insert(*index, lines);
+        }
+    }
     // A turn stopped before it said anything and then sent again with the same words gives way to the one sent again:
     // one message, not two (Thread.tsx `sentAgainBy`, 0.496).
     let given_way = locust_core::sent_again::given_way(items);
@@ -417,7 +430,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             ledger::Item::Plan { id, steps, .. } if !steps.is_empty()
                 && drawn_alone.contains(&index) && !steps_at.contains_key(&index)
                 && !given_way.iter().any(|&(start, end)| (start..end).contains(&index))
-                && !crate::failed_turn_cards::said_by_the_limit_card(items, index)
+                && !crate::failed_turn_cards::said_by_the_limit_card(s, items, index)
                 && !plan_is_the_answer(items, index) =>
             {
                 Some((index, format!("{}/full/{index}/{id}", live_plan_key(s, live))))
@@ -433,6 +446,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     let mut memory_mission = None;
     let memory_receipt = |mission| crate::memory_card::view(s, mission, p);
     let mut stopped_receipt = None;
+    let mut historical_carry = None;
     // A turn's limit card is drawn above the turn's work (missionView.ts :3803-3836 pushes it before the steps lines at
     // :4071; `steps_fold::thread_pieces` puts it there): at the place of the piece that now follows it, not its own.
     let anchor = |piece: &locust_core::steps_fold::Piece| match piece {
@@ -470,7 +484,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             continue;
         }
         // What the usage-limit card already says: the error line repeating it, and the carry-on card now inside it.
-        if crate::failed_turn_cards::said_by_the_limit_card(items, index) {
+        if crate::failed_turn_cards::said_by_the_limit_card(s, items, index) {
             continue;
         }
         let conversation = s
@@ -480,6 +494,15 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             .unwrap_or("preview");
         let key = format!("{conversation}/ledger-item-{index}");
         if matches!(item,ledger::Item::Plan {steps,..} if steps.is_empty()) {
+            continue;
+        }
+        if let Some(lines) = steps_after_quota.remove(&index) {
+            messages = messages.child(crate::failed_turn_cards::limit(s, items, index, &key, p).key(key));
+            for line in lines {
+                let held: Vec<ledger::Item> = line.items.iter().map(|&i| items[i].clone()).collect();
+                messages = messages.child(agentline(None, crate::activity_drawers::activity_group_for_thread(&held, p, s, conversation, line.position, memory_mission)));
+            }
+            column_opened = true;
             continue;
         }
         // The turn in the order it happened: the steps lines of a run drawn where the run began (a message with nothing
@@ -523,18 +546,16 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                         };
                         (segment, shown)
                     }).collect();
-                let mut line = finished_turn_meta(&format!("{conversation}/trace/{index}"), segments, p);
-                // Thread.tsx:688: the finished turn's last reply offers Copy at the end of its trace.
-                if let Some(reply) = items[start..index].iter().rev().find_map(|item| match item {
+                // Thread.tsx:688: Copy is the literal last child when the finished turn replied.
+                let copy = items[start..index].iter().rev().find_map(|item| match item {
                     ledger::Item::Assistant { text, .. } => {
                         let words = locust_core::protocol_tags::shown_text_shared(text);
                         (!words.trim().is_empty()).then(|| words.to_string())
                     }
                     _ => None,
-                }) {
-                    line = line.child(reply_actions::thread_copy_button(s, reply, p)
-                        .key(format!("{conversation}/trace-copy/{index}")));
-                }
+                }).map(|reply| reply_actions::thread_copy_button(s, reply, p)
+                    .key(format!("{conversation}/trace-copy/{index}")));
+                let line = finished_turn_meta(&format!("{conversation}/trace/{index}"), segments, copy, p);
                 let show_undo = foot.is_some();
                 // shell.css:23099–23103: a reply's hover also reveals its following footer's Copy.
                 let mut body = col().w_full().gap(8.0)
@@ -966,8 +987,19 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             }
         };
         column_opened = true;
-        messages = messages.child(content.key(key));
+        let content = content.key(key);
+        if matches!(item, ledger::Item::CarryOn { .. }) && crate::failed_turn_cards::carry_after_foot(s, items, index) {
+            // Thread.tsx:2120–2132 puts its (separate) carry-on after the
+            // finished turn, not between the limit and that turn's files.
+            historical_carry = Some(content);
+        } else {
+            messages = messages.child(content);
+            if matches!(item, ledger::Item::Trace(_)) {
+                messages = messages.children(historical_carry.take());
+            }
+        }
     }
+    messages = messages.children(historical_carry);
     if user_index > hidden_turns && !turn_running(s) {
         messages = messages.children(cloud_readout(user_index - 1));
     }
@@ -1030,12 +1062,20 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         // (lc-livestep__label `min-width: 0; overflow: hidden`, lc-livestep__peek `flex: none`).
         // `.lc-livestep` (shell.css:10052): one row, its parts `--lc-space-4` (8) apart: the face, the orb and word, the
         // clock, the quiet note, the plan's step.
+        let tokens = crate::look::controls::Look::new(p.dark).t;
+        // In ThreadItems.tsx:1143–1171 the orb and word share the register:
+        // its space-3 gap (shell.css:10123–10129) plus the orb's 6px margin
+        // (:21743–21748). This Rune row already contributes its outer gap.
+        let orb_margin = 2.0 * tokens.px("space-3") - LIVE_GAP;
         let mut line = row().w_full().center_y().gap(LIVE_GAP)
+            // .lc-livestep (shell.css:10043–10047) pads the face, action
+            // and caption together, whether the whole plan is in sight or not.
+            .py(crate::look::controls::Look::new(p.dark).t.px("space-3"))
             .child(thread_face(s, "live", 34.0, p))
             // The same live projection supplies the register, words and orb.
             .children(crate::look::orb::view(
                 "live-step-orb".into(), live.orb, crate::look::orb::Surface::Live, s, p.dark,
-            ).map(|orb| orb.mr(6.0)))
+            ).map(|orb| orb.mr(orb_margin)))
             // The headline is the label's hover title too, for a row that ellipsizes (lc-livestep__label's `title`).
             // The word sweeps (`.lc-sweep`): a painted word with a highlight passing over it, so it is never stale text.
             .child(crate::working_shimmer::live_word(&words, s.frame_clock, p.muted, crate::look::controls::Look::new(p.dark).c("text-name"), s.reduced_motion.get() || stopping, &s.peaks)
@@ -1309,30 +1349,58 @@ fn finished_trace_has_segment(segment: &locust_core::activity_trace::Segment, fi
 /// TurnFoot's trailing dot has 6px on each side (shell.css:15089–15096, `--lc-space-3`).
 const TRACE_GAP: f32 = 6.0;
 const TRACE_LEADING: f32 = 1.6;
+// shell.css:12370–12373 clips the inline-block without rounding its corners.
+const TRACE_RECTANGULAR_CLIP: f32 = 0.0;
 
 /// Thread.tsx:682–688 keeps the activity trace in order. The finished footer
 /// overrides the fold's prefix dots and ellipsis (shell.css:15072–15097):
 /// move a normal part whole, wrap a part longer than the line, end the previous
 /// part with the dot so a line never starts with punctuation.
-fn finished_turn_meta(key: &str, segments: Vec<(&locust_core::activity_trace::Segment, String)>, p: &Palette) -> El {
+fn finished_turn_meta(
+    key: &str,
+    segments: Vec<(&locust_core::activity_trace::Segment, String)>,
+    copy: Option<El>,
+    p: &Palette,
+) -> El {
     let l = crate::look::controls::Look::new(p.dark);
+    // Unitless line-height inherits separately for the UI words and the mono
+    // time (shell.css:12359–12364,15072–15075).
     let body = type_::BODY.lh(type_::BODY.size * TRACE_LEADING);
-    let duration = RAIL_META.lh(body.line_px());
+    let duration = RAIL_META.lh(RAIL_META.size * TRACE_LEADING);
+    let body_descent = rune::text::line_descent(body);
+    let duration_descent = rune::text::line_descent(duration);
+    let line_descent = body_descent.max(duration_descent);
     let mut line = row().w_full().flex_wrap().gaps(0.0, TRACE_GAP).items_end().key(key.to_owned());
     let mut segments = segments.into_iter().enumerate().peekable();
     while let Some((i, (segment, shown))) = segments.next() {
         let key = format!("{key}/{}", segment.key);
-        let (font, ordinary_ink) = if i == 0 { (duration, "text-secondary") } else { (body, "text-muted") };
+        let (font, descent, ordinary_ink) =
+            if i == 0 { (duration, duration_descent, "text-secondary") } else { (body, body_descent, "text-muted") };
+        let has_separator = segments.peek().is_some();
+        // CSS inline-block normally aligns its last text baseline. The literal
+        // last child clips instead and aligns by the bottom of its box.
+        // The first segment remains inline and a real Copy button is a child.
+        // shell.css:12370–12373,15077–15097; Thread.tsx:682–688.
+        let clipped = i != 0 && !has_separator && copy.is_none();
+        let part_descent =
+            if clipped { 0.0 } else if has_separator { descent.max(body_descent) } else { descent };
         let ink = if segment.tone.as_deref() == Some("amber") { "amber-text" } else { ordinary_ink };
         let words = text(shown).key(format!("{}/words", key.replace("/trace/", "/trace-words/"))).font(font).color(l.c(ink));
         let words = if i == 0 { words.no_wrap() } else { words.shrink().min_w(0.0).wrap() };
-        let mut part = row().shrink().min_w(0.0).items_end().gap(TRACE_GAP).key(key.clone()).child(words);
-        if segments.peek().is_some() {
-            part = part.child(text("·").key(format!("{}/dot", key.replace("/trace/", "/trace-dots/"))).font(body).color(l.c("text-muted")));
+        let mut part = row().shrink().min_w(0.0).items_end().gap(TRACE_GAP).key(key.clone())
+            .child(words.mb(if clipped { 0.0 } else { part_descent - descent }));
+        if has_separator {
+            part = part.child(text("·").key(format!("{}/dot", key.replace("/trace/", "/trace-dots/")))
+                .font(body).color(l.c("text-muted")).mb(part_descent - body_descent));
         }
-        line = line.child(part);
+        if clipped {
+            part = part.clip_rounded(TRACE_RECTANGULAR_CLIP);
+        }
+        // Bottom-align flex children after making room for the same descent
+        // in each. This aligns the final line even when a part wraps.
+        line = line.child(part.mb(line_descent - part_descent));
     }
-    line
+    line.children(copy.map(El::self_center))
 }
 
 #[cfg(test)]

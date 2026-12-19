@@ -2428,6 +2428,11 @@ pub(super) fn thread_stopped_scene(s: &mut State) {
         pane.items.extend(transcript.items);
         pane.snapshot.items = pane.items.clone();
         pane.snapshot.running = false;
+        // This synthetic projection already carries the cancellation event's
+        // items. Also carry its terminal phase, like the real reader and the
+        // matching electron-refs.mjs stopped record; otherwise ReceiptCard
+        // interprets this still snapshot as an ordinary completed turn.
+        pane.snapshot.run_end = Some(ledger::RunEnd::Cancelled);
         pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming {
             before_item: 0,
             first_at: Some(at.into()),

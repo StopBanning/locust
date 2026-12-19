@@ -88,11 +88,18 @@ impl TextSystem {
                         .find(|&&(ra, rb, _, rw)| rw > 0.0 && ra < s.end && s.start < rb)
                         .map(|&(_, _, c, rw)| (c, rw * scale));
                     let pad = s.bg_pad * scale;
-                    // Balanced on the cap height (not a mono face's tall line box), on whole device pixels.
-                    let cap = gr.run().font_metrics().cap_height.unwrap_or(gr.run().font_size() * 0.7);
+                    let fm = gr.run().font_metrics();
                     let base = origin[1] + m.baseline;
-                    let top = (base - cap * 1.35).round();
-                    let bot = (base + cap * 0.55).round();
+                    let (top, bot) = if let Some(pad) = s.bg_font_box_pad {
+                        let pad = pad * scale;
+                        let ascent = (fm.ascent + pad).round();
+                        let descent = (fm.descent.abs() + pad).round();
+                        (base.round() - ascent, base.round() + descent)
+                    } else {
+                        // Default: balance on cap height instead of the font's taller box.
+                        let cap = fm.cap_height.unwrap_or(gr.run().font_size() * 0.7);
+                        ((base - cap * 1.35).round(), (base + cap * 0.55).round())
+                    };
                     let (l, r) = ((x0 - pad).round(), (x0 + w + pad).round());
                     let rect = [l, top, r - l, bot - top];
                     // Touching runs with the same background and ring on one line (a span split by

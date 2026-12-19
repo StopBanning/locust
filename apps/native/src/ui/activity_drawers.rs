@@ -33,6 +33,12 @@ pub(super) fn disclosure(key: String, label: String, open: bool, p: &Palette) ->
 /// `.lc-steps__line`'s gap, `var(--lc-space-3)`: between the words, each outcome, and the arrow.
 pub(super) const STEP_LINE_GAP: f32 = 6.0;
 
+/// The closed group is prose, not a control-height label: shell.css:29,
+/// 2018–2029 sets the control size but inherits the body's unitless leading.
+fn step_line_font(l: &crate::look::controls::Look) -> rune::TextStyle {
+    l.ty.control.lh(l.ty.control.size * crate::look::type_::LEADING)
+}
+
 /// A step line's outcomes after its words (ActivityCard.tsx `shownTrace.slice(1)` as `.lc-steps__extra`): each in the
 /// line's own type, never giving way (`flex: none`), led by a muted "·" `--lc-space-3` before it (`::before`), amber
 /// when it says something went wrong (`.lc-steps__extra.is-amber`), else the line's muted ink.
@@ -40,21 +46,37 @@ fn step_extras(key: &str, rest: &[&locust_core::steps_line::Segment], l: &crate:
     rest.iter()
         .map(|seg| {
             // A quiet outcome inherits the line's ink, so brightens with it under the pointer; the dot keeps its own.
-            let said = text(seg.text.clone()).font(l.ty.control);
+            let said = text(seg.text.clone()).font(step_line_font(l));
             let said = if seg.amber { said.color(l.c("amber-text")) } else { said.color(l.c("text-muted")).group_color(l.c("text-secondary")) };
             row()
                 .key(format!("fold-extra/{key}/{}", seg.key))
                 .center_y()
                 .gap(STEP_LINE_GAP)
-                .child(text("\u{b7}").font(l.ty.control).color(l.c("text-muted")))
+                .child(text("\u{b7}").font(step_line_font(l)).color(l.c("text-muted")))
                 .child(said)
         })
         .collect()
 }
 
+/// LineCounts.tsx:11–19 emits a separating whitespace text node. It
+/// collapses inside the steps and activity flex wrappers: shell.css:2073–2077
+/// gives steps space-3, and :1978–1982 gives the finished activity space-4.
+fn folded_line_counts(added: usize, removed: usize, gap: f32, p: &Palette) -> El {
+    let mark = |n, plus| text(if plus {
+        locust_core::changes::line_counts(n, 0)
+    } else {
+        locust_core::changes::line_counts(0, n)
+    }).font(type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING))
+        .color(super::changes_panel::line_count_ink(p, plus));
+    row()
+        .gap(gap)
+        .children((added > 0).then(|| mark(added, true)))
+        .children((removed > 0).then(|| mark(removed, false)))
+}
+
 fn step_words(key: &str, text: String, amber: Option<rune::Color>, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    let words = rune::text(text).key(format!("fold-words/{key}")).font(l.ty.control).color(amber.unwrap_or(l.c("text-muted")));
+    let words = rune::text(text).key(format!("fold-words/{key}")).font(step_line_font(&l)).color(amber.unwrap_or(l.c("text-muted")));
     // Amber words keep their ink under the pointer (`.lc-steps__text.is-amber`).
     if amber.is_some() { words } else { words.group_color(l.c("text-secondary")) }
 }
@@ -522,8 +544,10 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
     let l = crate::look::controls::Look::new(p.dark);
     let done = steps.iter().filter(|r| r.state == "done").count();
     let unreached = steps.len() - done;
-    let mono = |size: f32| rune::TextStyle::new(size, 400.0).mono();
-    let mut counts = row().gap(6.0).center_y().child(text(format!("{done} of {} done", steps.len())).font(mono(crate::look::type_::PLAN_DONE_COUNT_PX)).color(l.c("text-muted")));
+    // shell.css:29,9879–9888,9914–9927: both sizes inherit the unitless prose leading.
+    let mono = |size: f32| rune::TextStyle::new(size, 400.0).mono().lh(size * crate::look::type_::LEADING);
+    let head_mono = |size: f32| mono(size).tracking(0.08 * size);
+    let mut counts = row().gap(l.t.px("space-3")).center_y().child(text(format!("{done} of {} done", steps.len())).font(head_mono(crate::look::type_::PLAN_DONE_COUNT_PX)).color(l.c("text-muted")));
     // AMBER ONLY WHEN THE RUN STOPPED SHORT (0.368): after a run that completed, the count is said in the header's own
     // voice; amber says interrupted.
     if finished && unreached > 0 {
@@ -532,14 +556,17 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
         } else {
             (l.c("text-muted"), UNTICKED_ENDED, format!("{id}/plan-unreached"))
         };
-        let count = el().key(key.clone()).label(why).child(text(format!("{unreached} not checked off")).font(mono(crate::look::type_::PLAN_UNREACHED_COUNT_PX)).color(ink));
+        let count = el().key(key.clone()).label(why).child(text(format!("{unreached} not checked off")).font(head_mono(crate::look::type_::PLAN_UNREACHED_COUNT_PX)).color(ink));
         counts = counts
-            .child(text("·").font(mono(crate::look::type_::PLAN_COUNT_SEPARATOR_PX)).color(l.c("text-muted")))
+            .child(text("·").font(head_mono(crate::look::type_::PLAN_COUNT_SEPARATOR_PX)).color(l.c("text-muted")))
             .child(super::hover::tip(s, &l, &key, why, count));
     }
     use crate::look::orb::{Surface, view as orb};
     let underway = underway && !finished;
-    let head_orb = underway.then(|| orb(format!("{id}/plan-head-orb"), "solving", Surface::PlanHead, s, p.dark)).flatten();
+    // shell.css:9869–9877: keep the 24px drawing but subtract six on each side
+    // from its contribution to the flex line, so showing it cannot grow the head.
+    let head_orb = underway.then(|| orb(format!("{id}/plan-head-orb"), "solving", Surface::PlanHead, s, p.dark))
+        .flatten().map(|orb| orb.my(-l.t.px("space-3")));
     // `.lc-plancard__head { justify-content: space-between; gap: var(--lc-space-4) }`: its children spread across the
     // card, so with the orb (three children) "PLAN" stands in the middle, and without it "PLAN" is left, the count right.
     let head = row()
@@ -550,8 +577,8 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
         .px(12.0)
         .gap(8.0)
         .children(head_orb)
-        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-        .child(text("PLAN").font(mono(crate::look::type_::PLAN_CARD_TITLE_PX).tracking(0.9)).color(l.c("text-muted")).key(format!("{id}/plan-head-word")))
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
+        .child(text("PLAN").font(head_mono(crate::look::type_::PLAN_CARD_TITLE_PX)).color(l.c("text-muted")).key(format!("{id}/plan-head-word")))
         .child(counts.key(format!("{id}/plan-head-counts")));
     let mut list = col().w_full().gap(8.0).pt(12.0).px(12.0).pb(12.0);
     for (index, step) in steps.iter().enumerate() {
@@ -571,7 +598,7 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
         let orb = (running && underway).then(|| {
             orb(format!("{id}/plan-orb/{PLAN_ORB}"), PLAN_ORB, Surface::PlanStep, s, p.dark)
         }).flatten();
-        let marker = row().key(format!("{id}/plan-marker/{index}")).size(20.0, 20.0).center().child(orb.unwrap_or_else(|| {
+        let mark = orb.unwrap_or_else(|| {
             // A done step wears the check in its filled green ring (ThreadItems.tsx `<Icon name="check" size={11} />`),
             // never a dot, which read as one more pending step.
             let mut dot = if is_done {
@@ -582,24 +609,28 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
             if running {
                 dot = dot.cycle(Cycle { period: crate::look::motion::PLAN_DOT_CYCLE_SECONDS, phase: 0.0, stops: &[(0.0, 0.35), (0.5, 1.0), (1.0, 0.35)], still: 1.0, fps: crate::look::motion::PLAN_DOT_CYCLE_FPS }).key(format!("{id}/plan-dot/{index}/is-pulsing"));
             }
-            // `.lc-plan__step.is-running .lc-plan__marker` (shell.css:21718-21723, after :10036): the running step's
-            // marker is the orb's 20 box with its ring gone, whether the orb is in it or its lime dot is.
-            if is_running {
-                return dot;
-            }
-            let mut marker = row().size(16.0, 16.0).center().radius(crate::look::shape::ACTIVITY_DRAWERS_PLAN_CARD_MARKER).border(1.0, edge).child(dot);
+            dot
+        });
+        // shell.css:10012–10020,21718–21723: the 16px ring starts 2px below the
+        // words' box; only the running step takes the 20px box with no top inset.
+        let side = if is_running { 20.0 } else { 16.0 };
+        let mut marker = row().key(format!("{id}/plan-marker/{index}")).size(side, side)
+            .shrink_weight(0.0).center().child(mark);
+        if !is_running {
+            marker = marker.mt(2.0)
+                .radius(crate::look::shape::ACTIVITY_DRAWERS_PLAN_CARD_MARKER).border(1.0, edge);
             if let Some(fill) = fill {
                 marker = marker.fill(fill);
             }
-            marker
-        }));
-        let words = if is_running {
-            rune::TextStyle::new(crate::look::type_::PLAN_STEP_WORDS_PX, 500.0).mono()
-        } else {
-            mono(crate::look::type_::PLAN_STEP_WORDS_PX)
-        };
+        }
+        let words = rune::TextStyle {
+            weight: if is_running { 500.0 } else { 400.0 },
+            ..mono(crate::look::type_::PLAN_STEP_WORDS_PX)
+        }.tracking(-0.01 * crate::look::type_::PLAN_STEP_WORDS_PX);
         let ink_words = if is_running { l.c("text-primary") } else if is_done { l.c("text-secondary") } else { l.c("text-muted") };
-        let mut line = row().w_full().gap(8.0).child(marker).child(text(step.text.clone()).font(words).color(ink_words).grow(1.0).shrink().wrap());
+        let mut line = row().w_full().items_start()
+            .gap(l.t.px("space-4")).child(marker)
+            .child(text(step.text.clone()).font(words).color(ink_words).grow(1.0).shrink().wrap());
         if finished && !is_done {
             line = line.opacity(0.55);
         }
@@ -608,7 +639,7 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
     col()
         .w_full()
         .radius(crate::look::shape::ACTIVITY_DRAWERS_PLAN_CARD_SURFACE)
-        .border(1.0, l.c("border-card"))
+        .border(1.0, l.c("border-card")).border_layout()
         .fill(l.c("bg-raised"))
         .clip_rounded(crate::look::shape::ACTIVITY_DRAWERS_PLAN_CARD_SURFACE)
         .child(head)
@@ -660,7 +691,9 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
         };
         let mut filename = disclosure(key.clone(), label, open, p).grow(1.0).shrink().self_center();
         if !authority.show_disk_actions() { filename = filename.help(format!("{shown}\n{CLOUD_FILES_ELSEWHERE}")); }
-        let mut heading = row().w_full().center_y().gap(6.0).child(filename);
+        let mut heading = row().w_full().center_y().gap(6.0)
+            .child(row().grow(1.0).min_w(0.0).center_y().gap(crate::look::controls::Look::new(p.dark).t.px("space-5"))
+                .child(file_badge(&entry.file.path, p)).child(filename));
         if authority.show_disk_actions() && folder.is_some() {
             let open = authority.clone();
             let path = entry.file.path.clone();
@@ -742,10 +775,13 @@ fn file_without_diff(item: &ledger::Item, path: &str, observed: bool, s: &State,
         else if *status == ledger::Status::Running { "not confirmed".into() }
         else if authority.here.is_some() { "changed on your cloud computer".into() }
         else { runtime.map_or_else(|| "change not reported".into(), |name| format!("{name} did not report the change")) };
-        return text(format!("{shown} · {words}")).font(type_::LABEL).color(p.muted).w_full().wrap_anywhere();
+        return row().w_full().items_start().gap(crate::look::controls::Look::new(p.dark).t.px("space-5"))
+            .child(reported_file_badge(path, name, p))
+            .child(text(format!("{shown} · {words}")).font(type_::LABEL).color(p.muted).grow(1.0).shrink().wrap_anywhere());
     }
 
     let mut line = row().key(format!("{scope}/seen/{path}")).w_full().gap(6.0).center_y()
+        .child(file_badge(path, p))
         .child(text(shown.clone()).font(type_::LABEL).color(p.text));
     let tool = locust_core::activity_entries::file_tool_word(name);
     if detail.runtime_status.starts_with("reported by the runtime") && !matches!(tool, "" | "changed" | "observed_edit" | "edit") {
@@ -1222,7 +1258,18 @@ fn files_chevron(l: &crate::look::controls::Look, open: bool, key: &str) -> El {
 }
 
 fn file_badge(path: &str, p: &Palette) -> El {
-    super::file_icons::badge(path, p.dark)
+    super::file_icons::badge(path, p.dark).key(format!("filetype/{path}")).a11y_hidden()
+}
+
+/// A report can contain just a tool id and no path. That is not a
+/// file name. Named edits use the same Catppuccin set as counted edits.
+fn reported_file_badge(path: &str, tool: &str, p: &Palette) -> El {
+    if path.is_empty() || path == tool {
+        let l = crate::look::controls::Look::new(p.dark);
+        crate::look::controls::glyph(&l, &crate::look::icons::FILE, 14.0, Some(l.c("text-muted"))).a11y_hidden()
+    } else {
+        file_badge(path, p)
+    }
 }
 
 fn foot_icon(l: &crate::look::controls::Look, key: String, label: String, icon: &'static rune::Icon) -> El {
@@ -1409,7 +1456,7 @@ fn reveal_finished_file(file: &Path) -> Result<(), String> {
 /// ActivityCard.tsx:945–1013: a named edit with no diff is an informative line, not an empty disclosure. `runtime` is the
 /// one that ran the turn, in runtimes.ts words, as the card was told it (`turn_runtime`).
 fn unreported_file_row(item: &ledger::Item, path: &str, workspace: Option<&str>, p: &Palette, runtime: Option<&str>, ran_on_cloud: bool, finished: bool) -> El {
-    let ledger::Item::Tool { name, status, detail, .. } = item else { return el() };
+    let ledger::Item::Tool { name, status, summary, detail } = item else { return el() };
     let l = crate::look::controls::Look::new(p.dark);
     let style = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING);
     let shown = locust_core::path_words::display_path(path, workspace);
@@ -1429,12 +1476,24 @@ fn unreported_file_row(item: &ledger::Item, path: &str, workspace: Option<&str>,
         (format!("{} did not report the change", runtime.unwrap_or("the runtime")), "text-muted")
     };
     let mut line = row().w_full().center_y().gap(l.t.px("space-5")).px(l.t.px("space-5")).py(l.t.px("space-4"))
-        .child(crate::look::controls::glyph(&l, &crate::look::icons::FILE, 14.0, Some(l.c("text-muted"))))
-        .child(text(shown).font(style).color(l.c("text-secondary")).help(path.to_owned()).shrink().truncate());
-    // missionView.ts:556 (`tool: detail.tool === detail.name ? undefined : detail.tool`), ActivityCard.tsx:970: a call
-    // that named no file is its name alone, not its name and the same word again.
-    if !name.is_empty() && name != path {
-        line = line.child(text(locust_core::activity_entries::file_tool_word(name).to_owned()).font(style).color(l.c("text-muted")));
+        .child(reported_file_badge(path, name, p));
+    // ActivityCard.tsx:962–970 retains the path span even when no path was
+    // recorded. Its zero-width flex slot still leaves a space-5 gap before
+    // the tool tag. The projected fallback is only the tag, never a path.
+    let unnamed = summary.is_empty() && path == name;
+    if unnamed {
+        line = line.child(el().key("unreported-empty-path").w(0.0).a11y_hidden());
+    } else {
+        line = line.child(text(shown).font(style).color(l.c("text-secondary")).help(path.to_owned()).shrink().truncate());
+    }
+    if !name.is_empty() && (unnamed || name != path) {
+        // shell.css:2332–2337: statuses in this static row use the tracked
+        // mono label; the proportional override at :2343–2349 only follows a
+        // counted file's .lc-filerow__name, not the static path span.
+        let size = l.ty.label.size;
+        let tag = rune::TextStyle { weight: 400.0, line_height: size * type_::LEADING, ..l.ty.label };
+        let word = if unnamed { name.to_owned() } else { locust_core::activity_entries::file_tool_word(name).to_owned() };
+        line = line.child(text(word).font(tag).color(l.c("text-muted")));
     }
     let mut result = text(outcome).font(style).color(l.c(ink)).shrink().truncate();
     if *status == ledger::Status::Running && finished {
@@ -1530,7 +1589,7 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
             .color(l.c("text-secondary")).shrink().truncate())
         .child(el().grow(1.0));
     if let Some((a, d)) = counts {
-        header = header.child(row().key(format!("{key}/totals")).child(super::changes_panel::line_count_marks(a, d, p)));
+        header = header.child(folded_line_counts(a, d, l.t.px("space-4"), p).key(format!("{key}/totals")));
     }
     let mut card = col().w_full().key(format!("{scope}/turn-foot")).radius(radius).border(1.0, l.c("border-card"))
         .border_layout().fill(l.c("bg-raised")).clip_rounded(radius).child(header.child(files_chevron(&l, open, &key)));
@@ -1732,7 +1791,7 @@ pub(super) fn activity_group_for_thread(
         if let Some((added, removed)) = counts.filter(|(a, d)| a + d > 0) {
             label.push(' ');
             label.push_str(&locust_core::changes::line_counts(added, removed));
-            extras.push(crate::changes_panel::line_count_marks(added, removed, p)
+            extras.push(folded_line_counts(added, removed, l.t.px("space-3"), p)
                 .key(format!("fold-counts/{key}")).shrink_weight(0.0));
         }
         steps_disclosure(key, label, words, extras, open, p)

@@ -375,3 +375,88 @@ fn draw_job161_stopped_shell_words() {
         ["--snap", &path, "--scale", "1", "--at", "0.35", "--theme", &theme].map(str::to_owned).into()
     ));
 }
+
+/// Electron Thread.tsx:745–764,2186–2191 and electron-refs.mjs's stopped
+/// tape: a restored cancellation is news; it is not the quiet Details link.
+#[test]
+fn the_stopped_picture_record_opens_with_a_cancelled_durable_receipt() {
+    let mut s = State::default();
+    crate::scenes::thread_stopped_scene(&mut s);
+    let els = window(s, true, rune::FontSmoothing::Off).elements();
+    let keyed = |key| els.iter().find(|e| e.key.as_deref() == Some(key));
+    let card = keyed("durable-receipt").expect("the restored stop has a card, not Details");
+    let title = keyed("receipt-title").expect("the words in the card's head");
+    assert_eq!(title.text.as_deref(), Some("DURABLE RECEIPT"));
+    assert_eq!(keyed("receipt-tag").unwrap().text.as_deref(), Some("CANCELLED"));
+    assert_eq!(keyed("receipt-line").unwrap().text.as_deref(), Some("codex / gpt-6.1-sol · no checkpoints · record readable"));
+    assert!(keyed("receipt-details").is_none());
+    let stopped = keyed("stopped-rule").expect("CancellationCard before ReceiptCard");
+    assert!(card.rect[1] > stopped.rect[1] + stopped.rect[3]);
+}
+
+/// ActivityCard.tsx's closed steps line and shell.css:2018–2029,741–747:
+/// the recorded stopped group's fold has prose leading. Its outcome is on
+/// that same line, and TurnFoot follows at the ordinary column gap.
+#[test]
+fn stopped_fold_and_its_outcome_leave_the_css_room_before_the_turn_foot() {
+    let mut s = State::default();
+    crate::scenes::thread_stopped_scene(&mut s);
+    let els = window(s, true, rune::FontSmoothing::Off).elements();
+    let main = els.iter().find(|e| e.text.as_deref() == Some("Listed a folder, ran a command")).unwrap();
+    let outcome = els.iter().find(|e| e.text.as_deref() == Some("1 did not report")).unwrap();
+    let fold = els[main.parent.unwrap()].rect;
+    let trace = els.iter().find(|e| e.key.as_deref().is_some_and(|k| k.contains("/trace/"))).unwrap().rect;
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let token = |name| TOKENS.split_once(&format!("--lc-{name}:")).unwrap().1
+        .split(';').next().unwrap().trim().trim_end_matches("px").parse::<f32>().unwrap();
+    let padding = CSS.split_once("\n.lc-steps__line {").unwrap().1
+        .split_once("padding: ").unwrap().1.split_once("px ").unwrap().0.parse::<f32>().unwrap();
+    let line = token("text-control") * token("leading-prose");
+    let near = |actual: f32, expected: f32, label| {
+        assert!((actual - expected).abs() < 0.1, "{label}: {actual} vs CSS {expected}")
+    };
+    near(fold[3], line + padding * 2.0, "closed stopped fold height");
+    near(main.rect[1], fold[1] + padding, "start of fold's text");
+    near(outcome.rect[1], main.rect[1], "outcome shares the headline's y");
+    near(trace[1] - (fold[1] + fold[3]), token("space-5"), "turn foot follows at the column gap");
+}
+
+/// Thread.tsx:756–788 and CancellationCard.tsx:79–127. In the stopped
+/// scene both cards are real children of the thread. The last label is one
+/// line even when its value includes a command plus an explanatory line.
+#[test]
+fn the_stopped_cards_keep_electrons_title_summary_and_cut_off_row_heights() {
+    let mut s = State::default();
+    crate::scenes::thread_stopped_scene(&mut s);
+    let els = window(s, true, rune::FontSmoothing::Off).elements();
+    let rect = |key| els.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let token = |name| TOKENS.split_once(&format!("--lc-{name}:")).unwrap().1
+        .split(';').next().unwrap().trim().trim_end_matches("px").parse::<f32>().unwrap();
+    let px = |rule, property| CSS.split_once(rule).unwrap().1.split_once('}').unwrap().0
+        .split_once(property).unwrap().1.split_once("px").unwrap().0.trim().parse::<f32>().unwrap();
+    let gap = token("space-4");
+    let leading = token("leading-prose");
+    let card = rect("durable-receipt");
+    let head = rect("receipt-head");
+    let summary = rect("receipt-summary");
+    let edge = px("\n.lc-card {", "border:");
+    let near = |actual: f32, expected: f32| {
+        assert!((actual - expected).abs() < 0.1, "{actual} vs CSS {expected}")
+    };
+    near(head[1] - card[1], edge);
+    near(head[3], token("text-control") * leading + 2.0 * gap);
+    near(summary[1] - head[1] - head[3], 0.0);
+    near(summary[3], token("text-mono-caption") * leading + gap);
+    near(card[1] + card[3] - summary[1] - summary[3], edge);
+
+    let cut = rect("stopped-fact-Cut off");
+    let label = els.iter().find(|e| e.text.as_deref() == Some("Cut off")).unwrap().rect;
+    near(cut[1], label[1]);
+    // shell.css:25929–25966 wins for .lc-receipt dt's 12px face; the
+    // 2px top inset from :2838–2845 is still part of its box.
+    near(label[3], crate::look::type_::FACT_LABEL.size * leading + px("\n.lc-receipt dt {", "padding-top:"));
+    assert!(cut[3] > label[3], "the interrupted value includes more than one line");
+}

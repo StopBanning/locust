@@ -1293,6 +1293,7 @@ pub(super) fn roster_face(
             motion: locust_core::bot_rig::BotMotionLevel::Subtle,
             // Which model is who: the runtime's mark, and none on a model of the person's own (Sidebar.tsx).
             runtime: roster_runtime(teammate),
+            sidebar_mark: surface == "roster",
             ..Default::default()
         },
         l,
@@ -2196,7 +2197,7 @@ fn sidebar_head(s: &State, l: &crate::look::controls::Look) -> El {
                 .on_press(crate::rail::go_home),
         )
         .child(
-            row().key("sidebar-add-button").size(28.0, 28.0).center()
+            crate::look::press::css_icon_button(row().key("sidebar-add-button").size(28.0, 28.0).center()
                 .on_layout(|s: &mut State, r| {
                     if s.add_menu_at != r {
                         s.add_menu_at = r;
@@ -2206,8 +2207,7 @@ fn sidebar_head(s: &State, l: &crate::look::controls::Look) -> El {
                 .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 14.0, Some(l.c("text-muted")))
                     .group_color(l.c("text-primary")).key("sidebar-add-mark"))
                 .hover(l.c("hover-surface-strong"))
-                .hover_group()
-                .press_scale(0.94)
+                .hover_group())
                 .role("button")
                 .label("Add")
                 .help("Add")
@@ -2275,14 +2275,18 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
             .fill(if on { selected } else { crate::window_glass::sidebar_row_ground(s, p) })
             // In Electron the selected rule comes after :hover. Pointing at the active face keeps its square.
             .hover(if on { selected } else { l.c("hover-surface") })
+            .hover_group_focus()
             .child(roster_face(s, "roster", teammate, view, glances.get(&teammate.id).copied(), STRIP_FACE, l));
-        if let Some(view) = view {
-            // `.lc-faces__pip { right: 0; bottom: 0 }` inside the 1 edge.
+        if view.is_some() {
+            // Sidebar.tsx:1294–1296 and shell.css:20134–20141: the 6px pip
+            // has no normal background. lc-tone-* changes color only
+            // (:19011–19032); the actual working dot rides the bot above.
             let pip = STRIP_FACE + 2.0 * FACE_PAD + FACE_EDGE - 6.0;
-            face = face.child(el().absolute(pip, pip).size(6.0, 6.0).radius(crate::look::shape::SIDEBAR_FACES_STRIP_MARK)
-                .fill(crate::teammate_faces::tone_color(l, view.tone)).a11y_hidden());
+            face = face.child(el().key(format!("roster-pip-{}", teammate.id))
+                .absolute(pip, pip).size(6.0, 6.0).radius(crate::look::shape::SIDEBAR_FACES_STRIP_MARK)
+                .fill(Color::TRANSPARENT).a11y_hidden());
         }
-        let mut face = face.role("button").checked(on).label(format!("{} — open their conversation", teammate.name));
+        let mut face = face.role("button").focusable(true).checked(on).label(format!("{} — open their conversation", teammate.name));
         if let Some(view) = view {
             face = face.description(locust_core::face_status::state_in_words(view));
         }
@@ -2392,6 +2396,7 @@ pub(super) const FOOTER_EDGE: f32 = 1.0;
 fn footer(l: &crate::look::controls::Look, found: &[locust_core::agents::Found]) -> El {
     let ready = locust_core::agents::connected_count(found);
     let noun = if ready == 1 { "agent" } else { "agents" };
+    let hover = crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS);
     let cell = |icon: &'static rune::Icon, words: &'static str, help: String, press: fn(&mut State)| {
         row()
             .px(FOOTER_PAD_X)
@@ -2399,7 +2404,7 @@ fn footer(l: &crate::look::controls::Look, found: &[locust_core::agents::Found])
             .gap(FOOTER_GAP)
             .center()
             .radius(FOOTER_RADIUS)
-            .hover(l.c("hover-surface"))
+            .hover(l.c("hover-surface")).hover_motion(hover, hover)
             .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-secondary"))))
             // Inherits body's 1.55 unitless line-height (shell.css:29, tokens.css:570).
             .child(text(words).font(type_::SIDEBAR_FOOTER.lh(type_::SIDEBAR_FOOTER.size * type_::LEADING)).color(l.c("text-secondary")))
@@ -3052,3 +3057,7 @@ mod pressed_and_faded_window_tests;
 #[cfg(test)]
 #[path = "sidebar_first_send_refresh_tests.rs"]
 mod sidebar_first_send_refresh_tests;
+
+#[cfg(test)]
+#[path = "job165_roster_tests.rs"]
+mod job165_roster_tests;

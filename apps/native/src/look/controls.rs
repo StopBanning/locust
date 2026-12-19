@@ -76,7 +76,8 @@ pub fn button(l: &Look, label: &str, tone: Tone, disabled: bool) -> El {
         // `.lc-button:hover:not(:disabled)`: the hover surface and the border lifted to `--lc-hover-border`, both on
         // `transition: background var(--lc-motion-hover) var(--lc-ease), border-color …` (shell.css:698, 701-704), 140ms ease.
         let ease = Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, Easing::EASE);
-        e = e.hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease).press_scale(0.98);
+        e = e.hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease)
+            .press_scale(super::motion::SEGMENT_PRESS_SCALE).press_motion(rune::Anim::INSTANT);
     }
     focusable(l, e, label, disabled)
 }
@@ -104,7 +105,12 @@ pub fn primary_button(l: &Look, label: &str, disabled: bool) -> El {
     if disabled {
         e = e.opacity(0.5);
     } else {
-        e = e.hover(l.c("primary-bg-hover")).press_scale(0.98);
+        // shell.css:11327–11336: background uses motion-hover; only the
+        // primary control also transitions transform on the way in and out.
+        let hover = super::press::ease(super::motion::CONTROL_HOVER_SECONDS);
+        let press = super::press::ease(super::motion::PRESS_RELEASE_SECONDS);
+        e = e.hover(l.c("primary-bg-hover")).hover_motion(hover, hover)
+            .press_scale(super::motion::SEGMENT_PRESS_SCALE).press_transition(press, press);
     }
     focusable(l, e, label, disabled)
 }
@@ -120,8 +126,13 @@ pub fn chip(l: &Look, label: &str, on: bool) -> El {
         .radius(crate::look::shape::CONTROLS_CHIP_PILL)
         .fill(fill)
         .border(1.0, l.c(border))
-        .hover(l.c("bg-selected"))
         .child(text(label.to_owned()).font(TextStyle::new(crate::look::type_::CONTROL_TAG_PX, 400.0).mono()).color(l.c(ink)));
+    // The equally specific .lc-chip.is-on follows :hover in the cascade.
+    // shell.css:16033–16053; only the unselected background can change.
+    let e = if on { e } else {
+        let curve = super::press::ease(super::motion::CONTROL_HOVER_SECONDS);
+        e.hover(l.c("bg-selected")).hover_motion(curve, curve)
+    };
     focusable(l, e, label, false)
 }
 
@@ -202,6 +213,15 @@ pub fn field(l: &Look, value: &str, placeholder: &str, focused: bool) -> El {
     e.role("textbox").label(placeholder.to_owned())
 }
 
+/// The dialog close washes and glyph share the authored background/color
+/// tween (shell.css:10753–10783); both generic dialogs and Usage use it.
+pub(crate) fn dialog_close_motion(l: &Look, e: El) -> El {
+    let curve = super::press::ease(super::motion::CONTROL_HOVER_SECONDS);
+    let hover = l.c("hover-surface-strong");
+    e.hover(hover).hover_group().hover_motion(curve, curve)
+        .press(over_to(hover, l.c("lime-tint-strong"))).press_transition(curve, curve)
+}
+
 /// Electron shell.css:10705–10795,11262–11270. The caller owns the scrim, actions and modal policy.
 pub fn dialog(l: &Look, title: &str, subtitle: Option<El>, body: El, foot: El, close: impl FnOnce(El) -> El) -> El {
     let mut shadows = l.t.shadows("shadow-palette");
@@ -212,14 +232,13 @@ pub fn dialog(l: &Look, title: &str, subtitle: Option<El>, body: El, foot: El, c
     for s in shadows {
         e = e.box_shadow(s);
     }
-    let dismiss = close(
+    let dismiss = close(dialog_close_motion(l,
         row().size(28.0, 28.0).center().radius(l.t.px("radius-button"))
-            .hover(l.c("hover-surface-strong")).hover_group().press(l.c("lime-tint-strong"))
             .role("button").label("Close").focusable(true)
             .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .child(glyph(l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted")))
                 .group_color(l.c("text-primary"))),
-    );
+    ));
     let mut head = row().w_full().min_h(56.0).pl(20.0).pr(12.0).py(12.0).gap(10.0)
         .key("dialog-head").center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
@@ -588,28 +607,28 @@ pub fn composer_box(l: &Look) -> El {
 
 /// `.lc-ghostbutton`: an outlined choice beside the primary one, 32 high, the strong border, secondary words at 14.
 pub fn ghost_button(l: &Look, label: &str) -> El {
+    let hover = super::press::ease(super::motion::CONTROL_HOVER_SECONDS);
     let e = row()
         .h(32.0)
         .px(15.0)
         .center()
         .radius(l.t.px("radius-control"))
         .border(1.0, l.c("border-strong"))
-        .hover(l.c("hover-surface"))
-        .press_scale(0.98)
+        .hover(l.c("hover-surface-strong")).hover_motion(hover, hover)
         .child(text(label.to_owned()).font(l.ty.control).color(l.c("text-secondary")));
     focusable(l, e, label, false)
 }
 
 /// `.lc-denybutton`: the same, outlined and worded in red.
 pub fn deny_button(l: &Look, label: &str) -> El {
+    let hover = super::press::ease(super::motion::CONTROL_HOVER_SECONDS);
     let e = row()
         .h(32.0)
         .px(15.0)
         .center()
         .radius(l.t.px("radius-control"))
         .border(1.0, l.c("red-border"))
-        .hover(l.c("red-tint"))
-        .press_scale(0.98)
+        .hover(l.c("red-tint")).hover_motion(hover, hover)
         .child(text(label.to_owned()).font(l.ty.control).color(l.c("red-text")));
     focusable(l, e, label, false)
 }

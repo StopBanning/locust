@@ -276,7 +276,13 @@ fn the_unknown_effect_and_record_notes_use_pretty_wrapping() {
             let items = actual.elements();
             for (i, name) in names.into_iter().enumerate() {
                 if witnessed[i] { continue; }
-                let bounds = words(&items, name).rect;
+                let note = words(&items, name);
+                // Keep comparing the same padded paragraph box after its text
+                // and its padding become separate elements.
+                let bounds = match note.parent.and_then(|i| items.get(i)) {
+                    Some(parent) if parent.key.as_deref() == Some("stopped-record-note") => parent.rect,
+                    _ => note.rect,
+                };
                 let content_width = bounds[2] - if i == 0 { 0.0 } else { 24.0 };
                 let [pretty, plain] = probes[i].each_mut().map(|rt| {
                     rt.set_viewport((content_width, 300.0), 1.0);
@@ -291,5 +297,45 @@ fn the_unknown_effect_and_record_notes_use_pretty_wrapping() {
             if witnessed == [true; 2] { break; }
         }
         assert_eq!(witnessed, [true; 2], "the widths must distinguish plain and pretty wrapping for both notes");
+    }
+}
+
+// case: CancellationCard.tsx:160–188 and shell.css:2826–2836,15317–15323.
+// The notice is a padded paragraph below the receipt grid, not a padded glyph box.
+#[test]
+fn the_stopped_notices_keep_padding_outside_their_text_boxes() {
+    let _font = rune::text::with_families("Figtree", "Geist Mono");
+    assert!(css_block(".lc-approval__note {").contains("margin: 0"));
+    assert!(css_block(".lc-approval__note {").contains("padding: 0 var(--lc-space-5) var(--lc-space-5)"));
+    for dark in [false, true] {
+        let mut state = State::default();
+        crate::scenes::thread_stopped_scene(&mut state);
+        state.appearance = Some(dark);
+        let mut rt = Runtime::with_text(
+            state,
+            |s, _| message_column(&s.ledger.as_ref().unwrap().items, "Codec", &Palette::new(s.appearance.unwrap()), s),
+            (828.0, 800.0),
+            Env::new(dark, 1.0),
+            fonts(type_::SMOOTHING),
+        );
+        rt.frame(0.0);
+        let items = rt.elements();
+        let l = crate::look::controls::Look::new(dark);
+        let pad = l.t.px("space-5");
+        let [record, finish] = [cancellation::IN_THE_RECORD, cancellation::MAY_STILL_FINISH]
+            .map(|line| words(&items, line));
+        let [p, q] = [record, finish].map(|line| &items[line.parent.expect("notice paragraph")]);
+        let facts = node(&items, "stopped-facts");
+        near(p.rect[1] - (facts.rect[1] + facts.rect[3]), type_::BODY.size);
+        near(q.rect[1], p.rect[1] + p.rect[3]);
+        for (line, paragraph) in [(record, p), (finish, q)] {
+            near(line.rect[0] - paragraph.rect[0], pad);
+            near(line.rect[1], paragraph.rect[1]);
+            near(line.rect[2], paragraph.rect[2] - 2.0 * pad);
+            near(line.rect[3] + pad, paragraph.rect[3]);
+            near(paragraph.rect[0], facts.rect[0]);
+        }
+        assert_eq!(record.text_color, Some(l.c("text-muted")));
+        assert_eq!(finish.text_color, Some(l.c("amber-text")));
     }
 }

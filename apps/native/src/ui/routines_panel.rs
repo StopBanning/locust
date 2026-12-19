@@ -1000,7 +1000,7 @@ pub(super) fn press_remove(s: &mut State, id: &str) {
 /// glyph, its edge transparent, the button radius, muted; on hover the strong hover surface and the primary ink.
 fn icon_button(l: &crate::look::controls::Look, icon: &'static rune::Icon, label: String, help: &str) -> El {
     let side = 28.0;
-    row()
+    crate::look::press::css_icon_button(row()
         .size(side, side)
         .center()
         .radius(l.t.px("radius-button"))
@@ -1012,7 +1012,7 @@ fn icon_button(l: &crate::look::controls::Look, icon: &'static rune::Icon, label
         .role("button")
         .label(label)
         .help(help.to_owned())
-        .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-muted"))).group_color(l.c("text-primary")))
+        .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-muted"))).group_color(l.c("text-primary"))))
 }
 
 /// One routine as the Routines screen draws it (AutomationsScreen.tsx:289-436, `.lc-automations .lc-routinerow`,
@@ -1136,7 +1136,7 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
         let gone = id.clone();
         let blur = id.clone();
         let escape = id.clone();
-        remove
+        crate::look::press::css_icon_button(remove)
             // ArmedButton.tsx:54-58: leaving this button takes back only its own question.
             .on_focus_change_before_next_input(move |s: &mut State, focused, _| {
                 if !focused { disarm_remove(s, &blur); }
@@ -3397,6 +3397,31 @@ mod automation_audit_tests {
         let [x, y, w, h] = element(rt, key).rect;
         rt.pointer_down(x + w / 2.0, y + h / 2.0);
         rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    }
+
+    // AutomationsScreen.tsx:379–410 gives Export/Pause/Edit/Remove .lc-iconbutton;
+    // shell.css:248–273 transitions the hover, not the active transform.
+    #[test]
+    fn routine_icons_shrink_on_pointer_down_without_firing_on_down() {
+        let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+        let active = css.split_once(".lc-iconbutton:active:not(:disabled) {").unwrap().1
+            .split_once("scale(").unwrap().1.split_once(')').unwrap().0.parse::<f32>().unwrap();
+        for key in ["routine-edit-rt_first", "routine-remove-rt_first"] {
+            let mut rt = window(fixture());
+            let (x, y) = rt.find(key).expect("routine row action");
+            rt.pointer_move(x, y);
+            for _ in 0..3 { rt.frame(0.02); }
+            let hover = element(&rt, key).hover;
+            assert!(hover > 0.05 && hover < 0.95, "{key}: hover still transitioning ({hover})");
+            rt.pointer_down(x, y);
+            rt.frame(0.0);
+            assert!((element(&rt, key).scale - active).abs() < 0.0001, "{key}");
+            assert!(rt.state.routines.armed_remove.is_none());
+            rt.pointer_move(0.0, 0.0);
+            rt.pointer_up(0.0, 0.0);
+            rt.frame(0.0);
+            assert_eq!(element(&rt, key).scale, 1.0, "{key}: no release spring");
+        }
     }
 
     // case: ArmedButton.tsx:54 — blur takes the question back, before another input can confirm it.

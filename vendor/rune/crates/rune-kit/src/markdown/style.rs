@@ -40,6 +40,7 @@ pub struct MarkdownStyle {
     pub(super) inline_code_scale: f32,
     pub(super) inline_code_weight: f32,
     pub(super) inline_code_pad: f32,
+    pub(super) inline_code_font_box_pad: Option<f32>,
     // Locust patch: inline code's own ink and a ring inside its chip (`inline_code_text`, `inline_code_ring`).
     pub(super) inline_code_text: Option<Color>,
     pub(super) inline_code_ring: Option<(Color, f32)>,
@@ -52,6 +53,8 @@ pub struct MarkdownStyle {
     pub(super) marker_font: Option<TextStyle>,
     /// Locust patch: a bulleted list's marker drawn as a round dot, `[diameter, lift]` (see `list_bullet_dot`).
     pub(super) bullet_dot: Option<[f32; 2]>,
+    /// Browser-style nested marker shapes, with this width for a hollow circle's stroke.
+    pub(super) nested_bullet_stroke: Option<f32>,
     pub(super) small_heading_ink: Option<Color>,
     pub(super) strong_weight: f32,
     pub(super) emphasis_weight: Option<f32>,
@@ -235,6 +238,7 @@ impl MarkdownStyle {
             inline_code_scale: 0.9,
             inline_code_weight: 400.0,
             inline_code_pad: 3.5,
+            inline_code_font_box_pad: None,
             inline_code_text: None,
             inline_code_ring: None,
             code_block_pad: [12.0, 12.0],
@@ -244,6 +248,7 @@ impl MarkdownStyle {
             list_body: None,
             marker_font: None,
             bullet_dot: None,
+            nested_bullet_stroke: None,
             small_heading_ink: None,
             strong_weight: 670.0,
             emphasis_weight: None,
@@ -465,6 +470,14 @@ impl MarkdownStyle {
         self
     }
 
+    /// For a configured bullet dot, keep the filled disc on the first level, then a hollow
+    /// circle and a filled square on deeper levels, as the browser's default list styles do.
+    /// Numbered markers are unchanged. (Locust patch.)
+    pub fn browser_nested_bullets(mut self, stroke: f32) -> Self {
+        self.nested_bullet_stroke = Some(stroke.max(0.0));
+        self
+    }
+
     /// Use secondary ink and balanced lines for the third heading.
     pub fn small_heading(mut self, ink: Color) -> Self {
         self.small_heading_ink = Some(ink);
@@ -522,6 +535,13 @@ impl MarkdownStyle {
         self.inline_code_pad = pad;
         self
     }
+    /// Paint an inline-code background around the font box with this vertical padding,
+    /// without changing line metrics. (Locust patch.)
+    pub fn inline_code_font_box(mut self, pad: f32) -> Self {
+        self.inline_code_font_box_pad = pad.is_finite().then_some(pad.max(0.0));
+        self
+    }
+
     /// Inline code's words in `c` rather than the text around them's colour. Code in a link keeps
     /// the link's. (Locust patch.)
     pub fn inline_code_text(mut self, c: Color) -> Self {
@@ -540,7 +560,9 @@ impl MarkdownStyle {
     /// [`Markdown`] draws code through this. (Locust patch: lets an app's test hold it to its stylesheet.)
     pub fn inline_code_span_drawn(&self, start: usize, end: usize, size: f32) -> Span {
         let sp = Span { mono: true, weight: Some(self.inline_code_weight), size: Some(size * self.inline_code_scale), color: self.inline_code_text, ..Span::new(start, end) };
-        sp.bg(self.code_bg, self.inline_code_pad)
+        let mut sp = sp.bg(self.code_bg, self.inline_code_pad);
+        sp.bg_font_box_pad = self.inline_code_font_box_pad;
+        sp
     }
     /// [`Self::inline_code_ring`]'s colour and width, if set. (Locust patch, as [`Self::inline_code_span_drawn`].)
     pub fn inline_code_ring_drawn(&self) -> Option<(Color, f32)> {
@@ -727,6 +749,7 @@ impl std::hash::Hash for MarkdownStyle {
             inline_code_scale,
             inline_code_weight,
             inline_code_pad,
+            inline_code_font_box_pad,
             inline_code_text,
             inline_code_ring,
             code_block_pad,
@@ -736,6 +759,7 @@ impl std::hash::Hash for MarkdownStyle {
             list_body,
             marker_font,
             bullet_dot,
+            nested_bullet_stroke,
             small_heading_ink,
             strong_weight,
             emphasis_weight,
@@ -786,7 +810,7 @@ impl std::hash::Hash for MarkdownStyle {
         flow.map(|BlockFlow { gap, para, heading, code, list, quote, table, rule, media }|
             (f32_bits(gap), [para, heading, code, list, quote, table, rule, media].map(|m| m.map(f32_bits)))).hash(state);
         (list_body, marker_font, small_heading_ink, emphasis_weight.map(f32_bits)).hash(state);
-        (inline_code_text, inline_code_ring.map(|(c, w)| (c, f32_bits(w))), bullet_dot.map(|b| b.map(f32_bits))).hash(state);
+        (inline_code_text, inline_code_font_box_pad.map(f32_bits), inline_code_ring.map(|(c, w)| (c, f32_bits(w))), bullet_dot.map(|b| b.map(f32_bits)), nested_bullet_stroke.map(f32_bits)).hash(state);
         [inline_code_scale, inline_code_weight, inline_code_pad, code_block_pad[0], code_block_pad[1], list_indent, list_gap, strong_weight, table_min_column]
             .map(f32_bits)
             .hash(state);
