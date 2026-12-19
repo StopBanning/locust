@@ -3744,7 +3744,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // compact layout it floats over the right edge, and the conversation keeps clear of it (shell.css:9816).
     let terminal_shown = s.terminal.open && terminal_panel::shown_in_workroom(page_shown(s));
     let changes_shown = changes_panel::in_slot(s);
-    let inspector = (!changes_shown).then(|| inspector_panel::panel(s, &p)).flatten();
+    // App.tsx:11398–11400 holds the toggle on other screens without
+    // drawing Activity there. Only a shown conversation has a run to inspect.
+    let inspector = (!changes_shown && pages::is(s, pages::Page::Conversation))
+        .then(|| inspector_panel::panel(s, &p)).flatten();
     let window = if terminal_shown || changes_shown {
         cx.layout_with("app-window", |r| r[2])
     } else { None };

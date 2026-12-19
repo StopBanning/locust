@@ -376,3 +376,20 @@ fn the_activity_chord_remembers_the_toggle_even_with_no_selected_conversation() 
     press_activity_chord(&mut rt);
     assert!(!rt.state.inspector_open);
 }
+
+
+// App.tsx:4167–4170,11398–11400: the global chord doesn't mount Activity
+// over Settings, even if the window is still holding the conversation record.
+#[test]
+fn the_activity_chord_remembers_activity_outside_the_workroom_without_mounting_it() {
+    let mut s = fixture(true, FOLDER);
+    pages::show(&mut s, pages::Page::Settings);
+    let mut rt = activity_chord_window(s);
+    assert!(selected_conversation(&rt.state).is_some(), "the record remains held while Settings is shown");
+    press_activity_chord(&mut rt);
+    assert!(rt.state.inspector_open, "the chord still toggles the held state");
+    assert!(find(&rt, "inspector-panel").is_none(), "Activity cannot appear beside Settings");
+    rt.update(|s, _| pages::show(s, pages::Page::Conversation));
+    settle(&mut rt);
+    assert!(find(&rt, "inspector-panel").is_some(), "the held request follows the same conversation back");
+}
