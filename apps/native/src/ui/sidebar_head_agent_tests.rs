@@ -195,3 +195,33 @@ fn the_sidebar_add_fades_on_both_edges_but_its_active_transform_does_not() {
         assert_eq!(by_key(rt, key).hover, 0.0);
     });
 }
+
+// Sidebar.tsx:1321–1340, shell.css:16994–17012: Settings and Board use
+// the footer background transition, not an authored :active scale.
+#[test]
+fn both_sidebar_footer_buttons_fade_their_wash_without_shrinking() {
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let t = tokens.split_once("--lc-motion-hover: ").unwrap().1.split_once("ms;").unwrap()
+        .0.parse::<f64>().unwrap()/1000.0;
+    each_window(crate::scenes::empty_scene, |rt, _| {
+        for key in ["sidebar-footer-settings", "sidebar-footer-board"] {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            for _ in 0..3 { rt.frame(t/8.0); }
+            let mid = by_key(rt, key).hover;
+            assert!(mid > 0.05 && mid < 0.95, "{key} should not snap: {mid}");
+            for _ in 0..8 { rt.frame(t/8.0); }
+            assert_eq!(by_key(rt, key).hover, 1.0);
+            rt.pointer_down(x, y);
+            rt.frame(0.0);
+            assert_eq!(by_key(rt, key).scale, 1.0);
+            rt.pointer_move(0.0, 0.0);
+            rt.pointer_up(0.0, 0.0);
+            for _ in 0..3 { rt.frame(t/8.0); }
+            let mid = by_key(rt, key).hover;
+            assert!(mid > 0.05 && mid < 0.95, "{key} should fade out: {mid}");
+            for _ in 0..8 { rt.frame(t/8.0); }
+            assert_eq!(by_key(rt, key).hover, 0.0);
+        }
+    });
+}
