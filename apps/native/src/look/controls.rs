@@ -215,9 +215,11 @@ pub fn field(l: &Look, value: &str, placeholder: &str, focused: bool) -> El {
 
 /// The dialog close washes and glyph share the authored background/color
 /// tween (shell.css:10753–10783); both generic dialogs and Usage use it.
-pub(crate) fn dialog_close_hover(e: El) -> El {
+pub(crate) fn dialog_close_motion(l: &Look, e: El) -> El {
     let curve = super::press::ease(super::motion::CONTROL_HOVER_SECONDS);
-    e.hover_motion(curve, curve)
+    let hover = l.c("hover-surface-strong");
+    e.hover(hover).hover_group().hover_motion(curve, curve)
+        .press(over_to(hover, l.c("lime-tint-strong"))).press_transition(curve, curve)
 }
 
 /// Electron shell.css:10705–10795,11262–11270. The caller owns the scrim, actions and modal policy.
@@ -230,9 +232,8 @@ pub fn dialog(l: &Look, title: &str, subtitle: Option<El>, body: El, foot: El, c
     for s in shadows {
         e = e.box_shadow(s);
     }
-    let dismiss = close(dialog_close_hover(
+    let dismiss = close(dialog_close_motion(l,
         row().size(28.0, 28.0).center().radius(l.t.px("radius-button"))
-            .hover(l.c("hover-surface-strong")).hover_group().press(l.c("lime-tint-strong"))
             .role("button").label("Close").focusable(true)
             .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .child(glyph(l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted")))
