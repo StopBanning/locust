@@ -1123,6 +1123,7 @@ pub(super) struct CoverDrawn {
     pub tone: locust_core::bot_spec::Phosphor,
     pub floating: bool,
     pub zzz: bool,
+    pub face_paint: rune::Shape,
 }
 
 /// What the cover's lockup was set in, for the window's own tests (shell.css's `.lc-lockup__*` rules).
@@ -1452,7 +1453,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         }
         #[cfg(test)]
         DRAWN_COVER.with(|d| d.borrow_mut().push(CoverDrawn {
-            key: mate.key, bot: mate.bot, hue: mate.hue, state: if ready { state } else { "still" }, beat: beat_name, eyes, screen, pose: motion.snapshot().pose, tone: beat.phosphor, floating, zzz: asleep,
+            key: mate.key, bot: mate.bot, hue: mate.hue, state: if ready { state } else { "still" }, beat: beat_name, eyes, screen, pose: motion.snapshot().pose, tone: beat.phosphor, floating, zzz: asleep, face_paint: _shape,
         }));
         card = card.child(slot);
     }
