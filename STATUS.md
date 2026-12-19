@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-19T09:06Z): duet/adapter-rows-1 56f4dc1b2: pieces 1-5 carried (provider-error, the-steps-show, tool-rows-have-words, runtime-adapters, agy-events, a-run-without-connectors). Now piece 6: the two main/ files (core/src/relay_tests.rs, ledger reason for the hub cases).
+- Duet Track A (2026-12-19T09:32Z): duet/adapter-rows-1 bc50f4c17: all 6 pieces done, 8 ledger rows carried. Now the head checks (lib+bins nextest, integration, gate, guard, ledger).
 - Duet Track B (2026-12-19T08:41Z): pieces 1-6 committed; merged exec 4d9093cb1 (#264, #265) at 30702251a. Final checks running on that head (lib+bins, integration in 4s, tooling warnings, release gate, guard).
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
