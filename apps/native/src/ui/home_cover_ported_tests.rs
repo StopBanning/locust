@@ -491,7 +491,7 @@ fn the_home_glass_scan_uses_electrons_first_stripe_and_ink() {
         .collect();
     let (colour, start) = parts[1].rsplit_once(' ').unwrap();
     let end = number(parts[2].rsplit_once(' ').unwrap().1);
-    let pitch = number(parts[4].rsplit_once(' ').unwrap().1);
+    let pitch = number(parts[4].trim().rsplit_once(' ').unwrap().1);
     let want = Look::new(true).c(token(colour));
     let mut stripes: Vec<_> = rt.instances.iter()
         .filter(|i| i.params[1] == rune::render::KIND_TRIANGLE && near(i.rect[0], rect[0]) && near(i.rect[2], rect[2]))
