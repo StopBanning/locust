@@ -395,3 +395,38 @@ fn a_reply_draws_the_browser_bullet_shape_at_each_list_depth() {
             "the ordered list still starts at the number the reply wrote");
     }
 }
+
+// shell.css:1861–1869/16313–16320. Inline code keeps its own font box plus
+// 1px padding and 1px border above and below, without stretching the text line around it.
+#[test]
+fn a_reply_code_chip_paints_the_mono_font_box_plus_electrons_vertical_insets() {
+    let sel = ".lc-code--inline";
+    let pad = px(css(sel, "padding").unwrap().split_whitespace().next().unwrap());
+    let ring = px(css(sel, "border").unwrap().split_whitespace().next().unwrap());
+    let scale: f32 = css(sel, "font-size").unwrap().strip_suffix("em").unwrap().parse().unwrap();
+    // Chromium's inline font box uses Geist Mono's own ascent and descent, not its cap height.
+    let table = |tag: &str| {
+        let n = u16::from_be_bytes([GEIST_MONO[4], GEIST_MONO[5]]) as usize;
+        let rec = (0..n).map(|i| &GEIST_MONO[12 + 16*i..28 + 16*i]).find(|r| &r[..4] == tag.as_bytes()).unwrap();
+        u32::from_be_bytes(rec[8..12].try_into().unwrap()) as usize
+    };
+    let hhea = table("hhea");
+    let head = table("head");
+    let units = u16::from_be_bytes(GEIST_MONO[head+18..head+20].try_into().unwrap()) as f32;
+    let metric = |at: usize| (i16::from_be_bytes(GEIST_MONO[at..at+2].try_into().unwrap()) as f32).abs() / units;
+    let (a, d) = (metric(hhea + 4), metric(hhea + 6));
+    for dark in [true, false] {
+        let fill = crate::look::tokens(dark).color(var(&css(sel, "background").unwrap()));
+        for size in ["standard", "large", "largest"] {
+            let font_size = type_::prose(size).size * scale;
+            let height = (font_size * a + pad + ring).round() + (font_size * d + pad + ring).round();
+            for body in ["Open `main.rs` correctly.", "Open `main.rs` when $c_1 = y$ holds."] {
+                let rt = draw(body, dark, size);
+                let chip = rt.instances.iter().find(|i| i.params[1] == rune::render::KIND_RECT
+                    && i.params[0] == ring && painted(fill).into_iter().any(|f| same(i.fill, f)))
+                    .unwrap_or_else(|| panic!("no code chip in {body:?}, dark={dark} {size}"));
+                assert_eq!(chip.rect[3], height, "the monospace block plus CSS vertical insets ({body:?}, dark={dark} {size})");
+            }
+        }
+    }
+}
