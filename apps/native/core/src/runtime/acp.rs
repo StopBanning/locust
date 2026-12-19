@@ -428,7 +428,16 @@ impl Acp {
             None => self.lines.recv_timeout(super::line_wait()),
         };
         match next {
-            Ok(Err(e)) => Err(self.lost(e)),
+            // A write of ours that failed is why the agent's output ended: the writer says so before it stops the agent,
+            // and that is what the run says (opencode-acp-run.ts:196-210: the failed write's own error), not that the
+            // agent exited.
+            Ok(Err(e)) => {
+                let failure = crate::invariants::lock(&self.failure).clone();
+                match failure {
+                    Some(failure) => Err(err(failure)),
+                    None => Err(self.lost(e)),
+                }
+            }
             Ok(Ok(v)) => Ok(Some(v)),
             Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
             Err(_) => Err(io::Error::new(

@@ -25,10 +25,18 @@ use std::{
 const SESSION: &str = "session-current";
 
 const PEER: &str = r#"
-import json, os, sys, time
+import json, os, signal, sys, time
 scenario = [a for a in sys.argv[1:] if a != 'acp'][0]
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+before = [json.loads(l) for l in open('spawns.log')] if os.path.exists('spawns.log') else []
 with open('spawns.log', 'a') as f:
-    f.write(json.dumps({'at': time.time(), 'argv': sys.argv[1:], 'cwd': os.getcwd(),
+    f.write(json.dumps({'at': time.time(), 'argv': sys.argv[1:], 'cwd': os.getcwd(), 'pid': os.getpid(),
+        'before_alive': alive(before[-1]['pid']) if before else None,
         'env': {k: os.environ.get(k) for k in ('OPENCODE_CONFIG_CONTENT', 'OPENCODE_CONFIG_PROJECT_DISABLE')}}) + '\n')
 attempt = sum(1 for _ in open('spawns.log'))
 SESSION = 'session-current'
@@ -38,6 +46,9 @@ if scenario == 'refuse-config':
 if scenario in ('effort-after-model', 'abandoned'):
     options.append({'id': 'model', 'currentValue': 'provider/old'})
 prompt = None
+prompts = 0
+if scenario == 'ignore-stop':
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 def send(v):
     sys.stdout.write(json.dumps(dict(jsonrpc='2.0', **v)) + '\n'); sys.stdout.flush()
 def answer(m, r):
@@ -53,6 +64,13 @@ for line in sys.stdin:
     method = m.get('method')
     if method == 'initialize':
         if scenario == 'close-always' or (scenario == 'close-first' and attempt == 1):
+            os._exit(0)
+        if scenario == 'silent':
+            continue
+        if scenario == 'ignore-stop' and attempt == 1:
+            # Its output ends and it goes on living, deaf to a polite stop.
+            os.close(1)
+            time.sleep(30)
             os._exit(0)
         if scenario == 'auth':
             send({'id': m['id'], 'error': {'code': -32000, 'message': 'Sign in to OpenCode before starting ACP'}})
@@ -76,9 +94,41 @@ for line in sys.stdin:
                     row['currentValue'] = m['params']['value']
             if scenario == 'effort-after-model' and m['params']['configId'] == 'model':
                 options.append({'id': 'effort', 'currentValue': 'low'})
+        if scenario == 'prompt-write':
+            # It stops reading before it answers, and lives on: the prompt's write is the one that fails.
+            os.close(0)
+            answer(m, {'configOptions': options})
+            time.sleep(10)
+            os._exit(0)
         answer(m, {'configOptions': options})
     elif method == 'session/prompt':
         prompt = m
+        prompts += 1
+        if scenario == 'steer':
+            if prompts == 1:
+                text('First answer.', 'first')
+                until = time.time() + 10
+                while not os.path.exists('steered') and time.time() < until:
+                    time.sleep(0.01)
+                answer(m, {'stopReason': 'end_turn'})
+            else:
+                text('Second answer.', 'second')
+                answer(m, {'stopReason': 'end_turn'})
+            continue
+        if scenario == 'flood':
+            for i in range(20100):
+                text(f'Chunk {i}.')
+            answer(m, {'stopReason': 'end_turn'})
+            open('flooded', 'w').close()
+            continue
+        if scenario == 'reply-fails':
+            # It asks, then stops reading: the answer's write is the one that fails.
+            os.close(0)
+            send({'id': 90, 'method': 'session/request_permission', 'params': {'sessionId': SESSION,
+                'toolCall': {'toolCallId': 'call-once', 'kind': 'execute', 'rawInput': {'command': 'run-once'}},
+                'options': [{'optionId': 'once', 'kind': 'allow_once', 'name': 'Allow'}]}})
+            time.sleep(10)
+            os._exit(0)
         if scenario == 'tools':
             update({'sessionUpdate': 'tool_call', 'toolCallId': 'tool-ok', 'kind': 'execute', 'title': 'Run the tests', 'status': 'pending', 'rawInput': {'command': 'npm test'}})
             send({'id': 90, 'method': 'session/request_permission', 'params': {'sessionId': SESSION,
@@ -495,4 +545,147 @@ fn a_session_a_failed_startup_opened_is_left_out_of_the_retry() {
     let all = serde_json::to_string(&events.iter().map(|e| (&e.payload, &e.thread)).collect::<Vec<_>>()).unwrap();
     assert!(!all.contains("abandoned-session"));
     assert_eq!(events.iter().filter(|e| e.payload["code"] == "acp.session").count(), 1);
+}
+
+// ---- The nine failure corners (round 38): each through the caller, against the scripted peer -------------------
+
+#[test]
+fn queues_a_second_turn_on_the_same_acp_session_without_telemetry_identity_drift() {
+    let t = temp();
+    let mut rt = OpenCode::spawn(&mut command(&t.0, "steer")).unwrap();
+    rt.start(&turn(&t.0)).unwrap();
+    // Electron: `run.steer` while the first prompt runs resolves true, and the text goes as the next prompt.
+    assert!(rt.can_steer(), "an OpenCode 2 run takes a message for its next prompt (codex-mission.ts:3263)");
+    assert!(rt.steer("Now inspect the tests."));
+    std::fs::write(t.0.join("steered"), "").unwrap();
+    let events = drive(&mut rt);
+    let asked: Vec<Value> = prompts(&t.0).into_iter().map(|m| m["message"]["params"].clone()).collect();
+    assert_eq!(asked, vec![
+        json!({"sessionId": SESSION, "prompt": [{"type": "text", "text": "Inspect the project."}]}),
+        json!({"sessionId": SESSION, "prompt": [{"type": "text", "text": "Now inspect the tests."}]}),
+    ]);
+    assert_eq!(spawns(&t.0).len(), 1, "one process for both turns");
+    assert_eq!(finals(&events), vec!["First answer.", "Second answer."], "{}", shown(&events));
+    assert_eq!(events.iter().filter(|e| e.kind == "run.completed").count(), 1, "{}", shown(&events));
+    // One identity: every event that names a session names this one.
+    assert!(events.iter().filter_map(|e| e.thread.as_deref()).all(|thread| thread == SESSION), "{}", shown(&events));
+    assert!(!rt.steer("Too late"), "a run that ended takes no more");
+}
+
+#[test]
+fn never_retries_a_prompt_write_exception_after_possible_partial_delivery() {
+    let t = temp();
+    // The peer stops reading the moment its last setting is set: the prompt's write fails (EPIPE), and how much of it
+    // reached the agent cannot be known.
+    let events = run(&t.0, "prompt-write", &turn(&t.0), |rt| rt);
+    let last = events.last().unwrap();
+    assert_eq!(last.kind, "run.failed", "{}", shown(&events));
+    assert_eq!(last.payload["process"]["exitCode"], Value::Null);
+    assert_eq!(last.payload["process"]["cancelled"], false);
+    assert!(failure(&events).is_none(), "the prompt was admitted: no startup failure is said: {}", shown(&events));
+    // What it says is the write's own failure (Electron's message is the thrown write error's, opencode-acp-run.ts:196-210).
+    assert!(last.payload["message"].as_str().is_some_and(|m| m.starts_with("ACP stdin failed")), "{}", last.payload);
+    std::thread::sleep(Duration::from_millis(1_000));
+    assert_eq!(spawns(&t.0).len(), 1, "no replacement process");
+    assert!(sent(&t.0).iter().any(|m| m["message"]["method"] == "session/set_config_option"), "the handshake was done");
+}
+
+#[test]
+fn refuses_replacement_when_the_stopped_process_never_acknowledges_exit() {
+    // Electron stops the process with a kill it may refuse, and a process that never exits is never replaced
+    // (opencode-acp-run.ts:261, `termination-unconfirmed`). Here the stop is SIGKILL to its whole group
+    // (process.rs:148-153), which no process can refuse, and the replacement waits for its exit to be confirmed
+    // (opencode.rs `confirm_exit`): a peer that ignores SIGTERM and closes its output is gone before the next starts.
+    let t = temp();
+    let events = run(&t.0, "ignore-stop", &turn(&t.0), |rt| rt);
+    let started = spawns(&t.0);
+    assert_eq!(started.len(), 2, "{}", shown(&events));
+    assert_eq!(started[1]["before_alive"], false, "the stopped process was gone before its replacement started: {started:?}");
+    assert_eq!(events.last().unwrap().kind, "run.completed", "{}", shown(&events));
+    assert_eq!(prompts(&t.0).len(), 1);
+}
+
+#[test]
+fn bounds_a_non_finite_handshake_option_without_overflowing_the_inner_timer() {
+    // Natively the handshake's bound is the startup budget, a Duration that cannot be non-finite (opencode.rs
+    // `budget`). A peer that never answers `initialize` is bounded by it.
+    let t = temp();
+    let events = run(&t.0, "silent", &turn(&t.0), |rt| rt.with_startup_budget(Duration::from_millis(300)));
+    assert_failure(&events, "startup-timeout", "startup", 1);
+    let last = events.last().unwrap();
+    assert_eq!(last.payload["process"]["cancelled"], false);
+    assert_eq!(last.payload["process"]["terminationUnconfirmed"], false);
+    assert_eq!(spawns(&t.0).len(), 1);
+    assert!(prompts(&t.0).is_empty());
+}
+
+#[test]
+fn keeps_queued_steering_and_excludes_abandoned_session_receipts_on_a_startup_retry() {
+    let t = temp();
+    let mut chosen = turn(&t.0);
+    chosen.model = Some("provider/selected".into());
+    let mut rt = OpenCode::spawn(&mut command(&t.0, "abandoned")).unwrap();
+    // Electron: a message sent before the prompt is admitted is kept, and goes once a prompt is (opencode-acp-run.ts:282-284).
+    assert!(rt.steer("A queued follow-up."));
+    rt.start(&chosen).unwrap();
+    let events = drive(&mut rt);
+    assert_eq!(events.last().unwrap().kind, "run.completed", "{}", shown(&events));
+    assert_eq!(spawns(&t.0).len(), 2);
+    let asked: Vec<Value> = prompts(&t.0).into_iter().map(|m| m["message"]["params"]["prompt"].clone()).collect();
+    assert_eq!(asked, vec![
+        json!([{"type": "text", "text": "Inspect the project."}]),
+        json!([{"type": "text", "text": "A queued follow-up."}]),
+    ]);
+    let all = serde_json::to_string(&events.iter().map(|e| (&e.payload, &e.thread)).collect::<Vec<_>>()).unwrap();
+    assert!(!all.contains("abandoned-session"));
+    assert_eq!(events.iter().filter(|e| e.payload["code"] == "acp.session").count(), 1);
+}
+
+#[test]
+fn stops_on_record_overflow_without_replacing_the_admitted_process() {
+    let t = temp();
+    let mut rt = OpenCode::spawn(&mut command(&t.0, "flood")).unwrap();
+    rt.start(&turn(&t.0)).unwrap();
+    // Nothing is read while the peer floods: the reader's bound (acp.rs `DEFAULT_MAX_QUEUED_RECORDS`, Electron's
+    // `maxQueuedRecords` default of 20 000) is passed and the process stopped.
+    let until = Instant::now() + crate::load_waits::UNDER_LOAD;
+    loop {
+        let pid = spawns(&t.0).first().and_then(|s| s["pid"].as_i64());
+        // Stopped, it stays a zombie until its run is dropped: gone or a zombie is stopped.
+        let gone = pid.is_some_and(|pid| {
+            let stat = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+            stat.is_ok_and(|stat| stat.is_empty() || stat.starts_with('Z'))
+        });
+        if gone || t.0.join("flooded").exists() {
+            break;
+        }
+        assert!(Instant::now() < until, "the flood never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let events = drive(&mut rt);
+    let last = events.last().unwrap();
+    assert_eq!(last.kind, "run.failed", "{}", last.payload);
+    assert_eq!(last.payload["process"]["outputLimitExceeded"], true);
+    assert_eq!(last.payload["process"]["cancelled"], false);
+    assert_eq!(last.payload["process"]["exitCode"], Value::Null);
+    // opencode-acp-run.ts:259, OpenCode's own words for it.
+    assert_eq!(last.payload["message"], "OpenCode sent output faster than Locust could record it. The run was stopped and was not retried.");
+    assert_eq!(spawns(&t.0).len(), 1, "no replacement");
+    assert_eq!(prompts(&t.0).len(), 1);
+}
+
+#[test]
+fn settles_a_failed_permission_reply_without_an_unhandled_rejection_or_a_second_write() {
+    let t = temp();
+    let mut chosen = turn(&t.0);
+    chosen.mode = Mode::Auto;
+    let events = run(&t.0, "reply-fails", &chosen, |rt| rt);
+    let last = events.last().unwrap();
+    assert_eq!(last.kind, "run.failed", "{}", shown(&events));
+    assert!(last.payload["message"].as_str().is_some_and(|m| m.starts_with("ACP stdin failed")), "the answer's failed write ends the run: {}", last.payload);
+    assert_eq!(last.payload["process"]["exitCode"], Value::Null);
+    assert_eq!(last.payload["process"]["cancelled"], false);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(spawns(&t.0).len(), 1, "no replacement");
+    assert_eq!(prompts(&t.0).len(), 1);
 }
