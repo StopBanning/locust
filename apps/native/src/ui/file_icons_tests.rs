@@ -222,6 +222,7 @@ fn the_window_is_woken_when_an_icon_lands() {
 // are files. Native draws them with the same Catppuccin images as its foot.
 #[test]
 fn the_open_step_and_finished_card_both_paint_the_named_file_type() {
+    let _ = Kind::TypeScript.image(true).wait().unwrap();
     let mut s = State::default();
     crate::scenes::thread_files_turn(&mut s, false);
     s.settings_panel.settings.transcript_view = "verbose".into();

@@ -38,6 +38,11 @@ fn an_antigravity_limit_lands_above_the_edited_card_and_its_turn_foot() {
     let limit = locate("Usage limit reached");
     let limit_tag = locate("Quota-exhausted");
     assert!(limit < limit_tag);
+    let l = crate::look::controls::Look::new(true);
+    assert_eq!(els[limit_tag].text_color, Some(l.c("red-text")), "shell.css:1943–1946,26164–26175");
+    let card = els.iter().find(|e| e.border == l.c("red-border") && e.border_width == 1.0).unwrap();
+    assert_eq!(card.fill, l.c("red-tint"));
+    assert_eq!(card.radius, l.t.px("radius-card"));
     assert!(els.iter().all(|e| !e.text.as_deref().is_some_and(|x| x.starts_with("Antigravity reached its"))));
     let fold = els.iter().position(|e| e.key.as_deref().is_some_and(|k| k.starts_with("fold-words/") && e.text.as_deref() == Some("Edited 2 files"))).unwrap();
     let edited = els.iter().position(|e| e.key.as_deref().is_some_and(|k| k.ends_with("/files-title"))).unwrap_or_else(|| {
