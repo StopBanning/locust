@@ -58,6 +58,22 @@ fn step_extras(key: &str, rest: &[&locust_core::steps_line::Segment], l: &crate:
         .collect()
 }
 
+/// LineCounts.tsx:11–19 emits a separating whitespace text node. It
+/// collapses inside the steps and activity flex wrappers: shell.css:2073–2077
+/// gives steps space-3, and :1978–1982 gives the finished activity space-4.
+fn folded_line_counts(added: usize, removed: usize, gap: f32, p: &Palette) -> El {
+    let mark = |n, plus| text(if plus {
+        locust_core::changes::line_counts(n, 0)
+    } else {
+        locust_core::changes::line_counts(0, n)
+    }).font(type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING))
+        .color(super::changes_panel::line_count_ink(p, plus));
+    row()
+        .gap(gap)
+        .children((added > 0).then(|| mark(added, true)))
+        .children((removed > 0).then(|| mark(removed, false)))
+}
+
 fn step_words(key: &str, text: String, amber: Option<rune::Color>, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let words = rune::text(text).key(format!("fold-words/{key}")).font(step_line_font(&l)).color(amber.unwrap_or(l.c("text-muted")));
@@ -1440,7 +1456,7 @@ fn reveal_finished_file(file: &Path) -> Result<(), String> {
 /// ActivityCard.tsx:945–1013: a named edit with no diff is an informative line, not an empty disclosure. `runtime` is the
 /// one that ran the turn, in runtimes.ts words, as the card was told it (`turn_runtime`).
 fn unreported_file_row(item: &ledger::Item, path: &str, workspace: Option<&str>, p: &Palette, runtime: Option<&str>, ran_on_cloud: bool, finished: bool) -> El {
-    let ledger::Item::Tool { name, status, detail, .. } = item else { return el() };
+    let ledger::Item::Tool { name, status, summary, detail } = item else { return el() };
     let l = crate::look::controls::Look::new(p.dark);
     let style = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING);
     let shown = locust_core::path_words::display_path(path, workspace);
@@ -1460,12 +1476,24 @@ fn unreported_file_row(item: &ledger::Item, path: &str, workspace: Option<&str>,
         (format!("{} did not report the change", runtime.unwrap_or("the runtime")), "text-muted")
     };
     let mut line = row().w_full().center_y().gap(l.t.px("space-5")).px(l.t.px("space-5")).py(l.t.px("space-4"))
-        .child(reported_file_badge(path, name, p))
-        .child(text(shown).font(style).color(l.c("text-secondary")).help(path.to_owned()).shrink().truncate());
-    // missionView.ts:556 (`tool: detail.tool === detail.name ? undefined : detail.tool`), ActivityCard.tsx:970: a call
-    // that named no file is its name alone, not its name and the same word again.
-    if !name.is_empty() && name != path {
-        line = line.child(text(locust_core::activity_entries::file_tool_word(name).to_owned()).font(style).color(l.c("text-muted")));
+        .child(reported_file_badge(path, name, p));
+    // ActivityCard.tsx:962–970 retains the path span even when no path was
+    // recorded. Its zero-width flex slot still leaves a space-5 gap before
+    // the tool tag. The projected fallback is only the tag, never a path.
+    let unnamed = summary.is_empty() && path == name;
+    if unnamed {
+        line = line.child(el().key("unreported-empty-path").w(0.0).a11y_hidden());
+    } else {
+        line = line.child(text(shown).font(style).color(l.c("text-secondary")).help(path.to_owned()).shrink().truncate());
+    }
+    if !name.is_empty() && (unnamed || name != path) {
+        // shell.css:2332–2337: statuses in this static row use the tracked
+        // mono label; the proportional override at :2343–2349 only follows a
+        // counted file's .lc-filerow__name, not the static path span.
+        let size = l.ty.label.size;
+        let tag = rune::TextStyle { weight: 400.0, line_height: size * type_::LEADING, ..l.ty.label };
+        let word = if unnamed { name.to_owned() } else { locust_core::activity_entries::file_tool_word(name).to_owned() };
+        line = line.child(text(word).font(tag).color(l.c("text-muted")));
     }
     let mut result = text(outcome).font(style).color(l.c(ink)).shrink().truncate();
     if *status == ledger::Status::Running && finished {
@@ -1561,7 +1589,7 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
             .color(l.c("text-secondary")).shrink().truncate())
         .child(el().grow(1.0));
     if let Some((a, d)) = counts {
-        header = header.child(row().key(format!("{key}/totals")).child(super::changes_panel::line_count_marks(a, d, p)));
+        header = header.child(folded_line_counts(a, d, l.t.px("space-4"), p).key(format!("{key}/totals")));
     }
     let mut card = col().w_full().key(format!("{scope}/turn-foot")).radius(radius).border(1.0, l.c("border-card"))
         .border_layout().fill(l.c("bg-raised")).clip_rounded(radius).child(header.child(files_chevron(&l, open, &key)));
@@ -1763,7 +1791,7 @@ pub(super) fn activity_group_for_thread(
         if let Some((added, removed)) = counts.filter(|(a, d)| a + d > 0) {
             label.push(' ');
             label.push_str(&locust_core::changes::line_counts(added, removed));
-            extras.push(crate::changes_panel::line_count_marks(added, removed, p)
+            extras.push(folded_line_counts(added, removed, l.t.px("space-3"), p)
                 .key(format!("fold-counts/{key}")).shrink_weight(0.0));
         }
         steps_disclosure(key, label, words, extras, open, p)
