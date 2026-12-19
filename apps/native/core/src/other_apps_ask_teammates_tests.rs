@@ -508,7 +508,8 @@ fn a_voice_call_is_refused_a_mode_even_with_the_switch_on() {
         }
         let r = on_call.call("start_conversation", &call);
         assert!(r.is_error, "{args}");
-        assert_eq!(r.text, "The call uses the teammate’s own agent, model, mode and folder. Nothing was started.");
+        // locust-mcp-tools.ts:220-222 at 3f8b2e0b2: the call's copy is made without appChooses (index.ts:10512-10531).
+        assert_eq!(r.text, "This server does not take a mode or folder. Leave them out. Nothing was started.");
     }
     assert_eq!(on_call.locust.starts.load(Ordering::SeqCst), 0);
     // The same server, not on a call, takes the mode: the refusal is the call's, not the switch's.
