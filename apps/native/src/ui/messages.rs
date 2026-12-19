@@ -2673,3 +2673,7 @@ pub(crate) fn said_mid_turn_mark(from: &str, app: Option<&str>) -> String {
 #[cfg(test)]
 #[path = "shown_text_rebuild_tests.rs"]
 mod shown_text_rebuild_tests;
+
+#[cfg(test)]
+#[path = "thread_time_marker_tests.rs"]
+mod thread_time_marker_tests;
