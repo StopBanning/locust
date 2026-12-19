@@ -112,6 +112,8 @@ pub struct OpenCode {
     /// A Plan turn's brief told to plan (round 32, Colin's ask 50): OpenCode 2 runs Locust's own agent over ACP, not
     /// OpenCode's plan agent, so it is still told.
     plan_fallback: Option<String>,
+    /// Messages for the next prompt that came before one was admitted (opencode-acp-run.ts:282-284, `queued`).
+    steering: Vec<String>,
     #[cfg(test)]
     begin_check: Option<Duration>,
     #[cfg(test)]
@@ -151,6 +153,7 @@ impl OpenCode {
             fork: false,
             slash: None,
             plan_fallback: None,
+            steering: Vec::new(),
             #[cfg(test)]
             begin_check: None,
             #[cfg(test)]
@@ -215,7 +218,30 @@ impl OpenCode {
             .extend(normal.finish("", Value::Null, self.cancelled(), Some(message), false));
     }
 }
+/// opencode-acp-run.ts:259, the `output-limit` failure's words with `who` as OpenCode.
+const OUTPUT_LIMIT: &str = "OpenCode sent output faster than Locust could record it. The run was stopped and was not retried.";
 impl Runtime for OpenCode {
+    /// Over ACP a message goes as the turn's next prompt (codex-mission.ts:3263, `steer = acp.steer`); `serve` takes none.
+    fn can_steer(&self) -> bool {
+        self.v2
+    }
+    /// opencode-acp-run.ts:281-285: refused once the run settled, was stopped or for empty words; passed to the ACP run
+    /// once its prompt is admitted, and kept until then.
+    fn steer(&mut self, text: &str) -> bool {
+        if !self.v2 || self.cancelled() || text.trim().is_empty() {
+            return false;
+        }
+        match self.driver.as_mut() {
+            Some(Driver::Acp(rt)) => rt.steer(text),
+            Some(Driver::Serve(_)) => false,
+            // A start that ended without admitting a prompt settled the run.
+            None if self.started => false,
+            None => {
+                self.steering.push(text.to_owned());
+                true
+            }
+        }
+    }
     fn start(&mut self, t: &Turn) -> io::Result<()> {
         if self.started {
             return Err(err("OpenCode turn already started"));
@@ -328,6 +354,11 @@ impl Runtime for OpenCode {
             });
             match rt.startup(t) {
                 Ok(()) => {
+                    // The prompt is admitted: what was queued before it goes as the next prompt (opencode-acp-run.ts:192-195,
+                    // `flushSteering`).
+                    for text in std::mem::take(&mut self.steering) {
+                        rt.steer(&text);
+                    }
                     self.driver = Some(Driver::Acp(Box::new(rt)));
                     break;
                 }
@@ -403,6 +434,13 @@ impl Runtime for OpenCode {
                     );
                     e.payload["runtimeTerminal"] = json!("missing");
                     e.payload["process"]["terminationUnconfirmed"] = json!(true);
+                }
+                // A run its own output outran is not retried, said in OpenCode's words (opencode-acp-run.ts:259).
+                if let Some(e) = &mut e
+                    && e.kind == "run.failed"
+                    && e.payload["process"]["outputLimitExceeded"] == true
+                {
+                    e.payload["message"] = json!(OUTPUT_LIMIT);
                 }
                 Ok(e)
             }
