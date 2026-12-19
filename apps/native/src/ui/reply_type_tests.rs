@@ -76,7 +76,9 @@ fn a_replys_inline_code_is_a_quiet_hairline_chip_in_regular_mono() {
     assert!(css(sel, "font-family").is_some_and(|f| var(&f) == "font-mono"), "mono");
     assert_eq!(css(sel, "font-weight"), None, "Electron's chip sets no weight: the sentence's 400 stands");
     let scale: f32 = css(sel, "font-size").unwrap().strip_suffix("em").unwrap().parse().unwrap();
-    let pad_x = px(css(sel, "padding").unwrap().split_whitespace().nth(1).unwrap());
+    let padding = css(sel, "padding").unwrap();
+    let pad_y = px(padding.split_whitespace().next().unwrap());
+    let pad_x = px(padding.split_whitespace().nth(1).unwrap());
     let radius = px(&css(sel, "border-radius").unwrap());
     let border = css(sel, "border").unwrap();
     let [width, solid, ring] = border.split_whitespace().collect::<Vec<_>>()[..] else { panic!("{border}") };
@@ -89,7 +91,8 @@ fn a_replys_inline_code_is_a_quiet_hairline_chip_in_regular_mono() {
         for size in ["standard", "large", "largest"] {
             let font = type_::prose(size);
             let want = rune::Span { mono: true, weight: Some(400.0), size: Some(font.size * scale), color: Some(ink), ..rune::Span::new(5, 12) }
-                .bg(fill, pad_x + ring_w);
+                .bg(fill, pad_x + ring_w)
+                .bg_font_box(pad_y + ring_w);
             let style = reply_style(&p, size);
             assert_eq!(style.inline_code_span_drawn(5, 12, font.size), want, "Markdown's code span, dark={dark} {size}");
             assert_eq!(style.inline_code_ring_drawn(), Some((ring_c, ring_w)), "Markdown's chip border, dark={dark}");
