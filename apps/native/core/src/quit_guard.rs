@@ -111,6 +111,9 @@ mod tests {
         }));
     }
 
+    // quit-guard.test.ts:23-25 reads shouldAskBeforeClosing alone; what sets the moment is Windows' session-end event
+    // (index.ts:11368-11370 at 3f8b2e0b2), which Mac and Linux windows never get (later platform).
+    // case: never holds up Windows shutting down or logging off
     #[test]
     fn never_stands_in_way_of_quit_or_session_end_or_confirmed() {
         assert!(!should_ask_before_closing(&CloseMoment {
