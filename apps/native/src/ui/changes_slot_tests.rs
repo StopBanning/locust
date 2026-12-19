@@ -297,7 +297,7 @@ fn capture_job163_changes() {
 }
 
 fn activity_chord_window(s: State) -> Box<rune::Runtime<State>> {
-    let size = (1410.0, 850.0);
+    let size = (1219.0, 800.0);
     let spec = rune::AppSpec {
         fonts: crate::look::FONTS, families: crate::look::FAMILIES, on_key: Some(crate::on_key),
         ..rune::AppSpec::new("Activity shortcut", size, State::default, crate::view)
@@ -326,7 +326,15 @@ fn the_activity_chord_does_not_close_the_terminal() {
     assert!(!rt.state.inspector_open);
     press_activity_chord(&mut rt);
     assert!(rt.state.inspector_open);
-    assert!(find(&rt, "terminal-panel").is_some(), "the Activity chord must not close Terminal");
+    let terminal = find(&rt, "terminal-panel").expect("the Activity chord must not close Terminal");
+    let activity = find(&rt, "inspector-panel").expect("both side panes mount after the chord");
+    let window = find(&rt, "app-window").unwrap();
+    let right = |e: &rune::ElementInfo| e.rect[0] + e.rect[2];
+    let expected = crate::look::tokens(true).px("inspector-width");
+    assert!((activity.rect[2] - expected).abs() < 0.51);
+    assert!((right(&terminal) - activity.rect[0]).abs() < 0.51, "Terminal sits to the left of Activity");
+    assert!((right(&window) - right(&activity)).abs() < 0.51,
+        "the two panes still fit at the real Electron capture width: {:?}", activity.rect);
     press_activity_chord(&mut rt);
     assert!(!rt.state.inspector_open, "the same chord toggles Activity back off");
     assert!(find(&rt, "terminal-panel").is_some());
