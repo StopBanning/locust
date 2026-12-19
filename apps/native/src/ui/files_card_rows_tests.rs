@@ -99,6 +99,64 @@ fn card(rt: &Runtime<State>) -> ElementInfo {
     shown(rt).into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.ends_with("/turn-foot"))).expect("the files card")
 }
 
+// ActivityCard.tsx:492,521 and shell.css:1891–1895,1958–1972: the
+// card and its own clickable head are two separately bordered boxes.
+#[test]
+fn finished_files_card_keeps_the_inner_button_border_and_inset() {
+    let l = crate::look::controls::Look::new(true);
+    for seen in [false, true] {
+        let rt = draw(scene(seen));
+        let outer = card(&rt);
+        let label = if seen { "Edited 4 files · 1 more changed in the folder" } else { "Edited 4 files" };
+        let head = button(&rt, label).unwrap();
+        assert_eq!(outer.border_width, 1.0);
+        assert_eq!(head.border_width, outer.border_width);
+        assert_eq!(head.border, l.c("border-card"));
+        assert_eq!(head.radius, l.t.px("radius-card"));
+        assert_eq!(head.rect[0] - outer.rect[0], outer.border_width);
+        let words = said(&rt, label);
+        // The diff icon and the padding are both inside the button's border.
+        let gap = l.t.px("space-5");
+        assert_eq!(words.rect[0] - head.rect[0], head.border_width + gap + 14.0 + gap);
+    }
+}
+
+// ActivityCard.tsx:511–514,534–537 and LineCounts.tsx:11–19: the
+// whitespace node does not fill either flex gap. shell.css:2073–2077
+// uses space-3 for steps; :1978–1982 uses space-4 for activity totals.
+#[test]
+fn steps_and_finished_file_counts_take_their_own_flex_gaps() {
+    let rt = draw(scene(false));
+    let l = crate::look::controls::Look::new(true);
+    let els = shown(&rt);
+    for (prefix, token) in [("fold-counts/", "space-3"), ("/files/totals", "space-4")] {
+        let parent = els.iter().find(|e| e.key.as_deref().is_some_and(|k|
+            if prefix.ends_with('/') { k.starts_with(prefix) } else { k.ends_with(prefix) }
+        )).expect("one counted fold");
+        let mark = |word| els.iter().find(|e| e.path.starts_with(&format!("{}/", parent.path))
+            && e.text.as_deref() == Some(word)).unwrap();
+        let plus = mark("+4");
+        let minus = mark("−2");
+        let gap = minus.rect[0] - plus.rect[0] - plus.rect[2];
+        assert!((gap - l.t.px(token)).abs() < 0.02, "{prefix}: {gap} vs {token}");
+    }
+}
+
+// ActivityCard.tsx:950–970 keeps the empty path's flex slot before the
+// tool. Mono status uses shell.css:2332–2337, result :2352–2359.
+#[test]
+fn the_unnamed_edit_keeps_one_empty_slot_before_the_tool_tag() {
+    let rt = draw(scene(false));
+    let l = crate::look::controls::Look::new(true);
+    let gap = l.t.px("space-5");
+    let outer = card(&rt);
+    let status = said(&rt, "edit_file");
+    let reason = said(&rt, "Claude Code did not report the change");
+    assert_eq!(status.rect[0] - outer.rect[0], outer.border_width + 14.0 + gap * 3.0);
+    assert!((reason.rect[0] - (status.rect[0] + status.rect[2] + gap)).abs() < 0.02);
+    assert!((status.rect[3] - l.t.px("text-mono-label") * type_::LEADING).abs() < 0.02);
+}
+
 // ask 40: ActivityCard.tsx:906-943 draws the host's row as `.lc-filerow` like every other, and shell.css:2127-2140 pads
 // each `.lc-filerow` `var(--lc-space-4) var(--lc-space-5)` (tokens.css:576-577: 8px 12px). It is the card's last row, so
 // its words end 8px above the card's bottom edge, not on it.
