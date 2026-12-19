@@ -22,10 +22,10 @@ fn window(dark: bool, reduce: bool) -> Runtime<State> {
     let mut s = State::default();
     crate::scenes::team_scene(&mut s);
     s.appearance = Some(dark);
-    s.reduced_motion.set(reduce);
     let mut rt = Runtime::with_text(s, crate::view, (1219.0, 800.0), Env::new(dark, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
     rt.on_key = Some(crate::on_key);
+    rt.set_system_reduced_motion(reduce);
     rt.frame(0.0);
     rt
 }
