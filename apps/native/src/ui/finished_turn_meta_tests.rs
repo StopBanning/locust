@@ -53,8 +53,9 @@ fn electron_trace_fonts() -> (rune::TextStyle, rune::TextStyle) {
         .unwrap().1.split_once(';').unwrap().0.parse().unwrap();
     let ui = token_px("text-description");
     let mono = token_px("text-mono-caption");
-    (rune::TextStyle::new(ui, 400.0).lh(ui * rate),
-        rune::TextStyle::new(mono, 400.0).mono().lh(mono * rate))
+    assert_eq!(type_::BODY.size, ui);
+    assert_eq!(RAIL_META.size, mono);
+    (type_::BODY.lh(ui * rate), RAIL_META.lh(mono * rate))
 }
 
 fn last_baseline(e: &ElementInfo, font: rune::TextStyle) -> f32 {
