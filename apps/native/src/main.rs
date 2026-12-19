@@ -2589,7 +2589,6 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.inspector_open = !s.inspector_open;
             if s.inspector_open {
                 s.review = None;
-                changes_panel::close(s);
                 s.terminal.open = false;
             }
         }

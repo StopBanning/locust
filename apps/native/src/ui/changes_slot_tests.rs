@@ -151,6 +151,86 @@ fn the_terminal_press_closes_changes_and_returning_does_not_revive_it() {
     assert_eq!(rt.state.page, pages::Page::Conversation);
 }
 
+// case: apps/desktop/src/renderer/src/App.tsx:2101
+// App.tsx:2095–2109,10405–10411 and 11144–11146 keep Changes and Terminal
+// from showing together. Give the slot an overlap to check its render guard
+// independently of the existing test of the Terminal press.
+#[test]
+fn changes_slot_yields_when_terminal_is_open() {
+    let mut rt = Box::new(window(1219.0));
+    open(&mut rt);
+
+    rt.update(|s, _| s.terminal.open = true);
+    settle(&mut rt);
+    assert!(rt.state.changes.open, "the outstanding Changes request still exercises the slot");
+    assert!(find(&rt, "terminal-panel").is_some(), "Terminal is mounted");
+    assert!(find(&rt, "changes-panel").is_none(), "Changes may not mount beside Terminal");
+    assert!(find(&rt, "composer").is_some());
+}
+
+// case: apps/desktop/src/renderer/src/App.tsx:4167
+// Ctrl+I holds Activity without closing Changes (4167–4170); Changes owns
+// the slot before Inspector (11360–11371,11398–11400). The Activity header
+// press is deliberately different (10373–10378).
+#[test]
+fn activity_shortcut_waits_behind_changes_unlike_the_header_press() {
+    let size = (1219.0, 800.0);
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS,
+        families: crate::look::FAMILIES,
+        on_key: Some(crate::on_key),
+        ..rune::tooling::AppSpec::new("Changes and Activity", size, State::default, crate::view)
+    };
+    let mut rt = Box::new(rune::App::new(spec).init(|| fixture(true, FOLDER))
+        .headless_runtime(size, rune::Env::new(true, 1.0)));
+    rt.frame(0.0);
+    settle(&mut rt);
+    open(&mut rt);
+
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Command('i'),
+        mods: rune::Mods {
+            cmd: true, ctrl: !cfg!(target_os = "macos"), logo: cfg!(target_os = "macos"),
+            ..Default::default()
+        },
+    });
+    settle(&mut rt);
+    assert!(rt.state.inspector_open, "the window shortcut toggles Activity");
+    assert!(find(&rt, "changes-panel").is_some(), "the shortcut does not close Changes");
+    assert!(find(&rt, "inspector-panel").is_none(), "the held Activity yields to Changes");
+    click(&mut rt, "changes-close");
+    assert!(find(&rt, "inspector-panel").is_some(), "closing Changes reveals the held Activity");
+
+    open(&mut rt);
+    click(&mut rt, "inspector-open");
+    assert!(find(&rt, "changes-panel").is_none(), "the header press closes Changes");
+    assert!(find(&rt, "inspector-panel").is_some(), "the header press shows Activity immediately");
+}
+
+// case: apps/desktop/src/renderer/src/App.tsx:7197
+// App.tsx:7197 and 11360 require the side slot as well as the header to
+// honor the repository answer for this very workspace, not a previous one.
+#[test]
+fn changes_slot_withdraws_when_its_workspace_is_known_not_to_be_a_repository() {
+    let mut rt = Box::new(window(1219.0));
+    open(&mut rt);
+
+    rt.update(|s, _| s.changes_repo = Some(("/work/previous-folder".into(), false)));
+    settle(&mut rt);
+    assert!(find(&rt, "changes-panel").is_some(), "another workspace's answer does not close the slot");
+
+    rt.update(|s, _| s.changes_repo = Some((FOLDER.into(), false)));
+    settle(&mut rt);
+    assert!(rt.state.changes.open, "an outstanding open request cannot bypass a known non-repository");
+    assert!(find(&rt, "thread-header-changes").is_none());
+    assert!(find(&rt, "changes-panel").is_none(), "the side slot itself refuses a known non-repository");
+    assert!(find(&rt, "composer").is_some(), "the underlying workroom remains");
+
+    rt.update(|s, _| s.changes_repo = Some((FOLDER.into(), true)));
+    settle(&mut rt);
+    assert!(find(&rt, "changes-panel").is_some(), "a successful repository probe restores the requested slot");
+}
+
 #[cfg(feature = "tooling")]
 #[test]
 #[ignore = "Capture the real window on a local fixture repository"]
