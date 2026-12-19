@@ -72,7 +72,7 @@ fn job170_team_names_and_new_teammate_use_electrons_painted_weight() {
             let node = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(name) && e.rect[0] > 268.0)
                 .unwrap_or_else(|| panic!("missing Team card title {name}"));
             let actual = glyph_form(&rt, node.rect, ink);
-            let expected = bare_reference(name.into(), TextStyle::new(size, weight).lh(size * type_::LEADING), ink, dark);
+            let expected = bare_reference(name.into(), TextStyle { size, weight, ..type_::BODY }.lh(size * type_::LEADING), ink, dark);
             let expected_rect = expected.elements().into_iter().find(|e| e.key.as_deref() == Some("typography-probe")).unwrap().rect;
             let expected = glyph_form(&expected, expected_rect, ink);
             assert!(!actual.is_empty() && actual.len() == expected.len(), "{name}: {actual:?} versus {expected:?}");
