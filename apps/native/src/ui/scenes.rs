@@ -1944,6 +1944,10 @@ pub(super) fn thread_end_scene(s: &mut State) {
     s.teammates[0].model = Some("sonnet".into());
     seed_picture_agents(s);
     s.voice = crate::voice_panel::Panel::picture();
+    // electron-refs.mjs:633–649 opens this as the *window* workspace, not
+    // just the turn's recorded folder. App.tsx:7197,10398 then offers Changes.
+    let folder = "/tmp/locust-thread-end-fixture";
+    s.home.folder_path = Some(folder.into());
     let prompt = "Update the receipt fixtures and summarize what changed.";
     let events: Vec<serde_json::Value> = serde_json::from_str(r#"[
         {"event":{"id":"evt_thread_end_1","missionId":"synthetic-ledger","runId":"run_thread_end","sequence":1,"occurredAt":"2026-11-29T12:00:00Z","sourceAdapter":"claude","type":"run.started","payload":{"evidence":{"redacted":false}}}},
@@ -1969,7 +1973,7 @@ pub(super) fn thread_end_scene(s: &mut State) {
     transcript.apply(events);
     if let Some(pane) = s.ledger.as_mut() {
         pane.header.runtime = Some("claude".into());
-        pane.header.folder = Some("/tmp/locust-thread-end-fixture".into());
+        pane.header.folder = Some(folder.into());
         pane.header.model = Some("sonnet".into());
         pane.items = vec![ledger::Item::User(prompt.into())];
         pane.items.extend(transcript.items);
@@ -2655,3 +2659,19 @@ mod scenes_home_cover_tests;
 #[cfg(test)]
 #[path = "scenes_row21_menus_tests.rs"]
 mod scenes_row21_menus_tests;
+
+#[cfg(any(test, feature = "tooling"))]
+#[path = "thread_busy_164_scene.rs"]
+pub(super) mod thread_busy_164_scene;
+
+#[cfg(test)]
+#[path = "thread_busy_164_header_tests.rs"]
+mod thread_busy_164_header_tests;
+
+#[cfg(test)]
+#[path = "thread_busy_164_shell_tests.rs"]
+mod thread_busy_164_shell_tests;
+
+#[cfg(test)]
+#[path = "thread_busy_164_rail_tests.rs"]
+mod thread_busy_164_rail_tests;

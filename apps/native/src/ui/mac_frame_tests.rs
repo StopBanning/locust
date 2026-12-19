@@ -9,7 +9,7 @@ use rune::{Env, Runtime};
 fn bar() -> Vec<rune::ElementInfo> {
     let mut s = State::default();
     s.home.folder_path = Some("/work/tides".into());
-    let mut rt = Runtime::new(s, |s, _| col().w_full().child(crate::rail::title_bar(s, &Palette::new(true), false, 0)), (900.0, 200.0), Env::new(true, 1.0));
+    let mut rt = Runtime::new(s, |s, _| col().w_full().child(crate::rail::title_bar(s, &Palette::new(true), 0)), (900.0, 200.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt.elements()
 }

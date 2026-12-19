@@ -73,12 +73,12 @@ fn codec_busy(s: &mut State) {
     s.mission_owners.insert("live_codec".into(), "codec".into());
 }
 
-// case: Composer.tsx:1164–1166, App.tsx:11153–11155; the addressed teammate's live run can take a queue.
+// case: Electron 3f8b2e0b2 Composer.tsx:1154–1156, App.tsx:11081–11087; the invitation names the busy recipient.
 #[test]
 fn the_home_invitation_queues_for_the_named_busy_teammate() {
     let rt = home(codec_busy);
     assert!(composer_queue_waiting(&rt.state));
-    says(&rt, "Queue a message for Codec…");
+    says(&rt, "Say what is next — it goes to Codec when this finishes…");
 }
 
 // case: Composer.tsx:1165–1167; once the destination has queued words, the invitation is for editing.
@@ -327,4 +327,110 @@ fn home_with_an_unaddressed_queue_keeps_the_neutral_composer_invitation() {
     assert!(composer_queue_waiting(&rt.state), "the fixture reaches the working_now queue guard");
     assert_eq!(queue_front(&rt.state).unwrap().id, "held-draft", "the queue really has a draft");
     says(&rt, neutral);
+}
+
+fn working_codec(dark: bool) -> State {
+    let mut s = State::default();
+    crate::scenes::ledger_live_scene(&mut s);
+    seed_picture_agents(&mut s);
+    s.settings_panel.agents.as_mut().unwrap().iter_mut().find(|agent| agent.id == "codex")
+        .unwrap().display_name = "Codex CLI".into();
+    pages::show(&mut s, pages::Page::Conversation);
+    s.appearance = Some(dark);
+    s.browser.initialized = true;
+    s.home.splash_open = false;
+    let pane = s.ledger.as_mut().unwrap();
+    pane.due = f64::INFINITY;
+    pane.items = vec![ledger::Item::User("Check the build output".into())];
+    pane.snapshot.items = pane.items.clone();
+    pane.snapshot.turn_metas = vec![ledger::Metadata {
+        mission_id: pane.snapshot.tip.clone(),
+        runtime: "codex".into(),
+        model: "gpt-6.1-sol".into(),
+        ..Default::default()
+    }];
+    let running = [crate::scenes::live_event("tool.started", serde_json::json!({
+        "itemId":"tool", "name":"shell", "toolKind":"command_execution", "command":"sleep 20 && echo done"
+    }))];
+    crate::scenes::live_from(&mut s, &running, 0);
+    s
+}
+
+fn mounted_working(s: State) -> Box<rune::Runtime<State>> {
+    let dark = s.appearance.unwrap_or(true);
+    let mut rt = Box::new(rune::Runtime::new(s, crate::view, (1215.0, 800.0), rune::Env::new(dark, 1.0)));
+    let (sans, mono) = crate::look::FAMILIES;
+    rt.set_font_families(sans, mono);
+    for t in [0.0, 0.15, 0.3] { rt.frame(t); }
+    assert!(composer_running(&rt.state), "this composer really is waiting for the shown working turn");
+    rt
+}
+
+// case: Electron 3f8b2e0b2 Composer.tsx:1076–1079,1153–1156; App.tsx:7363,11081–11087.
+#[test]
+fn the_working_composer_names_codec_and_says_when_the_message_goes() {
+    let rt = mounted_working(working_codec(true));
+    assert_eq!(composer_target(&rt.state).unwrap().teammate.name, "Codec");
+    assert!(queue_front(&rt.state).is_none());
+    says(&rt, "Say what is next — it goes to Codec when this finishes…");
+}
+
+// case: Electron 3f8b2e0b2 App.tsx:4389,7363,11082–11083; Composer.tsx:1154–1155.
+#[test]
+fn the_working_unowned_composer_names_the_active_agent_not_the_next_pick() {
+    let mut state = working_codec(false);
+    let pane = state.ledger.as_mut().unwrap();
+    pane.header.id = LEDGER_TARGET.into();
+    pane.header.name = "Conversation title, not a recipient".into();
+    state.selected = usize::MAX;
+    state.flight = None;
+    pick_composer_model(&mut state, LEDGER_TARGET, TurnPick {
+        model: "sonnet".into(), runtime: Some("claude".into()), account: None, effort: None,
+    });
+    let rt = mounted_working(state);
+    let target = composer_target(&rt.state).unwrap();
+    assert_eq!(target.pick(&rt.state).unwrap().runtime.as_deref(), Some("claude"));
+    assert_eq!(target.ledger.unwrap().snapshot.turn_metas.last().unwrap().runtime, "codex");
+    says(&rt, "Say what is next — it goes to Codex CLI when this finishes…");
+}
+
+// case: Electron 3f8b2e0b2 App.tsx:11083; an active run without a runtime is "this teammate".
+#[test]
+fn the_working_unowned_composer_without_a_run_route_uses_this_teammate() {
+    let mut state = working_codec(false);
+    let pane = state.ledger.as_mut().unwrap();
+    pane.header.id = LEDGER_TARGET.into();
+    pane.header.runtime = None;
+    pane.snapshot.turn_metas.clear();
+    state.selected = usize::MAX;
+    state.flight = None;
+    let rt = mounted_working(state);
+    says(&rt, "Say what is next — it goes to this teammate when this finishes…");
+}
+
+// case: Electron 3f8b2e0b2 Composer.tsx:1154–1156; App.tsx:11084–11087.
+#[test]
+fn the_working_composer_keeps_the_edit_invitation_once_a_message_is_queued() {
+    let mut state = working_codec(true);
+    state.queue_rows.push(composer::QueuedRow {
+        id: "codec-follow-up".into(), key: "synthetic-ledger".into(), wait_for: None,
+        text: "Read the result next".into(), origin: composer::queue::Origin::Person,
+        attachments: vec![], issue: None, restored: false, held: None, retry_at: None, tries: None,
+    });
+    let rt = mounted_working(state);
+    assert_eq!(queue_front(&rt.state).unwrap().id, "codec-follow-up");
+    says(&rt, "Edit the queued message to change it…");
+}
+
+
+// case: Electron 3f8b2e0b2 App.tsx:4389,11083 displays the run's runtime ID until discovery supplies its name.
+#[test]
+fn the_unowned_composer_names_the_runtime_id_when_discovery_has_not_named_it() {
+    let mut state = working_codec(true);
+    state.ledger.as_mut().unwrap().header.id = LEDGER_TARGET.into();
+    state.selected = usize::MAX;
+    state.flight = None;
+    state.settings_panel.agents = None;
+    let rt = mounted_working(state);
+    says(&rt, "Say what is next — it goes to codex when this finishes…");
 }

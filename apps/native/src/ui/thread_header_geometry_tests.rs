@@ -2,6 +2,16 @@
 use super::*;
 
 const ELECTRON: &str = include_str!("thread_header_electron_geometry.json");
+const SHELL: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+
+fn electron_face_lift() -> f32 {
+    let bounce = SHELL.split_once("@keyframes lcBotBounce {").unwrap().1
+        .split_once("\n}").unwrap().0;
+    bounce.split("translateY(").skip(1)
+        .filter_map(|step| step.split_once("%)"))
+        .map(|(value, _)| -value.parse::<f32>().unwrap() / 100.0)
+        .fold(0.0, f32::max)
+}
 const SMOOTHING: [rune::FontSmoothing; 2] = [rune::FontSmoothing::On, rune::FontSmoothing::Off];
 
 fn near(got: f32, expected: f32, what: &str) {
@@ -64,6 +74,8 @@ fn measured(dump: &serde_json::Value, dark: bool, width: f32) -> &serde_json::Va
 #[test]
 fn the_conversation_header_matches_electrons_box_at_both_widths() {
     let dump: serde_json::Value = serde_json::from_str(ELECTRON).unwrap();
+    let lift_limit = electron_face_lift();
+    assert!(lift_limit > 0.0, "Electron's working face has a bounce");
     let _families = rune::text::with_families("Figtree", "Geist Mono");
     for size in [(1215.0, 800.0), (1900.0, 1000.0)] {
         for dark in [true, false] {
@@ -75,7 +87,11 @@ fn the_conversation_header_matches_electrons_box_at_both_widths() {
             for smoothing in SMOOTHING {
                 let rt = window(size, dark, smoothing);
                 let h = item(&rt, "thread-header");
-                let face = item(&rt, "thread-header-face").rect;
+                let shown_face = item(&rt, "thread-header-face");
+                // App.tsx:10166–10188 mounts the live face. TeammateBot.tsx:432–435
+                // gives it a fixed layout box; shell.css:5466–5499 translates the
+                // painted face without moving that box. The two clocks are not in phase.
+                let face = shown_face.target;
                 let who = item(&rt, "thread-header-who").rect;
                 let actions = item(&rt, "thread-header-actions").rect;
                 near(h.rect[3], eh[3], "header height");
@@ -83,7 +99,13 @@ fn the_conversation_header_matches_electrons_box_at_both_widths() {
                 near(right(h.rect) - right(actions), right(eh) - right(ea), "right inset");
                 near(face[2], ef[2], "teammate face size");
                 near(who[0] - right(face), ew[0] - right(ef), "face-to-title gap");
-                near(mid_y(face) - h.rect[1], mid_y(ef) - eh[1], "face vertical centre");
+                near(mid_y(face) - h.rect[1], mid_y(ef) - eh[1], "face layout vertical centre");
+                near(shown_face.rect[0], face[0], "bounce preserves the face's x");
+                near(shown_face.rect[2], face[2], "bounce preserves the face's width");
+                near(shown_face.rect[3], face[3], "bounce preserves the face's height");
+                let lift = mid_y(face) - mid_y(shown_face.rect);
+                assert!((-0.05..=face[3] * lift_limit + 0.05).contains(&lift),
+                    "the painted face stays inside Electron's bounce: lift {lift:.2}");
                 near(mid_y(who) - h.rect[1], mid_y(ew) - eh[1], "two-line title vertical centre");
                 near(mid_y(actions) - h.rect[1], mid_y(ea) - eh[1], "actions vertical centre");
                 assert_eq!(h.fill.hex(), e["header"]["backgroundColor"].as_str().unwrap());

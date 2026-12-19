@@ -333,7 +333,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     let markers = s
         .ledger
         .as_ref()
-        .map(|pane| locust_core::time_marker::thread_markers(&pane.snapshot.timings))
+        .map(|pane| pane.snapshot.thread_time_markers())
         .unwrap_or_default();
     let (group_joins, group_leavings, active_group_id) = thread_group_lines(s);
     let conversation_key = conversation_history_key(s);
@@ -1388,6 +1388,15 @@ pub(super) fn quiet_minutes(s: &State, live: &locust_core::thread_view::LiveLine
 /// else (just after Send, while `flight` is active before the record exists) Electron's initial
 /// "Starting…" line beside the breathing orb.
 fn live_for_thread(s: &State) -> Option<locust_core::thread_view::LiveLine> {
+    // App.tsx:5827–5843 (3f8b2e0b2): a follow-up gets a provisional line
+    // while nothing from the new run is known. An already-live ledger is
+    // better evidence than the pending send acknowledgement; keep its
+    // lastHeardAt and Stop (Thread.tsx:527–544, ThreadItems.tsx:1239–1246).
+    if stop_press_ui::starting(s)
+        && !s.ledger.as_ref().is_some_and(|p| p.snapshot.running && p.snapshot.live.is_some())
+    {
+        return locust_core::thread_view::live_line(&[], true, &chrono::Utc::now().to_rfc3339(), false);
+    }
     match &s.ledger {
         // A first send accepted but not read back yet keeps Electron's `starting` line: its run has no events
         // (App.tsx:5871 `phase: 'starting', events: []`), and a pane opened for it has no snapshot yet.
@@ -2664,3 +2673,7 @@ pub(crate) fn said_mid_turn_mark(from: &str, app: Option<&str>) -> String {
 #[cfg(test)]
 #[path = "shown_text_rebuild_tests.rs"]
 mod shown_text_rebuild_tests;
+
+#[cfg(test)]
+#[path = "thread_time_marker_tests.rs"]
+mod thread_time_marker_tests;

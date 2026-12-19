@@ -448,3 +448,292 @@ fn capture_job160_window_chrome() {
     let args = ["--snap", &out, "--tree", tree.to_str().unwrap(), "--scale", "1", "--at", "0.5", "--theme", &theme];
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
 }
+
+const CHROME_161_ICONS: [&str; 2] = ["browser-toggle", "terminal-toggle"];
+
+fn job161_run_window() -> State {
+    let mut s = State::default();
+    crate::scenes::approval_scene_dark(&mut s);
+    crate::scenes::seed_picture_agents(&mut s);
+    s.pending_approval = None;
+    s.ledger.as_mut().unwrap().snapshot.running = false;
+    s.home.folder_path = Some("/work/window-workspace".into());
+    s.layout_pref = "wide".into();
+    s.recent.retain(|row| row.state == "running");
+    s.browser.initialized = true;
+    pages::show(&mut s, pages::Page::Conversation);
+    s
+}
+
+fn chrome_161_pair(rt: &Runtime<State>, slot: Option<&str>) {
+    for key in CHROME_161_ICONS {
+        let elements = rt.elements();
+        let mounted: Vec<_> = elements.iter().filter(|e| !e.exiting && e.key.as_deref() == Some(key)).collect();
+        match slot {
+            Some(slot) => {
+                assert_eq!(mounted.len(), 1, "{key} must mount exactly once in {slot}; got {mounted:?}");
+                assert!(mounted[0].path.contains(slot), "{key} must be in {slot}, was {}", mounted[0].path);
+            }
+            None => assert!(mounted.is_empty(), "{key} cannot mount with a selected run on a screen covering the workroom"),
+        }
+    }
+}
+
+fn chrome_161_badge(rt: &Runtime<State>) -> rune::ElementInfo {
+    let badge = window_info(rt, "titlebar-running");
+    let words = window_info(rt, "titlebar-running-words");
+    assert_eq!(words.text.as_deref(), Some("1 running"));
+    let inset = css(".lc-titlebar", "padding");
+    close(right(window_info(rt, "titlebar").rect) - right(badge.rect),
+        length(inset.split_whitespace().last().unwrap()), "the work count stays at the window edge");
+    badge
+}
+
+fn chrome_161_title_pair_and_badge(rt: &Runtime<State>) {
+    chrome_161_pair(rt, Some("/titlebar/"));
+    let badge = chrome_161_badge(rt);
+    let [browser, terminal] = title_controls(rt);
+    let gap = length(&css(".lc-titlebar__right", "gap"));
+    close(terminal[0] - right(browser), gap, "Browser sits one title gap before Terminal");
+    close(badge.rect[0] - right(terminal), gap, "Terminal sits one title gap before the global count");
+    for rect in [browser, terminal] {
+        close(rect[2], length(&css(".lc-headicon", "width")), "toggle width");
+        close(rect[3], length(&css(".lc-headicon", "height")), "toggle height");
+    }
+}
+
+fn chrome_161_pending(s: &mut State, conversation_id: Option<String>) {
+    let teammate = s.teammates[s.selected].clone();
+    s.flight = Some(crate::Flight {
+        teammate_id: teammate.id.clone(),
+        conversation_id,
+        header: Some(teammate),
+        after_tip: None,
+        message: Some("A send already in progress.".into()),
+    });
+}
+
+// Electron 3f8b2e0b2 App.tsx:3030,7235,9379–9380,9480–9486: Home clears the
+// shown key, not the list of active runs. TitleBar.tsx:34–48 and shell.css:60–98
+// keep Browser, Terminal, then the independent working badge.
+#[test]
+fn home_keeps_both_title_tools_when_the_window_still_owns_other_work() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut s = job161_run_window();
+    // This pending follow-up still belongs to the window even when Home
+    // covers it. Mounting the page must not use it as the shown key.
+    let id = s.ledger.as_ref().unwrap().conversation.conversation_id.clone();
+    s.recent.clear();
+    chrome_161_pending(&mut s, id);
+    let mut rt = job160_window(s);
+    chrome_161_pair(&rt, Some("/thread-header-actions/"));
+    chrome_161_badge(&rt);
+    let (x, y) = rt.find("sidebar-home-button").expect("the real Home button");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_title(&mut rt);
+    assert_eq!(rt.state.page, pages::Page::Home);
+    assert!(rt.state.ledger.is_some() && rt.state.flight.is_some(), "Home covers and does not finish the in-progress follow-up");
+    chrome_161_title_pair_and_badge(&rt);
+}
+
+// Electron App.tsx:3030,9379–9380,9954–9966,10161,10383,10416: another run
+// never takes the toolbar; a shown pending or settled run puts both tools in
+// its workroom header, without duplicating either in the title bar.
+#[test]
+fn title_tools_follow_the_shown_key_not_history_or_another_send() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut s = job161_run_window();
+    s.ledger = None;
+    s.recent.clear();
+    let selected = s.teammates[s.selected].id.clone();
+    s.conversations.get_mut(&selected).unwrap().conversation_id = Some("kept-thread".into());
+    chrome_161_pending(&mut s, Some("other-thread".into()));
+    let mut rt = job160_window(s);
+    assert!(!crate::selected_conversation(&rt.state).unwrap().1.turns.is_empty(), "there is history but no held run here");
+    chrome_161_title_pair_and_badge(&rt);
+
+    rt.update(|s, _| {
+        s.flight.as_mut().unwrap().conversation_id = Some("kept-thread".into());
+        let selected = s.teammates[s.selected].id.clone();
+        s.conversations.get_mut(&selected).unwrap().turns.clear();
+    });
+    settle_title(&mut rt);
+    chrome_161_pair(&rt, Some("/thread-header-actions/"));
+    chrome_161_badge(&rt);
+}
+
+// Electron App.tsx:3030,9379–9380 and :9499–9515: unlike Home, the ancillary
+// navigation keeps shownKey. A covered (even settled) run does not put tools
+// in the title bar: their workroom header is currently covered.
+#[test]
+fn covering_a_settled_run_hides_both_workroom_tools_without_hiding_other_work() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut s = job161_run_window();
+    s.ledger.as_mut().unwrap().snapshot.running = false;
+    let mut rt = job160_window(s);
+    chrome_161_pair(&rt, Some("/thread-header-actions/"));
+    chrome_161_badge(&rt);
+    for page in [pages::Page::Team, pages::Page::Board, pages::Page::Routines, pages::Page::Settings] {
+        rt.update(move |s, _| pages::show(s, page));
+        settle_title(&mut rt);
+        chrome_161_pair(&rt, None);
+        chrome_161_badge(&rt);
+    }
+}
+
+#[cfg(feature = "tooling")]
+#[test]
+#[ignore = "Job 161 Chrome evidence; set LOCUST_JOB161_TITLE_SNAP, LOCUST_JOB161_TITLE_THEME, LOCUST_JOB161_TITLE_SCENE"]
+fn capture_job161_title_tools() {
+    let Ok(out) = std::env::var("LOCUST_JOB161_TITLE_SNAP") else { return };
+    let theme = std::env::var("LOCUST_JOB161_TITLE_THEME").unwrap_or_else(|_| "dark".into());
+    let scene = std::env::var("LOCUST_JOB161_TITLE_SCENE").unwrap_or_else(|_| "home-running".into());
+    let dark = theme == "dark";
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS,
+        families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Title tools", (1219.0, 800.0), State::default, crate::view)
+    };
+    let app = rune::App::new(spec).init(move || {
+        let mut s = job161_run_window();
+        s.appearance = Some(dark);
+        match scene.as_str() {
+            "home-running" => {
+                let id = s.ledger.as_ref().unwrap().conversation.conversation_id.clone();
+                s.recent.clear();
+                chrome_161_pending(&mut s, id);
+                crate::rail::go_home(&mut s);
+            }
+            "other-running" => { s.ledger = None; }
+            "cover" => {
+                s.ledger.as_mut().unwrap().snapshot.running = false;
+                pages::show(&mut s, pages::Page::Team);
+            }
+            _ => {
+                s.recent.clear();
+                s.ledger.as_mut().unwrap().snapshot.running = true;
+            }
+        }
+        s
+    }).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    let tree = std::path::Path::new(&out).with_extension("json");
+    let args = ["--snap", &out, "--tree", tree.to_str().unwrap(), "--scale", "1", "--at", "0.5", "--theme", &theme];
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+}
+
+/// Custom properties used by the title run state have their own light declarations.
+fn badge_colour_for_theme(value: &str, dark: bool) -> Color {
+    let name = var(value).expect("the title's ink comes from a palette token");
+    let declarations = if dark {
+        TOKENS_CSS
+    } else {
+        TOKENS_CSS.split_once(":root[data-theme='light'] {").unwrap().1.split('}').next().unwrap()
+    };
+    let at = declarations.find(&format!("--lc-{name}:")).expect("the theme sets the title ink");
+    colour(declarations[at..].split_once(':').unwrap().1.split(';').next().unwrap().trim())
+}
+
+fn job162_badge_window(dark: bool, reduced: bool) -> Runtime<State> {
+    let mut s = job161_run_window();
+    s.appearance = Some(dark);
+    s.recent.clear();
+    crate::rail::go_home(&mut s);
+    let mut rt = Runtime::with_text(s, crate::view, (1219.0, 800.0), Env::new(dark, 1.0), fonts());
+    rt.set_system_reduced_motion(reduced);
+    rt.frame(0.0);
+    rt
+}
+
+fn job162_start_badge(rt: &mut Runtime<State>) {
+    rt.update(|s, _| chrome_161_pending(s, Some("kept-thread".into())));
+    rt.frame(0.0);
+}
+
+// case: apps/desktop/src/renderer/src/components/TitleBar.tsx:44
+// Electron shell.css:92–99,470–479,489–492,19011–13: the dot is primary
+// ink, not the muted caption's ink. With reduced motion it stays at full opacity.
+#[test]
+fn job162_title_running_dot_uses_live_ink_in_both_themes_with_motion_off() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let reduced = SHELL_CSS.split_once("@media (prefers-reduced-motion: reduce)").unwrap().1;
+    assert!(reduced.contains(".lc-dot.is-pulsing {\n    animation: none;"));
+    let dot_ink = css(".lc-tone-live.lc-tone-live", "color");
+    let words_ink = css(".lc-runstate", "color");
+    let width = length(&css(".lc-dot", "width"));
+    let height = length(&css(".lc-dot", "height"));
+    for dark in [true, false] {
+        let mut rt = job162_badge_window(dark, true);
+        job162_start_badge(&mut rt);
+        for _ in 0..37 { rt.frame(1.0 / 60.0); }
+        let mark = window_info(&rt, "titlebar-working-dot");
+        let words = window_info(&rt, "titlebar-running-words");
+        assert_eq!(mark.fill, badge_colour_for_theme(&dot_ink, dark));
+        assert_eq!(words.text_color, Some(badge_colour_for_theme(&words_ink, dark)));
+        assert_eq!((mark.rect[2], mark.rect[3]), (width, height));
+        assert_eq!(mark.opacity, 1.0, "reduced motion paints the unattenuated palette colour");
+    }
+}
+
+// case: apps/desktop/src/renderer/src/shell.css:479
+// With no timing function in the shorthand, CSS uses ease *between* each
+// pair of keyframes. The local timeline starts when TitleBar.tsx:44 inserts
+// the span; shell.css:7632–35 overrides tokens.css's earlier keyframes.
+#[test]
+fn job162_title_running_dot_starts_opaque_and_follows_css_ease() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let animation = css(".lc-dot.is-pulsing", "animation");
+    let parts: Vec<_> = animation.split_whitespace().collect();
+    assert_eq!(parts, ["lcPulse", "1.6s", "infinite"]);
+    let period: f64 = parts[1].strip_suffix('s').unwrap().parse().unwrap();
+    let frames = &SHELL_CSS[SHELL_CSS.rfind("@keyframes lcPulse {").unwrap()..];
+    let low: f32 = frames.split("50% { opacity: ").nth(1).unwrap().split(';').next().unwrap().parse().unwrap();
+    let high: f32 = frames.split("0%, 100% { opacity: ").nth(1).unwrap().split(';').next().unwrap().parse().unwrap();
+    // The initial CSS timing-function value is ease (0.25, 0.1, 0.25, 1).
+    let ease = rune::Easing::cubic(0.25, 0.1, 0.25, 1.0);
+    let mut rt = job162_badge_window(true, false);
+    assert!(rt.find("titlebar-running").is_none(), "the real window does not mount a zero count");
+    for _ in 0..18 { rt.frame(1.0 / 60.0); }
+    job162_start_badge(&mut rt);
+    let first = window_info(&rt, "titlebar-working-dot");
+    assert!((first.opacity - high).abs() < 0.02, "new dot starts opaque, not at the pre-existing window clock: {}", first.opacity);
+    let quarter = (period * 60.0 / 4.0).round() as usize;
+    for wanted in [high + (low - high) * ease.eval(0.5), low, low + (high - low) * ease.eval(0.5), high] {
+        for _ in 0..quarter { rt.frame(1.0 / 60.0); }
+        let mark = window_info(&rt, "titlebar-working-dot");
+        assert!((mark.opacity - wanted).abs() < 0.035, "the pulse reached {}, Electron's keyframe easing says {wanted}", mark.opacity);
+        assert_eq!(mark.rect[1..], first.rect[1..], "the CSS animation is opacity only");
+    }
+    rt.update(|s, _| s.flight = None);
+    rt.frame(0.0);
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("titlebar-working-dot")
+        || e.opacity < 0.01), "the conditional CSS span leaves with no exit fade");
+}
+
+#[cfg(feature = "tooling")]
+#[test]
+#[ignore = "Job 162 title pulse evidence; set LOCUST_JOB162_BADGE_SNAP, _THEME, _AT"]
+fn capture_job162_running_title_dot() {
+    let Ok(out) = std::env::var("LOCUST_JOB162_BADGE_SNAP") else { return };
+    let theme = std::env::var("LOCUST_JOB162_BADGE_THEME").unwrap_or_else(|_| "dark".into());
+    let at = std::env::var("LOCUST_JOB162_BADGE_AT").unwrap_or_else(|_| "0.4".into());
+    let dark = theme == "dark";
+    let spec = rune::tooling::AppSpec {
+        fonts: crate::look::FONTS,
+        families: crate::look::FAMILIES,
+        ..rune::tooling::AppSpec::new("Run badge", (1219.0, 800.0), State::default, crate::view)
+    };
+    let app = rune::App::new(spec).init(move || {
+        let mut s = job161_run_window();
+        s.appearance = Some(dark);
+        // Electron opens sample-2 (Argon) and then Home. Home drops the visible
+        // ledger, not the global active row; keep that same recorded row here.
+        s.recent.retain(|row| row.id == "sample-2");
+        assert!(s.recent.iter().any(|row| row.state == "running"));
+        crate::rail::go_home(&mut s);
+        s
+    }).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
+    let tree = std::path::Path::new(&out).with_extension("json");
+    let args = ["--snap", &out, "--tree", tree.to_str().unwrap(), "--scale", "1", "--at", &at, "--theme", &theme];
+    rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
+}

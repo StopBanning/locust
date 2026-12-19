@@ -325,7 +325,7 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
         .child(foot)
 }
 
-/// .lc-dot.is-pulsing (shell.css:478–480,7641–7644), also used by the titlebar running count.
+/// The rail row’s working dot retains its shared wall-clock rhythm.
 fn running_dot() -> Cycle {
     Cycle {
         period: crate::look::motion::TITLEBAR_WORKING_DOT_CYCLE_SECONDS,
@@ -771,10 +771,13 @@ pub(super) const NEEDS_YOU_RADIUS: f32 = crate::look::shape::RAIL_NEEDS_YOU_ROW;
 /// `border: 1px solid transparent`: Rune draws the edge inside the box, so its room is added to the padding.
 pub(super) const NEEDS_YOU_EDGE: f32 = 1.0;
 
-/// TitleBar.tsx: the folder's name (or `Locust` and the build with none), the toggles while no conversation is open,
-/// what needs you (before what is running), and how many turns are running.
-pub(super) fn title_bar(s: &State, p: &Palette, toggles: bool, running: usize) -> El {
-    build_title_bar(s, p, (toggles, !terminal_panel::has_shown_run(s)), running, needs_you_items(s).len(), true)
+/// App.tsx:3030,9372–9381 (3f8b2e0b2) puts both tools in the title only
+/// when the window has no run for its shown key, separately from the active
+/// count. Home clears that key (:9480–9486); a still-owned background follow-up
+/// can survive the navigation without becoming the run Home is showing.
+pub(super) fn title_bar(s: &State, p: &Palette, running: usize) -> El {
+    let tools = pages::is(s, pages::Page::Home) || !terminal_panel::has_shown_run(s);
+    build_title_bar(s, p, (tools, tools), running, needs_you_items(s).len(), true)
 }
 
 #[cfg(test)]
@@ -818,7 +821,7 @@ fn build_title_bar(
         right = right.child(browser_panel::toggle(s, p).w(30.0).h(30.0));
     }
     if terminal {
-        // App.tsx:9444: show Terminal in this slot only before a run is shown.
+        // App.tsx:9380: Terminal shares Browser’s mount condition.
         right = right.child(terminal_panel::toggle(s, p));
     }
     if needs_you > 0 && has_list {
@@ -846,16 +849,19 @@ fn build_title_bar(
         );
     }
     if running > 0 {
-        // `.lc-runstate` (shell.css:92 at 3f8b2e0b2): gap 6, mono caption, muted; its dot `.lc-dot is-pulsing
-        // lc-tone-live` is text-primary (:19011) and pulses `lcPulse 1.6s` (:478), shell.css's own keyframes (:7641, the
-        // later of the two, so they win over tokens.css's): 1, 0.28 at half way, 1.
+        // TitleBar.tsx:44–48 mounts the dot only with a run. shell.css:478–492,7632–7635
+        // pulse its primary ink from that mount with CSS's default ease, opacity only.
+        let pulse = rune::LoopSpec::shifted_cycle(running_dot(), &[(0.0, 0.0), (1.0, 0.0)], rune::Easing::EASE);
         right = right.child(
             row()
                 .key("titlebar-running")
+                // The conditional span has no entrance/exit fade on top of the dot’s pulse.
+                .transition(rune::Transition::none())
+                .instant_changes()
                 .gap(TITLE_STATE_GAP)
                 .center_y()
                 .child(
-                    el().key("titlebar-working-dot").size(TITLE_DOT, TITLE_DOT).radius(crate::look::shape::disc_radius(TITLE_DOT)).fill(l.c("text-primary")).cycle(running_dot()),
+                    el().key("titlebar-working-dot").size(TITLE_DOT, TITLE_DOT).radius(crate::look::shape::disc_radius(TITLE_DOT)).fill(l.c("text-primary")).looping(pulse),
                 )
                 .child(text(format!("{running} running")).font(rune::TextStyle::new(TITLE_STATE_SIZE, 400.0).mono()).color(l.c("text-muted"))
                     .key("titlebar-running-words")),

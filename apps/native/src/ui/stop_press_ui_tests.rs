@@ -200,3 +200,170 @@ fn messages_stop_on_a_named_live_turn_switches_the_live_line_immediately() {
     assert_eq!(*fake.calls.lock().unwrap(), ["m_1"]);
     release.send(()).unwrap();
 }
+
+// Electron 3f8b2e0b2 App.tsx:757–759,6343–6352,10898–10900; Composer.tsx:2315–2333,2375–2391.
+// The transport's acknowledgement is not the terminal event. The disabled Stop stays alone until the record settles,
+// then the single Send replaces it at once, including on an animated commit.
+#[test]
+fn an_acknowledged_stop_stays_disabled_then_send_replaces_it_without_a_crossfade() {
+    const CHILD: &str = "LOCUST_JOB161_STOP_RECEIPT_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::an_acknowledged_stop_stays_disabled_then_send_replaces_it_without_a_crossfade");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test.split_once("::").unwrap().1, "--nocapture"])
+            .env(CHILD, "1").output().unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let (release, wait) = std::sync::mpsc::channel();
+    let fake = std::sync::Arc::new(NamedRun {
+        calls: std::sync::Mutex::new(Vec::new()),
+        release: std::sync::Mutex::new(wait),
+    });
+    locust_core::engine_api::install(fake.clone()).unwrap();
+    let mut s = crate::messages::tests_live_state();
+    pages::show(&mut s, pages::Page::Conversation);
+    s.engine = Some(Kind::Native);
+    s.browser.initialized = true;
+    s.flight = Some(Flight {
+        teammate_id: "tm_codec".into(), conversation_id: Some("m_1".into()),
+        header: None, after_tip: None, message: None,
+    });
+    let pane = s.ledger.as_mut().unwrap();
+    pane.snapshot.tip = "m_1".into();
+    pane.due = f64::INFINITY; // Keep the held reply on screen until this fixture delivers its terminal event.
+    pane.items = vec![ledger::Item::User("Check the build output".into())];
+    s.teammates = vec![pane.header.clone()];
+    let (waker, wake) = std::sync::mpsc::channel();
+    s.stopping.set_waker(std::sync::Arc::new(move || { let _ = waker.send(()); }));
+    let mut rt = Box::new(Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0)));
+    let (sans, mono) = crate::look::FAMILIES;
+    rt.set_font_families(sans, mono);
+    settle(&mut rt);
+    let stop = |rt: &Runtime<State>| {
+        let all = rt.elements();
+        let action: Vec<_> = all.iter().filter(|e| e.key.as_deref() == Some("send")).collect();
+        assert_eq!(action.len(), 1, "only one action while Stop is held: {:?}",
+            action.iter().map(|e| (&e.path, e.exiting, &e.label)).collect::<Vec<_>>());
+        assert_eq!(action[0].label.as_deref(), Some("Stop the running reply"));
+        assert!(!action[0].focusable, "the acknowledged Stop remains disabled until the run ends");
+        assert!(!all.iter().any(|e| !e.exiting && e.key.as_deref() == Some("composer-status")),
+            "the transport's acknowledgement does not become a notice");
+        assert!(!all.iter().any(|e| !e.exiting && e.key.as_deref() == Some("stop-beam-canvas")),
+            "cancelling has no moving beam");
+        action[0].rect
+    };
+    assert_eq!(label(&rt, "send"), "Stop the running reply");
+    click(&mut rt, "send");
+    assert!(rt.state.stopping.is_pending());
+    release.send(()).unwrap();
+    wake.recv_timeout(Duration::from_secs(3)).unwrap();
+    rt.update(|s, tx| { poll(s, 0.5, tx); });
+    rt.frame(0.016);
+    assert_eq!(*fake.calls.lock().unwrap(), ["m_1"]);
+    assert!(!rt.state.stopping.is_pending(), "the real window poll took the successful reply");
+    let before = stop(&rt);
+    rt.update(|s, tx| {
+        tx.animated(); // A data receipt can animate the rest of the conversation.
+        s.flight = None;
+        let pane = s.ledger.as_mut().unwrap();
+        pane.snapshot.running = false;
+        pane.snapshot.live = None;
+    });
+    for dt in [0.016, 0.016, 0.10, 0.25, 0.60] {
+        rt.frame(dt);
+        let all = rt.elements();
+        assert_eq!(all.iter().filter(|e| e.key.as_deref() == Some("send")).count(), 1,
+            "there is never both an exiting Stop and an entering Send");
+        assert!(!all.iter().any(|e| e.key.as_deref() == Some("stop-square")
+            || e.key.as_deref() == Some("stop-beam-canvas")), "no Stop layers linger");
+        let send = all.iter().find(|e| e.key.as_deref() == Some("send")).unwrap();
+        assert_eq!(send.label.as_deref(), Some("Send"));
+        for (one, other) in send.rect.into_iter().zip(before) {
+            assert!((one - other).abs() < 0.6, "both states use the same control seat: {:?} vs {before:?}", send.rect);
+        }
+        assert!(!all.iter().any(|e| !e.exiting && e.key.as_deref() == Some("composer-status")));
+    }
+}
+
+// Electron App.tsx:6329–6352,11494–11501 and main/codex-mission.ts:3543–3565 (3f8b2e0b2):
+// a successful cancel keeps the same run cancelling until it settles. Electron's
+// palette can call cancel again, but the same AbortController will not abort twice.
+// Native refuses that second request at the window boundary, even from a stale action.
+#[test]
+fn the_palette_cannot_stop_the_same_run_after_the_host_acknowledges() {
+    const CHILD: &str = "LOCUST_JOB163B_PALETTE_STOP_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::the_palette_cannot_stop_the_same_run_after_the_host_acknowledges");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test.split_once("::").unwrap().1, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let (release, wait) = std::sync::mpsc::channel();
+    let fake = std::sync::Arc::new(NamedRun {
+        calls: std::sync::Mutex::new(Vec::new()),
+        release: std::sync::Mutex::new(wait),
+    });
+    locust_core::engine_api::install(fake.clone()).unwrap();
+    let mut s = crate::messages::tests_live_state();
+    pages::show(&mut s, pages::Page::Conversation);
+    s.engine = Some(Kind::Native);
+    s.browser.initialized = true;
+    s.flight = Some(Flight {
+        teammate_id: "tm_codec".into(), conversation_id: Some("m_1".into()),
+        header: None, after_tip: None, message: None,
+    });
+    let pane = s.ledger.as_mut().unwrap();
+    pane.snapshot.tip = "m_1".into();
+    pane.due = f64::INFINITY;
+    pane.items = vec![ledger::Item::User("Check the build output".into())];
+    s.teammates = vec![pane.header.clone()];
+    let (waker, wake) = std::sync::mpsc::channel();
+    s.stopping.set_waker(std::sync::Arc::new(move || { let _ = waker.send(()); }));
+    let size = (1215.0, 800.0);
+    let spec = rune::AppSpec {
+        on_key: Some(crate::on_key),
+        fonts: crate::look::FONTS,
+        families: crate::look::FAMILIES,
+        ..rune::AppSpec::new("Stop from the command palette", size, State::default, crate::view)
+    };
+    let mut rt = Box::new(rune::App::new(spec).init(move || s).headless_runtime(size, Env::new(true, 1.0)));
+    settle(&mut rt);
+    let menu = rune::KeyEvent { key: Key::Command('k'), mods: rune::Mods {
+        cmd: cfg!(target_os = "macos"), ctrl: !cfg!(target_os = "macos"), ..Default::default()
+    }};
+    rt.key(menu.clone());
+    settle(&mut rt);
+    assert!(rt.state.palette_open, "the actual command chord opens the palette");
+    rt.paste("Stop the running reply");
+    settle(&mut rt);
+    click(&mut rt, "palette-stop");
+    assert!(rt.state.stopping.is_pending(), "the palette, not the composer button, starts Stop");
+    release.send(()).unwrap();
+    wake.recv_timeout(Duration::from_secs(3)).unwrap();
+    rt.update(|s, tx| { poll(s, 0.5, tx); });
+    settle(&mut rt);
+    assert_eq!(*fake.calls.lock().unwrap(), ["m_1"]);
+    assert_eq!(rt.state.stop_acknowledged.as_deref(), Some("m_1"));
+    assert!(rt.state.flight.is_some() && rt.state.ledger.as_ref().unwrap().snapshot.running,
+        "the host acknowledged Stop, but the named run has not recorded its terminal event");
+    assert!(!rt.state.stopping.is_pending(), "the Stop worker already returned, so its busy lock is not the guard");
+
+    // A command already selected while it was offered must be safe if invoked
+    // after the acknowledgement, too. This is the command menu's real handler.
+    rt.update(|s, tx| run_palette_action(s, "stop", tx));
+    assert!(!rt.state.stopping.is_pending(), "the command menu must not issue a second Stop after acknowledgement");
+    assert_eq!(*fake.calls.lock().unwrap(), ["m_1"]);
+    rt.key(menu);
+    settle(&mut rt);
+    assert!(rt.state.palette_open);
+    assert!(!rt.state.palette_actions.iter().any(|action| action.id == "stop"),
+        "reopening the palette does not offer a second Stop");
+}

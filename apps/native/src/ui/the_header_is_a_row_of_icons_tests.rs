@@ -94,11 +94,15 @@ fn opened() -> Vec<std::path::PathBuf> {
 }
 
 // Measured against App.tsx 0.797 and the drive's "in Claude Code's order, the menu last": Activity, Terminal, Browser,
-// the folder, then More (Changes appears only with a folder's changes), and no clock and no chat icon among them.
+// the folder, then More (the opened folder here is confirmed not to be a repository), and no clock and no chat icon among them.
 #[test]
 fn the_header_is_activity_terminal_browser_the_folder_and_more_in_claude_codes_order() {
     let shop = Shop::new("order");
-    let rt = window(Some(shop.path()));
+    let mut rt = window(Some(shop.path()));
+    // App.tsx:7197,10398: Changes is absent only after this folder returns
+    // repository=false. This fixture exercises the confirmed non-repo row.
+    rt.update(|s, _| s.changes_repo = Some((shop.path().to_path_buf(), false)));
+    for _ in 0..5 { rt.frame(0.05); }
     let name = locust_core::folders::folder_name(&shop.path().display().to_string());
     assert_eq!(
         header_buttons(&rt),
