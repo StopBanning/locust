@@ -118,3 +118,57 @@ fn job170_appearance_code_face_preview_uses_electrons_idle_hover_and_selected_in
         }
     }
 }
+
+// Electron Screens.tsx:732–759. The later .lc-iconbutton (shell.css:17683–17699) wins over the
+// roster's 26px declaration. .lc-ghostbutton (11272–11282) transitions background only; the
+// primary mark and scale land and return at once (shell.css:267–269).
+#[test]
+fn job170_team_action_buttons_have_electrons_instant_press_and_tweened_wash() {
+    fn scene_node(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap()
+    }
+    let width: f32 = css(".lc-iconbutton", "width").trim_end_matches("px").parse().unwrap();
+    let active = css(".lc-iconbutton:active:not(:disabled)", "transform");
+    let scale: f32 = active.strip_prefix("scale(").unwrap().trim_end_matches(')').parse().unwrap();
+    for dark in [true, false] {
+        let l = crate::look::controls::Look::new(dark);
+        let wash_time = l.t.raw("motion-hover").trim_end_matches("ms").parse::<f32>().unwrap() / 1000.0;
+        let mut s = State::default();
+        crate::scenes::people_scene(&mut s);
+        s.appearance = Some(dark);
+        let mut rt = window(s, dark);
+        let mut last = None;
+        for action in ["message", "edit", "remove"] {
+            let key = format!("team-{action}-argon");
+            let node = scene_node(&rt, &key);
+            let [x, _, w, h] = node.rect;
+            assert_eq!([w,h], [width,width], "{action} button in the mounted Team card");
+            if let Some(right) = last {
+                assert!((x - right - l.t.px("space-1")).abs() < 0.02, "Electron's gap between the actions");
+            }
+            last = Some(x+w);
+            let wash = |rt: &Runtime<State>| {
+                rt.elements().into_iter().find(|e| e.path.starts_with(&node.path)
+                    && e.key.as_deref() == Some("team-action-wash") && !e.exiting).unwrap().hover
+            };
+            let (cx,cy) = rt.find(&key).unwrap();
+            rt.pointer_move(cx,cy);
+            rt.frame(f64::from(wash_time / 4.0));
+            let early = wash(&rt);
+            assert!(early > 0.02 && early < 0.98, "{action} wash must still be fading: {early}");
+            rt.frame(f64::from(wash_time));
+            assert!((wash(&rt) - 1.0).abs() < 0.002, "Electron completes its timed wash");
+            rt.pointer_down(cx,cy);
+            rt.frame(0.0);
+            assert!((scene_node(&rt,&key).scale - scale).abs() < 0.002, "the down snaps to Electron's active scale");
+            rt.pointer_move(1000.0,700.0);
+            rt.pointer_up(1000.0,700.0);
+            rt.frame(0.0);
+            assert!((scene_node(&rt,&key).scale - 1.0).abs() < 0.002, "release has no scale transition");
+            rt.frame(f64::from(wash_time / 4.0));
+            let leaving = wash(&rt);
+            assert!(leaving > 0.02 && leaving < 0.98, "{action} wash must still be leaving: {leaving}");
+            settle(&mut rt);
+        }
+    }
+}
