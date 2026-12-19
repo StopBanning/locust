@@ -126,7 +126,7 @@ fn recorded_codex_work_keeps_a_sweeping_footer_below_its_steps_with_the_turn_clo
     let step = e.iter().filter(|e| e.text.as_deref().is_some_and(|s| s.contains("Preparing row1 tests"))).last().expect("the recorded step");
     assert!(label.rect[1] >= step.rect[1] + step.rect[3], "the live footer follows the actual step line");
     let clock = e.iter().find(|e| e.key.as_deref() == Some("live-step-time")).expect("the live turn's clock");
-    assert_eq!(clock.text.as_deref(), Some("· 8s"), "the live clock starts with the turn");
+    assert_eq!(clock.text.as_deref(), Some("8s"), "the live clock starts with the turn");
     let [x,y,w,h] = label.rect;
     assert!(rt.instances.iter().any(|g| {
         let [gx,gy,gw,gh] = g.rect;
@@ -139,7 +139,7 @@ fn recorded_codex_work_keeps_a_sweeping_footer_below_its_steps_with_the_turn_clo
     let rt = states(reader.poll().unwrap(), 12);
     let e = rt.elements();
     let clock = e.iter().find(|e| e.key.as_deref() == Some("live-step-time")).expect("the clock still runs during a tool");
-    assert_eq!(clock.text.as_deref(), Some("· 12s"), "the live clock does not reset at a tool");
+    assert_eq!(clock.text.as_deref(), Some("12s"), "the live clock does not reset at a tool");
     let label = e.iter().find(|e| e.key.as_deref() == Some("live-step-label")).expect("the open tool keeps a live footer");
     assert!(label.help.as_deref().unwrap().contains("cargo check"), "the live footer names the open call");
 }

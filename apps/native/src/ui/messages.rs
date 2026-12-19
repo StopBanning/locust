@@ -2236,7 +2236,7 @@ mod tests {
         assert!(action_at < step_at, "{drawn}");
         let between = &drawn[action_at + "Running npm test".len()..step_at];
         // The clock's own "· " (`.lc-livestep__clock::before`).
-        assert!(between.contains("· "), "clock sits between action and step: {drawn}");
+        assert!(between.lines().any(|line| line == "·") && between.contains("s"), "separate clock dot and duration sit between action and step: {drawn}");
     }
 
     #[test]

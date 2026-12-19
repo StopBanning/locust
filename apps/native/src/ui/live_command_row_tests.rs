@@ -99,9 +99,9 @@ fn the_face_the_orb_the_words_and_the_clock_sit_one_row_gap_apart_on_one_centre(
     assert!((orb.rect[0] - (face.rect[0] + face.rect[2]) - gap).abs() < 0.6, "the orb one gap after the face");
     assert!(words.rect[0] > orb.rect[0] + orb.rect[2], "the words after the orb");
     // The clock sits right after the words (0.631), "· " its own, in `.lc-rail__meta`'s mono caption.
-    assert!((clock.rect[0] - (words.rect[0] + words.rect[2]) - gap).abs() < 0.6, "the clock one gap after the words");
-    let clock_text = clock.text.as_deref().unwrap_or_default();
-    let shown = clock_text.strip_prefix("\u{b7} ").unwrap_or_else(|| panic!("\"· \" before the clock: {clock_text}"));
+    assert!((keyed(&els, "live-step-clock").rect[0] - (words.rect[0] + words.rect[2]) - gap).abs() < 0.6, "the clock one gap after the words");
+    let shown = clock.text.as_deref().unwrap_or_default();
+    assert_eq!(keyed(&els, "live-step-time-dot").text.as_deref(), Some("·"));
     assert!(shown.starts_with("7m ") || shown.starts_with("8m "), "the turn's clock, from run.started 8 minutes ago: {shown}");
     assert_eq!(decl(rule(".lc-rail__meta"), "font-size"), "var(--lc-text-mono-caption)");
     assert_eq!(super::RAIL_META.size, token_px("text-mono-caption"));

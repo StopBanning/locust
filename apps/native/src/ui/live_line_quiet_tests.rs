@@ -60,7 +60,8 @@ fn says_so_after_five_minutes_without_a_word_with_stop_beside_it() {
     // case: says so after five minutes without a word, with Stop beside it
     let els = turn(10.0, 7.0, &[started(), message("ONE", true)]);
     let quiet = keyed(&els, "live-step-quiet").unwrap_or_else(|| panic!("no quiet note: {}", said(&els)));
-    assert!(said(&els).contains("· no word for 7 min"), "{}", said(&els));
+    assert_eq!(keyed(&els, "live-step-quiet-note").and_then(|e| e.text.as_deref()), Some("no word for 7 min"));
+    assert_eq!(keyed(&els, "live-step-quiet-dot").and_then(|e| e.text.as_deref()), Some("·"));
     let stop = keyed(&els, "live-step-quiet-stop").expect("Stop beside it");
     assert_eq!(stop.text.as_deref(), Some("Stop"));
     // After the clock, on the live line (ThreadItems.tsx: the clock, then the note).
@@ -102,12 +103,14 @@ fn the_clock_and_the_note_are_mono_captions_8_apart_on_the_live_line() {
     assert!(rule(".lc-livestep__clock::before").contains("content: '· ';"));
     let els = turn(10.0, 7.0, &[started(), message("ONE", true)]);
     let clock = keyed(&els, "live-step-time").expect("the clock");
-    assert!(clock.text.as_deref().is_some_and(|t| t.starts_with("· ")), "{:?}", clock.text);
+    assert!(clock.text.as_deref().is_some_and(|t| t.ends_with('s') && !t.starts_with("· ")), "{:?}", clock.text);
+    let clock_box = keyed(&els, "live-step-clock").expect("the clock and its CSS separator");
+    assert_eq!(keyed(&els, "live-step-time-dot").and_then(|e| e.text.as_deref()), Some("·"));
     assert_eq!(RAIL_META.size, token_px("text-mono-caption"));
     let label = keyed(&els, "live-step-label").expect("the live word");
     let quiet = keyed(&els, "live-step-quiet").expect("the quiet note");
     let gap = token_px("space-4");
-    assert!((clock.rect[0] - (label.rect[0] + label.rect[2]) - gap).abs() < 0.6, "the clock {gap} after the word");
+    assert!((clock_box.rect[0] - (label.rect[0] + label.rect[2]) - gap).abs() < 0.6, "the clock {gap} after the word");
     assert!((quiet.rect[0] - (clock.rect[0] + clock.rect[2]) - gap).abs() < 0.6, "the note {gap} after the clock");
     assert_eq!(LIVE_GAP, gap);
     assert_eq!(STOP_GAP, token_px("space-2"));
