@@ -291,8 +291,15 @@ fn render_thread_end_for_review() {
     let dir=PathBuf::from(path);
     const SCENES: &[(&str,fn(&mut State))]=&[("thread-end",crate::scenes::thread_end_scene),("thread-end-light",crate::scenes::thread_end_light_scene)];
     let theme=std::env::var("LOCUST_THREAD_END_THEME").unwrap_or_else(|_|"thread-end".into());
-    crate::picture_render(SCENES,vec!["--scene".into(),theme.clone(),
-        "--snap".into(),dir.join(format!("{theme}.png")).to_string_lossy().into_owned(),"--at".into(),"2".into(),"--scale".into(),"1".into()]);
+    let mut args = vec!["--scene".into(),theme.clone(),
+        "--snap".into(),dir.join(format!("{theme}.png")).to_string_lossy().into_owned(),"--at".into(),"2".into(),"--scale".into(),"1".into()];
+    // Let a comparison use the same viewport as Electron, and measure shell.css:721–747 from
+    // the same capture that produced the pixels. Keep the existing default viewport.
+    if let Ok(size) = std::env::var("LOCUST_THREAD_END_SIZE") {
+        args.extend(["--size".into(), size]);
+    }
+    args.extend(["--tree".into(), dir.join(format!("{theme}.tree.json")).to_string_lossy().into_owned()]);
+    crate::picture_render(SCENES, args);
 }
 
 // Thread.tsx:700: an info notice is "a note" in its hover words, not "an info".
