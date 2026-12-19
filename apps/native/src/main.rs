@@ -797,6 +797,12 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         changed = true;
                     }
                     let active = snapshot.running || pane.after_tip.is_some();
+                    if !active && s.stop_acknowledged.as_ref().is_some_and(|id| {
+                        id == &snapshot.tip || s.engine != Some(Kind::Native)
+                            && pane.conversation.conversation_id.as_ref() == Some(id)
+                    }) {
+                        s.stop_acknowledged = None;
+                    }
                     if let Some(own) = s.own_turn.as_mut()
                         && pane.conversation.conversation_id.as_deref()
                             == Some(own.conversation.as_str())
@@ -1781,7 +1787,9 @@ pub(crate) fn active_record_mission_id(s: &State) -> Option<String> {
 }
 
 fn can_stop(s: &State) -> bool {
-    if s.demo || live_handoff::holds_open_turn(s) || s.sending.is_pending() || s.flight.is_none() {
+    if s.demo || live_handoff::holds_open_turn(s) || s.sending.is_pending()
+        || s.flight.is_none() || stop_press_ui::acknowledged_here(s)
+    {
         return false;
     }
     if s.engine == Some(Kind::Native) {
@@ -2342,7 +2350,9 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if thread_view::mode_menu_digit(s, event) {
         return true;
     }
-    if crate::pages::is(s, crate::pages::Page::Changes) && event.mods.shift && !event.mods.alt && event.is_command('y') {
+    if crate::pages::is(s, crate::pages::Page::Changes)
+        && event.mods.shift && !event.mods.alt && event.is_command('y')
+    {
         s.changes.files = !s.changes.files;
         return true;
     }
@@ -2579,9 +2589,6 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.inspector_open = !s.inspector_open;
             if s.inspector_open {
                 s.review = None;
-                if crate::pages::is(s, crate::pages::Page::Changes) {
-                    crate::pages::show(s, crate::pages::Page::Conversation);
-                }
                 s.terminal.open = false;
             }
         }
@@ -3140,6 +3147,9 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
         match result {
             Ok(_) => {
+                // Electron App.tsx:6343–6352 keeps cancelling after the
+                // IPC reply; only the run's terminal update ends it.
+                s.stop_acknowledged = Some(id.clone());
                 if s.own_turn.as_ref().is_some_and(|o| o.conversation == id) {
                     if s.ledger.is_none() {
                         s.waiting.cancel();
@@ -3736,8 +3746,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The terminal shows on the workroom only, at its share of the window (App.tsx:11144, shell.css:7885-7887); in the
     // compact layout it floats over the right edge, and the conversation keeps clear of it (shell.css:9816).
     let terminal_shown = s.terminal.open && terminal_panel::shown_in_workroom(page_shown(s));
-    let window = if terminal_shown { cx.layout_with("app-window", |r| r[2]) } else { None };
-    let mut thread = col().grow(1.0).h_full().min_w(380.0).child(thread);
+    let changes_shown = changes_panel::in_slot(s);
+    let window = if terminal_shown || changes_shown {
+        cx.layout_with("app-window", |r| r[2])
+    } else { None };
+    // shell.css:7885–7887,9816–9818: the Changes width is reserved once,
+    // even in compact. The thread takes the remaining width.
+    let mut thread = col().grow(1.0).h_full()
+        .min_w(if changes_shown { 0.0 } else { 380.0 }).child(thread);
     if terminal_shown && s.layout_compact.get() {
         thread = thread.pr(terminal_panel::panel_width(window));
     }
@@ -3756,7 +3772,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(review) = review_changes::panel(s, &p) {
         right = right.child(review);
     }
-    if let Some(inspector) = inspector_panel::panel(s, &p) {
+    if changes_shown {
+        // .has-changes sets the same clamp as the wide Terminal viewer.
+        right = right.child(changes_panel::beside_view(s, &p, terminal_panel::panel_width(window), cx));
+    } else if let Some(inspector) = inspector_panel::panel(s, &p) {
         right = right.child(inspector);
     }
     if let Some(tune_modal) = tune_teammate::view(s, &p) {
@@ -3775,12 +3794,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(cloud) = claude_cloud_panel::beside(s, &p) {
         right = right.child(cloud);
     }
-    // The title bar above both columns; its toggles only while no conversation fills the window (TitleBar.tsx).
-    let thread_shown = matches!(
-        page_shown(s),
-        pages::Page::Conversation | pages::Page::Benchmarks | pages::Page::Compare | pages::Page::Rooms
-    );
-    // App.tsx:7258,9436–9447: title chrome counts live runs independent of sidebar
+    // App.tsx:7235,9372–9381 (3f8b2e0b2): title chrome counts live runs independent of sidebar
     // filters. Keep counting the window's live conversation projection even while a
     // search, face, or source filter hides those conversations in the Sidebar.
     let running = sidebar::recent_missions(s).iter().filter(|m| m.phase == "running").count();
@@ -3799,8 +3813,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let side_width = if compact { rail::RAIL_WIDTH } else { window_glass::sidebar_width(s) };
     let mut app = window_glass::window_ground(col().key("app-window").w_full().h_full(), s, &p)
         .children(window_glass::liquid_panel(s, &p, side_width))
-        // TitleBar.tsx:36-38 carries the browser and terminal buttons wherever the workroom header does not.
-        .child(rail::title_bar(s, &p, !thread_shown || thread_view::start_screen_shown(s), running))
+        .child(rail::title_bar(s, &p, running))
         .children(restored_folders_card::card(s, &p))
         .children(backup_section::restore_notice_banner(s, &p))
         .children(remote_mcp_card::card(s, &p))
@@ -5096,3 +5109,7 @@ mod shown_conversation_owner_tests;
 
 #[cfg(test)]
 mod face_window_presence_tests;
+
+#[cfg(test)]
+#[path = "ui/changes_slot_tests.rs"]
+mod changes_slot_tests;

@@ -195,7 +195,16 @@ pub(super) fn shell_badge(status: ledger::Status, d: &ledger::ToolDetail, finish
 /// The command is behind the fold, not on the row: the row led with a description, or the command runs past its
 /// first line (the row draws one line).
 pub(super) fn shell_command_folded(summary: &str, arguments: &str) -> bool {
-    !arguments.trim().is_empty() && (!summary.is_empty() || arguments.trim().lines().count() > 1)
+    if arguments.trim().is_empty() { return false; }
+    let command = locust_core::shell_words::displayed_command(arguments);
+    if command.lines().count() > 1 { return true; }
+    if summary.is_empty() { return false; }
+    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let summary = one_line(&locust_core::shell_words::displayed_command(summary));
+    let command = one_line(&command);
+    // ledger.rs may shorten the same command to its first 240 characters. It
+    // isn't a title just because the record's command was longer than its row.
+    summary != command && summary != command.chars().take(240).collect::<String>()
 }
 
 /// `.lc-filerow.is-shell`: the command first, then its verdict in a green, red, amber or quiet badge, then the
@@ -324,12 +333,8 @@ pub(super) fn tool_row_label(
     let title = title.as_str();
     // A shell row names what ran, with the host and its quoting stripped (shellCommandText, withoutShellWrapper).
     let shell_title;
-    let title = if locust_core::mission_export::is_shell_tool(name, None)
-        || name.eq_ignore_ascii_case("exec_command")
-        || name.eq_ignore_ascii_case("commandexecution")
-    {
-        let command = locust_core::shell_words::shell_command_text(title);
-        let command = if command == title { locust_core::shell_words::without_shell_wrapper(title) } else { command };
+    let title = if is_shell_tool(name) {
+        let command = locust_core::shell_words::displayed_command(title);
         shell_title = command.lines().next().unwrap_or("").trim().to_owned();
         shell_title.as_str()
     } else {
@@ -874,10 +879,12 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
             ledger::Item::Tool { name, summary, detail: d, status, .. } => {
                 // A shell row already shows its command; the fold repeats it only when the row led with a
                 // description, or showed just the first of its lines (ActivityCard.tsx: `entry.title !== undefined`).
-                let command_shown = is_shell_tool(name) && !d.helper && !shell_command_folded(summary, &d.arguments);
+                let shell = is_shell_tool(name) && !d.helper;
+                let command_shown = shell && !shell_command_folded(summary, &d.arguments);
                 if !d.arguments.is_empty() && !command_shown {
+                    let preview = if shell { locust_core::shell_words::displayed_command(&d.arguments) } else { d.arguments.clone() };
                     body = body.child(
-                        el().w_full().padding(10.0).radius(crate::look::shape::ACTIVITY_DRAWERS_ACTIVITY_ITEM_WITH_FILES_CORNER).fill(l.c("hover-surface")).child(text(d.arguments.clone()).font(code).color(l.c("text-secondary")).w_full().wrap_anywhere().selectable(true)),
+                        el().w_full().padding(10.0).radius(crate::look::shape::ACTIVITY_DRAWERS_ACTIVITY_ITEM_WITH_FILES_CORNER).fill(l.c("hover-surface")).child(text(preview).font(code).color(l.c("text-secondary")).w_full().wrap_anywhere().selectable(true)),
                     );
                 }
                 // Opened, the sandbox's sentence is said above what Codex printed (`lc-shellwhy`).

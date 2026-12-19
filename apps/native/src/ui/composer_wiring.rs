@@ -339,7 +339,7 @@ pub(super) fn composer_placeholder(s: &State) -> String {
 }
 
 pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'_>>) -> String {
-    // Composer.tsx:1164 gives the selected send destination precedence over the local status.
+    // Electron 3f8b2e0b2 Composer.tsx:1153 gives the selected send destination precedence over the local status.
     if s.cloud.on && crate::claude_cloud_panel::claude_picked(s) {
         return "Describe a task for Claude’s cloud…".into();
     }
@@ -362,11 +362,23 @@ pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'
     // In a mounted conversation, a ledger that is merely loading is not a running turn.
     let working_now = shown_running || (home && target_name.is_some() && composer_queue_waiting(s));
     let working_name = target_name.unwrap_or_else(|| {
-        if shown_running {
-            routed.map(locust_core::carry_on::display_name).unwrap_or("this mission")
-        } else {
-            "this mission"
+        if !shown_running {
+            return "this mission";
         }
+        // App.tsx:7363,11081–11087 gives a run nobody owns the runtime of
+        // that run, not the agent chosen in the box for the next message.
+        let running_runtime = target.and_then(|target| {
+            target.ledger.filter(|pane| pane.snapshot.running)
+                .and_then(|pane| pane.snapshot.turn_metas.last()).map(|meta| meta.runtime.as_str())
+                .filter(|runtime| !runtime.is_empty())
+                .or_else(|| s.flight.as_ref()
+                    .filter(|flight| flight.conversation_id.as_deref() == target.conversation_id())
+                    .and_then(|flight| flight.header.as_ref()?.runtime.as_deref()))
+                .or(target.teammate.runtime.as_deref())
+        });
+        running_runtime.map(|runtime| agents.iter().find(|f| f.id == runtime)
+            .map_or(runtime, |f| f.display_name.as_str()))
+            .unwrap_or("this teammate")
     });
     // Something else here can run, though the box does not point at it (`readyElsewhere`).
     let ready_elsewhere = agents

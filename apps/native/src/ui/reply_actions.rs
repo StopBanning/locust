@@ -8,6 +8,10 @@ use std::time::{Duration, Instant};
 mod inline_file_menu;
 pub(super) use inline_file_menu::run as run_inline_file_choice;
 
+pub(super) fn open_changes_file_menu(s: &mut State, folder: &Path, path: &str, at: rune::PointerPress) {
+    inline_file_menu::open_changes(s, folder, path, at);
+}
+
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileTarget {
