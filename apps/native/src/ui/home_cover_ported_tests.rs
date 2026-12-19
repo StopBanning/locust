@@ -477,3 +477,56 @@ fn the_home_poll_holds_resumes_and_releases_the_cover_clock() {
     assert_eq!(rt.state.home.cover_clock.elapsed(1010.0), 2.0, "a hidden Home no longer ticks its canvas clock");
     super::COVER_CLOCK.with(|clock| clock.set(None));
 }
+
+#[test]
+fn the_home_glass_scan_uses_electrons_first_stripe_and_ink() {
+    let rt = home(false, false);
+    let rect = info(&rt, "home-cover-scan").rect;
+    // shell.css:5131–5142 and tokens.css:430 at 3f8b2e0b2: repeating 0..1px of boot-scan, 1..3px clear.
+    let background = decl(".lc-cover__scan", "background");
+    let parts: Vec<_> = background
+        .trim_start_matches("repeating-linear-gradient(")
+        .trim_end_matches(')')
+        .split(", ")
+        .collect();
+    let (colour, start) = parts[1].rsplit_once(' ').unwrap();
+    let end = number(parts[2].rsplit_once(' ').unwrap().1);
+    let pitch = number(parts[4].rsplit_once(' ').unwrap().1);
+    let want = Look::new(true).c(token(colour));
+    let mut stripes: Vec<_> = rt.instances.iter()
+        .filter(|i| i.params[1] == rune::render::KIND_TRIANGLE && near(i.rect[0], rect[0]) && near(i.rect[2], rect[2]))
+        .filter(|i| i.rect[1] >= rect[1] && i.rect[1] < rect[1] + rect[3])
+        .collect();
+    stripes.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
+    assert!(stripes.len() >= 4, "the glass paints at least two scan stripes");
+    let at = |i: usize| stripes[i].rect[1] - rect[1];
+    assert!(near(at(0), number(start)), "first stripe begins at the top, got {at0}", at0 = at(0));
+    assert!(near(stripes[0].rect[3], end - number(start)));
+    assert!(near(at(2) - at(0), pitch), "next stripe is one CSS period later");
+    assert!(stripes.iter().all(|s| same(s.fill, want)), "scan ink must use {colour} at CSS opacity");
+}
+
+#[test]
+fn the_home_teammate_card_mounts_the_same_rig_whether_idle_or_working() {
+    // HomeTeam.tsx:103–125 at 3f8b2e0b2 uses one 34px TeammateBot, with activity set from mate.working.
+    let mut state = State::default();
+    crate::scenes::home_cover_scene(&mut state);
+    state.demo = true;
+    let slot = "home-card-face-codec";
+    let mut rt = Runtime::new(state, crate::view, (1219.0, 800.0), Env::new(true, 1.0));
+    settle(&mut rt);
+    let bot = info(&rt, "bot-home-card-face-codec");
+    assert!(bot.path.contains("home-card-codec"), "{bot:?}");
+    assert!(near(bot.rect[2], 34.0) && near(bot.rect[3], 34.0), "{bot:?}");
+    let idle = rt.state.bot_stage.face_key(slot).expect("Home's plain teammate tile has a rig");
+    let idle_pose = rt.state.bot_stage.drawn_pose(slot).expect("Home's plain teammate tile is drawn by the rig");
+    assert!(!idle.contains("working"), "{idle}");
+    rt.update(|s, _| s.teammates.iter_mut().find(|t| t.id == "codec").unwrap().busy = true);
+    for frame in 1..=45 {
+        rt.update(move |s, tx| { s.bot_stage.poll(f64::from(frame) / 30.0, false, true, tx); });
+        rt.frame(1.0 / 30.0);
+    }
+    assert_ne!(rt.state.bot_stage.drawn_pose(slot), Some(idle_pose), "the working rig must move");
+    assert!(rt.state.bot_stage.face_key(slot).is_some_and(|key| key.contains("working")), "the same card must hand its working state to the rig");
+    assert!(info(&rt, "bot-home-card-face-codec").path.contains("home-card-codec"));
+}
