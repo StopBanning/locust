@@ -4396,6 +4396,8 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("thread-rich-open", thread_rich_open_scene),
     ("thread-rich-open-light", thread_rich_open_light_scene),
     ("thread-rich-light", thread_rich_light_scene),
+    ("thread-busy-164", scenes::thread_busy_164_scene::dark),
+    ("thread-busy-164-light", scenes::thread_busy_164_scene::light),
     ("thread-next", thread_next_scene),
     ("thread-quiet", thread_quiet_scene),
     ("thread-stop", thread_stop_scene),

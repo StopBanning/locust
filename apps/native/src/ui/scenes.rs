@@ -2659,3 +2659,7 @@ mod scenes_home_cover_tests;
 #[cfg(test)]
 #[path = "scenes_row21_menus_tests.rs"]
 mod scenes_row21_menus_tests;
+
+#[cfg(any(test, feature = "tooling"))]
+#[path = "thread_busy_164_scene.rs"]
+pub(super) mod thread_busy_164_scene;
