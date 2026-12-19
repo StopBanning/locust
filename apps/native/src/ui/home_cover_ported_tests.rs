@@ -490,20 +490,20 @@ fn the_home_glass_scan_uses_electrons_first_stripe_and_ink() {
         .split(", ")
         .collect();
     let (colour, start) = parts[1].rsplit_once(' ').unwrap();
+    let start = number(start);
     let end = number(parts[2].rsplit_once(' ').unwrap().1);
     let pitch = number(parts[4].trim().rsplit_once(' ').unwrap().1);
-    let want = Look::new(true).c(token(colour));
-    let mut stripes: Vec<_> = rt.instances.iter()
-        .filter(|i| i.params[1] == rune::render::KIND_TRIANGLE && near(i.rect[0], rect[0]) && near(i.rect[2], rect[2]))
-        .filter(|i| i.rect[1] >= rect[1] && i.rect[1] < rect[1] + rect[3])
-        .collect();
-    stripes.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
-    assert!(stripes.len() >= 4, "the glass paints at least two scan stripes");
-    let at = |i: usize| stripes[i].rect[1] - rect[1];
-    assert!(near(at(0), number(start)), "first stripe begins at the top, got {at0}", at0 = at(0));
-    assert!(near(stripes[0].rect[3], end - number(start)));
-    assert!(near(at(2) - at(0), pitch), "next stripe is one CSS period later");
-    assert!(stripes.iter().all(|s| same(s.fill, want)), "scan ink must use {colour} at CSS opacity");
+    let ([w, h], drawn) = DRAWN_COVER_SCAN.with(|seen| seen.borrow().clone()).expect("the mounted scanner handed a shape to the canvas");
+    assert!(near(rect[2], w) && near(rect[3], h), "scan shape {w}×{h} must span the mounted glass {rect:?}");
+    let ink = Look::new(true).c(token(colour));
+    let mut expected = rune::Shape::new().view_box(w, h);
+    let mut at = start;
+    while at < h {
+        let lower = at + (end - start);
+        expected = expected.fill(vec![[0.0, at], [w, at], [w, lower], [0.0, lower]], ink);
+        at += pitch;
+    }
+    assert!(drawn == expected, "the mounted scanner must use CSS's {colour}, {start}..{end}px stripe and {pitch}px pitch");
 }
 
 #[test]

@@ -891,6 +891,8 @@ thread_local! {
     pub(super) static COVER_LIT_BODIES: std::cell::RefCell<Vec<(&'static str, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Whether each cover bot drew the face-only shape over its lit body (never the vector bot with its own body).
     pub(super) static COVER_FACE_SHAPES: std::cell::RefCell<Vec<(&'static str, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The exact viewbox and shape handed to the mounted Home canvas, before compositor-local placement.
+    static DRAWN_COVER_SCAN: std::cell::RefCell<Option<([f32; 2], rune::Shape)>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -1284,6 +1286,8 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
             shape = shape.fill(vec![[0.0, y], [w, y], [w, y + 1.0], [0.0, y + 1.0]], ink);
             y += 3.0;
         }
+        #[cfg(test)]
+        DRAWN_COVER_SCAN.with(|drawn| drawn.replace(Some(([w, h], shape.clone()))));
         shape
     })
     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
