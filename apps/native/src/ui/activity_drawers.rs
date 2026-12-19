@@ -33,6 +33,12 @@ pub(super) fn disclosure(key: String, label: String, open: bool, p: &Palette) ->
 /// `.lc-steps__line`'s gap, `var(--lc-space-3)`: between the words, each outcome, and the arrow.
 pub(super) const STEP_LINE_GAP: f32 = 6.0;
 
+/// The closed group is prose, not a control-height label: shell.css:29,
+/// 2018–2029 sets the control size but inherits the body's unitless leading.
+fn step_line_font(l: &crate::look::controls::Look) -> rune::TextStyle {
+    l.ty.control.lh(l.ty.control.size * crate::look::type_::LEADING)
+}
+
 /// A step line's outcomes after its words (ActivityCard.tsx `shownTrace.slice(1)` as `.lc-steps__extra`): each in the
 /// line's own type, never giving way (`flex: none`), led by a muted "·" `--lc-space-3` before it (`::before`), amber
 /// when it says something went wrong (`.lc-steps__extra.is-amber`), else the line's muted ink.
@@ -40,13 +46,13 @@ fn step_extras(key: &str, rest: &[&locust_core::steps_line::Segment], l: &crate:
     rest.iter()
         .map(|seg| {
             // A quiet outcome inherits the line's ink, so brightens with it under the pointer; the dot keeps its own.
-            let said = text(seg.text.clone()).font(l.ty.control);
+            let said = text(seg.text.clone()).font(step_line_font(l));
             let said = if seg.amber { said.color(l.c("amber-text")) } else { said.color(l.c("text-muted")).group_color(l.c("text-secondary")) };
             row()
                 .key(format!("fold-extra/{key}/{}", seg.key))
                 .center_y()
                 .gap(STEP_LINE_GAP)
-                .child(text("\u{b7}").font(l.ty.control).color(l.c("text-muted")))
+                .child(text("\u{b7}").font(step_line_font(l)).color(l.c("text-muted")))
                 .child(said)
         })
         .collect()
@@ -54,7 +60,7 @@ fn step_extras(key: &str, rest: &[&locust_core::steps_line::Segment], l: &crate:
 
 fn step_words(key: &str, text: String, amber: Option<rune::Color>, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    let words = rune::text(text).key(format!("fold-words/{key}")).font(l.ty.control).color(amber.unwrap_or(l.c("text-muted")));
+    let words = rune::text(text).key(format!("fold-words/{key}")).font(step_line_font(&l)).color(amber.unwrap_or(l.c("text-muted")));
     // Amber words keep their ink under the pointer (`.lc-steps__text.is-amber`).
     if amber.is_some() { words } else { words.group_color(l.c("text-secondary")) }
 }

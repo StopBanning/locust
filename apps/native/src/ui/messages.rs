@@ -1031,6 +1031,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         // `.lc-livestep` (shell.css:10052): one row, its parts `--lc-space-4` (8) apart: the face, the orb and word, the
         // clock, the quiet note, the plan's step.
         let mut line = row().w_full().center_y().gap(LIVE_GAP)
+            // .lc-livestep (shell.css:10043–10047) pads the face, action
+            // and caption together, whether the whole plan is in sight or not.
+            .py(crate::look::controls::Look::new(p.dark).t.px("space-3"))
             .child(thread_face(s, "live", 34.0, p))
             // The same live projection supplies the register, words and orb.
             .children(crate::look::orb::view(
