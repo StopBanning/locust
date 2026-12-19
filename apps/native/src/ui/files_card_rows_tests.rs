@@ -40,13 +40,17 @@ fn press(rt: &mut Runtime<State>, e: &ElementInfo) {
     rt.frame(0.20);
 }
 
-// missionView.ts:364-560 `activityEntries` keeps the turn's order and :599-639 `netFileEntries` only filters it;
-// ActivityCard.tsx:566 draws the list as it comes. The two calls that named no file came first, so they are drawn first.
+// Electron 3f8b2e0b2: missionView.ts:3441–3447 preserves the explicit empty command as the name,
+// :512–527 passes it through, and :599–602,625–632 keeps the first row per raw path. The card
+// draws the resulting rows in order (ActivityCard.tsx:410,566); the first tool is its display fallback.
 #[test]
 fn the_card_lists_its_rows_in_the_order_the_turn_made_them() {
     let rt = draw(scene(false));
-    let tops: Vec<f32> = ["edit_file", "write_file", "receipt.ts", "plan.md", "rows.ts"].iter().map(|w| said(&rt, w).rect[1]).collect();
+    assert!(button(&rt, "Edited 4 files").is_some(), "the two empty commands contribute just one row");
+    let tops: Vec<f32> = ["edit_file", "receipt.ts", "plan.md", "rows.ts"].iter().map(|w| said(&rt, w).rect[1]).collect();
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
+    assert!(!shown(&rt).iter().any(|e| e.text.as_deref() == Some("write_file")),
+        "the later unnamed call doesn't get a row by virtue of its display fallback");
 }
 
 // ActivityCard.tsx:609-646: every counted file row has Open, Copy and Show at its right edge whatever the folder; only a
@@ -80,14 +84,15 @@ fn a_press_on_a_file_locust_cannot_reach_says_so_in_words() {
     assert!(!shown(&rt).iter().any(|e| e.text.as_deref() == Some("Locust could not reach that file.")), "no separate card-footer note for a failed copy");
 }
 
-// missionView.ts:556 `tool: detail.tool === detail.name ? undefined : detail.tool` and ActivityCard.tsx:970: a call that
-// named no file reads as its name alone, not its name and then the same word again.
+// Electron ActivityCard.tsx:930–943 shows the tool fallback for an unnamed row;
+// missionView.ts:599–632 deduplicates on the empty name, not that fallback.
 #[test]
 fn a_call_that_named_no_file_reads_its_name_once() {
     let rt = draw(scene(false));
-    for name in ["edit_file", "write_file"] {
-        assert_eq!(shown(&rt).iter().filter(|e| e.text.as_deref() == Some(name)).count(), 1, "{name}");
-    }
+    let els = shown(&rt);
+    assert_eq!(els.iter().filter(|e| e.text.as_deref() == Some("edit_file")).count(), 1);
+    assert!(!els.iter().any(|e| e.text.as_deref() == Some("write_file") || e.text.as_deref() == Some("Edit")),
+        "the first unnamed tool is displayed once, without another name or alias");
 }
 
 fn card(rt: &Runtime<State>) -> ElementInfo {
@@ -218,15 +223,25 @@ fn the_unreported_files_use_the_recorded_runtime_and_a_stopped_row_explains_itse
     for item in &mut pane.items {
         if let ledger::Item::Tool { detail, name, status, .. } = item {
             detail.reported_by = "codex".into();
-            if name == "write_file" {
+            // missionView.ts:625–632 holds the first of the two empty keys.
+            if name == "edit_file" {
                 *status = ledger::Status::Running;
             }
         }
     }
+    pane.items.insert(2, ledger::Item::Tool {
+        name: "Write".into(),
+        summary: "notes/unknown.md".into(),
+        status: ledger::Status::Done,
+        detail: Box::new(ledger::ToolDetail { reported_by: "codex".into(), ..Default::default() }),
+    });
     pane.snapshot.items = pane.items.clone();
     let rt = draw(s);
     let runtime = said(&rt, "Codex CLI did not report the change");
-    assert!(runtime.rect[0] > said(&rt, "edit_file").rect[0]);
+    let first_row = said(&rt, "edit_file");
+    assert!(runtime.rect[0] > first_row.rect[0]);
+    assert_eq!(said(&rt, "not confirmed").rect[1], first_row.rect[1],
+        "the retained unnamed row still explains its unsettled state");
     assert!(!shown(&rt).iter().any(|e| e.text.as_deref() == Some("Claude Code did not report the change")), "not the teammate’s current Claude route");
     assert_eq!(said(&rt, "not confirmed").help.as_deref(),
         Some("Codex CLI started this change and never said it finished. The file may still have changed."));
