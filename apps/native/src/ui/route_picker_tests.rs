@@ -853,3 +853,32 @@ fn job172_the_model_chips_disclosure_is_keyboard_reachable_and_resets_on_reopen(
     assert!(fold["states"].as_array().is_some_and(|states| states.iter().any(|v| v == "collapsed")), "{fold}");
     assert!(!rt.state.older_models_open);
 }
+
+// Opt-in screenshot witness for the two mounted RoutePicker.tsx:684–696 states.
+// Uses the same named model menu scene as the Electron comparison; no picture pin.
+#[test]
+#[ignore = "opt-in full-window Older versions comparison capture"]
+fn job172_capture_older_versions_on_the_real_picker() {
+    fn seed(s: &mut State) {
+        crate::scenes::menu_model_scene(s);
+        s.appearance = Some(std::env::var_os("LOCUST_PICKER_LIGHT").is_none());
+        s.mac_glass = false;
+        s.home.current_version = "0.883.0".into();
+    }
+    const SCENES: &[(&str, fn(&mut State))] = &[("older-versions", seed)];
+    let path = std::path::PathBuf::from(std::env::var_os("LOCUST_PICKER_CAPTURE").expect("capture path"));
+    let tree = path.with_extension("tree.json");
+    let mut args = vec![
+        "--scene".into(), "older-versions".into(),
+        "--size".into(), "1219x800".into(),
+        "--snap".into(), path.to_string_lossy().into_owned(),
+        "--tree".into(), tree.to_string_lossy().into_owned(),
+        "--at".into(), "1".into(), "--scale".into(), "1".into(),
+    ];
+    if std::env::var_os("LOCUST_PICKER_EXPAND").is_some() {
+        let clicks = path.with_extension("script.json");
+        std::fs::write(&clicks, r#"[{"t":0.35,"type":"click","key":"picker-fold-claude"}]"#).unwrap();
+        args.extend(["--script".into(), clicks.to_string_lossy().into_owned()]);
+    }
+    crate::picture_render(SCENES, args);
+}
