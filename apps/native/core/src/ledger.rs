@@ -2591,6 +2591,17 @@ pub struct Snapshot {
     pub damaged: bool,
 }
 impl Snapshot {
+    /// App.tsx:10720–10724 (3f8b2e0b2): the marker labels the restored
+    /// run, while the elapsed conversation clock still begins at the origin.
+    pub fn started_marker_at(&self) -> &str {
+        match self.turn_metas.last() {
+            Some(m) if m.mission_id == self.tip => &m.created_at,
+            // Older synthetic and single-record views already supply an instant.
+            _ if self.tip.is_empty() || self.turn_metas.is_empty() => &self.started_at,
+            _ => "",
+        }
+    }
+
     /// Index the assembled projection, without cloning link text or changing event order.
     pub fn index_peer_links(&mut self) {
         let mut by_mission = HashMap::<String, Vec<usize>>::new();
@@ -2969,8 +2980,6 @@ impl Session {
             if index == 0 {
                 snapshot.started_at = reader.transcript.metadata.as_ref().map(|m| m.created_at.clone()).unwrap_or_default();
                 snapshot.started_label_minute = now.timestamp().div_euclid(60);
-                snapshot.started_label = reader.transcript.metadata.as_ref().and_then(|m|
-                    crate::time_marker::started_label(&m.created_at, now.with_timezone(&chrono::Local).naive_local()));
             }
             let mut stitched = false;
             if let Some(m) = &reader.transcript.metadata {
@@ -3142,6 +3151,9 @@ impl Session {
                 _ => None,
             };
         }
+        snapshot.started_label = crate::time_marker::started_label(
+            snapshot.started_marker_at(), now.with_timezone(&chrono::Local).naive_local(),
+        );
         snapshot.index_peer_links();
         self.last = Some(snapshot.clone());
         Ok(snapshot)

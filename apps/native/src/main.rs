@@ -939,7 +939,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         let minute = (wall.floor() as i64).div_euclid(60);
         if pane.snapshot.started_label_minute != minute {
             let local_now = bench_now().map_or_else(chrono::Local::now, |now| now.with_timezone(&chrono::Local));
-            let label = locust_core::time_marker::started_label(&pane.snapshot.started_at, local_now.naive_local());
+            let label = locust_core::time_marker::started_label(pane.snapshot.started_marker_at(), local_now.naive_local());
             changed |= pane.snapshot.started_label != label;
             pane.snapshot.started_label = label;
             pane.snapshot.started_label_minute = minute;
