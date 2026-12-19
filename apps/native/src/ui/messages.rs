@@ -523,18 +523,16 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                         };
                         (segment, shown)
                     }).collect();
-                let mut line = finished_turn_meta(&format!("{conversation}/trace/{index}"), segments, p);
-                // Thread.tsx:688: the finished turn's last reply offers Copy at the end of its trace.
-                if let Some(reply) = items[start..index].iter().rev().find_map(|item| match item {
+                // Thread.tsx:688: Copy is the literal last child when the finished turn replied.
+                let copy = items[start..index].iter().rev().find_map(|item| match item {
                     ledger::Item::Assistant { text, .. } => {
                         let words = locust_core::protocol_tags::shown_text_shared(text);
                         (!words.trim().is_empty()).then(|| words.to_string())
                     }
                     _ => None,
-                }) {
-                    line = line.child(reply_actions::thread_copy_button(s, reply, p)
-                        .key(format!("{conversation}/trace-copy/{index}")));
-                }
+                }).map(|reply| reply_actions::thread_copy_button(s, reply, p)
+                    .key(format!("{conversation}/trace-copy/{index}")));
+                let line = finished_turn_meta(&format!("{conversation}/trace/{index}"), segments, copy, p);
                 let show_undo = foot.is_some();
                 // shell.css:23099–23103: a reply's hover also reveals its following footer's Copy.
                 let mut body = col().w_full().gap(8.0)
@@ -1312,30 +1310,58 @@ fn finished_trace_has_segment(segment: &locust_core::activity_trace::Segment, fi
 /// TurnFoot's trailing dot has 6px on each side (shell.css:15089–15096, `--lc-space-3`).
 const TRACE_GAP: f32 = 6.0;
 const TRACE_LEADING: f32 = 1.6;
+// shell.css:12370–12373 clips the inline-block without rounding its corners.
+const TRACE_RECTANGULAR_CLIP: f32 = 0.0;
 
 /// Thread.tsx:682–688 keeps the activity trace in order. The finished footer
 /// overrides the fold's prefix dots and ellipsis (shell.css:15072–15097):
 /// move a normal part whole, wrap a part longer than the line, end the previous
 /// part with the dot so a line never starts with punctuation.
-fn finished_turn_meta(key: &str, segments: Vec<(&locust_core::activity_trace::Segment, String)>, p: &Palette) -> El {
+fn finished_turn_meta(
+    key: &str,
+    segments: Vec<(&locust_core::activity_trace::Segment, String)>,
+    copy: Option<El>,
+    p: &Palette,
+) -> El {
     let l = crate::look::controls::Look::new(p.dark);
+    // Unitless line-height inherits separately for the UI words and the mono
+    // time (shell.css:12359–12364,15072–15075).
     let body = type_::BODY.lh(type_::BODY.size * TRACE_LEADING);
-    let duration = RAIL_META.lh(body.line_px());
+    let duration = RAIL_META.lh(RAIL_META.size * TRACE_LEADING);
+    let body_descent = rune::text::line_descent(body);
+    let duration_descent = rune::text::line_descent(duration);
+    let line_descent = body_descent.max(duration_descent);
     let mut line = row().w_full().flex_wrap().gaps(0.0, TRACE_GAP).items_end().key(key.to_owned());
     let mut segments = segments.into_iter().enumerate().peekable();
     while let Some((i, (segment, shown))) = segments.next() {
         let key = format!("{key}/{}", segment.key);
-        let (font, ordinary_ink) = if i == 0 { (duration, "text-secondary") } else { (body, "text-muted") };
+        let (font, descent, ordinary_ink) =
+            if i == 0 { (duration, duration_descent, "text-secondary") } else { (body, body_descent, "text-muted") };
+        let has_separator = segments.peek().is_some();
+        // CSS inline-block normally aligns its last text baseline. The literal
+        // last child clips instead and aligns by the bottom of its box.
+        // The first segment remains inline and a real Copy button is a child.
+        // shell.css:12370–12373,15077–15097; Thread.tsx:682–688.
+        let clipped = i != 0 && !has_separator && copy.is_none();
+        let part_descent =
+            if clipped { 0.0 } else if has_separator { descent.max(body_descent) } else { descent };
         let ink = if segment.tone.as_deref() == Some("amber") { "amber-text" } else { ordinary_ink };
         let words = text(shown).key(format!("{}/words", key.replace("/trace/", "/trace-words/"))).font(font).color(l.c(ink));
         let words = if i == 0 { words.no_wrap() } else { words.shrink().min_w(0.0).wrap() };
-        let mut part = row().shrink().min_w(0.0).items_end().gap(TRACE_GAP).key(key.clone()).child(words);
-        if segments.peek().is_some() {
-            part = part.child(text("·").key(format!("{}/dot", key.replace("/trace/", "/trace-dots/"))).font(body).color(l.c("text-muted")));
+        let mut part = row().shrink().min_w(0.0).items_end().gap(TRACE_GAP).key(key.clone())
+            .child(words.mb(if clipped { 0.0 } else { part_descent - descent }));
+        if has_separator {
+            part = part.child(text("·").key(format!("{}/dot", key.replace("/trace/", "/trace-dots/")))
+                .font(body).color(l.c("text-muted")).mb(part_descent - body_descent));
         }
-        line = line.child(part);
+        if clipped {
+            part = part.clip_rounded(TRACE_RECTANGULAR_CLIP);
+        }
+        // Bottom-align flex children after making room for the same descent
+        // in each. This aligns the final line even when a part wraps.
+        line = line.child(part.mb(line_descent - part_descent));
     }
-    line
+    line.children(copy.map(El::self_center))
 }
 
 #[cfg(test)]
