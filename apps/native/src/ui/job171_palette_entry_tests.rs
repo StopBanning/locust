@@ -63,6 +63,8 @@ fn palette_opens_on_electrons_tween_and_stays_pinned() {
         let surface = ease.eval(t as f32 / panel_time);
         near(scrim.opacity, ease.eval(t as f32 / scrim_time), 0.04);
         near(panel.opacity / scrim.opacity, surface, 0.04);
+        // The CSS animates the whole panel, not its input or the results a second time.
+        near(elt(&rt, "palette-query").opacity, panel.opacity, 0.004);
         near(panel.scale, travel + (1.0 - travel) * surface, 0.002);
         near(panel.target[1], top, 0.05);
 
@@ -85,6 +87,7 @@ fn palette_reduced_motion_and_escape_are_cuts() {
     open(&mut rt);
     near(elt(&rt, "dialog-scrim-palette").opacity, 1.0, 0.001);
     near(elt(&rt, "command-palette").scale, 1.0, 0.001);
+    near(elt(&rt, "palette-query").opacity, 1.0, 0.001);
     rt.key(Key::Escape.into());
     rt.frame(0.0);
     assert!(!rt.state.palette_open);
