@@ -686,6 +686,35 @@ fn drops_a_retired_password_from_the_file_once_it_is_older_than_a_week() {
     assert!(!open_all().contains(&old));
 }
 
+// a-called-link-review.test.ts:162 moves the clock by its own literal, 7 * 24 * 60 * 60_000 + 1, and routine-hooks.ts:14,21
+// keeps a retired password while `at - retired.at < WEEK`: a moment short of seven days it is still in the file.
+#[test]
+fn a_retired_password_stays_until_seven_days_by_the_clock_have_passed() {
+    let f = Fixture::new(&["Summarize the event."]);
+    f.hooks.sync().unwrap();
+    let old = f.hooks.state(&f.routine_id, false).unwrap().url.unwrap().rsplit('/').next().unwrap().to_owned();
+    let mut routine = crate::routines::progress::get(&f.store, &f.routine_id).unwrap().unwrap();
+    routine["schedule"] = Value::Null;
+    crate::routines::save(&f.store, routine).unwrap();
+    f.hooks.sync().unwrap();
+    let kept = || {
+        let disk: Value = serde_json::from_str(&std::fs::read_to_string(&f.hooks_file).unwrap()).unwrap();
+        disk["entries"].as_object().unwrap().values().flat_map(|entry| {
+            let mut all = vec![f.secrets.open(entry["secret"].as_str().unwrap()).unwrap()];
+            for r in entry["retired"].as_array().into_iter().flatten() {
+                all.push(f.secrets.open(r["secret"].as_str().unwrap()).unwrap());
+            }
+            all
+        }).any(|secret| secret == old)
+    };
+    f.advance(7 * 24 * 60 * 60_000 - 1);
+    f.hooks.sync().unwrap();
+    assert!(kept(), "still inside the week a call can arrive");
+    f.advance(2);
+    f.hooks.sync().unwrap();
+    assert!(!kept(), "a week and a moment later it is gone");
+}
+
 // case: does not leave the caller's content type outside the untrusted block
 #[test]
 fn does_not_leave_the_callers_content_type_outside_the_untrusted_block() {
