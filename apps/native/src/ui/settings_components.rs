@@ -178,7 +178,11 @@ fn choice(l: &Look, key: &str, words: &str, checked: bool, family: Option<rune::
     let choice = crate::look::press::pressed_scale(choice, crate::look::motion::SEGMENT_PRESS_SCALE);
     // The font preview is itself the keyed radio text. Give it an ancestor hover group
     // so it lifts its ink without replacing the preview font, role, or press target.
-    if font_preview { row().hover_group().child(choice) } else { choice }
+    if font_preview {
+        crate::look::press::hover_fade(row().hover_group(), crate::look::press::Fade::SEGMENT).child(choice)
+    } else {
+        choice
+    }
 }
 
 /// .lc-control and .lc-control--boxed (shell.css:9095–9156).
