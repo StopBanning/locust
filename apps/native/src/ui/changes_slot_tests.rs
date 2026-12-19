@@ -265,6 +265,10 @@ fn capture_job163_changes() {
         pane.header.id = "codec".into();
         s.teammates[0].id = "codec".into();
         pane.snapshot.started_at = at.into();
+        // App.tsx:10720–10724: this picture reopens the saved run on the
+        // same local day as its Electron pair. The fixture bypasses Session.
+        let day = chrono::DateTime::parse_from_rfc3339(at).unwrap().with_timezone(&chrono::Local).naive_local();
+        pane.snapshot.started_label = locust_core::time_marker::started_label(at, day);
         pane.snapshot.run_end = Some(ledger::RunEnd::Completed);
         s.ledger_restored = true;
         s.recent = vec![ConversationRow {
