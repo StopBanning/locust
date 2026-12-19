@@ -234,7 +234,8 @@ fn open_on_a_seen_file_locust_cannot_reach_says_so_in_words() {
     assert!(shown(&rt).iter().any(|e| e.text.as_deref() == Some("Locust could not reach that file.")));
 }
 
-// Invisible to the suite: run alone with LOCUST_FILES_CARD_REVIEW=<folder> to write the scenes' pictures, dark and light.
+// Invisible to the suite: run alone with LOCUST_FILES_CARD_REVIEW=<folder> to write unpinned pictures
+// and layout records, dark and light, at the paired Electron viewport.
 #[test]
 fn render_files_card_for_review() {
     let Some(path) = std::env::var_os("LOCUST_FILES_CARD_REVIEW") else { return };
@@ -247,7 +248,9 @@ fn render_files_card_for_review() {
     ];
     let name = std::env::var("LOCUST_FILES_CARD_SCENE").unwrap_or_else(|_| "thread-files".into());
     crate::picture_render(SCENES, vec!["--scene".into(), name.clone(),
-        "--snap".into(), dir.join(format!("{name}.png")).to_string_lossy().into_owned(), "--at".into(), "2".into(), "--scale".into(), "1".into()]);
+        "--snap".into(), dir.join(format!("{name}.png")).to_string_lossy().into_owned(),
+        "--tree".into(), dir.join(format!("{name}.tree.json")).to_string_lossy().into_owned(),
+        "--at".into(), "2".into(), "--scale".into(), "1".into(), "--size".into(), "1219x800".into()]);
 }
 
 struct FileFixture(std::path::PathBuf);
