@@ -1498,6 +1498,35 @@ fn a_failing_check_shows_its_card_and_sends_back_to_fix() {
     assert!(msg_text.contains("passed after fix 1."), "{msg_text}");
 }
 
+// Electron App.tsx:7621–7626,10341–10347 (3f8b2e0b2): reopening a saved turn
+// puts it in runs under the shown key; the PR controls belong to that header.
+fn open_pr_thread(store: &Store, rt: &mut Runtime<State>) {
+    let _engine = native::hooks::install(store.clone(), None);
+    let mission = "m_pr_fixture";
+    let work = store.root().parent().unwrap().join("work");
+    native::set_open_folder(store, &work).unwrap();
+    let mut team: Value = serde_json::from_slice(&std::fs::read(store.teammates_json_path().unwrap()).unwrap()).unwrap();
+    team["missionOwners"][mission] = json!("tm_codec");
+    store.save_json("teammates.json", &team).unwrap();
+    let ledger_dir = store.ledger_dir().unwrap();
+    std::fs::create_dir_all(&ledger_dir).unwrap();
+    write_synthetic_turn(&ledger_dir, mission, None, "Fix the totals", "The totals are fixed.", None, "2026-10-02T09:00:00.000Z");
+    let path = ledger_dir.join(format!("{mission}.jsonl"));
+    let tape = std::fs::read_to_string(&path).unwrap().replace("\"ws_test\"", "\"native\"");
+    std::fs::write(path, tape).unwrap();
+    rt.update(|s, _| {
+        s.browser.initialized = true; // This headless window has no browser surface.
+        s.home.folder_path = Some(work.to_string_lossy().into_owned());
+        s.layout_pref = "wide".into();
+        refresh_recent(s);
+    });
+    pump(rt, "the saved PR conversation listed", |s| s.recent.iter().any(|r| r.id == mission));
+    click(rt, &format!("recent-{mission}"));
+    pump(rt, "the saved PR conversation opened", |s| {
+        s.ledger.as_ref().is_some_and(|p| p.snapshot.tip == mission && !p.loading && !p.snapshot.running)
+    });
+}
+
 // case: apps/desktop/src/renderer/src/App.tsx:10805–10810 — Ask consumes the notice; Open does not, and a later notice can be dismissed.
 #[test]
 fn a_branch_pull_request_shows_its_chip_watches_and_shows_the_news_banner() {
@@ -1541,7 +1570,7 @@ fn a_branch_pull_request_shows_its_chip_watches_and_shows_the_news_banner() {
         }
     }
 
-    let (dirs, _store, mut rt) = window();
+    let (dirs, store, mut rt) = window();
     let work = dirs.0.join("work");
     let run_git = |args: &[&str]| {
         let out = std::process::Command::new("git")
@@ -1567,13 +1596,10 @@ fn a_branch_pull_request_shows_its_chip_watches_and_shows_the_news_banner() {
         s.pr.commits = Arc::new(FolderCommits::new(Box::new(FakeGh(AtomicUsize::new(0)))));
         s.pr.link_reader = Arc::new(PullLinkReader::new(fake_gh.clone()));
         s.pr.folder = None;
-        // The PR chip is in the workroom header, which the start screen has none of (App.tsx:10088-10144): the
-        // conversation has said something, as one whose branch has a pull request has.
-        let id = s.teammates[s.selected].id.clone();
-        s.conversations.entry(id).or_default().turns.push(("You".into(), "Fix the totals".into()));
         s.pr.record_opened_urls = true;
     });
 
+    open_pr_thread(&store, &mut rt);
     pump(&mut rt, "pull request chip in header", |s| {
         s.pr.current.as_ref().is_some_and(|(_, pr)| pr.is_some())
     });
@@ -1679,7 +1705,7 @@ mod watched_pull_request {
 
     /// The window on Codec's folder, a git repository on a branch whose pull request `gh` reads as `reads`.
     pub(super) fn pr_window(reads: Vec<Value>) -> (Dirs, Runtime<State>, Arc<ScriptedGhCount>) {
-        let (dirs, _store, mut rt) = window();
+        let (dirs, store, mut rt) = window();
         let work = dirs.0.join("work");
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git").args(args).current_dir(&work).output().unwrap();
@@ -1701,11 +1727,8 @@ mod watched_pull_request {
         rt.update(move |s, _| {
             s.pr.commits = Arc::new(FolderCommits::new(Box::new(Counting(reads, counted))));
             s.pr.folder = None;
-            // The PR chip is in the workroom header, which the start screen has none of (App.tsx:10088-10144): the
-            // conversation has said something, as one whose branch has a pull request has.
-            let id = s.teammates[s.selected].id.clone();
-            s.conversations.entry(id).or_default().turns.push(("You".into(), "Fix the totals".into()));
         });
+        open_pr_thread(&store, &mut rt);
         pump(&mut rt, "the pull request chip", |s| s.pr.current.as_ref().is_some_and(|(_, pr)| pr.is_some()));
         settle(&mut rt);
         (dirs, rt, gh)
