@@ -605,3 +605,32 @@ fn is_left_out_when_the_part_says_nothing_usable() {
         assert!(completed_tool(&events).get("durationMs").is_none());
     }
 }
+
+// "reports a record it cannot parse as a diagnostic and keeps going" (opencode-events.test.ts:310-315) feeds the
+// `opencode run` reader a raw line. Electron's app reads `opencode run` only for a side question outside Approve each
+// (codex-mission.ts:2349); the native app forks those on the server too, so every OpenCode 1 record reaches this
+// normalizer from the server's event stream. There Electron's reader skips a record it cannot parse and reads on
+// (opencode-serve-run.ts:569-575: `JSON.parse` in a try, `continue`), and so does opencode_serve.rs `read_events`.
+#[test]
+fn the_servers_reader_skips_a_record_it_cannot_parse_and_reads_on() {
+    use crate::runtime::opencode_serve::{event_channel, read_events};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stream = concat!(
+        "data: {not json\n\n",
+        "data: {\"type\":\"message.part.updated\",\"properties\":{\"sessionID\":\"ses_1\"}}\n\n",
+        "data: [1,\n\n",
+        "data: {\"type\":\"session.idle\",\"properties\":{\"sessionID\":\"ses_1\"}}\n\n",
+    );
+    let (tx, rx) = event_channel();
+    let (end, sid, overflow) = (AtomicBool::new(false), Mutex::new(Some("ses_1".to_owned())), AtomicBool::new(false));
+    read_events(std::io::Cursor::new(stream.as_bytes().to_vec()), &tx, &end, &sid, &overflow);
+    let read: Vec<Value> = rx.try_iter().map(Result::unwrap).collect();
+    assert_eq!(
+        read.iter().map(|v| v["type"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["message.part.updated", "session.idle"],
+        "the unparseable records are left out, nothing else"
+    );
+    assert!(end.load(Ordering::Relaxed), "it read on to the session's idle");
+    assert!(!overflow.load(Ordering::Relaxed));
+}
