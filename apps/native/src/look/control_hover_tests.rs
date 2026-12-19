@@ -19,7 +19,7 @@ fn view(s: &S, _: &mut rune::Cx<S>) -> El {
     let l = Look::new(s.dark);
     col()
         .padding(20.0)
-        .gap(20.0)
+        .gap(12.0)
         .child(switch(&l, s.on, "Scout", s.disabled).key("switch").on_press(|_: &mut S| {}))
         .child(button(&l, "Save", Tone::Neutral, s.disabled).key("button").on_press(|_: &mut S| {}))
         .child(primary_button(&l, "Send", s.disabled).key("primary").on_press(|_: &mut S| {}))
@@ -29,6 +29,8 @@ fn view(s: &S, _: &mut rune::Cx<S>) -> El {
         .child(row().key("button-rest-edge").w(60.0).h(30.0).radius(l.t.px("radius-control")).fill(l.c("bg-control")).border(1.0, l.c("border-control")))
         .child(chip(&l, "30 days", false).key("off-chip").on_press(|_: &mut S| {}))
         .child(chip(&l, "90 days", true).key("on-chip").on_press(|_: &mut S| {}))
+        .child(ghost_button(&l, "Cancel").key("ghost").on_press(|_: &mut S| {}))
+        .child(deny_button(&l, "Deny").key("deny").on_press(|_: &mut S| {}))
         .child(row().key("away").w(60.0).h(30.0))
 }
 
@@ -246,4 +248,29 @@ fn an_ordinary_button_does_not_tween_its_active_transform() {
     rt.pointer_up(x + 160.0, y);
     rt.frame(0.0);
     assert_eq!(info(&rt, "button").scale, 1.0);
+}
+
+// .lc-ghostbutton (shell.css:11272–11288) and .lc-denybutton
+// (:15248–15265) fade backgrounds, neither authors an active transform.
+#[test]
+fn the_ghost_and_deny_buttons_fade_their_wash_without_an_active_scale() {
+    for dark in [false,true] {
+        let l = Look::new(dark);
+        let mut rt = window(S { dark, on: false, disabled: false });
+        for (key, role) in [("ghost", "hover-surface-strong"), ("deny", "red-tint")] {
+            point_at(&mut rt, key);
+            run(&mut rt, seconds("motion-hover") / 4.0);
+            let mid = info(&rt, key).hover;
+            assert!(mid > 0.05 && mid < 0.95, "{key}: hover must be mid-transition: {mid}");
+            run(&mut rt, seconds("motion-hover"));
+            assert!(near(paint(&rt, key).0, l.c(role).premul(1.0)));
+            let (x,y) = rt.find(key).unwrap();
+            rt.pointer_down(x,y);
+            run(&mut rt, seconds("motion-press"));
+            assert_eq!(info(&rt,key).scale, 1.0, "{key} has no authored active transform");
+            rt.pointer_move(295.0,395.0);
+            rt.pointer_up(295.0,395.0);
+            run(&mut rt, seconds("motion-hover"));
+        }
+    }
 }
