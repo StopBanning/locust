@@ -282,3 +282,5 @@ and none of these values affect the text line's own metrics.
 The primary button uses CSS `transform var(--lc-motion-press) var(--lc-ease)` in both directions
 (`shell.css:11327–11336`, `tokens.css:599–602`). Existing `press_motion` still lands on down and only eases out;
 controls without either opt-in retain Rune's existing default.
+
+- **Clipped canvas playback:** opt-in `El::on_intersection` reports the first sample and changes against the window and ancestor paint clips, including partial intersections. It leaves the existing half-visible `on_visible` rule intact. Locust binds the thread’s orb beat to this observer, as Electron’s `Orb.tsx:231–243` does.

@@ -27,11 +27,20 @@ impl<S: 'static> Runtime<S> {
         let (top, view) = self.page_window();
         for i in 0..self.nodes.len() {
             let n = &self.nodes[i];
-            if n.handlers.get().is_none_or(|h| h.on_visible.is_none()) || self.subtree_exiting(i) { continue; }
+            let Some(h) = n.handlers.get().filter(|h| h.on_visible.is_some()) else { continue };
+            if self.subtree_exiting(i) { continue; }
             let Some(&drawn) = self.drawn.get(i) else { continue };
-            let on = on_screen([drawn[0], drawn[1] - top, drawn[2], drawn[3]], (self.viewport.0, view));
+            let on = if h.on_intersection {
+                let scale = self.env.scale;
+                let clip = self.inh_scratch[i].clip;
+                let [x, y, w, h] = drawn;
+                (x + w).min(clip[2] / scale).min(self.viewport.0) > x.max(clip[0] / scale).max(0.0)
+                    && (y + h).min(clip[3] / scale).min(top + view) > y.max(clip[1] / scale).max(top)
+            } else {
+                on_screen([drawn[0], drawn[1] - top, drawn[2], drawn[3]], (self.viewport.0, view))
+            };
             seen.insert(n.id, on);
-            if last.get(&n.id).copied().unwrap_or(false) != on {
+            if last.get(&n.id).copied().or_else(|| (!h.on_intersection).then_some(false)) != Some(on) {
                 let path = n.path.clone();
                 self.queue.retain(|a| !matches!(a, Action::Visible(p, _) if *p == path));
                 self.queue.push(Action::Visible(path, on));
