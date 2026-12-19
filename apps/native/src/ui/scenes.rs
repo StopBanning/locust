@@ -2671,3 +2671,7 @@ mod thread_busy_164_header_tests;
 #[cfg(test)]
 #[path = "thread_busy_164_shell_tests.rs"]
 mod thread_busy_164_shell_tests;
+
+#[cfg(test)]
+#[path = "thread_busy_164_rail_tests.rs"]
+mod thread_busy_164_rail_tests;
