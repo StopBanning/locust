@@ -104,7 +104,12 @@ pub fn primary_button(l: &Look, label: &str, disabled: bool) -> El {
     if disabled {
         e = e.opacity(0.5);
     } else {
-        e = e.hover(l.c("primary-bg-hover")).press_scale(0.98);
+        // shell.css:11327–11336: background uses motion-hover; only the
+        // primary control also transitions transform on the way in and out.
+        let hover = super::press::ease(super::motion::CONTROL_HOVER_SECONDS);
+        let press = super::press::ease(super::motion::PRESS_RELEASE_SECONDS);
+        e = e.hover(l.c("primary-bg-hover")).hover_motion(hover, hover)
+            .press_scale(super::motion::SEGMENT_PRESS_SCALE).press_transition(press, press);
     }
     focusable(l, e, label, disabled)
 }
@@ -120,8 +125,13 @@ pub fn chip(l: &Look, label: &str, on: bool) -> El {
         .radius(crate::look::shape::CONTROLS_CHIP_PILL)
         .fill(fill)
         .border(1.0, l.c(border))
-        .hover(l.c("bg-selected"))
         .child(text(label.to_owned()).font(TextStyle::new(crate::look::type_::CONTROL_TAG_PX, 400.0).mono()).color(l.c(ink)));
+    // The equally specific .lc-chip.is-on follows :hover in the cascade.
+    // shell.css:16033–16053; only the unselected background can change.
+    let e = if on { e } else {
+        let curve = super::press::ease(super::motion::CONTROL_HOVER_SECONDS);
+        e.hover(l.c("bg-selected")).hover_motion(curve, curve)
+    };
     focusable(l, e, label, false)
 }
 

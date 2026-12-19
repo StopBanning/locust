@@ -277,3 +277,8 @@ still apply; only the reply opts in. Numbered lists and other consumers are unch
 are opt-in paint only: inline code in Native replies follows Electron's mono ascent/descent plus vertical padding and
 border (`shell.css:1861–1869,16313–16320`), including beside inline math. Default span decorations still use cap height
 and none of these values affect the text line's own metrics.
+
+**Primary control transform (Job 170).** `El::press_transition` opts into separate pointer-down and release curves.
+The primary button uses CSS `transform var(--lc-motion-press) var(--lc-ease)` in both directions
+(`shell.css:11327–11336`, `tokens.css:599–602`). Existing `press_motion` still lands on down and only eases out;
+controls without either opt-in retain Rune's existing default.

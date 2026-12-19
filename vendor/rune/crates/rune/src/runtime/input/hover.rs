@@ -389,10 +389,10 @@ impl<S: 'static> Runtime<S> {
             let down = self.allowed(i) && captured == Some(n.path.as_str()) && capture_inside;
             let pressed = down && n.vis.press.a > 0.0;
             let id = n.id;
-            // `El::press_motion`: both land on the down and let go on the app's curve. Without it, Rune's own
-            // springs: a quick one in, a snappy one (overlay) or a pop (scale) out.
+            // Explicit tracks may animate in and out; without one the press
+            // lands immediately and Rune releases with its usual spring.
             let (land, release) = match n.vis.press_motion.as_deref() {
-                Some(&out) => (Anim::INSTANT, Some(out)),
+                Some(&(down, out)) => (down, Some(out)),
                 None => (motion::INSTANT.into(), None),
             };
             changed |= self.scene.store().target(id, P_PRESS).unwrap_or(0.0) != pressed as u8 as f32;

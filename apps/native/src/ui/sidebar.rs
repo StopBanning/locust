@@ -2208,7 +2208,14 @@ fn sidebar_head(s: &State, l: &crate::look::controls::Look) -> El {
                     .group_color(l.c("text-primary")).key("sidebar-add-mark"))
                 .hover(l.c("hover-surface-strong"))
                 .hover_group()
-                .press_scale(0.94)
+                // .lc-iconbutton, shell.css:248–269: background and glyph
+                // use the hover tween; the active transform is not in it.
+                .hover_motion(
+                    crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS),
+                    crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS),
+                )
+                .press_scale(crate::look::motion::SEND_PRESS_SCALE)
+                .press_motion(rune::Anim::INSTANT)
                 .role("button")
                 .label("Add")
                 .help("Add")

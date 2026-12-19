@@ -325,8 +325,13 @@ impl El {
     /// background out. With it the press also lands at once on the down, as `:active` does,
     /// rather than on Rune's quick spring. Without it the press springs in, the overlay springs
     /// out snappily and the scale pops back.
-    pub fn press_motion(mut self, release: impl Into<Anim>) -> Self {
-        self.vis.cold_mut().press_motion = Some(Box::new(release.into()));
+    pub fn press_motion(self, release: impl Into<Anim>) -> Self {
+        self.press_transition(Anim::INSTANT, release)
+    }
+    /// Opt-in CSS-style transition on both sides of an active state. Existing
+    /// `press_motion` callers still land at once and animate only the release.
+    pub fn press_transition(mut self, down: impl Into<Anim>, release: impl Into<Anim>) -> Self {
+        self.vis.cold_mut().press_motion = Some(Box::new((down.into(), release.into())));
         self
     }
     /// The curve the [`focus_within_ring`](Self::focus_within_ring) and
