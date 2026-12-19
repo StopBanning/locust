@@ -530,3 +530,21 @@ fn the_home_teammate_card_mounts_the_same_rig_whether_idle_or_working() {
     assert!(rt.state.bot_stage.face_key(slot).is_some_and(|key| key.contains("working")), "the same card must hand its working state to the rig");
     assert!(info(&rt, "bot-home-card-face-codec").path.contains("home-card-codec"));
 }
+
+#[test]
+fn home_cards_keep_the_same_live_slot_when_plush_is_selected() {
+    // HomeTeam.tsx:123–125 mounts TeammateBot; Bot.tsx:2217–2219,2346 and 2517 draw the chosen material.
+    let mut state = State::default();
+    crate::scenes::home_cover_scene(&mut state);
+    state.demo = true;
+    let mut rt = Runtime::new(state, crate::view, (1219.0, 800.0), Env::new(false, 1.0));
+    settle(&mut rt);
+    let slot = "home-card-face-codec";
+    let key = "bot-home-card-face-codec";
+    let path = info(&rt, key).path;
+    assert_eq!(rt.state.bot_stage.drawn_plush(slot), Some(false));
+    rt.update(|s, _| s.settings_panel.settings.plush = true);
+    settle(&mut rt);
+    assert_eq!(rt.state.bot_stage.drawn_plush(slot), Some(true));
+    assert_eq!(info(&rt, key).path, path, "the card stays in its own place while changing material");
+}

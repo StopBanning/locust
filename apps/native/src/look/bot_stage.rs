@@ -723,6 +723,12 @@ impl BotStage {
         self.inner.borrow().bots.get(slot_key).map(|slot| slot.cached.pose)
     }
 
+    /// The material of the last drawn rig, for a mounted window witness.
+    #[cfg(test)]
+    pub fn drawn_plush(&self, slot_key: &str) -> Option<bool> {
+        self.inner.borrow().bots.get(slot_key).map(|slot| slot.cached.plush)
+    }
+
     /// `live_body`, placed by the GPU: the picture is painted for the head's turn alone (`bot_body::turn_only`) and
     /// only when it turns a step, and the returned place shifts, stretches and tilts it (`bot_body::lit_bot_placed`).
     pub fn live_body_placed(&self, slot_key: &str, spec: &super::bots::BotDrawSpec<'_>) -> Option<(rune::Pixels, super::bots::bot_body::BodyPlace)> {
