@@ -3399,6 +3399,31 @@ mod automation_audit_tests {
         rt.pointer_up(x + w / 2.0, y + h / 2.0);
     }
 
+    // AutomationsScreen.tsx:379–410 gives Export/Pause/Edit/Remove .lc-iconbutton;
+    // shell.css:248–273 transitions the hover, not the active transform.
+    #[test]
+    fn routine_icons_shrink_on_pointer_down_without_firing_on_down() {
+        let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+        let active = css.split_once(".lc-iconbutton:active:not(:disabled) {").unwrap().1
+            .split_once("scale(").unwrap().1.split_once(')').unwrap().0.parse::<f32>().unwrap();
+        for key in ["routine-edit-rt_first", "routine-remove-rt_first"] {
+            let mut rt = window(fixture());
+            let (x, y) = rt.find(key).expect("routine row action");
+            rt.pointer_move(x, y);
+            for _ in 0..3 { rt.frame(0.02); }
+            let hover = element(&rt, key).hover;
+            assert!(hover > 0.05 && hover < 0.95, "{key}: hover still transitioning ({hover})");
+            rt.pointer_down(x, y);
+            rt.frame(0.0);
+            assert!((element(&rt, key).scale - active).abs() < 0.0001, "{key}");
+            assert!(rt.state.routines.armed_remove.is_none());
+            rt.pointer_move(0.0, 0.0);
+            rt.pointer_up(0.0, 0.0);
+            rt.frame(0.0);
+            assert_eq!(element(&rt, key).scale, 1.0, "{key}: no release spring");
+        }
+    }
+
     // case: ArmedButton.tsx:54 — blur takes the question back, before another input can confirm it.
     #[test]
     fn leaving_an_armed_remove_takes_its_question_back() {
