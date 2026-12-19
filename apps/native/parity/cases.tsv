@@ -2572,7 +2572,7 @@ apps/desktop/src/main/question-answers.test.ts	keeps an unanswered question pres
 apps/desktop/src/main/question-answers.test.ts	still sends a decision for an authorization	yes
 apps/desktop/src/main/quit-guard.test.ts	asks only when someone is working and the person is the one closing	yes
 apps/desktop/src/main/quit-guard.test.ts	never stands in the way of a quit already under way -- a relaunch, the updater	yes
-apps/desktop/src/main/quit-guard.test.ts	never holds up Windows shutting down or logging off	no
+apps/desktop/src/main/quit-guard.test.ts	never holds up Windows shutting down or logging off	yes
 apps/desktop/src/main/quit-guard.test.ts	asks once: "Quit anyway" closes	yes
 apps/desktop/src/main/quit-guard.test.ts	names who is working, and says what each answer does	yes
 apps/desktop/src/main/quit-guard.test.ts	keeping the work going is the first button and the default; Cancel leaves the window open (0.397)	yes
