@@ -1427,7 +1427,7 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
         body = body.child(switch_field(&l, "team-own-browser", on, "Own browser sign-ins", said, move |s: &mut State| set_own_browser(s, &id, !on)));
     }
     body = body.child(limit_field(s, &l, creating, &name_now, limit_error.is_some()));
-    // Instructions (983-996): a textarea of three rows with its example, and what it is for.
+    // Instructions (NewTeammateDialog.tsx:982–996): a three-row textarea, capped at MAX_TEAMMATE_INSTRUCTIONS.
     body = body.child(
         col()
             .key("team-instructions")
@@ -1448,7 +1448,7 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
                     .border(1.0, l.c("border-card"))
                     .fill(l.c("bg-raised"))
                     .color(l.c("text-primary"))
-                    .on_edit(|s: &mut State| &mut s.people_panel.fields[2])
+                    .on_edit(|s: &mut State| bounded(&mut s.people_panel.fields[2], locust_core::interview::MAX_TEAMMATE_INSTRUCTIONS))
             }))
             .child(field_hint(&l, format!("Optional. Every turn {who} takes is given these, after a group's instructions."))),
     );
@@ -1608,6 +1608,7 @@ fn role_section(s: &State, l: &crate::look::controls::Look) -> El {
         grid = grid.child(line);
     }
     let mut section = col().key("team-role-section").w_full().gap(l.t.px("space-4")).child(field_label(l, "Role")).child(grid);
+    // NewTeammateDialog.tsx:790–798: a single-line input with maxLength={60}.
     if chosen == "Custom" {
         section = section.child(
             col()
@@ -1621,6 +1622,7 @@ fn role_section(s: &State, l: &crate::look::controls::Look) -> El {
                         .placeholder("e.g. Release manager, or Reviews every PR for security", l.c("text-faint"))
                         .key("team-role-title")
                         .label("What they do")
+                        .single_line()
                         .w_full()
                         .py(l.t.px("space-4"))
                         .px(l.t.px("space-5"))
@@ -1628,7 +1630,7 @@ fn role_section(s: &State, l: &crate::look::controls::Look) -> El {
                         .border(1.0, l.c("border-control"))
                         .fill(l.c("bg-field"))
                         .color(l.c("text-primary"))
-                        .on_edit(|s: &mut State| &mut s.people_panel.role_title),
+                        .on_edit(|s: &mut State| bounded(&mut s.people_panel.role_title, 60)),
                 )
                 .child(field_hint(l, "Shown beside their name, and told to their AI agent as their role.".to_owned())),
         );
