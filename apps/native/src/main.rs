@@ -2969,7 +2969,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     {
         tx.paint_after(wake);
     }
-    if turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || messages::live_sweeping(s)) {
+    if turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || live_word_moving(s)) {
         if let Some(wake) = working_shimmer::next_step_wake(now, &mut s.band_wake) {
             tx.paint_after(wake);
         }
@@ -2979,16 +2979,26 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     } else {
         s.band_wake = None;
     }
-    // Changing the displayed second is a visual update, not an engine refresh.
-    // Only the rollover rebuilds; the intervening frames use the same label.
-    if tx.shown() && let Some((shown, next)) = messages::live_clock_second(s) {
+    // ThreadItems.tsx:1063–1070 reads the event's own time; while the scroller
+    // clips it, there is no caption to redraw. Keep the last shown value so
+    // the first poll on re-entry catches it up to wall time.
+    if tx.shown() && page_shown(s) == pages::Page::Conversation && s.live_clock_on_screen
+        && let Some((shown, next)) = messages::live_clock_second(s)
+    {
         changed |= s.live_clock_shown.replace(shown).is_some_and(|was| was != shown);
         if s.live_clock_wake != Some(shown + 1) {
             s.live_clock_wake = Some(shown + 1);
             tx.paint_after(next);
         }
+    } else {
+        s.live_clock_wake = None;
     }
     changed
+}
+
+fn live_word_moving(s: &State) -> bool {
+    page_shown(s) == pages::Page::Conversation && s.live_word_on_screen
+        && !s.stopping.is_pending() && messages::live_sweeping(s)
 }
 
 fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
@@ -3470,7 +3480,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     // Words that read the clock in whole minutes ("3m ago", "resets in 2h", a put-away row coming back) rode on the
     // band's rebuilds while anything worked. They keep that, once a minute, only while a band or sweep is drawn: a
     // window at rest still asks for no wakes, and its labels were never live at rest.
-    if turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || messages::live_sweeping(s)) {
+    if turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || live_word_moving(s)) {
         let wall = label_wall_seconds(now);
         let minute = (wall.floor() as i64).div_euclid(60);
         changed |= s.ages_minute.replace(minute).is_some_and(|was| was != minute);

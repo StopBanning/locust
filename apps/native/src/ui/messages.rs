@@ -1079,13 +1079,23 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             // The headline is the label's hover title too, for a row that ellipsizes (lc-livestep__label's `title`).
             // The word sweeps (`.lc-sweep`): a painted word with a highlight passing over it, so it is never stale text.
             .child(crate::working_shimmer::live_word(&words, s.frame_clock, p.muted, crate::look::controls::Look::new(p.dark).c("text-name"), s.reduced_motion.get() || stopping, &s.peaks)
-                .key("live-step-label").shrink().truncate().help(headline));
+                .key("live-step-label").shrink().truncate().help(headline)
+                .on_intersection(|s: &mut State, on, tx| {
+                    s.live_word_on_screen = on;
+                    if on { tx.paint_after(std::time::Duration::ZERO); }
+                    tx.live_only();
+                }));
         // ThreadItems.tsx:1233; shell.css:10157–10164: the duration is its own text
         // after the generated dot and space, with no flex gap inside the caption.
         if let Some(ms) = elapsed {
             line = line.child(row().key("live-step-clock").center_y().shrink_weight(0.0)
                 .child(live_rail_dot("live-step-time-dot", p.muted))
-                .child(live_rail_text(live_clock(ms), p.muted).key("live-step-time")));
+                .child(live_rail_text(live_clock(ms), p.muted).key("live-step-time"))
+                .on_intersection(|s: &mut State, on, tx| {
+                    s.live_clock_on_screen = on;
+                    if on { tx.paint_after(std::time::Duration::ZERO); }
+                    tx.live_only();
+                }));
         }
         // ThreadItems.tsx:1239–1247; shell.css:10167–10180: the quiet caption
         // puts the font-inheriting link exactly one space-2 after its own text.
@@ -1500,7 +1510,6 @@ fn live_for_thread(s: &State) -> Option<locust_core::thread_view::LiveLine> {
     }
 }
 
-/// Whether the live line is on screen. The window refreshes its orb and sweeping word while it is.
 /// The whole second the running turn's live line shows on its clock (`live_clock`), and how long until it shows the
 /// next; `None` with no live line drawn.
 pub(super) fn live_clock_second(s: &State) -> Option<(u64, std::time::Duration)> {
@@ -1515,6 +1524,8 @@ pub(super) fn live_clock_second(s: &State) -> Option<(u64, std::time::Duration)>
     Some((shown, std::time::Duration::from_millis((shown * 1000 + 500).saturating_sub(ms).max(1))))
 }
 
+/// Whether the thread has a live line, regardless of the scroll clip. Its paint callers
+/// intersect their own visible pieces, not the turn status.
 pub(super) fn live_sweeping(s: &State) -> bool {
     locust_core::thread_view::live_visible(turn_running(s), s.pending_approval.is_some())
         && live_for_thread(s).is_some()
