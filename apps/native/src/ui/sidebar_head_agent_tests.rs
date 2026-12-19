@@ -164,3 +164,34 @@ fn the_saved_turn_from_the_picture_history_puts_codec_first() {
         assert_eq!(selected_conversation(&rt.state).unwrap().0.name, "Codec");
     });
 }
+
+// Sidebar.tsx:1083–1092 uses .lc-iconbutton; shell.css:248–273 gives its
+// ease hover, immediate :active transform and no other transform transition.
+#[test]
+fn the_sidebar_add_fades_on_both_edges_but_its_active_transform_does_not() {
+    let shell = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let hover = tokens.split_once("--lc-motion-hover: ").unwrap().1
+        .split_once("ms;").unwrap().0.parse::<f64>().unwrap() / 1000.0;
+    let block = shell.split_once(".lc-iconbutton:active:not(:disabled) {").unwrap().1;
+    let scale = block.split_once("scale(").unwrap().1.split_once(')').unwrap().0.parse::<f32>().unwrap();
+    each_window(crate::scenes::empty_scene, |rt, _| {
+        let key = "sidebar-add-button";
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..3 { rt.frame(hover / 6.0); }
+        let alpha = by_key(rt, key).hover;
+        assert!(alpha > 0.0 && alpha < 0.95, "hover mid-flight: {alpha}");
+        for _ in 0..6 { rt.frame(hover / 6.0); }
+        assert_eq!(by_key(rt, key).hover, 1.0);
+        rt.pointer_down(x, y);
+        rt.frame(0.0);
+        assert!((by_key(rt, key).scale - scale).abs() < 0.0001, "active immediately");
+        rt.pointer_move(x - 100.0, y + 100.0);
+        rt.pointer_up(x - 100.0, y + 100.0);
+        rt.frame(0.0);
+        assert_eq!(by_key(rt, key).scale, 1.0, "a release outside does not spring");
+        for _ in 0..9 { rt.frame(hover / 6.0); }
+        assert_eq!(by_key(rt, key).hover, 0.0);
+    });
+}

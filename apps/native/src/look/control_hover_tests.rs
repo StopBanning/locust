@@ -152,3 +152,54 @@ fn a_disabled_button_keeps_its_border_and_shows_the_arrow() {
     point_at(&mut rt, "primary");
     assert_eq!(rt.cursor(), Cursor::Default, "a disabled primary button too");
 }
+
+// Electron shell.css:11315–11336 and tokens.css:599–602; What's New uses the
+// primary button (WhatsNew.tsx:116–118). Read both CSS times from the referee.
+const SHELL_170: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const TOKENS_170: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+
+fn seconds(name: &str) -> f32 {
+    TOKENS_170.lines().find_map(|l| l.trim().strip_prefix(&format!("--lc-{name}: "))).unwrap()
+        .strip_suffix("ms;").unwrap().parse::<f32>().unwrap() / 1000.0
+}
+
+#[test]
+fn the_primary_button_eases_to_its_active_scale_and_back_without_a_spring() {
+    let css = SHELL_170.split_once(".lc-primarybutton:active:not(:disabled) {").unwrap().1;
+    let active = css.split_once("scale(").unwrap().1.split_once(')').unwrap().0.parse::<f32>().unwrap();
+    assert!(SHELL_170.contains("transform var(--lc-motion-press) var(--lc-ease)"));
+    let mut rt = window(S { dark: true, on: false, disabled: false });
+    let (x, y) = rt.find("primary").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    let early = info(&rt, "primary").scale;
+    assert!(active + 0.001 < early && early < 1.0, "CSS transitions toward active: {early}");
+    run(&mut rt, seconds("motion-press"));
+    assert!((info(&rt, "primary").scale - active).abs() < 0.0001);
+    rt.pointer_up(x, y);
+    run(&mut rt, seconds("motion-press") / 2.0);
+    let mid = info(&rt, "primary").scale;
+    assert!(active + 0.001 < mid && mid < 1.0, "CSS transitions back toward rest: {mid}");
+    run(&mut rt, seconds("motion-press") / 2.0 + 1.0 / 60.0);
+    assert_eq!(info(&rt, "primary").scale, 1.0);
+}
+
+#[test]
+fn the_primary_button_hover_uses_the_background_transition_in_both_directions() {
+    for dark in [false, true] {
+        let mut rt = window(S { dark, on: false, disabled: false });
+        let rest = paint(&rt, "primary").0;
+        point_at(&mut rt, "primary");
+        let early = paint(&rt, "primary").0;
+        run(&mut rt, seconds("motion-hover"));
+        let lit = paint(&rt, "primary").0;
+        assert!(near(lit, Look::new(dark).c("primary-bg-hover").premul(1.0)));
+        assert!(!near(early, rest) && !near(early, lit), "in flight on entry: {early:?}");
+        point_at(&mut rt, "away");
+        let early = paint(&rt, "primary").0;
+        assert!(!near(early, rest) && !near(early, lit), "in flight on exit: {early:?}");
+        run(&mut rt, seconds("motion-hover"));
+        assert!(near(paint(&rt, "primary").0, rest));
+    }
+}
