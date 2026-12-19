@@ -202,10 +202,16 @@ fn beside_changes_show_files_chord_belongs_to_the_panel_body() {
     let mut rt = mount(Some(Ok(diff_fixture())), true);
     let chord = rune::KeyEvent {
         key: rune::Key::Command('y'),
-        mods: rune::Mods { shift: true, cmd: cfg!(target_os = "macos"), ctrl: !cfg!(target_os = "macos"),
-            ..Default::default() },
+        mods: rune::Mods { shift: true, cmd: true, ctrl: !cfg!(target_os = "macos"),
+            logo: cfg!(target_os = "macos"), ..Default::default() },
     };
     click(&mut rt, "changes-file-0");
+    let mut mixed = chord.clone();
+    mixed.mods.ctrl = true;
+    mixed.mods.logo = true;
+    rt.key(mixed);
+    rt.frame(0.016);
+    assert!(rt.find("changes-side").is_none(), "holding both Ctrl and Meta is not the author’s shortcut");
     rt.key(chord.clone());
     rt.frame(0.016);
     assert!(rt.find("changes-side").is_some(), "the focused diff row bubbles its Show files shortcut to the body");

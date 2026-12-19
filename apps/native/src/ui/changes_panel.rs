@@ -1358,7 +1358,9 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>, body_height: Option<f3
             let modifier = if cfg!(target_os = "macos") {
                 event.mods.cmd && !event.mods.ctrl
             } else {
-                event.mods.ctrl && !event.mods.cmd
+                // Rune sets both cmd (primary shortcut) and ctrl here;
+                // logo is what Electron calls metaKey (changesKeys.ts:13).
+                event.mods.ctrl && !event.mods.logo
             };
             if active(s) && modifier && event.mods.shift && !event.mods.alt
                 && (event.is_command('y') || matches!(&event.key, rune::Key::Text(key) if key.eq_ignore_ascii_case("y")))
