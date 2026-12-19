@@ -230,3 +230,20 @@ fn an_unselected_retention_chip_fades_and_a_selected_one_keeps_its_tint() {
         assert_eq!(info(&rt, "on-chip").scale, 1.0, "Electron has no authored active transform for this class");
     }
 }
+
+#[test]
+fn an_ordinary_button_does_not_tween_its_active_transform() {
+    // .lc-button transitions background/border only, shell.css:686–708.
+    let css = SHELL_170.split_once(".lc-button:active:not(:disabled) {").unwrap().1;
+    let active = css.split_once("scale(").unwrap().1.split_once(')').unwrap().0.parse::<f32>().unwrap();
+    let mut rt = window(S { dark: true, on: false, disabled: false });
+    let (x, y) = rt.find("button").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(0.0);
+    assert!((info(&rt, "button").scale - active).abs() < 0.0001);
+    rt.pointer_move(x + 160.0, y);
+    rt.pointer_up(x + 160.0, y);
+    rt.frame(0.0);
+    assert_eq!(info(&rt, "button").scale, 1.0);
+}
