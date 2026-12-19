@@ -309,13 +309,23 @@ fn block_round(rt: &rune::Runtime<State>, inner: [f32; 4]) -> [f32; 4] {
         .expect("a block round the code")
 }
 
-// case: .lc-agentline__body is a flex column with gap --lc-space-4 (8), and .lc-agentline p has margin 0
+// Electron agentText.ts:219–224,420–424 and ThreadItems.tsx:589–594
+// keep adjacent prose in one text block. shell.css:17152–17157 preserves
+// the written break; :1526–1532 applies the 8px gap only to block edges.
 #[test]
-fn two_paragraphs_of_a_reply_sit_8_apart() {
-    let gap = body_gap();
-    assert_eq!(value(rule(SHELL_CSS, ".lc-agentline p", 0), "margin"), "0");
-    let rt = window("The cart adds up first.\n\nThen tax goes on top.");
-    near(between(words(&rt, "The cart adds up first.").rect, words(&rt, "Then tax goes on top.").rect), gap, "between two paragraphs");
+fn a_written_prose_blank_is_one_reply_line_not_the_structural_gap() {
+    let prose = rule(SHELL_CSS, ".lc-agentline p", 0);
+    assert_eq!(value(prose, "margin"), "0");
+    assert_eq!(value(last_rule(".lc-para", "white-space"), "white-space"), "pre-line");
+    let leading = number(value(prose, "line-height"));
+    for (size, block) in [("standard", None), ("large", Some("large")), ("largest", Some("largest"))] {
+        let rt = Box::new(window_with("The cart adds up first.\n\nThen tax goes on top.", 1280.0, size));
+        near(
+            between(words(&rt, "The cart adds up first.").rect, words(&rt, "Then tax goes on top.").rect),
+            token("text-prose", block) * leading,
+            &format!("the blank line at {size}"),
+        );
+    }
 }
 
 // case: .lc-heading has margin var(--lc-space-2) 0 0, on top of the body's gap
