@@ -707,3 +707,45 @@ fn choosing_a_voice_saves_it_and_talks_own_takes_it_off_an_edit() {
     let rt = draw(state(Some(kept)));
     assert_eq!(voice_shown(&rt), "Cove \u{2014} Composed and direct");
 }
+
+// case: NewTeammateDialog.tsx:790–798 gives the Custom role an HTML text input and maxLength.
+#[test]
+fn job171_custom_role_stops_at_the_html_limit_in_the_mounted_box() {
+    let limit: usize = DIALOG_TSX.split_once("value={roleTitle}").unwrap().1
+        .split_once("maxLength={").unwrap().1.split_once('}').unwrap().0.parse().unwrap();
+    let mut rt = draw(state(Some(wren())));
+    press(&mut rt, "team-role-Custom");
+    press(&mut rt, "team-role-title");
+    let prefix = "x".repeat(limit - 2);
+    rt.paste(format!("{prefix}🦉Z"));
+    rt.frame(0.0);
+    assert_eq!(rt.state.people_panel.role_title.text, format!("{prefix}🦉"));
+    rt.paste("X");
+    rt.frame(0.0);
+    assert_eq!(rt.state.people_panel.role_title.text, format!("{prefix}🦉"));
+    rt.update(|s, _| s.people_panel.role_title = field(""));
+    rt.paste("Own\nreleases");
+    rt.frame(0.0);
+    assert_eq!(rt.state.people_panel.role_title.text, "Ownreleases");
+}
+
+// case: NewTeammateDialog.tsx:982–991 and shared/ipc.ts:1757 cap the textarea's input, not just its save.
+#[test]
+fn job171_teammate_instructions_stop_at_the_html_limit_in_the_mounted_box() {
+    let limit: usize = IPC_TS.split_once("export const MAX_TEAMMATE_INSTRUCTIONS = ").unwrap().1
+        .lines().next().unwrap().trim().replace('_', "").parse().unwrap();
+    let mut rt = draw(state(Some(wren())));
+    press(&mut rt, "person-field-2");
+    let prefix = format!("Scope\n{}", "t".repeat(limit - 7));
+    assert_eq!(prefix.encode_utf16().count(), limit - 1);
+    // A whole surrogate pair cannot fit in the one unit left.
+    rt.paste(format!("{prefix}🦉Z"));
+    rt.frame(0.0);
+    assert_eq!(rt.state.people_panel.fields[2].text, prefix);
+    rt.paste("X");
+    rt.frame(0.0);
+    assert_eq!(rt.state.people_panel.fields[2].text, format!("{prefix}X"));
+    rt.paste("Y");
+    rt.frame(0.0);
+    assert_eq!(rt.state.people_panel.fields[2].text, format!("{prefix}X"));
+}
