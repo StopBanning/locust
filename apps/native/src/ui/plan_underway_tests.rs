@@ -234,3 +234,28 @@ fn the_second_and_third_plan_words_keep_the_card_row_pitch() {
         }
     }
 }
+
+/// ThreadItems.tsx:1143–1171,1198 and shell.css:10043–10047,
+/// 10123–10129,21743–21748: the orb and live word share a register.
+/// Its CSS gutter and the orb's own margin both apply; the outer row's
+/// wider gutter applies from the face to the register, not inside it.
+#[test]
+fn the_live_word_takes_the_register_gap_not_the_thread_gap_after_its_orb() {
+    const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let value = |selector: &str, property: &str| SHELL_CSS
+        .split_once(selector).unwrap().1.split('}').next().unwrap()
+        .split_once(property).unwrap().1.split(';').next().unwrap().trim();
+    let token = |name: &str| -> f32 {
+        TOKENS.split_once(&format!("{name}:")).unwrap().1.split(';').next().unwrap()
+            .trim().trim_end_matches("px").parse().unwrap()
+    };
+    let gap = value("\n.lc-livestep__register {", "gap:");
+    let gap = token(gap.strip_prefix("var(").unwrap().strip_suffix(')').unwrap());
+    let margin: f32 = value("\n.lc-livestep__register .lc-livestep__orb {", "margin-right:")
+        .trim_end_matches("px").parse().unwrap();
+    let els = underway();
+    let orb = rect_of(&els, "live-step-orb");
+    let word = rect_of(&els, "live-step-label");
+    let seen = word[0] - orb[0] - orb[2];
+    assert!((seen - (gap + margin)).abs() < 0.08, "live register gap {seen}, Electron {}", gap + margin);
+}
