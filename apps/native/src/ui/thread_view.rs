@@ -1364,6 +1364,51 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
     }
 }
 
+/// RoutePicker.tsx:684–696; shell.css:14189–14232. The fold is a full-width quiet
+/// button, with a two-edged chevron and tabular mono count on its own tracks.
+fn older_versions_fold(l: &crate::look::controls::Look, runtime: &str, suffix: &str, count: usize, open: bool) -> El {
+    // .lc-picker__foldmark: the 1.5px right and bottom edges of a 5px border-box.
+    static MARK: rune::Icon = rune::Icon {
+        name: "picker-fold-edges",
+        view: 5.0,
+        body: r#"<path fill="currentColor" d="M3.5 0H5V5H0V3.5H3.5Z"/>"#,
+    };
+    let muted = l.c("text-muted");
+    let hover = l.c("text-primary");
+    let tween = crate::look::press::ease(crate::look::motion::PICKER_FOLD_HOVER_SECONDS);
+    let count_font = type_::PICKER_FOLD_COUNT.tracking(
+        l.t.raw("tracking-label-wide").trim_end_matches("em").parse::<f32>().unwrap_or_default()
+            * type_::PICKER_FOLD_COUNT.size);
+    row()
+        .key(format!("picker-fold-{runtime}{suffix}"))
+        .role("button")
+        .label(format!("Older versions {count}"))
+        .expanded(open)
+        .focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .cursor(rune::Cursor::Pointer)
+        .w_full()
+        .gap(8.0)
+        .pl(30.0)
+        .pr(9.0)
+        .py(6.0)
+        .center_y()
+        .radius(l.t.px("radius-control"))
+        .hover_group()
+        .hover(l.c("bg-selected"))
+        .hover_motion(tween, tween)
+        .child(crate::look::controls::glyph(l, &MARK, MARK.view, Some(muted))
+            .key(format!("picker-fold-mark-{runtime}{suffix}"))
+            .group_color(hover)
+            .rotate(if open { std::f32::consts::FRAC_PI_4 } else { -std::f32::consts::FRAC_PI_4 })
+            .rotate_motion(tween))
+        .child(text("Older versions").key(format!("picker-fold-label-{runtime}{suffix}"))
+            .font(type_::BODY).color(muted).group_color(hover))
+        .child(text(count.to_string()).key(format!("picker-fold-count-{runtime}{suffix}"))
+            .font(count_font).color(muted).group_color(hover))
+        .on_press(|s: &mut State| s.older_models_open = !s.older_models_open)
+}
+
 /// RoutePicker.tsx (`.lc-picker`): 420 wide on the raised fill with a strong edge and a menu shadow. Each agent's models
 /// under its mark and name, one row per model (a dot, its name, the levels it takes, ACTIVE on the one in use), and the
 /// level for the turn chosen at the foot, apart from the model, as Electron chose it ("effort being separate").
@@ -1622,26 +1667,22 @@ pub(super) fn model_picker(
             });
             list = list.child(crate::hover::tip(s, l, &tip_key, &title, drawn));
         }
+        // RoutePicker.tsx:679–696 puts the capped count before the fold.
+        // Nothing dropped silently: a capped group says how many it holds back.
+        if hidden > 0 {
+            let said = format!(
+                "{hidden} more {} {}",
+                if hidden == 1 { "model" } else { "models" },
+                if searching { "match · keep typing" } else { "· type to search them" }
+            );
+            list = list.child(text(said).font(l.ty.mono).color(l.c("text-muted")).pl(30.0).py(2.0));
+        }
         // The fold: how many older versions it holds, and them when it is open.
         if !older_folded.is_empty() {
             let open = s.older_models_open;
             // Keyed as the group's rows are: a Claude account's group has its own fold.
             let suffix = acc.map(|a| format!(":{}", a.id)).unwrap_or_default();
-            list = list.child(
-                row()
-                    .key(format!("picker-fold-{}{suffix}", agent.runtime))
-                    .gap(6.0)
-                    .px(9.0)
-                    .py(6.0)
-                    .center_y()
-                    .child(text(if open { "▾" } else { "▸" }).font(l.ty.mono).color(l.c("text-muted")).a11y_hidden())
-                    .child(text("Older versions").font(l.ty.body).color(l.c("text-muted")))
-                    .child(text(older_folded.len().to_string()).key(format!("picker-fold-count-{}{suffix}", agent.runtime)).font(l.ty.mono).color(l.c("text-muted")))
-                    .role("button")
-                    .label("Older versions")
-                    .expanded(open)
-                    .on_press(|s: &mut State| s.older_models_open = !s.older_models_open),
-            );
+            list = list.child(older_versions_fold(l, &agent.runtime, &suffix, older_folded.len(), open));
             if open {
                 for m in older_folded {
                     let (key, choice, runtime) = (id.to_owned(), m.id.clone(), (teammate.runtime.as_deref() != Some(agent.runtime.as_str())).then(|| agent.runtime.clone()));
@@ -1657,15 +1698,6 @@ pub(super) fn model_picker(
                     }));
                 }
             }
-        }
-        // Nothing dropped silently: a capped group says how many it holds back.
-        if hidden > 0 {
-            let said = format!(
-                "{hidden} more {} {}",
-                if hidden == 1 { "model" } else { "models" },
-                if searching { "match · keep typing" } else { "· type to search them" }
-            );
-            list = list.child(text(said).font(l.ty.mono).color(l.c("text-muted")).pl(30.0).py(2.0));
         }
     }
     if !any && searching {

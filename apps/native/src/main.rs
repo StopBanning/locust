@@ -1711,6 +1711,8 @@ fn open_models(s: &mut State, id: String) {
     }
     agent_accounts_card::reload(s);
     s.model_menu = Some(id.clone());
+    // RoutePicker.tsx:418: mounting a new picker starts its fold closed.
+    s.older_models_open = false;
     picker_limits::opened(s);
     s.model_query = TextEdit::default();
     model_request()(s, id);

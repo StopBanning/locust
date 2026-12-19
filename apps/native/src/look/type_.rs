@@ -17,6 +17,9 @@ pub const LEADING: f32 = 1.55;
 /// `font-weight` only on the rules that mean it).
 pub const BODY: TextStyle = TextStyle::new(13.0, 400.0).lh(13.0 * LEADING);
 
+/// The mono count after the older versions label (shell.css:14230–14232).
+pub const PICKER_FOLD_COUNT: TextStyle = TextStyle::new(10.0, 400.0).mono().lh(10.0 * LEADING);
+
 /// The metal composer textarea uses a 14-point face on a whole 16-point line.
 pub const COMPOSER_INPUT: TextStyle = TextStyle::new(14.0, 400.0).lh(16.0);
 /// Footer controls use the inherited UI face. The Free badge has its own small style.
