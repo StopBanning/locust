@@ -1598,10 +1598,27 @@ pub(super) fn model_picker(
             Vec::new()
         };
         let older_models: Vec<engine::Model> = older.iter().map(|(id, name, efforts)| engine::Model { id: id.clone(), name: name.clone(), efforts: efforts.clone() }).collect();
-        let (older_shown, older_folded): (Vec<&engine::Model>, Vec<&engine::Model>) = older_models
+        let (mut older_shown, mut older_folded): (Vec<&engine::Model>, Vec<&engine::Model>) = older_models
             .iter()
             .filter(|m| !searching || route_search_text(&format!("{group_name} {}", m.name)).contains(&needle))
             .partition(|m| searching || (active_runtime == agent.runtime && active_account == acc.map(|a| a.id.as_str()) && m.id == model));
+        // RoutePicker.tsx:275–295 first orders the group's models (status.ts
+        // orderRouteRows), then puts its older versions after the current ones.
+        // Reuse the same ordering for the supplied rows; do not change the catalogue.
+        let order_older = |rows: &mut Vec<&engine::Model>| {
+            let features: Vec<_> = rows.iter().map(|m| locust_core::route_rows::RouteRow {
+                key: format!("{}:{}", agent.runtime, m.id),
+                group: group_name.clone(),
+                model: Some(m.id.clone()),
+                tag: None,
+            }).collect();
+            *rows = locust_core::route_rows::order_route_rows(&features, &s.recent_route_keys)
+                .into_iter().map(|i| rows[i]).collect();
+        };
+        order_older(&mut older_shown);
+        if s.older_models_open {
+            order_older(&mut older_folded);
+        }
         matched.extend(older_shown);
         if matched.is_empty() && older_folded.is_empty() {
             continue;
@@ -1629,7 +1646,9 @@ pub(super) fn model_picker(
         let usage_key = locust_core::agent_accounts::usage_key(&agent.runtime, acc_id);
         let limit = s.limited_runtimes.get(&usage_key);
         let group_auth_required = needs_sign_in(&agent.runtime, acc);
-        for m in shown.into_iter().map(|i| matched[i]) {
+        // RoutePicker.tsx:521–565,669,696. Opened versions are ordinary
+        // rows, with the same route label, account, detail, refusal indicator and hover.
+        let draw_row = |m: &engine::Model| {
             let active = is_active_group && (for_team || picked.is_some() || active_account.is_some()) && m.id == model;
             // RoutePicker.tsx:535–540,580–585: a reset and own endpoint add information; a tag is separate.
             let own = s.own_models.models.iter().find(|own|
@@ -1670,7 +1689,10 @@ pub(super) fn model_picker(
                 apply_model_pick(s, &key, TurnPick { model: choice.clone(), effort, runtime: runtime.clone(), account: account_pick.clone() }, for_team, drawn_source.as_ref());
                 s.model_menu = None;
             });
-            list = list.child(crate::hover::tip(s, l, &tip_key, &title, drawn));
+            crate::hover::tip(s, l, &tip_key, &title, drawn)
+        };
+        for m in shown.into_iter().map(|i| matched[i]) {
+            list = list.child(draw_row(m));
         }
         // RoutePicker.tsx:679–696 puts the capped count before the fold.
         // Nothing dropped silently: a capped group says how many it holds back.
@@ -1690,17 +1712,7 @@ pub(super) fn model_picker(
             list = list.child(older_versions_fold(l, &agent.runtime, &suffix, older_folded.len(), open));
             if open {
                 for m in older_folded {
-                    let (key, choice, runtime) = (id.to_owned(), m.id.clone(), (teammate.runtime.as_deref() != Some(agent.runtime.as_str())).then(|| agent.runtime.clone()));
-                    let account_pick = Some(acc.map(|a| a.id.clone()));
-                    let (levels, keep, runtime_default) = (m.efforts.clone(), effort.map(str::to_owned), agent.effort.clone());
-                    let description = locust_core::models::catalogue_description(&agent.runtime, &m.id);
-                    let detail = locust_core::route_rows::row_detail(description.as_deref(), None, &m.efforts);
-                    let drawn_source = handoff_source.cloned();
-                    list = list.child(row_of(label_of(m), detail, false, true).key(format!("model-{}-{}{suffix}", agent.runtime, m.id)).on_press(move |s: &mut State| {
-                        let effort = locust_core::effort_levels::effort_after_route_change(keep.as_deref(), &levels, runtime_default.as_deref());
-                        apply_model_pick(s, &key, TurnPick { model: choice.clone(), effort, runtime: runtime.clone(), account: account_pick.clone() }, for_team, drawn_source.as_ref());
-                        s.model_menu = None;
-                    }));
+                    list = list.child(draw_row(m));
                 }
             }
         }

@@ -797,8 +797,12 @@ fn job172_older_disclosure_uses_electrons_insets_and_turns_its_chevron_in_place(
     assert_eq!([after[0], after[1], after[3]], [fold.target[0], fold.target[1], fold.target[3]]);
     let track = px(fold_rule("::-webkit-scrollbar", "width"));
     assert!((fold.target[2] - after[2] - track).abs() < 0.02, "the open list reserves an auto scrollbar track");
-    let old = fold_element(&rt, "model-claude-claude-opus-4-8").target;
-    assert!((old[1] - after[1] - after[3]).abs() < 0.02, "the old rows follow at once, with no extra gap");
+    let opus = fold_element(&rt, "model-claude-claude-opus-5").target;
+    let fable = fold_element(&rt, "model-claude-claude-fable-5-1").target;
+    let opus_4 = fold_element(&rt, "model-claude-claude-opus-4-8").target;
+    assert!((opus[1] - after[1] - after[3]).abs() < 0.02, "the old rows follow at once, with no extra gap");
+    assert!((fable[1] - opus[1] - opus[3]).abs() < 0.02 && fable[1] < opus_4[1],
+        "the runtime's flagships go first under the fold (RoutePicker.tsx:275–295)");
 }
 
 // RoutePicker.tsx:679–696: capped count, fold, then the rows sharing the group's space.
