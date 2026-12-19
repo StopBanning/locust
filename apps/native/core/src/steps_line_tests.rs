@@ -391,3 +391,14 @@ fn a_second_build_of_ten_tool_steps_hands_out_no_regex() {
     assert_eq!(crate::invariants::regexes_handed_out(), before, "the second build made a regex");
     assert_eq!(first, second, "the same steps read differently the second time");
 }
+
+#[test]
+fn a_tool_id_is_not_an_edit_target_but_a_reported_bare_filename_is() {
+    // missionView.ts:2402–2409,2475–2477: no name is not a file named after the tool.
+    assert_eq!(line(&[tool("edit_file", ""), tool("write_file", ""), edited("receipt.ts"), created("plan.md")]),
+        "Edited receipt.ts, created plan.md");
+    assert_eq!(line(&[tool("edit_file", "Makefile"), tool("write_file", ""), edited("receipt.ts")]),
+        "Edited 2 files");
+    assert_eq!(line(&[tool("edit_file", "src/one.rs\nsrc/two.rs"), tool("write_file", "")]),
+        "Edited 2 files");
+}
