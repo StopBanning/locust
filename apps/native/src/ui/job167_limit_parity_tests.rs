@@ -51,3 +51,16 @@ fn an_antigravity_limit_lands_above_the_edited_card_and_its_turn_foot() {
     let sty = type_::SIDEBAR_MONO_CAPTION;
     assert!((els[absent].rect[3] - sty.size * type_::LEADING).abs() < 0.08, "the result uses .lc-filerow's mono caption");
 }
+
+// Electron App.tsx:3166–3174 releases the current limit after the reset;
+// Thread.tsx:548–564 still shows the historical event.
+#[test]
+fn the_expired_codex_limit_no_longer_draws_an_amber_current_offer() {
+    let tape = include_str!("../../tests/fixtures/job167/mission_codex_reset.jsonl");
+    let before = mounted("mission_codex_reset", tape, "2026-12-19T14:00:59Z");
+    assert!(before.iter().any(|e| e.key.as_deref() == Some("limit-said")));
+    assert!(!before.iter().any(|e| e.text.as_deref() == Some("Usage limit reached")));
+    let after = mounted("mission_codex_reset", tape, "2026-12-19T14:01:00Z");
+    assert!(after.iter().all(|e| e.key.as_deref() != Some("limit-said")), "the current amber offer expires at the recorded reset");
+    assert!(after.iter().any(|e| e.text.as_deref() == Some("Usage limit reached")), "the historical event was not deleted");
+}
