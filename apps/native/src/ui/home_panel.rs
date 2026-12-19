@@ -1273,13 +1273,15 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         );
     }
     let screen = col().center().gap(16.0 * k).child(lockup_layer).child(claim);
-    // The tube's scanlines lie over the lockup and the claim, as the boot screen's do: drawn after them, so on top.
+    // `.lc-cover__scan` (shell.css:5131–5142 at 3f8b2e0b2): boot-scan from 0 to 1px, clear through 3px,
+    // over both the lockup and the claim. It is drawn after them, as the CSS z-index requires.
     let scan = rune::canvas({
         let (w, h) = (glass_w, m.height as f32 - 2.0 * 9.0 * k - 2.0);
         let mut shape = rune::Shape::new().view_box(w, h);
-        let mut y = 1.0;
+        let ink = l.c("boot-scan");
+        let mut y = 0.0;
         while y < h {
-            shape = shape.fill(vec![[0.0, y], [w, y], [w, y + 1.0], [0.0, y + 1.0]], rune::Color::BLACK.alpha(0.16));
+            shape = shape.fill(vec![[0.0, y], [w, y], [w, y + 1.0], [0.0, y + 1.0]], ink);
             y += 3.0;
         }
         shape
