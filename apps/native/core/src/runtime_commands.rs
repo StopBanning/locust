@@ -186,7 +186,8 @@ impl RuntimeCommands<'_> {
     }
 
     /// Claude Code's commands before any run, read from Claude Code itself (`claude` as Locust starts it, in `folder`)
-    /// and kept as a run's list is; `on_models` is told the models its answer lists.
+    /// and kept as a run's list is; `on_models` is told the models its answer lists. A list that changed moves
+    /// `list_changes` (index.ts `runtime-commands-changed`), so the window reads the lists again.
     pub fn learn_claude(
         &self,
         claude: std::process::Command,
@@ -195,7 +196,9 @@ impl RuntimeCommands<'_> {
         on_models: &mut dyn FnMut(Vec<Value>),
     ) -> Result<Vec<CommandInfo>, String> {
         let listed = crate::runtime::claude_commands::read_commands(claude, folder, wait, on_models)?;
-        self.set("claude", &listed)?;
+        if self.set("claude", &listed)? {
+            LIST_CHANGES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         Ok(listed)
     }
 
@@ -220,6 +223,67 @@ impl RuntimeCommands<'_> {
             }
             _ => false,
         }
+    }
+}
+
+/// Claude Code was asked for its lists this session (index.ts:6910-6915, `commandsAsked`).
+static CLAUDE_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Moves each time a list Claude Code gave changed what is kept, so the window reads the lists again.
+static LIST_CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many times a list Claude Code gave changed what is kept.
+pub fn list_changes() -> u64 {
+    LIST_CHANGES.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The lists the window shows, as it reads them (index.ts:6934-6939, the window's runtime-commands read): the first
+/// read with Claude Code ready here asks it for its own in the background (`refreshListedCommands('claude')`), and with
+/// them the models its picker lists, so both are there for the window's next read.
+pub fn read_for_window(store: &Store, folder: &std::path::Path) -> BTreeMap<String, Vec<CommandInfo>> {
+    let ready = crate::agents::held_answer().is_some_and(|found| found.iter().any(|f| f.id == "claude" && f.installed && f.ready));
+    let (asking, at) = (store.clone(), folder.to_path_buf());
+    ask_claude_once_with(ready, move || {
+        let learned = crate::runtime::claude::bare_command(&at)
+            .map_err(|e| e.to_string())
+            .and_then(|claude| learn_claude_for_window(&asking, claude, &at, crate::runtime::claude_commands::Wait::default()));
+        if let Err(why) = learned {
+            crate::diagnostic_log::note(asking.root(), "runtime-commands", &format!("could not list claude's commands: {why}"));
+        }
+    });
+    for_store(store).list()
+}
+
+/// refreshListedCommands's gate (index.ts:6912-6920): once a session, and not before Claude Code is ready, when it is
+/// asked again the next time. True when it asked; `ask` runs on a thread of its own, as Electron's does not wait for it.
+pub fn ask_claude_once_with(ready: bool, ask: impl FnOnce() + Send + 'static) -> bool {
+    if !ready || CLAUDE_ASKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
+    std::thread::spawn(ask);
+    true
+}
+
+/// readClaudeCommands with `onModels: adoptClaudeListed` (index.ts:6929): Claude Code's commands kept as a run's are,
+/// and the models its own picker lists held for the catalog (models::adopt_claude_listed).
+pub fn learn_claude_for_window(
+    store: &Store,
+    claude: std::process::Command,
+    folder: &std::path::Path,
+    wait: crate::runtime::claude_commands::Wait,
+) -> Result<Vec<CommandInfo>, String> {
+    for_store(store).learn_claude(claude, folder, wait, &mut |models| {
+        crate::models::adopt_claude_listed(models);
+    })
+}
+
+/// Under test: Claude Code not yet asked this session, as a fresh window finds it, once the guard goes.
+#[cfg(any(test, feature = "test-hooks"))]
+pub struct AskedAgain;
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl Drop for AskedAgain {
+    fn drop(&mut self) {
+        CLAUDE_ASKED.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 }
 

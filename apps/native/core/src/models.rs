@@ -293,12 +293,32 @@ fn capitalised(word: &str) -> String {
 
 /// claudeModelsFrom, before Claude Code's handshake has listed anything: each alias, then the older fixed versions.
 pub fn claude_models_from(hints: Option<&Value>) -> Vec<Value> {
+    claude_models_listed(hints, &[])
+}
+
+/// claudeModelsFrom (model-catalog.ts:192-255): Claude Code's models from what its CLI advertised (`hints`) and what its
+/// own picker lists (`listed`, from its handshake: claude_commands::listed_models_from, 0.697). Once it has listed them,
+/// the alias rows go by the name and levels it gives them, an alias it lists that the help does not name is offered
+/// too, and its fixed versions come first among the older ones, a version listed twice offered once under its id.
+/// Before it answers, and on a Claude Code too old to list them, the copied table stands in.
+pub fn claude_models_listed(hints: Option<&Value>, listed: &[Value]) -> Vec<Value> {
     let Some(hints) = hints else { return Vec::new() };
+    let value = |model: &Value| model["value"].as_str().unwrap_or_default().to_owned();
+    // `default` is Locust's account default, never a row of its own; a later listing of one alias wins (a Map's set).
+    let mut listed_alias: Vec<(String, &Value)> = Vec::new();
+    for model in listed.iter().filter(|m| !value(m).starts_with("claude-") && value(m) != "default") {
+        match listed_alias.iter_mut().find(|(alias, _)| *alias == value(model)) {
+            Some(entry) => entry.1 = model,
+            None => listed_alias.push((value(model), model)),
+        }
+    }
+    let own = |alias: &str| listed_alias.iter().find(|(a, _)| a == alias).map(|(_, m)| *m);
     let named = strings(&hints["aliases"]);
     let efforts = strings(&hints["efforts"]);
     let mut aliases: Vec<String> = Vec::new();
     if !named.is_empty() {
-        for a in named.iter().cloned().chain(CLAUDE_ALIASES_MEASURED.iter().map(|s| (*s).to_owned())) {
+        let measured = CLAUDE_ALIASES_MEASURED.iter().map(|s| (*s).to_owned());
+        for a in named.iter().cloned().chain(measured).chain(listed_alias.iter().map(|(a, _)| a.clone())) {
             if !aliases.contains(&a) {
                 aliases.push(a);
             }
@@ -309,25 +329,70 @@ pub fn claude_models_from(hints: Option<&Value>) -> Vec<Value> {
         .iter()
         .map(|alias| {
             let family = capitalised(alias);
-            let name = meant(alias).and_then(claude_model_name).unwrap_or_else(|| family.clone());
-            json!({"id": alias, "runtime": "claude", "displayName": name, "description": format!("Always the newest {family}"), "supportedEfforts": efforts})
+            let listed_name = own(alias).and_then(|m| m["displayName"].as_str()).map(str::to_owned);
+            let name = listed_name.or_else(|| meant(alias).and_then(claude_model_name)).unwrap_or_else(|| family.clone());
+            let levels = own(alias).map_or_else(|| efforts.clone(), |m| strings(&m["efforts"]));
+            json!({"id": alias, "runtime": "claude", "displayName": name, "description": format!("Always the newest {family}"), "supportedEfforts": levels})
         })
         .collect();
     if current.is_empty() {
         return current;
     }
-    let means_now: Vec<String> = aliases.iter().filter_map(|a| claude_model_name(meant(a).unwrap_or(a))).collect();
+    let resolved = |m: &Value| m["resolvedModel"].as_str().unwrap_or_default().to_owned();
+    let mut means_now: Vec<String> =
+        listed_alias.iter().map(|(_, m)| claude_model_name(&resolved(m)).unwrap_or_else(|| resolved(m))).collect();
+    means_now.extend(aliases.iter().filter(|a| own(a).is_none()).filter_map(|a| claude_model_name(meant(a).unwrap_or(a))));
+    let fixed = listed
+        .iter()
+        .filter(|m| value(m).starts_with("claude-"))
+        .map(|m| (value(m), m["displayName"].as_str().unwrap_or_default().to_owned(), strings(&m["efforts"])))
+        .chain(claude_older_models().into_iter().map(|(id, levels)| (id.to_owned(), claude_model_name(id).unwrap_or_else(|| id.to_owned()), levels)));
     let mut offered: Vec<String> = Vec::new();
     let mut older = Vec::new();
-    for (id, model_efforts) in CLAUDE_OLDER_MODELS {
-        let name = claude_model_name(id).unwrap_or_else(|| id.to_owned());
+    for (id, name, levels) in fixed {
         if means_now.contains(&name) || offered.contains(&name) {
             continue;
         }
         offered.push(name.clone());
-        older.push(json!({"id": id, "runtime": "claude", "displayName": name, "description": "This version, always", "supportedEfforts": model_efforts, "older": true}));
+        older.push(json!({"id": id, "runtime": "claude", "displayName": name, "description": "This version, always", "supportedEfforts": levels, "older": true}));
     }
     [current, older].concat()
+}
+
+/// The models Claude Code's own picker listed, from the handshake that lists its commands (index.ts:3352-3387,
+/// `claudeListed`, 0.697): held for the session, and until it answers the copied table stands in.
+static CLAUDE_LISTED: std::sync::Mutex<Option<Vec<Value>>> = std::sync::Mutex::new(None);
+/// Moves each time the catalog was set aside for a new list (index.ts `models-changed`), so the window reads it again.
+static CATALOG_CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What Claude Code's own picker listed this session; nothing before its handshake answered.
+pub fn claude_listed() -> Vec<Value> {
+    crate::invariants::lock(&CLAUDE_LISTED).clone().unwrap_or_default()
+}
+
+/// index.ts `adoptClaudeListed`: a list that is not the one held is kept, the catalog read before it is set aside, and
+/// the window is told (`catalog_changes`). True when it was new.
+pub fn adopt_claude_listed(models: Vec<Value>) -> bool {
+    let mut held = crate::invariants::lock(&CLAUDE_LISTED);
+    if held.as_ref() == Some(&models) {
+        return false;
+    }
+    *held = Some(models);
+    drop(held);
+    *crate::invariants::lock(&LOCAL_CATALOG) = None;
+    CATALOG_CHANGES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    true
+}
+
+/// How many times the catalog has been set aside for a new list: the window reads the models again when it moves.
+pub fn catalog_changes() -> u64 {
+    CATALOG_CHANGES.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Under test: forget what Claude Code listed, for a test that set it (a drop guard puts the store back).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn forget_claude_listed_for_test() {
+    *crate::invariants::lock(&CLAUDE_LISTED) = None;
 }
 
 const CURSOR_EFFORT_WORDS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -593,7 +658,7 @@ pub struct Listed {
 /// Antigravity and Muse, each runtime's account default in front.
 pub fn catalog(listed: &Listed) -> Vec<Value> {
     let mut models = listed.codex.as_ref().map(parse_codex_models).unwrap_or_default();
-    models.extend(claude_models_from(listed.claude.as_ref()));
+    models.extend(claude_models_listed(listed.claude.as_ref(), &claude_listed()));
     models.extend(cursor_models_from(listed.cursor.as_ref()));
     models.extend(opencode_models_from(listed.opencode.as_ref()));
     models.extend(listed.opencode_acp.iter().cloned());
@@ -1222,6 +1287,10 @@ pub fn local_as_read() -> Vec<Value> {
 #[cfg(test)]
 #[path = "models_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "claude_lists_its_models_tests.rs"]
+mod claude_lists_its_models_tests;
 
 #[cfg(test)]
 #[path = "muse_models_tests.rs"]
