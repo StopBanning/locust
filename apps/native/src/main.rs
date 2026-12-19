@@ -938,8 +938,10 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         let wall = label_wall_seconds(now);
         let minute = (wall.floor() as i64).div_euclid(60);
         if pane.snapshot.started_label_minute != minute {
-            let local_now = bench_now().map_or_else(chrono::Local::now, |now| now.with_timezone(&chrono::Local));
-            let label = locust_core::time_marker::started_label(&pane.snapshot.started_at, local_now.naive_local());
+            // Format against the same wall clock that owns the minute wake.
+            let local_now = chrono::DateTime::from_timestamp(wall.floor() as i64, 0)
+                .map_or_else(chrono::Local::now, |now| now.with_timezone(&chrono::Local));
+            let label = locust_core::time_marker::started_label(pane.snapshot.started_marker_at(), local_now.naive_local());
             changed |= pane.snapshot.started_label != label;
             pane.snapshot.started_label = label;
             pane.snapshot.started_label_minute = minute;
@@ -4396,6 +4398,8 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("thread-rich-open", thread_rich_open_scene),
     ("thread-rich-open-light", thread_rich_open_light_scene),
     ("thread-rich-light", thread_rich_light_scene),
+    ("thread-busy-164", scenes::thread_busy_164_scene::dark),
+    ("thread-busy-164-light", scenes::thread_busy_164_scene::light),
     ("thread-next", thread_next_scene),
     ("thread-quiet", thread_quiet_scene),
     ("thread-stop", thread_stop_scene),

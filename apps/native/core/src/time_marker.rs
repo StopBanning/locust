@@ -154,17 +154,22 @@ fn day_label(iso: &str) -> Option<String> {
 
 /// Where a long conversation earns a time marker.
 pub fn thread_markers(turns: &[TurnTiming]) -> Vec<ThreadMarker> {
-    let Some(origin) = turns.iter().find_map(|t| t.first_at.as_deref()) else {
-        return Vec::new();
-    };
+    thread_markers_for(turns.iter().map(|turn| (turn.before_item, turn)))
+}
+
+/// The live thread can place a logical turn before its first record while
+/// using the timestamps of the record that continues it within the same turn.
+pub(crate) fn thread_markers_for<'a>(
+    turns: impl IntoIterator<Item = (usize, &'a TurnTiming)>,
+) -> Vec<ThreadMarker> {
+    let mut origin = None;
+    let mut previous_end = None;
     let mut markers = Vec::new();
-    for index in 1..turns.len() {
-        let Some(previous) = turns[index - 1].last_at.as_deref() else {
-            continue;
-        };
-        let Some(next) = turns[index].first_at.as_deref() else {
-            continue;
-        };
+    for (before_item, turn) in turns {
+        let previous = std::mem::replace(&mut previous_end, turn.last_at.as_deref());
+        let Some(next) = turn.first_at.as_deref() else { continue };
+        let origin = *origin.get_or_insert(next);
+        let Some(previous) = previous else { continue };
         let gap = minutes_between(previous, next);
         if gap < QUIET_GAP_MINUTES {
             continue;
@@ -176,7 +181,7 @@ pub fn thread_markers(turns: &[TurnTiming]) -> Vec<ThreadMarker> {
             day_label(next)
         };
         markers.push(ThreadMarker {
-            before_item: turns[index].before_item,
+            before_item,
             at: next.to_owned(),
             minutes_in,
             note: Some(format!("waited {gap} min")),

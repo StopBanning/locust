@@ -157,6 +157,36 @@ pub(super) fn views(s: &State) -> HashMap<String, StatusView> {
     s.teammates.iter().map(|t| (t.id.clone(), view_of(s, t, agents.as_deref(), &waiting, &needs_you))).collect()
 }
 
+/// App.tsx:9335–9349: the workroom reads the shown run, not every run its
+/// owner has elsewhere. The same status supplies both the face and its dot.
+pub(super) fn workroom_owner_view(s: &State, owner: &Teammate) -> StatusView {
+    let pane = s.ledger.as_ref();
+    let tip = pane.map(|pane| pane.snapshot.tip.as_str());
+    let recorded = pane.and_then(|pane| pane.snapshot.turn_metas.last())
+        .and_then(|turn| (!turn.runtime.is_empty()).then_some(turn.runtime.as_str()));
+    let runtime = recorded.or(owner.runtime.as_deref());
+    let agents = runtimes(s);
+    let own = agents.as_deref().and_then(|agents| agents.iter().find(|agent| Some(agent.id.as_str()) == runtime));
+    let pending = usize::from(crate::approval_card::active_approval(s).is_some())
+        + usize::from(crate::decision_card::waits_for_completed_decision(s));
+    let running = pane.is_some_and(|pane| pane.snapshot.running || pane.after_tip.is_some())
+        || s.flight.as_ref().is_some_and(|flight| {
+            flight.teammate_id == owner.id && flight.conversation_id.as_deref()
+                == pane.and_then(|pane| pane.conversation.conversation_id.as_deref())
+        })
+        || crate::live_handoff::holds_open_turn(s);
+    teammate_status_view(&StatusInputs {
+        own_runtime: own,
+        reach: agents.as_deref().map(|agents| runtime_reach(agents, true)).unwrap_or_default(),
+        running,
+        pending_approvals: pending,
+        role_label: &owner.role,
+        live: tip.and_then(|tip| s.live_faces.by_mission.get(tip).copied()),
+        recently_done: s.live_faces.done_until.contains_key(&owner.id),
+        recently_received: s.handoff_glances.held.iter().any(|h| h.to == owner.id),
+    })
+}
+
 /// The dot a face wears for its status (status.ts `facePresenceFor`).
 pub(super) fn presence_dot(view: &StatusView) -> Option<crate::look::bot_stage::PresenceDot> {
     use crate::look::bot_stage::PresenceDot;
