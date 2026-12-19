@@ -421,3 +421,42 @@ fn stopped_fold_and_its_outcome_leave_the_css_room_before_the_turn_foot() {
     near(outcome.rect[1], main.rect[1], "outcome shares the headline's y");
     near(trace[1] - (fold[1] + fold[3]), token("space-5"), "turn foot follows at the column gap");
 }
+
+/// Thread.tsx:756–788 and CancellationCard.tsx:79–127. In the stopped
+/// scene both cards are real children of the thread. The last label is one
+/// line even when its value includes a command plus an explanatory line.
+#[test]
+fn the_stopped_cards_keep_electrons_title_summary_and_cut_off_row_heights() {
+    let mut s = State::default();
+    crate::scenes::thread_stopped_scene(&mut s);
+    let els = window(s, true, rune::FontSmoothing::Off).elements();
+    let rect = |key| els.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let token = |name| TOKENS.split_once(&format!("--lc-{name}:")).unwrap().1
+        .split(';').next().unwrap().trim().trim_end_matches("px").parse::<f32>().unwrap();
+    let px = |rule, property| CSS.split_once(rule).unwrap().1.split_once('}').unwrap().0
+        .split_once(property).unwrap().1.split_once("px").unwrap().0.trim().parse::<f32>().unwrap();
+    let gap = token("space-4");
+    let leading = token("leading-prose");
+    let card = rect("durable-receipt");
+    let head = rect("receipt-head");
+    let summary = rect("receipt-summary");
+    let edge = px("\n.lc-card {", "border:");
+    let near = |actual: f32, expected: f32| {
+        assert!((actual - expected).abs() < 0.1, "{actual} vs CSS {expected}")
+    };
+    near(head[1] - card[1], edge);
+    near(head[3], token("text-control") * leading + 2.0 * gap);
+    near(summary[1] - head[1] - head[3], 0.0);
+    near(summary[3], token("text-mono-caption") * leading + gap);
+    near(card[1] + card[3] - summary[1] - summary[3], edge);
+
+    let cut = rect("stopped-fact-Cut off");
+    let label = els.iter().find(|e| e.text.as_deref() == Some("Cut off")).unwrap().rect;
+    near(cut[1], label[1]);
+    // shell.css:25929–25966 wins for .lc-receipt dt's 12px face; the
+    // 2px top inset from :2838–2845 is still part of its box.
+    near(label[3], crate::look::type_::FACT_LABEL.size * leading + px("\n.lc-receipt dt {", "padding-top:"));
+    assert!(cut[3] > label[3], "the interrupted value includes more than one line");
+}
