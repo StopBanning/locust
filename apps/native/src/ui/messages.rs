@@ -1158,10 +1158,10 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     }
     let has_stopped_receipt = stopped_receipt.is_some();
     messages = failed_turn_rows(messages, items, s, p, has_stopped_receipt);
-    // An absent approval is not an extra flex child before a stopped receipt
-    // (Thread.tsx:1938–1963, shell.css:741–747).
-    let approval = (stopped_receipt.is_none() || crate::approval_card::active_approval(s).is_some())
-        .then(|| approval_card(s, p));
+    // Thread.tsx:1918–1926 maps only actual approvals. An empty child consumes
+    // the column's flex gap (shell.css:741–747) and raises the entire thread
+    // above the bottom inset when opening a long saved transcript.
+    let approval = crate::approval_card::active_approval(s).map(|_| approval_card(s, p));
     messages
         .children(approval)
         // Thread.tsx:1926–1975 places the receipt after the current turn's
