@@ -57,6 +57,9 @@ fn an_antigravity_limit_lands_above_the_edited_card_and_its_turn_foot() {
     let foot = els.iter().position(|e| e.key.as_deref().is_some_and(|k| k.contains("/trace/"))).unwrap();
     assert!(limit < fold && fold < edited && edited < edit && edit < absent && absent < foot,
         "limit {limit}, steps {fold}, file card {edited}, named file {edit}, unreported {absent}, footer {foot}");
+    let offer = els.iter().position(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Antigravity ran out of its plan."))).unwrap();
+    let durable = locate("DURABLE RECEIPT");
+    assert!(foot < offer && offer < durable, "Thread.tsx:2120–2132,2187: the carry-on offer follows the foot, before the durable receipt");
     let sty = type_::SIDEBAR_MONO_CAPTION;
     assert!((els[absent].rect[3] - sty.size * type_::LEADING).abs() < 0.08, "the result uses .lc-filerow's mono caption");
 }
@@ -71,7 +74,11 @@ fn the_expired_codex_limit_no_longer_draws_an_amber_current_offer() {
     assert!(!before.iter().any(|e| e.text.as_deref() == Some("Usage limit reached")));
     let after = mounted("mission_codex_reset", tape, "2026-12-19T14:01:00Z", false);
     assert!(after.iter().all(|e| e.key.as_deref() != Some("limit-said")), "the current amber offer expires at the recorded reset");
-    assert!(after.iter().any(|e| e.text.as_deref() == Some("Usage limit reached")), "the historical event was not deleted");
+    let ordered = |words: &str| after.iter().position(|e| e.text.as_deref() == Some(words)).unwrap();
+    let limit = ordered("Usage limit reached");
+    let commands = ordered("Listed a folder");
+    assert!(limit < commands && commands < ordered("DURABLE RECEIPT"), "Thread.tsx:548–564,2120–2132,2187: keep the record in event order");
+    assert!(after.iter().any(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Codex CLI ran out of its plan."))), "a reset does not take away the repair action");
 }
 
 // Electron missionView.ts:4250–4298 and Thread.tsx:527–544 put the
