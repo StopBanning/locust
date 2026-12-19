@@ -36,8 +36,8 @@ pub(crate) fn dark(s: &mut State) {
         state: "completed".into(),
         updated: "2026-12-18T15:03:20.000Z".into(),
     };
-    let conversation = Conversation {
-        conversation_id: Some(first.mission_id.clone()),
+    let conversation = || Conversation {
+        conversation_id: Some(TAPES[0].0.into()),
         turns: Vec::new(),
     };
     crate::scenes::ledger_scene(s, false, false);
@@ -49,9 +49,9 @@ pub(crate) fn dark(s: &mut State) {
     s.flight = None;
     s.own_turn = None;
     s.ledger_restored = true;
-    s.conversations.insert(s.teammates[0].id.clone(), conversation.clone());
+    s.conversations.insert(s.teammates[0].id.clone(), conversation());
     let pane = s.ledger.as_mut().expect("ledger scene mounts a pane");
-    pane.conversation = conversation;
+    pane.conversation = conversation();
     pane.items = snapshot.items.clone();
     pane.snapshot = snapshot;
 }
