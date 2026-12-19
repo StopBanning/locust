@@ -72,6 +72,9 @@ fn fresh_home_shows_and_sends_edit_and_account_default_without_erasing_an_explic
         let label = model.label.as_deref().unwrap();
         if explicit { assert!(label.contains("GPT-6.1 Sol"), "{label}"); }
         else { assert_eq!(label, "Codex", "do not advertise a saved teammate model"); }
+        let reusable = group_settings_dialog::current_composer_route(&rt.state).expect("the visible route is usable");
+        assert_eq!(reusable.model, expected_model);
+        assert_eq!(reusable.mode, expected_mode.as_str());
         let (x, y) = rt.find("send").expect("send from the mounted fresh Home composer");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
