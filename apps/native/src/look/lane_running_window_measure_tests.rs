@@ -501,3 +501,83 @@ fn data_only_on_the_five_timer_wakes(mut rt: Runtime<State>) {
     assert!((5..=7).contains(&data), "expected the five data wakes, not paint wakes: {data} polls");
     assert!(frames >= 20, "the 50 ms paint steps have not stopped: {frames} frames");
 }
+
+
+/// ThreadItems.tsx:1169 mounts the live Orb. Orb.tsx:231–243 intersects
+/// its canvas with the scrolled viewport before asking for another beat.
+fn scroll_witness(rt: &mut Runtime<State>, bottom: bool) {
+    rt.update(|s, tx| {
+        s.browser.initialized = true;
+        if bottom { tx.scroll_to_bottom_instant("messages"); }
+        else { tx.scroll_to_instant("messages", 0.0, 0.0); }
+    });
+    rt.frame(0.0);
+    for _ in 0..8 { rt.frame(1.0 / 60.0); }
+}
+
+fn orb_frames_over_half_a_second(rt: &mut Runtime<State>) -> u64 {
+    let before = crate::look::orb::frames_drawn();
+    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+    crate::look::orb::frames_drawn() - before
+}
+
+#[test]
+fn a_running_orb_sleeps_behind_the_thread_clip_and_resumes_at_the_bottom() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let mut rt = window("m_1", true);
+    scroll_witness(&mut rt, true);
+    let shown = orb_frames_over_half_a_second(&mut rt);
+    assert!((12..=18).contains(&shown), "visible orb is on the 30 fps beat: {shown}");
+
+    scroll_witness(&mut rt, false);
+    let orb = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("live-step-orb")).unwrap();
+    let scroller = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("messages")).unwrap();
+    assert!(orb.rect[1] >= scroller.rect[1] + scroller.rect[3], "the orb still mounts below the clip");
+    assert_eq!(orb_frames_over_half_a_second(&mut rt), 0, "nothing redraws an invisible orb");
+    assert!(rt.state.ledger.as_ref().unwrap().snapshot.running, "scrolling does not stop the turn");
+
+    scroll_witness(&mut rt, true);
+    let shown = orb_frames_over_half_a_second(&mut rt);
+    assert!((12..=18).contains(&shown), "the same live orb wakes on return: {shown}");
+}
+
+/// Call manually with LOCUST_WINDOW_SECS=5 and --ignored --nocapture.
+/// Rune headless frame stats: same mounted turn in view, scrolled away,
+/// and at rest. No streamed data, GPU work, display compositor or audio.
+#[test]
+#[ignore = "manual paired frame CPU probe"]
+fn measure_a_running_thread_with_only_the_live_line_moving() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let secs: f64 = std::env::var("LOCUST_WINDOW_SECS").ok().and_then(|n| n.parse().ok()).unwrap_or(5.0);
+    for (name, running, bottom) in [
+        ("animating", true, true),
+        ("scrolled", true, false),
+        ("at-rest", false, true),
+    ] {
+        let mut rt = window(if running { "m_1" } else { "m_other" }, running);
+        if !running {
+            rt.update(|s, _| s.recent.retain(|r| r.state != "running"));
+        }
+        scroll_witness(&mut rt, bottom);
+        rt.settle_all();
+        for _ in 0..60 { rt.frame(VSYNC); }
+        let start_cpu = cpu_seconds();
+        let (start_commits, start_orbs) = (rt.stats.commits, crate::look::orb::frames_drawn());
+        let start_wall = Instant::now();
+        let mut shaped = 0_u64;
+        let mut all_instances = 0_usize;
+        let frames = (60.0 * secs).round() as u32;
+        for n in 0..frames {
+            let due = start_wall + Duration::from_secs_f64(f64::from(n + 1) * VSYNC);
+            if let Some(wait) = due.checked_duration_since(Instant::now()) { std::thread::sleep(wait); }
+            rt.frame(VSYNC);
+            shaped += u64::from(rt.stats.shaped);
+            all_instances += rt.instances.len();
+        }
+        let cpu = cpu_seconds() - start_cpu;
+        let wall = start_wall.elapsed().as_secs_f64();
+        println!("live-frame {name}: frames={frames} cpu_ms/frame={:.3} cpu_percent={:.2} commits={} shaped={} layout_nodes={} instances/frame={:.1} orb_rasters={}",
+            cpu * 1000.0 / f64::from(frames), 100.0 * cpu / wall, rt.stats.commits - start_commits,
+            shaped, rt.stats.layout_nodes, all_instances as f64 / f64::from(frames), crate::look::orb::frames_drawn() - start_orbs);
+    }
+}
