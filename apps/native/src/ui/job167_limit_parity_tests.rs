@@ -2,22 +2,26 @@
 use super::*;
 use rune::{Env, Runtime};
 
-fn mounted(id: &str, tape: &str, at: &str) -> Vec<rune::ElementInfo> {
+fn mounted(id: &str, tape: &str, at: &str, live: bool) -> Vec<rune::ElementInfo> {
     let dir = std::env::temp_dir().join(format!("locust-job167-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join(format!("{id}.jsonl")), tape).unwrap();
     let now = chrono::DateTime::parse_from_rfc3339(at).unwrap().to_utc();
-    let mut session = ledger::Session::new(dir.clone(), id.to_owned()).with_headless_replay(Some(now), false);
+    let mut session = ledger::Session::new(dir.clone(), id.to_owned()).with_headless_replay(Some(now), live);
     let recovered = session.poll();
     std::fs::remove_dir_all(dir).unwrap();
     let snapshot = recovered.unwrap();
-    assert!(snapshot.failed && !snapshot.damaged);
-    assert!(matches!(snapshot.run_end, Some(ledger::RunEnd::Failed { at_limit: true, .. })));
+    assert!(!snapshot.damaged);
+    if live {
+        assert!(snapshot.running && snapshot.run_end.is_none());
+    } else {
+        assert!(snapshot.failed && matches!(snapshot.run_end, Some(ledger::RunEnd::Failed { at_limit: true, .. })));
+    }
     let mut s = crate::messages::tests_live_state();
     s.flight = None;
     s.own_turn = None;
     s.scene_live_now_ms = Some(now.timestamp_millis());
-    s.ledger_restored = true;
+    s.ledger_restored = !live;
     let pane = s.ledger.as_mut().unwrap();
     pane.conversation.conversation_id = Some(id.into());
     pane.items = snapshot.items.clone();
@@ -33,7 +37,7 @@ fn mounted(id: &str, tape: &str, at: &str) -> Vec<rune::ElementInfo> {
 // ActivityCard.tsx:950–1013 and shell.css:2127–2140,2352–2359.
 #[test]
 fn an_antigravity_limit_lands_above_the_edited_card_and_its_turn_foot() {
-    let els = mounted("mission_agy_limit", include_str!("../../tests/fixtures/job167/mission_agy_limit.jsonl"), "2026-12-19T14:00:20Z");
+    let els = mounted("mission_agy_limit", include_str!("../../tests/fixtures/job167/mission_agy_limit.jsonl"), "2026-12-19T14:00:20Z", false);
     let locate = |words: &str| els.iter().position(|e| e.text.as_deref() == Some(words)).unwrap_or_else(|| panic!("missing {words:?}"));
     let limit = locate("Usage limit reached");
     let limit_tag = locate("Quota-exhausted");
@@ -62,10 +66,24 @@ fn an_antigravity_limit_lands_above_the_edited_card_and_its_turn_foot() {
 #[test]
 fn the_expired_codex_limit_no_longer_draws_an_amber_current_offer() {
     let tape = include_str!("../../tests/fixtures/job167/mission_codex_reset.jsonl");
-    let before = mounted("mission_codex_reset", tape, "2026-12-19T14:00:59Z");
+    let before = mounted("mission_codex_reset", tape, "2026-12-19T14:00:59Z", false);
     assert!(before.iter().any(|e| e.key.as_deref() == Some("limit-said")));
     assert!(!before.iter().any(|e| e.text.as_deref() == Some("Usage limit reached")));
-    let after = mounted("mission_codex_reset", tape, "2026-12-19T14:01:00Z");
+    let after = mounted("mission_codex_reset", tape, "2026-12-19T14:01:00Z", false);
     assert!(after.iter().all(|e| e.key.as_deref() != Some("limit-said")), "the current amber offer expires at the recorded reset");
     assert!(after.iter().any(|e| e.text.as_deref() == Some("Usage limit reached")), "the historical event was not deleted");
+}
+
+// Electron missionView.ts:4250–4298 and Thread.tsx:527–544 put the
+// current tool and its clock after the held step group, not in its label.
+#[test]
+fn the_codex_command_after_a_finished_group_has_its_own_live_line_and_clock() {
+    let tape = include_str!("../../tests/fixtures/job167/mission_codex_live.jsonl");
+    let els = mounted("mission_codex_live", tape, "2026-12-19T14:00:20Z", true);
+    let fold = els.iter().position(|e| e.key.as_ref().is_some_and(|k| k.starts_with("fold-words/"))).unwrap();
+    let line = els.iter().position(|e| e.key.as_deref() == Some("live-step-label")
+        && e.help.as_deref().is_some_and(|h| h.contains("cargo check"))).unwrap();
+    let clock = els.iter().position(|e| e.key.as_deref() == Some("live-step-time")
+        && e.text.as_deref().is_some_and(|t| t.ends_with("20s"))).unwrap();
+    assert!(fold < line && line < clock);
 }
