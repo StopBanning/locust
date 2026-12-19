@@ -87,7 +87,7 @@ fn the_command_centres_next_to_a_taller_badge() {
     let mut rt = rune::Runtime::new(State::default(), |_, _| {
         shell_heading(
             "probe".into(), "ls · exit 0".into(), "exit 0", ShellBadge::Ok,
-            vec![el().key("tall-badge").w(16.0).h(44.0)], true, false, &Palette::new(true),
+            vec![el().key("tall-badge").w(16.0).h(44.0)], None, true, false, &Palette::new(true),
         )
     }, (350.0, 200.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
