@@ -562,13 +562,23 @@ fn measure_a_running_thread_with_only_the_live_line_moving() {
         ("scrolled", true, false),
         ("at-rest", false, true),
     ] {
-        let mut rt = window(if running { "m_1" } else { "m_other" }, running);
-        if !running {
-            rt.update(|s, _| s.recent.retain(|r| r.state != "running"));
-        }
-        scroll_witness(&mut rt, bottom);
+        let mut rt = window("m_1", running);
+        rt.update(|s, _| {
+            // Leave the same sidebar on both sides but keep its unrelated band
+            // and focused faces at rest. The held ledger still controls the live line.
+            for row in &mut s.recent { row.state = "completed".into(); }
+            s.window_focused = false;
+        });
         rt.settle_all();
+        rt.frame(0.0);
+        // Settling follows the end, so place the actual scroll after settling.
+        scroll_witness(&mut rt, bottom);
         for _ in 0..60 { rt.frame(VSYNC); }
+        let check_scroll = |rt: &Runtime<State>| {
+            assert_eq!(rt.scroll_at_bottom("messages"), Some(bottom), "measure the requested scroll position");
+            assert_eq!(crate::messages::live_sweeping(&rt.state), running);
+        };
+        check_scroll(&rt);
         let start_cpu = cpu_seconds();
         let (start_commits, start_orbs) = (rt.stats.commits, crate::look::orb::frames_drawn());
         let start_wall = Instant::now();
@@ -583,6 +593,7 @@ fn measure_a_running_thread_with_only_the_live_line_moving() {
             all_instances += rt.instances.len();
         }
         let cpu = cpu_seconds() - start_cpu;
+        check_scroll(&rt);
         let wall = start_wall.elapsed().as_secs_f64();
         println!("live-frame {name}: frames={frames} cpu_ms/frame={:.3} cpu_percent={:.2} commits={} shaped={} layout_nodes={} instances/frame={:.1} orb_rasters={}",
             cpu * 1000.0 / f64::from(frames), 100.0 * cpu / wall, rt.stats.commits - start_commits,
