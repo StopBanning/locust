@@ -196,7 +196,7 @@ fn the_sidebar_add_fades_on_both_edges_but_its_active_transform_does_not() {
     });
 }
 
-// Sidebar.tsx:1321–1340, shell.css:16994–17012: Settings and Board use
+// Sidebar.tsx:2020–2030, shell.css:16994–17012: Settings and Board use
 // the footer background transition, not an authored :active scale.
 #[test]
 fn both_sidebar_footer_buttons_fade_their_wash_without_shrinking() {
