@@ -1316,6 +1316,18 @@ impl<'a> ComposerTarget<'a> {
         composer_mode_for(s, self.page)
     }
 
+    // Home has no addressed teammate (App.tsx:740 and :10838). An ownership
+    // fallback is not a choice of the first teammate's model or permission mode.
+    fn fresh_home(&self) -> bool {
+        self.page == pages::Page::Home
+    }
+
+    fn fresh_account_default(&self, runtime: &str) -> Option<&'static str> {
+        // App.tsx:2414,2656–2687. Leave the preferred named free routes alone.
+        (self.fresh_home() && !matches!(runtime, "opencode" | "kilo"))
+            .then_some(locust_core::models::ACCOUNT_DEFAULT)
+    }
+
     fn mode(&self, s: &'a State, runtime: &str) -> String {
         let recorded = self.ledger
             .filter(|pane| pane.header.id == self.teammate.id)
@@ -1323,7 +1335,8 @@ impl<'a> ComposerTarget<'a> {
                 Some(turn) => turn.mode.as_deref(),
                 None => opening_summary(s, pane).and_then(|summary| summary.mode.as_deref()),
             });
-        locust_core::composer_mode::mode_shown(self.picked_mode(s), recorded, &self.teammate.runs_in, runtime)
+        let default = if self.fresh_home() { locust_core::composer_mode::FIRST_MODE } else { &self.teammate.runs_in };
+        locust_core::composer_mode::mode_shown(self.picked_mode(s), recorded, default, runtime)
     }
 }
 
@@ -1488,6 +1501,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     let runtime = target.pick(s).and_then(|p| p.runtime.as_deref()).or(header.runtime.as_deref())
         .unwrap_or_else(|| default_composer_runtime(s));
     let mode = locust_core::approval::Mode::parse(&target.mode(s, runtime));
+    let fresh_model = target.fresh_account_default(runtime);
     if header.runtime.is_none() {
         header.runtime = Some(runtime.to_owned());
     }
@@ -1495,7 +1509,11 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         s.page_picks.remove(&(page, teammate_id.clone()))
     } else {
         take_turn_pick(s, &teammate_id)
-    };
+    }.or_else(|| fresh_model.map(|model| TurnPick {
+        // Send the sentinel, not None: None asks the host for the owner's
+        // saved route, which is not the unaddressed route shown by Home.
+        model: model.to_owned(), effort: None, runtime: None, account: None,
+    }));
     if from_page {
         // The new flight will be observed in the workroom. Retire the old view before giving it the flight.
         detach(s);

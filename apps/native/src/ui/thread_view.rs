@@ -426,7 +426,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .or(teammate.runtime.as_deref())
             .unwrap_or_else(|| default_composer_runtime(s));
         let current = agents.and_then(|agents| agents.iter().find(|a| a.runtime == runtime));
+        let fresh_model = target.fresh_account_default(runtime);
         let model = picked.map(|p| p.model.as_str())
+            .or(fresh_model)
             .or_else(|| tip.map(|m| m.model.as_str()).filter(|m| !m.is_empty()))
             .or_else(|| pane.map(|_| teammate.model.as_deref().unwrap_or(locust_core::models::ACCOUNT_DEFAULT)))
             .or(teammate.model.as_deref())
@@ -452,6 +454,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             None if running && recorded.is_some() => recorded.and_then(|m| m.effort.as_deref()),
             // Native follow-ups retain the effort from their record. Electron headers
             // without that field fall back to the owner’s saved route (App.tsx followRouteOf).
+            None if fresh_model.is_some() => None,
             None => recorded.and_then(|m| m.effort.as_deref()).or(listed_effort).or_else(saved_effort),
         };
         let resolved_id = s.resolved_model_names.get(&format!("{runtime}:{model}")).map(String::as_str);
@@ -935,6 +938,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .unwrap_or(runtime);
         let effective_model = picked
             .map(|p| p.model.as_str())
+            .or(fresh_model)
             .or(teammate.model.as_deref())
             .or_else(|| current.and_then(|a| a.model.as_deref()));
         if effective_runtime == "claude"
