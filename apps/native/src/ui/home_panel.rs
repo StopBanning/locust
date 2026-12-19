@@ -1290,7 +1290,8 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         DRAWN_COVER_SCAN.with(|drawn| drawn.replace(Some(([w, h], shape.clone()))));
         shape
     })
-    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+    // CSS absolute inset:0 is inside the glass's 1px cold border, not at its outer edge.
+    .pin(Some(1.0), Some(1.0), Some(1.0), Some(1.0))
     .key("home-cover-scan")
     .a11y_hidden();
     // `.lc-cover__glass` (shell.css:5112 at 3f8b2e0b2): a radial tube, 130% by 100% of the glass, centred at 50% 40%,

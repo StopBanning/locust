@@ -482,6 +482,12 @@ fn the_home_poll_holds_resumes_and_releases_the_cover_clock() {
 fn the_home_glass_scan_uses_electrons_first_stripe_and_ink() {
     let rt = home(false, false);
     let rect = info(&rt, "home-cover-scan").rect;
+    let glass = info(&rt, "home-cover-glass").rect;
+    let edge = number(&decl(".lc-cover__glass", "border"));
+    // shell.css:5131–5142: the absolute inset 0 starts inside the glass's cold border (:5120).
+    assert!(near(rect[0], glass[0] + edge) && near(rect[1], glass[1] + edge)
+        && near(rect[2], glass[2] - 2.0 * edge) && near(rect[3], glass[3] - 2.0 * edge),
+        "scan {rect:?} belongs inside the {edge}px cold border of glass {glass:?}");
     // shell.css:5131–5142 and tokens.css:430 at 3f8b2e0b2: repeating 0..1px of boot-scan, 1..3px clear.
     let background = decl(".lc-cover__scan", "background");
     let parts: Vec<_> = background
