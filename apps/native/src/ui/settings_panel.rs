@@ -1468,7 +1468,7 @@ fn theme_row(s: &State, l: &crate::look::controls::Look) -> El {
 // These are still instances of the real face, with the selected material and screen state.
 fn appearance_preview(s: &State, l: &crate::look::controls::Look, terminal: bool) -> El {
     use crate::look::bot_stage::BotSnapshot;
-    use crate::look::bots::{BotDrawSpec, bot_body::{BODY_SCALE, lit_bot, static_bot_body}, draw_bot_face_shape};
+    use crate::look::bots::{BotDrawSpec, bot_body::{BODY_SCALE, lit_bot, static_bot_body}, draw_cover_bot_face_shape};
     use locust_core::bot_rig::{BotAvatarState, rest_pose};
     use locust_core::bot_spec::{BotFace, Phosphor};
     let previews: [(&str, [&str; 2]); 3] = if terminal {
@@ -1491,10 +1491,12 @@ fn appearance_preview(s: &State, l: &crate::look::controls::Look, terminal: bool
         };
         let light_theme = !l.k.dark;
         let body = static_bot_body(shape, hue, 40.0, plush, light_theme, BODY_SCALE);
-        let face = draw_bot_face_shape(&BotDrawSpec {
+        let face = draw_cover_bot_face_shape(&BotDrawSpec {
             shape, face: if screen { BotFace::Eyes } else { face_kind }, hue, size: 40.0, light_theme,
             presence: None, ring: false, snap: &snap,
         });
+        #[cfg(test)]
+        crate::look::faces::note_drawn(&format!("settings-{name}-bot-{shape}"), &face);
         strip = strip.child(lit_bot(&body, rune::canvas(face).size(40.0, 40.0), 40.0)
             .key(format!("settings-{name}-bot-{shape}")).a11y_hidden());
     }

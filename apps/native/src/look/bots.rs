@@ -874,6 +874,11 @@ pub(crate) fn draw_cover_bot_face_shape(spec: &BotDrawSpec<'_>) -> Shape {
     draw_bot_shape_with(spec, true, true)
 }
 
+/// The same stock eyes when the view cannot separate the lit body from the face.
+pub(crate) fn draw_stock_bot_shape(spec: &BotDrawSpec<'_>) -> Shape {
+    draw_bot_shape_with(spec, false, true)
+}
+
 /// The plain stock rig eye in bot-avatars 0.2.2 (drawBotAvatarFrame's `ii`,
 /// `ri` and `tr` in dist/index.es.js), in the chosen body's face ink
 /// (Electron Bot.tsx:2251–2253,2272–2279,2335–2345).
