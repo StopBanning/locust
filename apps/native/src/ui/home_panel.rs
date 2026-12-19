@@ -2016,7 +2016,7 @@ fn over_fill(under: Color, want: Color) -> Color {
     Color { r: ch(want.r, under.r), g: ch(want.g, under.g), b: ch(want.b, under.b), a }
 }
 
-/// HomeTeam.tsx:123–125 and BoardScreen.tsx:193–196 use the same pet-aware TeammateBot as the sidebar.
+/// BoardScreen.tsx:193–196: a pet-aware face on a Board card.
 fn card_face(
     s: &State,
     mate: &Teammate,
@@ -2174,8 +2174,12 @@ fn home_team_card(
             }
         })
         .child(crate::look::faces::tile(&mate.id, s.looks.get(&mate.id), l,
-            card_face(s, mate, || format!("home-card-face-{}", mate.id), 34.0,
-                if mate.busy { locust_core::bot_rig::FaceActivity::Working } else { locust_core::bot_rig::FaceActivity::Idle }, l)))
+            // HomeTeam.tsx:123–125: the same 34px TeammateBot in idle and working states, not a still for plain bots.
+            crate::look::faces::bot_face(s, &format!("home-card-face-{}", mate.id), &mate.id, 34.0,
+                crate::look::faces::BotFaceOpts {
+                    activity: if mate.busy { locust_core::bot_rig::FaceActivity::Working } else { locust_core::bot_rig::FaceActivity::Idle },
+                    ..Default::default()
+                }, l)))
         .child(col().gap(2.0).grow(1.0).shrink().min_w(0.0).child(name_row)
             // Electron's card has no presence dot (HomeTeam.tsx:139-141): kept here because renderer_runtime_tests pins
             // its "blocked" label on Home.
