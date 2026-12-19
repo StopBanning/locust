@@ -562,16 +562,13 @@ fn compare_own_words(s: &mut State) {
     s.compare.model_menu = Some(0);
 }
 
-/// App.tsx:10118–10129. Stage the words and picks on Home; nothing sends here.
+/// App.tsx:10135–10146. Stage the words and picks on Home; nothing sends here.
 fn compare_starter(s: &mut State, prompt: &str, changes: bool) {
     if !home_starters_shown(s) { return; }
     s.compare.composer_mode = crate::compare_view::CompareComposerMode::Compare;
     s.compare.changes = changes;
-    crate::compare_view::ensure_default_picks(s);
-    if s.compare.picks.len() < locust_core::compare::MIN_COMPARE_SLOTS {
-        s.compare.model_menu = Some(0);
-    }
     s.draft.replace_text(prompt.to_owned());
+    crate::compare_view::prepare_starter_picks(s);
 }
 
 fn apply_starter(s: &mut State, starter_id: &str, prompt: &str, mode: Option<&str>, tx: &mut Tx) {
