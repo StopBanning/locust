@@ -2197,7 +2197,7 @@ fn sidebar_head(s: &State, l: &crate::look::controls::Look) -> El {
                 .on_press(crate::rail::go_home),
         )
         .child(
-            row().key("sidebar-add-button").size(28.0, 28.0).center()
+            crate::look::press::css_icon_button(row().key("sidebar-add-button").size(28.0, 28.0).center()
                 .on_layout(|s: &mut State, r| {
                     if s.add_menu_at != r {
                         s.add_menu_at = r;
@@ -2207,15 +2207,7 @@ fn sidebar_head(s: &State, l: &crate::look::controls::Look) -> El {
                 .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 14.0, Some(l.c("text-muted")))
                     .group_color(l.c("text-primary")).key("sidebar-add-mark"))
                 .hover(l.c("hover-surface-strong"))
-                .hover_group()
-                // .lc-iconbutton, shell.css:248–269: background and glyph
-                // use the hover tween; the active transform is not in it.
-                .hover_motion(
-                    crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS),
-                    crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS),
-                )
-                .press_scale(crate::look::motion::SEND_PRESS_SCALE)
-                .press_motion(rune::Anim::INSTANT)
+                .hover_group())
                 .role("button")
                 .label("Add")
                 .help("Add")

@@ -76,7 +76,8 @@ pub fn button(l: &Look, label: &str, tone: Tone, disabled: bool) -> El {
         // `.lc-button:hover:not(:disabled)`: the hover surface and the border lifted to `--lc-hover-border`, both on
         // `transition: background var(--lc-motion-hover) var(--lc-ease), border-color …` (shell.css:698, 701-704), 140ms ease.
         let ease = Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, Easing::EASE);
-        e = e.hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease).press_scale(0.98);
+        e = e.hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease)
+            .press_scale(super::motion::SEGMENT_PRESS_SCALE).press_motion(rune::Anim::INSTANT);
     }
     focusable(l, e, label, disabled)
 }
