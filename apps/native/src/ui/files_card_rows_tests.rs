@@ -240,8 +240,9 @@ fn the_unreported_files_use_the_recorded_runtime_and_a_stopped_row_explains_itse
     let runtime = said(&rt, "Codex CLI did not report the change");
     let first_row = said(&rt, "edit_file");
     assert!(runtime.rect[0] > first_row.rect[0]);
-    assert_eq!(said(&rt, "not confirmed").rect[1], first_row.rect[1],
-        "the retained unnamed row still explains its unsettled state");
+    let centre = |e: &ElementInfo| e.rect[1] + e.rect[3] / 2.0;
+    assert!((centre(&said(&rt, "not confirmed")) - centre(&first_row)).abs() < 0.02,
+        "the retained unnamed row still explains its unsettled state on the same flex line");
     assert!(!shown(&rt).iter().any(|e| e.text.as_deref() == Some("Claude Code did not report the change")), "not the teammate’s current Claude route");
     assert_eq!(said(&rt, "not confirmed").help.as_deref(),
         Some("Codex CLI started this change and never said it finished. The file may still have changed."));
