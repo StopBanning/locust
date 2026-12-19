@@ -153,9 +153,11 @@ fn choice(l: &Look, key: &str, words: &str, checked: bool, family: Option<rune::
     // shell.css:3624–3649; Code font alone previews each option in that face (Screens.tsx:3146–3154).
     let label = TextStyle { weight: 500.0, line_height: l.ty.body.size * 1.55, ..l.ty.body };
     let colour = if checked { "text-primary" } else { "text-muted" };
+    let font_preview = family.is_some();
     let mut choice = if let Some(family) = family {
         // Keep the actual label on the keyed radio; it is also the preview glyph run.
         text(words.to_owned()).font(label.family(family)).color(l.c(colour)).align(rune::Align::Center)
+            .group_color(l.c(if checked { "text-primary" } else { "text-secondary" }))
             .py((24.0 - label.line_px()) / 2.0)
     } else {
         row().center().hover_group().child(text(words.to_owned()).font(label).color(l.c(colour))
@@ -173,7 +175,10 @@ fn choice(l: &Look, key: &str, words: &str, checked: bool, family: Option<rune::
     }
     // M1 and M2: a segment's fade, and the press it takes from `.lc-button:active` (look::press).
     let choice = crate::look::press::hover_fade(choice, crate::look::press::Fade::SEGMENT);
-    crate::look::press::pressed_scale(choice, crate::look::motion::SEGMENT_PRESS_SCALE)
+    let choice = crate::look::press::pressed_scale(choice, crate::look::motion::SEGMENT_PRESS_SCALE);
+    // The font preview is itself the keyed radio text. Give it an ancestor hover group
+    // so it lifts its ink without replacing the preview font, role, or press target.
+    if font_preview { row().hover_group().child(choice) } else { choice }
 }
 
 /// .lc-control and .lc-control--boxed (shell.css:9095–9156).

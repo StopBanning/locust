@@ -215,6 +215,8 @@ pub fn cover_zzz(px: f32) -> TextStyle {
 #[path = "type_tests.rs"]
 mod type_tests;
 
+/// Team and its New teammate card share the softer 500 name (shell.css:12181–12185 at 3f8b2e0b2).
+pub const ROSTER_NAME: TextStyle = TextStyle { weight: 500.0, ..TEAMMATE_NAME };
 /// A Team card's route line, `.lc-rostercard__route` (shell.css:25994-25998 on main): the interface's face at 12.5px,
 /// on the body's inherited line-height (shell.css:29, tokens.css:556 `--lc-leading-prose: 1.55`).
 pub const ROSTER_ROUTE: TextStyle = TextStyle::new(12.5, 400.0).lh(12.5 * LEADING);

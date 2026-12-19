@@ -2096,7 +2096,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
         })
         .on_key(move |s: &mut State, event, _| event.key == Key::Escape && disarm_team_removal(s, &escape)));
     let name_row = row().w_full().center_y().gap(l.t.px("space-5"))
-        .child(text(name.to_owned()).font(type_::TEAMMATE_NAME).color(l.c("text-name")).grow(1.0).min_w(0.0).truncate());
+        .child(text(name.to_owned()).font(type_::ROSTER_NAME).color(l.c("text-name")).grow(1.0).min_w(0.0).truncate());
     let mut identity = col().grow(1.0).min_w(0.0).gap(1.0)
         .child(if board { name_row } else { name_row.child(actions.clone()) })
         .child(text(role.to_owned()).font(type_::BODY).color(l.c("text-muted")).wrap());
@@ -2289,7 +2289,7 @@ fn team_new(l: &crate::look::controls::Look) -> El {
         .hover(l.c("hover-surface")).hover_border(l.c("hover-border"))
         .child(row().key("team-new-plus").size(32.0, 32.0).radius(crate::look::shape::PEOPLE_PANEL_TEAM_NEW_PLUS).fill(l.c("chip-bg")).center()
             .border(1.0, l.c("border-hairline")).child(text("+").font(type_::REPLY_HEADING_1).color(l.c("text-muted"))))
-        .child(text("New teammate").key("team-new-name").font(type_::TEAMMATE_NAME).color(l.c("text-name")))
+        .child(text("New teammate").key("team-new-name").font(type_::ROSTER_NAME).color(l.c("text-name")))
         .child(text("Name, role and avatar. Their conversations group under them.").font(type_::BODY).color(l.c("text-muted")).wrap())
         .on_press(|s: &mut State| { if team_is_shown(s) { edit(s, None); } })
 }
