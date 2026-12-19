@@ -281,6 +281,8 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
         .child(
             col()
                 .key("palette-head")
+                // shell.css:13284 animates the palette as a whole; its children don't fade again.
+                .transition(rune::Transition::none()).instant_changes()
                 .w_full()
                 .child(
                     row()
@@ -320,6 +322,7 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
             col()
                 .w_full()
                 .max_h(380.0)
+                .transition(rune::Transition::none()).instant_changes()
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
