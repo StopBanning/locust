@@ -229,7 +229,9 @@ fn a_turn_quick_ask_starts_is_answered_and_stopped_from_the_window() {
         )
         .unwrap();
     let long_mission = native::real_tip(&long.conversation_id).unwrap_or(long.conversation_id.clone());
-    assert!(window.owns(&long.conversation_id), "the window sees the turn as one it can stop");
+    // The window reads running turns from its cache, which the engine's change push refreshes (engine_process.rs:863),
+    // so it sees the new turn once that push lands, as it sees the card above: under load the push can trail send().
+    until("the window sees the turn as one it can stop", || window.owns(&long.conversation_id));
     window.stop(&long.conversation_id).unwrap();
     until("the stopped turn's ending", || kinds(&store, &long_mission).iter().any(|k| k == "run.cancelled"));
     until("the stopped turn to leave the running list", || !window.owns(&long.conversation_id));

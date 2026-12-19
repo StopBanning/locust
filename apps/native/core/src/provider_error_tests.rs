@@ -254,3 +254,28 @@ fn formats_a_failed_turns_own_message() {
     assert_eq!(failed.payload["message"], CASES[0].1);
     assert_eq!(failed.payload["evidence"]["raw"]["message"], MODEL_ERROR);
 }
+
+// ---- round 39 (adapter-rows-1): the last case of 'Codex preserves provider evidence' ----------------------------------
+// Electron provider-error.test.ts:66-72 feeds the provider's own object (modelError, with "type":"error") to codex exec's
+// reader. Electron's app never reads exec for Codex: index.ts:2978 always gives appServerSpawn, and codex-mission.ts:2407
+// then picks the app-server reader. There the same object arrives as the error notification's message
+// (app-server-events.ts:647-693), said as its sentence while it is retried and when the run fails, with the error object
+// kept whole as the failure's evidence. Rust's Codex is that app-server reader (events.rs).
+
+// case: reads the provider's direct JSON event and keeps its original object
+#[test]
+fn reads_the_providers_direct_json_event_and_keeps_its_original_object() {
+    let retried = app_server_error(MODEL_ERROR, true);
+    let said = of(&retried, "adapter.diagnostic");
+    assert_eq!(said.payload["message"], CASES[0].1);
+    // The retried error's own code (app-server-events.ts:658).
+    assert_eq!(said.payload["code"], "app.retrying");
+    assert_eq!(said.payload["terminal"], false);
+    let events = app_server_error(MODEL_ERROR, false);
+    let failed = of(&events, "run.failed");
+    assert_eq!(failed.payload["message"], CASES[0].1);
+    let kept = failed.payload["evidence"]["raw"]["message"].as_str().expect("the provider's object is kept as written");
+    let original: serde_json::Value = serde_json::from_str(MODEL_ERROR).unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(kept).unwrap(), original);
+    assert_eq!(original["error"]["type"], "invalid_request_error");
+}

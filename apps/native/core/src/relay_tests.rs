@@ -53,6 +53,8 @@ struct MockState {
     how_ended_map: HashMap<String, String>,
     cursor_holds_read_only: bool,
     routes: HashMap<String, TurnRoute>,
+    /// Each turn whose route the relay asked for, in order.
+    routes_asked: Vec<String>,
     out_of_plan_map: HashMap<String, String>,
     hubs: HashMap<String, String>,
     remembered_hubs: Vec<(String, String, bool)>,
@@ -85,6 +87,7 @@ impl Default for MockState {
             how_ended_map: HashMap::new(),
             cursor_holds_read_only: true,
             routes: HashMap::new(),
+            routes_asked: Vec::new(),
             out_of_plan_map: HashMap::new(),
             hubs: HashMap::new(),
             remembered_hubs: Vec::new(),
@@ -199,7 +202,9 @@ impl RelayHost for MockHost {
     }
 
     fn route_of(&self, mission_id: &str) -> Option<TurnRoute> {
-        self.st.lock().unwrap().routes.get(mission_id).cloned()
+        let mut st = self.st.lock().unwrap();
+        st.routes_asked.push(mission_id.to_owned());
+        st.routes.get(mission_id).cloned()
     }
 
     fn out_of_plan(&self, runtime: &str, account: Option<&str>) -> Option<String> {
@@ -1840,4 +1845,215 @@ fn both_threads_hear_that_the_held_reply_could_not_start_on_refusal_or_error() {
                 if mission_id == mission && message.contains("could not reply"))), "{mission} must hear that the held reply could not start");
         }
     }
+}
+
+// ---- an-automatic-reply-stays-on-the-model-picked-in-its-conversation.test.ts (Electron 0.854) ------------------------
+// Sable's free model ran out, the person switched her turn to Nemotron, and Sable asked Penny. The answer Penny brought
+// back has to start Sable on Nemotron, the route her turn in this exchange ran on, not the DeepSeek saved on her profile
+// (relay.ts:883-899; this relay's `start_recipient`, which reads `RelayHost::route_of`).
+
+const DEEPSEEK: &str = "opencode/deepseek-v4.1-flash-free";
+const NEMOTRON: &str = "opencode/nemotron-3.5-lightning-free";
+
+fn sable() -> PeerRosterEntry {
+    let mut own = route("opencode", Some(DEEPSEEK), "accept-edits");
+    own.effort = Some("high".into());
+    peer("tm_sable", "Sable", "Research & Briefs", Some(own))
+}
+fn penny() -> PeerRosterEntry {
+    peer("tm_penny", "Penny", "Money", Some(route("claude", Some("sonnet"), "ask")))
+}
+fn rook() -> PeerRosterEntry {
+    peer("tm_rook", "Rook", "Chief of Staff", Some(route("codex", Some("gpt-5.5"), "ask")))
+}
+
+/// Sable's turn after the switch: on Nemotron, which her profile never saved.
+fn switched() -> TurnRoute {
+    route("opencode", Some(NEMOTRON), "accept-edits")
+}
+
+fn sable_turn() -> SharingMission {
+    SharingMission {
+        run_id: "run_sable2".into(),
+        mission_id: "mission_sable2".into(),
+        runtime: "opencode".into(),
+        sandbox: "workspace-write".into(),
+        model: Some(NEMOTRON.into()),
+        peer: sable(),
+        relay: None,
+        started_by: None,
+    }
+}
+
+fn to_penny() -> RelayedMessage {
+    msg("msg_tm_sable", ("tm_sable", "Sable", "mission_sable2"), ("tm_penny", "Penny"), "What do the savings rates look like this month?", false, false, true)
+}
+
+/// The relay over a team of Sable, Penny and Rook, with the turns whose route the ledger knows.
+fn exchange(routes: &[(&str, TurnRoute)]) -> Relay<MockHost> {
+    let relay = Relay::new(MockHost::new());
+    {
+        let mut st = relay.host().st.lock().unwrap();
+        for p in [sable(), penny(), rook()] {
+            st.peers.insert(p.teammate_id.clone(), p);
+        }
+        for (mission, r) in routes {
+            st.routes.insert((*mission).into(), r.clone());
+        }
+        // The mock's starts are m_1, m_2, ...: each answers the same.
+        for m in ["m_1", "m_2"] {
+            st.final_replies.insert(m.into(), "A high-yield savings account pays about 4.4% this month.".into());
+        }
+    }
+    relay
+}
+
+/// Penny's run ends and her answer is brought back (relay.ts onRunEnded).
+fn penny_answers(relay: &Relay<MockHost>) {
+    let asked = relay.host().st.lock().unwrap().starts[0].relay.clone();
+    relay.on_run_ended(&EndedMission { mission_id: "m_1".into(), peer: Some(penny()), relay: Some(asked) });
+}
+
+/// Electron's `routeOfStart`: the route a start was asked for.
+fn route_of_start(start: &StartRequest) -> (String, Option<String>, String, Option<String>, Option<String>) {
+    (start.runtime.clone(), start.model.clone(), start.mode.clone(), start.effort.clone(), start.account.clone())
+}
+
+fn started(relay: &Relay<MockHost>) -> Vec<String> {
+    relay.host().st.lock().unwrap().starts.iter().map(|s| s.peer.name.clone()).collect()
+}
+
+// case: the answer brought back starts the asker on the model picked there, not the one on their profile
+#[test]
+fn the_answer_brought_back_starts_the_asker_on_the_model_picked_there() {
+    let relay = exchange(&[("mission_sable2", switched())]);
+    relay.on_shared(&sable_turn(), &[to_penny()]);
+    penny_answers(&relay);
+    assert_eq!(started(&relay), ["Penny", "Sable"]);
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(st.starts[1].follow_up_of.as_deref(), Some("mission_sable2"));
+    // DeepSeek's level stays with DeepSeek: Nemotron runs at its own.
+    assert_eq!(route_of_start(&st.starts[1]), ("opencode".into(), Some(NEMOTRON.into()), "accept-edits".into(), None, None));
+}
+
+// case: so does a reply written back
+#[test]
+fn so_does_a_reply_written_back() {
+    let relay = exchange(&[("mission_sable2", switched())]);
+    relay.on_shared(&sable_turn(), &[to_penny()]);
+    let asked = relay.host().st.lock().unwrap().starts[0].relay.clone();
+    let penny_turn = SharingMission {
+        run_id: "run_1".into(),
+        mission_id: "m_1".into(),
+        runtime: "claude".into(),
+        sandbox: "read-only".into(),
+        model: Some("sonnet".into()),
+        peer: penny(),
+        relay: Some(asked),
+        started_by: None,
+    };
+    relay.on_shared(&penny_turn, &[msg("msg_tm_penny", ("tm_penny", "Penny", "m_1"), ("tm_sable", "Sable"), "About 4.4% in a high-yield savings account.", false, false, false)]);
+    assert_eq!(started(&relay), ["Penny", "Sable"]);
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(st.starts[1].follow_up_of.as_deref(), Some("mission_sable2"));
+    assert_eq!(st.starts[1].model.as_deref(), Some(NEMOTRON));
+}
+
+// case: and so does the turn after a meeting, when several were asked at once
+#[test]
+fn and_so_does_the_turn_after_a_meeting_when_several_were_asked_at_once() {
+    let relay = exchange(&[("mission_sable2", switched())]);
+    let to_rook = msg("msg_to_rook", ("tm_sable", "Sable", "mission_sable2"), ("tm_rook", "Rook"), "What should the person ask their bank?", false, false, false);
+    relay.on_shared(&sable_turn(), &[to_penny(), to_rook]);
+    assert_eq!(started(&relay), ["Penny", "Rook"]);
+    for (index, who) in [penny(), rook()].into_iter().enumerate() {
+        let (mission, asked) = {
+            let st = relay.host().st.lock().unwrap();
+            (format!("m_{}", index + 1), st.starts[index].relay.clone())
+        };
+        let turn = SharingMission {
+            run_id: format!("run_{}", index + 1),
+            mission_id: mission.clone(),
+            runtime: "claude".into(),
+            sandbox: "read-only".into(),
+            model: Some("sonnet".into()),
+            peer: who.clone(),
+            relay: Some(asked),
+            started_by: None,
+        };
+        relay.on_shared(&turn, &[msg(&format!("msg_{}", who.teammate_id), (&who.teammate_id, &who.name, &mission), ("tm_sable", "Sable"), "Here is what I found.", false, false, false)]);
+    }
+    assert_eq!(started(&relay), ["Penny", "Rook", "Sable"]);
+    let st = relay.host().st.lock().unwrap();
+    assert!(st.starts[2].prompt.contains("Penny and Rook replied to your message"), "{}", st.starts[2].prompt);
+    assert_eq!(st.starts[2].follow_up_of.as_deref(), Some("mission_sable2"));
+    assert_eq!(st.starts[2].model.as_deref(), Some(NEMOTRON));
+}
+
+// case: its level and account go with it
+#[test]
+fn its_level_and_account_go_with_it() {
+    let mut picked = route("claude", Some("opus"), "ask");
+    picked.effort = Some("low".into());
+    picked.account = Some("work".into());
+    let relay = exchange(&[("mission_sable2", picked)]);
+    relay.on_shared(&sable_turn(), &[to_penny()]);
+    penny_answers(&relay);
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(route_of_start(&st.starts[1]), ("claude".into(), Some("opus".into()), "ask".into(), Some("low".into()), Some("work".into())));
+}
+
+// case: a turn on the account default starts on the account default
+#[test]
+fn a_turn_on_the_account_default_starts_on_the_account_default() {
+    let relay = exchange(&[("mission_sable2", route("codex", None, "accept-edits"))]);
+    relay.on_shared(&sable_turn(), &[to_penny()]);
+    penny_answers(&relay);
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(route_of_start(&st.starts[1]), ("codex".into(), None, "accept-edits".into(), None, None));
+}
+
+// case: a teammate with no turn in the exchange answers on their own saved model
+#[test]
+fn a_teammate_with_no_turn_in_the_exchange_answers_on_their_own_saved_model() {
+    // Every turn the ledger could be asked about ran on Nemotron: Penny, who has none in this exchange, is never asked.
+    let relay = exchange(&[("mission_sable2", switched()), ("m_1", switched())]);
+    relay.on_shared(&sable_turn(), &[to_penny()]);
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(route_of_start(&st.starts[0]), ("claude".into(), Some("sonnet".into()), "ask".into(), None, None));
+    assert!(st.routes_asked.is_empty(), "{:?}", st.routes_asked);
+}
+
+// case: a turn whose route is not known, or cannot be read, continues on the saved one
+#[test]
+fn a_turn_whose_route_is_not_known_or_cannot_be_read_continues_on_the_saved_one() {
+    // Not known: the ledger has no route for Sable's turn. Cannot be read: the host answers nothing for a record it
+    // could not read (native.rs `route_of`, `turn_records(..)?`), as Electron's relay reads a throw (relay.ts:893-897).
+    let saved = ("opencode".into(), Some(DEEPSEEK.into()), "accept-edits".into(), Some("high".into()), None);
+    let relay = exchange(&[]);
+    relay.on_shared(&sable_turn(), &[to_penny()]);
+    penny_answers(&relay);
+    {
+        let st = relay.host().st.lock().unwrap();
+        assert_eq!(st.routes_asked, ["mission_sable2"]);
+        assert_eq!(route_of_start(&st.starts[1]), saved);
+    }
+    // And a host that has no way to read a turn's route at all (relay.ts: no `routeOf`): the trait's own answer.
+    assert_eq!(NoRoutes.route_of("mission_sable2"), None);
+}
+
+/// A host that keeps no turn's route: every other answer is the trait's own.
+struct NoRoutes;
+impl RelayHost for NoRoutes {
+    fn enabled(&self) -> bool {
+        true
+    }
+    fn peer_context_for(&self, _teammate_id: &str) -> Option<PeerRosterEntry> {
+        None
+    }
+    fn start(&self, _req: StartRequest) -> Result<StartResult, String> {
+        Err("not started".into())
+    }
+    fn assign_owner(&self, _teammate_id: &str, _mission_id: &str) {}
+    fn notify(&self, _update: RelayUpdate) {}
 }

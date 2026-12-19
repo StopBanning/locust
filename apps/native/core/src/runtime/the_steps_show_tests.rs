@@ -51,11 +51,10 @@ fn scrubs_a_key_in_the_output() {
 
 // Claude: thinking, timed
 
-/// case: opens and closes a reasoning step around a thinking block, with no text
-/// The step opens and closes around the block as Electron's does. "With no text" is 0.489's rule, which this checkout's
-/// Electron still has; AGENTS.md (Colin's call) and the newer claude-thinking-is-kept-for-its-thinking-row rule the port
-/// follows keep Claude Code's SHOWN thinking for its thinking row, scrubbed and bounded: it rides the closing step as
-/// its message. The opening step and every event's evidence still carry no words.
+// case: opens and closes a reasoning step around a thinking block, with its shown text
+/// The step opens and closes around the block as Electron's does, and the closing step carries the shown thinking as
+/// its message (the-steps-show-what-the-runtimes-show.test.ts:55-69, the case once read "with no text" under 0.489's
+/// rule). The opening step and every event's evidence still carry no words.
 #[test]
 fn opens_and_closes_a_reasoning_step_around_a_thinking_block() {
     let mut n = ClaudeNormalizer::default();

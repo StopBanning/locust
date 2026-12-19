@@ -2057,8 +2057,8 @@ apps/desktop/src/main/codex-mission.test.ts	says looking, briefing, reading the 
 apps/desktop/src/main/codex-mission.test.ts	says the runtime is setting itself up when its start will, and times it as the start	yes
 apps/desktop/src/main/codex-mission.test.ts	reads no folder for a read-only start, and says so by leaving the phase out	yes
 apps/desktop/src/main/codex-mission.test.ts	replays the same paced answer with fewer durable appends and sends while keeping every fragment	yes
-apps/desktop/src/main/codex-mission.test.ts	reads and normalizes while an append is on the disk, and writes what arrived in one append when it lands	no
-apps/desktop/src/main/codex-mission.test.ts	stops reading at the bound and lets a flood back up into the runner, as it always did	no
+apps/desktop/src/main/codex-mission.test.ts	reads and normalizes while an append is on the disk, and writes what arrived in one append when it lands	yes
+apps/desktop/src/main/codex-mission.test.ts	stops reading at the bound and lets a flood back up into the runner, as it always did	yes
 apps/desktop/src/main/codex-usage-is-read-with-the-models.test.ts	comes back as a reading beside the models, in the words a turn’s reading uses	yes
 apps/desktop/src/main/codex-usage-is-read-with-the-models.test.ts	leaves the reading out -- and keeps the models -- when Codex cannot say	yes
 apps/desktop/src/main/cold-start-is-not-an-alert.test.ts	sits above the work it describes, not below it	yes
@@ -2370,7 +2370,7 @@ apps/desktop/src/main/model-catalog.test.ts	offers each advertised alias, tagged
 apps/desktop/src/main/model-catalog.test.ts	offers the cheapest family the help leaves out, once, and only beside advertised ones	yes
 apps/desktop/src/main/model-catalog.test.ts	names the version each alias runs, from Claude Code's own alias table	yes
 apps/desktop/src/main/model-catalog.test.ts	offers the older versions after the current ones, marked for the fold	yes
-apps/desktop/src/main/model-catalog.test.ts	names the models the way Claude Code's own picker lists them, once it has (0.697)	no
+apps/desktop/src/main/model-catalog.test.ts	names the models the way Claude Code's own picker lists them, once it has (0.697)	yes
 apps/desktop/src/main/model-catalog.test.ts	keeps the account default's levels to the current models	yes
 apps/desktop/src/main/model-catalog.test.ts	offers nothing for a Claude that is not ready, or that advertised nothing	yes
 apps/desktop/src/main/model-catalog.test.ts	lists Claude models even when Codex cannot be read	yes
@@ -2572,7 +2572,7 @@ apps/desktop/src/main/question-answers.test.ts	keeps an unanswered question pres
 apps/desktop/src/main/question-answers.test.ts	still sends a decision for an authorization	yes
 apps/desktop/src/main/quit-guard.test.ts	asks only when someone is working and the person is the one closing	yes
 apps/desktop/src/main/quit-guard.test.ts	never stands in the way of a quit already under way -- a relaunch, the updater	yes
-apps/desktop/src/main/quit-guard.test.ts	never holds up Windows shutting down or logging off	no
+apps/desktop/src/main/quit-guard.test.ts	never holds up Windows shutting down or logging off	yes
 apps/desktop/src/main/quit-guard.test.ts	asks once: "Quit anyway" closes	yes
 apps/desktop/src/main/quit-guard.test.ts	names who is working, and says what each answer does	yes
 apps/desktop/src/main/quit-guard.test.ts	keeping the work going is the first button and the default; Cancel leaves the window open (0.397)	yes
@@ -7776,7 +7776,7 @@ packages/runtime-adapters/test/a-run-is-handed-its-own-skills.test.ts	allows onl
 packages/runtime-adapters/test/a-run-is-handed-its-own-skills.test.ts	names the run's plugin on the print route and the ACP route, beside the command guard, and nowhere when there is none	yes
 packages/runtime-adapters/test/a-run-is-handed-its-own-skills.test.ts	adds the run's folder on every mode, as an absolute --add-dir, and still only lends a reference folder to a read-only run	yes
 packages/runtime-adapters/test/a-run-without-connectors-leaves-them-out.test.ts	stay out when the run is told so, on every model and in every mode, and Locust's own servers stay in	yes
-packages/runtime-adapters/test/a-run-without-connectors-leaves-them-out.test.ts	come along for a teammate that has them on, and where nothing was said	no
+packages/runtime-adapters/test/a-run-without-connectors-leaves-them-out.test.ts	come along for a teammate that has them on, and where nothing was said	yes
 packages/runtime-adapters/test/a-running-codex-turn-can-be-steered.test.ts	sends turn/steer on the thread, with the running turn's id, and says it was taken	yes
 packages/runtime-adapters/test/a-running-codex-turn-can-be-steered.test.ts	learns the turn from turn/started as well	yes
 packages/runtime-adapters/test/a-running-codex-turn-can-be-steered.test.ts	says no, without asking, before a turn has started	yes
@@ -8353,25 +8353,25 @@ packages/runtime-adapters/test/opencode-acp-profile.test.ts	reads effort options
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	keeps OpenCode identity, launch prefix and environment on the stdio command	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	loads an ACP v1 session without recording its replayed history	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	maps permissions and successful and failed tool calls through the existing normalizer	yes
-packages/runtime-adapters/test/opencode-acp-profile.test.ts	queues a second turn on the same ACP session without telemetry identity drift	no
+packages/runtime-adapters/test/opencode-acp-profile.test.ts	queues a second turn on the same ACP session without telemetry identity drift	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	retries a pre-prompt stdout close only after bounded startup backoff	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	exhausts capped startup retries with a structured transport failure	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	cancels during startup backoff without creating a replacement process	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	bounds the total startup deadline even when retry backoff remains	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	never resends an admitted prompt after stdout closes during its tool call	yes
-packages/runtime-adapters/test/opencode-acp-profile.test.ts	never retries a prompt write exception after possible partial delivery	no
+packages/runtime-adapters/test/opencode-acp-profile.test.ts	never retries a prompt write exception after possible partial delivery	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	reports authentication errors without treating them as reconnectable transport loss	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	rejects unsupported ACP protocol versions without reconnecting	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	fails a refused required configuration without sending a prompt or retrying	yes
-packages/runtime-adapters/test/opencode-acp-profile.test.ts	refuses replacement when the stopped process never acknowledges exit	no
+packages/runtime-adapters/test/opencode-acp-profile.test.ts	refuses replacement when the stopped process never acknowledges exit	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	does not spawn a process for an already cancelled run	yes
-packages/runtime-adapters/test/opencode-acp-profile.test.ts	bounds a non-finite handshake option without overflowing the inner timer	no
+packages/runtime-adapters/test/opencode-acp-profile.test.ts	bounds a non-finite handshake option without overflowing the inner timer	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	cleans up a spawned process when listener registration fails	no
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	reports a failed spawn once without retrying an invalid command	yes
-packages/runtime-adapters/test/opencode-acp-profile.test.ts	keeps queued steering and excludes abandoned session receipts on a startup retry	no
+packages/runtime-adapters/test/opencode-acp-profile.test.ts	keeps queued steering and excludes abandoned session receipts on a startup retry	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	clears the startup deadline when a long-running prompt is admitted	yes
-packages/runtime-adapters/test/opencode-acp-profile.test.ts	stops on record overflow without replacing the admitted process	no
-packages/runtime-adapters/test/opencode-acp-profile.test.ts	settles a failed permission reply without an unhandled rejection or a second write	no
+packages/runtime-adapters/test/opencode-acp-profile.test.ts	stops on record overflow without replacing the admitted process	yes
+packages/runtime-adapters/test/opencode-acp-profile.test.ts	settles a failed permission reply without an unhandled rejection or a second write	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	refuses an unadvertised model instead of silently changing the requested route	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	bounds staged pre-prompt permission receipts even when the inner queue keeps draining	no
 packages/runtime-adapters/test/opencode-asks-with-the-question-card.test.ts	on the server, ${sandbox}	no
@@ -8501,7 +8501,7 @@ packages/runtime-adapters/test/provider-error.test.ts	quotes unknown JSON messag
 packages/runtime-adapters/test/provider-error.test.ts	leaves malformed JSON and JSON without an error message alone	yes
 packages/runtime-adapters/test/provider-error.test.ts	unwraps an encoded provider body without losing its status	yes
 packages/runtime-adapters/test/provider-error.test.ts	keeps the evidence for %s	yes
-packages/runtime-adapters/test/provider-error.test.ts	reads the provider's direct JSON event and keeps its original object	no
+packages/runtime-adapters/test/provider-error.test.ts	reads the provider's direct JSON event and keeps its original object	yes
 packages/runtime-adapters/test/provider-error.test.ts	gives a direct provider rate-limit warning the same sentence as its final failure	yes
 packages/runtime-adapters/test/provider-error.test.ts	reads a direct provider object without an HTTP status and accepts statusCode	yes
 packages/runtime-adapters/test/provider-error.test.ts	formats item errors without ending a turn that can still recover	yes
@@ -8637,8 +8637,8 @@ packages/runtime-adapters/test/the-steps-show-what-the-runtimes-show.test.ts	doe
 packages/runtime-adapters/test/tool-display-target.test.ts	keeps the first safe short string, never a body, prompt, secret or long argument	yes
 packages/runtime-adapters/test/tool-display-target.test.ts	keeps credential acronyms, instructions and replacement text out of labels	yes
 packages/runtime-adapters/test/tool-display-target.test.ts	does not inspect nested data, and drops credentials even on unknown keys	yes
-packages/runtime-adapters/test/tool-rows-have-words.test.ts	accounts for every runtime fixture, including non-transcript support files	no
-packages/runtime-adapters/test/tool-rows-have-words.test.ts	projects tool rows with words, not bare identifiers: %s	no
+packages/runtime-adapters/test/tool-rows-have-words.test.ts	accounts for every runtime fixture, including non-transcript support files	yes
+packages/runtime-adapters/test/tool-rows-have-words.test.ts	projects tool rows with words, not bare identifiers: %s	yes
 packages/runtime-adapters/test/tool-rows-have-words.test.ts	binds all three captured agy 1.5.32 Path arguments before the row fallback	yes
 packages/runtime-adapters/test/your-own-model-is-a-provider.test.ts	is declared as an openai-compatible provider, beside the run's own permissions	yes
 packages/runtime-adapters/test/your-own-model-is-a-provider.test.ts	puts the key in the environment only -- never in the arguments	yes

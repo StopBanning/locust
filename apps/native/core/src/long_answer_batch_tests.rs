@@ -1,6 +1,6 @@
 //! The remaining two cases of `a-streamed-batch-is-written-before-it-is-shown.test.ts` on
 //! [`StreamBatcher`]: a new text deadline after a flush, and stopping cleanly after a timer
-//! write fails. Native's run loop writes synchronously, so at most one write runs at a time.
+//! write fails. The closure forms write at once, so at most one write runs at a time.
 use super::{STREAM_BATCH_MS, StreamBatcher};
 use crate::runtime::Event;
 use serde_json::json;
@@ -128,4 +128,39 @@ fn keeps_one_write_in_flight_awaits_backpressure_and_stops_after_a_timer_write_f
         .unwrap();
     assert_eq!(writes.len(), 2);
     assert_eq!(batcher.deadline(), None);
+}
+
+/// A disk whose write lands only when it is waited on, as the ledger's writer thread does for a long Codex run.
+#[derive(Default)]
+struct Slow {
+    begun: Vec<Vec<u64>>,
+    writing: bool,
+}
+
+impl super::Disk for Slow {
+    fn begin(&mut self, batch: Vec<Event>) {
+        self.begun.push(seqs(&batch));
+        self.writing = true;
+    }
+
+    fn landed(&mut self, wait: bool) -> Option<io::Result<()>> {
+        if !self.writing || !wait {
+            return None;
+        }
+        self.writing = false;
+        Some(Ok(()))
+    }
+}
+
+#[test]
+fn a_flush_with_nothing_waiting_still_waits_for_the_write_in_flight() {
+    let mut batcher = StreamBatcher::default();
+    let mut disk = Slow::default();
+    batcher.push_on(vec![ended(1)], Instant::now(), &mut disk).unwrap();
+    assert_eq!(disk.begun, vec![vec![1]]);
+    assert!(batcher.busy(), "the write is still on the disk, and nothing else waits");
+
+    batcher.flush_on(&mut disk).unwrap();
+    assert!(!disk.writing, "the flush waited for the write in flight to land");
+    assert!(!batcher.busy());
 }
