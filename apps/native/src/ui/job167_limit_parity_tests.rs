@@ -36,7 +36,7 @@ fn an_antigravity_limit_lands_above_the_edited_card_and_its_turn_foot() {
     let els = mounted("mission_agy_limit", include_str!("../../tests/fixtures/job167/mission_agy_limit.jsonl"), "2026-12-19T14:00:20Z");
     let locate = |words: &str| els.iter().position(|e| e.text.as_deref() == Some(words)).unwrap_or_else(|| panic!("missing {words:?}"));
     let limit = locate("Usage limit reached");
-    let limit_tag = locate("quota-exhausted");
+    let limit_tag = locate("Quota-exhausted");
     assert!(limit < limit_tag);
     assert!(els.iter().all(|e| !e.text.as_deref().is_some_and(|x| x.starts_with("Antigravity reached its"))));
     let fold = els.iter().position(|e| e.key.as_deref().is_some_and(|k| k.starts_with("fold-words/") && e.text.as_deref() == Some("Edited 2 files"))).unwrap();

@@ -408,6 +408,19 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             steps_at.entry(*run).or_default().push(group.clone());
         }
     }
+    // Electron pushes the quota note as it lands, then flushes the edit
+    // fold still collecting at that point (missionView.ts:3830–3836).
+    // Move only that adjacent fold, not steps before a reply or another turn.
+    let mut steps_after_quota = std::collections::HashMap::new();
+    for pair in pieces.windows(2) {
+        if let [locust_core::steps_fold::Piece::Steps { run, .. }, locust_core::steps_fold::Piece::Item(index)] = pair
+            && crate::failed_turn_cards::antigravity_limit(s, items, *index)
+            && *run >= first_item
+            && let Some(lines) = steps_at.remove(run)
+        {
+            steps_after_quota.insert(*index, lines);
+        }
+    }
     // A turn stopped before it said anything and then sent again with the same words gives way to the one sent again:
     // one message, not two (Thread.tsx `sentAgainBy`, 0.496).
     let given_way = locust_core::sent_again::given_way(items);
@@ -417,7 +430,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             ledger::Item::Plan { id, steps, .. } if !steps.is_empty()
                 && drawn_alone.contains(&index) && !steps_at.contains_key(&index)
                 && !given_way.iter().any(|&(start, end)| (start..end).contains(&index))
-                && !crate::failed_turn_cards::said_by_the_limit_card(items, index)
+                && !crate::failed_turn_cards::said_by_the_limit_card(s, items, index)
                 && !plan_is_the_answer(items, index) =>
             {
                 Some((index, format!("{}/full/{index}/{id}", live_plan_key(s, live))))
@@ -470,7 +483,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             continue;
         }
         // What the usage-limit card already says: the error line repeating it, and the carry-on card now inside it.
-        if crate::failed_turn_cards::said_by_the_limit_card(items, index) {
+        if crate::failed_turn_cards::said_by_the_limit_card(s, items, index) {
             continue;
         }
         let conversation = s
@@ -480,6 +493,15 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             .unwrap_or("preview");
         let key = format!("{conversation}/ledger-item-{index}");
         if matches!(item,ledger::Item::Plan {steps,..} if steps.is_empty()) {
+            continue;
+        }
+        if let Some(lines) = steps_after_quota.remove(&index) {
+            messages = messages.child(crate::failed_turn_cards::limit(s, items, index, &key, p).key(key));
+            for line in lines {
+                let held: Vec<ledger::Item> = line.items.iter().map(|&i| items[i].clone()).collect();
+                messages = messages.child(agentline(None, crate::activity_drawers::activity_group_for_thread(&held, p, s, conversation, line.position, memory_mission)));
+            }
+            column_opened = true;
             continue;
         }
         // The turn in the order it happened: the steps lines of a run drawn where the run began (a message with nothing

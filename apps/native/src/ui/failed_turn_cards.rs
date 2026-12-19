@@ -25,26 +25,37 @@ pub(super) fn ended_on_limit(items: &[Item], index: usize) -> bool {
 
 /// An item the limit card already says: the error line repeating the limit, and the carry-on card that now sits inside
 /// the limit card (review change 2: "no second line repeating the limit").
-pub(super) fn said_by_the_limit_card(items: &[Item], index: usize) -> bool {
+pub(super) fn said_by_the_limit_card(s: &State, items: &[Item], index: usize) -> bool {
     match &items[index] {
         Item::Note { level, .. } if level == "error" => ended_on_limit(items, index),
-        Item::CarryOn { why, .. } if why == "plan" => ended_on_limit(items, index),
+        Item::CarryOn { why, .. } if why == "plan" => ended_on_limit(items, index)
+            && !turn_of(items, index).any(|at| antigravity_limit(s, items, at)),
         _ => false,
     }
 }
 
 /// The agent the turn this item is in ran on, as Locust names it in a sentence.
-fn agent_of(s: &State, items: &[Item], index: usize) -> String {
+fn runtime_of<'a>(s: &'a State, items: &[Item], index: usize) -> Option<&'a str> {
     let metas = s.ledger.as_ref().map(|pane| pane.snapshot.turn_metas.as_slice()).unwrap_or(&[]);
     let person_turns = items[..index].iter().filter(|i| matches!(i, Item::User(_))).count();
     let meta = person_turns
         .checked_sub(1)
         .and_then(|ui| metas.iter().filter(|m| locust_core::conversation_turns::fix_of_turn(m).is_none()).nth(ui))
         .or_else(|| metas.last());
-    match meta.map(|m| m.runtime.as_str()).filter(|r| !r.is_empty()) {
-        Some(runtime) => locust_core::carry_on::display_name(runtime).to_owned(),
-        None => "The agent".to_owned(),
-    }
+    meta.map(|m| m.runtime.as_str()).filter(|r| !r.is_empty())
+}
+
+/// An Antigravity turn that actually stopped at quota. A meter update while
+/// the last turn is still working does not have a finished Files card.
+pub(super) fn antigravity_limit(s: &State, items: &[Item], index: usize) -> bool {
+    matches!(&items[index], Item::Limit { kind, .. } if kind == "quota-exhausted")
+        && runtime_of(s, items, index) == Some("antigravity")
+        && !live_turn_item(s, items, index)
+}
+
+fn live_turn_item(s: &State, items: &[Item], index: usize) -> bool {
+    s.ledger.as_ref().is_some_and(|pane| pane.snapshot.running)
+        && !items[index + 1..].iter().any(|item| matches!(item, Item::User(_) | Item::CheckFix { .. } | Item::Handoff { .. }))
 }
 
 /// "Claude Code reached its 5-hour limit · resets Wed 8:30 PM": the window that ran out, from the ledger's own
@@ -149,6 +160,34 @@ fn live_limit(kind: &str, reading: &str, now: chrono::DateTime<chrono::Utc>, p: 
                 .font(l.ty.body).color(l.c("text-secondary")).wrap_anywhere()))
 }
 
+/// The historical quota line: Thread.tsx:548–564 and shell.css:
+/// 1888–1907,1934–1947,26142–26175. The badge is a dot and a word,
+/// and the record has no action inside it.
+fn recorded_quota(kind: &str, said: &str, now: chrono::DateTime<chrono::Utc>, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let ink = l.c("red-text");
+    let font = type_::STOPPED_STATUS_TAG;
+    let control = l.ty.control.lh(l.ty.control.size * type_::LEADING);
+    let inset = l.t.px("space-5");
+    let pad = l.t.px("space-4");
+    let dot = l.t.px("space-3");
+    let raised = kind.chars().next().map_or(String::new(), |first| {
+        format!("{}{}", first.to_ascii_uppercase(), &kind[first.len_utf8()..])
+    });
+    let badge = row().pl(inset)
+        .child(el().size(dot, dot).radius(crate::look::shape::disc_radius(dot))
+            .absolute(0.0, font.line_px() * 0.55 - dot / 2.0).fill(ink).a11y_hidden())
+        .child(text(raised).font(font).color(ink));
+    let card = col().w_full().fill(l.c("red-tint")).border(1.0, l.c("red-border")).border_layout()
+        .radius(l.t.px("radius-card"))
+        .child(row().w_full().center_y().justify_between().gap(inset).px(inset).py(pad)
+            .child(text("Usage limit reached").font(control).color(l.c("text-primary")).shrink().wrap())
+            .child(badge))
+        .child(text(locust_core::usage_words::usage_window_label(said, now)).font(type_::BODY)
+            .color(l.c("text-secondary")).px(inset).pb(inset).wrap_anywhere());
+    l.t.shadows("shadow-terminal").into_iter().fold(card, El::box_shadow)
+}
+
 /// A temporary warning stays a line. A quota reading stays visible alongside live work, and a stopped turn shows
 /// its amber card with the carry-on offer inside when available.
 pub(super) fn limit(s: &State, items: &[Item], index: usize, key: &str, p: &Palette) -> El {
@@ -157,9 +196,10 @@ pub(super) fn limit(s: &State, items: &[Item], index: usize, key: &str, p: &Pale
     if kind == "temporary-rate-limit" {
         return diagnostic("warning", &locust_core::usage_words::usage_window_label(said, now), p);
     }
-    if s.ledger.as_ref().is_some_and(|pane| pane.snapshot.running)
-        && !items[index + 1..].iter().any(|item| matches!(item, Item::User(_) | Item::CheckFix { .. } | Item::Handoff { .. }))
-    {
+    if antigravity_limit(s, items, index) {
+        return recorded_quota(kind, said, now, p);
+    }
+    if live_turn_item(s, items, index) {
         return live_limit(kind, said, now, p);
     }
     let l = crate::look::controls::Look::new(p.dark);
@@ -171,7 +211,7 @@ pub(super) fn limit(s: &State, items: &[Item], index: usize, key: &str, p: &Pale
         .radius(l.t.px("radius-card"))
         .fill(l.c("amber-tint"))
         .border(1.0, l.c("amber-border"))
-        .child(text(limit_sentence(&agent_of(s, items, index), said, now)).key("limit-said").font(l.ty.control).color(l.c("text-primary")).wrap_anywhere());
+        .child(text(limit_sentence(runtime_of(s, items, index).map_or("The agent", locust_core::carry_on::display_name), said, now)).key("limit-said").font(l.ty.control).color(l.c("text-primary")).wrap_anywhere());
     // The carry-on offer for this turn, when its card was about to follow: inside, not beside, this card.
     let span = turn_of(items, index);
     let offer = items[span.start..span.end].iter().find_map(|i| match i {
