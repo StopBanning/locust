@@ -102,6 +102,14 @@ pub(super) fn view(
     // "Nothing left half-done." on the same note when nothing was left in doubt.
     let reason = to_meta.carried_on_for.as_deref();
     let a_limit = carried_on && !matches!(reason, Some("provider") | Some("process"));
+    // Ask 15: say "Opus" for its recorded quota, not the tool that ran
+    // it. Use the same existing model spelling as the seam (HandoffDivider.tsx:71);
+    // the shorter note is Colin's wording, not the pinned :95–107 wording.
+    let limit_name = if from_rt == "claude" && from_name.split_whitespace().next() == Some("Opus") {
+        "Opus"
+    } else {
+        from_label
+    };
     if carried_on {
         let carried_note = match reason {
             Some("provider") => format!(
@@ -110,7 +118,7 @@ pub(super) fn view(
             Some("process") => format!(
                 "{from_label}’s process failed, so Locust carried the work on with {to_label}."
             ),
-            _ => format!("{from_label} hit its limit.{}", if unsettled == 0 { " Nothing left half-done." } else { "" }),
+            _ => format!("{limit_name} hit its limit.{}", if unsettled == 0 { " Nothing left half-done." } else { "" }),
         };
         body = body.child(note(carried_note, muted));
     }
