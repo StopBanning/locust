@@ -424,7 +424,16 @@ fn a_reply_code_chip_paints_the_mono_font_box_plus_electrons_vertical_insets() {
             let font_size = type_::prose(size).size * scale;
             let height = (font_size * a + pad + ring).round() + (font_size * d + pad + ring).round();
             for body in ["Open `main.rs` correctly.", "Open `main.rs` when $c_1 = y$ holds."] {
-                let rt = draw(body, dark, size);
+                let mut s = State::default();
+                s.image_cache = Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
+                s.settings_panel.settings.reply_size = size.to_owned();
+                let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+                let mut rt = Runtime::with_text(
+                    (s, body, dark),
+                    |(s, body, dark), _| reply_markdown_for_tests(s, body, &Palette::new(*dark)),
+                    (720.0, 900.0), Env::new(dark, 1.0), fonts,
+                );
+                rt.frame(0.0);
                 let chip = rt.instances.iter().find(|i| i.params[1] == rune::render::KIND_RECT
                     && i.params[0] == ring && painted(fill).into_iter().any(|f| same(i.fill, f)))
                     .unwrap_or_else(|| panic!("no code chip in {body:?}, dark={dark} {size}"));
