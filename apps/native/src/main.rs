@@ -2981,7 +2981,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     } else {
         s.band_wake = None;
     }
-    // ThreadItems.tsx:1063–1070 reads the event's own time; while the scroller
+    // ThreadItems.tsx:1029–1042 (3f8b2e0b2) reads the event's own time; while the scroller
     // clips it, there is no caption to redraw. Keep the last shown value so
     // the first poll on re-entry catches it up to wall time.
     if tx.shown() && s.view_memo.live_register().1 && s.live_clock_on_screen

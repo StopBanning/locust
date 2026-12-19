@@ -628,7 +628,7 @@ fn register_is_below_clip(rt: &Runtime<State>) -> bool {
         .find(|n| n.key.as_deref() == Some(*key)).is_some_and(|n| n.rect[1] >= bottom))
 }
 
-// ThreadItems.tsx:1060–1070 reads the elapsed time from the event; the
+// ThreadItems.tsx:1029–1042 (3f8b2e0b2) reads the elapsed time from the event; the
 // CSS highlight at shell.css:10273–10316 only paints the clipped live word.
 #[test]
 fn clipped_live_register_asks_no_sweep_or_clock_frames_and_catches_up_on_return() {
@@ -654,7 +654,7 @@ fn clipped_live_register_asks_no_sweep_or_clock_frames_and_catches_up_on_return(
 }
 
 // The intentionally frozen Native Stopping label has no highlight to paint.
-// Electron's reduced-motion sweep likewise leaves only the base word (shell.css:10310–10316).
+// Electron's reduced-motion sweep likewise leaves only the base word (shell.css:10312–10317).
 #[test]
 fn a_flat_stopping_word_keeps_the_visible_clock_but_does_not_ask_to_sweep() {
     let _engine = locust_core::native::hooks::no_saved_rules();
