@@ -723,10 +723,10 @@ fn job171_custom_role_stops_at_the_html_limit_in_the_mounted_box() {
     rt.paste("X");
     rt.frame(0.0);
     assert_eq!(rt.state.people_panel.role_title.text, format!("{prefix}🦉"));
-    rt.update(|s, _| s.people_panel.role_title = field(""));
-    rt.paste("Own\nreleases");
+    rt.key(rune::Key::Command('a').into());
+    rt.paste("Review all releases");
     rt.frame(0.0);
-    assert_eq!(rt.state.people_panel.role_title.text, "Ownreleases");
+    assert_eq!(rt.state.people_panel.role_title.text, "Review all releases", "a selection makes room for its replacement");
 }
 
 // case: NewTeammateDialog.tsx:982–991 and shared/ipc.ts:1757 cap the textarea's input, not just its save.
@@ -748,4 +748,8 @@ fn job171_teammate_instructions_stop_at_the_html_limit_in_the_mounted_box() {
     rt.paste("Y");
     rt.frame(0.0);
     assert_eq!(rt.state.people_panel.fields[2].text, format!("{prefix}X"));
+    rt.key(rune::Key::Command('a').into());
+    rt.paste("Check the new version.");
+    rt.frame(0.0);
+    assert_eq!(rt.state.people_panel.fields[2].text, "Check the new version.", "a selection makes room for its replacement");
 }
