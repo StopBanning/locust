@@ -647,6 +647,97 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "Big Brother",
                 "2026-12-18"
             ],
+            [
+                "thread-plan,thread-rich,thread-rich-light",
+                "region:content/region:content",
+                "shifted",
+                "Big Brother",
+                "2026-12-19"
+            ],
+            [
+                "thread-plan,thread-rich,thread-rich-light",
+                "region:content/region:content from 1 of 3 done",
+                "stepped",
+                "Big Brother",
+                "2026-12-19"
+            ],
+            [
+                "thread-plan,thread-rich,thread-rich-light",
+                "region:content/Inspect this synthetic fixture.",
+                "moved",
+                "Big Brother",
+                "2026-12-19"
+            ],
+            [
+                "thread-plan,thread-rich,thread-rich-light",
+                "region:content/PLAN",
+                "moved",
+                "Big Brother",
+                "2026-12-19"
+            ],
+            [
+                "thread-files,thread-files-light,thread-files-seen,thread-files-seen-light",
+                "region:content/region:content",
+                "shifted",
+                "Big Brother",
+                "2026-12-19"
+            ],
+            [
+                "thread-files,thread-files-light,thread-files-seen,thread-files-seen-light",
+                "region:content/region:content from The receipt module is tidied and the plan is in notes/plan.md.",
+                "stepped",
+                "Big Brother",
+                "2026-12-19"
+            ],
+            [
+                "thread-stopped",
+                "region:content/cancelled",
+                "words",
+                "Big Brother",
+                "2026-12-19"
+            ],
+            [
+                "thread-stopped",
+                "region:content/codex / gpt-6.1-sol no checkpoints",
+                "words",
+                "Big Brother",
+                "2026-12-19"
+            ],
+            [
+                "thread-stopped",
+                "region:content/PLAN",
+                "moved",
+                "Big Brother",
+                "2026-12-19"
+            ],
+            [
+                "thread-stopped",
+                "region:content/1 of 3 done",
+                "moved",
+                "Big Brother",
+                "2026-12-19"
+            ],
+            [
+                "thread-stopped",
+                "region:content/2 not checked off",
+                "moved",
+                "Big Brother",
+                "2026-12-19"
+            ],
+            [
+                "thread-stopped",
+                "region:content/·",
+                "moved",
+                "Big Brother",
+                "2026-12-19"
+            ],
+            [
+                "thread-quiet,thread-stop",
+                "region:content/Stop",
+                "moved",
+                "Big Brother",
+                "2026-12-19"
+            ],
         ])
     );
     let text = std::fs::read_to_string(Path::new(NATIVE).join("parity/differences.tsv")).unwrap();
