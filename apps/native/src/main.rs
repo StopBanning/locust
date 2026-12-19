@@ -2585,15 +2585,10 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         settings_panel::toggle_transcript_view(s);
         return true;
     }
-    // Ctrl+I is the inspector, as the header's Activity button opens it (App.tsx `setInspectorOpen`).
+    // App.tsx:4167–4170: Ctrl+I only toggles Activity. It is not the
+    // header press (:10373–10378) that also makes space for Activity.
     if event.is_command('i') {
-        if selected_conversation(s).is_some() {
-            s.inspector_open = !s.inspector_open;
-            if s.inspector_open {
-                s.review = None;
-                s.terminal.open = false;
-            }
-        }
+        s.inspector_open = !s.inspector_open;
         return true;
     }
     // Ctrl+/ opens and closes the Keyboard shortcuts sheet (App.tsx `setShortcutsOpen`).
