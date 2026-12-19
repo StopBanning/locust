@@ -17,7 +17,25 @@ pub(super) fn starting(s: &State) -> bool {
 /// Whether the composer offers Stop: for a running turn this window may stop, and for one still starting. (`can_stop`
 /// stays the running-only test, which the turn's other controls and tests read.)
 pub(super) fn offered(s: &State) -> bool {
-    can_stop(s) || starting(s)
+    can_stop(s) || starting(s) || acknowledged_here(s)
+}
+
+/// Composer.tsx:2315–2333 (3f8b2e0b2): the run still occupies the Stop
+/// seat until its own terminal receipt, including after a successful IPC.
+pub(super) fn acknowledged_here(s: &State) -> bool {
+    let Some(id) = s.stop_acknowledged.as_deref() else { return false };
+    let Some(pane) = s.ledger.as_ref().filter(|p| p.snapshot.running && p.after_tip.is_none()) else { return false };
+    if s.engine == Some(Kind::Native) {
+        pane.snapshot.tip == id
+    } else {
+        pane.conversation.conversation_id.as_deref() == Some(id)
+    }
+}
+
+pub(super) fn cancelling(s: &State) -> bool {
+    s.stopping.is_pending()
+        || s.stop_when_named.as_ref().is_some_and(|key| shown_key(s).as_ref() == Some(key))
+        || acknowledged_here(s)
 }
 
 /// The key a starting run is filed under: its conversation once it has one, else the teammate it was sent to.

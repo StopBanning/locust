@@ -195,12 +195,21 @@ pub(super) fn shell_badge(status: ledger::Status, d: &ledger::ToolDetail, finish
 /// The command is behind the fold, not on the row: the row led with a description, or the command runs past its
 /// first line (the row draws one line).
 pub(super) fn shell_command_folded(summary: &str, arguments: &str) -> bool {
-    !arguments.trim().is_empty() && (!summary.is_empty() || arguments.trim().lines().count() > 1)
+    if arguments.trim().is_empty() { return false; }
+    let command = locust_core::shell_words::displayed_command(arguments);
+    if command.lines().count() > 1 { return true; }
+    if summary.is_empty() { return false; }
+    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let summary = one_line(&locust_core::shell_words::displayed_command(summary));
+    let command = one_line(&command);
+    // ledger.rs may shorten the same command to its first 240 characters. It
+    // isn't a title just because the record's command was longer than its row.
+    summary != command && summary != command.chars().take(240).collect::<String>()
 }
 
 /// `.lc-filerow.is-shell`: the command first, then its verdict in a green, red, amber or quiet badge, then the
 /// quiet words after it ("no output", the time it took). A chevron only when something is behind it (`is-static`).
-fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, badges: Vec<El>, expandable: bool, open: bool, p: &Palette) -> El {
+fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, badges: Vec<El>, took: Option<String>, in_steps: bool, expandable: bool, open: bool, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let marker = format!(" · {result}");
     let (title, rest) = match label.rfind(&marker) {
@@ -213,35 +222,48 @@ fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, ba
         ShellBadge::Stalled => (l.c("amber-text"), l.c("amber-tint")),
         ShellBadge::Running => (l.c("text-muted"), l.c("bg-raised-2")),
     };
-    // `.lc-filerow` (shell.css:2117-2126): centre the command beside the right-hand details at their own height.
-    let gap = l.t.px("space-5"); // shell.css:2121-2122
-    let mono = l.ty.mono.lh(l.ty.mono.size * 1.5); // shell.css:13675-13677
-    // `.lc-filerow__path` (shell.css:2223-2232): the title takes the remaining width and elides on one line.
+    // ActivityCard.tsx:771–818 and shell.css:2127–2140,2229–2242:
+    // keep the terminal glyph, the command, and its verdict together. Only
+    // a duration has margin-left:auto (shell.css:2380–2387).
+    let gap = l.t.px("space-5");
+    let mono = l.ty.mono.lh(l.ty.mono.size * 1.5);
     let title = text(title).key(format!("{key}/command")).font(mono).color(l.c("text-secondary"))
-        .grow(1.0).shrink().truncate_middle();
-    let mut details = row().key(format!("{key}/details")).center_y().gap(gap).children(badges).child(
-        // `.lc-shellbadge` (shell.css:13671-13678).
-        el().key(format!("{key}/badge")).px(l.t.px("space-2")).py(1.0).radius(crate::look::shape::ACTIVITY_DRAWERS_SHELL_HEADING_COMMAND_RESULT_BADGE).fill(bg)
-            .child(text(result.to_owned()).font(mono).color(fg)),
-    );
-    if !rest.is_empty() {
-        // `.lc-filerow__took` (shell.css:2370-2377): keep timing whole in the smaller mono face.
-        let timing = rune::TextStyle { size: l.t.px("text-mono-label"), ..l.ty.mono };
-        details = details.child(text(rest).font(timing).color(l.c("text-muted")));
+        .shrink().min_w(0.0).truncate_middle();
+    let mark = crate::look::controls::glyph(&l, &crate::look::icons::TERMINAL, 14.0, Some(l.c("violet")))
+        .key(format!("{key}/command-terminal")).shrink_weight(0.0);
+    let badge = el().key(format!("{key}/badge")).px(l.t.px("space-2")).py(1.0)
+        .radius(l.t.px("radius-control")).fill(bg)
+        .shrink_weight(0.0).child(text(result.to_owned()).font(mono).color(fg));
+    let mut details = row().key(format!("{key}/details")).center_y().gap(gap)
+        .shrink_weight(0.0).children(badges).child(badge);
+    let suffix = if let Some(took) = took.as_deref() {
+        rest.strip_suffix(took).unwrap_or(&rest).trim_end_matches(" · ")
+    } else { &rest };
+    if !suffix.is_empty() {
+        details = details.child(text(suffix.to_owned()).font(mono).color(l.c("text-muted")).shrink_weight(0.0));
+    }
+    // Inside the step's opened list its later rule wins (shell.css:2105–2108).
+    let inset = if in_steps { l.t.px("space-4") } else { gap };
+    let mut line = row().w_full().gap(gap).py(l.t.px("space-4")).px(inset).center_y()
+        .label(label).child(mark).child(title).child(details);
+    if let Some(took) = took {
+        // Grow the elapsed-time element's parent, not the already complete title;
+        // justify_end provides the auto margin without adding another gap.
+        let size = l.t.px("text-mono-label");
+        let timing = rune::TextStyle { size, line_height: size * type_::LEADING, ..l.ty.mono };
+        line = line.child(row().grow(1.0).justify_end().child(
+            text(took).font(timing).color(l.c("text-muted")).key(format!("{key}/took"))
+        ));
     }
     if expandable {
         let chevron = if open { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
-        // `.lc-activity__chev` (shell.css:1982-1985), sized by ActivityCard.tsx:800.
-        details = details.child(crate::look::controls::glyph(&l, chevron, 12.0, Some(l.c("text-muted"))).key(format!("arrow/{key}")));
-    }
-    // The native file rows start at this same left edge.
-    let line = row().w_full().gap(gap).py(l.t.px("space-4")).pr(l.t.px("space-4")).center_y()
-        .radius(crate::look::shape::ACTIVITY_DRAWERS_SHELL_HEADING_COMMAND_HEAD)
-        .label(label).child(title).child(details);
-    if expandable {
-        line.key(key.clone()).role("button").on_press(move |s: &mut State| {
-            s.activity_open.insert(key.clone(), !open);
-        })
+        line = line.child(crate::look::controls::glyph(&l, chevron, 12.0, Some(l.c("text-muted")))
+            .key(format!("arrow/{key}")).shrink_weight(0.0));
+        line.key(key.clone()).role("button").expanded(open).focusable(true).hover(l.c("hover-surface"))
+            .focus_ring(STEP_FOCUS_WIDTH, STEP_FOCUS_OFFSET, l.c("focus-ring"))
+            .on_press(move |s: &mut State| {
+                s.activity_open.insert(key.clone(), !open);
+            })
     } else {
         line.key(key)
     }
@@ -324,12 +346,8 @@ pub(super) fn tool_row_label(
     let title = title.as_str();
     // A shell row names what ran, with the host and its quoting stripped (shellCommandText, withoutShellWrapper).
     let shell_title;
-    let title = if locust_core::mission_export::is_shell_tool(name, None)
-        || name.eq_ignore_ascii_case("exec_command")
-        || name.eq_ignore_ascii_case("commandexecution")
-    {
-        let command = locust_core::shell_words::shell_command_text(title);
-        let command = if command == title { locust_core::shell_words::without_shell_wrapper(title) } else { command };
+    let title = if is_shell_tool(name) {
+        let command = locust_core::shell_words::displayed_command(title);
         shell_title = command.lines().next().unwrap_or("").trim().to_owned();
         shell_title.as_str()
     } else {
@@ -419,16 +437,17 @@ pub(super) fn tool_row_label(
     {
         label.push_str(" · no output");
     }
-    let refused = matches!(d.runtime_status.as_str(), "declined" | "refused");
-    if is_shell_tool(name)
-        && !d.background
-        && !refused
-        && status != ledger::Status::Running
-        && let Some(ms) = d.duration_ms.filter(|ms| *ms >= 1000)
-    {
-        label.push_str(&format!(" · {}", ledger::duration_text(ms)));
+    if is_shell_tool(name) && let Some(took) = command_took(status, d) {
+        label.push_str(&format!(" · {took}"));
     }
     label
+}
+
+/// ActivityCard.tsx:767,815: a quiet duration on a finished command.
+fn command_took(status: ledger::Status, d: &ledger::ToolDetail) -> Option<String> {
+    let refused = matches!(d.runtime_status.as_str(), "declined" | "refused");
+    (!d.background && !refused && status != ledger::Status::Running)
+        .then(|| d.duration_ms.filter(|ms| *ms >= 1000).map(ledger::duration_text)).flatten()
 }
 
 pub(super) fn activity_drawer_key(scope: &str, item: &ledger::Item) -> String {
@@ -749,9 +768,9 @@ fn file_without_diff(item: &ledger::Item, path: &str, observed: bool, s: &State,
 }
 
 pub(super) fn activity_item(item: &ledger::Item, p: &Palette, s: &State, scope: &str) -> El {
-    activity_item_with_files(item, p, s, scope, locust_core::activity_entries::files(item), &CloudFileAuthority::default())
+    activity_item_with_files(item, p, s, scope, locust_core::activity_entries::files(item), &CloudFileAuthority::default(), false)
 }
-fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: &str, files: Vec<locust_core::activity_entries::FileEntry>, authority: &CloudFileAuthority) -> El {
+fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: &str, files: Vec<locust_core::activity_entries::FileEntry>, authority: &CloudFileAuthority, in_steps: bool) -> El {
     let finished = s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running);
     if let ledger::Item::Plan { id, steps, finished: ended, stopped, .. } = item
         && !steps.is_empty()
@@ -764,7 +783,7 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
         let key = format!("{scope}/step/{}", activity_id(item));
         let open = s.activity_open.get(&key).copied().unwrap_or(verbose(s));
         let mut step = col().w_full().child(disclosure(key, "Step change".into(), open, p));
-        if open { step = step.child(activity_item_with_files(item, p, s, scope, locust_core::activity_entries::files(item), authority)); }
+        if open { step = step.child(activity_item_with_files(item, p, s, scope, locust_core::activity_entries::files(item), authority, true)); }
         return step;
     }
     if !files.is_empty() {
@@ -842,12 +861,12 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
     let shell = match item {
         ledger::Item::Tool { name, status, detail, .. } if is_shell_tool(name) && !detail.helper => {
             let badges = [reach_badge(s, &key, detail, p), sandbox_badge(s, &key, *status, detail, p)].into_iter().flatten().collect();
-            Some((tool_result(*status, detail, finished), shell_badge(*status, detail, finished), badges))
+            Some((tool_result(*status, detail, finished), shell_badge(*status, detail, finished), badges, command_took(*status, detail)))
         }
         _ => None,
     };
-    let heading = if let Some((result, badge, badges)) = shell {
-        shell_heading(key.clone(), label, &result, badge, badges, expandable, open, p)
+    let heading = if let Some((result, badge, badges, took)) = shell {
+        shell_heading(key.clone(), label, &result, badge, badges, took, in_steps, expandable, open, p)
     } else if expandable {
         disclosure(key.clone(), label, open, p)
     } else {
@@ -874,10 +893,12 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
             ledger::Item::Tool { name, summary, detail: d, status, .. } => {
                 // A shell row already shows its command; the fold repeats it only when the row led with a
                 // description, or showed just the first of its lines (ActivityCard.tsx: `entry.title !== undefined`).
-                let command_shown = is_shell_tool(name) && !d.helper && !shell_command_folded(summary, &d.arguments);
+                let shell = is_shell_tool(name) && !d.helper;
+                let command_shown = shell && !shell_command_folded(summary, &d.arguments);
                 if !d.arguments.is_empty() && !command_shown {
+                    let preview = if shell { locust_core::shell_words::displayed_command(&d.arguments) } else { d.arguments.clone() };
                     body = body.child(
-                        el().w_full().padding(10.0).radius(crate::look::shape::ACTIVITY_DRAWERS_ACTIVITY_ITEM_WITH_FILES_CORNER).fill(l.c("hover-surface")).child(text(d.arguments.clone()).font(code).color(l.c("text-secondary")).w_full().wrap_anywhere().selectable(true)),
+                        el().w_full().padding(10.0).radius(crate::look::shape::ACTIVITY_DRAWERS_ACTIVITY_ITEM_WITH_FILES_CORNER).fill(l.c("hover-surface")).child(text(preview).font(code).color(l.c("text-secondary")).w_full().wrap_anywhere().selectable(true)),
                     );
                 }
                 // Opened, the sandbox's sentence is said above what Codex printed (`lc-shellwhy`).
@@ -1769,7 +1790,7 @@ pub(super) fn activity_group_for_thread(
                             locust_core::activity_entries::unreported(item).map(|(path, _, _)| path),
                         _ => None,
                     };
-                    list = list.child(activity_item_with_files(item, p, s, scope, files, &authority));
+                    list = list.child(activity_item_with_files(item, p, s, scope, files, &authority, true));
                     if authority.show_disk_actions() && let Some(path) = picture_path
                         && let Some(pic) = crate::step_pictures::activity_picture(s, path, p)
                     {
@@ -2437,15 +2458,18 @@ mod tests {
         let path = els.iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("src/webhook.ts "))).expect("the file row");
         let (command_x, command_y) = x("rg handleLegacyWebhook src/");
         let (badge_x, badge_y) = x("exit 0");
-        assert_eq!(command_x, path.rect[0], "the command starts where the path does");
-        assert!(command_x < badge_x && command_y == badge_y, "the badge ends the row");
+        let terminal = els.iter().find(|e| e.key.as_deref() == Some("conv/c1/command-terminal"))
+            .expect("ActivityCard.tsx:772 draws the terminal mark instead of leaving its inset empty");
+        let gap = crate::look::controls::Look::new(true).t.px("space-5");
+        assert_eq!(command_x, terminal.rect[0] + terminal.rect[2] + gap, "the command follows its own icon");
+        assert!(command_x < badge_x && command_y == badge_y, "the badge follows the command on the same line");
         assert!(path.text.as_deref().unwrap().ends_with("+1 \u{2212}1"), "the path leads its row");
         // A command with nothing behind it keeps the same edge.
         let mut quiet = left_edge_items(false);
         if let ledger::Item::Tool { detail, .. } = &mut quiet[1] { detail.output = String::new(); }
         let els = group_elements(&quiet, "conv/group/e1");
         let command = els.iter().find(|e| e.text.as_deref() == Some("rg handleLegacyWebhook src/")).expect("the quiet command");
-        assert_eq!(command.rect[0], path.rect[0]);
+        assert_eq!(command.rect[0], command_x, "the static row keeps the same terminal mark and inset");
     }
 
     #[test]

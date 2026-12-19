@@ -17,6 +17,12 @@ pub(super) const PROMPT_RAIL_KEYS: &str = "Ctrl+Alt+Up and Ctrl+Alt+Down";
 const HOVER_LIMIT: usize = 72;
 const HIT_FLASH_MS: u64 = crate::look::motion::PROMPT_RAIL_HIT_FLASH_MS;
 
+/// shell.css:728–735: the thread keeps the scrollbar gutter on both edges.
+const THREAD_SCROLLBAR_GUTTER: f32 = 10.0;
+/// shell.css:779–780: track right edge inside the scroller's content box.
+const TRACK_EDGE: f32 = 2.0;
+const TRACK_WIDTH: f32 = 14.0;
+
 fn strip_heading_prefix(s: &str) -> &str {
     let hashes = s.bytes().take_while(|&b| b == b'#').count();
     if (1..=6).contains(&hashes) {
@@ -220,8 +226,12 @@ pub(super) fn shown_now(s: &State, user_count: usize) -> bool {
     }
     let scroll_h = s.prompt_rail.column_rect[3];
     let thread_right = s.prompt_rail.viewport_rect[0] + s.prompt_rail.viewport_rect[2];
-    let column_right = s.prompt_rail.column_rect[0] + s.prompt_rail.column_rect[2];
-    let room = prompt_rail_room(thread_right, 0.0, 0.0, column_right);
+    let tokens = crate::look::tokens(true);
+    // Rune puts the CSS thread's padding inside the column, so compare
+    // the edge of its words, not the edge of that painted padding.
+    let column_right = s.prompt_rail.column_rect[0] + s.prompt_rail.column_rect[2] - tokens.px("space-7");
+    let room = prompt_rail_room(thread_right, THREAD_SCROLLBAR_GUTTER,
+        tokens.px("space-6") - THREAD_SCROLLBAR_GUTTER, column_right);
     prompt_rail_shows(
         user_count,
         prompt_rail_scrollable(scroll_h, client_h),
@@ -326,7 +336,12 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
     let l = crate::look::controls::Look::new(p.dark);
     let client_h = s.prompt_rail.viewport_rect[3];
     let scroll_h = s.prompt_rail.column_rect[3];
-    let track_h = (client_h - 56.0).max(14.0);
+    // shell.css:728,764–782: the zero-height nav sticks inside the
+    // thread's top padding; its track starts one more space-7 down.
+    let inset = l.t.px("space-7");
+    let top_inset = 2.0 * inset;
+    let right_inset = l.t.px("space-6") + TRACK_EDGE;
+    let track_h = (client_h - 2.0 * inset).max(0.0);
     let current = s.prompt_rail.current.min(marks.len().saturating_sub(1));
     let platform = if cfg!(target_os = "macos") {
         "darwin"
@@ -335,11 +350,14 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
     };
     let keys_hint = crate::keyboard_shortcuts::keys_on(PROMPT_RAIL_KEYS, platform, true);
 
-    let mut track = el().key("prompt-rail-track").w(14.0).h(track_h);
+    let mut track = el().key("prompt-rail-track").w(TRACK_WIDTH).h(track_h);
     for (index, (bubble_key, line)) in marks.iter().enumerate() {
         let top = s.prompt_rail.tops.get(index).copied().unwrap_or(0.0);
-        let place = prompt_mark_place(top, scroll_h);
-        let y = (place * track_h - 7.0).clamp(0.0, (track_h - 14.0).max(0.0));
+        // PromptRail.tsx:100,116 and shell.css:785–790: rounded positions,
+        // with each mark centred on its percentage rather than clamped
+        // inside the track.
+        let place = (prompt_mark_place(top.round(), scroll_h) * 10_000.0).round() / 10_000.0;
+        let y = place * track_h - TRACK_WIDTH / 2.0;
         let active = index == current || s.prompt_rail.hovered == Some(index);
         let dot_size = if active { 8.0 } else { 6.0 };
         let dot_color = l.c(if active { "text-primary" } else { "text-muted" });
@@ -347,7 +365,7 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
         let mut mark = el()
             .key(format!("prompt-rail-mark-{index}"))
             .pin(Some(0.0), Some(y), None, None)
-            .size(14.0, 14.0)
+            .size(TRACK_WIDTH, TRACK_WIDTH)
             .radius(crate::look::shape::PROMPT_RAIL_MARK)
             .center()
             .role("button")
@@ -398,8 +416,8 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
 
     Some(
         el().key("prompt-rail")
-            .pin(None, Some(28.0), Some(2.0), Some(28.0))
-            .w(14.0)
+            .pin(None, Some(top_inset), Some(right_inset), None)
+            .w(TRACK_WIDTH)
             .label("Your messages")
             .child(track),
     )

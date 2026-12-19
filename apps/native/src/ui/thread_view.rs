@@ -105,9 +105,11 @@ pub(super) fn thread_view(s: &State, p: &Palette) -> El {
 
 /// The idle teammate's start screen is showing: a conversation picked with nothing in it yet and no ledger open
 /// (the same test `thread_view_with_layout` draws `idle_teammate::view` by).
-pub(crate) fn start_screen_shown(s: &State) -> bool {
+fn start_screen_shown(s: &State) -> bool {
     s.load_error.is_none()
-        && s.ledger.is_none()
+        // App.tsx:9954,10159–10161: a starting run also owns its workroom
+        // header, before its ledger or the first recorded turn is available.
+        && !terminal_panel::has_shown_run(s)
         && !crate::pages::is(s, crate::pages::Page::Home)
         && selected_conversation(s).is_some_and(|(_, c)| c.turns.is_empty())
 }
@@ -288,31 +290,35 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             transcript_box = transcript_box.child(ask_chip);
         }
 
-        // The conversation's actions sit in its header, on the right, as Electron's thread header draws them: Activity,
-        // Terminal, Changes, Browser, the folder, then More (App.tsx 0.797, "CLAUDE CODE'S ROW OF ICONS"). No clock:
-        // Electron reads the terminal back on its own when the conversation is shown or focused (terminal_panel::poll);
-        // Ask on the side is in More (header_menu::items).
-        // Electron shell.css:15847–15862; tokens.css:575. The actions are 30px boxes
-        // with 6px between present controls, not gaps on either side of an absent one.
-        let head_icon_box = |icon: El| icon.w(30.0).h(30.0);
-        let actions = row()
-            .key("thread-header-actions")
-            .gap(6.0)
-            .center_y()
-            .child(pull_request_chip::control(s, p))
-            .child(commit_panel::control(s, p))
-            .children(inspector_panel::control(s, p).map(head_icon_box))
-            .children((crate::pages::is(s, crate::pages::Page::Conversation) && terminal_panel::has_shown_run(s))
-                .then(|| terminal_panel::toggle(s, p)))
-            .children(review_changes::control(s, p).map(head_icon_box))
-            .children(teammate.folder.is_some().then(|| changes_panel::controls(s, p)))
-            .child(head_icon_box(browser_panel::toggle(s, p)))
-            .children(crate::header_menu::folder_control(s, p).map(head_icon_box))
-            .child(crate::header_menu::control(p));
+        // App.tsx:3030,9954,10159–10161: only the run held for this shown key
+        // mounts the workroom actions (even after it settles); history or a run
+        // owned by another conversation does not. Terminal and Browser are
+        // title-bar controls instead while no run is held (App.tsx:9379–9380).
+        let actions = (crate::pages::is(s, crate::pages::Page::Conversation)
+            && terminal_panel::has_shown_run(s)).then(|| {
+            // App.tsx:10341–10454; shell.css:15847–15862: gaps only between
+            // present controls. Review and Changes share the same glyph/slot.
+            let head_icon_box = |icon: El| icon.w(30.0).h(30.0);
+            row()
+                .key("thread-header-actions")
+                .gap(6.0)
+                .center_y()
+                .child(pull_request_chip::control(s, p))
+                .child(commit_panel::control(s, p))
+                .children(inspector_panel::control(s, p).map(head_icon_box))
+                .child(terminal_panel::toggle(s, p))
+                .children(review_changes::control(s, p).map(head_icon_box))
+                .children(changes_panel::control(s, p, cx.and_then(|cx| cx.layout_with("app-window", |r| r[2]))))
+                .child(head_icon_box(browser_panel::toggle(s, p)))
+                .children(crate::header_menu::folder_control(s, p).map(head_icon_box))
+                .child(crate::header_menu::control(p))
+        });
         // Electron has no row above the box at rest; a real status or the activity dot may still use it.
         let status = composer_status(s, p);
 
         // The context ring is in the box's foot, beside the model chip (Composer.tsx `lc-composer__context`).
+        let queued_front = queue_front(s);
+        let has_queued = queued_front.is_some();
         let placeholder = if own_command::bang(&s.draft.text).is_some() {
             "Type a command".to_owned()
         } else {
@@ -321,7 +327,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let field = text_input(&s.draft, type_::COMPOSER_INPUT)
             .key("composer")
             .tab_index(1)
-            .disabled(composer_running(s) && queue_front(s).is_some())
+            .disabled(composer_running(s) && has_queued)
             .placeholder(placeholder, p.muted)
             .color(p.text)
             .w_full()
@@ -360,10 +366,11 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             && (stop_press_ui::offered(s) || demo_own_turn_running(s))
             && !queueing
             && own_command::bang(&s.draft.text).is_none();
+        let cancelling = stop_press_ui::cancelling(s);
         let blocked = send_blocked_now(s);
         let send_enabled =
             (own_command::bang(&s.draft.text).is_some() || can_send(s) || queueing || stopping)
-                && !s.stopping.is_pending();
+                && !(stopping && cancelling);
         // Choose the action and its spoken name together. Queue is a deferral, not a solid Send.
         use crate::look::controls::SendState;
         let (send_state, button_label) = if stopping {
@@ -377,6 +384,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         };
         let mut button = crate::look::controls::send_circle(&l, send_state, button_label)
             .key("send").disabled(!send_enabled);
+        if stopping && cancelling {
+            button = button.opacity(crate::look::controls::SEND_DISABLED_OPACITY);
+        }
         if !stopping {
             button = button.help(if queueing { composer::QUEUE_SEND_TITLE }
                 else { blocked.unwrap_or(composer::SEND_LIVE_TITLE) });
@@ -389,7 +399,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             };
         }
         if stopping {
-            let mode = crate::look::stop_beam::mode(s.stopping.is_pending(), s.reduced_motion.get());
+            let mode = crate::look::stop_beam::mode(cancelling, s.reduced_motion.get());
             button = crate::look::stop_beam::wrap(button, mode, p.dark);
         } else if send_state == SendState::Idle && !composer_running(s) && s.settings_panel.settings.metal != "off" {
             // A running turn without a local Stop action keeps the plain disabled disc.
@@ -762,7 +772,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         }
 
         // Queued follow-up strip
-        if let Some(front) = queue_front(s) {
+        if let Some(front) = queued_front {
             let key = front.key.clone();
             let queued_id = front.id.clone();
             let count = composer::queued_in(&s.queue_rows, Some(&key)).len();
@@ -885,7 +895,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     ),
             );
         }
-        if queue_front(s).is_none() && s.off_the_queue {
+        if !has_queued && s.off_the_queue {
             let note = if composer_running(s) {
                 format!(
                     "Off the queue while you edit — Enter queues it again for when {} finishes",
@@ -1235,14 +1245,16 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .children(target.ledger.and_then(|_| crate::edit_message::line(s, p)))
             .child(
                 // shell.css:25131: four pixels from the box to the row of quiet controls.
-                col().w_full().gap(4.0).child(crate::window_glass::liquid_composer(s, p.dark, crate::look::controls::composer_box(&l)).key("composer-box")
+                col().key("composer-form-layout").w_full().gap(4.0).child(crate::window_glass::liquid_composer(s, p.dark, crate::look::controls::composer_box(&l)).key("composer-box")
                     // The + in a slot as tall as the send, so on the last line both share the line's centre.
                     .child(row().h(crate::look::controls::SEND_SIZE).center_y().child(plus_seat(s, &l)))
                     .child(composer)
                     .child(
                         row().key("composer-voice-send").gap(12.0).center_y()
                             .children(crate::voice_panel::controls(s, p))
-                            .child(button),
+                            // Composer.tsx:2315–2346,2375–2410 swaps these branches,
+                            // with no presence transition between Stop, Queue and Send.
+                            .child(button.transition(rune::Transition::none()).instant_changes()),
                     ))
                     .child(footer),
             );
@@ -1297,21 +1309,23 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .window_drag()
                     .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
                     .child(if let Some(owner) = owner {
-                        if crate::decision_card::waits_for_completed_decision(s) {
-                            // App.tsx:10163–10189 (3f8b2e0b2): the shown decision gives its owner the waiting pose.
-                            crate::look::faces::bot_face(s, "thread-header-face", &owner.id, 40.0,
-                                crate::look::faces::BotFaceOpts {
-                                    activity: locust_core::bot_rig::FaceActivity::Waiting,
-                                    presence: Some(crate::look::bot_stage::PresenceDot::Waiting),
-                                    hears: true,
-                                    ..Default::default()
-                                }, &l)
-                                .key("thread-header-face")
-                        } else {
-                            // App.tsx:10169 (3f8b2e0b2) uses botSizes.ts's workroomHeader (40px).
-                            crate::look::faces::face(s.image_cache.as_deref(), &owner.id, &owner.name, s.looks.get(&owner.id), 40.0, s.settings_panel.settings.terminal_faces, &l)
-                                .key("thread-header-face")
-                        }
+                        // App.tsx:10166–10188: the owner hears the composer; their
+                        // face and presence dot both use the shown run’s status,
+                        // not the status of a different run by the same teammate.
+                        let status = crate::teammate_faces::workroom_owner_view(s, owner);
+                        crate::look::faces::bot_face(s, "thread-header-face", &owner.id, 40.0,
+                            crate::look::faces::BotFaceOpts {
+                                // TeammateBot.tsx:369 receives hopsWhenDone=false here.
+                                activity: if status.activity == locust_core::bot_rig::FaceActivity::Done {
+                                    locust_core::bot_rig::FaceActivity::Idle
+                                } else {
+                                    status.activity
+                                },
+                                presence: crate::teammate_faces::presence_dot(&status),
+                                hears: true,
+                                ..Default::default()
+                            }, &l)
+                            .key("thread-header-face")
                     } else {
                         // A conversation no teammate owns wears the plain chat's pearl ghost, 32 (App.tsx
                         // `<AgentAvatar size={32} />`), as its replies do: never a face made up from its id.
@@ -1320,14 +1334,14 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                             .key("thread-header-plain-face")
                     })
                     .child(conversation_header_identity(s, teammate, owner, &l, cx))
-                    .child(actions)
+                    .children(actions)
             }))
             .children(crate::exchange_strip::view(s, p))
             .child(transcript_box)
             .child(terminal_panel::commands(s, p))
             .child(commit_panel::view(s, p).map_or_else(row, |panel| row().w_full().px(24.0).pb(8.0).child(panel)))
             .child(column(picker, width))
-            .child(column(composer_with_status(composer_stack, status), width))
+            .child(column(composer_with_status(composer_stack, status, has_queued), width).key("thread-composer-layout"))
             .children(overlays)
     } else {
         col()
@@ -2051,6 +2065,14 @@ fn enable_auto_mode(s: &mut State) {
 /// ThreadItems.tsx), so neither a pulsing dot nor the window's "Working…" is drawn here (Colin, 29 Nov: "random
 /// working in the corner").
 fn composer_status(s: &State, p: &Palette) -> Option<El> {
+    // App.tsx:5827–5843 / Thread.tsx:527–545 (3f8b2e0b2): the
+    // provisional run speaks in the thread. Composer.tsx:1821–1828
+    // reserves its notice for something the person needs to read.
+    let status = s.status.as_str();
+    let words = status.rsplit_once(": ").map_or(status, |(_, words)| words);
+    if s.status_tone == StatusTone::Muted && matches!(words, "Sending…" | "Stopping…" | "Stop requested") {
+        return None;
+    }
     let working = locust_core::thread_view::sweep_text("working");
     let said = (!s.status.trim().is_empty() && s.status != LOADING_CONVERSATION && s.status != "Ready" && s.status != working)
         .then_some(s.status.as_str())?;
@@ -2064,14 +2086,15 @@ fn composer_status(s: &State, p: &Palette) -> Option<El> {
 // Composer.tsx:1822–1829 and shell.css:8624–8651 (c29efbfd1): the notice
 // and message box share one centered, bounded composer column.
 const COMPOSER_GUTTER: f32 = 24.0;
-fn composer_with_status(composer: El, status: Option<El>) -> El {
-    if let Some(status) = status {
-        col().key("composer-with-status").w_full().min_w(0.0).shrink()
-            .child(col().w_full().min_w(0.0).px(COMPOSER_GUTTER).child(status))
-            .child(composer)
-    } else {
-        composer
-    }
+fn composer_with_status(composer: El, status: Option<El>, has_queued: bool) -> El {
+    // Composer.tsx:1791–1828 keeps the same parent, and :1950–1978 mounts
+    // queued Send now and Edit at once. Land the new bounds with the action:
+    // the pre-queue height must not still govern hits on the new row.
+    let frame = col().key("composer-with-status").w_full().min_w(0.0).shrink();
+    let frame = if has_queued { frame.instant_changes() } else { frame };
+    frame.children(status.map(|status| col().key("composer-status-lane").w_full().min_w(0.0)
+            .px(COMPOSER_GUTTER).child(status)))
+        .child(composer)
 }
 
 /// The CSS content width, before each column's 24-point gutters.
@@ -2786,3 +2809,11 @@ mod home_composer_tests {
     }
 
 }
+
+#[cfg(test)]
+#[path = "composer_turn_transition_tests.rs"]
+mod composer_turn_transition_tests;
+
+#[cfg(test)]
+#[path = "thread_header_held_tools_tests.rs"]
+mod thread_header_held_tools_tests;

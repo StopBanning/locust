@@ -458,6 +458,8 @@ pub(super) struct State {
     pub(super) model_job: Latest<(String, Result<Vec<engine::Models>, String>)>,
     pub(super) own_turn: Option<OwnTurn>,
     pub(super) stopping: Latest<(String, Result<String, String>)>,
+    // Stop's accepted transport reply does not finish the run. Keep its exact run key until the record settles.
+    pub(super) stop_acknowledged: Option<String>,
     pub(super) status: String,
     pub(super) status_tone: StatusTone,
     pub(super) load_error: Option<String>,
@@ -862,6 +864,7 @@ impl Default for State {
             model_job: Latest::default(),
             own_turn: None,
             stopping: Latest::default(),
+            stop_acknowledged: None,
             status: "Loading teammates…".into(),
             status_tone: StatusTone::Muted,
             load_error: None,
