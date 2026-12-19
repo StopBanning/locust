@@ -93,3 +93,44 @@ fn the_gap_rule_marks_two_minutes_and_names_the_other_day_above_its_prompt() {
     assert_eq!(rt.elements().iter().filter(|e| e.role == "separator" &&
         e.label.as_deref().is_some_and(|s| s.ends_with("minutes in"))).count(), 2);
 }
+
+// Thread.tsx:682–688 and missionView.ts:1814–1817,1890–1894:
+// the footer measures that turn's recorded event span, not the quiet between turns.
+#[test]
+fn each_finished_turn_and_the_stopped_turn_keep_their_own_elapsed_time() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let rt = mounted(fixture());
+    assert_eq!(rt.elements().iter().filter(|e| e.text.as_deref() == Some("20s")).count(), 3);
+    let stopped = word(&rt, "stopped at 20s");
+    assert!(stopped.rect[1] > word(&rt, "Wait for the check to finish.").rect[1]);
+    assert!(stopped.rect[1] < word(&rt, "What should I do next?").rect[1]);
+}
+
+// missionView.ts:5319–5343,1017–1036: a mid-turn switch is still one turn.
+// TimeMarker belongs over that turn's prompt, not after the handoff seam.
+#[test]
+fn a_mid_turn_handoff_does_not_create_another_gap_marker() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut s = fixture();
+    let pane = s.ledger.as_mut().unwrap();
+    let snap = &mut pane.snapshot;
+    let seam = snap.timings[1].before_item;
+    pane.items.insert(seam, ledger::Item::Handoff {
+        from: Box::new(snap.turn_metas[0].clone()), to: Box::new(snap.turn_metas[1].clone()),
+    });
+    // A transfer seven minutes later is internal to the first visible turn.
+    // The next prompt starts five minutes after that same transfer finishes.
+    for (i, timing) in snap.timings.iter_mut().enumerate().skip(1) {
+        timing.before_item += 1;
+        for at in [&mut timing.first_at, &mut timing.last_at] {
+            *at = at.as_deref().map(|at| {
+                let old = chrono::DateTime::parse_from_rfc3339(at).unwrap();
+                (old + chrono::Duration::minutes(if i == 1 { 7 } else { 12 })).to_rfc3339()
+            });
+        }
+    }
+    let rt = mounted(s);
+    let markers = rt.elements().into_iter().filter_map(|e| e.text.filter(|t| t.contains(" · waited "))).collect::<Vec<_>>();
+    assert_eq!(markers.len(), 1, "{markers:?}");
+    assert!(markers[0].ends_with(" · 6 min in · waited 5 min"), "{markers:?}");
+}
