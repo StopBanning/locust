@@ -157,8 +157,19 @@ fn erfc(x: f64) -> f64 {
     if x >= 0.0 { e } else { 2.0 - e }
 }
 
-/// The presence dot's fill (PixelFace.tsx `PRESENCE_TONE`, shell.css `.lc-presence--*`): working is monochrome
-/// since 0.430 (`--lc-text-primary`), waiting amber, blocked red.
+// shell.css:15739–15747: an 8px content disc with a solid 2px bg-sidebar
+// border. The painted body supplies the centre (5308–5315), not the size.
+const PRESENCE_DIAMETER: f32 = 8.0;
+const PRESENCE_RIM: f32 = 2.0;
+
+fn presence_mark(s: Shape, [cx, cy]: [f32; 2], scale: f32, kind: PresenceDot, light_theme: bool) -> Shape {
+    let inside = crate::look::shape::disc_radius(PRESENCE_DIAMETER) * scale;
+    let outside = inside + PRESENCE_RIM * scale;
+    let ground = crate::look::tokens(!light_theme).color("bg-sidebar");
+    s.fill(disc_points(cx, cy, outside, outside, 24), ground)
+        .fill(disc_points(cx, cy, inside, inside, 24), presence_color(kind, light_theme))
+}
+
 /// A pet's marks, as a bot wears them: the amber waiting ring round the whole face and the presence dot at its foot
 /// (`.lc-bot__ring`, `.lc-presence` around a pet in TeammateBot.tsx).
 pub fn pet_marks_shape(size: f32, ring: bool, presence: Option<PresenceDot>, light_theme: bool) -> Shape {
@@ -168,10 +179,7 @@ pub fn pet_marks_shape(size: f32, ring: bool, presence: Option<PresenceDot>, lig
         s = s.stroke_with(disc_points(size * 0.5, size * 0.5, r, r, 32), true, (size * 0.045).max(0.9), LineCap::Round, rgba8(245, 166, 35, 220));
     }
     if let Some(presence) = presence {
-        let dot_r = (size * 0.1).max(2.2);
-        let (cx, cy) = (size * 0.84, size * 0.84);
-        s = s.fill(disc_points(cx, cy, dot_r * 1.32, dot_r * 1.32, 14), rgba8(14, 18, 26, 230));
-        s = s.fill(disc_points(cx, cy, dot_r, dot_r, 14), presence_color(presence, light_theme));
+        s = presence_mark(s, [size * 0.84, size * 0.84], 1.0, presence, light_theme);
     }
     s
 }
@@ -252,6 +260,20 @@ impl ViewTransform {
 
 fn transform_poly(pts: &[[f64; 2]], vt: &ViewTransform, depth_z: f64) -> Vec<[f32; 2]> {
     pts.iter().map(|&p| vt.map(p, depth_z)).collect()
+}
+
+/// The static avatar template's anchors, cached like Electron's painted-body
+/// measurements (Bot.tsx:2057–2084). The roster intro keeps this bounded to
+/// the known outlines, even if a look supplies an unrecognized shape name.
+pub(super) fn sidebar_mark_anchor(shape: &str) -> locust_core::bot_spec::BotAnchors {
+    use locust_core::bot_spec::BotAnchors;
+    use std::sync::OnceLock;
+    static ANCHORS: [OnceLock<BotAnchors>; BOT_SHAPES.len()] =
+        [const { OnceLock::new() }; BOT_SHAPES.len()];
+    static FALLBACK: OnceLock<BotAnchors> = OnceLock::new();
+    let index = BOT_SHAPES.iter().position(|kind| *kind == shape);
+    let (cache, body) = index.map_or((&FALLBACK, "circle"), |i| (&ANCHORS[i], BOT_SHAPES[i]));
+    *cache.get_or_init(|| anchors_of(bounds_of_subpaths(&parse_svg_subpaths(&outline_of(body).body))))
 }
 
 fn bounds_of_subpaths(subpaths: &[Vec<[f64; 2]>]) -> BodyBox {
@@ -1045,14 +1067,8 @@ fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool) -> Shape {
 
     // Presence dot using anchored `(dot.x, dot.y)`.
     if let Some(presence) = spec.presence {
-        let dot_r = (draw_size * 0.135).max(2.2);
-        let cx = (anchor.dot.x as f32) * draw_size;
-        let cy = (anchor.dot.y as f32) * draw_size;
-        s = s.fill(
-            disc_points(cx, cy, dot_r * 1.32, dot_r * 1.32, 14),
-            rgba8(14, 18, 26, 230),
-        );
-        s = s.fill(disc_points(cx, cy, dot_r, dot_r, 14), presence_color(presence, spec.light_theme));
+        let center = [(anchor.dot.x as f32) * draw_size, (anchor.dot.y as f32) * draw_size];
+        s = presence_mark(s, center, 1.0 / to_points, presence, spec.light_theme);
     }
 
     let _ = (SUPERSAMPLE_AT_OR_BELOW, same_hue_rgba, mix_phosphor_rgba);
@@ -1424,14 +1440,9 @@ pub fn draw_buddy_shape(spec: &BuddyDrawSpec<'_>) -> Shape {
     }
 
     if let Some(presence) = spec.presence {
-        let dot_r = (draw_size * 0.135).max(2.2);
-        let cx = draw_size - dot_r * 1.25;
-        let cy = draw_size - dot_r * 1.25;
-        s = s.fill(
-            disc_points(cx, cy, dot_r * 1.32, dot_r * 1.32, 14),
-            rgba8(14, 18, 26, 230),
-        );
-        s = s.fill(disc_points(cx, cy, dot_r, dot_r, 14), presence_color(presence, spec.light_theme));
+        // Buddy's lower corner anchor is independent of the CSS dot size.
+        let center = draw_size - (draw_size * 0.135).max(2.2) * 1.25;
+        s = presence_mark(s, [center, center], draw_size / spec.size, presence, spec.light_theme);
     }
 
     s
@@ -1535,10 +1546,8 @@ pub fn puppet_marks_shape(size: f32, body: BodyBox, ring: bool, presence: Option
         s = s.stroke_with(disc_points(c[0], c[1], r, r, 32), true, (size * 0.045).max(0.9), LineCap::Round, rgba8(245, 166, 35, 220));
     }
     if let Some(presence) = presence {
-        let dot_r = (size * 0.1).max(2.2);
-        let (cx, cy) = ((anchors.dot.x as f32) * size, (anchors.dot.y as f32) * size);
-        s = s.fill(disc_points(cx, cy, dot_r * 1.32, dot_r * 1.32, 14), rgba8(14, 18, 26, 230));
-        s = s.fill(disc_points(cx, cy, dot_r, dot_r, 14), presence_color(presence, light_theme));
+        let center = [(anchors.dot.x as f32) * size, (anchors.dot.y as f32) * size];
+        s = presence_mark(s, center, 1.0, presence, light_theme);
     }
     s
 }
@@ -1687,3 +1696,7 @@ mod a_bot_body_is_lit_once_and_only_moved_after_tests;
 #[cfg(test)]
 #[path = "the_lit_body_paints_hairs_and_outlines_tests.rs"]
 mod the_lit_body_paints_hairs_and_outlines_tests;
+
+#[cfg(test)]
+#[path = "job165_face_presence_tests.rs"]
+mod job165_face_presence_tests;
