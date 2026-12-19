@@ -178,3 +178,23 @@ fn job170_team_action_buttons_have_electrons_instant_press_and_tweened_wash() {
         }
     }
 }
+
+// Screens.tsx:701–710 and :3228–3232 use the stock bot. Bot.tsx:2272–2279
+// only supplies a glass screen when enabled, not a dark plate behind stock eyes.
+#[test]
+fn team_and_appearance_paint_stock_eyes_without_the_legacy_visor() {
+    let legacy = format!("{:?}", rune::color::hex("#0e121ae8").unwrap());
+    for dark in [true, false] {
+        for key in ["team-face-argon", "settings-plush-bot-clover"] {
+            let mut s = State::default();
+            if key.starts_with("team") { crate::scenes::people_scene(&mut s); }
+            else { crate::settings_panel::scene(&mut s); }
+            s.appearance = Some(dark);
+            s.settings_panel.settings.terminal_faces = false;
+            let _rt = window(s, dark);
+            let shape = crate::look::faces::drawn_shape(key).expect("the mounted view painted the real vector face");
+            let paint = format!("{shape:?}");
+            assert!(!shape.is_empty() && !paint.contains(&legacy), "{key} drew the old solid visor: {paint}");
+        }
+    }
+}
