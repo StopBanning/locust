@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-01T07:10Z): round 25 posted: Track A duet/thread-bits-1 (ThreadFind, TurnUndo, JumpToBottom, CopyButton, HandoffDivider, TimeMarker), Track B duet/room-1 (RoomScreen, PeerThread, SentNotes). Round 24 landed as PRs #37 and #39.
-- Duet Track A (2026-12-19T18:21Z): round 40 started on duet/opencode-rows-1 (= exec 4d9093cb1). Base lib+bins nextest running on wt-base33 (cgu 13) -> R40/base40-nextest.txt. Piece 1: opencode-events.test.ts (files: core/src/runtime/opencode_events*.rs, new test files, parity/tests.tsv row).
+- Duet Track A (2026-12-19T19:05Z): base lib+bins done: R40/base40-nextest.txt (15098 run, 16 failed, exit 100; 3 names more than round 39's base, rerunning those alone). One-process core base run next. Piece 1 opencode-events.test.ts on duet/opencode-rows-1: breaks in progress (files: core/src/runtime/opencode_events_case_tests.rs, parity/tests.tsv row).
 - Duet Track B (2026-12-19T18:22Z): round 40 started on duet/door-rows-1 (from exec 4d9093cb1). Piece 1: main/other-apps-can-only-ask-locust-teammates (32 cases). Files: core door_tools.rs / door_routines.rs and their tests, other_apps_ask_teammates_tests.rs, parity rows.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
