@@ -20,7 +20,7 @@ const MAX_LINE: u64 = 8 * 1024 * 1024;
 pub const MAX_QUEUED_RECORDS: usize = 4_096;
 /// How long the reader waits with the queue full while the run loop takes nothing from it, before the run is stopped
 /// for its pace. Electron reads the server's lines on the run loop's own thread, so a loop at work never falls behind
-/// its reader (the queue grows only while the loop waits for its disk, and codex-mission.ts:1239 bounds that wait);
+/// its reader (the queue grows only while the loop waits for its disk, and codex-mission.ts:1233 bounds that wait);
 /// here the reader is a thread of its own, so it waits for room while the loop drains, and the server waits on its pipe.
 const STALLED_WITHIN: Duration = Duration::from_secs(2);
 /// Electron's `codex-app-server-run.ts` overflow words.

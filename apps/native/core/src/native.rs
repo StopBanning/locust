@@ -5367,7 +5367,7 @@ fn drive_loop(
                 let done = terminal(&event.kind);
                 let now = std::time::Instant::now();
                 let written = written.and_then(|()| text.push_on(vec![event], now, disk)).and_then(|()| {
-                    // The run's end, and the bound (codex-mission.ts:1239): everything waiting lands before more is read.
+                    // The run's end, and the bound (codex-mission.ts:1233): everything waiting lands before more is read.
                     if done || text.pending_count() >= max_waiting { text.flush_on(disk) } else { Ok(()) }
                 });
                 // A record that cannot be written stops the run (returning drops the runtime, which ends its process),
