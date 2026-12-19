@@ -91,6 +91,7 @@ fn palette_reduced_motion_and_escape_are_cuts() {
     assert!(rt.presented("command-palette").is_none());
     assert!(rt.presented("dialog-scrim-palette").is_none());
 
+    drop(rt);
     let mut normal = window(true, false);
     open(&mut normal);
     for _ in 0..5 { normal.frame(0.02); }
