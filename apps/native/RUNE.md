@@ -267,3 +267,8 @@ Move it on purpose, in its own commit, never alongside a feature.
   Electron-style Node addon or external drive backdrop is required.
 
 - WorkingSpark uses an opt-in stepped opacity loop: Rune wakes on wall-clock slot boundaries, not a rate measured from the last paint. The existing continuous opacity cycles keep their pacing.
+
+**Nested reply markers (Job 169).** The Markdown style opt-in `browser_nested_bullets` keeps the outer disc but draws a
+hollow circle on the next level and a filled square thereafter, following Chromium's defaults on Electron's nested
+`<ul>`s (`ThreadItems.tsx:385–407`, `shell.css:16327–16343,19224–19227`). The existing dot's diameter, baseline and ink
+still apply; only the reply opts in. Numbered lists and other consumers are unchanged.

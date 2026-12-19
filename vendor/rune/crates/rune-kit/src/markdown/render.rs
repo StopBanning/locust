@@ -647,7 +647,12 @@ impl Renderer {
                         // Locust patch: a round dot (`list_bullet_dot`), its bottom `lift` above the item's first baseline.
                         (None, Some([d, lift])) => {
                             let base = rune::text::ink("H", item_font).map_or(item_font.line_px() * 0.78, |i| i.bounds[1] + i.bounds[3]);
-                            let dot = el().key("bullet").w(d).h(d).radius(d / 2.0).fill(s.muted);
+                            let dot = el().key("bullet").w(d).h(d);
+                            let dot = match (s.nested_bullet_stroke, flow.lists) {
+                                (Some(stroke), 1) => dot.radius(d / 2.0).border(stroke, s.muted),
+                                (Some(_), depth) if depth > 1 => dot.fill(s.muted),
+                                _ => dot.radius(d / 2.0).fill(s.muted),
+                            };
                             let m = row().w(indent).pt((base - lift - d).max(0.0)).child(dot);
                             if s.list_outside { m.justify_end().pr(space) } else { m.justify_center() }
                         }

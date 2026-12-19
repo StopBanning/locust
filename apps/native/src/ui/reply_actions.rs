@@ -1366,6 +1366,9 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .list_font(type_::REPLY_LIST)
         .list_marker_font(type_::REPLY_LIST_MARKER)
         .list_bullet_dot(type_::REPLY_LIST_BULLET[0], type_::REPLY_LIST_BULLET[1])
+        // ThreadItems.tsx:385–407, shell.css:16327–16343,19224–19227: nested <ul>s
+        // keep Chromium's own circle/square shapes. Blink paints the circle with a 1px stroke.
+        .browser_nested_bullets(1.0)
         .small_heading(p.secondary)
         .rule_width(1.0)
         .block_flow(REPLY_FLOW)

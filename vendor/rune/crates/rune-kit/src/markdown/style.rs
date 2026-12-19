@@ -52,6 +52,8 @@ pub struct MarkdownStyle {
     pub(super) marker_font: Option<TextStyle>,
     /// Locust patch: a bulleted list's marker drawn as a round dot, `[diameter, lift]` (see `list_bullet_dot`).
     pub(super) bullet_dot: Option<[f32; 2]>,
+    /// Browser-style nested marker shapes, with this width for a hollow circle's stroke.
+    pub(super) nested_bullet_stroke: Option<f32>,
     pub(super) small_heading_ink: Option<Color>,
     pub(super) strong_weight: f32,
     pub(super) emphasis_weight: Option<f32>,
@@ -244,6 +246,7 @@ impl MarkdownStyle {
             list_body: None,
             marker_font: None,
             bullet_dot: None,
+            nested_bullet_stroke: None,
             small_heading_ink: None,
             strong_weight: 670.0,
             emphasis_weight: None,
@@ -462,6 +465,14 @@ impl MarkdownStyle {
     /// Numbered lists keep their numbers. (Locust patch.)
     pub fn list_bullet_dot(mut self, diameter: f32, lift: f32) -> Self {
         self.bullet_dot = Some([diameter.max(0.0), lift]);
+        self
+    }
+
+    /// For a configured bullet dot, keep the filled disc on the first level, then a hollow
+    /// circle and a filled square on deeper levels, as the browser's default list styles do.
+    /// Numbered markers are unchanged. (Locust patch.)
+    pub fn browser_nested_bullets(mut self, stroke: f32) -> Self {
+        self.nested_bullet_stroke = Some(stroke.max(0.0));
         self
     }
 
@@ -736,6 +747,7 @@ impl std::hash::Hash for MarkdownStyle {
             list_body,
             marker_font,
             bullet_dot,
+            nested_bullet_stroke,
             small_heading_ink,
             strong_weight,
             emphasis_weight,
@@ -786,7 +798,7 @@ impl std::hash::Hash for MarkdownStyle {
         flow.map(|BlockFlow { gap, para, heading, code, list, quote, table, rule, media }|
             (f32_bits(gap), [para, heading, code, list, quote, table, rule, media].map(|m| m.map(f32_bits)))).hash(state);
         (list_body, marker_font, small_heading_ink, emphasis_weight.map(f32_bits)).hash(state);
-        (inline_code_text, inline_code_ring.map(|(c, w)| (c, f32_bits(w))), bullet_dot.map(|b| b.map(f32_bits))).hash(state);
+        (inline_code_text, inline_code_ring.map(|(c, w)| (c, f32_bits(w))), bullet_dot.map(|b| b.map(f32_bits)), nested_bullet_stroke.map(f32_bits)).hash(state);
         [inline_code_scale, inline_code_weight, inline_code_pad, code_block_pad[0], code_block_pad[1], list_indent, list_gap, strong_weight, table_min_column]
             .map(f32_bits)
             .hash(state);
