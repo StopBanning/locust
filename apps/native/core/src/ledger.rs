@@ -4139,7 +4139,7 @@ mod tests {
     }
 
     #[test]
-    fn mission_start_label_is_cached_from_the_original_turn_even_after_a_handoff() {
+    fn reopened_mission_start_label_uses_the_shown_record_even_after_a_handoff() {
         let temp = Temp::new();
         let mut first = created("m1", "first ask");
         first["metadata"]["createdAt"] = json!("2025-01-01T09:15:00Z");
@@ -4149,9 +4149,12 @@ mod tests {
         handed["metadata"]["continuesFrom"] = json!({"missionId":"m1","reason":"route-switch"});
         write(&temp.path("m2"), &[handed]);
         let snapshot = Session::new(temp.0.clone(), "m2".into()).poll().unwrap();
+        // The origin is still the first record, for readers of the whole conversation.
+        assert_eq!(snapshot.started_at, "2025-01-01T09:15:00Z");
+        // App.tsx:631–641,668–692,10720–10724 (3f8b2e0b2):
+        // Started formats the reopened mission, not the first in the chain.
         assert_eq!(snapshot.started_label, crate::time_marker::started_label(
-            "2025-01-01T09:15:00Z", chrono::Local::now().naive_local()));
-        assert!(snapshot.started_label.unwrap().contains("2025"));
+            "2026-09-02T23:25:00Z", chrono::Local::now().naive_local()));
     }
 
     #[test]
