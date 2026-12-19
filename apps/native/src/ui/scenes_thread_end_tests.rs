@@ -77,3 +77,48 @@ fn main_scene_table_registers_thread_end_matching_electron_refs() {
         "scripts/electron-refs.mjs SCENES must carry thread-end"
     );
 }
+
+
+// App.tsx:7197,10367–10437 (3f8b2e0b2); electron-refs.mjs:633–649.
+// The matched thread-end workspace offers Changes between Terminal and
+// Browser. A negative repository answer for that workspace removes only it.
+#[test]
+fn thread_end_header_uses_the_reference_workspace_for_changes() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut s = State::default();
+    thread_end_scene(&mut s);
+    let mut rt = Runtime::with_text(
+        s, crate::view, (1215.0, 800.0), Env::new(true, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES),
+    );
+    let layout = |rt: &Runtime<State>| {
+        let mut buttons = rt.elements().into_iter().filter(|e|
+            !e.exiting && e.role == "button" && e.path.contains("/thread-header/") && e.label.is_some()
+        ).collect::<Vec<_>>();
+        buttons.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+        buttons.into_iter().map(|e| (e.label.unwrap(), e.rect)).collect::<Vec<_>>()
+    };
+    for _ in 0..12 {
+        rt.frame(1.0 / 60.0);
+    }
+    let opened = layout(&rt);
+    let labels = |buttons: &[(String, [f32; 4])]| buttons.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+    println!("thread-end header: {opened:?}");
+    assert_eq!(labels(&opened), [
+        "Activity", "Terminal", "Changes", "Browser",
+        "Open locust-thread-end-fixture in the file manager", "More actions",
+    ]);
+    rt.update(|s, _| {
+        let workspace = s.home.folder_path.as_deref().unwrap();
+        s.changes_repo = Some((workspace.into(), false));
+    });
+    for _ in 0..12 {
+        rt.frame(1.0 / 60.0);
+    }
+    let without_changes = layout(&rt);
+    assert_eq!(labels(&without_changes), [
+        "Activity", "Terminal", "Browser",
+        "Open locust-thread-end-fixture in the file manager", "More actions",
+    ]);
+    assert_eq!(opened[3..], without_changes[2..], "remaining right-side tools stay anchored");
+}
