@@ -8637,8 +8637,8 @@ packages/runtime-adapters/test/the-steps-show-what-the-runtimes-show.test.ts	doe
 packages/runtime-adapters/test/tool-display-target.test.ts	keeps the first safe short string, never a body, prompt, secret or long argument	yes
 packages/runtime-adapters/test/tool-display-target.test.ts	keeps credential acronyms, instructions and replacement text out of labels	yes
 packages/runtime-adapters/test/tool-display-target.test.ts	does not inspect nested data, and drops credentials even on unknown keys	yes
-packages/runtime-adapters/test/tool-rows-have-words.test.ts	accounts for every runtime fixture, including non-transcript support files	no
-packages/runtime-adapters/test/tool-rows-have-words.test.ts	projects tool rows with words, not bare identifiers: %s	no
+packages/runtime-adapters/test/tool-rows-have-words.test.ts	accounts for every runtime fixture, including non-transcript support files	yes
+packages/runtime-adapters/test/tool-rows-have-words.test.ts	projects tool rows with words, not bare identifiers: %s	yes
 packages/runtime-adapters/test/tool-rows-have-words.test.ts	binds all three captured agy 1.5.32 Path arguments before the row fallback	yes
 packages/runtime-adapters/test/your-own-model-is-a-provider.test.ts	is declared as an openai-compatible provider, beside the run's own permissions	yes
 packages/runtime-adapters/test/your-own-model-is-a-provider.test.ts	puts the key in the environment only -- never in the arguments	yes

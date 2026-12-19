@@ -810,3 +810,83 @@ fn agy_capture_names_the_write_and_edit_without_offering_a_diff() {
     }
     assert!(elements.iter().all(|e| e.role != "button"));
 }
+
+// ---- tool-rows-have-words.test.ts (Electron packages/runtime-adapters/test, exec ffda65a34) ---------------------------
+// The same recordings, replayed through Rust's readers into the window's ledger read: every row a call is drawn as says
+// what it did in words, never the runtime's bare tool id.
+
+/// Every file under the fixtures folder, by its name there (`folder/file`).
+fn every_fixture_file(dir: &Path, root: &Path, out: &mut Vec<String>) {
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            every_fixture_file(&path, root, out);
+        } else {
+            out.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+        }
+    }
+}
+
+// case: accounts for every runtime fixture, including non-transcript support files
+#[test]
+fn accounts_for_every_runtime_fixture_including_non_transcript_support_files() {
+    let root = Path::new(FIXTURES);
+    let mut files = Vec::new();
+    every_fixture_file(root, root, &mut files);
+    files.sort();
+    // No tool event stream: stderr reports, docs, a Codex recording manifest, Muse exec help, the Gemini eligibility
+    // notice, or the Apple model stub (tool-rows-have-words.test.ts:82-89).
+    let support = |path: &str| {
+        path.ends_with(".txt") || path.ends_with("/README.md") || path == "codex/recording.json" || path == "apple/apple-model.py"
+    };
+    let mut transcripts = Vec::new();
+    for path in &files {
+        if path.ends_with(".jsonl") {
+            transcripts.push(path.clone());
+        } else {
+            assert!(support(path), "{path}: a fixture that is neither a transcript nor a known support file");
+        }
+    }
+    assert!(transcripts.iter().any(|t| t == "agy-2026-12-16/reads-three-files.jsonl"), "{transcripts:?}");
+    // Each transcript has a Rust reader: recordings() names one for every folder, or says which has none.
+    let replayed: Vec<String> = recordings().into_iter().map(|r| r.name).collect();
+    assert_eq!(replayed, transcripts);
+}
+
+/// Every tool row the window holds for a run, a helper's own calls included (Electron's `visibleRows`).
+fn tool_rows(items: &[ledger::Item], out: &mut Vec<(String, ledger::Status, String, ledger::ToolDetail)>) {
+    for item in items {
+        if let ledger::Item::Tool { name, status, summary, detail } = item {
+            out.push((name.clone(), *status, summary.clone(), detail.as_ref().clone()));
+            tool_rows(&detail.children, out);
+        }
+    }
+}
+
+// case: projects tool rows with words, not bare identifiers: %s
+#[test]
+fn projects_tool_rows_with_words_not_bare_identifiers() {
+    let mut checked = 0;
+    for f in finished() {
+        // This capture is a startup refusal, reported by finish rather than accept. It has no tool records.
+        if f.name != "agy-2026-10-02/unknown-model.jsonl" {
+            assert!(!f.events.is_empty(), "{}: the reader made no event", f.name);
+        }
+        let starts: Vec<&Event> = f.events.iter().filter(|e| e.kind == "tool.started").collect();
+        let ids: HashSet<String> = starts.iter().map(|e| e.payload["name"].as_str().unwrap_or("").trim().to_lowercase()).collect();
+        let mut rows = Vec::new();
+        tool_rows(&f.items, &mut rows);
+        if !starts.is_empty() {
+            assert!(!rows.is_empty(), "{}: {} calls and no row", f.name, starts.len());
+        }
+        for (name, status, summary, detail) in &rows {
+            let label = tool_row_label(name, *status, summary, detail, true);
+            let words = label.split(" \u{b7} ").next().unwrap_or("").trim().to_owned();
+            assert!(!words.is_empty(), "{}: a row with no words: {label:?}", f.name);
+            assert!(!ids.contains(&words.to_lowercase()), "{}: visible label \"{words}\" is the tool's id ({label:?})", f.name);
+            checked += 1;
+        }
+    }
+    eprintln!("{checked} rows checked");
+    assert!(checked >= 40, "only {checked} rows checked");
+}
