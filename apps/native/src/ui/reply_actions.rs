@@ -2084,3 +2084,7 @@ mod prose_spacing_tests;
 #[cfg(test)]
 #[path = "file_view_history_tests.rs"]
 mod file_view_history_tests;
+
+#[cfg(test)]
+#[path = "file_view_chrome_tests.rs"]
+mod file_view_chrome_tests;

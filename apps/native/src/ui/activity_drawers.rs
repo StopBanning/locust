@@ -1323,7 +1323,7 @@ fn foot_open(guard: &FilesPress, path: &str, scope: &str) -> impl Fn(&mut State)
     }
 }
 
-fn open_in_folder(s: &mut State, root: Option<&str>, path: &str, scope: &str) {
+pub(super) fn open_in_folder(s: &mut State, root: Option<&str>, path: &str, scope: &str) {
     let reached = root.and_then(|root| {
         let file = foot_file(root, path)?;
         let in_folder = file.strip_prefix(Path::new(root).canonicalize().ok()?).ok()?.to_string_lossy().into_owned();
