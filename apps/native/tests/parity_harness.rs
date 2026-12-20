@@ -738,6 +738,27 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "Big Brother",
                 "2026-12-19"
             ],
+            [
+                "thread-files,thread-files-light,thread-files-seen,thread-files-seen-light",
+                "region:content/Edited 2 files, created a file",
+                "moved",
+                "Big Brother",
+                "2026-12-19"
+            ],
+            [
+                "thread-files,thread-files-light,thread-files-seen,thread-files-seen-light",
+                "region:content/Edited 2 files, created a file",
+                "resized",
+                "Big Brother",
+                "2026-12-19"
+            ],
+            [
+                "thread-end",
+                "region:content/Edited 5 files, created a file, deleted a file",
+                "moved",
+                "Big Brother",
+                "2026-12-19"
+            ],
         ])
     );
     let text = std::fs::read_to_string(Path::new(NATIVE).join("parity/differences.tsv")).unwrap();
