@@ -615,7 +615,7 @@ fn more_menu(s: &State, p: &Palette, beside: bool) -> El {
 }
 
 /// A Markdown document's change as passages, `DocumentChange.tsx` / shell.css:21554–21608.
-fn document_change_view(file_index: usize, f: &changes::File, reply_size: &str, p: &Palette) -> El {
+pub(super) fn document_change_view(file_index: usize, f: &changes::File, reply_size: &str, p: &Palette) -> El {
     use locust_core::document_change::ChangedPassage;
 
     let l = crate::look::controls::Look::new(p.dark);

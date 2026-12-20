@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 #[path = "reply_inline_file_menu.rs"]
 mod inline_file_menu;
+#[path = "file_view_history.rs"]
+pub(super) mod history;
 pub(super) use inline_file_menu::run as run_inline_file_choice;
 
 pub(super) fn open_changes_file_menu(s: &mut State, folder: &Path, path: &str, at: rune::PointerPress) {
@@ -312,12 +314,17 @@ pub(super) fn open_file(s: &mut State, target: FileTarget) {
     } else {
         selected_conversation(s).and_then(|(t, _)| t.folder.as_ref()).map(PathBuf::from)
     };
-    let body = root
+    let body = root.as_deref()
         .ok_or_else(|| "This conversation has no folder.".into())
         // A picture is drawn by the viewer itself (step_pictures::thread_picture), never read as text.
-        .and_then(|root| if locust_core::image_files::is_image_path(&target.path) { Ok(String::new()) } else { read_document(&root, &target) });
+        .and_then(|root| if locust_core::image_files::is_image_path(&target.path) { Ok(String::new()) } else { read_document(root, &target) });
+    install_view(s, target, body, root.as_deref());
+}
+
+pub(super) fn install_view(s: &mut State, target: FileTarget, body: Result<String, String>, folder: Option<&Path>) {
     s.file_view = Some((target, body));
     s.viewer_image_view = None;
+    history::opened(s, folder);
 }
 
 /// UTF-8 text, or extracted PDF/office/sheet words when the path is one of those.
@@ -1829,8 +1836,16 @@ fn viewer_on_with_height(s: &State, p: &Palette, platform: &'static str, editor_
                 .on_press(|s: &mut State| {
                     s.file_view = None;
                     s.viewer_image_view = None;
+                    s.file_view_history = history::History::default();
                 }),
         );
+    if let Some(strip) = history::strip(s, p) {
+        pane = pane.child(strip);
+    }
+    if let Some(earlier) = history::selected(s, p) {
+        return Some(pane.child(earlier).child(text(VIEWER_REGISTER).font(type_::LABEL)
+            .color(p.muted).wrap_anywhere().key("file-reader/register")));
+    }
     // FileViewer.tsx (0.425): a web page runs, its source a tab away. Electron frames it in the viewer; here its Page
     // runs it at its own address in the browser beside the conversation, and the viewer stays its Source. Any other
     // file runs nothing.

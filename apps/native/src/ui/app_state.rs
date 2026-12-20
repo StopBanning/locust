@@ -613,6 +613,7 @@ pub(super) struct State {
     pub(super) group_settings: crate::group_settings_dialog::Panel,
     pub(super) file_view: Option<(reply_actions::FileTarget, Result<String, String>)>,
     /// Current zoom and pan of a picture open in the file viewer (ZoomableImage.tsx `view`).
+    pub(super) file_view_history: reply_actions::history::History,
     pub(super) viewer_image_view: Option<crate::step_pictures::ImageView>,
     /// The picture pane's size as it was last laid out (ZoomableImage.tsx `size`, which a ResizeObserver keeps).
     pub(super) viewer_pane: Option<(f32, f32)>,
@@ -986,6 +987,7 @@ impl Default for State {
             folded_groups: std::collections::HashSet::new(),
             group_settings: crate::group_settings_dialog::Panel::default(),
             file_view: None,
+            file_view_history: Default::default(),
             viewer_image_view: None,
             viewer_pane: None,
             viewer_grab: None,

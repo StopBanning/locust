@@ -1335,8 +1335,7 @@ fn open_in_folder(s: &mut State, root: Option<&str>, path: &str, scope: &str) {
         super::reply_actions::open_file(s, target);
     } else {
         let body = super::reply_actions::read_file(Path::new(&root), &target);
-        s.file_view = Some((target, body));
-        s.viewer_image_view = None;
+        super::reply_actions::install_view(s, target, body, Some(Path::new(&root)));
     }
 }
 

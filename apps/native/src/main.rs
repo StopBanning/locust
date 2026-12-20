@@ -903,6 +903,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     if finished || new_tip {
                         refresh_recent(s);
                     }
+                    reply_actions::history::refresh(s);
                     // stick_bottom follows new text while the listener stays at the bottom.
                 }
                 if focus_decision && decision_card::active_decision(s).is_some() {
