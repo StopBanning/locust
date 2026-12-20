@@ -108,8 +108,9 @@ fn select(s: &mut State, expected: &Owner, page: bool) {
         host.close(tab);
         host.rect = [0.; 4];
         host.open = false;
-        host.preview = Default::default();
+        host.workspace = None;
     } else if let Ok(tab) = host.add(Profile(None)) {
+        host.workspace = Some(expected.folder.clone());
         let path = crate::file_menu::rooted_path(&expected.path, expected.folder.to_str());
         match host.open_page(tab, Path::new(&path), &expected.folder) {
             Ok(()) => s.file_view_page.tab = Some(tab),
@@ -124,6 +125,14 @@ fn select(s: &mut State, expected: &Owner, page: bool) {
     { s.file_view_page.sync_pending = true; }
     s.file_view_page.picking = None;
     if s.file_view_page.tab.is_some() { s.file_view_page.said = None; }
+}
+
+fn reload(s: &mut State, expected: &Owner) {
+    if !current(s, expected) || s.file_view_page.tab.is_none() { return; }
+    // FileViewer.tsx:180,329–331 remounts the frame at the original src, not at a descendant
+    // page the person opened later. The current frame and any waiting pick go away with it.
+    select(s, expected, false);
+    select(s, expected, true);
 }
 
 fn command(s: &State, command: Command) -> bool {
@@ -266,8 +275,7 @@ pub(super) fn chrome(s: &State, l: &Look, head: El) -> El {
     if running {
         let pointing = s.file_view_page.picking.is_some();
         let name = if pointing { STOP } else { POINT };
-        let mut target = crate::browser_panel::viewer_action(l, &icons::TARGET, "file-reader/point", name, name, false);
-        if pointing { target = target.fill(l.c("bg-control")); }
+        let target = crate::browser_panel::viewer_action_active(l, &icons::TARGET, "file-reader/point", name, name, false, pointing);
         head = head.child(target.checked(pointing).on_press_tx({
             let place = place.clone();
             move |s: &mut State, tx| { point(s, &place); tx.wake_after(Duration::ZERO); }
@@ -275,10 +283,8 @@ pub(super) fn chrome(s: &State, l: &Look, head: El) -> El {
             .on_press_tx({
                 let place = place.clone();
                 move |s: &mut State, tx| {
-                    if current(s, &place) && s.file_view_page.tab.is_some() {
-                        command(s, Command::Reload);
-                        tx.wake_after(Duration::ZERO);
-                    }
+                    reload(s, &place);
+                    tx.wake_after(Duration::ZERO);
                 }
             }));
     }

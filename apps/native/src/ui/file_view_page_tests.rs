@@ -56,8 +56,14 @@ fn opening_html_mounts_its_own_surface_and_only_page_has_point_or_reload() {
         let [Command::Load(address)] = take_commands(&rt.state).try_into().expect("one isolated load") else { panic!("not a local preview load") };
         assert!(address.starts_with("locust-page://") && address.ends_with("/preview.html"), "{address}");
         assert_eq!(crate::invariants::lock(rt.state.file_view_page.host.as_ref().unwrap()).read_preview(&address).body, HTML.as_bytes());
+        let old = rt.state.file_view_page.tab;
+        {
+            let mut host = crate::invariants::lock(rt.state.file_view_page.host.as_ref().unwrap());
+            host.tabs.first_mut().unwrap().url = address.replace("preview.html", "visited.html");
+        }
         press(&mut rt, "file-reader/reload");
-        assert!(matches!(take_commands(&rt.state)[..], [Command::Reload]));
+        assert_ne!(rt.state.file_view_page.tab, old, "Electron remounts the frame");
+        assert!(matches!(take_commands(&rt.state).as_slice(), [Command::Load(original)] if original == &address));
         press(&mut rt, "file-reader/source");
         assert!(rt.find("file-reader/code").is_some());
         for control in ["file-reader/frame", "file-reader/point", "file-reader/reload"] { assert!(rt.find(control).is_none(), "{control}"); }
