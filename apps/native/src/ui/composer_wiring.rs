@@ -340,6 +340,9 @@ pub(super) fn composer_placeholder(s: &State) -> String {
 
 pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'_>>) -> String {
     // Electron 3f8b2e0b2 Composer.tsx:1153 gives the selected send destination precedence over the local status.
+    if crate::background_runs::chosen(s) {
+        return crate::background_runs::PLACEHOLDER.into();
+    }
     if s.cloud.on && crate::claude_cloud_panel::claude_picked(s) {
         return "Describe a task for Claude’s cloud…".into();
     }
@@ -943,6 +946,12 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     }
     if own_command::bang(&s.draft.text).is_some() {
         terminal_panel::run_command(s);
+        return;
+    }
+    if crate::background_runs::pending(s) {
+        return;
+    }
+    if crate::background_runs::send(s, tx, &typed) {
         return;
     }
     if crate::claude_cloud_panel::send(s, &typed) {

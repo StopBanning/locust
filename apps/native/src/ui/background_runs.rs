@@ -7,6 +7,7 @@ use super::*;
 use crate::look::{controls::{self, Look, Tone}, icons};
 use locust_core::claude_background::{
     BACKGROUND_TRADE, BackgroundRun, BackgroundRuns, BackgroundState, ClaudeCliOutput, PollStart,
+    StartBackgroundOutcome, StartBackgroundRequest, BackgroundSandbox,
     background_is_live, background_state_words,
 };
 
@@ -35,6 +36,10 @@ pub(crate) struct Panel {
     pub(super) watcher: Option<BackgroundRuns<native::NativeBackgroundHost>>,
     pub(super) next_poll_at: f64,
     pub(super) open: bool,
+    pub(super) composer_on: bool,
+    start: Option<BackgroundStart>,
+    #[cfg(test)]
+    pub(super) start_fixture: Option<StartFixture>,
     pub(super) runs: Vec<BackgroundRun>,
     pub(super) note: Option<BackgroundNote>,
     pub(super) last_opened_id: Option<String>,
@@ -83,9 +88,156 @@ struct TerminalRequest {
     account: Option<String>,
 }
 
+type NativeWatcher = BackgroundRuns<native::NativeBackgroundHost>;
+struct BackgroundStart {
+    origin: crate::send_away::Origin,
+    answer: std::sync::mpsc::Receiver<(NativeWatcher, StartBackgroundOutcome)>,
+}
+
+#[cfg(test)]
+type StartFixture = Arc<dyn Fn(StartBackgroundRequest) -> StartBackgroundOutcome + Send + Sync>;
+
+pub(super) const DESCRIPTION: &str =
+    "Keeps working on this computer even if you close Locust. Claude Code runs it, and you answer its questions there";
+pub(super) const PLACEHOLDER: &str = "Say what Claude should keep working on…";
+const NOT_REACHED: &str = "Claude Code could not be reached. Nothing was sent.";
+
+/// Composer.tsx:2430 filters absent callbacks; App.tsx:10980–10993 only provides
+/// this one for a local Claude route outside of the active comparison.
+pub(super) fn offered(s: &State) -> bool {
+    s.data.is_some() && !s.demo && !pages::is(s, pages::Page::Compare)
+        && composer_target(s).is_some_and(|target| {
+            target.pick(s).and_then(|pick| pick.runtime.as_deref())
+                .or(target.teammate.runtime.as_deref())
+                .unwrap_or_else(|| default_composer_runtime(s)) == "claude"
+        })
+}
+
+pub(super) fn chosen(s: &State) -> bool {
+    s.background_runs.composer_on && offered(s)
+}
+
+pub(super) fn pending(s: &State) -> bool {
+    s.background_runs.start.is_some()
+}
+
+pub(super) fn choose(s: &mut State, on: bool) {
+    s.background_runs.composer_on = on && offered(s);
+    if s.background_runs.composer_on {
+        s.background_runs.open = true;
+    }
+}
+
+/// App.tsx:5062–5089 and main/index.ts:6090–6120. Run Claude's local background
+/// launcher and return its receipt, not a normal mission flight. The same
+/// manager returns to the poll, so no second writer works on its file.
+pub(super) fn send(s: &mut State, tx: &mut Tx, typed: &str) -> bool {
+    if !chosen(s) {
+        return false;
+    }
+    if pending(s) || s.sending.is_pending() || s.flight.is_some() || crate::send_away::pending_here(s)
+        || s.background_runs.agents_answer.is_some() {
+        return true;
+    }
+    let prompt = composer::with_attachments(typed, &s.attached);
+    if prompt.trim().is_empty() || prompt.encode_utf16().count() > native::MAX_PROMPT_LENGTH {
+        s.composer_note = Some("A background turn needs a message.".into());
+        return true;
+    }
+    let Some(folder) = s.home.folder_path.clone() else { return true };
+    let Some(target) = composer_target(s) else { return true };
+    let mode = locust_core::approval::Mode::parse(&target.mode(s, "claude"));
+    use locust_core::approval::Mode;
+    let sandbox = match mode {
+        Some(Mode::Auto) => BackgroundSandbox::FullAccess,
+        Some(Mode::AcceptEdits | Mode::ApproveEach) => BackgroundSandbox::WorkspaceWrite,
+        _ => BackgroundSandbox::ReadOnly,
+    };
+    let pick = target.pick(s);
+    let owner = (!target.fresh_home() && target.teammate.id != LEDGER_TARGET)
+        .then(|| target.teammate.id.clone());
+    let conversation = target.ledger.and_then(|pane| pane.snapshot.turn_metas.last())
+        .filter(|meta| meta.runtime == "claude").map(|meta| meta.mission_id.clone());
+    let model = pick.map(|pick| pick.model.clone())
+        .or_else(|| target.fresh_account_default("claude").map(str::to_owned))
+        .or_else(|| target.teammate.model.clone());
+    let request = StartBackgroundRequest {
+        prompt,
+        folder, sandbox, ask_each: mode == Some(Mode::ApproveEach), conversation,
+        teammate_id: owner,
+        model: model.filter(|model| model != locust_core::models::ACCOUNT_DEFAULT),
+        effort: pick.and_then(|pick| pick.effort.clone()),
+        account: pick.and_then(|pick| pick.account.clone())
+            .unwrap_or_else(|| (!target.fresh_home()).then(|| target.teammate.account.clone()).flatten()),
+    };
+    let Some(draft_key) = conversation_draft_key(s) else { return true };
+    setup(s);
+    let Some(mut watcher) = s.background_runs.watcher.take() else { return true };
+    let (send, answer) = std::sync::mpsc::channel();
+    #[cfg(test)]
+    let fixture = s.background_runs.start_fixture.clone();
+    let started = std::thread::Builder::new().name("locust-claude-background-start".into()).spawn(move || {
+        #[cfg(test)]
+        let result = if let Some(fixture) = fixture { fixture(request) } else { watcher.start(request) };
+        #[cfg(not(test))]
+        let result = watcher.start(request);
+        let _ = send.send((watcher, result));
+    });
+    if started.is_err() {
+        s.background_runs.note = Some(BackgroundNote { text: NOT_REACHED.into(), set_up: false });
+        s.composer_note = Some(NOT_REACHED.into());
+        return true;
+    }
+    let origin = crate::send_away::Origin {
+        draft_key, queue_key: None, words: typed.to_owned(), files: Some(std::mem::take(&mut s.attached)),
+    };
+    s.background_runs.start = Some(BackgroundStart { origin, answer });
+    s.background_runs.open = true;
+    s.draft.clear();
+    s.composer_note = None;
+    s.draft_return_note = None;
+    tx.wake_after(AGENTS_ANSWER_CHECK);
+    true
+}
+
+fn poll_start(s: &mut State, tx: &mut Tx) -> bool {
+    let Some(start) = &s.background_runs.start else { return false };
+    use std::sync::mpsc::TryRecvError;
+    let answer = match start.answer.try_recv() {
+        Ok(answer) => Some(answer),
+        Err(TryRecvError::Empty) => {
+            tx.wake_after(AGENTS_ANSWER_CHECK);
+            return false;
+        }
+        Err(TryRecvError::Disconnected) => None,
+    };
+    let Some(start) = s.background_runs.start.take() else { return false };
+    let result = match answer {
+        Some((watcher, result)) => {
+            s.background_runs.watcher = Some(watcher);
+            result
+        }
+        None => StartBackgroundOutcome::Refused { message: NOT_REACHED.into(), needs_trust: false },
+    };
+    match result {
+        StartBackgroundOutcome::Started(run) => {
+            s.background_runs.runs.retain(|old| old.id != run.id);
+            s.background_runs.runs.insert(0, run);
+            s.background_runs.note = None;
+            s.background_runs.composer_on = false;
+            s.background_runs.next_poll_at = 0.0;
+        }
+        StartBackgroundOutcome::Refused { message, needs_trust } => {
+            s.background_runs.note = Some(BackgroundNote { text: message.clone(), set_up: needs_trust });
+            crate::send_away::return_draft(s, &start.origin, &message);
+        }
+    }
+    true
+}
+
 /// Creates the watcher once at window startup and resumes any persisted open background runs.
 pub(super) fn setup(s: &mut State) {
-    if s.background_runs.watcher.is_some() {
+    if s.background_runs.watcher.is_some() || pending(s) {
         return;
     }
     let Some(store) = s.data.as_ref() else {
@@ -101,6 +253,7 @@ pub(super) fn setup(s: &mut State) {
 /// `claude agents` runs on a thread of its own and the poll takes its answer when it is there: waiting for it here
 /// froze the window for the CLI's whole run, ~100-170 ms every 5 s while a run was watched (O52).
 pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if pending(s) { return poll_start(s, tx); }
     if s.background_runs.watcher.is_none() {
         setup(s);
     }

@@ -1402,6 +1402,7 @@ fn pick_composer_mode(s: &mut State, mode: String) {
 }
 
 fn can_send(s: &State) -> bool {
+    if background_runs::pending(s) { return false; }
     if s.compare.composer_mode != compare_view::CompareComposerMode::Direct {
         return !compare_view::file_work_busy(s)
             && !s.demo
