@@ -687,6 +687,18 @@ mod issue_chip_receipt_tests {
         });
         rt.frame(0.016);
         assert_eq!(text(&rt), None, "no previous or unsent issue on the first frame of this mission");
+        rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.tip = "issued_tip".into());
+        rt.frame(0.016);
+        assert_eq!(text(&rt).as_deref(), Some("#23"));
+        // Then actually choose a different conversation through the mounted
+        // sidebar (Sidebar.tsx:549–552,901–912), not just a synthetic tip change.
+        let (x, y) = rt.find("conversation-open-sample-4").expect("another conversation's sidebar button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        assert_eq!(selected_conversation(&rt.state)
+            .and_then(|(_, c)| c.conversation_id.as_deref()), Some("sample-4"));
+        assert_eq!(text(&rt), None, "the issue did not follow a real sidebar selection");
     }
 
     // case: App.tsx:5738–5740,11098–11102, github-issue.ts:166–177.
