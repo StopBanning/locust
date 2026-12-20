@@ -23,6 +23,7 @@ const SITES: &[(&str, usize, &str)] = &[
     ("core/src/voice_http.rs", 1, "OpenAI voice typing"),
     ("core/src/voice_typing.rs", 1, "OpenAI voice typing"),
     ("src/ui/backup_section.rs", 1, "Every connection, listed"),
+    ("src/ui/issue_list.rs", 1, "The issue a conversation was started from"),
     ("src/ui/terminal_panel.rs", 1, "Links in the terminal"),
 ];
 
