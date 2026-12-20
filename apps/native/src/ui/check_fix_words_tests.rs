@@ -259,3 +259,52 @@ fn a_rendered_check_fix_turn_reaches_the_note_and_its_disclosure() {
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Fix the check.")));
     assert!(rt.state.draft.text.is_empty() && rt.state.flight.is_none(), "disclosing never sends");
 }
+
+fn fix_turn_gap_window(preceding: &str) -> Runtime<State> {
+    let mut s = State::default();
+    crate::scenes::thread_attachment_scene(&mut s);
+    s.ledger_restored = preceding == "marker";
+    let pane = s.ledger.as_mut().unwrap();
+    pane.items.clear();
+    if preceding == "turn" {
+        pane.items.push(ledger::Item::User("Check our sample.".into()));
+        pane.items.push(ledger::Item::Assistant {
+            item_id: "before-fix".into(), text: "The sample is ready.".into(), r#final: true,
+        });
+    }
+    pane.items.push(ledger::Item::CheckFix {
+        command: "npm test".into(), fix: 1, of: 2, prompt: "The check has something to fix.".into(),
+    });
+    pane.snapshot.items = pane.items.clone();
+    let mut rt = Runtime::new(s, crate::view, (1219.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.1);
+    rt
+}
+
+// case: the check-fix line opens a turn with the 22px gap, except when it is the column's first child
+// Thread.tsx:1817; shell.css:10500–10506; tokens.css --lc-thread-turn-gap and --lc-space-5 (3f8b2e0b2).
+#[test]
+fn the_mounted_check_fix_gap_follows_the_preceding_painted_child() {
+    let tokens = crate::look::tokens(true);
+    let gap = tokens.px("thread-turn-gap");
+    for preceding in ["marker", "first", "turn"] {
+        let rt = fix_turn_gap_window(preceding);
+        let nodes = rt.elements();
+        let line = nodes.iter().find(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("check-fix-line-"))).unwrap();
+        let before = match preceding {
+            "marker" => nodes.iter().find(|e| e.key.as_deref() == Some("mission-started")).unwrap().rect,
+            "turn" => nodes.iter().find(|e| e.key.as_deref().is_some_and(|k| k.ends_with("/ledger-item-1"))).unwrap().rect,
+            _ => {
+                // Removing the start marker leaves the line as the first painted child. Nothing inserted above it.
+                let first = line.path.rsplitn(3, '/').last().unwrap();
+                let book = nodes.iter().find(|e| e.path == first).unwrap();
+                let inset = tokens.px("space-8");
+                assert!((line.rect[1] - book.rect[1] - inset).abs() < 0.5, "{:?} {:?}", line.rect, book.rect);
+                continue;
+            }
+        };
+        let observed = line.rect[1] - before[1] - before[3];
+        assert!((observed - gap).abs() < 0.5, "{preceding} gives {observed} not {gap}");
+    }
+}
