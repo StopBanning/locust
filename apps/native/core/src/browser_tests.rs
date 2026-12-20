@@ -600,3 +600,29 @@ fn opens_a_page_locust_runs_at_its_own_address_which_an_address_typed_in_may_not
     assert!(host.open_page(id, &outside.0.join("x.html"), &t.0).is_err());
     assert!(host.tabs[0].commands.is_empty());
 }
+
+// case: browser-host.ts:789–805,854–878 — activity lasts through approval and clears even on refusal.
+#[test]
+fn a_browser_tool_exposes_its_actual_lifetime_without_changing_approval() {
+    let host: Shared = Arc::default();
+    {
+        let mut h = crate::invariants::lock(&host);
+        h.add(Profile(None)).unwrap();
+        h.open = false;
+    }
+    let target = "https://example.com/";
+    let result = execute_for_teammate(&host, &Profile(None), "buddy", "browser_open",
+        &json!({"url": target}), &|_, _| {
+            let h = crate::invariants::lock(&host);
+            assert!(h.open, "the tool brings up the browser before the host asks");
+            let (_, active) = h.activities.last_key_value().expect("a pending tool shows its action");
+            assert_eq!((active.teammate.as_str(), active.action, active.detail.as_deref()),
+                ("buddy", "Opening page", Some(target)));
+            Ok(false)
+        }, &|| false);
+    assert!(result.is_err(), "the person's refusal remains binding");
+    let h = crate::invariants::lock(&host);
+    assert!(h.activities.is_empty(), "the rejected tool is no longer active");
+    assert_eq!(h.activity_revision, 2, "both activity changes invalidate once");
+    assert!(h.tabs[0].url.is_empty());
+}

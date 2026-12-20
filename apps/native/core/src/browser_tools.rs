@@ -172,10 +172,10 @@ impl Registration {
                                 args["url"] = json!(u.as_str());
                             }
                             let name = v["name"].as_str().unwrap_or_default();
-                            let _activity = activity(&host, &profile, &teammate, name, &args, &cancelled);
-                            execute(
+                            execute_for_teammate(
                                 &host,
                                 &profile,
+                                &teammate,
                                 name,
                                 &args,
                                 &|title, detail| {
@@ -296,6 +296,19 @@ fn activity<'a>(
     };
     let id = host.begin_activity(crate::browser::Activity { teammate: teammate.into(), action, detail });
     Some(LiveActivity(shared, id))
+}
+
+fn execute_for_teammate(
+    host: &Shared,
+    profile: &Profile,
+    teammate: &str,
+    name: &str,
+    args: &Value,
+    ask: &dyn Fn(&str, &str) -> Result<bool, String>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Value, String> {
+    let _activity = activity(host, profile, teammate, name, args, cancel);
+    execute(host, profile, name, args, ask, cancel)
 }
 
 fn execute(
