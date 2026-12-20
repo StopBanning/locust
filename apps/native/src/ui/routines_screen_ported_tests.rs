@@ -463,7 +463,7 @@ fn job173_remove_has_electrons_destructive_wash_on_keyboard_focus_without_arming
     let mut rt = window(s);
     let key = "routine-remove-rt_one";
     let wash = colour(&l, decl(".lc-automations .lc-routinerow__remove:focus-visible", "background"));
-    assert!(same(info(&rt, key).fill, Color::TRANSPARENT));
+    assert!(same(rt.painted_fill(key).expect("painted Remove"), Color::TRANSPARENT));
     let focusable = rt.elements().iter().filter(|el| el.focusable).count();
     for _ in 0..=focusable {
         if info(&rt, key).focus_visible { break; }
@@ -473,11 +473,11 @@ fn job173_remove_has_electrons_destructive_wash_on_keyboard_focus_without_arming
     settle(&mut rt);
     let focused = info(&rt, key);
     assert!(focused.focus_visible, "Tab reaches the real Remove button");
-    assert!(same(focused.fill, wash), "keyboard focus has the destructive wash");
+    assert!(same(rt.painted_fill(key).expect("painted Remove"), wash), "keyboard focus has the destructive wash");
     assert!(rt.state.routines.armed_remove.is_none(), "focus does not count as a press");
     assert_eq!(saved_ids(&rt.state), ["rt_one"]);
     rt.key(rune::Key::Tab.into());
     settle(&mut rt);
     assert!(!info(&rt, key).focus_visible);
-    assert!(same(info(&rt, key).fill, Color::TRANSPARENT), "blur leaves no wash");
+    assert!(same(rt.painted_fill(key).expect("painted Remove"), Color::TRANSPARENT), "blur leaves no wash");
 }
