@@ -135,8 +135,7 @@ pub(super) fn send(s: &mut State, tx: &mut Tx, typed: &str) -> bool {
     if !chosen(s) {
         return false;
     }
-    if pending(s) || s.sending.is_pending() || s.flight.is_some() || crate::send_away::pending_here(s)
-        || s.background_runs.agents_answer.is_some() {
+    if pending(s) || s.sending.is_pending() || s.flight.is_some() || crate::send_away::pending_here(s) {
         return true;
     }
     let prompt = composer::with_attachments(typed, &s.attached);
@@ -182,6 +181,11 @@ pub(super) fn send(s: &mut State, tx: &mut Tx, typed: &str) -> bool {
     let Some(draft_key) = conversation_draft_key(s) else { return true };
     setup(s);
     let Some(mut watcher) = s.background_runs.watcher.take() else { return true };
+    // A scheduled list runs against a clone of the host and never writes.
+    // Ignore that old read while the sole manager starts the new session.
+    if s.background_runs.agents_answer.take().is_some() {
+        watcher.abandon_poll();
+    }
     let (send, answer) = std::sync::mpsc::channel();
     #[cfg(test)]
     let fixture = s.background_runs.start_fixture.clone();
@@ -333,7 +337,7 @@ pub(super) fn sorted_newest_first(runs: &[BackgroundRun]) -> Vec<BackgroundRun> 
 
 /// A drawn Stop can outlive its run; do not send it to a replacement or send it twice.
 fn stop_run(s: &mut State, run: &RunIdentity) {
-    if !s.background_runs.open
+    if pending(s) || !s.background_runs.open
         || !run.current(&s.background_runs).is_some_and(|r| background_is_live(r.state))
         || s.background_runs.stopping.contains(run)
     {
@@ -434,6 +438,7 @@ fn show_run(s: &mut State, run: &RunIdentity, mission: &str, tx: &mut Tx) {
 
 /// Dismisses an ended run from the watcher and panel state (live runs stay in the list).
 pub(super) fn dismiss_run(s: &mut State, id: &str) -> bool {
+    if pending(s) { return false; }
     if let Some(watcher) = s.background_runs.watcher.as_mut() {
         if watcher.dismiss(id) {
             s.background_runs.runs = watcher.list();
@@ -612,7 +617,7 @@ fn run_row(s: &State, l: &Look, run: &BackgroundRun, now: chrono::DateTime<chron
         );
         let stop_key = key.clone();
         actions = actions.child(
-            controls::button(l, STOP_LABEL, Tone::Neutral, waiting).key(format!("bg-stop-{}", run.id))
+            controls::button(l, STOP_LABEL, Tone::Neutral, waiting || pending(s)).key(format!("bg-stop-{}", run.id))
                 .on_press(move |s: &mut State| stop_run(s, &stop_key)),
         );
     } else {
@@ -626,7 +631,7 @@ fn run_row(s: &State, l: &Look, run: &BackgroundRun, now: chrono::DateTime<chron
             );
         }
         actions = actions.child(
-            controls::button(l, REMOVE_LABEL, Tone::Neutral, false).key(format!("bg-dismiss-{}", run.id))
+            controls::button(l, REMOVE_LABEL, Tone::Neutral, pending(s)).key(format!("bg-dismiss-{}", run.id))
                 .on_press(move |s: &mut State| {
                     if s.background_runs.open && key.current(&s.background_runs).is_some_and(|r| !background_is_live(r.state)) {
                         dismiss_run(s, &key.id);

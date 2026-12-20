@@ -1431,7 +1431,8 @@ fn can_send(s: &State) -> bool {
 }
 
 fn can_queue(s: &State) -> bool {
-    composer_wiring::composer_queue_waiting(s)
+    !background_runs::chosen(s) && !background_runs::pending(s)
+        && composer_wiring::composer_queue_waiting(s)
         && composer_target(s).is_some()
         && queue_front(s).is_none()
         && !s.draft.text.trim().is_empty()
