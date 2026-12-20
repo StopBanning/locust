@@ -69,7 +69,17 @@ impl TextSystem {
             return;
         }
         let mut last_bg = None;
+        let has_edges = spans.iter().any(|s| s.bg_inline_radius.is_some());
+        let mut edges = Vec::new();
         for line in layout.lines() {
+            if has_edges {
+                edges.clear();
+                edges.extend(line.items().filter_map(|item| match item {
+                    PositionedLayoutItem::InlineBox(b) if b.id & SPAN_EDGE_BOX != 0 => Some(b),
+                    _ => None,
+                }));
+                edges.sort_unstable_by_key(|edge| edge.id);
+            }
             let m = line.metrics();
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(gr) = item else { continue };
@@ -103,10 +113,8 @@ impl TextSystem {
                     let (mut l, mut r) = (x0 - pad, x0 + w + pad);
                     if s.bg_inline_radius.is_some() {
                         let id = SPAN_EDGE_BOX | ((ink - 1) as u64) << 1;
-                        for edge in line.items().filter_map(|item| match item {
-                            PositionedLayoutItem::InlineBox(b) if b.id & !1 == id => Some(b),
-                            _ => None,
-                        }) {
+                        let start = edges.partition_point(|edge| edge.id < id);
+                        for edge in edges[start..].iter().take_while(|edge| edge.id & !1 == id) {
                             // The edge touches the first/last visual run. On a middle line
                             // neither edge exists, so the mark simply follows its words.
                             let x = origin[0] + edge.x;
