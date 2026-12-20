@@ -498,6 +498,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             messages = messages.children(memory_receipt(std::mem::replace(&mut memory_mission, next)));
         }
         for marker in markers.iter().filter(|m| m.before_item == index) {
+            column_opened = true;
             messages = messages.child(time_marker::view(marker, p));
         }
         if let Some(&(at, _)) = given_way.iter().find(|(at, end)| (*at..*end).contains(&index)) {
@@ -979,6 +980,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     s,
                     &key,
                 )
+                // shell.css:10500–10506 gives automatic check-fix turns the
+                // inter-turn gap, but not if first in the thread column.
+                .mt(turn_gap_above(!column_opened, false))
             }
             ledger::Item::EditCheck {
                 mission_id,
