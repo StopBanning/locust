@@ -1315,7 +1315,8 @@ fn the_browser_tool_band_follows_the_address_and_leaves_on_completion() {
         detail: Some("https://example.com/".into()),
     });
     rt.invalidate();
-    rt.frame(0.1);
+    rt.settle_all();
+    rt.frame(0.0);
     let bar = info(&rt, "browser-bar");
     let activity = info(&rt, "browser-activity");
     let dot = info(&rt, "browser-activity-dot");
@@ -1338,7 +1339,8 @@ fn the_browser_tool_band_follows_the_address_and_leaves_on_completion() {
     assert_eq!(words.text_color, Some(colour(&css(selector, "color"))));
     crate::invariants::lock(&host).end_activity(ticket);
     rt.invalidate();
-    rt.frame(0.1);
+    rt.settle_all();
+    rt.frame(0.0);
     assert!(!has(&rt, "browser-activity"), "a completed tool does not leave a ghost status");
     close(info(&rt, "browser-error").rect[1], bottom(info(&rt, "browser-bar").rect), "the address is again beside the error");
 }
