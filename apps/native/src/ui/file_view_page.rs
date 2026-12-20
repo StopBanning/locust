@@ -244,7 +244,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             if shown {
                 // The existing browser host cadence while a WebKit request or pointer action is live; never wakes an idle window.
                 if let Some(tab) = crate::invariants::lock(host).tabs.first() && (tab.loading || !tab.commands.is_empty() || s.file_view_page.picking.is_some()) {
-                    tx.wake_after(Duration::from_millis(100));
+                    tx.wake_after(crate::browser_panel::BUSY);
                 }
             }
         }

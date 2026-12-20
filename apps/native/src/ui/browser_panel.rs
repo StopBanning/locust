@@ -236,7 +236,7 @@ fn schedule_look(s: &mut State, tx: &mut Tx) {
 }
 
 /// How soon the browser looks again: while it shows or holds tabs, often enough to follow its pages.
-const BUSY: Duration = Duration::from_millis(100);
+pub(super) const BUSY: Duration = Duration::from_millis(100);
 /// Host refresh cadence hint when there is nothing to follow, not an idle wake.
 const RESTING: Duration = Duration::from_secs(1);
 
