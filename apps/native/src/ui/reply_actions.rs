@@ -1822,10 +1822,14 @@ fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Opt
     // A spreadsheet is shown as its grid (SheetView, 0.364).
     let sheet = if body.is_ok() { crate::sheet_view::grid(s, &target.path, p, viewport_height) } else { None };
     let office = if body.is_ok() { office_document_view(s, &target.path, p) } else { None };
+    // FileViewer.tsx:337,350–358: these readers all sit inside the
+    // FileViewer's scroll inset (shell.css:21192–21198), not on its left rule.
+    let scroll_content = |content| col().w_full().grow(1.0).min_h(0.0)
+        .padding(l.t.px("space-5")).scroll(ScrollSpec { stick_bottom: false }).children(content);
     match body {
-        Ok(_) if pdf_pages.is_some() => pane = pane.children(pdf_pages),
-        Ok(_) if sheet.is_some() => pane = pane.children(sheet),
-        Ok(_) if office.is_some() => pane = pane.children(office),
+        Ok(_) if pdf_pages.is_some() => pane = pane.child(scroll_content(pdf_pages)),
+        Ok(_) if sheet.is_some() => pane = pane.child(scroll_content(sheet)),
+        Ok(_) if office.is_some() => pane = pane.child(scroll_content(office)),
         Ok(_) if picture => {
             // ThreadImage's press: the picture at the pane's width, with zoom and pan controls (ZoomableImage.tsx).
             pane = match crate::step_pictures::thread_picture(s, &target.path).or_else(|| match crate::step_pictures::link_picture(s, &target.path) { crate::step_pictures::LinkPicture::Shown(image) => Some(image), _ => None }).and_then(|image| crate::step_pictures::viewer_picture(s, &image, &target.path, p)) {
