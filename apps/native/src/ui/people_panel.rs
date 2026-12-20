@@ -3779,8 +3779,10 @@ mod renderer_month_tests {
         s.people_panel.team = json!({"teammates":[{"teammateId":"tm_wren","name":"Wren","hue":"lime","role":"Code & Migrations","createdAt":"2026-09-01T00:00:00.000Z","monthlyLimitUsd":limit}],"missionOwners":{}});
         s
     }
-    fn shown(s: State) -> String {
-        let mut rt = rune::Runtime::new(s, |s,_| view(s,&Palette::new(true)), (1200.,1800.), rune::Env::new(true,1.));
+    fn shown(mut s: State) -> String {
+        // App.tsx:11610-11624 (3f8b2e0b2) mounts the teammate dialog at the shell, so draw the whole window on Team.
+        crate::pages::show(&mut s, crate::pages::Page::Team);
+        let mut rt = rune::Runtime::new(s, crate::view, (1200.,1800.), rune::Env::new(true,1.));
         rt.frame(0.);
         rt.elements().into_iter().filter_map(|e|e.text).collect::<Vec<_>>().join("\n")
     }

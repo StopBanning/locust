@@ -40,8 +40,10 @@ fn team() -> State {
     s
 }
 
-fn draw(s: State) -> Runtime<State> {
-    let mut rt = Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1200.0, 2400.0), Env::new(true, 1.0));
+/// The whole window on the Team page: App.tsx:11610-11624 (3f8b2e0b2) mounts New/Edit teammate at the shell, not in the pane.
+fn draw(mut s: State) -> Runtime<State> {
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    let mut rt = Runtime::new(s, crate::view, (1200.0, 2400.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt
 }

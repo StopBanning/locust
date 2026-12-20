@@ -165,11 +165,16 @@ fn the_chat_type_menu_offers_cloud_for_a_claude_model_and_choosing_it_opens_the_
 }
 
 #[test]
-fn cloud_is_not_offered_for_an_agent_whose_cloud_is_not_built_here() {
+fn cloud_is_refused_not_hidden_for_an_agent_whose_cloud_is_not_built_here() {
+    // App.tsx:10996 (3f8b2e0b2) always hands the composer a cloud, and :11036 gives a runtime other than Codex, Claude
+    // or OpenCode a refusal; Composer.tsx:2430 then keeps the row, aria-disabled, titled with it. Picking it changes nothing.
     let (_dirs, mut rt) = window("cursor", None);
     click(&mut rt, "compare-mode-chip");
     assert!(rt.find("compare-mode-compare").is_some());
-    assert!(rt.find("compare-mode-cloud").is_none());
+    assert!(rt.find("compare-mode-cloud").is_some(), "the refused Cloud row is still listed");
+    click(&mut rt, "compare-mode-cloud");
+    assert!(!rt.state.cloud.on, "a refused Cloud is never turned on");
+    assert!(rt.find("cloud-tasks-beside").is_none());
 }
 
 #[test]
