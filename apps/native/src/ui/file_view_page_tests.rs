@@ -38,6 +38,18 @@ fn take_commands(s: &State) -> Vec<Command> {
     host.tabs.first_mut().expect("local preview tab").commands.drain(..).collect()
 }
 
+// FileViewer.tsx:104–109,326–334; App.tsx:2336–2341. This witness uses only the existing mount and
+// ledger routes so the same test compiles unchanged on the old product and witnesses its missing frame.
+#[test]
+fn a_real_html_file_opens_running_inside_file_viewer_on_first_frame() {
+    let (_folder, rt) = fixture(true);
+    assert!(rt.find("file-reader").is_some(), "the file reached its real viewer");
+    assert!(rt.find("file-reader/frame").is_some(), "missing file-reader/frame");
+    assert!(rt.find("file-reader/point").is_some(), "Point is in the FileViewer heading");
+    assert!(rt.find("file-reader/reload").is_some(), "Reload is in the FileViewer heading");
+    assert!(rt.find("browser-viewport").is_none(), "no parallel Browser was opened");
+}
+
 // case: runs a page in a sandboxed frame at its own address, with Page and Source
 // FileViewer.tsx:157–184,319–335, shell.css:21152–21183,21241–21247 and App.tsx:2336–2341.
 #[test]
@@ -102,6 +114,8 @@ fn pointing_stops_on_a_second_press_and_cannot_answer_after_the_viewer_closes() 
     let [Command::Point { reply }] = take_commands(&rt.state).try_into().expect("one Point") else { panic!("not Point") };
     press(&mut rt, "file-reader/point");
     assert!(matches!(take_commands(&rt.state)[..], [Command::CancelPoint]));
+    crate::on_key(&mut rt.state, &KeyEvent { key: Key::Escape, mods: Default::default() }, &mut Tx::default());
+    assert!(matches!(take_commands(&rt.state)[..], [Command::CancelPoint]), "Escape also reaches only this waiting view");
     press(&mut rt, "file-reader/close");
     assert!(rt.find("file-reader/frame").is_none());
     assert!(reply.send(PointAnswer::Nothing).is_err());
