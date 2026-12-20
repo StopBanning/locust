@@ -24,6 +24,9 @@ impl EngineApi for Capture {
 pub(super) fn home(dark: bool) -> State {
     let mut s = State::default();
     crate::home_panel::home_reference_scene(&mut s);
+    // The reference Home has an explicit saved route; this helper also
+    // supplies the otherwise identical new profile before that choice.
+    s.saved_home_setup = None;
     s.appearance = Some(dark);
     s.demo = false;
     s.engine = Some(Kind::Native);
@@ -34,7 +37,8 @@ pub(super) fn home(dark: bool) -> State {
 }
 
 // App.tsx:2381–2387,2414 initially; :5852–5869 sends the mode and route the box shows.
-// :8143–8153 is a DIFFERENT path, when a teammate was addressed and its own saved route applies.
+// :3880–3884 restores a saved unaddressed route. :8143–8153 is a
+// DIFFERENT path, when a teammate was addressed and its own saved route applies.
 #[test]
 fn fresh_home_shows_and_sends_edit_and_account_default_without_erasing_an_explicit_pick() {
     const CHILD: &str = "LOCUST_TEST_JOB171_ROUTE_CHILD";
@@ -49,12 +53,19 @@ fn fresh_home_shows_and_sends_edit_and_account_default_without_erasing_an_explic
     }
     let (sender, receiver) = mpsc::channel();
     locust_core::engine_api::install(Arc::new(Capture(sender))).unwrap();
-    for (explicit, acp, expected_mode, expected_model) in [
-        (false, false, Mode::AcceptEdits, "account-default"),
-        (true, false, Mode::Ask, "gpt-6.1-sol"),
-        (false, true, Mode::ApproveEach, "acp_fixture"),
+    for (explicit, saved, acp, expected_mode, expected_model) in [
+        (false, false, false, Mode::AcceptEdits, "account-default"),
+        (true, false, false, Mode::Ask, "gpt-6.1-sol"),
+        (false, true, false, Mode::Ask, "synthetic-model"),
+        (true, true, false, Mode::Ask, "gpt-6.1-sol"),
+        (false, false, true, Mode::ApproveEach, "acp_fixture"),
     ] {
         let mut s = home(true);
+        if saved {
+            take_team_connectors(&mut s, serde_json::json!({ "settings": { "newChatRoute": {
+                "runtime": "codex", "model": "synthetic-model", "mode": "ask", "effort": "high"
+            }}}));
+        }
         if explicit {
             pick_composer_mode(&mut s, "ask".into());
             pick_composer_model(&mut s, "codec", TurnPick {
@@ -77,9 +88,10 @@ fn fresh_home_shows_and_sends_edit_and_account_default_without_erasing_an_explic
         let mode = all.iter().find(|e| !e.exiting && e.key.as_deref() == Some("mode-chip")).unwrap();
         let model = all.iter().find(|e| !e.exiting && e.key.as_deref() == Some("model-chip")).unwrap();
         if !acp {
-            assert_eq!(mode.label.as_deref(), Some(if explicit { "Mode: Ask" } else { "Mode: Edit" }));
+            assert_eq!(mode.label.as_deref(), Some(if explicit || saved { "Mode: Ask" } else { "Mode: Edit" }));
             let label = model.label.as_deref().unwrap();
             if explicit { assert!(label.contains("GPT-6.1 Sol"), "{label}"); }
+            else if saved { assert!(label.contains("Synthetic Model"), "{label}"); }
             else { assert_eq!(label, "Codex", "do not advertise a saved teammate model"); }
         }
         let reusable = group_settings_dialog::current_composer_route(&rt.state).expect("the visible route is usable");
@@ -93,6 +105,10 @@ fn fresh_home_shows_and_sends_edit_and_account_default_without_erasing_an_explic
         assert!(sent.conversation.is_none());
         assert_eq!(sent.prompt, "Say hello.");
         assert_eq!(sent.model.as_deref(), (!acp).then_some(expected_model));
+        if saved && !explicit {
+            assert_eq!(sent.effort.as_deref(), Some("high"));
+            assert_eq!(origin.account, Some(None), "an unaddressed saved route reads its own account");
+        }
         if acp {
             assert_eq!(sent.teammate.runtime.as_deref(), Some("acp"));
             assert_eq!(sent.teammate.model.as_deref(), Some(expected_model));
