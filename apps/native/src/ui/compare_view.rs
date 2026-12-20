@@ -3142,8 +3142,6 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         }
         }
 
-        let (body_text, quiet) = column_cell_words(slot, &s.compare.snapshots, newest_index);
-
         let cell = col()
             .key(format!("compare-col-{letter}"))
             .role("group")
@@ -3170,7 +3168,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 scroll.columns[idx].place(scroll.port);
                 tx.live_only();
             })
-            .child(text(body_text).key(format!("compare-said-{letter}")).font(l.ty.body).color(if quiet { l.c("text-muted") } else { p.text }).w_full().wrap());
+            .child(column_answer(s, p, slot, newest_index, format!("compare-said-{letter}")));
 
         // What your check said in its copy after that turn (0.810): its judges read the same.
         if let Some(chk) = check
@@ -3298,11 +3296,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 .w(width).shrink_weight(0.0).px(grid_padding).pb(l.t.px("space-4"))
                 .border_sides([0.0, 0.0, 0.0, if at == 0 { 0.0 } else { 1.0 }], l.c("border-card"));
             if !rail {
-                let (words, quiet) = column_cell_words(slot, &s.compare.snapshots, index);
-                let colour = l.c(if quiet { "text-muted" } else { "text-primary" });
                 cell = cell.role("group").label(format!("{}'s answer", col_names[at]))
-                    .child(text(words).key(format!("compare-said-{}-{index}", slot.slot.as_str()))
-                        .font(l.ty.body).color(colour).w_full().wrap());
+                    .child(column_answer(s, p, slot, index, format!("compare-said-{}-{index}", slot.slot.as_str())));
                 if slot.mission_ids.len().saturating_sub(1) == index && !col_running[at]
                     && let Some(check) = &col_checks[at] {
                     cell = cell.child(column_check_card(slot.slot, check, p, s));
@@ -3638,21 +3633,46 @@ fn compare_questions(cmp: &Compare, snapshots: &HashMap<String, ledger::Snapshot
     })).collect()
 }
 
-fn column_cell_words(slot: &locust_core::compare::CompareSlot, snapshots: &HashMap<String, ledger::Snapshot>, at: usize) -> (String, bool) {
-    match slot.mission_ids.get(at) {
-        None => (
-            if at == 0 { slot.refused.clone() } else { None }.unwrap_or_else(|| "Not asked this.".to_owned()),
-            true,
-        ),
-        Some(id) => {
-            let snapshot = snapshots.get(id);
-            let said = snapshot.map(compare_turn_answer).unwrap_or_default();
-            if said.is_empty() {
-                let words = if snapshot.is_some_and(|sn| sn.running) { "Starting…" } else { "No answer was recorded." };
-                (words.to_owned(), true)
-            } else { (said, false) }
+/// CompareView.tsx:404–449: the shared ask is above the columns. Each answer renders its
+/// own recorded turn, with the thread's prose and thought disclosures, but no face gutter.
+/// Copy still reads just the words, through compare_turn_answer.
+fn column_answer(s: &State, p: &Palette, slot: &locust_core::compare::CompareSlot, at: usize, key: String) -> El {
+    let mission = slot.mission_ids.get(at);
+    let snapshot = mission.and_then(|id| s.compare.snapshots.get(id));
+    if let Some(snap) = snapshot {
+        let mut reply = col().w_full().min_w(0.0).gap(crate::look::controls::Look::new(p.dark).t.px("space-4"));
+        let mut any = false;
+        for item in compare_own_turn(snap) {
+            match item {
+                ledger::Item::Assistant { text: body, r#final, .. } => {
+                    let shown = locust_core::protocol_tags::shown_text_shared(body);
+                    if !shown.trim().is_empty() {
+                        any = true;
+                        reply = reply.child(crate::reply_actions::reply_with_copy(s, &shown, snap.running && !*r#final, false, p));
+                    }
+                }
+                ledger::Item::Thought { .. } => {
+                    any = true;
+                    let scope = format!("compare/{}/{key}/{}", s.compare.active_id.as_deref().unwrap_or(""), snap.tip);
+                    reply = reply.child(crate::activity_drawers::activity_item(item, p, s, &scope));
+                }
+                _ => (),
+            }
+        }
+        if any {
+            return reply.key(key);
         }
     }
+    // CompareView.tsx:422–425; shell.css:15099–15103.
+    let words = if mission.is_none() {
+        if at == 0 { slot.refused.as_deref() } else { None }.unwrap_or("Not asked this.")
+    } else if snapshot.is_some_and(|sn| sn.running) {
+        "Starting…"
+    } else {
+        "No answer was recorded."
+    };
+    let l = crate::look::controls::Look::new(p.dark);
+    text(words).key(key).font(l.ty.body).color(l.c("text-muted")).w_full().wrap()
 }
 
 fn cols_row_with_question(l: &crate::look::controls::Look, grid_width: f32, index: usize, prompt: String, columns: El) -> El {
