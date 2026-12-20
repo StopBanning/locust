@@ -38,6 +38,8 @@ pub fn text_hash(text: &str, spans: &[Span], style: TextStyle, scale: f32, width
     text.hash(&mut h);
     for s in spans {
         (s.start, s.end, s.mono, s.weight.map(f32::to_bits), s.size.map(f32::to_bits), s.italic, s.tracking.map(f32::to_bits)).hash(&mut h);
+        // The radius is paint-only, but an inline background's padding advances the text.
+        s.bg_inline_radius.map(|_| s.bg_pad.to_bits()).hash(&mut h);
     }
     (style.size.to_bits(), style.weight.to_bits(), style.family, style.line_height.to_bits(), style.tracking.to_bits())
         .hash(&mut h);
