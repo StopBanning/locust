@@ -174,8 +174,24 @@ fn cloud_marker(place: &locust_core::cloud_turns::CloudPlace, p: &Palette) -> El
         .child(text(which).font(l.ty.mono).color(p.muted).wrap())
 }
 
+/// `.lc-sentfile .lc-thumb` (shell.css:13916–13919); the 3px corner is inherited from `.lc-thumb` (13888–13895).
+const SENT_IMAGE_SIZE: f32 = 20.0;
+const SENT_IMAGE_RADIUS: f32 = 3.0;
+
+/// Thread.tsx:1554 sends recognized image paths through AttachedImage; its :54–66
+/// leaves the thumbnail absent until it can draw, without ever replacing the path.
+fn sent_file_picture(s: &State, path: &str, key: String, l: &crate::look::controls::Look) -> Option<El> {
+    let crate::step_pictures::LinkPicture::Shown(image) = crate::step_pictures::link_picture(s, path) else {
+        return None;
+    };
+    Some(el().key(key).size(SENT_IMAGE_SIZE, SENT_IMAGE_SIZE).shrink_weight(0.0)
+        .radius(SENT_IMAGE_RADIUS).fill(l.c("bg-raised-2"))
+        .pixels_fit(image.pixels(), rune::SurfaceFit::Fill)
+        .role("img").label(path).help(path))
+}
+
 /// `.lc-sentfiles` and `.lc-sentfile` (Thread.tsx:1518–1557, shell.css:1126–1168 at 3f8b2e0b2): right-aligned under the
-/// user's bubble, at most 78% wide, wrapping pills with a 12px file icon and mono caption path.
+/// user's bubble, at most 78% wide, wrapping pills with a thumbnail or 12px file icon and mono caption path.
 pub(super) fn sent_files_row(s: &State, files: &[String], scope: &str, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let label = crate::look::type_::SIDEBAR_MONO_CAPTION;
@@ -194,6 +210,12 @@ pub(super) fn sent_files_row(s: &State, files: &[String], scope: &str, p: &Palet
         } else {
             let scope_owned = scope.to_owned();
             let path_owned = path.clone();
+            let mark = if locust_core::image_files::is_image_path(path) {
+                sent_file_picture(s, path, format!("{scope}-sent-thumb-{idx}"), &l)
+            } else {
+                Some(rune::icon(&crate::look::icons::FILE, 12.0).key(format!("{scope}-sent-icon-{idx}"))
+                    .color(muted).group_color(primary))
+            };
             row()
                 .key(format!("{scope}-sent-file-{idx}"))
                 .center_y()
@@ -211,7 +233,7 @@ pub(super) fn sent_files_row(s: &State, files: &[String], scope: &str, p: &Palet
                 .role("button")
                 .label(path.clone())
                 .help(format!("Show {path} in the file manager"))
-                .child(rune::icon(&crate::look::icons::FILE, 12.0).color(muted).group_color(primary))
+                .children(mark)
                 .child(
                     text(path.clone())
                         .font(name_style)
