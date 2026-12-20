@@ -1347,6 +1347,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .children(actions)
             }))
             .children(crate::exchange_strip::view_in(s, p, cx))
+            .children(compare_view::kept_in_conversation(s, p))
             .child(transcript_box)
             .child(terminal_panel::commands(s, p))
             .child(commit_panel::view(s, p).map_or_else(row, |panel| row().w_full().px(24.0).pb(8.0).child(panel)))
