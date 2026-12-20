@@ -42,8 +42,13 @@ impl History {
 }
 
 pub(crate) fn opened(s: &mut State, folder: Option<&Path>) {
-    let scope = s.file_view.as_ref().and_then(|(target, body)|
-        body.as_ref().ok().and_then(|_| Scope::current(s, &target.path, folder?.to_str()?)));
+    let scope = s.file_view.as_ref().and_then(|(target, body)| {
+        // A represented image/office body can be synthetic or extracted. Only
+        // the current allowlisted, workspace-checked text can witness a
+        // historical text read (FileViewer.tsx:140–143).
+        if body.is_err() || !locust_core::text_files::is_viewable_text(&target.path) { return None; }
+        Scope::current(s, &target.path, folder?.to_str()?)
+    });
     s.file_view_history = History { scope, ..Default::default() };
     refresh(s);
 }
@@ -110,7 +115,7 @@ pub(super) fn strip(s: &State, p: &Palette) -> Option<El> {
     let size = l.t.px("text-mono-label");
     let label = type_::LABEL.mono();
     let label = rune::TextStyle { size, weight: 400.0, line_height: size * type_::LEADING, ..label }.tracking(0.06 * size);
-    let mut strip = row().key("file-history-strip").w_full().center_y().gap(l.t.px("space-2"))
+    let mut strip = row().key("file-history-strip").w_full().center_y().gap(l.t.px("space-2")).fill(l.c("bg-chrome"))
         .px(l.t.px("space-5")).py(l.t.px("space-3"))
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
         .child(text(format!("CHANGED IN {n} {}", if n == 1 { "TURN" } else { "TURNS" })).font(label).color(l.c("text-muted")))
@@ -145,7 +150,7 @@ pub(super) fn selected(s: &State, p: &Palette) -> Option<El> {
     let size = l.t.px("space-5");
     let note = || row().w_full().flex_wrap().items_baseline().px(size).py(l.t.px("space-4"));
     let words = |words: String| text(words).font(type_::BODY).color(l.c("text-muted")).wrap();
-    let scroll = col().key("file-history-scroll").w_full().min_h(0.0).grow(1.0)
+    let scroll = col().key("file-history-scroll").w_full().min_h(0.0).grow(1.0).fill(l.c("bg-chrome"))
         .scroll(ScrollSpec { stick_bottom: false }).padding(size);
     if let Some(Reversed::Ok(body)) = &history.rebuilt
         && !history.as_change
