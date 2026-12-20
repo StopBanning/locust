@@ -453,3 +453,31 @@ fn the_foot_note_has_its_clock_and_on_off_is_a_link() {
     assert_eq!(link.text_color.map(|c| same(c, colour(&l, decl(".lc-linkbutton", "color")))), Some(true));
     assert_eq!(link.role, "button");
 }
+
+#[test]
+fn job173_remove_has_electrons_destructive_wash_on_keyboard_focus_without_arming() {
+    // AutomationsScreen.tsx:399–408 (ArmedButton), ArmedButton.tsx:61–65
+    // (only a press arms), shell.css:17707–17712 (:hover and :focus-visible).
+    let l = look();
+    let (s, _root) = on_disk(json!([routine("rt_one", "Ship the release", None)]));
+    let mut rt = window(s);
+    let key = "routine-remove-rt_one";
+    let wash = colour(&l, decl(".lc-automations .lc-routinerow__remove:focus-visible", "background"));
+    assert!(same(info(&rt, key).fill, Color::TRANSPARENT));
+    let focusable = rt.elements().iter().filter(|el| el.focusable).count();
+    for _ in 0..=focusable {
+        if info(&rt, key).focus_visible { break; }
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.05);
+    }
+    settle(&mut rt);
+    let focused = info(&rt, key);
+    assert!(focused.focus_visible, "Tab reaches the real Remove button");
+    assert!(same(focused.fill, wash), "keyboard focus has the destructive wash");
+    assert!(rt.state.routines.armed_remove.is_none(), "focus does not count as a press");
+    assert_eq!(saved_ids(&rt.state), ["rt_one"]);
+    rt.key(rune::Key::Tab.into());
+    settle(&mut rt);
+    assert!(!info(&rt, key).focus_visible);
+    assert!(same(info(&rt, key).fill, Color::TRANSPARENT), "blur leaves no wash");
+}

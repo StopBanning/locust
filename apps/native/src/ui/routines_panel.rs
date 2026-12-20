@@ -1118,8 +1118,10 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
         .center()
         .radius(l.t.px("radius-button"))
         .border(1.0, Color::TRANSPARENT)
+        // shell.css:17707–17712: keyboard focus gets the same red wash
+        // and glyph ink as pointer hover, without arming the button.
         .hover(l.c("red-tint"))
-        .hover_group()
+        .hover_group_focus()
         .focusable(!waiting)
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
         .role("button")
