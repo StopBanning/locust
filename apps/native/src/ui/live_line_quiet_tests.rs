@@ -64,7 +64,7 @@ fn says_so_after_five_minutes_without_a_word_with_stop_beside_it() {
     let els = turn(10.0, 7.0, &[started(), message("ONE", true)]);
     let quiet = keyed(&els, "live-step-quiet").unwrap_or_else(|| panic!("no quiet note: {}", said(&els)));
     assert_eq!(keyed(&els, "live-step-quiet-note").and_then(|e| e.text.as_deref()), Some("no word for 7 min"));
-    assert_eq!(keyed(&els, "live-step-quiet-dot").and_then(|e| e.text.as_deref()), Some("·"));
+    assert_eq!(keyed(&els, "live-step-quiet-dot").map(|e| (e.role, e.text.as_deref())), Some(("presentation", None)));
     let stop = keyed(&els, "live-step-quiet-stop").expect("Stop beside it");
     assert_eq!(stop.text.as_deref(), Some("Stop"));
     // After the clock, on the live line (ThreadItems.tsx: the clock, then the note).
@@ -108,7 +108,7 @@ fn the_clock_and_the_note_are_mono_captions_8_apart_on_the_live_line() {
     let clock = keyed(&els, "live-step-time").expect("the clock");
     assert!(clock.text.as_deref().is_some_and(|t| t.ends_with('s') && !t.starts_with("· ")), "{:?}", clock.text);
     let clock_box = keyed(&els, "live-step-clock").expect("the clock and its CSS separator");
-    assert_eq!(keyed(&els, "live-step-time-dot").and_then(|e| e.text.as_deref()), Some("·"));
+    assert_eq!(keyed(&els, "live-step-time-dot").map(|e| (e.role, e.text.as_deref())), Some(("presentation", None)));
     assert_eq!(RAIL_META.size, token_px("text-mono-caption"));
     let label = keyed(&els, "live-step-label").expect("the live word");
     let quiet = keyed(&els, "live-step-quiet").expect("the quiet note");
@@ -176,7 +176,7 @@ fn the_mounted_timer_keeps_its_css_pseudo_content_out_of_the_duration() {
     assert_eq!(elapsed.text.as_deref(), Some("3s"));
     assert_eq!(elapsed.text_color, Some(crate::look::tokens(true).color("text-muted")));
     let dot = keyed(&els, "live-step-time-dot").expect("the generated separator");
-    assert_eq!(dot.text.as_deref(), Some("·"));
+    assert_eq!((dot.role, dot.text.as_deref()), ("presentation", None));
     assert_eq!(dot.text_color, elapsed.text_color);
     let label = keyed(&els, "live-step-label").expect("the live word");
     let advance = rune::text::advance("· ·", RAIL_META) - rune::text::advance("·", RAIL_META);
@@ -199,7 +199,7 @@ fn the_mounted_quiet_stop_follows_the_unrounded_mono_note_at_the_css_margin() {
     let stop = keyed(&els, "live-step-quiet-stop").expect("the Stop button");
     let dot = keyed(&els, "live-step-quiet-dot").expect("the generated separator");
     assert_eq!(note.text.as_deref(), Some("no word for 7 min"));
-    assert_eq!(dot.text.as_deref(), Some("·"));
+    assert_eq!((dot.role, dot.text.as_deref()), ("presentation", None));
     let amber = Some(crate::look::tokens(true).color("amber-text"));
     assert_eq!([dot.text_color, note.text_color, stop.text_color], [amber; 3]);
     let advance = rune::text::advance("· no word for 7 min", RAIL_META);

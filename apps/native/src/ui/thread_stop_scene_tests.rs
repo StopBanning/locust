@@ -80,8 +80,8 @@ fn two_renders_of_thread_stop_say_the_same_duration() {
         crate::messages::TEST_NOW_MS.set(Some(now));
         let (_, all) = drawn(crate::scenes::thread_stop_scene);
         assert_eq!(keyed(&all, "live-step-time").and_then(|e| e.text.as_deref()), Some("10m 0s"));
-        assert_eq!(keyed(&all, "live-step-time-dot").and_then(|e| e.text.as_deref()), Some("·"));
+        assert_eq!(keyed(&all, "live-step-time-dot").map(|e| (e.role, e.text.as_deref())), Some(("presentation", None)));
         assert_eq!(keyed(&all, "live-step-quiet-note").and_then(|e| e.text.as_deref()), Some("no word for 7 min"));
-        assert_eq!(keyed(&all, "live-step-quiet-dot").and_then(|e| e.text.as_deref()), Some("·"));
+        assert_eq!(keyed(&all, "live-step-quiet-dot").map(|e| (e.role, e.text.as_deref())), Some(("presentation", None)));
     }
 }

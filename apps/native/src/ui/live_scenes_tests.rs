@@ -38,7 +38,7 @@ fn live_line(rt: &rune::Runtime<State>) -> (&'static str, String, bool) {
     assert!(orb.2 == [26.0, 26.0] || orb.2 == [20.0, 20.0], "the live orb's size {:?}", orb.2);
     let label = keyed(rt, "live-step-label").expect("the live step's words");
     let time = keyed(rt, "live-step-time").is_some_and(|t| t.text.as_deref().is_some_and(|t| t.ends_with('s') && t.as_bytes().first().is_some_and(u8::is_ascii_digit)));
-    let separator = keyed(rt, "live-step-time-dot").is_some_and(|d| d.text.as_deref() == Some("·"));
+    let separator = keyed(rt, "live-step-time-dot").is_some_and(|d| d.role == "presentation" && d.text.is_none());
     (orb.1, label.text.or(label.label).unwrap_or_default(), time && separator)
 }
 

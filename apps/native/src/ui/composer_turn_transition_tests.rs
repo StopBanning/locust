@@ -75,7 +75,7 @@ fn assert_starting_in_thread(rt: &rune::Runtime<State>) {
     assert_eq!(words.text.as_deref().or(words.label.as_deref()), Some("Starting…"));
     let clock = shown(rt, "live-step-time");
     assert_eq!(clock.text.as_deref(), Some("0s"));
-    assert_eq!(shown(rt, "live-step-time-dot").text.as_deref(), Some("·"));
+    assert_eq!((shown(rt, "live-step-time-dot").role, shown(rt, "live-step-time-dot").text.as_deref()), ("presentation", None));
     assert!(clock.rect[0] >= words.rect[0] + words.rect[2], "clock follows the starting word");
     assert!(words.path.contains("/messages/") && !words.path.contains("/composer-box/"),
         "Starting belongs in the thread, not the composer: {}", words.path);
