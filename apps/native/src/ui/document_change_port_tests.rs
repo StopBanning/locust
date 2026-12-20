@@ -189,7 +189,9 @@ fn a_long_document_change_keeps_its_marks_on_the_third_prose_line() {
     let inset = px(prop("\n.lc-docchange__passage {", "padding").split_whitespace().last().unwrap());
     let border = px(prop("\n.lc-docchange__passage {", "border").split_whitespace().next().unwrap());
     let outer = px(prop("\n.lc-docchange {", "padding").split_whitespace().nth(1).unwrap());
-    let rt = panel_at(&patch, true, "standard", inner + (inset + border + outer) * 2.0);
+    // The mounted Changes pane also consumes the viewer's left border (shell.css:20901).
+    let pane_edge = px(prop("\n.lc-viewer {", "border-left").split_whitespace().next().unwrap());
+    let rt = panel_at(&patch, true, "standard", inner + (inset + border + outer) * 2.0 + pane_edge);
     let els = rt.elements();
     let words = keyed(&els, "changes-doc-words-0-0");
     assert!((words.rect[2] - inner).abs() < 0.1, "the same measure as Electron: {:?}", words.rect);
