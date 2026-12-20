@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 #[path = "reply_inline_file_menu.rs"]
 mod inline_file_menu;
+#[path = "file_view_history.rs"]
+pub(super) mod history;
 pub(super) use inline_file_menu::run as run_inline_file_choice;
 
 pub(super) fn open_changes_file_menu(s: &mut State, folder: &Path, path: &str, at: rune::PointerPress) {
@@ -312,12 +314,19 @@ pub(super) fn open_file(s: &mut State, target: FileTarget) {
     } else {
         selected_conversation(s).and_then(|(t, _)| t.folder.as_ref()).map(PathBuf::from)
     };
-    let body = root
+    let body = root.as_deref()
         .ok_or_else(|| "This conversation has no folder.".into())
         // A picture is drawn by the viewer itself (step_pictures::thread_picture), never read as text.
-        .and_then(|root| if locust_core::image_files::is_image_path(&target.path) { Ok(String::new()) } else { read_document(&root, &target) });
+        .and_then(|root| if locust_core::image_files::is_image_path(&target.path) { Ok(String::new()) } else { read_document(root, &target) });
+    install_view(s, target, body, root.as_deref());
+}
+
+pub(super) fn install_view(s: &mut State, target: FileTarget, body: Result<String, String>, folder: Option<&Path>) {
     s.file_view = Some((target, body));
+    s.file_view_folder = folder.map(Path::to_path_buf);
+    s.file_view_draft = crate::composer_wiring::conversation_draft_key(s);
     s.viewer_image_view = None;
+    history::opened(s, folder);
 }
 
 /// UTF-8 text, or extracted PDF/office/sheet words when the path is one of those.
@@ -1685,152 +1694,115 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
     )
 }
 
+/// shell.css:20896–20903 and tokens.css:655: a viewport width, not a
+/// fraction of the remaining workroom after the rail.
+pub(super) fn viewer_width(window: Option<f32>) -> f32 {
+    (window.unwrap_or(1219.0) * 0.44).clamp(420.0, 520.0)
+}
+
 #[cfg(test)]
 pub(super) fn viewer(s: &State, p: &Palette) -> Option<El> {
     viewer_with_height(s, p, None)
 }
 
+#[cfg(test)]
 pub(super) fn viewer_with_height(s: &State, p: &Palette, viewport_height: Option<f32>) -> Option<El> {
-    // installed-editors.ts: only the editors whose command is on PATH are offered.
-    let editors = locust_core::installed_editors::installed_editors();
-    let editor_ids: Vec<&str> = editors.iter().map(|e| e.id.as_str()).collect();
-    viewer_on_with_height(s, p, locust_core::installed_editors::this_platform(), &editor_ids, viewport_height)
+    viewer_in_window(s, p, None, viewport_height)
 }
 
-/// The viewer on `platform` (Node's name) with `editor_ids` installed: its menu (file-menu.ts) and what each choice
-/// copies, in that system's words and separator.
+pub(super) fn viewer_in_window(s: &State, p: &Palette, window: Option<f32>, viewport_height: Option<f32>) -> Option<El> {
+    viewer_draw(s, p, window, viewport_height, locust_core::installed_editors::this_platform(), None)
+}
+
+/// Synthetic platform/path parity witnesses can supply the installed editors;
+/// the real menu asks for them at secondary press, never per animation frame.
 #[cfg(test)]
 pub(super) fn viewer_on(s: &State, p: &Palette, platform: &'static str, editor_ids: &[&str]) -> Option<El> {
-    viewer_on_with_height(s, p, platform, editor_ids, None)
+    viewer_draw(s, p, None, None, platform, Some(editor_ids))
 }
 
-fn viewer_on_with_height(s: &State, p: &Palette, platform: &'static str, editor_ids: &[&str], viewport_height: Option<f32>) -> Option<El> {
+pub(super) fn viewer_folder(s: &State) -> Option<PathBuf> {
+    s.file_view_folder.clone().or_else(|| {
+        selected_conversation(s).and_then(|(t, _)| t.folder.as_deref()).map(PathBuf::from)
+    })
+}
+
+fn viewer_register(l: &crate::look::controls::Look, platform: &str) -> El {
+    // FileViewer.tsx:387–395, shell.css:21677–21684.
+    let manager = if platform == "darwin" { "the Finder" } else { "Windows" };
+    text(format!("Shown here only: Locust never runs a file a teammate made, or opens it in another app. Reveal shows where it is in {manager}."))
+        .key("file-reader/register").w_full().wrap().font(type_::BODY).color(l.c("text-muted"))
+        .px(l.t.px("space-5")).py(l.t.px("space-4"))
+        .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
+}
+
+fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Option<f32>, platform: &'static str, editor_ids: Option<&[&str]>) -> Option<El> {
+    use crate::look::{controls::Look, icons};
     let (target, body) = s.file_view.as_ref()?;
-    let folder = selected_conversation(s)
-        .and_then(|(t, _)| t.folder.clone());
-    let absolute = crate::file_menu::rooted_path(&target.path, folder.as_deref());
-    let menu = crate::file_menu::file_menu_choices(
-        &absolute,
-        folder.as_deref(),
-        platform,
-        editor_ids,
-        false,
-    );
-    let mut menu_row = row().w_full().gap(6.0);
-    for choice in menu {
-        let label = choice.label;
-        let id = choice.id;
-        let absolute = absolute.clone();
-        let folder = folder.clone();
-        menu_row = menu_row.child(
-            el().padding(4.0)
-                .radius(crate::look::shape::REPLY_ACTIONS_VIEWER_ON_CORNER)
-                .fill(p.raised)
-                .key(format!("file-reader/menu/{id:?}"))
-                .role("button")
-                .label(label)
-                .child(text(label).font(type_::LABEL).color(p.secondary))
-                .on_press_tx(move |s: &mut State, tx| match id {
-                    crate::file_menu::FileMenuId::CopyPath => {
-                        request_copy(tx, crate::file_menu::system_path(&absolute, platform));
+    let l = Look::new(p.dark);
+    let folder = viewer_folder(s);
+    let absolute = crate::file_menu::rooted_path(&target.path, folder.as_deref().and_then(Path::to_str));
+    // FileViewer.tsx:145–206 and the shared .lc-viewer chrome.
+    let name = crate::file_menu::file_base_name(&target.path);
+    let viewer_owner = inline_file_menu::viewer_owner(s);
+    let editors = editor_ids.map(|ids| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>());
+    let name = crate::browser_panel::viewer_name(&l, name).min_w(0.0).shrink()
+        .key("file-reader/name").label(absolute.clone()).help(absolute.clone())
+        .on_secondary_press({
+            let viewer_owner = viewer_owner.clone();
+            move |s: &mut State, at, _| inline_file_menu::open_viewer(s, viewer_owner.as_ref(), platform, editors.as_deref(), at)
+        });
+    let hover = crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS);
+    let action = |icon, key, words| crate::browser_panel::viewer_action(&l, icon, key, words, words, false)
+        .hover_motion(hover, hover);
+    let head = crate::browser_panel::viewer_head(&l, "file-reader/head")
+        .child(crate::look::controls::glyph(&l, &icons::FILE, 13.0, Some(l.c("text-muted"))).key("file-reader/icon").a11y_hidden())
+        .child(name).child(rune::spacer())
+        .child(action(&icons::FOLDER, "file-reader/reveal", "Show it in the file manager")
+            .on_press({
+                let viewer_owner = viewer_owner.clone();
+                move |s: &mut State| {
+                    if viewer_owner.is_some() && inline_file_menu::viewer_owner(s) == viewer_owner {
+                        crate::handed_files::reveal_viewer_file(s);
                     }
-                    crate::file_menu::FileMenuId::CopyRelative => {
-                        let rel = crate::file_menu::relative_to_folder(
-                            &absolute,
-                            folder.as_deref(),
-                            platform,
-                        );
-                        // Written with the system's separator, as Copy path is (file-menu.ts `systemPath`).
-                        request_copy(tx, crate::file_menu::system_path(&rel, platform));
+                }
+            }))
+        .child(action(&icons::DOWNLOAD, "file-reader/save", "Save a copy…")
+            .on_press_tx({
+                let viewer_owner = viewer_owner.clone();
+                move |s: &mut State, tx| {
+                    if viewer_owner.is_some() && inline_file_menu::viewer_owner(s) == viewer_owner {
+                        crate::handed_files::save_viewer_copy(s, tx);
                     }
-                    crate::file_menu::FileMenuId::CopyName => {
-                        request_copy(tx, crate::file_menu::file_base_name(&absolute));
-                    }
-                    crate::file_menu::FileMenuId::Reveal => {
-                        let path = std::path::PathBuf::from(&absolute);
-                        let roots: Vec<_> = folder
-                            .as_ref()
-                            .map(|f| vec![std::path::PathBuf::from(f)])
-                            .unwrap_or_default();
-                        if let crate::file_menu::RevealDecision::Ok { path, .. } =
-                            crate::file_menu::decide_reveal(&path.to_string_lossy(), &roots)
-                        {
-                            let _ = crate::file_menu::reveal_path(&path);
-                        }
-                        let _ = s;
-                    }
-                    crate::file_menu::FileMenuId::Vscode | crate::file_menu::FileMenuId::Cursor => {
-                        let want = if id == crate::file_menu::FileMenuId::Vscode { "vscode" } else { "cursor" };
-                        if let Some(editor) = locust_core::installed_editors::installed_editors()
-                            .iter()
-                            .find(|e| e.id.as_str() == want)
-                        {
-                            let _ = locust_core::installed_editors::launch_editor(&editor.command, &absolute);
-                        }
-                    }
-                    crate::file_menu::FileMenuId::Attach
-                        if !s.attached.iter().any(|a| a == &absolute) =>
-                    {
-                        s.attached.push(absolute.clone());
-                    }
-                    _ => {}
-                }),
-        );
-    }
+                }
+            }))
+        .child(action(&icons::CLOSE, "file-reader/close", "Close the file")
+            .on_press_tx(move |s: &mut State, tx| {
+                s.file_view = None;
+                s.file_view_folder = None;
+                s.file_view_draft = None;
+                s.viewer_image_view = None;
+                s.file_view_history = history::History::default();
+                tx.settle();
+            }));
     let picture = locust_core::image_files::is_image_path(&target.path);
-    // FileViewer.tsx's head: the file by its own name, the whole path in its hover (a viewer that says only
-    // `report.md` cannot tell you which); then Show it in the file manager and Save a copy. Nothing here hands the
-    // file to the system to run.
-    let name = target.path.replace('\\', "/").rsplit('/').next().unwrap_or(&target.path).to_owned();
-    let mut head = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(text(name).color(p.text).wrap_anywhere().key("file-reader/name").label(target.path.clone()).help(target.path.clone()));
-    if !picture && target.start > 0 {
-        head = head.child(text(format!("lines {}\u{2013}{}", target.start, target.end)).font(type_::LABEL).color(p.muted));
+    let mut pane = col().key("file-reader").role("complementary").label(format!("Viewing {absolute}"))
+        .w(viewer_width(window)).h_full().min_h(0.0).fill(l.c("bg-chrome"))
+        .border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-hairline")).border_layout().child(head);
+    if s.layout_compact.get() && window.is_some() {
+        // shell.css:9835–9842; the matching workroom inset is in main.rs.
+        pane = pane.pin(None, Some(0.0), Some(0.0), Some(0.0)).raise();
+        for shadow in l.t.shadows("shadow-drawer") { pane = pane.box_shadow(shadow); }
     }
-    let reveal_path = target.path.clone();
-    let save_path = target.path.clone();
-    head = head
-        .child(rune::spacer())
-        .child(
-            el().padding(4.0)
-                .key("file-reader/reveal")
-                .role("button")
-                .label("Show it in the file manager")
-                .help("Show it in the file manager")
-                .child(text("Show").font(type_::LABEL).color(p.secondary))
-                .on_press(move |s: &mut State| crate::handed_files::reveal_handed_file(s, "file-reader", &reveal_path)),
-        )
-        .child(
-            el().padding(4.0)
-                .key("file-reader/save")
-                .role("button")
-                .label("Save a copy\u{2026}")
-                .help("Save a copy\u{2026}")
-                .child(text("Save a copy\u{2026}").font(type_::LABEL).color(p.secondary))
-                .on_press_tx(move |s: &mut State, tx| crate::handed_files::save_handed_copy(s, tx, "file-reader", &save_path)),
-        );
-    let mut pane = col()
-        .key("file-reader")
-        .w(340.0)
-        .h_full()
-        .padding(16.0)
-        .gap(12.0)
-        .fill(p.sidebar)
-        .child(head);
     if let Some((_, said)) = s.handed_file_refusal.as_ref().filter(|(scope, _)| scope == "file-reader") {
-        pane = pane.child(text(said.clone()).font(type_::LABEL).color(p.amber).wrap_anywhere().role("status"));
+        pane = pane.child(text(said.clone()).font(type_::BODY).color(l.c("amber-text")).wrap().role("status"));
     }
-    pane = pane.child(menu_row)
-        .child(
-            el().child(text("Close").color(p.secondary))
-                .on_press(|s: &mut State| {
-                    s.file_view = None;
-                    s.viewer_image_view = None;
-                }),
-        );
+    if let Some(strip) = history::strip(s, p) {
+        pane = pane.child(strip);
+    }
+    if let Some(earlier) = history::selected(s, p) {
+        return Some(pane.child(earlier).child(viewer_register(&l, platform)));
+    }
     // FileViewer.tsx (0.425): a web page runs, its source a tab away. Electron frames it in the viewer; here its Page
     // runs it at its own address in the browser beside the conversation, and the viewer stays its Source. Any other
     // file runs nothing.
@@ -1850,14 +1822,19 @@ fn viewer_on_with_height(s: &State, p: &Palette, platform: &'static str, editor_
     // A spreadsheet is shown as its grid (SheetView, 0.364).
     let sheet = if body.is_ok() { crate::sheet_view::grid(s, &target.path, p, viewport_height) } else { None };
     let office = if body.is_ok() { office_document_view(s, &target.path, p) } else { None };
+    // FileViewer.tsx:337,350–358: these readers all sit inside the
+    // FileViewer's scroll inset (shell.css:21192–21198), not on its left rule.
+    let scroll_content = |content| col().w_full().grow(1.0).min_h(0.0)
+        .padding(l.t.px("space-5")).scroll(ScrollSpec { stick_bottom: false }).children(content);
     match body {
-        Ok(_) if pdf_pages.is_some() => pane = pane.children(pdf_pages),
-        Ok(_) if sheet.is_some() => pane = pane.children(sheet),
-        Ok(_) if office.is_some() => pane = pane.children(office),
+        Ok(_) if pdf_pages.is_some() => pane = pane.child(scroll_content(pdf_pages)),
+        Ok(_) if sheet.is_some() => pane = pane.child(scroll_content(sheet)),
+        Ok(_) if office.is_some() => pane = pane.child(scroll_content(office)),
         Ok(_) if picture => {
             // ThreadImage's press: the picture at the pane's width, with zoom and pan controls (ZoomableImage.tsx).
             pane = match crate::step_pictures::thread_picture(s, &target.path).or_else(|| match crate::step_pictures::link_picture(s, &target.path) { crate::step_pictures::LinkPicture::Shown(image) => Some(image), _ => None }).and_then(|image| crate::step_pictures::viewer_picture(s, &image, &target.path, p)) {
-                Some(shown) => pane.child(shown),
+                Some(shown) => pane.child(col().w_full().grow(1.0).min_h(0.0)
+                    .padding(l.t.px("space-5")).scroll(ScrollSpec { stick_bottom: false }).child(shown)),
                 None => pane.child(text("This picture cannot be shown here.").color(p.muted).wrap_anywhere()),
             };
         }
@@ -1866,6 +1843,7 @@ fn viewer_on_with_height(s: &State, p: &Palette, platform: &'static str, editor_
             pane = pane.child(
                 col()
                     .key("file-reader/prose")
+                    .padding(l.t.px("space-5"))
                     .grow(1.0)
                     .min_h(0.0)
                     .w_full()
@@ -1893,11 +1871,10 @@ fn viewer_on_with_height(s: &State, p: &Palette, platform: &'static str, editor_
                         }),
                 );
             }
-            pane = pane
-                .child(copy_button(s.copy_feedback.as_ref(), body.clone(), p))
-                .child(
+            pane = pane.child(
                     col()
                         .key("file-reader/code")
+                        .padding(l.t.px("space-5"))
                         .grow(1.0)
                         .min_h(0.0)
                         .w_full()
@@ -1909,11 +1886,8 @@ fn viewer_on_with_height(s: &State, p: &Palette, platform: &'static str, editor_
         }
         Err(error) => pane = pane.child(text(error.clone()).color(p.red).wrap_anywhere()),
     }
-    Some(pane.child(text(VIEWER_REGISTER).font(type_::LABEL).color(p.muted).wrap_anywhere().key("file-reader/register")))
+    Some(pane.child(viewer_register(&l, platform)))
 }
-
-/// FileViewer.tsx's register: why there is no open button, said as what it does (0.515).
-const VIEWER_REGISTER: &str = "Shown here only: Locust never runs a file a teammate made, or opens it in another app.";
 
 #[cfg(test)]
 #[path = "the_file_viewer_tests.rs"]
@@ -2065,3 +2039,11 @@ mod gemini_local_link_tests;
 #[cfg(test)]
 #[path = "prose_spacing_tests.rs"]
 mod prose_spacing_tests;
+
+#[cfg(test)]
+#[path = "file_view_history_tests.rs"]
+mod file_view_history_tests;
+
+#[cfg(test)]
+#[path = "file_view_chrome_tests.rs"]
+mod file_view_chrome_tests;

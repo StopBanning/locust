@@ -68,6 +68,11 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- **Breakable inline change marks** (Job 175): `Span::inline_bg` reserves horizontal space at
+  the range's two endpoints with zero-height boxes, without inserting text or making the range
+  atomic. Font-box backgrounds follow each wrapped fragment, with the caller's corner rather than
+  Rune's default four points (`DocumentChange.tsx:19–30`, `shell.css:21580–21602`).
+  `tests/inline_marks.rs` holds the advance, byte ranges, corner and line height.
 - **Last text baseline** (`text::line_descent`): exposes the room below a shaped line's baseline
   for the wrapped turn footer. Locust uses it to align final lines or the clipped inline-block's
   bottom (Electron `shell.css:12370–12373,15072–15097`).

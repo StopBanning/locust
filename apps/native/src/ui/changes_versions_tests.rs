@@ -153,8 +153,8 @@ fn picking_an_earlier_turn_in_changes_panel_reads_the_file_as_it_was() {
         as_change.contains(&"What turn 2 changed.".to_owned()),
         "{as_change:?}"
     );
-    assert!(as_change.contains(&"Monday".to_owned()), "{as_change:?}");
-    assert!(as_change.contains(&"Tuesday".to_owned()), "{as_change:?}");
+    // One paragraph since dot job 175: the struck "Monday" then the marked "Tuesday" (DocumentChange.tsx:19-30).
+    assert!(as_change.contains(&"Ship on MondayTuesday".to_owned()), "{as_change:?}");
 
     click(&mut rt, "changes-version-0-now");
     let back_now = texts(&rt);

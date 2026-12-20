@@ -438,6 +438,11 @@ reads of your folder stays on this machine.
 - **Links** (the Locust website, an agent's install page) open in your
   browser, when you click them. A link inside a previewed page asks you first,
   since an address can carry what the page read.
+- **Open in the default app** on a FileViewer filename's right-click menu hands
+  the selected local file to your operating system, through the same checked
+  file menu used in replies. For HTML, the default app may be your browser.
+  Locust does not fetch a URL or upload the file. The app that opens it may
+  load resources referenced by the file.
 
 ## The AI agents' own connections
 

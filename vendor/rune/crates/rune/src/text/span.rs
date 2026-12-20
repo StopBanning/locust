@@ -21,6 +21,9 @@ pub struct Span {
     /// If set, paint around the run's font ascent/descent with this vertical padding,
     /// rather than the default cap-height decoration. Does not change text layout.
     pub bg_font_box_pad: Option<f32>,
+    /// Inline background radius. When set, horizontal padding is reserved in layout at
+    /// the two ends of the range, instead of overpainting its neighbours.
+    pub bg_inline_radius: Option<f32>,
     pub underline: Option<Color>,
     /// The family's italic face, or a synthetic oblique when it has none.
     pub italic: bool,
@@ -82,6 +85,16 @@ impl Span {
         self
     }
 
+    /// A breakable inline decoration, not an atomic pill. Keep the authored bytes and
+    /// the paragraph's line height; reserve horizontal padding only at the span edges.
+    pub fn inline_bg(mut self, color: Color, pad: f32, radius: f32) -> Span {
+        if pad.is_finite() && radius.is_finite() {
+            self = self.bg(color, pad.max(0.0)).bg_font_box(0.0);
+            self.bg_inline_radius = Some(radius.max(0.0));
+        }
+        self
+    }
+
     pub fn underline(mut self, color: Color) -> Span {
         self.underline = Some(color);
         self
@@ -137,6 +150,7 @@ impl PillMetrics {
 /// Tags the inline boxes around pill labels: the rest of the id is the pill's index shifted
 /// left once, with the low bit set on the box after the label.
 pub(super) const PILL_BOX: u64 = 1 << 62;
+pub(super) const SPAN_EDGE_BOX: u64 = 1 << 61;
 
 /// Flattens overlapping [`Span`]s into non-overlapping elementary intervals so that Parley's
 /// single `Brush(Ink)` index per glyph run carries the combined colour, background, underline,
@@ -193,6 +207,7 @@ pub(crate) fn flatten_spans(spans: &[Span]) -> Vec<Span> {
                 m.bg = s.bg;
                 m.bg_pad = s.bg_pad;
                 m.bg_font_box_pad = s.bg_font_box_pad;
+                m.bg_inline_radius = s.bg_inline_radius;
             }
             if s.underline.is_some() {
                 m.underline = s.underline;
@@ -209,6 +224,7 @@ pub(crate) fn flatten_spans(spans: &[Span]) -> Vec<Span> {
                 && last.bg == m.bg
                 && last.bg_pad == m.bg_pad
                 && last.bg_font_box_pad == m.bg_font_box_pad
+                && last.bg_inline_radius == m.bg_inline_radius
                 && last.underline == m.underline
                 && last.italic == m.italic
             {

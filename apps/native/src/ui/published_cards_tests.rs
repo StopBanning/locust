@@ -153,7 +153,11 @@ fn b15_regression_copy_save_and_markdown_actions_stay_wired() {
     ));
     let mut rt = Runtime::new(
         s,
-        |s, _| crate::reply_actions::viewer_on(s, &Palette::new(false), "darwin", &[]).unwrap_or_else(col),
+        |s, _| {
+            let p = Palette::new(false);
+            col().w_full().h_full().children(crate::reply_actions::viewer_on(s, &p, "darwin", &[]))
+                .children(crate::context_menu::view(s, &p, (900.0, 1200.0), None))
+        },
         (900.0, 1200.0),
         Env::new(false, 1.0),
     );
@@ -161,7 +165,13 @@ fn b15_regression_copy_save_and_markdown_actions_stay_wired() {
     // Markdown renders as prose, Save a copy is present, and Copy path copies the path.
     assert!(rt.find("file-reader/prose").is_some(), "Markdown renders as prose");
     assert!(rt.find("file-reader/save").is_some(), "Save a copy control is wired");
-    assert!(rt.find("file-reader/menu/CopyPath").is_some(), "Copy path control is wired");
-    press(&mut rt, "file-reader/menu/CopyPath");
+    assert!(rt.find("row-menu-item-copy-path").is_none(), "the path menu is not permanently in the viewer");
+    // FileViewer.tsx:153: Copy path comes from the name's context menu.
+    let (x, y) = rt.find("file-reader/name").unwrap();
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(0.016);
+    assert!(rt.find("row-menu-item-copy-path").is_some(), "Copy path control is wired");
+    press(&mut rt, "row-menu-item-copy-path");
     assert_eq!(rt.copy_request.as_deref(), Some("/work/docs/plan.md"));
 }

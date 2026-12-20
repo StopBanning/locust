@@ -615,7 +615,7 @@ fn more_menu(s: &State, p: &Palette, beside: bool) -> El {
 }
 
 /// A Markdown document's change as passages, `DocumentChange.tsx` / shell.css:21554–21608.
-fn document_change_view(file_index: usize, f: &changes::File, reply_size: &str, p: &Palette) -> El {
+pub(super) fn document_change_view(file_index: usize, f: &changes::File, reply_size: &str, p: &Palette) -> El {
     use locust_core::document_change::ChangedPassage;
 
     let l = crate::look::controls::Look::new(p.dark);
@@ -639,22 +639,6 @@ fn document_change_view(file_index: usize, f: &changes::File, reply_size: &str, 
     // The final group rule overrides the earlier mono, wide tracked uppercase (shell.css:25942–25952).
     let label = rune::TextStyle { size: crate::look::type_::CHANGES_GROUP_LABEL_PX, weight: 600.0, ..l.ty.body.lh(crate::look::type_::CHANGES_GROUP_LABEL_PX * 1.55) };
     let card_gap = l.t.px("space-4");
-    let word = |words: String| text(words).font(prose).color(l.c("text-primary")).wrap_anywhere();
-    let marked = |words: String, idx: usize, removed: bool| {
-        let len = words.len();
-        let (kind, ground, ink) = if removed {
-            ("del", "diff-del-word", "diff-del-mark")
-        } else {
-            ("add", "diff-add-word", "diff-add-mark")
-        };
-        let word = word(words)
-            .fill(l.c(ground))
-            .color(l.c(ink))
-            .radius(crate::look::shape::CHANGES_PANEL_DOCUMENT_CHANGE_CORNER)
-            .px(2.0)
-            .key(format!("changes-doc-{file_index}-{kind}-{idx}"));
-        if removed { word.strike(0, len, None) } else { word }
-    };
 
     let mut list = col()
         .w_full()
@@ -665,32 +649,41 @@ fn document_change_view(file_index: usize, f: &changes::File, reply_size: &str, 
         .role("list")
         .label("What changed, in the document's words");
     for (idx, passage) in passages.into_iter().enumerate() {
-        let mut words = row().w_full().flex_wrap().items_start().key(format!("changes-doc-words-{file_index}-{idx}"));
-        let what = match passage {
+        // DocumentChange.tsx:19–30 — del/ins are text ranges, not separate flex
+        // children. Keep the whole passage in one line breaker, including unchanged words.
+        let (what, body, del, ins) = match passage {
             ChangedPassage::Changed { before, removed, added, after } => {
-                if !before.is_empty() {
-                    words = words.child(word(before));
-                }
-                if !removed.is_empty() {
-                    words = words.child(marked(removed, idx, true));
-                }
-                if !added.is_empty() {
-                    words = words.child(marked(added, idx, false));
-                }
-                if !after.is_empty() {
-                    words = words.child(word(after));
-                }
-                "Changed"
+                let d = before.len();
+                let a = d + removed.len();
+                ("Changed", before + &removed + &added + &after, d..a, a..a + added.len())
             }
             ChangedPassage::Added { text: body } => {
-                words = words.child(marked(body, idx, false));
-                "Added"
+                let end = body.len();
+                ("Added", body, 0..0, 0..end)
             }
             ChangedPassage::Removed { text: body } => {
-                words = words.child(marked(body, idx, true));
-                "Removed"
+                let end = body.len();
+                ("Removed", body, 0..end, 0..0)
             }
         };
+        let spans = [
+            (del.clone(), "diff-del-word", "diff-del-mark"),
+            (ins, "diff-add-word", "diff-add-mark"),
+        ].into_iter().filter(|(range, ..)| !range.is_empty()).map(|(range, ground, ink)| {
+            // shell.css:21588–21601 — this padding occupies space on the line;
+            // the background itself follows the font box, not the 1.6 line box.
+            rune::Span::new(range.start, range.end).color(l.c(ink)).inline_bg(
+                l.c(ground), l.t.px("space-1"), crate::look::shape::CHANGES_PANEL_DOCUMENT_CHANGE_CORNER,
+            )
+        }).collect();
+        let mut words = rune::rich(body, spans)
+            .font(prose)
+            .color(l.c("text-primary"))
+            .w_full().min_w(0.0).wrap_anywhere()
+            .key(format!("changes-doc-words-{file_index}-{idx}"));
+        if !del.is_empty() {
+            words = words.strike(del.start, del.end, None);
+        }
         list = list.child(
             col()
                 .w_full()

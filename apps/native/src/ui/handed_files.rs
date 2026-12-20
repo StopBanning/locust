@@ -109,6 +109,10 @@ fn copy_handed_file(s: &mut State, tx: &mut Tx, scope: &str, path: &str) {
 /// Save a copy where the person picks, in the system's save dialog; the file itself is never opened or run.
 pub(super) fn save_handed_copy(s: &mut State, tx: &mut Tx, scope: &str, path: &str) {
     let Some(file) = resolved(s, scope, path, Asked::Save) else { return };
+    save_resolved_copy(tx, scope, file);
+}
+
+fn save_resolved_copy(tx: &mut Tx, scope: &str, file: PathBuf) {
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
     let scope = scope.to_owned();
     let options = rune::FileDialogOptions { title: "Save a copy".into(), file_name: name, ..Default::default() };
@@ -122,6 +126,34 @@ pub(super) fn save_handed_copy(s: &mut State, tx: &mut Tx, scope: &str, path: &s
         }
         Err(_) => s.handed_file_refusal = Some((scope.clone(), "The copy could not be saved. Nothing was changed.".into())),
     });
+}
+
+/// FileViewer.tsx:186–206 asks only about its exact opened path. The alternate
+/// edited-file route may have opened it in a different worktree; do not re-root
+/// a relative name against the current composer or broaden the allowed roots.
+fn resolved_viewer_file(s: &mut State) -> Option<PathBuf> {
+    let path = s.file_view.as_ref()?.0.path.clone();
+    let folder = crate::reply_actions::viewer_folder(s)?;
+    let full = crate::file_menu::rooted_path(&path, folder.to_str());
+    let roots = [folder];
+    if let crate::file_menu::RevealDecision::Ok { path, .. } = crate::file_menu::decide_reveal(&full, &roots)
+        && let Ok(real) = path.canonicalize()
+        && real.is_file() && crate::file_menu::inside_on_disk(&real, &roots)
+    {
+        return Some(real);
+    }
+    s.handed_file_refusal = Some(("file-reader".into(), "Locust could not reach that file. Nothing was changed.".into()));
+    None
+}
+
+pub(super) fn save_viewer_copy(s: &mut State, tx: &mut Tx) {
+    let Some(file) = resolved_viewer_file(s) else { return };
+    save_resolved_copy(tx, "file-reader", file);
+}
+
+pub(super) fn reveal_viewer_file(s: &mut State) {
+    let Some(file) = resolved_viewer_file(s) else { return };
+    s.handed_file_refusal = crate::file_menu::reveal_path(&file).err().map(|err| ("file-reader".into(), err));
 }
 
 pub(super) fn reveal_handed_file(s: &mut State, scope: &str, path: &str) {

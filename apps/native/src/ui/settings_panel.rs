@@ -1927,6 +1927,68 @@ fn between_teammates(s: &State, p: &Palette) -> El {
 #[path = "settings_between_teammates_tests.rs"]
 mod settings_between_teammates_tests;
 
+/// The heading and disclosure in the GitHub and Add a connector boxes
+/// (Screens.tsx:2626–2644,2697–2714). Their account/form renderers stay separate.
+fn connector_settings_header(
+    s: &State, l: &crate::look::controls::Look, key: &'static str, title: &str, introduction: &str,
+) -> El {
+    // shell.css:25714–25719,25729–25740 (body leading at :24–31).
+    let heading = text(title.to_owned()).key(format!("settings-{key}-heading")).role("heading").level(2)
+        .font(rune::TextStyle { weight: 600.0, tracking: 0.0, ..type_::BODY })
+        .color(l.c("text-primary")).self_start().mb(4.0);
+    let lede = components::setting_lede(l, &format!("settings-{key}-lede"), introduction)
+        .self_start().pretty_lines().mb(10.0);
+    // Screens.tsx:1395–1400; shell.css:12435–12469,13125–13131,25757–25764.
+    // The lede's 10px block margin and the details' 6px top margin collapse.
+    let open = s.settings_panel.folds.is_open(key);
+    let more_type = type_::LABEL;
+    let summary = row().key(format!("how-it-works-{key}")).role("button").label(settings_pages::HOW_IT_WORKS)
+        .expanded(open).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .center_y().gap(6.0).hover_group()
+        .child(text("›").font(more_type).w(10.0).color(l.c("text-muted")).group_color(l.c("text-secondary"))
+            .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).a11y_hidden())
+        .child(text(settings_pages::HOW_IT_WORKS).font(more_type).color(l.c("text-muted")).group_color(l.c("text-secondary")))
+        .on_press(move |s: &mut State| s.settings_panel.folds.toggle(key));
+    // The inline-flex summary still occupies one anonymous line of its
+    // block details parent. That line inherits the 13px description and
+    // prose leading, not the summary's 12px override (shell.css:12435–12452,
+    // 25761–25764). Its baseline strut is part of the flow above the account.
+    let line = row().w_full().min_h(type_::BODY.line_height).center_y().child(summary);
+    let mut header = col().w_full().child(heading).child(lede).child(line);
+    if open {
+        let gap = l.t.px("space-3");
+        let mut words = col().key(format!("how-it-works-{key}-text")).w_full().pt(gap).gap(gap);
+        for paragraph in crate::how_it_works::words(key) {
+            words = words.child(text(*paragraph).font(type_::BODY)
+                .color(l.c("text-muted")).wrap().pretty_lines());
+        }
+        header = header.child(words);
+    }
+    header
+}
+
+fn github_settings_box(s: &State, p: &Palette) -> El {
+    let l = crate::look::controls::Look::new(p.dark);
+    let header = connector_settings_header(s, &l, "github", "GitHub",
+        "Teammates push and open pull requests as you, through your own GitHub CLI.");
+    components::settings_box(&l, "settings-section-github", col().w_full()
+        .child(header).child(crate::github_section::section(s, p)))
+        // An 8px gap is supplied by page_body's section stack (shell.css:25617).
+        .mb(12.0)
+}
+
+fn add_connector_settings_box(s: &State, p: &Palette) -> El {
+    // Screens.tsx:2697–2714 gives the real form its own full Settings
+    // section; its words and padding are content, not a reserved gutter.
+    let l = crate::look::controls::Look::new(p.dark);
+    let header = connector_settings_header(s, &l, "add-connector", "Add a connector",
+        "One MCP server, given to each AI agent you choose through that agent’s own command.");
+    components::settings_box(&l, "settings-section-add-a-connector", col().w_full()
+        .child(header).child(crate::add_connector::section(s, p)))
+        // shell.css:25617: the last section keeps its full bottom margin.
+        .mb(20.0)
+}
+
 fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
     let meta = settings_pages::page_by_id(page);
     // A search does not hide a page's sections: the whole page is drawn, and the pane lands on the first that answers
@@ -2024,13 +2086,16 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
         SettingsPageId::Connectors => {
             looped = true;
             for heading in headings {
-                let mut section = col().w_full().gap(8.0);
                 if heading == "GitHub" {
-                    section = section.child(section_heading(heading, p)).child(crate::github_section::section(s, p)).child(more(s, p, "github"));
-                } else if heading == "Connectors" {
+                    body = body.child(github_settings_box(s, p));
+                    continue;
+                }
+                let mut section = col().w_full().gap(8.0);
+                if heading == "Connectors" {
                     section = section.child(crate::connectors_section::settings_section(s, p));
                 } else if heading == "Add a connector" {
-                    section = section.child(section_heading(heading, p)).child(crate::add_connector::section(s, p)).child(more(s, p, "add-connector"));
+                    body = body.child(add_connector_settings_box(s, p));
+                    continue;
                 } else {
                     section = section.child(deferred(heading, p));
                 }

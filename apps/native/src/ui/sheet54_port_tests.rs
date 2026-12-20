@@ -91,7 +91,13 @@ fn scrolling_the_live_sheet_keeps_both_headers_and_the_corner_in_place() {
     }
     let mut rt = window(&dir, book, (1100.0, 380.0));
     let viewport = item(&rt, "sheet/grid").rect;
-    near(viewport[2], 308.0, "the file-reader pane leaves its own 16pt on either side");
+    let pane = item(&rt, "file-reader");
+    let inset = token_px("space-5");
+    assert!(css_rule(".lc-viewer__scroll").contains("padding: var(--lc-space-5)"));
+    // The body is inset from the viewer’s inner box, excluding its left rule
+    // (shell.css:20901,21192–21198); the panel is no longer 340pt wide.
+    near(viewport[2], pane.rect[2] - pane.border_width - 2.0 * inset, "sheet inside the reader rule and scroll inset");
+    near(viewport[0], pane.rect[0] + pane.border_width + inset, "left scroll inset");
     let corner = item(&rt, "sheet/corner").rect;
     let col = item(&rt, "sheet/col/A").rect;
     let row = item(&rt, "sheet/row/5").rect;
@@ -126,10 +132,16 @@ fn sheet_sticky_cells_clip_to_the_inside_of_the_frame_border() {
     let frame = item(&rt, "sheet/grid");
     let cell = item(&rt, "sheet/A1/text");
     assert!(cell.rect[0] < frame.rect[0] && cell.rect[1] < frame.rect[1], "fixture overflows both edges");
-    // At 1x the clip rectangle uses an outward-rounded device scissor. One full
-    // device pixel separates this edge from the old one at the outside of the frame.
-    near(cell.visible[0], (frame.rect[0] + frame.border_width).floor(), "clip starts inside the left rule");
-    near(cell.visible[1], (frame.rect[1] + frame.border_width).floor(), "clip starts inside the top rule");
+    // The frame's new header has fractional leading. Rune snaps these
+    // edges to device pixels (paint/build.rs); the inner edge still has to
+    // paint a full pixel after the outer edge, on both axes at 1x.
+    let scroll = item(&rt, "sheet/viewport");
+    for (axis, edge) in ["left", "top"].into_iter().enumerate() {
+        near(scroll.rect[axis], frame.rect[axis] + frame.border_width, "scroll viewport starts inside the frame");
+        let inner = scroll.rect[axis].round();
+        near(inner - frame.rect[axis].round(), frame.border_width, "painted border remains a whole pixel");
+        near(cell.visible[axis], inner, &format!("clip starts inside the {edge} rule"));
+    }
 }
 
 fn selected(rt: &rune::Runtime<State>, key: &str) -> bool {
@@ -214,7 +226,8 @@ fn full_sheet_uses_electrons_viewport_height_cap_in_the_main_window() {
     let mut s = conversation_in(&dir.0);
     keep(&dir.0, "tall.xlsx", sample(40));
     s.file_view = Some((crate::reply_actions::FileTarget { path: "tall.xlsx".into(), start: 0, end: 0 }, Ok("words".into())));
-    crate::pages::show(&mut s, crate::pages::Page::Home);
+    // FileViewer is mounted only in the workroom (App.tsx:11180).
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
     let clearance: f32 = css_rule(".lc-sheet__scroll").split_once("max-height: calc(100vh - ").unwrap()
         .1.split_once("px)").unwrap().0.parse().unwrap();
     let mut rt = rune::Runtime::with_text(s, measured, (1215.0, 800.0), rune::Env::new(true, 1.0),
@@ -357,7 +370,7 @@ fn full_sheet_headers_boolean_number_and_formula_paint_with_electrons_faces() {
 fn sheet_tabs_wrap_with_the_css_gap_without_shrinking_their_pills() {
     let dir = temp("sheet-wrap");
     let mut book = sample(2);
-    for name in ["A second long year of detailed notes", "Notes continued"] {
+    for name in ["A second long year of detailed notes and a complete review pass", "Notes continued"] {
         book.sheets.push(SheetTable { name: name.into(), rows: vec![], more_rows: 0, more_columns: 0 });
     }
     let rt = window(&dir, book, (1100.0, 720.0));
@@ -436,7 +449,7 @@ fn render_job156_sheet_on_its_own_ground() {
         if mode == "scroll" { book.sheets[0].more_rows = 5; }
         if mode == "no-sheets" { book.sheets.clear(); }
         if mode == "wrap" {
-            for name in ["A second long year of detailed notes", "Notes continued"] {
+            for name in ["A second long year of detailed notes and a complete review pass", "Notes continued"] {
                 book.sheets.push(SheetTable { name: name.into(), rows: vec![], more_rows: 0, more_columns: 0 });
             }
         }

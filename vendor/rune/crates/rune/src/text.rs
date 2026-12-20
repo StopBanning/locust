@@ -106,7 +106,7 @@ use atlas::{MAX_OVERFLOW_PAGES, MAX_STEADY_PAGES};
 pub(crate) use glyph_emit::GLIDE_PHASES;
 use line_break::break_lines_with_blocks;
 mod pretty;
-use span::PILL_BOX;
+use span::{PILL_BOX, SPAN_EDGE_BOX};
 use system_fonts::{
     LoadedFiles, SYMBOL_FAMILIES, SYMBOL_FONT_FILES, family_list, load_families, load_installed, load_system_mono, named_list, names_system_mono,
     register_cjk_fallbacks, register_script_fallbacks,
@@ -530,8 +530,9 @@ impl TextSystem {
                 !r.is_empty() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end) && !text.as_bytes()[r.clone()].contains(&b'\n')
             })
             .collect();
+        let inline_edges = spans.iter().any(|s| s.bg_inline_radius.is_some() && s.bg_pad > 0.0);
         let break_lines = |layout: &mut Layout<Ink>| {
-            if has_indented_blocks || !pills.is_empty() {
+            if has_indented_blocks || !pills.is_empty() || inline_edges {
                 break_lines_with_blocks(layout, blocks, style.size, scale, max_width);
             } else {
                 layout.break_all_lines(max_width);
@@ -737,6 +738,23 @@ impl TextSystem {
                     continue;
                 }
                 b.push(StyleProperty::Brush(Ink(i as u16 + 1)), r.clone());
+                // Zero-height edge boxes reserve real advance without injecting spacer
+                // characters into the document or pinning the marked text to one line.
+                if s.bg_inline_radius.is_some() && s.bg_pad > 0.0
+                    && text.is_char_boundary(r.start) && text.is_char_boundary(r.end)
+                {
+                    for (edge, index) in [(0, r.start), (1, r.end)] {
+                        b.push_inline_box(parley::InlineBox {
+                            id: SPAN_EDGE_BOX | (i as u64) << 1 | edge,
+                            kind: parley::InlineBoxKind::InFlow,
+                            index,
+                            width: s.bg_pad * scale,
+                            height: 0.0,
+                            baseline: None,
+                            vertical_align: parley::VerticalAlign::BASELINE,
+                        });
+                    }
+                }
                 if s.mono {
                     b.push(FontFamily::from(mono.as_slice()), r.clone());
                     b.push(StyleProperty::FontFeatures(unligated.as_slice().into()), r.clone());

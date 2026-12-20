@@ -359,6 +359,9 @@ pub(super) fn close_competing_panes(s: &mut State) {
     s.review = None;
     s.beside = None;
     s.file_view = None;
+    s.file_view_folder = None;
+    s.file_view_draft = None;
+    s.file_view_history = Default::default();
     crate::side_chat::hide(s);
     s.cloud.open = false;
     s.background_runs.open = false;

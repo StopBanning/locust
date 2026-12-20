@@ -628,6 +628,124 @@ mod parity_geometry {
         }
     }
 
+    #[test]
+    fn connectors_presents_the_github_heading_lede_and_help_before_the_account() {
+        // case: Screens.tsx:2626–2644,1395–1400 and shell.css:25606–25623,25714–25764.
+        const SCREENS: &str = include_str!("../../../desktop/src/renderer/src/components/Screens.tsx");
+        let github = SCREENS.split_once(">GitHub</h2>").unwrap().1;
+        let lede_words = github.split_once("lc-settings__lede\">").unwrap().1.split_once("</p>").unwrap().0;
+        let css = |selector: &str, property: &str| {
+            let needle = format!("\n{selector} {{");
+            CSS.split_once(&needle).unwrap().1.split_once('}').unwrap().0.lines()
+                .filter_map(|line| line.trim().split_once(':'))
+                .find_map(|(key, value)| (key == property).then(|| value.trim().trim_end_matches(';')))
+                .unwrap()
+        };
+        let settings = ".lc-settings__pane .lc-settings__section,\n.lc-settings__pane .lc-settings__section--line";
+        let px = |selector, key| css(selector, key).trim_end_matches("px").parse::<f32>().unwrap();
+        let close = |a: f32, b: f32| assert!((a - b).abs() < 0.1, "{a} vs {b}");
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        for dark in [true, false] {
+            let mut s = State::default();
+            crate::pages::show(&mut s, crate::pages::Page::Settings);
+            s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Connectors);
+            s.appearance = Some(dark);
+            s.github.account = Some(GithubAccount::SignedOut);
+            let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+            let mut rt = Runtime::with_text(s, crate::view, (1219.0, 800.0), Env::new(dark, 1.0), fonts);
+            rt.frame(0.2);
+            let box_ = node(&rt, "settings-section-github");
+            let heading = node(&rt, "settings-github-heading");
+            let lede = node(&rt, "settings-github-lede");
+            let more = node(&rt, "how-it-works-github");
+            let card = node(&rt, "github-card");
+            assert_eq!(lede.text.as_deref(), Some(lede_words));
+            let inset_css = CSS.split_once("--lc-settings-box-pad: ").unwrap().1;
+            let inset: f32 = inset_css.split_once("px;").unwrap().0.parse().unwrap();
+            close(heading.rect[0] - box_.rect[0], inset);
+            close(heading.rect[1] - box_.rect[1], css(settings, "padding").split_whitespace().next().unwrap().trim_end_matches("px").parse().unwrap());
+            assert!(box_.rect[2] <= px(settings, "max-width") + 0.1);
+            close(box_.radius, px(settings, "border-radius"));
+            close(heading.rect[3], px(".lc-settings__pane .lc-settings__section > .lc-settings__heading:not(.lc-settings__heading--section)", "font-size") * 1.55);
+            close(lede.rect[1] - end(heading.rect, 1), 4.0);
+            // The inline-flex summary sits on the inherited details line
+            // rather than defining its height (shell.css:12435–12452,25761–25764).
+            close(card.rect[1] - end(lede.rect, 1), 10.0 + type_::BODY.line_height);
+            assert!(more.rect[1] >= end(lede.rect, 1) + 10.0);
+            assert!(end(more.rect, 1) <= card.rect[1], "More belongs above the account");
+            let l = crate::look::controls::Look::new(dark);
+            let box_mix = CSS.split_once("--lc-settings-box: color-mix(in srgb, var(--lc-text-primary) ").unwrap().1;
+            let alpha: f32 = box_mix.split_once('%').unwrap().0.parse().unwrap();
+            assert_eq!(rt.painted_fill("settings-section-github"), Some(l.c("text-primary").alpha(alpha / 100.0)));
+            assert_eq!(lede.text_color, Some(l.c("text-secondary")));
+            assert!(rt.elements().into_iter().all(|n| n.key.as_deref() != Some("how-it-works-github-text")));
+            let (x, y) = rt.find("how-it-works-github").unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            // Read the settled stack, as Screens.tsx:2630–2642 places the
+            // disclosed notes immediately above the row. A single larger
+            // frame advances Rune's presented row only one tick.
+            for _ in 0..30 {
+                rt.frame(0.016);
+            }
+            let help = node(&rt, "how-it-works-github-text");
+            close(end(help.rect, 1), node(&rt, "github-card").rect[1]);
+            const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+            let description: f32 = TOKENS.split_once("--lc-text-description: ").unwrap().1.split_once("px;").unwrap().0.parse().unwrap();
+            assert_eq!(css("body", "line-height"), "var(--lc-leading-prose)");
+            let leading: f32 = TOKENS.split_once("--lc-leading-prose: ").unwrap().1.split_once(';').unwrap().0.parse().unwrap();
+            for paragraph in crate::how_it_works::words("github") {
+                let words = rt.elements().into_iter().find(|n| n.text.as_deref() == Some(*paragraph)).unwrap();
+                let lines = words.rect[3] / (description * leading);
+                close(lines, lines.round());
+                assert!(lines >= 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn github_settings_keeps_the_inline_summary_baseline_and_only_the_real_scrollbar_lane() {
+        // case: Screens.tsx:2626–2644,2697–2714; shell.css:6029–6036,12435–12469,18077–18085,25729–25764.
+        const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+        const SCREENS: &str = include_str!("../../../desktop/src/renderer/src/components/Screens.tsx");
+        let css = |selector: &str| CSS.split_once(&format!("\n{selector} {{")).unwrap().1.split_once('}').unwrap().0;
+        let token = |name: &str| -> f32 {
+            TOKENS.split_once(&format!("--lc-{name}: ")).unwrap().1.split_once(';').unwrap().0.trim_end_matches("px").parse().unwrap()
+        };
+        let px = |value: &str| -> f32 { value.split_once("px;").unwrap().0.parse().unwrap() };
+        let lane = px(css("::-webkit-scrollbar").split_once("width: ").unwrap().1);
+        let gutter = css(".lc-settings__pane");
+        assert!(gutter.contains("overflow-y: auto") && !gutter.contains("scrollbar-gutter"));
+        let summary_parent_line = token("text-description") * token("leading-prose");
+        let lede_margin = px(css(".lc-settings__pane .lc-settings__section > .lc-settings__lede").split_once("margin: 0 0 ").unwrap().1);
+        let add_words = SCREENS.split_once(">Add a connector</h2>").unwrap().1
+            .split_once("lc-settings__lede\">").unwrap().1.split_once("</p>").unwrap().0.replace("&rsquo;", "’");
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        for dark in [true, false] {
+            for (height, overflowing) in [(800.0, true), (1100.0, false)] {
+                let mut s = State::default();
+                crate::pages::show(&mut s, crate::pages::Page::Settings);
+                s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Connectors);
+                s.appearance = Some(dark);
+                s.github.account = Some(GithubAccount::SignedOut);
+                let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+                let mut rt = Runtime::with_text(s, crate::view, (1219.0, height), Env::new(dark, 1.0), fonts);
+                for _ in 0..16 { rt.frame(0.025); }
+                let logical_pane = node(&rt, "settings-pane").rect;
+                let section = node(&rt, "settings-section-github").rect;
+                let pad = end(logical_pane, 0) - end(section, 0);
+                let expected = token("space-6") + if overflowing { lane } else { 0.0 };
+                assert!((pad - expected).abs() < 0.1, "real pane end inset at {height}: {pad} vs {expected}");
+                let lede = node(&rt, "settings-github-lede").rect;
+                let card = node(&rt, "github-card").rect;
+                let inline = card[1] - end(lede, 1) - lede_margin;
+                assert!((inline - summary_parent_line).abs() < 0.12,
+                    "the account follows the anonymous line box, not just the inner inline-flex summary: {inline} vs {summary_parent_line}");
+                assert_eq!(node(&rt, "settings-add-connector-lede").text.as_deref(), Some(add_words.as_str()));
+            }
+        }
+    }
+
     // case: GitHubAccount.tsx:189–221; shell.css:8433–8438 — a compact right-aligned, wrapping action group.
     #[test]
     fn github_actions_stay_four_apart_at_the_end_even_when_the_pane_gets_narrow() {

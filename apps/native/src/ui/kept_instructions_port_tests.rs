@@ -749,3 +749,111 @@ fn a_refused_use_is_one_red_line_at_the_end_in_electrons_words() {
     same(red.text_color.unwrap(), colour(&css(".lc-tone-red.lc-tone-red", "color")), "the red text");
     assert!(red.rect[1] >= keyed(&rt, "tune-note-row").rect[1], "at the end");
 }
+
+/// App.tsx:10517–10533 and compareRows.ts:42–45: any turn in the shown
+/// conversation may lead to the band, between the recap and the scroll pane.
+#[test]
+fn the_kept_instructions_are_mounted_for_the_shown_conversation_not_the_active_compare() {
+    let (_dir, store) = wren("claude", "sonnet");
+    let cmp = tune("claude", "sonnet", edit("Check your work."), edit("Name assumptions."), CompareSlotId::B);
+    let mut s = State::default();
+    crate::scenes::ledger_scene(&mut s, false, false);
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    s.data = Some(store.clone());
+    s.compare.compares = vec![cmp];
+    s.compare.active_id = Some("cmp_tune".into());
+    let pane = s.ledger.as_mut().unwrap();
+    pane.snapshot.turn_metas.push(ledger::Metadata { mission_id: "m_1".into(), ..Default::default() });
+    poll_kept_sources(&mut s);
+    let mut rt = Runtime::with_text(s, crate::view, (1219.0, 800.0), Env::new(true, 1.0), fonts(rune::FontSmoothing::default()));
+    settle(&mut rt);
+    let [_, banner_y, _, banner_h] = keyed(&rt, "thread-kept-tune").rect;
+    let [band_x, band_y, band_w, band_h] = keyed(&rt, "thread-kept-instructions").rect;
+    let [pane_x, pane_y, pane_w, _] = keyed(&rt, "messages").rect;
+    assert!(banner_y + banner_h <= band_y + 0.6, "the recap comes before the band");
+    assert!(band_y + band_h <= pane_y + 0.6, "the band is not a scroll row");
+    near(band_x, pane_x, "the band goes across the workroom");
+    near(band_w, pane_w, "the band goes across the workroom");
+    assert_eq!(label(&rt, "tune-use-instructions"), "Use these instructions for Wren");
+
+    // The stale pointer must not write even before the next frame has unmounted
+    // the band. Keep the comparison cached and associated with the old turn.
+    let late_use = press(&rt, "tune-use-instructions");
+    rt.state.ledger.as_mut().unwrap().conversation.conversation_id = Some("other_conversation".into());
+    late_use(&mut rt);
+    // Rune queues Press at pointer-up. Deliver it before reading the disk,
+    // while the new conversation still contains the same tune member.
+    rt.frame(1.0 / 60.0);
+    assert_eq!(saved_words(&store), "Be concise.", "the previous conversation cannot use this offer");
+    assert_eq!(label(&rt, "tune-use-instructions"), "Use these instructions for Wren",
+        "the new conversation still belongs to the same tune");
+    click(&mut rt, "tune-use-instructions");
+    assert_eq!(saved_words(&store), "Check your work.", "the newly drawn offer takes a real press");
+    rt.update(|s, _| {
+        let pane = s.ledger.as_mut().unwrap();
+        pane.snapshot.tip = "other_conversation".into();
+        pane.snapshot.turn_metas.clear();
+        poll_kept_sources(s);
+    });
+    settle(&mut rt);
+    assert!(keyed_opt(&rt, "thread-kept-instructions").is_none(), "the previously open comparison does not mount this band");
+    assert!(keyed_opt(&rt, "tune-use-instructions").is_none());
+}
+
+/// KeptInstructions.tsx:193–196; shell.css:24–29,25065–25067; tokens.css:545,570.
+#[test]
+fn kept_review_uses_electrons_inherited_leading_for_summary_and_each_mono_line() {
+    let leading: f32 = crate::look::tokens(true).raw(var(&css("body", "line-height")).unwrap()).parse().unwrap();
+    let size = length(&css(".lc-tuneoffer__review", "font-size"));
+    let (_dir, store) = wren("claude", "sonnet");
+    let kept = "Check the first turn.\nThen compare its answer.";
+    let cmp = tune("claude", "sonnet", edit(kept), edit("Name assumptions."), CompareSlotId::B);
+    let mut rt = strip_of(&store, cmp, rune::FontSmoothing::default());
+    let summary = rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref() == Some("Review the instructions")).unwrap();
+    near(summary.rect[3], size * leading, "the disclosure's line");
+    click(&mut rt, "tune-review-summary");
+    let lines = rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref() == Some(kept)).unwrap();
+    near(lines.rect[3], 2.0 * size * leading, "the review's two preserved lines");
+}
+
+/// Composer.tsx:1692–1719, routeName.ts:273–284 at 3f8b2e0b2: a concrete
+/// recorded model and the route it used agree, with or without a draft.
+#[test]
+fn the_kept_conversation_composer_keeps_its_recorded_model_when_you_type() {
+    let (_dir, store) = wren("claude", "claude-sonnet-4");
+    let mut s = State::default();
+    crate::scenes::thread_end_scene(&mut s);
+    s.browser.initialized = true;
+    s.demo = false;
+    s.settings_panel.settings.metal = "off".into();
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    s.data = Some(store);
+    let mut cmp = tune("claude", "claude-sonnet-4", edit("Check tests first."), edit("Cite edge cases."), CompareSlotId::B);
+    cmp.slots[1].mission_ids = vec!["synthetic-ledger".into()];
+    s.compare.compares = vec![cmp];
+    let pane = s.ledger.as_mut().unwrap();
+    // Leave its roster alias (sonnet) alone: the shown receipt is the explicit model.
+    pane.snapshot.turn_metas[0].model = "claude-sonnet-4".into();
+    poll_kept_sources(&mut s);
+    let mut rt = Runtime::with_text(s, crate::view, (1219.0, 800.0), Env::new(true, 1.0), fonts(rune::FontSmoothing::default()));
+    settle(&mut rt);
+    assert!(keyed_opt(&rt, "thread-kept-instructions").is_some());
+    for typed in ["", "Follow up on the same receipt."] {
+        rt.update(|s, _| s.draft.replace_text(typed));
+        settle(&mut rt);
+        assert!(label(&rt, "model-chip").contains("Sonnet 4"), "the shown route is Sonnet 4: {}", label(&rt, "model-chip"));
+        assert!(!label(&rt, "model-chip").contains("Sonnet 5.5"));
+        let send = keyed(&rt, "send");
+        assert_eq!(send.focusable, !typed.is_empty(), "the actual composer admits the typed draft");
+        let disc = ".lc-composer__controls .lc-send";
+        near(send.rect[2], length(&css(disc, "width")), "the disc's width");
+        near(send.rect[3], length(&css(disc, "height")), "the disc's height");
+        same(send.fill, colour(&css(disc, "background")), "the disc's fill");
+        let disabled = css(".lc-send:disabled", "opacity").parse().unwrap();
+        near(send.opacity, if typed.is_empty() { disabled } else { 1.0 }, "the disabled button dims as a unit");
+        // For typed, keep the later selected dark disc and full-ink arrow
+        // (Electron 8ab3161bf, Dec 10), not 3f8b2e0b2's ivory primary.
+        let arrow_rule = if typed.is_empty() { disc } else { ".lc-send:not(:disabled):not(.is-stop):not(.is-queue)" };
+        same(keyed(&rt, "send-arrow").text_color.unwrap(), colour(&css(arrow_rule, "color")), "the button's arrow ink");
+    }
+}

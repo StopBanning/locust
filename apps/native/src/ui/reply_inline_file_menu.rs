@@ -13,6 +13,7 @@ pub(super) struct Owner {
     draft: String,
     folder: Option<String>,
     changes: bool,
+    viewer: Option<String>,
 }
 
 pub(super) fn owner(s: &State) -> Option<Owner> {
@@ -22,7 +23,7 @@ pub(super) fn owner(s: &State) -> Option<Owner> {
         locust_core::native::RunFolder::Here(path) if path.is_absolute() => path.to_str().map(str::to_owned),
         _ => None,
     };
-    Some(Owner { draft, folder, changes: false })
+    Some(Owner { draft, folder, changes: false, viewer: None })
 }
 
 fn changes_owner(s: &State) -> Option<Owner> {
@@ -32,22 +33,32 @@ fn changes_owner(s: &State) -> Option<Owner> {
     let draft = crate::composer_wiring::conversation_draft_key(s)?;
     let folder = s.changes.folder.to_str().filter(|path| Path::new(path).is_absolute())?;
     (s.home.folder_path.as_deref() == Some(folder)).then(|| Owner {
-        draft, folder: Some(folder.to_owned()), changes: true,
+        draft, folder: Some(folder.to_owned()), changes: true, viewer: None,
     })
+}
+
+// FileViewer.tsx:153: the basename has the common secondary-click file menu.
+pub(super) fn viewer_owner(s: &State) -> Option<Owner> {
+    let (target, _) = s.file_view.as_ref()?;
+    let draft = crate::composer_wiring::conversation_draft_key(s)?;
+    if s.file_view_draft.as_ref().is_some_and(|held| &draft != held) { return None; }
+    let folder = super::viewer_folder(s).and_then(|path| path.to_str().map(str::to_owned));
+    Some(Owner { draft, folder, changes: false, viewer: Some(target.path.clone()) })
 }
 
 struct Request {
     owner: Owner,
     path: String,
+    platform: String,
 }
 
 impl Request {
     fn pack(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string(&(&self.owner.draft, &self.owner.folder, &self.path, self.owner.changes))
+        serde_json::to_string(&(&self.owner.draft, &self.owner.folder, &self.path, self.owner.changes, &self.owner.viewer, &self.platform))
     }
     fn unpack(packed: &str) -> Result<Self, serde_json::Error> {
-        let (draft, folder, path, changes) = serde_json::from_str(packed)?;
-        Ok(Self { owner: Owner { draft, folder, changes }, path })
+        let (draft, folder, path, changes, viewer, platform) = serde_json::from_str(packed)?;
+        Ok(Self { owner: Owner { draft, folder, changes, viewer }, path, platform })
     }
 }
 
@@ -76,14 +87,29 @@ pub(super) fn open_changes(s: &mut State, folder: &Path, path: &str, at: rune::P
     open_for(s, current, path, at);
 }
 
+pub(super) fn open_viewer(s: &mut State, expected: Option<&Owner>, platform: &str, editors: Option<&[String]>, at: rune::PointerPress) {
+    let Some(current) = viewer_owner(s).filter(|now| Some(now) == expected) else { return };
+    let path = current.viewer.clone().expect("the viewer's current file");
+    if let Some(editors) = editors {
+        let ids = editors.iter().map(String::as_str).collect::<Vec<_>>();
+        place_menu(s, current, &path, at, platform, &ids);
+    } else {
+        open_for(s, current, &path, at);
+    }
+}
+
 fn open_for(s: &mut State, current: Owner, path: &str, at: rune::PointerPress) {
     let platform = locust_core::installed_editors::this_platform();
     let editors = locust_core::installed_editors::installed_editors();
     let editor_ids: Vec<_> = editors.iter().map(|e| e.id.as_str()).collect();
+    place_menu(s, current, path, at, platform, &editor_ids);
+}
+
+fn place_menu(s: &mut State, current: Owner, path: &str, at: rune::PointerPress, platform: &str, editor_ids: &[&str]) {
     let path = file_menu::rooted_path(path, current.folder.as_deref());
-    let menu = file_menu::file_menu_choices(&path, current.folder.as_deref(), platform, &editor_ids, false);
+    let menu = file_menu::file_menu_choices(&path, current.folder.as_deref(), platform, editor_ids, false);
     let title = file_menu::file_base_name(&path);
-    let Ok(target) = (Request { owner: current, path }).pack() else { return };
+    let Ok(target) = (Request { owner: current, path, platform: platform.into() }).pack() else { return };
     s.row_menu = Some(crate::context_menu::MenuState {
         x: at.x, y: at.y, title, target,
         items: menu.into_iter().map(|choice| crate::context_menu::Item::new(choice.label, action_for(choice.id))).collect(),
@@ -104,9 +130,9 @@ fn local_file(request: &Request) -> Option<PathBuf> {
 pub(crate) fn run(s: &mut State, packed: &str, action: &str, tx: &mut Tx) -> bool {
     let Some(action) = action.strip_prefix("inline-file:") else { return false };
     let Ok(request) = Request::unpack(packed) else { return true };
-    let current = if request.owner.changes { changes_owner(s) } else { owner(s) };
+    let current = if request.owner.changes { changes_owner(s) } else if request.owner.viewer.is_some() { viewer_owner(s) } else { owner(s) };
     if current.as_ref() != Some(&request.owner) { return true; }
-    let platform = locust_core::installed_editors::this_platform();
+    let platform = request.platform.as_str();
     let copied = match action {
         "copy-path" => Some(file_menu::system_path(&request.path, platform)),
         "copy-relative" => Some(file_menu::system_path(&file_menu::relative_to_folder(

@@ -68,9 +68,18 @@ impl TextSystem {
         if spans.iter().all(|s| s.bg.is_none() && s.underline.is_none()) {
             return;
         }
-        let radius = 4.0 * scale;
         let mut last_bg = None;
+        let has_edges = spans.iter().any(|s| s.bg_inline_radius.is_some());
+        let mut edges = Vec::new();
         for line in layout.lines() {
+            if has_edges {
+                edges.clear();
+                edges.extend(line.items().filter_map(|item| match item {
+                    PositionedLayoutItem::InlineBox(b) if b.id & SPAN_EDGE_BOX != 0 => Some(b),
+                    _ => None,
+                }));
+                edges.sort_unstable_by_key(|edge| edge.id);
+            }
             let m = line.metrics();
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(gr) = item else { continue };
@@ -82,12 +91,13 @@ impl TextSystem {
                 let x0 = origin[0] + gr.offset();
                 let w = gr.advance();
                 if let Some(bg) = s.bg {
+                    let radius = s.bg_inline_radius.unwrap_or(4.0) * scale;
                     let ring = rings
                         .iter()
                         .rev()
                         .find(|&&(ra, rb, _, rw)| rw > 0.0 && ra < s.end && s.start < rb)
                         .map(|&(_, _, c, rw)| (c, rw * scale));
-                    let pad = s.bg_pad * scale;
+                    let pad = if s.bg_inline_radius.is_some() { 0.0 } else { s.bg_pad * scale };
                     let fm = gr.run().font_metrics();
                     let base = origin[1] + m.baseline;
                     let (top, bot) = if let Some(pad) = s.bg_font_box_pad {
@@ -100,7 +110,19 @@ impl TextSystem {
                         let cap = fm.cap_height.unwrap_or(gr.run().font_size() * 0.7);
                         ((base - cap * 1.35).round(), (base + cap * 0.55).round())
                     };
-                    let (l, r) = ((x0 - pad).round(), (x0 + w + pad).round());
+                    let (mut l, mut r) = (x0 - pad, x0 + w + pad);
+                    if s.bg_inline_radius.is_some() {
+                        let id = SPAN_EDGE_BOX | ((ink - 1) as u64) << 1;
+                        let start = edges.partition_point(|edge| edge.id < id);
+                        for edge in edges[start..].iter().take_while(|edge| edge.id & !1 == id) {
+                            // The edge touches the first/last visual run. On a middle line
+                            // neither edge exists, so the mark simply follows its words.
+                            let x = origin[0] + edge.x;
+                            if (l - x - edge.width).abs() < 0.5 { l = x; }
+                            if (r - x).abs() < 0.5 { r = x + edge.width; }
+                        }
+                    }
+                    let (l, r) = (l.round(), r.round());
                     let rect = [l, top, r - l, bot - top];
                     // Touching runs with the same background and ring on one line (a span split by
                     // style, or inline code and its padding spaces in the body font) share one rect,

@@ -198,6 +198,7 @@ pub(super) struct CompareState {
     pub(super) tune_combine_error: Option<String>,
     /// KeptInstructions.tsx's own state for the kept tune on screen.
     pub(super) kept_offer: KeptOfferState,
+    thread_kept_offer: Option<(String, KeptOfferState)>,
     kept_sources: Option<KeptSources>,
     /// A judge asked while a copy's check still ran (0.811): this comparison's, asked again once every check has said.
     pub(super) judge_waiting: Option<String>,
@@ -2164,11 +2165,15 @@ pub(super) fn poll(s: &mut State) -> bool {
                     s.compare.tune_combine_note = Some(note);
                     s.compare.tune_combine_error = None;
                     // KeptInstructions.tsx:132-135: the combined words are offered afresh, even after Use or Not now.
-                    if let Some(cid) = s.compare.tune_combine_compare_id.as_deref()
-                        && s.compare.kept_offer.for_key.starts_with(&format!("{cid}:"))
-                    {
-                        s.compare.kept_offer.applied = false;
-                        s.compare.kept_offer.dismissed = false;
+                    if let Some(cid) = s.compare.tune_combine_compare_id.as_deref() {
+                        let key = format!("{cid}:");
+                        for state in std::iter::once(&mut s.compare.kept_offer)
+                            .chain(s.compare.thread_kept_offer.as_mut().map(|(_, state)| state))
+                            .filter(|state| state.for_key.starts_with(&key))
+                        {
+                            state.applied = false;
+                            state.dismissed = false;
+                        }
                     }
                 }
                 Err(msg) => s.compare.tune_combine_error = Some(msg.to_owned()),
@@ -4413,11 +4418,20 @@ fn kept_offer_key(cmp: &Compare) -> Option<String> {
     Some(format!("{}:{}", cmp.compare_id, cmp.kept.as_ref()?.slot.as_str()))
 }
 
-fn kept_offer_mut<'a>(s: &'a mut State, key: &str) -> &'a mut KeptOfferState {
-    if s.compare.kept_offer.for_key != key {
-        s.compare.kept_offer = KeptOfferState { for_key: key.to_owned(), ..Default::default() };
+fn kept_offer_mut<'a>(s: &'a mut State, key: &str, scope: Option<&ThreadKeptScope>) -> &'a mut KeptOfferState {
+    let state = if let Some(scope) = scope {
+        let state = &mut s.compare.thread_kept_offer;
+        if state.as_ref().is_none_or(|(conversation, _)| *conversation != scope.conversation) {
+            *state = Some((scope.conversation.clone(), KeptOfferState::default()));
+        }
+        &mut state.as_mut().expect("just mounted the thread offer").1
+    } else {
+        &mut s.compare.kept_offer
+    };
+    if state.for_key != key {
+        *state = KeptOfferState { for_key: key.to_owned(), ..Default::default() };
     }
-    &mut s.compare.kept_offer
+    state
 }
 
 /// Everything the strip shows, read from the window as it is now. The strip draws from it, and every press reads it
@@ -4452,7 +4466,7 @@ impl KeptStrip {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct KeptSourceKey {
     teammate: String,
     profile: std::path::PathBuf,
@@ -4482,16 +4496,105 @@ impl KeptSourceKey {
     }
 }
 
-/// App.tsx:2074–2080,10584–10595: the strip receives roster, skills and lesson state,
-/// refreshed independently. The poll samples only a currently displayed kept tune.
+/// App.tsx:10517–10533 / compareRows.ts:43–45: find the tune through any
+/// recorded turn of the conversation on screen, never the last Compare page.
+fn shown_kept_tune(s: &State) -> Option<(&str, &Compare)> {
+    if !crate::pages::is(s, crate::pages::Page::Conversation)
+        || !s.compare.compares.iter().any(locust_core::tune::is_kept_tune)
+    {
+        return None;
+    }
+    let pane = s.ledger.as_ref().filter(|pane| !pane.loading)?;
+    let conversation = pane.conversation.conversation_id.as_deref()?;
+    let belongs = |id: &String| {
+        id == conversation || id == &pane.snapshot.tip
+            || pane.snapshot.turn_metas.iter().any(|meta| &meta.mission_id == id)
+    };
+    // comparisonOf takes the first belonging comparison, not the first kept
+    // one. Borrow these IDs so a long conversation's paint copies no strings.
+    let compare = s.compare.compares.iter().find(|cmp| {
+        cmp.slots.iter().any(|slot| slot.mission_ids.iter().chain(&slot.retried).any(belongs))
+    })?;
+    locust_core::tune::is_kept_tune(compare).then_some((conversation, compare))
+}
+
+#[derive(Clone)]
+struct ThreadKeptScope {
+    conversation: String,
+    compare: String,
+    kept: CompareSlotId,
+    profile: KeptSourceKey,
+}
+
+fn kept_scope_press<F>(scope: Option<&ThreadKeptScope>, action: F) -> impl Fn(&mut State) + 'static + use<F>
+where F: Fn(&mut State, Option<&ThreadKeptScope>) + 'static
+{
+    let scope = scope.cloned();
+    move |s| {
+        if let Some(scope) = &scope {
+            let Some((conversation, compare)) = shown_kept_tune(s) else { return };
+            if conversation != scope.conversation || compare.compare_id != scope.compare
+                || compare.kept.as_ref().is_none_or(|kept| kept.slot != scope.kept)
+                || !s.data.as_ref().zip(compare.teammate_id.as_deref()).is_some_and(|(store, id)| scope.profile.matches(store, id))
+            {
+                return;
+            }
+        }
+        action(s, scope.as_ref());
+    }
+}
+
+/// The conversation band sits outside the thread scroller, like App.tsx:10517–10535.
+pub(super) fn kept_in_conversation(s: &State, p: &Palette) -> Option<El> {
+    let (conversation, cmp) = shown_kept_tune(s)?;
+    let l = crate::look::controls::Look::new(p.dark);
+    // App.tsx:10500–10515: the comparison recap is the band before the offer.
+    let words = kept_tune_banner(cmp)?;
+    let id = cmp.compare_id.clone();
+    let link = "Open the comparison";
+    let caption = type_::BODY;
+    let banner = row().key("thread-kept-tune").w_full().items_baseline()
+        .px(l.t.px("space-6")).py(l.t.px("space-4")).gap(l.t.px("space-3"))
+        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
+        .child(text(words).key("thread-kept-tune-said").font(caption).color(l.c("text-muted")).min_w(0.0).shrink().wrap())
+        .child(row().key("open-thread-comparison").role("button").label(link).focusable(true).shrink_weight(0.0)
+            .child(text(link).font(caption).color(l.c("text-primary"))
+                .spans(vec![rune::Span::new(0, link.len()).underline(l.c("lime-border"))]).a11y_hidden())
+            .on_press(move |s: &mut State| {
+                if shown_kept_tune(s).is_some_and(|(_, cmp)| cmp.compare_id == id) {
+                    sidebar::open_comparison(s, &id);
+                }
+            }));
+    let strip = s.data.as_ref().zip(cmp.teammate_id.as_deref()).and_then(|(store, teammate)| {
+        let scope = ThreadKeptScope {
+            conversation: conversation.to_owned(),
+            compare: cmp.compare_id.clone(),
+            kept: cmp.kept.as_ref()?.slot,
+            profile: KeptSourceKey::for_teammate(store, teammate),
+        };
+        Some(render_kept_tune_at(s, cmp, &l, Some(&scope)))
+    });
+    Some(col().w_full().shrink_weight(0.0).child(banner).children(strip))
+}
+
+/// App.tsx:2074–2080,10517–10531: both mounted strips use the saved roster,
+/// skills, and lesson state sampled in poll, never read in the view.
 pub(super) fn poll_kept_sources(s: &mut State) -> bool {
-    let active = crate::pages::is(s, crate::pages::Page::Compare)
-        .then(|| s.compare.active_id.as_deref()).flatten()
-        .and_then(|id| s.compare.compares.iter().find(|cmp| cmp.compare_id == id))
-        .filter(|cmp| locust_core::tune::is_kept_tune(cmp))
-        .and_then(|cmp| cmp.teammate_id.as_deref());
-    let Some((id, store)) = active.zip(s.data.as_ref()) else {
-        return s.compare.kept_sources.take().is_some();
+    // A disclosure or dismissal belongs to this mount, not the same tune
+    // reached from another conversation or the Compare view.
+    let dismiss_mount = s.compare.thread_kept_offer.as_ref().is_some_and(|(shown, _)| {
+        shown_kept_tune(s).is_none_or(|(current, _)| shown != current)
+    });
+    if dismiss_mount { s.compare.thread_kept_offer = None; }
+    let active = if crate::pages::is(s, crate::pages::Page::Compare) {
+        s.compare.active_id.as_deref()
+            .and_then(|id| s.compare.compares.iter().find(|cmp| cmp.compare_id == id))
+            .filter(|cmp| locust_core::tune::is_kept_tune(cmp))
+    } else {
+        shown_kept_tune(s).map(|(_, compare)| compare)
+    }.and_then(|cmp| cmp.teammate_id.clone());
+    let Some((id, store)) = active.as_deref().zip(s.data.as_ref()) else {
+        return s.compare.kept_sources.take().is_some() || dismiss_mount;
     };
     if !s.compare.kept_sources.as_ref().is_some_and(|cache| cache.key.matches(store, id)) {
         s.compare.kept_sources = Some(KeptSources {
@@ -4500,23 +4603,29 @@ pub(super) fn poll_kept_sources(s: &mut State) -> bool {
         });
     }
     let cache = s.compare.kept_sources.as_mut().expect("the currently displayed kept tune");
-    cache.teammate.refresh(&crate::draw_cache::profile_paths(store, "teammates.json"), || read_kept_teammate(store, id))
+    dismiss_mount | cache.teammate.refresh(&crate::draw_cache::profile_paths(store, "teammates.json"), || read_kept_teammate(store, id))
         | cache.skills.refresh(&crate::draw_cache::profile_paths(store, "teammate-skills/skills.json"),
             || locust_core::teammate_skills::list(store, Some(id)))
         | cache.lessons.refresh(&crate::draw_cache::profile_paths(store, crate::draw_cache::LESSONS_FILE),
             || locust_core::tune_lesson_store::list(store, Some(id)))
 }
 
+#[cfg(test)]
 fn kept_strip_now(s: &State, cmp: &Compare) -> Option<KeptStrip> {
+    kept_strip_drawn(s, cmp, None)
+}
+
+fn kept_strip_drawn(s: &State, cmp: &Compare, scope: Option<&ThreadKeptScope>) -> Option<KeptStrip> {
     let id = cmp.teammate_id.as_deref()?;
     let sources = s.compare.kept_sources.as_ref()?;
     if !sources.key.matches(s.data.as_ref()?, id) { return None; }
-    kept_strip_from(s, cmp, sources.teammate.value().as_ref()?, sources.skills.value(), sources.lessons.value())
+    kept_strip_from(s, cmp, sources.teammate.value().as_ref()?, sources.skills.value(), sources.lessons.value(), scope)
 }
 
 fn kept_strip_from(
     s: &State, cmp: &Compare, (name, own_instructions, runtime): &SavedTuneTeammate,
     skills: &[locust_core::tune::PublicTeammateSkill], lessons: &[locust_core::tune::PublicTuneLesson],
+    scope: Option<&ThreadKeptScope>,
 ) -> Option<KeptStrip> {
     let key = kept_offer_key(cmp)?;
     let teammate_id = cmp.teammate_id.clone()?;
@@ -4531,7 +4640,13 @@ fn kept_strip_from(
         .cloned()
         .or_else(|| noted_here.then(|| s.compare.tune_note_saved.clone()).flatten());
     let combined_here = s.compare.tune_combine_compare_id.as_deref() == Some(cmp.compare_id.as_str());
-    let state = if s.compare.kept_offer.for_key == key { s.compare.kept_offer.clone() } else { KeptOfferState::default() };
+    let state = if let Some(scope) = scope {
+        s.compare.thread_kept_offer.as_ref()
+            .filter(|(conversation, _)| *conversation == scope.conversation)
+            .map(|(_, state)| state)
+    } else {
+        Some(&s.compare.kept_offer)
+    }.filter(|state| state.for_key == key).cloned().unwrap_or_default();
     Some(KeptStrip {
         key,
         teammate_id,
@@ -4551,7 +4666,7 @@ fn kept_strip_from(
 
 /// A write guard checks the live records, not the cached display. A teammate,
 /// their route, a lesson or a saved skill may change after the button is drawn.
-fn kept_strip_of(s: &State, compare_id: &str) -> Option<KeptStrip> {
+fn kept_strip_of(s: &State, compare_id: &str, scope: Option<&ThreadKeptScope>) -> Option<KeptStrip> {
     let cmp = s.compare.compares.iter().find(|c| c.compare_id == compare_id)?;
     kept_offer_key(cmp)?;
     let id = cmp.teammate_id.as_deref()?;
@@ -4559,7 +4674,7 @@ fn kept_strip_of(s: &State, compare_id: &str) -> Option<KeptStrip> {
     let teammate = read_kept_teammate(store, id)?;
     let skills = locust_core::teammate_skills::list(store, Some(id));
     let lessons = locust_core::tune_lesson_store::list(store, Some(id));
-    kept_strip_from(s, cmp, &teammate, &skills, &lessons)
+    kept_strip_from(s, cmp, &teammate, &skills, &lessons, scope)
 }
 
 /// `.lc-ghostbutton` (shell.css:11272-11289 at 3f8b2e0b2): 32 high, padded 0/15, the strong edge round nothing, 14
@@ -4589,6 +4704,8 @@ fn tune_say(l: &crate::look::controls::Look, key: &str, words: String, status: b
 /// primary, padded 6 in a hairline box on the raised fill, 4 below the summary.
 fn tune_review(l: &crate::look::controls::Look, key: &str, summary: &str, open: bool, words: String, toggle: impl Fn(&mut State) + 'static) -> El {
     let t = l.t;
+    // shell.css:24–29,25065–25067 inherit the unitless prose leading.
+    let review_type = type_::BODY;
     let head = row()
         .key(format!("{key}-summary"))
         .self_start()
@@ -4599,8 +4716,8 @@ fn tune_review(l: &crate::look::controls::Look, key: &str, summary: &str, open: 
         .focusable(true)
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
         .cursor(rune::Cursor::Pointer)
-        .child(text(if open { "▾" } else { "▸" }).font(l.ty.body).color(l.c("text-muted")).a11y_hidden())
-        .child(text(summary.to_owned()).font(l.ty.body).color(l.c("text-muted")))
+        .child(text(if open { "▾" } else { "▸" }).font(review_type).color(l.c("text-muted")).a11y_hidden())
+        .child(text(summary.to_owned()).font(review_type).color(l.c("text-muted")))
         .on_press(toggle);
     let mut review = col().key(key.to_owned()).w_full().child(head);
     if open {
@@ -4614,7 +4731,7 @@ fn tune_review(l: &crate::look::controls::Look, key: &str, summary: &str, open: 
                 .border(1.0, l.c("border-hairline"))
                 .border_layout()
                 .fill(l.c("bg-raised"))
-                .child(text(words).font(l.ty.body.mono()).color(l.c("text-primary")).w_full().wrap_anywhere()),
+                .child(text(words).font(review_type.mono()).color(l.c("text-primary")).w_full().wrap_anywhere()),
         );
     }
     review
@@ -4636,13 +4753,17 @@ fn tune_note_said(l: &crate::look::controls::Look, key: &str, words: String) -> 
 /// skill, a side turn to note what the tune showed and one to combine both edits are each offered, and each runs
 /// only when its own button is pressed.
 fn render_kept_tune_strip(s: &State, cmp: &Compare, _p: &Palette, l: &crate::look::controls::Look) -> El {
+    render_kept_tune_at(s, cmp, l, None)
+}
+
+fn render_kept_tune_at(s: &State, cmp: &Compare, l: &crate::look::controls::Look, scope: Option<&ThreadKeptScope>) -> El {
     let t = l.t;
-    let Some(now) = kept_strip_now(s, cmp) else { return col() };
+    let Some(now) = kept_strip_drawn(s, cmp, scope) else { return col() };
     let cid = cmp.compare_id.clone();
     let key = now.key.clone();
     let name = now.name.clone();
     let mut strip = row()
-        .key("compare-kept-tune")
+        .key(if scope.is_some() { "thread-kept-instructions" } else { "compare-kept-tune" })
         .w_full()
         .flex_wrap()
         .center_y()
@@ -4665,10 +4786,10 @@ fn render_kept_tune_strip(s: &State, cmp: &Compare, _p: &Palette, l: &crate::loo
         let use_label = now.offer.use_instructions_label.clone().unwrap_or_default();
         let (drawn_key, drawn_words, drawn_own) = (key.clone(), words.clone(), now.own_instructions.clone());
         let use_cid = cid.clone();
-        let use_btn = tune_ghost(l, "tune-use-instructions", &use_label, false).on_press(move |s: &mut State| {
+        let use_btn = tune_ghost(l, "tune-use-instructions", &use_label, false).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
             // A press acts only on the words still offered, over the teammate's words still as they were drawn: a
             // second press, combined words that came back since, or newer words saved in Edit teammate stop it.
-            let Some(now) = kept_strip_of(s, &use_cid) else { return };
+            let Some(now) = kept_strip_of(s, &use_cid, scope) else { return };
             if now.key != drawn_key
                 || !now.offer_instructions()
                 || now.offer.instructions.as_deref() != Some(drawn_words.as_str())
@@ -4677,25 +4798,25 @@ fn render_kept_tune_strip(s: &State, cmp: &Compare, _p: &Palette, l: &crate::loo
                 return;
             }
             let said = use_tune_instructions(s, &now.teammate_id, &drawn_words);
-            let state = kept_offer_mut(s, &drawn_key);
+            let state = kept_offer_mut(s, &drawn_key, scope);
             match said {
                 Ok(()) => state.applied = true,
                 Err(why) => state.problem = Some(why),
             }
-        });
+        }));
         let (not_key, not_cid) = (key.clone(), cid.clone());
-        let not_now = tune_ghost(l, "tune-not-now", "Not now", false).on_press(move |s: &mut State| {
-            if kept_strip_of(s, &not_cid).is_some_and(|now| now.key == not_key) {
-                kept_offer_mut(s, &not_key).dismissed = true;
+        let not_now = tune_ghost(l, "tune-not-now", "Not now", false).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
+            if kept_strip_of(s, &not_cid, scope).is_some_and(|now| now.key == not_key) {
+                kept_offer_mut(s, &not_key, scope).dismissed = true;
             }
-        });
+        }));
         strip = strip.child(row().key("tune-actions").shrink_weight(0.0).gap(t.px("space-2")).child(use_btn).child(not_now));
         let shown = if words.is_empty() { "No standing instructions.".to_owned() } else { words };
         let review_key = key.clone();
-        strip = strip.child(tune_review(l, "tune-review", "Review the instructions", now.state.review_open, shown, move |s: &mut State| {
-            let state = kept_offer_mut(s, &review_key);
+        strip = strip.child(tune_review(l, "tune-review", "Review the instructions", now.state.review_open, shown, kept_scope_press(scope, move |s: &mut State, scope| {
+            let state = kept_offer_mut(s, &review_key, scope);
             state.review_open = !state.review_open;
-        }));
+        })));
     }
     if now.state.skill_applied {
         strip = strip.child(tune_say(l, "tune-skill-applied", format!("{name} has this skill from the next turn. You can remove it in Edit teammate."), true).flex_basis(320.0));
@@ -4713,25 +4834,25 @@ fn render_kept_tune_strip(s: &State, cmp: &Compare, _p: &Palette, l: &crate::loo
         }
         strip = strip.child(tune_say(l, "tune-skill-say", say, false).flex_basis(320.0));
         let (drawn_key, drawn_skill, skill_cid) = (key.clone(), skill.clone(), cid.clone());
-        let use_skill = tune_ghost(l, "tune-use-skill", &format!("Use this skill for {name}"), false).on_press(move |s: &mut State| {
-            let Some(now) = kept_strip_of(s, &skill_cid) else { return };
+        let use_skill = tune_ghost(l, "tune-use-skill", &format!("Use this skill for {name}"), false).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
+            let Some(now) = kept_strip_of(s, &skill_cid, scope) else { return };
             if now.key != drawn_key || !now.offer_skill() || now.offer.skill.as_ref().map(|o| &o.1) != Some(&drawn_skill) {
                 return;
             }
-            kept_offer_mut(s, &drawn_key).problem = None;
+            kept_offer_mut(s, &drawn_key, scope).problem = None;
             let said = use_tune_skill(s, &now.teammate_id, &skill_cid, &drawn_skill);
-            let state = kept_offer_mut(s, &drawn_key);
+            let state = kept_offer_mut(s, &drawn_key, scope);
             match said {
                 Ok(()) => state.skill_applied = true,
                 Err(why) => state.problem = Some(why),
             }
-        });
+        }));
         let (not_key, not_cid) = (key.clone(), cid.clone());
-        let not_now = tune_ghost(l, "tune-skill-not-now", "Not now", false).on_press(move |s: &mut State| {
-            if kept_strip_of(s, &not_cid).is_some_and(|now| now.key == not_key) {
-                kept_offer_mut(s, &not_key).skill_dismissed = true;
+        let not_now = tune_ghost(l, "tune-skill-not-now", "Not now", false).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
+            if kept_strip_of(s, &not_cid, scope).is_some_and(|now| now.key == not_key) {
+                kept_offer_mut(s, &not_key, scope).skill_dismissed = true;
             }
-        });
+        }));
         strip = strip.child(row().key("tune-skill-actions").shrink_weight(0.0).gap(t.px("space-2")).child(use_skill).child(not_now));
         let review_key = key.clone();
         strip = strip.child(tune_review(
@@ -4740,10 +4861,10 @@ fn render_kept_tune_strip(s: &State, cmp: &Compare, _p: &Palette, l: &crate::loo
             "Review the skill",
             now.state.skill_review_open,
             locust_core::tune::skill_review(&skill),
-            move |s: &mut State| {
-                let state = kept_offer_mut(s, &review_key);
+            kept_scope_press(scope, move |s: &mut State, scope| {
+                let state = kept_offer_mut(s, &review_key, scope);
                 state.skill_review_open = !state.skill_review_open;
-            },
+            }),
         ));
     }
 
@@ -4751,30 +4872,30 @@ fn render_kept_tune_strip(s: &State, cmp: &Compare, _p: &Palette, l: &crate::loo
     let combine_btn = (now.setups.is_some() && now.combined.is_none()).then(|| {
         let combine_cid = cid.clone();
         let label = if now.combining { "Combining the two edits…" } else { "Combine both edits" };
-        tune_ghost(l, "tune-combine-edits", label, busy).on_press(move |s: &mut State| {
-            let Some(now) = kept_strip_of(s, &combine_cid) else { return };
+        tune_ghost(l, "tune-combine-edits", label, busy).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
+            let Some(now) = kept_strip_of(s, &combine_cid, scope) else { return };
             if now.side_busy() || now.setups.is_none() || now.combined.is_some() {
                 return;
             }
             let Some(cmp) = s.compare.compares.iter().find(|c| c.compare_id == combine_cid).cloned() else { return };
-            kept_offer_mut(s, &now.key).problem = None;
+            kept_offer_mut(s, &now.key, scope).problem = None;
             s.compare.tune_combine_compare_id = Some(combine_cid.clone());
             s.compare.tune_combine_instructions = None;
             s.compare.tune_combine_note = None;
             s.compare.tune_combine_error = None;
             start_tune_combine(s, &cmp);
-        })
+        }))
     });
     let cost = || text(now.offer.note_cost.clone()).key("tune-cost").font(l.ty.body).color(l.c("text-muted")).grow(1.0).shrink().flex_basis(280.0).min_w(0.0).wrap();
     let combine_said = now.combine_message.clone().map(|words| tune_note_said(l, "tune-combine-message", words));
     if let Some(lesson) = now.lesson.clone() {
         let (remove_cid, lesson_id) = (cid.clone(), lesson.lesson_id.clone());
-        let remove = tune_ghost(l, "tune-lesson-remove", "Remove", busy).on_press(move |s: &mut State| {
-            let Some(now) = kept_strip_of(s, &remove_cid) else { return };
+        let remove = tune_ghost(l, "tune-lesson-remove", "Remove", busy).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
+            let Some(now) = kept_strip_of(s, &remove_cid, scope) else { return };
             if now.side_busy() || now.lesson.as_ref().map(|one| one.lesson_id.as_str()) != Some(lesson_id.as_str()) {
                 return;
             }
-            kept_offer_mut(s, &now.key).problem = None;
+            kept_offer_mut(s, &now.key, scope).problem = None;
             let Some(store) = s.data.clone() else { return };
             match locust_core::tune_lesson_store::remove(&store, &lesson_id) {
                 Ok(_) => {
@@ -4787,9 +4908,9 @@ fn render_kept_tune_strip(s: &State, cmp: &Compare, _p: &Palette, l: &crate::loo
                     }
                     poll_kept_sources(s);
                 }
-                Err(_) => kept_offer_mut(s, &now.key).problem = Some("That tune lesson could not be removed. Your lessons are unchanged.".into()),
+                Err(_) => kept_offer_mut(s, &now.key, scope).problem = Some("That tune lesson could not be removed. Your lessons are unchanged.".into()),
             }
-        });
+        }));
         let line = locust_core::tune::tune_lesson_line(&lesson.when, &lesson.r#do);
         strip = strip.child(
             tune_line(l, "tune-lesson")
@@ -4807,19 +4928,19 @@ fn render_kept_tune_strip(s: &State, cmp: &Compare, _p: &Palette, l: &crate::loo
     } else {
         let note_cid = cid.clone();
         let label = if now.noting { "Noting what this tune showed…" } else { now.offer.note_label.as_str() };
-        let note = tune_ghost(l, "tune-note-lesson", label, busy).on_press(move |s: &mut State| {
-            let Some(now) = kept_strip_of(s, &note_cid) else { return };
+        let note = tune_ghost(l, "tune-note-lesson", label, busy).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
+            let Some(now) = kept_strip_of(s, &note_cid, scope) else { return };
             if now.side_busy() || now.lesson.is_some() {
                 return;
             }
             let Some(cmp) = s.compare.compares.iter().find(|c| c.compare_id == note_cid).cloned() else { return };
-            kept_offer_mut(s, &now.key).problem = None;
+            kept_offer_mut(s, &now.key, scope).problem = None;
             s.compare.tune_note_compare_id = Some(note_cid.clone());
             s.compare.tune_note_saved = None;
             s.compare.tune_note_status = None;
             s.compare.tune_note_error = None;
             start_tune_note(s, &cmp);
-        });
+        }));
         let mut row = tune_line(l, "tune-note-row").child(cost()).child(note);
         if let Some(combine) = combine_btn {
             row = row.child(combine);
