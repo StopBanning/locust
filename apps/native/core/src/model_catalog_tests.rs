@@ -3,7 +3,7 @@
 //! default row each runtime gets. What Rust has no counterpart for is in `parity/tests.tsv`.
 
 use crate::models::{
-    account_default_model, catalog, claude_models_from, cursor_models_from, kept_catalog, parse_codex_models,
+    account_default_model, catalog, listed_when_ready, claude_models_from, cursor_models_from, kept_catalog, parse_codex_models,
     shared_cursor_name, split_cursor_model_id, with_account_defaults, Listed,
 };
 use serde_json::{json, Value};
@@ -34,6 +34,7 @@ fn current(models: &[Value]) -> Vec<Value> {
 
 // ---- parsing the protocol list ----
 
+// case: reads real models and their own supported efforts
 #[test]
 fn codex_models_are_read_with_their_own_supported_efforts() {
     let models = parse_codex_models(&real_result());
@@ -42,12 +43,14 @@ fn codex_models_are_read_with_their_own_supported_efforts() {
     assert_eq!(models[1]["supportedEfforts"], json!(["low", "high"]));
 }
 
+// case: drops a model with no id, and a hidden one
 #[test]
 fn a_codex_model_with_no_id_and_a_hidden_one_are_dropped() {
     let models = parse_codex_models(&json!({"data": [{"displayName": "nameless"}, {"id": "secret", "hidden": true}, {"id": "kept"}]}));
     assert_eq!(ids(&models), ["kept"]);
 }
 
+// case: reports unreadable efforts as NONE rather than as all
 #[test]
 fn unreadable_codex_efforts_are_none_rather_than_all() {
     let models = parse_codex_models(&json!({"data": [{"id": "x", "supportedReasoningEfforts": "nonsense"}]}));
@@ -99,6 +102,7 @@ fn a_catalog_that_listed_nothing_is_not_kept() {
     assert_eq!(reads.load(Ordering::SeqCst), 2);
 }
 
+// case: answers a second caller from the first probe rather than starting two
 #[test]
 fn a_second_caller_is_answered_from_the_first_read_rather_than_starting_two() {
     let cache = Arc::new(Mutex::new(None));
@@ -175,6 +179,7 @@ fn cursors_per_effort_listings_collapse_into_one_model_with_efforts() {
     );
 }
 
+// case: splits an id into the model and the effort, longest suffix first
 #[test]
 fn a_cursor_id_splits_into_model_and_effort_longest_suffix_first() {
     let split = |id: &str| split_cursor_model_id(id);
@@ -193,6 +198,7 @@ fn a_cursor_id_splits_into_model_and_effort_longest_suffix_first() {
     assert_eq!(split("claude-4.5-sonnet-thinking"), whole("claude-4.5-sonnet-thinking"));
 }
 
+// case: names every model the way Cursor does, on the list a real account printed
 #[test]
 fn every_cursor_model_is_named_as_cursor_names_it_on_a_real_accounts_list() {
     let models = cursor_models_from(Some(&cursor_listed(&[
@@ -248,7 +254,7 @@ fn a_cursor_familys_name_is_the_words_its_variants_share_and_never_an_invented_o
 
 #[test]
 fn a_cursor_that_listed_nothing_offers_nothing() {
-    // Electron's signed-out Cursor offering nothing has no counterpart: Rust's list carries no readiness.
+    // The signed-out half is a_cursor_the_sweep_found_signed_out_offers_nothing_and_is_not_asked.
     assert!(cursor_models_from(Some(&json!({"aliases": [], "efforts": []}))).is_empty());
     assert!(cursor_models_from(None).is_empty());
 }
@@ -259,6 +265,7 @@ fn claude_hints(aliases: &[&str], efforts: &[&str]) -> Value {
     json!({"aliases": aliases, "efforts": efforts})
 }
 
+// case: offers each advertised alias, tagged as Claude, with the advertised efforts
 #[test]
 fn each_advertised_claude_alias_is_offered_with_the_advertised_efforts() {
     let models = claude_models_from(Some(&claude_hints(&["fable", "opus", "sonnet"], &["low", "medium", "high", "xhigh", "max"])));
@@ -267,6 +274,7 @@ fn each_advertised_claude_alias_is_offered_with_the_advertised_efforts() {
     assert_eq!(models[0]["supportedEfforts"], json!(["low", "medium", "high", "xhigh", "max"]));
 }
 
+// case: offers the cheapest family the help leaves out, once, and only beside advertised ones
 #[test]
 fn haiku_the_help_leaves_out_is_offered_once_and_only_beside_advertised_aliases() {
     let named = claude_models_from(Some(&claude_hints(&["sonnet", "haiku"], &[])));
@@ -303,6 +311,7 @@ fn claudes_older_versions_follow_the_current_ones_marked_for_the_fold() {
     assert!(claude_models_from(Some(&claude_hints(&[], &["high"]))).is_empty());
 }
 
+// case: keeps the account default's levels to the current models
 #[test]
 fn the_claude_account_defaults_levels_come_from_the_current_models_only() {
     let models = with_account_defaults(claude_models_from(Some(&claude_hints(&["opus"], &["low", "high"]))));
@@ -312,11 +321,12 @@ fn the_claude_account_defaults_levels_come_from_the_current_models_only() {
 
 #[test]
 fn a_claude_that_advertised_nothing_offers_nothing() {
-    // Electron's not-ready Claude offering nothing has no counterpart: Rust's list carries no readiness.
+    // The not-ready half is a_claude_the_sweep_found_not_ready_offers_nothing_and_is_not_asked.
     assert!(claude_models_from(Some(&json!({}))).is_empty());
     assert!(claude_models_from(None).is_empty());
 }
 
+// case: lists Claude models even when Codex cannot be read
 #[test]
 fn claude_models_are_listed_even_when_codex_cannot_be_read() {
     let models = catalog(&Listed { codex: None, claude: Some(claude_hints(&["opus"], &["high"])), ..Default::default() });
@@ -330,6 +340,7 @@ fn model(runtime: &str, id: &str, efforts: &[&str]) -> Value {
     json!({"id": id, "runtime": runtime, "displayName": id, "description": "", "supportedEfforts": efforts})
 }
 
+// case: offers only the levels every listed model agrees on
 #[test]
 fn the_account_default_offers_only_the_levels_every_listed_model_agrees_on() {
     let row = account_default_model(
@@ -362,6 +373,7 @@ fn an_earlier_account_default_row_is_not_evidence_for_another() {
     assert_eq!(account_default_model(&[model("codex", "account-default", &["low", "high"])], "codex"), None);
 }
 
+// case: is named for what it is, and sits under codex
 #[test]
 fn the_account_default_is_named_for_what_it_is_and_sits_under_its_runtime() {
     let row = account_default_model(&[model("codex", "gpt-5.6-sol", &["low"])], "codex").unwrap();
@@ -383,6 +395,7 @@ fn each_runtime_gets_its_own_account_default_row() {
     assert_eq!(runtimes, ["claude", "codex", "opencode"]);
 }
 
+// case: carries each runtime’s own intersection, not a shared one
 #[test]
 fn each_runtimes_account_default_carries_its_own_shared_levels() {
     let rows = with_account_defaults(vec![
@@ -406,4 +419,53 @@ fn a_runtime_that_listed_nothing_gets_no_account_default() {
 fn a_list_that_has_its_account_default_is_not_given_a_second() {
     let once = with_account_defaults(vec![model("codex", "a", &["low"])]);
     assert_eq!(with_account_defaults(once).iter().filter(|m| m["id"] == "account-default").count(), 1);
+}
+
+// ---- a Claude or a Cursor the sweep settled as not ready is not asked for its models ----
+
+fn swept(id: &str, name: &str, ready: bool, status: crate::agents::Probe) -> Vec<crate::agents::Found> {
+    let mut found = crate::agents::pending_found(id, name);
+    found.checking = false;
+    found.ready = ready;
+    found.status = status;
+    vec![found]
+}
+
+// case: offers nothing for a Cursor that is signed out, or that listed nothing
+#[test]
+fn a_cursor_the_sweep_found_signed_out_offers_nothing_and_is_not_asked() {
+    // model-catalog.ts:361: `cursor?.readiness !== 'ready'` offers nothing, whatever it listed.
+    let asked = std::cell::Cell::new(0);
+    let list = || {
+        asked.set(asked.get() + 1);
+        Some(json!({"aliases": ["composer-2.5"], "efforts": [], "models": [{"id": "composer-2.5", "displayName": "Composer 2.5"}]}))
+    };
+    let signed_out = swept("cursor", "Cursor", false, crate::agents::Probe::AuthRequired);
+    assert_eq!(listed_when_ready(Some(&signed_out), "cursor", list), None);
+    assert_eq!(asked.get(), 0, "a signed-out Cursor is not run for its list");
+    let ready = swept("cursor", "Cursor", true, crate::agents::Probe::Ready);
+    assert!(listed_when_ready(Some(&ready), "cursor", list).is_some());
+    assert_eq!(asked.get(), 1);
+}
+
+// case: offers nothing for a Claude that is not ready, or that advertised nothing
+#[test]
+fn a_claude_the_sweep_found_not_ready_offers_nothing_and_is_not_asked() {
+    // model-catalog.ts:195: `claude?.readiness !== 'ready'` offers nothing, whatever its help advertised.
+    let asked = std::cell::Cell::new(0);
+    let help = || {
+        asked.set(asked.get() + 1);
+        Some(claude_hints(&["fable"], &[]))
+    };
+    let signed_out = swept("claude", "Claude Code", false, crate::agents::Probe::AuthRequired);
+    assert_eq!(listed_when_ready(Some(&signed_out), "claude", help), None);
+    assert_eq!(asked.get(), 0, "a Claude that is not ready is not run for its help");
+    // With no sweep held yet, or Claude still being checked, there is no answer to go by and it is asked, as Codex is.
+    let mut checking = swept("claude", "Claude Code", false, crate::agents::Probe::Ready);
+    checking[0].checking = true;
+    assert!(listed_when_ready(Some(&checking), "claude", help).is_some());
+    assert!(listed_when_ready(None, "claude", help).is_some());
+    let ready = swept("claude", "Claude Code", true, crate::agents::Probe::Ready);
+    assert!(!claude_models_from(listed_when_ready(Some(&ready), "claude", help).as_ref()).is_empty());
+    assert_eq!(asked.get(), 3);
 }
