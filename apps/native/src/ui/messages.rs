@@ -306,6 +306,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     let mut messages = col().w_full().max_w(super::thread_view::THREAD_MAX).gap(COLUMN_GAP).padding(24.0);
     // Whether anything is in the column above the first bubble, which then opens its turn the turn gap down.
     let mut column_opened = false;
+    let mut time_marker_painted = false;
     // A stitched turn already places its divider at the point the handoff happened.
     let stitched_handoffs: std::collections::HashSet<&str> = items.iter().filter_map(|item| match item {
         ledger::Item::Handoff { to, .. } => Some(to.mission_id.as_str()),
@@ -498,7 +499,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             messages = messages.children(memory_receipt(std::mem::replace(&mut memory_mission, next)));
         }
         for marker in markers.iter().filter(|m| m.before_item == index) {
-            column_opened = true;
+            time_marker_painted = true;
             messages = messages.child(time_marker::view(marker, p));
         }
         if let Some(&(at, _)) = given_way.iter().find(|(at, end)| (*at..*end).contains(&index)) {
@@ -982,7 +983,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 )
                 // shell.css:10500–10506 gives automatic check-fix turns the
                 // inter-turn gap, but not if first in the thread column.
-                .mt(turn_gap_above(!column_opened, false))
+                .mt(turn_gap_above(!column_opened && !time_marker_painted, false))
             }
             ledger::Item::EditCheck {
                 mission_id,
