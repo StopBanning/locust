@@ -97,7 +97,10 @@ pub(super) fn close(s: &mut State) {
 fn current(s: &State, expected: &Owner) -> bool {
     s.file_view_page.owner.as_ref() == Some(expected) && owner(s).as_ref() == Some(expected)
         && crate::pages::is(s, crate::pages::Page::Conversation)
-        && !reply_actions::history::showing(s)
+}
+
+fn visible(s: &State, expected: &Owner) -> bool {
+    current(s, expected) && !reply_actions::history::showing(s)
 }
 
 fn select(s: &mut State, expected: &Owner, page: bool) {
@@ -144,7 +147,7 @@ fn command(s: &State, command: Command) -> bool {
 }
 
 fn point(s: &mut State, expected: &Owner) {
-    if !current(s, expected) { return; }
+    if !visible(s, expected) { return; }
     if s.file_view_page.picking.is_some() {
         command(s, Command::CancelPoint);
     } else {
@@ -183,13 +186,13 @@ fn page_quote(name: &str, point: &BrowserPoint) -> String {
 pub(super) fn escape(s: &State, event: &KeyEvent) -> bool {
     matches!(event.key, Key::Escape)
         && s.file_view_page.picking.is_some()
-        && s.file_view_page.owner.as_ref().is_some_and(|place| current(s, place))
+        && s.file_view_page.owner.as_ref().is_some_and(|place| visible(s, place))
         && command(s, Command::CancelPoint)
 }
 
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
-    if let Some(place) = s.file_view_page.owner.as_ref() && !current(s, place) {
+    if let Some(place) = s.file_view_page.owner.as_ref() && !visible(s, place) {
         // Scope errors (a different folder/conversation or closed file) retire the ephemeral surface and all answers.
         // A temporarily occluded page (a different app tab or showing history) is hidden instead.
         if owner(s).as_ref() != Some(place) {
@@ -207,7 +210,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     });
     if let Some(answer) = answer {
         s.file_view_page.picking = None;
-        if let Some(place) = s.file_view_page.owner.as_ref().filter(|place| current(s, place)) {
+        if let Some(place) = s.file_view_page.owner.as_ref().filter(|place| visible(s, place)) {
             match answer {
                 PointAnswer::Nothing => {}
                 PointAnswer::Refused { message, .. } => s.file_view_page.said = Some(message),
@@ -228,10 +231,10 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     #[cfg(target_os = "macos")]
     if let Some(host) = &s.file_view_page.host {
         if s.file_view_page.tab.is_some() || std::mem::take(&mut s.file_view_page.sync_pending) {
-            let visible = s.file_view_page.owner.as_ref().is_some_and(|place| current(s, place));
-            crate::invariants::lock(host).occluded = !visible || crate::browser_panel::occluded(s);
+            let shown = s.file_view_page.owner.as_ref().is_some_and(|place| visible(s, place));
+            crate::invariants::lock(host).occluded = !shown || crate::browser_panel::occluded(s);
             changed |= crate::browser_mac::sync_file_preview(host).unwrap_or(false);
-            if visible {
+            if shown {
                 // The existing browser host cadence while a WebKit request or pointer action is live; never wakes an idle window.
                 if let Some(tab) = crate::invariants::lock(host).tabs.first() && (tab.loading || !tab.commands.is_empty() || s.file_view_page.picking.is_some()) {
                     tx.wake_after(Duration::from_millis(100));
@@ -298,7 +301,7 @@ pub(super) fn page_body(s: &State, l: &Look) -> Option<El> {
         .or_else(|| s.file_view_page.said.as_deref().map(|said| (said, l.c("amber-text"))));
     // The host view is an AppKit child, not a Rune element; this band keeps the hint visible without
     // inserting it into the page DOM (which could alter it) or intercepting the page's input.
-    Some(col().key("file-reader/pagewrap").w_full().grow(1.0).min_h(0.0).fill([1., 1., 1., 1.])
+    Some(col().key("file-reader/pagewrap").w_full().grow(1.0).min_h(0.0).fill(rune::Color::WHITE)
         .children(hint.map(|(said, ink)| row().key("file-reader/pagehint-band").w_full().center()
             .padding(l.t.px("space-4")).child(text(said.to_owned()).key("file-reader/pagehint").role("status").wrap()
                 .px(l.t.px("space-4")).py(l.t.px("space-2")).radius(l.t.px("radius-control"))
@@ -307,7 +310,7 @@ pub(super) fn page_body(s: &State, l: &Look) -> Option<El> {
         .child(col().key("file-reader/frame").label(format!("{}, running", crate::file_menu::file_base_name(&owner.path)))
             .w_full().grow(1.0).min_h(0.0)
             .on_layout_tx(move |s: &mut State, rect, tx| {
-                if current(s, &owner) && let Some(host) = &s.file_view_page.host {
+                if visible(s, &owner) && let Some(host) = &s.file_view_page.host {
                     let mut host = crate::invariants::lock(host);
                     if host.rect != rect {
                         host.rect = rect;
