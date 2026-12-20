@@ -3806,8 +3806,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // of screen. Workroom's own column mounts it immediately before the composer.
     if page != pages::Page::Conversation && !home_with_composer && s.keychain_asking {
         thread = col().grow(1.0).h_full().min_w(0.0)
-            .child(thread)
-            .children(crate::keychain_note::view(true, p.dark));
+            .child(thread.grow(1.0).min_h(0.0))
+            .children(crate::keychain_note::view(true, p.dark).map(|note| note.shrink_weight(0.0)));
     }
     if let Some(find) = thread_find_bar(s, &p) {
         thread = col()
