@@ -1346,7 +1346,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .child(conversation_header_identity(s, teammate, owner, &l, cx))
                     .children(actions)
             }))
-            .children(crate::exchange_strip::view(s, p))
+            .children(crate::exchange_strip::view_in(s, p, cx))
             .child(transcript_box)
             .child(terminal_panel::commands(s, p))
             .child(commit_panel::view(s, p).map_or_else(row, |panel| row().w_full().px(24.0).pb(8.0).child(panel)))
@@ -2168,7 +2168,7 @@ fn composer_with_status(composer: El, status: Option<El>, has_queued: bool) -> E
 }
 
 /// The CSS content width, before each column's 24-point gutters.
-fn thread_width(window: f32, compact: bool) -> f32 {
+pub(super) fn thread_width(window: f32, compact: bool) -> f32 {
     if compact { (window * 0.84).clamp(700.0, 840.0) }
     else { (window * 0.68).clamp(760.0, 840.0) }
 }

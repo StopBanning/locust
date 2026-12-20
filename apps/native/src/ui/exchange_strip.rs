@@ -94,17 +94,22 @@ pub(super) fn compute(s: &State) -> Option<(ExchangeOverview, u32)> {
     Some((overview, s.relay_hop_cap))
 }
 
+#[cfg(test)]
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
-    let (exchange, cap) = compute(s)?;
-    let tip_key = s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()).unwrap_or_default();
-    Some(strip(s, p, &exchange, cap, &tip_key))
+    view_in(s, p, None)
 }
 
-// Electron shell.css:3533–3545 and tokens.css:665. The window width is measured
-// in the protected thread caller; this strip can use the shared ceiling only.
-const THREAD_CONTENT_MAX: f32 = 840.0;
+pub(super) fn view_in(s: &State, p: &Palette, cx: Option<&Cx<State>>) -> Option<El> {
+    let (exchange, cap) = compute(s)?;
+    let tip_key = s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()).unwrap_or_default();
+    // shell.css:3541 / tokens.css:679: the strip uses the normal whole-window clamp,
+    // even beside a thread using the compact measure. The parent can still narrow it.
+    let width = cx.and_then(|cx| cx.layout_with("app-body", |r| crate::thread_view::thread_width(r[2], false)))
+        .unwrap_or(crate::thread_view::THREAD_MAX - 48.0);
+    Some(strip(s, p, &exchange, cap, &tip_key, width))
+}
 
-fn strip(s: &State, p: &Palette, exchange: &ExchangeOverview, cap: u32, tip_key: &str) -> El {
+fn strip(s: &State, p: &Palette, exchange: &ExchangeOverview, cap: u32, tip_key: &str, width: f32) -> El {
     use crate::look::{controls::{glyph, button, Look, Tone}, icons};
     let l = Look::new(p.dark);
     let muted = l.c("text-muted");
@@ -119,7 +124,7 @@ fn strip(s: &State, p: &Palette, exchange: &ExchangeOverview, cap: u32, tip_key:
     let cost = locust_core::benchmark::cost_line(exchange.cost.as_ref());
     let cap_noun = if cap == 1 { "reply" } else { "replies" };
     let hops_line = format!("{} of {cap} automatic {cap_noun}", exchange.hops);
-    let frame = || row().key("exchange-strip").instant_changes().w_full().max_w(THREAD_CONTENT_MAX).self_center()
+    let frame = || row().key("exchange-strip").instant_changes().w_full().max_w(width).self_center()
         .center_y().gaps(l.t.px("space-3"), l.t.px("space-4")).flex_wrap()
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout();
     let users = || glyph(&l, &icons::USERS, 12.0, Some(muted)).key("exchange-users").a11y_hidden();
