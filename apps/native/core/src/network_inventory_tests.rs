@@ -157,3 +157,15 @@ fn a_chat_socket_goes_only_to_a_host_under_its_providers_domain() {
         assert!(!accepts(&format!("wss://.{domain}/"), false, domain));
     }
 }
+
+#[test]
+fn the_html_file_viewer_runs_on_the_existing_local_preview_transport_only() {
+    let viewer = include_str!("../../src/ui/file_view_page.rs");
+    let host = include_str!("../../src/browser_mac.rs");
+    assert!(NETWORK.contains("HTML FileViewer on Mac."));
+    assert!(viewer.contains("fresh.open_page(tab, Path::new(&absolute), &place.folder)"));
+    assert!(viewer.contains("sync_file_preview(host)") && host.contains("sync_in(shared, &FILE_PREVIEW)"));
+    assert!(!viewer.contains("browser_tools::") && !viewer.contains(".navigate("));
+    assert!(host.contains("WKWebsiteDataStore::nonPersistentDataStore"));
+    assert!(host.contains("if self.ivars().preview {\n                return None;"));
+}

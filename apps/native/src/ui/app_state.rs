@@ -615,6 +615,7 @@ pub(super) struct State {
     /// Current zoom and pan of a picture open in the file viewer (ZoomableImage.tsx `view`).
     pub(super) file_view_draft: Option<String>,
     pub(super) file_view_folder: Option<std::path::PathBuf>,
+    pub(super) file_view_page: crate::file_view_page::FilePage,
     pub(super) file_view_history: reply_actions::history::History,
     pub(super) viewer_image_view: Option<crate::step_pictures::ImageView>,
     /// The picture pane's size as it was last laid out (ZoomableImage.tsx `size`, which a ResizeObserver keeps).
@@ -991,6 +992,7 @@ impl Default for State {
             file_view: None,
             file_view_draft: None,
             file_view_folder: None,
+            file_view_page: Default::default(),
             file_view_history: Default::default(),
             viewer_image_view: None,
             viewer_pane: None,

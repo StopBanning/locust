@@ -336,6 +336,8 @@ mod link_open;
 mod folder_line_pick;
 #[path = "ui/reply_page_ui.rs"]
 mod reply_page_ui;
+#[path = "ui/file_view_page.rs"]
+mod file_view_page;
 #[path = "ui/page_points_ui.rs"]
 mod page_points_ui;
 #[path = "ui/remote_control_card.rs"]
@@ -2403,7 +2405,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if issue_list::key(s, event) {
         return true;
     }
-    if page_points_ui::key(s, event) {
+    if file_view_page::escape(s, event) || page_points_ui::key(s, event) {
         return true;
     }
     if thread_view::mode_menu_digit(s, event) {
@@ -3082,6 +3084,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     bench_opened(s);
     changed |= browser_panel::poll(s, tx);
     changed |= page_points_ui::poll(s);
+    changed |= file_view_page::poll(s, tx);
     changed |= step_pictures::poll_changed(s, now);
     changed |= pdf_pages_ui::poll_changed(s, now);
     changed |= changes_panel::poll(s);
