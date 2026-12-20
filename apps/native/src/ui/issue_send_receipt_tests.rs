@@ -173,7 +173,11 @@ fn fixture(queued: bool) {
         poll_remembered(s);
     });
     issue_done.recv_timeout(WAIT).expect("the first issue read finished before the host write");
-    rt.update(|s, _| assert!(poll_remembered(s)));
+    rt.update(|s, _| {
+        // The request poll may itself have consumed a fast read.
+        poll_remembered(s);
+        assert!(!s.issues.remembered_job.is_pending());
+    });
     rt.frame(0.016);
     assert_eq!(rt.state.issues.requested_issue.as_deref(), Some(TIP));
     assert!(rt.state.issues.remembered_issue.is_none());
@@ -195,7 +199,11 @@ fn fixture(queued: bool) {
     rt.update(|s, _| { poll_remembered(s); });
     if retry {
         issue_done.recv_timeout(WAIT).expect("the receipt-triggered reread finished");
-        rt.update(|s, _| assert!(poll_remembered(s)));
+        rt.update(|s, _| {
+            // The request poll may itself have consumed a fast read.
+            poll_remembered(s);
+            assert!(!s.issues.remembered_job.is_pending());
+        });
     }
     rt.frame(0.016);
     assert_eq!(chip(&rt).as_deref(), Some("#23"), "the header reflects the admitted mission's issue");
