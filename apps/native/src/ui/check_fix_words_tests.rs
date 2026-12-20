@@ -297,9 +297,8 @@ fn the_mounted_check_fix_gap_follows_the_preceding_painted_child() {
             "turn" => nodes.iter().find(|e| e.key.as_deref().is_some_and(|k| k.ends_with("/ledger-item-1"))).unwrap().rect,
             _ => {
                 // Removing the start marker leaves the line as the first painted child. Nothing inserted above it.
-                let first = line.path.rsplitn(3, '/').last().unwrap();
-                let book = nodes.iter().find(|e| e.path == first).unwrap();
-                let inset = tokens.px("space-8");
+                let book = nodes.iter().find(|e| e.key.as_deref() == Some("messages")).unwrap();
+                let inset = tokens.px("space-7");
                 assert!((line.rect[1] - book.rect[1] - inset).abs() < 0.5, "{:?} {:?}", line.rect, book.rect);
                 continue;
             }
