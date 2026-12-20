@@ -189,6 +189,20 @@ fn when_the_live_step_closes_the_orb_disappears_and_the_thread_stops_waking() {
     assert_eq!(rt.wake_deadline(), None);
 }
 
+/// ThreadItems.tsx draws the live caption, and with it the clock, only while the turn runs (`live_visible`): a cached
+/// projection left after the run ends must not keep the clock asking for a wake every second.
+#[test]
+fn the_live_clock_stops_with_the_turn_even_while_a_cached_live_line_remains() {
+    let mut rt = thread(&[started("t1", "read_file", "", None)], false);
+    assert!(live_clock_second(&rt.state).is_some(), "a running turn's clock ticks");
+    rt.update(|s, tx| {
+        tx.instant();
+        s.ledger.as_mut().unwrap().snapshot.running = false;
+    });
+    assert!(rt.state.ledger.as_ref().unwrap().snapshot.live.is_some(), "the cached projection is still there");
+    assert_eq!(live_clock_second(&rt.state), None, "no clock once the turn has stopped");
+}
+
 mod mapping {
     use super::*;
 
