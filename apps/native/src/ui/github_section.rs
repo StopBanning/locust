@@ -224,8 +224,17 @@ fn button(l: &crate::look::controls::Look, label: &str, key: &str, primary: bool
         crate::look::controls::button(l, label, crate::look::controls::Tone::Neutral, false)
     };
     let e = if primary { e.border(1.0, rune::Color::TRANSPARENT) } else { e };
-    let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
-    crate::look::press::let_go(e.border_layout().hover_motion(hover, hover)).key(key.to_owned())
+    let hover = crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS);
+    let e = e.border_layout().hover_motion(hover, hover).cursor(rune::Cursor::Pointer);
+    // Both primary variants use the same CSS transform transition
+    // (GitHubAccount.tsx:189–204,243–254; shell.css:11317–11335).
+    // An ordinary button transitions only its background and border (shell.css:686–712).
+    let press = if primary {
+        crate::look::press::ease(crate::look::motion::PRESS_RELEASE_SECONDS)
+    } else {
+        rune::Curve::Instant
+    };
+    e.press_transition(press, press).key(key.to_owned())
 }
 
 fn rule(l: &crate::look::controls::Look, key: &str) -> El {
