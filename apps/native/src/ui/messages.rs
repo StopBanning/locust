@@ -1429,7 +1429,9 @@ fn live_rail_text(words: impl Into<String>, ink: rune::Color) -> El {
 /// Shape it between two glyphs when measuring so a trailing space cannot trim.
 fn live_rail_dot(key: &'static str, ink: rune::Color) -> El {
     let advance = rune::text::advance("· ·", RAIL_META) - rune::text::advance("·", RAIL_META);
-    live_rail_text("·", ink).key(key).w(advance)
+    // CSS generates its glyph in paint; it is not another piece of the
+    // caption's text. Keep its exact font/advance without a spoken text node.
+    live_rail_text("·", ink).key(key).w(advance).role("presentation").a11y_hidden()
 }
 
 
