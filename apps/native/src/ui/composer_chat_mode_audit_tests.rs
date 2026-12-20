@@ -311,3 +311,20 @@ fn background_send_leaves_other_boxes_alone_and_does_not_replace_an_active_start
     assert_eq!(s.background_runs.runs[0].id, "background-fixture");
     assert!(!crate::background_runs::chosen(&s));
 }
+
+#[test]
+fn a_background_launch_with_a_missing_named_account_refuses_instead_of_switching_accounts() {
+    // case: App.tsx:5068–5075 and main/index.ts:6103–6117 forward the chosen named account
+    // through the same start, never changing it to the machine's sign-in.
+    use locust_core::claude_background::BackgroundHost;
+    let dir = BackgroundFixtureDir::new();
+    let store = store::Store::new(dir.path().join("native"), dir.path().join("electron")).unwrap();
+    let account = Some("a_missing_for_background");
+    let refused = native::account_launch_env(&store, "claude", account).unwrap_err();
+    let watcher = native::background_runs_for_with_program(
+        &store, "/__locust_never_run_a_different_background_account__", vec![], vec![],
+    );
+    let result = watcher.host().run_claude(&["--bg".into()], dir.path(), account);
+    assert_ne!(result.code, 0);
+    assert_eq!(result.stderr, refused, "stop at account authority before reaching the executable");
+}
