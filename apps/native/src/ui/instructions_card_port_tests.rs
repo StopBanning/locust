@@ -381,6 +381,14 @@ fn a_key_is_refused_even_without_a_writable_team_store() {
 // answer is a muted standing note with the check, and its long sentence uses pretty wrapping.
 #[test]
 fn job175_the_saved_interview_note_keeps_electrons_status_and_pretty_wrapping() {
+    // Two whole windows built and drawn in one debug test need more than a test thread's 2 MB on a Mac (it overflowed
+    // there, not on Linux); the app draws on its main thread, which has 8 MB, so the test gets the same.
+    std::thread::Builder::new().stack_size(8 << 20)
+        .spawn(the_saved_interview_note_keeps_electrons_status_and_pretty_wrapping).unwrap().join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn the_saved_interview_note_keeps_electrons_status_and_pretty_wrapping() {
     const WORDS: &str = "Saved as Ada’s instructions. Ada follows them from its next turn; change them any time in Ada’s settings.";
     const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
     const TSX: &str = include_str!("../../../desktop/src/renderer/src/components/InstructionsCard.tsx");

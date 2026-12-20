@@ -58,8 +58,8 @@ fn changes_panel_draws_markdown_file_as_struck_and_marked_words_and_toggles_to_l
     assert!(said.contains(&"Changed".to_owned()), "{said:?}");
     assert!(said.contains(&"Added".to_owned()), "{said:?}");
     assert!(said.contains(&"Removed".to_owned()), "{said:?}");
-    assert!(said.contains(&"Requests close at ".to_owned()), "{said:?}");
-    assert!(said.contains(&"Cutoff · ".to_owned()), "{said:?}");
+    assert!(said.contains(&"Requests close at 43 pm on Friday.".to_owned()), "{said:?}");
+    assert!(said.contains(&"Cutoff · 43 pm".to_owned()), "{said:?}");
     assert!(said.contains(&"Review · Monday".to_owned()), "{said:?}");
     assert!(said.contains(&"• Old rule nobody follows".to_owned()), "{said:?}");
     assert!(
@@ -70,34 +70,25 @@ fn changes_panel_draws_markdown_file_as_struck_and_marked_words_and_toggles_to_l
     // Old words carry the deletion mark fill and new words carry the addition mark fill.
     let del_bg = color("#4a2429");
     let add_bg = color("#1f4029");
-    let del_four = els
-        .iter()
-        .find(|e| e.text.as_deref() == Some("4") && e.fill == del_bg);
-    let add_three = els
-        .iter()
-        .find(|e| e.text.as_deref() == Some("3") && e.fill == add_bg);
-    assert!(del_four.is_some(), "struck old word '4' missing: {said:?}");
-    assert!(add_three.is_some(), "marked new word '3' missing: {said:?}");
+    // Since dot job 175 a passage is one paragraph whose marks are painted inline (DocumentChange.tsx:19-30), so the
+    // struck "4" and marked "3" are painted backgrounds inside it, not elements of their own.
+    let painted = |c: rune::Color| rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_RECT
+        && [c.premul(1.0), c.premul_srgb(1.0)].into_iter()
+            .any(|want| i.fill.into_iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-4)));
+    assert!(painted(del_bg), "struck old word '4' missing: {said:?}");
+    assert!(painted(add_bg), "marked new word '3' missing: {said:?}");
 
     // Whole-word check: Monday -> Tuesday never splits inside "day".
     let rt_day = panel_of(
         "diff --git a/plan.md b/plan.md\n--- a/plan.md\n+++ b/plan.md\n@@ -1 +1 @@\n-Ship on Monday\n+Ship on Tuesday\n",
     );
-    let day_els = rt_day.elements();
-    assert!(
-        day_els
-            .iter()
-            .any(|e| e.text.as_deref() == Some("Monday") && e.fill == del_bg),
-        "Monday should be struck whole: {:?}",
-        texts(&rt_day)
-    );
-    assert!(
-        day_els
-            .iter()
-            .any(|e| e.text.as_deref() == Some("Tuesday") && e.fill == add_bg),
-        "Tuesday should be marked whole: {:?}",
-        texts(&rt_day)
-    );
+    // One paragraph since dot job 175: a split inside "day" would read "Ship on MonTuesday", so the whole words show
+    // in the text, and one struck and one marked background are painted (DocumentChange.tsx:19-30).
+    assert!(texts(&rt_day).contains(&"Ship on MondayTuesday".to_owned()), "Monday and Tuesday kept whole: {:?}", texts(&rt_day));
+    let count = |c: rune::Color| rt_day.instances.iter().filter(|i| i.params[1] == rune::render::KIND_RECT
+        && [c.premul(1.0), c.premul_srgb(1.0)].into_iter()
+            .any(|want| i.fill.into_iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-4))).count();
+    assert_eq!((count(del_bg), count(add_bg)), (1, 1), "one struck Monday, one marked Tuesday");
 
     // Clicking "Show the lines that changed" switches to the line diff, and "Show it as words" switches back.
     let (x, y) = rt
