@@ -372,7 +372,7 @@ fn a_cell_with_no_answer_says_so_quietly() {
     let failed = info(&rt, "compare-said-b");
     assert_eq!(failed.text.as_deref(), Some(said(VIEW_TSX, "cell.running ? 'Starting…' : '", "'").as_str()));
     assert!(same(failed.text_color.unwrap(), quiet) && near(l.ty.body.size, length(&l, decl(".lc-compare__quiet", "font-size"))));
-    assert!(!same(info(&rt, "compare-said-a").text_color.unwrap(), quiet), "an answer is not quiet");
+    assert!(!same(words_of(&rt, "compare-said-a").text_color.unwrap(), quiet), "an answer is not quiet");
     let rt = screen(|s| {
         s.compare.snapshots.insert("m_b".into(), ledger::Snapshot { tip: "m_b".into(), running: true, ..Default::default() });
     });
@@ -523,9 +523,9 @@ fn the_followup_has_its_own_bubble_and_does_not_erase_an_earlier_answer() {
         });
     });
     let question = info(&rt, "compare-question");
-    let first = info(&rt, "compare-said-a-0");
+    let first = words_of(&rt, "compare-said-a-0");
     let second_question = info(&rt, "compare-question-1");
-    let second = info(&rt, "compare-said-a");
+    let second = words_of(&rt, "compare-said-a");
     assert!(question.rect[1] < first.rect[1] && first.rect[1] < second_question.rect[1] && second_question.rect[1] < second.rect[1]);
     assert_eq!(first.text.as_deref(), Some("It lets you check out a second branch in its own folder."));
     assert_eq!(second_question.text.as_deref(), Some("Which branch changed?"));
