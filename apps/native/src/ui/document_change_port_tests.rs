@@ -52,11 +52,15 @@ fn panel_at(diff: &str, dark: bool, reply_size: &str, width: f32) -> rune::Runti
         })),
         ..Panel::default()
     };
-    let mut rt = rune::Runtime::new(
-        s, |s, _| view(s, &Palette::new(s.appearance.unwrap_or(true))), (width, 900.0), rune::Env::new(dark, 1.0),
+    let mut rt = rune::Runtime::with_text(
+        s, |s, _| view(s, &Palette::new(s.appearance.unwrap_or(true))), (width, 900.0), rune::Env::new(dark, 1.0), fonts(),
     );
     rt.frame(0.0);
     rt
+}
+
+fn fonts() -> rune::text::TextSystem {
+    rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES)
 }
 
 fn keyed<'a>(els: &'a [rune::ElementInfo], key: &str) -> &'a rune::ElementInfo {
@@ -112,10 +116,9 @@ fn document_change_names_passages_in_secondary_interface_ink_and_marks_the_words
         assert_eq!(prop(rule, "font-weight"), "600");
         assert_eq!(prop(rule, "text-transform"), "none");
         let size = px(prop(rule, "font-size"));
-        let reference = rune::text::measure(
-            "Changed", &[], rune::TextStyle { size, weight: 600.0, ..crate::look::locust_type().body.lh(size * 1.55) }, None,
-        );
-        assert!((label.rect[2] - reference.0).abs() <= 1.0, "{:?} vs {reference:?}", label.rect);
+        let style = rune::TextStyle { size, weight: 600.0, ..crate::look::locust_type().body.lh(size * 1.55) };
+        let reference = fonts().layout_rich("Changed", &[], style, 1.0, None).full_width();
+        assert!((label.rect[2] - reference).abs() <= 1.0, "{:?} vs {reference:?}", label.rect);
         let words = keyed(&els, "changes-doc-words-0-0");
         assert_eq!(words.text.as_deref(), Some("Requests close at 43 pm on Friday."));
         for selector in ["\n.lc-docchange__words del {", "\n.lc-docchange__words ins {"] {
@@ -186,7 +189,6 @@ fn a_long_document_change_keeps_its_marks_on_the_third_prose_line() {
     let inset = px(prop("\n.lc-docchange__passage {", "padding").split_whitespace().last().unwrap());
     let border = px(prop("\n.lc-docchange__passage {", "border").split_whitespace().next().unwrap());
     let outer = px(prop("\n.lc-docchange {", "padding").split_whitespace().nth(1).unwrap());
-    let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let rt = panel_at(&patch, true, "standard", inner + (inset + border + outer) * 2.0);
     let els = rt.elements();
     let words = keyed(&els, "changes-doc-words-0-0");
@@ -204,7 +206,7 @@ fn a_long_document_change_keeps_its_marks_on_the_third_prose_line() {
         assert!(chip.rect[1] >= (words.rect[1] + 2.0 * line_px).floor(),
             "the mark is inline on line three: {:?}", chip.rect);
         assert!(chip.rect[0] > words.rect[0] + 20.0, "not a detached row");
-        let (width, _) = rune::text::measure(mark, &[], crate::look::type_::prose("standard"), None);
+        let width = fonts().layout_rich(mark, &[], crate::look::type_::prose("standard"), 1.0, None).full_width();
         assert!((chip.rect[2] - width - 2.0 * pad).abs() <= 1.0,
             "the inline mark reserves its padding: {:?}, glyph {width}", chip.rect);
         chip
