@@ -101,8 +101,15 @@ pub(super) fn offered(s: &State) -> bool {
 /// Captured at the send or queue boundary, not inferred from the prepared prompt.
 pub(super) fn staged_for(s: &State, typed: &str) -> Option<StartedIssue> {
     let staged = s.issues.staged.as_ref()?;
-    (target(s).as_ref() == Some(&staged.target) && typed.trim() == staged.brief.trim())
-        .then(|| s.issues.pending.clone()).flatten()
+    let issue = s.issues.pending.as_ref()?;
+    if target(s).as_ref() != Some(&staged.target) { return None; }
+    // App.tsx:5740,11098 accepts the explicit marker. github-issue.ts:170–172
+    // generates "Fix #N:" and its URL, so that actual brief also keeps its
+    // attribution after the person adds to it. Neither can create metadata.
+    let marked = typed.contains(&format!("GitHub issue #{}", issue.number));
+    let original_marker = typed.lines().any(|line| line.trim() == issue.url)
+        && typed.lines().any(|line| line.trim_start().starts_with(&format!("Fix #{}:", issue.number)));
+    (marked || original_marker).then(|| issue.clone())
 }
 
 pub(super) fn set_waker(s: &mut State, waker: Waker) {
@@ -116,6 +123,7 @@ pub(super) fn reload_on_receipt(s: &mut State) {
 }
 
 fn shown_mission(s: &State) -> Option<&str> {
+    if !crate::pages::is(s, crate::pages::Page::Conversation) { return None; }
     s.ledger.as_ref().filter(|pane| !pane.loading)
         .map(|pane| pane.snapshot.tip.as_str()).filter(|id| ledger::safe_id(id))
 }
@@ -667,4 +675,26 @@ mod issue_chip_receipt_tests {
         rt.frame(0.016);
         assert_eq!(text(&rt), None, "no previous or unsent issue on the first frame of this mission");
     }
+
+    // case: App.tsx:5738–5740,11098–11102, github-issue.ts:166–177.
+    #[test]
+    fn editing_a_picked_brief_keeps_its_issue_only_in_the_origin_draft() {
+        let mut s = State::default();
+        crate::scenes::thread_rich_scene(&mut s);
+        s.home.folder_path = Some("/tmp/issue-first".into());
+        let here = target(&s).expect("a real thread and folder own the picked issue");
+        let issue = StartedIssue { number: 23, title: "Confirm the narrow header".into(),
+            url: "https://github.com/acme/locust/issues/23".into() };
+        let brief = format!("Fix #23: {}\n{}", issue.title, issue.url);
+        s.issues.staged = Some(StagedIssue { target: here, brief: brief.clone() });
+        let edited = format!("{brief}\n\nWrite tests too.");
+        assert_eq!(staged_for(&s, &edited), None, "a typed phrase cannot manufacture issue metadata");
+        s.issues.pending = Some(issue.clone());
+        assert_eq!(staged_for(&s, &edited), Some(issue.clone()));
+        assert_eq!(staged_for(&s, "Use GitHub issue #23 to check the header"), Some(issue));
+        assert_eq!(staged_for(&s, "Read the header notes, not the issue"), None);
+        s.home.folder_path = Some("/tmp/issue-other".into());
+        assert_eq!(staged_for(&s, &edited), None, "that marker belongs to its original draft and folder");
+    }
+
 }
