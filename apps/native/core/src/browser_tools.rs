@@ -121,8 +121,8 @@ impl Registration {
             crate::invariants::lock(&host)
                 .profiles
                 .iter()
-                .any(|(id, _)| id == teammate)
-                .then(|| teammate.into()),
+                .any(|(id, _)| id == &teammate)
+                .then(|| teammate.clone()),
         );
         // Waits in `accept` until a connection comes; dropping the registration wakes it with one of its own
         // (speed-3 row 5: a 20 ms poll woke the Mac 50 times a second while a turn had the browser).
