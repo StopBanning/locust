@@ -637,11 +637,22 @@ pub fn steps_line(items: &[Item], finished: bool, workspace: Option<&str>, open:
             }
             "created" | "edited" | "deleted" => {
                 let many = format!("{kind} {}", pluralize(held.names.len().max(1), "file"));
-                let lone = held.names.len() == 1;
+                // missionView.ts:3441–3447,512–523 and 2475–2477: an unreported,
+                // pathless edit can still *say* its tool name when it is the only
+                // kind of work. Keep that name out of the counted file targets.
+                let label = if held.names.len() == 1 {
+                    held.names.first().map(String::as_str)
+                } else if held.names.is_empty() && *kind == "edited" && phrases.len() == 1 {
+                    let mut tools = details.iter().filter(|detail| detail.kind == Kind::Edit && !detail.failed)
+                        .map(|detail| detail.tool);
+                    tools.next().filter(|first| !first.is_empty() && tools.all(|tool| tool == *first))
+                } else {
+                    None
+                };
                 word(
-                    if lone { format!("{kind} {}", short_name(&held.names[0])) } else { many.clone() },
-                    Some(if lone { format!("{kind} a file") } else { many.clone() }),
-                    Some(if lone { format!("{kind} {}", held.names[0]) } else { many }),
+                    label.map_or_else(|| many.clone(), |label| format!("{kind} {}", short_name(label))),
+                    Some(if label.is_some() { format!("{kind} a file") } else { many.clone() }),
+                    Some(label.map_or(many, |label| format!("{kind} {label}"))),
                 );
             }
             "tool" => {
