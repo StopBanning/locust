@@ -324,12 +324,11 @@ fn the_workroom_replaces_the_memory_button_background_on_hover_and_back_at_once(
     // the same rounded button uses the alpha wash *instead of* raised.
     // It has no transition, and the rest/hover backgrounds share one edge.
     let current = "memory-card-head-synthetic-ledger";
-    let rest = "memory-card-wash-rest-synthetic-ledger";
-    let hot = "memory-card-wash-hover-synthetic-ledger";
     for dark in [true, false] {
         let mut state = State::default();
         crate::scenes::thread_end_scene(&mut state);
         state.appearance = Some(dark);
+        state.mac_glass = false;
         let mut rt = Runtime::new(state, crate::view, (1219.0, 800.0), Env::new(dark, 1.0));
         settle(&mut rt);
         let l = crate::look::controls::Look::new(dark);
@@ -338,8 +337,14 @@ fn the_workroom_replaces_the_memory_button_background_on_hover_and_back_at_once(
         let pointer = token(declaration(".lc-activity:hover", "background"));
         let ground = l.c("bg-window");
         let paint = |rt: &Runtime<State>| {
-            [current, rest, hot].into_iter().filter_map(|key| rt.painted_fill(key))
-                .fold(ground.premul(1.0), |under, fill| rune::color::over(fill.premul(1.0), under))
+            // The final instances, not the authored fill: their opacity
+            // includes the hover group's contribution. Sample the interiors
+            // of the rounded rects at the exact bounds of the real button.
+            let bounds = shown(rt, current).rect;
+            rt.instances.iter()
+                .filter(|i| i.params[1] == rune::render::KIND_RECT
+                    && i.rect.iter().zip(bounds).all(|(a, b)| (a - b).abs() < 1.0))
+                .fold(ground.premul(1.0), |under, i| rune::color::over(i.fill, under))
         };
         let same = |actual: [f32; 4], expected: [f32; 4], at: &str| {
             assert!(actual.iter().zip(expected).all(|(a, b)| (a - b).abs() < 0.002),
