@@ -4516,7 +4516,9 @@ struct ThreadKeptScope {
     profile: KeptSourceKey,
 }
 
-fn kept_scope_press(scope: Option<&ThreadKeptScope>, action: impl Fn(&mut State, Option<&ThreadKeptScope>) + 'static) -> impl Fn(&mut State) + 'static {
+fn kept_scope_press<F>(scope: Option<&ThreadKeptScope>, action: F) -> impl Fn(&mut State) + 'static + use<F>
+where F: Fn(&mut State, Option<&ThreadKeptScope>) + 'static
+{
     let scope = scope.cloned();
     move |s| {
         if let Some(scope) = &scope {
