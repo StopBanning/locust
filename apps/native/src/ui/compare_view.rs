@@ -4546,8 +4546,8 @@ pub(super) fn kept_in_conversation(s: &State, p: &Palette) -> Option<El> {
     let banner = row().key("thread-kept-tune").w_full().items_baseline()
         .px(l.t.px("space-6")).py(l.t.px("space-4")).gap(l.t.px("space-3"))
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
-        .child(text(words).key("thread-kept-tune-said").font(caption).color(l.c("text-muted")).grow(1.0).wrap())
-        .child(row().key("open-thread-comparison").role("button").label(link).focusable(true)
+        .child(text(words).key("thread-kept-tune-said").font(caption).color(l.c("text-muted")).min_w(0.0).shrink().wrap())
+        .child(row().key("open-thread-comparison").role("button").label(link).focusable(true).shrink_weight(0.0)
             .child(text(link).font(caption).color(l.c("text-primary"))
                 .spans(vec![rune::Span::new(0, link.len()).underline(l.c("lime-border"))]).a11y_hidden())
             .on_press(move |s: &mut State| {
