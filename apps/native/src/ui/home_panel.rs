@@ -27,6 +27,9 @@ pub(super) struct Panel {
     pub folder_invented: bool,
     pub boot: BootState,
     pub boot_view: Option<BootView>,
+    // Real startup only; the tooling scenes mount their own deterministic receipt.
+    pub(super) boot_started: Option<std::time::Instant>,
+    boot_next: Option<crate::pages::Page>,
     pub away: Option<AwaySummary>,
     /// What each away row's run came to, read once when the summary is (AwayList's saidOf).
     pub away_said: HashMap<String, String>,
@@ -213,6 +216,93 @@ pub(super) fn open_boot(s: &mut State) {
         .map(|(_, ready, _)| ready == 0)
         .unwrap_or(true);
 }
+
+/// SplashApp.tsx:31–43 and main/index.ts (3f8b2e0b2):11222–11261.
+/// The boot pane observes the startup discovery already going on, never a second PATH/probe sweep.
+pub(super) fn begin_startup_boot(s: &mut State, background: bool) {
+    if background || s.settings_panel.settings.tube == "off" {
+        return;
+    }
+    s.home.boot_started = Some(std::time::Instant::now());
+    s.home.boot_next = Some(s.page);
+    s.home.boot = BootState { started_at: Some(0), phase: boot_view::BootPhase::Probing, ..BootState::default() };
+    s.home.boot_view = Some(boot_view::boot_view(&s.home.boot, boot_view::BootPhase::Probing, 0));
+    crate::pages::show(s, crate::pages::Page::Boot);
+}
+
+pub(super) fn finish_boot(s: &mut State) {
+    s.home.boot_started = None;
+    let next = s.home.boot_next.take().unwrap_or(crate::pages::Page::Conversation);
+    crate::pages::show(s, next);
+}
+
+fn update_startup_boot(s: &mut State, now: u64) -> bool {
+    use locust_core::agents::Probe;
+    use boot_view::{BootPhase, BootProbe};
+    // Electron main/index.ts:1475–1478,11245–11261 bounds a silent probe.
+    const CAP_MS: u64 = 12_000;
+    if now >= CAP_MS {
+        finish_boot(s);
+        return true;
+    }
+    if s.home.boot.finished.is_none() {
+        if let Some(agents) = s.settings_panel.agents.as_deref() {
+            let mut ready = 0;
+            let mut needs_you = 0;
+            s.home.boot.probes = agents.iter().filter_map(|agent| {
+                let (_, bin, product) = boot_view::PROBE_RUNTIME.iter().find(|(id, _, _)| *id == agent.id)?;
+                let outcome = if agent.checking {
+                    None
+                } else if agent.ready {
+                    ready += 1;
+                    Some("ready")
+                } else {
+                    needs_you += 1;
+                    Some(match agent.status {
+                        Probe::AuthRequired => "needs-signin",
+                        Probe::Missing => "missing",
+                        _ => "error",
+                    })
+                };
+                Some(BootProbe { id: agent.id.clone(), bin: (*bin).into(), product: (*product).into(),
+                    at: 0, outcome, version: agent.version.clone() })
+            }).collect();
+            if s.home.boot.probes.iter().all(|probe| probe.outcome.is_some()) {
+                s.home.boot.finished = Some((now, ready, needs_you));
+            }
+        } else if s.settings_panel.agents_discovery_error {
+            s.home.boot.finished = Some((now, 0, 0));
+        }
+    }
+    let phase = s.home.boot.finished.map_or(BootPhase::Probing, |(at, _, _)| boot_view::phase_at(at, now));
+    if phase == BootPhase::Gone {
+        finish_boot(s);
+        return true;
+    }
+    let next = boot_view::boot_view(&s.home.boot, phase, now);
+    if s.home.boot_view.as_ref() == Some(&next) { return false; }
+    s.home.boot_view = Some(next);
+    true
+}
+
+pub(super) fn poll_startup_boot(s: &mut State, tx: &mut Tx) -> bool {
+    let Some(started) = s.home.boot_started else { return false };
+    if !crate::pages::is(s, crate::pages::Page::Boot) {
+        s.home.boot_started = None;
+        s.home.boot_next = None;
+        return false;
+    }
+    let changed = update_startup_boot(s, started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
+    if s.home.boot_started.is_some() {
+        // SplashApp.tsx:45–48 samples the clock at this cadence. Data discovery already has its own waker.
+        tx.paint_after(std::time::Duration::from_millis(100));
+    }
+    changed
+}
+
+#[cfg(test)]
+#[path = "startup_boot_173_tests.rs"]
+mod startup_boot_173_tests;
 
 pub(super) fn refresh_changelog(s: &mut State) {
     let executable = std::env::current_exe()

@@ -198,3 +198,39 @@ fn real_boot_window_sweep_and_activity_keep_their_clock_while_unfocused() {
     rt.frame(0.15);
     assert_eq!(rt.wake_deadline(), None, "a hidden startup window requests no motion wake");
 }
+
+// case: SplashApp.tsx:66–79; BootScreen.tsx:123–130; shell.css:19311–19330,19876–19888.
+#[test]
+fn the_startup_monitor_is_the_whole_window_and_dismisses_to_the_workroom() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let splash = css.split_once(".lc-splash {").unwrap().1.split_once('}').unwrap().0;
+    assert!(splash.contains("justify-content: center") && splash.contains("background: transparent"));
+    assert!(css.contains(".lc-splash .lc-boot {\n  padding: 0;"));
+    let bezel_css = css.split_once(".lc-boot__bezel {").unwrap().1.split_once('}').unwrap().0;
+    let skin = css.split_once(".lc-boot__screen {").unwrap().1.split_once('}').unwrap().0;
+    let px = |block: &str, key: &str| -> f32 {
+        block.lines().map(str::trim).find_map(|line| line.strip_prefix(key))
+            .unwrap().trim().trim_end_matches("px;").parse().unwrap()
+    };
+    let mut state = preview(BootPhase::Settled, "off", true);
+    state.browser.initialized = true;
+    let mut rt = Runtime::new(state, crate::view, (1219.0, 800.0), Env::new(true, 1.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(rect(&rt, "boot-pane"), [0.0, 0.0, 1219.0, 800.0]);
+    assert!(rt.find("app-body").is_none() && rt.find("app-window").is_none());
+    let bezel = rect(&rt, "boot-bezel");
+    let glass = rect(&rt, "boot-glass");
+    let chrome = 2.0 * (px(bezel_css, "padding:") + 1.0);
+    assert!(bezel_css.contains("border: 1px solid var(--lc-border-hairline)"));
+    assert_eq!(bezel[2..], [px(skin, "width:") + chrome, px(skin, "height:") + chrome]);
+    assert_eq!(glass[2..], [px(skin, "width:"), px(skin, "height:")]);
+    assert!((bezel[0] * 2.0 + bezel[2] - 1219.0).abs() <= 1.0);
+    assert!((bezel[1] * 2.0 + bezel[3] - 800.0).abs() <= 1.0);
+    rt.pointer_down(12.0, 12.0);
+    rt.pointer_up(12.0, 12.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Boot));
+    assert!(rt.find("app-body").is_some());
+}

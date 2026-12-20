@@ -1241,6 +1241,9 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
         });
     }
     startup_mark!("startup_folder");
+    if startup && !cfg!(test) && !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
+        home_panel::begin_startup_boot(s, std::env::args().any(|arg| arg == "--background"));
+    }
     // No secrets stored in native yet → keeps_key false → note stays down. Never reads the keychain.
     // Scenes may force the note on for snaps; do not clear that.
     if !s.keychain_asking {
@@ -2382,6 +2385,11 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if quit_guard_dialog::handle_key(s, event, tx) {
         return true;
     }
+    // SplashApp.tsx:66–79 has neither a workroom nor the workroom chords
+    // behind the loading pane. Its only in-pane action is the BootScreen tap.
+    if pages::is(s, pages::Page::Boot) {
+        return false;
+    }
     // The issue list, while open, takes arrows, Enter and Escape.
     if issue_list::key(s, event) {
         return true;
@@ -2428,10 +2436,6 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if home_panel::splash_shown(s) {
             home_panel::close_whats_new(s);
-            return true;
-        }
-        if crate::pages::is(s, crate::pages::Page::Boot) {
-            pages::show(s, pages::Page::Conversation);
             return true;
         }
         if crate::pages::is(s, crate::pages::Page::Board) {
@@ -2953,6 +2957,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if data {
         changed |= poll_data(s, now, tx);
     }
+    changed |= home_panel::poll_startup_boot(s, tx);
     if s.demo {
         return changed;
     }
@@ -3732,6 +3737,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         return look::gallery::view(s.appearance.unwrap_or_else(|| cx.system_dark()));
     }
     let p = Palette::new(s.appearance.unwrap_or_else(|| cx.system_dark()));
+    // SplashApp.tsx:66–79 mounts only BootScreen; shell.css:19876–19888
+    // centers its own bezel on transparent ground, outside the workroom.
+    if pages::is(s, pages::Page::Boot) {
+        return home_panel::boot_view_ui(s, &p);
+    }
     // Every `.help` tooltip in Electron's drawn tooltip's look, fading in (look/tooltip.rs).
     cx.help_look(look::tooltip::look(p.dark));
     // The rail at 1199 points or less unless the person chose (layout.ts resolveLayout).
@@ -3763,7 +3773,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut thread = match page_shown(s) {
         pages::Page::Changes => changes_panel::view(s, &p),
         pages::Page::Routines => routines_panel::view(s, &p),
-        pages::Page::Boot => home_panel::boot_view_ui(s, &p),
+        pages::Page::Boot => unreachable!("Boot is drawn before the workroom"),
         pages::Page::Board => home_panel::board_view(s, &p),
         // With a conversation to send in, Home is drawn inside the thread column, above its message box.
         pages::Page::Home if composer_target(s).is_some() => thread_view_with_layout(s, &p, Some(cx)),
