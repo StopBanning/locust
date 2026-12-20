@@ -77,17 +77,10 @@ fn does_not_interpret_the_file_whichever_mode_it_is_in() {
 fn offers_no_way_to_hand_the_file_to_the_operating_system() {
     let rt = viewer("/work/docs/report.md", "notes\n");
     let all = said(&rt);
-    // The panel's own controls. Its file menu (file-menu.ts; Electron's right-click on the name, drawn here as the
-    // `file-reader/menu/` row) is held by file_menu_drawn_tests and offers only what shows a file, never what runs one.
-    let menu: Vec<String> = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("file-reader/menu/"))).map(|e| e.path).collect();
-    let panel: String = rt
-        .elements()
-        .into_iter()
-        .filter(|e| !e.exiting && !menu.iter().any(|m| e.path == *m || e.path.starts_with(&format!("{m}/"))))
-        .flat_map(|e| [e.text, e.label, e.help])
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("\n");
+    // FileViewer.tsx:153,186–206: the file menu is not drawn until a
+    // secondary press, and the ordinary header never offers to run a file.
+    assert!(!keys(&rt).iter().any(|k| k.starts_with("file-reader/menu/")));
+    let panel = &all;
     assert!(all.contains("Show it in the file manager"), "{all}");
     assert!(all.contains("Save a copy"), "{all}");
     let open_out = regex::Regex::new(r"(?i)open\s+(externally|with|in\b)").unwrap();
@@ -103,7 +96,7 @@ fn says_why_there_is_no_open_button_rather_than_leaving_a_hole() {
     let rt = viewer("/work/docs/report.md", "notes");
     assert_eq!(
         texts_under(&rt, "file-reader/register"),
-        ["Shown here only: Locust never runs a file a teammate made, or opens it in another app."]
+        ["Shown here only: Locust never runs a file a teammate made, or opens it in another app. Reveal shows where it is in the Finder."]
     );
     assert!(!said(&rt).contains("Locust does not open files"));
 }

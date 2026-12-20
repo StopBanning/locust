@@ -63,9 +63,12 @@ fn the_pane_fills_the_rest_of_the_viewer_at_least_240_and_fits_the_picture_to_wh
     let (rt, _dir) = open("wide.png", 1200, 600, 800.0);
     let reader = info(&rt, "file-reader").rect;
     let pane = info(&rt, "viewer-picture-pane:wide.png").rect;
-    assert!((pane[2] - (reader[2] - 32.0)).abs() < 0.5, "the reader's width inside its padding: {pane:?}");
+    // FileViewer.tsx:337–349,387 and shell.css:20901,21192–21198:
+    // one viewer left rule and the scroll pane's own --lc-space-5 inset.
+    let pad = crate::look::tokens(true).px("space-5");
+    assert!((pane[2] - (reader[2] - 1.0 - pad * 2.0)).abs() < 0.5, "the reader's width inside its rule and padding: {pane:?}");
     let register = info(&rt, "file-reader/register").rect;
-    assert!((register[1] - 12.0 - (pane[1] + pane[3])).abs() < 0.5, "down to the register line under it, 12 above it: {pane:?} {register:?}");
+    assert!((register[1] - pad - (pane[1] + pane[3])).abs() < 0.5, "down to the register line with its scroll inset: {pane:?} {register:?}");
     assert!(pane[3] > 420.0 + 1.0, "taller than the old fixed 420: {}", pane[3]);
     assert_eq!(rt.state.viewer_pane, Some((pane[2], pane[3])), "measured");
     let picture = info(&rt, "viewer-picture:wide.png").rect;

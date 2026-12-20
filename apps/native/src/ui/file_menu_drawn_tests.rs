@@ -22,26 +22,35 @@ fn viewer_open(path: &str, folder: &str, platform: &'static str, editors: &'stat
         s,
         |s, _| {
             let (platform, editors) = ON.with(|on| on.get());
-            viewer_on(s, &Palette::new(true), platform, editors).unwrap()
+            let p = Palette::new(true);
+            col().w_full().h_full().child(viewer_on(s, &p, platform, editors).unwrap())
+                .children(crate::context_menu::view(s, &p, (2400.0, 900.0), None))
         },
         (2400.0, 900.0),
         Env::new(true, 1.0),
     );
     rt.frame(0.0);
+    // FileViewer.tsx:153 mounts the same file menu on contextmenu of the name.
+    assert!(choices(&rt).is_empty(), "the old always-visible menu is gone");
+    let (x, y) = rt.find("file-reader/name").expect("the mounted file name");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(0.016);
     rt
 }
 
 fn choices<T>(rt: &Runtime<T>) -> Vec<String> {
-    rt.elements().into_iter().filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("file-reader/menu/"))).filter_map(|e| e.label).collect()
+    rt.elements().into_iter().filter(|e| !e.exiting && e.role == "menuitem").filter_map(|e| e.label).collect()
 }
 
-fn ids<T>(rt: &Runtime<T>) -> Vec<String> {
-    rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.key).filter_map(|k| k.strip_prefix("file-reader/menu/").map(str::to_owned)).collect()
+fn ids(rt: &Runtime<State>) -> Vec<String> {
+    rt.state.row_menu.as_ref().into_iter().flat_map(|menu| menu.items.iter())
+        .map(|item| item.action.clone()).collect()
 }
 
 /// The choice labelled `label` pressed; what it put on the clipboard.
 fn copied<T>(rt: &mut Runtime<T>, label: &str) -> String {
-    let key = rt.elements().into_iter().find(|e| e.label.as_deref() == Some(label) && e.key.as_deref().is_some_and(|k| k.starts_with("file-reader/menu/"))).and_then(|e| e.key).unwrap_or_else(|| panic!("{label} is offered"));
+    let key = rt.elements().into_iter().find(|e| e.label.as_deref() == Some(label) && e.role == "menuitem").and_then(|e| e.key).unwrap_or_else(|| panic!("{label} is offered"));
     let (x, y) = rt.find(&key).unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -63,8 +72,8 @@ fn offers_the_editors_that_are_installed_and_the_default_app_only_for_a_file_it_
         "Copy file name",
     ]);
     let script = viewer_open("C:/work/locust/tools/run.ps1", FOLDER, "win32", &["cursor"]);
-    assert!(!ids(&script).contains(&"Default".to_owned()), "{:?}", ids(&script));
-    assert!(ids(&script).contains(&"Cursor".to_owned()), "{:?}", ids(&script));
+    assert!(!ids(&script).contains(&"inline-file:default".to_owned()), "{:?}", ids(&script));
+    assert!(ids(&script).contains(&"inline-file:cursor".to_owned()), "{:?}", ids(&script));
     // A list of what may open, not of what may not: each of these runs when its default app opens it.
     for name in ["app.ts", "page.hta", "link.lnk", "tool.jar", "keys.reg", "site.url", "panel.cpl", "run.py", "run.sh", "run.command", "app.desktop", "NOEXT"] {
         let rt = viewer_open(&format!("C:/work/locust/{name}"), FOLDER, "win32", &[]);
