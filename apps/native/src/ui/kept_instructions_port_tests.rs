@@ -781,7 +781,14 @@ fn the_kept_instructions_are_mounted_for_the_shown_conversation_not_the_active_c
     let late_use = press(&rt, "tune-use-instructions");
     rt.state.ledger.as_mut().unwrap().conversation.conversation_id = Some("other_conversation".into());
     late_use(&mut rt);
-    assert_eq!(saved_words(&store), "Be concise.");
+    // Rune queues Press at pointer-up. Deliver it before reading the disk,
+    // while the new conversation still contains the same tune member.
+    rt.frame(1.0 / 60.0);
+    assert_eq!(saved_words(&store), "Be concise.", "the previous conversation cannot use this offer");
+    assert_eq!(label(&rt, "tune-use-instructions"), "Use these instructions for Wren",
+        "the new conversation still belongs to the same tune");
+    click(&mut rt, "tune-use-instructions");
+    assert_eq!(saved_words(&store), "Check your work.", "the newly drawn offer takes a real press");
     rt.update(|s, _| {
         let pane = s.ledger.as_mut().unwrap();
         pane.snapshot.tip = "other_conversation".into();
