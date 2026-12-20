@@ -302,6 +302,8 @@ fn job173_the_window_palette_close_fades_and_presses_like_electrons_close() {
     assert!(!rt.elements().iter().any(|el| el.text.as_deref() == Some("Command palette")));
     let key = "palette-close";
     let button = info(&rt, key);
+    let px = |field| decl(".lc-dialog__close", field).trim_end_matches("px").parse::<f32>().unwrap();
+    assert_eq!(button.rect[2..], [px("width"), px("height")]);
     let x = button.rect[0] + button.rect[2] / 2.0;
     let y = button.rect[1] + button.rect[3] / 2.0;
     let hover = decl(".lc-dialog__close:hover", "background").trim_start_matches("var(--lc-").trim_end_matches(')');
