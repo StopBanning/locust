@@ -46,3 +46,29 @@ fn a_wide_mark_can_break_inside_without_making_the_line_boxes_taller() {
     assert!((layout.height() - 24.0 * layout.len() as f32).abs() < 0.01);
     assert_eq!(layout.inline_boxes().count(), 2, "middle fragments add no extra padding");
 }
+
+#[test]
+fn wrapping_does_not_leave_the_padding_on_a_different_line_than_the_mark() {
+    use parley::PositionedLayoutItem;
+    let before = "A sentence with many words lays out at a range of widths. ".repeat(3);
+    let text = format!("{before}At 43 in the afternoon.");
+    let i = text.find("43").unwrap();
+    let spans = [
+        Span::new(i, i + 1).inline_bg(Color::WHITE, 2.0, 3.0),
+        Span::new(i + 1, i + 2).inline_bg(Color::BLACK, 2.0, 3.0),
+    ];
+    let style = TextStyle::new(15.0, 400.0).lh(24.0);
+    let opts = RichLayoutOptions::new().wrap_anywhere();
+    let mut ts = TextSystem::default();
+    for w in 90..=360 {
+        let l = ts.layout_rich_with(&text, &spans, style, 1.0, Some(w as f32), opts);
+        let first_edge = l.inline_boxes().next().unwrap().id;
+        for line in l.lines() {
+            for edge in line.items().filter_map(|item| match item { PositionedLayoutItem::InlineBox(edge) => Some(edge), _ => None }) {
+                let brush = if edge.id - first_edge < 2 { 1 } else { 2 };
+                assert!(line.items().any(|it| matches!(it, PositionedLayoutItem::GlyphRun(run) if run.style().brush.0 == brush)),
+                    "the padding and its glyph share a line at width {w}");
+            }
+        }
+    }
+}

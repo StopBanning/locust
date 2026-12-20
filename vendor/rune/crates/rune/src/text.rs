@@ -530,8 +530,9 @@ impl TextSystem {
                 !r.is_empty() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end) && !text.as_bytes()[r.clone()].contains(&b'\n')
             })
             .collect();
+        let inline_edges = spans.iter().any(|s| s.bg_inline_radius.is_some() && s.bg_pad > 0.0);
         let break_lines = |layout: &mut Layout<Ink>| {
-            if has_indented_blocks || !pills.is_empty() {
+            if has_indented_blocks || !pills.is_empty() || inline_edges {
                 break_lines_with_blocks(layout, blocks, style.size, scale, max_width);
             } else {
                 layout.break_all_lines(max_width);

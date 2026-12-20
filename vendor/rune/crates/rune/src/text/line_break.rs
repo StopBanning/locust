@@ -12,16 +12,25 @@ pub(super) fn break_lines_with_blocks(
     max_width: Option<f32>,
 ) {
     let pills = layout.inline_boxes().filter(|b| b.id & PILL_BOX != 0).count() / 2;
+    let edges = layout.inline_boxes().filter(|b| b.id & SPAN_EDGE_BOX != 0).count();
     // `(para_idx, line_in_para)` and the room it gets instead: less to break before a chip, or
     // more to keep a chip with its label. Paragraphs break independently at `\n`, so one pass
     // can adjust the first misplaced pill in every paragraph at once.
     let mut caps: Vec<((usize, usize), f32)> = Vec::new();
     let mut lines_meta = Vec::new();
-    for _ in 0..=2 * pills {
+    for _ in 0..=2 * (pills + edges) {
         break_lines_capped(layout, blocks, font_size, scale, max_width, &caps, &mut lines_meta);
-        if max_width.is_none() || pills == 0 || !collect_misplaced_pills(layout, &lines_meta, &mut caps) {
+        if max_width.is_none() {
             return;
         }
+        if (pills == 0 || !collect_misplaced_pills(layout, &lines_meta, &mut caps))
+            && (edges == 0 || !collect_misplaced_edges(layout, &lines_meta, &mut caps))
+        {
+            return;
+        }
+    }
+    if edges != 0 {
+        break_lines_capped(layout, blocks, font_size, scale, max_width, &caps, &mut lines_meta);
     }
 }
 
@@ -136,4 +145,48 @@ fn collect_misplaced_pills(
         }
     }
     caps.len() > before
+}
+
+/// Padding is part of the decorating range, not a breakable object of its own. Parley's
+/// boxes introduce a wrap opportunity after themselves. If that stranded an edge, retry
+/// just that line at a slightly smaller advance, leaving its marked words breakable.
+fn collect_misplaced_edges(
+    layout: &Layout<Ink>,
+    lines_meta: &[((usize, usize), f32)],
+    caps: &mut Vec<((usize, usize), f32)>,
+) -> bool {
+    let mut adjusted_paragraph = None;
+    let mut changed = false;
+    for (li, line) in layout.lines().enumerate() {
+        let Some(&(key, _)) = lines_meta.get(li) else { break };
+        if adjusted_paragraph == Some(key.0) { continue; }
+        let has_ink = |line: &parley::Line<'_, Ink>, ink| {
+            line.items().any(|it| matches!(it, PositionedLayoutItem::GlyphRun(r) if r.style().brush == ink))
+        };
+        for edge in line.items().filter_map(|item| match item {
+            PositionedLayoutItem::InlineBox(b) if b.id & SPAN_EDGE_BOX != 0 => Some(b),
+            _ => None,
+        }) {
+            let ink = Ink(((edge.id & !SPAN_EDGE_BOX) >> 1) as u16 + 1);
+            if has_ink(&line, ink) { continue; }
+            let preceding = edge.id & 1 != 0;
+            let Some(at) = li.checked_sub(usize::from(preceding)) else { continue };
+            let Some(&(target, room)) = lines_meta.get(at) else { continue };
+            if target.0 != key.0 { continue; }
+            let Some(line) = layout.get(at) else { continue };
+            if preceding && !has_ink(&line, ink) { continue; }
+            // Before a misplaced leading box; for a trailing box, force the last
+            // marked text on the previous line to take the box with it.
+            let used = line.metrics().advance - line.metrics().hanging_advance;
+            let cap = used - if preceding { 0.05 } else { edge.width + 0.05 };
+            let current = caps.iter().rfind(|c| c.0 == target).map_or(room, |c| c.1);
+            if cap >= 1.0 && cap < current {
+                caps.push((target, cap));
+                adjusted_paragraph = Some(key.0);
+                changed = true;
+                break;
+            }
+        }
+    }
+    changed
 }
