@@ -154,7 +154,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
                     // text-wrap: pretty (InstructionsCard.tsx:31–36, shell.css:10609–10617).
                     .font(type_::BODY)
                     .color(l.c("text-muted"))
-                    .pretty_lines(),
+                    .pretty_lines().shrink().min_w(0.0),
                 ),
         );
     }

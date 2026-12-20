@@ -411,7 +411,7 @@ fn job175_the_saved_interview_note_keeps_electrons_status_and_pretty_wrapping() 
     assert_eq!(words(&actual).text_color, Some(controls::Look::new(true).c("text-muted")));
     assert!(actual.find("instructions-card-input").is_none());
     let oracle = |pretty| Runtime::new(pretty, |&pretty, _| {
-        let label = text(WORDS).font(type_::BODY).wrap();
+        let label = text(WORDS).font(type_::BODY).w_full().wrap();
         if pretty { label.pretty_lines() } else { label }
     }, (400.0, 240.0), Env::new(true, 1.0));
     let mut pretty = oracle(true);
@@ -421,13 +421,15 @@ fn job175_the_saved_interview_note_keeps_electrons_status_and_pretty_wrapping() 
         actual.set_viewport((width as f32, 1200.0), 1.0);
         actual.frame(0.0);
         let bounds = words(&actual).rect;
-        pretty.set_viewport((bounds[2], 240.0), 1.0);
-        plain.set_viewport((bounds[2], 240.0), 1.0);
+        let card = element(&actual, "instructions-card-saved").rect;
+        let available = card[0] + card[2] - bounds[0];
+        pretty.set_viewport((available, 240.0), 1.0);
+        plain.set_viewport((available, 240.0), 1.0);
         pretty.frame(0.0);
         plain.frame(0.0);
         let want = painted_lines(&pretty, words(&pretty).rect);
         let greedy = painted_lines(&plain, words(&plain).rect);
-        if want != greedy && want.iter().all(|count| *count > 0) {
+        if want != greedy && !want.is_empty() && want.iter().all(|count| *count > 0) {
             assert_eq!(painted_lines(&actual, bounds), want, "the real thread's saved note at {width}px");
             witnessed += 1;
             if witnessed == 3 { break; }
