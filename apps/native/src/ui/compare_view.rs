@@ -3653,7 +3653,7 @@ fn column_answer(s: &State, p: &Palette, slot: &locust_core::compare::CompareSlo
                         let (dark, secondary) = (p.dark, p.secondary);
                         let live = snap.running && !*r#final;
                         let style = crate::reply_actions::reply_style(p, &s.settings_panel.settings.reply_size);
-                        reply = reply.child(rune_kit::Markdown::new(shown)
+                        reply = reply.child(rune_kit::Markdown::new(shown.as_ref())
                             .prose_lines().prose_paragraph_gaps()
                             .streaming(live).selectable(true)
                             .passive_links(move |url, base| crate::reply_actions::file_label(url, base, secondary))

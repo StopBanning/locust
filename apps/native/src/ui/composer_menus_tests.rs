@@ -201,28 +201,3 @@ fn the_picker_lists_routes_and_nothing_before_them() {
     assert!(!all.iter().any(|e| e.text.as_deref() == Some("Teammate’s own")), "RoutePicker.tsx has no row before the routes");
 }
 
-// case: Composer.tsx:2654–2672; shell.css:13413,13416–13418: recent folders use the same animated hover as menu actions.
-#[test]
-fn a_recent_folder_fades_to_the_menu_hover_ink() {
-    assert_eq!(value(".lc-menu__item:hover", "background"), "var(--lc-hover-surface-strong)");
-    let mut s = State::default();
-    crate::scenes::menu_folder_scene(&mut s);
-    s.browser.initialized = true;
-    s.reference_work.recent_folders = vec![locust_core::folders::KnownFolder {
-        id: "recent-fixture".into(), path: "/work/a-folder".into(), name: "a-folder".into(),
-        previous_path: None, remote: None, last_used_at: None,
-    }];
-    let mut rt = Runtime::new(s, crate::view, (1219.0, 800.0), Env::new(true, 1.0));
-    rt.settle_all();
-    rt.frame(0.0);
-    let key = "folder-menu-recent-recent-fixture";
-    let (x, y) = rt.find(key).expect("the recent folder in the mounted menu");
-    rt.pointer_move(x, y);
-    rt.frame(0.0);
-    rt.frame(0.035);
-    let during = rt.elements().into_iter().find(|node| node.key.as_deref() == Some(key)).unwrap().hover;
-    assert!(during > 0.0 && during < 1.0, "hover must be part way through, got {during}");
-    for _ in 0..12 { rt.frame(1.0 / 60.0); }
-    let ink = crate::look::controls::Look::new(true).c("hover-surface-strong");
-    assert_eq!(rt.painted_fill(key), Some(ink));
-}

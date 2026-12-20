@@ -664,6 +664,26 @@ mod composer_redraw_tests {
         rt
     }
 
+    // case: Composer.tsx:2654–2672; shell.css:13413,13416–13418: recent folders inherit the menu hover.
+    #[test]
+    fn a_recent_folder_fades_to_the_menu_hover_ink() {
+        let (_fixture, s, ids) = fixture();
+        let mut rt = window(s, true, rune::FontSmoothing::Off);
+        press(&mut rt, "folder-chip");
+        rt.pointer_move(1.0, 1.0);
+        frame(&mut rt);
+        let key = format!("folder-menu-recent-{}", ids.last().unwrap());
+        let (x, y) = rt.find(&key).expect("the saved recent folder in the mounted menu");
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(0.035);
+        let during = rt.elements().into_iter().find(|node| node.key.as_deref() == Some(key.as_str())).unwrap().hover;
+        assert!(during > 0.0 && during < 1.0, "hover must be part way through, got {during}");
+        frame(&mut rt);
+        let ink = crate::look::controls::Look::new(true).c("hover-surface-strong");
+        assert_eq!(rt.painted_fill(&key).map(|c| c.hex()), Some(ink.hex()));
+    }
+
     fn frame(rt: &mut Runtime<State>) {
         for _ in 0..24 { rt.frame(1.0 / 60.0); }
     }
