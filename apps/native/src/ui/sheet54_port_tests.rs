@@ -132,10 +132,16 @@ fn sheet_sticky_cells_clip_to_the_inside_of_the_frame_border() {
     let frame = item(&rt, "sheet/grid");
     let cell = item(&rt, "sheet/A1/text");
     assert!(cell.rect[0] < frame.rect[0] && cell.rect[1] < frame.rect[1], "fixture overflows both edges");
-    // At 1x the clip rectangle uses an outward-rounded device scissor. One full
-    // device pixel separates this edge from the old one at the outside of the frame.
-    near(cell.visible[0], (frame.rect[0] + frame.border_width).floor(), "clip starts inside the left rule");
-    near(cell.visible[1], (frame.rect[1] + frame.border_width).floor(), "clip starts inside the top rule");
+    // The frame's new header has fractional leading. Rune snaps these
+    // edges to device pixels (paint/build.rs); the inner edge still has to
+    // paint a full pixel after the outer edge, on both axes at 1x.
+    let scroll = item(&rt, "sheet/viewport");
+    for (axis, edge) in ["left", "top"].into_iter().enumerate() {
+        near(scroll.rect[axis], frame.rect[axis] + frame.border_width, "scroll viewport starts inside the frame");
+        let inner = scroll.rect[axis].round();
+        near(inner - frame.rect[axis].round(), frame.border_width, "painted border remains a whole pixel");
+        near(cell.visible[axis], inner, &format!("clip starts inside the {edge} rule"));
+    }
 }
 
 fn selected(rt: &rune::Runtime<State>, key: &str) -> bool {
