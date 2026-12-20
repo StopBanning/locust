@@ -3770,13 +3770,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         // The wide sidebar's faces open the same card (Sidebar.tsx `railEnter` on `.lc-faces__one`).
         s.rail_open.as_ref().and_then(|id| cx.layout(&format!("teammate-{id}"))).map(|r| r[1])
     };
-    let mut thread = match page_shown(s) {
+    let page = page_shown(s);
+    let home_with_composer = page == pages::Page::Home && composer_target(s).is_some();
+    let mut thread = match page {
         pages::Page::Changes => changes_panel::view(s, &p),
         pages::Page::Routines => routines_panel::view(s, &p),
         pages::Page::Boot => unreachable!("Boot is drawn before the workroom"),
         pages::Page::Board => home_panel::board_view(s, &p),
         // With a conversation to send in, Home is drawn inside the thread column, above its message box.
-        pages::Page::Home if composer_target(s).is_some() => thread_view_with_layout(s, &p, Some(cx)),
+        pages::Page::Home if home_with_composer => thread_view_with_layout(s, &p, Some(cx)),
         pages::Page::Home => home_panel::home_view(s, &p),
         pages::Page::Settings => settings_panel::view(s, &p),
         pages::Page::Team => people_panel::view(s, &p),
@@ -3791,6 +3793,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         pages::Page::Rooms => room_screen::view(s, &p),
         pages::Page::Conversation => thread_view_with_layout(s, &p, Some(cx)),
     };
+    // App.tsx:10758 keeps the keychain diagnostic in the main pane regardless
+    // of screen. Workroom's own column mounts it immediately before the composer.
+    if page != pages::Page::Conversation && !home_with_composer && s.keychain_asking {
+        thread = col().grow(1.0).h_full().min_w(0.0)
+            .child(thread)
+            .children(crate::keychain_note::view(true, p.dark));
+    }
     if let Some(find) = thread_find_bar(s, &p) {
         thread = col()
             .grow(1.0)
@@ -3884,11 +3893,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(remote_mcp_card::card(s, &p))
         .children(background_runs::header_badge(s, &p))
         .child(body);
-    // KeychainNote.tsx, drawn by keychain_note::view. Electron sits it in the thread column after the usual notices;
-    // here it is still the band above the window (placement left: KNOWN-DIFFERENCES to note when it moves).
-    if let Some(note) = crate::keychain_note::view(s.keychain_asking, s.appearance.unwrap_or_else(|| cx.system_dark())) {
-        app = col().w_full().h_full().child(note).child(app);
-    }
     if !compact {
         // The sidebar's Conversation source list, open (sidebar.rs `source_menu_layer`).
         app = app.children(sidebar::source_menu_layer(s, &p));
