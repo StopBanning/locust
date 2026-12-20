@@ -50,11 +50,14 @@ fn a_real_html_file_opens_running_inside_file_viewer_on_first_frame() {
     assert!(rt.find("browser-viewport").is_none(), "no parallel Browser was opened");
 }
 
-// case: runs a page in a sandboxed frame at its own address, with Page and Source
 // FileViewer.tsx:157–184,319–335, shell.css:21152–21183,21241–21247 and App.tsx:2336–2341.
 #[test]
 fn opening_html_mounts_its_own_surface_and_only_page_has_point_or_reload() {
     assert!(COMPONENT.contains("key={reloads}") && CSS.contains(".lc-viewer__pagetabs .lc-button"));
+    let rule = CSS.split_once(".lc-viewer__action,").unwrap().1.split_once('}').unwrap().0;
+    let padding: f32 = rule.split_once("padding: ").unwrap().1.split_once("px").unwrap().0.parse().unwrap();
+    let point_icon: f32 = COMPONENT.split_once("<Icon name=\"target\" size={").unwrap().1.split_once('}').unwrap().0.parse().unwrap();
+    let expected_action = point_icon + 2.0 * padding;
     for dark in [true, false] {
         let (_folder, mut rt) = fixture(dark);
         let frame = info(&rt, "file-reader/frame");
@@ -63,6 +66,8 @@ fn opening_html_mounts_its_own_surface_and_only_page_has_point_or_reload() {
         let order = ["file-reader/name", "file-reader/page", "file-reader/source", "file-reader/point", "file-reader/reload", "file-reader/close"]
             .map(|key| info(&rt, key).rect[0]);
         assert!(order.windows(2).all(|p| p[0] < p[1]), "{order:?}");
+        assert!((info(&rt, "file-reader/point").rect[2] - expected_action).abs() < 0.01);
+        assert!((info(&rt, "file-reader/reload").rect[2] - expected_action).abs() < 0.01);
         assert!(rt.find("file-reader/code").is_none());
         assert!(crate::invariants::lock(&rt.state.browser.host).tabs.is_empty());
         let [Command::Load(address)] = take_commands(&rt.state).try_into().expect("one isolated load") else { panic!("not a local preview load") };
@@ -85,7 +90,6 @@ fn opening_html_mounts_its_own_surface_and_only_page_has_point_or_reload() {
     }
 }
 
-// case: click a part of the page to ask about it
 // FileViewer.tsx:118–138,167–177,320–324; App.tsx:11191–11201; Composer.tsx:1367–1370.
 #[test]
 fn point_in_the_viewer_inserts_the_quote_without_sending_or_losing_typed_words() {
