@@ -4466,7 +4466,7 @@ impl KeptStrip {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct KeptSourceKey {
     teammate: String,
     profile: std::path::PathBuf,
