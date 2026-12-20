@@ -516,7 +516,14 @@ fn the_same_turns_in_another_order_never_wake_the_window() {
         count.fetch_add(1, Ordering::Relaxed);
     }));
     assert_eq!(window.running().len(), 2);
-    std::thread::sleep(Duration::from_millis(300));
+    // Wait for the asking itself, not a fixed 300 ms: GitHub's Mac runner, under load, sometimes polled only 4 times
+    // in 300 ms (exec runs 18-19 Dec), which proved nothing about wakes.
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while engine.asked.load(Ordering::Relaxed) <= 4 && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // One more poll past the fifth, so the fifth answer has been compared before the count is read.
+    std::thread::sleep(Duration::from_millis(60));
     assert!(engine.asked.load(Ordering::Relaxed) > 4, "the reader asked again and again");
     assert_eq!(wakes.load(Ordering::Relaxed), 0, "two turns in turn-about order are no change");
     drop(server);

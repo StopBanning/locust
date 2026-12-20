@@ -87,7 +87,10 @@ fn are_the_last_list_it_announces_read_without_ever_sending_it_a_message_and_it_
     // case: are the last list it announces, read without ever sending it a message, and it is then stopped
     let second = listed(&["compact", "init", "security-review"]);
     let claude = Claude::printing(&[listed(&["compact"]), second[..30].to_owned(), second[30..].to_owned()]);
-    let commands = claude.learn(settling(40), &mut |_| {}).unwrap();
+    // The stand-in prints its chunks 5 ms apart; a 40 ms settle was shorter than the gap GitHub's loaded Mac runner
+    // sometimes left between them (exec runs 18-19 Dec read only ["compact"]). 500 ms still ends long before the
+    // stand-in's minute of silence, so "the last list it announces" is what is read.
+    let commands = claude.learn(settling(500), &mut |_| {}).unwrap();
     assert_eq!(names(&commands), ["compact", "init", "security-review"]);
     assert_eq!(claude.kept(), ["compact", "init", "security-review"]);
     let written = claude.written();
