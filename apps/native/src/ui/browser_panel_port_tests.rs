@@ -1380,3 +1380,28 @@ fn render_job173_browser_activity() {
         );
     }
 }
+
+// BrowserPanel.tsx:392–400 (3f8b2e0b2): the band is drawn the moment a teammate starts acting, so a new activity is
+// itself a change the window must look at, even when the address and the page did not move.
+#[test]
+fn a_new_browser_activity_alone_asks_the_window_to_look_again() {
+    // On a Mac `poll` looks only with a view to look at.
+    super::attach_in_tests();
+    let mut rt = panel(|s| {
+        tab(s, "Locust", "https://example.com/");
+    });
+    let mut settled = true;
+    for _ in 0..3 {
+        rt.update(|s, tx| settled = !super::poll(s, tx));
+    }
+    let host = rt.state.browser.host.clone();
+    let _ticket = crate::invariants::lock(&host).begin_activity(crate::browser::Activity {
+        teammate: "unlisted".into(),
+        action: "Reading page",
+        detail: None,
+    });
+    let mut changed = false;
+    rt.update(|s, tx| changed = super::poll(s, tx));
+    assert!(settled, "nothing new: the poll reports no change (else this test proves nothing)");
+    assert!(changed, "a teammate starting to use the browser is a change");
+}
