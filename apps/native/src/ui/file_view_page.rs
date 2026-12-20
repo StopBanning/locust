@@ -161,8 +161,15 @@ fn point(s: &mut State, expected: &Owner) {
 
 fn page_quote(name: &str, point: &BrowserPoint) -> String {
     // shared/page-pick.ts:60–71 uses a fence longer than the longest backtick run, not the page's own fence.
-    let left = point.html_length().saturating_sub(point.html().encode_utf16().count());
-    let html = point.html().replace("\r\n", "\n");
+    let mut shown = 0;
+    let end = point.html().char_indices().find_map(|(offset, c)| {
+        let next = shown + c.len_utf16();
+        if next > locust_core::browser_point::MAX_POINTED_HTML { return Some(offset); }
+        shown = next;
+        None
+    }).unwrap_or(point.html().len());
+    let left = point.html_length().saturating_sub(shown);
+    let html = point.html()[..end].replace("\r\n", "\n");
     let mut longest = 0;
     let mut count = 0;
     for c in html.bytes() {
