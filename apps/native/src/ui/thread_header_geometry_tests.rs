@@ -186,3 +186,28 @@ fn the_conversation_header_keeps_the_two_measured_type_lines() {
         }
     }
 }
+
+// case: App.tsx:10191–10207, shell.css:610–614,627–649 — the runtime line is on the name's baseline.
+#[test]
+fn the_header_name_and_runtime_have_one_baseline() {
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
+    let rule = SHELL.split_once(".lc-workroom__titleline {").unwrap().1.split_once('}').unwrap().0;
+    assert!(rule.contains("align-items: baseline;"));
+    let dump: serde_json::Value = serde_json::from_str(ELECTRON).unwrap();
+    for dark in [true, false] {
+        let rt = window((1219., 800.), dark, rune::FontSmoothing::Off);
+        let css = measured(&dump, dark, 1215.);
+        let pair = |key, css: &serde_json::Value| {
+            let font = rune::TextStyle {
+                size: computed(css, "fontSize"),
+                weight: computed(css, "fontWeight"),
+                line_height: computed(css, "lineHeight"),
+                ..type_::BODY
+            };
+            bottom(item(&rt, key).rect) - rune::text::line_descent(font)
+        };
+        let name = pair("thread-header-name", &css["name"]);
+        let role = pair("thread-header-role", &css["role"]);
+        assert!((name - role).abs() < 0.05, "shared name/runtime baseline: {name} vs {role}");
+    }
+}

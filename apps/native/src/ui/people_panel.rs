@@ -144,9 +144,15 @@ pub(super) fn open_home_new(s: &mut State) {
     s.people_panel.home_form_visit = Some(s.page_visit);
 }
 
-pub(super) fn home_new_teammate_layer(s: &State, p: &Palette) -> Option<El> {
-    (crate::pages::is(s, crate::pages::Page::Home) && s.people_panel.form_open
-        && s.people_panel.home_form_visit == Some(s.page_visit)).then(|| teammate_dialog_layer(s, p))
+/// App.tsx:11610–11624 (3f8b2e0b2): New/Edit teammate is mounted in the
+/// shell, not inside the Team or Home workroom that opened it.
+pub(super) fn teammate_dialog(s: &State, p: &Palette) -> Option<El> {
+    let panel = &s.people_panel;
+    let from_home = crate::pages::is(s, crate::pages::Page::Home)
+        && panel.home_form_visit == Some(s.page_visit);
+    let from_team = crate::pages::is(s, crate::pages::Page::Team)
+        && !panel.memory_tab && panel.tab != 2 && panel.home_form_visit.is_none();
+    (panel.form_open && (from_home || from_team)).then(|| teammate_dialog_layer(s, p))
 }
 
 pub(super) fn open_edit(s: &mut State, id: &str) {
@@ -1073,7 +1079,6 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .scroll(ScrollSpec { stick_bottom: false }).child(body);
     col().key("people-screen").grow(1.0).h_full().min_w(0.0)
         .child(header).children(notice).child(scroll)
-        .children((panel.form_open && panel.home_form_visit.is_none()).then(|| teammate_dialog_layer(s, p)))
 }
 
 fn team_is_shown(s: &State) -> bool {
@@ -1196,16 +1201,14 @@ fn close_form(s: &mut State) {
     s.people_panel.model_open = false;
 }
 
-/// The dialog over the Team screen: the screen's own dim (`--lc-overlay-scrim` and its blur, `.lc-scrim`,
+/// The dialog over the app shell: the screen's own dim (`--lc-overlay-scrim` and its blur, `.lc-scrim`,
 /// shell.css:10661-10671), the dialog centred in it. The dialog holds the keyboard as `useModal` does; pressing the dim
 /// does nothing, as in Electron (its scrim has no handler).
 fn teammate_dialog_layer(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     col()
         .key("team-dialog-scrim")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
+        .pin(Some(0.0), Some(l.t.px("titlebar-height")), Some(0.0), Some(0.0))
         .fill(l.c("overlay-scrim"))
         .backdrop_blur(l.t.px("scrim-blur"))
         // `max-width` and `max-height: calc(100% - var(--lc-space-8))` (shell.css:10707-10708): half of it on each side.
@@ -3776,8 +3779,10 @@ mod renderer_month_tests {
         s.people_panel.team = json!({"teammates":[{"teammateId":"tm_wren","name":"Wren","hue":"lime","role":"Code & Migrations","createdAt":"2026-09-01T00:00:00.000Z","monthlyLimitUsd":limit}],"missionOwners":{}});
         s
     }
-    fn shown(s: State) -> String {
-        let mut rt = rune::Runtime::new(s, |s,_| view(s,&Palette::new(true)), (1200.,1800.), rune::Env::new(true,1.));
+    fn shown(mut s: State) -> String {
+        // App.tsx:11610-11624 (3f8b2e0b2) mounts the teammate dialog at the shell, so draw the whole window on Team.
+        crate::pages::show(&mut s, crate::pages::Page::Team);
+        let mut rt = rune::Runtime::new(s, crate::view, (1200.,1800.), rune::Env::new(true,1.));
         rt.frame(0.);
         rt.elements().into_iter().filter_map(|e|e.text).collect::<Vec<_>>().join("\n")
     }

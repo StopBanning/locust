@@ -580,7 +580,13 @@ fn runner_choice(s: &State, p: &Palette) -> El {
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
     let panel = &s.routines;
-    let mut body = col().key("routines-body").w_full().px(24.0).pt(14.0).pb(22.0).gap(12.0);
+    // The populated shelf's card sits directly under the screen header:
+    // AutomationsScreen.tsx:179–190, 281–282 and shell.css:17474–17478
+    // give it a margin, not a second top inset around the scrolling body.
+    let plain_shelf = panel.file["routines"].as_array().is_some_and(|rows| !rows.is_empty())
+        && panel.said.is_empty() && panel.error.is_empty() && panel.fields.is_empty();
+    let mut body = col().key("routines-body").w_full().px(24.0)
+        .pt(if plain_shelf { 0.0 } else { 14.0 }).pb(22.0).gap(12.0);
     // AutomationsScreen.tsx:280-282 opens `RoutineTemplateDialog` from the add row; drawn first, over the list.
     if panel.templates_open {
         body = body.child(templates_dialog(p));
@@ -1024,7 +1030,13 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
     let name = r["name"].as_str().unwrap_or("Routine").to_owned();
     let owner = s.teammates.iter().find(|t| r["teammateId"] == t.id.as_str());
     let (gap, pad_y, pad_x) = (l.t.px("space-3"), l.t.px("space-3"), l.t.px("space-4"));
-    let description = TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body };
+    // The name, mono meta and schedule all inherit the body's unitless leading
+    // (shell.css:24–30,17441–17458,17490–17498,17850–17853).
+    let font = |token, weight| {
+        let size = l.t.px(token);
+        TextStyle { size, weight, line_height: size * type_::LEADING, ..l.ty.body }
+    };
+    let description = font("text-description", 400.0);
     let steps = r["steps"].as_array().map(|steps| steps.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n\n")).unwrap_or_default();
     // The name (14, 500, the name ink) over its meta (13 mono muted, one line), then what its last run left.
     let mut meta = row().w_full().min_w(0.0).child(
@@ -1038,7 +1050,7 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
     if let Some((folder, path)) = crate::routines::routine_folder(r, known) {
         meta = meta.child(text(format!(" · in {folder}")).key(format!("routine-folder-{id}")).help(path).font(description.mono()).color(l.c("text-muted")).truncate().shrink());
     }
-    let control = TextStyle { size: l.t.px("text-control"), weight: 500.0, line_height: 0.0, ..l.ty.body };
+    let control = font("text-control", 500.0);
     let failed_ink = TextStyle { size: l.t.px("text-control"), weight: 400.0, line_height: 0.0, ..l.ty.body };
     let mut name_col = col()
         .key(format!("routine-name-{id}"))
@@ -1118,8 +1130,10 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
         .center()
         .radius(l.t.px("radius-button"))
         .border(1.0, Color::TRANSPARENT)
+        // shell.css:17707–17712: keyboard focus gets the same red wash
+        // and glyph ink as pointer hover, without arming the button.
         .hover(l.c("red-tint"))
-        .hover_group()
+        .hover_group_focus()
         .focusable(!waiting)
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
         .role("button")

@@ -242,20 +242,20 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
             );
         }
     }
-    let close = row()
+    // CommandPalette.tsx:141–143 uses the shared close control:
+    // shell.css:10753–10783 supplies its hover/ink fade and pressed wash.
+    let close = crate::look::controls::dialog_close_motion(&l, row()
         .key("palette-close")
         .w(28.0)
         .h(28.0)
         .center()
         .radius(l.t.px("radius-button"))
-        .hover(l.c("hover-surface-strong"))
-        .hover_group()
         .role("button")
         .label("Close palette")
         .focusable(true)
         .focus_ring(2.0, 2.0, l.c("focus-ring")) // tokens.css:1007–1015
         .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted"))).group_color(l.c("text-primary")))
-        .on_press(|s: &mut State| s.palette_open = false);
+        .on_press(|s: &mut State| s.palette_open = false));
     let mut palette = col()
         .key("command-palette")
         .role("dialog")

@@ -151,3 +151,26 @@ fn chat_mode_row_hover_moves_and_stops_at_the_electron_tone() {
         assert!(!rt.frame(1.0 / 60.0), "the finished hover does not keep the window drawing");
     });
 }
+
+// case: App.tsx:11029–11040; Composer.tsx:2428–2438,2458–2463,2480–2485: say a refusal on the Cloud row and its press.
+#[test]
+fn another_runtime_names_why_cloud_cannot_be_picked_here() {
+    let source = include_str!("../../../desktop/src/renderer/src/App.tsx");
+    let reason = source.split_once("refusal: 'Cloud runs on ").unwrap().1.split_once("'").unwrap().0;
+    let reason = format!("Cloud runs on {reason}");
+    run_windows(|rt, _| {
+        rt.update(|s, _| {
+            let id = composer_target(s).unwrap().teammate.id.clone();
+            crate::pick_composer_model(s, &id, TurnPick { runtime: Some("cursor".into()), model: "cursor-model".into(), effort: None, account: None });
+        });
+        click(rt, "compare-mode-chip");
+        let cloud = node(rt, "compare-mode-cloud");
+        assert_eq!(cloud.label.as_deref(), Some("Cloud"));
+        assert!(rt.find("compare-mode-cloud-check").is_none());
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(reason.as_str())));
+        click(rt, "compare-mode-cloud");
+        assert_eq!(rt.state.composer_note.as_deref(), Some(reason.as_str()));
+        assert!(!rt.state.compare.mode_menu);
+        assert!(!rt.state.cloud.on && !rt.state.cloud.codex.on);
+    });
+}

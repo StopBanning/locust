@@ -14,6 +14,7 @@ pub(super) struct Panel {
     pub workspace_for: Option<(String, Option<String>)>,
     /// How soon the last poll asked to look again ([`BUSY`] or [`RESTING`]).
     pub look_again: Duration,
+    activity_revision: u64,
     /// The panel's own refusal (BrowserPanel.tsx `localError`): an address that did not open. A press on a tab or on +
     /// clears it; the browser's own error stays.
     pub local_error: Option<String>,
@@ -34,6 +35,7 @@ impl Default for Panel {
             profile_refresh: None,
             workspace_for: None,
             look_again: Duration::ZERO,
+            activity_revision: 0,
             local_error: None,
             hues: Vec::new(),
             #[cfg(any(target_os = "macos", test))]
@@ -188,6 +190,8 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         s.browser.look_again = keep_up(s);
         let _ = tx;
     }
+    let activity_revision = crate::invariants::lock(&s.browser.host).activity_revision;
+    let activity_changed = std::mem::replace(&mut s.browser.activity_revision, activity_revision) != activity_revision;
     #[cfg(target_os = "macos")]
     {
         let changed = match crate::browser_mac::sync(&s.browser.host) {
@@ -199,11 +203,11 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 changed
             }
         };
-        follow_address(s) || changed
+        follow_address(s) || changed || activity_changed
     }
     #[cfg(not(target_os = "macos"))]
     {
-        false
+        activity_changed
     }
 }
 /// The browser's next look: how soon it must look again, and one wake for it. A Mac's `poll` calls it (elsewhere there
@@ -804,6 +808,41 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 .child(crate::look::controls::button(&l, "Go", crate::look::controls::Tone::Neutral, false).key("browser-go").on_press(submit)),
         );
     out = out.child(bar);
+
+    // BrowserPanel.tsx:392–400; shell.css:470–493,7632–7635,19011–19013,24693.
+    if let Some((_, activity)) = h.activities.last_key_value() {
+        let who = s.teammates.iter().find(|mate| mate.id == activity.teammate)
+            .map_or("Teammate", |mate| mate.name.as_str());
+        let mut words = format!("{who} · {}", activity.action);
+        if let Some(detail) = activity.detail.as_deref().filter(|word| !word.is_empty()) {
+            words.push_str(" — ");
+            words.push_str(detail);
+        }
+        let dot_side = crate::look::shape::BROWSER_ACTIVITY_DOT;
+        let mut dot = el().key("browser-activity-dot").size(dot_side, dot_side)
+            .radius(crate::look::shape::disc_radius(dot_side))
+            .fill(l.c("text-primary")).a11y_hidden();
+        if !s.reduced_motion.get() {
+            let opacity = rune::Cycle {
+                period: crate::look::motion::EXCHANGE_STRIP_PULSE_SECONDS,
+                phase: 0.0,
+                stops: &[(0.0, 1.0), (0.5, 0.28), (1.0, 1.0)],
+                still: 1.0,
+                fps: crate::look::motion::EXCHANGE_STRIP_PULSE_FPS,
+            };
+            dot = dot.looping(rune::LoopSpec::shifted_cycle(
+                opacity, &[(0.0, 0.0), (1.0, 0.0)], rune::Easing::EASE,
+            ));
+        }
+        out = out.child(row().key("browser-activity").role("status").w_full()
+            .live_region(rune::LiveRegion::Polite)
+            .center_y().gap(l.t.px("space-4")).py(6.).px(l.t.px("space-5"))
+            .fill(l.c("bg-raised"))
+            .border_sides([0., 0., 1., 0.], l.c("border-hairline")).border_layout()
+            .child(dot)
+            .child(text(words).key("browser-activity-words").font(mono_caption)
+                .color(l.c("text-secondary")).min_w(0.0).wrap()));
+    }
 
     // `.lc-browser__note` (shell.css:24694): the conversation's runtime that takes no browser tools (BrowserPanel.tsx:404).
     let note = |key: &str, words: String| {

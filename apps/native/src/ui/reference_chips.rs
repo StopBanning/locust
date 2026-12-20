@@ -282,10 +282,12 @@ pub(super) fn folder_menu(s: &State, l: &crate::look::controls::Look) -> Option<
                 .color(l.c("text-muted")).w_full().truncate().shrink());
         let picked = folder.clone();
         let drawn_owner = owner.clone();
+        // shell.css:13413,13416–13418; the same fade as the chat-mode rows.
+        let hover = rune::Curve::tween(crate::look::motion::CHAT_MODE_ITEM_HOVER_SECONDS, rune::Easing::EASE);
         let row = row().key(format!("folder-menu-recent-{}", folder.id)).w_full().items_start()
             .gap(l.t.px("space-4")).py(10.0).px(12.0).child(words)
             .children(chosen.then(|| crate::look::controls::glyph(l, &crate::look::icons::CHECK, 13.0, Some(l.c("text-secondary")))))
-            .hover(l.c("hover-surface-strong")).role("menuitemradio").checked(chosen)
+            .hover(l.c("hover-surface-strong")).hover_motion(hover, hover).role("menuitemradio").checked(chosen)
             .label(folder.name.clone()).help(folder.path.clone()).focusable(true)
             .on_press_tx(move |s: &mut State, tx| open_recent_folder(s, tx, &drawn_owner, &picked));
         menu = menu.child(row);
@@ -660,6 +662,26 @@ mod composer_redraw_tests {
         let mut rt = Runtime::with_text(s, crate::view, (1215.0, 900.0), Env::new(dark, 1.0), fonts);
         frame(&mut rt);
         rt
+    }
+
+    // case: Composer.tsx:2654–2672; shell.css:13413,13416–13418: recent folders inherit the menu hover.
+    #[test]
+    fn a_recent_folder_fades_to_the_menu_hover_ink() {
+        let (_fixture, s, ids) = fixture();
+        let mut rt = window(s, true, rune::FontSmoothing::Off);
+        press(&mut rt, "folder-chip");
+        rt.pointer_move(1.0, 1.0);
+        frame(&mut rt);
+        let key = format!("folder-menu-recent-{}", ids.last().unwrap());
+        let (x, y) = rt.find(&key).expect("the saved recent folder in the mounted menu");
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(0.035);
+        let during = rt.elements().into_iter().find(|node| node.key.as_deref() == Some(key.as_str())).unwrap().hover;
+        assert!(during > 0.0 && during < 1.0, "hover must be part way through, got {during}");
+        frame(&mut rt);
+        let ink = crate::look::controls::Look::new(true).c("hover-surface-strong");
+        assert_eq!(rt.painted_fill(&key).map(|c| c.hex()), Some(ink.hex()));
     }
 
     fn frame(rt: &mut Runtime<State>) {

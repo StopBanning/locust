@@ -453,3 +453,63 @@ fn the_foot_note_has_its_clock_and_on_off_is_a_link() {
     assert_eq!(link.text_color.map(|c| same(c, colour(&l, decl(".lc-linkbutton", "color")))), Some(true));
     assert_eq!(link.role, "button");
 }
+
+#[test]
+fn job173_remove_has_electrons_destructive_wash_on_keyboard_focus_without_arming() {
+    // AutomationsScreen.tsx:399–408 (ArmedButton), ArmedButton.tsx:61–65
+    // (only a press arms), shell.css:17707–17712 (:hover and :focus-visible).
+    let l = look();
+    let (s, _root) = on_disk(json!([routine("rt_one", "Ship the release", None)]));
+    let mut rt = window(s);
+    let key = "routine-remove-rt_one";
+    let wash = colour(&l, decl(".lc-automations .lc-routinerow__remove:focus-visible", "background"));
+    assert!(same(rt.painted_fill(key).expect("painted Remove"), Color::TRANSPARENT));
+    let focusable = rt.elements().iter().filter(|el| el.focusable).count();
+    for _ in 0..=focusable {
+        if info(&rt, key).focus_visible { break; }
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.05);
+    }
+    settle(&mut rt);
+    let focused = info(&rt, key);
+    assert!(focused.focus_visible, "Tab reaches the real Remove button");
+    assert!(same(rt.painted_fill(key).expect("painted Remove"), wash), "keyboard focus has the destructive wash");
+    assert!(rt.state.routines.armed_remove.is_none(), "focus does not count as a press");
+    assert_eq!(saved_ids(&rt.state), ["rt_one"]);
+    rt.key(rune::Key::Tab.into());
+    settle(&mut rt);
+    assert!(!info(&rt, key).focus_visible);
+    assert!(same(rt.painted_fill(key).expect("painted Remove"), Color::TRANSPARENT), "blur leaves no wash");
+}
+
+#[test]
+fn job173_the_routines_card_starts_below_the_header_without_an_extra_inset() {
+    // AutomationsScreen.tsx:147–190,281–282 and shell.css:11529–11538,
+    // 17474–17478: the card is the first populated child after the header.
+    let l = look();
+    let (s, _root) = on_disk(json!([routine("rt_one", "Ship the release", Some(daily()))]));
+    let rt = window(s);
+    let head = info(&rt, "routines-header").rect;
+    let card = info(&rt, "routine-list").rect;
+    let margin = length(&l, decl(".lc-automations > .lc-routinelist", "margin-top"));
+    assert!((card[1] - (head[1] + head[3]) - margin).abs() < 0.5, "{head:?}, {card:?}: only the card margin");
+}
+
+#[test]
+fn job173_routine_lines_inherit_the_written_prose_leading() {
+    // shell.css:24–30,17441–17458,17490–17498,17850–17853. The control-sized
+    // name, its mono caption and the schedule inherit the same line-height.
+    const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let leading = TOKENS.split_once("--lc-leading-prose:").unwrap().1.split(';').next().unwrap().trim().parse::<f32>().unwrap();
+    let l = look();
+    let (s, _root) = on_disk(json!([routine("rt_one", "Ship the release", Some(daily()))]));
+    let rt = window(s);
+    let name     = ".lc-automations .lc-routinerow__name";
+    let meta     = ".lc-routinerow__meta";
+    let schedule = ".lc-automations .lc-routinerow__sched";
+    for (key, selector) in [("routine-title-rt_one", name), ("routine-chain-rt_one", meta), ("routine-when-rt_one", schedule)] {
+        let desired = leading * length(&l, decl(selector, "font-size"));
+        let got = info(&rt, key).rect[3];
+        assert!((got - desired).abs() < 0.5, "{key}: {got} vs {desired}");
+    }
+}

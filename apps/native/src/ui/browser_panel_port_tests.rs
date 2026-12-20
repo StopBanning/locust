@@ -1299,3 +1299,109 @@ fn a_long_address_stays_on_one_line() {
     let after = info(&rt, "browser-address").rect;
     close(after[3], before[3], "the address field's height with a long address");
 }
+
+// case: BrowserPanel.tsx:329–417; shell.css:470–493,19011–19013,24690–24696,24908.
+#[test]
+fn the_browser_tool_band_follows_the_address_and_leaves_on_completion() {
+    let mut rt = panel(|s| {
+        tab(s, "Locust", "https://example.com/");
+        s.browser.local_error = Some("The page could not be read.".into());
+    });
+    assert!(!has(&rt, "browser-activity"));
+    let host = rt.state.browser.host.clone();
+    let ticket = crate::invariants::lock(&host).begin_activity(crate::browser::Activity {
+        teammate: "unlisted".into(),
+        action: "Reading page",
+        detail: Some("https://example.com/".into()),
+    });
+    rt.invalidate();
+    rt.settle_all();
+    rt.frame(0.0);
+    let bar = info(&rt, "browser-bar");
+    let activity = info(&rt, "browser-activity");
+    let dot = info(&rt, "browser-activity-dot");
+    let words = info(&rt, "browser-activity-words");
+    let error = info(&rt, "browser-error");
+    assert_eq!(words.text.as_deref(), Some("Teammate · Reading page — https://example.com/"));
+    assert_eq!(activity.role, "status");
+    assert!(states(&a11y(&rt, "browser-activity")).contains(&"live-polite".to_owned()));
+    close(activity.rect[1], bottom(bar.rect), "activity starts below address");
+    close(error.rect[1], bottom(activity.rect), "error follows activity");
+    let selector = ".lc-browser__activity";
+    let [pad_y, _, _, pad_x] = sides(&css(selector, "padding"));
+    close(dot.rect[0] - activity.rect[0], pad_x, "activity left inset");
+    close(words.rect[1] - activity.rect[1], pad_y, "activity top inset");
+    close(words.rect[0] - right(dot.rect), length(&css(selector, "gap")), "activity gap");
+    close(dot.rect[2], length(&css(".lc-dot", "width")), "activity dot");
+    close(size_of(&rt, &words), length(&css(selector, "font-size")), "activity face");
+    assert_eq!(dot.fill, colour(&css(".lc-tone-live.lc-tone-live", "color")));
+    assert_eq!(activity.fill, colour(&css(selector, "background")));
+    assert_eq!(words.text_color, Some(colour(&css(selector, "color"))));
+    crate::invariants::lock(&host).end_activity(ticket);
+    rt.invalidate();
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(!has(&rt, "browser-activity"), "a completed tool does not leave a ghost status");
+    close(info(&rt, "browser-error").rect[1], bottom(info(&rt, "browser-bar").rect), "the address is again beside the error");
+}
+
+#[test]
+#[ignore = "opt-in paired Browser chrome images"]
+fn render_job173_browser_activity() {
+    let dir = std::path::PathBuf::from(std::env::var_os("JOB173_BROWSER_RENDER_DIR").expect("reference output directory"));
+    fn init_for(dark: bool) -> State {
+            let mut s = State::default();
+            if dark {
+                crate::scenes::thread_rich_scene(&mut s);
+            } else {
+                crate::scenes::thread_rich_light_scene(&mut s);
+            }
+            s.browser.initialized = true;
+            tab(&mut s, "Example Domain", "https://example.com/");
+            s.browser.address.text = "https://example.com/".into();
+            crate::invariants::lock(&s.browser.host).begin_activity(crate::browser::Activity {
+                teammate: "codec".into(), action: "Reading page", detail: Some("https://example.com/".into()),
+            });
+            s
+    }
+    for dark in [true, false] {
+        let init: fn() -> State = if dark { || init_for(true) } else { || init_for(false) };
+        let spec = rune::tooling::AppSpec {
+            fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+            ..rune::tooling::AppSpec::new("Browser activity", (1219.0, 800.0), init, crate::view)
+        };
+        let png = dir.join(if dark { "browser-activity.png" } else { "browser-activity-light.png" });
+        rune::tooling::headless(
+            rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING),
+            rune::tooling::Args::parse_from(vec![
+                "--snap".into(), png.to_string_lossy().into_owned(),
+                "--scale".into(), "1".into(), "--at".into(), "1".into(),
+            ]),
+        );
+    }
+}
+
+// BrowserPanel.tsx:392–400 (3f8b2e0b2): the band is drawn the moment a teammate starts acting, so a new activity is
+// itself a change the window must look at, even when the address and the page did not move.
+#[test]
+fn a_new_browser_activity_alone_asks_the_window_to_look_again() {
+    // On a Mac `poll` looks only with a view to look at.
+    super::attach_in_tests();
+    let mut rt = panel(|s| {
+        tab(s, "Locust", "https://example.com/");
+    });
+    let mut settled = true;
+    for _ in 0..3 {
+        rt.update(|s, tx| settled = !super::poll(s, tx));
+    }
+    let host = rt.state.browser.host.clone();
+    let _ticket = crate::invariants::lock(&host).begin_activity(crate::browser::Activity {
+        teammate: "unlisted".into(),
+        action: "Reading page",
+        detail: None,
+    });
+    let mut changed = false;
+    rt.update(|s, tx| changed = super::poll(s, tx));
+    assert!(settled, "nothing new: the poll reports no change (else this test proves nothing)");
+    assert!(changed, "a teammate starting to use the browser is a change");
+}

@@ -115,13 +115,14 @@ impl Registration {
         }
         crate::invariants::lock(CONFIGS.get_or_init(Default::default)).insert(mission.into(), cfg);
         let mission = mission.to_owned();
+        let teammate = teammate.to_owned();
         let folder = folder.to_path_buf();
         let profile = Profile(
             crate::invariants::lock(&host)
                 .profiles
                 .iter()
-                .any(|(id, _)| id == teammate)
-                .then(|| teammate.into()),
+                .any(|(id, _)| id == &teammate)
+                .then(|| teammate.clone()),
         );
         // Waits in `accept` until a connection comes; dropping the registration wakes it with one of its own
         // (speed-3 row 5: a 20 ms poll woke the Mac 50 times a second while a turn had the browser).
@@ -136,6 +137,7 @@ impl Registration {
                     let folder = folder.clone();
                     let channel = channel.clone();
                     let mission = mission.clone();
+                    let teammate = teammate.clone();
                     let stop = stop.clone();
                     let cancel = cancel.clone();
                     std::thread::spawn(move || {
@@ -169,10 +171,12 @@ impl Registration {
                                 )?;
                                 args["url"] = json!(u.as_str());
                             }
-                            execute(
+                            let name = v["name"].as_str().unwrap_or_default();
+                            execute_for_teammate(
                                 &host,
                                 &profile,
-                                v["name"].as_str().unwrap_or_default(),
+                                &teammate,
+                                name,
                                 &args,
                                 &|title, detail| {
                                     channel.ask_browser(&mission, title, detail, &cancelled)
@@ -247,6 +251,66 @@ fn evaluate(
 fn dom(args: Value) -> String {
     include_str!("browser_dom.js").replace("ARGUMENT", &args.to_string())
 }
+struct LiveActivity<'a>(&'a Shared, u64);
+
+impl Drop for LiveActivity<'_> {
+    fn drop(&mut self) {
+        crate::invariants::lock(self.0).end_activity(self.1);
+    }
+}
+
+/// The Electron captions, not the raw tool names or private typed values
+/// (browser-host.ts:817,854,880,896,950,1025,1068,1154–1190).
+fn activity<'a>(
+    shared: &'a Shared,
+    profile: &Profile,
+    teammate: &str,
+    name: &str,
+    args: &Value,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<LiveActivity<'a>> {
+    if cancelled() { return None; }
+    let mut host = crate::invariants::lock(shared);
+    if host.refusal.is_some() { return None; }
+    let arg = |key: &str| args[key].as_str().filter(|words| !words.is_empty()).map(str::to_owned);
+    let (action, detail) = if name == "browser_tabs" {
+        ("Managing tabs", Some(arg("action").unwrap_or_else(|| "list".into())))
+    } else {
+        let id = tab_id(args, &host, profile).ok()?;
+        let tab = host.scoped(id, profile).ok()?;
+        let location = if tab.url.is_empty() { &tab.title } else { &tab.url };
+        let location = || (!location.is_empty()).then(|| location.clone());
+        match name {
+            "browser_open" => ("Opening page", arg("url")),
+            "browser_read" => ("Reading page", location()),
+            "browser_click" => ("Clicking element", arg("ref")),
+            "browser_type" => ("Typing into field", arg("ref")),
+            "browser_press" => ("Pressing key", arg("key")),
+            "browser_select" => ("Selecting option", arg("ref")),
+            "browser_console" => ("Reading console", location()),
+            "browser_network" => ("Reading network log", location()),
+            "browser_back" => ("Going back", location()),
+            "browser_forward" => ("Going forward", location()),
+            _ => return None,
+        }
+    };
+    let id = host.begin_activity(crate::browser::Activity { teammate: teammate.into(), action, detail });
+    Some(LiveActivity(shared, id))
+}
+
+fn execute_for_teammate(
+    host: &Shared,
+    profile: &Profile,
+    teammate: &str,
+    name: &str,
+    args: &Value,
+    ask: &dyn Fn(&str, &str) -> Result<bool, String>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Value, String> {
+    let _activity = activity(host, profile, teammate, name, args, cancel);
+    execute(host, profile, name, args, ask, cancel)
+}
+
 fn execute(
     host: &Shared,
     profile: &Profile,

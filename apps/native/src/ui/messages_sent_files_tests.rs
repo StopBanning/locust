@@ -161,3 +161,92 @@ fn the_typed_words_are_the_whole_bubble_and_both_files_follow_in_recorded_order(
     assert!(!elements.iter().any(|e| !e.exiting && e.label.as_deref() == Some("Edit this message")),
         "an attached message never offers an inline edit");
 }
+
+struct PictureFolder(std::path::PathBuf);
+impl Drop for PictureFolder {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+
+fn picture_turn(dark: bool) -> (State, PictureFolder) {
+    // A 4x2 red image, not a real screenshot: the non-square source distinguishes cover from Fit or stretch.
+    const PNG: &[u8] = &[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,4,0,0,0,2,8,6,0,0,0,127,168,125,99,0,0,0,18,73,68,65,84,120,156,99,56,161,161,241,31,25,51,160,11,0,0,25,213,16,185,253,47,204,55,0,0,0,0,73,69,78,68,174,66,96,130];
+    let folder = std::env::temp_dir().join(format!("locust-sent-picture-{}", crate::composer::new_queue_id()));
+    locust_core::test_isolation::require_temporary(&folder);
+    std::fs::create_dir(&folder).unwrap();
+    let folder = PictureFolder(folder.canonicalize().unwrap());
+    std::fs::write(folder.0.join("SHOT.PNG"), PNG).unwrap();
+    std::fs::write(folder.0.join("not-a-picture.png"), b"no PNG here").unwrap();
+    let prompt = locust_core::attachments::with_attachments(
+        "Summarize this.", &["SHOT.PNG".into(), "missing.jpg".into(), "not-a-picture.png".into(), "notes.txt".into()]);
+    let mut s = State::default();
+    crate::scenes::thread_attachment_scene(&mut s);
+    s.appearance = Some(dark);
+    s.demo = false;
+    s.image_cache = Some(std::sync::Arc::new(rune::ImageCache::new(std::sync::Arc::new(|| {}))));
+    let workspace = Some(folder.0.to_string_lossy().into_owned());
+    s.teammates[0].folder = workspace.clone();
+    let pane = s.ledger.as_mut().unwrap();
+    pane.header.folder = workspace;
+    pane.items[0] = ledger::Item::User(prompt.clone());
+    pane.snapshot.items = pane.items.clone();
+    pane.snapshot.turn_metas[0].prompt = prompt;
+    (s, folder)
+}
+
+// case: only mounts a decoded image beside its sent path inside the same reveal button
+// Thread.tsx:1537–1555; AttachedImage.tsx:54–66; shell.css:13888–13895,13916–13919 at 3f8b2e0b2.
+#[test]
+fn a_sent_picture_crops_into_electrons_thumbnail_and_the_name_stays_with_it() {
+    for dark in [true, false] {
+        let (s, _folder) = picture_turn(dark);
+        let mut rt = Runtime::new(s, crate::view, (1219.0, 800.0), Env::new(dark, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.05);
+        let elements: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
+        let at = |suffix: &str| elements.iter().find(|el| el.key.as_deref().is_some_and(|key| key.ends_with(suffix)));
+        let thumbnail = at("-sent-thumb-0").expect("decoded image on the mounted sent-file row");
+        let pill = at("-sent-file-0").expect("the thumbnail belongs to a file reveal button");
+        assert!(thumbnail.path.starts_with(&format!("{}/", pill.path)));
+        assert_eq!((thumbnail.role, thumbnail.label.as_deref(), thumbnail.help.as_deref()), ("img", Some("SHOT.PNG"), Some("SHOT.PNG")));
+        assert_eq!(thumbnail.rect[2..], [20.0, 20.0], "shell.css:13916–13919");
+        assert_eq!(thumbnail.radius, 3.0, "shell.css:13888–13895");
+        let look = crate::look::controls::Look::new(dark);
+        assert_eq!(thumbnail.fill, look.c("bg-raised-2"));
+        let pixels = rt.instances.iter().find(|instance| instance.params[1] == rune::render::KIND_IMAGE
+            && instance.rect.into_iter().zip(thumbnail.rect).all(|(a,b)| (a - b).abs() <= 0.5))
+            .expect("the image paints all twenty square points");
+        assert!((pixels.uv[2] - pixels.uv[3]).abs() < 0.01, "cover center-crops the wide source rather than stretching: {:?}", pixels.uv);
+        let name = elements.iter().find(|e| e.text.as_deref() == Some("SHOT.PNG")).unwrap();
+        assert!(name.path.starts_with(&format!("{}/", pill.path)));
+        assert!((name.rect[0] - (thumbnail.rect[0] + thumbnail.rect[2]) - look.t.px("space-2")).abs() <= 0.5,
+            "shell.css:1136–1140: one gap from image to name");
+        assert!(at("-sent-icon-3").is_some(), "the non-image still gets its file icon");
+        for (i, path) in [(1, "missing.jpg"), (2, "not-a-picture.png")] {
+            assert!(at(&format!("-sent-thumb-{i}")).is_none());
+            assert!(at(&format!("-sent-icon-{i}")).is_none(), "an unreadable image fails silently");
+            assert!(elements.iter().any(|e| e.text.as_deref() == Some(path)), "the path remains");
+        }
+        assert!(at("-sent-icon-0").is_none(), "an image replaces the file glyph, not the filename");
+    }
+}
+
+// case: pressing the sent thumbnail uses the file button's reveal action, not the image viewer
+// Thread.tsx:1544–1555 at 3f8b2e0b2 (desktop revealFile).
+#[test]
+fn pressing_a_sent_thumbnail_uses_its_files_existing_reveal_action() {
+    let (s, _folder) = picture_turn(true);
+    let mut rt = draw(s);
+    let thumbnail = rt.elements().into_iter().find(|e| !e.exiting
+        && e.key.as_deref().is_some_and(|key| key.ends_with("-sent-thumb-0")))
+        .expect("thumbnail is on screen");
+    let [x, y, w, h] = thumbnail.rect;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    // Drop the authority between press and release. The existing reveal path now refuses,
+    // proving the action without opening Finder or xdg-open on the test host.
+    rt.state.teammates[0].folder = None;
+    rt.state.ledger.as_mut().unwrap().header.folder = None;
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    rt.frame(0.08);
+    assert!(rt.state.handed_file_refusal.as_ref().is_some_and(|(_, why)| why == "Locust could not reach that file. Nothing was changed."),
+        "thumbnail press did not reach the file's reveal action: {:?}", rt.state.handed_file_refusal);
+}

@@ -2209,9 +2209,9 @@ fn conversation_header_identity(s: &State, teammate: &Teammate, owner: Option<&T
     let name = text(header_name_from_owner(s, owner))
         .font(rune::TextStyle { weight: 500.0, ..type_::TEAMMATE_NAME }).color(l.c("text-name"))
         .min_w(0.0).max_w_frac(if narrow { 1.0 } else { 0.6 }).truncate().key("thread-header-name");
-    let mut title = row().key("thread-header-titleline").w_full().items_end().gap(l.t.px("space-4")).child(name);
+    let mut title = row().key("thread-header-titleline").w_full().items_baseline().gap(l.t.px("space-4")).child(name);
     if !narrow {
-        // App.tsx:10179-10192: one `.lc-workroom__role` span, the role and separator, the runtime's mark inline
+        // App.tsx:10191–10207 and shell.css:610–614: one `.lc-workroom__role` span, the role and separator, the runtime's mark inline
         // (RuntimeMark.tsx and shell.css:409-421: 12px and 0.42em on its right), then the runtime's name.
         let prefix = owner.map_or_else(String::new, |mate| format!("{} · ", mate.role));
         let words = if own { "Your model" } else if runtime == "acp" { "Your own agent" }

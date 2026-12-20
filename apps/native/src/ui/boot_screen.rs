@@ -3,18 +3,20 @@ use super::*;
 use crate::boot_view::{BootPhase, BootRow, BootView};
 use crate::look::controls::Look;
 
-// CSS uses 12.5px / 400 mono. The shared 12px is the nearest size; keep the 12.5px body's leading.
-const TERMINAL: rune::TextStyle = type_::LABEL.mono().lh(12.5 * type_::LEADING);
+const TERMINAL: rune::TextStyle = type_::BOOT_TERMINAL;
 const SCREEN: [f32; 2] = [724.0, 500.0];
 const INSET: Option<f32> = Some(0.0);
 
 pub(super) fn view(s: &State, p: &Palette, boot: &BootView) -> El {
     let l = Look::new(p.dark);
-    let tube = s.settings_panel.settings.tube.as_str();
+    // SplashApp.tsx:68–70 uses Full for the loading window. The saved
+    // preference decides whether to show it, not which splash to draw.
+    let tube = if s.home.boot_started.is_some() { "full" } else { s.settings_panel.settings.tube.as_str() };
     let settling = matches!(boot.phase, BootPhase::Settling | BootPhase::Settled | BootPhase::Dissolving);
     let dissolving = boot.phase == BootPhase::Dissolving;
     let moving = moving_tube(s.reduced_motion.get(), boot.phase);
-    let pane = row().key("boot-pane").w_full().h_full().grow(1.0).min_h(0.0).padding(28.0).center();
+    // shell.css:19886–19888 overrides the generic BootScreen inset for SplashApp.
+    let pane = row().key("boot-pane").w_full().h_full().grow(1.0).min_h(0.0).center();
     if boot.phase == BootPhase::Gone {
         return pane;
     }
@@ -62,7 +64,7 @@ pub(super) fn view(s: &State, p: &Palette, boot: &BootView) -> El {
 
 fn skip(s: &mut State) {
     if crate::pages::is(s, crate::pages::Page::Boot) {
-        crate::pages::show(s, crate::pages::Page::Conversation);
+        crate::home_panel::finish_boot(s);
     }
 }
 

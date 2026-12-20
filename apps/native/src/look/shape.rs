@@ -377,3 +377,6 @@ pub(crate) const CLI_ARTIFACTS_OVERFLOW_CLIP: f32 = 0.0;
 
 /// StarterList's Compare control, shell.css:6610–6622.
 pub(crate) const HOME_STARTER_COMPARE_CORNER: f32 = 999.0;
+
+/// Browser live activity pip, Electron shell.css:470–475, BrowserPanel.tsx:394.
+pub(crate) const BROWSER_ACTIVITY_DOT: f32 = 6.0;
