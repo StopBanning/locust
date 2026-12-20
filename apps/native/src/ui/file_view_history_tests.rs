@@ -97,3 +97,77 @@ fn a_truncated_later_change_offers_words_without_a_fake_historical_file() {
     assert!(has(&rt, "changes-doc-0"));
     assert!(!has(&rt, "file-history-as-was"));
 }
+
+// case: App.tsx:4439–4454 and FileViewer.tsx:227,233–254 — only a touched
+// file and the currently shown conversation can supply the numbered strip.
+#[test]
+fn history_does_not_follow_an_open_file_to_another_thread_or_file() {
+    let (_root, mut rt) = viewer(true, false);
+    press(&mut rt, "file-history-turn-0");
+    press(&mut rt, "file-history-as-change");
+    assert!(has(&rt, "changes-doc-0"));
+    rt.update(|s, _| {
+        s.ledger.as_mut().unwrap().conversation.conversation_id = Some("different-conversation".into());
+    });
+    rt.frame(0.25);
+    assert!(!has(&rt, "file-history-strip") && !has(&rt, "changes-doc-0"));
+
+    rt.update(|s, _| {
+        let folder = s.ledger.as_ref().unwrap().header.folder.clone().unwrap();
+        std::fs::write(Path::new(&folder).join("other.md"), "Unchanged file.").unwrap();
+        open_file(s, FileTarget { path: "other.md".into(), start: 0, end: 0 });
+    });
+    rt.frame(0.25);
+    assert!(words(&rt, "Unchanged file."));
+    assert!(!has(&rt, "file-history-strip") && !has(&rt, "changes-doc-0"));
+}
+
+// case: FileViewer.tsx:228–257 and shell.css:21497–21541.
+#[test]
+fn historical_chips_live_in_one_hairlined_band_with_their_prompt_titles() {
+    let (_root, rt) = viewer(false, false);
+    let elements = rt.elements();
+    let node = |key: &str| elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap();
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let rule = |name: &str| css.split_once(name).unwrap().1.split_once('}').unwrap().0;
+    let strip = rule(".lc-viewer__versions {");
+    assert!(strip.contains("padding: var(--lc-space-3) var(--lc-space-5)"));
+    assert!(strip.contains("border-bottom: 1px solid var(--lc-border-hairline)"));
+    let chip = rule(".lc-viewer__version {");
+    let height: f32 = chip.split_once("\n  height: ").unwrap().1.split_once("px;").unwrap().0.parse().unwrap();
+    let first = node("file-history-turn-0");
+    let second = node("file-history-turn-1");
+    let now = node("file-history-now");
+    assert_eq!(first.help.as_deref(), Some("Write the plan"));
+    assert_eq!(second.help.as_deref(), Some("Change the day"));
+    assert_eq!(now.help.as_deref(), Some("The file as it is on disk now"));
+    assert_eq!([first.rect[3], second.rect[3], now.rect[3]], [height; 3]);
+    assert_eq!(first.rect[1], second.rect[1]);
+    let gap: f32 = strip.split_once("gap: ").unwrap().1.split_once("px;").unwrap().0.parse().unwrap();
+    assert!((second.rect[0] - first.rect[0] - first.rect[2] - gap).abs() < 0.1);
+}
+
+#[test]
+#[ignore = "opt-in Native | Electron historical FileViewer witness"]
+fn render_job175_historical_file() {
+    fn scene(dark: bool) -> State {
+        let (_root, mut s) = setup(dark, false);
+        // The authorized contents were already read. Set the documented view
+        // state directly for capture; the mounted regression presses its buttons.
+        super::history::capture_selected_change(&mut s);
+        s
+    }
+    let out = PathBuf::from(std::env::var_os("JOB175_HISTORICAL_RENDER_DIR").unwrap());
+    for dark in [true, false] {
+        let init: fn() -> State = if dark { || scene(true) } else { || scene(false) };
+        let spec = rune::tooling::AppSpec {
+            fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+            ..rune::tooling::AppSpec::new("Historical FileViewer", (1219.0, 800.0), init, crate::view)
+        };
+        let png = out.join(if dark { "historical-file.png" } else { "historical-file-light.png" });
+        rune::tooling::headless(rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING),
+            rune::tooling::Args::parse_from(vec![
+                "--snap".into(), png.to_string_lossy().into_owned(), "--scale".into(), "1".into(), "--at".into(), "1".into(),
+            ]));
+    }
+}

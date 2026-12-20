@@ -208,3 +208,10 @@ pub(super) fn selected(s: &State, p: &Palette) -> Option<El> {
         crate::diff_view::Place::of(&format!("file-history-turn-{idx}"), &version.file),
         &version.file, version.truncated, version.reported, (None, false), None, p)))
 }
+
+#[cfg(test)]
+pub(super) fn capture_selected_change(s: &mut State) {
+    let held = s.file_view_history.current(s).expect("captured file has its conversation").clone();
+    choose(s, &held, Some(0));
+    flags(s, &held, Some(true), None);
+}
