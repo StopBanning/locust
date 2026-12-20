@@ -447,3 +447,41 @@ fn a_removal_check_over_the_socket_sees_a_turn_the_cached_read_missed_and_refuse
     assert!(window.running_now().is_err(), "a gone engine cannot say no run is live");
     assert!(asked.elapsed() < Duration::from_secs(2), "the refusal comes at once: {:?}", asked.elapsed());
 }
+
+// case: main/index.ts:10283–10290; github-issues.ts:106–114.
+// The admitted host receipt has already recorded the first mission, and a
+// follow-up's different mission inherits it even though the anchor is unchanged.
+#[test]
+fn the_admitted_issue_survives_the_engine_request_and_copies_only_to_its_successor() {
+    let t = Temp::new();
+    let store = t.store();
+    let _hook = native::hooks::install(store.clone(), fake("success"));
+    let issue = crate::github_issues::StartedIssue {
+        number: 23, title: "Confirm the narrow header".into(),
+        url: "https://github.com/acme/locust/issues/23".into(),
+    };
+    let send = |conversation, explicit| {
+        let job = Send {
+            teammate: codec(&t, "ask"), conversation, prompt: "Synthetic prompt".into(),
+            model: None, effort: None,
+        };
+        let origin = Origin { as_runtime_command: true, issue: explicit, ..Origin::default() };
+        let wire = origin_json(&origin);
+        if origin.issue.is_none() {
+            assert!(wire.get("issue").is_none(), "plain requests do not synthesize an issue");
+        }
+        answer(&crate::engine_api::InProcess, &json!({"op":"send", "job": send_json(&job), "origin":wire}))
+    };
+    let first = send(None, Some(issue.clone()));
+    let anchor = first["ok"]["conversationId"].as_str().unwrap_or_else(|| panic!("{first}")).to_owned();
+    assert_eq!(crate::github_issues::remembered(&store, &anchor), Some(issue.clone()));
+    until("the first turn released the conversation", || !native::owns(&anchor));
+    let next = send(Some(anchor.clone()), None);
+    assert_eq!(next["ok"]["conversationId"], anchor, "{next}");
+    let tip = native::real_tip(&anchor).unwrap();
+    assert_ne!(tip, anchor);
+    assert_eq!(crate::github_issues::remembered(&store, &tip), Some(issue));
+    let other = send(None, None);
+    let other = other["ok"]["conversationId"].as_str().unwrap_or_else(|| panic!("{other}"));
+    assert_eq!(crate::github_issues::remembered(&store, other), None);
+}

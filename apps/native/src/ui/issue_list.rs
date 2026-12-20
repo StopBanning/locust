@@ -38,6 +38,9 @@ pub(super) struct Picker {
     pub pending: Option<StartedIssue>,
     picker_target: Option<Target>,
     staged: Option<StagedIssue>,
+    remembered_job: Latest<(String, Option<StartedIssue>)>,
+    requested_issue: Option<String>,
+    remembered_issue: Option<(String, StartedIssue)>,
     #[cfg(test)]
     gh: Option<Arc<GhIn>>,
     #[cfg(test)]
@@ -95,9 +98,74 @@ pub(super) fn offered(s: &State) -> bool {
     matches!((&s.issues.ready, folder(s)), (Some((at, true)), Some(now)) if *at == now)
 }
 
+/// Captured at the send or queue boundary, not inferred from the prepared prompt.
+pub(super) fn staged_for(s: &State, typed: &str) -> Option<StartedIssue> {
+    let staged = s.issues.staged.as_ref()?;
+    (target(s).as_ref() == Some(&staged.target) && typed.trim() == staged.brief.trim())
+        .then(|| s.issues.pending.clone()).flatten()
+}
+
+pub(super) fn set_waker(s: &mut State, waker: Waker) {
+    s.issues.remembered_job.set_waker(waker);
+}
+
+/// A start that was announced through the feed before its receipt may have been
+/// read while the issue file was still being written by the engine.
+pub(super) fn reload_on_receipt(s: &mut State) {
+    s.issues.requested_issue = None;
+}
+
+fn shown_mission(s: &State) -> Option<&str> {
+    s.ledger.as_ref().filter(|pane| !pane.loading)
+        .map(|pane| pane.snapshot.tip.as_str()).filter(|id| ledger::safe_id(id))
+}
+
+fn poll_remembered(s: &mut State) -> bool {
+    let shown = shown_mission(s).map(str::to_owned);
+    let mut changed = false;
+    if shown != s.issues.requested_issue {
+        s.issues.remembered_job.cancel();
+        s.issues.requested_issue.clone_from(&shown);
+        if let (Some(store), Some(id)) = (s.data.clone(), shown.as_ref()) {
+            s.issues.remembered_job.request((store, id.clone()), |(store, id)| {
+                let issue = github_issues::remembered(&store, &id);
+                (id, issue)
+            });
+        }
+    }
+    if let Some((id, issue)) = s.issues.remembered_job.take()
+        && shown.as_ref() == Some(&id)
+    {
+        s.issues.remembered_issue = issue.map(|issue| (id, issue));
+        changed = true;
+    }
+    changed
+}
+
+/// App.tsx:10342–10345 and shell.css:24983–25001: a compact link to this
+/// admitted run's GitHub issue. Never show the draft issue in the header.
+pub(super) fn header_chip(s: &State, p: &Palette) -> Option<El> {
+    let (id, issue) = s.issues.remembered_issue.as_ref()?;
+    if shown_mission(s) != Some(id.as_str()) { return None; }
+    let l = crate::look::controls::Look::new(p.dark);
+    let words = format!("#{}", issue.number);
+    let url = issue.url.clone();
+    let face = rune::TextStyle { weight: 400.0, ..crate::look::locust_type().label };
+    Some(row().key("thread-issue-chip").h(crate::look::controls::HEAD_ICON_BOX).center_y()
+        .px(l.t.px("space-3")).radius(l.t.px("radius-control")).hover(l.c("hover-surface"))
+        .hover_group().focusable(true).role("button").label(words.clone())
+        .help(issue.title.clone()).cursor(rune::Cursor::Pointer)
+        .child(text(words).key("thread-issue-chip-text").font(face).color(l.c("text-muted")).group_color(l.c("text-primary")))
+        .on_press_tx(move |s: &mut State, tx| {
+            if s.issues.remembered_issue.as_ref().is_some_and(|(id, issue)|
+                shown_mission(s) == Some(id.as_str()) && issue.url == url)
+            { let _ = tx.open_url(&url); }
+        }))
+}
+
 /// Ask once whether the folder on screen is a GitHub one, off the window's thread.
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = false;
+    let mut changed = poll_remembered(s);
     if s.issues.open && s.issues.picker_target.as_ref() != target(s).as_ref() {
         s.issues.open = false;
         changed = true;

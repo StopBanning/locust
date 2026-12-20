@@ -1136,6 +1136,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.connectors_job.set_waker(waker.clone());
     s.connectors.add.set_waker(&waker);
     s.issues_job.set_waker(waker.clone());
+    issue_list::set_waker(s, waker.clone());
     s.commit_read_job.set_waker(waker.clone());
     s.commit_job.set_waker(waker.clone());
     s.commit_draft_job.set_waker(waker.clone());
@@ -1496,6 +1497,10 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         s.scout.pending_send_card_id = None;
         return;
     };
+    let issue = match s.queue_in_flight.as_ref() {
+        Some(row) => row.issue.as_ref().and_then(locust_core::github_issues::StartedIssue::from_json),
+        None => original.as_ref().and_then(|draft| issue_list::staged_for(s, &draft.words)),
+    };
     let draft_key = composer::draft_key(target.conversation_id(), &target.teammate.id);
     let queue_key = queue_key_now(s);
     let mut header = target.teammate.clone();
@@ -1631,6 +1636,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                         // A direct send from this window, not a host, relay or routine origin.
                         as_runtime_command: true,
                         reference_ids: Some(references),
+                        issue,
                         window_send_id,
                         runtime,
                         account,
@@ -3288,6 +3294,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             let after = s.flight.as_ref().and_then(|f| f.after_tip.clone());
             match result {
                 Ok(started) => {
+                    issue_list::reload_on_receipt(s);
                     if let Some((cid, expected_tid, expected_conv)) =
                         s.scout.in_flight_comment_card.take()
                         && expected_tid == id

@@ -42,27 +42,7 @@ pub fn parse_queued_file(text: &str) -> Result<Vec<QueuedRow>, String> {
 }
 
 fn saved_issue(value: Option<&serde_json::Value>) -> Option<serde_json::Value> {
-    let row = value?.as_object()?;
-    let number = row
-        .get("number")?
-        .as_u64()
-        .filter(|n| (1..=1_000_000_000).contains(n))?;
-    let title = row.get("title")?.as_str()?.trim();
-    let url = row.get("url")?.as_str()?;
-    if title.is_empty() || title.encode_utf16().count() > 300 {
-        return None;
-    }
-    // URL authority must be github.com; accept query/fragment as Electron's URL parser does.
-    let path = url.strip_prefix("https://github.com")?;
-    if !path.starts_with('/')
-        || !path
-            .split(['?', '#'])
-            .next()?
-            .ends_with(&format!("/issues/{number}"))
-    {
-        return None;
-    }
-    Some(serde_json::json!({"number":number,"title":title,"url":url}))
+    locust_core::github_issues::StartedIssue::from_json(value?).map(|issue| issue.to_json())
 }
 
 pub fn saved_queued_messages(value: &serde_json::Value) -> Result<Vec<QueuedRow>, String> {

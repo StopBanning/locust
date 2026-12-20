@@ -102,6 +102,7 @@ pub(crate) fn origin_json(o: &Origin) -> Value {
     if o.as_runtime_command {
         obj["asRuntimeCommand"] = json!(true);
     }
+    if let Some(issue) = &o.issue { obj["issue"] = issue.to_json(); }
     if let Some(id) = &o.window_send_id {
         obj["windowSendId"] = json!(id);
     }
@@ -211,6 +212,7 @@ pub(crate) fn origin_from(v: &Value) -> Result<Origin, String> {
         folder: text(v, "folder").map(PathBuf::from),
         started_by: Some(v["startedBy"].clone()).filter(|b| !b.is_null()),
         window_send_id: text(v, "windowSendId").filter(|id| crate::ledger::safe_id(id)),
+        issue: crate::github_issues::StartedIssue::from_json(&v["issue"]),
         runtime: text(v, "runtime"),
         account,
         reference_ids: v["referenceIds"]

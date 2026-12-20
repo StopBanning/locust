@@ -280,6 +280,10 @@ pub(super) fn persist_queue(s: &mut State) -> bool {
 }
 
 pub(super) fn enqueue_follow_up(s: &mut State, text: String, attachments: Vec<String>) -> bool {
+    enqueue_follow_up_with_issue(s, text, attachments, None)
+}
+
+fn enqueue_follow_up_with_issue(s: &mut State, text: String, attachments: Vec<String>, issue: Option<serde_json::Value>) -> bool {
     if s.queue_io.managed() { return queue_io::add(s, text, attachments); }
     let (key, wait_for) = queue_route(s);
     let Some(key) = key else { return false; };
@@ -289,7 +293,7 @@ pub(super) fn enqueue_follow_up(s: &mut State, text: String, attachments: Vec<St
         text,
         origin: composer::Origin::Person,
         attachments,
-        issue: None,
+        issue,
         restored: false,
         held: None,
         retry_at: None,
@@ -969,7 +973,8 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
             queue_io::enqueue(s, queued, attached, typed, here_is_running, send_now);
             return;
         }
-        if !enqueue_follow_up(s, queued, attached) { return; }
+        let issue = crate::issue_list::staged_for(s, &typed).map(|issue| issue.to_json());
+        if !enqueue_follow_up_with_issue(s, queued, attached, issue) { return; }
         crate::tag_send::send_tags(s, &composer::with_attachments(&typed, &s.attached));
         crate::page_points_ui::sent(s);
         s.draft.clear();

@@ -306,6 +306,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .key("thread-header-actions")
                 .gap(6.0)
                 .center_y()
+                .children(crate::issue_list::header_chip(s, p))
                 .child(pull_request_chip::control(s, p))
                 .child(commit_panel::control(s, p))
                 .children(inspector_panel::control(s, p).map(head_icon_box))
