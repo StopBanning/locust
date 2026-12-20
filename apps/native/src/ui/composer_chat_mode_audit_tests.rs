@@ -298,7 +298,10 @@ fn background_send_leaves_other_boxes_alone_and_does_not_replace_an_active_start
     assert!(!crate::background_runs::pending(&s));
     assert_eq!(s.draft.text, "Give it to Claude");
     s.flight = None;
+    let (_read_never_completes, obsolete_read) = std::sync::mpsc::channel();
+    s.background_runs.agents_answer = Some(obsolete_read);
     crate::composer_wiring::submit_composer(&mut s, &mut Tx::default(), false);
+    assert!(s.background_runs.agents_answer.is_none(), "a background list must not consume Send");
     assert_eq!(received.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), "Give it to Claude");
     s.draft.replace_text("Someone's next draft".into());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
