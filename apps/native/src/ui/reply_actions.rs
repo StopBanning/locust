@@ -1702,10 +1702,15 @@ pub(super) fn viewer_width(window: Option<f32>) -> f32 {
 
 #[cfg(test)]
 pub(super) fn viewer(s: &State, p: &Palette) -> Option<El> {
-    viewer_with_height(s, p, None, None)
+    viewer_with_height(s, p, None)
 }
 
-pub(super) fn viewer_with_height(s: &State, p: &Palette, window: Option<f32>, viewport_height: Option<f32>) -> Option<El> {
+#[cfg(test)]
+pub(super) fn viewer_with_height(s: &State, p: &Palette, viewport_height: Option<f32>) -> Option<El> {
+    viewer_in_window(s, p, None, viewport_height)
+}
+
+pub(super) fn viewer_in_window(s: &State, p: &Palette, window: Option<f32>, viewport_height: Option<f32>) -> Option<El> {
     viewer_draw(s, p, window, viewport_height, locust_core::installed_editors::this_platform(), None)
 }
 

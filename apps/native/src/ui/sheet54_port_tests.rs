@@ -410,7 +410,7 @@ fn render_job156_sheet_on_its_own_ground() {
                     .child(crate::activity_drawers::activity_item(&item, &p, s, "sheet-ref")));
             } else {
                 let viewport = cx.layout_with("app-window", |r| r[3]);
-                content = content.children(crate::reply_actions::viewer_with_height(s, &p, None, viewport));
+                content = content.children(crate::reply_actions::viewer_with_height(s, &p, viewport));
             }
             crate::window_glass::window_ground(content, s, &p)
         })

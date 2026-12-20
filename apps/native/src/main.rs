@@ -3850,13 +3850,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if terminal_shown {
         right = right.child(terminal_panel::view_in(s, &p, window));
     }
-    if let Some(beside) = beside_panel(s, &p) {
+    // App.tsx:11180 and the following alternatives put the file first.
+    // Terminal and Browser are independent siblings at :11144–11167.
+    if !file_viewer_shown && let Some(beside) = beside_panel(s, &p) {
         right = right.child(beside);
     }
     if let Some(side) = side_chat::panel(s, &p) {
         right = right.child(side);
     }
-    if let Some(review) = review_changes::panel(s, &p) {
+    if !file_viewer_shown && let Some(review) = review_changes::panel(s, &p) {
         right = right.child(review);
     }
     if changes_shown {
@@ -3871,14 +3873,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if file_viewer_shown {
         // SheetView's scroll frame is capped by the whole viewport, not the remaining pane.
         let height = cx.layout_with("app-window", |r| r[3]);
-        if let Some(viewer) = reply_actions::viewer_with_height(s, &p, window, height) {
+        if let Some(viewer) = reply_actions::viewer_in_window(s, &p, window, height) {
             right = right.child(viewer);
         }
     }
-    if let Some(bg) = background_runs::view(s, &p) {
+    if !file_viewer_shown && let Some(bg) = background_runs::view(s, &p) {
         right = right.child(bg);
     }
-    if let Some(cloud) = claude_cloud_panel::beside(s, &p) {
+    if !file_viewer_shown && let Some(cloud) = claude_cloud_panel::beside(s, &p) {
         right = right.child(cloud);
     }
     // App.tsx:7235,9372–9381 (3f8b2e0b2): title chrome counts live runs independent of sidebar
