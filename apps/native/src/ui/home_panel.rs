@@ -270,8 +270,6 @@ fn update_startup_boot(s: &mut State, now: u64) -> bool {
             if s.home.boot.probes.iter().all(|probe| probe.outcome.is_some()) {
                 s.home.boot.finished = Some((now, ready, needs_you));
             }
-        } else if s.settings_panel.agents_discovery_error {
-            s.home.boot.finished = Some((now, 0, 0));
         }
     }
     let phase = s.home.boot.finished.map_or(BootPhase::Probing, |(at, _, _)| boot_view::phase_at(at, now));
