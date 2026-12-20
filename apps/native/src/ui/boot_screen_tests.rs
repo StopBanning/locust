@@ -212,6 +212,8 @@ fn the_startup_monitor_is_the_whole_window_and_dismisses_to_the_workroom() {
         block.lines().map(str::trim).find_map(|line| line.strip_prefix(key))
             .unwrap().trim().trim_end_matches("px;").parse().unwrap()
     };
+    let log_css = css.split_once(".lc-boot__terminal {").unwrap().1.split_once('}').unwrap().0;
+    assert_eq!(TERMINAL.size, px(log_css, "font-size:"));
     let mut state = preview(BootPhase::Settled, "off", true);
     state.browser.initialized = true;
     let mut rt = Runtime::new(state, crate::view, (1219.0, 800.0), Env::new(true, 1.0));

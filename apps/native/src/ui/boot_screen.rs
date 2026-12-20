@@ -3,8 +3,7 @@ use super::*;
 use crate::boot_view::{BootPhase, BootRow, BootView};
 use crate::look::controls::Look;
 
-// CSS uses 12.5px / 400 mono. The shared 12px is the nearest size; keep the 12.5px body's leading.
-const TERMINAL: rune::TextStyle = type_::LABEL.mono().lh(12.5 * type_::LEADING);
+const TERMINAL: rune::TextStyle = type_::BOOT_TERMINAL;
 const SCREEN: [f32; 2] = [724.0, 500.0];
 const INSET: Option<f32> = Some(0.0);
 
