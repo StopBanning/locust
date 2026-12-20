@@ -665,5 +665,5 @@ fn a_column_that_only_thought_is_not_an_empty_answer() {
         ];
     });
     assert_eq!(text_in(&rt, "compare-said-b"), ["Thought for 3s"]);
-    assert!(info(&rt, "compare-copy-b").disabled, "the column's Copy still needs reply words");
+    assert_eq!(info(&rt, "compare-copy-b").help.as_deref(), Some("No answer to copy yet."));
 }
