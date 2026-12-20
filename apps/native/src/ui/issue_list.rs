@@ -556,3 +556,47 @@ mod focused_search_tests {
 #[cfg(test)]
 #[path = "starter_issue_image_tests.rs"]
 mod starter_issue_image_tests;
+
+#[cfg(test)]
+mod issue_chip_receipt_tests {
+    use super::*;
+
+    // case: App.tsx:3051–3057,10342–10345; main/index.ts:10289. A cached issue,
+    // or one already in the draft of the next thread, is not its admitted run's issue.
+    #[test]
+    fn a_persisted_issue_chip_follows_only_the_admitted_visible_mission() {
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let temp = Temp(std::env::temp_dir().join(format!("locust-issue-chip-{}-{}",
+            std::process::id(), locust_core::invariants::unique_nanos())));
+        std::fs::create_dir(&temp.0).unwrap();
+        let store = locust_core::store::Store::new(temp.0.join("native"), temp.0.join("electron")).unwrap();
+        store.save_json("issue-origins.json", &serde_json::json!({
+            "issued_tip": {"number": 23, "title": "Confirm the narrow header", "url": "https://github.com/acme/locust/issues/23"}
+        })).unwrap();
+        let mut s = State::default();
+        crate::scenes::thread_rich_scene(&mut s);
+        s.data = Some(store);
+        s.ledger.as_mut().unwrap().snapshot.tip = "issued_tip".into();
+        let mut rt = rune::Runtime::new(s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0));
+        let text = |rt: &rune::Runtime<State>| rt.elements().into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("thread-issue-chip-text")).and_then(|e| e.text);
+        for _ in 0..500 {
+            rt.update_if(|s, _| poll(s));
+            rt.frame(0.016);
+            if text(&rt).is_some() { break; }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(text(&rt).as_deref(), Some("#23"), "the actual saved issue mounts");
+        rt.update(|s, _| {
+            s.issues.pending = Some(StartedIssue { number: 91, title: "Unsent".into(), url: "https://github.com/acme/locust/issues/91".into() });
+            // Same pane and selected teammate, but a new mission has replaced
+            // the first. It has no issue, and its draft is not evidence of one.
+            s.ledger.as_mut().unwrap().snapshot.tip = "ordinary_tip".into();
+        });
+        rt.frame(0.016);
+        assert_eq!(text(&rt), None, "no previous or unsent issue on the first frame of this mission");
+    }
+}
