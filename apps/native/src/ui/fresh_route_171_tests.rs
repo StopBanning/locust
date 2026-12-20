@@ -116,3 +116,23 @@ fn fresh_home_shows_and_sends_edit_and_account_default_without_erasing_an_explic
         assert_eq!(origin.mode, Some(expected_mode));
     }
 }
+
+// Electron App.tsx:3880–3884 reads the saved route for an unaddressed new chat.
+// electron-refs.mjs:405,653–657 supplies Codec's saved route for "home".
+// parity-compare.mjs:735 renders the public scene name, not "home-reference".
+#[test]
+fn the_named_home_scene_draws_the_saved_new_chat_model() {
+    let mut s = State::default();
+    let (_, init) = SCENES.iter().find(|(name, _)| *name == "home").expect("the parity scene");
+    init(&mut s);
+    let mut rt = Box::new(rune::Runtime::new(
+        s, crate::view, (1215.0, 800.0), rune::Env::new(true, 1.0),
+    ));
+    for t in [0.0, 0.16, 0.35] { rt.frame(t); }
+    let all = rt.elements();
+    let model = all.iter().find(|el| !el.exiting && el.key.as_deref() == Some("model-chip"))
+        .and_then(|el| el.label.as_deref()).expect("the Home model chip");
+    assert_eq!(model, "GPT-6.1 Sol");
+    assert_eq!(crate::group_settings_dialog::current_composer_route(&rt.state)
+        .expect("the visible route is usable").model, "gpt-6.1-sol");
+}
