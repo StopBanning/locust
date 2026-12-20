@@ -3827,7 +3827,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // drawing Activity there. Only a shown conversation has a run to inspect.
     let inspector = (!changes_shown && pages::is(s, pages::Page::Conversation))
         .then(|| inspector_panel::panel(s, &p)).flatten();
-    let window = if terminal_shown || changes_shown {
+    let file_viewer_shown = s.file_view.is_some() && pages::is(s, pages::Page::Conversation);
+    let window = if terminal_shown || changes_shown || file_viewer_shown {
         cx.layout_with("app-window", |r| r[2])
     } else { None };
     // shell.css:7885–7887,9816–9818: the Changes width is reserved once,
@@ -3837,8 +3838,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // (shell.css:563–567): both side panels keep their widths even there.
     let reserve_two_panes = terminal_shown && inspector.is_some() && !s.layout_compact.get();
     let mut thread = col().grow(1.0).h_full()
-        .min_w(if changes_shown || reserve_two_panes { 0.0 } else { 380.0 }).child(thread);
-    if terminal_shown && s.layout_compact.get() {
+        .min_w(if changes_shown || reserve_two_panes || file_viewer_shown { 0.0 } else { 380.0 }).child(thread);
+    if file_viewer_shown && s.layout_compact.get() {
+        thread = thread.pr(reply_actions::viewer_width(window));
+    } else if terminal_shown && s.layout_compact.get() {
         thread = thread.pr(terminal_panel::panel_width(window));
     }
     let thread = pages::pane(s, thread, cx);
@@ -3865,10 +3868,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(tune_modal) = tune_teammate::view(s, &p) {
         right = right.child(tune_modal);
     }
-    if s.file_view.is_some() {
+    if file_viewer_shown {
         // SheetView's scroll frame is capped by the whole viewport, not the remaining pane.
         let height = cx.layout_with("app-window", |r| r[3]);
-        if let Some(viewer) = reply_actions::viewer_with_height(s, &p, height) {
+        if let Some(viewer) = reply_actions::viewer_with_height(s, &p, window, height) {
             right = right.child(viewer);
         }
     }
