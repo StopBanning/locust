@@ -1000,7 +1000,7 @@ fn file_label_path(url: &str) -> Option<&str> {
     url.strip_prefix("file://").filter(|path| path.starts_with('/'))
 }
 
-fn file_label(url: &str, base: f32, secondary: Color) -> Option<rune::Span> {
+pub(super) fn file_label(url: &str, base: f32, secondary: Color) -> Option<rune::Span> {
     file_label_path(url)?;
     Some(rune::Span::new(0, 0).mono().size(base * FILE_LABEL_EM).color(secondary))
 }

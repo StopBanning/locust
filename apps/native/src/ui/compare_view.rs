@@ -3648,7 +3648,24 @@ fn column_answer(s: &State, p: &Palette, slot: &locust_core::compare::CompareSlo
                     let shown = locust_core::protocol_tags::shown_text_shared(body);
                     if !shown.trim().is_empty() {
                         any = true;
-                        reply = reply.child(crate::reply_actions::reply_with_copy(s, &shown, snap.running && !*r#final, false, p));
+                        // CompareView.tsx:443–444 resolves paths in the column's own workspace. Do not
+                        // give this cell the main thread's file controls until it has that authority.
+                        let (dark, secondary) = (p.dark, p.secondary);
+                        let live = snap.running && !*r#final;
+                        let style = crate::reply_actions::reply_style(p, &s.settings_panel.settings.reply_size);
+                        reply = reply.child(rune_kit::Markdown::new(shown)
+                            .prose_lines().prose_paragraph_gaps()
+                            .streaming(live).selectable(true)
+                            .passive_links(move |url, base| crate::reply_actions::file_label(url, base, secondary))
+                            .on_link(|s: &mut State, url| {
+                                if url.starts_with("https://") || url.starts_with("http://") {
+                                    crate::published_cards::open_web_link(s, url);
+                                }
+                            })
+                            .link_help(crate::markdown_prep::link_host)
+                            .link_style(move |url| crate::markdown_prep::reply_link_look(url, dark))
+                            .highlight(move |language, code| crate::reply_actions::highlight_reply_code(live, language, code))
+                            .omit_unavailable_images().render(&style));
                     }
                 }
                 ledger::Item::Thought { .. } => {
