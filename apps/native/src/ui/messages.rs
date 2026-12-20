@@ -1523,10 +1523,7 @@ fn live_for_thread(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLi
 /// The whole second the running turn's live line shows on its clock (`live_clock`), and how long until it shows the
 /// next; `None` with no live line drawn.
 pub(super) fn live_clock_second(s: &State) -> Option<(u64, std::time::Duration)> {
-    if !live_sweeping(s) {
-        return None;
-    }
-    let live = live_for_thread(s)?;
+    let live = visible_live_line(s)?;
     let now = s.scene_live_now_ms.unwrap_or_else(wall_now_ms);
     let at = chrono::DateTime::parse_from_rfc3339(&live.started_at).ok()?.timestamp_millis();
     let ms = (now - at).max(0) as u64;
