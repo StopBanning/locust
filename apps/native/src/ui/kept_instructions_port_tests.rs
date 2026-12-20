@@ -824,6 +824,8 @@ fn the_kept_conversation_composer_keeps_its_recorded_model_when_you_type() {
     let mut s = State::default();
     crate::scenes::thread_end_scene(&mut s);
     s.browser.initialized = true;
+    s.demo = false;
+    s.settings_panel.settings.metal = "off".into();
     crate::pages::show(&mut s, crate::pages::Page::Conversation);
     s.data = Some(store);
     let mut cmp = tune("claude", "claude-sonnet-4", edit("Check tests first."), edit("Cite edge cases."), CompareSlotId::B);
@@ -841,5 +843,17 @@ fn the_kept_conversation_composer_keeps_its_recorded_model_when_you_type() {
         settle(&mut rt);
         assert!(label(&rt, "model-chip").contains("Sonnet 4"), "the shown route is Sonnet 4: {}", label(&rt, "model-chip"));
         assert!(!label(&rt, "model-chip").contains("Sonnet 5.5"));
+        let send = keyed(&rt, "send");
+        assert_eq!(send.focusable, !typed.is_empty(), "the actual composer admits the typed draft");
+        let disc = ".lc-composer__controls .lc-send";
+        near(send.rect[2], length(&css(disc, "width")), "the disc's width");
+        near(send.rect[3], length(&css(disc, "height")), "the disc's height");
+        same(send.fill, colour(&css(disc, "background")), "the disc's fill");
+        let disabled = css(".lc-send:disabled", "opacity").parse().unwrap();
+        near(send.opacity, if typed.is_empty() { disabled } else { 1.0 }, "the disabled button dims as a unit");
+        // For typed, keep the later selected dark disc and full-ink arrow
+        // (Electron 8ab3161bf, Dec 10), not 3f8b2e0b2's ivory primary.
+        let arrow_rule = if typed.is_empty() { disc } else { ".lc-send:not(:disabled):not(.is-stop):not(.is-queue)" };
+        same(keyed(&rt, "send-arrow").text_color.unwrap(), colour(&css(arrow_rule, "color")), "the button's arrow ink");
     }
 }
