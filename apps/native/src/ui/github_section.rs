@@ -559,7 +559,7 @@ mod parity_geometry {
                     (name == property).then(|| value.trim())
                 }).unwrap()
         }
-        assert!(declaration(CSS, "\n.lc-primarybutton {", "transition").contains("transform var(--lc-motion-press) var(--lc-ease)"));
+        assert!(declaration(CSS, "\n.lc-primarybutton ", "transition").contains("transform var(--lc-motion-press) var(--lc-ease)"));
         let active: f32 = declaration(CSS, "\n.lc-primarybutton:active:not(:disabled)", "transform")
             .strip_prefix("scale(").unwrap().strip_suffix(')').unwrap().parse().unwrap();
         let duration: f64 = crate::look::tokens(true).raw("motion-press").trim().strip_suffix("ms").unwrap().parse::<f64>().unwrap() / 1000.0;
