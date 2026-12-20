@@ -403,21 +403,26 @@ fn job175_the_saved_interview_note_keeps_electrons_status_and_pretty_wrapping() 
         while counts.last() == Some(&0) { counts.pop(); }
         counts
     }
-    let (_root, mut actual) = window(Some(WRITTEN));
+    let (_root, mut fixture) = window(Some(WRITTEN));
+    let state = std::mem::take(&mut fixture.state);
+    drop(fixture);
+    let fonts = || rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut actual = Runtime::with_text(state, crate::view, (1280.0, 1200.0), Env::new(true, 1.0), fonts());
+    frame(&mut actual);
     let saved = element(&actual, "instructions-card-saved");
     assert_eq!(saved.role, "status");
     assert_eq!(saved.fill, Color::TRANSPARENT);
     assert_eq!(element(&actual, "instructions-card-icon").rect[2..], [12.0, 12.0]);
     assert_eq!(words(&actual).text_color, Some(controls::Look::new(true).c("text-muted")));
     assert!(actual.find("instructions-card-input").is_none());
-    let oracle = |pretty| Runtime::new(pretty, |&pretty, _| {
+    let oracle = |pretty| Runtime::with_text(pretty, |&pretty, _| {
         let label = text(WORDS).font(type_::BODY).w_full().wrap();
         if pretty { label.pretty_lines() } else { label }
-    }, (400.0, 240.0), Env::new(true, 1.0));
+    }, (400.0, 240.0), Env::new(true, 1.0), fonts());
     let mut pretty = oracle(true);
     let mut plain = oracle(false);
     let mut witnessed = 0;
-    for width in (520..=1100).step_by(5) {
+    for width in (520..=1100).step_by(2) {
         actual.set_viewport((width as f32, 1200.0), 1.0);
         actual.frame(0.0);
         let bounds = words(&actual).rect;
