@@ -679,9 +679,14 @@ mod parity_geometry {
             let (x, y) = rt.find("how-it-works-github").unwrap();
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
-            rt.frame(0.2);
+            // Read the settled stack, as Screens.tsx:2630–2642 places the
+            // disclosed notes immediately above the row. A single larger
+            // frame advances Rune's presented row only one tick.
+            for _ in 0..30 {
+                rt.frame(0.016);
+            }
             let help = node(&rt, "how-it-works-github-text");
-            assert!(end(help.rect, 1) <= node(&rt, "github-card").rect[1], "the notes open above the account");
+            close(end(help.rect, 1), node(&rt, "github-card").rect[1]);
             const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
             let description: f32 = TOKENS.split_once("--lc-text-description: ").unwrap().1.split_once("px;").unwrap().0.parse().unwrap();
             assert_eq!(css("body", "line-height"), "var(--lc-leading-prose)");
