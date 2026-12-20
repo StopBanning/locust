@@ -758,3 +758,7 @@ mod issue_chip_receipt_tests {
     }
 
 }
+
+#[cfg(test)]
+#[path = "issue_send_receipt_tests.rs"]
+mod issue_send_receipt_tests;
