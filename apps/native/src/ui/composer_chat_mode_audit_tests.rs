@@ -202,6 +202,9 @@ fn claude_background_choice_mounts_on_the_real_composer_and_presses_send_without
     let store = store::Store::new(dir.path().join("native"), dir.path().join("electron")).unwrap();
     let mut s = State::default();
     crate::scenes::empty_scene(&mut s);
+    s.demo = false;
+    s.teammates[s.selected].runtime = Some("claude".into());
+    crate::scenes::seed_picture_agents(&mut s);
     s.data = Some(store);
     s.browser.initialized = true;
     s.home.folder_path = Some(dir.path().to_string_lossy().into_owned());
@@ -233,8 +236,7 @@ fn claude_background_choice_mounts_on_the_real_composer_and_presses_send_without
     assert!(COMPOSER.contains(crate::background_runs::PLACEHOLDER));
     assert_eq!(crate::composer_wiring::composer_placeholder(&rt.state), crate::background_runs::PLACEHOLDER);
     rt.update(|s, _| s.draft.replace_text("Review my changes".into()));
-    // Enter and the Send press have this exact shared composer call site.
-    rt.update(|s, tx| crate::composer_wiring::submit_composer(s, tx, false));
+    click(&mut rt, "send");
     let asked = received.recv_timeout(std::time::Duration::from_secs(2)).expect("background start through the composer send boundary");
     assert_eq!(asked.prompt, "Review my changes");
     assert_eq!(asked.folder, dir.path().to_string_lossy());
@@ -265,6 +267,9 @@ fn background_send_leaves_other_boxes_alone_and_does_not_replace_an_active_start
     let dir = BackgroundFixtureDir::new();
     let mut s = State::default();
     crate::scenes::empty_scene(&mut s);
+    s.demo = false;
+    s.teammates[s.selected].runtime = Some("claude".into());
+    crate::scenes::seed_picture_agents(&mut s);
     s.data = Some(store::Store::new(dir.path().join("native"), dir.path().join("electron")).unwrap());
     s.home.folder_path = Some(dir.path().to_string_lossy().into_owned());
     let id = composer_target(&s).unwrap().teammate.id.clone();
