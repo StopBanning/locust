@@ -102,7 +102,7 @@ fn the_face_the_orb_the_words_and_the_clock_sit_one_row_gap_apart_on_one_centre(
     assert!((keyed(&els, "live-step-clock").rect[0] - (words.rect[0] + words.rect[2]) - gap).abs() < 0.6, "the clock one gap after the words");
     let shown = clock.text.as_deref().unwrap_or_default();
     assert_eq!((keyed(&els, "live-step-time-dot").role, keyed(&els, "live-step-time-dot").text.as_deref()), ("presentation", None));
-    assert!(shown.starts_with("7m ") || shown.starts_with("8m "), "the turn's clock, from run.started 8 minutes ago: {shown}");
+    assert_eq!(shown, "8m 4s", "the turn's clock at the Electron review fixture's sampled age");
     assert_eq!(decl(rule(".lc-rail__meta"), "font-size"), "var(--lc-text-mono-caption)");
     assert_eq!(super::RAIL_META.size, token_px("text-mono-caption"));
     // rune sets a line's height in 1/64 pt steps.

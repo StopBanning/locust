@@ -27,6 +27,10 @@ fn ago(minutes: f64) -> String {
 /// A running turn that began `began` minutes ago, whose events are `events` and whose newest event was `heard` minutes
 /// ago, drawn in the window (dark, 1215 wide).
 fn turn(began: f64, heard: f64, events: &[serde_json::Value]) -> Vec<rune::ElementInfo> {
+    turn_runtime(began, heard, events).elements().into_iter().filter(|e| !e.exiting).collect()
+}
+
+fn turn_runtime(began: f64, heard: f64, events: &[serde_json::Value]) -> Runtime<State> {
     let mut s = State::default();
     crate::scenes::ledger_scene(&mut s, true, false);
     let now = chrono::Utc::now();
@@ -39,7 +43,7 @@ fn turn(began: f64, heard: f64, events: &[serde_json::Value]) -> Vec<rune::Eleme
     let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.05);
-    rt.elements().into_iter().filter(|e| !e.exiting).collect()
+    rt
 }
 
 fn said(els: &[rune::ElementInfo]) -> String {
@@ -207,4 +211,27 @@ fn the_mounted_quiet_stop_follows_the_unrounded_mono_note_at_the_css_margin() {
         "the inline quiet words use their own fractional advance, then the link's CSS margin");
     assert_eq!([note.rect[1], note.rect[3]], [stop.rect[1], stop.rect[3]],
         "Stop and the note use the same inherited font and line box");
+}
+
+
+// ThreadItems.tsx:1233,1239–1247 and shell.css:10162–10175: the plain
+// source words and both painted pseudo glyphs are separately observable.
+#[test]
+fn the_clock_and_quiet_separators_paint_without_exporting_words() {
+    let rt = turn_runtime(10.0, 7.0, &[started(), message("ONE", true)]);
+    let els = rt.elements();
+    let a11y = rune::a11y::dump::json(&rt.accessibility_tree(), false).to_string();
+    for key in ["live-step-time-dot", "live-step-quiet-dot"] {
+        let dot = keyed(&els, key).unwrap_or_else(|| panic!("the generated box for {key}"));
+        assert_eq!((dot.role, dot.text.as_deref()), ("presentation", None));
+        assert!(!a11y.contains(key), "the pseudo glyph is not a spoken label");
+        let [x, y, w, h] = dot.rect;
+        let ink = dot.text_color.expect("generated glyph ink").premul(1.0);
+        assert!(rt.instances.iter().any(|g| {
+            let [gx, gy, gw, gh] = g.rect;
+            let (cx, cy) = (gx + gw / 2.0, gy + gh / 2.0);
+            g.params[1] == rune::render::KIND_GLYPH && g.fill == ink
+                && (x..x + w).contains(&cx) && (y..y + h).contains(&cy)
+        }), "{key}: its ink still paints a glyph inside the authored inline box");
+    }
 }
