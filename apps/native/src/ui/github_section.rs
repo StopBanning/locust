@@ -700,6 +700,49 @@ mod parity_geometry {
         }
     }
 
+    #[test]
+    fn github_settings_keeps_the_inline_summary_baseline_and_only_the_real_scrollbar_lane() {
+        // case: Screens.tsx:2626–2644,2697–2714; shell.css:6029–6036,12435–12469,18077–18085,25729–25764.
+        const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+        const SCREENS: &str = include_str!("../../../desktop/src/renderer/src/components/Screens.tsx");
+        let css = |selector: &str| CSS.split_once(&format!("\n{selector} {{")).unwrap().1.split_once('}').unwrap().0;
+        let token = |name: &str| -> f32 {
+            TOKENS.split_once(&format!("--lc-{name}: ")).unwrap().1.split_once(';').unwrap().0.trim_end_matches("px").parse().unwrap()
+        };
+        let px = |value: &str| -> f32 { value.split_once("px;").unwrap().0.parse().unwrap() };
+        let lane = px(css("::-webkit-scrollbar").split_once("width: ").unwrap().1);
+        let gutter = css(".lc-settings__pane");
+        assert!(gutter.contains("overflow-y: auto") && !gutter.contains("scrollbar-gutter"));
+        let summary_parent_line = token("text-description") * token("leading-prose");
+        let lede_margin = px(css(".lc-settings__pane .lc-settings__section > .lc-settings__lede").split_once("margin: 0 0 ").unwrap().1);
+        let add_words = SCREENS.split_once(">Add a connector</h2>").unwrap().1
+            .split_once("lc-settings__lede\">").unwrap().1.split_once("</p>").unwrap().0.replace("&rsquo;", "’");
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        for dark in [true, false] {
+            for (height, overflowing) in [(800.0, true), (1100.0, false)] {
+                let mut s = State::default();
+                crate::pages::show(&mut s, crate::pages::Page::Settings);
+                s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Connectors);
+                s.appearance = Some(dark);
+                s.github.account = Some(GithubAccount::SignedOut);
+                let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+                let mut rt = Runtime::with_text(s, crate::view, (1219.0, height), Env::new(dark, 1.0), fonts);
+                for _ in 0..16 { rt.frame(0.025); }
+                let logical_pane = node(&rt, "settings-pane").rect;
+                let section = node(&rt, "settings-section-github").rect;
+                let pad = end(logical_pane, 0) - end(section, 0);
+                let expected = token("space-6") + if overflowing { lane } else { 0.0 };
+                assert!((pad - expected).abs() < 0.1, "real pane end inset at {height}: {pad} vs {expected}");
+                let lede = node(&rt, "settings-github-lede").rect;
+                let card = node(&rt, "github-card").rect;
+                let inline = card[1] - end(lede, 1) - lede_margin;
+                assert!((inline - summary_parent_line).abs() < 0.12,
+                    "the account follows the anonymous line box, not just the inner inline-flex summary: {inline} vs {summary_parent_line}");
+                assert_eq!(node(&rt, "settings-add-connector-lede").text.as_deref(), Some(add_words.as_str()));
+            }
+        }
+    }
+
     // case: GitHubAccount.tsx:189–221; shell.css:8433–8438 — a compact right-aligned, wrapping action group.
     #[test]
     fn github_actions_stay_four_apart_at_the_end_even_when_the_pane_gets_narrow() {
