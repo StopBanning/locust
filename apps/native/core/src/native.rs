@@ -2511,6 +2511,7 @@ pub struct Origin {
     pub started_by: Option<Value>,
     /// The window's own first-send marker, so an early list refresh can match it before the receipt.
     pub window_send_id: Option<String>,
+    pub issue: Option<crate::github_issues::StartedIssue>,
     /// A follow-up's runtime and model, kept from the conversation rather than the teammate's saved route.
     pub runtime: Option<String>,
     /// An explicit account pick (`Some(None)` = machine sign-in, `Some(Some(id))` = named account, `None` = follow teammate/default).
@@ -4198,6 +4199,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     let first_setup = turn_sets_itself_up(runtime_name, &command)
         .then(|| crate::start_timing::FirstSetup::begin(&memory_store, &memory_id))
         .flatten();
+    let issue_store = origin.as_runtime_command.then(|| store.clone());
     // Counted before the spawn, so a test's guard can never look between the spawn and the count.
     #[cfg(any(test, feature = "test-hooks"))]
     let counted = TurnThread::begin();
@@ -4532,6 +4534,11 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     // The receipt's `peerDeliveryFailed`, said beside the turn as Electron's window says it (App.tsx peerNotices).
     if let Some(turn) = unreadable_workroom_of {
         push_relay_notice(&turn, WORKROOM_UNREADABLE, "warning");
+    }
+    if let Some(issue_store) = issue_store {
+        // main/index.ts:10283–10290 remembers an issue only for a successful start
+        // response, using the new run id rather than the conversation's anchor.
+        let _ = crate::github_issues::remember_admitted(&issue_store, &id, origin.issue.as_ref(), previous.as_deref());
     }
     if let Some(ticket) = handoff {
         ticket.successor = Some(id);
@@ -5462,11 +5469,15 @@ impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
             }
         };
         if let Some(account_id) = account {
-            if let Ok(env_pairs) = account_launch_env(&self.store, "claude", Some(account_id)) {
-                for (k, v) in env_pairs {
-                    cmd.env(k, v);
-                }
-            }
+            // The chosen account is an authority boundary, not a preference:
+            // when it is gone, do not launch on this computer's sign-in instead.
+            let env_pairs = match account_launch_env(&self.store, "claude", Some(account_id)) {
+                Ok(pairs) => pairs,
+                Err(message) => return crate::claude_background::ClaudeCliOutput {
+                    code: 1, stdout: String::new(), stderr: message,
+                },
+            };
+            for (k, v) in env_pairs { cmd.env(k, v); }
         }
         for (k, v) in &self.extra_env {
             cmd.env(k, v);

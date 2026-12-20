@@ -119,6 +119,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
     let target = composer_target(s);
     let error = s.load_error.as_ref().filter(|_| target.as_ref().and_then(|target| target.ledger).is_none());
 
+    let keychain_note = || crate::keychain_note::view(s.keychain_asking, p.dark);
+
     if let Some(error) = error {
         col()
             .grow(1.0)
@@ -147,6 +149,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .child(text("Try again").font(type_::LABEL).color(p.text))
                     .on_press(load_team),
             )
+            .children(keychain_note())
     } else if let Some(target) = target {
         let teammate = target.teammate;
         let fresh = Conversation::default();
@@ -303,6 +306,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .key("thread-header-actions")
                 .gap(6.0)
                 .center_y()
+                .children(crate::issue_list::header_chip(s, p))
                 .child(pull_request_chip::control(s, p))
                 .child(commit_panel::control(s, p))
                 .children(inspector_panel::control(s, p).map(head_icon_box))
@@ -1289,6 +1293,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .shrink()
                 .h_full()
                 .child(crate::home_panel::home_view(s, p))
+                // App.tsx:10758,10837–10838: full main-column diagnostic, then the composer.
+                .children(keychain_note())
                 .child(column(picker, width))
                 .child(column(composer_stack, width))
                 .children(overlays);
@@ -1340,10 +1346,11 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .child(conversation_header_identity(s, teammate, owner, &l, cx))
                     .children(actions)
             }))
-            .children(crate::exchange_strip::view(s, p))
+            .children(crate::exchange_strip::view_in(s, p, cx))
             .child(transcript_box)
             .child(terminal_panel::commands(s, p))
             .child(commit_panel::view(s, p).map_or_else(row, |panel| row().w_full().px(24.0).pb(8.0).child(panel)))
+            .children(keychain_note())
             .child(column(picker, width))
             .child(column(composer_with_status(composer_stack, status, has_queued), width).key("thread-composer-layout"))
             .children(overlays)
@@ -1361,6 +1368,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .w_full()
                     .wrap(),
             )
+            .children(keychain_note())
     }
 }
 
@@ -2160,7 +2168,7 @@ fn composer_with_status(composer: El, status: Option<El>, has_queued: bool) -> E
 }
 
 /// The CSS content width, before each column's 24-point gutters.
-fn thread_width(window: f32, compact: bool) -> f32 {
+pub(super) fn thread_width(window: f32, compact: bool) -> f32 {
     if compact { (window * 0.84).clamp(700.0, 840.0) }
     else { (window * 0.68).clamp(760.0, 840.0) }
 }

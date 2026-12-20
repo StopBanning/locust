@@ -1136,6 +1136,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.connectors_job.set_waker(waker.clone());
     s.connectors.add.set_waker(&waker);
     s.issues_job.set_waker(waker.clone());
+    issue_list::set_waker(s, waker.clone());
     s.commit_read_job.set_waker(waker.clone());
     s.commit_job.set_waker(waker.clone());
     s.commit_draft_job.set_waker(waker.clone());
@@ -1402,6 +1403,7 @@ fn pick_composer_mode(s: &mut State, mode: String) {
 }
 
 fn can_send(s: &State) -> bool {
+    if background_runs::pending(s) { return false; }
     if s.compare.composer_mode != compare_view::CompareComposerMode::Direct {
         return !compare_view::file_work_busy(s)
             && !s.demo
@@ -1429,7 +1431,8 @@ fn can_send(s: &State) -> bool {
 }
 
 fn can_queue(s: &State) -> bool {
-    composer_wiring::composer_queue_waiting(s)
+    !background_runs::chosen(s) && !background_runs::pending(s)
+        && composer_wiring::composer_queue_waiting(s)
         && composer_target(s).is_some()
         && queue_front(s).is_none()
         && !s.draft.text.trim().is_empty()
@@ -1494,6 +1497,10 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     let Some(target) = composer_target(s) else {
         s.scout.pending_send_card_id = None;
         return;
+    };
+    let issue = match s.queue_in_flight.as_ref() {
+        Some(row) => row.issue.as_ref().and_then(locust_core::github_issues::StartedIssue::from_json),
+        None => original.as_ref().and_then(|draft| issue_list::staged_for(s, &draft.words)),
     };
     let draft_key = composer::draft_key(target.conversation_id(), &target.teammate.id);
     let queue_key = queue_key_now(s);
@@ -1630,6 +1637,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                         // A direct send from this window, not a host, relay or routine origin.
                         as_runtime_command: true,
                         reference_ids: Some(references),
+                        issue,
                         window_send_id,
                         runtime,
                         account,
@@ -3287,6 +3295,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             let after = s.flight.as_ref().and_then(|f| f.after_tip.clone());
             match result {
                 Ok(started) => {
+                    issue_list::reload_on_receipt(s);
                     if let Some((cid, expected_tid, expected_conv)) =
                         s.scout.in_flight_comment_card.take()
                         && expected_tid == id
@@ -3770,13 +3779,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         // The wide sidebar's faces open the same card (Sidebar.tsx `railEnter` on `.lc-faces__one`).
         s.rail_open.as_ref().and_then(|id| cx.layout(&format!("teammate-{id}"))).map(|r| r[1])
     };
-    let mut thread = match page_shown(s) {
+    let page = page_shown(s);
+    let home_with_composer = page == pages::Page::Home && composer_target(s).is_some();
+    let mut thread = match page {
         pages::Page::Changes => changes_panel::view(s, &p),
         pages::Page::Routines => routines_panel::view(s, &p),
         pages::Page::Boot => unreachable!("Boot is drawn before the workroom"),
         pages::Page::Board => home_panel::board_view(s, &p),
         // With a conversation to send in, Home is drawn inside the thread column, above its message box.
-        pages::Page::Home if composer_target(s).is_some() => thread_view_with_layout(s, &p, Some(cx)),
+        pages::Page::Home if home_with_composer => thread_view_with_layout(s, &p, Some(cx)),
         pages::Page::Home => home_panel::home_view(s, &p),
         pages::Page::Settings => settings_panel::view(s, &p),
         pages::Page::Team => people_panel::view(s, &p),
@@ -3791,6 +3802,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         pages::Page::Rooms => room_screen::view(s, &p),
         pages::Page::Conversation => thread_view_with_layout(s, &p, Some(cx)),
     };
+    // App.tsx:10758 keeps the keychain diagnostic in the main pane regardless
+    // of screen. Workroom's own column mounts it immediately before the composer.
+    if page != pages::Page::Conversation && !home_with_composer && s.keychain_asking {
+        thread = col().grow(1.0).h_full().min_w(0.0)
+            .child(thread.grow(1.0).min_h(0.0))
+            .children(crate::keychain_note::view(true, p.dark).map(|note| note.shrink_weight(0.0)));
+    }
     if let Some(find) = thread_find_bar(s, &p) {
         thread = col()
             .grow(1.0)
@@ -3884,11 +3902,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(remote_mcp_card::card(s, &p))
         .children(background_runs::header_badge(s, &p))
         .child(body);
-    // KeychainNote.tsx, drawn by keychain_note::view. Electron sits it in the thread column after the usual notices;
-    // here it is still the band above the window (placement left: KNOWN-DIFFERENCES to note when it moves).
-    if let Some(note) = crate::keychain_note::view(s.keychain_asking, s.appearance.unwrap_or_else(|| cx.system_dark())) {
-        app = col().w_full().h_full().child(note).child(app);
-    }
     if !compact {
         // The sidebar's Conversation source list, open (sidebar.rs `source_menu_layer`).
         app = app.children(sidebar::source_menu_layer(s, &p));

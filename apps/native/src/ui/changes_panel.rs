@@ -624,6 +624,9 @@ fn document_change_view(file_index: usize, f: &changes::File, reply_size: &str, 
     let passages = locust_core::document_change::document_changes(f);
     if passages.is_empty() {
         return text("No words changed: only spacing or layout did.")
+            // DocumentChange.tsx:10–13: this is a paragraph with no type override
+            // (shell.css:24–31,21604–21608), not the reply-size prose used for marked passages.
+            .font(crate::look::type_::REPLY_LIST)
             .color(l.c("text-muted"))
             .wrap()
             .px(outer_pad)

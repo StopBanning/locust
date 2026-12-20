@@ -65,6 +65,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
         match result {
             Ok(started) => {
+                issue_list::reload_on_receipt(s);
                 if let Some((card, teammate, _)) = send.scout.take() {
                     scout_cards::sent_comment(s, card, started.conversation_id.clone(), teammate);
                 }

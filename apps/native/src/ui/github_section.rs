@@ -224,8 +224,17 @@ fn button(l: &crate::look::controls::Look, label: &str, key: &str, primary: bool
         crate::look::controls::button(l, label, crate::look::controls::Tone::Neutral, false)
     };
     let e = if primary { e.border(1.0, rune::Color::TRANSPARENT) } else { e };
-    let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
-    crate::look::press::let_go(e.border_layout().hover_motion(hover, hover)).key(key.to_owned())
+    let hover = crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS);
+    let e = e.border_layout().hover_motion(hover, hover).cursor(rune::Cursor::Pointer);
+    // Both primary variants use the same CSS transform transition
+    // (GitHubAccount.tsx:189–204,243–254; shell.css:11317–11335).
+    // An ordinary button transitions only its background and border (shell.css:686–712).
+    let press = if primary {
+        crate::look::press::ease(crate::look::motion::PRESS_RELEASE_SECONDS)
+    } else {
+        rune::Curve::Instant
+    };
+    e.press_transition(press, press).key(key.to_owned())
 }
 
 fn rule(l: &crate::look::controls::Look, key: &str) -> El {
@@ -537,13 +546,85 @@ mod parity_geometry {
             rt.frame(0.15);
             assert_eq!(node(&rt, "github-sign-in").hover, 1.0);
             assert!(!rt.frame(0.0), "hover at rest");
-            rt.pointer_down(x, y);
-            rt.frame(0.0);
-            assert!(node(&rt, "github-sign-in").scale < 1.0, "press shrinks");
-            rt.pointer_up(x + 1000.0, y + 1000.0);
-            rt.frame(0.2);
-            assert_eq!(node(&rt, "github-sign-in").scale, 1.0);
+            check_primary_press_curve(&mut rt, "github-sign-in");
             assert!(!rt.frame(0.0), "no frame once the press and hover settle");
+        }
+    }
+
+    fn check_primary_press_curve(rt: &mut Runtime<State>, key: &str) {
+        fn declaration<'a>(source: &'a str, selector: &str, property: &str) -> &'a str {
+            source.split_once(selector).unwrap().1.split_once('{').unwrap().1.split_once('}').unwrap().0
+                .split(';').map(str::trim).find_map(|rule| {
+                    let (name, value) = rule.split_once(':')?;
+                    (name == property).then(|| value.trim())
+                }).unwrap()
+        }
+        assert!(declaration(CSS, "\n.lc-primarybutton ", "transition").contains("transform var(--lc-motion-press) var(--lc-ease)"));
+        let active: f32 = declaration(CSS, "\n.lc-primarybutton:active:not(:disabled)", "transform")
+            .strip_prefix("scale(").unwrap().strip_suffix(')').unwrap().parse().unwrap();
+        let duration: f64 = crate::look::tokens(true).raw("motion-press").trim().strip_suffix("ms").unwrap().parse::<f64>().unwrap() / 1000.0;
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(duration * 2.0);
+        rt.pointer_down(x, y);
+        rt.frame(0.0);
+        assert_eq!(node(rt, key).scale, 1.0, "pointer-down starts from the resting scale");
+        rt.frame(duration / 2.0);
+        let halfway = node(rt, key).scale;
+        assert!(halfway > active && halfway < 1.0, "the held button is part-way through the authored CSS motion: {halfway}");
+        rt.frame(duration);
+        assert!((node(rt, key).scale - active).abs() < 0.001, "after the authored duration it reaches the authored scale");
+        // Drag off before release so the test never invokes gh or visits a website.
+        rt.pointer_move(x + 1000.0, y + 1000.0);
+        rt.pointer_up(x + 1000.0, y + 1000.0);
+        rt.frame(0.0);
+        rt.frame(duration / 2.0);
+        let halfway = node(rt, key).scale;
+        assert!(halfway > active && halfway < 1.0, "release is interpolated too: {halfway}");
+        rt.frame(duration);
+        assert_eq!(node(rt, key).scale, 1.0);
+    }
+
+    #[test]
+    fn the_neutral_github_action_hovers_but_does_not_tween_its_scale() {
+        // case: GitHubAccount.tsx:207–219 and shell.css:686–715 — the ordinary
+        // Check again button's transition includes background and border, not transform.
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        let css = CSS.split_once("\n.lc-button:active:not(:disabled) {").unwrap().1.split_once('}').unwrap().0;
+        let active: f32 = css.split_once("scale(").unwrap().1.split_once(')').unwrap().0.parse().unwrap();
+        let key = "github-check-again";
+        let mut rt = draw(Card { account: Some(GithubAccount::SignedOut), ..Card::default() }, true, 590.0);
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.2);
+        rt.pointer_down(x, y);
+        rt.frame(0.0);
+        assert!((node(&rt, key).scale - active).abs() < 0.001);
+        rt.pointer_move(x + 1000.0, y + 1000.0);
+        rt.pointer_up(x + 1000.0, y + 1000.0);
+        rt.frame(0.0);
+        assert_eq!(node(&rt, key).scale, 1.0, "transform releases instantly although the hover still fades");
+    }
+
+    #[test]
+    fn connectors_mounts_the_github_primary_controls_with_their_authored_press_motion() {
+        // case: GitHubAccount.tsx:189–204, shell.css:11317–11335 — both primary shapes
+        // transition scale on pointer-down and release in the real Connectors settings pane.
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        for dark in [true, false] {
+            for (account, key) in [(GithubAccount::SignedOut, "github-sign-in"), (GithubAccount::NoCli, "github-install")] {
+                let mut s = State::default();
+                crate::pages::show(&mut s, crate::pages::Page::Settings);
+                s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Connectors);
+                s.appearance = Some(dark);
+                s.github.account = Some(account);
+                let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+                let mut rt = Runtime::with_text(s, crate::view, (1219.0, 800.0), Env::new(dark, 1.0), fonts);
+                for _ in 0..30 {
+                    rt.frame(0.016);
+                }
+                check_primary_press_curve(&mut rt, key);
+            }
         }
     }
 

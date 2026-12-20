@@ -130,7 +130,8 @@ pub(super) fn add(s: &mut State, text: String, attachments: Vec<String>) -> bool
 }
 
 pub(super) fn enqueue(s: &mut State, text: String, attachments: Vec<String>, typed: String, running: bool, send_now: bool) {
-    let Some(row) = row(s, text, attachments) else { return; };
+    let Some(mut row) = row(s, text, attachments) else { return; };
+    row.issue = crate::issue_list::staged_for(s, &typed).map(|issue| issue.to_json());
     let draft = DraftAtPress::capture(s);
     let repeats = s.queue_io.deferred.iter().chain(s.queue_io.writing.iter()).any(|intent|
         matches!(intent, Intent::Add { draft: Some((old, ..)), .. } if old == &draft));

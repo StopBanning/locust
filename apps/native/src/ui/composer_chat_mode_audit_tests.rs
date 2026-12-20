@@ -174,3 +174,160 @@ fn another_runtime_names_why_cloud_cannot_be_picked_here() {
         assert!(!rt.state.cloud.on && !rt.state.cloud.codex.on);
     });
 }
+
+struct BackgroundFixtureDir(std::path::PathBuf);
+
+impl BackgroundFixtureDir {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("locust-bg-composer-{}-{}", std::process::id(),
+            locust_core::invariants::unique_nanos()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &std::path::Path { &self.0 }
+}
+
+impl Drop for BackgroundFixtureDir {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+
+#[test]
+fn claude_background_choice_mounts_on_the_real_composer_and_presses_send_without_a_local_flight() {
+    // case: App.tsx:10980–10993 supplies Background only to Claude, opens the panel, and closes Cloud.
+    // Composer.tsx:1150–1153,2430–2449 draws its row and selected placeholder.
+    // App.tsx:5064–5089 / main/index.ts:6090–6120 dispatches it as a background receipt, not a normal turn.
+    use locust_core::claude_background::{BackgroundSandbox, StartBackgroundOutcome};
+    let dir = BackgroundFixtureDir::new();
+    let store = store::Store::new(dir.path().join("native"), dir.path().join("electron")).unwrap();
+    let mut s = State::default();
+    crate::scenes::empty_scene(&mut s);
+    s.demo = false;
+    s.teammates[s.selected].runtime = Some("claude".into());
+    crate::scenes::seed_picture_agents(&mut s);
+    s.data = Some(store);
+    s.browser.initialized = true;
+    s.home.folder_path = Some(dir.path().to_string_lossy().into_owned());
+    let id = composer_target(&s).unwrap().teammate.id.clone();
+    let model = "claude-sonnet-4-6";
+    s.models.insert(id.clone(), vec![engine::Models {
+        teammate: None, runtime: "claude".into(), model: None, effort: None,
+        models: vec![engine::Model { id: model.into(), name: "Claude Sonnet 4.6".into(), efforts: vec!["medium".into()] }],
+    }]);
+    crate::pick_composer_model(&mut s, &id, TurnPick {
+        runtime: Some("claude".into()), model: model.into(), effort: Some("medium".into()),
+        account: Some(Some("a_fixture".into())),
+    });
+    crate::pick_composer_mode(&mut s, "approve-each".into());
+    let (sent, received) = std::sync::mpsc::channel();
+    let refusal = "Claude Code has not been told to trust this folder, so it will not work here in the background yet. Open Claude Code in this folder once, answer its question, then send again.";
+    s.background_runs.start_fixture = Some(Arc::new(move |request| {
+        sent.send(request).unwrap();
+        StartBackgroundOutcome::Refused { message: refusal.into(), needs_trust: true }
+    }));
+    let mut rt = rune::Runtime::new(s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    click(&mut rt, "compare-mode-chip");
+    assert_eq!(node(&rt, "compare-mode-background").label.as_deref(), Some("Background"));
+    assert!(COMPOSER.contains(crate::background_runs::DESCRIPTION));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(crate::background_runs::DESCRIPTION)));
+    assert!(rt.find("compare-mode-computer").is_none(), "no nonfunctional Codespace launch row");
+    click(&mut rt, "compare-mode-background");
+    assert!(rt.state.background_runs.open);
+    assert!(crate::background_runs::chosen(&rt.state));
+    assert_eq!(node(&rt, "compare-mode-chip").label.as_deref(), Some("Chat mode: Background"));
+    assert!(COMPOSER.contains(crate::background_runs::PLACEHOLDER));
+    assert_eq!(crate::composer_wiring::composer_placeholder(&rt.state), crate::background_runs::PLACEHOLDER);
+    rt.update(|s, _| s.draft.replace_text("Review my changes"));
+    click(&mut rt, "send");
+    let asked = received.recv_timeout(std::time::Duration::from_secs(2)).expect("background start through the composer send boundary");
+    assert_eq!(asked.prompt, "Review my changes");
+    assert_eq!(asked.folder, dir.path().to_string_lossy());
+    assert_eq!(asked.sandbox, BackgroundSandbox::WorkspaceWrite);
+    assert!(asked.ask_each);
+    assert_eq!(asked.model.as_deref(), Some(model));
+    assert_eq!(asked.effort.as_deref(), Some("medium"));
+    assert_eq!(asked.account.as_deref(), Some("a_fixture"));
+    assert!(!rt.state.sending.is_pending() && rt.state.flight.is_none());
+    assert!(rt.state.draft.text.is_empty());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while crate::background_runs::pending(&rt.state) {
+        rt.update(|s, tx| { crate::background_runs::poll(s, 0.0, tx); });
+        assert!(std::time::Instant::now() < deadline, "background refusal never landed");
+        std::thread::yield_now();
+    }
+    assert_eq!(rt.state.draft.text, "Review my changes");
+    let note = rt.state.background_runs.note.as_ref().unwrap();
+    assert_eq!(note.text, refusal);
+    assert!(note.set_up);
+}
+
+#[test]
+fn background_send_leaves_other_boxes_alone_and_does_not_replace_an_active_start() {
+    // case: Composer.tsx:1320–1340 restores the originating draft on refusal, and
+    // App.tsx:5087–5089 clears the selected Background destination on success.
+    use locust_core::claude_background::{BackgroundRun, BackgroundState, StartBackgroundOutcome};
+    let dir = BackgroundFixtureDir::new();
+    let mut s = State::default();
+    crate::scenes::empty_scene(&mut s);
+    s.demo = false;
+    s.teammates[s.selected].runtime = Some("claude".into());
+    crate::scenes::seed_picture_agents(&mut s);
+    s.data = Some(store::Store::new(dir.path().join("native"), dir.path().join("electron")).unwrap());
+    s.home.folder_path = Some(dir.path().to_string_lossy().into_owned());
+    let id = composer_target(&s).unwrap().teammate.id.clone();
+    crate::pick_composer_model(&mut s, &id, TurnPick {
+        runtime: Some("claude".into()), model: "account-default".into(), effort: None, account: None,
+    });
+    s.draft.replace_text("Give it to Claude");
+    let (sent, received) = std::sync::mpsc::channel();
+    s.background_runs.start_fixture = Some(Arc::new(move |request| {
+        sent.send(request.prompt.clone()).unwrap();
+        StartBackgroundOutcome::Started(BackgroundRun {
+            account: None, id: "background-fixture".into(), session_id: None,
+            folder: request.folder, prompt: request.prompt, started_at: "2026-12-20T00:00:00Z".into(),
+            conversation: None, teammate_id: None, model: None, state: BackgroundState::Working,
+            waiting_for: None, name: None, brought_in: None, not_brought_in: None,
+        })
+    }));
+    crate::background_runs::choose(&mut s, true);
+    s.flight = Some(Flight { teammate_id: id, conversation_id: None, header: None, after_tip: None, message: None });
+    crate::composer_wiring::submit_composer(&mut s, &mut Tx::default(), false);
+    assert!(received.try_recv().is_err());
+    assert!(!crate::background_runs::pending(&s));
+    assert_eq!(s.draft.text, "Give it to Claude");
+    s.flight = None;
+    let (_read_never_completes, obsolete_read) = std::sync::mpsc::channel();
+    s.background_runs.agents_answer = Some(obsolete_read);
+    crate::composer_wiring::submit_composer(&mut s, &mut Tx::default(), false);
+    assert!(s.background_runs.agents_answer.is_none(), "a background list must not consume Send");
+    assert_eq!(received.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), "Give it to Claude");
+    s.draft.replace_text("Someone's next draft");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while crate::background_runs::pending(&s) {
+        crate::background_runs::poll(&mut s, 0.0, &mut Tx::default());
+        assert!(std::time::Instant::now() < deadline, "background receipt never landed");
+        std::thread::yield_now();
+    }
+    assert_eq!(s.draft.text, "Someone's next draft");
+    assert_eq!(s.background_runs.runs[0].id, "background-fixture");
+    assert!(!crate::background_runs::chosen(&s));
+}
+
+#[test]
+fn a_background_launch_with_a_missing_named_account_refuses_instead_of_switching_accounts() {
+    // case: App.tsx:5068–5075 and main/index.ts:6103–6117 forward the chosen named account
+    // through the same start, never changing it to the machine's sign-in.
+    use locust_core::claude_background::BackgroundHost;
+    let dir = BackgroundFixtureDir::new();
+    let store = store::Store::new(dir.path().join("native"), dir.path().join("electron")).unwrap();
+    let account = Some("a_missing_for_background");
+    let refused = native::account_launch_env(&store, "claude", account).unwrap_err();
+    let watcher = native::background_runs_for_with_program(
+        &store, "/__locust_never_run_a_different_background_account__", vec![], vec![],
+    );
+    let result = watcher.host().run_claude(&["--bg".into()], dir.path(), account);
+    assert_ne!(result.code, 0);
+    assert_eq!(result.stderr, refused, "stop at account authority before reaching the executable");
+}

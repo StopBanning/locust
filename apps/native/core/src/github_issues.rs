@@ -63,6 +63,63 @@ pub struct StartedIssue {
     pub url: String,
 }
 
+impl StartedIssue {
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let number = number_of(&value["number"])?;
+        let title = value["title"].as_str()?.trim();
+        let url = value["url"].as_str()?;
+        if title.is_empty() || title.encode_utf16().count() > 300 || url.len() > 4096 || !issue_url(url, number) {
+            return None;
+        }
+        Some(Self { number, title: title.into(), url: url.into() })
+    }
+
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({"number": self.number, "title": self.title, "url": self.url})
+    }
+}
+
+pub const ISSUE_ORIGINS_FILE: &str = "issue-origins.json";
+const ISSUE_ORIGINS_MAX: usize = 2_000;
+static ISSUE_ORIGINS_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn origins(store: &crate::store::Store) -> Result<serde_json::Map<String, Value>, String> {
+    store.seeded_json(ISSUE_ORIGINS_FILE, serde_json::json!({}))?
+        .as_object().cloned().ok_or_else(|| "Invalid issue origins file".into())
+}
+
+/// github-issues.ts:106–109 reads only the shown mission's saved issue.
+pub fn remembered(store: &crate::store::Store, mission: &str) -> Option<StartedIssue> {
+    if !crate::ledger::safe_id(mission) { return None; }
+    StartedIssue::from_json(origins(store).ok()?.get(mission)?)
+}
+
+/// main/index.ts:10283–10290: record only after admission. An explicit issue wins
+/// over the exact predecessor's issue, and a fresh unrelated start inherits nothing.
+pub(crate) fn remember_admitted(
+    store: &crate::store::Store, mission: &str, issue: Option<&StartedIssue>, previous: Option<&str>,
+) -> Result<(), String> {
+    if !crate::ledger::safe_id(mission) || (issue.is_none() && previous.is_none()) { return Ok(()); }
+    let _write = crate::invariants::lock(&ISSUE_ORIGINS_WRITE);
+    let mut file = origins(store)?;
+    let issue = issue.and_then(|one| StartedIssue::from_json(&one.to_json())).or_else(|| {
+        let previous = previous.filter(|id| crate::ledger::safe_id(id))?;
+        StartedIssue::from_json(file.get(previous)?)
+    });
+    let Some(issue) = issue else { return Ok(()); };
+    file.insert(mission.into(), issue.to_json());
+    // preserve_order matches the Electron bound on the most recent insertions.
+    file.retain(|id, value| crate::ledger::safe_id(id) && StartedIssue::from_json(value).is_some());
+    let mut bytes = serde_json::to_vec(&file).map_err(|error| error.to_string())?.len();
+    while file.len() > ISSUE_ORIGINS_MAX || bytes > 2 * 1024 * 1024 {
+        let id = file.keys().next().expect("a nonempty file exceeds the bounds").clone();
+        let value = file.shift_remove(&id).unwrap();
+        // Quoted safe id, colon and comma; the last entry has no comma.
+        bytes -= id.len() + value.to_string().len() + if file.is_empty() { 3 } else { 4 };
+    }
+    store.save_json(ISSUE_ORIGINS_FILE, &Value::Object(file))
+}
+
 fn number_of(value: &Value) -> Option<u64> {
     value.as_u64().filter(|n| (1..=1_000_000_000).contains(n))
 }

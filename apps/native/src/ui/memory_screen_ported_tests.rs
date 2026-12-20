@@ -204,9 +204,16 @@ fn the_summary_is_a_card_with_its_spark_first_and_the_chevron_at_the_far_end() {
     let rt = card_rt(vec![from_turn(kept("mem_1", "Tests run with pnpm test."))], false);
     let head = info(&rt, "memory-card-head-mission_2");
     let (bw, bc) = edge(&l, ".lc-activity", "border");
-    assert!(same(head.border, bc) && near(head.border_width, bw), "the card edge");
-    assert!(near(head.radius, l.t.px(token(decl(".lc-activity", "border-radius")))));
-    assert!(same(head.fill, colour(&l, ".lc-activity", "background")));
+    // Read the face that paints the keyed button; hovered and resting paint
+    // may be separate layers but the measured bounds and edge cannot change.
+    let surface = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("memory-card-wash-rest-mission_2")).unwrap_or_else(|| head.clone());
+    assert!(same(surface.border, bc) && near(surface.border_width, bw), "the card edge");
+    for (actual, expected) in surface.rect.into_iter().zip(head.rect) {
+        assert!(near(actual, expected), "the painted button has its original bounds");
+    }
+    let radius = l.t.px(token(decl(".lc-activity", "border-radius")));
+    assert!(near(surface.radius, radius) && near(head.radius, radius));
+    assert!(same(surface.fill, colour(&l, ".lc-activity", "background")));
     let [_, px, _, _] = sides(&l, ".lc-activity");
     let gap = length(&l, decl(".lc-activity", "gap"));
     let spark = info(&rt, "memory-card-spark-mission_2");

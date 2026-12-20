@@ -38,6 +38,9 @@ pub(super) struct Picker {
     pub pending: Option<StartedIssue>,
     picker_target: Option<Target>,
     staged: Option<StagedIssue>,
+    remembered_job: Latest<(String, Option<StartedIssue>)>,
+    requested_issue: Option<String>,
+    remembered_issue: Option<(String, StartedIssue)>,
     #[cfg(test)]
     gh: Option<Arc<GhIn>>,
     #[cfg(test)]
@@ -95,9 +98,82 @@ pub(super) fn offered(s: &State) -> bool {
     matches!((&s.issues.ready, folder(s)), (Some((at, true)), Some(now)) if *at == now)
 }
 
+/// Captured at the send or queue boundary, not inferred from the prepared prompt.
+pub(super) fn staged_for(s: &State, typed: &str) -> Option<StartedIssue> {
+    let staged = s.issues.staged.as_ref()?;
+    let issue = s.issues.pending.as_ref()?;
+    if target(s).as_ref() != Some(&staged.target) { return None; }
+    // App.tsx:5740,11098 accepts the explicit marker. github-issue.ts:170–172
+    // generates "Fix #N:" and its URL, so that actual brief also keeps its
+    // attribution after the person adds to it. Neither can create metadata.
+    let marked = typed.contains(&format!("GitHub issue #{}", issue.number));
+    let original_marker = typed.lines().any(|line| line.trim() == issue.url)
+        && typed.lines().any(|line| line.trim_start().starts_with(&format!("Fix #{}:", issue.number)));
+    (marked || original_marker).then(|| issue.clone())
+}
+
+pub(super) fn set_waker(s: &mut State, waker: Waker) {
+    s.issues.remembered_job.set_waker(waker);
+}
+
+/// A start that was announced through the feed before its receipt may have been
+/// read while the issue file was still being written by the engine.
+pub(super) fn reload_on_receipt(s: &mut State) {
+    s.issues.requested_issue = None;
+}
+
+fn shown_mission(s: &State) -> Option<&str> {
+    if !crate::pages::is(s, crate::pages::Page::Conversation) { return None; }
+    s.ledger.as_ref().filter(|pane| !pane.loading)
+        .map(|pane| pane.snapshot.tip.as_str()).filter(|id| ledger::safe_id(id))
+}
+
+fn poll_remembered(s: &mut State) -> bool {
+    let shown = shown_mission(s).map(str::to_owned);
+    let mut changed = false;
+    if shown != s.issues.requested_issue {
+        s.issues.remembered_job.cancel();
+        s.issues.requested_issue.clone_from(&shown);
+        if let (Some(store), Some(id)) = (s.data.clone(), shown.as_ref()) {
+            s.issues.remembered_job.request((store, id.clone()), |(store, id)| {
+                let issue = github_issues::remembered(&store, &id);
+                (id, issue)
+            });
+        }
+    }
+    if let Some((id, issue)) = s.issues.remembered_job.take()
+        && shown.as_ref() == Some(&id)
+    {
+        s.issues.remembered_issue = issue.map(|issue| (id, issue));
+        changed = true;
+    }
+    changed
+}
+
+/// App.tsx:10342–10345 and shell.css:24983–25001: a compact link to this
+/// admitted run's GitHub issue. Never show the draft issue in the header.
+pub(super) fn header_chip(s: &State, p: &Palette) -> Option<El> {
+    let (id, issue) = s.issues.remembered_issue.as_ref()?;
+    if shown_mission(s) != Some(id.as_str()) { return None; }
+    let l = crate::look::controls::Look::new(p.dark);
+    let words = format!("#{}", issue.number);
+    let url = issue.url.clone();
+    let face = rune::TextStyle { weight: 400.0, ..crate::look::locust_type().label };
+    Some(row().key("thread-issue-chip").h(crate::look::controls::HEAD_ICON_BOX).center_y()
+        .px(l.t.px("space-3")).radius(l.t.px("radius-control")).hover(l.c("hover-surface"))
+        .hover_group().focusable(true).role("button").label(words.clone())
+        .help(issue.title.clone()).cursor(rune::Cursor::Pointer)
+        .child(text(words).key("thread-issue-chip-text").font(face).color(l.c("text-muted")).group_color(l.c("text-primary")))
+        .on_press_tx(move |s: &mut State, tx| {
+            if s.issues.remembered_issue.as_ref().is_some_and(|(id, issue)|
+                shown_mission(s) == Some(id.as_str()) && issue.url == url)
+            { let _ = tx.open_url(&url); }
+        }))
+}
+
 /// Ask once whether the folder on screen is a GitHub one, off the window's thread.
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = false;
+    let mut changed = poll_remembered(s);
     if s.issues.open && s.issues.picker_target.as_ref() != target(s).as_ref() {
         s.issues.open = false;
         changed = true;
@@ -556,3 +632,129 @@ mod focused_search_tests {
 #[cfg(test)]
 #[path = "starter_issue_image_tests.rs"]
 mod starter_issue_image_tests;
+
+#[cfg(test)]
+mod issue_chip_receipt_tests {
+    use super::*;
+
+    // case: App.tsx:3051–3057,10342–10345; main/index.ts:10289. A cached issue,
+    // or one already in the draft of the next thread, is not its admitted run's issue.
+    #[test]
+    fn a_persisted_issue_chip_follows_only_the_admitted_visible_mission() {
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let temp = Temp(std::env::temp_dir().join(format!("locust-issue-chip-{}-{}",
+            std::process::id(), locust_core::invariants::unique_nanos())));
+        std::fs::create_dir(&temp.0).unwrap();
+        let store = locust_core::store::Store::new(temp.0.join("native"), temp.0.join("electron")).unwrap();
+        store.save_json("issue-origins.json", &serde_json::json!({
+            "issued_tip": {"number": 23, "title": "Confirm the narrow header", "url": "https://github.com/acme/locust/issues/23"}
+        })).unwrap();
+        let mut s = State::default();
+        crate::scenes::thread_rich_scene(&mut s);
+        s.data = Some(store);
+        s.ledger.as_mut().unwrap().snapshot.tip = "issued_tip".into();
+        let mut rt = rune::Runtime::new(s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0));
+        let text = |rt: &rune::Runtime<State>| rt.elements().into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("thread-issue-chip-text")).and_then(|e| e.text);
+        for _ in 0..500 {
+            rt.update_if(|s, _| poll(s));
+            rt.frame(0.016);
+            if text(&rt).is_some() { break; }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(text(&rt).as_deref(), Some("#23"), "the actual saved issue mounts");
+        let css = include_str!("../../../desktop/src/renderer/src/shell.css")
+            .split_once(".lc-issuechip {").unwrap().1.split_once('}').unwrap().0;
+        let height: f32 = css.split_once("height: ").unwrap().1.split_once("px;").unwrap().0.parse().unwrap();
+        let all = rt.elements();
+        let node = |key: &str| all.iter().find(|el| !el.exiting && el.key.as_deref() == Some(key)).unwrap();
+        let chip = node("thread-issue-chip");
+        let ink = node("thread-issue-chip-text");
+        let tokens = crate::look::tokens(true);
+        assert!(css.contains("padding: 0 var(--lc-space-3)") && css.contains("color: var(--lc-text-muted)"));
+        assert_eq!(chip.rect[3], height);
+        assert_eq!(chip.help.as_deref(), Some("Confirm the narrow header"));
+        assert_eq!(ink.text_color, Some(tokens.color("text-muted")));
+        assert!((ink.rect[0] - chip.rect[0] - tokens.px("space-3")).abs() < 0.1);
+        rt.update(|s, _| {
+            s.issues.pending = Some(StartedIssue { number: 91, title: "Unsent".into(), url: "https://github.com/acme/locust/issues/91".into() });
+            // Same pane and selected teammate, but a new mission has replaced
+            // the first. It has no issue, and its draft is not evidence of one.
+            s.ledger.as_mut().unwrap().snapshot.tip = "ordinary_tip".into();
+        });
+        rt.frame(0.016);
+        assert_eq!(text(&rt), None, "no previous or unsent issue on the first frame of this mission");
+        rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.tip = "issued_tip".into());
+        rt.frame(0.016);
+        assert_eq!(text(&rt).as_deref(), Some("#23"));
+        // Then actually choose a different conversation through the mounted
+        // sidebar (Sidebar.tsx:549–552,901–912), not just a synthetic tip change.
+        let (x, y) = rt.find("conversation-open-sample-4").expect("another conversation's sidebar button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        assert_eq!(selected_conversation(&rt.state)
+            .and_then(|(_, c)| c.conversation_id.as_deref()), Some("sample-4"));
+        assert_eq!(text(&rt), None, "the issue did not follow a real sidebar selection");
+    }
+
+    // case: App.tsx:5738–5740,11098–11102, github-issue.ts:166–177.
+    #[test]
+    fn editing_a_picked_brief_keeps_its_issue_only_in_the_origin_draft() {
+        let mut s = State::default();
+        crate::scenes::thread_rich_scene(&mut s);
+        s.home.folder_path = Some("/tmp/issue-first".into());
+        let here = target(&s).expect("a real thread and folder own the picked issue");
+        let issue = StartedIssue { number: 23, title: "Confirm the narrow header".into(),
+            url: "https://github.com/acme/locust/issues/23".into() };
+        let brief = format!("Fix #23: {}\n{}", issue.title, issue.url);
+        s.issues.staged = Some(StagedIssue { target: here, brief: brief.clone() });
+        let edited = format!("{brief}\n\nWrite tests too.");
+        assert_eq!(staged_for(&s, &edited), None, "a typed phrase cannot manufacture issue metadata");
+        s.issues.pending = Some(issue.clone());
+        assert_eq!(staged_for(&s, &edited), Some(issue.clone()));
+        assert_eq!(staged_for(&s, "Use GitHub issue #23 to check the header"), Some(issue));
+        assert_eq!(staged_for(&s, "Read the header notes, not the issue"), None);
+        s.home.folder_path = Some("/tmp/issue-other".into());
+        assert_eq!(staged_for(&s, &edited), None, "that marker belongs to its original draft and folder");
+    }
+
+
+    #[test]
+    #[ignore = "opt-in paired issue chip pictures"]
+    fn render_job174_issue_chip() {
+        fn scene(dark: bool) -> State {
+            let mut s = State::default();
+            if dark { crate::scenes::thread_rich_scene(&mut s); }
+            else { crate::scenes::thread_rich_light_scene(&mut s); }
+            let tip = s.ledger.as_ref().unwrap().snapshot.tip.clone();
+            // As a mounted scene fixture, start with the loaded receipt rather
+            // than making picture capture race a background read.
+            s.issues.remembered_issue = Some((tip, StartedIssue {
+                number: 23, title: "Confirm the narrow header".into(),
+                url: "https://github.com/acme/locust/issues/23".into(),
+            }));
+            s
+        }
+        let dir = PathBuf::from(std::env::var_os("JOB174_ISSUE_RENDER_DIR").expect("issue capture folder"));
+        for dark in [true, false] {
+            let init: fn() -> State = if dark { || scene(true) } else { || scene(false) };
+            let spec = rune::tooling::AppSpec {
+                fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+                ..rune::tooling::AppSpec::new("Issue receipt", (1219.0, 800.0), init, crate::view)
+            };
+            let png = dir.join(if dark { "issue-chip.png" } else { "issue-chip-light.png" });
+            rune::tooling::headless(
+                rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING),
+                rune::tooling::Args::parse_from(vec![
+                    "--snap".into(), png.to_string_lossy().into_owned(),
+                    "--scale".into(), "1".into(), "--at".into(), "1".into(),
+                ]),
+            );
+        }
+    }
+
+}

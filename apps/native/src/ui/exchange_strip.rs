@@ -94,17 +94,22 @@ pub(super) fn compute(s: &State) -> Option<(ExchangeOverview, u32)> {
     Some((overview, s.relay_hop_cap))
 }
 
+#[cfg(test)]
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
-    let (exchange, cap) = compute(s)?;
-    let tip_key = s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()).unwrap_or_default();
-    Some(strip(s, p, &exchange, cap, &tip_key))
+    view_in(s, p, None)
 }
 
-// Electron shell.css:3533–3545 and tokens.css:665. The window width is measured
-// in the protected thread caller; this strip can use the shared ceiling only.
-const THREAD_CONTENT_MAX: f32 = 840.0;
+pub(super) fn view_in(s: &State, p: &Palette, cx: Option<&Cx<State>>) -> Option<El> {
+    let (exchange, cap) = compute(s)?;
+    let tip_key = s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()).unwrap_or_default();
+    // shell.css:3541 / tokens.css:679: the strip uses the normal whole-window clamp,
+    // even beside a thread using the compact measure. The parent can still narrow it.
+    let width = cx.and_then(|cx| cx.layout_with("app-body", |r| crate::thread_view::thread_width(r[2], false)))
+        .unwrap_or(crate::thread_view::THREAD_MAX - 48.0);
+    Some(strip(s, p, &exchange, cap, &tip_key, width))
+}
 
-fn strip(s: &State, p: &Palette, exchange: &ExchangeOverview, cap: u32, tip_key: &str) -> El {
+fn strip(s: &State, p: &Palette, exchange: &ExchangeOverview, cap: u32, tip_key: &str, width: f32) -> El {
     use crate::look::{controls::{glyph, button, Look, Tone}, icons};
     let l = Look::new(p.dark);
     let muted = l.c("text-muted");
@@ -119,7 +124,7 @@ fn strip(s: &State, p: &Palette, exchange: &ExchangeOverview, cap: u32, tip_key:
     let cost = locust_core::benchmark::cost_line(exchange.cost.as_ref());
     let cap_noun = if cap == 1 { "reply" } else { "replies" };
     let hops_line = format!("{} of {cap} automatic {cap_noun}", exchange.hops);
-    let frame = || row().key("exchange-strip").instant_changes().w_full().max_w(THREAD_CONTENT_MAX).self_center()
+    let frame = || row().key("exchange-strip").instant_changes().w_full().max_w(width).self_center()
         .center_y().gaps(l.t.px("space-3"), l.t.px("space-4")).flex_wrap()
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout();
     let users = || glyph(&l, &icons::USERS, 12.0, Some(muted)).key("exchange-users").a11y_hidden();
@@ -181,10 +186,14 @@ fn strip(s: &State, p: &Palette, exchange: &ExchangeOverview, cap: u32, tip_key:
     }
     let mut strip = frame().px(l.t.px("space-4")).py(l.t.px("space-2")).role("status").label("Exchange");
     if !live {
+        // ExchangeStrip.tsx:73–81, shell.css:3525–3531. The bare HTML button
+        // keeps Chromium's 1px block and 6px inline padding. Its icon stays
+        // on the inline baseline (3px below the box top in the pinned capture).
         strip = strip.child(row().key("exchange-collapse").self_end().role("button")
+            .h(type_::BODY.line_height + 2.0).px(6.0).pt(3.0).items_start()
             .label("Collapse the exchange").expanded(true).focusable(true)
             .focus_ring(2.0, 2.0, l.c("focus-ring")).cursor(rune::Cursor::Pointer)
-            .child(glyph(&l, &icons::CHEVRON_DOWN, 12.0, Some(muted)).a11y_hidden())
+            .child(glyph(&l, &icons::CHEVRON_DOWN, 12.0, Some(muted)).key("exchange-collapse-icon").a11y_hidden())
             .on_press(|s: &mut State| s.exchange_open = None));
     }
     let label = rune::TextStyle { weight: 600.0, ..type_::LABEL };
@@ -291,6 +300,45 @@ mod parity_tests {
     fn face_size(rt: &Runtime<State>, node: &ElementInfo) -> f32 {
         let tree: Vec<serde_json::Value> = serde_json::from_str(&rt.a11y_json()).unwrap();
         tree.iter().find(|entry| entry["p"] == node.path).and_then(|entry| entry["s"].as_f64()).unwrap() as f32
+    }
+
+    #[test]
+    fn the_workroom_exchange_uses_the_window_clamp_in_all_three_states() {
+        // case: App.tsx:10466–10474 mounts ExchangeStrip above the thread;
+        // shell.css:3533–3545 uses tokens.css's normal --lc-thread-max-width, not the compact reply width.
+        let token = crate::look::tokens(true).raw("thread-max-width");
+        let mut args = token.strip_prefix("clamp(").unwrap().strip_suffix(')').unwrap().split(',').map(str::trim);
+        let px = |literal: &str| literal.strip_suffix("px").unwrap().parse::<f32>().unwrap();
+        let min = px(args.next().unwrap());
+        let rate = args.next().unwrap().strip_suffix("vw").unwrap().parse::<f32>().unwrap() / 100.0;
+        let max = px(args.next().unwrap());
+        assert!(args.next().is_none());
+        for (viewport, open, live, compact) in [(1100.0, false, false, true), (1219.0, true, false, false), (1360.0, false, true, false)] {
+            let mut s = fixture(live);
+            crate::pages::show(&mut s, crate::pages::Page::Conversation);
+            if open { s.exchange_open = Some("m_a".into()); }
+            if compact { s.layout_compact.set(true); }
+            let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+            let mut rt = Runtime::with_text(s, crate::view, (viewport, 800.0), Env::new(true, 1.0), fonts);
+            for _ in 0..45 { rt.frame(0.016); }
+            let body = keyed(&rt, "app-body");
+            let [_, _, width, _] = keyed(&rt, "exchange-strip").rect;
+            let expected = (body.rect[2] * rate).clamp(min, max);
+            assert!((width - expected).abs() < 0.1, "open={open} live={live} compact={compact}: {width} vs {expected}");
+            if open {
+                // ExchangeStrip.tsx:73–81 and shell.css:3525–3531 leave
+                // Chromium's button padding intact. Pinned computed padding
+                // is 1px 6px; the 12px inline SVG sits 3px under that box's top.
+                let t = crate::look::tokens(true);
+                let leading = t.raw("leading-prose").parse::<f32>().unwrap();
+                let fold = keyed(&rt, "exchange-collapse").rect;
+                let icon = keyed(&rt, "exchange-collapse-icon").rect;
+                assert!((fold[2] - (icon[2] + 12.0)).abs() < 0.1, "the UA's two 6px insets: {fold:?}");
+                assert!((fold[3] - (t.px("text-description") * leading + 2.0)).abs() < 0.1, "the UA's 1px insets outside the body line: {fold:?}");
+                assert!((icon[0] - fold[0] - 6.0).abs() < 0.1 && (icon[1] - fold[1] - 3.0).abs() < 0.1,
+                    "inline chevron occupies its authored baseline slot: {icon:?} in {fold:?}");
+            }
+        }
     }
 
     // case: ExchangeStrip.tsx:41–86; shell.css:3497–3545. Both states keep the

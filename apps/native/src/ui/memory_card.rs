@@ -61,18 +61,30 @@ pub(crate) fn view(s: &crate::State, mission: Option<&str>, p: &crate::Palette) 
     let toggle_mission = mission.to_owned();
     let enter = key.clone();
     let enter_mission = mission.to_owned();
+    // .lc-activity:hover (shell.css:1974–1976) replaces the background, not
+    // an overlay on bg-raised. Paint two non-hit layers behind the same button.
+    let edge = 1.0;
+    let corner = l.t.px("radius-card");
+    let face = |state: &str, fill: &str, opacity: [f32; 2]| el()
+        .key(format!("memory-card-wash-{state}-{mission}"))
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(corner)
+        .border(edge, l.c("border-card"))
+        .fill(l.c(fill))
+        .group_opacity(opacity[0], opacity[1])
+        .a11y_hidden();
     let head = row()
         .key(format!("memory-card-head-{mission}"))
         .w_full()
         .center_y()
         .gap(l.t.px("space-5"))
-        .py(l.t.px("space-4"))
-        .px(l.t.px("space-5"))
-        .border(1.0, l.c("border-card"))
-        .border_layout()
-        .radius(l.t.px("radius-card"))
-        .fill(l.c("bg-raised"))
-        .hover(l.c("hover-surface"))
+        .py(l.t.px("space-4") + edge)
+        .px(l.t.px("space-5") + edge)
+        .radius(corner)
+        .hover_group()
+        .hover_motion(rune::Curve::Instant, rune::Curve::Instant)
+        .child(face("rest", "bg-raised", [1.0, 0.0]))
+        .child(face("hover", "hover-surface", [0.0, 1.0]))
         .child(crate::look::controls::glyph(&l, &crate::look::icons::SPARK, 14.0, Some(l.c("text-secondary"))).key(format!("memory-card-spark-{mission}")))
         .child(
             text(summary.clone())
