@@ -239,7 +239,7 @@ fn claude_background_choice_mounts_on_the_real_composer_and_presses_send_without
     assert_eq!(node(&rt, "compare-mode-chip").label.as_deref(), Some("Chat mode: Background"));
     assert!(COMPOSER.contains(crate::background_runs::PLACEHOLDER));
     assert_eq!(crate::composer_wiring::composer_placeholder(&rt.state), crate::background_runs::PLACEHOLDER);
-    rt.update(|s, _| s.draft.replace_text("Review my changes".into()));
+    rt.update(|s, _| s.draft.replace_text("Review my changes"));
     click(&mut rt, "send");
     let asked = received.recv_timeout(std::time::Duration::from_secs(2)).expect("background start through the composer send boundary");
     assert_eq!(asked.prompt, "Review my changes");
@@ -280,7 +280,7 @@ fn background_send_leaves_other_boxes_alone_and_does_not_replace_an_active_start
     crate::pick_composer_model(&mut s, &id, TurnPick {
         runtime: Some("claude".into()), model: "account-default".into(), effort: None, account: None,
     });
-    s.draft.replace_text("Give it to Claude".into());
+    s.draft.replace_text("Give it to Claude");
     let (sent, received) = std::sync::mpsc::channel();
     s.background_runs.start_fixture = Some(Arc::new(move |request| {
         sent.send(request.prompt.clone()).unwrap();
@@ -303,7 +303,7 @@ fn background_send_leaves_other_boxes_alone_and_does_not_replace_an_active_start
     crate::composer_wiring::submit_composer(&mut s, &mut Tx::default(), false);
     assert!(s.background_runs.agents_answer.is_none(), "a background list must not consume Send");
     assert_eq!(received.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), "Give it to Claude");
-    s.draft.replace_text("Someone's next draft".into());
+    s.draft.replace_text("Someone's next draft");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while crate::background_runs::pending(&s) {
         crate::background_runs::poll(&mut s, 0.0, &mut Tx::default());
