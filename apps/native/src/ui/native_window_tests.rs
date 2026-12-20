@@ -555,6 +555,16 @@ fn home_draws_no_handoff_strip_from_the_conversation_left_behind() {
     assert!(handoff_divider::composer_omissions(&s, &s.ledger.as_ref().unwrap().header, &Palette::new(true)).is_none(), "Home draws no strip");
 }
 
+// App.tsx:3880–3884,5743–5746: a saved newChatRoute applies on Home. This
+// fake app-server requires Ask/read-only (m1-app-server.py:34,101–106),
+// so these navigation tests use a saved Ask profile, not untouched Home.
+fn save_home_fixture_route(s: &mut State, store: &Store) {
+    locust_core::workspace_settings::write_settings(store, &json!({
+        "newChatRoute": { "runtime": "codex", "model": "synthetic-model", "mode": "ask" }
+    })).unwrap();
+    take_team_connectors(s, locust_core::people::team(store).unwrap());
+}
+
 /// Electron's Home press closes the shown conversation (App.tsx onHome), so a message typed on Home starts a new
 /// conversation. Colin, 4 Dec: one typed on Home went into an old lane's conversation that was still open behind it.
 #[test]
@@ -562,6 +572,7 @@ fn a_message_typed_on_home_starts_a_new_conversation_not_a_follow_up() {
     // case: Home's composer starts a mission (App.tsx onHome + FirstLaunch under liveRun === undefined)
     let (_dirs, store, mut s) = setup();
     s.data = Some(store.clone());
+    save_home_fixture_route(&mut s, &store);
     let _g = native::hooks::install(store.clone(), fake("success"));
     s.draft.replace_text("Synthetic prompt");
     send(&mut s, &mut Tx::default());
@@ -587,6 +598,7 @@ fn a_send_on_home_is_new_even_with_the_teammates_last_conversation_on_file() {
     // case: Home's composer starts a mission (App.tsx FirstLaunch under liveRun === undefined)
     let (_dirs, store, mut s) = setup();
     s.data = Some(store.clone());
+    save_home_fixture_route(&mut s, &store);
     let _g = native::hooks::install(store.clone(), fake("success"));
     s.ledger = None;
     let teammate = s.teammates.get(s.selected).expect("a teammate").id.clone();
@@ -621,6 +633,7 @@ fn assert_main_composer(s: &mut State, page: pages::Page, id: Option<&str>, chip
 fn the_main_composer_follows_home_recent_board_stop_and_follow_up() {
     let (_dirs, store, mut s) = setup();
     s.data = Some(store.clone());
+    save_home_fixture_route(&mut s, &store);
     let _hooks = native::hooks::install(store.clone(), fake("success"));
     let mut tx = Tx::default();
     let model = Some("Synthetic Model");

@@ -391,3 +391,32 @@ fn a_second_build_of_ten_tool_steps_hands_out_no_regex() {
     assert_eq!(crate::invariants::regexes_handed_out(), before, "the second build made a regex");
     assert_eq!(first, second, "the same steps read differently the second time");
 }
+
+#[test]
+fn a_tool_id_is_not_an_edit_target_but_a_reported_bare_filename_is() {
+    // missionView.ts:2402–2409,2475–2477: no name is not a file named after the tool.
+    // A mixed-kind caption uses the brief counts; one edit kind by itself keeps its reported name
+    // (missionView.ts:2504–2515,2535–2543).
+    assert_eq!(line(&[tool("edit_file", ""), tool("write_file", ""), edited("receipt.ts"), edited("rows.ts"), created("plan.md")]),
+        "Edited 2 files, created a file");
+    assert_eq!(line(&[tool("edit_file", ""), edited("receipt.ts")]), "Edited receipt.ts");
+    assert_eq!(line(&[tool("edit_file", "Makefile"), tool("write_file", ""), edited("receipt.ts")]),
+        "Edited 2 files");
+    assert_eq!(line(&[tool("edit_file", "src/one.rs\nsrc/two.rs"), tool("write_file", "")]),
+        "Edited 2 files");
+}
+
+#[test]
+fn standalone_pathless_edits_keep_electrons_tool_words_without_counting_them_as_files() {
+    // missionView.ts:3441–3447,512–523,2402–2409,2475–2477: event.payload.name is the
+    // fallback for the unreported entry. One kind alone shows it, with a shorter form.
+    let edits = [tool("edit_file", ""), tool("edit_file", "")];
+    let caption = steps_line(&edits, true, None, false);
+    assert_eq!(caption.text(), "Edited edit_file");
+    assert_eq!(caption.title, "Edited edit_file");
+    assert_eq!(caption.shorter, ["Edited a file"]);
+    // The mixed sentence counts actual reported targets, not the display fallback
+    // (missionView.ts:2504–2515,2535–2543).
+    assert_eq!(line(&[tool("edit_file", ""), edited("first.ts"), edited("next.ts"), created("new.ts")]),
+        "Edited 2 files, created a file");
+}

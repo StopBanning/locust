@@ -2371,7 +2371,13 @@ pub(super) fn thread_command_scene(s: &mut State) {
     ledger_scene(s, true, false);
     seed_picture_agents(s);
     s.voice = crate::voice_panel::Panel::picture();
-    let ago = |seconds: i64| (chrono::Utc::now() - chrono::Duration::seconds(seconds)).to_rfc3339();
+    // electron-refs.mjs:232–239 seeds the turn at 8m, then lets the
+    // renderer settle (:1129,1150–1153). The paired review frame took its
+    // elapsed label at 8m 4s (ThreadItems.tsx:1022–1042). Pin that age here
+    // without changing the event order or the 3s/6s offsets in the fixture.
+    let now = chrono::Utc::now();
+    s.scene_live_now_ms = Some(now.timestamp_millis());
+    let ago = |seconds: i64| (now - chrono::Duration::seconds(seconds + 4)).to_rfc3339();
     let began = ago(480);
     let rows = [
         ("run.started", serde_json::json!({}), began.clone()),

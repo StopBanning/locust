@@ -3,6 +3,7 @@
 //! An [`Effect`] is what a node looks like when fully *absent*; presence progress `p` blends it
 //! toward identity (`p = 1`). Transitions pair an insertion and a removal effect.
 
+use crate::curve::Curve;
 use crate::spring::SpringPair;
 use crate::tokens;
 use crate::value::Vec2;
@@ -169,6 +170,9 @@ pub struct Transition {
     pub pop_layout: bool,
     /// Enter and exit springs. Exits run 10–25 % shorter.
     pub springs: SpringPair,
+    /// An authored independent entry curve; other presence transitions keep their spring.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub entry_curve: Option<Curve>,
 }
 
 impl Default for Transition {
@@ -179,7 +183,7 @@ impl Default for Transition {
 
 impl Transition {
     fn symmetric(e: Effect) -> Transition {
-        Transition { insertion: e, removal: e, pop_layout: true, springs: tokens::pair::SETTLE }
+        Transition { insertion: e, removal: e, pop_layout: true, springs: tokens::pair::SETTLE, entry_curve: None }
     }
 
     /// No visual change (presence still holds removal until its fade settles).
@@ -258,6 +262,16 @@ impl Transition {
             ..self
         }
     }
+    /// Animate an insertion on a fixed curve, leaving the exit spring untouched.
+    pub fn entry_curve(mut self, curve: Curve) -> Transition {
+        self.entry_curve = Some(curve);
+        self
+    }
+
+    pub(crate) fn entry(self) -> Curve {
+        self.entry_curve.unwrap_or_else(|| self.springs.enter.into())
+    }
+
     pub fn springs(mut self, springs: SpringPair) -> Transition {
         self.springs = springs;
         self

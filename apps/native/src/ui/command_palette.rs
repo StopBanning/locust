@@ -259,6 +259,12 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
     let mut palette = col()
         .key("command-palette")
         .role("dialog")
+        .transition(palette_entry(
+            rune::Transition::scale(crate::look::motion::COMMAND_PALETTE_ENTRY_SCALE)
+                .combined(rune::Transition::offset(0.0, crate::look::motion::COMMAND_PALETTE_ENTRY_Y)),
+            crate::look::motion::COMMAND_PALETTE_ENTRY,
+            s.reduced_motion.get(),
+        ))
         .label("Command palette")
         .w(620.0)
         .max_w_frac(1.0) // .lc-palette max-width, shell.css:13276–13278; scrim supplies the 32px clearance.
@@ -275,6 +281,8 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
         .child(
             col()
                 .key("palette-head")
+                // shell.css:13284 animates the palette as a whole; its children don't fade again.
+                .transition(rune::Transition::none()).instant_changes()
                 .w_full()
                 .child(
                     row()
@@ -314,6 +322,7 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
             col()
                 .w_full()
                 .max_h(380.0)
+                .transition(rune::Transition::none()).instant_changes()
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
@@ -334,11 +343,17 @@ fn palette_height_follows(tx: &mut Tx) {
 /// `.lc-scrim.lc-scrim--top` (shell.css:10670-10680, 13277-13283): the dim starts under the title bar
 /// (`inset: var(--lc-titlebar-height) 0 0 0`), is `--lc-overlay-scrim` with its blur, and holds the palette at the top,
 /// `calc(120px - var(--lc-titlebar-height))` down, so the box sits 120 from the window's top; across, it is centred.
+#[cfg(test)]
 pub(super) fn palette_scrim(p: &Palette) -> El {
+    palette_scrim_for(p, false)
+}
+
+pub(super) fn palette_scrim_for(p: &Palette, reduce: bool) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let bar = l.t.px("titlebar-height");
     col()
         .key("dialog-scrim-palette")
+        .transition(palette_entry(rune::Transition::opacity(), crate::look::motion::COMMAND_PALETTE_SCRIM_ENTRY, reduce))
         .pin(Some(0.0), Some(bar), Some(0.0), Some(0.0))
         .fill(l.c("overlay-scrim"))
         .backdrop_blur(l.t.px("scrim-blur"))
@@ -346,6 +361,16 @@ pub(super) fn palette_scrim(p: &Palette) -> El {
         .justify_start()
         .px(l.t.px("space-8") / 2.0) // shell.css:13278; tokens.css:580
         .pt(120.0 - bar)
+}
+
+// CommandPalette.tsx:91–103,127–129: dismissal unmounts immediately; CSS only animates entry.
+fn palette_entry(effect: rune::Transition, curve: rune::Curve, reduce: bool) -> rune::Transition {
+    if reduce {
+        return rune::Transition::none();
+    }
+    rune::Transition::asymmetric(effect, rune::Transition::none())
+        .springs(rune::SpringPair::NONE)
+        .entry_curve(curve)
 }
 
 pub(super) fn run_palette_action(s: &mut State, id: &str, tx: &mut Tx) {
@@ -518,3 +543,7 @@ mod tests {
         assert_ne!(lit, dim);
     }
 }
+
+#[cfg(test)]
+#[path = "job171_palette_entry_tests.rs"]
+mod job171_palette_entry_tests;

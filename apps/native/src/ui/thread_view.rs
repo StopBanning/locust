@@ -426,7 +426,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .or(teammate.runtime.as_deref())
             .unwrap_or_else(|| default_composer_runtime(s));
         let current = agents.and_then(|agents| agents.iter().find(|a| a.runtime == runtime));
+        let fresh_model = target.fresh_account_default(runtime);
         let model = picked.map(|p| p.model.as_str())
+            .or(fresh_model)
             .or_else(|| tip.map(|m| m.model.as_str()).filter(|m| !m.is_empty()))
             .or_else(|| pane.map(|_| teammate.model.as_deref().unwrap_or(locust_core::models::ACCOUNT_DEFAULT)))
             .or(teammate.model.as_deref())
@@ -452,6 +454,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             None if running && recorded.is_some() => recorded.and_then(|m| m.effort.as_deref()),
             // Native follow-ups retain the effort from their record. Electron headers
             // without that field fall back to the owner’s saved route (App.tsx followRouteOf).
+            None if fresh_model.is_some() => None,
             None => recorded.and_then(|m| m.effort.as_deref()).or(listed_effort).or_else(saved_effort),
         };
         let resolved_id = s.resolved_model_names.get(&format!("{runtime}:{model}")).map(String::as_str);
@@ -935,6 +938,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .unwrap_or(runtime);
         let effective_model = picked
             .map(|p| p.model.as_str())
+            .or(fresh_model)
             .or(teammate.model.as_deref())
             .or_else(|| current.and_then(|a| a.model.as_deref()));
         if effective_runtime == "claude"
@@ -1360,6 +1364,60 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
     }
 }
 
+/// RoutePicker.tsx:684–696; shell.css:14189–14232. The fold is a full-width quiet
+/// button, with a two-edged chevron and tabular mono count on its own tracks.
+fn older_versions_fold(l: &crate::look::controls::Look, runtime: &str, suffix: &str, count: usize, open: bool) -> El {
+    // .lc-picker__foldmark: the 1.5px right and bottom edges of a 5px border-box.
+    static MARK: rune::Icon = rune::Icon {
+        name: "picker-fold-edges",
+        view: 5.0,
+        body: r#"<path fill="currentColor" d="M3.5 0H5V5H0V3.5H3.5Z"/>"#,
+    };
+    let muted = l.c("text-muted");
+    let hover = l.c("text-primary");
+    let tween = crate::look::press::ease(crate::look::motion::PICKER_FOLD_HOVER_SECONDS);
+    let count_font = type_::PICKER_FOLD_COUNT.tracking(
+        l.t.raw("tracking-label-wide").trim_end_matches("em").parse::<f32>().unwrap_or_default()
+            * type_::PICKER_FOLD_COUNT.size);
+    row()
+        .key(format!("picker-fold-{runtime}{suffix}"))
+        .role("button")
+        .label(format!("Older versions {count}"))
+        .expanded(open)
+        .focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .cursor(rune::Cursor::Pointer)
+        .w_full()
+        .gap(8.0)
+        .pl(30.0)
+        .pr(9.0)
+        .py(6.0)
+        .center_y()
+        .radius(l.t.px("radius-control"))
+        .hover_group()
+        .hover(l.c("bg-selected"))
+        .hover_motion(tween, tween)
+        .child(crate::look::controls::glyph(l, &MARK, MARK.view, Some(muted))
+            .key(format!("picker-fold-mark-{runtime}{suffix}"))
+            .group_color(hover)
+            .rotate(if open { std::f32::consts::FRAC_PI_4 } else { -std::f32::consts::FRAC_PI_4 })
+            .rotate_motion(tween))
+        .child(text("Older versions").key(format!("picker-fold-label-{runtime}{suffix}"))
+            .font(type_::BODY).color(muted).group_color(hover))
+        .child(text(count.to_string()).key(format!("picker-fold-count-{runtime}{suffix}"))
+            .font(count_font).color(muted).group_color(hover))
+        .on_press(toggle_older_versions)
+        // RoutePicker.tsx:684–693 uses a browser button. Rune gives plain
+        // buttons Space, but reserves Return for defaults unless handled here.
+        .on_key(|s: &mut State, ev, tx| {
+            if ev.key != rune::Key::Enter || ev.mods != rune::Mods::default() { return false; }
+            if !tx.key_repeat() { toggle_older_versions(s); }
+            true
+        })
+}
+
+fn toggle_older_versions(s: &mut State) { s.older_models_open = !s.older_models_open; }
+
 /// RoutePicker.tsx (`.lc-picker`): 420 wide on the raised fill with a strong edge and a menu shadow. Each agent's models
 /// under its mark and name, one row per model (a dot, its name, the levels it takes, ACTIVE on the one in use), and the
 /// level for the turn chosen at the foot, apart from the model, as Electron chose it ("effort being separate").
@@ -1373,7 +1431,12 @@ pub(super) fn model_picker(
     effort: Option<&str>,
     for_team: bool,
 ) -> El {
-    let mut list = col().key("model-menu").w_full().max_h(330.0).scroll(ScrollSpec { stick_bottom: false }).padding(6.0);
+    // .lc-picker__list (shell.css:14160–14164) with the shared thin auto scrollbar
+    // (18077–18085). The track does not take the fold's width until the list overflows.
+    let mut list = col().key("model-menu").w_full().max_h(330.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .auto_scrollbar_lane(crate::look::content_scrollbar(l.dark).strip())
+        .padding(l.t.px("space-3"));
     let Some(agents) = s.models.get(id).filter(|a| !a.is_empty()) else {
         let reading = picker_card(l, list.child(text("Reading the models…").font(l.ty.body).color(l.c("text-muted")).padding(10.0)), None);
         return crate::window_glass::frosted_surface(s, l.dark, reading);
@@ -1544,10 +1607,27 @@ pub(super) fn model_picker(
             Vec::new()
         };
         let older_models: Vec<engine::Model> = older.iter().map(|(id, name, efforts)| engine::Model { id: id.clone(), name: name.clone(), efforts: efforts.clone() }).collect();
-        let (older_shown, older_folded): (Vec<&engine::Model>, Vec<&engine::Model>) = older_models
+        let (mut older_shown, mut older_folded): (Vec<&engine::Model>, Vec<&engine::Model>) = older_models
             .iter()
             .filter(|m| !searching || route_search_text(&format!("{group_name} {}", m.name)).contains(&needle))
             .partition(|m| searching || (active_runtime == agent.runtime && active_account == acc.map(|a| a.id.as_str()) && m.id == model));
+        // RoutePicker.tsx:275–295 first orders the group's models (status.ts
+        // orderRouteRows), then puts its older versions after the current ones.
+        // Reuse the same ordering for the supplied rows; do not change the catalogue.
+        let order_older = |rows: &mut Vec<&engine::Model>| {
+            let features: Vec<_> = rows.iter().map(|m| locust_core::route_rows::RouteRow {
+                key: format!("{}:{}", agent.runtime, m.id),
+                group: group_name.clone(),
+                model: Some(m.id.clone()),
+                tag: None,
+            }).collect();
+            *rows = locust_core::route_rows::order_route_rows(&features, &s.recent_route_keys)
+                .into_iter().map(|i| rows[i]).collect();
+        };
+        order_older(&mut older_shown);
+        if s.older_models_open {
+            order_older(&mut older_folded);
+        }
         matched.extend(older_shown);
         if matched.is_empty() && older_folded.is_empty() {
             continue;
@@ -1575,7 +1655,9 @@ pub(super) fn model_picker(
         let usage_key = locust_core::agent_accounts::usage_key(&agent.runtime, acc_id);
         let limit = s.limited_runtimes.get(&usage_key);
         let group_auth_required = needs_sign_in(&agent.runtime, acc);
-        for m in shown.into_iter().map(|i| matched[i]) {
+        // RoutePicker.tsx:521–565,669,696. Opened versions are ordinary
+        // rows, with the same route label, account, detail, refusal indicator and hover.
+        let draw_row = |m: &engine::Model| {
             let active = is_active_group && (for_team || picked.is_some() || active_account.is_some()) && m.id == model;
             // RoutePicker.tsx:535–540,580–585: a reset and own endpoint add information; a tag is separate.
             let own = s.own_models.models.iter().find(|own|
@@ -1616,44 +1698,12 @@ pub(super) fn model_picker(
                 apply_model_pick(s, &key, TurnPick { model: choice.clone(), effort, runtime: runtime.clone(), account: account_pick.clone() }, for_team, drawn_source.as_ref());
                 s.model_menu = None;
             });
-            list = list.child(crate::hover::tip(s, l, &tip_key, &title, drawn));
+            crate::hover::tip(s, l, &tip_key, &title, drawn)
+        };
+        for m in shown.into_iter().map(|i| matched[i]) {
+            list = list.child(draw_row(m));
         }
-        // The fold: how many older versions it holds, and them when it is open.
-        if !older_folded.is_empty() {
-            let open = s.older_models_open;
-            // Keyed as the group's rows are: a Claude account's group has its own fold.
-            let suffix = acc.map(|a| format!(":{}", a.id)).unwrap_or_default();
-            list = list.child(
-                row()
-                    .key(format!("picker-fold-{}{suffix}", agent.runtime))
-                    .gap(6.0)
-                    .px(9.0)
-                    .py(6.0)
-                    .center_y()
-                    .child(text(if open { "▾" } else { "▸" }).font(l.ty.mono).color(l.c("text-muted")).a11y_hidden())
-                    .child(text("Older versions").font(l.ty.body).color(l.c("text-muted")))
-                    .child(text(older_folded.len().to_string()).key(format!("picker-fold-count-{}{suffix}", agent.runtime)).font(l.ty.mono).color(l.c("text-muted")))
-                    .role("button")
-                    .label("Older versions")
-                    .expanded(open)
-                    .on_press(|s: &mut State| s.older_models_open = !s.older_models_open),
-            );
-            if open {
-                for m in older_folded {
-                    let (key, choice, runtime) = (id.to_owned(), m.id.clone(), (teammate.runtime.as_deref() != Some(agent.runtime.as_str())).then(|| agent.runtime.clone()));
-                    let account_pick = Some(acc.map(|a| a.id.clone()));
-                    let (levels, keep, runtime_default) = (m.efforts.clone(), effort.map(str::to_owned), agent.effort.clone());
-                    let description = locust_core::models::catalogue_description(&agent.runtime, &m.id);
-                    let detail = locust_core::route_rows::row_detail(description.as_deref(), None, &m.efforts);
-                    let drawn_source = handoff_source.cloned();
-                    list = list.child(row_of(label_of(m), detail, false, true).key(format!("model-{}-{}{suffix}", agent.runtime, m.id)).on_press(move |s: &mut State| {
-                        let effort = locust_core::effort_levels::effort_after_route_change(keep.as_deref(), &levels, runtime_default.as_deref());
-                        apply_model_pick(s, &key, TurnPick { model: choice.clone(), effort, runtime: runtime.clone(), account: account_pick.clone() }, for_team, drawn_source.as_ref());
-                        s.model_menu = None;
-                    }));
-                }
-            }
-        }
+        // RoutePicker.tsx:679–696 puts the capped count before the fold.
         // Nothing dropped silently: a capped group says how many it holds back.
         if hidden > 0 {
             let said = format!(
@@ -1662,6 +1712,18 @@ pub(super) fn model_picker(
                 if searching { "match · keep typing" } else { "· type to search them" }
             );
             list = list.child(text(said).font(l.ty.mono).color(l.c("text-muted")).pl(30.0).py(2.0));
+        }
+        // The fold: how many older versions it holds, and them when it is open.
+        if !older_folded.is_empty() {
+            let open = s.older_models_open;
+            // Keyed as the group's rows are: a Claude account's group has its own fold.
+            let suffix = acc.map(|a| format!(":{}", a.id)).unwrap_or_default();
+            list = list.child(older_versions_fold(l, &agent.runtime, &suffix, older_folded.len(), open));
+            if open {
+                for m in older_folded {
+                    list = list.child(draw_row(m));
+                }
+            }
         }
     }
     if !any && searching {

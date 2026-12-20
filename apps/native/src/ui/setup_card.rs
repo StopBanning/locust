@@ -268,7 +268,9 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         .child(col().w_full().shrink().min_h(0.0).clip_rounded(radius)
             .child(head)
             .child(col().key("setup-scroll").w_full().shrink().min_h(0.0).padding(18.0)
-                .scroll(ScrollSpec { stick_bottom: false }).child(body))
+                // shell.css:10785–10794,18077–18085: overflow alone reserves the auto scrollbar's lane.
+                .scroll(ScrollSpec { stick_bottom: false })
+                .auto_scrollbar_lane(crate::look::content_scrollbar(p.dark).strip()).child(body))
             .child(foot))
         .modal(false, move |s: &mut State| close(s, &modal_opening)))
 }

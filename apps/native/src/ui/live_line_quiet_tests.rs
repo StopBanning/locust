@@ -27,16 +27,23 @@ fn ago(minutes: f64) -> String {
 /// A running turn that began `began` minutes ago, whose events are `events` and whose newest event was `heard` minutes
 /// ago, drawn in the window (dark, 1215 wide).
 fn turn(began: f64, heard: f64, events: &[serde_json::Value]) -> Vec<rune::ElementInfo> {
+    turn_runtime(began, heard, events).elements().into_iter().filter(|e| !e.exiting).collect()
+}
+
+fn turn_runtime(began: f64, heard: f64, events: &[serde_json::Value]) -> Runtime<State> {
     let mut s = State::default();
     crate::scenes::ledger_scene(&mut s, true, false);
-    let started = ago(began);
+    let now = chrono::Utc::now();
+    let before = |minutes: f64| (now - chrono::Duration::milliseconds((minutes * 60_000.0) as i64)).to_rfc3339();
+    let started = before(began);
+    s.scene_live_now_ms = Some(now.timestamp_millis());
     let pane = s.ledger.as_mut().expect("a conversation");
     pane.snapshot.live = locust_core::thread_view::live_line(events, true, &started, false);
-    pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming { before_item: 0, first_at: Some(started.clone()), last_at: Some(ago(heard)) }];
+    pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming { before_item: 0, first_at: Some(started.clone()), last_at: Some(before(heard)) }];
     let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.05);
-    rt.elements().into_iter().filter(|e| !e.exiting).collect()
+    rt
 }
 
 fn said(els: &[rune::ElementInfo]) -> String {
@@ -60,7 +67,8 @@ fn says_so_after_five_minutes_without_a_word_with_stop_beside_it() {
     // case: says so after five minutes without a word, with Stop beside it
     let els = turn(10.0, 7.0, &[started(), message("ONE", true)]);
     let quiet = keyed(&els, "live-step-quiet").unwrap_or_else(|| panic!("no quiet note: {}", said(&els)));
-    assert!(said(&els).contains("· no word for 7 min"), "{}", said(&els));
+    assert_eq!(keyed(&els, "live-step-quiet-note").and_then(|e| e.text.as_deref()), Some("no word for 7 min"));
+    assert_eq!(keyed(&els, "live-step-quiet-dot").map(|e| (e.role, e.text.as_deref())), Some(("presentation", None)));
     let stop = keyed(&els, "live-step-quiet-stop").expect("Stop beside it");
     assert_eq!(stop.text.as_deref(), Some("Stop"));
     // After the clock, on the live line (ThreadItems.tsx: the clock, then the note).
@@ -102,12 +110,14 @@ fn the_clock_and_the_note_are_mono_captions_8_apart_on_the_live_line() {
     assert!(rule(".lc-livestep__clock::before").contains("content: '· ';"));
     let els = turn(10.0, 7.0, &[started(), message("ONE", true)]);
     let clock = keyed(&els, "live-step-time").expect("the clock");
-    assert!(clock.text.as_deref().is_some_and(|t| t.starts_with("· ")), "{:?}", clock.text);
+    assert!(clock.text.as_deref().is_some_and(|t| t.ends_with('s') && !t.starts_with("· ")), "{:?}", clock.text);
+    let clock_box = keyed(&els, "live-step-clock").expect("the clock and its CSS separator");
+    assert_eq!(keyed(&els, "live-step-time-dot").map(|e| (e.role, e.text.as_deref())), Some(("presentation", None)));
     assert_eq!(RAIL_META.size, token_px("text-mono-caption"));
     let label = keyed(&els, "live-step-label").expect("the live word");
     let quiet = keyed(&els, "live-step-quiet").expect("the quiet note");
     let gap = token_px("space-4");
-    assert!((clock.rect[0] - (label.rect[0] + label.rect[2]) - gap).abs() < 0.6, "the clock {gap} after the word");
+    assert!((clock_box.rect[0] - (label.rect[0] + label.rect[2]) - gap).abs() < 0.6, "the clock {gap} after the word");
     assert!((quiet.rect[0] - (clock.rect[0] + clock.rect[2]) - gap).abs() < 0.6, "the note {gap} after the clock");
     assert_eq!(LIVE_GAP, gap);
     assert_eq!(STOP_GAP, token_px("space-2"));
@@ -156,4 +166,72 @@ fn the_quiet_notes_stop_stops_the_turn() {
     rt.pointer_up(x, y);
     rt.frame(0.1);
     assert!(rt.state.stop_when_named.is_some(), "the press reached Stop: {:?}", rt.state.status);
+}
+
+#[test]
+fn the_mounted_timer_keeps_its_css_pseudo_content_out_of_the_duration() {
+    // ThreadItems.tsx:1233 and shell.css:10157–10164: the label contains
+    // just elapsed.label; the generated dot and following space take their
+    // inline advance before the duration, not another flex gap.
+    assert!(rule(".lc-livestep__clock").contains("white-space: nowrap;"));
+    assert!(rule(".lc-livestep__clock::before").contains("content: '· ';"));
+    let els = turn(0.05, 0.0, &[started(), message("ONE", true)]);
+    let elapsed = keyed(&els, "live-step-time").expect("the duration");
+    assert_eq!(elapsed.text.as_deref(), Some("3s"));
+    assert_eq!(elapsed.text_color, Some(crate::look::tokens(true).color("text-muted")));
+    let dot = keyed(&els, "live-step-time-dot").expect("the generated separator");
+    assert_eq!((dot.role, dot.text.as_deref()), ("presentation", None));
+    assert_eq!(dot.text_color, elapsed.text_color);
+    let label = keyed(&els, "live-step-label").expect("the live word");
+    let advance = rune::text::advance("· ·", RAIL_META) - rune::text::advance("·", RAIL_META);
+    assert!((elapsed.rect[0] - dot.rect[0] - advance).abs() < 0.05, "one dot and its space");
+    assert!((dot.rect[0] - label.rect[0] - label.rect[2] - token_px("space-4")).abs() < 0.05,
+        "only the clock group gets the live row's outer gap");
+    assert_eq!(dot.rect[1], elapsed.rect[1]);
+}
+
+#[test]
+fn the_mounted_quiet_stop_follows_the_unrounded_mono_note_at_the_css_margin() {
+    // ThreadItems.tsx:1239–1247, shell.css:4029–4037,10167–10179:
+    // generated dot, then the inline note, then a font-inheriting Stop button.
+    assert!(rule(".lc-livestep__quiet::before").contains("content: '· ';"));
+    assert!(rule(".lc-livestep__stop").contains("margin-left: var(--lc-space-2);"));
+    assert!(rule(".lc-linkbutton").contains("font: inherit;"));
+    let els = turn(10.0, 7.0, &[started(), message("ONE", true)]);
+    let quiet = keyed(&els, "live-step-quiet").expect("the quiet note group");
+    let note = keyed(&els, "live-step-quiet-note").expect("the visible note, without generated content");
+    let stop = keyed(&els, "live-step-quiet-stop").expect("the Stop button");
+    let dot = keyed(&els, "live-step-quiet-dot").expect("the generated separator");
+    assert_eq!(note.text.as_deref(), Some("no word for 7 min"));
+    assert_eq!((dot.role, dot.text.as_deref()), ("presentation", None));
+    let amber = Some(crate::look::tokens(true).color("amber-text"));
+    assert_eq!([dot.text_color, note.text_color, stop.text_color], [amber; 3]);
+    let advance = rune::text::advance("· no word for 7 min", RAIL_META);
+    assert!((stop.rect[0] - quiet.rect[0] - advance - token_px("space-2")).abs() < 0.05,
+        "the inline quiet words use their own fractional advance, then the link's CSS margin");
+    assert_eq!([note.rect[1], note.rect[3]], [stop.rect[1], stop.rect[3]],
+        "Stop and the note use the same inherited font and line box");
+}
+
+
+// ThreadItems.tsx:1233,1239–1247 and shell.css:10162–10175: the plain
+// source words and both painted pseudo glyphs are separately observable.
+#[test]
+fn the_clock_and_quiet_separators_paint_without_exporting_words() {
+    let rt = turn_runtime(10.0, 7.0, &[started(), message("ONE", true)]);
+    let els = rt.elements();
+    let a11y = rt.accessibility_json().to_string();
+    for key in ["live-step-time-dot", "live-step-quiet-dot"] {
+        let dot = keyed(&els, key).unwrap_or_else(|| panic!("the generated box for {key}"));
+        assert_eq!((dot.role, dot.text.as_deref()), ("presentation", None));
+        assert!(!a11y.contains(key), "the pseudo glyph is not a spoken label");
+        let [x, y, w, h] = dot.rect;
+        let ink = dot.text_color.expect("generated glyph ink").premul(1.0);
+        assert!(rt.instances.iter().any(|g| {
+            let [gx, gy, gw, gh] = g.rect;
+            let (cx, cy) = (gx + gw / 2.0, gy + gh / 2.0);
+            g.params[1] == rune::render::KIND_GLYPH && g.fill == ink
+                && (x..x + w).contains(&cx) && (y..y + h).contains(&cy)
+        }), "{key}: its ink still paints a glyph inside the authored inline box");
+    }
 }

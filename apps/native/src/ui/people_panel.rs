@@ -1365,7 +1365,7 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
             .focus_within_glow(3.0, l.c("focus-glow"))
             .fill(l.c("bg-raised"))
             .color(l.c("text-primary"))
-            .on_edit(|s: &mut State| bounded(&mut s.people_panel.fields[0], 40));
+            .on_edit(|s: &mut State| use_max_length(&mut s.people_panel.fields[0], 40));
         identity_fields = identity_fields.child(field_label(&l, "Name").key("team-label-name")).child(name_box);
         if let Some(taken) = clash {
             // `.lc-dialog__error` (shell.css:11256-11260).
@@ -1427,7 +1427,7 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
         body = body.child(switch_field(&l, "team-own-browser", on, "Own browser sign-ins", said, move |s: &mut State| set_own_browser(s, &id, !on)));
     }
     body = body.child(limit_field(s, &l, creating, &name_now, limit_error.is_some()));
-    // Instructions (983-996): a textarea of three rows with its example, and what it is for.
+    // Instructions (NewTeammateDialog.tsx:982–996): a three-row textarea, capped at MAX_TEAMMATE_INSTRUCTIONS.
     body = body.child(
         col()
             .key("team-instructions")
@@ -1448,7 +1448,7 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
                     .border(1.0, l.c("border-card"))
                     .fill(l.c("bg-raised"))
                     .color(l.c("text-primary"))
-                    .on_edit(|s: &mut State| &mut s.people_panel.fields[2])
+                    .on_edit(|s: &mut State| use_max_length(&mut s.people_panel.fields[2], locust_core::interview::MAX_TEAMMATE_INSTRUCTIONS))
             }))
             .child(field_hint(&l, format!("Optional. Every turn {who} takes is given these, after a group's instructions."))),
     );
@@ -1608,6 +1608,7 @@ fn role_section(s: &State, l: &crate::look::controls::Look) -> El {
         grid = grid.child(line);
     }
     let mut section = col().key("team-role-section").w_full().gap(l.t.px("space-4")).child(field_label(l, "Role")).child(grid);
+    // NewTeammateDialog.tsx:790–798: a single-line input with maxLength={60}.
     if chosen == "Custom" {
         section = section.child(
             col()
@@ -1628,7 +1629,7 @@ fn role_section(s: &State, l: &crate::look::controls::Look) -> El {
                         .border(1.0, l.c("border-control"))
                         .fill(l.c("bg-field"))
                         .color(l.c("text-primary"))
-                        .on_edit(|s: &mut State| &mut s.people_panel.role_title),
+                        .on_edit(|s: &mut State| use_max_length(&mut s.people_panel.role_title, 60)),
                 )
                 .child(field_hint(l, "Shown beside their name, and told to their AI agent as their role.".to_owned())),
         );
@@ -2770,6 +2771,13 @@ const LEDE_MEASURE_CH: f32 = 62.0;
 /// A string's `.length` as the renderer counts it: UTF-16 units.
 fn utf16_len(words: &str) -> usize {
     words.encode_utf16().count()
+}
+
+/// Bound a teammate input in UTF-16, as the HTML maxLength is measured. Chromium makes
+/// the selected range available for a replacement (NewTeammateDialog.tsx:792–797,984–991).
+fn use_max_length(edit: &mut TextEdit, limit: usize) -> &mut TextEdit {
+    *edit = std::mem::take(edit).max_utf16(limit);
+    edit
 }
 
 /// A textarea's `maxLength`: Chromium bounds each insert by the room left (`TextEdit::html_input_max_length`). The limit

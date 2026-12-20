@@ -385,6 +385,7 @@ pub(super) struct State {
     pub(super) picks: HashMap<String, TurnPick>,
     pub(super) page_picks: HashMap<(crate::pages::Page, String), TurnPick>,
     pub(super) page_modes: HashMap<crate::pages::Page, String>,
+    pub(super) saved_home_setup: Option<(TurnPick, String)>,
     pub(super) models: ModelCatalogues,
     pub(super) limited_runtimes: HashMap<String, String>,
     pub(super) model_menu: Option<String>,
@@ -435,6 +436,9 @@ pub(super) struct State {
     pub(crate) band_wake: Option<i64>,
     /// Where the band and the sweep stand, painted with no rebuild (`working_shimmer::Peaks`).
     pub(crate) peaks: crate::working_shimmer::Peaks,
+    /// Whether the live word and elapsed caption respectively intersect the thread's scroll clip.
+    pub(crate) live_word_on_screen: bool,
+    pub(crate) live_clock_on_screen: bool,
     /// The whole second the live line's clock last showed, and the one a wake is asked for (`messages::live_clock_second`).
     pub(crate) live_clock_shown: Option<u64>,
     pub(crate) live_clock_wake: Option<u64>,
@@ -816,6 +820,7 @@ impl Default for State {
             picks: HashMap::new(),
             page_picks: HashMap::new(),
             page_modes: HashMap::new(),
+            saved_home_setup: None,
             models: ModelCatalogues::default(),
             limited_runtimes: HashMap::new(),
             model_menu: None,
@@ -847,6 +852,8 @@ impl Default for State {
             scene_live_now_ms: None,
             band_wake: None,
             peaks: Default::default(),
+            live_word_on_screen: false,
+            live_clock_on_screen: false,
             live_clock_shown: None,
             live_clock_wake: None,
             ages_minute: None,

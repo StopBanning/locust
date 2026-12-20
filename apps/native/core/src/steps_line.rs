@@ -280,6 +280,7 @@ struct Detail<'a> {
     item: &'a Item,
     kind: Kind,
     name: String,
+    target: Option<&'a str>,
     tool: &'a str,
     title: Option<String>,
     settled: bool,
@@ -305,6 +306,7 @@ fn detail_of(item: &Item) -> Option<Detail<'_>> {
             item,
             kind: Kind::Reasoning,
             name: String::new(),
+            target: None,
             tool: "",
             title: None,
             settled: true,
@@ -318,7 +320,7 @@ fn detail_of(item: &Item) -> Option<Detail<'_>> {
         }),
         Item::Tool { name, status, summary, detail } => {
             let arguments = (!detail.arguments.is_empty() && !detail.arguments.starts_with(['{', '['])).then_some(detail.arguments.as_str());
-            let target = arguments.map_or_else(|| if summary.is_empty() { name.clone() } else { summary.clone() }, str::to_owned);
+            let target = arguments.or_else(|| (!summary.is_empty()).then_some(summary.as_str()));
             let kind = if crate::activity_summary::is_edit(item) {
                 Kind::Edit
             } else if crate::command_outcomes::is_shell(name) {
@@ -339,7 +341,8 @@ fn detail_of(item: &Item) -> Option<Detail<'_>> {
             Some(Detail {
                 item,
                 kind,
-                name: target,
+                name: target.unwrap_or(name).to_owned(),
+                target,
                 tool: name,
                 title,
                 settled: *status != Status::Running,
@@ -478,9 +481,16 @@ pub fn steps_line(items: &[Item], finished: bool, workspace: Option<&str>, open:
                 let files = crate::activity_entries::files(detail.item);
                 if files.is_empty() {
                     let paths = crate::activity_summary::unreported_paths(detail.item);
-                    let paths = if paths.is_empty() { vec![detail.name.clone()] } else { paths };
-                    for path in paths {
-                        note("edited", Some(file_name(&path).unwrap_or(path)));
+                    if paths.is_empty() {
+                        // missionView.ts:2402–2409, 2475–2477 count distinct reported names, not tool IDs.
+                        // An edit without a target still contributes an edit, but not a claimed filename.
+                        let named = detail.target.filter(|path| !path.trim().is_empty())
+                            .map(|path| file_name(path).unwrap_or_else(|| path.to_owned()));
+                        note("edited", named);
+                    } else {
+                        for path in paths {
+                            note("edited", Some(file_name(&path).unwrap_or(path)));
+                        }
                     }
                 } else {
                     for entry in files {
@@ -627,11 +637,22 @@ pub fn steps_line(items: &[Item], finished: bool, workspace: Option<&str>, open:
             }
             "created" | "edited" | "deleted" => {
                 let many = format!("{kind} {}", pluralize(held.names.len().max(1), "file"));
-                let lone = held.names.len() == 1;
+                // missionView.ts:3441–3447,512–523 and 2475–2477: an unreported,
+                // pathless edit can still *say* its tool name when it is the only
+                // kind of work. Keep that name out of the counted file targets.
+                let label = if held.names.len() == 1 {
+                    held.names.first().map(String::as_str)
+                } else if held.names.is_empty() && *kind == "edited" && phrases.len() == 1 {
+                    let mut tools = details.iter().filter(|detail| detail.kind == Kind::Edit && !detail.failed)
+                        .map(|detail| detail.tool);
+                    tools.next().filter(|first| !first.is_empty() && tools.all(|tool| tool == *first))
+                } else {
+                    None
+                };
                 word(
-                    if lone { format!("{kind} {}", short_name(&held.names[0])) } else { many.clone() },
-                    Some(if lone { format!("{kind} a file") } else { many.clone() }),
-                    Some(if lone { format!("{kind} {}", held.names[0]) } else { many }),
+                    label.map_or_else(|| many.clone(), |label| format!("{kind} {}", short_name(label))),
+                    Some(if label.is_some() { format!("{kind} a file") } else { many.clone() }),
+                    Some(label.map_or(many, |label| format!("{kind} {label}"))),
                 );
             }
             "tool" => {

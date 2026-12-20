@@ -98,8 +98,8 @@ fn main_window_a_modal_dialog_is_found_where_this_test_looks() {
         .filter(|name| !name.is_empty() && !name.contains('{'))
         .map(|name| format!("dialog-scrim-{name}"))
         .collect();
-    // The command palette sits on its own scrim, held at the window's top (command_palette.rs `palette_scrim`).
-    if source.contains("palette_scrim(&p).child(command_palette(") {
+    // The command palette sits on its own scrim, held at the window's top (command_palette.rs `palette_scrim_for`).
+    if source.contains("command_palette::palette_scrim_for(&p, s.reduced_motion.get()).child(command_palette(") {
         assert!(
             include_str!("command_palette.rs").contains(".key(\"dialog-scrim-palette\")"),
             "the palette's scrim key"

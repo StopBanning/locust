@@ -732,3 +732,163 @@ fn a_drawn_model_row_keeps_free_words_its_endpoint_or_a_reset_and_sign_in() {
     assert!(signed_out.iter().any(|t| t == "SIGN IN"), "a signed-out runtime says SIGN IN");
     assert!(!signed_out.iter().any(|t| t == "Through Claude Code"), "the signed-out row does not repeat the heading");
 }
+
+fn fold_rule(selector: &str, property: &str) -> &'static str {
+    let shell = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let block = shell.split_once(&format!("\n{selector} {{")).unwrap().1.split_once('}').unwrap().0;
+    block.lines().find_map(|line| {
+        let (key, value) = line.trim().split_once(':')?;
+        (key == property).then(|| value.trim().trim_end_matches(';'))
+    }).unwrap()
+}
+
+fn fold_element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|el| !el.exiting && el.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("the mounted picker has no {key}"))
+}
+
+// RoutePicker.tsx:684–696; shell.css:14189–14232. The full-width disclosure is
+// inset independently of ordinary route rows, says its count and turns one chevron.
+#[test]
+fn job172_older_disclosure_uses_electrons_insets_and_turns_its_chevron_in_place() {
+    let mut rt = picker(claude_now(), Some("opus"));
+    let px = |word: &str| word.strip_suffix("px").unwrap().parse::<f32>().unwrap();
+    let selector = ".lc-picker__fold";
+    let pad: Vec<f32> = fold_rule(selector, "padding").split_whitespace().map(px).collect();
+    let gap = px(fold_rule(selector, "gap"));
+    let l = crate::look::controls::Look::new(true);
+    let [list_x, _, list_w, _] = fold_element(&rt, "model-menu").target;
+    let fold = fold_element(&rt, "picker-fold-claude");
+    let mark = fold_element(&rt, "picker-fold-mark-claude");
+    let label = fold_element(&rt, "picker-fold-label-claude");
+    let count = fold_element(&rt, "picker-fold-count-claude");
+    assert_eq!(fold.label.as_deref(), Some("Older versions 11"));
+    assert_eq!(fold.target[0] - list_x, l.t.px("space-3"));
+    assert_eq!(fold.target[2], list_w - 2.0 * l.t.px("space-3"));
+    assert_eq!(fold.radius, l.t.px("radius-control"));
+    assert!((fold.target[3] - (pad[0] + pad[2] + l.t.px("text-description") * crate::look::type_::LEADING)).abs() < 0.6);
+    assert_eq!(mark.target[0] - fold.target[0], pad[3]);
+    assert_eq!(mark.target[2], px(fold_rule(".lc-picker__foldmark", "width")));
+    assert!((label.target[0] - mark.target[0] - mark.target[2] - gap).abs() < 0.02);
+    assert!((count.target[0] - label.target[0] - label.target[2] - gap).abs() < 0.02);
+    let turn = |selector| fold_rule(selector, "transform").strip_prefix("rotate(").unwrap()
+        .strip_suffix("deg)").unwrap().parse::<f32>().unwrap().to_radians();
+    let rest = turn(".lc-picker__foldmark");
+    let opened = turn(".lc-picker__foldmark.is-open");
+    let angle = |rt: &Runtime<State>| rt.presented_pose("picker-fold-mark-claude").unwrap().rotation();
+    assert!((angle(&rt) - rest).abs() < 0.002);
+
+    let (x, y) = rt.find("picker-fold-claude").unwrap();
+    let seconds = l.t.raw("motion-hover").trim_end_matches("ms").parse::<f64>().unwrap() / 1000.0;
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    rt.frame(seconds / 4.0);
+    assert!((0.01..0.99).contains(&fold_element(&rt, "picker-fold-claude").hover));
+    rt.frame(seconds);
+    assert!((fold_element(&rt, "picker-fold-claude").hover - 1.0).abs() < 0.002);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    rt.frame(seconds / 4.0);
+    assert!((rest..opened).contains(&angle(&rt)) && angle(&rt) > rest + 0.01);
+    rt.frame(seconds);
+    assert!((angle(&rt) - opened).abs() < 0.002);
+    let after = fold_element(&rt, "picker-fold-claude").target;
+    // shell.css:14160–14164,18077–18085: the auto track takes room once the
+    // open list overflows, but does not move either the fold or its words.
+    assert_eq!([after[0], after[1], after[3]], [fold.target[0], fold.target[1], fold.target[3]]);
+    let track = px(fold_rule("::-webkit-scrollbar", "width"));
+    assert!((fold.target[2] - after[2] - track).abs() < 0.02, "the open list reserves an auto scrollbar track");
+    let opus = fold_element(&rt, "model-claude-claude-opus-5").target;
+    let fable = fold_element(&rt, "model-claude-claude-fable-5-1").target;
+    let opus_4 = fold_element(&rt, "model-claude-claude-opus-4-8").target;
+    assert!((opus[1] - after[1] - after[3]).abs() < 0.02, "the old rows follow at once, with no extra gap");
+    assert!((fable[1] - opus[1] - opus[3]).abs() < 0.02 && fable[1] < opus_4[1],
+        "the runtime's flagships go first under the fold (RoutePicker.tsx:275–295)");
+}
+
+// RoutePicker.tsx:679–696: capped count, fold, then the rows sharing the group's space.
+#[test]
+fn job172_older_disclosure_follows_the_capped_count() {
+    let models = (0..locust_core::recent_routes::ROUTE_GROUP_LIMIT + 1)
+        .map(|i| m(&format!("sample-{i}"), &format!("Sample {i}"), &[])).collect();
+    let rt = picker(vec![agent("claude", models)], None);
+    let capped = rt.elements().into_iter()
+        .find(|el| el.text.as_deref() == Some("1 more model · type to search them"))
+        .expect("the capped group says how many it holds back");
+    let fold = fold_element(&rt, "picker-fold-claude");
+    assert!(capped.target[1] + capped.target[3] <= fold.target[1] + 0.02);
+}
+
+// RoutePicker.tsx:418,617,684–696: a real focusable button opens with Enter,
+// collapses on a second press and starts closed after the model chip reopens it.
+#[test]
+fn job172_the_model_chips_disclosure_is_keyboard_reachable_and_resets_on_reopen() {
+    let mut s = State::default();
+    crate::scenes::thread_end_scene(&mut s);
+    s.demo = false;
+    let id = s.ledger.as_ref().unwrap().header.id.clone();
+    s.models.insert(id, claude_now());
+    let mut rt = Runtime::new(s, |s, _| crate::thread_view(s, &Palette::new(true)),
+        (1219.0, 800.0), Env::new(true, 1.0));
+    let click = |rt: &mut Runtime<State>, key: &str| {
+        let (x,y) = rt.find(key).unwrap();
+        rt.pointer_down(x,y);
+        rt.pointer_up(x,y);
+        rt.frame(0.24);
+    };
+    rt.frame(0.0);
+    let previous = MODEL_REQUEST.with(|r| r.replace(Some(|_, _| {})));
+    click(&mut rt, "model-chip");
+    // Let keyboard focus visit controls, then drive Enter through the keyed
+    // fold (the button itself, not a parent or an artificial state update).
+    rt.set_tab_visits_controls(true);
+    for _ in 0..40 {
+        if fold_element(&rt, "picker-fold-claude").focus_visible { break; }
+        rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: Default::default() });
+        rt.frame(0.016);
+    }
+    assert!(fold_element(&rt, "picker-fold-claude").focus_visible);
+    rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: Default::default() });
+    rt.frame(0.24);
+    assert!(rt.state.older_models_open);
+    click(&mut rt, "picker-fold-claude");
+    assert!(!rt.state.older_models_open);
+    click(&mut rt, "picker-fold-claude");
+    assert!(rt.state.older_models_open);
+    click(&mut rt, "model-chip");
+    click(&mut rt, "model-chip");
+    MODEL_REQUEST.with(|r| r.set(previous));
+    let fold = node(&rt.accessibility_json(), "picker-fold-claude").cloned().unwrap();
+    assert!(fold["states"].as_array().is_some_and(|states| states.iter().any(|v| v == "collapsed")), "{fold}");
+    assert!(!rt.state.older_models_open);
+}
+
+// Opt-in screenshot witness for the two mounted RoutePicker.tsx:684–696 states.
+// Uses the same named model menu scene as the Electron comparison; no picture pin.
+#[test]
+#[ignore = "opt-in full-window Older versions comparison capture"]
+fn job172_capture_older_versions_on_the_real_picker() {
+    fn seed(s: &mut State) {
+        crate::scenes::menu_model_scene(s);
+        s.appearance = Some(std::env::var_os("LOCUST_PICKER_LIGHT").is_none());
+        s.mac_glass = false;
+        s.home.current_version = "0.883.0".into();
+    }
+    const SCENES: &[(&str, fn(&mut State))] = &[("older-versions", seed)];
+    let path = std::path::PathBuf::from(std::env::var_os("LOCUST_PICKER_CAPTURE").expect("capture path"));
+    let tree = path.with_extension("tree.json");
+    let mut args = vec![
+        "--scene".into(), "older-versions".into(),
+        "--size".into(), "1219x800".into(),
+        "--snap".into(), path.to_string_lossy().into_owned(),
+        "--tree".into(), tree.to_string_lossy().into_owned(),
+        "--at".into(), "1".into(), "--scale".into(), "1".into(),
+    ];
+    if std::env::var_os("LOCUST_PICKER_EXPAND").is_some() {
+        let clicks = path.with_extension("script.json");
+        std::fs::write(&clicks, r#"[{"t":0.35,"type":"click","key":"picker-fold-claude"}]"#).unwrap();
+        args.extend(["--script".into(), clicks.to_string_lossy().into_owned()]);
+    }
+    crate::picture_render(SCENES, args);
+}

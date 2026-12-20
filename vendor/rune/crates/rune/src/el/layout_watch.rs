@@ -108,7 +108,17 @@ impl El {
     /// screen, so the first report is the first time it shows. Use it to play a demo when the
     /// reader reaches it, or to stop a loop nobody can see.
     pub fn on_visible<S: 'static>(mut self, f: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
+        self.handlers.on_intersection = false;
         self.handlers.on_visible = Some(Rc::new(move |s, on, tx| f(downcast::<S>(s), on, tx)));
+        self
+    }
+    /// Calls back when the drawn bounds start or stop intersecting the window
+    /// and their ancestor clips, including the first observation. Unlike
+    /// `on_visible` a partly visible element counts. Use for a clipped animation
+    /// that can stop publishing frames nobody can see.
+    pub fn on_intersection<S: 'static>(mut self, f: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
+        self = self.on_visible(f);
+        self.handlers.on_intersection = true;
         self
     }
     /// Writes where each frame draws this element into `rect`: `[x, y, w, h]` in window points,

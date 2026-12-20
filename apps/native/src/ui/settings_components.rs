@@ -62,7 +62,7 @@ pub(crate) fn segmented(l: &Look, key: &str, label: &str, choices: impl IntoIter
 }
 
 pub(crate) fn segmented_choice(l: &Look, key: &str, words: &str, checked: bool) -> El {
-    segmented_choice_in_family(l, key, words, checked, None)
+    choice(l, key, words, checked, None, if checked { Raise::Whole } else { Raise::No })
 }
 
 /// Where the sliding thumb of `track` stands under its chosen segment `chosen`, from the last layout, as
@@ -137,8 +137,15 @@ pub(crate) fn segmented_choice_on_thumb(l: &Look, track: &str, key: &str, words:
     choice(l, key, words, checked, None, raise)
 }
 
-pub(crate) fn segmented_choice_in_family(l: &Look, key: &str, words: &str, checked: bool, family: Option<rune::Family>) -> El {
-    choice(l, key, words, checked, family, if checked { Raise::Whole } else { Raise::No })
+/// A font preview is itself the keyed radio. Install activation there before adding
+/// the ancestor that supplies the glyphs’ hover colour (shell.css:3624–3644).
+pub(crate) fn segmented_font_choice<S: 'static>(
+    l: &Look, key: &str, words: &str, checked: bool, family: rune::Family,
+    press: impl Fn(&mut S, &mut rune::Tx) + 'static,
+) -> El {
+    let radio = choice(l, key, words, checked, Some(family), if checked { Raise::Whole } else { Raise::No })
+        .on_press_tx(press);
+    crate::look::press::hover_fade(row().hover_group(), crate::look::press::Fade::SEGMENT).child(radio)
 }
 
 /// How a segment draws the raised look: not at all, whole, or over a resting thumb ([`raised_over_thumb`]).

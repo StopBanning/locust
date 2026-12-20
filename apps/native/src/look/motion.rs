@@ -150,6 +150,8 @@ pub const CONVERSATION_ROW_HOVER_SECONDS: f32 = 0.14;
 pub const HEAD_ICON_HOVER_SECONDS: f32 = 0.14;
 /// tokens.css:586 (--lc-motion-hover) on `.lc-segmented > .lc-button`'s `transition: background …` (shell.css:3624).
 pub const SEGMENT_HOVER_SECONDS: f32 = 0.14;
+/// Older versions disclosure wash, ink and chevron turn (shell.css:14203,14223).
+pub const PICKER_FOLD_HOVER_SECONDS: f32 = SEGMENT_HOVER_SECONDS;
 /// tokens.css:586 (--lc-motion-hover) on the same rule's `background` and `box-shadow` (shell.css:3624): Electron moves
 /// the chosen segment's raised look (shell.css:3630-3635) from one segment to the next over it, so the thumb slides over
 /// it (Big Brother M10 asked for ~150 ms only where Electron had none).
@@ -192,3 +194,12 @@ pub(crate) const HOME_STARTER_HOVER_SECONDS: f32 = 0.140;
 
 /// .lc-iconbutton:active:not(:disabled), shell.css:267–269.
 pub(crate) const ICON_BUTTON_ACTIVE_SCALE: f32 = 0.94;
+
+
+// Command palette entry and scrim, shell.css:10670–10690,13284; tokens.css:784.
+pub(crate) const COMMAND_PALETTE_ENTRY: rune::Curve =
+    rune::Curve::tween(0.200, COMMAND_PALETTE_HEIGHT_EASE);
+pub(crate) const COMMAND_PALETTE_SCRIM_ENTRY: rune::Curve =
+    rune::Curve::tween(0.160, COMMAND_PALETTE_HEIGHT_EASE);
+pub(crate) const COMMAND_PALETTE_ENTRY_Y: f32 = 8.0;
+pub(crate) const COMMAND_PALETTE_ENTRY_SCALE: f32 = 0.98;

@@ -3188,9 +3188,26 @@ pub(super) fn home_scene(s: &mut State) {
     s.home.splash_open = !s.home.splash_entries.is_empty();
 }
 
+/// The public `--scene home` used by the parity gate keeps the existing
+/// Home fixture's presentation, but reads the paired fixture's saved route.
+pub(super) fn home_parity_scene(s: &mut State) {
+    home_scene(s);
+    seed_saved_home_route(s);
+}
+
+fn seed_saved_home_route(s: &mut State) {
+    // electron-refs.mjs home has newChat: 'codec': the saved new-chat route is Codec's
+    // model, not the route of an addressed teammate (App.tsx:3880–3884).
+    let codec = &s.teammates[s.selected];
+    s.saved_home_setup = crate::read_saved_home_setup(&serde_json::json!({ "settings": {
+        "newChatRoute": { "runtime": codec.runtime, "model": codec.model, "mode": "accept-edits" }
+    }}));
+}
+
 pub(super) fn home_reference_scene(s: &mut State) {
     team_scene(s);
     s.teammates[s.selected].runs_in = "accept-edits".into();
+    seed_saved_home_route(s);
     crate::scenes::seed_picture_agents(s);
     crate::pages::show(s, crate::pages::Page::Home);
 }

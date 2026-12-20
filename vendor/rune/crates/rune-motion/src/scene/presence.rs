@@ -49,7 +49,11 @@ impl Scene {
         };
         let ins = spec.transition.insertion.kit_rules(false);
         // An entrance that changes nothing on screen (an identity insertion) has nothing to play.
-        let animate = mount == Mount::Animated && !rides_parent && !ins.shows_nothing();
+        // A caller with an authored curve can deliberately compose an independent entry
+        // under a fading parent, e.g. a CSS dialog rising while its scrim fades.
+        let animate = mount == Mount::Animated
+            && (!rides_parent || spec.transition.entry_curve.is_some())
+            && !ins.shows_nothing();
         let node = Node {
             id,
             parent,
@@ -100,12 +104,12 @@ impl Scene {
         if parent == NONE { self.root_tail = i; } else { self.nodes[parent as usize].last_child = i; }
         self.index.insert(id.0, i);
         self.order_dirty = true;
-        let enter = spec.transition.springs.enter;
+        let enter = spec.transition.entry();
         if animate {
             self.track_set(i as usize, prop::PRESENCE, 0.0);
             let delay = if delay.is_finite() { delay.max(0.0) } else { 0.0 };
             self.track_animate(i as usize, prop::PRESENCE, 1.0, Anim { delay, ..Anim::from(enter) });
-            self.intent(id, Intent::TRANSITION | Intent::OPACITY, enter.duration);
+            self.intent(id, Intent::TRANSITION | Intent::OPACITY, enter.logical_duration());
         } else if !self.at_base(i as usize, prop::PRESENCE, 1.0) {
             self.track_set(i as usize, prop::PRESENCE, 1.0);
         }
@@ -232,10 +236,10 @@ impl Scene {
         }
         n.fx_b = FX_ID;
         n.dirty = true;
-        let enter = n.transition.springs.enter;
+        let enter = n.transition.entry();
         let id = n.id;
         self.track_animate(i, prop::PRESENCE, 1.0, Anim::from(enter));
-        self.intent(id, Intent::TRANSITION | Intent::OPACITY, enter.duration);
+        self.intent(id, Intent::TRANSITION | Intent::OPACITY, enter.logical_duration());
     }
 
     /// An exiting node is present again at once: no presence effect, nothing left to settle.

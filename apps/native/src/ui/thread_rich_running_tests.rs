@@ -96,7 +96,8 @@ fn thread_rich_matches_electrons_five_running_thread_elements_in_both_themes_and
         assert_eq!(live_label.label.as_deref().or(live_label.text.as_deref()), Some("Check the result"));
         assert!(live_label.rect[2] > 0.0 && live_label.rect[3] > 0.0, "live label measured in {smoothing:?}");
         let live_time = keyed(&els, "live-step-time");
-        assert_eq!(live_time.text.as_deref(), Some("· 3s"));
+        assert_eq!(live_time.text.as_deref(), Some("3s"));
+        assert_eq!((keyed(&els, "live-step-time-dot").role, keyed(&els, "live-step-time-dot").text.as_deref()), ("presentation", None));
         assert!(live_time.rect[2] > 0.0 && live_time.rect[3] > 0.0, "live time measured in {smoothing:?}");
         let peek = keyed(&els, "live-step-peek");
         // ThreadItems.tsx:977–979 draws a non-button span while the full plan is in sight.

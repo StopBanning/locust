@@ -60,6 +60,7 @@ struct Turning {
     factor: usize,
     dark: bool,
     state: &'static str,
+    visible: std::rc::Rc<std::cell::Cell<bool>>,
     /// The beat it last drew.
     tick: u64,
 }
@@ -126,13 +127,13 @@ fn advance(turning: bool, now: f64) -> bool {
         let tick = crate::working_shimmer::grid_step(now.max(0.0), FPS).max(0) as u64;
         orbs.tick = tick;
         let mut drawn = 0;
-        for orb in orbs.turning.values_mut().filter(|orb| orb.tick != tick) {
+        for orb in orbs.turning.values_mut().filter(|orb| orb.visible.get() && orb.tick != tick) {
             orb.tick = tick;
             orb.pixels.set(orb.side as u32, orb.side as u32, paint(&orb.preset.frame(sample_time(&orb.preset, Some(tick))), orb.side, orb.factor, orb.dark));
             drawn += 1;
         }
         orbs.drawn += drawn;
-        !orbs.turning.is_empty()
+        orbs.turning.values().any(|orb| orb.visible.get())
     })
 }
 
@@ -144,17 +145,21 @@ pub(crate) fn frames_drawn() -> u64 {
 
 /// The image an orb draws into: the turning one for `key`, made (and drawn at the current beat) when it is new or its
 /// state or theme changed.
-fn turning_pixels(key: &str, state: &'static str, preset: Preset, side: usize, factor: usize, dark: bool) -> Pixels {
+fn turning_pixels(key: &str, state: &'static str, preset: Preset, side: usize, factor: usize, dark: bool) -> (Pixels, std::rc::Rc<std::cell::Cell<bool>>) {
     ORBS.with(|orbs| {
         let mut orbs = orbs.borrow_mut();
         let tick = orbs.tick;
         if let Some(orb) = orbs.turning.get(key).filter(|orb| orb.state == state && orb.dark == dark && orb.side == side) {
-            return orb.pixels.clone();
+            return (orb.pixels.clone(), orb.visible.clone());
         }
         let pixels = Pixels::new();
         pixels.set(side as u32, side as u32, paint(&preset.frame(sample_time(&preset, Some(tick))), side, factor, dark));
-        orbs.turning.insert(key.to_owned(), Turning { pixels: pixels.clone(), preset, side, factor, dark, state, tick });
-        pixels
+        let visible = orbs.turning.get(key).map(|orb| orb.visible.clone())
+            .unwrap_or_else(|| std::rc::Rc::new(std::cell::Cell::new(true)));
+        orbs.turning.insert(key.to_owned(), Turning {
+            pixels: pixels.clone(), visible: visible.clone(), preset, side, factor, dark, state, tick,
+        });
+        (pixels, visible)
     })
 }
 
@@ -181,12 +186,13 @@ pub(crate) fn view(
             } else {
                 2
             };
-            let pixels = if turning {
-                turning_pixels(&key, state, preset, side, factor, dark)
+            let (pixels, visible) = if turning {
+                let (pixels, visible) = turning_pixels(&key, state, preset, side, factor, dark);
+                (pixels, Some(visible))
             } else {
                 let pixels = Pixels::new();
                 pixels.set(side as u32, side as u32, paint(&preset.frame(sample_time(&preset, None)), side, factor, dark));
-                pixels
+                (pixels, None)
             };
             let image = el()
                 .key(key)
@@ -196,6 +202,16 @@ pub(crate) fn view(
                 .size(drawing as f32, drawing as f32)
                 .pixels(&pixels)
                 .a11y_hidden();
+            // Orb.tsx:231–243 stops the canvas beat when the thread scroll
+            // clips the orb. The sweep, clock and other on-screen paint keep
+            // their own beats. Re-entry asks for paint, not an app rebuild.
+            let image = if let Some(visible) = visible {
+                image.on_intersection(move |_: &mut crate::State, on, tx| {
+                    visible.set(on);
+                    if on { tx.paint_after(std::time::Duration::ZERO); }
+                    tx.live_only();
+                })
+            } else { image };
             if drawing == width {
                 image
             } else {

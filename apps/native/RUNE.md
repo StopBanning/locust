@@ -282,3 +282,12 @@ and none of these values affect the text line's own metrics.
 The primary button uses CSS `transform var(--lc-motion-press) var(--lc-ease)` in both directions
 (`shell.css:11327–11336`, `tokens.css:599–602`). Existing `press_motion` still lands on down and only eases out;
 controls without either opt-in retain Rune's existing default.
+
+- **Presentational text:** a text element explicitly marked both `role("presentation")` and `a11y_hidden()` still shapes
+  and paints its glyphs at the normal advance, but its content is not emitted as words in element inspection. This is
+  how the live register's two CSS-generated separators (Electron `shell.css:10162–10175`) stay in paint without
+  becoming DOM text; a normal label or an accessibility-hidden ordinary text does not change.
+- **Clipped canvas playback:** opt-in `El::on_intersection` reports the first sample and changes against the window and ancestor paint clips, including partial intersections. It leaves the existing half-visible `on_visible` rule intact. Locust binds the thread’s orb beat to this observer, as Electron’s `Orb.tsx:231–243` does.
+- Command palette entry uses an opt-in `Transition::entry_curve` through Rune's presence track so
+  Electron's fixed 160/200 ms CSS easing can run without changing existing spring-driven dialogs
+  or leaving an exit frame (shell.css:10670–10690,13268–13285).

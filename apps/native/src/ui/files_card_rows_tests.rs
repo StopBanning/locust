@@ -53,6 +53,33 @@ fn the_card_lists_its_rows_in_the_order_the_turn_made_them() {
         "the later unnamed call doesn't get a row by virtue of its display fallback");
 }
 
+// Electron missionView.ts:3441–3447 preserves the empty target; :2402–2409 and :2475–2477
+// count only reported names in this sentence. ActivityCard.tsx:505,511–514 mounts the words
+// and then the counts. The later receipt still keeps its unnamed row (:599–632).
+#[test]
+fn the_window_steps_caption_does_not_count_unnamed_calls_as_files() {
+    for dark in [true, false] {
+        let mut state = scene(false);
+        state.appearance = Some(dark);
+        let mut fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        fonts.set_font_smoothing(FontSmoothing::Off);
+        let mut rt = Runtime::with_text(state, crate::view, (1219.0, 800.0), rune::Env::new(dark, 1.0), fonts);
+        rt.frame(0.0);
+        rt.frame(0.05);
+        let fold = said(&rt, "Edited 2 files, created a file");
+        assert!(fold.key.as_deref().is_some_and(|key| key.starts_with("fold-words/")));
+        let counts = shown(&rt).into_iter().find(|e| e.key.as_deref().is_some_and(|key| key.starts_with("fold-counts/")))
+            .expect("the step still has counts");
+        let gap = counts.rect[0] - (fold.rect[0] + fold.rect[2]);
+        let style = crate::look::tokens(dark);
+        assert!((gap - style.px("space-3")).abs() < 0.02, "shell.css:2018–2022: the counts follow the actual word box by one gap");
+        let marks: Vec<_> = shown(&rt).into_iter().filter(|e| e.path.starts_with(&format!("{}/", counts.path)))
+            .filter_map(|e| e.text).collect();
+        assert_eq!(marks, ["+4", "−2"]);
+        assert!(button(&rt, "Edited 4 files").is_some(), "the receipt counts its display rows, not the step's names");
+    }
+}
+
 // ActivityCard.tsx:609-646: every counted file row has Open, Copy and Show at its right edge whatever the folder; only a
 // turn whose files are elsewhere (FilesElsewhere, a cloud turn) withholds them. This window knows no folder for it.
 #[test]
@@ -207,7 +234,8 @@ fn open_on_a_seen_file_locust_cannot_reach_says_so_in_words() {
     assert!(shown(&rt).iter().any(|e| e.text.as_deref() == Some("Locust could not reach that file.")));
 }
 
-// Invisible to the suite: run alone with LOCUST_FILES_CARD_REVIEW=<folder> to write the scenes' pictures, dark and light.
+// Invisible to the suite: run alone with LOCUST_FILES_CARD_REVIEW=<folder> to write unpinned pictures
+// and layout records, dark and light, at the paired Electron viewport.
 #[test]
 fn render_files_card_for_review() {
     let Some(path) = std::env::var_os("LOCUST_FILES_CARD_REVIEW") else { return };
@@ -220,7 +248,9 @@ fn render_files_card_for_review() {
     ];
     let name = std::env::var("LOCUST_FILES_CARD_SCENE").unwrap_or_else(|_| "thread-files".into());
     crate::picture_render(SCENES, vec!["--scene".into(), name.clone(),
-        "--snap".into(), dir.join(format!("{name}.png")).to_string_lossy().into_owned(), "--at".into(), "2".into(), "--scale".into(), "1".into()]);
+        "--snap".into(), dir.join(format!("{name}.png")).to_string_lossy().into_owned(),
+        "--tree".into(), dir.join(format!("{name}.tree.json")).to_string_lossy().into_owned(),
+        "--at".into(), "2".into(), "--scale".into(), "1".into(), "--size".into(), "1219x800".into()]);
 }
 
 struct FileFixture(std::path::PathBuf);

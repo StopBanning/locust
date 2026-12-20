@@ -1316,6 +1316,19 @@ impl<'a> ComposerTarget<'a> {
         composer_mode_for(s, self.page)
     }
 
+    // Home has no addressed teammate (App.tsx:740 and :10838). An ownership
+    // fallback is not a choice of the first teammate's model or permission mode.
+    fn fresh_home(&self) -> bool {
+        self.page == pages::Page::Home
+    }
+
+    fn fresh_account_default(&self, runtime: &str) -> Option<&'static str> {
+        // App.tsx:2414,2656–2687. Leave preferred named free routes alone.
+        // A configured ACP route is itself the agent selector (runtime/acp.rs:81–88).
+        (self.fresh_home() && !matches!(runtime, "opencode" | "kilo" | "acp"))
+            .then_some(locust_core::models::ACCOUNT_DEFAULT)
+    }
+
     fn mode(&self, s: &'a State, runtime: &str) -> String {
         let recorded = self.ledger
             .filter(|pane| pane.header.id == self.teammate.id)
@@ -1323,7 +1336,8 @@ impl<'a> ComposerTarget<'a> {
                 Some(turn) => turn.mode.as_deref(),
                 None => opening_summary(s, pane).and_then(|summary| summary.mode.as_deref()),
             });
-        locust_core::composer_mode::mode_shown(self.picked_mode(s), recorded, &self.teammate.runs_in, runtime)
+        let default = if self.fresh_home() { locust_core::composer_mode::FIRST_MODE } else { &self.teammate.runs_in };
+        locust_core::composer_mode::mode_shown(self.picked_mode(s), recorded, default, runtime)
     }
 }
 
@@ -1351,6 +1365,8 @@ fn composer_pick_for<'a>(s: &'a State, teammate: &str) -> Option<&'a TurnPick> {
         s.picks.get(teammate)
     } else {
         s.page_picks.get(&(page_shown(s), teammate.to_owned()))
+            .or_else(|| (page_shown(s) == pages::Page::Home).then_some(s.saved_home_setup.as_ref()).flatten()
+                .map(|(pick, _)| pick))
     }
 }
 
@@ -1359,6 +1375,8 @@ fn composer_mode_for(s: &State, page: pages::Page) -> Option<&str> {
         s.composer_mode.as_deref()
     } else {
         s.page_modes.get(&page).map(String::as_str)
+            .or_else(|| (page == pages::Page::Home).then_some(s.saved_home_setup.as_ref()).flatten()
+                .map(|(_, mode)| mode.as_str()))
     }
 }
 
@@ -1488,14 +1506,21 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     let runtime = target.pick(s).and_then(|p| p.runtime.as_deref()).or(header.runtime.as_deref())
         .unwrap_or_else(|| default_composer_runtime(s));
     let mode = locust_core::approval::Mode::parse(&target.mode(s, runtime));
+    let fresh_model = target.fresh_account_default(runtime);
     if header.runtime.is_none() {
         header.runtime = Some(runtime.to_owned());
     }
     let pick = if from_page {
         s.page_picks.remove(&(page, teammate_id.clone()))
+            .or_else(|| (page == pages::Page::Home).then_some(s.saved_home_setup.as_ref()).flatten()
+                .map(|(pick, _)| pick.clone()))
     } else {
         take_turn_pick(s, &teammate_id)
-    };
+    }.or_else(|| fresh_model.map(|model| TurnPick {
+        // Send the sentinel, not None: None asks the host for the owner's
+        // saved route, which is not the unaddressed route shown by Home.
+        model: model.to_owned(), effort: None, runtime: None, account: None,
+    }));
     if from_page {
         // The new flight will be observed in the workroom. Retire the old view before giving it the flight.
         detach(s);
@@ -1686,6 +1711,8 @@ fn open_models(s: &mut State, id: String) {
     }
     agent_accounts_card::reload(s);
     s.model_menu = Some(id.clone());
+    // RoutePicker.tsx:418: mounting a new picker starts its fold closed.
+    s.older_models_open = false;
     picker_limits::opened(s);
     s.model_query = TextEdit::default();
     model_request()(s, id);
@@ -2118,7 +2145,20 @@ fn sync_teammate_connectors(s: &mut State) {
     take_team_connectors(s, team);
 }
 
+/// App.tsx:3880–3884 restores the unaddressed box's saved route; it is not a selection of its owner.
+fn read_saved_home_setup(team: &serde_json::Value) -> Option<(TurnPick, String)> {
+    let saved = &team["settings"]["newChatRoute"];
+    let nonempty = |key: &str| saved[key].as_str().filter(|word| !word.trim().is_empty()).map(str::to_owned);
+    Some((TurnPick {
+        model: nonempty("model")?,
+        runtime: Some(nonempty("runtime")?),
+        effort: nonempty("effort"),
+        account: Some(nonempty("account")),
+    }, nonempty("mode")?))
+}
+
 fn take_team_connectors(s: &mut State, team: serde_json::Value) {
+    s.saved_home_setup = read_saved_home_setup(&team);
     let mut map = HashMap::new();
     for entry in team["teammates"].as_array().into_iter().flatten() {
         if let Some(id) = entry["teammateId"].as_str() {
@@ -2931,7 +2971,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     {
         tx.paint_after(wake);
     }
-    if turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || messages::live_sweeping(s)) {
+    if turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || live_word_moving(s)) {
         if let Some(wake) = working_shimmer::next_step_wake(now, &mut s.band_wake) {
             tx.paint_after(wake);
         }
@@ -2941,16 +2981,26 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     } else {
         s.band_wake = None;
     }
-    // Changing the displayed second is a visual update, not an engine refresh.
-    // Only the rollover rebuilds; the intervening frames use the same label.
-    if tx.shown() && let Some((shown, next)) = messages::live_clock_second(s) {
+    // ThreadItems.tsx:1029–1042 (3f8b2e0b2) reads the event's own time; while the scroller
+    // clips it, there is no caption to redraw. Keep the last shown value so
+    // the first poll on re-entry catches it up to wall time.
+    if tx.shown() && s.view_memo.live_register().1 && s.live_clock_on_screen
+        && let Some((shown, next)) = messages::live_clock_second(s)
+    {
         changed |= s.live_clock_shown.replace(shown).is_some_and(|was| was != shown);
         if s.live_clock_wake != Some(shown + 1) {
             s.live_clock_wake = Some(shown + 1);
             tx.paint_after(next);
         }
+    } else {
+        s.live_clock_wake = None;
     }
     changed
+}
+
+fn live_word_moving(s: &State) -> bool {
+    s.view_memo.live_register().0 && s.live_word_on_screen
+        && !s.stopping.is_pending() && messages::live_sweeping(s)
 }
 
 fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
@@ -3432,7 +3482,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     // Words that read the clock in whole minutes ("3m ago", "resets in 2h", a put-away row coming back) rode on the
     // band's rebuilds while anything worked. They keep that, once a minute, only while a band or sweep is drawn: a
     // window at rest still asks for no wakes, and its labels were never live at rest.
-    if turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || messages::live_sweeping(s)) {
+    if turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || live_word_moving(s)) {
         let wall = label_wall_seconds(now);
         let minute = (wall.floor() as i64).div_euclid(60);
         changed |= s.ages_minute.replace(minute).is_some_and(|was| was != minute);
@@ -3912,7 +3962,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.palette_open {
         app = app.child(
-            palette_scrim(&p).child(command_palette(s, &p).modal(true, |s: &mut State| s.palette_open = false)),
+            command_palette::palette_scrim_for(&p, s.reduced_motion.get()).child(command_palette(s, &p).modal(true, |s: &mut State| s.palette_open = false)),
         );
     }
     app
@@ -4535,7 +4585,7 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("org-palette-light", org_palette_light_scene),
     ("org-beside", org_beside_scene),
     ("org-beside-light", org_beside_light_scene),
-    ("home", home_panel::home_scene),
+    ("home", home_panel::home_parity_scene),
     ("home-cover", home_cover_scene),
     ("home-reference", home_panel::home_reference_scene),
     ("rail-flyout", rail::flyout_scene),
@@ -4571,7 +4621,7 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("settings-light", settings_panel::light_scene),
     ("keyboard", keyboard_sheet::scene),
     ("keyboard-light", keyboard_sheet::light_scene),
-    ("home", home_panel::home_scene),
+    ("home", home_panel::home_parity_scene),
     ("home-reference", home_panel::home_reference_scene),
     ("home-light", home_panel::home_light_scene),
     ("board", home_panel::board_scene),
@@ -5120,3 +5170,7 @@ mod face_window_presence_tests;
 #[cfg(test)]
 #[path = "ui/changes_slot_tests.rs"]
 mod changes_slot_tests;
+
+#[cfg(test)]
+#[path = "ui/fresh_route_171_tests.rs"]
+mod fresh_route_171_tests;

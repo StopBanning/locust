@@ -68,12 +68,15 @@ pub(super) fn current_composer_route(s: &State) -> Option<GroupRoute> {
         .and_then(|p| p.runtime.clone())
         .or_else(|| teammate.runtime.clone())
         .unwrap_or_else(|| crate::default_composer_runtime(s).to_owned());
+    let fresh = target.as_ref().filter(|target| target.fresh_home());
     let model = pick
         .map(|p| p.model.clone())
         .filter(|m| !m.trim().is_empty())
+        .or_else(|| fresh.and_then(|target| target.fresh_account_default(&runtime)).map(str::to_owned))
         .or_else(|| teammate.model.clone().filter(|m| !m.trim().is_empty()))
         .unwrap_or_else(|| "account-default".into());
-    let mode = composer_mode_for(s, page_shown(s)).unwrap_or(&teammate.runs_in).to_owned();
+    let mode = fresh.map(|target| target.mode(s, &runtime))
+        .unwrap_or_else(|| composer_mode_for(s, page_shown(s)).unwrap_or(&teammate.runs_in).to_owned());
     let account = pick
         .and_then(|p| p.account.clone())
         .unwrap_or_else(|| teammate.account.clone());

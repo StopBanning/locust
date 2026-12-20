@@ -1,4 +1,5 @@
 use super::*;
+use std::borrow::Cow;
 
 pub(super) fn conversation_history_key(s: &State) -> String {
     s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone())
@@ -424,7 +425,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     // A turn stopped before it said anything and then sent again with the same words gives way to the one sent again:
     // one message, not two (Thread.tsx `sentAgainBy`, 0.496).
     let given_way = locust_core::sent_again::given_way(items);
-    let running_live = live_sweeping(s).then(|| live_for_thread(s)).flatten();
+    let running_live = visible_live_line(s);
     let full_plan = running_live.as_ref().filter(|live| live.plan.as_ref().is_some_and(|steps| !steps.is_empty()))
         .and_then(|live| items.iter().enumerate().skip(first_item).rev().find_map(|(index, item)| match item {
             ledger::Item::Plan { id, steps, .. } if !steps.is_empty()
@@ -1044,6 +1045,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         let now = s.scene_live_now_ms.unwrap_or_else(wall_now_ms);
         let elapsed = chrono::DateTime::parse_from_rfc3339(&live.started_at).ok()
             .map(|at| (now - at.timestamp_millis()).max(0) as u64);
+        let track_live_paint = s.view_memo.drew_live_register(elapsed.is_some());
         // PRESSING STOP SAYS SO AT ONCE (REVIEW-ui-changes-2026-11-26.md change 7, Colin's yes 26 Nov). Electron only dims
         // the Stop button (Composer.tsx:2315-2333) and its live line goes on saying what it was doing, orb turning, until
         // the agent answers, which can take seconds; here the line says "Stopping…" and stands still until it does.
@@ -1078,22 +1080,30 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             ).map(|orb| orb.mr(orb_margin)))
             // The headline is the label's hover title too, for a row that ellipsizes (lc-livestep__label's `title`).
             // The word sweeps (`.lc-sweep`): a painted word with a highlight passing over it, so it is never stale text.
-            .child(crate::working_shimmer::live_word(&words, s.frame_clock, p.muted, crate::look::controls::Look::new(p.dark).c("text-name"), s.reduced_motion.get() || stopping, &s.peaks)
-                .key("live-step-label").shrink().truncate().help(headline));
-        // ThreadItems.tsx (0.631): the clock sits right after the words, before the plan's "step N of M";
-        // `.lc-rail__meta.lc-livestep__clock` (shell.css:9470, 10166): mono caption, muted, "· " before it, never cut.
+            .child(watch_live_paint(
+                crate::working_shimmer::live_word(&words, s.frame_clock, p.muted, crate::look::controls::Look::new(p.dark).c("text-name"), s.reduced_motion.get() || stopping, &s.peaks)
+                    .key("live-step-label").shrink().truncate().help(headline),
+                track_live_paint, |s| &mut s.live_word_on_screen,
+            ));
+        // ThreadItems.tsx:1233; shell.css:10157–10164: the duration is its own text
+        // after the generated dot and space, with no flex gap inside the caption.
         if let Some(ms) = elapsed {
-            line = line.child(text(format!("· {}", live_clock(ms))).key("live-step-time").font(RAIL_META).color(p.muted));
+            line = line.child(watch_live_paint(
+                row().key("live-step-clock").center_y().shrink_weight(0.0)
+                    .child(live_rail_dot("live-step-time-dot", p.muted))
+                    .child(live_rail_text(live_clock(ms), p.muted).key("live-step-time")),
+                track_live_paint, |s| &mut s.live_clock_on_screen,
+            ));
         }
-        // GONE QUIET (ThreadItems.tsx 0.758, quiet.ts): five whole minutes since the runtime last said anything, right
-        // after the clock in amber (`.lc-livestep__quiet`, shell.css:10176), with Stop beside it (`.lc-livestep__stop`,
-        // 10186: an underlined link, `--lc-space-2` to its left).
+        // ThreadItems.tsx:1239–1247; shell.css:10167–10180: the quiet caption
+        // puts the font-inheriting link exactly one space-2 after its own text.
         if !stopping && let Some(mins) = quiet_minutes(s, &live, now) {
             let amber = crate::look::controls::Look::new(p.dark).c("amber-text");
             line = line.child(
-                row().key("live-step-quiet").center_y().gap(STOP_GAP)
-                    .child(text(format!("· no word for {mins} min")).font(RAIL_META).color(amber))
-                    .child(text("Stop").key("live-step-quiet-stop").font(RAIL_META).color(amber)
+                row().key("live-step-quiet").center_y().shrink_weight(0.0)
+                    .child(live_rail_dot("live-step-quiet-dot", amber))
+                    .child(live_rail_text(format!("no word for {mins} min"), amber).key("live-step-quiet-note"))
+                    .child(live_rail_text("Stop", amber).key("live-step-quiet-stop").ml(STOP_GAP)
                         .spans(vec![rune::Span::new(0, 4).underline(amber)])
                         .role("button").label("Stop").focusable(true)
                         .on_press(stop)),
@@ -1156,10 +1166,10 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     }
     let has_stopped_receipt = stopped_receipt.is_some();
     messages = failed_turn_rows(messages, items, s, p, has_stopped_receipt);
-    // An absent approval is not an extra flex child before a stopped receipt
-    // (Thread.tsx:1938–1963, shell.css:741–747).
-    let approval = (stopped_receipt.is_none() || crate::approval_card::active_approval(s).is_some())
-        .then(|| approval_card(s, p));
+    // Thread.tsx:1918–1926 maps only actual approvals. An empty child consumes
+    // the column's flex gap (shell.css:741–747) and raises the entire thread
+    // above the bottom inset when opening a long saved transcript.
+    let approval = crate::approval_card::active_approval(s).map(|_| approval_card(s, p));
     messages
         .children(approval)
         // Thread.tsx:1926–1975 places the receipt after the current turn's
@@ -1414,6 +1424,35 @@ const STOP_GAP: f32 = 4.0;
 /// `.lc-rail__meta` (shell.css:9470): the mono face at `--lc-text-mono-caption` (11.5), on the inherited prose leading.
 const RAIL_META: rune::TextStyle = type_::REPLY_CODE.lh(type_::REPLY_CODE.size * type_::LEADING);
 
+/// A browser's inline text takes the glyphs' fractional advance. Rune normally
+/// rounds a text cell up to the device pixel; fixed advances avoid accumulating
+/// that rounding between the dot, the note and the link (shell.css:10157–10179).
+/// Give the main window's poll one chance to catch up on entering the clip.
+fn watch_live_paint(element: El, track: bool, shown: fn(&mut State) -> &mut bool) -> El {
+    if !track { return element; }
+    element.on_intersection(move |s: &mut State, on, tx| {
+        *shown(s) = on;
+        if on { tx.paint_after(std::time::Duration::ZERO); }
+        tx.live_only();
+    })
+}
+
+fn live_rail_text(words: impl Into<String>, ink: rune::Color) -> El {
+    let words = words.into();
+    let advance = rune::text::advance(&words, RAIL_META);
+    text(words).font(RAIL_META).color(ink).w(advance)
+}
+
+/// `content: '· '` (:10162–10164, :10173–10175), with the CSS inline space.
+/// Shape it between two glyphs when measuring so a trailing space cannot trim.
+fn live_rail_dot(key: &'static str, ink: rune::Color) -> El {
+    let advance = rune::text::advance("· ·", RAIL_META) - rune::text::advance("·", RAIL_META);
+    // CSS generates its glyph in paint; it is not another piece of the
+    // caption's text. Keep its exact font/advance without a spoken text node.
+    live_rail_text("·", ink).key(key).w(advance).role("presentation").a11y_hidden()
+}
+
+
 #[cfg(test)]
 thread_local! {
     /// A test that measures the window on its own clock pins the live line's wall time here: the seconds clock
@@ -1454,8 +1493,12 @@ pub(super) fn quiet_minutes(s: &State, live: &locust_core::thread_view::LiveLine
 
 /// The live line for the thread: the ledger snapshot's live projection when a ledger pane is open,
 /// else (just after Send, while `flight` is active before the record exists) Electron's initial
-/// "Starting…" line beside the breathing orb.
-fn live_for_thread(s: &State) -> Option<locust_core::thread_view::LiveLine> {
+/// "Starting…" line beside the breathing orb. The paint clock reads the recorded
+/// projection without copying the words or plan on each poll.
+fn live_for_thread(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLine>> {
+    let provisional = || locust_core::thread_view::live_line(
+        &[], true, &chrono::Utc::now().to_rfc3339(), false,
+    ).map(Cow::Owned);
     // App.tsx:5827–5843 (3f8b2e0b2): a follow-up gets a provisional line
     // while nothing from the new run is known. An already-live ledger is
     // better evidence than the pending send acknowledgement; keep its
@@ -1463,30 +1506,24 @@ fn live_for_thread(s: &State) -> Option<locust_core::thread_view::LiveLine> {
     if stop_press_ui::starting(s)
         && !s.ledger.as_ref().is_some_and(|p| p.snapshot.running && p.snapshot.live.is_some())
     {
-        return locust_core::thread_view::live_line(&[], true, &chrono::Utc::now().to_rfc3339(), false);
+        return provisional();
     }
     match &s.ledger {
         // A first send accepted but not read back yet keeps Electron's `starting` line: its run has no events
         // (App.tsx:5871 `phase: 'starting', events: []`), and a pane opened for it has no snapshot yet.
         // A follow-up sent and not read back yet is `starting` too (App.tsx:5871, the same run for any send).
-        Some(pane) if crate::thread_view::follow_up_on_screen(s, &pane.header.id).is_some() => {
-            locust_core::thread_view::live_line(&[], true, &chrono::Utc::now().to_rfc3339(), false)
+        Some(pane) if crate::thread_view::follow_up_on_screen(s, &pane.header.id).is_some() => provisional(),
+        Some(pane) if !(pane.loading && pane.items.is_empty() && s.flight.is_some()) => {
+            pane.snapshot.live.as_ref().map(Cow::Borrowed)
         }
-        Some(pane) if !(pane.loading && pane.items.is_empty() && s.flight.is_some()) => pane.snapshot.live.clone(),
-        _ => s.flight.as_ref().and_then(|_| {
-            locust_core::thread_view::live_line(&[], true, &chrono::Utc::now().to_rfc3339(), false)
-        }),
+        _ => s.flight.as_ref().and_then(|_| provisional()),
     }
 }
 
-/// Whether the live line is on screen. The window refreshes its orb and sweeping word while it is.
 /// The whole second the running turn's live line shows on its clock (`live_clock`), and how long until it shows the
 /// next; `None` with no live line drawn.
 pub(super) fn live_clock_second(s: &State) -> Option<(u64, std::time::Duration)> {
-    if !live_sweeping(s) {
-        return None;
-    }
-    let live = live_for_thread(s)?;
+    let live = visible_live_line(s)?;
     let now = s.scene_live_now_ms.unwrap_or_else(wall_now_ms);
     let at = chrono::DateTime::parse_from_rfc3339(&live.started_at).ok()?.timestamp_millis();
     let ms = (now - at).max(0) as u64;
@@ -1494,9 +1531,15 @@ pub(super) fn live_clock_second(s: &State) -> Option<(u64, std::time::Duration)>
     Some((shown, std::time::Duration::from_millis((shown * 1000 + 500).saturating_sub(ms).max(1))))
 }
 
+/// Whether the thread has a live line, regardless of the scroll clip. Its paint callers
+/// intersect their own visible pieces, not the turn status.
 pub(super) fn live_sweeping(s: &State) -> bool {
+    visible_live_line(s).is_some()
+}
+
+fn visible_live_line(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLine>> {
     locust_core::thread_view::live_visible(turn_running(s), s.pending_approval.is_some())
-        && live_for_thread(s).is_some()
+        .then(|| live_for_thread(s)).flatten()
 }
 
 /// Thread.tsx under the current turn: a never-started run of the person's own words offers Run it again
@@ -1773,7 +1816,7 @@ mod mode_refusal_tests;
 mod tests {
     use super::*;
 
-    fn thread_text(items: &[ledger::Item], s: &mut State) -> String {
+    fn thread_elements(items: &[ledger::Item], s: &mut State) -> Vec<rune::ElementInfo> {
         let taken = std::mem::take(s);
         let mut rt = rune::Runtime::new(
             (taken, items.to_vec()),
@@ -1782,14 +1825,13 @@ mod tests {
             rune::Env::new(true, 1.0),
         );
         rt.frame(0.0);
-        let out = rt
-            .elements()
-            .into_iter()
-            .filter_map(|e| e.text)
-            .collect::<Vec<_>>()
-            .join("\n");
+        let out = rt.elements();
         *s = rt.state.0;
         out
+    }
+
+    fn thread_text(items: &[ledger::Item], s: &mut State) -> String {
+        thread_elements(items, s).into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n")
     }
 
     /// a-turn-sent-back-to-fix-is-said-as-locusts.test.tsx, the whole thread in one frame: the person's turn, an
@@ -2197,6 +2239,33 @@ mod tests {
         assert!(!thread_text(&items, &mut s).contains("Started "));
     }
 
+    // ThreadItems.tsx:1198,1233 reads the mounted register's words and elapsed
+    // time without walking the plan when the paint clock advances.
+    #[test]
+    fn live_paint_reads_the_held_register_without_copying_it() {
+        use std::borrow::Borrow;
+        use locust_core::thread_view::LiveLine;
+
+        let mut s = composition_state(None, true);
+        let events = [
+            serde_json::json!({"type":"tool.started","toolCallId":"c","toolName":"shell","command":"cargo test"}),
+        ];
+        let live = locust_core::thread_view::live_line(&events, true, "2026-09-04T21:47:00.000Z", false).unwrap();
+        s.ledger.as_mut().unwrap().snapshot.live = Some(live);
+        let held = s.ledger.as_ref().unwrap().snapshot.live.as_ref().unwrap();
+        let shown = live_for_thread(&s).unwrap();
+        assert!(std::ptr::eq::<LiveLine>(shown.borrow(), held), "read the held register, not a deep clone");
+
+        s.ledger = None;
+        s.flight = Some(Flight {
+            teammate_id: "tm_codec".into(), conversation_id: None, header: None, after_tip: None, message: None,
+        });
+        let provisional = live_for_thread(&s).unwrap();
+        let provisional: &LiveLine = provisional.borrow();
+        assert_eq!(provisional.label, "Starting");
+        assert!(!provisional.started_at.is_empty());
+    }
+
     /// the-live-line-says-which-plan-step.test.ts, drawn: the open call in words and the plan's step, on the line a
     /// person reads; and with nothing to say but the word, the word with its ellipsis.
     #[test]
@@ -2210,14 +2279,22 @@ mod tests {
             serde_json::json!({"type": "tool.started", "payload": {"itemId": "t", "toolKind": "command_execution", "name": "shell", "command": "npm test"}}),
         ];
         s.ledger.as_mut().unwrap().snapshot.live = locust_core::thread_view::live_line(&events, true, "2026-09-04T21:47:00.000Z", false);
-        let drawn = thread_text(&items, &mut s);
-        // ThreadItems.tsx (0.631): the words, then the clock, then the plan's step.
+        let els = thread_elements(&items, &mut s);
+        let drawn = els.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>().join("\n");
+        // ThreadItems.tsx:1198,1233,1251–1258: action, elapsed clock, then plan step.
         let action_at = drawn.find("Running npm test").expect("live action");
         let step_at = drawn.find("step 2 of 3").expect("plan step");
         assert!(action_at < step_at, "{drawn}");
         let between = &drawn[action_at + "Running npm test".len()..step_at];
-        // The clock's own "· " (`.lc-livestep__clock::before`).
-        assert!(between.contains("· "), "clock sits between action and step: {drawn}");
+        assert!(between.lines().any(|line| line.ends_with('s')) && !between.lines().any(|line| line == "·"),
+            "elapsed text, not a standalone separator, sits between action and step: {drawn}");
+        // shell.css:10162–10164 generates a dot in paint before the elapsed words.
+        let keyed = |key| els.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+        let dot = keyed("live-step-time-dot");
+        let time = keyed("live-step-time");
+        assert_eq!((dot.role, dot.text.as_deref()), ("presentation", None));
+        assert!(dot.rect[2] > 0.0 && dot.rect[0] + dot.rect[2] <= time.rect[0] + 0.02,
+            "the generated dot has its own nonempty box ahead of the clock");
     }
 
     #[test]

@@ -19,7 +19,8 @@ pub struct ElementInfo {
     pub key: Option<String>,
     pub role: &'static str,
     pub label: Option<String>,
-    /// What a text element shows (none for a secure field). An element of role `"text"` drawn
+    /// What a text element says (not secure text or an aria-hidden, presentational glyph).
+    /// An element of role `"text"` drawn
     /// from several texts, such as rune-kit's `RollingText`, gives its label.
     pub text: Option<String>,
     pub rect: [f32; 4],
@@ -312,7 +313,8 @@ impl<S: 'static> Runtime<S> {
                     role: n.role,
                     label: n.label.clone(),
                     text: match &n.text {
-                        Some(t) => (!secure).then(|| t.source_text().to_owned()),
+                        Some(t) => (!secure && !(n.role == "presentation" && n.a11y.hidden))
+                            .then(|| t.source_text().to_owned()),
                         // A text built from several (a rolling label's glyphs) reads as its label.
                         None => (!secure).then(|| n.label.clone()).flatten().filter(|_| n.role == "text"),
                     },
