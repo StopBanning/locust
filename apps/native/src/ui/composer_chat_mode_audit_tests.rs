@@ -210,6 +210,10 @@ fn claude_background_choice_mounts_on_the_real_composer_and_presses_send_without
     s.home.folder_path = Some(dir.path().to_string_lossy().into_owned());
     let id = composer_target(&s).unwrap().teammate.id.clone();
     let model = "claude-sonnet-4-6";
+    s.models.insert(id.clone(), vec![engine::Models {
+        teammate: None, runtime: "claude".into(), model: None, effort: None,
+        models: vec![engine::Model { id: model.into(), name: "Claude Sonnet 4.6".into(), efforts: vec!["medium".into()] }],
+    }]);
     crate::pick_composer_model(&mut s, &id, TurnPick {
         runtime: Some("claude".into()), model: model.into(), effort: Some("medium".into()),
         account: Some(Some("a_fixture".into())),
