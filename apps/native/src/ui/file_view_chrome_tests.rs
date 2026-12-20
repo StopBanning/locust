@@ -113,3 +113,24 @@ fn the_compact_file_viewer_uses_the_same_minimum_at_the_right_edge() {
     nearly(pane.rect[0] + pane.rect[2], viewport);
     assert!(rt.state.layout_compact.get());
 }
+
+// case: App.tsx:11180–11218,11398–11400: the FileViewer takes the side
+// slot without altering the state of a panel it temporarily replaces.
+#[test]
+fn an_open_file_takes_the_shared_slot_until_it_is_closed() {
+    let (_thread, _changed, mut rt) = real_window(true, false, 1219.0);
+    rt.state.inspector_open = true;
+    rt.state.background_runs.open = true;
+    rt.invalidate();
+    rt.frame(0.25);
+    assert!(rt.find("file-reader").is_some());
+    assert!(rt.find("inspector-panel").is_none());
+    assert!(rt.find("background-runs-panel").is_none());
+
+    let (x, y) = rt.find("file-reader/close").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.25);
+    assert!(rt.find("file-reader").is_none());
+    assert!(rt.find("background-runs-panel").is_some());
+}
