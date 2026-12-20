@@ -293,6 +293,32 @@ mod parity_tests {
         tree.iter().find(|entry| entry["p"] == node.path).and_then(|entry| entry["s"].as_f64()).unwrap() as f32
     }
 
+    #[test]
+    fn the_workroom_exchange_uses_the_window_clamp_in_all_three_states() {
+        // case: App.tsx:10466–10474 mounts ExchangeStrip above the thread;
+        // shell.css:3533–3545 uses tokens.css's normal --lc-thread-max-width, not the compact reply width.
+        let token = crate::look::tokens(true).raw("thread-max-width");
+        let mut args = token.strip_prefix("clamp(").unwrap().strip_suffix(')').unwrap().split(',').map(str::trim);
+        let px = |literal: &str| literal.strip_suffix("px").unwrap().parse::<f32>().unwrap();
+        let min = px(args.next().unwrap());
+        let rate = args.next().unwrap().strip_suffix("vw").unwrap().parse::<f32>().unwrap() / 100.0;
+        let max = px(args.next().unwrap());
+        assert!(args.next().is_none());
+        for (viewport, open, live, compact) in [(1100.0, false, false, true), (1219.0, true, false, false), (1360.0, false, true, false)] {
+            let mut s = fixture(live);
+            crate::pages::show(&mut s, crate::pages::Page::Conversation);
+            if open { s.exchange_open = Some("m_a".into()); }
+            if compact { s.layout_compact.set(true); }
+            let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+            let mut rt = Runtime::with_text(s, crate::view, (viewport, 800.0), Env::new(true, 1.0), fonts);
+            for _ in 0..45 { rt.frame(0.016); }
+            let body = keyed(&rt, "app-body");
+            let [_, _, width, _] = keyed(&rt, "exchange-strip").rect;
+            let expected = (body.rect[2] * rate).clamp(min, max);
+            assert!((width - expected).abs() < 0.1, "open={open} live={live} compact={compact}: {width} vs {expected}");
+        }
+    }
+
     // case: ExchangeStrip.tsx:41–86; shell.css:3497–3545. Both states keep the
     // unfilled thread-width frame; the folded state has icons, not a heading.
     #[test]
