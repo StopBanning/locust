@@ -682,8 +682,15 @@ mod parity_geometry {
             rt.frame(0.2);
             let help = node(&rt, "how-it-works-github-text");
             assert!(end(help.rect, 1) <= node(&rt, "github-card").rect[1], "the notes open above the account");
+            const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+            let description: f32 = TOKENS.split_once("--lc-text-description: ").unwrap().1.split_once("px;").unwrap().0.parse().unwrap();
+            assert_eq!(css("body", "line-height"), "var(--lc-leading-prose)");
+            let leading: f32 = TOKENS.split_once("--lc-leading-prose: ").unwrap().1.split_once(';').unwrap().0.parse().unwrap();
             for paragraph in crate::how_it_works::words("github") {
-                assert!(rt.elements().into_iter().any(|n| n.text.as_deref() == Some(*paragraph)));
+                let words = rt.elements().into_iter().find(|n| n.text.as_deref() == Some(*paragraph)).unwrap();
+                let lines = words.rect[3] / (description * leading);
+                close(lines, lines.round());
+                assert!(lines >= 1.0);
             }
         }
     }

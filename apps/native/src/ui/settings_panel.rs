@@ -1954,8 +1954,10 @@ fn github_settings_box(s: &State, p: &Palette) -> El {
     if open {
         let gap = l.t.px("space-3");
         let mut words = col().key("how-it-works-github-text").w_full().pt(gap).gap(gap);
+        // The opened paragraphs inherit the details' text-description, not the
+        // summary's 12px override (shell.css:12435–12469,25761–25764; tokens.css:545).
         for paragraph in crate::how_it_works::words(key) {
-            words = words.child(text(*paragraph).font(type_::LABEL.lh(type_::LABEL.size * type_::LEADING))
+            words = words.child(text(*paragraph).font(type_::BODY)
                 .color(l.c("text-muted")).wrap().pretty_lines());
         }
         help = help.child(words);
