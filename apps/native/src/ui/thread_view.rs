@@ -1406,8 +1406,17 @@ fn older_versions_fold(l: &crate::look::controls::Look, runtime: &str, suffix: &
             .font(type_::BODY).color(muted).group_color(hover))
         .child(text(count.to_string()).key(format!("picker-fold-count-{runtime}{suffix}"))
             .font(count_font).color(muted).group_color(hover))
-        .on_press(|s: &mut State| s.older_models_open = !s.older_models_open)
+        .on_press(toggle_older_versions)
+        // RoutePicker.tsx:684–693 uses a browser button. Rune gives plain
+        // buttons Space, but reserves Return for defaults unless handled here.
+        .on_key(|s: &mut State, ev, tx| {
+            if ev.key != rune::Key::Enter || ev.mods != rune::Mods::default() { return false; }
+            if !tx.key_repeat() { toggle_older_versions(s); }
+            true
+        })
 }
+
+fn toggle_older_versions(s: &mut State) { s.older_models_open = !s.older_models_open; }
 
 /// RoutePicker.tsx (`.lc-picker`): 420 wide on the raised fill with a strong edge and a menu shadow. Each agent's models
 /// under its mark and name, one row per model (a dot, its name, the levels it takes, ACTIVE on the one in use), and the
