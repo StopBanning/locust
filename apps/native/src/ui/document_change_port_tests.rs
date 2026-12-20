@@ -132,3 +132,31 @@ fn document_change_reads_the_actual_prose_on_its_own_tall_line_at_the_chosen_rep
     let large = px(tokens.split_once("--lc-text-prose:").unwrap().1.split_once(';').unwrap().0.trim());
     assert!((line.rect[3] - leading * large).abs() <= 1.0, "{:?}", line.rect);
 }
+
+#[test]
+fn document_change_the_empty_note_keeps_the_inherited_body_size_and_its_muted_insets() {
+    // case: DocumentChange.tsx:10–13, shell.css:24–31,21604–21608 —
+    // Markdown that only changed its heading level has no changed words.
+    const DOC: &str = include_str!("../../../desktop/src/renderer/src/components/DocumentChange.tsx");
+    const LAYOUT_ONLY: &str = "--- a/workspace-policy.md\n+++ b/workspace-policy.md\n@@ -1 +1 @@\n-# Requests close by noon.\n+## Requests close by noon.\n";
+    let expected = DOC.split_once("lc-docchange__none\">").unwrap().1.split_once("</p>").unwrap().0;
+    let rule = "\n.lc-docchange__none {";
+    let p: Vec<_> = prop(rule, "padding").split_whitespace().map(|part| if part == "0" { 0.0 } else { px(part) }).collect();
+    let size = px(prop("\nbody {", "font-size"));
+    let leading: f32 = crate::look::tokens(true).raw("leading-prose").parse().unwrap();
+    for dark in [true, false] {
+        let rt = panel(LAYOUT_ONLY, dark, "largest");
+        let els = rt.elements();
+        let notice = keyed(&els, "changes-doc-0");
+        let file = keyed(&els, "changes-section-0");
+        let tree: Vec<serde_json::Value> = serde_json::from_str(&rt.a11y_json()).unwrap();
+        let text = tree.iter().find(|e| e["p"] == notice.path).unwrap();
+        assert_eq!(notice.text.as_deref(), Some(expected));
+        assert_eq!(text["s"].as_f64(), Some(size as f64));
+        assert_eq!(notice.text_color, Some(ink(prop(rule, "color"), dark)));
+        assert!((notice.rect[3] - (size * leading + p[0] + p[2])).abs() < 0.1, "body leading and bottom inset: {:?}", notice.rect);
+        let ground = rune::Color::TRANSPARENT;
+        assert_eq!((notice.fill, notice.border_width, notice.radius), (ground, 0.0, 0.0));
+        assert!(notice.rect[0] >= file.rect[0] && notice.rect[0] + notice.rect[2] <= file.rect[0] + file.rect[2] + 0.01);
+    }
+}
