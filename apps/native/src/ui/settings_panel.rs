@@ -1944,7 +1944,7 @@ fn connector_settings_header(
     let more_type = type_::LABEL;
     let summary = row().key(format!("how-it-works-{key}")).role("button").label(settings_pages::HOW_IT_WORKS)
         .expanded(open).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .center_y().gap(6.0).self_start().hover_group()
+        .center_y().gap(6.0).hover_group()
         .child(text("›").font(more_type).w(10.0).color(l.c("text-muted")).group_color(l.c("text-secondary"))
             .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).a11y_hidden())
         .child(text(settings_pages::HOW_IT_WORKS).font(more_type).color(l.c("text-muted")).group_color(l.c("text-secondary")))
