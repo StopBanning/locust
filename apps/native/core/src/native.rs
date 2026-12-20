@@ -5469,11 +5469,15 @@ impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
             }
         };
         if let Some(account_id) = account {
-            if let Ok(env_pairs) = account_launch_env(&self.store, "claude", Some(account_id)) {
-                for (k, v) in env_pairs {
-                    cmd.env(k, v);
-                }
-            }
+            // The chosen account is an authority boundary, not a preference:
+            // when it is gone, do not launch on this computer's sign-in instead.
+            let env_pairs = match account_launch_env(&self.store, "claude", Some(account_id)) {
+                Ok(pairs) => pairs,
+                Err(message) => return crate::claude_background::ClaudeCliOutput {
+                    code: 1, stdout: String::new(), stderr: message,
+                },
+            };
+            for (k, v) in env_pairs { cmd.env(k, v); }
         }
         for (k, v) in &self.extra_env {
             cmd.env(k, v);

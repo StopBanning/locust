@@ -144,7 +144,10 @@ pub(super) fn send(s: &mut State, tx: &mut Tx, typed: &str) -> bool {
         s.composer_note = Some("A background turn needs a message.".into());
         return true;
     }
-    let Some(folder) = s.home.folder_path.clone() else { return true };
+    let Some(folder) = s.home.folder_path.clone().filter(|path| !path.is_empty()) else {
+        s.composer_note = Some("Choose a folder first. Nothing was sent.".into());
+        return true;
+    };
     let Some(target) = composer_target(s) else { return true };
     let mode = locust_core::approval::Mode::parse(&target.mode(s, "claude"));
     use locust_core::approval::Mode;
@@ -161,12 +164,18 @@ pub(super) fn send(s: &mut State, tx: &mut Tx, typed: &str) -> bool {
     let model = pick.map(|pick| pick.model.clone())
         .or_else(|| target.fresh_account_default("claude").map(str::to_owned))
         .or_else(|| target.teammate.model.clone());
+    // App.tsx:5066 sends the listed effort only if the chosen model offers it.
+    let effort = pick.and_then(|pick| pick.effort.clone()).filter(|effort| {
+        s.models.values().flatten().filter(|catalogue| catalogue.runtime == "claude")
+            .flat_map(|catalogue| &catalogue.models)
+            .any(|entry| model.as_deref() == Some(entry.id.as_str()) && entry.efforts.contains(effort))
+    });
     let request = StartBackgroundRequest {
         prompt,
         folder, sandbox, ask_each: mode == Some(Mode::ApproveEach), conversation,
         teammate_id: owner,
         model: model.filter(|model| model != locust_core::models::ACCOUNT_DEFAULT),
-        effort: pick.and_then(|pick| pick.effort.clone()),
+        effort,
         account: pick.and_then(|pick| pick.account.clone())
             .unwrap_or_else(|| (!target.fresh_home()).then(|| target.teammate.account.clone()).flatten()),
     };
