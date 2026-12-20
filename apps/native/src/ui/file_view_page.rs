@@ -17,6 +17,7 @@ struct Owner {
     path: String,
     folder: PathBuf,
     conversation: Option<String>,
+    workspace_hint: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -40,11 +41,12 @@ fn owner(s: &State) -> Option<Owner> {
     if s.file_view_draft.as_ref().is_some_and(|held| conversation.as_ref() != Some(held)) {
         return None;
     }
-    let folder = selected_conversation(s).and_then(|(t, _)| t.folder.as_deref());
+    let workspace_hint = selected_conversation(s).and_then(|(t, _)| t.folder.as_deref()).map(PathBuf::from);
     Some(Owner {
         path: file.path.clone(),
-        folder: folder.map(PathBuf::from).or_else(|| reply_actions::viewer_folder(s))?,
+        folder: reply_actions::viewer_folder(s)?,
         conversation,
+        workspace_hint,
     })
 }
 
@@ -218,7 +220,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if let Some(host) = &s.file_view_page.host {
         if s.file_view_page.tab.is_some() || std::mem::take(&mut s.file_view_page.sync_pending) {
             let visible = s.file_view_page.owner.as_ref().is_some_and(|place| current(s, place));
-            crate::invariants::lock(host).occluded = !visible || s.pending_approval.is_some() || s.palette_open || s.keyboard_sheet.open;
+            crate::invariants::lock(host).occluded = !visible || crate::browser_panel::occluded(s);
             changed |= crate::browser_mac::sync_file_preview(host).unwrap_or(false);
             if visible {
                 // The existing browser host cadence while a WebKit request or pointer action is live; never wakes an idle window.
@@ -236,15 +238,17 @@ fn tab_choice(l: &Look, key: &str, words: &str, checked: bool) -> El {
     // shell.css:21267–21269: scoped padding and caption size over the shared segmented radio states.
     let colors = if checked { l.c("text-primary") } else { l.c("text-muted") };
     let mut e = row().key(key.to_owned()).role("radio").checked(checked).label(words.to_owned()).focusable(true)
-        .center_y().px(l.t.px("space-3")).py(2.0).radius(l.t.px("radius-control"))
-        .hover_group().hover(l.c("bg-control")).cursor(rune::Cursor::Pointer)
-        .child(text(words.to_owned()).font(rune::TextStyle { size: l.t.px("text-mono-caption"), ..type_::BODY })
-            .color(colors).group_color(l.c("text-primary")));
+        .center().h(24.0).min_w(34.0).focus_ring(1.0, 0.0, l.c("focus-ring"))
+        .px(l.t.px("space-3")).py(2.0).radius(crate::look::shape::SEGMENTED_CONTROL_CHOICE)
+        .hover_group().cursor(rune::Cursor::Pointer)
+        .child(text(words.to_owned()).font(rune::TextStyle { size: l.t.px("text-mono-caption"), weight: 500., ..type_::BODY })
+            .color(colors).group_color(if checked { colors } else { l.c("text-secondary") }));
+    if !checked { e = e.hover(l.c("hover-surface")); }
     if checked {
         e = e.fill(l.c("segment-thumb"));
         for shadow in l.t.shadows("segment-thumb-shadow") { e = e.box_shadow(shadow); }
     }
-    e
+    crate::look::press::hover_fade(e, crate::look::press::Fade::SEGMENT)
 }
 
 pub(super) fn chrome(s: &State, l: &Look, head: El) -> El {
@@ -296,14 +300,21 @@ pub(super) fn page_body(s: &State, l: &Look) -> Option<El> {
                 .font(rune::TextStyle { size: l.t.px("text-description"), ..type_::BODY }).color(ink))))
         .child(col().key("file-reader/frame").label(format!("{}, running", crate::file_menu::file_base_name(&owner.path)))
             .w_full().grow(1.0).min_h(0.0)
-            .on_layout(move |s: &mut State, rect| {
+            .on_layout_tx(move |s: &mut State, rect, tx| {
                 if current(s, &owner) && let Some(host) = &s.file_view_page.host {
-                    crate::invariants::lock(host).rect = rect;
+                    let mut host = crate::invariants::lock(host);
+                    if host.rect != rect {
+                        host.rect = rect;
+                        tx.wake_after(Duration::ZERO);
+                    }
                 }
             })))
 }
 
 pub(super) fn register() -> &'static str { REGISTER }
+
+#[cfg(test)]
+pub(super) fn test_host(s: &State) -> Option<&Shared> { s.file_view_page.host.as_ref() }
 
 #[cfg(test)]
 #[path = "file_view_page_tests.rs"]
