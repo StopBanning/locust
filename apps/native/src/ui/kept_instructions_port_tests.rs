@@ -815,3 +815,31 @@ fn kept_review_uses_electrons_inherited_leading_for_summary_and_each_mono_line()
     let lines = rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref() == Some(kept)).unwrap();
     near(lines.rect[3], 2.0 * size * leading, "the review's two preserved lines");
 }
+
+/// Composer.tsx:1692–1719, routeName.ts:273–284 at 3f8b2e0b2: a concrete
+/// recorded model and the route it used agree, with or without a draft.
+#[test]
+fn the_kept_conversation_composer_keeps_its_recorded_model_when_you_type() {
+    let (_dir, store) = wren("claude", "claude-sonnet-4");
+    let mut s = State::default();
+    crate::scenes::thread_end_scene(&mut s);
+    s.browser.initialized = true;
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    s.data = Some(store);
+    let mut cmp = tune("claude", "claude-sonnet-4", edit("Check tests first."), edit("Cite edge cases."), CompareSlotId::B);
+    cmp.slots[1].mission_ids = vec!["synthetic-ledger".into()];
+    s.compare.compares = vec![cmp];
+    let pane = s.ledger.as_mut().unwrap();
+    // Leave its roster alias (sonnet) alone: the shown receipt is the explicit model.
+    pane.snapshot.turn_metas[0].model = "claude-sonnet-4".into();
+    poll_kept_sources(&mut s);
+    let mut rt = Runtime::with_text(s, crate::view, (1219.0, 800.0), Env::new(true, 1.0), fonts(rune::FontSmoothing::default()));
+    settle(&mut rt);
+    assert!(keyed_opt(&rt, "thread-kept-instructions").is_some());
+    for typed in ["", "Follow up on the same receipt."] {
+        rt.update(|s, _| s.draft.replace_text(typed.into()));
+        settle(&mut rt);
+        assert!(label(&rt, "model-chip").contains("Sonnet 4"), "the shown route is Sonnet 4: {}", label(&rt, "model-chip"));
+        assert!(!label(&rt, "model-chip").contains("Sonnet 5.5"));
+    }
+}
