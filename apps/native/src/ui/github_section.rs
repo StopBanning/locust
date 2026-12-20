@@ -668,7 +668,10 @@ mod parity_geometry {
             close(box_.radius, px(settings, "border-radius"));
             close(heading.rect[3], px(".lc-settings__pane .lc-settings__section > .lc-settings__heading:not(.lc-settings__heading--section)", "font-size") * 1.55);
             close(lede.rect[1] - end(heading.rect, 1), 4.0);
-            close(more.rect[1] - end(lede.rect, 1), 10.0);
+            // The inline-flex summary sits on the inherited details line
+            // rather than defining its height (shell.css:12435–12452,25761–25764).
+            close(card.rect[1] - end(lede.rect, 1), 10.0 + type_::BODY.line_height);
+            assert!(more.rect[1] >= end(lede.rect, 1) + 10.0);
             assert!(end(more.rect, 1) <= card.rect[1], "More belongs above the account");
             let l = crate::look::controls::Look::new(dark);
             let box_mix = CSS.split_once("--lc-settings-box: color-mix(in srgb, var(--lc-text-primary) ").unwrap().1;

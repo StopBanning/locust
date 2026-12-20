@@ -209,8 +209,9 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
             // not a card around each individual agent.
             SettingsPageId::Runtimes => &["what-locust-can-stop", "carry-on-settings", "acp-agents", "acp-agent-form"],
             // Screens.tsx:2627–2644 and shell.css:25614–25623 put GitHub in one box.
-            // Screens.tsx:2647–2690 groups permission and health once; none of the individual rows are boxed.
-            SettingsPageId::Connectors => &["settings-section-github", "settings-connectors-box"],
+            // Screens.tsx:2647–2690 groups permission and health once; :2697–2714 gives
+            // Add a connector one section. None of the individual rows are boxed.
+            SettingsPageId::Connectors => &["settings-section-github", "settings-connectors-box", "settings-section-add-a-connector"],
             // Screens.tsx:3810–3815 also puts the Changelog in one Settings section.
             SettingsPageId::WhatsNew => &["settings-section-changelog"],
             _ => &[],
