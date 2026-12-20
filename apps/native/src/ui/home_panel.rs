@@ -3191,6 +3191,12 @@ pub(super) fn home_scene(s: &mut State) {
 pub(super) fn home_reference_scene(s: &mut State) {
     team_scene(s);
     s.teammates[s.selected].runs_in = "accept-edits".into();
+    // electron-refs.mjs home has newChat: 'codec': the saved new-chat route is Codec's
+    // model, not the route of an addressed teammate (App.tsx:3880–3884).
+    let codec = &s.teammates[s.selected];
+    s.saved_home_setup = crate::read_saved_home_setup(&serde_json::json!({ "settings": {
+        "newChatRoute": { "runtime": codec.runtime, "model": codec.model, "mode": codec.runs_in }
+    }}));
     crate::scenes::seed_picture_agents(s);
     crate::pages::show(s, crate::pages::Page::Home);
 }

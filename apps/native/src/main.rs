@@ -1365,6 +1365,8 @@ fn composer_pick_for<'a>(s: &'a State, teammate: &str) -> Option<&'a TurnPick> {
         s.picks.get(teammate)
     } else {
         s.page_picks.get(&(page_shown(s), teammate.to_owned()))
+            .or_else(|| (page_shown(s) == pages::Page::Home).then_some(s.saved_home_setup.as_ref()).flatten()
+                .map(|(pick, _)| pick))
     }
 }
 
@@ -1373,6 +1375,8 @@ fn composer_mode_for(s: &State, page: pages::Page) -> Option<&str> {
         s.composer_mode.as_deref()
     } else {
         s.page_modes.get(&page).map(String::as_str)
+            .or_else(|| (page == pages::Page::Home).then_some(s.saved_home_setup.as_ref()).flatten()
+                .map(|(_, mode)| mode.as_str()))
     }
 }
 
@@ -1508,6 +1512,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     }
     let pick = if from_page {
         s.page_picks.remove(&(page, teammate_id.clone()))
+            .or_else(|| (page == pages::Page::Home).then_some(s.saved_home_setup.as_ref()).flatten()
+                .map(|(pick, _)| pick.clone()))
     } else {
         take_turn_pick(s, &teammate_id)
     }.or_else(|| fresh_model.map(|model| TurnPick {
@@ -2137,7 +2143,20 @@ fn sync_teammate_connectors(s: &mut State) {
     take_team_connectors(s, team);
 }
 
+/// App.tsx:3880–3884 restores the unaddressed box's saved route; it is not a selection of its owner.
+fn read_saved_home_setup(team: &serde_json::Value) -> Option<(TurnPick, String)> {
+    let saved = &team["settings"]["newChatRoute"];
+    let nonempty = |key: &str| saved[key].as_str().filter(|word| !word.trim().is_empty()).map(str::to_owned);
+    Some((TurnPick {
+        model: nonempty("model")?,
+        runtime: Some(nonempty("runtime")?),
+        effort: nonempty("effort"),
+        account: Some(nonempty("account")),
+    }, nonempty("mode")?))
+}
+
 fn take_team_connectors(s: &mut State, team: serde_json::Value) {
+    s.saved_home_setup = read_saved_home_setup(&team);
     let mut map = HashMap::new();
     for entry in team["teammates"].as_array().into_iter().flatten() {
         if let Some(id) = entry["teammateId"].as_str() {
