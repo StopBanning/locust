@@ -1794,7 +1794,7 @@ mod mode_refusal_tests;
 mod tests {
     use super::*;
 
-    fn thread_text(items: &[ledger::Item], s: &mut State) -> String {
+    fn thread_elements(items: &[ledger::Item], s: &mut State) -> Vec<rune::ElementInfo> {
         let taken = std::mem::take(s);
         let mut rt = rune::Runtime::new(
             (taken, items.to_vec()),
@@ -1803,14 +1803,13 @@ mod tests {
             rune::Env::new(true, 1.0),
         );
         rt.frame(0.0);
-        let out = rt
-            .elements()
-            .into_iter()
-            .filter_map(|e| e.text)
-            .collect::<Vec<_>>()
-            .join("\n");
+        let out = rt.elements();
         *s = rt.state.0;
         out
+    }
+
+    fn thread_text(items: &[ledger::Item], s: &mut State) -> String {
+        thread_elements(items, s).into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n")
     }
 
     /// a-turn-sent-back-to-fix-is-said-as-locusts.test.tsx, the whole thread in one frame: the person's turn, an
@@ -2231,14 +2230,22 @@ mod tests {
             serde_json::json!({"type": "tool.started", "payload": {"itemId": "t", "toolKind": "command_execution", "name": "shell", "command": "npm test"}}),
         ];
         s.ledger.as_mut().unwrap().snapshot.live = locust_core::thread_view::live_line(&events, true, "2026-09-04T21:47:00.000Z", false);
-        let drawn = thread_text(&items, &mut s);
-        // ThreadItems.tsx (0.631): the words, then the clock, then the plan's step.
+        let els = thread_elements(&items, &mut s);
+        let drawn = els.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>().join("\n");
+        // ThreadItems.tsx:1198,1233,1251–1258: action, elapsed clock, then plan step.
         let action_at = drawn.find("Running npm test").expect("live action");
         let step_at = drawn.find("step 2 of 3").expect("plan step");
         assert!(action_at < step_at, "{drawn}");
         let between = &drawn[action_at + "Running npm test".len()..step_at];
-        // The clock's own "· " (`.lc-livestep__clock::before`).
-        assert!(between.lines().any(|line| line == "·") && between.contains("s"), "separate clock dot and duration sit between action and step: {drawn}");
+        assert!(between.lines().any(|line| line.ends_with('s')) && !between.lines().any(|line| line == "·"),
+            "elapsed text, not a standalone separator, sits between action and step: {drawn}");
+        // shell.css:10162–10164 generates a dot in paint before the elapsed words.
+        let keyed = |key| els.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+        let dot = keyed("live-step-time-dot");
+        let time = keyed("live-step-time");
+        assert_eq!((dot.role, dot.text.as_deref()), ("presentation", None));
+        assert!(dot.rect[2] > 0.0 && dot.rect[0] + dot.rect[2] <= time.rect[0] + 0.02,
+            "the generated dot has its own nonempty box ahead of the clock");
     }
 
     #[test]
