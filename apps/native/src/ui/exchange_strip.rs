@@ -186,10 +186,14 @@ fn strip(s: &State, p: &Palette, exchange: &ExchangeOverview, cap: u32, tip_key:
     }
     let mut strip = frame().px(l.t.px("space-4")).py(l.t.px("space-2")).role("status").label("Exchange");
     if !live {
+        // ExchangeStrip.tsx:73–81, shell.css:3525–3531. The bare HTML button
+        // keeps Chromium's 1px block and 6px inline padding. Its icon stays
+        // on the inline baseline (3px below the box top in the pinned capture).
         strip = strip.child(row().key("exchange-collapse").self_end().role("button")
+            .h(type_::BODY.line_height + 2.0).px(6.0).pt(3.0).items_start()
             .label("Collapse the exchange").expanded(true).focusable(true)
             .focus_ring(2.0, 2.0, l.c("focus-ring")).cursor(rune::Cursor::Pointer)
-            .child(glyph(&l, &icons::CHEVRON_DOWN, 12.0, Some(muted)).a11y_hidden())
+            .child(glyph(&l, &icons::CHEVRON_DOWN, 12.0, Some(muted)).key("exchange-collapse-icon").a11y_hidden())
             .on_press(|s: &mut State| s.exchange_open = None));
     }
     let label = rune::TextStyle { weight: 600.0, ..type_::LABEL };
@@ -321,6 +325,19 @@ mod parity_tests {
             let [_, _, width, _] = keyed(&rt, "exchange-strip").rect;
             let expected = (body.rect[2] * rate).clamp(min, max);
             assert!((width - expected).abs() < 0.1, "open={open} live={live} compact={compact}: {width} vs {expected}");
+            if open {
+                // ExchangeStrip.tsx:73–81 and shell.css:3525–3531 leave
+                // Chromium's button padding intact. Pinned computed padding
+                // is 1px 6px; the 12px inline SVG sits 3px under that box's top.
+                let t = crate::look::tokens(true);
+                let leading = t.raw("leading-prose").parse::<f32>().unwrap();
+                let fold = keyed(&rt, "exchange-collapse").rect;
+                let icon = keyed(&rt, "exchange-collapse-icon").rect;
+                assert!((fold[2] - (icon[2] + 12.0)).abs() < 0.1, "the UA's two 6px insets: {fold:?}");
+                assert!((fold[3] - (t.px("text-description") * leading + 2.0)).abs() < 0.1, "the UA's 1px insets outside the body line: {fold:?}");
+                assert!((icon[0] - fold[0] - 6.0).abs() < 0.1 && (icon[1] - fold[1] - 3.0).abs() < 0.1,
+                    "inline chevron occupies its authored baseline slot: {icon:?} in {fold:?}");
+            }
         }
     }
 
