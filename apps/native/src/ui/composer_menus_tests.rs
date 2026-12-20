@@ -200,4 +200,3 @@ fn the_picker_lists_routes_and_nothing_before_them() {
     let all = drawn(crate::scenes::menu_model_scene);
     assert!(!all.iter().any(|e| e.text.as_deref() == Some("Teammate’s own")), "RoutePicker.tsx has no row before the routes");
 }
-
