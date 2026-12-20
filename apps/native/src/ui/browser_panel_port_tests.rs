@@ -1388,6 +1388,10 @@ fn a_new_browser_activity_alone_asks_the_window_to_look_again() {
     // On a Mac `poll` looks only with a view to look at.
     super::attach_in_tests();
     let mut rt = panel(|s| {
+        // Set up already, so its first poll never installs this test's browser for the whole process: `cargo test`
+        // runs the window's tests in one process, and a later window drive then waited on this host for a turn that
+        // never started (exec 00e39f6a8's Mac job, 20 Dec; engine_calls.rs's one-process install rule).
+        s.browser.initialized = true;
         tab(s, "Locust", "https://example.com/");
     });
     let mut settled = true;
