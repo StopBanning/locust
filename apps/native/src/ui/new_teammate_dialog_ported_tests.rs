@@ -105,9 +105,11 @@ fn draw(s: State) -> Runtime<State> {
     rt
 }
 
-/// The Team screen as the window builds it (`people_panel::view`), the dialog open over it.
-fn draw_screen(s: State, size: (f32, f32)) -> Runtime<State> {
-    let mut rt = Runtime::new(s, |s, _| view(s, &Palette::new(true)), size, Env::new(true, 1.0));
+/// App.tsx:11610–11624 mounts New/Edit teammate outside the workroom,
+/// so these dialog interaction tests mount the app shell, not just the pane.
+fn draw_screen(mut s: State, size: (f32, f32)) -> Runtime<State> {
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    let mut rt = Runtime::new(s, crate::view, size, Env::new(true, 1.0));
     for _ in 0..6 {
         rt.frame(0.05);
     }
@@ -601,22 +603,39 @@ fn own_browser_sign_ins_is_a_switch_that_writes_at_once() {
 
 #[test]
 fn the_team_screen_opens_the_dialog_over_itself() {
-    // The call site: `people_panel::view` draws the dialog in the scrim over the screen, not in the screen's flow.
+    // App.tsx:11610–11624 (3f8b2e0b2) owns the dialog at the shell;
+    // shell.css:10661–10671 starts its scrim below the title bar, over the sidebar too.
+    let l = look();
     let mut s = state(Some(wren()));
-    crate::pages::show(&mut s, crate::pages::Page::Team);
     s.people_panel.form_open = false;
-    let mut rt = draw_screen(s, (1100.0, 800.0));
+    let mut rt = draw_screen(s, (1219.0, 800.0));
     assert!(!has(&rt, "team-form"));
-    rt.update(|s, _| crate::people_panel::edit(s, None));
-    for _ in 0..6 {
-        rt.frame(0.05);
-    }
+    press(&mut rt, "team-new");
     let scrim = info(&rt, "team-dialog-scrim");
+    let window = info(&rt, "app-window");
     let screen = info(&rt, "people-screen");
-    assert!(near(scrim.rect[2], screen.rect[2]) && near(scrim.rect[3], screen.rect[3]), "over the whole screen");
+    let inset: Vec<f32> = decl(".lc-scrim", "inset").split_whitespace()
+        .map(|v| if v == "0" { 0.0 } else { length(&l, v) }).collect();
+    let top = inset[0];
+    assert!(scrim.rect[0] < screen.rect[0], "the sidebar is under the scrim too");
+    let expected = [window.rect[0] + inset[3], window.rect[1] + top,
+        window.rect[2] - inset[1] - inset[3], window.rect[3] - top - inset[2]];
+    assert!(scrim.rect.into_iter().zip(expected).all(|(actual, expected)| near(actual, expected)),
+        "shell.css .lc-scrim inset: {:?}, expected {:?}", scrim.rect, expected);
+    assert!(same(scrim.fill, colour(&l, ".lc-scrim", "background")));
     let dialog = info(&rt, "team-form");
-    assert!(near(dialog.rect[0] + dialog.rect[2] / 2.0, scrim.rect[0] + scrim.rect[2] / 2.0), "centred");
-    assert!(!rt.elements().into_iter().any(|e| e.key.as_deref() == Some("team-form") && e.rect[1] > scrim.rect[1] + scrim.rect[3]));
+    for axis in [0, 1] {
+        assert!(near(dialog.rect[axis] + dialog.rect[axis + 2] / 2.0,
+            scrim.rect[axis] + scrim.rect[axis + 2] / 2.0), "centred along axis {axis}");
+    }
+    assert!(dialog.rect[1] + dialog.rect[3] <= scrim.rect[1] + scrim.rect[3]);
+    // The scrim itself has no onClick; the dialog's own close button does (NewTeammateDialog.tsx:497–505).
+    rt.pointer_down(32.0, dialog.rect[1] + 20.0);
+    rt.pointer_up(32.0, dialog.rect[1] + 20.0);
+    rt.frame(0.05);
+    assert!(has(&rt, "team-form"), "a press on the dim sidebar does not dismiss the dialog");
+    press(&mut rt, "team-dialog-close");
+    assert!(!has(&rt, "team-form"));
 }
 
 #[test]
