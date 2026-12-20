@@ -376,3 +376,62 @@ fn a_key_is_refused_even_without_a_writable_team_store() {
     rt.state.data = store;
     assert_eq!(current_teammate_instructions(&rt.state, "tm_ada").as_deref(), Some(PRIOR));
 }
+
+// case: InstructionsCard.tsx:29–36 and shell.css:10609–10617,19031–19033: a saved
+// answer is a muted standing note with the check, and its long sentence uses pretty wrapping.
+#[test]
+fn job175_the_saved_interview_note_keeps_electrons_status_and_pretty_wrapping() {
+    const WORDS: &str = "Saved as Ada’s instructions. Ada follows them from its next turn; change them any time in Ada’s settings.";
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    const TSX: &str = include_str!("../../../desktop/src/renderer/src/components/InstructionsCard.tsx");
+    let diagnostic = CSS.split_once(".lc-diagnostic {").unwrap().1.split('}').next().unwrap();
+    let check = TSX.split_once("if (saved) {").unwrap().1.split("return (").nth(1).unwrap().split("</div>").next().unwrap();
+    assert!(check.contains("role=\"status\"") && check.contains("name=\"check\" size={12}"));
+    assert!(diagnostic.contains("text-wrap: pretty;") && diagnostic.contains("border-left: 2px solid var(--lc-border-card)"));
+
+    fn words<S: 'static>(rt: &Runtime<S>) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref() == Some(WORDS)).expect("saved note is mounted")
+    }
+    fn painted_lines<S: 'static>(rt: &Runtime<S>, [x, y, w, h]: [f32; 4]) -> Vec<usize> {
+        let line = type_::BODY.line_px();
+        let mut counts = vec![0; (h / line).round() as usize];
+        for glyph in rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH
+            && i.rect[0] >= x - 1.0 && i.rect[0] < x + w && i.rect[1] >= y && i.rect[1] < y + h)
+        {
+            if let Some(count) = counts.get_mut(((glyph.rect[1] - y) / line).floor() as usize) { *count += 1; }
+        }
+        while counts.last() == Some(&0) { counts.pop(); }
+        counts
+    }
+    let (_root, mut actual) = window(Some(WRITTEN));
+    let saved = element(&actual, "instructions-card-saved");
+    assert_eq!(saved.role, "status");
+    assert_eq!(saved.fill, Color::TRANSPARENT);
+    assert_eq!(element(&actual, "instructions-card-icon").rect[2..], [12.0, 12.0]);
+    assert_eq!(words(&actual).text_color, Some(controls::Look::new(true).c("text-muted")));
+    assert!(actual.find("instructions-card-input").is_none());
+    let oracle = |pretty| Runtime::new(pretty, |&pretty, _| {
+        let label = text(WORDS).font(type_::BODY).wrap();
+        if pretty { label.pretty_lines() } else { label }
+    }, (400.0, 240.0), Env::new(true, 1.0));
+    let mut pretty = oracle(true);
+    let mut plain = oracle(false);
+    let mut witnessed = 0;
+    for width in (520..=1100).step_by(5) {
+        actual.set_viewport((width as f32, 1200.0), 1.0);
+        actual.frame(0.0);
+        let bounds = words(&actual).rect;
+        pretty.set_viewport((bounds[2], 240.0), 1.0);
+        plain.set_viewport((bounds[2], 240.0), 1.0);
+        pretty.frame(0.0);
+        plain.frame(0.0);
+        let want = painted_lines(&pretty, words(&pretty).rect);
+        let greedy = painted_lines(&plain, words(&plain).rect);
+        if want != greedy && want.iter().all(|count| *count > 0) {
+            assert_eq!(painted_lines(&actual, bounds), want, "the real thread's saved note at {width}px");
+            witnessed += 1;
+            if witnessed == 3 { break; }
+        }
+    }
+    assert!(witnessed > 0, "exercise a width at which pretty wrapping changes the saved line");
+}

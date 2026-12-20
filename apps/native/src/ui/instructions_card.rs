@@ -150,9 +150,11 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
                     text(format!(
                         "Saved as {name}’s instructions. {name} follows them from its next turn; change them any time in {name}’s settings."
                     ))
+                    // The saved status itself is a diagnostic, so it inherits
+                    // text-wrap: pretty (InstructionsCard.tsx:31–36, shell.css:10609–10617).
                     .font(type_::BODY)
                     .color(l.c("text-muted"))
-                    .wrap(),
+                    .pretty_lines(),
                 ),
         );
     }
