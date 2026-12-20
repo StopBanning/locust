@@ -4499,12 +4499,22 @@ impl KeptSourceKey {
 /// App.tsx:10517–10533 / compareRows.ts:43–45: find the tune through any
 /// recorded turn of the conversation on screen, never the last Compare page.
 fn shown_kept_tune(s: &State) -> Option<(&str, &Compare)> {
-    if !crate::pages::is(s, crate::pages::Page::Conversation) { return None; }
+    if !crate::pages::is(s, crate::pages::Page::Conversation)
+        || !s.compare.compares.iter().any(locust_core::tune::is_kept_tune)
+    {
+        return None;
+    }
     let pane = s.ledger.as_ref().filter(|pane| !pane.loading)?;
     let conversation = pane.conversation.conversation_id.as_deref()?;
-    let mut ids: Vec<String> = pane.snapshot.turn_metas.iter().map(|meta| meta.mission_id.clone()).collect();
-    ids.extend([conversation.to_owned(), pane.snapshot.tip.clone()]);
-    let compare = sidebar::comparison_of(s, &ids)?;
+    let belongs = |id: &String| {
+        id == conversation || id == &pane.snapshot.tip
+            || pane.snapshot.turn_metas.iter().any(|meta| &meta.mission_id == id)
+    };
+    // comparisonOf takes the first belonging comparison, not the first kept
+    // one. Borrow these IDs so a long conversation's paint copies no strings.
+    let compare = s.compare.compares.iter().find(|cmp| {
+        cmp.slots.iter().any(|slot| slot.mission_ids.iter().chain(&slot.retried).any(belongs))
+    })?;
     locust_core::tune::is_kept_tune(compare).then_some((conversation, compare))
 }
 
