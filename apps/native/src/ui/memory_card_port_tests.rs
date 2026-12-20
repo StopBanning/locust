@@ -316,3 +316,44 @@ fn a_long_memory_list_draws_only_this_conversations_lines_and_is_left_as_it_was(
     assert!(node(&rt, SECOND).is_none());
     assert_eq!(rt.state.people_panel.memories, before);
 }
+
+
+#[test]
+fn the_workroom_replaces_the_memory_button_background_on_hover_and_back_at_once() {
+    // case: MemoryCard.tsx:75–82 and shell.css:1958–1976 — on hover,
+    // the same rounded button uses the alpha wash *instead of* raised.
+    // It has no transition, and the rest/hover backgrounds share one edge.
+    let current = "memory-card-head-synthetic-ledger";
+    let rest = "memory-card-wash-rest-synthetic-ledger";
+    let hot = "memory-card-wash-hover-synthetic-ledger";
+    for dark in [true, false] {
+        let mut state = State::default();
+        crate::scenes::thread_end_scene(&mut state);
+        state.appearance = Some(dark);
+        let mut rt = Runtime::new(state, crate::view, (1219.0, 800.0), Env::new(dark, 1.0));
+        settle(&mut rt);
+        let l = crate::look::controls::Look::new(dark);
+        let token = |decl: &str| l.c(decl.strip_prefix("var(--lc-").unwrap().strip_suffix(')').unwrap());
+        let resting = token(declaration(".lc-activity", "background"));
+        let pointer = token(declaration(".lc-activity:hover", "background"));
+        let ground = l.c("bg-window");
+        let paint = |rt: &Runtime<State>| {
+            [current, rest, hot].into_iter().filter_map(|key| rt.painted_fill(key))
+                .fold(ground.premul(1.0), |under, fill| rune::color::over(fill.premul(1.0), under))
+        };
+        let same = |actual: [f32; 4], expected: [f32; 4], at: &str| {
+            assert!(actual.iter().zip(expected).all(|(a, b)| (a - b).abs() < 0.002),
+                "{at}, dark={dark}: {actual:?} vs {expected:?}");
+        };
+        let expected = rune::color::over(resting.premul(1.0), ground.premul(1.0));
+        same(paint(&rt), expected, "resting button");
+        let [x, y, w, h] = shown(&rt, current).rect;
+        rt.pointer_move(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.0);
+        same(paint(&rt), rune::color::over(pointer.premul(1.0), ground.premul(1.0)),
+            "the alpha hover wash does not sit over the resting fill");
+        rt.pointer_move(15.0, 750.0);
+        rt.frame(0.0);
+        same(paint(&rt), expected, "the untransitioned hover returns immediately");
+    }
+}
