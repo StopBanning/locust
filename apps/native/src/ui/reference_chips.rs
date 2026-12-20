@@ -282,10 +282,12 @@ pub(super) fn folder_menu(s: &State, l: &crate::look::controls::Look) -> Option<
                 .color(l.c("text-muted")).w_full().truncate().shrink());
         let picked = folder.clone();
         let drawn_owner = owner.clone();
+        // shell.css:13413,13416–13418; the same fade as the chat-mode rows.
+        let hover = rune::Curve::tween(crate::look::motion::CHAT_MODE_ITEM_HOVER_SECONDS, rune::Easing::EASE);
         let row = row().key(format!("folder-menu-recent-{}", folder.id)).w_full().items_start()
             .gap(l.t.px("space-4")).py(10.0).px(12.0).child(words)
             .children(chosen.then(|| crate::look::controls::glyph(l, &crate::look::icons::CHECK, 13.0, Some(l.c("text-secondary")))))
-            .hover(l.c("hover-surface-strong")).role("menuitemradio").checked(chosen)
+            .hover(l.c("hover-surface-strong")).hover_motion(hover, hover).role("menuitemradio").checked(chosen)
             .label(folder.name.clone()).help(folder.path.clone()).focusable(true)
             .on_press_tx(move |s: &mut State, tx| open_recent_folder(s, tx, &drawn_owner, &picked));
         menu = menu.child(row);

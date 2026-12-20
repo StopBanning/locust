@@ -2644,6 +2644,20 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
             crate::claude_cloud_panel::choose(s, false);
             crate::cloud_tasks::choose(s, true);
         }));
+    } else if composer_target(s).is_some_and(|target| {
+        // App.tsx:10996–11040 always passes Cloud. OpenCode is the exception here:
+        // Electron routes it to a Codespace which the Native composer cannot launch.
+        target.pick(s).and_then(|pick| pick.runtime.as_deref())
+            .or(target.teammate.runtime.as_deref()).unwrap_or_else(|| default_composer_runtime(s)) != "opencode"
+    }) {
+        const REFUSAL: &str = "Cloud runs on Codex, Claude or OpenCode: pick one of their models first.";
+        // Composer.tsx:2438,2458–2463,2483: aria-disabled in Electron still
+        // takes a press to surface the reason, unlike a disabled HTML button.
+        menu = menu.child(chat_mode_item(l, "compare-mode-cloud", "Cloud", REFUSAL, &CLOUD, false)
+            .help(REFUSAL).on_press(|s: &mut State| {
+                s.compare.mode_menu = false;
+                s.composer_note = Some(REFUSAL.to_owned());
+            }));
     }
     Some(menu)
 }
