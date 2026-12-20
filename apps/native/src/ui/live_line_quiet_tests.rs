@@ -220,7 +220,7 @@ fn the_mounted_quiet_stop_follows_the_unrounded_mono_note_at_the_css_margin() {
 fn the_clock_and_quiet_separators_paint_without_exporting_words() {
     let rt = turn_runtime(10.0, 7.0, &[started(), message("ONE", true)]);
     let els = rt.elements();
-    let a11y = rune::a11y::dump::json(&rt.accessibility_tree(), false).to_string();
+    let a11y = rt.accessibility_json().to_string();
     for key in ["live-step-time-dot", "live-step-quiet-dot"] {
         let dot = keyed(&els, key).unwrap_or_else(|| panic!("the generated box for {key}"));
         assert_eq!((dot.role, dot.text.as_deref()), ("presentation", None));
