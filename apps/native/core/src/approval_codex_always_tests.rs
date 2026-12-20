@@ -43,6 +43,13 @@ fn a_codex_command_is_kept_by_its_exact_text_and_a_change_by_its_paths() {
 
 #[test]
 fn an_always_on_a_codex_command_is_answered_once_and_kept_by_locust_for_that_command_alone() {
+    // Its own empty rule store, held for the whole test: an earlier Always is used only when the saved rules can be
+    // read, and without this the test read whatever store another test had installed, or the machine's own. In
+    // GitHub's one-process Mac run that store was another test's, mid-swap, so the repeat was asked again and cut off
+    // ("Interrupted while waiting for approval", exec run 50636971231, 20 Dec).
+    let root = std::env::temp_dir().join(format!("codex-always-once-{}", crate::invariants::unique_nanos()));
+    let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    let _hook = crate::native::hooks::install(store, None);
     let ch = Channel::new();
     let first = ask(&ch, "git push origin main");
     let card = answer_first(&ch, Decision::ApproveAlways);
@@ -58,6 +65,7 @@ fn an_always_on_a_codex_command_is_answered_once_and_kept_by_locust_for_that_com
     let asked = answer_first(&ch, Decision::Deny);
     assert_eq!(asked.always_key.as_deref(), Some("codex:command:git push origin release"));
     assert_eq!(other.join().unwrap().unwrap(), json!({"decision": "decline"}));
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
