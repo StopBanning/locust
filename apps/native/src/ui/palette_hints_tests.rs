@@ -288,3 +288,37 @@ fn the_first_row_is_chosen_again_only_when_the_words_change() {
     assert_eq!(rt.state.palette_query.text, "se");
     assert_eq!(rt.state.palette_index, 0, "new words choose the first match");
 }
+
+#[test]
+fn job173_the_window_palette_close_fades_and_presses_like_electrons_close() {
+    // CommandPalette.tsx:128–144: name the dialog for accessibility,
+    // but draw only the search and close controls. shell.css:10753–10783
+    // gives that close button its hover and active states.
+    assert!(PALETTE_TSX.contains("className=\"lc-dialog__close\" aria-label=\"Close palette\""));
+    let fade = dark_token("motion-hover").trim_end_matches("ms").parse::<f64>().unwrap() / 1000.0;
+    let l = Look::new(true);
+    let mut rt = draw_on(state("darwin"), "darwin");
+    assert_eq!(info(&rt, "command-palette").label.as_deref(), Some("Command palette"));
+    assert!(!rt.elements().iter().any(|el| el.text.as_deref() == Some("Command palette")));
+    let key = "palette-close";
+    let button = info(&rt, key);
+    let x = button.rect[0] + button.rect[2] / 2.0;
+    let y = button.rect[1] + button.rect[3] / 2.0;
+    let hover = decl(".lc-dialog__close:hover", "background").trim_start_matches("var(--lc-").trim_end_matches(')');
+    let active = decl(".lc-dialog__close:active", "background").trim_start_matches("var(--lc-").trim_end_matches(')');
+    assert!(same(button.fill, Color::TRANSPARENT));
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    rt.frame(fade / 2.0);
+    let ramp = info(&rt, key).hover;
+    assert!(ramp > 0.0 && ramp < 1.0, "there is a hover fade, not a snap ({ramp})");
+    rt.frame(fade);
+    assert!(same(info(&rt, key).fill, l.c(hover)));
+    rt.pointer_down(x, y);
+    rt.frame(0.0);
+    rt.frame(fade);
+    assert!(same(info(&rt, key).fill, l.c(active)), "the rendered close gains the active wash");
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert!(!rt.state.palette_open, "release closes the palette");
+}
