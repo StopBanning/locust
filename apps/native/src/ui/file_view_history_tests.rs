@@ -171,3 +171,77 @@ fn render_job175_historical_file() {
             ]));
     }
 }
+
+// case: Electron 3f8b2e0b2 App.tsx:7176,10535,10661,11180–11187;
+// Thread.tsx:1358–1365,1856–1858; missionView.ts:4277–4298.
+// The viewer is a sibling of the thread, not a change to its running state.
+fn viewing_a_file_beside_a_turn(s: &mut State, running: bool) {
+    let began = "2026-11-08T21:24:00Z";
+    let pane = s.ledger.as_mut().unwrap();
+    pane.snapshot.running = running;
+    pane.snapshot.live = locust_core::thread_view::live_line(
+        &[
+            serde_json::json!({"type": "run.started", "occurredAt": began, "payload": {}}),
+            serde_json::json!({"type": "tool.started", "occurredAt": began, "payload": {
+                "itemId":"working", "name":"Bash", "title":"Check the plan", "command":"printf plan",
+            }}),
+        ], running, began, false,
+    );
+    s.scene_live_now_ms = Some(chrono::DateTime::parse_from_rfc3339(began).unwrap().timestamp_millis() + 3000);
+    if !running {
+        // The file setup inherits thread-rich; a restored completed turn does
+        // not have any of that scene's in-flight state.
+        s.flight = None;
+        s.own_turn = None;
+        s.ledger_restored = true;
+        s.status = "Ready".into();
+        s.status_tone = StatusTone::Muted;
+    }
+}
+
+#[test]
+fn the_beside_file_keeps_a_live_line_only_while_the_shown_turn_runs() {
+    for running in [false, true] {
+        let (_root, mut s) = setup(true, false);
+        viewing_a_file_beside_a_turn(&mut s, running);
+        let mut rt = rune::Runtime::with_text(s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0),
+            rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")));
+        rt.frame(0.0);
+        assert!(words(&rt, "Ship on Tuesday"), "the real viewer must be open");
+        assert_eq!(has(&rt, "live-step-label"), running);
+        assert_eq!(has(&rt, "live-step-time"), running);
+        if running {
+            assert!(words(&rt, "Check the plan") && words(&rt, "3s"));
+        }
+    }
+}
+
+#[test]
+#[ignore = "opt-in same-record live and completed FileViewer witnesses"]
+fn render_job176_beside_file_live_and_settled() {
+    fn scene(dark: bool, running: bool) -> State {
+        let (_root, mut s) = setup(dark, false);
+        viewing_a_file_beside_a_turn(&mut s, running);
+        super::history::capture_selected_change(&mut s);
+        s
+    }
+    let out = PathBuf::from(std::env::var_os("JOB176_VIEWER_RENDER_DIR").unwrap());
+    for (dark, running, init) in [
+        (true, false, (|| scene(true, false)) as fn() -> State),
+        (false, false, || scene(false, false)),
+        (true, true, || scene(true, true)),
+        (false, true, || scene(false, true)),
+    ] {
+        let app = rune::App::new(rune::tooling::AppSpec {
+            fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+            ..rune::tooling::AppSpec::new("FileViewer besides the shown turn", (1219.0, 800.0), init, crate::view)
+        });
+        let theme = if dark { "dark" } else { "light" };
+        let phase = if running { "live" } else { "settled" };
+        let png = out.join(format!("viewer-{phase}-{theme}.png"));
+        rune::tooling::headless(app.srgb_blend(true).font_smoothing(type_::SMOOTHING),
+            rune::tooling::Args::parse_from(vec![
+                "--snap".into(), png.to_string_lossy().into_owned(), "--scale".into(), "1".into(), "--at".into(), "1".into(),
+            ]));
+    }
+}
