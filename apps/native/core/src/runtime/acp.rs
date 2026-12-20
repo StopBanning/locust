@@ -166,6 +166,27 @@ impl Default for Profile {
         }
     }
 }
+#[cfg(test)]
+thread_local! {
+    /// A test's stand-in for a thread that cannot be started, on its own thread only.
+    pub(crate) static LISTENING_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Starts a thread that carries one of the agent's pipes. One that cannot start leaves no process behind: the agent is
+/// stopped and waited for, and the run fails to start (opencode-acp-run.ts:234-238, listener registration).
+fn listen(child: &mut Child, carry: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    #[cfg(test)]
+    let started = if LISTENING_FAILS.with(std::cell::Cell::get) {
+        Err(io::Error::other("Cannot subscribe to transport"))
+    } else {
+        std::thread::Builder::new().spawn(carry).map(drop)
+    };
+    #[cfg(not(test))]
+    let started = std::thread::Builder::new().spawn(carry).map(drop);
+    started.inspect_err(|_| {
+        kill(child.id());
+        let _ = child.wait();
+    })
+}
 pub const CANCEL_GRACE: Duration = Duration::from_secs(3);
 const STREAM_CLOSED: &str = "The agent's output stream closed before its turn finished.";
 const AGENT_EXITED: &str = "The agent exited before its turn finished.";
@@ -256,7 +277,7 @@ impl Acp {
         let (input, writes) = mpsc::sync_channel::<Vec<u8>>(256);
         let fail = failure.clone();
         let pid = child.id();
-        std::thread::spawn(move || {
+        listen(&mut child, move || {
             for bytes in writes {
                 if let Err(e) = stdin.write_all(&bytes).and_then(|_| stdin.flush()) {
                     *crate::invariants::lock(&fail) = Some(format!("ACP stdin failed: {e}"));
@@ -264,7 +285,7 @@ impl Acp {
                     break;
                 }
             }
-        });
+        })?;
         let prompt_id = Arc::new(AtomicU64::new(0));
         let answered = Arc::new(AtomicBool::new(false));
         let observed_prompt = prompt_id.clone();
@@ -277,7 +298,7 @@ impl Acp {
         let (tx, lines) = mpsc::sync_channel(DEFAULT_MAX_QUEUED_RECORDS);
         let fail = failure.clone();
         let dead = gone.clone();
-        std::thread::spawn(move || {
+        listen(&mut child, move || {
             let mut reader = BufReader::new(stdout);
             loop {
                 let mut line = vec![];
@@ -309,7 +330,7 @@ impl Acp {
                     break;
                 }
             }
-        });
+        })?;
         let mut normal = AcpNormalizer::default();
         normal.started_at = crate::ledger_write::now();
         Ok(Self {
@@ -579,6 +600,16 @@ impl Acp {
         if !allow || chosen.is_none() {
             self.declined = true;
             if let Some(tool) = params["toolCall"]["toolCallId"].as_str() {
+                // Until its prompt is admitted an OpenCode run stages every record, a declined question's receipt
+                // among them, and one arriving with the stage full overflows (opencode-acp-run.ts:240-246, 72).
+                if self.profile.runtime == "opencode"
+                    && !self.admitted
+                    && self.normal.records >= DEFAULT_MAX_QUEUED_RECORDS as u64
+                {
+                    *crate::invariants::lock(&self.failure) = Some(OVERFLOW_MESSAGE.into());
+                    kill(self.child.id());
+                    return Err(err(OVERFLOW_MESSAGE));
+                }
                 self.normal.decline(tool);
             }
         }

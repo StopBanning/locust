@@ -8366,15 +8366,15 @@ packages/runtime-adapters/test/opencode-acp-profile.test.ts	fails a refused requ
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	refuses replacement when the stopped process never acknowledges exit	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	does not spawn a process for an already cancelled run	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	bounds a non-finite handshake option without overflowing the inner timer	yes
-packages/runtime-adapters/test/opencode-acp-profile.test.ts	cleans up a spawned process when listener registration fails	no
+packages/runtime-adapters/test/opencode-acp-profile.test.ts	cleans up a spawned process when listener registration fails	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	reports a failed spawn once without retrying an invalid command	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	keeps queued steering and excludes abandoned session receipts on a startup retry	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	clears the startup deadline when a long-running prompt is admitted	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	stops on record overflow without replacing the admitted process	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	settles a failed permission reply without an unhandled rejection or a second write	yes
 packages/runtime-adapters/test/opencode-acp-profile.test.ts	refuses an unadvertised model instead of silently changing the requested route	yes
-packages/runtime-adapters/test/opencode-acp-profile.test.ts	bounds staged pre-prompt permission receipts even when the inner queue keeps draining	no
-packages/runtime-adapters/test/opencode-asks-with-the-question-card.test.ts	on the server, ${sandbox}	no
+packages/runtime-adapters/test/opencode-acp-profile.test.ts	bounds staged pre-prompt permission receipts even when the inner queue keeps draining	yes
+packages/runtime-adapters/test/opencode-asks-with-the-question-card.test.ts	on the server, ${sandbox}	yes
 packages/runtime-adapters/test/opencode-asks-with-the-question-card.test.ts	on run, ${sandbox}	no
 packages/runtime-adapters/test/opencode-asks-with-the-question-card.test.ts	in Approve each, which asks for everything else	yes
 packages/runtime-adapters/test/opencode-asks-with-the-question-card.test.ts	in a worktree, beside the repository it may reach	yes

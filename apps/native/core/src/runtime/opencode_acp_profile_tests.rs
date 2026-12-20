@@ -49,6 +49,9 @@ prompt = None
 prompts = 0
 if scenario == 'ignore-stop':
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if scenario == 'linger':
+    # It outlives its pipes: only a stop ends it before its time.
+    time.sleep(30)
 def send(v):
     sys.stdout.write(json.dumps(dict(jsonrpc='2.0', **v)) + '\n'); sys.stdout.flush()
 def answer(m, r):
@@ -79,6 +82,17 @@ for line in sys.stdin:
         else:
             answer(m, {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True}})
     elif method == 'session/new':
+        if scenario == 'staged':
+            # It holds session/new and asks first, one permission at a time, reading each answer before the next:
+            # nothing waits unread, so only a bound on what is staged before the prompt can stop it. It writes
+            # `flooded` after its last question, which it reaches only if nothing stopped it.
+            for i in range(20100):
+                send({'id': 1000 + i, 'method': 'session/request_permission', 'params': {
+                    'toolCall': {'toolCallId': f'before-prompt-{i}'},
+                    'options': [{'kind': 'reject_once', 'optionId': 'no', 'name': 'Deny'}]}})
+                sys.stdin.readline()
+            open('flooded', 'w').close()
+            continue
         sid = 'abandoned-session' if scenario == 'abandoned' and attempt == 1 else SESSION
         answer(m, {'sessionId': sid, 'configOptions': options})
     elif method == 'session/load':
@@ -695,4 +709,82 @@ fn settles_a_failed_permission_reply_without_an_unhandled_rejection_or_a_second_
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(spawns(&t.0).len(), 1, "no replacement");
     assert_eq!(prompts(&t.0).len(), 1);
+}
+
+// case: bounds staged pre-prompt permission receipts even when the inner queue keeps draining
+#[test]
+fn a_flood_of_questions_before_the_prompt_is_bounded_like_the_records_after_it() {
+    // opencode-acp-run.ts:240-246: until the prompt is admitted, every record of the run (each declined question's
+    // receipt among them) is staged, and a record arriving with the stage full (`maxQueuedRecords`, 20 000 by
+    // default, :72) overflows: the process is stopped and the run fails at startup, not retried (:259).
+    let t = temp();
+    let mut rt = OpenCode::spawn(&mut command(&t.0, "staged")).unwrap();
+    rt.start(&turn(&t.0)).unwrap();
+    let events = drive(&mut rt);
+    assert!(!t.0.join("flooded").exists(), "the peer asked all its questions: nothing bounded them");
+    assert_eq!(
+        assert_failure(&events, "output-limit", "startup", 1),
+        "OpenCode sent output faster than Locust could record it. The run was stopped and was not retried."
+    );
+    let last = events.last().unwrap();
+    assert_eq!(last.kind, "run.failed", "{}", last.payload);
+    assert_eq!(last.payload["message"], "OpenCode sent output faster than Locust could record it. The run was stopped and was not retried.");
+    assert_eq!(last.payload["process"]["outputLimitExceeded"], true);
+    assert_eq!(last.payload["process"]["cancelled"], false);
+    assert_eq!(last.payload["process"]["exitCode"], Value::Null);
+    assert_eq!(last.payload["process"]["recordCount"], 0, "nothing staged became the run's record");
+    assert!(
+        events.iter().all(|e| e.kind == "run.failed" || e.payload["code"] == "opencode.output-limit"),
+        "nothing staged reached the record: {}",
+        shown(&events)
+    );
+    assert!(prompts(&t.0).is_empty(), "no prompt was sent");
+    assert_eq!(spawns(&t.0).len(), 1, "not retried");
+    let pid = spawns(&t.0)[0]["pid"].as_i64().unwrap();
+    let stat = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
+    let stat = String::from_utf8_lossy(&stat.stdout).trim().to_owned();
+    assert!(stat.is_empty() || stat.starts_with('Z'), "the process was stopped: {stat}");
+}
+
+/// The processes still running from this test's folder, and not yet reaped: those a run left behind.
+fn living(folder: &Path) -> Vec<String> {
+    let ps = Command::new("ps").args(["-eo", "stat=,args="]).output().unwrap();
+    String::from_utf8_lossy(&ps.stdout)
+        .lines()
+        .filter(|l| l.contains(&*folder.to_string_lossy()) && !l.trim_start().starts_with('Z'))
+        .map(str::to_owned)
+        .collect()
+}
+
+// case: cleans up a spawned process when listener registration fails
+#[test]
+fn a_started_process_whose_pipes_cannot_be_carried_is_stopped_and_the_start_fails_once() {
+    // opencode-acp-run.ts:234-238: the process started, its listeners could not be registered; it is stopped
+    // (`stopOwned`) and the run fails at startup as a process that could not start, not retried.
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            super::super::acp::LISTENING_FAILS.with(|f| f.set(false));
+        }
+    }
+    let t = temp();
+    let mut rt = OpenCode::spawn(&mut command(&t.0, "linger")).unwrap();
+    let events = {
+        let _restore = Restore;
+        super::super::acp::LISTENING_FAILS.with(|f| f.set(true));
+        rt.start(&turn(&t.0)).unwrap();
+        drive(&mut rt)
+    };
+    assert_eq!(
+        assert_failure(&events, "process-start-failed", "startup", 1),
+        "OpenCode's ACP process could not start. Check its installed command; no prompt was sent."
+    );
+    let last = events.last().unwrap();
+    assert_eq!(last.kind, "run.failed", "{}", shown(&events));
+    assert_eq!(last.payload["process"]["exitCode"], Value::Null);
+    assert_eq!(last.payload["process"]["terminationUnconfirmed"], false);
+    assert!(living(&t.0).is_empty(), "the process was left running: {:?}", living(&t.0));
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(spawns(&t.0).len() <= 1, "not retried");
+    assert!(prompts(&t.0).is_empty());
 }

@@ -508,10 +508,93 @@ fn a_voice_call_is_refused_a_mode_even_with_the_switch_on() {
         }
         let r = on_call.call("start_conversation", &call);
         assert!(r.is_error, "{args}");
-        assert_eq!(r.text, "The call uses the teammate’s own agent, model, mode and folder. Nothing was started.");
+        // locust-mcp-tools.ts:220-222 at 3f8b2e0b2: the call's copy is made without appChooses (index.ts:10512-10531).
+        assert_eq!(r.text, "This server does not take a mode or folder. Leave them out. Nothing was started.");
     }
     assert_eq!(on_call.locust.starts.load(Ordering::SeqCst), 0);
     // The same server, not on a call, takes the mode: the refusal is the call's, not the switch's.
     let tools = tools(true);
     assert!(!tools.call("start_conversation", &json!({"teammate": "Scout", "message": "Fix it.", "mode": "auto"})).is_error);
+}
+
+// locust-mcp-tools.ts:187 and :210 at 3f8b2e0b2: the call's copy offers no models (index.ts:10512-10531), so a model or
+// an effort is refused in choiceOf's words, before the mode and folder are looked at.
+#[test]
+fn a_voice_call_is_refused_a_model_or_effort_in_electrons_words() {
+    let gated = Gated::default();
+    gated.own.store(true, Ordering::SeqCst);
+    let scope = Arc::new(crate::door_tools::VoiceScope::new(std::env::temp_dir(), None));
+    let on_call = Tools::new(gated).with_voice(scope);
+    for args in [json!({"model": "gpt-5.5"}), json!({"effort": "high"}), json!({"model": "gpt-5.5", "mode": "auto"})] {
+        let mut call = json!({"teammate": "Scout", "message": "Fix it."});
+        for (k, v) in args.as_object().unwrap() {
+            call[k] = v.clone();
+        }
+        let r = on_call.call("start_conversation", &call);
+        assert_eq!(
+            (r.is_error, r.text.as_str()),
+            (true, "This server does not take a model or effort. Leave them out to use the teammate’s own. Nothing was started."),
+            "{args}"
+        );
+    }
+    assert_eq!(on_call.locust.starts.load(Ordering::SeqCst), 0);
+}
+
+// The case's own fixture (other-apps-can-only-ask-locust-teammates.test.ts:71-75): a failed turn with the host's sentence
+// and no run.failed event; answerOf (locust-mcp-tools.ts:283) says the host's words.
+#[test]
+fn a_host_failure_with_no_failed_event_is_said_in_locusts_words() {
+    let tools = tools(false);
+    let mut t = turn("mission_1", true, vec![ev("message.delta", json!({"itemId": "a", "operation": "append", "text": "An earlier answer.", "final": true}))]);
+    t.host_failure_message = Some("The run could not save its record. Nothing was retried.".into());
+    tools.locust.fake.turns.lock().unwrap().insert("mission_1".into(), t);
+    let r = tools.call("read_reply", &json!({"conversation_id": "mission_1"}));
+    assert_eq!((r.is_error, r.text.as_str()), (true, "The run could not save its record. Nothing was retried."));
+}
+
+// The cases at other-apps-can-only-ask-locust-teammates.test.ts:18-23, 44-49 and 147-149 compare the whole result with
+// mcpText(JSON.stringify(...)): text only, no structuredContent. started() builds it in this order
+// (locust-mcp-tools.ts:257): conversation_id, runtime, mode, mode_asked, model, effort, folder.
+#[test]
+fn a_start_or_send_reply_is_text_only_and_says_what_ran_in_electrons_order() {
+    let tools = tools(false);
+    let r = tools.call("start_conversation", &json!({"teammate": "sCoUt", "message": "Review this.", "runtime": "claude"}));
+    assert_eq!(
+        r,
+        ToolResult::ok(r#"{"conversation_id":"m1","runtime":"codex","mode":"ask","model":"gpt-5.5","folder":"/known/open"}"#)
+    );
+    mission_1(&tools);
+    tools.locust.fake.live.lock().unwrap().clear();
+    let sent = tools.call("send_message", &json!({"conversation_id": "mission_1", "message": "And this?"}));
+    assert_eq!(
+        sent,
+        ToolResult::ok(r#"{"conversation_id":"mission_1","runtime":"codex","mode":"ask","model":"gpt-5.5","folder":"/known/open"}"#)
+    );
+}
+
+// started() serves send_message too (locust-mcp-tools.ts:208-222), so the conversation a call may continue is refused a
+// model, an effort, a mode or a folder in the same words, and nothing starts.
+#[test]
+fn a_voice_calls_own_conversation_is_refused_a_mode_or_model_in_the_same_words() {
+    let gated = Gated::default();
+    gated.own.store(true, Ordering::SeqCst);
+    let scope = Arc::new(crate::door_tools::VoiceScope::new(std::env::temp_dir(), Some("mission_1")));
+    let on_call = Tools::new(gated).with_voice(scope);
+    mission_1(&on_call);
+    let send = |extra: Value| {
+        let mut call = json!({"conversation_id": "mission_1", "message": "And this?"});
+        for (k, v) in extra.as_object().unwrap() {
+            call[k] = v.clone();
+        }
+        on_call.call("send_message", &call)
+    };
+    let mode = "This server does not take a mode or folder. Leave them out. Nothing was started.";
+    let model = "This server does not take a model or effort. Leave them out to use the teammate’s own. Nothing was started.";
+    assert_eq!(send(json!({"mode": "auto"})), ToolResult::refused(mode));
+    assert_eq!(send(json!({"folder": "/known/tmp"})), ToolResult::refused(mode));
+    assert_eq!(send(json!({"effort": "high"})), ToolResult::refused(model));
+    assert_eq!(on_call.locust.starts.load(Ordering::SeqCst), 0);
+    // Left out, the call's own conversation goes on.
+    assert!(!send(json!({})).is_error);
+    assert_eq!(on_call.locust.starts.load(Ordering::SeqCst), 1);
 }

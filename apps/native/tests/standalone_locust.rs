@@ -147,3 +147,84 @@ fn the_built_acp_command_routes_to_the_existing_agent() {
     let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(reply["result"]["protocolVersion"], 1);
 }
+
+// case: speaks newline-framed JSON on real stdio and stops its turn on EOF
+// packages/cli/test/an-editor-can-talk-to-a-locust-teammate.test.ts:149-180: the built command, `acp`, over its own
+// stdin and stdout; the in-process pipes test (acp_agent_sessions_tests.rs) drives acp_stdio, not the binary.
+#[test]
+fn the_built_acp_command_speaks_on_real_stdio_and_stops_its_turn_on_eof() {
+    use std::io::{BufRead, BufReader};
+    let profile = Temp::new();
+    let key = "synthetic capability";
+    let (_door, calls) = fake(&profile, move |name, _| match name {
+        "list_teammates" => ok(team()),
+        "cli/open" => ok(json!({"sessionId":"session-one","key":key,"teammate":team()[0],"workspace":"/project"})),
+        "cli/poll" => ok(json!({"turn":{"phase":"running"},"cursor":0,"events":[],"approvals":[]})),
+        _ => ok(json!({"ok":true})),
+    });
+    let mut child = profile.command().arg("acp")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let (lines_tx, lines) = std::sync::mpsc::channel();
+    let stdout = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if lines_tx.send(line.unwrap()).is_err() {
+                return;
+            }
+        }
+    });
+    let mut said = Vec::new();
+    let mut until = |what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if said.iter().any(|l: &String| l.contains(what)) {
+                return;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "no {what} in {said:?}");
+            if let Ok(line) = lines.recv_timeout(left) {
+                said.push(line);
+            }
+        }
+    };
+    writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}})).unwrap();
+    until("protocolVersion");
+    writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/project","mcpServers":[]}})).unwrap();
+    until("configOptions");
+    let opened: Value = serde_json::from_str(said.iter().find(|l| l.contains("configOptions")).unwrap()).unwrap();
+    let session = opened["result"]["sessionId"].as_str().unwrap().to_owned();
+    writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":session,"prompt":[{"type":"text","text":"Start"}]}})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !calls.lock().unwrap().iter().any(|(n, _)| n == "cli/poll") {
+        assert!(Instant::now() < deadline, "the turn never reached its poll");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(stdin);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the command did not end at EOF");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    reader.join().unwrap();
+    said.extend(lines.try_iter());
+    let mut errors = String::new();
+    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut errors).unwrap();
+    assert_eq!(status.code(), Some(0), "{errors}");
+    let names: Vec<String> = calls.lock().unwrap().iter().map(|(n, _)| n.clone()).collect();
+    assert!(names.iter().any(|n| n == "cli/cancel"), "{names:?}");
+    assert!(names.iter().any(|n| n == "cli/close"), "{names:?}");
+    for line in &said {
+        let value: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(value["jsonrpc"], "2.0", "{line}");
+        assert!(!line.contains(key), "{line}");
+    }
+    assert_eq!(errors, "");
+}

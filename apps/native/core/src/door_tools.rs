@@ -870,10 +870,18 @@ impl<L: Locust> Tools<L> {
             if name == "start_conversation" && args.get("teammate").is_none() {
                 return ToolResult::refused("This server starts a conversation only with a teammate. Name one from list_teammates. Nothing was started.");
             }
-            if matches!(name, "send_message" | "start_conversation")
-                && ["mode", "folder", "model", "effort", "runtime", "read_only", "cloud"].iter().any(|key| args.get(key).is_some())
-            {
-                return ToolResult::refused("The call uses the teammate’s own agent, model, mode and folder. Nothing was started.");
+            if matches!(name, "send_message" | "start_conversation") {
+                // The call's copy is made with no models and no appChooses (index.ts:10512-10531 at 3f8b2e0b2), so
+                // choiceOf refuses a model or effort first (locust-mcp-tools.ts:187, :210), then a mode or folder (:220-222).
+                if ["model", "effort"].iter().any(|key| args.get(key).is_some()) {
+                    return ToolResult::refused("This server does not take a model or effort. Leave them out to use the teammate’s own. Nothing was started.");
+                }
+                if ["mode", "folder"].iter().any(|key| args.get(key).is_some()) {
+                    return ToolResult::refused("This server does not take a mode or folder. Leave them out. Nothing was started.");
+                }
+                if ["runtime", "read_only", "cloud"].iter().any(|key| args.get(key).is_some()) {
+                    return ToolResult::refused("The call uses the teammate’s own agent, model, mode and folder. Nothing was started.");
+                }
             }
             if name == "start_conversation" && args["teammate"].as_str().is_none() {
                 return ToolResult::refused("Name a teammate returned by list_teammates. Nothing was started.");

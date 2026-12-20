@@ -295,6 +295,31 @@ mod tests {
         assert_eq!(shell_path("windows", Some("C:\\Windows"), "", &|_| Some("/nope".into())).as_deref(), Some("C:\\Windows"));
     }
 
+    // case: reads only what is between the markers, whatever a shell profile prints
+    // a-mac-app-sees-the-terminals-path.test.ts:31-35 asks through loginShellPath with its runner: the named shell, the
+    // marked printf (shell-path.ts:70), and nothing when the runner fails.
+    #[test]
+    fn the_login_shell_is_asked_between_markers_and_a_failed_ask_is_nothing() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let said = login_shell_path_with_runner(Some("/bin/zsh"), "/bin/bash", |shell, args| {
+            asked.borrow_mut().push((shell.to_owned(), args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>()));
+            Some("Welcome back!\n__LOCUST_PATH__/opt/homebrew/bin:/usr/bin__LOCUST_PATH__".into())
+        });
+        assert_eq!(said.as_deref(), Some("/opt/homebrew/bin:/usr/bin"));
+        assert_eq!(
+            *asked.borrow(),
+            [("/bin/zsh".to_owned(), vec!["-ilc".to_owned(), "printf \"__LOCUST_PATH__%s__LOCUST_PATH__\" \"$PATH\"".to_owned()])]
+        );
+        assert_eq!(login_shell_path_with_runner(Some("/bin/zsh"), "/bin/zsh", |_, _| None), None);
+        // A shell that is not a full path is not run: the fallback is (shell-path.ts:67).
+        let mut ran = String::new();
+        let _ = login_shell_path_with_runner(Some("zsh"), "/bin/bash", |shell, _| {
+            ran = shell.to_owned();
+            None
+        });
+        assert_eq!(ran, "/bin/bash");
+    }
+
     #[test]
     fn reads_only_what_is_between_the_markers_whatever_a_shell_profile_prints() {
         assert_eq!(

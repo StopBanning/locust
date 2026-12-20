@@ -216,6 +216,13 @@ impl OpenCode {
         }
         self.queued
             .extend(normal.finish("", Value::Null, self.cancelled(), Some(message), false));
+        // opencode-acp-run.ts:139: a run that overflowed says so in its completion, whatever its words.
+        if code == "output-limit"
+            && let Some(last) = self.queued.back_mut()
+            && last.kind == "run.failed"
+        {
+            last.payload["process"]["outputLimitExceeded"] = json!(true);
+        }
     }
 }
 /// opencode-acp-run.ts:259, the `output-limit` failure's words with `who` as OpenCode.
@@ -388,6 +395,11 @@ impl Runtime for OpenCode {
                         if Instant::now() < deadline {
                             continue;
                         }
+                    }
+                    if e.to_string() == super::acp::OVERFLOW_MESSAGE {
+                        // Its stage outrun before the prompt: not retried, in OpenCode's words (opencode-acp-run.ts:259).
+                        self.failure(OUTPUT_LIMIT, "output-limit", attempts, if admitted { "prompt" } else { "startup" });
+                        break;
                     }
                     let code = if Instant::now() >= deadline {
                         "startup-timeout"

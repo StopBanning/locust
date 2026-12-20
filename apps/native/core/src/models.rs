@@ -839,6 +839,21 @@ pub fn read_live_antigravity_usage() -> Option<String> {
     crate::antigravity_usage::antigravity_usage_text(&result)
 }
 
+/// model-catalog.ts:195 and :361: a Claude or a Cursor offers models only when ready. One the last sweep settled as
+/// not ready (signed out, a version that cannot run) is not run for its list; with no sweep held yet, or the agent
+/// still being checked, there is no answer to go by and it is asked, as Codex is (`codex_list_when_ready`).
+pub(crate) fn listed_when_ready(
+    held: Option<&[crate::agents::Found]>,
+    id: &str,
+    read: impl FnOnce() -> Option<Value>,
+) -> Option<Value> {
+    let found = held.and_then(|found| found.iter().find(|f| f.id == id));
+    if found.is_some_and(|f| !f.ready && !f.checking) {
+        return None;
+    }
+    read()
+}
+
 fn codex_model_list(limit: Duration) -> Option<(Value, Option<String>)> {
     codex_list_when_ready(crate::agents::held_answer().as_deref(), limit, || {
         let path = crate::runtime::discovery::find_named("codex").ok()?;
@@ -991,8 +1006,16 @@ impl CatalogSources {
         Self {
             limit: Duration::from_secs(20),
             codex: codex_model_list,
-            claude: |limit| output_of("claude", &["--help"], limit).as_deref().and_then(parse_claude_model_hints),
-            cursor: |limit| output_of("cursor-agent", &["--list-models"], limit).as_deref().and_then(parse_cursor_model_list),
+            claude: |limit| {
+                listed_when_ready(crate::agents::held_answer().as_deref(), "claude", || {
+                    output_of("claude", &["--help"], limit).as_deref().and_then(parse_claude_model_hints)
+                })
+            },
+            cursor: |limit| {
+                listed_when_ready(crate::agents::held_answer().as_deref(), "cursor", || {
+                    output_of("cursor-agent", &["--list-models"], limit).as_deref().and_then(parse_cursor_model_list)
+                })
+            },
             opencode: opencode_listing,
             agy: |limit| output_of("agy", &["models"], limit).as_deref().and_then(parse_agy_model_list),
             agy_found,
