@@ -635,3 +635,35 @@ fn the_copy_check_goes_when_its_hold_ends() {
     assert!(poll(&mut s), "the poll at the end of the hold rebuilds the window");
     assert!(s.compare.copied.is_none(), "and the check is gone");
 }
+
+#[test]
+fn a_comparison_draws_the_recorded_replies_and_thought_in_order_without_the_shared_ask_twice() {
+    // case: CompareView.tsx:404–449 draws the ask once and each cell through ThreadItems.
+    // shell.css:15051–15060 hides the face gutter inside each comparison answer.
+    assert!(VIEW_TSX.contains("items={cell.items}") && VIEW_TSX.contains("faces={false}"));
+    let rt = screen(|s| {
+        let snapshot = s.compare.snapshots.get_mut("m_a").unwrap();
+        snapshot.items = vec![
+            ledger::Item::Assistant { item_id: "earlier".into(), text: "An earlier turn must not appear.".into(), r#final: true },
+            ledger::Item::User("What does a git worktree let you do?".into()),
+            ledger::Item::Assistant { item_id: "prelude".into(), text: "**First answer**".into(), r#final: true },
+            ledger::Item::Thought { id: "compare_thought".into(), text: String::new(), duration_ms: Some(3000) },
+            ledger::Item::Assistant { item_id: "finish".into(), text: "Second answer".into(), r#final: true },
+        ];
+    });
+    let words = text_in(&rt, "compare-said-a");
+    assert_eq!(words, ["First answer", "Thought for 3s", "Second answer"]);
+    assert_eq!(text_in(&rt, "compare-question"), ["What does a git worktree let you do?"]);
+}
+
+#[test]
+fn a_column_that_only_thought_is_not_an_empty_answer() {
+    // case: CompareView.tsx:424–439 checks the cell's items, not the column's Copy text.
+    let rt = screen(|s| {
+        s.compare.snapshots.get_mut("m_b").unwrap().items = vec![
+            ledger::Item::Thought { id: "compare_thought_b".into(), text: String::new(), duration_ms: Some(3000) },
+        ];
+    });
+    assert_eq!(text_in(&rt, "compare-said-b"), ["Thought for 3s"]);
+    assert!(info(&rt, "compare-copy-b").disabled, "the column's Copy still needs reply words");
+}
