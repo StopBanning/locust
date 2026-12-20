@@ -481,3 +481,35 @@ fn job173_remove_has_electrons_destructive_wash_on_keyboard_focus_without_arming
     assert!(!info(&rt, key).focus_visible);
     assert!(same(rt.painted_fill(key).expect("painted Remove"), Color::TRANSPARENT), "blur leaves no wash");
 }
+
+#[test]
+fn job173_the_routines_card_starts_below_the_header_without_an_extra_inset() {
+    // AutomationsScreen.tsx:147–190,281–282 and shell.css:11529–11538,
+    // 17474–17478: the card is the first populated child after the header.
+    let l = look();
+    let (s, _root) = on_disk(json!([routine("rt_one", "Ship the release", Some(daily()))]));
+    let rt = window(s);
+    let head = info(&rt, "routines-header").rect;
+    let card = info(&rt, "routine-list").rect;
+    let margin = length(&l, decl(".lc-automations > .lc-routinelist", "margin-top"));
+    assert!((card[1] - (head[1] + head[3]) - margin).abs() < 0.5, "{head:?}, {card:?}: only the card margin");
+}
+
+#[test]
+fn job173_routine_lines_inherit_the_written_prose_leading() {
+    // shell.css:24–30,17441–17458,17490–17498,17850–17853. The control-sized
+    // name, its mono caption and the schedule inherit the same line-height.
+    const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let leading = TOKENS.split_once("--lc-leading-prose:").unwrap().1.split(';').next().unwrap().trim().parse::<f32>().unwrap();
+    let l = look();
+    let (s, _root) = on_disk(json!([routine("rt_one", "Ship the release", Some(daily()))]));
+    let rt = window(s);
+    let name     = ".lc-automations .lc-routinerow__name";
+    let meta     = ".lc-routinerow__meta";
+    let schedule = ".lc-automations .lc-routinerow__sched";
+    for (key, selector) in [("routine-title-rt_one", name), ("routine-chain-rt_one", meta), ("routine-when-rt_one", schedule)] {
+        let desired = leading * length(&l, decl(selector, "font-size"));
+        let got = info(&rt, key).rect[3];
+        assert!((got - desired).abs() < 0.5, "{key}: {got} vs {desired}");
+    }
+}
