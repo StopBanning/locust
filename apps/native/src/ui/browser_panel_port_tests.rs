@@ -1299,3 +1299,46 @@ fn a_long_address_stays_on_one_line() {
     let after = info(&rt, "browser-address").rect;
     close(after[3], before[3], "the address field's height with a long address");
 }
+
+// case: BrowserPanel.tsx:329–417; shell.css:470–493,19011–19013,24690–24696,24908.
+#[test]
+fn the_browser_tool_band_follows_the_address_and_leaves_on_completion() {
+    let mut rt = panel(|s| {
+        tab(s, "Locust", "https://example.com/");
+        s.browser.local_error = Some("The page could not be read.".into());
+    });
+    assert!(!has(&rt, "browser-activity"));
+    let host = rt.state.browser.host.clone();
+    let ticket = crate::invariants::lock(&host).begin_activity(crate::browser::Activity {
+        teammate: "unlisted".into(),
+        action: "Reading page",
+        detail: Some("https://example.com/".into()),
+    });
+    rt.invalidate();
+    rt.frame(0.1);
+    let bar = info(&rt, "browser-bar");
+    let activity = info(&rt, "browser-activity");
+    let dot = info(&rt, "browser-activity-dot");
+    let words = info(&rt, "browser-activity-words");
+    let error = info(&rt, "browser-error");
+    assert_eq!(words.text.as_deref(), Some("Teammate · Reading page — https://example.com/"));
+    assert_eq!(activity.role, "status");
+    assert!(states(&a11y(&rt, "browser-activity")).contains(&"live-polite".to_owned()));
+    close(activity.rect[1], bottom(bar.rect), "activity starts below address");
+    close(error.rect[1], bottom(activity.rect), "error follows activity");
+    let selector = ".lc-browser__activity";
+    let [pad_y, _, _, pad_x] = sides(&css(selector, "padding"));
+    close(dot.rect[0] - activity.rect[0], pad_x, "activity left inset");
+    close(words.rect[1] - activity.rect[1], pad_y, "activity top inset");
+    close(words.rect[0] - right(dot.rect), length(&css(selector, "gap")), "activity gap");
+    close(dot.rect[2], length(&css(".lc-dot", "width")), "activity dot");
+    close(size_of(&rt, &words), length(&css(selector, "font-size")), "activity face");
+    assert_eq!(dot.fill, colour(&css(".lc-tone-live.lc-tone-live", "color")));
+    assert_eq!(activity.fill, colour(&css(selector, "background")));
+    assert_eq!(words.text_color, Some(colour(&css(selector, "color"))));
+    crate::invariants::lock(&host).end_activity(ticket);
+    rt.invalidate();
+    rt.frame(0.1);
+    assert!(!has(&rt, "browser-activity"), "a completed tool does not leave a ghost status");
+    close(info(&rt, "browser-error").rect[1], bottom(info(&rt, "browser-bar").rect), "the address is again beside the error");
+}

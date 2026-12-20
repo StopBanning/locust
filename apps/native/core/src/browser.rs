@@ -52,8 +52,17 @@ pub struct Tab {
     pub network: VecDeque<Value>,
     pub commands: VecDeque<Command>,
 }
+/// One teammate tool while the browser host is answering it (browser-host.ts:789–805).
+pub struct Activity {
+    pub teammate: String,
+    pub action: &'static str,
+    pub detail: Option<String>,
+}
+
 pub struct Host {
     pub tabs: Vec<Tab>,
+    pub activities: std::collections::BTreeMap<u64, Activity>,
+    pub activity_revision: u64,
     pub wake_first_tab: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     pub active: Option<u64>,
     pub next: u64,
@@ -75,6 +84,8 @@ impl Default for Host {
     fn default() -> Self {
         Self {
             tabs: vec![],
+            activities: Default::default(),
+            activity_revision: 0,
             wake_first_tab: None,
             active: None,
             next: 0,
@@ -95,6 +106,23 @@ impl Default for Host {
     }
 }
 impl Host {
+    /// Invalidate the chrome at both ends, using the existing browser host wake.
+    pub fn begin_activity(&mut self, activity: Activity) -> u64 {
+        self.open = true;
+        self.activity_revision += 1;
+        let ticket = self.activity_revision;
+        self.activities.insert(ticket, activity);
+        if let Some(wake) = &self.wake_first_tab { wake(); }
+        ticket
+    }
+
+    pub fn end_activity(&mut self, ticket: u64) {
+        if self.activities.remove(&ticket).is_some() {
+            self.activity_revision += 1;
+            if let Some(wake) = &self.wake_first_tab { wake(); }
+        }
+    }
+
     pub fn add(&mut self, profile: Profile) -> Result<u64, String> {
         if let Some(refusal) = &self.refusal {
             return Err(refusal.clone());
