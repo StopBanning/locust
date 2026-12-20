@@ -3913,7 +3913,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             ),
         );
     }
-    app = app.children(people_panel::home_new_teammate_layer(s, &p));
+    app = app.children(people_panel::teammate_dialog(s, &p));
     if s.people_panel.share_card_open {
         app = app.child(
             dialog_scrim("team-card").child(people_panel::share_card_dialog(s, &p)),
