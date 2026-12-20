@@ -14,7 +14,7 @@ impl Drop for Folder {
     fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
 }
 
-fn real_window(dark: bool, alternate: bool) -> (Folder, Folder, rune::Runtime<State>) {
+fn real_window(dark: bool, alternate: bool, width: f32) -> (Folder, Folder, rune::Runtime<State>) {
     let thread = Folder::new();
     let changed_file = Folder::new();
     let mut s = State::default();
@@ -28,7 +28,7 @@ fn real_window(dark: bool, alternate: bool) -> (Folder, Folder, rune::Runtime<St
     } else {
         open_file(&mut s, FileTarget { path: "plan.md".into(), start: 0, end: 0 });
     }
-    let mut rt = rune::Runtime::with_text(s, crate::view, (1219.0, 800.0), rune::Env::new(dark, 1.0),
+    let mut rt = rune::Runtime::with_text(s, crate::view, (width, 800.0), rune::Env::new(dark, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")));
     for _ in 0..6 { rt.frame(0.016); }
     (thread, changed_file, rt)
@@ -53,7 +53,7 @@ fn both_real_file_opens_draw_the_wide_viewer_and_icon_only_head() {
     let clamp = tokens.split_once("--lc-viewer-width: clamp(").unwrap().1.split_once(");").unwrap().0;
     let limits: Vec<_> = clamp.split(", ").map(|s| s.trim_end_matches("px").trim_end_matches("vw").parse::<f32>().unwrap()).collect();
     for (dark, alternate) in [(true, false), (false, true)] {
-        let (thread, changed, mut rt) = real_window(dark, alternate);
+        let (thread, changed, mut rt) = real_window(dark, alternate, 1219.0);
         let pane = pick(&rt, "file-reader");
         let head = pick(&rt, "file-reader/head");
         let file = pick(&rt, "file-reader/name");
@@ -79,10 +79,37 @@ fn both_real_file_opens_draw_the_wide_viewer_and_icon_only_head() {
         }
         assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("file-reader/menu/"))));
         assert!(rt.find("file-reader/prose").is_some(), "the real read still reaches the viewer");
+        // FileViewer.tsx:153: secondary-click, then copy the original opened
+        // path. The other route must not copy the same filename under thread.
+        let (x, y) = rt.find("file-reader/name").unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.25);
+        let (x, y) = rt.find("row-menu-item-copy-path").expect("the shared file menu");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.25);
+        assert_eq!(rt.copy_request.as_deref(), Some(folder.join("plan.md").to_string_lossy().as_ref()));
+
         let (x, y) = rt.find("file-reader/close").unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.25);
         assert!(rt.state.file_view.is_none());
     }
+}
+
+// case: shell.css:9816–9842 and tokens.css:655: in compact, reserve one
+// right inset and place the viewer at the right edge without flexing it down.
+#[test]
+fn the_compact_file_viewer_uses_the_same_minimum_at_the_right_edge() {
+    let viewport = 914.0;
+    let (_thread, _changed, rt) = real_window(true, false, viewport);
+    let css = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let minimum: f32 = css.split_once("--lc-viewer-width: clamp(").unwrap().1
+        .split_once("px,").unwrap().0.parse().unwrap();
+    let pane = pick(&rt, "file-reader");
+    nearly(pane.rect[2], minimum);
+    nearly(pane.rect[0] + pane.rect[2], viewport);
+    assert!(rt.state.layout_compact.get());
 }
