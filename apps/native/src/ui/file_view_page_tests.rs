@@ -70,7 +70,7 @@ fn opening_html_mounts_its_own_surface_and_only_page_has_point_or_reload() {
         assert!((info(&rt, "file-reader/reload").rect[2] - expected_action).abs() < 0.01);
         assert!(rt.find("file-reader/code").is_none());
         assert!(crate::invariants::lock(&rt.state.browser.host).tabs.is_empty());
-        let [Command::Load(address)] = take_commands(&rt.state).try_into().expect("one isolated load") else { panic!("not a local preview load") };
+        let [Command::Load(address)]: [Command; 1] = take_commands(&rt.state).try_into().expect("one isolated load") else { panic!("not a local preview load") };
         assert!(address.starts_with("locust-page://") && address.ends_with("/preview.html"), "{address}");
         assert_eq!(crate::invariants::lock(rt.state.file_view_page.host.as_ref().unwrap()).read_preview(&address).body, HTML.as_bytes());
         let old = rt.state.file_view_page.tab;
@@ -97,7 +97,7 @@ fn point_in_the_viewer_inserts_the_quote_without_sending_or_losing_typed_words()
     let _ = take_commands(&rt.state);
     rt.state.draft.replace_text("My own question");
     press(&mut rt, "file-reader/point");
-    let [Command::Point { reply }] = take_commands(&rt.state).try_into().expect("one Point") else { panic!("not Point") };
+    let [Command::Point { reply }]: [Command; 1] = take_commands(&rt.state).try_into().expect("one Point") else { panic!("not Point") };
     assert_eq!(info(&rt, "file-reader/pagehint").text.as_deref(), Some(HINT));
     assert_eq!(info(&rt, "file-reader/point").label.as_deref(), Some(STOP));
     let raw = serde_json::json!({"selector":"h1","html":"<h1>File viewer fixture</h1>","rect":{"x":4,"y":4,"width":70,"height":15}, "viewport":{"width":520,"height":590}});
@@ -115,7 +115,7 @@ fn pointing_stops_on_a_second_press_and_cannot_answer_after_the_viewer_closes() 
     let (_folder, mut rt) = fixture(false);
     let _ = take_commands(&rt.state);
     press(&mut rt, "file-reader/point");
-    let [Command::Point { reply }] = take_commands(&rt.state).try_into().expect("one Point") else { panic!("not Point") };
+    let [Command::Point { reply }]: [Command; 1] = take_commands(&rt.state).try_into().expect("one Point") else { panic!("not Point") };
     press(&mut rt, "file-reader/point");
     assert!(matches!(take_commands(&rt.state)[..], [Command::CancelPoint]));
     crate::on_key(&mut rt.state, &KeyEvent { key: Key::Escape, mods: Default::default() }, &mut Tx::default());
