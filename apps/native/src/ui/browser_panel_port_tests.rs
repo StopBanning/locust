@@ -1342,3 +1342,39 @@ fn the_browser_tool_band_follows_the_address_and_leaves_on_completion() {
     assert!(!has(&rt, "browser-activity"), "a completed tool does not leave a ghost status");
     close(info(&rt, "browser-error").rect[1], bottom(info(&rt, "browser-bar").rect), "the address is again beside the error");
 }
+
+#[test]
+#[ignore = "opt-in paired Browser chrome images"]
+fn render_job173_browser_activity() {
+    let dir = std::path::PathBuf::from(std::env::var_os("JOB173_BROWSER_RENDER_DIR").expect("reference output directory"));
+    fn init_for(dark: bool) -> State {
+            let mut s = State::default();
+            if dark {
+                crate::scenes::thread_rich_scene(&mut s);
+            } else {
+                crate::scenes::thread_rich_light_scene(&mut s);
+            }
+            s.browser.initialized = true;
+            tab(&mut s, "Example Domain", "https://example.com/");
+            s.browser.address.text = "https://example.com/".into();
+            crate::invariants::lock(&s.browser.host).begin_activity(crate::browser::Activity {
+                teammate: "codec".into(), action: "Reading page", detail: Some("https://example.com/".into()),
+            });
+            s
+    }
+    for dark in [true, false] {
+        let init: fn() -> State = if dark { || init_for(true) } else { || init_for(false) };
+        let spec = rune::tooling::AppSpec {
+            fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+            ..rune::tooling::AppSpec::new("Browser activity", (1219.0, 800.0), init, crate::view)
+        };
+        let png = dir.join(if dark { "browser-activity.png" } else { "browser-activity-light.png" });
+        rune::tooling::headless(
+            rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING),
+            rune::tooling::Args::parse_from(vec![
+                "--snap".into(), png.to_string_lossy().into_owned(),
+                "--scale".into(), "1".into(), "--at".into(), "1".into(),
+            ]),
+        );
+    }
+}
