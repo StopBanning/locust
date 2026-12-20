@@ -666,6 +666,19 @@ mod issue_chip_receipt_tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(text(&rt).as_deref(), Some("#23"), "the actual saved issue mounts");
+        let css = include_str!("../../../desktop/src/renderer/src/shell.css")
+            .split_once(".lc-issuechip {").unwrap().1.split_once('}').unwrap().0;
+        let height: f32 = css.split_once("height: ").unwrap().1.split_once("px;").unwrap().0.parse().unwrap();
+        let all = rt.elements();
+        let node = |key: &str| all.iter().find(|el| !el.exiting && el.key.as_deref() == Some(key)).unwrap();
+        let chip = node("thread-issue-chip");
+        let ink = node("thread-issue-chip-text");
+        let tokens = crate::look::tokens(true);
+        assert!(css.contains("padding: 0 var(--lc-space-3)") && css.contains("color: var(--lc-text-muted)"));
+        assert_eq!(chip.rect[3], height);
+        assert_eq!(chip.help.as_deref(), Some("Confirm the narrow header"));
+        assert_eq!(ink.text_color, Some(tokens.color("text-muted")));
+        assert!((ink.rect[0] - chip.rect[0] - tokens.px("space-3")).abs() < 0.1);
         rt.update(|s, _| {
             s.issues.pending = Some(StartedIssue { number: 91, title: "Unsent".into(), url: "https://github.com/acme/locust/issues/91".into() });
             // Same pane and selected teammate, but a new mission has replaced
@@ -695,6 +708,41 @@ mod issue_chip_receipt_tests {
         assert_eq!(staged_for(&s, "Read the header notes, not the issue"), None);
         s.home.folder_path = Some("/tmp/issue-other".into());
         assert_eq!(staged_for(&s, &edited), None, "that marker belongs to its original draft and folder");
+    }
+
+
+    #[test]
+    #[ignore = "opt-in paired issue chip pictures"]
+    fn render_job174_issue_chip() {
+        fn scene(dark: bool) -> State {
+            let mut s = State::default();
+            if dark { crate::scenes::thread_rich_scene(&mut s); }
+            else { crate::scenes::thread_rich_light_scene(&mut s); }
+            let tip = s.ledger.as_ref().unwrap().snapshot.tip.clone();
+            // As a mounted scene fixture, start with the loaded receipt rather
+            // than making picture capture race a background read.
+            s.issues.remembered_issue = Some((tip, StartedIssue {
+                number: 23, title: "Confirm the narrow header".into(),
+                url: "https://github.com/acme/locust/issues/23".into(),
+            }));
+            s
+        }
+        let dir = PathBuf::from(std::env::var_os("JOB174_ISSUE_RENDER_DIR").expect("issue capture folder"));
+        for dark in [true, false] {
+            let init: fn() -> State = if dark { || scene(true) } else { || scene(false) };
+            let spec = rune::tooling::AppSpec {
+                fonts: crate::look::FONTS, families: crate::look::FAMILIES,
+                ..rune::tooling::AppSpec::new("Issue receipt", (1219.0, 800.0), init, crate::view)
+            };
+            let png = dir.join(if dark { "issue-chip.png" } else { "issue-chip-light.png" });
+            rune::tooling::headless(
+                rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING),
+                rune::tooling::Args::parse_from(vec![
+                    "--snap".into(), png.to_string_lossy().into_owned(),
+                    "--scale".into(), "1".into(), "--at".into(), "1".into(),
+                ]),
+            );
+        }
     }
 
 }
