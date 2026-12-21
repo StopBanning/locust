@@ -831,7 +831,7 @@ fn job182_a15_a_short_role_centers_beside_a_wrapping_description() {
              info(&rt, &format!("team-role-desc-{role}")).rect)
         };
         let boxes = [box_parts(pair[0]), box_parts(pair[1])];
-        let [(a, an, ad), (b, bn, bd)] = boxes;
+        let [(a, _, ad), (b, _, bd)] = boxes;
         assert!(near(a[3], b[3]), "the CSS grid gives both buttons the same row height");
         uneven |= !near(ad[3], bd[3]);
         for (card, name, desc) in boxes {
