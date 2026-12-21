@@ -225,3 +225,40 @@ fn the_file_view_point_hint_floats_over_both_frames_without_moving_the_page() {
         assert_eq!(status.text_color, Some(Look::new(dark).c("amber-text")));
     }
 }
+
+// App.tsx:2341–2343 stays on the source when the page is refused; the reason it swallows is shown as DocPreview.tsx:57,64
+// shows it, in `.lc-viewer__refusal`'s ink (shell.css:21690–21695).
+#[test]
+fn a_page_that_cannot_be_shown_gives_way_to_its_source_and_says_why() {
+    const APP: &str = include_str!("../../../desktop/src/renderer/src/App.tsx");
+    assert!(APP.contains("if (page.ok) setViewingFile("));
+    assert_eq!(css_value("\n.lc-viewer__refusal {", "color"), "var(--lc-amber-text)");
+    let said = |rt: &rune::Runtime<State>, words: &str| rt.elements().into_iter()
+        .find(|e| !e.exiting && e.role == "status" && e.text.as_deref() == Some(words));
+    let why = locust_core::page_preview::rules::NOT_ISOLATED;
+    for dark in [true, false] {
+        let (_folder, mut rt) = fixture(dark);
+        let _ = take_commands(&rt.state);
+        let host = rt.state.file_view_page.host.clone().unwrap();
+        // A file that was not saved is said over the page, which goes on running.
+        crate::invariants::lock(&host).say("That file was not saved: no room".into());
+        assert!(rt.update_if(poll));
+        rt.frame(0.25);
+        assert!(said(&rt, "That file was not saved: no room").is_some());
+        assert!(rt.find("file-reader/frame").is_some(), "the page still runs");
+        // What browser_mac says when the isolation cannot be installed.
+        let tab = rt.state.file_view_page.tab.unwrap();
+        crate::invariants::lock(&host).cannot_show(tab, why);
+        assert!(rt.update_if(poll), "the window draws the reason");
+        rt.frame(0.25);
+        let line = said(&rt, why).expect("the reason is on screen");
+        assert_eq!(line.text_color, Some(Look::new(dark).c("amber-text")));
+        assert!(rt.find("file-reader/frame").is_none(), "no blank page is left standing");
+        assert!(rt.find("file-reader/code").is_some(), "its source is shown instead");
+        assert!(!rt.update_if(poll), "said once: the window rests");
+        // Page tries again, and an empty page that does run has nothing said over it.
+        press(&mut rt, "file-reader/page");
+        assert!(rt.find("file-reader/frame").is_some() && said(&rt, why).is_none());
+        assert!(matches!(take_commands(&rt.state)[..], [Command::Load(_)]));
+    }
+}
