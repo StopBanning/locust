@@ -10,13 +10,47 @@ pub(super) struct Origin {
     pub(super) files: Option<Vec<String>>,
 }
 
+/// One press of Send. Electron gives each its own key (App.tsx:5771 `pending:N`) and its run remembers its own mode.
+#[derive(Default)]
+pub(super) struct Start {
+    attempt: u64,
+    mode: Option<String>,
+}
+
 pub(super) struct Detached {
     origin: Origin,
+    start: Start,
+    /// What was on screen for it, so its row can put it back.
+    flight: Option<Flight>,
+    window_send_id: Option<String>,
+    stop_when_named: Option<String>,
     request: Latest<Result<Started, String>>,
     queued: Option<composer::QueuedRow>,
     originals: Vec<composer::QueuedRow>,
     scout: Option<(String, String, Option<String>)>,
     from_card: bool,
+}
+
+impl Detached {
+    /// Its sidebar row while it has no id: the key and what was sent. The start on screen keeps the teammate's plain
+    /// `pending:<teammate>`, so one left behind adds its attempt.
+    pub(super) fn row(&self) -> Option<(String, &Flight)> {
+        let flight = self.flight.as_ref().filter(|flight| flight.conversation_id.is_none())?;
+        Some((format!("pending:{}:{}", flight.teammate_id, self.start.attempt), flight))
+    }
+
+    pub(super) fn attempt(&self) -> u64 { self.start.attempt }
+
+    /// The mark its record carries, while the record and the starting row would be the same conversation twice.
+    pub(super) fn awaiting_send_id(&self) -> Option<&str> {
+        self.row()?;
+        self.window_send_id.as_deref()
+    }
+}
+
+/// Where the start on screen sits among the ones left behind. A running turn that is no start of ours goes first.
+pub(super) fn attempt_on_screen(s: &State) -> u64 {
+    if s.send_origin.is_some() { s.send_start.attempt } else { u64::MAX }
 }
 
 pub(super) fn pending_here(s: &State) -> bool {
@@ -42,6 +76,27 @@ pub(super) fn begin(s: &mut State, origin: Origin) {
         if earlier.origin.draft_key == origin.draft_key { earlier.origin.queue_key = None; }
     }
     s.send_origin = Some(origin);
+    s.send_starts += 1;
+    s.send_start = Start { attempt: s.send_starts, mode: s.composer_mode.clone() };
+}
+
+/// Whether the messages queued under the box's key are the start's on screen. Every start from one place shares that
+/// key, and only one of them may own what waits under it.
+pub(super) fn owns_queue(s: &State) -> bool {
+    s.send_origin.as_ref().is_none_or(|origin| origin.queue_key.is_some())
+}
+
+/// A message is about to be queued on the start on screen, so what waits under the shared key becomes that start's.
+/// False while the key still holds, or is being written with, another start's message.
+pub(super) fn claim_queue(s: &mut State) -> bool {
+    if owns_queue(s) { return true; }
+    let Some(key) = s.send_origin.as_ref().map(|origin| origin.draft_key.clone()) else { return true };
+    if s.queue_io.blocked() || s.queue_rows.iter().any(|row| row.key == key) { return false; }
+    for other in &mut s.detached_sends {
+        if other.origin.draft_key == key { other.origin.queue_key = None; }
+    }
+    if let Some(origin) = &mut s.send_origin { origin.queue_key = Some(key); }
+    true
 }
 
 /// The box is on the row of a send still starting from `key`. Electron gives that row its own key (`pending:N`);
@@ -71,12 +126,76 @@ pub(super) fn detach(s: &mut State) -> bool {
     let fresh = s.send_waker.clone().map(Latest::new).unwrap_or_default();
     s.detached_sends.push(Detached {
         origin,
+        start: std::mem::take(&mut s.send_start),
+        flight: s.flight.take(),
+        window_send_id: s.window_send_id.take(),
+        stop_when_named: s.stop_when_named.take(),
         request: std::mem::replace(&mut s.sending, fresh),
         queued: s.queue_in_flight.take(),
         originals: std::mem::take(&mut s.queue_originals),
         scout: s.scout.in_flight_comment_card.take(),
         from_card: s.decision_press.take().is_some(),
     });
+    true
+}
+
+/// App.tsx:7614–7647 `openMission` for a run still starting ("listed under its pending key"): its sidebar row puts it
+/// back on screen as it was left. False when `row` is no start's. The box stays the new conversation's however often
+/// this happens (boxDrafts.ts:128 "a row opened again from the list replaces nothing"): the start keeps its origin.
+pub(super) fn open_row(s: &mut State, row: &str, tx: &mut Tx) -> bool {
+    let on_screen = s.flight.as_ref().filter(|flight| s.send_origin.is_some() && flight.conversation_id.is_none())
+        .map(|flight| format!("pending:{}", flight.teammate_id));
+    if on_screen.as_deref() == Some(row) {
+        // Settings and the other covering pages leave it attached.
+        if !pages::is(s, pages::Page::Conversation) { pages::show(s, pages::Page::Conversation); }
+        return true;
+    }
+    let found = s.detached_sends.iter().enumerate()
+        .find_map(|(at, send)| send.row().filter(|(id, _)| id == row).map(|(_, flight)| (at, flight.teammate_id.clone())));
+    let Some((at, teammate)) = found else { return false };
+    let Some(index) = s.teammates.iter().position(|mate| mate.id == teammate) else {
+        s.status = "That teammate is no longer in the team.".into();
+        s.status_tone = StatusTone::Muted;
+        return true;
+    };
+    // Off the list before what is on screen joins it.
+    let send = s.detached_sends.remove(at);
+    let previous = conversation_draft_key(s);
+    tx.settle();
+    leave_ledger(s);
+    pages::show_without_draft(s, pages::Page::Conversation);
+    // A queue press still being saved belongs to the start it was made on, though both boxes share a key.
+    s.page_visit = s.page_visit.wrapping_add(1);
+    // A start on screen is left like any other conversation, and gets a row of its own.
+    crate::detach(s);
+    if let Some(key) = &previous { s.diff_notes.put(key); }
+    s.own_turn = None;
+    s.picks.remove(&teammate);
+    s.model_menu = None;
+    s.mode_menu = false;
+    s.tagged.clear();
+    s.at_dismissed = None;
+    s.selected = index;
+    s.conversations.insert(teammate.clone(), Conversation::default());
+
+    s.composer_mode = send.start.mode.clone();
+    s.send_origin = Some(send.origin);
+    s.send_start = send.start;
+    s.flight = send.flight;
+    // The same slot, answered or not: the next poll reads it as the start on screen.
+    s.sending = send.request;
+    s.window_send_id = send.window_send_id;
+    if send.queued.is_some() {
+        s.queue_in_flight = send.queued;
+        s.queue_originals = send.originals;
+    }
+    s.scout.in_flight_comment_card = send.scout;
+    s.stop_when_named = send.stop_when_named;
+    set_status(s, &teammate, "Sending…", StatusTone::Muted);
+    if s.stop_when_named.is_some() { s.status = "Stopping…".into(); }
+    switch_recent_draft(s, previous);
+    s.diff_notes.switch(conversation_draft_key(s));
+    tx.scroll_to_bottom("messages");
     true
 }
 

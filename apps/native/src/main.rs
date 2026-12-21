@@ -2876,6 +2876,10 @@ fn open_pressed_notification(s: &mut State, tx: &mut Tx, clicked: Option<String>
         refresh_recent(s);
     }
     let Some((id, until)) = s.open_when_listed.clone() else { return false };
+    if send_away::open_row(s, &id, tx) {
+        s.open_when_listed = None;
+        return true;
+    }
     let row = s.recent.iter().find(|r| r.id == id).cloned().or_else(|| {
         let tip = recent_as_missions(s).into_iter().find(|m| m.mission_id == id || m.member_ids.contains(&id))?;
         s.recent.iter().find(|r| r.id == tip.mission_id).cloned()
@@ -3327,7 +3331,12 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     edit_message::sent(s, &started.conversation_id);
                     s.queue_in_flight = None;
                     s.queue_originals.clear();
-                    if let Some(from) = origin.as_ref().and_then(|o| o.queue_key.clone()).or_else(|| queue_key_now(s)) {
+                    // A start that owns no queue leaves what waits under the shared key to the one that does.
+                    let from = match &origin {
+                        Some(origin) => origin.queue_key.clone(),
+                        None => queue_key_now(s),
+                    };
+                    if let Some(from) = from {
                         send_away::queue_accepted(s, &from, &started.conversation_id);
                     }
                     let same_conv =

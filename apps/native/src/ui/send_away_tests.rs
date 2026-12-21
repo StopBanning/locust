@@ -636,3 +636,176 @@ fn a_message_queued_behind_the_later_start_never_goes_to_the_earlier_conversatio
     answer(&mut rt, &second, &landed, started("second-start"));
     assert_eq!(rt.state.queue_rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(), ["second-start"]);
 }
+
+/// The starting rows as the sidebar lists them: key, then title.
+fn starting_rows(rt: &Runtime<State>) -> Vec<(String, String)> {
+    recent_as_missions(&rt.state).into_iter()
+        .filter(|row| row.mission_id.starts_with("pending:"))
+        .map(|row| (row.mission_id, row.title))
+        .collect()
+}
+
+/// The start with these words is on screen, still with the host, and still a send from the new conversation.
+fn is_on_screen(rt: &Runtime<State>, words: &str, fresh: &str) {
+    assert!(pages::is(&rt.state, pages::Page::Conversation));
+    let origin = rt.state.send_origin.as_ref().expect("a start is on screen");
+    assert_eq!(origin.words, words);
+    assert_eq!(origin.draft_key, fresh, "the row still counts as the new conversation");
+    let flight = rt.state.flight.as_ref().expect("its thread is drawn from its flight");
+    assert!(flight.message.as_deref().is_some_and(|message| message.contains(words)) && flight.conversation_id.is_none());
+    assert!(rt.state.sending.is_pending(), "opening a row neither answers nor cancels its send");
+    assert_eq!(rt.state.detached_sends.len(), 1, "the other start is still with the host");
+    assert!(rt.state.status.ends_with("Sending…"), "{}", rt.state.status);
+}
+
+// case: counts a starting row as the conversation it replaced, however often the box comes back to it
+// Electron main c29efbfd1 a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts:124–133.
+#[test]
+fn a_starting_row_counts_as_the_new_conversation_however_often_it_is_opened_again() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    let (row_1, row_2) = (format!("{fresh}:1"), format!("{fresh}:2"));
+    let row = |id: &str, title: &str| (id.to_owned(), title.to_owned());
+    is_on_screen(&rt, SECOND, &fresh);
+    assert_eq!(starting_rows(&rt), [row(&fresh, SECOND), row(&row_1, WORDS)], "the start left behind keeps a row");
+
+    // The first row opened again from the list, back, and once more. The rows do not change places.
+    press(&mut rt, &format!("conversation-open-{row_1}"));
+    is_on_screen(&rt, WORDS, &fresh);
+    assert_eq!(starting_rows(&rt), [row(&row_2, SECOND), row(&fresh, WORDS)]);
+    press(&mut rt, &format!("conversation-open-{row_2}"));
+    is_on_screen(&rt, SECOND, &fresh);
+    press(&mut rt, &format!("conversation-open-{row_1}"));
+    is_on_screen(&rt, WORDS, &fresh);
+    assert_eq!(rt.state.draft.text, "");
+
+    // Where a refusal goes says whose conversation each row was. The one left behind waits for the new conversation,
+    // not for the row on screen, and has no row once it is refused.
+    answer(&mut rt, &second, &landed, Err(SECOND_REFUSAL.into()));
+    assert_eq!(rt.state.draft.text, "", "the first one's row keeps its own box");
+    assert_eq!(starting_rows(&rt), [row(&fresh, WORDS)]);
+    answer(&mut rt, &first, &landed, Err(REFUSAL.into()));
+    assert_eq!(rt.state.draft.text, format!("{SECOND}\n\n{WORDS}"));
+    assert_eq!(rt.state.attached, ["notes.md"]);
+    assert!(starting_rows(&rt).is_empty());
+}
+
+#[test]
+fn a_starting_row_opened_again_takes_its_answer_as_the_conversation_on_screen() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    press(&mut rt, &format!("conversation-open-{fresh}:1"));
+    answer(&mut rt, &first, &landed, started("first-start"));
+    assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("first-start"));
+    assert_eq!(starting_rows(&rt), [(format!("{fresh}:2"), SECOND.to_owned())], "the second is still starting");
+    answer(&mut rt, &second, &landed, started("second-start"));
+    assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("first-start"), "a late start takes no screen");
+    assert!(starting_rows(&rt).is_empty());
+}
+
+#[test]
+fn a_starting_row_opened_again_keeps_its_stop_and_its_mode() {
+    let TwoStarts { mut rt, first, second, fresh, .. } = two_new_conversations_starting();
+    // Stop on the second, while it has no id to stop.
+    press(&mut rt, "send");
+    assert_eq!(rt.state.stop_when_named.as_deref(), Some(fresh.as_str()));
+
+    press(&mut rt, "sidebar-home-button");
+    let (hold, held) = mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    rt.update(|s, _| {
+        s.test_send = Some(Arc::new(move |_, _| {
+            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(8));
+            Err(REFUSAL.into())
+        }));
+        pick_composer_mode(s, "plan".into());
+        s.draft.replace_text("a third");
+    });
+    press(&mut rt, "send");
+    assert_eq!(rt.state.composer_mode.as_deref(), Some("plan"));
+
+    press(&mut rt, &format!("conversation-open-{fresh}:1"));
+    assert_eq!(rt.state.composer_mode, None, "the third one's mode is not the first one's");
+    assert_eq!(rt.state.stop_when_named, None, "nor is the second one's Stop");
+    press(&mut rt, &format!("conversation-open-{fresh}:2"));
+    assert_eq!(rt.state.stop_when_named.as_deref(), Some(fresh.as_str()), "the press is still remembered");
+    assert_eq!(rt.state.status, "Stopping…");
+    press(&mut rt, &format!("conversation-open-{fresh}:3"));
+    assert_eq!(rt.state.composer_mode.as_deref(), Some("plan"));
+    // Let the three host jobs end; nothing polls their answers.
+    let _ = (first.send(Err(REFUSAL.into())), second.send(Err(REFUSAL.into())), hold.send(()));
+}
+
+// The list can read a start's record before the host answers the send (sidebar_first_send_refresh_tests.rs).
+#[test]
+fn a_start_left_behind_is_not_listed_twice_when_its_record_is_read_first() {
+    let TwoStarts { mut rt, first, second, fresh, .. } = two_new_conversations_starting();
+    const MARK: &str = "window_7_2";
+    rt.update(|s, _| {
+        // What a Home send on the native engine leaves for its own record.
+        s.window_send_id = Some(MARK.into());
+        for (id, mark) in [("second-record", MARK), ("another-window", "window_8_2")] {
+            s.recent.push(ConversationRow {
+                id: id.into(), teammate: "Codec".into(), title: SECOND.into(), started_by: "native".into(),
+                state: "running".into(), updated: "2026-12-13T00:00:00Z".into(),
+            });
+            s.ledger_summaries.insert(id.into(), ledger::Summary {
+                mission_id: id.into(), window_send_id: Some(mark.into()), ..Default::default()
+            });
+        }
+    });
+    press(&mut rt, "sidebar-home-button");
+    let rows = recent_as_missions(&rt.state);
+    let listed = |id: &str| rows.iter().any(|row| row.mission_id == id);
+    assert!(listed(&format!("{fresh}:2")) && !listed("second-record"), "one row for the start");
+    assert!(listed("another-window"), "only its own record is hidden");
+    let _ = (first.send(Err(REFUSAL.into())), second.send(Err(REFUSAL.into())));
+}
+
+struct QueueFolder(std::path::PathBuf);
+impl Drop for QueueFolder {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+
+/// A data folder of its own, so a message is queued and sent through the window's real queue.
+fn with_a_queue_file(rt: &mut Runtime<State>) -> QueueFolder {
+    let root = std::env::temp_dir()
+        .join(format!("locust-send-away-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    rt.state.data = Some(store::Store::new(root.join("native"), root.join("electron")).unwrap());
+    QueueFolder(root)
+}
+
+/// Enter in the box, whatever is on screen.
+fn enter(rt: &mut Runtime<State>, words: &str) {
+    rt.update(|s, tx| {
+        s.draft.replace_text(words);
+        composer_wiring::submit_composer(s, tx, false);
+    });
+}
+
+fn queued_under(rt: &Runtime<State>) -> Vec<(&str, &str)> {
+    rt.state.queue_rows.iter().map(|row| (row.key.as_str(), row.text.as_str())).collect()
+}
+
+// Both starts share one queue key: what is queued on a row opened again is that row's.
+#[test]
+fn a_message_queued_on_a_starting_row_opened_again_goes_to_that_rows_conversation() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    let _folder = with_a_queue_file(&mut rt);
+    press(&mut rt, &format!("conversation-open-{fresh}:1"));
+    enter(&mut rt, "for the first");
+    assert_eq!(queued_under(&rt), [(fresh.as_str(), "for the first")]);
+
+    // On the other row it can be neither added to nor pressed: it is not that row's.
+    press(&mut rt, &format!("conversation-open-{fresh}:2"));
+    enter(&mut rt, "for the second");
+    assert_eq!(queued_under(&rt), [(fresh.as_str(), "for the first")]);
+    assert_eq!(rt.state.draft.text, "for the second", "words that were not queued stay in the box");
+    let id = rt.state.queue_rows[0].id.clone();
+    rt.update(|s, tx| composer_wiring::press_queue_send(s, tx, &fresh, &id, true));
+    assert!(rt.state.queue_send_now.is_none() && rt.state.stop_when_named.is_none());
+
+    answer(&mut rt, &second, &landed, started("second-start"));
+    assert_eq!(queued_under(&rt), [(fresh.as_str(), "for the first")], "the second one's answer leaves it alone");
+    answer(&mut rt, &first, &landed, started("first-start"));
+    assert_eq!(queued_under(&rt), [("first-start", "for the first")]);
+}

@@ -286,6 +286,7 @@ pub(super) fn enqueue_follow_up(s: &mut State, text: String, attachments: Vec<St
 
 fn enqueue_follow_up_with_issue(s: &mut State, text: String, attachments: Vec<String>, issue: Option<serde_json::Value>) -> bool {
     if s.queue_io.managed() { return queue_io::add(s, text, attachments); }
+    if !crate::send_away::claim_queue(s) { return false; }
     let (key, wait_for) = queue_route(s);
     let Some(key) = key else { return false; };
     s.queue_rows.push(composer::QueuedRow {
@@ -1077,6 +1078,7 @@ pub(super) fn queue_phase(s: &State) -> &'static str {
 
 pub(super) fn press_queue_send(s: &mut State, tx: &mut Tx, key: &str, id: &str, stop_now: bool) {
     if s.queue_io.blocked() || s.queue_in_flight.is_some()
+        || !crate::send_away::owns_queue(s)
         || queue_key_now(s).as_deref() != Some(key)
         || !queue_front(s).is_some_and(|row| row.key == key && row.id == id)
         || (stop_now && !queue_on_screen_running(s))

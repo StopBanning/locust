@@ -515,6 +515,9 @@ pub(super) struct State {
     pub(super) send_waker: Option<Waker>,
     pub(super) send_origin: Option<send_away::Origin>,
     pub(super) detached_sends: Vec<send_away::Detached>,
+    /// The send on screen as its own start, and how many this window has made (App.tsx:5771 `pendingKeyCounter`).
+    pub(super) send_start: send_away::Start,
+    pub(super) send_starts: u64,
     pub(super) send_refusals: HashMap<String, String>,
     pub(super) draft_return_note: Option<String>,
     #[cfg(test)]
@@ -914,6 +917,8 @@ impl Default for State {
             send_waker: None,
             send_origin: None,
             detached_sends: Vec::new(),
+            send_start: send_away::Start::default(),
+            send_starts: 0,
             send_refusals: HashMap::new(),
             draft_return_note: None,
             #[cfg(test)]

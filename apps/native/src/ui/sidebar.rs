@@ -158,6 +158,14 @@ fn append_open_conversations(
         }
     }
 
+    // Every start has a row until it takes an id (App.tsx:8330-8347), the ones left behind too, in the order they were
+    // sent: opening one must not move it under the pointer.
+    let mut starts: Vec<(u64, SidebarMission)> = s.detached_sends.iter()
+        .filter_map(|send| {
+            let (id, flight) = send.row()?;
+            Some((send.attempt(), live_row(s, id, flight, flight.message.as_deref().unwrap_or(""))))
+        })
+        .collect();
     if let Some(flight) = &s.flight {
         let mission_id = flight.conversation_id.as_deref().filter(|id| !id.is_empty());
         let active = s.sending.is_pending() || flight.message.is_some() || mission_id.is_some();
@@ -180,28 +188,35 @@ fn append_open_conversations(
                     })
                 })
                 .unwrap_or("");
-            let title = locust_core::ledger::mission_title(prompt);
-            let title = if title.is_empty() { "Conversation".into() } else { title };
-            let mut mission = SidebarMission {
-                mission_id: id.clone(),
-                title,
-                phase: "running".into(),
-                last_at: newer_than_recent(&s.recent),
-                root_id: Some(id.clone()),
-                member_ids: vec![id],
-                owner_id: (flight.teammate_id != LEDGER_TARGET).then(|| flight.teammate_id.clone()),
-                said: prompt.to_owned(),
-                nested_under: None,
-                integrity_issue_count: 0,
-                needs_you: false,
-                app_started: false,
-            };
-            if let Some(named) = held_for(&mission, &s.org.titles) {
-                mission.title = named.clone();
-            }
-            rows.push(mission);
+            starts.push((crate::send_away::attempt_on_screen(s), live_row(s, id, flight, prompt)));
         }
     }
+    starts.sort_by_key(|(attempt, _)| std::cmp::Reverse(*attempt));
+    rows.extend(starts.into_iter().map(|(_, row)| row));
+}
+
+/// A running row for a send the list has no record of yet.
+fn live_row(s: &State, id: String, flight: &Flight, prompt: &str) -> SidebarMission {
+    let title = locust_core::ledger::mission_title(prompt);
+    let title = if title.is_empty() { "Conversation".into() } else { title };
+    let mut mission = SidebarMission {
+        mission_id: id.clone(),
+        title,
+        phase: "running".into(),
+        last_at: newer_than_recent(&s.recent),
+        root_id: Some(id.clone()),
+        member_ids: vec![id],
+        owner_id: (flight.teammate_id != LEDGER_TARGET).then(|| flight.teammate_id.clone()),
+        said: prompt.to_owned(),
+        nested_under: None,
+        integrity_issue_count: 0,
+        needs_you: false,
+        app_started: false,
+    };
+    if let Some(named) = held_for(&mission, &s.org.titles) {
+        mission.title = named.clone();
+    }
+    mission
 }
 
 /// The identical Native send may reach the list before its worker's reply gives the flight a mission ID.
@@ -233,13 +248,16 @@ fn build_recent_missions(s: &State) -> Vec<SidebarMission> {
     // Each root's place in `groups`: a find over every group for every row was hashing and comparing strings by the
     // thousand on every build (perf pass, 11 Dec).
     let mut group_at: HashMap<&str, usize> = HashMap::new();
-    let awaiting_send = awaiting_send_id(s);
+    let awaiting_sends: Vec<&str> = awaiting_send_id(s).into_iter()
+        .chain(s.detached_sends.iter().filter_map(|send| send.awaiting_send_id()))
+        .collect();
     for item in &s.recent {
         // Electron's live row outranks the same history row (App.tsx:8360-8364). Until the
         // receipt gives this flight a mission id, only its exact Native send marker can match.
-        if awaiting_send.is_some_and(|id| {
-            s.ledger_summaries.get(&item.id).and_then(|m| m.window_send_id.as_deref()) == Some(id)
-        }) {
+        if !awaiting_sends.is_empty()
+            && s.ledger_summaries.get(&item.id).and_then(|m| m.window_send_id.as_deref())
+                .is_some_and(|id| awaiting_sends.contains(&id))
+        {
             continue;
         }
         if judges.contains(&item.id) || reruns.contains(&item.id) || is_background_run(s, &item.id) {
@@ -435,6 +453,7 @@ fn undecided_comparison<'a>(s: &'a State, row: &SidebarMission) -> Option<&'a lo
 }
 
 pub(super) fn open_sidebar_mission(s: &mut State, row: &SidebarMission, tx: &mut Tx) {
+    if crate::send_away::open_row(s, &row.mission_id, tx) { return; }
     let compare_id = undecided_comparison(s, row).map(|compare| compare.compare_id.clone());
     if let Some(item) = s.recent.iter().find(|item| item.id == row.mission_id).cloned() {
         s.compare.active_id = None;
@@ -1329,6 +1348,7 @@ pub(super) fn shimmering(s: &State) -> bool {
     // built at all, so a resting window's every poll costs a scan of the list, not the whole sidebar's work (speed-2 row 4).
     let may_run = s.recent.iter().any(|row| row.state == "running")
         || s.flight.is_some()
+        || !s.detached_sends.is_empty()
         || s.ledger.as_ref().is_some_and(|p| p.snapshot.running || p.after_tip.is_some());
     if may_run && drawn_missions(s).iter().any(|item| item.phase == "running") {
         return true;
