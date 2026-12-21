@@ -251,3 +251,83 @@ fn job181_a48_a_completed_room_answer_stays_in_the_quiet_board_fallback() {
     assert_eq!(words(&all, "board-done-count").as_deref(), Some("1"));
     assert!(has_card(&all, "room-answer"), "BoardScreen's quiet fallback does not use the sectioned members");
 }
+
+fn job182_a47_window(rows: Vec<ConversationRow>, height: f32, dark: bool) -> Vec<rune::ElementInfo> {
+    let mut s = state(rows, |_| {});
+    s.appearance = Some(dark);
+    s.reduced_motion.set(true);
+    let mut rt = rune::Runtime::new(s, crate::view, (1219.0, height), rune::Env::new(dark, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.01);
+    rt.frame(0.02);
+    elements(&rt)
+}
+
+fn job182_a47_part<'a>(all: &'a [rune::ElementInfo], key: &str) -> &'a rune::ElementInfo {
+    all.iter().find(|el| el.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn job182_a47_near(a: f32, b: f32) {
+    assert!((a - b).abs() <= 0.6, "{a} != {b}");
+}
+
+// case: An empty Board says so in its centered empty treatment (BoardScreen.tsx:309-316; shell.css:11564-11601,11666-11671)
+#[test]
+fn job182_a47_empty_board_centres_the_columns_tile_and_its_words() {
+    for (dark, height) in [(true, 800.0), (false, 960.0)] {
+        let all = job182_a47_window(vec![], height, dark);
+        let p = Palette::new(dark);
+        let l = crate::look::controls::Look::new(p.dark);
+        let scroll = rect(&all, "board-scroll");
+        let header = rect(&all, "board-header");
+        let block = rect(&all, "board-empty");
+        let tile = job182_a47_part(&all, "board-empty-tile");
+        let icon = rect(&all, "board-empty-columns");
+        let title = job182_a47_part(&all, "board-empty-title");
+        let description = job182_a47_part(&all, "board-empty-description");
+        assert_eq!(words(&all, "board-meta").as_deref(), Some("all quiet"));
+        assert_eq!(title.text.as_deref(), Some("Your board is clear"));
+        assert_eq!(description.text.as_deref(), Some(BOARD_CLEAR_LINE));
+        assert!(!all.iter().any(|el| el.key.as_deref() == Some("board-column/done")));
+        let middle = |r: [f32; 4]| r[0] + r[2] / 2.0;
+        for part in [block, tile.rect, icon, title.rect, description.rect] {
+            job182_a47_near(middle(part), middle(scroll));
+        }
+        job182_a47_near(scroll[1] - header[1] - header[3], l.t.px("space-3"));
+        job182_a47_near(block[1] - scroll[1], 14.0 + height * 0.14);
+        job182_a47_near(block[2], 440.0);
+        job182_a47_near(description.rect[2], 440.0 - 2.0 * l.t.px("space-6"));
+        assert_eq!((tile.rect[2], tile.rect[3], tile.radius), (44.0, 44.0, 12.0));
+        assert_eq!((icon[2], icon[3]), (18.0, 18.0));
+        assert_eq!((tile.fill, tile.border, tile.border_width), (l.c("chip-bg"), l.c("border-hairline"), 1.0));
+        assert_eq!(title.text_color, Some(l.c("text-name")));
+        assert_eq!(description.text_color, Some(l.c("text-muted")));
+        job182_a47_near(title.rect[1] - tile.rect[1] - tile.rect[3], l.t.px("space-2") + l.t.px("space-3"));
+        job182_a47_near(title.rect[3], 15.0 * type_::LEADING);
+        job182_a47_near(description.rect[1] - title.rect[1] - title.rect[3], l.t.px("space-3"));
+    }
+}
+
+// case: A Done-only Board uses its note before the column rather than the empty block (BoardScreen.tsx:317-330; shell.css:11605-11612)
+#[test]
+fn job182_a47_done_only_board_leads_with_the_inline_columns_note() {
+    let rows = (0..14).map(|i| conversation(&format!("done-{i}"), &format!("Done conversation {i}"), "completed", i)).collect();
+    let all = job182_a47_window(rows, 800.0, false);
+    let l = crate::look::controls::Look::new(false);
+    let scroll = rect(&all, "board-scroll");
+    let note = rect(&all, "board-quiet-note");
+    let glyph = rect(&all, "board-quiet-columns");
+    let detail = job182_a47_part(&all, "board-quiet-description");
+    let done = rect(&all, "board-column/done");
+    assert!(!all.iter().any(|el| el.key.as_deref() == Some("board-empty")));
+    assert_eq!(words(&all, "board-meta").as_deref(), Some("all quiet"));
+    assert_eq!(detail.text.as_deref(), Some(BOARD_CLEAR_LINE));
+    assert_eq!(detail.text_color, Some(l.c("text-muted")));
+    assert_eq!(words(&all, "board-done-count").as_deref(), Some("14"));
+    assert_eq!((0..14).filter(|i| has_card(&all, &format!("done-{i}"))).count(), 12);
+    job182_a47_near(note[1] - scroll[1], 14.0 + l.t.px("space-6"));
+    job182_a47_near(glyph[3], 12.0);
+    job182_a47_near(glyph[1] + glyph[3] / 2.0, detail.rect[1] + detail.rect[3] / 2.0);
+    job182_a47_near(detail.rect[0] - glyph[0] - glyph[2], l.t.px("space-3"));
+    job182_a47_near(done[1] - note[1] - note[3], 13.0);
+}
