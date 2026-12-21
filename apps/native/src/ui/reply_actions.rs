@@ -1942,7 +1942,12 @@ fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Opt
         Ok(_) if office.is_some() => pane = pane.child(scroll_content(office)),
         Ok(_) if picture => {
             // ThreadImage's press: the picture at the pane's width, with zoom and pan controls (ZoomableImage.tsx).
-            pane = match crate::step_pictures::thread_picture(s, &target.path).or_else(|| match crate::step_pictures::link_picture(s, &target.path) { crate::step_pictures::LinkPicture::Shown(image) => Some(image), _ => None }).and_then(|image| crate::step_pictures::viewer_picture(s, &image, &target.path, p)) {
+            let image = if s.compare.file_column.is_some() {
+                folder.as_deref().and_then(|root| crate::step_pictures::viewer_pdf_picture(s, &target.path, root))
+            } else {
+                crate::step_pictures::thread_picture(s, &target.path).or_else(|| match crate::step_pictures::link_picture(s, &target.path) { crate::step_pictures::LinkPicture::Shown(image) => Some(image), _ => None })
+            };
+            pane = match image.and_then(|image| crate::step_pictures::viewer_picture(s, &image, &target.path, p)) {
                 Some(shown) => pane.child(col().w_full().grow(1.0).min_h(0.0)
                     .padding(l.t.px("space-5")).scroll(ScrollSpec { stick_bottom: false }).child(shown)),
                 None => pane.child(text("This picture cannot be shown here.").color(p.muted).wrap_anywhere()),

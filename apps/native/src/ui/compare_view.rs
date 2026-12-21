@@ -3712,15 +3712,16 @@ impl ColumnFiles {
             if compare.settled || compare.kept.as_ref().is_some_and(|kept| kept.slot != slot) {
                 return None;
             }
-            let root = compare_root(s.data.as_ref()?).canonicalize().ok()?;
-            let folder = root.join(locust_core::compare::compare_tree_id(&compare.compare_id, slot));
-            // Don't recreate a missing copy or follow a replaced symlink on behalf of a click.
-            return (folder.is_dir() && folder.canonicalize().ok().as_ref() == Some(&folder)).then_some(folder);
+            // Same safe name as compare_copies.rs. The draw records the configured path without
+            // a filesystem probe on every frame, even for historical cells.
+            let id = compare.compare_id.strip_prefix("cmp_")?;
+            if !(1..=40).contains(&id.len()) || !id.bytes().all(|c| c.is_ascii_alphanumeric()) { return None; }
+            return Some(compare_root(s.data.as_ref()?).join(locust_core::compare::compare_tree_id(&compare.compare_id, slot)));
         }
         // An in-folder turn's admitted cwd is its authority. The selected teammate's current folder is not.
         let snap = s.compare.snapshots.get(mission)?;
         let cwd = Path::new(snap.turn_metas.iter().find(|m| m.mission_id == mission)?.cwd.as_deref()?);
-        (cwd.is_absolute() && cwd.is_dir()).then(|| cwd.canonicalize().ok()).flatten()
+        cwd.is_absolute().then(|| cwd.to_owned())
     }
 
     pub(super) fn folder(&self) -> Option<&Path> { self.folder.as_deref() }
@@ -3746,15 +3747,26 @@ impl ColumnFiles {
         if !self.matches(s, &current) { return None; }
         let folder = self.folder()?;
         if Self::folder_of(s, &current, self.slot, &self.mission).as_deref() != Some(folder) { return None; }
+        let root = folder.canonicalize().ok()?;
+        if current.changes && current.changes_in != Some(ChangesIn::Folder) {
+            // The configured root itself can be a symlink, but the named copy inside it cannot.
+            let copy_root = compare_root(data).canonicalize().ok()?;
+            if root != copy_root.join(locust_core::compare::compare_tree_id(&current.compare_id, self.slot)) { return None; }
+            if let Some(recorded) = s.compare.snapshots.get(&self.mission)
+                .and_then(|snap| snap.turn_metas.iter().find(|m| m.mission_id == self.mission))
+                .and_then(|m| m.cwd.as_deref())
+                && Path::new(recorded).canonicalize().ok().as_ref() != Some(&root) { return None; }
+        }
         let resolved = folder.join(path).canonicalize().ok()?;
-        (resolved.is_file() && resolved.starts_with(folder)).then_some(resolved)
+        (resolved.is_file() && resolved.starts_with(&root)).then_some(resolved)
     }
 
     pub(super) fn open(&self, s: &mut State, path: &str) {
-        let (Some(file), Some(root)) = (self.file(s, path), self.folder()) else { return };
+        let Some(file) = self.file(s, path) else { return };
+        let Some(root) = self.folder().and_then(|folder| folder.canonicalize().ok()) else { return };
         super::reply_actions::open_file_in(s, super::reply_actions::FileTarget {
             path: file.to_string_lossy().into_owned(), start: 0, end: 0,
-        }, Some(root));
+        }, Some(&root));
         s.compare.file_column = Some(self.clone());
     }
 

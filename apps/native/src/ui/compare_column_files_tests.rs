@@ -63,7 +63,6 @@ fn window() -> (Fixture, Runtime<State>) {
     s.data = Some(data);
     s.home.folder_path = Some(conversation.to_string_lossy().into_owned());
     s.compare.compares = vec![store.get(&compare).unwrap().unwrap()];
-    s.compare.active_id = Some(compare.clone());
     for (id, cwd) in [("first", first), ("second", worktree.clone())] {
         let mut items = Vec::new();
         if id == "second" {
@@ -84,6 +83,7 @@ fn window() -> (Fixture, Runtime<State>) {
         });
     }
     crate::pages::show(&mut s, crate::pages::Page::Compare);
+    s.compare.active_id = Some(compare.clone());
     let mut rt = Runtime::new(s, crate::view, (1450.0, 1350.0), Env::new(true, 1.0));
     settle(&mut rt);
     (Fixture { folder, worktree: worktree.canonicalize().unwrap(), compare, store }, rt)
@@ -183,5 +183,4 @@ fn job183_a46_deleting_a_copy_does_not_fall_back_to_the_conversation() {
     std::fs::remove_dir_all(&f.worktree).unwrap();
     press(&mut rt, &open);
     assert!(rt.state.file_view.is_none());
-    assert!(key(&rt, OPEN).is_none());
 }
