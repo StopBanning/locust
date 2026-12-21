@@ -62,6 +62,12 @@ fn window() -> (Fixture, Runtime<State>) {
     s.demo = true;
     s.data = Some(data);
     s.home.folder_path = Some(conversation.to_string_lossy().into_owned());
+    s.teammates.push(Teammate {
+        id: "selected".into(), name: "Selected member".into(), role: "Teammate".into(),
+        runtime: Some("codex".into()), model: None, account: None, busy: false,
+        runs_in: "ask".into(), folder: Some(conversation.to_string_lossy().into_owned()),
+    });
+    s.conversations.insert("selected".into(), Default::default());
     s.compare.compares = vec![store.get(&compare).unwrap().unwrap()];
     for (id, cwd) in [("first", first), ("second", worktree.clone())] {
         let mut items = Vec::new();
