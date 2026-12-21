@@ -473,6 +473,8 @@ pub(super) struct State {
     pub(super) appearance: Option<bool>,
     /// The window is on a Mac's glass (window_glass.rs): set once by the real window, never in a headless run.
     pub(super) mac_glass: bool,
+    /// macOS would not make the glass view when Liquid was last asked for (window_glass.rs `attach_glass`).
+    pub(super) glass_refused: bool,
     /// The kit gallery scene (look::gallery) instead of the app.
     pub(super) gallery: bool,
     /// Each teammate's look (hue, seeded parts, picked bot, pet), read beside the roster (native::load_looks).
@@ -888,6 +890,7 @@ impl Default for State {
             demo: false,
             appearance: None,
             mac_glass: false,
+            glass_refused: false,
             gallery: false,
             looks: std::collections::HashMap::new(),
             bot_stage: crate::look::bot_stage::BotStage::default(),

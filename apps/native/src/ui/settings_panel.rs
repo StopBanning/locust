@@ -339,6 +339,8 @@ fn set_theme(s: &mut State, theme: ThemeChoice) {
 
 fn set_look(s: &mut State, look: LookChoice) {
     s.settings_panel.look = look;
+    // The window changes in place, and a glass refused before is asked for again (main/index.ts:9682-9684).
+    crate::window_glass::attach_glass(s);
     save_appearance_panel(s);
 }
 

@@ -161,7 +161,9 @@ pub(crate) struct GlassPanel {
 pub(crate) fn glass_panel_for(sidebar_width: Option<f32>, window_height: f32) -> Option<GlassPanel> {
     let width = panel_width(sidebar_width?)?;
     let height = (window_height - 2.0 * GLASS_INSET).round();
-    if window_height < 4.0 * GLASS_INSET || !(2.0 * GLASS_INSET..=PANEL_DIMENSION_MAX).contains(&height) {
+    if window_height < 4.0 * GLASS_INSET || height < 2.0 * GLASS_INSET
+        || !panel_is_sane(GLASS_INSET, GLASS_INSET, width, Some(height), GLASS_RADIUS)
+    {
         return None;
     }
     Some(GlassPanel {
@@ -173,8 +175,20 @@ pub(crate) fn glass_panel_for(sidebar_width: Option<f32>, window_height: f32) ->
     })
 }
 
-// mac-glass.ts readGlassPanel rejects dimensions above 20,000 points.
+// mac-glass.ts readGlassPanel rejects dimensions above 20,000 points and a radius above 200.
 const PANEL_DIMENSION_MAX: f32 = 20_000.0;
+const PANEL_RADIUS_MAX: f32 = 200.0;
+
+/// Whether a panel may be asked of macOS (mac-glass.ts `readGlassPanel`): every number finite, none negative or huge,
+/// and a size to draw. `height` is None where the panel is laid out as tall as its window. Its last row, a number sent
+/// as a string, cannot be written here: these are numbers by type.
+fn panel_is_sane(x: f32, y: f32, width: f32, height: Option<f32>, radius: f32) -> bool {
+    // A range holds neither NaN nor an infinity.
+    let within = |value: f32, most: f32| (0.0..=most).contains(&value);
+    let size = |value: f32| within(value, PANEL_DIMENSION_MAX) && value != 0.0;
+    within(x, PANEL_DIMENSION_MAX) && within(y, PANEL_DIMENSION_MAX) && size(width) && height.is_none_or(size)
+        && within(radius, PANEL_RADIUS_MAX)
+}
 
 fn panel_width(sidebar_width: f32) -> Option<f32> {
     if sidebar_width < 2.0 * GLASS_INSET {
@@ -202,14 +216,62 @@ pub(crate) fn mac_has_glass_view() -> bool {
     }
 }
 
+/// Asks macOS for the glass when Liquid is chosen. A refusal leaves the window as it was made, on the sidebar material
+/// with its lights where they were, until the look is chosen again or the window is made again (mac-glass.ts:74-91
+/// `apply`: an `attach` that fails or throws puts `setVibrancy('sidebar')` back and answers false).
+pub(crate) fn attach_glass(s: &mut State) {
+    s.glass_refused = s.mac_glass
+        && draws_liquid(s.settings_panel.look, s.settings_panel.liquid_offered)
+        && !glass_attaches();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// macOS's answer in a test, on any computer and any thread: set it to refuse the glass view.
+    pub(crate) static REFUSE_GLASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn glass_attaches() -> bool {
+    !REFUSE_GLASS.get()
+}
+
+/// Whether macOS makes its glass view now: mac-glass.mm:69-70, the one way `attach` fails in a live window. The view is
+/// only a question; the ones the window shows are Rune's.
+#[cfg(not(test))]
+fn glass_attaches() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::{AnyClass, AnyObject}};
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+        // AppKit makes views on the main thread only, where the window's setup and presses run: no answer elsewhere.
+        if MainThreadMarker::new().is_none() {
+            return true;
+        }
+        let Some(class) = AnyClass::get(c"NSGlassEffectView") else { return false };
+        let nowhere = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
+        // SAFETY: NSView's own alloc and initWithFrame: on the main thread; `Retained` owns the view and drops it.
+        unsafe {
+            let alloc: *mut AnyObject = msg_send![class, alloc];
+            let view: *mut AnyObject = msg_send![alloc, initWithFrame: nowhere];
+            Retained::from_raw(view).is_some()
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 /// A window is drawn in Liquid glass only when it is chosen and offered (shared/appearance.ts drawsLiquid).
 pub(crate) fn draws_liquid(look: LookChoice, offered: bool) -> bool {
     look == LookChoice::Liquid && offered
 }
 
-/// This window is drawn in Liquid glass now: it is on a Mac's glass, and the look is chosen and offered.
+/// This window is drawn in Liquid glass now: it is on a Mac's glass, the look is chosen and offered, and macOS did not
+/// refuse the glass.
 pub(crate) fn liquid(s: &State) -> bool {
-    s.mac_glass && draws_liquid(s.settings_panel.look, s.settings_panel.liquid_offered)
+    s.mac_glass && !s.glass_refused && draws_liquid(s.settings_panel.look, s.settings_panel.liquid_offered)
 }
 
 /// The washes over the glass: the smoked ground all round the panel, the panel's own wash, and its rim
@@ -264,6 +326,9 @@ pub(crate) fn liquid_panel(s: &State, p: &Palette, sidebar_width: f32) -> Option
         return None;
     }
     let width = panel_width(sidebar_width)?;
+    if !panel_is_sane(GLASS_INSET, GLASS_INSET, width, None, GLASS_RADIUS) {
+        return None;
+    }
     let (ground, wash, rim) = liquid_washes(p.dark);
     let top_rim = liquid_rim_top(p.dark);
     Some(

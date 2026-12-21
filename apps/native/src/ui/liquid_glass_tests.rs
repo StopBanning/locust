@@ -152,6 +152,58 @@ fn a_glass_that_is_not_offered_leaves_the_window_as_it_was_made() {
     assert_eq!(info(&rt, "sidebar").unwrap().fill, glass_tint(true));
 }
 
+/// The window as it was made: the sidebar material, its own wash, no panel, and the title bar and lights it came with.
+fn assert_as_made(rt: &Runtime<State>) {
+    assert_eq!(materials(rt), vec![(Some("app-window".to_owned()), SystemMaterial::Sidebar)]);
+    assert!(info(rt, "liquid-panel").is_none());
+    assert_eq!(info(rt, "sidebar").unwrap().fill, glass_tint(true));
+    assert_eq!(info(rt, "titlebar").unwrap().rect[3], crate::rail::TITLEBAR_HEIGHT);
+    assert!(liquid_titlebar(&rt.state).is_none(), "the lights are not moved");
+}
+
+// case: a glass that will not go on leaves the window as it was made
+// Electron apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts:141-153: the look is chosen and offered,
+// and macOS refuses the view, first as the window opens and then as the look is pressed.
+#[test]
+fn a_glass_macos_refuses_leaves_the_window_as_it_was_made() {
+    let (_dir, store) = store();
+    let prefs = AppearancePrefs { theme: ThemeChoice::Dark, look: LookChoice::Liquid, glass_ground: GlassGround::Desktop };
+    save_appearance(&store, prefs).unwrap();
+    let opened = |refuse: bool| {
+        REFUSE_GLASS.set(refuse);
+        let mut s = state(LookChoice::Standard, true, true);
+        crate::composer_wiring::load_startup_appearance(&mut s, &store, "darwin");
+        REFUSE_GLASS.set(false);
+        assert_eq!(s.settings_panel.look, LookChoice::Liquid, "the choice is kept");
+        s.layout_pref = "wide".to_owned();
+        s
+    };
+    assert_as_made(&drawn(opened(true)));
+    // The control: a glass that goes on.
+    assert!(info(&drawn(opened(false)), "liquid-panel").is_some());
+
+    let mut s = state(LookChoice::Standard, true, true);
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Appearance);
+    let mut rt = Runtime::new(s, crate::view, (1200.0, 4000.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let press = |rt: &mut Runtime<State>, key: &str| {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Appearance has no {key} to press"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..60 { rt.frame(0.05); }
+    };
+    REFUSE_GLASS.set(true);
+    press(&mut rt, "settings-look-liquid");
+    REFUSE_GLASS.set(false);
+    assert_eq!(rt.state.settings_panel.look, LookChoice::Liquid);
+    assert_as_made(&rt);
+    // Chosen again, it is asked for again.
+    press(&mut rt, "settings-look-standard");
+    press(&mut rt, "settings-look-liquid");
+    assert!(info(&rt, "liquid-panel").is_some(), "a glass that goes on the second time is drawn");
+}
+
 // case: places the sidebar's panel only on a window drawn in it, and a drive's picture only when one is given
 #[test]
 fn places_the_sidebars_panel_only_on_a_window_drawn_in_it() {
@@ -179,6 +231,12 @@ fn takes_a_panel_only_when_every_number_is_finite_positive_and_sane() {
         (Some(276.0), 20.0), (Some(-1.0), 800.0), (Some(f32::INFINITY), 800.0),
         (Some(20_009.0), 800.0), (Some(276.0), 1e9)] {
         assert_eq!(glass_panel_for(width, height), None, "{width:?} x {height}");
+    }
+    // Electron's own rows, apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts:171-174.
+    assert!(panel_is_sane(8.0, 8.0, 268.0, Some(784.0), 16.0));
+    for (x, y, width, height, radius) in [(8.0, 8.0, 0.0, 784.0, 16.0), (-1.0, 8.0, 268.0, 784.0, 16.0),
+        (8.0, 8.0, f32::NAN, 784.0, 16.0), (8.0, 8.0, 268.0, 1e9, 16.0), (8.0, 8.0, 268.0, 784.0, 999.0)] {
+        assert!(!panel_is_sane(x, y, width, Some(height), radius), "{x},{y} {width}x{height} r{radius}");
     }
     let s = state(LookChoice::Liquid, true, true);
     let p = Palette::new(true);
