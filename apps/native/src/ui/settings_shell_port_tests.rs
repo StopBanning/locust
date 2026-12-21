@@ -340,8 +340,11 @@ fn first_section_more(rt: &Runtime<State>, key: &str, heading: &ElementInfo) -> 
 
 fn first_section_title(rt: &Runtime<State>, words: &str, dark: bool) -> ElementInfo {
     let l = crate::look::controls::Look::new(dark);
-    let heading = mounted_words(rt, words);
     let pane = element(rt, "settings-pane");
+    // Screens.tsx:2563–2566: the heading inside the Models pane, not its
+    // identical label inside the separate Settings navigation.
+    let heading = rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref() == Some(words)
+        && e.path.starts_with(&format!("{}/", pane.path))).expect("the pane's first section heading");
     let (width, height) = text_metrics(words, PAGE_HEAD, FontSmoothing::On);
     assert_eq!(heading.role, "heading");
     near(heading.target[0], pane.target[0]);

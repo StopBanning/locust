@@ -68,6 +68,9 @@ fn no_line_opens_with_its_state(rt: &Runtime<State>) {
             // Job 78 explicitly restores both inline state sentences here (Screens.tsx:2775–2779).
             || t == WITHOUT_ASKING_ON
             || t == WITHOUT_ASKING_OFF
+            // LocustMcpSettings.tsx:57 and Screens.tsx:2863–2869 name
+            // these states in the lede instead of a switch-specific More.
+            || t == DOOR_OFF || t == AUTO_ON || t == AUTO_OFF
         {
             continue;
         }

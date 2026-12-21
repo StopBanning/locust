@@ -75,6 +75,12 @@ fn index_every_heading_the_screen_renders_and_invent_none() {
         drawn.sort();
         drawn.dedup();
         let mut listed: Vec<String> = page.headings.iter().map(|h| (*h).to_owned()).collect();
+        if id == SettingsPageId::App && locust_core::machine_words::this_platform() != "win32" {
+            // Screens.tsx:3556 retains the candidate heading in the index;
+            // TalkShortcutSetting.tsx:24–28 mounts it only on Windows.
+            assert!(listed.iter().any(|h| h == "Talk from any app"));
+            listed.retain(|h| h != "Talk from any app");
+        }
         listed.sort();
         if drawn != listed {
             wrong.push(format!("page {}: drawn {drawn:?}, indexed {listed:?}", id.as_str()));

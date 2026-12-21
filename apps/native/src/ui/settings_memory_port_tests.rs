@@ -127,6 +127,9 @@ fn job180_a40_memory_collapses_the_lede_margin_and_keeps_the_summarys_anonymous_
         press(&mut rt, "how-it-works-memory");
         let opened = node(&rt, "how-it-works-memory-text").rect;
         close(opened[1], details[1] + details[3]);
-        assert!(node(&rt, "settings-memory-policy").rect[1] > opened[1] + opened[3]);
+        // The detail's painted body appears immediately, while the following
+        // settings row animates to its new place. Compare settled layout.
+        let prose = node(&rt, "how-it-works-memory-text").target;
+        assert!(node(&rt, "settings-memory-policy").target[1] > prose[1] + prose[3]);
     }
 }
