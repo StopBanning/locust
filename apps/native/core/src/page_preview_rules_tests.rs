@@ -4,9 +4,10 @@ use super::*;
 use serde_json::Value;
 
 const VIEWER: &str = include_str!("../../../desktop/src/renderer/src/components/FileViewer.tsx");
+const MAIN: &str = include_str!("../../../desktop/src/main/index.ts");
 const PAGE: &str = "locust-page://0123456789abcdef01234567/index.html";
 
-fn go(to: &str) -> Go { navigation(PAGE, to) }
+fn go(to: &str) -> Go { navigation(PAGE, to, false) }
 
 fn rules() -> Vec<Value> { serde_json::from_str(BLOCK_RULES).expect("the rules are JSON") }
 
@@ -64,8 +65,8 @@ fn a_page_moves_only_among_its_own_pages_as_electrons_sandbox_without_top_naviga
         assert_eq!(go(away), Go::Refuse, "{away}");
     }
     // And a tab that is not showing a page has no folder to be inside of.
-    assert_eq!(navigation("", "locust-page://0123456789abcdef01234567/index.html"), Go::Refuse);
-    assert_eq!(navigation("https://example.com/", "https://example.com/next"), Go::Refuse);
+    assert_eq!(navigation("", "locust-page://0123456789abcdef01234567/index.html", false), Go::Refuse);
+    assert_eq!(navigation("https://example.com/", "https://example.com/next", false), Go::Refuse);
 }
 
 // case: a page’s own frame, or anything it embedded, but never the app’s window
@@ -113,4 +114,53 @@ fn a_look_alike_address_is_not_the_host() {
     for address in ["locust-page://0123456789abcdef01234567.evil.example/index.html", "locust-pages://0123456789abcdef01234567/index.html", "https://0123456789abcdef01234567/index.html"] {
         assert_eq!(go(address), Go::Refuse, "{address}");
     }
+}
+
+// main/index.ts, `setWindowOpenHandler` (0.425, asked first since 0.482). Electron has no unit test of it.
+#[test]
+fn a_new_window_only_ever_becomes_a_question() {
+    // Both ways a page opens one reach the question: a link to a new window through the navigation, window.open through
+    // the block rules. Nothing but that asking gets past them.
+    assert_eq!(navigation(PAGE, "https://example.com/", true), Go::NewWindow);
+    assert!(!blocked("https://example.com/", "popup"));
+    let past: Vec<_> = rules().into_iter().filter(|rule| rule["action"]["type"] != "block").collect();
+    assert_eq!(past.len(), 1, "{past:?}");
+    assert_eq!(past[0]["trigger"]["resource-type"], serde_json::json!(["popup"]));
+}
+
+#[test]
+fn a_web_link_is_asked_about_in_electrons_words() {
+    let ask = link_ask("https://example.com/?q=1", false).unwrap();
+    assert_eq!(ask.detail, "https://example.com/?q=1\n\nAn address can carry what the page read in your folder. Open it only if you expected this link.");
+    assert!(MAIN.contains(&format!("message: '{}'", ask.message)), "{}", ask.message);
+    assert!(MAIN.contains("detail: `${shown}\\n\\nAn address can carry what the page read in your folder. Open it only if you expected this link.`"));
+    assert!(MAIN.contains(&format!("buttons: ['{}', '{}'],\n        defaultId: 1,\n        cancelId: 1,", ask.buttons[0], ask.buttons[1])));
+    assert_eq!((ask.default, ask.cancel, ask.buttons[OPEN_IT]), (Some(1), 1, "Open in your browser"));
+    assert_eq!(ask.keys(), ["", "\u{1b}"], "Return never opens it");
+}
+
+#[test]
+fn only_a_web_address_is_asked_about_and_one_at_a_time() {
+    assert!(link_ask("HTTP://example.com/", false).is_some());
+    assert!(link_ask("https://example.com/", true).is_none(), "one question at a time");
+    for other in ["locust-page://0123456789abcdef01234567/b.html", "mailto:someone@example.com", "file:///etc/hosts", "javascript:alert(1)", "about:blank", "httpx://example.com", ""] {
+        assert!(link_ask(other, false).is_none(), "{other}");
+    }
+}
+
+#[test]
+fn a_long_address_is_cut_and_says_by_how_much() {
+    let address = |length: usize| format!("https://example.com/{}", "a".repeat(length - 20));
+    let whole = link_ask(&address(300), false).unwrap();
+    assert!(whole.detail.starts_with(&format!("{}\n\n", address(300))));
+    let cut = link_ask(&address(345), false).unwrap();
+    assert!(cut.detail.starts_with(&format!("{}… (45 more characters)\n\n", address(300))), "{}", cut.detail);
+}
+
+#[test]
+fn an_answer_that_is_no_button_is_cancel() {
+    let ask = link_ask("https://example.com/", false).unwrap();
+    assert_eq!((ask.pressed(0), ask.pressed(1)), (OPEN_IT, 1));
+    // NSModalResponseAbort and Stop, counted from the first button, and one past the last.
+    for stray in [-2001, -2000, -1, 2] { assert_eq!(ask.pressed(stray), 1, "{stray}"); }
 }

@@ -3,6 +3,8 @@ use crate::browser::{Command, Profile, Shared};
 use crate::file_view_page::PointHint;
 #[path = "browser_hint_mac.rs"]
 mod floating_hint;
+#[path = "page_dialogs_mac.rs"]
+mod dialogs;
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained, runtime::ProtocolObject,
@@ -70,7 +72,9 @@ define_class!(
             // Electron guards the page's own navigation with will-navigate / will-redirect, which fire for the main
             // frame only, and lets about:blank through. Frames inside a page (about:blank, srcdoc, blob: workers,
             // embeds) are the site's own business: blocking them broke ordinary sites.
-            let main_frame = unsafe { action.targetFrame() }.is_none_or(|f| unsafe { f.isMainFrame() });
+            let target = unsafe { action.targetFrame() };
+            let new_window = target.is_none();
+            let main_frame = target.is_none_or(|f| unsafe { f.isMainFrame() });
             if !crate::browser::navigation_is_checked(main_frame, &url, self.ivars().preview) {
                 decision.call((WKNavigationActionPolicy::Allow,));
                 return;
@@ -87,28 +91,30 @@ define_class!(
                             || t.tool_origins.contains(&crate::browser::origin(u))
                     })
             });
-            let allowed = tool_allowed
-                && host.refusal.is_none()
-                && if self.ivars().preview {
-                    // A page and its frames stay in the page's own folder (page_preview::rules).
-                    host.tabs
-                        .iter()
-                        .find(|t| t.id == self.ivars().id)
-                        .is_some_and(|t| rules::navigation(&t.url, &url) == rules::Go::Allow)
-                } else {
-                    parsed.as_ref().is_some_and(|u| matches!(u.scheme(), "https" | "http"))
-                };
-            if !allowed {
+            let go = if !tool_allowed || host.refusal.is_some() {
+                rules::Go::Refuse
+            } else if self.ivars().preview {
+                // A page and its frames stay in the page's own folder (page_preview::rules).
+                host.tabs
+                    .iter()
+                    .find(|t| t.id == self.ivars().id)
+                    .map_or(rules::Go::Refuse, |t| rules::navigation(&t.url, &url, new_window))
+            } else if parsed.as_ref().is_some_and(|u| matches!(u.scheme(), "https" | "http")) {
+                rules::Go::Allow
+            } else {
+                rules::Go::Refuse
+            };
+            if go == rules::Go::Refuse {
                 host.error = Some(
                     "The browser navigation was refused. Open an allowed address to continue."
                         .into(),
                 );
             }
             drop(host);
-            decision.call((if allowed {
-                WKNavigationActionPolicy::Allow
-            } else {
-                WKNavigationActionPolicy::Cancel
+            decision.call((match go {
+                // A new window goes on to `new_window` below, which makes none.
+                rules::Go::Allow | rules::Go::NewWindow => WKNavigationActionPolicy::Allow,
+                rules::Go::Refuse => WKNavigationActionPolicy::Cancel,
             },));
         }
     }
@@ -118,13 +124,15 @@ define_class!(
         #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
         unsafe fn new_window(
             &self,
-            _view: &WKWebView,
+            view: &WKWebView,
             _config: &WKWebViewConfiguration,
             action: &WKNavigationAction,
             _features: &WKWindowFeatures,
         ) -> Option<Retained<WKWebView>> {
-            // A file's preview opens no other page, not even in its own tab. `define_class!` methods may not
-            // `return` early (it wraps the body's value), so the browser's own handling sits under this check.
+            // A file's preview opens no other page, not even in its own tab: a web address is put to the person, who may
+            // open it in their own browser. This must go on answering None, because the preview's block rules let a new
+            // window through to here. `define_class!` methods may not `return` early (it wraps the body's value), so
+            // the browser's own handling sits under this check.
             if !self.ivars().preview {
                 let url = unsafe { action.request().URL() }
                     .and_then(|u| u.absoluteString())
@@ -140,6 +148,12 @@ define_class!(
                     }
                     Err(message) => host.error = Some(message),
                 }
+            } else if crate::invariants::lock(&self.ivars().host).refusal.is_none() {
+                let url = unsafe { action.request().URL() }
+                    .and_then(|u| u.absoluteString())
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+                dialogs::ask_to_open(view, &url);
             }
             None
         }
