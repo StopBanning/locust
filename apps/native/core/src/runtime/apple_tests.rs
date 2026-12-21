@@ -846,7 +846,7 @@ fn burst_one_over_cap_ends_the_run_with_overflow_words() {
         {
             assert_eq!(
                 ev.payload["message"],
-                "Apple's on-device model sent more than Locust could record"
+                "Apple's on-device model sent more than Locust could record, so the run was stopped rather than leave a gap in its record."
             );
             break;
         }

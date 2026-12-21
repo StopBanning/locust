@@ -32,7 +32,7 @@ pub const APPLE_MODEL_NAME: &str = "On-device model";
 const MAX_LINE: u64 = 1024 * 1024;
 /// Matches Electron's default process runner queue cap (`records::MAX_QUEUED_RECORDS`, 2,048).
 pub const MAX_QUEUED_RECORDS: usize = super::records::MAX_QUEUED_RECORDS;
-pub const OVERFLOW_MESSAGE: &str = "Apple's on-device model sent more than Locust could record";
+pub const OVERFLOW_MESSAGE: &str = "Apple's on-device model sent more than Locust could record, so the run was stopped rather than leave a gap in its record.";
 
 /// What a person reads when the model is not there, by the reason Foundation Models gives.
 pub fn unavailable_words(reason: &str) -> &'static str {
