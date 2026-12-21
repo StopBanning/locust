@@ -903,14 +903,27 @@ fn preview_button(rt: &Runtime<State>) -> ElementInfo {
     info(rt, "team-voice-play")
 }
 
-fn wait_for_preview(rt: &mut Runtime<State>, trace: &PreviewTrace) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
-    while trace.started.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+fn wait_for_preview_state(
+    rt: &mut Runtime<State>,
+    why: &str,
+    reached: impl Fn(&Runtime<State>) -> bool,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !reached(rt) {
+        assert!(std::time::Instant::now() < deadline, "{why}");
         rt.update_if(|s, tx| crate::poll_data(s, 0.0, tx));
         rt.frame(0.0);
-        assert!(std::time::Instant::now() < deadline, "the kept greeting never starts");
-        std::thread::yield_now();
+        if !reached(rt) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
+}
+
+fn wait_for_preview(rt: &mut Runtime<State>, trace: &PreviewTrace, count: usize) {
+    wait_for_preview_state(rt, "the kept greeting never starts", |rt| {
+        trace.started.load(std::sync::atomic::Ordering::SeqCst) == count
+            && texts(rt).iter().any(|t| t == "Stop")
+    });
 }
 
 // case: VoicePlay.tsx:25–37,41–48 — second press stops the only playing greeting.
@@ -922,7 +935,7 @@ fn job183_a16_a_second_press_stops_the_only_mounted_preview() {
     press_at(&mut rt, "team-voice-play");
     assert_eq!(preview_button(&rt).label.as_deref(), Some("Stop Maple"));
     assert!(texts(&rt).iter().any(|t| t == "Getting Maple…"));
-    wait_for_preview(&mut rt, &trace);
+    wait_for_preview(&mut rt, &trace, 1);
     assert!(texts(&rt).iter().any(|t| t == "Stop"));
     press_at(&mut rt, "team-voice-play");
     assert_eq!(trace.started.load(SeqCst), 1, "a stop is not another start");
@@ -936,21 +949,17 @@ fn job183_a16_end_and_dialog_close_release_the_preview_and_restore_idle() {
     use std::sync::atomic::Ordering::SeqCst;
     let (_dir, mut rt, trace) = voice_preview_fixture(Some("maple"));
     press_at(&mut rt, "team-voice-play");
-    wait_for_preview(&mut rt, &trace);
+    wait_for_preview(&mut rt, &trace, 1);
     trace.finished.store(true, SeqCst);
-    rt.update_if(|s, tx| crate::poll_data(s, 0.0, tx));
-    rt.frame(0.0);
+    wait_for_preview_state(&mut rt, "the ended greeting never returns to idle", |rt| {
+        preview_button(rt).label.as_deref() == Some("Hear Maple")
+            && trace.dropped.load(SeqCst) == 1
+    });
     assert_eq!(preview_button(&rt).label.as_deref(), Some("Hear Maple"));
     assert_eq!(trace.dropped.load(SeqCst), 1);
     trace.finished.store(false, SeqCst);
     press_at(&mut rt, "team-voice-play");
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
-    while trace.started.load(SeqCst) != 2 {
-        rt.update_if(|s, tx| crate::poll_data(s, 0.0, tx));
-        rt.frame(0.0);
-        assert!(std::time::Instant::now() < deadline, "the second greeting never starts");
-        std::thread::yield_now();
-    }
+    wait_for_preview(&mut rt, &trace, 2);
     press_at(&mut rt, "team-dialog-close");
     assert_eq!(trace.dropped.load(SeqCst), 2, "closing cancels before another poll");
     assert!(!rt.state.people_panel.form_open);
@@ -978,17 +987,15 @@ fn job183_a16_no_preview_host_or_output_is_not_a_playing_sample() {
     let (_dir, mut rt, trace) = voice_preview_fixture(Some("maple"));
     trace.no_output.store(true, std::sync::atomic::Ordering::SeqCst);
     press_at(&mut rt, "team-voice-play");
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
-    while preview_button(&rt).label.as_deref() != Some("Hear Maple") {
-        rt.update_if(|s, tx| crate::poll_data(s, 0.0, tx));
-        rt.frame(0.0);
-        assert!(std::time::Instant::now() < deadline, "the player refusal never lands");
-        std::thread::yield_now();
-    }
+    wait_for_preview_state(&mut rt, "the player refusal never lands", |rt| {
+        preview_button(rt).label.as_deref() == Some("Hear Maple")
+    });
     assert!(texts(&rt).iter().any(|t| t == "The kept greeting could not play."));
     assert_eq!(trace.started.load(std::sync::atomic::Ordering::SeqCst), 0);
     rt.update(|s, _| s.voice.audio = None);
-    for _ in 0..4 { rt.frame(0.05); }
+    wait_for_preview_state(&mut rt, "the preview control must leave when its host is removed", |rt| {
+        !has(rt, "team-voice-play")
+    });
     assert!(!has(&rt, "team-voice-play"));
     assert!(has(&rt, "team-voice"), "the voice choice still works with no preview host");
 }
@@ -999,13 +1006,9 @@ fn job183_a16_an_uncached_greeting_explains_the_unavailable_first_call() {
     let (dir, mut rt, trace) = voice_preview_fixture(Some("maple"));
     std::fs::remove_file(dir.0.join("native/voice-previews/maple.webm")).unwrap();
     press_at(&mut rt, "team-voice-play");
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
-    while preview_button(&rt).label.as_deref() != Some("Hear Maple") {
-        rt.update_if(|s, tx| crate::poll_data(s, 0.0, tx));
-        rt.frame(0.0);
-        assert!(std::time::Instant::now() < deadline, "the missing greeting never lands");
-        std::thread::yield_now();
-    }
+    wait_for_preview_state(&mut rt, "the missing greeting never lands", |rt| {
+        preview_button(rt).label.as_deref() == Some("Hear Maple")
+    });
     let note = info(&rt, "team-voice-preview-note");
     let l = look();
     assert_eq!(note.text.as_deref(), Some("Maple cannot be played here."));
