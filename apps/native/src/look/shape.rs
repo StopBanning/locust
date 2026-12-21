@@ -378,5 +378,5 @@ pub(crate) const HOME_STARTER_COMPARE_CORNER: f32 = 999.0;
 /// Browser live activity pip, Electron shell.css:470–475, BrowserPanel.tsx:394.
 pub(crate) const BROWSER_ACTIVITY_DOT: f32 = 6.0;
 
-// The armed Automation button clips the text to its content box, without
-// rounding the anonymous inline text (shell.css:11272–11282,17683–17693).
+/// PdfPages.tsx paper and waiting surface; Electron shell.css:24514–24521.
+pub(crate) const PDF_VIEWER_PAGE: f32 = 4.0;
