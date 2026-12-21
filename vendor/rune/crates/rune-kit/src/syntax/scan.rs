@@ -98,9 +98,15 @@ pub(crate) fn highlight(lang: Lang, src: &str) -> Vec<Token> {
 }
 
 pub(crate) fn highlight_with_shell_arguments(lang: Lang, src: &str, shell_arguments: bool) -> Vec<Token> {
-    let end = coloured_len(src);
-    let mut out = Out { shell_arguments, ..Out::default() };
-    scan(lang, src.as_bytes(), 0, end, &mut out, 0);
+    highlights(lang, src, Out { shell_arguments, ..Out::default() })
+}
+
+pub(crate) fn highlight_html_source(src: &str) -> Vec<Token> {
+    highlights(Lang::Html, src, Out { html_source: true, ..Out::default() })
+}
+
+fn highlights(lang: Lang, src: &str, mut out: Out) -> Vec<Token> {
+    scan(lang, src.as_bytes(), 0, coloured_len(src), &mut out, 0);
     // The scanners only cut at ASCII bytes; this keeps a slip from ever splitting a character.
     out.tokens.retain(|&(a, b, _)| src.is_char_boundary(a as usize) && src.is_char_boundary(b as usize));
     out.tokens
@@ -111,6 +117,7 @@ struct Out {
     tokens: Vec<Token>,
     full: bool,
     shell_arguments: bool,
+    html_source: bool,
 }
 
 impl Out {

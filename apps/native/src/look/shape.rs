@@ -241,11 +241,8 @@ pub(crate) const ROOM_SCREEN_VIEW_TASK_BOARD_ROOM_TASKS: f32 = 8.0;
 pub(crate) const ROOM_SCREEN_VIEW_TASK_BOARD_ROOM_TASK_ADD_INPUT: f32 = 6.0;
 pub(crate) const ROOM_SCREEN_VIEW_TASK_ROW_ROOM_TASK_ACTIONS: f32 = 6.0;
 pub(crate) const ROUTINES_PANEL_BOARD_WAIT_CARD_BOARD_ROUTINE: f32 = 8.0;
-pub(crate) const ROUTINES_PANEL_EXPORT_DIALOG_CORNER: f32 = 10.0;
 pub(crate) const ROUTINES_PANEL_HOOK_LINK_ROUTINE_HOOK_SECTION: f32 = 6.0;
-pub(crate) const ROUTINES_PANEL_IMPORT_PREVIEW_ROUTINE_IMPORT: f32 = 10.0;
 pub(crate) const ROUTINES_PANEL_INPUTS_EDITOR_ITEM: f32 = 6.0;
-pub(crate) const ROUTINES_PANEL_RUN_DIALOG_BOX_EL: f32 = 10.0;
 pub(crate) const RUNTIME_COMMANDS_UI_AUTO_COMPACT_SECTION_AUTO_COMPACT_RECOMMENDED: f32 = 999.0;
 // Existing Electron reference: shell.css:18270–18275.
 pub(crate) const RUNTIME_COMMANDS_UI_MENU_CONTEXT_RING_MENU: f32 = 11.0;
@@ -380,3 +377,6 @@ pub(crate) const HOME_STARTER_COMPARE_CORNER: f32 = 999.0;
 
 /// Browser live activity pip, Electron shell.css:470–475, BrowserPanel.tsx:394.
 pub(crate) const BROWSER_ACTIVITY_DOT: f32 = 6.0;
+
+// The armed Automation button clips the text to its content box, without
+// rounding the anonymous inline text (shell.css:11272–11282,17683–17693).

@@ -3359,6 +3359,8 @@ fn routine_saved_as_markdown_and_opened_again_is_the_same_routine() {
     // Import is off until the person says who gets it (RoutineImportDialog asks, never guesses).
     click(&mut rt, "routine-import-confirm");
     assert!(locust_core::routines::list(&store).unwrap()["routines"].as_array().unwrap().is_empty(), "nothing imported before an owner is chosen");
+    // RoutineFileDialog.tsx:26 opens the owner Select before its options can be pressed.
+    click(&mut rt, "routine-import-owner");
     click(&mut rt, "routine-import-owner-tm_codec");
     click(&mut rt, "routine-import-confirm");
     settle(&mut rt);

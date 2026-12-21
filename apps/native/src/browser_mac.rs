@@ -1,5 +1,8 @@
 //! Main-thread-only WKWebView child host. Headless scenes never call attach or create a view.
 use crate::browser::{Command, Profile, Shared};
+use crate::file_view_page::PointHint;
+#[path = "browser_hint_mac.rs"]
+mod floating_hint;
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained, runtime::ProtocolObject,
@@ -238,6 +241,7 @@ struct Page {
 #[derive(Default)]
 struct Native {
     window: Option<rune::WindowHandle>,
+    hint: Option<floating_hint::Overlay>,
     pages: HashMap<u64, Page>,
     stores: HashMap<Profile, Retained<WKWebsiteDataStore>>,
     pending: Rc<RefCell<HashMap<Profile, Retained<NSUUID>>>>,
@@ -253,6 +257,7 @@ pub fn attach(window: &rune::WindowHandle) {
     for host in [&NATIVE, &FILE_PREVIEW] { host.with(|n| {
         let mut n = n.borrow_mut();
         n.pages.clear();
+        if let Some(hint) = n.hint.take() { hint.unmount(); }
         n.window = Some(window.clone());
     }); }
 }
@@ -260,6 +265,7 @@ pub fn attach(window: &rune::WindowHandle) {
 pub(crate) fn hide_for_window_failure() {
     for host in [&NATIVE, &FILE_PREVIEW] { host.with(|n| {
         if let Ok(n) = n.try_borrow() {
+            if let Some(hint) = &n.hint { hint.hide(); }
             for p in n.pages.values() {
                 p.view.setHidden(true);
             }
@@ -277,6 +283,7 @@ pub fn dispose() {
             }
         }
         n.pages.clear();
+        if let Some(hint) = n.hint.take() { hint.unmount(); }
         n.stores.clear();
         n.window = None;
     }); }
@@ -398,13 +405,13 @@ fn page(
     }
 }
 pub fn sync(shared: &Shared) -> Result<bool, String> {
-    sync_in(shared, &NATIVE)
+    sync_in(shared, &NATIVE, None)
 }
 /// Only the FileViewer owns this nonpersistent preview surface. The ordinary browser and its tools never see it.
-pub fn sync_file_preview(shared: &Shared) -> Result<bool, String> {
-    sync_in(shared, &FILE_PREVIEW)
+pub fn sync_file_preview(shared: &Shared, hint: Option<&PointHint>) -> Result<bool, String> {
+    sync_in(shared, &FILE_PREVIEW, hint)
 }
-fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Native>>) -> Result<bool, String> {
+fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Native>>, hint: Option<&PointHint>) -> Result<bool, String> {
     let Some(mtm) = MainThreadMarker::new() else {
         return Err("Browser views require the UI thread.".into());
     };
@@ -546,6 +553,7 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
             // Borrow parent only inside with_raw_handle, as Rune requires.
             let parent=unsafe {&*handle.ns_view.as_ptr().cast::<NSView>()};
             let mut h=crate::invariants::lock(shared);
+            let mut overlay_page = None;
             for (id,p) in &mut n.pages {unsafe {
                 let visible=p.ready.get()&&!h.occluded&&h.open&&h.refusal.is_none()&&h.active==Some(*id)&&h.rect[2]>0.&&h.rect[3]>0.;
                 if p.view.superview().is_none() { parent.addSubview(&p.view); p.layout = Default::default(); }
@@ -556,6 +564,7 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
                 });
                 if !visible&& let Some(window)=parent.window()&& window.firstResponder().and_then(|r|r.downcast::<NSView>().ok()).is_some_and(|v|v.isDescendantOf(&p.view)){window.makeFirstResponder(Some(parent));}
                 p.view.setHidden(!visible);
+                if visible && hint.is_some() { overlay_page = Some((*id, p.view.clone())); }
                 if let Some(t)=h.tabs.iter_mut().find(|t|t.id==*id){
                     let url=p.view.URL().and_then(|u|u.absoluteString()).map(|s|s.to_string()).unwrap_or_default();let title=p.view.title().map(|t|t.to_string()).unwrap_or_else(||"New tab".into());
                     let loading=p.view.isLoading();let back=p.view.canGoBack();let forward=p.view.canGoForward();
@@ -564,6 +573,9 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
                 }
                 let _keep_delegate_alive=&p.delegate;
             }}
+            if let (Some(paint), Some((id, page))) = (hint, overlay_page) {
+                n.hint.get_or_insert_with(|| floating_hint::Overlay::new(mtm)).show(parent, &page, id, paint);
+            } else if let Some(overlay) = &n.hint { overlay.hide(); }
         })?;
         Ok(changed)
     })

@@ -164,7 +164,7 @@ fn with_routines_the_add_row_names_the_templates_and_opens_the_picker() {
     assert_eq!(words_of(&rt, "routine-templates-note").as_deref(), Some("Each opens as a preview. Nothing is added until you give it to a teammate."));
     let closes = shown(&rt).into_iter().filter(|e| e.label.as_deref() == Some("Close") || e.text.as_deref() == Some("Close")).count();
     assert_eq!(closes, 1, "one way to close");
-    assert_eq!(words_of(&rt, "routine-templates-close").as_deref(), Some("×"));
+    assert_eq!(text_in(&rt, "routine-templates-close"), "×");
     assert!(rt.find(&format!("routine-use-template-{}", shipped[0].id)).is_some());
     press(&mut rt, "routine-templates-close");
     assert!(!rt.state.routines.templates_open, "× closes it");

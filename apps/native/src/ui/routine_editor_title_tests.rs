@@ -18,7 +18,7 @@ fn new_routine_editor_is_titled_new_routine_not_save_as_routine() {
 
     let mut rt = Runtime::new(
         s,
-        |s, _| view(s, &Palette::new(true)),
+        draw_routine_window,
         (1200.0, 1400.0),
         Env::new(true, 1.0),
     );

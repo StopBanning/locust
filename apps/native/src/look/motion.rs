@@ -203,3 +203,7 @@ pub(crate) const COMMAND_PALETTE_SCRIM_ENTRY: rune::Curve =
     rune::Curve::tween(0.160, COMMAND_PALETTE_HEIGHT_EASE);
 pub(crate) const COMMAND_PALETTE_ENTRY_Y: f32 = 8.0;
 pub(crate) const COMMAND_PALETTE_ENTRY_SCALE: f32 = 0.98;
+
+// .lc-dialog mounts with lcDialogIn, shell.css:10678–10682,10716.
+pub(crate) const ROUTINE_DIALOG_ENTRY: rune::Curve =
+    rune::Curve::tween(0.220, COMMAND_PALETTE_HEIGHT_EASE);

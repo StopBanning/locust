@@ -164,7 +164,7 @@ fn the_html_file_viewer_runs_on_the_existing_local_preview_transport_only() {
     let host = include_str!("../../src/browser_mac.rs");
     assert!(NETWORK.contains("HTML FileViewer on Mac."));
     assert!(viewer.contains("fresh.open_page(tab, Path::new(&absolute), &place.folder)"));
-    assert!(viewer.contains("sync_file_preview(host)") && host.contains("sync_in(shared, &FILE_PREVIEW)"));
+    assert!(viewer.contains("sync_file_preview(host, ") && host.contains("sync_in(shared, &FILE_PREVIEW, hint)"));
     assert!(!viewer.contains("browser_tools::") && !viewer.contains(".navigate("));
     assert!(host.contains("WKWebsiteDataStore::nonPersistentDataStore"));
     // The preview opens no new page: the browser's new-window handling only runs when it is not the preview.

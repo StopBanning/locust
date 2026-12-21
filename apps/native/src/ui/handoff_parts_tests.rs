@@ -108,8 +108,15 @@ fn handed_turn(id: &str) -> Option<(ledger::Metadata, String)> {
 fn takes_the_words_typed_on_each_side_of_the_switch_never_the_hosts_briefing() {
     let mut s = composer("opencode", &[]);
     s.routines.read_saved = |tip| locust_core::routine_draft::saved_from(tip, handed_turn);
+    let before = crate::page_shown(&s);
     crate::routines_panel::save_conversation(&mut s, "r2");
-    assert!(crate::pages::is(&s, crate::pages::Page::Routines), "Save conversation as routine opened the editor");
+    // App.tsx:6852–6885 and :11688–11742 open the editor without leaving this conversation.
+    assert_eq!(crate::page_shown(&s), before);
+    let mut rt = Runtime::new(s, crate::view, (1219.0, 800.0), Env::new(true, 1.0));
+    for _ in 0..6 { rt.frame(0.05); }
+    assert!(rt.find("dialog-scrim-routines").is_some(), "Save conversation as routine opened the app's dialog");
+    assert!(rt.find("routine-editor").is_some());
+    let s = rt.state;
     let steps: Vec<String> = s.routines.steps.iter().map(|f| f.text.clone()).collect();
     assert_eq!(steps, ["Remember the word marigold.", "What was the word?"]);
 }

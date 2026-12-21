@@ -1161,21 +1161,26 @@ fn head_note(checking_any: bool, none_answering: bool, on_this_machine: usize) -
 }
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
-    section_inner(s, p, false)
+    let l = crate::look::controls::Look::new(p.dark);
+    section_inner(s, p, false, Some(crate::settings_panel::components::section_more(s, &l, "agents")))
 }
 
 /// Home's expanded agents panel (FirstLaunch.tsx): defers unowned, uninstalled agents behind a press while nothing is
 /// connected, uses "ready to install" instead of "NOT INSTALLED", and explains missing Node.js under the list.
 pub(super) fn home_section(s: &State, p: &Palette) -> El {
-    section_inner(s, p, true)
+    section_inner(s, p, true, None)
 }
 
-fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
+fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    let mut body = col()
-        .key("agents-section")
-        .gap(10.0)
-        .child(text(HEADING.to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text));
+    // Screens.tsx:2337–2338; shell.css:25696–25711: the first Settings
+    // section bears the pane title. FirstLaunch keeps its own heading.
+    let heading = if for_home {
+        text(HEADING.to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text)
+    } else {
+        crate::settings_panel::first_section_heading(HEADING, p)
+    };
+    let mut body = col().key("agents-section").gap(if for_home { 10.0 } else { 0.0 }).child(heading);
     // Screens.tsx:2337–2345: Claude's own switch comes right under the Settings heading, only on a machine with it.
     if !for_home && s.settings_panel.agents.as_ref().is_some_and(|found|
         found.iter().any(|agent| agent.id == "claude" && agent.installed))
@@ -1187,9 +1192,13 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
     if !for_home {
         intro.push_str(" Claude Code and Codex can also use accounts you add here.");
     }
-    body = body.child(text(intro).font(l.ty.body).color(l.c("text-secondary")).wrap().key("agents-lede"));
+    body = body.child(if for_home {
+        text(intro).font(l.ty.body).color(l.c("text-secondary")).wrap().key("agents-lede")
+    } else {
+        crate::settings_panel::components::setting_lede(&l, "agents-lede", intro).self_start().mb(10.0)
+    });
     let Some(found) = &s.settings_panel.agents else {
-        return body.child(text(checking()).font(l.ty.body).color(l.c("text-muted")));
+        return body.children(more).child(text(checking()).font(l.ty.body).color(l.c("text-muted")));
     };
     if !found.is_empty() && !found.iter().any(|f| f.installed) {
         body = body.child(text(NONE_INSTALLED.to_owned()).font(l.ty.body).color(l.c("text-secondary")).wrap());
@@ -1205,6 +1214,8 @@ fn section_inner(s: &State, p: &Palette, for_home: bool) -> El {
     if let Some(note) = head_note(checking_any, stuck_any && !ready_any, rows.iter().filter(|(f, _)| f.installed).count()) {
         body = body.child(text(note).font(l.ty.label).color(l.c("text-muted")).key("agents-head-note"));
     }
+    // Screens.tsx:2364–2371: the disclosure precedes the installed rows.
+    body = body.children(more);
     let defer = for_home && home_should_defer(found, s.agents_install_job.is_pending(), s.home.others_open);
     let (drawn, deferred): (Vec<_>, Vec<_>) = if defer {
         rows.into_iter().partition(|(f, _)| home_kept_when_deferred(f))

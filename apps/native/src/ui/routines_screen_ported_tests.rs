@@ -513,3 +513,98 @@ fn job173_routine_lines_inherit_the_written_prose_leading() {
         assert!((got - desired).abs() < 0.5, "{key}: {got} vs {desired}");
     }
 }
+
+#[test]
+fn a03_the_login_clock_uses_the_screen_edge_not_the_card_inset() {
+    // AutomationsScreen.tsx:481–490: the note is a direct child of the screen.
+    // shell.css:11605–11612 adds a top margin and a clock gap, not a side
+    // inset. The card alone has space-7 margins (shell.css:17474–17478).
+    let l = look();
+    let (s, _root) = on_disk(json!([routine("rt_one", "Ship the release", None)]));
+    let mut rt = window(s);
+    let shelf = info(&rt, "routines-shelf").rect;
+    let note = info(&rt, "routines-login-note").rect;
+    let clock = info(&rt, "routines-login-clock").rect;
+    let list = info(&rt, "routine-list").rect;
+    let clock_inset = length(&l, decl(".lc-automations > .lc-routinelist", "margin-left"));
+    assert!((note[0] - shelf[0]).abs() < 0.1, "the note starts at the screen edge: note={note:?}, screen={shelf:?}");
+    assert!((clock[0] - shelf[0]).abs() < 0.1, "the clock starts at the screen edge");
+    assert!((list[0] - clock[0] - clock_inset).abs() < 0.1, "only the card keeps its inset");
+    let words = info(&rt, "routines-login-words").rect;
+    let gap = length(&l, decl(".lc-screen__note", "gap"));
+    assert!((words[0] - clock[0] - clock[2] - gap).abs() < 0.1, "words follow the clock at the reference gap");
+    let top = length(&l, decl(".lc-screen__note", "margin-top"));
+    assert!((note[1] - list[1] - list[3] - top).abs() < 0.1, "the note follows the card's lower edge");
+
+    // The link still opens the Startup setting (AutomationsScreen.tsx:483–488).
+    press(&mut rt, "routines-login-switch");
+    assert_eq!(rt.state.settings_panel.page, Some(crate::settings_pages::SettingsPageId::App));
+}
+
+#[test]
+fn a04_armed_remove_reads_whole_as_teams_armed_remove_does() {
+    // A decided difference (Big Brother, 21 Dec 2026): Electron keeps the 28-point icon box when armed and clips
+    // "Remove for good?" to its middle word (AutomationsScreen.tsx:398–408, ArmedButton.tsx:50–52,71–73,
+    // shell.css:11272–11282). Here it reads whole, drawn as Team's armed Remove is: a 26-point red-tinted button.
+    let (s, _root) = on_disk(json!([routine("rt_one", "Ship the release", None)]));
+    let mut rt = window(s);
+    let key = "routine-remove-rt_one";
+    press(&mut rt, key);
+    let armed = info(&rt, key);
+    let edit = info(&rt, "routine-edit-rt_one").rect;
+    assert_eq!(armed.label.as_deref(), Some(armed_words()));
+    assert_eq!(armed.help.as_deref(), Some(armed_words()));
+    assert_eq!(armed.rect[3], 26.0, "Team's armed height");
+    let words = info(&rt, "routine-remove-armed-rt_one");
+    assert_eq!(words.text.as_deref(), Some(armed_words()));
+    assert!(words.visible[2] >= words.rect[2] - 0.5 && words.visible[3] >= words.rect[3] - 0.5, "no part of the question is clipped");
+    assert!(words.rect[0] >= armed.rect[0] && words.rect[0] + words.rect[2] <= armed.rect[0] + armed.rect[2], "the words sit inside the button");
+    assert!(edit[0] + edit[2] <= armed.rect[0] || armed.rect[0] + armed.rect[2] <= edit[0], "the armed button never covers Edit");
+    assert_eq!(saved_ids(&rt.state), ["rt_one"], "the first press only arms");
+}
+
+#[test]
+fn a05_the_save_and_template_offers_inherit_body_leading_on_both_lines() {
+    // Both offers have the same name and meta spans (AutomationsScreen.tsx:449–476).
+    // The name and meta inherit the body's leading (shell.css:24–30,
+    // 17441–17458,17652–17663,17850–17853).
+    let l = look();
+    let (mut s, _root) = on_disk(json!([routine("rt_one", "Ship the release", None)]));
+    s.recent.push(locust_core::engine::ConversationRow {
+        id: "done".into(),
+        title: "Release check".into(),
+        teammate: "codec".into(),
+        started_by: "the person".into(),
+        state: "completed".into(),
+        updated: "2026-11-20T10:00:00.000Z".into(),
+    });
+    let rt = window(s);
+    const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let leading = TOKENS.split_once("--lc-leading-prose:").unwrap().1.split(';').next().unwrap().trim().parse::<f32>().unwrap();
+    let name = ".lc-automations .lc-routinerow__name";
+    let meta = ".lc-routinerow__meta";
+    let gap = length(&l, decl(name, "gap"));
+    let pad = padding(&l, ".lc-automations .lc-routinerow").0;
+    for (row, title, hint, title_words) in [
+        ("routine-save-from-conversation-offer", "routine-save-from-conversation-title", "routine-save-from-conversation-hint", "Save a routine from a finished conversation"),
+        ("routine-templates-open", "routine-templates-title", "routine-templates-line", "Start from a template"),
+    ] {
+        let row = info(&rt, row).rect;
+        let title_info = info(&rt, title);
+        let hint_info = if hint == "routine-save-from-conversation-hint" {
+            rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref() == Some("Right-click any conversation, then Save as routine"))
+                .expect("the Save offer's caption is painted")
+        } else {
+            info(&rt, hint)
+        };
+        assert_eq!(title_info.text.as_deref(), Some(title_words));
+        assert!(hint_info.text.as_deref().is_some_and(|caption| !caption.is_empty()), "the reference caption is present");
+        let title = title_info.rect;
+        let hint = hint_info.rect;
+        assert!((title[3] - leading * length(&l, decl(name, "font-size"))).abs() < 0.1, "the offer's title uses the reference leading: {title:?}");
+        assert!((hint[3] - leading * length(&l, decl(meta, "font-size"))).abs() < 0.1, "the offer's mono meta uses the reference leading: {hint:?}");
+        assert!((hint[1] - title[1] - title[3] - gap).abs() < 0.1, "the title and meta have the reference gap");
+        let top_rule = decl(".lc-routineadd", "border-top").split_whitespace().next().unwrap();
+        assert!((title[1] - row[1] - pad - length(&l, top_rule)).abs() < 0.1, "the title sits inside the row padding and top line");
+    }
+}

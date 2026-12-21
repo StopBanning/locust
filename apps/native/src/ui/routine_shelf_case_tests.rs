@@ -247,6 +247,8 @@ fn actual_import_preview_marks_connected_names_and_saves_the_held_definition_onc
     let token = preview.token.clone();
     assert_eq!(routines::list(&p.store).unwrap()["routines"], json!([]));
     std::fs::write(path, "not the previewed definition").unwrap();
+    // RoutineFileDialog.tsx:26 opens the owner Select before its options can be pressed.
+    click(&mut rt, "routine-import-owner");
     click(&mut rt, "routine-import-owner-codec");
     assert_eq!(rt.state.routines.import_preview.as_ref().unwrap().teammate_id, "codec");
     click(&mut rt, "routine-import-confirm");

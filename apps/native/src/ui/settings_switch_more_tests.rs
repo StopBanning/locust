@@ -68,6 +68,9 @@ fn no_line_opens_with_its_state(rt: &Runtime<State>) {
             // Job 78 explicitly restores both inline state sentences here (Screens.tsx:2775–2779).
             || t == WITHOUT_ASKING_ON
             || t == WITHOUT_ASKING_OFF
+            // LocustMcpSettings.tsx:57 and Screens.tsx:2863–2869 name
+            // these states in the lede instead of a switch-specific More.
+            || t == DOOR_OFF || t == AUTO_ON || t == AUTO_OFF
         {
             continue;
         }
@@ -148,26 +151,27 @@ fn a_press_on_more_opens_that_switchs_fold_alone_with_every_fact_its_paragraph_h
 }
 
 #[test]
-fn the_door_off_says_what_it_does_and_its_more_says_no_server_is_listening() {
-    let mut rt = general_with_door(false);
-    no_line_opens_with_its_state(&rt);
-    assert!(says(&rt, DOOR_LINE));
-    assert!(!says(&rt, "No local server is listening."));
-    press(&mut rt, "more-door");
-    assert_eq!(text_in(&rt, "more-door-text"), "No local server is listening.");
+fn the_door_off_says_the_server_is_not_listening_in_its_lede() {
+    // LocustMcpSettings.tsx:55–59 places the disabled state beside the switch.
+    let rt = general_with_door(false);
+    assert!(says(&rt, "Off. No local server is listening."));
+    assert!(!says(&rt, DOOR_LINE));
+    assert!(!has_key(&rt, "more-door"));
 }
 
 #[test]
-fn auto_mode_says_what_it_does_and_its_more_follows_the_switch() {
+fn auto_mode_says_what_it_does_and_its_lede_follows_the_switch() {
+    // Screens.tsx:2863–2889: the state stays in the lede when How it works opens.
     let mut rt = window(State::default(), SettingsPageId::Teammates);
-    no_line_opens_with_its_state(&rt);
-    assert!(says(&rt, AUTO_LINE));
-    assert!(!says(&rt, AUTO_OFF), "Auto's off words shown with More shut");
-    press(&mut rt, "more-auto-mode");
-    assert!(text_in(&rt, "more-auto-mode-text").contains(AUTO_OFF));
+    assert!(says(&rt, AUTO_OFF));
+    assert!(!has_key(&rt, "how-it-works-auto-mode-text"));
+    press(&mut rt, "how-it-works-auto-mode");
+    assert!(has_key(&rt, "how-it-works-auto-mode-text"));
+    assert!(text_in(&rt, "settings-line-auto-mode").contains(AUTO_OFF));
     press(&mut rt, "settings-auto-mode");
     assert!(rt.state.settings_panel.settings.auto_mode);
-    assert!(text_in(&rt, "more-auto-mode-text").contains(AUTO_ON), "More still says off after the switch went on");
+    assert!(text_in(&rt, "settings-line-auto-mode").contains(AUTO_ON), "lede still says off after the switch went on");
+    assert!(has_key(&rt, "how-it-works-auto-mode-text"), "flipping the switch closed the explanation");
 }
 
 #[test]

@@ -68,6 +68,11 @@ too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the 
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- **HTML source scopes** (Job 178): `rune_kit::syntax::html_source` opts FileViewer's
+  Source pre into the pinned ColouredCode scopes (FileViewer.tsx:369, codeColors.ts:37,
+  140–143 and shell.css:1544–1561). Tags take string ink, attributes function ink,
+  assignments keyword ink and delimiters the text's foreground. Ordinary HTML fences and
+  embedded code retain the existing scanner. Held by `rune-kit/tests/html_source.rs`.
 - **Breakable inline change marks** (Job 175): `Span::inline_bg` reserves horizontal space at
   the range's two endpoints with zero-height boxes, without inserting text or making the range
   atomic. Font-box backgrounds follow each wrapped fragment, with the caller's corner rather than

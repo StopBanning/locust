@@ -93,3 +93,43 @@ fn settings_memory_more_only_opens_the_explanation() {
     assert_eq!(node(&rt, "how-it-works-memory").expanded, Some(true));
     assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("The way Claude Code and Cursor do"))));
 }
+
+fn css_number(source: &str, prefix: &str, suffix: &str) -> f32 {
+    source.split_once(prefix).unwrap().1.split_once(suffix).unwrap().0.trim().parse().unwrap()
+}
+
+#[test]
+fn job180_a40_memory_collapses_the_lede_margin_and_keeps_the_summarys_anonymous_line() {
+    // Screens.tsx:1395–1400,3021–3032; shell.css:12435–12469,25738–25764.
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let pane_details = css.rsplit_once(".lc-settings__pane .lc-settings__more {").unwrap().1;
+    let pane_lede = css.split_once(".lc-settings__pane .lc-settings__section > .lc-settings__lede {").unwrap().1;
+    let pane_summary = pane_details.split_once(".lc-settings__pane .lc-settings__more > summary {").unwrap().1;
+    let lede_bottom = css_number(pane_lede, "margin: 0 0 ", "px");
+    let details_top = css_number(pane_details, "margin: ", "px");
+    let parent_size = css_number(tokens, "--lc-text-description:", "px");
+    let parent_leading = css_number(tokens, "--lc-leading-prose:", ";");
+    let summary_size = css_number(pane_summary, "font-size:", "px");
+    let close = |drawn: f32, expected: f32| assert!((drawn - expected).abs() < 0.12, "{drawn} != {expected}");
+    for dark in [false, true] {
+        let mut rt = render(dark, FontSmoothing::Off, |_| {});
+        let look = Look::new(dark);
+        let lede = node(&rt, "settings-memory-lede").rect;
+        let details = node(&rt, "settings-memory-fold").rect;
+        let summary = node(&rt, "how-it-works-memory");
+        let summary_words = rt.elements().into_iter().find(|el| el.text.as_deref() == Some("How it works")).unwrap();
+        close(details[1] - lede[1] - lede[3], lede_bottom.max(details_top));
+        close(details[3], parent_size * parent_leading);
+        close(summary.rect[3], summary_size * parent_leading);
+        close(summary.rect[1] + summary.rect[3] / 2.0, details[1] + details[3] / 2.0);
+        assert_eq!(summary_words.text_color, Some(look.c("text-muted")));
+        press(&mut rt, "how-it-works-memory");
+        let opened = node(&rt, "how-it-works-memory-text").rect;
+        close(opened[1], details[1] + details[3]);
+        // The detail's painted body appears immediately, while the following
+        // settings row animates to its new place. Compare settled layout.
+        let prose = node(&rt, "how-it-works-memory-text").target;
+        assert!(node(&rt, "settings-memory-policy").target[1] > prose[1] + prose[3]);
+    }
+}
