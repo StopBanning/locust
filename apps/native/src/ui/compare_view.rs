@@ -810,6 +810,18 @@ pub(super) fn set_file_work_waker(s: &State, waker: Waker) {
     s.compare.file_work.set_waker(waker);
 }
 
+/// A comparison the message box started leaves the box on one model again (App.tsx:5185-5188), so the next Send does not
+/// start another, nor let several models edit. One that could not start keeps its models and what it may do (:5180-5181).
+fn back_to_one_model(s: &mut State) {
+    s.compare.composer_mode = CompareComposerMode::Direct;
+    s.compare.picks.clear();
+    s.compare.changes = false;
+    // The menus over its chips go with them.
+    s.compare.mode_menu = false;
+    s.compare.model_menu = None;
+    s.compare.effort_menu = None;
+}
+
 /// The app's existing Compare poll owns conversation updates and ledger reads. Only the new
 /// file-operation receipt lands here. The file work already has its exact store and folder.
 pub(super) fn poll_file_work(s: &mut State) -> bool {
@@ -841,6 +853,9 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
             // A kept answer no longer has a per-column copy to count.
             if matches!(request.action, FileAction::Keep(_)) {
                 s.compare.changes_lines.retain(|(id, _), _| id != &compare.compare_id);
+            }
+            if matches!(request.action, FileAction::Launch { .. }) && request.draft_words.is_some() {
+                back_to_one_model(s);
             }
             // Background work may finish after navigation. Keep its durable receipt without
             // moving the person back into an older page or using the wrong chat box.

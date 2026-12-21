@@ -572,3 +572,34 @@ fn the_plus_beside_one_model_adds_the_second() {
     click(&mut rt, "compare-slot-choice-codex:gamma one");
     assert_eq!(picks(&rt), ["synthetic-model", "gamma one"]);
 }
+
+// ---- After the start (App.tsx:5180-5189) --------------------------------------------------------------------------------
+
+#[test]
+fn a_started_comparison_leaves_the_box_on_one_model() {
+    let (_dirs, store, mut rt) = window();
+    let _hooks = stand_in(&store);
+    compare_on(&mut rt);
+    rt.update(|s, _| s.compare.changes = true);
+    let kept = sent(&mut rt, &store, "Compare once");
+    assert!(kept.changes && kept.slots.len() == 2, "what was set up is what was started");
+    assert_eq!(rt.state.compare.composer_mode, compare_view::CompareComposerMode::Direct);
+    assert!(rt.state.compare.picks.is_empty() && !rt.state.compare.changes, "the next Send is an ordinary one");
+}
+
+#[test]
+fn a_comparison_that_could_not_start_keeps_its_models() {
+    let (_dirs, store, mut rt) = window();
+    let _hooks = stand_in(&store);
+    compare_on(&mut rt);
+    rt.update(|s, _| s.compare.changes = true);
+    let (entered, release) = hold_compare_io(&mut rt);
+    type_and_send(&mut rt, "Compare, but the list cannot be read");
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    std::fs::write(store.root().join("compares.json"), "{bad JSON").unwrap();
+    release.send(()).unwrap();
+    pump(&mut rt, "the refusal", |s| !compare_view::file_work_busy(s));
+    assert_eq!(rt.state.compare.composer_mode, compare_view::CompareComposerMode::Compare);
+    assert_eq!(picks(&rt), ["synthetic-model", "synthetic-model-beta"]);
+    assert!(rt.state.compare.changes);
+}
