@@ -75,7 +75,7 @@ fn window_owned(waiting: bool, owner: Owner) -> Runtime<State> {
         s.mission_owners.insert("m_codec".into(), "tm_codec".into());
     }
     if waiting {
-        s.pending_approval = Some(asking("m_codec"));
+        s.pending_approvals = vec![asking("m_codec")];
     }
     let mut rt = Runtime::new(s, view, (1100.0, 780.0), Env::new(true, 1.0));
     rt.frame(0.0);

@@ -30,7 +30,7 @@ fn asked(detail: &str) -> Request {
 }
 fn drawn(req: Request) -> String {
     let mut state = State::default();
-    state.pending_approval = Some(req);
+    state.pending_approvals = vec![req];
     let mut rt = Runtime::new(state, view, (800.0, 600.0), Env::new(true, 1.0));
     rt.frame(0.0);
     receipt_words(&rt.elements())
@@ -137,7 +137,7 @@ fn has_no_such_row_for_a_command_it_cannot_read_all_of_or_for_a_file_change() {
 fn is_amber_on_the_card_as_a_reach_is() {
     let draw_els = |req: Request| {
         let mut state = State::default();
-        state.pending_approval = Some(req);
+        state.pending_approvals = vec![req];
         let mut rt = Runtime::new(state, view, (800.0, 600.0), Env::new(true, 1.0));
         rt.frame(0.0);
         rt.elements()

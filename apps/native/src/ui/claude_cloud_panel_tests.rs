@@ -84,11 +84,11 @@ const FIELD: &str = "cloud-environment";
 /// The field's words held in the app's state, as a start form would hold them.
 fn field(value: &str) -> Runtime<State> {
     fn render(s: &State, _: &mut Cx<State>) -> El {
-        let value = s.question_answers.typed.get(FIELD).cloned().unwrap_or_default();
-        environment_field(&value, |s: &mut State| s.question_answers.typed.entry(FIELD.into()).or_default(), &Palette::new(true))
+        let value = s.approval_forms.get("cloud-test").and_then(|form| form.answers.typed.get(FIELD)).cloned().unwrap_or_default();
+        environment_field(&value, |s: &mut State| s.approval_forms.entry("cloud-test".into()).or_default().answers.typed.entry(FIELD.into()).or_default(), &Palette::new(true))
     }
     let mut s = State::default();
-    s.question_answers.typed.entry(FIELD.into()).or_default().text = value.into();
+    s.approval_forms.entry("cloud-test".into()).or_default().answers.typed.entry(FIELD.into()).or_default().text = value.into();
     let mut rt = Runtime::new(s, render, (480.0, 240.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt
@@ -124,10 +124,10 @@ fn the_cloud_form_marks_invalid_environment_ids_and_explains_how_to_correct_them
 
 fn cloud_field_window(value: &str, dark: bool) -> Runtime<State> {
     let mut s = State::default();
-    s.question_answers.typed.entry(FIELD.into()).or_default().text = value.to_owned();
+    s.approval_forms.entry("cloud-test".into()).or_default().answers.typed.entry(FIELD.into()).or_default().text = value.to_owned();
     let mut rt = Runtime::new(s, |s, cx| {
-        environment_field(&s.question_answers.typed[FIELD],
-            |s: &mut State| s.question_answers.typed.entry(FIELD.into()).or_default(),
+        environment_field(&s.approval_forms["cloud-test"].answers.typed[FIELD],
+            |s: &mut State| s.approval_forms.entry("cloud-test".into()).or_default().answers.typed.entry(FIELD.into()).or_default(),
             &Palette::new(cx.system_dark()))
     }, (480.0, 240.0), Env::new(dark, 1.0));
     rt.frame(0.0);

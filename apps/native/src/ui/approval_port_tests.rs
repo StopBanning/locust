@@ -33,7 +33,7 @@ fn request(detail: &str) -> approval::Request {
 fn render_state() -> State {
     let mut s = State::default();
     // A compound command cannot be saved as a rule. The Electron capture has no rule context.
-    s.pending_approval = Some(request("touch hello.txt; echo ready"));
+    s.pending_approvals = vec![request("touch hello.txt; echo ready")];
     s
 }
 
@@ -85,16 +85,16 @@ fn denial_has_its_input_beside_deny_and_back_and_does_not_answer_until_then() {
     assert_eq!(field.label.as_deref(), Some("Why you are denying it"));
     assert!((field.rect[1] + field.rect[3] / 2.0 - deny.rect[1] - deny.rect[3] / 2.0).abs() < 1.0);
     assert!(field.rect[0] + field.rect[2] <= deny.rect[0] && deny.rect[0] < back.rect[0]);
-    assert!(rt.state.pending_approval.is_some(), "the reason step did not answer the card");
-    assert!(rt.state.approval_reason.focused, "the reason is ready for typing");
+    assert!(rt.state.pending_approvals.first().is_some(), "the reason step did not answer the card");
+    assert!(rt.state.approval_forms[&rt.state.pending_approvals[0].approval_id].reason.focused, "the reason is ready for typing");
     rt.paste("That would change the wrong file");
     rt.frame(0.0);
-    assert_eq!(rt.state.approval_reason.text, "That would change the wrong file");
+    assert_eq!(rt.state.approval_forms[&rt.state.pending_approvals[0].approval_id].reason.text, "That would change the wrong file");
     press(&mut rt, "approval-denial-back");
-    assert!(!rt.state.approval_denying, "Back leaves the denial form");
+    assert!(!rt.state.approval_forms[&rt.state.pending_approvals[0].approval_id].denying, "Back leaves the denial form");
     assert!(rt.find("approval-reason").is_none());
-    assert!(rt.state.approval_reason.text.is_empty());
-    assert!(rt.state.pending_approval.is_some(), "Back only cancels the draft");
+    assert!(rt.state.approval_forms[&rt.state.pending_approvals[0].approval_id].reason.text.is_empty());
+    assert!(rt.state.pending_approvals.first().is_some(), "Back only cancels the draft");
 }
 
 // case: ApprovalCard.tsx:493–512, shell.css:10821–10830 — the input centers its text inside its own border.
@@ -121,9 +121,9 @@ fn the_denial_field_enforces_the_browser_limit_before_a_reason_is_sent() {
     let prefix = "🟢".repeat(250);
     rt.paste(format!("{prefix}extra"));
     rt.frame(0.0);
-    assert_eq!(rt.state.approval_reason.text, prefix);
-    assert_eq!(rt.state.approval_reason.text.encode_utf16().count(), 500);
-    assert!(rt.state.pending_approval.is_some(), "typing does not decide");
+    assert_eq!(rt.state.approval_forms[&rt.state.pending_approvals[0].approval_id].reason.text, prefix);
+    assert_eq!(rt.state.approval_forms[&rt.state.pending_approvals[0].approval_id].reason.text.encode_utf16().count(), 500);
+    assert!(rt.state.pending_approvals.first().is_some(), "typing does not decide");
 }
 
 // case: shell.css:10846–10862 — the focused denial field takes a neutral 1px edge and 3px glow.
@@ -160,7 +160,7 @@ fn the_patch_has_a_single_rule_and_counts_at_its_far_edge() {
         truncated: false,
     });
     let mut s = render_state();
-    s.pending_approval = Some(req);
+    s.pending_approvals = vec![req];
     let rt = window(s, 900.0);
     let card = item(&rt, "approval-ap_approval_port").rect;
     let rule = item(&rt, "approval-patch-rule");
@@ -202,7 +202,7 @@ fn receipt_keeps_the_definition_lists_margins_and_exact_value_column() {
     let _font = rune::text::with_families("Inter", "Inter");
     // Change 5 (Colin's yes, 26 Nov) shows the unknown Effects row only for a careful command, so measure one.
     let mut careful = State::default();
-    careful.pending_approval = Some(request("rm -rf build"));
+    careful.pending_approvals = vec![request("rm -rf build")];
     let rt = window(careful, 800.0);
     let head = item(&rt, "approval-head").rect;
     let receipt = item(&rt, "approval-receipt").rect;
@@ -240,24 +240,27 @@ fn a_replaced_cards_buttons_cannot_answer_the_new_card_before_redraw() {
     for key in ["approve-once", "approve-always", "dont-ask-again", "deny",
         "approval-confirm-denial", "approval-save-deny", "approval-denial-back"] {
         let mut state = State::default();
-        state.pending_approval = Some(request("touch approval-fixture.txt"));
-        state.approval_shown = std::time::Instant::now() - std::time::Duration::from_secs(2);
+        state.pending_approvals = vec![request("touch approval-fixture.txt")];
+        state.approval_forms.entry(state.pending_approvals[0].approval_id.clone()).or_default().shown = std::time::Instant::now() - std::time::Duration::from_secs(2);
         let mut rt = window(state, 1200.0);
         if key.starts_with("approval-") {
             press(&mut rt, "deny");
         }
         super::approval_active_thread_tests::settle(&mut rt);
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
-        let denial_open = rt.state.approval_denying;
-        rt.state.pending_approval.as_mut().unwrap().approval_id = "replacement_approval_port".into();
+        // Thread.tsx:1923–1933: request identities separate the old and replacement forms.
+        let old_id = rt.state.pending_approvals[0].approval_id.clone();
+        let denial_open = rt.state.approval_forms[&old_id].denying;
+        rt.state.pending_approvals.first_mut().unwrap().approval_id = "replacement_approval_port".into();
         // No frame here. Capture and release still reach the rendered old request's actual callback.
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         super::approval_active_thread_tests::settle(&mut rt);
-        let pending = rt.state.pending_approval.as_ref().expect("the replacement must remain");
+        let pending = rt.state.pending_approvals.first().expect("the replacement must remain");
         assert_eq!(pending.approval_id, "replacement_approval_port", "{key}");
         assert!(rt.state.approval_notice.is_none(), "{key} must not reach the approval boundary");
-        assert_eq!(rt.state.approval_denying, denial_open, "{key} must not change the new card's form");
+        assert_eq!(rt.state.approval_forms[&old_id].denying, denial_open, "{key} must not change the old card's form");
+        assert!(!rt.state.approval_forms.contains_key(&pending.approval_id), "{key} must not change the new card's form");
     }
 }
 
@@ -270,7 +273,7 @@ fn an_unreadable_patch_uses_electrons_description_ink_and_paragraph() {
     broken.kind = approval::Kind::FileChange;
     broken.patch = Some(ToolPatch { text: "not a unified diff".into(), added: 0, removed: 0, truncated: false });
     let mut state = State::default();
-    state.pending_approval = Some(broken);
+    state.pending_approvals = vec![broken];
     let rt = window(state, 900.0);
     let note = item(&rt, "approval-unreadable-patch");
     assert_eq!(note.text.as_deref(), Some("Codex sent a change this build could not read as a diff."));

@@ -120,6 +120,8 @@ fn approval_routes_a_denial_to_the_active_thread_and_only_its_request() {
     assert_eq!(fern.join().unwrap().unwrap(), json!({
         "behavior": "deny", "message": "Denied in Locust. The person declined this, and said: draft it instead of sending"
     }));
+    rt.update(|s, _| { sync_approvals(s); });
+    settle(&mut rt);
     assert!(!drawn(&rt, &fern_key));
     assert!(ch.waiting_for_mission(&second).is_empty());
     assert_eq!(ch.waiting_for_mission(&first).len(), 1);
@@ -163,7 +165,7 @@ fn approval_a_question_sends_its_answers_only_from_its_own_thread() {
     settle(&mut rt);
     rt.key(KeyEvent { key: Key::Text("1".into()), mods: Default::default() });
     settle(&mut rt);
-    assert!(rt.state.question_answers.chosen.is_empty(), "a number key on Fern must not choose an answer for Wren");
+    assert!(rt.state.approval_forms.get(&card.approval_id).is_none_or(|form| form.answers.chosen.is_empty()), "a number key on Fern must not choose an answer for Wren");
 
     rt.update(|s, _| { sync_approvals(s); });
     rt.update(|s, _| { s.ledger = Some(pane(&mission, "Wren")); sync_approvals(s); });
@@ -208,23 +210,28 @@ fn a_command_button(key: &str, answer: &str, saved: Option<crate::approval_rules
     settle(&mut rt);
     if key == "approve-once" || key == "approve-always" {
         // A double click meant for the old card must not approve the new one (ApprovalCard.tsx:286–298).
-        rt.update(|s, _| s.approval_shown = Instant::now() + Duration::from_secs(60));
+        rt.update(|s, _| s.approval_forms.get_mut(&card.approval_id).unwrap().shown = Instant::now() + Duration::from_secs(60));
         press(&mut rt, key);
         assert_eq!(ch.waiting_for_mission(&mission).len(), 1, "nothing approved a fresh card");
     }
     if key == "dont-ask-again" {
-        rt.update(|s, _| s.approval_shown = Instant::now() + Duration::from_secs(60));
+        rt.update(|s, _| s.approval_forms.get_mut(&card.approval_id).unwrap().shown = Instant::now() + Duration::from_secs(60));
         press(&mut rt, key);
         assert_eq!(ch.waiting_for_mission(&mission).len(), 1, "nothing answered a fresh card");
         let store = native::store().expect("the engine test uses its own store");
         assert!(crate::approval_rule_store::list(&store).unwrap().is_empty(), "nothing granted a fresh card");
     }
-    rt.update(|s, _| s.approval_shown = Instant::now() - Duration::from_secs(2));
+    rt.update(|s, _| s.approval_forms.get_mut(&card.approval_id).unwrap().shown = Instant::now() - Duration::from_secs(2));
     if key == "approval-save-deny" {
         press(&mut rt, "deny");
         assert_eq!(ch.waiting_for_mission(&mission).len(), 1, "opening the reason does not deny");
     }
     press(&mut rt, key);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !handle.is_finished() && Instant::now() < deadline {
+        rt.update(|s, _| { sync_approvals(s); });
+        std::thread::yield_now();
+    }
     assert!(ch.waiting_for_mission(&mission).is_empty(), "the clicked action answered the request");
     assert_eq!(handle.join().unwrap().unwrap(), json!({ "decision": answer }));
     let records = ch.take_recorded_for(&mission);

@@ -28,7 +28,7 @@ fn asked() -> approval::Request {
 
 fn drawn(request: approval::Request) -> Vec<rune::ElementInfo> {
     let mut s = State::default();
-    s.pending_approval = Some(request);
+    s.pending_approvals = vec![request];
     let mut rt = Runtime::new(s, |s, _| col().w_full().padding(20.0).child(approval_card(s, &Palette::new(true))), (900.0, 700.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt.elements()

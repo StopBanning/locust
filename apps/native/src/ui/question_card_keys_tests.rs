@@ -36,7 +36,7 @@ fn card() -> Request {
 fn window() -> Runtime<State> {
     let mut s = State::default();
     crate::scenes::team_scene(&mut s);
-    s.pending_approval = Some(card());
+    s.pending_approvals = vec![card()];
     let mut rt = Runtime::new(s, crate::view, (1200.0, 2000.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt
@@ -48,7 +48,7 @@ fn press(rt: &mut Runtime<State>, key: &str) -> bool {
     took
 }
 fn chosen(rt: &Runtime<State>, q: &str) -> Option<String> {
-    rt.state.question_answers.chosen.get(q).cloned()
+    rt.state.approval_forms.get(&rt.state.pending_approvals[0].approval_id).and_then(|form| form.answers.chosen.get(q)).cloned()
 }
 
 #[test]
@@ -66,7 +66,7 @@ fn a_number_chooses_that_option_of_the_first_question_still_without_one_then_the
 fn with_no_focus_on_the_card_a_number_goes_to_the_first_question_still_unanswered() {
     let mut rt = window();
     rt.update(|s, _| {
-        s.question_answers.chosen.insert("q1".into(), "Postgres".into());
+        s.approval_forms.entry(s.pending_approvals[0].approval_id.clone()).or_default().answers.chosen.insert("q1".into(), "Postgres".into());
     });
     assert!(press(&mut rt, "1"));
     assert_eq!(chosen(&rt, "q2").as_deref(), Some("Yes"));
@@ -91,7 +91,7 @@ fn a_number_typed_into_the_cards_own_field_or_the_message_box_is_typing_not_a_ch
     rt.update(|s, _| {
         let mut field = TextEdit::default();
         field.focused = true;
-        s.question_answers.typed.insert("q1".into(), field);
+        s.approval_forms.entry(s.pending_approvals[0].approval_id.clone()).or_default().answers.typed.insert("q1".into(), field);
     });
     assert!(!question_card::handle_key(&mut rt.state, &KeyEvent::from(Key::Text("1".into()))));
     assert_eq!(chosen(&rt, "q1"), None);
@@ -107,11 +107,11 @@ fn a_number_with_a_modifier_or_past_the_options_or_with_no_question_card_is_left
     held.mods.cmd = true;
     assert!(!question_card::handle_key(&mut rt.state, &held));
     assert!(!question_card::handle_key(&mut rt.state, &KeyEvent::from(Key::Text("4".into()))));
-    assert!(rt.state.question_answers.chosen.is_empty());
+    assert!(rt.state.approval_forms.get(&rt.state.pending_approvals[0].approval_id).is_none_or(|form| form.answers.chosen.is_empty()));
     // An approval with no questions leaves numbers to the decision card.
     let mut plain = State::default();
     let mut asked = card();
     asked.questions.clear();
-    plain.pending_approval = Some(asked);
+    plain.pending_approvals = vec![asked];
     assert!(!question_card::handle_key(&mut plain, &KeyEvent::from(Key::Text("1".into()))));
 }

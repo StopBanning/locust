@@ -455,7 +455,7 @@ fn job161_run_window() -> State {
     let mut s = State::default();
     crate::scenes::approval_scene_dark(&mut s);
     crate::scenes::seed_picture_agents(&mut s);
-    s.pending_approval = None;
+    s.pending_approvals.clear();
     s.ledger.as_mut().unwrap().snapshot.running = false;
     s.home.folder_path = Some("/work/window-workspace".into());
     s.layout_pref = "wide".into();

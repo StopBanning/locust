@@ -69,7 +69,7 @@ fn everything(cold: Option<bool>, tweak: impl FnOnce(&mut State)) -> Vec<rune::E
         after_tip_deadline: None,
         backoff: 0.0,
     });
-    s.pending_approval = Some(waiting_card());
+    s.pending_approvals = vec![waiting_card()];
     tweak(&mut s);
     let mut rt = rune::Runtime::new((s, items), |(s, items), _| message_column(items, "Wren", &Palette::new(true), s), (800.0, 3000.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);

@@ -77,8 +77,8 @@ fn a_side_question_sends_its_answer_to_the_side_turn_not_the_main_turn() {
     let mut rt = window(vec![]);
     rt.update(|s, _| {
         s.side_question_engine = Some(engine.clone());
-        s.pending_approval = Some(main_request);
-        s.question_answers.chosen.insert("database".into(), "Parent’s pick".into());
+        s.pending_approvals = vec![main_request];
+        s.approval_forms.entry("ask-main".into()).or_default().answers.chosen.insert("database".into(), "Parent’s pick".into());
         assert!(poll(s), "the side panel reads its own outstanding requests");
     });
     rt.frame(0.0);
@@ -95,8 +95,8 @@ fn a_side_question_sends_its_answer_to_the_side_turn_not_the_main_turn() {
     press(&mut rt, "send-answers");
     assert_eq!(*engine.answers.lock().unwrap(), vec![("ask-side".into(), vec![("database".into(), vec!["SQLite".into()])])]);
     assert!(rt.state.side_chat.as_ref().unwrap().approvals.is_empty(), "the answered card leaves the side panel");
-    assert_eq!(rt.state.pending_approval.as_ref().unwrap().approval_id, "ask-main");
-    assert_eq!(rt.state.question_answers.chosen.get("database").map(String::as_str), Some("Parent’s pick"));
+    assert_eq!(rt.state.pending_approvals.first().unwrap().approval_id, "ask-main");
+    assert_eq!(rt.state.approval_forms["ask-main"].answers.chosen.get("database").map(String::as_str), Some("Parent’s pick"));
 
     let mut secret = question("ask-secret", "side", None);
     secret.questions[0].is_other = true;
@@ -106,13 +106,13 @@ fn a_side_question_sends_its_answer_to_the_side_turn_not_the_main_turn() {
     press(&mut rt, "question-database-free");
     rt.key(Key::Text("1".into()).into());
     rt.frame(0.016);
-    assert_eq!(rt.state.question_answers.chosen.get("database").map(String::as_str), Some("Parent’s pick"), "a digit typed in the side field must not pick a parent option");
+    assert_eq!(rt.state.approval_forms["ask-main"].answers.chosen.get("database").map(String::as_str), Some("Parent’s pick"), "a digit typed in the side field must not pick a parent option");
     rt.paste(" side-only answer  ");
     rt.frame(0.016);
     assert!(!words(&rt, "side-only answer"), "secret answers are not shown");
     press(&mut rt, "send-answers");
     assert_eq!(engine.answers.lock().unwrap()[1], ("ask-secret".into(), vec![("database".into(), vec!["1 side-only answer".into()])]));
-    assert!(rt.state.question_answers.typed.get("database").is_none());
+    assert!(rt.state.approval_forms["ask-main"].answers.typed.get("database").is_none());
 
     let mut can_skip = question("ask-skip", "side", None);
     can_skip.skippable = true;

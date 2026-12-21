@@ -47,13 +47,13 @@ fn the_open_thread_face_uses_the_recorded_agent_and_active_card() {
         let codex = s.settings_panel.agents.as_mut().unwrap().iter_mut().find(|agent| agent.id == "codex").unwrap();
         codex.ready = true;
         codex.status = locust_core::agents::Probe::Ready;
-        s.pending_approval = Some(crate::approval::Request {
+        s.pending_approvals = vec![crate::approval::Request {
             approval_id: "ask-audit".into(), mission_id: "mission_j164_4".into(), runtime: "codex".into(),
             kind: crate::approval::Kind::Command, summary: "Run a command".into(), detail: "Check the workspace".into(),
             cwd: None, requested_at: "2026-12-18T15:03:03.000Z".into(), always_covers: None, always_key: None,
             data_sent_says: None, reversible_says: None, patch: None, skippable: false, answer_in: None,
             claude_input: None, questions: Vec::new(),
-        });
+        }];
     });
     rt.frame(0.016);
     assert_eq!(drawn_presence("thread-header-face"), Some(Some(PresenceDot::Waiting)));

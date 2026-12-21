@@ -3,7 +3,7 @@ use rune::{Env, Runtime};
 
 fn card(command: &str) -> Runtime<State> {
     let mut s = State::default();
-    s.pending_approval = Some(approval::Request {
+    s.pending_approvals = vec![approval::Request {
         approval_id: "approval_rule_fixture".into(),
         mission_id: "approval_rule_fixture_mission".into(),
         runtime: "codex".into(),
@@ -19,7 +19,7 @@ fn card(command: &str) -> Runtime<State> {
         patch: None,
         skippable: false, answer_in: None, claude_input: None,
         questions: Vec::new(),
-    });
+    }];
     native::approvals_channel().register_teammate("approval_rule_fixture_mission", "tm_codec");
     let mut rt = Runtime::new(s, |s, _| approval_card(s, &Palette::new(true)), (1200., 1200.), Env::new(true, 1.));
     super::approval_active_thread_tests::settle(&mut rt);

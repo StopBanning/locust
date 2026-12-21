@@ -41,7 +41,7 @@ fn asked() -> Request {
 }
 fn drawn(req: Request) -> (String, Vec<rune::ElementInfo>, Runtime<State>) {
     let mut s = State::default();
-    s.pending_approval = Some(req);
+    s.pending_approvals = vec![req];
     let mut rt = Runtime::new(s, view, (900.0, 1200.0), Env::new(true, 1.0));
     rt.frame(0.0);
     let all: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
@@ -69,7 +69,7 @@ fn names_antigravity_offers_every_option_and_a_written_answer_and_sends_or_skips
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.016);
-    assert!(rt.state.pending_approval.is_none(), "Skip answered the card");
+    assert!(rt.state.pending_approvals.is_empty(), "Skip answered the card");
 }
 
 #[test]
@@ -90,6 +90,6 @@ fn shows_the_question_and_its_options_says_where_to_answer_and_has_no_buttons() 
     assert!(buttons(&all).is_empty(), "{:?}", buttons(&all));
     // Nor does a number key choose for it.
     let mut s = State::default();
-    s.pending_approval = Some(Request { answer_in: Some("Antigravity".into()), ..asked() });
+    s.pending_approvals = vec![Request { answer_in: Some("Antigravity".into()), ..asked() }];
     assert!(!question_card::handle_key(&mut s, &KeyEvent::from(Key::Text("1".into()))));
 }
