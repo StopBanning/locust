@@ -3447,10 +3447,21 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         );
         let waiting = s.compare.judge_waiting.as_deref() == Some(cmp.compare_id.as_str());
         let busy = waiting || judge_view_running(cmp, &s.compare.snapshots);
+        // CompareView.tsx:715,720–737,759–760: points are optional for one judge; a
+        // panel needs three different choices and written points. Drafting disables
+        // the button without changing its label to Asking, and belongs to this compare.
+        let points_written = criteria.text.chars().any(|c| c != '\u{feff}' && (!c.is_whitespace() || c == '\u{85}'));
+        let drafting = s.compare.drafting && s.compare.draft_compare_id.as_deref() == Some(cmp.compare_id.as_str());
+        let ready = !drafting && !judges.is_empty()
+            && (!s.compare.three_judges || (judges.len() == 3 && points_written));
+        let disabled = busy || !ready;
         let mut ask_btn = crate::look::controls::button(&l, if busy { "Asking…" } else { "Judge" },
-                crate::look::controls::Tone::Neutral, busy)
+                crate::look::controls::Tone::Neutral, disabled)
             .key("compare-ask-judge");
-        if !busy {
+        if s.compare.three_judges && !points_written {
+            ask_btn = ask_btn.help("Write the points they vote on first");
+        }
+        if !disabled {
             ask_btn = ask_btn.on_press(|s: &mut State| ask_judge(s));
         }
         ask_box = ask_box.child(judge_row.child(ask_btn));
@@ -3477,7 +3488,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         } else {
             format!("It reads the answers without the {subject} names, scores each on every point, and says which it would keep. With no points written, it sets three from your request. It keeps nothing itself.")
         };
-        let point_note = if criteria.text.trim().is_empty() { "" } else { " End a point with ×2 to count it twice." };
+        let point_note = if points_written { " End a point with ×2 to count it twice." } else { "" };
         let owner = cmp.compare_id.clone();
         // CompareView.tsx:763–795; the short actions are links, not a second row of filled buttons.
         if !s.compare.three_judges && choices.len() >= 3 {
@@ -3492,12 +3503,12 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             }));
         }
         ask_box = ask_box.child(text(format!("{explain}{point_note}")).font(type_::LABEL).color(l.c("text-muted")).wrap());
-        if criteria.text.trim().is_empty() {
+        if !points_written {
             let drafter = judges.first().and_then(|key| choices.iter().find(|choice| &choice.key == key));
             if let Some(drafter) = drafter {
                 let name = if drafter.model == "account-default" { runtime_display_name(&drafter.runtime) } else { drafter.label.as_str() };
                 let mut draft = row().key("compare-draft-line").w_full().wrap().center_y().gap(l.t.px("space-1"));
-                if s.compare.drafting && s.compare.draft_compare_id.as_deref() == Some(owner.as_str()) {
+                if drafting {
                     draft = draft.role("status")
                         .child(crate::working_spark::working_spark(&l, "compare-draft-spark"))
                         .child(text(format!("{name} is drafting the points from your question…")).font(type_::LABEL).color(l.c("text-muted")));
