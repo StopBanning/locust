@@ -5595,3 +5595,7 @@ mod compare_judge_readiness_tests;
 #[cfg(test)]
 #[path = "compare_judge_note_tests.rs"]
 mod compare_judge_note_tests;
+
+#[cfg(test)]
+#[path = "compare_column_files_tests.rs"]
+mod compare_column_files_tests;
