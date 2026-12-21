@@ -160,7 +160,7 @@ fn a_short_stock_cover_transforms_the_rounded_css_boxes() {
         r(wide) * fit,
         r(high) * fit,
     ];
-    let close = |key, want: [f32; 4]| {
+    let close = |key: &str, want: [f32; 4]| {
         let got = rect(&rt, key);
         for (g, w) in got.into_iter().zip(want) {
             assert!((g - w).abs() < 0.03, "{key}: {got:?} should be {want:?}");
