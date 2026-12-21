@@ -470,7 +470,7 @@ fn fills_defaults_draws_each_kind_and_a_folder_has_a_picker_with_no_typed_path_f
     // RoutineInputs.tsx:69–72; shell.css:11337–11341 draws the actual disabled primary button.
     assert_eq!(run.label.as_deref(), Some("Run routine"));
     assert!(any_text(&all, "Run routine"));
-    assert!((run.opacity - 0.5).abs() < 0.01 && !run.focusable, "Run routine waits for the folder");
+    assert!((run.opacity - 0.38).abs() < 0.01 && !run.focusable, "Run routine waits for the folder");
     assert!(shown(&all, "routine-run-unsettled").is_some(), "and says what is missing");
 }
 
@@ -529,7 +529,7 @@ fn the_import_preview_names_steps_inputs_choices_source_roles_and_present_or_mis
     assert!(labelled(&all, "Give routine to"));
     let import = all.iter().find(|e| e.key.as_deref() == Some("routine-import-confirm")).unwrap();
     // RoutineFileDialog.tsx:29–31 disables the primary until an owner is chosen.
-    assert!((import.opacity - 0.5).abs() < 0.01 && !import.focusable, "Import waits for an owner");
+    assert!((import.opacity - 0.38).abs() < 0.01 && !import.focusable, "Import waits for an owner");
     // Chosen, it can be pressed.
     let mut s = import_state(false);
     s.routines.import_preview.as_mut().unwrap().teammate_id = "codec".into();

@@ -115,7 +115,9 @@ fn a08_run_inputs_mount_in_the_real_frame_with_an_inactive_run_and_cancel_in_the
     press(&mut rt,"routine-run-rt_review");
     check_frame(&rt,"routine-run-dialog","routine-run-close","dialog-title","Run Review the weekly changes");
     check_foot(&rt,&["routine-run-cancel","routine-run-submit"]);
-    assert!(!named(&rt,"routine-run-submit").focusable, "missing required input disables Run");
+    let run = named(&rt, "routine-run-submit");
+    assert!(!run.focusable, "missing required input disables Run");
+    assert!((run.opacity - css(".lc-primarybutton:disabled", "opacity")).abs() < 0.01);
     assert!(rt.find("routine-run-unsettled").is_some());
     press(&mut rt,"routine-run-close");
     assert!(rt.state.routines.run_dialog.is_none());
@@ -166,7 +168,9 @@ fn a10_importing_a_routine_file_opens_preview_and_does_not_commit_on_cancel() {
     check_frame(&rt,"routine-import","routine-import-close","dialog-title","Import Report");
     check_foot(&rt,&["routine-import-cancel","routine-import-confirm"]);
     assert!(named(&rt,"routine-import-step-0").text.as_deref().unwrap().contains("Read the report."));
-    assert!(!named(&rt,"routine-import-confirm").focusable, "no owner selected");
+    let import = named(&rt, "routine-import-confirm");
+    assert!(!import.focusable, "no owner selected");
+    assert!((import.opacity - css(".lc-primarybutton:disabled", "opacity")).abs() < 0.01);
     assert_eq!(named(&rt,"routine-import-owner").role, "combobox");
     press(&mut rt,"routine-import-owner");
     press(&mut rt,"routine-import-owner-codec");
