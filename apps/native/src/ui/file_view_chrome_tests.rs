@@ -134,3 +134,70 @@ fn an_open_file_takes_the_shared_slot_until_it_is_closed() {
     assert!(rt.find("file-reader").is_none());
     assert!(rt.find("background-runs-panel").is_some());
 }
+
+fn job182_a33_refusal_window(dark: bool) -> (Folder, rune::Runtime<State>) {
+    let folder = Folder::new();
+    let mut s = State::default();
+    crate::scenes::thread_rich_scene(&mut s);
+    s.browser.initialized = true;
+    s.ledger.as_mut().unwrap().header.folder = Some(folder.0.to_string_lossy().into_owned());
+    s.appearance = Some(dark);
+    open_file(&mut s, FileTarget { path: "notes/missing.md".into(), start: 0, end: 0 });
+    let mut rt = rune::Runtime::with_text(s, crate::view, (1219.0, 800.0), rune::Env::new(dark, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")));
+    for _ in 0..6 { rt.frame(0.016); }
+    (folder, rt)
+}
+
+fn job182_a33_has(rt: &rune::Runtime<State>, key: &str) -> bool {
+    rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+// case: App.tsx:2344–2348,11168–11178; shell.css:21152–21190,21686–21695.
+// The real refused read mounts one named status, not a document with file actions.
+#[test]
+fn job182_a33_refused_file_has_its_own_named_status_and_dismiss() {
+    for dark in [true, false] {
+        let (_folder, mut rt) = job182_a33_refusal_window(dark);
+        let panel = pick(&rt, "file-reader/refused");
+        assert_eq!(panel.role, "status");
+        let name = pick(&rt, "file-reader/refused-name");
+        assert_eq!(name.text.as_deref(), Some("Could not open missing.md"));
+        let body = pick(&rt, "file-reader/refused-message");
+        let tokens = crate::look::tokens(dark);
+        let inset = tokens.px("space-5");
+        nearly(body.rect[0] - panel.rect[0], inset + 1.0); // .lc-viewer border-left
+        nearly(body.rect[1] - pick(&rt, "file-reader/head").rect[1] - pick(&rt, "file-reader/head").rect[3], inset);
+        assert_eq!(body.text_color, Some(tokens.color("amber-text")));
+        assert_eq!(body.text.as_deref(), Some(locust_core::text_files::NOT_THERE));
+        for key in ["file-reader", "file-reader/reveal", "file-reader/save", "file-reader/register"] {
+            assert!(!job182_a33_has(&rt, key), "{key} is only for a successful read");
+        }
+        let button = pick(&rt, "file-reader/dismiss");
+        assert_eq!(button.label.as_deref(), Some("Dismiss"));
+        let (x, y) = rt.find("file-reader/dismiss").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.25);
+        assert!(!job182_a33_has(&rt, "file-reader/refused"));
+        assert!(rt.state.file_view.is_none());
+    }
+}
+
+// case: App.tsx:11168 only draws the refusal while neither competing panel is open.
+#[test]
+fn job182_a33_the_real_slot_hides_the_refusal_behind_browser_or_terminal() {
+    let (_folder, mut rt) = job182_a33_refusal_window(true);
+    assert!(job182_a33_has(&rt, "file-reader/refused"));
+    for terminal in [true, false] {
+        rt.update(|s, _| {
+            s.terminal.open = terminal;
+            crate::invariants::lock(&s.browser.host).open = !terminal;
+        });
+        rt.frame(0.25);
+        assert!(!job182_a33_has(&rt, "file-reader/refused"), "terminal={terminal}");
+        rt.update(|s, _| { s.terminal.open = false; crate::invariants::lock(&s.browser.host).open = false; });
+        rt.frame(0.25);
+        assert!(job182_a33_has(&rt, "file-reader/refused"), "the refusal remains until dismissed");
+    }
+}
