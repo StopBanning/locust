@@ -9,6 +9,7 @@ use locust_core::bot_rig::{FaceActivity, BOT_FRAMES_PER_SECOND};
 use locust_core::bot_spec::PetSource;
 use locust_core::buddy::hook_setup::{self, Status};
 use locust_core::buddy::settings::{self, Corner, Look};
+use locust_core::buddy::spot::{self, Area, PetBox, Spot};
 use locust_core::buddy::answer::{self, Buttons};
 use locust_core::buddy::{
     bubble as bubble_for, changes_from_hook, may_pop, may_speak, new_token, process, speak, spoken_line, start_holding, sweep, voice_clip, Answer, Ask, AskKind,
@@ -84,6 +85,10 @@ pub const LIST_MAX_H: f32 = 420.0;
 pub const SETUP_H: f32 = 400.0;
 /// How far the overlay sits in from the screen's edges.
 const EDGE_MARGIN: f32 = 16.0;
+/// How the pet sits in its slot, from its middle: the slot's sides, the hop room above it, and its own bottom.
+pub const PET_BOX: PetBox = PetBox { side: PET / 2.0 + PET_SIDE_ROOM, above: PET / 2.0 + PET_HEADROOM, below: PET / 2.0 };
+/// How far a press on the pet travels before it is a drag and not a click, in points.
+const DRAG_FROM: f32 = 3.0;
 /// The scenes' canvas: room for the pet, a bubble beside it, and a panel above.
 pub const SCENE_SIZE: (f32, f32) = (PET + GAP + BUBBLE_W, 480.0);
 /// The file in the store's root that holds the hooks' `Authorization` line.
@@ -242,6 +247,23 @@ pub struct State {
     float_layer: Option<u32>,
     /// The asks Claude Code is waiting on the bubble for: at most one a session.
     pub holds: Vec<Held>,
+    /// The screens' visible areas, the main screen first: the Mac's in the running helper, a test's own in tests.
+    pub screens: fn() -> Vec<Area>,
+    /// The placement last given to the overlay.
+    placed: Option<OverlayPlacement>,
+    /// A drag of the pet under way.
+    drag: Option<PetDrag>,
+    /// The pet was just dragged, so the press its release also makes opens nothing.
+    dragged: bool,
+}
+
+/// A drag of the pet: where on the pet it was grabbed (from its middle), where the pointer was pressed, and where the
+/// pet sat before, put back if the drag is cancelled.
+#[derive(Debug, Clone, Copy)]
+struct PetDrag {
+    grab: (f32, f32),
+    pressed: (f32, f32),
+    before: (Option<Spot>, Corner),
 }
 
 impl State {
@@ -282,6 +304,10 @@ impl State {
             float_offset: rune::Live::new([0.0, 0.0]),
             float_layer: None,
             holds: Vec::new(),
+            screens: crate::buddy_place::screens,
+            placed: None,
+            drag: None,
+            dragged: false,
         }
     }
 
@@ -594,12 +620,74 @@ pub fn bubble_pressed(s: &mut State) {
 
 /// Clicking the pet opens or closes the list; opening it checks for sessions that ended unannounced.
 pub fn pet_pressed(s: &mut State) {
+    if std::mem::take(&mut s.dragged) {
+        return;
+    }
     if s.panel == Panel::List {
         s.panel = Panel::None;
     } else {
         s.panel = Panel::List;
         request_sweep(s);
         request_titles(s);
+    }
+}
+
+/// A press on the pet began, `grab` points from its middle, the pointer at `pointer` (global points).
+pub fn pet_drag_began(s: &mut State, grab: (f32, f32), pointer: (f32, f32)) {
+    s.drag = Some(PetDrag { grab, pressed: pointer, before: (s.settings.spot, s.settings.corner) });
+    s.dragged = false;
+}
+
+/// The pointer moved with the pet held: once past the click distance the pet follows it, kept whole on the screen it is
+/// over (or the nearest one), its bubble opening toward that screen's middle.
+pub fn pet_drag_moved(s: &mut State, pointer: (f32, f32)) {
+    let Some(drag) = s.drag else { return };
+    if !s.dragged && (pointer.0 - drag.pressed.0).hypot(pointer.1 - drag.pressed.1) < DRAG_FROM {
+        return;
+    }
+    let held = Spot { x: pointer.0 - drag.grab.0, y: pointer.1 - drag.grab.1 };
+    let screens = (s.screens)();
+    let Some(area) = spot::screen_of(held, &screens).or_else(|| spot::nearest(held, &screens)) else { return };
+    let at = spot::kept_on(held, area, PET_BOX);
+    s.dragged = true;
+    s.settings.spot = Some(at);
+    s.settings.corner = spot::corner_on(at, area);
+    apply_window(s);
+}
+
+/// The press let go: a drop is saved; a cancelled drag puts the pet back where it was.
+pub fn pet_drag_ended(s: &mut State, cancelled: bool, store: Option<&locust_core::store::Store>) {
+    let Some(drag) = s.drag.take() else { return };
+    if !s.dragged {
+        return;
+    }
+    if cancelled {
+        (s.settings.spot, s.settings.corner) = drag.before;
+        s.dragged = false;
+        apply_window(s);
+        return;
+    }
+    if let Some(store) = store
+        && let Err(error) = settings::save(store, &s.settings)
+    {
+        eprintln!("Locust Buddy could not save its settings: {error}");
+    }
+}
+
+/// The pet's drag, as Rune reports it: the pointer read in global points from the system, since the overlay moves under
+/// it and its window points stand still.
+pub fn pet_dragged(s: &mut State, d: &mut rune::Drag, _tx: &mut Tx) {
+    let Some(pointer) = crate::buddy_place::pointer() else { return };
+    match d.phase {
+        rune::Phase::Down => pet_drag_began(s, (d.x - PET / 2.0, d.y - PET / 2.0), pointer),
+        rune::Phase::Move => pet_drag_moved(s, pointer),
+        rune::Phase::Up => {
+            if !d.cancelled() {
+                pet_drag_moved(s, pointer);
+            }
+            let store = locust_core::native::store();
+            pet_drag_ended(s, d.cancelled(), store.as_ref());
+        }
     }
 }
 
@@ -867,6 +955,19 @@ pub fn placement(corner: Corner) -> OverlayPlacement {
     OverlayPlacement::Edge { edge, margin: EDGE_MARGIN, align, inset: EDGE_MARGIN }
 }
 
+/// Where the overlay of `size` sits now: at the pet's spot while that is on a screen, else in its corner of the main
+/// screen (the spot's screen unplugged; the spot is kept for when it is back).
+pub fn placement_for(s: &State, size: (f32, f32)) -> OverlayPlacement {
+    let on_screen = s.settings.spot.and_then(|at| spot::screen_of(at, &(s.screens)()).map(|area| (at, area)));
+    match on_screen {
+        Some((at, area)) => {
+            let [x, y, width, height] = spot::frame_at(at, area, s.settings.corner, size, PET_BOX);
+            OverlayPlacement::Rect { x, y, width, height }
+        }
+        None => placement(s.settings.corner),
+    }
+}
+
 // ---- scenes: the helper drawn headless, for snapshots ----
 
 fn scene_event(s: &mut State, event: &str, extra: Value, at_ms: u64) {
@@ -1067,8 +1168,13 @@ fn apply_window(s: &mut State) {
     sync_float_layer(s);
     let Some(overlay) = &s.overlay else { return };
     let want = overlay_shown(s).then(|| overlay_size(s));
-    if want == s.applied {
+    let place = want.map(|size| placement_for(s, size));
+    if want == s.applied && (place.is_none() || place == s.placed) {
         return;
+    }
+    if let Some(place) = place.filter(|place| Some(*place) != s.placed) {
+        overlay.set_placement(Some(place));
+        s.placed = Some(place);
     }
     match want {
         Some(size) => {
@@ -1147,11 +1253,8 @@ fn dot_pick(s: &mut State, id: &str) {
             stop_listening();
             std::process::exit(0)
         }
-        DotEffect::Moved(corner) => {
-            if let Some(overlay) = &s.overlay {
-                overlay.set_placement(Some(placement(corner)));
-            }
-        }
+        // `apply_window` below places it, at the new corner.
+        DotEffect::Moved(_) => {}
         DotEffect::Nothing => {}
     }
     keep_bubble_current(s);
@@ -1314,11 +1417,14 @@ pub fn run() {
 
     let host = AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES, ..AppSpec::new("Locust Buddy", (1.0, 1.0), || (), |_, _| rune::el()) };
     let mut app = App::new(host).args(Vec::new()).windowless();
-    let options = OverlayOptions { placement: Some(placement(settings.corner)), input: OverlayInput::Regions, keys: KeyPolicy::None, ..OverlayOptions::default() };
-    let spec = OverlaySpec::new("Locust Buddy", (PET, PET), crate::buddy_view::view).options(options).setup(setup).poll(poll);
     let port = settings.port;
     let voice = store.as_ref().map(|store| store.root().join(locust_core::buddy::VOICE_DIR));
-    let overlay = app.overlay(spec, State { paths, voice, ..State::new(settings) });
+    let state = State { paths, voice, ..State::new(settings) };
+    // Opens where it was dropped last time, not in a corner first.
+    let at = placement_for(&state, overlay_size(&state));
+    let options = OverlayOptions { placement: Some(at), input: OverlayInput::Regions, keys: KeyPolicy::None, ..OverlayOptions::default() };
+    let spec = OverlaySpec::new("Locust Buddy", (PET, PET), crate::buddy_view::view).options(options).setup(setup).poll(poll);
+    let overlay = app.overlay(spec, state);
 
     match listen(port, &token, overlay.clone()) {
         Ok(listening) => *LISTENING.lock().unwrap() = Some(listening),

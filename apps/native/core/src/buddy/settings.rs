@@ -2,6 +2,7 @@
 //! The buddy has no Electron counterpart, so nothing here is ever seeded from Electron's folder.
 
 use super::listener::DEFAULT_PORT;
+use super::spot::Spot;
 use crate::store::Store;
 use serde_json::{json, Map, Value};
 use std::io::Read;
@@ -73,7 +74,10 @@ impl Volume {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuddySettings {
     pub look: Look,
+    /// Which way the bubble and panels open; with no `spot`, also the main screen's corner the pet sits in.
     pub corner: Corner,
+    /// Where the person dragged the pet, on any screen; `None` keeps it in its corner.
+    pub spot: Option<Spot>,
     /// (source, id) as the pet library names a pet.
     pub pet: Option<(String, String)>,
     pub speak: bool,
@@ -85,7 +89,7 @@ pub struct BuddySettings {
 
 impl Default for BuddySettings {
     fn default() -> Self {
-        BuddySettings { look: Look::Pet, corner: Corner::BottomRight, pet: None, speak: false, volume: Volume::Full, quiet: None, port: DEFAULT_PORT }
+        BuddySettings { look: Look::Pet, corner: Corner::BottomRight, spot: None, pet: None, speak: false, volume: Volume::Full, quiet: None, port: DEFAULT_PORT }
     }
 }
 
@@ -152,6 +156,7 @@ fn from_json(value: &Value) -> BuddySettings {
     BuddySettings {
         look: field("look").and_then(Value::as_str).and_then(Look::from_name).unwrap_or(default.look),
         corner: field("corner").and_then(Value::as_str).and_then(Corner::from_name).unwrap_or(default.corner),
+        spot: field("spot").and_then(spot_from_json),
         pet: field("pet").and_then(pet_from_json),
         speak: field("speak").and_then(Value::as_bool).unwrap_or(default.speak),
         volume: field("volume").and_then(Value::as_str).and_then(Volume::from_name).unwrap_or(default.volume),
@@ -166,6 +171,11 @@ fn pet_from_json(value: &Value) -> Option<(String, String)> {
     Some((source.to_string(), id.to_string()))
 }
 
+fn spot_from_json(value: &Value) -> Option<Spot> {
+    let point = |name: &str| value.get(name)?.as_f64().map(|v| v as f32).filter(|v| v.is_finite());
+    Some(Spot { x: point("x")?, y: point("y")? })
+}
+
 fn quiet_from_json(value: &Value) -> Option<Quiet> {
     let minute = |name: &str| value.get(name)?.as_u64().filter(|m| *m < u64::from(MINUTES_IN_A_DAY)).map(|m| m as u16);
     Some(Quiet { from_min: minute("from")?, to_min: minute("to")? })
@@ -175,6 +185,7 @@ pub fn save(store: &Store, settings: &BuddySettings) -> Result<(), String> {
     let mut object = Map::new();
     object.insert("look".into(), json!(settings.look.name()));
     object.insert("corner".into(), json!(settings.corner.name()));
+    object.insert("spot".into(), settings.spot.map_or(Value::Null, |spot| json!({ "x": spot.x, "y": spot.y })));
     object.insert("pet".into(), settings.pet.as_ref().map_or(Value::Null, |(source, id)| json!({ "source": source, "id": id })));
     object.insert("speak".into(), json!(settings.speak));
     object.insert("volume".into(), json!(settings.volume.name()));

@@ -8,6 +8,7 @@ pub mod listener;
 pub mod process;
 pub mod settings;
 pub mod speak;
+pub mod spot;
 pub mod stale;
 pub mod words;
 

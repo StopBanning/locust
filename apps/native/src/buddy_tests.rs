@@ -426,6 +426,105 @@ fn the_corner_item_goes_round_all_four() {
     assert_eq!(seen, [Corner::BottomLeft, Corner::TopLeft, Corner::TopRight, Corner::BottomRight]);
 }
 
+/// The main screen below its menu bar, and a second screen to its right.
+fn two_screens() -> Vec<locust_core::buddy::spot::Area> {
+    vec![[0.0, 25.0, 1512.0, 957.0], [1512.0, -200.0, 2560.0, 1415.0]]
+}
+
+fn on_two_screens() -> State {
+    let mut s = new_state();
+    s.screens = two_screens;
+    s
+}
+
+#[test]
+fn a_dragged_pet_stays_where_it_is_dropped_on_any_screen() {
+    let (_temp, store) = temp_store();
+    let mut s = on_two_screens();
+    // Grabbed 5 points right of its middle, dragged onto the second screen's left half, near its top.
+    pet_drag_began(&mut s, (5.0, 0.0), (1400.0, 900.0));
+    pet_drag_moved(&mut s, (1705.0, 100.0));
+    pet_drag_ended(&mut s, false, Some(&store));
+    let spot = Spot { x: 1700.0, y: 100.0 };
+    assert_eq!(s.settings.spot, Some(spot));
+    // Its bubble opens toward that screen's middle: right and down.
+    assert_eq!(s.settings.corner, Corner::TopLeft);
+    assert_eq!(locust_core::buddy::settings::load(&store).spot, Some(spot), "the drop is saved");
+    // The overlay is framed around it there, not in a corner of the main screen.
+    let size = overlay_size(&s);
+    let OverlayPlacement::Rect { x, y, width, height } = placement_for(&s, size) else { panic!("a dropped pet sits at its spot") };
+    assert_eq!((x + PET_BOX.side, y + PET_BOX.above, width, height), (1700.0, 100.0, size.0, size.1));
+}
+
+#[test]
+fn dragging_the_pet_does_not_open_its_list() {
+    let mut s = on_two_screens();
+    pet_drag_began(&mut s, (0.0, 0.0), (1400.0, 900.0));
+    pet_drag_moved(&mut s, (1000.0, 500.0));
+    pet_drag_ended(&mut s, false, None);
+    // Its release lands on the pet, which presses it too: that press opens nothing.
+    pet_pressed(&mut s);
+    assert_eq!(s.panel, Panel::None);
+    // Control: the next plain click opens the list, and a press that barely moved is a click too.
+    pet_pressed(&mut s);
+    assert_eq!(s.panel, Panel::List);
+    pet_pressed(&mut s);
+    pet_drag_began(&mut s, (0.0, 0.0), (1000.0, 500.0));
+    pet_drag_moved(&mut s, (1001.0, 501.0));
+    pet_drag_ended(&mut s, false, None);
+    pet_pressed(&mut s);
+    assert_eq!(s.panel, Panel::List);
+    assert_eq!(s.settings.spot, Some(Spot { x: 1000.0, y: 500.0 }), "a nudge under the click distance moves nothing");
+}
+
+#[test]
+fn a_cancelled_drag_puts_the_pet_back() {
+    let (_temp, store) = temp_store();
+    let mut s = on_two_screens();
+    pet_drag_began(&mut s, (0.0, 0.0), (1400.0, 900.0));
+    pet_drag_moved(&mut s, (300.0, 300.0));
+    // Control: mid-drag it follows the pointer.
+    assert_eq!(s.settings.spot, Some(Spot { x: 300.0, y: 300.0 }));
+    pet_drag_ended(&mut s, true, Some(&store));
+    assert_eq!((s.settings.spot, s.settings.corner), (None, Corner::BottomRight));
+    assert_eq!(locust_core::buddy::settings::load(&store), BuddySettings::default(), "nothing saved");
+}
+
+#[test]
+fn a_pet_dropped_past_every_screen_lands_whole_on_the_nearest() {
+    let mut s = on_two_screens();
+    // Dropped on the main screen's menu bar, its middle 5 points from the left edge.
+    pet_drag_began(&mut s, (0.0, 0.0), (1400.0, 900.0));
+    pet_drag_moved(&mut s, (5.0, 10.0));
+    pet_drag_ended(&mut s, false, None);
+    assert_eq!(s.settings.spot, Some(Spot { x: PET_BOX.side, y: 25.0 + PET_BOX.above }));
+    assert_eq!(s.settings.corner, Corner::TopLeft);
+}
+
+#[test]
+fn a_spot_on_an_unplugged_screen_falls_back_to_its_corner() {
+    let mut s = on_two_screens();
+    s.settings.spot = Some(Spot { x: 3000.0, y: 900.0 });
+    s.settings.corner = Corner::BottomRight;
+    // Control: with the second screen there, the pet sits at its spot.
+    assert!(matches!(placement_for(&s, (80.0, 96.0)), OverlayPlacement::Rect { .. }));
+    s.screens = || vec![[0.0, 25.0, 1512.0, 957.0]];
+    assert_eq!(placement_for(&s, (80.0, 96.0)), placement(Corner::BottomRight));
+    assert_eq!(s.settings.spot, Some(Spot { x: 3000.0, y: 900.0 }), "kept for when the screen is back");
+}
+
+#[test]
+fn the_corner_item_brings_a_dragged_pet_back_to_a_corner() {
+    let (_temp, store) = temp_store();
+    let mut s = on_two_screens();
+    s.settings.spot = Some(Spot { x: 3000.0, y: 900.0 });
+    s.settings.corner = Corner::BottomLeft;
+    dot_picked(&mut s, "corner", Some(&store));
+    assert_eq!((s.settings.spot, s.settings.corner), (None, Corner::TopLeft));
+    assert_eq!(locust_core::buddy::settings::load(&store).spot, None);
+    assert_eq!(placement_for(&s, (80.0, 96.0)), placement(Corner::TopLeft));
+}
+
 #[test]
 fn the_switches_flip_and_are_saved() {
     let (_temp, store) = temp_store();
