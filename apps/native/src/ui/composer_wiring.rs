@@ -175,10 +175,19 @@ pub(super) fn queue_on_screen_running(s: &State) -> bool {
         || target.conversation_id().is_some_and(|id| s.seen_live.iter().any(|live| live == id))
 }
 
+/// Home, or a new conversation nothing has been sent in: a message queued here outlived the start it waited for.
+fn on_an_empty_box(s: &State) -> bool {
+    composer_target(s).is_some_and(|target| target.conversation
+        .is_none_or(|shown| shown.conversation_id.is_none() && shown.turns.is_empty()))
+}
+
 fn queued_run(s: &State, row: &composer::QueuedRow) -> (bool, Option<&'static str>) {
     let key = row.wait_for.as_deref().unwrap_or(&row.key);
     if row.wait_for.is_none() && queue_key_now(s).as_deref() == Some(key) {
-        return (queue_on_screen_running(s), Some(queue_phase(s)));
+        let running = queue_on_screen_running(s);
+        // App.tsx:7344 `shownKey === undefined`: with no conversation on screen, nothing goes without a press.
+        let phase = Some(queue_phase(s)).filter(|phase| running || *phase != "completed" || !on_an_empty_box(s));
+        return (running, phase);
     }
     if s.seen_live.iter().any(|id| id == key)
         || s.flight.as_ref().is_some_and(|f| f.conversation_id.as_deref() == Some(key))

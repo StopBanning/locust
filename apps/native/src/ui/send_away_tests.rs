@@ -827,3 +827,53 @@ fn a_message_queued_on_a_starting_row_waits_for_it_not_for_the_teammates_other_l
     assert_eq!(queued_under(&rt), [("second-start", "and the footer")]);
     let _ = first.send(Err(REFUSAL.into()));
 }
+
+/// The message queued behind a refused start is still in the queue, held, and nothing went to the host.
+fn still_held(rt: &mut Runtime<State>, fresh: &str) {
+    for _ in 0..3 { rt.update_if(|s, tx| poll(s, 0.0, tx)); }
+    rt.frame(0.05);
+    assert_eq!(queued_under(rt), [(fresh, "and the footer")]);
+    assert!(rt.state.flight.is_none() && !rt.state.sending.is_pending() && rt.state.queue_in_flight.is_none(), "nothing was sent");
+    let row = rt.state.queue_rows[0].clone();
+    assert!(matches!(composer_wiring::queue_verdict_for(&rt.state, &row).1, composer::QueuedVerdict::Held { .. }));
+}
+
+// Electron App.tsx:7343–7344: the queue sends by itself only into the conversation on screen, and Home shows none.
+#[test]
+fn a_message_queued_behind_a_start_refused_while_home_is_shown_is_not_sent_from_home() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    let _folder = with_a_queue_file(&mut rt);
+    enter(&mut rt, "and the footer");
+    press(&mut rt, "sidebar-home-button");
+    // The first goes too, so no unanswered start keeps the box from sending.
+    answer(&mut rt, &first, &landed, started("first-start"));
+    answer(&mut rt, &second, &landed, Err(REFUSAL.into()));
+    assert!(pages::is(&rt.state, pages::Page::Home));
+    assert_eq!(rt.state.draft.text, SECOND, "the refused words are back in the box");
+    still_held(&mut rt, &fresh);
+
+    // Pressed, it goes.
+    let id = rt.state.queue_rows[0].id.clone();
+    let (sent, seen) = mpsc::channel();
+    rt.update(|s, tx| {
+        s.test_send = Some(Arc::new(move |target, prompt| {
+            sent.send((target, prompt)).unwrap();
+            Err(REFUSAL.into())
+        }));
+        composer_wiring::press_queue_send(s, tx, &fresh, &id, false);
+    });
+    assert_eq!(seen.recv_timeout(Duration::from_secs(3)).expect("Send sends it"), (None, "and the footer".to_owned()));
+}
+
+// The other way there: refused on its own row, then the person goes Home.
+#[test]
+fn a_message_queued_behind_a_start_refused_on_screen_is_not_sent_by_going_home() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    let _folder = with_a_queue_file(&mut rt);
+    enter(&mut rt, "and the footer");
+    answer(&mut rt, &first, &landed, started("first-start"));
+    answer(&mut rt, &second, &landed, Err(REFUSAL.into()));
+    still_held(&mut rt, &fresh);
+    press(&mut rt, "sidebar-home-button");
+    still_held(&mut rt, &fresh);
+}
