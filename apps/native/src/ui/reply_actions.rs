@@ -1765,10 +1765,55 @@ fn viewer_register(l: &crate::look::controls::Look, platform: &str, running: boo
         .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
 }
 
+/// App.tsx:11168–11180. Only the refusal is hidden by the independent Browser and Terminal panes.
+pub(super) fn viewer_in_slot(s: &State) -> bool {
+    s.file_view.as_ref().is_some_and(|(_, read)| {
+        read.is_ok() || !s.terminal.open && !crate::invariants::lock(&s.browser.host).open
+    })
+}
+
+fn close_view(s: &mut State, tx: &mut Tx) {
+    crate::file_view_page::close(s);
+    s.file_view = None;
+    s.file_view_folder = None;
+    s.file_view_draft = None;
+    s.viewer_image_view = None;
+    s.file_view_history = history::History::default();
+    tx.settle();
+}
+
+/// App.tsx:11169–11178; shell.css:21686–21695. A refusal has no file actions,
+/// document inset, or viewer foot; the host's own reason stays amber.
+fn refusal_view(s: &State, l: &crate::look::controls::Look, target: &FileTarget, why: &str, window: Option<f32>) -> El {
+    let name = crate::file_menu::file_base_name(&target.path);
+    let heading = if name.is_empty() { "Could not open that file".into() } else { format!("Could not open {name}") };
+    let hover = crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS);
+    let head = crate::browser_panel::viewer_head(l, "file-reader/head")
+        .child(crate::browser_panel::viewer_name(l, heading).key("file-reader/refused-name").min_w(0.0).shrink())
+        .child(rune::spacer())
+        .child(crate::browser_panel::viewer_action(l, &crate::look::icons::CLOSE, "file-reader/dismiss", "Dismiss", "Dismiss", false)
+            .hover_motion(hover, hover).on_press_tx(close_view));
+    let size = l.t.px("text-description");
+    let message = text(why.to_owned()).key("file-reader/refused-message")
+        .font(rune::TextStyle { size, ..type_::BODY }.lh(size * type_::LEADING))
+        .color(l.c("amber-text")).wrap_anywhere();
+    let mut pane = col().key("file-reader/refused").role("status").w(viewer_width(window)).h_full().min_h(0.0)
+        .fill(l.c("bg-chrome")).border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-hairline")).border_layout()
+        .child(head).child(col().w_full().padding(l.t.px("space-5")).child(message));
+    if s.layout_compact.get() && window.is_some() {
+        pane = pane.pin(None, Some(0.0), Some(0.0), Some(0.0)).raise();
+        for shadow in l.t.shadows("shadow-drawer") { pane = pane.box_shadow(shadow); }
+    }
+    pane
+}
+
 fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Option<f32>, platform: &'static str, editor_ids: Option<&[&str]>) -> Option<El> {
     use crate::look::{controls::Look, icons};
     let (target, body) = s.file_view.as_ref()?;
     let l = Look::new(p.dark);
+    if let Err(why) = body {
+        return Some(refusal_view(s, &l, target, why, window));
+    }
     let folder = viewer_folder(s);
     let absolute = crate::file_menu::rooted_path(&target.path, folder.as_deref().and_then(Path::to_str));
     // FileViewer.tsx:145–206 and the shared .lc-viewer chrome.
@@ -1806,16 +1851,7 @@ fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Opt
                     }
                 }
             }))
-        .child(action(&icons::CLOSE, "file-reader/close", "Close the file")
-            .on_press_tx(move |s: &mut State, tx| {
-                crate::file_view_page::close(s);
-                s.file_view = None;
-                s.file_view_folder = None;
-                s.file_view_draft = None;
-                s.viewer_image_view = None;
-                s.file_view_history = history::History::default();
-                tx.settle();
-            }));
+        .child(action(&icons::CLOSE, "file-reader/close", "Close the file").on_press_tx(close_view));
     let picture = locust_core::image_files::is_image_path(&target.path);
     let mut pane = col().key("file-reader").role("complementary").label(format!("Viewing {absolute}"))
         .w(viewer_width(window)).h_full().min_h(0.0).fill(l.c("bg-chrome"))
@@ -1909,7 +1945,7 @@ fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Opt
                         .child(lines),
                 );
         }
-        Err(error) => pane = pane.child(text(error.clone()).color(p.red).wrap_anywhere()),
+        Err(_) => unreachable!("refusal has its own panel"),
     }
     Some(pane.child(viewer_register(&l, platform, false)))
 }

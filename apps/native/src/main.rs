@@ -3831,7 +3831,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // drawing Activity there. Only a shown conversation has a run to inspect.
     let inspector = (!changes_shown && pages::is(s, pages::Page::Conversation))
         .then(|| inspector_panel::panel(s, &p)).flatten();
-    let file_viewer_shown = s.file_view.is_some() && pages::is(s, pages::Page::Conversation);
+    // App.tsx:11168–11180: a refusal gives way to Browser/Terminal, unlike a successful FileViewer.
+    let file_viewer_shown = pages::is(s, pages::Page::Conversation) && reply_actions::viewer_in_slot(s);
     let window = if terminal_shown || changes_shown || file_viewer_shown {
         cx.layout_with("app-window", |r| r[2])
     } else { None };
