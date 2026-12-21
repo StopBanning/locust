@@ -36,7 +36,7 @@ pub(super) fn markup(s: &[u8], mut i: usize, end: usize, out: &mut Out, depth: u
             let e = (i + 1..limit).find(|&k| !(s[k].is_ascii_alphanumeric() || s[k] == b'#'));
             match e {
                 Some(e) if e > i + 1 && s[e] == b';' => {
-                    out.push(i, e + 1, Syntax::Number);
+                    if !out.html_source { out.push(i, e + 1, Syntax::Number); }
                     i = e + 1;
                 }
                 _ => i += 1,
@@ -57,18 +57,18 @@ fn tag(s: &[u8], i: usize, end: usize, out: &mut Out) -> (usize, (usize, usize),
     if closing || decl {
         j += 1;
     }
-    out.push(i, j, Punctuation);
+    if !out.html_source { out.push(i, j, Punctuation); }
     let name = (j, ident_end(s, j, end, b"-:."));
-    out.push(name.0, name.1, Keyword);
+    out.push(name.0, name.1, if out.html_source { String } else { Keyword });
     j = name.1;
     while j < end && !out.full {
         match s[j] {
             b'>' => {
-                out.push(j, j + 1, Punctuation);
+                if !out.html_source { out.push(j, j + 1, Punctuation); }
                 return (j + 1, name, closing, decl);
             }
             b'/' | b'?' if at(s, j + 1, end) == b'>' => {
-                out.push(j, j + 2, Punctuation);
+                if !out.html_source { out.push(j, j + 2, Punctuation); }
                 return (j + 2, name, closing, true);
             }
             b'<' => return (j, name, closing, true),
@@ -78,7 +78,7 @@ fn tag(s: &[u8], i: usize, end: usize, out: &mut Out) -> (usize, (usize, usize),
                 j = e;
             }
             b'=' => {
-                out.push(j, j + 1, Punctuation);
+                out.push(j, j + 1, if out.html_source { Keyword } else { Punctuation });
                 j += 1;
                 let v = j;
                 while j < end && !matches!(s[j], b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'"' | b'\'' | b'<') {
@@ -88,7 +88,7 @@ fn tag(s: &[u8], i: usize, end: usize, out: &mut Out) -> (usize, (usize, usize),
             }
             c if is_ident_start(c) => {
                 let e = ident_end(s, j, end, b"-:.");
-                out.push(j, e, Property);
+                out.push(j, e, if out.html_source { Function } else { Property });
                 j = e;
             }
             _ => j += 1,

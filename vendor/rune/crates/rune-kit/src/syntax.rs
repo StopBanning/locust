@@ -134,6 +134,14 @@ pub fn shell_with_arguments(code: &str) -> Vec<Highlight> {
         .map(|(a, b, k)| (a as usize..b as usize, Paint::Kind(k))).collect()
 }
 
+/// HTML source scopes like a TextMate source view: tag names use string ink, markup
+/// attributes function ink, and delimiters inherit the text's own foreground. Ordinary
+/// HTML fences keep their original semantic palette; embedded scripts retain their syntax.
+pub fn html_source(code: &str) -> Vec<Highlight> {
+    scan::highlight_html_source(code).into_iter()
+        .map(|(a, b, k)| (a as usize..b as usize, Paint::Kind(k))).collect()
+}
+
 /// Turns code into highlights: the built-in scanners ([`Highlighter::builtin`], the default),
 /// or an app's own function, such as a syntect or tree-sitter highlighter.
 ///
