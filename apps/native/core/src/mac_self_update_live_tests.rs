@@ -65,16 +65,21 @@ fn write_executable(path: &Path, body: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// A disk image holding a `Locust.app` whose executable says `marker`, as a release's would.
-fn release_image(root: &Path, marker: &str) -> PathBuf {
+/// A disk image holding a `Locust.app` whose executable says `marker`, as a release's would: the Rust app's own, which
+/// says so in its Info.plist as scripts/bundle-mac.sh has it say, or Electron's, which has no such key.
+fn release_image(root: &Path, marker: &str, rust: bool) -> PathBuf {
     let source = root.join("release-source");
+    let _ = std::fs::remove_dir_all(&source);
+    let mark = if rust { format!("<key>{APP_KEY}</key><string>{RUST_APP}</string>") } else { String::new() };
     let app = source.join("Locust.app/Contents");
     std::fs::create_dir_all(app.join("MacOS")).unwrap();
     std::fs::write(
         app.join("Info.plist"),
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
-         <key>CFBundleIdentifier</key><string>lol.locust.test.self-update</string>\
-         <key>CFBundleExecutable</key><string>locust-native</string></dict></plist>",
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
+             <key>CFBundleIdentifier</key><string>lol.locust.test.self-update</string>\
+             <key>CFBundleExecutable</key><string>locust-native</string>{mark}</dict></plist>"
+        ),
     )
     .unwrap();
     write_executable(&app.join("MacOS/locust-native"), marker);
@@ -121,7 +126,7 @@ fn as_the_app() {
 fn the_app_downloads_a_newer_locust_from_its_feed_swaps_it_in_after_it_quits_and_opens_it() {
     let root = temp_root("live");
     let marker = format!("#!/bin/sh\n# the new Locust {NEW_VERSION}\n");
-    let image = release_image(&root, &marker);
+    let image = release_image(&root, &marker, true);
     let image_bytes = std::fs::read(&image).unwrap();
     let image_name = image.file_name().unwrap().to_string_lossy().into_owned();
 
@@ -137,6 +142,7 @@ fn the_app_downloads_a_newer_locust_from_its_feed_swaps_it_in_after_it_quits_and
             "size": image_bytes.len(),
             "digest": format!("sha256:{digest}"),
             "locust_signature": crate::update_signature::test_signing::sign(&key, NEW_VERSION, &image_name, &digest),
+            "locust_app": RUST_APP,
         }]
     }]);
     let mut files = HashMap::new();
@@ -203,6 +209,122 @@ fn the_app_downloads_a_newer_locust_from_its_feed_swaps_it_in_after_it_quits_and
     assert_eq!(std::fs::read_to_string(&running).unwrap(), marker);
     assert!(!apps.join(".Locust-update.app").exists());
     assert!(!apps.join("Locust.app.replaced").exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A PAIR OF IMAGES, one the Rust app's and one Electron's: the same name, version and signing key, real disk images
+/// opened by the real `hdiutil`, `plutil` and `ditto`. Only the Rust one is taken, whatever the list says of the other,
+/// and the running app is the same, byte for byte, after each refusal.
+#[test]
+fn an_electron_image_signed_with_the_same_key_is_refused_on_the_list_and_again_once_opened_and_the_running_app_is_untouched() {
+    let root = temp_root("pair");
+    let key = crate::update_signature::test_signing::new_key();
+    let image_name = format!("Locust-{NEW_VERSION}-mac-{}.dmg", arch());
+    let running = root.join("Apps/Locust.app/Contents/MacOS/locust-native");
+    std::fs::create_dir_all(running.parent().unwrap()).unwrap();
+    std::fs::write(&running, "the running Locust").unwrap();
+    let staged = root.join("Apps/.Locust-update.app");
+
+    // (the image is the Rust app's, the list says so) -> the refusal, and whether the image was fetched to find it out
+    for (rust, listed, refused, fetched) in [
+        (false, None, Some(ENTRY_NOT_RUST), false),
+        (false, Some("electron"), Some(ENTRY_NOT_RUST), false),
+        (false, Some(RUST_APP), Some(IMAGE_NOT_RUST), true),
+        (true, None, Some(ENTRY_NOT_RUST), false),
+        (true, Some(RUST_APP), None, true),
+    ] {
+        let case = format!("the Rust image: {rust}, the list says: {listed:?}");
+        let marker = if rust { "the new Rust Locust" } else { "an Electron Locust" };
+        let image = release_image(&root, marker, rust);
+        let bytes = std::fs::read(&image).unwrap();
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let mut list = serde_json::json!([{
+            "tag_name": NEW_VERSION,
+            "assets": [{
+                "name": image_name,
+                "browser_download_url": format!("{}{image_name}", crate::updates::DOWNLOADS),
+                "size": bytes.len(),
+                "digest": format!("sha256:{digest}"),
+                "locust_signature": crate::update_signature::test_signing::sign(&key, NEW_VERSION, &image_name, &digest),
+            }]
+        }]);
+        if let Some(listed) = listed {
+            list[0]["assets"][0]["locust_app"] = listed.into();
+        }
+        let (downloads, swaps, quits, ran) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)), Arc::new(Mutex::new(Vec::new())));
+        let (downloads_in, swaps_in, quits_in, ran_in) = (downloads.clone(), swaps.clone(), quits.clone(), ran.clone());
+        let updater = create_mac_updater(MacUpdaterOptions {
+            current_version: "0.883.0".into(),
+            arch: arch().into(),
+            bundle: root.join("Apps/Locust.app"),
+            cache_folder: root.join("cache"),
+            quit: Arc::new(move || { quits_in.fetch_add(1, Ordering::SeqCst); }),
+            pid: None,
+            fetch_releases: Some(Arc::new(move || Ok(list.clone()))),
+            download: Some(Arc::new(move |_, to, _| {
+                downloads_in.fetch_add(1, Ordering::SeqCst);
+                std::fs::write(to, &bytes).map_err(|e| e.to_string())
+            })),
+            run: Some(Arc::new(move |command, args| {
+                ran_in.lock().unwrap().push(format!("{command} {}", args.first().unwrap_or(&"")));
+                run_command(command, args)
+            })),
+            start_swap: Some(Arc::new(move |script, _| {
+                let _ = std::fs::remove_file(script);
+                swaps_in.fetch_add(1, Ordering::SeqCst);
+            })),
+            test_image: None,
+            relaunch: Vec::new(),
+            update_key: Some(crate::update_signature::test_signing::public(&key)),
+        });
+        // As the app holds it: the update service, with what Settings and the banner are told.
+        let service = crate::updates::create_update_service(crate::updates::UpdateServiceOptions {
+            updater,
+            current_version: "0.883.0".into(),
+            supported: true,
+            held_back: None,
+            check_only: false,
+            package_url: None,
+            live_mission_count: Arc::new(|| 0),
+            request_quit: Arc::new(|then| if let Some(then) = then { then() }),
+            on_state_change: None,
+            every_build: false,
+        });
+        service.check();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        use crate::updates::AppUpdatePhase::{Failed, Ready};
+        while !matches!(service.state().phase, Failed | Ready) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (state, ran) = (service.state(), ran.lock().unwrap().clone());
+        assert_eq!(downloads.load(Ordering::SeqCst), u64::from(fetched), "{case}");
+        let installed = service.install();
+        assert_eq!(std::fs::read_to_string(&running).unwrap(), "the running Locust", "{case}");
+        assert!(!root.join("Apps/Locust.app.replaced").exists(), "{case}");
+        match refused {
+            Some(why) => {
+                assert_eq!(state.phase, Failed, "{case}");
+                assert_eq!(state.message.as_deref(), Some(crate::updates::NOT_THE_RUST_APP), "{case}: {why}");
+                assert!(!staged.exists(), "{case}: nothing of it lands beside the running app");
+                assert!(!ran.iter().any(|line| line.starts_with("ditto")), "{case}: {ran:?}");
+                assert_eq!(ran.is_empty(), !fetched, "{case}: {ran:?}");
+                // What was opened to look at is closed again.
+                assert_eq!(ran.contains(&"hdiutil attach".to_owned()), ran.contains(&"hdiutil detach".to_owned()), "{case}: {ran:?}");
+                assert!(installed.error().is_some(), "{case}: no Restart and install");
+                assert_eq!((swaps.load(Ordering::SeqCst), quits.load(Ordering::SeqCst)), (0, 0), "{case}");
+            }
+            None => {
+                assert_eq!(state.phase, Ready, "{case}: {state:?}");
+                assert_eq!(std::fs::read_to_string(staged.join("Contents/MacOS/locust-native")).unwrap(), marker);
+                assert!(installed.error().is_none(), "{case}");
+                assert_eq!((swaps.load(Ordering::SeqCst), quits.load(Ordering::SeqCst)), (1, 1), "{case}");
+            }
+        }
+    }
+    assert_eq!(
+        crate::updates::NOT_THE_RUST_APP,
+        "The update is a different Locust app from this one, so it was not installed. This copy is unchanged."
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 

@@ -105,6 +105,10 @@ URLS=""
 if [ "$LINKS" = "1" ]; then
   URLS="<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Locust link</string><key>CFBundleURLSchemes</key><array><string>locust</string></array></dict></array>"
 fi
+# The Rust app's own mark, on the Locust that is released: a Rust copy updates only to an image that carries it
+# (core/src/mac_self_update.rs APP_KEY), since Electron's images have the same name, bundle id and signing key.
+RUST_APP=""
+if [ "$MODE" = release ]; then RUST_APP="<key>LocustApp</key><string>rust</string>"; fi
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -120,7 +124,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 $MIC
-$URLS$ACCESSORY
+$URLS$ACCESSORY$RUST_APP
 </dict></plist>
 PLIST
 codesign --force --sign - "$APP" >/dev/null 2>&1

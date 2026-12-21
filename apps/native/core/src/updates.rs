@@ -274,9 +274,10 @@ pub struct EventPayload {
     pub version: Option<String>,
     pub percent: Option<f64>,
     pub error: Option<String>,
-    /// An `error` that refused the update for its signature: missing, wrong, or made with another key (Electron's
-    /// `NotLocustsOwn`, main/update-signature.ts, 13 Dec 2026).
-    pub not_locusts_own: bool,
+    /// An `error` that refused the update for what it is, and the fixed words the window says for it: `NOT_LOCUSTS_OWN`
+    /// for a signature missing, wrong or made with another key (Electron's `NotLocustsOwn`, main/update-signature.ts,
+    /// 13 Dec 2026), `NOT_THE_RUST_APP` for an image that is not the Rust app.
+    pub refused: Option<&'static str>,
 }
 
 impl EventPayload {
@@ -285,7 +286,7 @@ impl EventPayload {
             version: Some(v.into()),
             percent: None,
             error: None,
-            not_locusts_own: false,
+            refused: None,
         }
     }
 
@@ -294,7 +295,7 @@ impl EventPayload {
             version: None,
             percent: Some(p),
             error: None,
-            not_locusts_own: false,
+            refused: None,
         }
     }
 
@@ -303,13 +304,18 @@ impl EventPayload {
             version: None,
             percent: None,
             error: Some(e.into()),
-            not_locusts_own: false,
+            refused: None,
         }
     }
 
     /// An update refused for not being signed with Locust's own key. The window shows `NOT_LOCUSTS_OWN`, never `e`.
     pub fn not_locusts_own(e: impl Into<String>) -> Self {
-        Self { not_locusts_own: true, ..Self::error(e) }
+        Self { refused: Some(crate::update_signature::NOT_LOCUSTS_OWN), ..Self::error(e) }
+    }
+
+    /// An update refused for not being the Rust app. The window shows `NOT_THE_RUST_APP`, never `e`.
+    pub fn not_the_rust_app(e: impl Into<String>) -> Self {
+        Self { refused: Some(NOT_THE_RUST_APP), ..Self::error(e) }
     }
 }
 
@@ -759,7 +765,17 @@ pub struct MacRelease {
     /// The image's file name, and Locust's own signature over its version, name and SHA-256 (`update_signature.rs`).
     pub name: Option<String>,
     pub signature: Option<String>,
+    /// Which app the entry says its image is (`locust_app`): `RUST_APP` on the Rust app's own, absent on Electron's.
+    pub app: Option<String>,
 }
+
+/// What a Mac image of the Rust app says it is, on its release's entry (`locust_app`) and in its Info.plist
+/// (`LocustApp`, written by scripts/bundle-mac.sh). Electron's images share the Rust app's file name, bundle id and
+/// signing key, and say neither, so a Rust copy that asks for both never replaces itself with Electron's app.
+pub const RUST_APP: &str = "rust";
+
+/// What Settings says when an update is Locust's own and is not the Rust app: fixed words, like `NOT_LOCUSTS_OWN`.
+pub const NOT_THE_RUST_APP: &str = "The update is a different Locust app from this one, so it was not installed. This copy is unchanged.";
 
 fn parse_exact_semver(text: &str) -> Option<[u64; 3]> {
     let trimmed = text.trim();
@@ -852,6 +868,7 @@ pub fn newer_mac_release(
             .get("locust_signature")
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned);
+        let app = image_obj.get("locust_app").and_then(serde_json::Value::as_str).map(str::to_owned);
         return Some(MacRelease {
             version: version.to_owned(),
             url: url.to_owned(),
@@ -859,6 +876,7 @@ pub fn newer_mac_release(
             sha256,
             name: Some(image_name.to_owned()),
             signature,
+            app,
         });
     }
     None
@@ -1041,9 +1059,9 @@ pub fn create_update_service<U: UpdaterLike + 'static>(
                 Arc::new(move |payload| {
                     let next = {
                         let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-                        if payload.is_some_and(|p| p.not_locusts_own) {
-                            // Refused for not being Locust's own: no restart-and-install is offered for it, and
-                            // Settings says so in fixed words (Electron updates.ts:281-285, main 1e1b39a78).
+                        if let Some(refused) = payload.and_then(|p| p.refused) {
+                            // Refused for not being Locust's own, or not the Rust app: no restart-and-install is offered
+                            // for it, and Settings says so in fixed words (Electron updates.ts:281-285, main 1e1b39a78).
                             guard.downloaded_version = None;
                             let next = AppUpdateState {
                                 phase: AppUpdatePhase::Failed,
@@ -1052,7 +1070,7 @@ pub fn create_update_service<U: UpdaterLike + 'static>(
                                 available_version: None,
                                 download_url: None,
                                 percent: None,
-                                message: Some(crate::update_signature::NOT_LOCUSTS_OWN.to_owned()),
+                                message: Some(refused.to_owned()),
                                 held_back: None,
                             };
                             guard.state = next.clone();
@@ -2276,6 +2294,7 @@ mod a_mac_says_when_a_new_locust_is_out_tests {
                 sha256: None,
                 name: Some("Locust-0.514.0-mac-arm64.dmg".into()),
                 signature: None,
+                app: None,
             })
         );
         assert_eq!(

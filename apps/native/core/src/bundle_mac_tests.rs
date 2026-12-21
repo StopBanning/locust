@@ -191,6 +191,11 @@ fn release_mode_makes_a_locust_app_with_electrons_id_and_this_crates_version_in_
     let packed = mounted.0.join("Locust.app/Contents/Info.plist");
     assert_eq!(plist_value(&packed, "CFBundleIdentifier"), "com.automatedworkflow.locust");
     assert_eq!(plist_value(&packed, "CFBundleShortVersionString"), version);
+    // What a Rust copy asks of an update before it takes it (mac_self_update.rs): the key and the word it looks for.
+    let updater = include_str!("mac_self_update.rs");
+    let key = updater.split("const APP_KEY: &str = \"").nth(1).and_then(|rest| rest.split('"').next()).unwrap();
+    let word = include_str!("updates.rs").split("pub const RUST_APP: &str = \"").nth(1).and_then(|rest| rest.split('"').next()).unwrap();
+    assert_eq!(plist_value(&packed, key), word);
     assert!(mounted.0.join("Locust.app/Contents/MacOS").join(&executable).is_file());
     holds_the_notices(&mounted.0.join("Locust.app"));
     drop(mounted);
