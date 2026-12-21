@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::look::controls::Look;
+use crate::people_panel::voice_preview::{self, Picker, Preview};
 use crate::settings_panel::components::{self, Select, SelectOption};
 use locust_core::voice_typing::{Mode, Settings, VoiceSettings};
 
@@ -26,7 +27,8 @@ pub(super) struct Line {
     pub platform: Option<&'static str>,
     #[cfg(test)]
     test_box: Option<std::sync::Arc<dyn locust_core::own_models::SecretBox>>,
-    talk_choice: Option<String>,
+    pub(crate) talk_choice: Option<String>,
+    pub(crate) talk_preview: Preview,
     reference_talk: bool,
     talk_error: String,
 }
@@ -181,7 +183,7 @@ pub(super) fn section(s: &State, p: &Palette, _first: bool) -> El {
     col().w_full().child(typing).child(talk_section(s, &l))
 }
 
-fn show_talk(s: &State) -> bool {
+pub(super) fn show_talk(s: &State) -> bool {
     locust_core::voice_audio::talk_runs_on(platform(s))
         && (s.settings_panel.voice.reference_talk || (!s.demo && s.data.is_some()))
 }
@@ -224,6 +226,11 @@ pub(super) fn talk_menu(s: &State, l: &Look) -> Option<El> {
     components::select_menu(l, s, talk_spec(s, &options))
 }
 
+pub(super) fn talk_preview_on_screen(s: &State) -> bool {
+    crate::pages::is(s, crate::pages::Page::Settings)
+        && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::App)
+}
+
 pub(super) fn talk_section(s: &State, l: &Look) -> El {
     // TalkVoice.tsx:21–43 keeps the note on the left and the whole selected name on the right.
     let voice = &s.settings_panel.voice;
@@ -233,7 +240,13 @@ pub(super) fn talk_section(s: &State, l: &Look) -> El {
     }
     let options = talk_options();
     let control = components::select(l, s, talk_spec(s, &options));
-    // No deployed native preview transport offers a synthetic hello; do not make a microphone call here.
+    // TalkVoice.tsx:31–44; shell.css:20057–20058: the picker and preview share the right-hand row.
+    // The existing Native player replays kept greetings, without starting a microphone call.
+    let control = if let Some(preview) = voice_preview::control(Picker::Talk, s, l) {
+        row().key("settings-talk-voice-pick").center_y().gap(l.t.px("space-3")).child(control).child(preview)
+    } else {
+        control
+    };
     components::joined_box(l, "settings-line-talk-voice", false, 14.0,
         components::setting_row("settings-line-talk-voice-row", words, control))
 }

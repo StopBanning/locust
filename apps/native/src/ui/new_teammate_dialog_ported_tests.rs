@@ -1018,3 +1018,37 @@ fn job183_a16_an_uncached_greeting_explains_the_unavailable_first_call() {
     assert!(near(note.rect[3], length(&l, decl(".lc-voiceplay__note", "font-size")) * leading));
     assert_eq!(trace.started.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
+
+
+/// VoicePlay.tsx:41–51: the idle button names its own voice, is enabled, and explains the plan.
+#[test]
+fn job185_names_the_voice_it_plays_and_says_it_is_a_play() {
+    // case: names the voice it plays, and says it is a play
+    let (_dir, rt, _trace) = voice_preview_fixture(Some("sol"));
+    let button = preview_button(&rt);
+    assert_eq!(button.label.as_deref(), Some("Hear Sol"));
+    assert_eq!(button.help.as_deref(), Some("Hear Sol say hello. The first time takes a few seconds, on your ChatGPT plan."));
+    assert!(button.focusable);
+    assert!(rt.elements().iter().any(|el| !el.exiting
+        && el.path.starts_with(&format!("{}/", button.path))
+        && el.text.as_deref() == Some("Hear it")));
+}
+
+/// VoicePlay.tsx:22,44–46: only a host can show the button, and it must wait for an actual choice.
+#[test]
+fn job185_waits_for_a_voice_and_mounts_no_play_without_a_host() {
+    // case: waits for a voice to be picked, and is not there without a way to play one
+    let (_dir, mut rt, trace) = voice_preview_fixture(None);
+    let button = preview_button(&rt);
+    assert_eq!(button.help.as_deref(), Some("Pick a voice to hear it"));
+    assert!(!button.focusable);
+    press_at(&mut rt, "team-voice-play");
+    assert_eq!(trace.started.load(std::sync::atomic::Ordering::SeqCst), 0);
+    rt.update(|s, _| {
+        s.people_panel.entry["voice"] = json!("sol");
+        s.voice.audio = None;
+    });
+    rt.frame(0.0);
+    assert!(has(&rt, "team-voice"));
+    assert!(!has(&rt, "team-voice-play"));
+}

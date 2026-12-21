@@ -260,3 +260,96 @@ fn talk_voice_closes_to_its_full_choice_and_says_when_it_could_not_be_read() {
     assert_eq!(note.text.as_deref(), Some("Talk’s voice could not be read. Calls use ChatGPT’s default."));
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[derive(Default)]
+struct GreetingTrace {
+    started: std::sync::atomic::AtomicUsize,
+    stopped: std::sync::atomic::AtomicUsize,
+}
+
+struct GreetingSound(Arc<GreetingTrace>);
+struct GreetingLease(Arc<GreetingTrace>);
+
+impl locust_core::voice_audio::Playback for GreetingLease {
+    fn finished(&self) -> bool { false }
+}
+
+impl Drop for GreetingLease {
+    fn drop(&mut self) {
+        self.0.stopped.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl locust_core::voice_audio::Audio for GreetingSound {
+    fn record(&self, _: &std::sync::atomic::AtomicBool) -> Result<Box<dyn locust_core::voice_audio::Recording>, String> {
+        panic!("a kept greeting does not open the microphone")
+    }
+
+    fn call(&self, _: &std::sync::atomic::AtomicBool) -> Result<Box<dyn locust_core::voice_audio::AudioPeer>, String> {
+        panic!("a kept greeting does not start a live call")
+    }
+
+    fn play(&self, audio: &[u8]) -> Result<Box<dyn locust_core::voice_audio::Playback>, String> {
+        assert!(locust_core::voice_preview::valid_greeting(audio));
+        assert_eq!(audio[4], 37, "play the cached greeting for the selected voice");
+        self.0.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Box::new(GreetingLease(Arc::clone(&self.0))))
+    }
+}
+
+/// TalkVoice.tsx:24,31–44 and shell.css:20057–20058: Hear it sits beside Talk's voice.
+#[test]
+fn job185_sits_beside_talks_voice_in_settings() {
+    // case: sits beside Talk's voice in Settings
+    use std::sync::atomic::Ordering::SeqCst;
+    use std::time::{Duration, Instant};
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+
+    let root = Temp(dir("settings-talk-preview"));
+    let (mut rt, _) = window(&root.0, "win32");
+    // State::default can supply NativeAudio. Explicitly remove it for this fixture's absent-host state.
+    rt.update(|s, _| s.voice.audio = None);
+    rt.frame(0.05);
+    assert!(keyed(&rt, "settings-talk-voice").is_some());
+    assert!(keyed(&rt, "settings-talk-voice-play").is_none(), "no playback host offers no button");
+    let trace = Arc::new(GreetingTrace::default());
+    rt.update(|s, _| {
+        let store = s.data.as_ref().unwrap();
+        locust_core::talk_shortcut::choose_voice(store, "sol").unwrap();
+        let mut bytes = vec![0; 1000];
+        bytes[..5].copy_from_slice(&[0x1a, 0x45, 0xdf, 0xa3, 37]);
+        locust_core::voice_preview::save(store, "sol", &bytes).unwrap();
+        super::read(s);
+        s.browser.initialized = true;
+        s.voice.audio = Some(Arc::new(GreetingSound(Arc::clone(&trace))));
+    });
+    rt.frame(0.05);
+
+    let right = keyed(&rt, "settings-talk-voice-pick").expect("Talk's own voice picker and preview share a row");
+    let pick = keyed(&rt, "settings-talk-voice").expect("the actual voice picker");
+    let play = keyed(&rt, "settings-talk-voice-play").expect("Hear it beside it");
+    for element in [&pick, &play] {
+        assert!(element.path.starts_with(&format!("{}/", right.path)));
+    }
+    assert!(play.rect[0] >= pick.rect[0] + pick.rect[2] - 0.1);
+    assert_eq!(play.label.as_deref(), Some("Hear Sol"));
+    assert!(said(&rt).iter().any(|t| t == "Hear it"));
+
+    press(&mut rt, "settings-talk-voice-play");
+    assert_eq!(keyed(&rt, "settings-talk-voice-play").unwrap().label.as_deref(), Some("Stop Sol"));
+    assert!(said(&rt).iter().any(|t| t == "Getting Sol…"));
+    let until = Instant::now() + Duration::from_secs(30);
+    while trace.started.load(SeqCst) != 1 || !said(&rt).iter().any(|t| t == "Stop") {
+        assert!(Instant::now() < until, "the real poll did not land the saved greeting");
+        rt.update_if(|s, tx| crate::poll_data(s, 0.0, tx));
+        rt.frame(0.05);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // VoicePlay.tsx:20–21: leaving Settings aborts the preview.
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Home));
+    rt.update_if(|s, tx| crate::poll_data(s, 0.0, tx));
+    assert_eq!(trace.stopped.load(SeqCst), 1);
+}

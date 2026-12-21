@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::{Value, json};
 #[path = "team_voice_preview.rs"]
-mod voice_preview;
+pub(crate) mod voice_preview;
 #[derive(Default)]
 pub(super) struct Panel {
     pub model_open: bool,
@@ -163,11 +163,13 @@ fn teammate_dialog_open(s: &State) -> bool {
 }
 
 pub(super) fn set_voice_preview_waker(s: &State, waker: rune::Waker) {
-    s.people_panel.voice_preview.set_waker(waker);
+    s.people_panel.voice_preview.set_waker(waker.clone());
+    s.settings_panel.voice.talk_preview.set_waker(waker);
 }
 
 pub(super) fn poll_voice_preview(s: &mut State, tx: &mut Tx) -> bool {
-    voice_preview::poll(s, tx)
+    voice_preview::poll(voice_preview::Picker::Teammate, s, tx)
+        | voice_preview::poll(voice_preview::Picker::Talk, s, tx)
 }
 
 pub(super) fn open_edit(s: &mut State, id: &str) {
@@ -1303,7 +1305,7 @@ fn voice_field(s: &State, l: &crate::look::controls::Look, name: &str) -> El {
         .child(
             row().w_full().min_w(0.0).center_y().gap(l.t.px("space-3"))
                 .child(crate::settings_panel::components::select_with_face(s, spec, face).grow(1.0).shrink().min_w(0.0))
-                .children(voice_preview::control(s, l))
+                .children(voice_preview::control(voice_preview::Picker::Teammate, s, l))
         )
         .child(field_hint(l, format!("How {who} sounds when you press Talk in {whose} conversation. ChatGPT\u{2019}s voices, on your ChatGPT plan; the work stays on its own AI agent.")))
 }
