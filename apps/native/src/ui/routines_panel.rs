@@ -3710,3 +3710,7 @@ mod routine_shelf_case_tests;
 #[cfg(test)]
 #[path = "routine_dialog_parity_tests.rs"]
 mod routine_dialog_parity_tests;
+
+#[cfg(test)]
+#[path = "routine_run_select_tests.rs"]
+mod routine_run_select_tests;
