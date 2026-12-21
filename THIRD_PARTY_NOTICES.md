@@ -66,6 +66,20 @@ the installer. Their MIT notices are kept alongside the downloaded files in
   which Locust already carries; and DOMPurify (Apache-2.0, of its Apache-2.0
   or MPL-2.0 choice).
 
+## all-MiniLM-L6-v2
+
+- Project: https://huggingface.co/Xenova/all-MiniLM-L6-v2
+- Licence: Apache License, Version 2.0.
+  https://www.apache.org/licenses/LICENSE-2.0
+- Revision: `751bff37182d3f1213fa05d7196b954e230abad9`, the int8 ONNX weights
+  (`onnx/model_quantized.onnx`), unmodified, and its word pieces, written one
+  per line from the same revision's `tokenizer.json`.
+- What Locust uses: the model, carried in the app's `recall` folder. It ranks
+  a teammate's memories by how close each is in meaning to what was asked
+  (`apps/desktop/src/main/memory-recall.ts`, and the Rust app's
+  `apps/native/core/src/memory_recall.rs`), on this machine; nothing is
+  fetched.
+
 ## OpenPets
 
 - Project: https://github.com/OpenPetsHQ/openpets
