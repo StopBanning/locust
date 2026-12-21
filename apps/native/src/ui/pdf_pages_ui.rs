@@ -211,7 +211,7 @@ fn kept_for_card(key: &CardKey, stamp: Option<&SourceStamp>) -> Option<CardReadi
 
 /// A successful PDF read has its own viewer, even when no pages could be drawn (FileViewer.tsx:350–352).
 pub(super) fn pages(s: &State, path: &str, p: &Palette) -> Option<El> {
-    let folder = std::path::PathBuf::from(selected_conversation(s)?.0.folder.as_deref()?);
+    let folder = crate::reply_actions::viewer_folder(s)?;
     let read = remembered(&folder, path)?;
     let name = crate::file_menu::file_base_name(path);
     let mut list = col().key("pdf-pages").w_full().gap(12.0);

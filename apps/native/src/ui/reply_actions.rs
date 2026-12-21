@@ -319,11 +319,17 @@ pub(super) fn open_file(s: &mut State, target: FileTarget) {
             })
         })
     };
-    let body = root.as_deref()
+    open_file_in(s, target, root.as_deref());
+}
+
+/// App.tsx:2268–2274,2326–2335: the caller's resolved folder owns both the read and the mounted viewer.
+/// The Files card passes the turn's checked worktree rather than asking this conversation for a new folder.
+pub(super) fn open_file_in(s: &mut State, target: FileTarget, folder: Option<&Path>) {
+    let body = folder
         .ok_or_else(|| "This conversation has no folder.".into())
         // A picture is drawn by the viewer itself (step_pictures::thread_picture), never read as text.
         .and_then(|root| if locust_core::image_files::is_image_path(&target.path) { Ok(String::new()) } else { read_document(root, &target) });
-    install_view(s, target, body, root.as_deref());
+    install_view(s, target, body, folder);
 }
 
 pub(super) fn install_view(s: &mut State, target: FileTarget, body: Result<String, String>, folder: Option<&Path>) {
@@ -341,6 +347,8 @@ fn read_document(root: &Path, target: &FileTarget) -> Result<String, String> {
     if ext == "pdf" || crate::pdf::is_pdf_path(&target.path) {
         let name = crate::file_menu::file_base_name(&target.path);
         // Write its text and page PNGs into .locust/attachments (Electron readablePdf, as pdf-pages.ts does), then show the text.
+        let abs = crate::pdf::decide_pdf_pages(&target.path, &root.to_string_lossy())
+            .map_err(str::to_owned)?;
         let readable = crate::pdf::readable_pdf(
             root,
             &target.path,
@@ -349,29 +357,19 @@ fn read_document(root: &Path, target: &FileTarget) -> Result<String, String> {
         )?;
         // Its pages, for the viewer to draw (pdf_pages_ui, Electron PdfPages).
         crate::pdf_pages_ui::keep(root, &target.path, readable);
-        let abs = crate::pdf::decide_pdf_pages(&target.path, &root.to_string_lossy())
-            .map_err(str::to_owned)?;
-        if abs.metadata().map(|m| m.len()).unwrap_or(0) > crate::pdf::MAX_PDF_BYTES {
-            return Err(crate::pdf::pages_refusal("too-large").into());
-        }
         let bytes = std::fs::read(&abs).map_err(|e| e.to_string())?;
         let reading = crate::pdf::read_pdf_bytes(&bytes)?;
         return Ok(crate::pdf::reading_text(&name, &reading));
     }
     if ext == "docx" || ext == "pptx" {
-        let path = root.join(&target.path);
-        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > crate::office::MAX_OFFICE_FILE_BYTES {
-            return Err("That document is too large to show here.".into());
-        }
+        let bytes = read_office_file(root, target)?;
         let doc = crate::office::read_office(&bytes, &ext)?;
         let words = crate::office::document_words(&crate::file_menu::file_base_name(&target.path), &doc);
         keep_office_document(root, &target.path, doc);
         return Ok(words);
     }
     if ext == "xlsx" {
-        let path = root.join(&target.path);
-        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+        let bytes = read_office_file(root, target)?;
         let book = crate::office::read_xlsx(&bytes)?;
         let words = format_workbook(&book);
         // Its grid, for the viewer to draw (sheet_view, Electron SheetView).
@@ -387,6 +385,31 @@ fn read_document(root: &Path, target: &FileTarget) -> Result<String, String> {
         return Ok(words);
     }
     read_file(root, target)
+}
+
+/// main/index.ts:7049–7066,7072–7090: Office and spreadsheet reads keep the same folder containment as text.
+fn read_office_file(root: &Path, target: &FileTarget) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let path = root.join(&target.path).canonicalize().map_err(|_| locust_core::text_files::NOT_THERE)?;
+    if !path.starts_with(&root) {
+        return Err("This file is outside the conversation's folder.".into());
+    }
+    let limit = crate::office::MAX_OFFICE_FILE_BYTES;
+    let size = path.metadata().map_err(|_| locust_core::text_files::NOT_THERE)?;
+    if !size.is_file() {
+        return Err("That is a folder, not a file.".into());
+    }
+    if size.len() > limit {
+        return Err("That document is too large to show here.".into());
+    }
+    let file = std::fs::File::open(path).map_err(|_| locust_core::text_files::NOT_THERE)?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(|_| locust_core::text_files::NOT_THERE)?;
+    if bytes.len() as u64 > limit {
+        return Err("That document is too large to show here.".into());
+    }
+    Ok(bytes)
 }
 
 type OfficeRead = (std::path::PathBuf, String, std::sync::Arc<crate::office::OfficeDocument>);
@@ -407,11 +430,10 @@ fn office_document_view(s: &State, path: &str, p: &Palette) -> Option<El> {
     if !matches!(crate::file_menu::file_extension(path).as_str(), "docx" | "pptx") {
         return None;
     }
-    let (teammate, _) = selected_conversation(s)?;
-    let folder = Path::new(teammate.folder.as_deref()?);
+    let folder = viewer_folder(s)?;
     let document = {
         let reads = crate::invariants::lock(&OFFICE_READS);
-        reads.iter().find(|(root, name, _)| root == folder && name == path)?.2.clone()
+        reads.iter().find(|(root, name, _)| root == &folder && name == path)?.2.clone()
     };
     let slides = document.kind == DocumentKind::Slides;
     Some(col().grow(1.0).min_h(0.0).w_full().scroll(ScrollSpec { stick_bottom: false })
