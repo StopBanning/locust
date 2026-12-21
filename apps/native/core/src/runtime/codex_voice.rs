@@ -18,7 +18,7 @@ use std::{
 };
 
 const ENDED_EARLY: &str = "The call was ended before it began.";
-const MISSING_CODEX: &str =
+pub const MISSING_CODEX: &str =
     "Voice calls use ChatGPT’s voice through Codex CLI, which is not ready on this computer.";
 
 #[derive(Clone)]
@@ -76,6 +76,12 @@ pub trait CallHost: Send + Sync + 'static {
     }
 }
 
+/// Why the organization's policy allows no call, or hearing no voice: both are Codex turns.
+pub fn call_policy_refusal(preview: bool) -> Option<String> {
+    let mode = if preview { "ask" } else { "approve-each" };
+    crate::org_policy::turn_refusal(Some(&crate::org_policy::current()), "codex", None, mode, false, false)
+}
+
 pub struct NativeHost {
     store: crate::store::Store,
     executable: PathBuf,
@@ -89,19 +95,7 @@ impl NativeHost {
 
 impl CallHost for NativeHost {
     fn policy_refusal(&self, options: &CallOptions) -> Option<String> {
-        let mode = if options.preview.is_some() {
-            "ask"
-        } else {
-            "approve-each"
-        };
-        crate::org_policy::turn_refusal(
-            Some(&crate::org_policy::current()),
-            "codex",
-            None,
-            mode,
-            false,
-            false,
-        )
+        call_policy_refusal(options.preview.is_some())
     }
 
     fn discover(&self) -> Option<Command> {

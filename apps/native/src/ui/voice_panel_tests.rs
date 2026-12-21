@@ -57,6 +57,7 @@ impl Audio for AudioFixture {
     fn call(&self, _: &AtomicBool) -> Result<Box<dyn AudioPeer>, String> {
         Err("No peer in this fixture.".into())
     }
+    fn can_call(&self) -> bool { true }
     fn play(&self, _: &[u8]) -> Result<Box<dyn Playback>, String> {
         Err("No speaker in this fixture.".into())
     }
@@ -102,6 +103,7 @@ fn state(platform: &'static str, with_key: bool, consent: bool) -> (State, Profi
     s.voice.audio = Some(Arc::new(AudioFixture(activity.clone())));
     s.voice.secrets = Some(Arc::new(Keychain));
     s.home.folder_path = Some(root.to_string_lossy().into_owned());
+    codex_answered(&mut s, true);
     (s, Profile(root), activity)
 }
 
@@ -386,6 +388,76 @@ fn talk_is_not_drawn_where_no_call_can_be_placed() {
     let (mut s, _profile, _) = state("win32", false, false);
     s.voice.audio = None;
     assert!(window(s).find("talk").is_none());
+}
+
+// case: is not there where no call can be placed
+// The live app's own audio, which records and plays but has nothing to place a call with.
+#[test]
+fn the_live_app_does_not_draw_talk_until_its_audio_can_carry_a_call() {
+    let (mut s, _profile, _) = state("darwin", false, false);
+    let live = State::default();
+    s.voice.audio = live.voice.audio.clone();
+    s.voice.transcriber = live.voice.transcriber.clone();
+    assert!(!s.voice.audio.as_ref().unwrap().can_call(), "the live audio says so itself");
+    let mut rt = window(s);
+    assert!(rt.find("talk").is_none());
+    let mic = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("voice-typing")).unwrap();
+    assert!(mic.focusable, "voice typing needs no call");
+
+    // However it is asked for, nothing starts.
+    rt.update(|s, tx| talk(s, tx));
+    assert!(rt.state.voice.call.is_none());
+    assert_eq!(rt.state.voice.call_note.as_deref(), Some("Talk needs native microphone, playback and WebRTC support."));
+}
+
+// case: is not there where no call can be placed
+// voice-call.ts:235-238: Codex places the call, so Talk waits until Codex is known to be ready.
+#[test]
+fn talk_is_drawn_only_while_codex_is_ready() {
+    let (mut s, _profile, _) = state("darwin", false, false);
+    s.settings_panel.agents = None;
+    let mut rt = window(s);
+    assert!(rt.find("talk").is_none(), "not asked yet");
+    assert!(rt.find("voice-typing").is_some());
+    rt.update(|s, _| codex_answered(s, true));
+    rt.frame(0.05);
+    assert!(rt.find("talk").is_some());
+
+    // Pressed as drawn, but Codex signed out before the press landed.
+    let (x, y) = rt.find("talk").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    codex_answered(&mut rt.state, false);
+    rt.frame(0.05);
+    assert!(rt.state.voice.call.is_none());
+    assert_eq!(rt.state.voice.call_note.as_deref(), Some(codex_voice::MISSING_CODEX));
+    rt.settle_all();
+    rt.frame(0.05);
+    assert!(rt.find("talk").is_none());
+
+    // One that is on keeps the button that ends it.
+    let _held = on_call(&mut rt.state, "m_typed", true);
+    rt.poll = None;
+    rt.update(|_, _| {});
+    rt.frame(0.05);
+    let talk = rt.elements().into_iter().find(|el| !el.exiting && el.key.as_deref() == Some("talk")).unwrap();
+    assert_eq!(talk.label.as_deref(), Some("End the voice call"));
+}
+
+// case: is not there where no call can be placed
+// voice-call.ts:232-233: the organization's policy is asked first.
+#[test]
+fn talk_is_not_drawn_where_the_organization_does_not_allow_codex() {
+    use locust_core::org_policy::{PolicyState, use_policy_on_this_thread};
+    let (s, _profile, _) = state("darwin", false, false);
+    assert!(call_refusal(&s).is_none());
+    use_policy_on_this_thread(Some(PolicyState {
+        path: "/test/policy.json".into(), present: true, error: None,
+        policy: json!({"allowedAgents": ["claude"]}).as_object().unwrap().clone(),
+    }));
+    let drawn = window(s).find("talk").is_some();
+    use_policy_on_this_thread(None);
+    assert!(!drawn);
 }
 
 struct Peer;

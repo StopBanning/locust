@@ -324,7 +324,7 @@ fn enqueue_follow_up_with_issue(s: &mut State, text: String, attachments: Vec<St
 }
 
 /// Electron `runtimeIsUsable`: it answered, and answered ready.
-fn usable(f: &locust_core::agents::Found) -> bool {
+pub(super) fn usable(f: &locust_core::agents::Found) -> bool {
     f.ready && f.status == locust_core::agents::Probe::Ready
 }
 

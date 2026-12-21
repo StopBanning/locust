@@ -49,6 +49,8 @@ impl Audio for MediaFixture {
         Ok(Box::new(MediaPeer(self.0.clone(), self.1)))
     }
 
+    fn can_call(&self) -> bool { true }
+
     fn play(&self, _: &[u8]) -> Result<Box<dyn locust_core::voice_audio::Playback>, String> {
         panic!("Talk must use the call peer, not a sample player");
     }
@@ -96,6 +98,7 @@ fn window(case: &'static str, refuse: bool) -> (Runtime<State>, Arc<CodexFixture
     s.ledger.as_mut().unwrap().header.folder = Some(root.to_string_lossy().into_owned());
     let media = Arc::<Media>::default();
     s.voice.audio = Some(Arc::new(MediaFixture(media.clone(), refuse)));
+    codex_answered(&mut s, true);
 
     let mut rt = Runtime::new(
         s,
