@@ -1,0 +1,141 @@
+//! The single cancellable kept greeting owned by an open New/Edit teammate dialog.
+use super::*;
+
+#[derive(Default)]
+pub(super) struct Preview {
+    sample: Latest<Option<Vec<u8>>>,
+    voice: Option<&'static str>,
+    playing: Option<Box<dyn locust_core::voice_audio::Playback>>,
+    message: Option<String>,
+}
+
+impl Preview {
+    pub(super) fn set_waker(&self, wake: rune::Waker) {
+        self.sample.set_waker(wake);
+    }
+
+    pub(super) fn reset(&mut self) -> bool {
+        let changed = self.voice.take().is_some() | self.message.take().is_some();
+        self.sample.cancel();
+        self.playing = None;
+        changed
+    }
+}
+
+fn supported(s: &State) -> bool {
+    let desktop = cfg!(target_os = "macos");
+    #[cfg(test)]
+    let desktop = desktop || s.voice.stated_platform() == Some("darwin");
+    desktop && s.voice.audio.is_some() && s.data.is_some()
+}
+
+fn selected(s: &State) -> Option<&'static str> {
+    let value = s.people_panel.entry["voice"].as_str()?;
+    VOICES.iter().map(|(id, _)| *id).find(|&id| id == value)
+}
+
+fn name(id: &str) -> String {
+    let mut name = id.to_owned();
+    name[..1].make_ascii_uppercase();
+    name
+}
+
+// VoicePlay.tsx:25–38: a second press aborts; the next separate press starts a fresh greeting.
+fn press(s: &mut State, tx: &mut Tx) {
+    if !supported(s) || !teammate_dialog_open(s) {
+        return;
+    }
+    if s.people_panel.voice_preview.voice.is_some() {
+        s.people_panel.voice_preview.reset();
+        return;
+    }
+    let Some(voice) = selected(s) else { return };
+    let Some(store) = s.data.clone() else { return };
+    let preview = &mut s.people_panel.voice_preview;
+    preview.message = None;
+    preview.voice = Some(voice);
+    preview.sample.request(store, move |store| locust_core::voice_preview::saved_for_desktop(&store, voice));
+    tx.wake_after(std::time::Duration::ZERO);
+}
+
+pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    let on_screen = teammate_dialog_open(s);
+    let preview = &mut s.people_panel.voice_preview;
+    if !on_screen {
+        return if preview.voice.is_some() || preview.message.is_some() { preview.reset() } else { false };
+    }
+    let Some(voice) = preview.voice else { return false };
+    // A worker can only read bytes. It cannot briefly start sound after Stop,
+    // or land the previous voice's reply into a newly opened dialog.
+    let mut changed = false;
+    if let Some(sample) = preview.sample.take() {
+        match sample {
+            Some(sample) => {
+                match s.voice.audio.as_ref().and_then(|audio| audio.play(&sample).ok()) {
+                    Some(play) => preview.playing = Some(play),
+                    None => {
+                        preview.voice = None;
+                        preview.message = Some("The kept greeting could not play.".into());
+                    }
+                }
+            }
+            None => {
+                preview.voice = None;
+                // voicePreview.ts:76. Native has no microphone-free transport that
+                // can make, keep and replay the first greeting yet.
+                preview.message = Some(format!("{} cannot be played here.", name(voice)));
+            }
+        }
+        changed = true;
+    }
+    if let Some(play) = &preview.playing {
+        if play.finished() {
+            preview.reset();
+            changed = true;
+        } else {
+            // Observe the Playback lease's completion. Only the playing preview wakes.
+            tx.wake_after(std::time::Duration::from_millis(50));
+        }
+    }
+    changed
+}
+
+// VoicePlay.tsx:40–52; .lc-control, .lc-control--boxed (shell.css:9095–9155),
+// .lc-voiceplay and .lc-voiceplay__note (shell.css:20059–20061).
+pub(super) fn control(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+    if !supported(s) {
+        return None;
+    }
+    let preview = &s.people_panel.voice_preview;
+    let current = selected(s).map(name);
+    let disabled = current.is_none();
+    let running = preview.voice.is_some();
+    let (label, tip) = match current.as_ref() {
+        None => ("Pick a voice to hear it".to_owned(), "Pick a voice to hear it".to_owned()),
+        Some(name) if running => (format!("Stop {name}"), format!("Stop {name}")),
+        Some(name) => (format!("Hear {name}"), format!("Hear {name} say hello. The first time takes a few seconds, on your ChatGPT plan.")),
+    };
+    let words = match (preview.voice, preview.playing.is_some()) {
+        (_, true) => "Stop".to_owned(),
+        (Some(voice), false) => format!("Getting {}…", current.unwrap_or_else(|| name(voice))),
+        _ => "Hear it".to_owned(),
+    };
+    let icon = if running { &crate::look::icons::PAUSE } else { &crate::look::icons::PLAY };
+    let ink = l.c(if disabled { "text-muted" } else { "text-secondary" });
+    let mut button = row().key("team-voice-play").center_y().shrink_weight(0.0)
+        .py(l.t.px("space-2")).px(l.t.px("space-3")).gap(l.t.px("space-3"))
+        .radius(l.t.px("radius-control")).fill(l.c("bg-control"))
+        .border(1.0, l.c(if disabled { "border-hairline" } else { "border-control" })).border_layout()
+        .role("button").label(label).help(tip).focusable(!disabled).disabled(disabled)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .child(crate::look::controls::glyph(l, icon, 13.0, Some(ink)).a11y_hidden())
+        .child(text(words).font(l.ty.control.lh(l.t.px("text-control") * type_::LEADING)).color(ink));
+    if !disabled {
+        button = button.hover(l.c("hover-surface")).hover_border(l.c("border-hover")).on_press_tx(press);
+    }
+    let mut wrap = row().center_y().gap(l.t.px("space-3")).shrink_weight(0.0).child(button);
+    if let Some(message) = &preview.message {
+        wrap = wrap.child(text(message.clone()).font(l.ty.body).color(l.c("text-muted")).role("status"));
+    }
+    Some(wrap)
+}

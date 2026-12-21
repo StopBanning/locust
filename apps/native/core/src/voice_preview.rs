@@ -29,8 +29,12 @@ fn valid_wave(bytes: &[u8]) -> bool {
 
 fn read(store: &Store, path: &Path) -> Option<Vec<u8>> {
     let path = store.check(path).ok()?;
-    let mut file = File::open(path).ok()?;
-    if !file.metadata().ok()?.is_file() || file.metadata().ok()?.len() > MAX_BYTES as u64 {
+    bounded(File::open(path).ok()?)
+}
+
+fn bounded(mut file: File) -> Option<Vec<u8>> {
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_BYTES as u64 {
         return None;
     }
     let mut bytes = Vec::new();
@@ -50,6 +54,24 @@ pub fn saved(store: &Store, voice: &str) -> Option<Vec<u8>> {
         &store.root().join(DIRECTORY).join(format!("{voice}.webm")),
     )?;
     valid_greeting(&bytes).then_some(bytes)
+}
+
+/// A kept greeting can play with no call (voicePreview.ts:35–72). Native's
+/// own saved greeting wins. The Electron companion profile is read-only:
+/// fixed allowlisted name, no symlink components, same bounded WebM check.
+pub fn saved_for_desktop(store: &Store, voice: &str) -> Option<Vec<u8>> {
+    if !is_voice(voice) {
+        return None;
+    }
+    saved(store, voice).or_else(|| {
+        let root = File::open(store.electron()).ok()?;
+        let file = crate::page_preview::open_beneath(
+            &root,
+            &Path::new(DIRECTORY).join(format!("{voice}.webm")),
+        ).ok()?;
+        let bytes = bounded(file)?;
+        valid_greeting(&bytes).then_some(bytes)
+    })
 }
 
 pub fn save(store: &Store, voice: &str, bytes: &[u8]) -> io::Result<()> {
