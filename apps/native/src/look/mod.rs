@@ -107,6 +107,36 @@ pub fn tokens(dark: bool) -> &'static Tokens {
     if dark { DARK.get_or_init(load) } else { LIGHT.get_or_init(load) }
 }
 
+/// Where a token of Liquid glass's own (shell.css:25390-25439) is read, besides the washes `window_glass` paints.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Glass {
+    /// In a dialog. Its strips and fields are see-through (`--lc-bg-raised`, shell.css:25407,25425) and their edges
+    /// follow (`--lc-border-card`, 25415,25433), so nothing solid is left on the frost.
+    Dialog,
+    /// In the sidebar, the rail and the card beside it: "Over a bright desktop the quiet words would fade into it: on
+    /// the panel they are a step stronger" (shell.css:25480-25482).
+    Sidebar,
+}
+
+/// What Liquid glass says differently at `place`: each token's name and value, as shell.css writes them.
+pub(crate) fn glass_overrides(dark: bool, place: Glass) -> &'static [(&'static str, &'static str)] {
+    match (place, dark) {
+        (Glass::Dialog, true) => &[("bg-raised", "rgba(255, 255, 255, 0.045)"), ("border-card", "rgba(255, 255, 255, 0.09)")],
+        (Glass::Dialog, false) => &[("bg-raised", "rgba(255, 255, 255, 0.5)"), ("border-card", "rgba(28, 30, 29, 0.08)")],
+        (Glass::Sidebar, _) => &[("text-muted", "var(--lc-text-secondary)"), ("text-faint", "var(--lc-text-control-fg)")],
+    }
+}
+
+/// The tokens of one appearance with Liquid glass's own laid over them, for what is drawn at `place`.
+pub(crate) fn glass_tokens(dark: bool, place: Glass) -> &'static Tokens {
+    static PLACES: [[OnceLock<Tokens>; 2]; 2] = [const { [const { OnceLock::new() }; 2] }; 2];
+    PLACES[(place == Glass::Sidebar) as usize][dark as usize].get_or_init(|| {
+        let mut values = tokens(dark).values.clone();
+        values.extend(glass_overrides(dark, place).iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
+        Tokens { values }
+    })
+}
+
 impl Tokens {
     /// The token's value with any `var(--lc-…)` resolved. Panics on a name the CSS does not define: a typo here is a
     /// bug, and `tokens_match_the_css` runs every name this module uses.
@@ -221,11 +251,18 @@ pub fn locust_type() -> LocustType {
 pub fn kit(dark: bool) -> &'static Kit {
     static KITS: [[OnceLock<Kit>; 2]; 2] = [const { [const { OnceLock::new() }; 2] }; 2];
     let srgb = rune::theme::blends_srgb();
-    KITS[dark as usize][srgb as usize].get_or_init(|| rune::theme::with_blend(srgb, || build(dark)))
+    KITS[dark as usize][srgb as usize].get_or_init(|| rune::theme::with_blend(srgb, || build(tokens(dark))))
 }
 
-fn build(dark: bool) -> Kit {
-    let t = tokens(dark);
+/// The kit in Liquid glass's sidebar: its icons and quiet words take the sidebar's stronger ones (shell.css:25481-25482).
+pub(crate) fn glass_sidebar_kit(dark: bool) -> &'static Kit {
+    static KITS: [[OnceLock<Kit>; 2]; 2] = [const { [const { OnceLock::new() }; 2] }; 2];
+    let srgb = rune::theme::blends_srgb();
+    KITS[dark as usize][srgb as usize]
+        .get_or_init(|| rune::theme::with_blend(srgb, || build(glass_tokens(dark, Glass::Sidebar))))
+}
+
+fn build(t: &Tokens) -> Kit {
     let c = |n: &str| t.color(n);
     let mut k = Kit::from_palette(PaletteSeed { bg: c("bg-window"), fg: c("text-primary"), accent: c("lime") });
     let state = |hue: &str, icon: Color| StateColors {

@@ -299,6 +299,8 @@ pub(super) struct State {
     pub(super) picker_reset_wake: Option<(i64, std::time::Instant)>,
     /// The pointer is on the model chip.
     pub(super) chip_hover: bool,
+    /// The pointer is on the message box: its rim in Liquid glass is lighter (`window_glass::liquid_composer`).
+    pub(super) composer_hover: bool,
     pub(super) mode_chip_hover: bool,
     pub(super) folder_chip_hover: bool,
     pub(super) chat_mode_chip_hover: bool,
@@ -787,6 +789,7 @@ impl Default for State {
             picker_usage_job: Latest::default(),
             picker_reset_wake: None,
             chip_hover: false,
+            composer_hover: false,
             mode_chip_hover: false,
             folder_chip_hover: false,
             chat_mode_chip_hover: false,

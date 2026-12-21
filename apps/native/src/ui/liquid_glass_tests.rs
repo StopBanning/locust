@@ -859,3 +859,129 @@ fn the_live_peek_blurs_the_card_it_paints_not_the_wrapper() {
         }
     }
 }
+
+/// One of `selector`'s own rules in shell.css, the first after `:root[data-look='liquid'] ` that holds `declares`.
+fn liquid_rule(selector: &str, declares: &str) -> &'static str {
+    let opener = format!(":root[data-look='liquid'] {selector} {{");
+    GLASS_CSS.split(opener.as_str()).skip(1).map(|rest| rest.split_once('}').unwrap().0)
+        .find(|rule| rule.contains(declares)).unwrap_or_else(|| panic!("{selector} declares {declares}"))
+}
+
+// shell.css:25407,25415,25425,25433 and 25481-25482: the values a dialog and the sidebar read in Liquid glass are the
+// sheet's own.
+#[test]
+fn what_liquid_glass_says_differently_is_what_the_sheet_says() {
+    use crate::look::glass_overrides;
+    for dark in [true, false] {
+        let dialog = glass_overrides(dark, Glass::Dialog);
+        assert_eq!(dialog.iter().map(|(name, _)| *name).collect::<Vec<_>>(), ["bg-raised", "border-card"]);
+        for (name, value) in dialog {
+            assert_eq!(*value, glass_css_value(dark, &format!("--lc-{name}:")), "--lc-{name}, dark {dark}");
+            assert_eq!(Look::on_glass(dark, Glass::Dialog).c(name), crate::look::parse_color(value).unwrap());
+        }
+        let sidebar = glass_overrides(dark, Glass::Sidebar);
+        assert_eq!(sidebar.len(), 2);
+        for (name, value) in sidebar {
+            liquid_rule(".lc-sidebar", &format!("--lc-{name}: {value};"));
+        }
+        let (stronger, plain) = (Look::on_glass(dark, Glass::Sidebar), Look::new(dark));
+        assert_eq!(stronger.c("text-muted"), plain.c("text-secondary"));
+        assert_eq!(stronger.c("text-faint"), plain.c("text-control-fg"));
+        assert_ne!(stronger.c("text-muted"), plain.c("text-muted"));
+    }
+}
+
+// shell.css:11262-11270 `.lc-dialog__foot { background: var(--lc-bg-raised) }`, see-through in Liquid glass (25407,
+// 25425): no solid strip across the frost. In Standard it is the raised ground it was.
+#[test]
+fn a_dialogs_foot_lets_the_frost_through_only_in_liquid() {
+    let Some(Drawn::Here(dialogs)) = drawn_as(".lc-dialog") else { panic!("the dialogs are drawn here") };
+    for (dialog, foot) in [("tune-modal", "tune-footer"), ("usage-dialog", "usage-foot"), ("setup-card", "setup-foot"),
+        ("team-form", "team-dialog-foot")] {
+        let dialog = dialogs.iter().find(|d| d.id == dialog).unwrap();
+        for dark in [true, false] {
+            let strip = |liquid| info(&shown(dialog, dark, liquid), foot).unwrap_or_else(|| panic!("{foot}")).fill;
+            assert_eq!(strip(true), crate::look::parse_color(glass_css_value(dark, "--lc-bg-raised:")).unwrap(),
+                "{foot} in Liquid, dark {dark}");
+            assert_eq!(strip(false), Look::new(dark).c("bg-raised"), "{foot} in Standard, dark {dark}");
+        }
+    }
+}
+
+// shell.css:25478-25488: on the panel the sidebar's quiet words and icons are a step stronger, wide or compact.
+#[test]
+fn the_sidebars_quiet_words_are_a_step_stronger_only_in_liquid() {
+    let inks = |rt: &Runtime<State>, key: &str| {
+        let all = rt.elements();
+        let at = all.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).path.clone();
+        all.iter().filter(|e| e.path == at || e.path.starts_with(&format!("{at}/"))).filter_map(|e| e.text_color).collect::<Vec<_>>()
+    };
+    for dark in [true, false] {
+        for liquid in [true, false] {
+            let plain = Look::new(dark);
+            let quiet = plain.c(if liquid { "text-secondary" } else { "text-muted" });
+            let rt = shown(&float("sidebar", raised, crate::team_scene, nothing), dark, liquid);
+            for key in ["sidebar-ready-words", "sidebar-add-mark"] {
+                assert_eq!(inks(&rt, key), [quiet], "{key}, dark {dark}, Liquid {liquid}");
+            }
+            // The rail's + is rune-kit's button, which takes its ink from the kit.
+            let rail = alone("rail", raised, crate::team_scene, |s, _| over_page(s, |p| Some(crate::rail::rail(s, p))));
+            let rt = shown(&rail, dark, liquid);
+            assert_eq!(inks(&rt, "rail-add-button"), [quiet], "the rail's +, dark {dark}, Liquid {liquid}");
+        }
+    }
+}
+
+// The wide sidebar's foot clears the panel's edge as the rail's does (shell.css:25486 `padding-bottom`).
+#[test]
+fn the_sidebars_foot_sits_inside_its_panel() {
+    liquid_rule(".lc-sidebar", "padding-bottom: var(--lc-liquid-inset);");
+    let below = |look| {
+        let rt = drawn(state(look, true, true));
+        let (side, foot) = (info(&rt, "sidebar").unwrap().rect, info(&rt, "sidebar-footer").unwrap().rect);
+        side[1] + side[3] - (foot[1] + foot[3])
+    };
+    assert!(below(LookChoice::Standard).abs() < 0.01);
+    assert!((below(LookChoice::Liquid) - GLASS_INSET).abs() < 0.01);
+}
+
+// shell.css:25519-25521: under the pointer the message box's rim turns to `--lc-border-hover`, its shine and shadow
+// kept, and the hairline Standard draws round it (8710-8712) is not there.
+#[test]
+fn the_message_boxs_rim_is_lighter_under_the_pointer_only_in_liquid() {
+    let rule = liquid_rule(".lc-composer__box:hover", "box-shadow");
+    assert!(rule.contains("inset 0 0 0 0.5px var(--lc-border-hover), inset 0 1px 0 var(--lc-liquid-rim-top), 0 10px 30px rgba(0, 0, 0, 0.22)"), "{rule}");
+    let same = |a: Color, b: Color| [a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a].iter().all(|d| d.abs() < 0.002);
+    for dark in [true, false] {
+        let hairline = Look::new(dark).c("border-hairline").premul(1.0);
+        for liquid in [true, false] {
+            let mut rt = shown(&float("composer-box", raised, crate::thread_next_scene, |s| s.draft.focused = false), dark, liquid);
+            let at_rest = rt.presented_pose("composer-box").unwrap().shadows().to_vec();
+            let (x, y) = rt.find("composer-box").expect("the message box");
+            rt.pointer_move(x, y);
+            for _ in 0..8 { rt.frame(0.05); }
+            rt.settle_all();
+            rt.frame(0.05);
+            let hovered = rt.presented_pose("composer-box").unwrap().shadows().to_vec();
+            let card = info(&rt, "composer-box").unwrap().rect;
+            let outlined = rt.instances.iter().any(|i| i.fill == [0.0; 4] && i.params[0] > 0.0 && i.border == hairline
+                && i.rect.iter().zip(card).all(|(px, pt)| (px / i.params[3] - pt).abs() <= 2.5));
+            assert_eq!(outlined, !liquid, "Standard's hairline, dark {dark}, Liquid {liquid}");
+            if !liquid {
+                assert_eq!(hovered, at_rest, "Standard's box has no rim to light");
+                continue;
+            }
+            let rim = |shadows: &[rune::Shadow]| shadows.iter().find(|s| s.inset && s.spread == LIQUID_COMPOSER_RIM).unwrap().color;
+            assert!(same(rim(&at_rest), rgba(glass_css_value(dark, "--lc-liquid-rim:"))), "{:?}", rim(&at_rest));
+            assert!(same(rim(&hovered), Look::new(dark).c("border-hover")), "{:?}", rim(&hovered));
+            assert_eq!(hovered.len(), at_rest.len());
+            assert_eq!(hovered[1..], at_rest[1..], "the shine and the shadow stay");
+            rt.pointer_move(700.0, 100.0);
+            for _ in 0..8 { rt.frame(0.05); }
+            rt.settle_all();
+            rt.frame(0.05);
+            let after = rt.presented_pose("composer-box").unwrap().shadows().to_vec();
+            assert!(same(rim(&after), rim(&at_rest)), "and it goes back: {:?}", rim(&after));
+        }
+    }
+}

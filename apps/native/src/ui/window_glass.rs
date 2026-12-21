@@ -4,6 +4,7 @@
 //! are. The page lets the glass through the sidebar and the title bar under a light wash of its own ground, and every
 //! other pane keeps a ground of its own. Off a Mac, and in a headless run, nothing changes.
 use super::*;
+use crate::look::{Glass, controls::Look};
 use locust_core::workspace_settings::{GlassGround, LookChoice};
 use rune::{MaterialImage, SystemMaterial};
 
@@ -299,16 +300,38 @@ pub(crate) fn frosted_surface(s: &State, dark: bool, surface: El) -> El {
     surface.fill(liquid_float(dark)).border(1.0, liquid_washes(dark).2).backdrop_blur_saturated(LIQUID_BLUR.0, LIQUID_BLUR.1)
 }
 
+/// The look a dialog is drawn in: in Liquid glass its strips and fields let the frost through (shell.css:25407,25415,
+/// 25425,25433); in any other look, the ordinary one.
+pub(crate) fn dialog_look(s: &State, dark: bool) -> Look {
+    if liquid(s) { Look::on_glass(dark, Glass::Dialog) } else { Look::new(dark) }
+}
+
+/// The look the sidebar, the rail and its card are drawn in: in Liquid glass their quiet words and icons are a step
+/// stronger (shell.css:25478-25482); in any other look, the ordinary one.
+pub(crate) fn sidebar_look(s: &State, dark: bool) -> Look {
+    if liquid(s) { Look::on_glass(dark, Glass::Sidebar) } else { Look::new(dark) }
+}
+
+/// The sidebar's palette, its quiet words as `sidebar_look`'s (shell.css:25481 `--lc-text-muted: var(--lc-text-secondary)`).
+pub(crate) fn sidebar_palette(s: &State, dark: bool) -> Palette {
+    let p = Palette::new(dark);
+    if liquid(s) { Palette { muted: p.secondary, ..p } } else { p }
+}
+
 /// The message box in Liquid glass (shell.css `:root[data-look='liquid'] .lc-composer__box`): a half-point rim in
 /// `--lc-liquid-rim`, a one-point inset shine along its top in `--lc-liquid-rim-top`, and `0 10px 30px` of shadow at
 /// 22% black under it, and the thread blurred behind it (shell.css:25513-25517 `backdrop-filter: var(--lc-liquid-blur)`).
-/// Its own see-through colour stays as it is. Any other look leaves the box as it is.
+/// Its own see-through colour stays as it is. Under the pointer the rim is `--lc-border-hover` (25519-25521), and that
+/// rule's shadow takes the place of Standard's hairline (8710-8712). Any other look leaves the box as it is.
 pub(crate) fn liquid_composer(s: &State, dark: bool, composer: El) -> El {
     if !liquid(s) {
         return composer;
     }
     let (_, _, rim) = liquid_washes(dark);
+    let rim = if s.composer_hover { Look::new(dark).c("border-hover") } else { rim };
     composer
+        .hover_outline(1.0, Color::TRANSPARENT)
+        .on_hover_change(|s: &mut State, over, _| s.composer_hover = over)
         .backdrop_blur_saturated(LIQUID_BLUR.0, LIQUID_BLUR.1)
         .box_shadow(rune::Shadow { spread: LIQUID_COMPOSER_RIM, color: rim, inset: true, ..Default::default() })
         .box_shadow(rune::Shadow { y: 1.0, color: liquid_rim_top(dark), inset: true, ..Default::default() })

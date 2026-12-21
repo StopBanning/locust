@@ -618,7 +618,7 @@ pub(crate) fn row_runtime<'a>(s: &'a State, item: &SidebarMission) -> Option<&'a
 }
 
 fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::window_glass::sidebar_look(s, p.dark);
     let compare = undecided_comparison(s, item);
     let blind = compare.is_some_and(|compare| compare.blind);
     let picked = compare.map_or(picked, |compare| s.compare.active_id.as_deref() == Some(&compare.compare_id));
@@ -873,7 +873,8 @@ pub(super) fn row_dot(p: &Palette, id: &str, dot: RowDot) -> El {
         RowDot::Working => el().size(ROW_DOT, ROW_DOT).a11y_hidden().key(format!("conversation-working-{id}")),
         RowDot::Red => spot(l.c("red-text"), format!("conversation-dot-{id}")),
         RowDot::Incomplete => spot(l.c("amber-text"), format!("conversation-dot-{id}")),
-        RowDot::Cancelled => spot(l.c("text-muted"), format!("conversation-dot-{id}")),
+        // `--lc-text-muted`, as the sidebar has it.
+        RowDot::Cancelled => spot(p.muted, format!("conversation-dot-{id}")),
         RowDot::Quiet => spot(rune::Color::TRANSPARENT, format!("conversation-dot-{id}")),
         RowDot::Unseen => spot(l.c("text-primary"), format!("conversation-unseen-dot-{id}")),
     }
@@ -1616,7 +1617,8 @@ pub(super) fn open_background(s: &mut State) {
 }
 
 pub(super) fn sidebar(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::window_glass::sidebar_look(s, p.dark);
+    let p = &crate::window_glass::sidebar_palette(s, p.dark);
     // The three regular destinations share one bar; Cloud tasks, In the background and Benchmarks each take a row
     // under it, only while they hold something (App.tsx:9399-9403).
     // The places, like the search above them, stand inside the sidebar's right hairline.
@@ -2184,7 +2186,9 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         .key("sidebar")
         .w(crate::window_glass::sidebar_width(s))
         .h_full()
+        // Inside the panel, not against its edge (shell.css:25484-25486): nothing in any other look.
         .pl(crate::window_glass::sidebar_inset(s))
+        .pb(crate::window_glass::sidebar_inset(s))
         .fill(crate::window_glass::sidebar_ground(s, p))
         .border_sides([0.0, 1.0, 0.0, 0.0], crate::window_glass::edge(s, p.hairline))
         .child(sidebar_head(s, &l))

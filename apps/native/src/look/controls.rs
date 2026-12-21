@@ -2,7 +2,7 @@
 //! `look::tokens`. Builders return an `El` without handlers; the caller adds `.on_press(…)`. Menus, selects, tooltips,
 //! toasts and segmented controls come from rune-kit, styled by `look::kit`, for their keyboard and overlay behaviour.
 
-use super::{LocustType, Tokens, kit, locust_type, tokens};
+use super::{Glass, LocustType, Tokens, glass_sidebar_kit, glass_tokens, kit, locust_type, tokens};
 use rune::{Color, Curve, Easing, El, Icon, Shadow, TextStyle, col, row, text};
 use rune_kit::Kit;
 
@@ -17,6 +17,15 @@ pub struct Look {
 impl Look {
     pub fn new(dark: bool) -> Look {
         Look { dark, t: tokens(dark), k: kit(dark), ty: locust_type() }
+    }
+    /// The same in a window drawn in Liquid glass, for what is drawn at `place` (`window_glass::dialog_look` and
+    /// `sidebar_look` ask for it only there).
+    pub(crate) fn on_glass(dark: bool, place: Glass) -> Look {
+        let k = match place {
+            Glass::Dialog => kit(dark),
+            Glass::Sidebar => glass_sidebar_kit(dark),
+        };
+        Look { dark, t: glass_tokens(dark, place), k, ty: locust_type() }
     }
     pub fn c(&self, name: &str) -> Color {
         self.t.color(name)

@@ -151,8 +151,8 @@ fn description(l: &crate::look::controls::Look) -> rune::TextStyle {
 }
 
 fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
-    use crate::look::controls::{self, Look};
-    let l = Look::new(p.dark);
+    use crate::look::controls;
+    let l = crate::window_glass::dialog_look(s, p.dark);
     let choices = [UsageRange::Days7, UsageRange::Days30, UsageRange::All].into_iter().map(|range| {
         crate::settings_panel::components::segmented_choice(
             &l, &format!("usage-range-{}", range.as_str()), range.name(), s.usage_panel.range == range,
@@ -187,7 +187,7 @@ fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
     if let Some(summary) = shown {
         body = body.child(activity(summary, p))
             .child(limits(s, p, now))
-            .child(models(summary, p, s.usage_panel.body_width));
+            .child(models(summary, p, &l, s.usage_panel.body_width));
     } else {
         let problem = s.usage_panel.problem.as_deref()
             .or_else(|| s.usage_panel.summary.as_ref().and_then(|r| r.as_ref().err().map(String::as_str)));
@@ -210,7 +210,7 @@ fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
         .child(head)
         .child(col().key("usage-scroll").w_full().shrink().min_h(0.0).px(24.0).pt(22.0).pb(26.0)
             .scroll(ScrollSpec { stick_bottom: false }).child(body))
-        .child(footer(shown, p)))
+        .child(footer(shown, &l)))
 }
 
 // UsageDialog.tsx:113–116,133–136,182–185; the heading and note share a baseline (shell.css:24045–24069).
@@ -272,9 +272,8 @@ fn limits(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
 // UsageDialog.tsx:190–224, using the renderer's established raw-ID and display-name paths.
 const MODEL_HEADERS: [&str; 6] = ["Model", "Share of turns", "Turns", "Tokens", "Cached", "Paid by"];
 
-fn models(summary: &UsageSummary, p: &Palette, body_width: f32) -> El {
-    use crate::look::controls::{Look, agent_mark};
-    let l = Look::new(p.dark);
+fn models(summary: &UsageSummary, p: &Palette, l: &crate::look::controls::Look, body_width: f32) -> El {
+    use crate::look::controls::agent_mark;
     let part = section(p, USAGE_MODELS, USAGE_MODELS_NOTE);
     let description = l.t.px("text-description");
     let caption = l.t.px("text-mono-caption");
@@ -308,7 +307,7 @@ fn models(summary: &UsageSummary, p: &Palette, body_width: f32) -> El {
         let tokens = total_tokens(&model.tokens);
         let share = share_of(model, summary);
         let runtime = locust_core::carry_on::display_name(&model.runtime);
-        let mark = agent_mark(&l, &model.runtime, MARK, l.c("text-secondary")).map(|mark| mark.key("usage-model-mark"));
+        let mark = agent_mark(l, &model.runtime, MARK, l.c("text-secondary")).map(|mark| mark.key("usage-model-mark"));
         let words = [
             locust_core::teammate_tooltip::model_display_name(&model.runtime, &model.model),
             format!("{share}%"),
@@ -365,9 +364,8 @@ fn models(summary: &UsageSummary, p: &Palette, body_width: f32) -> El {
 
 // UsageDialog.tsx:234–239; shell.css:11262–11269 and 24410–24419.
 // This sibling stays pinned even if the scrolling body has no summary.
-fn footer(summary: Option<&UsageSummary>, p: &Palette) -> El {
-    use crate::look::controls::{self, Look, Tone};
-    let l = Look::new(p.dark);
+fn footer(summary: Option<&UsageSummary>, l: &crate::look::controls::Look) -> El {
+    use crate::look::controls::{self, Tone};
     let receipt = match summary {
         Some(summary) => format!("{} {USAGE_COUNTED}", spent_sentence(summary)),
         None => USAGE_COUNTED.to_owned(),
@@ -378,7 +376,7 @@ fn footer(summary: Option<&UsageSummary>, p: &Palette) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
         .child(text(receipt).key("usage-counted").font(l.ty.body.lh(l.t.px("text-description") * 1.45))
             .color(l.c("text-muted")).grow(1.0).shrink().min_w(0.0).wrap().help(USAGE_FOOT_TITLE))
-        .child(controls::button(&l, "Close", Tone::Neutral, false).border_layout()
+        .child(controls::button(l, "Close", Tone::Neutral, false).border_layout()
             .key("usage-close-foot").on_press(close))
 }
 

@@ -158,7 +158,7 @@ pub(super) fn go_home(s: &mut State) {
 
 /// `.lc-shell.is-compact .lc-sidebar`: the 64-point rail.
 pub(super) fn rail(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::window_glass::sidebar_look(s, p.dark);
     // The mark, the way home, and the `+` under it (`.lc-sidebar__brand`, stacked).
     let mark_w = 26.0_f32;
     let brand = col()
@@ -400,7 +400,8 @@ fn rename_row(s: &State, mission: &SidebarMission, rename_id: &str, l: &crate::l
 pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
     let id = s.rail_open.as_deref()?;
     let teammate = s.teammates.iter().find(|t| t.id == id)?;
-    let l = crate::look::controls::Look::new(p.dark);
+    // Drawn inside the sidebar's own element (Sidebar.tsx:1869), so its quiet words are the sidebar's.
+    let l = crate::window_glass::sidebar_look(s, p.dark);
     // The flyout uses the same live, per-teammate status as the faces. It does not answer anything.
     let states = crate::teammate_faces::views(s);
     let (status, status_tone) = states.get(&teammate.id)

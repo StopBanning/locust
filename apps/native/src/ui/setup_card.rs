@@ -194,7 +194,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     // App.tsx:11614–11621 reads the roster on each render, not the answer's old name.
     let teammate = s.teammates.iter().find(|mate| mate.id == card.teammate_id)?;
     let (runtime_display, model_line) = setup_route(s, teammate);
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::window_glass::dialog_look(s, p.dark);
     // .lc-dialog__body padding at 10784–10793; .lc-setup__body supplies its own gap at 25079.
     let mut body = col().key("setup-body").w_full().gap(l.t.px("space-5"))
         .child(facts(&l, "setup-model", [("Model".to_owned(), model_line)]));

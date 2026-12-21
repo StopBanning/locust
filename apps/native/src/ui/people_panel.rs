@@ -1332,7 +1332,7 @@ fn teammate_dialog_close(l: &crate::look::controls::Look) -> El {
 
 pub(super) fn edit_form(s: &State, p: &Palette) -> El {
     let panel = &s.people_panel;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::window_glass::dialog_look(s, p.dark);
     let creating = panel.entry["teammateId"].as_str().unwrap_or("").is_empty();
     // NewTeammateDialog.tsx:497-506: the dialog's name, "lives on this machine" beside it, and the × at the right.
     let title = if creating { "New teammate" } else { "Edit teammate" };

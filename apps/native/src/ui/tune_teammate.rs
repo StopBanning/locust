@@ -615,7 +615,7 @@ fn count_line(l: &crate::look::controls::Look, words: &TextEdit, limit: usize, s
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let card = s.tune_card.as_ref()?;
     let opening = card.opening;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::window_glass::dialog_look(s, p.dark);
 
     let know_skill = if card.know_skill_mode && card.takes_skills {
         Some(TuneSkill {
@@ -672,7 +672,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 .label("Ask to run again")
                 .w_full()
                 .min_h(52.0).px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_ASK)
-                .border(1.0, l.c("border-card")).fill(p.raised)
+                .border(1.0, l.c("border-card")).fill(l.c("bg-raised"))
                 .color(p.text)
                 .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").ask),
         ))
@@ -711,7 +711,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                     .label("Current instructions")
                     .w_full()
                     .px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_CURRENT_INPUT)
-                    .border(1.0, l.c("border-card")).fill(p.raised)
+                    .border(1.0, l.c("border-card")).fill(l.c("bg-raised"))
                     .color(p.text)
                     .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").current_instructions)
                     .on_submit(|s: &mut State, _| {
@@ -751,7 +751,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             .disabled(card.drafting)
             .w_full()
             .px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_WORK_INPUT)
-            .border(1.0, l.c("border-card")).fill(p.raised)
+            .border(1.0, l.c("border-card")).fill(l.c("bg-raised"))
             .color(p.text)
             .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").work_inst)
             .wrap_anywhere(),
@@ -843,7 +843,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 .disabled(card.drafting)
                 .w_full()
                 .px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_KNOW_INPUT)
-                .border(1.0, l.c("border-card")).fill(p.raised)
+                .border(1.0, l.c("border-card")).fill(l.c("bg-raised"))
                 .color(p.text)
                 .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").know_inst)
                 .wrap_anywhere(),
