@@ -273,3 +273,85 @@ fn a_successful_pdf_read_with_zero_pictures_still_draws_the_page_receipt() {
     assert!(actual.iter().any(|line| line == "Locust drew the first 0 of its 3 pages. Show it in the file manager to read the rest in your PDF app."));
     assert!(!actual.iter().any(|line| line.contains(words)), "a successful PDF read is no longer shown as text");
 }
+
+fn job182_a34_px(selector: &str, property: &str) -> f32 {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    css.split_once(selector).unwrap().1.split_once('}').unwrap().0
+        .split_once(property).unwrap().1.split_once("px").unwrap().0.trim().parse().unwrap()
+}
+
+fn job182_a34_near(a: f32, b: f32) {
+    assert!((a - b).abs() < 0.35, "drawn {a} vs Electron {b}");
+}
+
+// case: FileViewer.tsx:337,350–352; PdfPages.tsx:39–55; shell.css:21192–21197,24497–24540.
+// Feed the existing decoder response; exercise the real workroom FileViewer with a ready and a waiting page.
+#[test]
+fn job182_a34_ready_and_waiting_pdf_figures_fill_the_inset_with_electron_spacing() {
+    let dir = temp("job182");
+    let path = "Montage.pdf";
+    // 4 by 2, deterministic replacement for one decoded PDF page. The second is still waiting.
+    const FOUR_BY_TWO: &[u8] = &[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,4,0,0,0,2,8,6,0,0,0,127,168,125,99,0,0,0,18,73,68,65,84,120,156,99,56,161,161,241,31,25,51,160,11,0,0,25,213,16,185,253,47,204,55,0,0,0,0,73,69,78,68,174,66,96,130];
+    std::fs::write(dir.0.join("page-ready.png"), FOUR_BY_TWO).unwrap();
+    keep(&dir.0, path, crate::pdf::ReadablePdf {
+        pdf: path.into(), text: None, pictures: vec!["page-ready.png".into(), "page-waiting.png".into()], pages: 3,
+    });
+    for dark in [true, false] {
+        let mut s = State::default();
+        crate::scenes::thread_rich_scene(&mut s);
+        s.appearance = Some(dark);
+        s.browser.initialized = true;
+        s.ledger.as_mut().unwrap().header.folder = Some(dir.0.to_string_lossy().into_owned());
+        s.image_cache = Some(std::sync::Arc::new(rune::ImageCache::new(std::sync::Arc::new(|| {}))));
+        crate::reply_actions::install_view(&mut s, crate::reply_actions::FileTarget {
+            path: path.into(), start: 1, end: 1,
+        }, Ok("the background read".into()), Some(&dir.0));
+        let mut rt = rune::Runtime::with_text(s, crate::view, (1219.0, 800.0), rune::Env::new(dark, 1.0),
+            rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")));
+        for _ in 0..6 { rt.frame(0.016); }
+        let rows = rt.elements();
+        let at = |key: &str| rows.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no mounted {key}"));
+        let ready = at("pdf-raster/0");
+        let waiting = at("pdf-raster/1");
+        let numbers = [at("pdf-number/0"), at("pdf-number/1")];
+        let more = at("pdf-pages/more");
+        let pane = at("file-reader");
+        let top = at("file-reader/head").rect;
+        let stack = at("pdf-pages");
+        let figures = [at("pdf-pages/page-1"), at("pdf-pages/page-2")];
+        let l = crate::look::tokens(dark);
+        assert_eq!(ready.label.as_deref(), Some("Montage.pdf, page 1"));
+        assert_eq!(waiting.label.as_deref(), Some("Page 2, being drawn"));
+        let stack_gap = job182_a34_px(".lc-pdfpages {", "gap:");
+        let caption_gap = job182_a34_px(".lc-pdfpages__page {", "gap:");
+        let image_rule = ".lc-pdfpages__page img,\n.lc-pdfpages__waiting {";
+        let radius = job182_a34_px(image_rule, "border-radius:");
+        let cap = job182_a34_px(image_rule, "max-width:");
+        let rules = include_str!("../../../desktop/src/renderer/src/shell.css");
+        let waiting_rule = rules.split_once(".lc-pdfpages__waiting {\n  aspect-ratio: ").unwrap().1.split_once(';').unwrap().0;
+        let (w, h) = waiting_rule.split_once('/').unwrap();
+        let ratio: f32 = h.trim().parse::<f32>().unwrap() / w.trim().parse::<f32>().unwrap();
+        let inset = l.px("space-5");
+        let fitted = (pane.rect[2] - pane.border_width - inset * 2.0).min(cap);
+        for (n, tile) in [ready, waiting].into_iter().enumerate() {
+            job182_a34_near(tile.rect[2], fitted);
+            job182_a34_near(tile.rect[0] + tile.rect[2] / 2.0, stack.rect[0] + stack.rect[2] / 2.0);
+            job182_a34_near(tile.radius, radius);
+            job182_a34_near(numbers[n].rect[1] - tile.rect[1] - tile.rect[3], caption_gap);
+            assert_eq!(numbers[n].text_color, Some(l.color("text-muted")));
+            assert_eq!(numbers[n].text.as_deref(), Some(if n == 0 { "1 of 3" } else { "2 of 3" }));
+            let pose = rt.presented_pose(tile.key.as_deref().unwrap()).unwrap();
+            let shadow = l.shadows("shadow-pending");
+            assert!(pose.shadows().ends_with(&shadow));
+            assert_eq!(pose.shadows()[0].color, l.color("border-strong"));
+        }
+        assert_eq!(waiting.fill, l.color("bg-control"));
+        assert!(more.text.as_deref().is_some_and(|t| t.starts_with("Locust drew the first 2 of its 3 pages.")));
+        job182_a34_near(ready.rect[3], ready.rect[2] / 2.0);
+        job182_a34_near(waiting.rect[3], waiting.rect[2] * ratio);
+        job182_a34_near(ready.rect[1], top[1] + top[3] + inset * 2.0);
+        job182_a34_near(figures[1].rect[1] - figures[0].rect[1] - figures[0].rect[3], stack_gap);
+        job182_a34_near(more.rect[1] - figures[1].rect[1] - figures[1].rect[3], stack_gap);
+    }
+}
