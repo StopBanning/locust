@@ -845,6 +845,11 @@ fn a_message_queued_behind_a_start_refused_while_home_is_shown_is_not_sent_from_
     let _folder = with_a_queue_file(&mut rt);
     enter(&mut rt, "and the footer");
     press(&mut rt, "sidebar-home-button");
+    // While the start is out the message waits for it, and a press here must not arm it for later.
+    let row = rt.state.queue_rows[0].clone();
+    assert_eq!(composer_wiring::queue_verdict_for(&rt.state, &row), (true, composer::QueuedVerdict::Waiting));
+    rt.update(|s, tx| composer_wiring::press_queue_send(s, tx, &fresh, &row.id, false));
+    assert_eq!(rt.state.queue_send_now, None);
     // The first goes too, so no unanswered start keeps the box from sending.
     answer(&mut rt, &first, &landed, started("first-start"));
     answer(&mut rt, &second, &landed, Err(REFUSAL.into()));

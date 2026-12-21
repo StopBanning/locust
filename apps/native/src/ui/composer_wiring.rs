@@ -184,6 +184,8 @@ fn on_an_empty_box(s: &State) -> bool {
 fn queued_run(s: &State, row: &composer::QueuedRow) -> (bool, Option<&'static str>) {
     let key = row.wait_for.as_deref().unwrap_or(&row.key);
     if row.wait_for.is_none() && queue_key_now(s).as_deref() == Some(key) {
+        // The start it was queued on is still with the host, though the person has left that row.
+        if crate::send_away::holds_queue(s, key) { return (true, Some("running")); }
         let running = queue_on_screen_running(s);
         // App.tsx:7344 `shownKey === undefined`: with no conversation on screen, nothing goes without a press.
         let phase = Some(queue_phase(s)).filter(|phase| running || *phase != "completed" || !on_an_empty_box(s));
@@ -1094,6 +1096,11 @@ pub(super) fn press_queue_send(s: &mut State, tx: &mut Tx, key: &str, id: &str, 
         || !queue_front(s).is_some_and(|row| row.key == key && row.id == id)
         || (stop_now && !queue_on_screen_running(s))
     {
+        return;
+    }
+    if crate::send_away::holds_queue(s, key) {
+        // Armed now, it would go by itself if the send it waits for were refused.
+        s.composer_note = Some("The message before this one has not been answered yet. This one waits for it.".into());
         return;
     }
     s.queue_send_now = Some(key.to_owned());

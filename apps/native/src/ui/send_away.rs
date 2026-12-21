@@ -86,6 +86,11 @@ pub(super) fn owns_queue(s: &State) -> bool {
     s.send_origin.as_ref().is_none_or(|origin| origin.queue_key.is_some())
 }
 
+/// A start the person left, still with the host, owns what waits under `key`.
+pub(super) fn holds_queue(s: &State, key: &str) -> bool {
+    s.detached_sends.iter().any(|send| send.origin.queue_key.as_deref() == Some(key))
+}
+
 /// A message is about to be queued on the start on screen, so what waits under the shared key becomes that start's.
 /// False while the key still holds, or is being written with, another start's message.
 pub(super) fn claim_queue(s: &mut State) -> bool {
