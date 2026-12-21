@@ -263,3 +263,28 @@ fn an_unknown_event_changes_nothing() {
     // Control: a known event for the same session does change.
     assert!(!changes_from_hook(&json!({"hook_event_name": "SessionStart", "session_id": "s"}), None).is_empty());
 }
+
+#[test]
+fn a_question_asked_by_permission_request_is_cleared_when_answered_in_the_chat() {
+    // Colin, 21 Dec: the list kept "needs you · AskUserQuestion" after he answered it in the chat. Claude Code asks for
+    // the question tool with a PermissionRequest; the answer comes back as the question tool finishing.
+    let questions = json!({"questions": [{"question": "Which engine?", "options": [{"label": "Unity"}, {"label": "Godot"}]}]});
+    let ask = written("PermissionRequest", json!({"tool_name": "AskUserQuestion", "tool_input": questions}));
+    assert_eq!(asked(&ask), Ask { kind: AskKind::Question, what: "Which engine?".into() });
+    let mut board = Board::new();
+    for body in [ask, written("PostToolUse", json!({"tool_name": "AskUserQuestion", "tool_input": questions}))] {
+        for c in changes_from_hook(&body, None) {
+            board.apply(c, 0);
+        }
+    }
+    assert_ne!(board.top(), BuddyState::NeedsYou);
+    // Control: another tool finishing meanwhile leaves the question waiting.
+    let mut waiting = Board::new();
+    let ask = written("PermissionRequest", json!({"tool_name": "AskUserQuestion", "tool_input": questions}));
+    for body in [ask, written("PostToolUse", json!({"tool_name": "Read", "tool_input": {"file_path": "/a"}}))] {
+        for c in changes_from_hook(&body, None) {
+            waiting.apply(c, 0);
+        }
+    }
+    assert_eq!(waiting.top(), BuddyState::NeedsYou);
+}
