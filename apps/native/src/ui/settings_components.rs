@@ -217,6 +217,13 @@ impl SelectState {
     pub(crate) fn is_open(&self, key: &str) -> bool {
         self.open == Some(key)
     }
+
+    /// Close this picker without resetting a different picker.
+    pub(crate) fn close(&mut self, key: &str) {
+        if self.is_open(key) {
+            self.open = None;
+        }
+    }
 }
 
 pub(crate) struct SelectOption {

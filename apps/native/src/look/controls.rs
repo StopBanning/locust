@@ -224,6 +224,21 @@ pub(crate) fn dialog_close_motion(l: &Look, e: El) -> El {
 
 /// Electron shell.css:10705–10795,11262–11270. The caller owns the scrim, actions and modal policy.
 pub fn dialog(l: &Look, title: &str, subtitle: Option<El>, body: El, foot: El, close: impl FnOnce(El) -> El) -> El {
+    dialog_frame(l, dialog_title(l, title).key("dialog-title"), subtitle, body, Some(foot), false, close)
+        .label(title.to_owned())
+}
+
+pub(crate) fn dialog_title(l: &Look, words: &str) -> El {
+    text(words.to_owned())
+        .font(TextStyle { size: crate::look::type_::DIALOG_FRAME_TITLE_PX, weight: 600.0, ..l.ty.body }.tracking(-0.15).lh(crate::look::type_::DIALOG_FRAME_TITLE_PX * 1.55))
+        .color(l.c("text-name"))
+}
+
+/// Shared frame for Electron dialogs that differ in the header's contents or omit a footer.
+pub(crate) fn dialog_frame(
+    l: &Look, title: El, subtitle: Option<El>, body: El, foot: Option<El>, text_close: bool,
+    close: impl FnOnce(El) -> El,
+) -> El {
     let mut shadows = l.t.shadows("shadow-palette");
     shadows.insert(0, Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..Shadow::default() });
     // A dialog leaves 16 points per side in the centered scrim row even when it needs to shrink.
@@ -232,30 +247,32 @@ pub fn dialog(l: &Look, title: &str, subtitle: Option<El>, body: El, foot: El, c
     for s in shadows {
         e = e.box_shadow(s);
     }
+    let mark = if text_close {
+        // RoutineDialog.tsx:232–234 uses the text ×, not the SVG close icon.
+        text("×").font(crate::look::type_::BODY_INHERITED.lh(crate::look::type_::BODY_INHERITED.size * 1.55)).color(l.c("text-muted")).a11y_hidden()
+    } else {
+        glyph(l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted")))
+    };
     let dismiss = close(dialog_close_motion(l,
         row().size(28.0, 28.0).center().radius(l.t.px("radius-button"))
             .role("button").label("Close").focusable(true)
             .focus_ring(2.0, 2.0, l.c("focus-ring"))
-            .child(glyph(l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted")))
-                .group_color(l.c("text-primary"))),
+            .child(mark.group_color(l.c("text-primary"))),
     ));
     let mut head = row().w_full().min_h(56.0).pl(20.0).pr(12.0).py(12.0).gap(10.0)
         .key("dialog-head").center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
-        .child(text(title.to_owned()).key("dialog-title")
-            .font(TextStyle { size: crate::look::type_::DIALOG_FRAME_TITLE_PX, weight: 600.0, ..l.ty.body }.tracking(-0.15).lh(crate::look::type_::DIALOG_FRAME_TITLE_PX * 1.55))
-            .color(l.c("text-name")));
+        .child(title);
     if let Some(subtitle) = subtitle {
         head = head.child(subtitle);
     }
     e.child(head.child(rune::spacer()).child(dismiss))
         .child(col().w_full().min_h(0.0).shrink().padding(18.0).key("dialog-body")
             .scroll(rune::ScrollSpec { stick_bottom: false }).child(body))
-        .child(col().w_full().pl(20.0).pr(16.0).py(12.0).key("dialog-foot")
+        .children(foot.map(|foot| col().w_full().pl(20.0).pr(16.0).py(12.0).key("dialog-foot")
             .fill(l.c("bg-raised"))
-            .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout().child(foot))
+            .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout().child(foot)))
         .role("dialog")
-        .label(title.to_owned())
 }
 
 #[cfg(test)]

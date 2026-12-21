@@ -44,6 +44,8 @@ pub(super) struct Panel {
     pub file: Value,
     pub entry: Value,
     pub choose_runner: bool,
+    /// The new shelf draft asks with the same Select as RoutineDialog.tsx:394–412.
+    new_runner_prompt: bool,
     pub fields: Vec<TextEdit>,
     pub steps: Vec<TextEdit>,
     pub schedule: Value,
@@ -143,6 +145,7 @@ impl Default for Panel {
             file: Value::Null,
             entry: Value::Null,
             choose_runner: false,
+            new_runner_prompt: false,
             fields: Vec::new(),
             steps: Vec::new(),
             schedule: Value::Null,
@@ -263,15 +266,14 @@ fn save_conversation_from_shelf(s: &mut State, mission_id: &str) {
     save_saved(s, saved, &teammate);
 }
 
-/// Save conversation as routine, from the conversation header (App.tsx `openSaveRoutine`): the Routines screen opens
-/// with its editor on the conversation whose latest turn is `tip`, read back as the shelf reads one.
+/// Save conversation as routine from the header: keep the conversation behind the editor.
+/// `openSaveRoutine` sets only the dialog (App.tsx:6852–6885,11688–11742).
 pub(super) fn save_conversation(s: &mut State, tip: &str) {
     let teammate = selected_conversation(s).map(|(t, _)| t.name.clone()).unwrap_or_default();
     let Some(saved) = (s.routines.read_saved)(tip) else { return };
     if saved.draft.is_none() {
         return;
     }
-    open(s);
     save_saved(s, saved, &teammate);
 }
 
@@ -326,6 +328,7 @@ pub(super) fn login_note_on(s: &State, p: &Palette, platform: &str) -> El {
 
 fn edit(s: &mut State, r: Value) {
     s.routines.truncated = false;
+    s.routines.new_runner_prompt = false;
     s.routines.choose_runner = r["teammateId"].as_str().is_none_or(str::is_empty);
     s.routines.steps = r["steps"]
         .as_array()
@@ -526,7 +529,94 @@ fn editor_title(entry: &Value) -> &'static str {
     }
 }
 
+// App.tsx:6834–6848: use the picked teammate or the only teammate. The
+// composer’s fallback is not an address when several teammates are available.
+fn open_new_routine(s: &mut State) {
+    s.settings_panel.select.close(NEW_RUNNER);
+    let owner = s.teammates.get(s.selected)
+        .or_else(|| (s.teammates.len() == 1).then(|| &s.teammates[0]))
+        .map(|mate| mate.id.clone());
+    let ask = owner.is_none();
+    edit(s, json!({"name": "", "steps": [""], "teammateId": owner, "learnedFrom": []}));
+    s.routines.new_runner_prompt = ask;
+}
+
+const NEW_RUNNER: &str = "routine-new-runner";
+
+fn new_runner_options(s: &State) -> Vec<crate::settings_panel::components::SelectOption> {
+    use crate::settings_panel::components::SelectOption;
+    std::iter::once(SelectOption { key: "routine-new-runner-none".into(), words: "Pick a teammate".into(), disabled: false })
+        .chain(s.teammates.iter().map(|mate| SelectOption {
+            key: format!("routine-new-runner-{}", mate.id), words: mate.name.clone(), disabled: false,
+        }))
+        .collect()
+}
+
+fn choose_new_runner(s: &mut State, at: usize) {
+    let owner = at.checked_sub(1).and_then(|i| s.teammates.get(i)).map(|mate| mate.id.clone());
+    s.routines.entry["teammateId"] = json!(owner);
+}
+
+fn new_runner_select<'a>(s: &State, options: &'a [crate::settings_panel::components::SelectOption]) -> crate::settings_panel::components::Select<'a> {
+    let owner = s.routines.entry["teammateId"].as_str();
+    let current = s.teammates.iter().position(|mate| Some(mate.id.as_str()) == owner).map_or(0, |at| at + 1);
+    crate::settings_panel::components::Select {
+        key: NEW_RUNNER, label: "Who runs it", current: Some(current), options,
+        disabled: false, width: 0.0, choose: choose_new_runner,
+    }
+}
+
+/// Select.tsx takes its list above the scrolled form, not inside its clip.
+pub(super) fn new_runner_menu(s: &State, p: &Palette) -> Option<El> {
+    if !s.routines.new_runner_prompt || s.routines.fields.is_empty() || s.teammates.is_empty() {
+        return None;
+    }
+    let l = crate::look::controls::Look::new(p.dark);
+    let options = new_runner_options(s);
+    crate::settings_panel::components::select_menu(&l, s, new_runner_select(s, &options))
+}
+
+// RoutineDialog.tsx:394–412: .lc-dialog__fields with a label, .lc-input, then its note.
+fn new_runner_field(s: &State, p: &Palette) -> El {
+    if s.teammates.is_empty() {
+        // The blocked Save reason already paints the note (RoutineDialog.tsx:421–424).
+        return el();
+    }
+    let l = crate::look::controls::Look::new(p.dark);
+    let options = new_runner_options(s);
+    let spec = new_runner_select(s, &options);
+    col().w_full().gap(l.t.px("space-4"))
+        .child(text(spec.label).font(TextStyle {
+            size: l.t.px("text-description"), weight: 600.0, ..l.ty.body
+        }).color(l.c("text-secondary")))
+        .child(routine_select_face(s, &l, spec))
+        .child(text("This conversation was not assigned to anyone. It replays on the teammate you pick, on their route.")
+            .font(TextStyle { size: l.t.px("text-description"), ..l.ty.body }.lh(l.t.px("text-description") * 1.5))
+            .color(l.c("text-muted")).wrap())
+}
+
+// Select.tsx:303–319; its face inherits the .lc-input field style.
+fn routine_select_face(s: &State, l: &crate::look::controls::Look, spec: crate::settings_panel::components::Select<'_>) -> El {
+    let words = &spec.options[spec.current.unwrap_or_default()].words;
+    let open = s.settings_panel.select.is_open(spec.key);
+    // shell.css:10821–10830,13465–13479,21938–21944: Select's chevron on an .lc-input.
+    static CHEVRON: rune::Icon = rune::Icon {
+        name: "routine-dialog-select-chevron", view: 16.0,
+        body: r#"<path d="M5 7L8 10L11 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    };
+    let face = row().key(spec.key).role("combobox").label(spec.label).a11y_value(words.clone()).expanded(open)
+        .focusable(true).focus_ring(3.0, 0.0, l.c("focus-glow"))
+        .self_start().h(34.0).px(11.0).gap(8.0).center_y().justify_between().radius(l.t.px("radius-button"))
+        .border(1.0, l.c("border-card")).fill(l.c("bg-raised"))
+        .child(text(words.clone()).font(l.ty.control).color(l.c("text-primary")).shrink().min_w(0.0).truncate())
+        .child(rune::icon(&CHEVRON, 16.0).color(l.c("chip-chevron")).a11y_hidden());
+    crate::settings_panel::components::select_with_face(s, spec, face)
+}
+
 fn runner_choice(s: &State, p: &Palette) -> El {
+    if s.routines.new_runner_prompt {
+        return new_runner_field(s, p);
+    }
     let owner = s.routines.entry["teammateId"].as_str().unwrap_or("");
     let named = s.teammates.iter().find(|t| t.id == owner);
     if !s.routines.choose_runner {
@@ -578,306 +668,395 @@ fn runner_choice(s: &State, p: &Palette) -> El {
     choice
 }
 
+#[derive(Clone, Copy)]
+enum RoutineDialogKind { Editor, Run, Templates, Import, Export }
+
+impl RoutineDialogKind {
+    fn keys(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Editor => ("routine-editor", "routine-editor-title", "routine-editor-close"),
+            Self::Run => ("routine-run-dialog", "dialog-title", "routine-run-close"),
+            Self::Templates => ("routine-templates-dialog", "routine-templates-title", "routine-templates-close"),
+            Self::Import => ("routine-import", "dialog-title", "routine-import-close"),
+            Self::Export => ("routine-export-paths", "dialog-title", "routine-export-close"),
+        }
+    }
+
+    fn close(self, s: &mut State) {
+        match self {
+            Self::Editor => close_editor(s),
+            Self::Run => close_run(s),
+            Self::Templates => s.routines.templates_open = false,
+            Self::Import => close_import(s),
+            Self::Export => close_export(s),
+        }
+    }
+}
+
+fn close_editor(s: &mut State) {
+    s.routines.fields.clear();
+    s.settings_panel.select.close(NEW_RUNNER);
+}
+fn close_run(s: &mut State) { s.routines.run_dialog = None; }
+fn close_import(s: &mut State) {
+    s.routines.import_preview = None;
+    s.settings_panel.select.close(IMPORT_OWNER);
+}
+fn close_export(s: &mut State) { s.routines.export_dialog = None; }
+
+// App.tsx:11677–11742 mounts these over the app, not as part of the shelf or Team.
+pub(super) fn dialog_layer(s: &State, p: &Palette) -> Option<El> {
+    use crate::look::{controls::Look, motion};
+    let panel = &s.routines;
+    let (kind, frame) = if !panel.fields.is_empty() {
+        (RoutineDialogKind::Editor, editor_view(s, p))
+    } else if let Some(preview) = &panel.import_preview {
+        (RoutineDialogKind::Import, import_preview_view(s, preview, p))
+    } else if let Some(exp) = &panel.export_dialog {
+        (RoutineDialogKind::Export, export_dialog_view(exp, p))
+    } else if let Some(run) = &panel.run_dialog {
+        (RoutineDialogKind::Run, run_dialog_view(run, p))
+    } else if panel.templates_open {
+        (RoutineDialogKind::Templates, templates_dialog(p))
+    } else {
+        return None;
+    };
+    let l = Look::new(p.dark);
+    let reduced = s.reduced_motion.get();
+    // .lc-scrim is centred below, not over, the still draggable title bar.
+    // Its 32px max-height clearance is split between the top and bottom.
+    Some(col().key("dialog-scrim-routines")
+        .pin(Some(0.0), Some(l.t.px("titlebar-height")), Some(0.0), Some(0.0))
+        .py(l.t.px("space-8") / 2.0)
+        .center().fill(l.c("overlay-scrim")).backdrop_blur(l.t.px("scrim-blur"))
+        .transition(routine_dialog_entry(rune::Transition::opacity(), motion::COMMAND_PALETTE_SCRIM_ENTRY, reduced))
+        .child(frame.transition(routine_dialog_entry(rune::Transition::opacity()
+            .combined(rune::Transition::offset(0.0, motion::COMMAND_PALETTE_ENTRY_Y))
+            .combined(rune::Transition::scale(motion::COMMAND_PALETTE_ENTRY_SCALE)), motion::ROUTINE_DIALOG_ENTRY, reduced)))
+        .children(new_runner_menu(s, p))
+        .children(import_owner_menu(s, p))
+        .modal(false, move |s: &mut State| kind.close(s)))
+}
+
+fn routine_dialog_entry(t: rune::Transition, curve: rune::Curve, reduced: bool) -> rune::Transition {
+    if reduced { return rune::Transition::none(); }
+    rune::Transition::asymmetric(t, rune::Transition::none()).springs(rune::SpringPair::NONE).entry_curve(curve)
+}
+
+fn routine_frame(p: &Palette, kind: RoutineDialogKind, title: &str, label: &str, body: El, foot: Option<El>) -> El {
+    use crate::look::controls::{self, Look};
+    let l = Look::new(p.dark);
+    let (key, title_key, close_key) = kind.keys();
+    let subtitle = matches!(kind, RoutineDialogKind::Editor).then(|| {
+        // RoutineDialog.tsx:231; .lc-dialog__sub, shell.css:10737–10745.
+        text("replayed step by step").key("routine-editor-subtitle")
+            .font(type_::BODY).color(l.c("text-muted")).shrink().min_w(0.0).truncate()
+    });
+    controls::dialog_frame(&l, controls::dialog_title(&l, title).key(title_key), subtitle, body, foot, true,
+        |close| close.key(close_key)
+            .on_press(move |s: &mut State| kind.close(s)))
+        .key(key).label(label.to_owned())
+}
+
+// shell.css:11262–11282: 10px gap; the ghost starts at its auto left margin.
+fn dialog_actions() -> El { row().w_full().gap(10.0).center_y().justify_end() }
+
+// The single-line .lc-input in shell.css:10821–10830.
+fn dialog_line_input(l: &crate::look::controls::Look, input: El) -> El {
+    input.single_line().w_full().h(34.0).px(11.0)
+        .radius(l.t.px("radius-button")).border(1.0, l.c("border-card")).border_layout()
+        .fill(l.c("bg-raised")).color(l.c("text-primary"))
+}
+
+fn editor_view(s: &State, p: &Palette) -> El {
+    let panel = &s.routines;
+    let l = crate::look::controls::Look::new(p.dark);
+    let refusal = save_refusal(s);
+    let mut editor = col().w_full().gap(18.0);
+    if let Some(reason) = refusal.as_ref().filter(|why| !why.is_empty() && !(panel.new_runner_prompt && *why == "Choose which teammate runs this routine.")) {
+        editor = editor.child(text(reason.clone()).key("routine-save-refusal").font(type_::LABEL).color(p.secondary).wrap());
+    }
+    if let Some(may) = may_do_view(s, p) {
+        editor = editor.child(may);
+    }
+    if edited_while_running(&panel.entry) {
+        editor = editor.child(text(RUNNING_NOTE).key("routine-running-note").font(type_::LABEL).color(p.secondary).wrap());
+    }
+    // RoutineDialog.tsx:237–249; .lc-dialog__fields, .lc-fieldlabel and .lc-input.
+    editor = editor.child(col().w_full().gap(l.t.px("space-4"))
+        .child(text("Name").font(TextStyle { weight: 600.0, ..type_::BODY }).color(l.c("text-secondary")))
+        .child(dialog_line_input(&l, text_input(&panel.fields[0], l.ty.control))
+            .key("routine-editor-name").label("Name").placeholder("Nightly tidy", l.c("text-muted"))
+            .on_edit(|s: &mut State| &mut s.routines.fields[0])));
+
+    editor = editor.child(runner_choice(s, p));
+    if s.teammates.len() > 1 {
+        editor = editor.child(text("Each step can go to another teammate; a checker must approve for the run to count as done.").font(type_::LABEL).color(p.secondary).wrap());
+    }
+    let max_steps = locust_core::routine_draft::MAX_ROUTINE_STEPS;
+    editor = editor.child(text(format!("Steps {} of {max_steps}", panel.steps.len()))
+        .key("routine-step-count").font(type_::LABEL).color(p.secondary));
+    for (i, step) in panel.steps.iter().enumerate() {
+        editor = editor
+            .child(
+                text(format!("Step {}", i + 1))
+                    .font(type_::LABEL)
+                    .color(p.secondary),
+            )
+            .child(
+                text_input(step, type_::BODY)
+                    .key(format!("routine-step-{i}"))
+                    .label(format!("Step {}", i + 1))
+                    .w_full()
+                    .padding(8.0)
+                    .fill(p.field)
+                    .color(p.text)
+                    .on_edit(move |s: &mut State| &mut s.routines.steps[i]),
+            );
+        editor = editor.child(step_choices(s, i, p));
+        // RoutineDialog.tsx:467–478 deletes the step, its hand-off and its template role together.
+        let held = step.text.clone();
+        editor = editor.child(ghost("Remove", p).key(format!("routine-step-remove-{i}"))
+            .label(format!("Remove step {}", i + 1)).on_press(move |s: &mut State| {
+                if s.routines.fields.is_empty() || s.routines.steps.get(i).is_none_or(|step| step.text != held) { return; }
+                s.routines.steps.remove(i);
+                for key in ["handOffs", "stepRoles"] {
+                    if let Some(rows) = s.routines.entry[key].as_array_mut() && i < rows.len() { rows.remove(i); }
+                }
+            }));
+        if let Some(warning) = locust_core::hand_off::step_too_long_notice(&step.text) {
+            editor = editor.child(text(warning).key(format!("routine-step-too-long-{i}")).role("status")
+                .font(type_::LABEL).color(p.amber).wrap());
+        }
+    }
+    let mut add_step = ghost("Add a step", p).key("routine-step-add");
+    if panel.steps.len() >= max_steps {
+        add_step = add_step.disabled(true).focusable(false).help(format!("A routine holds {max_steps} steps at most"));
+    } else {
+        add_step = add_step.on_press(move |s: &mut State| {
+            if !s.routines.fields.is_empty() && s.routines.steps.len() < max_steps { s.routines.steps.push(field("")); }
+        });
+    }
+    editor = editor.child(add_step);
+    editor = editor.child(inputs_editor(s, p));
+    if panel.truncated {
+        editor = editor.child(text(format!("This conversation had more turns than a routine can hold, so the first {} are here.", locust_core::routine_draft::MAX_ROUTINE_STEPS))
+            .key("routine-truncated").font(type_::LABEL).color(p.secondary).wrap());
+    }
+    editor = editor.child(where_and_goal(s, p));
+    editor = editor.child(
+        text("Runs on its own")
+            .font(type_::LABEL)
+            .color(p.secondary),
+    );
+    for (kind, label) in [
+        ("off", "When I press Run"),
+        ("every", "Every few hours"),
+        ("daily", "Daily"),
+        ("weekly", "On set days"),
+        ("once", "Once"),
+        ("files", "On a new file"),
+        ("hook", "When a link is called"),
+    ] {
+        let selected =
+            panel.schedule["kind"] == kind || (kind == "off" && panel.schedule.is_null());
+        editor=editor.child(button(label,p).fill(if selected{p.selected}else{p.raised}).on_press(move|s:&mut State|{
+            if s.routines.schedule["kind"]==kind {return;}
+            s.routines.schedule=match kind {"every"=>json!({"kind":"every","hours":4}),"daily"=>json!({"kind":"daily","at":"09:00"}),"weekly"=>json!({"kind":"weekly","days":[1,2,3,4,5],"at":"09:00"}),"once"=>json!({"kind":"once","on":(chrono::Local::now()+chrono::Duration::days(1)).format("%Y-%m-%dT09:00").to_string()}),"files"=>json!({"kind":"files","folder":"inbox"}),"hook"=>json!({"kind":"hook"}),_=>Value::Null};
+            let value=if kind=="every"{"4".into()}else if kind=="once"{s.routines.schedule["on"].as_str().unwrap_or("").to_owned()}else if kind=="files"{"inbox".into()}else if kind=="hook"{String::new()}else{"09:00".into()};s.routines.fields[1]=field(&value);
+            if kind == "hook"
+                && let Some(id) = s.routines.entry["routineId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned)
+            {
+                read_hook(s, &id, false);
+            }
+        }));
+    }
+    let kind = panel.schedule["kind"].as_str().unwrap_or("");
+    if kind == "hook" {
+        editor = editor.child(hook_link_view(s, p));
+    }
+    if ["every", "daily", "weekly", "once", "files"].contains(&kind) {
+        let label = if kind == "every" {
+            "Hours between runs"
+        } else if kind == "files" {
+            "in the folder"
+        } else if kind == "once" {
+            "Date and time (YYYY-MM-DDTHH:MM)"
+        } else {
+            "Time of day"
+        };
+        editor = editor
+            .child(text(label).font(type_::LABEL).color(p.secondary))
+            .child(
+                text_input(&panel.fields[1], type_::BODY)
+                    .label(label)
+                    .w_full()
+                    .padding(8.0)
+                    .fill(p.field)
+                    .color(p.text)
+                    .on_edit(|s: &mut State| &mut s.routines.fields[1]),
+            );
+    }
+    if kind == "files" {
+        // SAID FROM THE MODE IT HAS (0.530): a file routine's line once promised it changed nothing under a line
+        // saying "always Edit", and the run wrote receipts at once. It follows the choice above now.
+        let follows = if s.routines.reads_only == Some(true) {
+            "It reads the file and changes nothing."
+        } else if s.routines.entry["inCopy"] == true {
+            "It may change files in its copy; nothing lands in the folder until you keep it."
+        } else {
+            "It may change files, and what it changes lands in the folder straight away."
+        };
+        editor = editor.child(
+            text(format!("A file that lands there starts a run once it stops changing, up to six an hour, and the run is told its name. What is there already starts nothing. {follows}"))
+                .key("routine-files-note")
+                .font(type_::LABEL)
+                .color(p.muted)
+                .wrap(),
+        );
+    }
+    if !panel.schedule.is_null() && kind != "hook" {
+        let who = s.teammates.iter().find(|t| panel.entry["teammateId"] == t.id.as_str()).map_or("the teammate", |t| t.name.as_str());
+        let mut note = row().gap(0.0).flex_wrap().key("routine-schedule-note").child(
+            text(format!("Only while Locust is open, and only when {who} is free. A run missed while Locust was closed happens once, the next time it is open."))
+                .font(type_::LABEL)
+                .color(p.muted)
+                .wrap(),
+        );
+        // Where it runs (0.512), the whole path on hover.
+        if let Some((name, path)) = editor_folder(s) {
+            note = note.child(text(format!(" On a schedule it runs in {name}.")).key("routine-schedule-folder").help(path).font(type_::LABEL).color(p.muted).wrap());
+        }
+        editor = editor.child(note);
+    }
+    if kind == "weekly" {
+        let mut days = row().gap(6.0);
+        for (day, label) in [
+            (1, "Mon"),
+            (2, "Tue"),
+            (3, "Wed"),
+            (4, "Thu"),
+            (5, "Fri"),
+            (6, "Sat"),
+            (0, "Sun"),
+        ] {
+            let selected = panel.schedule["days"]
+                .as_array()
+                .is_some_and(|ds| ds.contains(&json!(day)));
+            days = days.child(
+                button(label, p)
+                    .fill(if selected { p.selected } else { p.raised })
+                    .on_press(move |s: &mut State| {
+                        let mut ds = s.routines.schedule["days"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default();
+                        if selected {
+                            ds.retain(|d| d != day);
+                        } else {
+                            ds.push(json!(day));
+                        }
+                        ds.sort_by_key(|d| d.as_u64());
+                        s.routines.schedule["days"] = json!(ds);
+                    }),
+            );
+        }
+        editor = editor.child(days);
+    }
+    // RoutineDialog.tsx:750: a write refusal is part of the dialog,
+    // not a shelf notice buried behind its scrim.
+    if !panel.error.is_empty() {
+        editor = editor.child(text(panel.error.clone()).key("routine-editor-error")
+            .font(type_::BODY).color(l.c("red-text")).wrap());
+    }
+    let save_words = if editor_title(&panel.entry) == "Edit routine" { "Save changes" } else { "Save routine" };
+    let mut save_button = crate::look::controls::primary_button(&l, save_words, refusal.is_some())
+        .key("routine-save").disabled(refusal.is_some());
+    if refusal.is_none() {
+        save_button = save_button.on_press(|s: &mut State| {
+                if let Some(reason) = save_refusal(s) { s.routines.error = reason; return; }
+                let mut entry = s.routines.entry.clone();
+                entry["name"] = json!(s.routines.fields[0].text);
+                entry["steps"] = json!(
+                    s.routines
+                        .steps
+                        .iter()
+                        .map(|e| e.text.clone())
+                        .collect::<Vec<_>>()
+                );
+                let mut schedule = s.routines.schedule.clone();
+                let value = s.routines.fields[1].text.trim();
+                match schedule["kind"].as_str().unwrap_or("") {
+                    "every" => schedule["hours"] = json!(value.parse::<u64>().unwrap_or(0)),
+                    "daily" | "weekly" => schedule["at"] = json!(value),
+                    "once" => schedule["on"] = json!(value),
+                    "files" => schedule["folder"] = json!(value),
+                    _ => {}
+                }
+                entry["schedule"] = schedule;
+                // Only when it moved: a choice left where it was keeps the mode exactly as saved (App.tsx).
+                if let Some(mode) = mode_to_save(s.routines.reads_only, s.routines.saved_reads_only) {
+                    entry["mode"] = json!(mode);
+                }
+                // Who takes each step, lined up with the steps as they now are.
+                let count = entry["steps"].as_array().map_or(0, Vec::len);
+                let mut hand_offs = entry["handOffs"].as_array().cloned().unwrap_or_default();
+                hand_offs.resize(count, json!({}));
+                entry["handOffs"] = json!(hand_offs);
+                entry["inCopy"] = json!(entry["inCopy"] == true);
+                if entry.get("untilCheck").is_none() {
+                    entry["untilCheck"] = Value::Null;
+                }
+                let inputs_val = serialize_input_rows(&s.routines.input_rows);
+                if let Some(obj) = entry.as_object_mut() {
+                    // What the template proposed each step for is the editor's alone; a routine never keeps it.
+                    obj.remove("stepRoles");
+                    if inputs_val.is_empty() {
+                        obj.remove("inputs");
+                    } else {
+                        obj.insert("inputs".into(), Value::Array(inputs_val));
+                    }
+                }
+                let r = s
+                    .data
+                    .as_ref()
+                    .ok_or("No native data folder".into())
+                    .and_then(|store| crate::routines::save(store, entry));
+                let ok = r.is_ok();
+                result(s, r);
+                if ok {
+                    s.routines.fields.clear();
+                    s.routines.hook_state = None;
+                    sync_hooks_async(s);
+                }
+            });
+    }
+    let title = editor_title(&panel.entry);
+    routine_frame(p, RoutineDialogKind::Editor, title, title, editor, Some(dialog_actions()
+        .child(crate::look::controls::ghost_button(&l, "Cancel").key("routine-editor-cancel").on_press(close_editor))
+        .child(save_button)))
+}
+
 pub(super) fn view(s: &State, p: &Palette) -> El {
     let panel = &s.routines;
     // The populated shelf's card sits directly under the screen header:
     // AutomationsScreen.tsx:179–190, 281–282 and shell.css:17474–17478
     // give it a margin, not a second top inset around the scrolling body.
     let plain_shelf = panel.file["routines"].as_array().is_some_and(|rows| !rows.is_empty())
-        && panel.said.is_empty() && panel.error.is_empty() && panel.fields.is_empty();
-    let mut body = col().key("routines-body").w_full().px(24.0)
+        && panel.said.is_empty() && panel.error.is_empty();
+    let shelf_inset = crate::look::controls::Look::new(p.dark).t.px("space-7");
+    let mut body = col().key("routines-body").w_full().px(shelf_inset)
         .pt(if plain_shelf { 0.0 } else { 14.0 }).pb(22.0).gap(12.0);
-    // AutomationsScreen.tsx:280-282 opens `RoutineTemplateDialog` from the add row; drawn first, over the list.
-    if panel.templates_open {
-        body = body.child(templates_dialog(p));
-    }
-    if let Some(preview) = &panel.import_preview {
-        body = body.child(import_preview_view(s, preview, p));
-    }
-    if let Some(exp) = &panel.export_dialog {
-        body = body.child(export_dialog_view(exp, p));
-    }
-    if let Some(run_dlg) = &panel.run_dialog {
-        body = body.child(run_dialog_view(run_dlg, p));
-    }
     if !panel.said.is_empty() {
         body = body.child(text(panel.said.clone()).font(type_::LABEL).color(p.secondary).wrap().key("routines-said"));
     }
-    if !panel.error.is_empty() {
+    if panel.fields.is_empty() && !panel.error.is_empty() {
         body = body.child(
             text(panel.error.clone())
                 .font(type_::LABEL)
                 .color(p.red)
                 .wrap(),
         );
-    }
-    if !panel.fields.is_empty() {
-        let refusal = save_refusal(s);
-        // RoutineDialog.tsx:223–232: the background shelf cannot take the editor's presses.
-        let mut editor = col().key("routine-editor").w_full().gap(12.0)
-            .role("dialog").label(editor_title(&panel.entry)).raise()
-            .modal(false, |s: &mut State| s.routines.fields.clear());
-        editor = editor.child(text(editor_title(&panel.entry)).key("routine-editor-title").font(type_::LABEL).color(p.text));
-        editor = editor.child(runner_choice(s, p));
-        if let Some(reason) = refusal.as_ref().filter(|why| !why.is_empty()) {
-            editor = editor.child(text(reason.clone()).key("routine-save-refusal").font(type_::LABEL).color(p.secondary).wrap());
-        }
-        if let Some(may) = may_do_view(s, p) {
-            editor = editor.child(may);
-        }
-        if edited_while_running(&panel.entry) {
-            editor = editor.child(text(RUNNING_NOTE).key("routine-running-note").font(type_::LABEL).color(p.secondary).wrap());
-        }
-        editor = editor
-            .child(text("Name").font(type_::LABEL).color(p.secondary))
-            .child(
-                text_input(&panel.fields[0], type_::BODY)
-                    .key("routine-editor-name").single_line().label("Name").placeholder("Nightly tidy", p.muted)
-                    .w_full()
-                    .padding(8.0)
-                    .fill(p.field)
-                    .color(p.text)
-                    .on_edit(|s: &mut State| &mut s.routines.fields[0]),
-            );
-        if s.teammates.len() > 1 {
-            editor = editor.child(text("Each step can go to another teammate; a checker must approve for the run to count as done.").font(type_::LABEL).color(p.secondary).wrap());
-        }
-        let max_steps = locust_core::routine_draft::MAX_ROUTINE_STEPS;
-        editor = editor.child(text(format!("Steps {} of {max_steps}", panel.steps.len()))
-            .key("routine-step-count").font(type_::LABEL).color(p.secondary));
-        for (i, step) in panel.steps.iter().enumerate() {
-            editor = editor
-                .child(
-                    text(format!("Step {}", i + 1))
-                        .font(type_::LABEL)
-                        .color(p.secondary),
-                )
-                .child(
-                    text_input(step, type_::BODY)
-                        .key(format!("routine-step-{i}"))
-                        .label(format!("Step {}", i + 1))
-                        .w_full()
-                        .padding(8.0)
-                        .fill(p.field)
-                        .color(p.text)
-                        .on_edit(move |s: &mut State| &mut s.routines.steps[i]),
-                );
-            editor = editor.child(step_choices(s, i, p));
-            // RoutineDialog.tsx:467–478 deletes the step, its hand-off and its template role together.
-            let held = step.text.clone();
-            editor = editor.child(ghost("Remove", p).key(format!("routine-step-remove-{i}"))
-                .label(format!("Remove step {}", i + 1)).on_press(move |s: &mut State| {
-                    if s.routines.fields.is_empty() || s.routines.steps.get(i).is_none_or(|step| step.text != held) { return; }
-                    s.routines.steps.remove(i);
-                    for key in ["handOffs", "stepRoles"] {
-                        if let Some(rows) = s.routines.entry[key].as_array_mut() && i < rows.len() { rows.remove(i); }
-                    }
-                }));
-            if let Some(warning) = locust_core::hand_off::step_too_long_notice(&step.text) {
-                editor = editor.child(text(warning).key(format!("routine-step-too-long-{i}")).role("status")
-                    .font(type_::LABEL).color(p.amber).wrap());
-            }
-        }
-        let mut add_step = ghost("Add a step", p).key("routine-step-add");
-        if panel.steps.len() >= max_steps {
-            add_step = add_step.disabled(true).focusable(false).help(format!("A routine holds {max_steps} steps at most"));
-        } else {
-            add_step = add_step.on_press(move |s: &mut State| {
-                if !s.routines.fields.is_empty() && s.routines.steps.len() < max_steps { s.routines.steps.push(field("")); }
-            });
-        }
-        editor = editor.child(add_step);
-        editor = editor.child(inputs_editor(s, p));
-        if panel.truncated {
-            editor = editor.child(text(format!("This conversation had more turns than a routine can hold, so the first {} are here.", locust_core::routine_draft::MAX_ROUTINE_STEPS))
-                .key("routine-truncated").font(type_::LABEL).color(p.secondary).wrap());
-        }
-        editor = editor.child(where_and_goal(s, p));
-        editor = editor.child(
-            text("Runs on its own")
-                .font(type_::LABEL)
-                .color(p.secondary),
-        );
-        for (kind, label) in [
-            ("off", "When I press Run"),
-            ("every", "Every few hours"),
-            ("daily", "Daily"),
-            ("weekly", "On set days"),
-            ("once", "Once"),
-            ("files", "On a new file"),
-            ("hook", "When a link is called"),
-        ] {
-            let selected =
-                panel.schedule["kind"] == kind || (kind == "off" && panel.schedule.is_null());
-            editor=editor.child(button(label,p).fill(if selected{p.selected}else{p.raised}).on_press(move|s:&mut State|{
-                if s.routines.schedule["kind"]==kind {return;}
-                s.routines.schedule=match kind {"every"=>json!({"kind":"every","hours":4}),"daily"=>json!({"kind":"daily","at":"09:00"}),"weekly"=>json!({"kind":"weekly","days":[1,2,3,4,5],"at":"09:00"}),"once"=>json!({"kind":"once","on":(chrono::Local::now()+chrono::Duration::days(1)).format("%Y-%m-%dT09:00").to_string()}),"files"=>json!({"kind":"files","folder":"inbox"}),"hook"=>json!({"kind":"hook"}),_=>Value::Null};
-                let value=if kind=="every"{"4".into()}else if kind=="once"{s.routines.schedule["on"].as_str().unwrap_or("").to_owned()}else if kind=="files"{"inbox".into()}else if kind=="hook"{String::new()}else{"09:00".into()};s.routines.fields[1]=field(&value);
-                if kind == "hook"
-                    && let Some(id) = s.routines.entry["routineId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned)
-                {
-                    read_hook(s, &id, false);
-                }
-            }));
-        }
-        let kind = panel.schedule["kind"].as_str().unwrap_or("");
-        if kind == "hook" {
-            editor = editor.child(hook_link_view(s, p));
-        }
-        if ["every", "daily", "weekly", "once", "files"].contains(&kind) {
-            let label = if kind == "every" {
-                "Hours between runs"
-            } else if kind == "files" {
-                "in the folder"
-            } else if kind == "once" {
-                "Date and time (YYYY-MM-DDTHH:MM)"
-            } else {
-                "Time of day"
-            };
-            editor = editor
-                .child(text(label).font(type_::LABEL).color(p.secondary))
-                .child(
-                    text_input(&panel.fields[1], type_::BODY)
-                        .label(label)
-                        .w_full()
-                        .padding(8.0)
-                        .fill(p.field)
-                        .color(p.text)
-                        .on_edit(|s: &mut State| &mut s.routines.fields[1]),
-                );
-        }
-        if kind == "files" {
-            // SAID FROM THE MODE IT HAS (0.530): a file routine's line once promised it changed nothing under a line
-            // saying "always Edit", and the run wrote receipts at once. It follows the choice above now.
-            let follows = if s.routines.reads_only == Some(true) {
-                "It reads the file and changes nothing."
-            } else if s.routines.entry["inCopy"] == true {
-                "It may change files in its copy; nothing lands in the folder until you keep it."
-            } else {
-                "It may change files, and what it changes lands in the folder straight away."
-            };
-            editor = editor.child(
-                text(format!("A file that lands there starts a run once it stops changing, up to six an hour, and the run is told its name. What is there already starts nothing. {follows}"))
-                    .key("routine-files-note")
-                    .font(type_::LABEL)
-                    .color(p.muted)
-                    .wrap(),
-            );
-        }
-        if !panel.schedule.is_null() && kind != "hook" {
-            let who = s.teammates.iter().find(|t| panel.entry["teammateId"] == t.id.as_str()).map_or("the teammate", |t| t.name.as_str());
-            let mut note = row().gap(0.0).flex_wrap().key("routine-schedule-note").child(
-                text(format!("Only while Locust is open, and only when {who} is free. A run missed while Locust was closed happens once, the next time it is open."))
-                    .font(type_::LABEL)
-                    .color(p.muted)
-                    .wrap(),
-            );
-            // Where it runs (0.512), the whole path on hover.
-            if let Some((name, path)) = editor_folder(s) {
-                note = note.child(text(format!(" On a schedule it runs in {name}.")).key("routine-schedule-folder").help(path).font(type_::LABEL).color(p.muted).wrap());
-            }
-            editor = editor.child(note);
-        }
-        if kind == "weekly" {
-            let mut days = row().gap(6.0);
-            for (day, label) in [
-                (1, "Mon"),
-                (2, "Tue"),
-                (3, "Wed"),
-                (4, "Thu"),
-                (5, "Fri"),
-                (6, "Sat"),
-                (0, "Sun"),
-            ] {
-                let selected = panel.schedule["days"]
-                    .as_array()
-                    .is_some_and(|ds| ds.contains(&json!(day)));
-                days = days.child(
-                    button(label, p)
-                        .fill(if selected { p.selected } else { p.raised })
-                        .on_press(move |s: &mut State| {
-                            let mut ds = s.routines.schedule["days"]
-                                .as_array()
-                                .cloned()
-                                .unwrap_or_default();
-                            if selected {
-                                ds.retain(|d| d != day);
-                            } else {
-                                ds.push(json!(day));
-                            }
-                            ds.sort_by_key(|d| d.as_u64());
-                            s.routines.schedule["days"] = json!(ds);
-                        }),
-                );
-            }
-            editor = editor.child(days);
-        }
-        let mut save_button = button("Save changes", p).key("routine-save").role("button");
-        if refusal.is_none() {
-            save_button = save_button.on_press(|s: &mut State| {
-                    if let Some(reason) = save_refusal(s) { s.routines.error = reason; return; }
-                    let mut entry = s.routines.entry.clone();
-                    entry["name"] = json!(s.routines.fields[0].text);
-                    entry["steps"] = json!(
-                        s.routines
-                            .steps
-                            .iter()
-                            .map(|e| e.text.clone())
-                            .collect::<Vec<_>>()
-                    );
-                    let mut schedule = s.routines.schedule.clone();
-                    let value = s.routines.fields[1].text.trim();
-                    match schedule["kind"].as_str().unwrap_or("") {
-                        "every" => schedule["hours"] = json!(value.parse::<u64>().unwrap_or(0)),
-                        "daily" | "weekly" => schedule["at"] = json!(value),
-                        "once" => schedule["on"] = json!(value),
-                        "files" => schedule["folder"] = json!(value),
-                        _ => {}
-                    }
-                    entry["schedule"] = schedule;
-                    // Only when it moved: a choice left where it was keeps the mode exactly as saved (App.tsx).
-                    if let Some(mode) = mode_to_save(s.routines.reads_only, s.routines.saved_reads_only) {
-                        entry["mode"] = json!(mode);
-                    }
-                    // Who takes each step, lined up with the steps as they now are.
-                    let count = entry["steps"].as_array().map_or(0, Vec::len);
-                    let mut hand_offs = entry["handOffs"].as_array().cloned().unwrap_or_default();
-                    hand_offs.resize(count, json!({}));
-                    entry["handOffs"] = json!(hand_offs);
-                    entry["inCopy"] = json!(entry["inCopy"] == true);
-                    if entry.get("untilCheck").is_none() {
-                        entry["untilCheck"] = Value::Null;
-                    }
-                    let inputs_val = serialize_input_rows(&s.routines.input_rows);
-                    if let Some(obj) = entry.as_object_mut() {
-                        // What the template proposed each step for is the editor's alone; a routine never keeps it.
-                        obj.remove("stepRoles");
-                        if inputs_val.is_empty() {
-                            obj.remove("inputs");
-                        } else {
-                            obj.insert("inputs".into(), Value::Array(inputs_val));
-                        }
-                    }
-                    let r = s
-                        .data
-                        .as_ref()
-                        .ok_or("No native data folder".into())
-                        .and_then(|store| crate::routines::save(store, entry));
-                    let ok = r.is_ok();
-                    result(s, r);
-                    if ok {
-                        s.routines.fields.clear();
-                        s.routines.hook_state = None;
-                        sync_hooks_async(s);
-                    }
-                });
-        }
-        editor = editor.child(
-            row().gap(12.0)
-                .child(ghost("Cancel", p).key("routine-editor-cancel").on_press(|s: &mut State| s.routines.fields.clear()))
-                .child(save_button.disabled(refusal.is_some())),
-        );
-        body = body.child(editor);
     }
     if let Some(rs) = panel.file["routines"].as_array() {
         if rs.is_empty() {
@@ -917,7 +1096,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         // when there is a finished conversation to save and the screen can open the save dialog.
         if let Some((on_save, first_id)) = offer {
             list = list.child(
-                add_row(&l, "routine-save-from-conversation-offer", "routine-save-from-conversation-title", "Save a routine from a finished conversation", "Right-click any conversation, then Save as routine", None, !templates)
+                add_row(&l, "routine-save-from-conversation-offer", "routine-save-from-conversation-title", "Save a routine from a finished conversation", "Right-click any conversation, then Save as routine", Some("routine-save-from-conversation-hint"), !templates)
                     .on_press(move |s: &mut State| on_save(s, &first_id)),
             );
         }
@@ -934,7 +1113,9 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         if !rs.is_empty() {
             tail = tail.child(list);
         }
-        body = body.child(tail.child(login_note(s, p)));
+        // The note is a direct child of the screen in Electron, unlike the card with its
+        // space-7 side margins (AutomationsScreen.tsx:481–490, shell.css:11605–11612,17474–17478).
+        body = body.child(tail.child(login_note(s, p).mx(-shelf_inset)));
     }
     col()
         .key("routines-shelf")
@@ -1019,6 +1200,24 @@ fn icon_button(l: &crate::look::controls::Look, icon: &'static rune::Icon, label
         .label(label)
         .help(help.to_owned())
         .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-muted"))).group_color(l.c("text-primary"))))
+}
+
+/// The ghost-button text is centred in the icon-button's content box. At
+/// this fixed width the three words of its confirmation wrap one per line.
+/// Clip just the words, not the button's focus ring or its pointer target.
+fn armed_remove_words(l: &crate::look::controls::Look, id: &str, content_side: f32) -> El {
+    let size = l.t.px("text-control");
+    let font = TextStyle { size, weight: 400.0, line_height: size * type_::LEADING, ..l.ty.body };
+    let mut words = col()
+        .key(format!("routine-remove-armed-{id}"))
+        .role("text")
+        .label(REMOVE_ARMED)
+        .items_center();
+    for (at, word) in REMOVE_ARMED.split_whitespace().enumerate() {
+        words = words.child(text(word).key(format!("routine-remove-armed-{id}-{at}"))
+            .font(font).color(l.c("text-muted")).group_color(l.c("red-text")).single_line().a11y_hidden());
+    }
+    row().size(content_side, content_side).clip_rounded(crate::look::shape::ROUTINE_ARMED_TEXT_CLIP).center().child(words)
 }
 
 /// One routine as the Routines screen draws it (AutomationsScreen.tsx:289-436, `.lc-automations .lc-routinerow`,
@@ -1124,12 +1323,17 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
     } else {
         "Remove routine"
     };
+    // ArmedButton.tsx:50–52,71–73 keeps the same icon class and names the
+    // full confirmation. Chromium wraps its words and clips its fixed button box
+    // (shell.css:11272–11282,17683–17693); it never covers the neighboring Edit.
+    let side = 28.0;
+    let border = 1.0;
     let mut remove = row()
         .key(format!("routine-remove-{id}"))
-        .size(28.0, 28.0)
+        .size(side, side)
         .center()
         .radius(l.t.px("radius-button"))
-        .border(1.0, Color::TRANSPARENT)
+        .border(border, Color::TRANSPARENT)
         // shell.css:17707–17712: keyboard focus gets the same red wash
         // and glyph ink as pointer hover, without arming the button.
         .hover(l.c("red-tint"))
@@ -1140,7 +1344,7 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
         .label(if armed { REMOVE_ARMED.to_owned() } else { format!("Remove {name}") })
         .help(remove_help.to_owned());
     remove = if armed {
-        remove.child(text(REMOVE_ARMED).key(format!("routine-remove-armed-{id}")).font(TextStyle { size: l.t.px("text-control"), weight: 400.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-muted")).group_color(l.c("red-text")).single_line())
+        remove.child(armed_remove_words(l, &id, side - 2.0 * border))
     } else {
         remove.child(crate::look::controls::glyph(l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted"))).group_color(l.c("red-text")))
     };
@@ -1277,7 +1481,13 @@ fn current_team_routine<'a>(s: &'a State, owner: &str, id: &str) -> Option<&'a V
 /// `.lc-routinerow.lc-routineadd` (AutomationsScreen.tsx:446-478, shell.css:17765-17790): a row of the same card, a
 /// card-colour line on top, an 18 box holding a 14 +, the title over its meta in mono; the raised-2 fill on hover.
 fn add_row(l: &crate::look::controls::Look, key: &str, title_key: &str, title: &str, meta: &str, meta_key: Option<&str>, last: bool) -> El {
-    let description = TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body };
+    // These are the same two lines as a populated routine row: the name
+    // and mono meta both inherit the body leading (shell.css:24–30,17441–17458,17850–17853).
+    let font = |token, weight| {
+        let size = l.t.px(token);
+        TextStyle { size, weight, line_height: size * type_::LEADING, ..l.ty.body }
+    };
+    let description = font("text-description", 400.0);
     let mut meta_text = text(meta.to_owned()).font(description.mono()).color(l.c("text-muted")).truncate();
     if let Some(k) = meta_key {
         meta_text = meta_text.key(k.to_owned());
@@ -1311,7 +1521,7 @@ fn add_row(l: &crate::look::controls::Look, key: &str, title_key: &str, title: &
                 .gap(2.0)
                 .grow(1.0)
                 .min_w(0.0)
-                .child(text(title.to_owned()).key(title_key.to_owned()).font(TextStyle { size: l.t.px("text-control"), weight: 500.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-name")).truncate())
+                .child(text(title.to_owned()).key(title_key.to_owned()).font(font("text-control", 500.0)).color(l.c("text-name")).truncate())
                 .child(meta_text),
         )
 }
@@ -1347,18 +1557,14 @@ fn lc_button(l: &crate::look::controls::Look, label: &str, words_key: String, di
 /// `margin-left: auto`). No Close: a screen is left from the sidebar, as every other one is.
 fn routines_header(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    let mut actions = row().key("routines-actions").gap(6.0).center_y().child(
-        crate::look::controls::ghost_button(&l, "Import routine")
+    let actions = row().key("routines-actions").gap(6.0).center_y()
+        .child(crate::look::controls::ghost_button(&l, "Import routine")
             .key("routine-import-file")
-            .on_press_tx(|_s: &mut State, tx: &mut Tx| open_routine_file(tx)),
-    );
-    if let Some(owner) = s.teammates.get(s.selected).map(|t| t.id.clone()) {
-        actions = actions.child(
-            crate::look::controls::ghost_button(&l, "New routine")
-                .key("routine-new")
-                .on_press(move |s: &mut State| edit(s, json!({"name":"","steps":[""],"teammateId":owner}))),
-        );
-    }
+            .on_press_tx(|_s: &mut State, tx: &mut Tx| open_routine_file(tx)))
+        // AutomationsScreen.tsx:152–171 + App.tsx:9660: the shelf always offers New.
+        .child(crate::look::controls::ghost_button(&l, "New routine")
+            .key("routine-new")
+            .on_press(open_new_routine));
     row()
         .key("routines-header")
         .w_full()
@@ -2470,39 +2676,20 @@ fn run_values_settled(dlg: &RunDialogState) -> Result<(), String> {
 }
 
 fn run_dialog_view(dlg: &RunDialogState, p: &Palette) -> El {
-    let mut box_el = col()
-        .w_full()
-        .padding(14.0)
-        .gap(8.0)
-        .fill(p.field)
-        .radius(crate::look::shape::ROUTINES_PANEL_RUN_DIALOG_BOX_EL)
-        .child(
-            row()
-                .w_full()
-                .child(
-                    text(format!("Run {}", dlg.routine_name))
-                        .font(type_::TITLE)
-                        .color(p.text)
-                        .grow(1.0),
-                )
-                .child(button("Cancel", p).key("routine-run-cancel").on_press(|s: &mut State| {
-                    s.routines.run_dialog = None;
-                })),
-        );
-    if !dlg.error.is_empty() {
-        box_el = box_el.child(text(dlg.error.clone()).font(type_::LABEL).color(p.red).wrap());
-    }
+    let l = crate::look::controls::Look::new(p.dark);
+    let mut box_el = col().w_full().gap(18.0);
     for (i, inp) in dlg.inputs.iter().enumerate() {
         let label = if inp.required {
             format!("{} (required)", inp.label)
         } else {
             inp.label.clone()
         };
-        box_el = box_el.child(text(label).font(type_::LABEL).color(p.secondary));
+        let mut input_group = col().w_full().gap(l.t.px("space-2")).mb(l.t.px("space-3"))
+            .child(text(label).font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * 1.55)).color(l.c("text-primary")));
         if inp.kind == locust_core::routine_inputs::RoutineInputKind::Folder {
             let current = dlg.values.get(i).map(|v| v.text.as_str()).unwrap_or("");
             let display = if current.is_empty() { "No folder chosen" } else { current };
-            box_el = box_el.child(
+            input_group = input_group.child(
                 row()
                     .gap(8.0)
                     .child(text(display.to_owned()).font(type_::LABEL).color(p.text).grow(1.0))
@@ -2538,34 +2725,41 @@ fn run_dialog_view(dlg: &RunDialogState, p: &Palette) -> El {
                         }),
                 );
             }
-            box_el = box_el.child(choices);
+            input_group = input_group.child(choices);
         } else if let Some(val_edit) = dlg.values.get(i) {
-            box_el = box_el.child(
-                text_input(val_edit, type_::BODY)
+            input_group = input_group.child(
+                {
+                    let field = text_input(val_edit, l.ty.control);
+                    if inp.kind == locust_core::routine_inputs::RoutineInputKind::LongText {
+                        // RoutineInputs.tsx:63, textarea rows=3; shell.css:10838–10844.
+                        field.w_full().min_h(3.0 * 18.0 + 16.0).px(11.0).py(7.0)
+                            .radius(l.t.px("radius-button")).border(1.0, l.c("border-card")).border_layout()
+                            .fill(l.c("bg-raised")).color(l.c("text-primary"))
+                    } else { dialog_line_input(&l, field) }
+                }
                     .key(format!("routine-run-input-{i}"))
                     .label(format!("Value for {}", inp.label))
-                    .w_full()
-                    .padding(8.0)
-                    .fill(p.raised)
-                    .color(p.text)
                     .on_edit(move |s: &mut State| {
                         &mut s.routines.run_dialog.as_mut().unwrap().values[i]
                     }),
             );
         }
+        box_el = box_el.child(input_group);
+    }
+    if !dlg.error.is_empty() {
+        box_el = box_el.child(text(dlg.error.clone()).font(type_::BODY).color(l.c("red-text")).wrap());
     }
     // RoutineRunDialog: what is still missing is said under the inputs, and Run routine waits for it (resolveValues).
     let settled = run_values_settled(dlg);
     if let Err(missing) = &settled {
-        box_el = box_el.child(text(missing.clone()).key("routine-run-unsettled").font(type_::LABEL).color(p.secondary).wrap());
+        box_el = box_el.child(text(missing.clone()).key("routine-run-unsettled").font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap());
     }
-    let mut run = button("Run routine", p).key("routine-run-submit").role("button");
-    if settled.is_err() {
-        run = run.disabled(true).opacity(0.45);
-    }
-    box_el.child(
-        row().gap(8.0).child(
-            run
+    let run = crate::look::controls::primary_button(&l, "Run routine", settled.is_err())
+        .key("routine-run-submit").disabled(settled.is_err());
+    routine_frame(p, RoutineDialogKind::Run, &format!("Run {}", dlg.routine_name), "Run routine", box_el, Some(
+        dialog_actions()
+            .child(crate::look::controls::ghost_button(&l, "Cancel").key("routine-run-cancel").on_press(close_run))
+            .child(run
                 .on_press(|s: &mut State| {
                     let Some(dlg) = s.routines.run_dialog.as_ref() else { return };
                     let mut given = serde_json::Map::new();
@@ -2601,10 +2795,11 @@ fn run_dialog_view(dlg: &RunDialogState, p: &Palette) -> El {
                     }
                 }),
         ),
-    )
+    ))
 }
 
 /// Each opens as a preview; a chain opens in the editor (App.tsx `openRoutineTemplate`).
+
 fn use_template(s: &mut State, tid: &str) {
     let ws = s.home.folder_path.as_deref().map(std::path::Path::new).map(locust_core::people::workspace_id);
     match s.routines.io.preview_template(tid, ws.as_deref(), &[]) {
@@ -2672,37 +2867,12 @@ fn template_list(p: &Palette, templates: &[locust_core::routine_templates::Routi
 /// the list. It holds the keyboard as `useModal` does; Escape closes it.
 fn templates_dialog(p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    col()
-        .key("routine-templates-dialog")
-        .role("dialog")
-        .label("Start from a template")
-        .w_full()
-        .max_w(560.0)
-        .self_center()
-        .padding(16.0)
-        .gap(10.0)
-        .radius(l.t.px("radius-card"))
-        .fill(l.c("bg-raised"))
-        .border(1.0, l.c("border-card"))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .child(text("Start from a template").key("routine-templates-title").font(rune::TextStyle { weight: 600.0, ..l.ty.control }).color(l.c("text-primary")).grow(1.0))
-                .child(
-                    text("×")
-                        .key("routine-templates-close")
-                        .role("button")
-                        .label("Close")
-                        .font(l.ty.control)
-                        .color(l.c("text-muted"))
-                        .px(6.0)
-                        .on_press(|s: &mut State| s.routines.templates_open = false),
-                ),
-        )
-        .child(text("Each opens as a preview. Nothing is added until you give it to a teammate.").key("routine-templates-note").font(l.ty.body).color(l.c("text-muted")).wrap())
-        .child(template_list(p, &locust_core::routine_templates::list_shipped_templates()))
-        .modal(true, |s: &mut State| s.routines.templates_open = false)
+    let title = "Start from a template";
+    let body = col().w_full().gap(18.0)
+        .child(text("Each opens as a preview. Nothing is added until you give it to a teammate.")
+            .key("routine-templates-note").font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap())
+        .child(template_list(p, &locust_core::routine_templates::list_shipped_templates()));
+    routine_frame(p, RoutineDialogKind::Templates, title, title, body, None)
 }
 
 /// The editor, opened on a chain template (`chainDraftFrom`): who takes each step proposed from the team, the checker
@@ -2743,99 +2913,110 @@ fn open_chain_draft(s: &mut State, preview: &locust_core::routine_io::RoutineImp
     edit(s, entry);
 }
 
+const IMPORT_OWNER: &str = "routine-import-owner";
+
+fn import_owner_options(s: &State) -> Vec<crate::settings_panel::components::SelectOption> {
+    use crate::settings_panel::components::SelectOption;
+    std::iter::once(SelectOption { key: "routine-import-owner-none".into(), words: "Choose a teammate".into(), disabled: false })
+        .chain(s.teammates.iter().map(|mate| SelectOption {
+            key: format!("routine-import-owner-{}", mate.id), words: mate.name.clone(), disabled: false,
+        })).collect()
+}
+
+fn import_owner_select<'a>(s: &State, preview: &ImportPreviewState, options: &'a [crate::settings_panel::components::SelectOption])
+    -> crate::settings_panel::components::Select<'a>
+{
+    let current = s.teammates.iter().position(|t| t.id == preview.teammate_id).map_or(0, |i| i + 1);
+    crate::settings_panel::components::Select {
+        key: IMPORT_OWNER, label: "Give routine to", current: Some(current), options,
+        disabled: false, width: 0.0, choose: |s, index| {
+            let owner = index.checked_sub(1).and_then(|i| s.teammates.get(i)).map(|t| t.id.clone()).unwrap_or_default();
+            if let Some(preview) = &mut s.routines.import_preview { preview.teammate_id = owner; }
+        },
+    }
+}
+
+fn import_owner_menu(s: &State, p: &Palette) -> Option<El> {
+    let preview = s.routines.import_preview.as_ref()?;
+    let l = crate::look::controls::Look::new(p.dark);
+    let options = import_owner_options(s);
+    crate::settings_panel::components::select_menu(&l, s, import_owner_select(s, preview, &options))
+}
+
 fn import_preview_view(s: &State, imp: &ImportPreviewState, p: &Palette) -> El {
+    // RoutineFileDialog.tsx:19–31; shell.css:10815–10819,11248–11260,23335–23368.
+    let l = crate::look::controls::Look::new(p.dark);
     let pv = &imp.preview;
-    let note = |t: String| text(t).font(type_::LABEL).color(p.secondary).wrap();
-    let head = |t: &str| text(t.to_owned()).font(type_::LABEL).color(p.muted);
-    let mut box_el = col()
-        .w_full()
-        .padding(14.0)
-        .gap(8.0)
-        .fill(p.field)
-        .radius(crate::look::shape::ROUTINES_PANEL_IMPORT_PREVIEW_ROUTINE_IMPORT)
-        .key("routine-import")
-        .label(if imp.from_template { "Add a starter routine" } else { "Import routine" })
-        .child(
-            row()
-                .w_full()
-                .child(
-                    text(if imp.from_template { pv.name.clone() } else { format!("Import {}", pv.name) })
-                        .font(type_::TITLE)
-                        .color(p.text)
-                        .grow(1.0),
-                )
-                .child(button("Cancel", p).on_press(|s: &mut State| {
-                    s.routines.import_preview = None;
-                })),
-        )
-        // RoutineImportDialog: every step in its own words, with the role it came from and whether it waits for an OK.
-        .child(head("Steps"));
+    let body = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * 1.55);
+    let note = |words: String| text(words).font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap();
+    let head = |words: &str| text(words.to_owned()).font(TextStyle { weight: 600.0, ..type_::BODY }).color(l.c("text-secondary"));
+    let paragraph = |words: String| text(words).font(body).color(l.c("text-primary")).wrap();
+    let list_indent = body.size * 1.4;
+    let list = || col().w_full().pl(list_indent).gap(l.t.px("space-2")).mb(l.t.px("space-3"));
+    let item = |mark: String, content: El| row().w_full().items_start()
+        .child(text(mark).font(body).color(l.c("text-primary")).ml(-list_indent).w(list_indent).a11y_hidden())
+        .child(content.shrink().min_w(0.0));
+    let mut steps = list();
     for (at, step) in pv.steps.iter().enumerate() {
-        box_el = box_el.child(text(format!("{}. {step}", at + 1)).key(format!("routine-import-step-{at}")).font(type_::LABEL).color(p.text).wrap());
+        let mut content = col().w_full().child(paragraph(step.clone()).key(format!("routine-import-step-{at}")));
         if let Some(Some(role)) = pv.hand_off_roles.get(at) {
-            box_el = box_el.child(note(format!("Source role: {role}")));
+            content = content.child(note(format!("Source role: {role}")));
         }
         if pv.hand_off_asks.as_ref().and_then(|a| a.get(at)).copied() == Some(true) {
-            box_el = box_el.child(note("Waits for your OK before it starts".into()));
+            content = content.child(note("Waits for your OK before it starts".into()));
         }
+        steps = steps.child(item(format!("{}.", at + 1), content));
     }
-    box_el = box_el.child(head("Inputs"));
+    let mut box_el = col().w_full().gap(18.0).child(head("Steps")).child(steps).child(head("Inputs"));
     if pv.inputs.is_empty() {
-        box_el = box_el.child(note("None".into()));
+        box_el = box_el.child(paragraph("None".into()));
+    } else {
+        let mut inputs = list();
+        for input in &pv.inputs {
+            let mut line = format!("{} · {}", input.label, input.kind.as_str());
+            if input.required { line.push_str(" · required"); }
+            if let Some(d) = &input.default { line.push_str(&format!(" · default: {d}")); }
+            if let Some(c) = &input.choices { line.push_str(&format!(" · choices: {}", c.join(", "))); }
+            inputs = inputs.child(item("•".into(), paragraph(line)));
+        }
+        box_el = box_el.child(inputs);
     }
-    for input in &pv.inputs {
-        let mut line = format!("{} · {}", input.label, input.kind.as_str());
-        if input.required { line.push_str(" · required"); }
-        if let Some(d) = &input.default { line.push_str(&format!(" · default: {d}")); }
-        if let Some(c) = &input.choices { line.push_str(&format!(" · choices: {}", c.join(", "))); }
-        box_el = box_el.child(note(line));
-    }
-    // A starter names no connector, so it lists none (0.615).
     if !(imp.from_template && pv.connectors.is_empty()) {
         box_el = box_el.child(head("Connectors it needs"));
         if pv.connectors.is_empty() {
-            box_el = box_el.child(note("None named".into()));
-        }
-        for c in &pv.connectors {
-            let line = format!("{} · {}", c.name, if c.present { "present" } else { "missing" });
-            box_el = box_el.child(text(line).font(type_::LABEL).color(if c.present { p.secondary } else { p.amber }).wrap());
+            box_el = box_el.child(paragraph("None named".into()));
+        } else {
+            let mut connectors = list();
+            for c in &pv.connectors {
+                connectors = connectors.child(item("•".into(), paragraph(format!("{} · {}", c.name, if c.present { "present" } else { "missing" }))));
+            }
+            box_el = box_el.child(connectors);
         }
     }
     if let Some(rt) = pv.runtime.as_deref().filter(|r| !r.is_empty()) {
-        // runtimes.ts DISPLAY_NAMES; a name it does not know is said as written, as isMissionRuntime falls back.
         let named = locust_core::carry_on::display_name(rt);
-        box_el = box_el.child(note(format!("Made for {named}. It will use your selected teammate\u{2019}s route.")));
+        box_el = box_el.child(note(format!("Made for {named}. It will use your selected teammate’s route.")));
     }
-    let mut give = row().gap(6.0).flex_wrap().key("routine-import-owner").label("Give routine to").child(head("Give it to"));
-    for t in &s.teammates {
-        let (id, chosen) = (t.id.clone(), t.id == imp.teammate_id);
-        give = give.child(
-            button(&t.name, p)
-                .key(format!("routine-import-owner-{id}"))
-                .role("radio")
-                .label(format!("{}{}", t.name, if chosen { ", chosen" } else { "" }))
-                .fill(if chosen { p.selected } else { p.raised })
-                .on_press(move |s: &mut State| {
-                    if let Some(imp) = &mut s.routines.import_preview { imp.teammate_id = id.clone(); }
-                }),
-        );
-    }
+    let options = import_owner_options(s);
+    let give = col().w_full().gap(l.t.px("space-2")).mb(l.t.px("space-3"))
+        .child(paragraph("Give it to".into()))
+        .child(routine_select_face(s, &l, import_owner_select(s, imp, &options)));
     box_el = box_el.child(give).child(note(if imp.from_template {
         "Every step goes to this teammate. It is added read-only, with no schedule, and runs nothing until you press Run.".into()
     } else {
         "Every step goes to this teammate. Import saves it read-only, with no schedule, and runs nothing.".into()
     }));
     if !imp.error.is_empty() {
-        box_el = box_el.child(text(imp.error.clone()).font(type_::LABEL).color(p.red).wrap());
+        box_el = box_el.child(text(imp.error.clone()).font(type_::BODY).color(l.c("red-text")).wrap());
     }
     let chosen = s.teammates.iter().any(|t| t.id == imp.teammate_id);
-    let mut confirm = button(if imp.from_template { "Add routine" } else { "Import routine" }, p).role("button");
-    if !chosen {
-        confirm = confirm.disabled(true).opacity(0.45);
-    }
-    box_el.child(
-        row()
-            .gap(8.0)
+    let label = if imp.from_template { "Add a starter routine" } else { "Import routine" };
+    let title = if imp.from_template { pv.name.clone() } else { format!("Import {}", pv.name) };
+    let confirm = crate::look::controls::primary_button(&l, if imp.from_template { "Add routine" } else { "Import routine" }, !chosen)
+        .disabled(!chosen);
+    routine_frame(p, RoutineDialogKind::Import, &title, label, box_el, Some(
+        dialog_actions()
+            .child(crate::look::controls::ghost_button(&l, "Cancel").key("routine-import-cancel").on_press(close_import))
             .child(
                 confirm
                     .key("routine-import-confirm")
@@ -2856,7 +3037,7 @@ fn import_preview_view(s: &State, imp: &ImportPreviewState, p: &Palette) -> El {
                             .import_preview(&store, &token, &teammate_id, ws.as_deref())
                         {
                             Ok(saved) => {
-                                s.routines.import_preview = None;
+                                close_import(s);
                                 s.routines.error.clear();
                                 s.routines.said = format!(
                                     "Imported \"{}\".",
@@ -2872,38 +3053,33 @@ fn import_preview_view(s: &State, imp: &ImportPreviewState, p: &Palette) -> El {
                         }
                     }),
             ),
-    )
+    ))
 }
 
 fn export_dialog_view(exp: &ExportDialogState, p: &Palette) -> El {
-    col()
-        .w_full()
-        .padding(14.0)
-        .gap(8.0)
-        .fill(p.field)
-        .radius(crate::look::shape::ROUTINES_PANEL_EXPORT_DIALOG_CORNER)
-        .child(
-            row()
-                .w_full()
-                .child(text("Paths in this routine").font(type_::TITLE).color(p.text).grow(1.0))
-                .child(button("Cancel", p).on_press(|s: &mut State| {
-                    s.routines.export_dialog = None;
-                })),
-        )
-        .key("routine-export-paths")
-        .label("Export routine paths")
-        .child(
-            text("These steps name paths on this machine. Make them text inputs to enter when you run the imported routine, or keep them in the file.")
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .wrap(),
-        )
-        .children(exp.paths.iter().enumerate().map(|(at, line)| text(line.clone()).key(format!("routine-export-path-{at}")).font(type_::LABEL).color(p.text).wrap()))
-        .child(
-            row()
-                .gap(8.0)
+    let l = crate::look::controls::Look::new(p.dark);
+    // RoutineFileDialog.tsx:45 uses unclassed p/ul inside .lc-dialog__body.
+    // Chromium's normal block margins are one inherited body em; the list
+    // has its ordinary 40px start padding. The path's text itself wraps.
+    let body_style = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * 1.55);
+    let ink = l.c("text-primary");
+    let body = col().w_full().gap(18.0)
+        .child(text("These steps name paths on this machine. Make them text inputs to enter when you run the imported routine, or keep them in the file.")
+            .my(body_style.size).font(body_style).color(ink).wrap())
+        .child(col().w_full().my(body_style.size).pl(40.0)
+            .children(exp.paths.iter().enumerate().map(|(at, line)| {
+                row().w_full().items_start()
+                    .child(text("•").font(body_style).color(ink).ml(-16.0).w(16.0).a11y_hidden())
+                    .child(text(line.clone()).key(format!("routine-export-path-{at}")).font(body_style).color(ink).wrap().shrink().min_w(0.0))
+            })));
+    routine_frame(p, RoutineDialogKind::Export, "Paths in this routine", "Export routine paths", body, Some(
+            // Both ghost actions have margin-left:auto; share the remaining width between them.
+            row().w_full().center_y()
+                .child(rune::spacer())
+                .child(crate::look::controls::ghost_button(&l, "Cancel").key("routine-export-cancel").on_press(close_export))
+                .child(rune::spacer())
                 .child(
-                    button("Keep paths", p)
+                    crate::look::controls::ghost_button(&l, "Keep paths").ml(10.0)
                         .key("routine-export-keep-paths")
                         .on_press_tx(|s: &mut State, tx: &mut Tx| {
                             if let Some(exp) = s.routines.export_dialog.take() {
@@ -2912,7 +3088,7 @@ fn export_dialog_view(exp: &ExportDialogState, p: &Palette) -> El {
                         }),
                 )
                 .child(
-                    button("Make paths inputs", p)
+                    crate::look::controls::primary_button(&l, "Make paths inputs", false).ml(10.0)
                         .key("routine-export-as-inputs")
                         .on_press_tx(|s: &mut State, tx: &mut Tx| {
                             if let Some(exp) = s.routines.export_dialog.take() {
@@ -2920,7 +3096,7 @@ fn export_dialog_view(exp: &ExportDialogState, p: &Palette) -> El {
                             }
                         }),
                 )
-        )
+    ))
 }
 
 // Electron main/index.ts:9019 passes the connector reader's last answered names.
@@ -3524,3 +3700,7 @@ mod job104_tests;
 #[cfg(test)]
 #[path = "routine_shelf_case_tests.rs"]
 mod routine_shelf_case_tests;
+
+#[cfg(test)]
+#[path = "routine_dialog_parity_tests.rs"]
+mod routine_dialog_parity_tests;

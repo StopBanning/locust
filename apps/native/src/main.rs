@@ -3935,6 +3935,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             ),
         );
     }
+    app = app.children(routines_panel::dialog_layer(s, &p));
     app = app.children(people_panel::teammate_dialog(s, &p));
     if s.people_panel.share_card_open {
         app = app.child(
