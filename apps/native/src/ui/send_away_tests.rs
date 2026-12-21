@@ -877,3 +877,70 @@ fn a_message_queued_behind_a_start_refused_on_screen_is_not_sent_by_going_home()
     press(&mut rt, "sidebar-home-button");
     still_held(&mut rt, &fresh);
 }
+
+// App.tsx:5062–5089: a background start is no turn of this window, and boxDrafts.ts:11–13 gives every start its own row.
+#[test]
+fn a_background_start_goes_while_new_conversations_are_still_unanswered() {
+    use locust_core::claude_background::{BackgroundRun, BackgroundState, StartBackgroundOutcome};
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    let folder = with_a_queue_file(&mut rt);
+    press(&mut rt, "sidebar-home-button");
+    let (sent, asked) = mpsc::channel();
+    let path = folder.0.to_string_lossy().into_owned();
+    rt.update(|s, _| {
+        s.home.folder_path = Some(path);
+        let teammate = composer_target(s).unwrap().teammate.id.clone();
+        pick_composer_model(s, &teammate, TurnPick {
+            runtime: Some("claude".into()), model: "account-default".into(), effort: None, account: None,
+        });
+        s.background_runs.start_fixture = Some(Arc::new(move |request| {
+            sent.send(request.prompt.clone()).unwrap();
+            StartBackgroundOutcome::Started(BackgroundRun {
+                account: None, id: "background-fixture".into(), session_id: None,
+                folder: request.folder, prompt: request.prompt, started_at: "2026-12-20T00:00:00Z".into(),
+                conversation: None, teammate_id: None, model: None, state: BackgroundState::Working,
+                waiting_for: None, name: None, brought_in: None, not_brought_in: None,
+            })
+        }));
+        crate::background_runs::choose(s, true);
+        assert!(crate::background_runs::chosen(s));
+    });
+    assert!(send_away::pending_here(&rt.state), "both starts are still with the host");
+    enter(&mut rt, "watch the build");
+    assert_eq!(asked.recv_timeout(Duration::from_secs(2)).expect("the background start is not kept waiting"), "watch the build");
+    assert_eq!(rt.state.draft.text, "");
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while crate::background_runs::pending(&rt.state) {
+        rt.update(|s, tx| { crate::background_runs::poll(s, 0.0, tx); });
+        assert!(std::time::Instant::now() < deadline, "background receipt never landed");
+        std::thread::yield_now();
+    }
+    assert_eq!(rt.state.background_runs.runs[0].id, "background-fixture");
+
+    // The two it went past are untouched, and still answered as their own.
+    assert_eq!(starting_rows(&rt).len(), 2);
+    answer(&mut rt, &first, &landed, Err(REFUSAL.into()));
+    assert_eq!(rt.state.draft.text, WORDS);
+    answer(&mut rt, &second, &landed, started("second-start"));
+    assert_eq!(conversation_draft_key(&rt.state), Some(fresh), "Home stays on screen");
+    assert!(starting_rows(&rt).is_empty());
+}
+
+// The note is about the earlier send. On a later start's row it would read as that one's.
+#[test]
+fn an_unconfirmed_first_start_is_not_said_on_the_later_starts_row() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    let note = send_away::unconfirmed_note(LOST);
+    let drawn = |rt: &Runtime<State>| rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(note.as_str()));
+    answer(&mut rt, &first, &landed, Err(LOST.into()));
+    assert_eq!(rt.state.send_refusals.get(&fresh), Some(&note), "it is kept for the new conversation");
+    assert!(send_away::refusal(&rt.state).is_none() && !drawn(&rt), "the second one's row does not say it");
+
+    answer(&mut rt, &second, &landed, started("second-start"));
+    assert!(!drawn(&rt), "nor does the second conversation");
+    rt.key(rune::Key::Command('n').into());
+    for _ in 0..5 { rt.frame(0.1); }
+    assert_eq!(conversation_draft_key(&rt.state), Some(fresh));
+    assert_eq!(send_away::refusal(&rt.state), Some(&note));
+    assert!(drawn(&rt), "the new conversation's box does");
+}
