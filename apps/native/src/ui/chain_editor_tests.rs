@@ -30,7 +30,7 @@ fn editor(team: Vec<Teammate>, preview: &RoutineImportPreview) -> Vec<rune::Elem
     s.teammates = team;
     crate::pages::show(&mut s, crate::pages::Page::Routines);
     open_chain_draft(&mut s, preview);
-    let mut rt = rune::Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1100.0, 2400.0), rune::Env::new(true, 1.0));
+    let mut rt = rune::Runtime::new(s, draw_routine_window, (1100.0, 2400.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.elements()
 }
@@ -87,7 +87,7 @@ fn one_teammate_on_a_plain_routine_has_no_choice() {
     s.teammates = vec![mate("tm_wren", "Wren", "Code & Migrations")];
     crate::pages::show(&mut s, crate::pages::Page::Routines);
     edit(&mut s, json!({"name": "n", "steps": ["a", "b"], "teammateId": "tm_wren", "handOffs": [{}, {}]}));
-    let mut rt = rune::Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1100.0, 2400.0), rune::Env::new(true, 1.0));
+    let mut rt = rune::Runtime::new(s, draw_routine_window, (1100.0, 2400.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     assert_eq!(who_buttons(&rt.elements()), 0);
 }
@@ -98,13 +98,13 @@ fn use_template_opens_a_chain_in_the_editor_and_a_plain_one_in_the_preview() {
     s.teammates = three();
     crate::pages::show(&mut s, crate::pages::Page::Routines);
     s.routines.templates_open = true;
-    let mut rt = rune::Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1100.0, 4000.0), rune::Env::new(true, 1.0));
-    rt.frame(0.0);
+    let mut rt = rune::Runtime::new(s, draw_routine_window, (1100.0, 4000.0), rune::Env::new(true, 1.0));
+    for _ in 0..6 { rt.frame(0.05); }
     let press = |rt: &mut rune::Runtime<State>, key: &str| {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
-        rt.frame(0.0);
+        for _ in 0..6 { rt.frame(0.05); }
     };
     press(&mut rt, "routine-use-template-fix-a-bug");
     assert!(rt.state.routines.import_preview.is_none(), "a chain is not given to one teammate");

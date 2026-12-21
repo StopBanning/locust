@@ -333,8 +333,14 @@ fn job104_routine_export_keep_is_before_make_inputs() {
     assert!(present(&rt, "routine-export-paths"));
     let keep = element(&rt, "routine-export-keep-paths");
     let change = element(&rt, "routine-export-as-inputs");
-    assert_eq!(keep.text.as_deref(), Some("Keep paths"));
-    assert_eq!(change.text.as_deref(), Some("Make paths inputs"));
+    // RoutineFileDialog.tsx:46 draws a named button with its visible words inside.
+    for (button, label) in [(&keep, "Keep paths"), (&change, "Make paths inputs")] {
+        assert_eq!(button.label.as_deref(), Some(label));
+        assert!(rt.elements().iter().any(|word| word.text.as_deref() == Some(label)
+            && word.rect[0] >= button.rect[0] && word.rect[0] + word.rect[2] <= button.rect[0] + button.rect[2] + 0.1
+            && word.rect[1] >= button.rect[1] && word.rect[1] + word.rect[3] <= button.rect[1] + button.rect[3] + 0.1),
+            "visible button words must remain inside their action");
+    }
     assert!(keep.rect[0] < change.rect[0]);
 }
 

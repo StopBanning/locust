@@ -467,8 +467,10 @@ fn fills_defaults_draws_each_kind_and_a_folder_has_a_picker_with_no_typed_path_f
     assert!(!labelled(&all, "Value for Folder"), "a folder is chosen with the picker, never typed");
     assert!(any_text(&all, "No folder chosen"));
     let run = all.iter().find(|e| e.key.as_deref() == Some("routine-run-submit")).unwrap();
-    assert_eq!(run.text.as_deref(), Some("Run routine"));
-    assert!(run.opacity < 0.5, "Run routine waits for the folder");
+    // RoutineInputs.tsx:69–72; shell.css:11337–11341 draws the actual disabled primary button.
+    assert_eq!(run.label.as_deref(), Some("Run routine"));
+    assert!(any_text(&all, "Run routine"));
+    assert!((run.opacity - 0.5).abs() < 0.01 && !run.focusable, "Run routine waits for the folder");
     assert!(shown(&all, "routine-run-unsettled").is_some(), "and says what is missing");
 }
 
@@ -526,12 +528,18 @@ fn the_import_preview_names_steps_inputs_choices_source_roles_and_present_or_mis
     }
     assert!(labelled(&all, "Give routine to"));
     let import = all.iter().find(|e| e.key.as_deref() == Some("routine-import-confirm")).unwrap();
-    assert!(import.opacity < 0.5, "Import waits for an owner");
+    // RoutineFileDialog.tsx:29–31 disables the primary until an owner is chosen.
+    assert!((import.opacity - 0.5).abs() < 0.01 && !import.focusable, "Import waits for an owner");
     // Chosen, it can be pressed.
     let mut s = import_state(false);
     s.routines.import_preview.as_mut().unwrap().teammate_id = "codec".into();
     let all = draw(s);
-    assert!(chosen(&all, "routine-import-owner-codec"));
+    // RoutineFileDialog.tsx:26: the selected runner is drawn inside the closed combobox.
+    let (index, select) = all.iter().enumerate().find(|(_, e)| e.key.as_deref() == Some("routine-import-owner")).unwrap();
+    assert_eq!(select.role, "combobox");
+    assert_eq!(select.label.as_deref(), Some("Give routine to"));
+    assert!(all.iter().any(|e| e.parent == Some(index) && e.text.as_deref() == Some("Codec")),
+        "the chosen owner is displayed inside this dialog’s Select");
     assert!(all.iter().find(|e| e.key.as_deref() == Some("routine-import-confirm")).unwrap().opacity > 0.9);
     // A starter is added, not imported, with its own words.
     let starter = draw(import_state(true));

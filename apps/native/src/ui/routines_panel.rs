@@ -3194,6 +3194,11 @@ fn save_routine_file_dialog(content: String, suggested: String, tx: &mut Tx) {
 }
 
 #[cfg(test)]
+fn draw_routine_window(s: &State, cx: &mut rune::Cx<State>) -> El {
+    crate::view(s, cx)
+}
+
+#[cfg(test)]
 #[path = "chain_editor_tests.rs"]
 mod chain_editor_tests;
 
@@ -3212,7 +3217,7 @@ mod renderer_handoff_tests {
         s.routines.entry = json!({"name":"Intake to review", "teammateId":"tm_wren", "steps":["Find the bug.","Plan the fix.","Check the plan."], "handOffs":[{},{"teammateId":"tm_atlas"},{"teammateId":"tm_sable","check":true}]});
         s.routines.fields = vec![field("Intake to review"), field("")];
         s.routines.steps = ["Find the bug.", "Plan the fix.", "Check the plan."].into_iter().map(field).collect();
-        let mut rt = rune::Runtime::new(s, |s,_| view(s, &Palette::new(true)), (1100.0,1800.0), rune::Env::new(true,1.0)); rt.frame(0.0); rt
+        let mut rt = rune::Runtime::new(s, draw_routine_window, (1100.0,1800.0), rune::Env::new(true,1.0)); rt.frame(0.0); rt
     }
     fn card_text(r: Value, count: usize) -> String {
         let mut s=State::default(); s.teammates=team().into_iter().take(count).collect();
@@ -3266,7 +3271,7 @@ mod renderer_unowned_tests {
         s
     }
     fn runtime(s: State) -> rune::Runtime<State> {
-        let mut rt = rune::Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1200.0, 1800.0), rune::Env::new(true, 1.0));
+        let mut rt = rune::Runtime::new(s, draw_routine_window, (1200.0, 1800.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         rt
     }
@@ -3377,7 +3382,7 @@ mod renderer_runner_interaction_tests {
         let mut s = State::default();
         s.teammates = native::parse_roster(&json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_wren","name":"Wren","role":"Code & Migrations","hue":"lime","createdAt":"2026-09-05T05:00:00.000Z"}]}).to_string()).unwrap();
         edit(&mut s, json!({"name":"Nightly tidy","steps":["Tidy the notes folder."]}));
-        let mut rt = rune::Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1200.0, 1800.0), rune::Env::new(true, 1.0));
+        let mut rt = rune::Runtime::new(s, draw_routine_window, (1200.0, 1800.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         assert!(save_refusal(&rt.state).is_some());
         let (x, y) = rt.find("routine-runner-tm_wren").unwrap();
@@ -3451,7 +3456,7 @@ mod routine_hook_ui_tests {
         )
         .unwrap();
         edit(&mut s, json!({"name":"Event","steps":["Read the event"],"teammateId":"tm_wren","schedule":{"kind":"hook"}}));
-        let mut rt = rune::Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1200.0, 1800.0), rune::Env::new(true, 1.0));
+        let mut rt = rune::Runtime::new(s, draw_routine_window, (1200.0, 1800.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         let words: String = rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n");
         assert!(words.contains("When a link is called"));
@@ -3475,10 +3480,11 @@ mod routine_hook_ui_tests {
             "schedule":{"kind":"hook"},
             "history":[{"kind":"missed","dueAt":"2026-10-02T09:00:00.000Z","recordedAt":"2026-10-02T09:00:00.000Z","hookCalls":3}]
         }]});
+        crate::pages::show(&mut s, crate::pages::Page::Routines);
         let row = s.routines.file["routines"][0].clone();
         edit(&mut s, row);
         s.routines.hook_state = Some(("rt_hook".into(), RoutineHookState::url("https://example.test/v1/room/abc/hook/tok123")));
-        let mut rt = rune::Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1200.0, 1800.0), rune::Env::new(true, 1.0));
+        let mut rt = rune::Runtime::new(s, draw_routine_window, (1200.0, 1800.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         let words: String = rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n");
         assert!(words.contains("https://example.test/v1/room/abc/hook/tok123"));
@@ -3498,7 +3504,7 @@ mod routine_hook_ui_tests {
         .unwrap();
         edit(&mut s, json!({"name":"Event","steps":["Read the event"],"teammateId":"tm_wren","schedule":{"kind":"hook"}}));
         s.routines.remote_browser = true;
-        let mut rt = rune::Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1200.0, 1800.0), rune::Env::new(true, 1.0));
+        let mut rt = rune::Runtime::new(s, draw_routine_window, (1200.0, 1800.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         let words: String = rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n");
         assert!(words.contains(LINK_ON_THIS_COMPUTER), "{words}");
@@ -3551,6 +3557,10 @@ mod a_routine_runs_on_its_teammates_route_tests;
 #[cfg(test)]
 #[path = "routine_editor_title_tests.rs"]
 mod routine_editor_title_tests;
+
+#[cfg(test)]
+#[path = "routine_new_runner_tests.rs"]
+mod routine_new_runner_tests;
 
 #[cfg(test)]
 #[path = "routines_screen_ported_tests.rs"]
