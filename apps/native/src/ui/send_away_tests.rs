@@ -1106,6 +1106,21 @@ fn stop_on_a_start_opened_again_before_its_answer_is_sent_once() {
     let _ = first.send(Err(REFUSAL.into()));
 }
 
+// Electron main c29efbfd1 App.tsx:6148: words only while the run is still active.
+#[test]
+fn a_start_left_behind_that_ended_before_its_stop_says_nothing_over_another_view() {
+    if ran_in_its_own_process("a_start_left_behind_that_ended_before_its_stop_says_nothing_over_another_view") { return; }
+    let StoppedStart { starts, turns, _hook, _folder } = stop_pressed_on_the_second_start(Some(stop_press_ui::ALREADY_ENDED));
+    let TwoStarts { mut rt, first, second, landed, .. } = starts;
+    press(&mut rt, "sidebar-home-button");
+    answer(&mut rt, &second, &landed, started("second-start"));
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"]);
+    assert_ne!(rt.state.status, stop_press_ui::ALREADY_ENDED);
+    assert!(!rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(stop_press_ui::ALREADY_ENDED)));
+    let _ = first.send(Err(REFUSAL.into()));
+}
+
 // Electron main c29efbfd1 App.tsx:6144–6151 says why on the run; here a failed Stop is the window's status line.
 #[test]
 fn a_stop_that_fails_for_a_start_left_behind_is_said_like_any_failed_stop() {

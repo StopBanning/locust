@@ -322,6 +322,8 @@ fn poll_stops(s: &mut State) -> bool {
         if let Some(Err(error)) = stop.answer.take() {
             // It may still be running, so Stop is offered on it again.
             if s.stop_acknowledged.as_ref() == Some(&stop.conversation) { s.stop_acknowledged = None; }
+            // App.tsx:6148: a run that ended by itself first gets no words, and these would be read as the shown one's.
+            if error == stop_press_ui::ALREADY_ENDED { continue; }
             s.status = error;
             s.status_tone = StatusTone::Red;
         }

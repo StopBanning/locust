@@ -85,6 +85,9 @@ pub(super) fn named(s: &mut State) -> bool {
     true
 }
 
+/// Why a Stop had nothing to stop: the turn finished by itself first.
+pub(super) const ALREADY_ENDED: &str = "That turn had already ended.";
+
 /// Asks for one conversation's turn to stop, by its id alone, whatever is on screen. Waits for the answer, so call it
 /// off the window's thread.
 pub(super) fn stop_by_id(native: bool, id: &str) -> Result<String, String> {
@@ -95,7 +98,7 @@ pub(super) fn stop_by_id(native: bool, id: &str) -> Result<String, String> {
         return api.stop(&key);
     }
     if native {
-        return Err("That turn had already ended.".to_owned());
+        return Err(ALREADY_ENDED.to_owned());
     }
     Engine::local().and_then(|e| e.stop_turn(id)).map_err(|words| {
         if native::door_unreachable(&words) { STOP_ELSEWHERE.to_owned() } else { words }
