@@ -217,6 +217,13 @@ fn the_phone_conversation_uses_am_and_pm_despite_a_twenty_four_hour_setting() {
     assert_eq!(phone_clock_says("de-DE", &times), ["5:34 PM", "9:05 AM", "12:00 AM", "12:00 PM"]);
 }
 
+#[test]
+fn the_phone_clock_is_in_the_phones_own_language() {
+    let times = ["2026-11-22T22:34:00Z", "2026-11-22T14:05:00Z"];
+    assert_eq!(phone_clock_says("en-GB", &times), ["5:34 pm", "9:05 am"]);
+    assert_eq!(phone_clock_says("ja-JP", &times), ["午後5:34", "午前9:05"]);
+}
+
 fn phone_clock_script() -> String {
     let html = phone_page(PhonePageVia::Lan, None);
     let (_, after_start) = html.split_once("  function clock(at) {").expect("phone page has a conversation clock");
