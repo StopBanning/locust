@@ -10,14 +10,18 @@ impl Drop for Folder {
 }
 
 fn fixture(dark: bool) -> (Folder, rune::Runtime<State>) {
+    fixture_with_html(dark, "preview.html", HTML)
+}
+
+fn fixture_with_html(dark: bool, name: &str, html: &str) -> (Folder, rune::Runtime<State>) {
     let folder = Folder(std::env::temp_dir().join(format!("file-view-page-{}-{}", std::process::id(), locust_core::invariants::unique_nanos())));
     std::fs::create_dir_all(&folder.0).unwrap();
-    std::fs::write(folder.0.join("preview.html"), HTML).unwrap();
+    std::fs::write(folder.0.join(name), html).unwrap();
     let mut s = State::default();
     if dark { crate::scenes::thread_rich_scene(&mut s); } else { crate::scenes::thread_rich_light_scene(&mut s); }
     s.demo = false;
     s.ledger.as_mut().unwrap().header.folder = Some(folder.0.to_string_lossy().into_owned());
-    crate::reply_actions::open_file(&mut s, crate::reply_actions::FileTarget { path: "preview.html".into(), start: 0, end: 0 });
+    crate::reply_actions::open_file(&mut s, crate::reply_actions::FileTarget { path: name.into(), start: 0, end: 0 });
     let mut rt = rune::Runtime::with_text(s, crate::view, (1219.0, 800.0), rune::Env::new(dark, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")));
     rt.frame(0.25);
@@ -87,6 +91,64 @@ fn opening_html_mounts_its_own_surface_and_only_page_has_point_or_reload() {
         assert!(crate::invariants::lock(rt.state.file_view_page.host.as_ref().unwrap()).tabs.is_empty());
         press(&mut rt, "file-reader/page");
         assert!(matches!(take_commands(&rt.state)[..], [Command::Load(_)]));
+    }
+}
+
+fn css_value(rule: &str, property: &str) -> &'static str {
+    let body = CSS.split_once(rule).unwrap().1.split_once('}').unwrap().0;
+    body.split(';').map(str::trim).find_map(|decl| {
+        let (name, value) = decl.split_once(':')?;
+        (name == property).then(|| value.trim())
+    }).unwrap_or_else(|| panic!("missing {property} in {rule}"))
+}
+
+fn css_token(value: &str) -> &str {
+    value.strip_prefix("var(--lc-").unwrap().strip_suffix(')').unwrap()
+}
+
+// FileViewer.tsx:363–370; ColouredCode.tsx:30–46; shell.css:1544–1561,21192–21197,21484–21491.
+// The full window opens a disk fixture and presses its Source tab. The wide line must move inside
+// the pre, never resize the pane; the source includes its whitespace, with no prepended numbers.
+#[test]
+fn html_source_is_unnumbered_coloured_mono_and_scrolls_inside_its_own_pre() {
+    let body = format!("<!doctype html>\n<html lang=\"en\">\n  <!-- A comment. -->\n  <p class=\"hero\">café &amp; {}</p>\n</html>", "wide ".repeat(100));
+    let rule = "\n.lc-viewer__code {";
+    assert_eq!(css_value(rule, "white-space"), "pre");
+    assert_eq!(css_value(rule, "overflow-x"), "auto");
+    assert_eq!(css_token(css_value(rule, "font-family")), "font-mono");
+    for (dark, name) in [(true, "preview.html"), (false, "preview.htm")] {
+        let (_folder, mut rt) = fixture_with_html(dark, name, &body);
+        let _ = take_commands(&rt.state);
+        press(&mut rt, "file-reader/source");
+        let code = info(&rt, "file-reader/html-source");
+        let scroll = info(&rt, "file-reader/html-source-scroll");
+        let pane = info(&rt, "file-reader");
+        let ground = crate::look::tokens(dark);
+        let font_px = ground.px(css_token(css_value(rule, "font-size")));
+        let leading: f32 = css_value(rule, "line-height").parse().unwrap();
+        assert_eq!(code.text.as_deref(), Some(body.as_str()), "authored bytes, not numbered rows");
+        assert_eq!(code.text_color, Some(ground.color(css_token(css_value(rule, "color")))));
+        let a11y: Vec<serde_json::Value> = serde_json::from_str(&rt.a11y_json()).unwrap();
+        assert_eq!(a11y.iter().find(|e| e["p"] == code.path).unwrap()["s"].as_f64(), Some(f64::from(font_px)));
+        assert!((code.rect[3] - body.lines().count() as f32 * font_px * leading).abs() < 0.2,
+            "a source line never wraps: {:?}", code.rect);
+        assert!(code.rect[2] > scroll.rect[2] + 120.0, "the code is wider than its pre, not the viewer");
+        assert!(scroll.rect[0] >= pane.rect[0] && scroll.rect[0] + scroll.rect[2] <= pane.rect[0] + pane.rect[2]);
+        // Shiki's pinned HTML grammar gives tags/quoted values string-expression,
+        // attributes function, assignment keyword and comments comment (codeColors.ts:37,140–143,171–173).
+        for property in ["--shiki-token-string-expression", "--shiki-token-function", "--shiki-token-keyword", "--shiki-token-comment"] {
+            let ink = ground.color(css_token(css_value(".lc-code,\n.lc-viewer__code,\n.lc-diff {", property)));
+            assert!(rt.instances.iter().filter(|instance| instance.params[1] == rune::render::KIND_GLYPH).any(|instance| {
+                instance.rect[0] >= scroll.rect[0] && instance.rect[0] < scroll.rect[0] + scroll.rect[2]
+                    && instance.rect[1] >= scroll.rect[1] && instance.rect[1] < scroll.rect[1] + scroll.rect[3]
+                    && [ink.premul(1.0), ink.premul_srgb(1.0)].contains(&instance.fill)
+            }), "source ink {property}, dark={dark}");
+        }
+        rt.wheel_xy(scroll.rect[0] + 100.0, scroll.rect[1] + 28.0, -180.0, 0.0);
+        rt.frame(0.30);
+        rt.frame(0.40);
+        assert!(info(&rt, "file-reader/html-source").rect[0] < code.rect[0] - 20.0);
+        assert_eq!(info(&rt, "file-reader").rect, pane.rect, "only the pre scrolls sideways");
     }
 }
 
