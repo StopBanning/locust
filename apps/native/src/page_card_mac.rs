@@ -4,8 +4,12 @@ use crate::browser::Shared;
 use locust_core::page_wheel::{Part, To, Wheel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, sel};
 use objc2_app_kit::{NSEvent, NSEventPhase, NSView};
-use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize};
-use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
+use locust_core::page_still::{Picture, width_to_take};
+use objc2_app_kit::NSImage;
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo, kCGColorSpaceSRGB};
+use objc2_foundation::{NSError, NSNumber, NSObjectProtocol, NSPoint, NSRect, NSSize};
+use objc2_web_kit::{WKSnapshotConfiguration, WKWebView, WKWebViewConfiguration};
 use std::cell::RefCell;
 
 struct Ivars {
@@ -81,4 +85,40 @@ pub(super) fn window_onto(mtm: MainThreadMarker, view: &WKWebView) -> Retained<N
     frame.addSubview(view);
     frame.setHidden(true);
     frame
+}
+
+/// A still picture of what `view` shows, once WebKit has painted it; `done` is told either way, and never keeps the view.
+pub(super) fn picture(view: Option<&WKWebView>, done: impl Fn(Option<Picture>) + 'static) {
+    let (Some(view), Some(mtm)) = (view, MainThreadMarker::new()) else { return done(None) };
+    let size = view.bounds().size;
+    let scale = view.window().map_or(2., |window| window.backingScaleFactor());
+    let wide = width_to_take([size.width, size.height], scale);
+    // SAFETY: WebKit hands the handler an image or null, on the main thread.
+    let taken = block2::RcBlock::new(move |image: *mut NSImage, _error: *mut NSError| done(unsafe { image.as_ref() }.and_then(pixels)));
+    // SAFETY: made and called on the main thread; the handler has the shape WebKit asks for.
+    unsafe {
+        let config = WKSnapshotConfiguration::new(mtm);
+        config.setAfterScreenUpdates(true);
+        if wide < size.width { config.setSnapshotWidth(Some(&NSNumber::new_f64(wide))); }
+        view.takeSnapshotWithConfiguration_completionHandler(Some(&config), &taken);
+    }
+}
+
+/// `image` as Rune draws one: sRGB, four bytes a pixel, rows top first.
+fn pixels(image: &NSImage) -> Option<Picture> {
+    // SAFETY: no rectangle, context or hints: the image's own best picture of itself.
+    let image = unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }?;
+    let (width, height) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
+    if width == 0 || height == 0 { return None; }
+    let mut rgba = vec![0u8; width * height * 4];
+    // SAFETY: a constant Core Graphics exports.
+    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))?;
+    // SAFETY: `rgba` holds `height` rows of `width` four-byte pixels, and outlives the context.
+    let context = unsafe {
+        CGBitmapContextCreate(rgba.as_mut_ptr().cast(), width, height, 8, width * 4, Some(&space), CGImageAlphaInfo::PremultipliedLast.0)
+    }?;
+    // A page is drawn on white where it draws nothing itself, so its pixels are opaque, and straight alpha is the same.
+    CGContext::draw_image(Some(&context), CGRect::new(CGPoint::new(0., 0.), CGSize::new(width as f64, height as f64)), Some(&image));
+    drop(context);
+    Some(Picture { width: width as u32, height: height as u32, rgba })
 }

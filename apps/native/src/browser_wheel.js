@@ -25,7 +25,16 @@
   let under = null
   const look = () => say(room(under?.isConnected ? under : document.scrollingElement))
   addEventListener('mouseover', (event) => { under = event.target; look() }, { passive: true })
-  addEventListener('scroll', look, { capture: true, passive: true })
+  // While part of the page is seen in a still picture, that has to follow (core `page_still`).
+  let telling = 0
+  const scrolled = () => {
+    look()
+    telling ||= setTimeout(() => {
+      telling = 0
+      handler.postMessage(JSON.stringify({ kind: 'scrolled' }))
+    }, 100)
+  }
+  addEventListener('scroll', scrolled, { capture: true, passive: true })
   addEventListener('resize', look, { passive: true })
   addEventListener('load', look)
   // A page that uses the wheel itself (a map, a canvas) keeps it, as a frame that prevents it does. Asked once the

@@ -1118,6 +1118,11 @@ fn mic_allow(l: &crate::look::controls::Look) -> El {
         .on_press_tx(allow_openai)
 }
 
+/// The key of what [`mic_notice`] shows.
+pub(super) fn mic_notice_key(s: &State) -> Option<&'static str> {
+    if s.voice.consent_for.is_some() { Some("voice-consent") } else { s.voice.note.as_ref().map(|_| "voice-note") }
+}
+
 pub(super) fn mic_notice(s: &State, p: &Palette) -> Option<El> {
     let l = crate::look::controls::Look::new(p.dark);
     if s.voice.consent_for.is_some() {

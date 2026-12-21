@@ -59,6 +59,7 @@ define_class!(
                 }
                 if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
                     let mut host = crate::invariants::lock(&self.ivars().host);
+                    if value["kind"] == "scrolled" { host.page_scrolled(self.ivars().id); }
                     if let Some(tab) = host.tabs.iter_mut().find(|t| t.id == self.ivars().id) {
                         if value["kind"] == "console" {
                             crate::browser::bounded_log(&mut tab.console, value);
@@ -649,6 +650,15 @@ pub fn sync_file_preview(shared: &Shared, hint: Option<&PointHint>) -> Result<bo
 pub fn sync_cards(shared: &Shared) -> Result<bool, String> {
     sync_in(shared, &CARD_PAGES, None)
 }
+/// Takes a still picture of the page in card tab `tab`, with WebKit's own `takeSnapshot`, and lands it as number `number`:
+/// in memory only. Called with neither the host nor the views borrowed, in case WebKit answers at once.
+pub(crate) fn picture_card(tab: u64, number: u64, picture: std::sync::Arc<crate::page_card_ui::Held>, wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
+    let page = CARD_PAGES.with(|n| n.borrow().pages.get(&tab).map(|p| p.view.clone()));
+    card::picture(page.as_deref(), move |taken| {
+        picture.land(number, taken);
+        if let Some(wake) = &wake { wake(); }
+    });
+}
 fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Native>>, hint: Option<&PointHint>) -> Result<bool, String> {
     let Some(mtm) = MainThreadMarker::new() else {
         return Err("Browser views require the UI thread.".into());
@@ -799,8 +809,9 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
             let mut h=crate::invariants::lock(shared);
             let mut overlay_page = None;
             for (id,p) in &mut n.pages {unsafe {
-                let cut=h.places.as_ref().map(|places|places.get(id).and_then(crate::browser::Place::cut));
-                let here=match &cut{Some(cut)=>cut.is_some(),None=>h.active==Some(*id)&&h.rect[2]>0.&&h.rect[3]>0.};
+                let place=h.places.as_ref().map(|places|places.get(id).copied());
+                let cut=place.map(|place|place.and_then(|place|place.cut()));
+                let here=match &place{Some(place)=>place.is_some(),None=>h.active==Some(*id)&&h.rect[2]>0.&&h.rect[3]>0.};
                 let visible=p.ready.get()&&!h.occluded&&h.open&&h.refusal.is_none()&&here;
                 let outer: &NSView = match &p.frame { Some(frame) => frame, None => &p.view };
                 if outer.superview().is_none() { parent.addSubview(outer); p.layout = Default::default(); }
@@ -809,15 +820,19 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
                 p.layout.apply([x as f64,y,w.max(0.) as f64,height.max(0.) as f64], |[x,y,w,height]| {
                     outer.setFrame(NSRect::new(NSPoint::new(x,y),NSSize::new(w,height)));
                 });
-                if let (Some(frame), Some(Some((seen, page)))) = (&p.frame, cut) {
-                    // A plain NSView counts up from its bottom edge.
-                    let [left, top, wide, tall] = page.map(f64::from);
-                    p.inside.apply([left, seen[3] as f64 - top - tall, wide, tall], |[x,y,w,height]| {
+                if let (Some(frame), Some(Some(place))) = (&p.frame, place) {
+                    // A plain NSView counts up from its bottom edge. A page that gives way to its picture keeps its size
+                    // behind an empty frame: hidden, WebKit stops running its frames, and may have none ready when it is back.
+                    let inside = match place.cut() {
+                        Some((seen, [left, top, wide, tall])) => [left, seen[3] - top - tall, wide, tall],
+                        None => [0., 0., place.rect[2], place.rect[3]],
+                    };
+                    p.inside.apply(inside.map(f64::from), |[x,y,w,height]| {
                         p.view.setFrame(NSRect::new(NSPoint::new(x,y),NSSize::new(w,height)));
                     });
                     frame.setHidden(!visible);
                 } else if let Some(frame) = &p.frame { frame.setHidden(true); }
-                if !visible&& let Some(window)=parent.window()&& window.firstResponder().and_then(|r|r.downcast::<NSView>().ok()).is_some_and(|v|v.isDescendantOf(&p.view)){window.makeFirstResponder(Some(parent));}
+                if (!visible||cut==Some(None))&& let Some(window)=parent.window()&& window.firstResponder().and_then(|r|r.downcast::<NSView>().ok()).is_some_and(|v|v.isDescendantOf(&p.view)){window.makeFirstResponder(Some(parent));}
                 p.view.setHidden(!visible);
                 if visible && hint.is_some() { overlay_page = Some((*id, p.view.clone())); }
                 if let Some(t)=h.tabs.iter_mut().find(|t|t.id==*id){

@@ -21,7 +21,7 @@ fn thread(name: &str, writes: &[(&str, &str)]) -> (Temp, rune::Runtime<State>) {
             .child(col().w_full()
                 .child(message_column(&s.ledger.as_ref().unwrap().items, "Codec", &Palette::new(true), s))
                 .child(el().w_full().h(3000.0).min_h(3000.0)));
-        built(s);
+        built(s, |_| None);
         drawn
     }, (800.0, HIGH), rune::Env::new(true, 1.0));
     rt.poll = Some(|s, _, tx| poll(s, tx));
@@ -193,14 +193,16 @@ fn a_smaller_trouble_is_said_and_the_page_goes_on() {
 #[test]
 fn a_page_steps_aside_for_what_opens_over_it() {
     let (_t, mut rt) = thread("covered", &[("index.html", PAGE)]);
-    assert!(!host(&rt.state).occluded);
+    let given = |s: &State| host(s).places.as_ref().unwrap().values().all(|place| place.cut().is_none());
+    assert!(!given(&rt.state));
     rt.poll = None;
     rt.update(|s, _| s.palette_open = true);
     rt.frame(0.05);
-    assert!(host(&rt.state).occluded, "in the build that opens it");
+    // Nothing has loaded here, so there is no picture to wait for (page_still_ui_tests.rs has the pictures).
+    assert!(given(&rt.state), "in the build that opens it");
     rt.update(|s, _| s.palette_open = false);
     rt.frame(0.05);
-    assert!(!host(&rt.state).occluded);
+    assert!(!given(&rt.state));
     assert_eq!(running(&rt.state).len(), 1, "it went on all the while");
     // The way back down floats over the scroll's end, where no page may cover it.
     let whole = through(&rt.state);
@@ -237,7 +239,7 @@ fn a_page_is_cut_to_the_scroll() {
 fn the_window_keeps_the_cards_pages_in_step() {
     let main = include_str!("../main.rs");
     assert!(main.contains("changed |= page_card_ui::poll(s, tx);"));
-    assert!(main.contains("    page_card_ui::built(s);\n    app\n"));
+    assert!(main.contains("    page_card_ui::built(s, |key| cx.layout(key));\n    app\n"));
     let mac = include_str!("../browser_mac.rs");
     // The FileViewer's own surface and rules, in a third place: attached, hidden and disposed of with the others.
     assert_eq!(mac.matches("for host in [&NATIVE, &FILE_PREVIEW, &CARD_PAGES]").count(), 3);

@@ -55,6 +55,10 @@ pub struct Tab {
     pub failed: Option<String>,
     /// Whether the part of the page under the pointer can still scroll up, and down (browser_wheel.js; `page_wheel`).
     pub room: [bool; 2],
+    /// Part of the page is seen in a still picture (`page_still`), so the window is told when it scrolls.
+    pub watched: bool,
+    /// It has scrolled since that was last looked at.
+    pub scrolled: bool,
 }
 /// Where one of several pages shown at once sits in the window, and what part of the window it may be seen through.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -153,6 +157,13 @@ impl Host {
         self.say(why.to_owned());
     }
 
+    /// The page in tab `id` scrolled. Said once until it is looked at, so a page cannot keep the window awake with it.
+    pub fn page_scrolled(&mut self, id: u64) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.watched && !t.scrolled) else { return };
+        tab.scrolled = true;
+        if let Some(wake) = &self.wake_first_tab { wake(); }
+    }
+
     pub fn end_activity(&mut self, ticket: u64) {
         if self.activities.remove(&ticket).is_some() {
             self.activity_revision += 1;
@@ -196,6 +207,8 @@ impl Host {
             commands: VecDeque::new(),
             failed: None,
             room: [false; 2],
+            watched: false,
+            scrolled: false,
         });
         self.active = Some(self.next);
         self.open = true;

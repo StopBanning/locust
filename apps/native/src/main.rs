@@ -4011,7 +4011,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     // A folded card, another conversation, a menu: a page's web view goes the moment its card does.
-    page_card_ui::built(s);
+    page_card_ui::built(s, |key| cx.layout(key));
     app
         // Locust taps you on the shoulder only while its window is elsewhere (attention.ts shouldNotify).
         .on_window_focus(|s: &mut State, focused: bool, _tx: &mut Tx| {
