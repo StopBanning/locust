@@ -140,6 +140,63 @@ fn stale_listener_is_not_running() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A slow listener can keep its fd after the stop's bounded wait. Use a per-door
+/// gate, not a timing guess, and release it without relying on the assertion.
+#[cfg(target_os = "linux")]
+fn check_closed_while_listener_is_parked(close: impl FnOnce(&Door)) {
+    use std::sync::mpsc;
+
+    let dir = temp("stdio-parked-listener");
+    let (entered, waiting) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let resume = Mutex::new(resume);
+    let mut door = echo_door(&dir);
+    door.before_accept = Some(Arc::new(move || {
+        entered.send(()).unwrap();
+        let _ = resume.lock().unwrap().recv();
+    }));
+    assert!(door.set_enabled(true).settings.enabled);
+    waiting.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+    let file = door.connection_path();
+    let (url, _) = read_connection(&file).unwrap();
+    let port = url::Url::parse(&url).unwrap().port().unwrap();
+    let saved = std::fs::read(&file).unwrap();
+
+    close(&door);
+    assert!(!file.exists());
+    // If the listener is still live, a client can connect now, even though
+    // disabling completed. Keep that stream until the worker is released.
+    let connection = TcpStream::connect(("127.0.0.1", port));
+    release.send(()).unwrap();
+    assert_eq!(
+        connection.unwrap_err().kind(),
+        std::io::ErrorKind::ConnectionRefused,
+        "a closed door must not accept a TCP handshake while its worker is parked"
+    );
+    std::fs::write(&file, saved).unwrap();
+    assert_eq!(
+        call(&file, "list_teammates"),
+        bridge_result("Locust is not running. Open it and try again.", true)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn disabling_closes_the_listen_socket_even_if_its_worker_cannot_run_yet() {
+    // other-apps-reach-locust-through-stdio.test.ts:85–92; locust-mcp-host.ts:129–137.
+    check_closed_while_listener_is_parked(|door| {
+        assert!(!door.set_enabled(false).settings.enabled);
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quitting_closes_the_listen_socket_even_if_its_worker_cannot_run_yet() {
+    // locust-mcp-host.ts:251 calls the same awaited stop at quit.
+    check_closed_while_listener_is_parked(Door::dispose);
+}
+
 // case: does not retry or claim nothing ran when a connection drops after the app received the request
 #[test]
 fn dropped_request_is_never_retried() {
