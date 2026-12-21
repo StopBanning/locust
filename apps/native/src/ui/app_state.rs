@@ -526,7 +526,6 @@ pub(super) struct State {
     pub(super) approval_replies: HashMap<String, Latest<Result<(), String>>>,
     /// A successful response can land before the engine's next waiting snapshot.
     pub(super) approval_delivered: std::collections::HashSet<String>,
-    pub(super) approval_keyboard_card: Option<String>,
     pub(super) approval_notice: Option<String>,
     // --- M4b composer (Electron Composer.tsx) ---
     pub(super) drafts: composer::Drafts,
@@ -922,7 +921,6 @@ impl Default for State {
             approval_forms: HashMap::new(),
             approval_replies: HashMap::new(),
             approval_delivered: Default::default(),
-            approval_keyboard_card: None,
             approval_notice: None,
             drafts: composer::Drafts::default(),
             attached: Vec::new(),

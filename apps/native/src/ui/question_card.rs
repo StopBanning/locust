@@ -17,12 +17,9 @@ pub(super) struct Answers {
 /// A number key on the card (questionKeys.ts, 0.801): 1 to 9 choose that option of the question the focus is in, else
 /// of the first still without a choice. Not while a field takes the typing, nor with Ctrl, Alt or Cmd held.
 pub(super) fn handle_key(s: &mut State, event: &KeyEvent) -> bool {
-    let eligible = || crate::approval_card::active_approvals(s).filter(|card| {
-        !card.questions.is_empty() && card.answer_in.is_none()
-            && !s.approval_replies.contains_key(&card.approval_id)
-    });
-    let Some(card) = eligible().find(|card| s.approval_keyboard_card.as_deref() == Some(&card.approval_id))
-        .or_else(|| eligible().next()) else { return false };
+    // ApprovalCard.tsx:57–72 gives number keys only to the first rendered question form.
+    let Some(card) = crate::approval_card::active_approvals(s).find(|card| !card.questions.is_empty() && card.answer_in.is_none())
+        .filter(|card| !s.approval_replies.contains_key(&card.approval_id)) else { return false };
     let Key::Text(ref key) = event.key else { return false };
     let modified = event.mods.cmd || event.mods.ctrl || event.mods.alt;
     let typing = s.draft.focused || crate::approval_card::typing_reason(s)
@@ -39,10 +36,9 @@ pub(super) fn handle_key(s: &mut State, event: &KeyEvent) -> bool {
         .collect();
     let answer = locust_core::question_keys::number_key_answer(key, modified, typing, &questions, &inputs.chosen, inputs.focused.as_deref());
     let Some((question, label)) = answer else { return false };
-    let inputs = &mut s.approval_forms.entry(id.clone()).or_default().answers;
+    let inputs = &mut s.approval_forms.entry(id).or_default().answers;
     inputs.chosen.insert(question.clone(), label);
     inputs.focused = Some(question);
-    s.approval_keyboard_card = Some(id);
     true
 }
 
@@ -70,7 +66,6 @@ impl Target {
     fn inputs_mut<'s>(&self, s: &'s mut State) -> &'s mut Answers {
         match self {
             Self::Main { approval_id, .. } => {
-                s.approval_keyboard_card = Some(approval_id.clone());
                 &mut s.approval_forms.entry(approval_id.clone()).or_default().answers
             }
             Self::Side { mission, approval_id } => {

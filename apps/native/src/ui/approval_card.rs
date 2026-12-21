@@ -81,9 +81,6 @@ pub(super) fn dismiss(s: &mut State, id: &str) {
     s.pending_approvals.retain(|card| card.approval_id != id);
     s.approval_forms.remove(id);
     s.approval_delivered.insert(id.to_owned());
-    if s.approval_keyboard_card.as_deref() == Some(id) {
-        s.approval_keyboard_card = None;
-    }
 }
 
 fn reply_finished(s: &mut State, id: &str, result: Result<(), String>) {
@@ -136,10 +133,14 @@ fn decide(s: &mut State, id: &str, decision: approval::Decision) {
     if decision != approval::Decision::Deny && fresh(s, id) {
         return;
     }
-    let reason = s.approval_forms.get(id).map(|form| {
-        form.reason.text.split_whitespace().collect::<Vec<_>>().join(" ")
-    }).filter(|reason| !reason.is_empty()).map(|reason| locust_core::groups::utf16_prefix(&reason, APPROVAL_REASON_LIMIT));
+    let reason = edited_reason(s, id);
     reply(s, id, move |id| locust_core::engine_api::api().decide(&id, decision, reason));
+}
+
+fn edited_reason(s: &State, id: &str) -> Option<String> {
+    s.approval_forms.get(id).map(|form| {
+        form.reason.text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }).filter(|reason| !reason.is_empty()).map(|reason| locust_core::groups::utf16_prefix(&reason, APPROVAL_REASON_LIMIT))
 }
 
 #[cfg(test)]
@@ -168,8 +169,18 @@ fn save_approval_rule(s: &mut State, id: &str, effect: crate::approval_rules::Ru
     if effect == crate::approval_rules::RuleEffect::Allow && fresh(s, id) {
         return;
     }
-    // This single host call persists the rule and answers the held request.
-    reply(s, id, move |_| locust_core::engine_api::api().save_rule_and_decide(&card, effect));
+    let decision = if effect == crate::approval_rules::RuleEffect::Deny {
+        approval::Decision::Deny
+    } else {
+        approval::Decision::ApproveOnce
+    };
+    let reason = edited_reason(s, id);
+    // This legacy-named engine method saves the rule; the reply is a second host call for the same ID.
+    reply(s, id, move |id| {
+        let engine = locust_core::engine_api::api();
+        engine.save_rule_and_decide(&card, effect)?;
+        engine.decide(&id, decision, reason)
+    });
 }
 
 fn runtime_display_name(runtime: &str) -> &'static str {
