@@ -269,7 +269,11 @@ fn save_conversation_from_shelf(s: &mut State, mission_id: &str) {
 /// Save conversation as routine from the header: keep the conversation behind the editor.
 /// `openSaveRoutine` sets only the dialog (App.tsx:6852–6885,11688–11742).
 pub(super) fn save_conversation(s: &mut State, tip: &str) {
-    let teammate = selected_conversation(s).map(|(t, _)| t.name.clone()).unwrap_or_default();
+    // The header and the sidebar use this route. An offscreen click must
+    // not inherit the teammate of the conversation still on screen.
+    let teammate = s.recent.iter().find(|row| row.id == tip).map(|row| row.teammate.clone())
+        .or_else(|| selected_conversation(s).filter(|(_, c)| c.conversation_id.as_deref() == Some(tip))
+            .map(|(t, _)| t.name.clone())).unwrap_or_default();
     let Some(saved) = (s.routines.read_saved)(tip) else { return };
     if saved.draft.is_none() {
         return;

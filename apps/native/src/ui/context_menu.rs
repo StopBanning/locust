@@ -143,6 +143,42 @@ fn row_top(items: &[Item], index: usize) -> f32 {
     y
 }
 
+// App.tsx:1168–1188,1299–1321,1344–1349. Check again when a menu
+// item acts, because a new receipt can arrive while the menu is open.
+const STILL_STARTING: &str = "This conversation is still starting. It can be changed once its first receipt lands.";
+const ASSIGN_RUNNING: &str = "Wait for the run to finish before handing it over.";
+const SAVE_RUNNING: &str = "This is still running. It can be saved when it finishes.";
+const NO_STEPS: &str = "Nothing here was typed by you, so there are no steps to replay.";
+
+fn mission_active(s: &State, id: &str) -> bool {
+    s.recent.iter().any(|m| m.id == id && m.state == "running")
+        || s.ledger_summaries.get(id).is_some_and(|m| m.running)
+        || s.flight.as_ref().is_some_and(|f| f.conversation_id.as_deref() == Some(id))
+        || s.ledger.as_ref().is_some_and(|p| p.snapshot.tip == id && p.snapshot.running)
+}
+
+fn blocked(s: &State, id: &str, running: &'static str) -> Option<&'static str> {
+    if id.starts_with("pending:") { Some(STILL_STARTING) }
+    else if mission_active(s, id) { Some(running) }
+    else { None }
+}
+
+fn assign_item(s: &State, id: &str) -> Option<Item> {
+    if s.teammates.is_empty() { return None; }
+    let owner = s.mission_owners.get(id);
+    Some(Item::new("Assign to", "").refused(blocked(s, id, ASSIGN_RUNNING)).list(
+        s.teammates.iter().map(|mate|
+            Item::new(&mate.name, &format!("assign:{}", mate.id)).checked(owner == Some(&mate.id))
+        ).collect()
+    ))
+}
+
+fn save_routine_item(s: &State, id: &str) -> Item {
+    let reason = blocked(s, id, SAVE_RUNNING).or_else(||
+        (s.routines.read_saved)(id).and_then(|r| r.draft).is_none().then_some(NO_STEPS));
+    Item::new("Save conversation as routine", "conversation:save-routine").key('s').divided().refused(reason)
+}
+
 /// The right-click menu for one sidebar conversation (App.tsx `openMissionMenu`), with the actions this window has.
 pub(super) fn conversation_menu(s: &State, mission_id: &str, title: &str, at: (f32, f32)) -> MenuState {
     conversation_menu_at(s, mission_id, title, at, chrono::Local::now())
@@ -183,7 +219,9 @@ pub(super) fn conversation_menu_at(s: &State, mission_id: &str, title: &str, at:
     groups.push(Item::new("Ungrouped", "group:").checked(group_of.is_none()));
     groups.push(Item::new("New project…", "new-project"));
     items.push(Item::new("Move to project", "").divided().list(groups));
-    items.push(Item::new("Save the record…", "save-record").key('e').divided());
+    items.extend(assign_item(s, mission_id));
+    items.push(save_routine_item(s, mission_id));
+    items.push(Item::new("Save the record…", "save-record").key('e'));
     items.push(Item::new("Copy its record id", "copy-id").key('c'));
     items.push(
         Item::new("Delete", "delete")
@@ -262,6 +300,14 @@ fn run(s: &mut State, target: &str, action: &str, tx: &mut Tx) {
         "" => {}
         "open" => peer_thread::open_mission_by_id(s, target.to_owned(), tx),
         "copy-id" => tx.copy(target.to_owned()),
+        "conversation:save-routine" => {
+            if blocked(s, target, SAVE_RUNNING).is_none() {
+                crate::routines_panel::save_conversation(s, target);
+            }
+        }
+        action if action.starts_with("assign:") => {
+            assign_conversation(s, target, &action["assign:".len()..]);
+        }
         "add:new-teammate" => crate::people_panel::open_new(s),
         "add:new-room" => crate::room_screen::open_new(s),
         "add:import-conversation" => crate::import_dialog::open(s),
@@ -272,6 +318,57 @@ fn run(s: &mut State, target: &str, action: &str, tx: &mut Tx) {
         }
         other => sidebar::apply_org_action(s, target, other),
     }
+}
+
+/// App.tsx:1051–1083. Persist first; if the shown record is the one
+/// being assigned, keep it open (and keep its route and typed draft).
+fn assign_conversation(s: &mut State, id: &str, teammate_id: &str) {
+    if let Some(reason) = blocked(s, id, ASSIGN_RUNNING) {
+        s.status = reason.into();
+        s.status_tone = StatusTone::Muted;
+        return;
+    }
+    if s.mission_owners.get(id).is_some_and(|owner| owner == teammate_id) {
+        return;
+    }
+    let Some(index) = s.teammates.iter().position(|mate| mate.id == teammate_id) else { return };
+    if !s.recent.iter().any(|m| m.id == id) && !s.ledger_summaries.contains_key(id) { return; }
+    let Some(store) = s.data.as_ref() else {
+        s.status = "No native data folder for conversation organization.".into();
+        s.status_tone = StatusTone::Amber;
+        return;
+    };
+    if let Err(reason) = locust_core::people::assign_mission(store, teammate_id, id) {
+        s.status = reason;
+        s.status_tone = StatusTone::Amber;
+        return;
+    }
+    s.mission_owners.insert(id.to_owned(), teammate_id.to_owned());
+    let name = s.teammates[index].name.clone();
+    if let Some(row) = s.recent.iter_mut().find(|row| row.id == id) {
+        row.teammate = name.clone();
+    }
+    if crate::pages::is(s, crate::pages::Page::Conversation) {
+        if let Some(pane) = &mut s.ledger {
+            if pane.conversation.conversation_id.as_deref() == Some(id) || pane.snapshot.tip == id {
+                let mut owner = s.teammates[index].clone();
+                owner.runtime = pane.header.runtime.clone().or(owner.runtime);
+                owner.model = pane.header.model.clone().or(owner.model);
+                owner.account = pane.header.account.clone();
+                owner.busy = false;
+                pane.header = owner;
+                s.selected = index;
+            }
+        } else if let Some(old) = s.teammates.get(s.selected)
+            && s.conversations.get(&old.id).is_some_and(|c| c.conversation_id.as_deref() == Some(id))
+            && let Some(conversation) = s.conversations.remove(&old.id)
+        {
+            s.conversations.insert(teammate_id.to_owned(), conversation);
+            s.selected = index;
+        }
+    }
+    s.status = format!("Moved to {name}.");
+    s.status_tone = StatusTone::Muted;
 }
 
 /// A letter chooses the top-level row that shows it; Left closes an open list first.
