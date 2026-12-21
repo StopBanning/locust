@@ -224,9 +224,10 @@ fn view_at(s: &State, p: &Palette, now_ms: i64) -> El {
                 );
             } else {
                 // shell.css:22442: min(420px, 55vh). The app's Import scrim
-                // (main.rs, dialog_scrim("import")) fills the viewport independently of the dialog.
+                // (main.rs, dialog_scrim("import")) runs from under the title bar to the viewport's bottom
+                // independently of the dialog, so its bottom edge is the viewport's height.
                 let list_max = rune::memo::window_layout_with("dialog-scrim-import", |r| {
-                    (r[3] * 0.55).min(420.0)
+                    ((r[1] + r[3]) * 0.55).min(420.0)
                 }).unwrap_or(420.0);
                 let mut list = col()
                     .key("import-dialog-list")

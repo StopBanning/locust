@@ -3946,7 +3946,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.keyboard_sheet.open {
         app = app.child(
-            dialog_scrim("keyboard-sheet").child(
+            dialog_scrim("keyboard-sheet", s, &p).child(
                 keyboard_sheet::view(s, &p)
                     .modal(true, |s: &mut State| s.keyboard_sheet.open = false),
             ),
@@ -3956,13 +3956,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     app = app.children(people_panel::teammate_dialog(s, &p));
     if s.people_panel.share_card_open {
         app = app.child(
-            dialog_scrim("team-card").child(people_panel::share_card_dialog(s, &p)),
+            dialog_scrim("team-card", s, &p).child(people_panel::share_card_dialog(s, &p)),
         );
     }
     app = app.children(setup_card::layer(s, &p));
     if s.save_record.open {
         app = app.child(
-            dialog_scrim("save-record").child(
+            dialog_scrim("save-record", s, &p).child(
                 save_record::view(s, &p)
                     .modal(true, |s: &mut State| s.save_record.open = false),
             ),
@@ -3970,7 +3970,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.import_dialog.open {
         app = app.child(
-            dialog_scrim("import").child(
+            dialog_scrim("import", s, &p).child(
                 import_dialog::view(s, &p)
                     .modal(true, crate::import_dialog::close),
             ),
@@ -3978,7 +3978,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.scout.invite_open {
         app = app.child(
-            dialog_scrim("scout-invite").child(
+            dialog_scrim("scout-invite", s, &p).child(
                 scout_cards::invite_dialog(s, &p).modal(true, |s: &mut State| {
                     s.scout.invite_open = false;
                     s.scout.invite_message = None;
@@ -3988,7 +3988,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.feedback_dialog.open {
         app = app.child(
-            dialog_scrim("feedback").child(
+            dialog_scrim("feedback", s, &p).child(
                 feedback_dialog::view(s, &p)
                     .modal(true, crate::feedback_dialog::close),
             ),
@@ -3996,7 +3996,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.group_settings.open {
         app = app.child(
-            dialog_scrim("group-settings").child(
+            dialog_scrim("group-settings", s, &p).child(
                 group_settings_dialog::view(s, &p)
                     .modal(true, crate::group_settings_dialog::close),
             ),
@@ -4004,7 +4004,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.quit_guard.open {
         app = app.child(
-            dialog_scrim("quit-guard").child(
+            dialog_scrim("quit-guard", s, &p).child(
                 quit_guard_dialog::view(s, &p)
                     .modal(true, |s: &mut State| s.quit_guard.open = false),
             ),
@@ -4029,10 +4029,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         })
 }
 
-/// The dim over the whole window that a dialog sits on, keyed `dialog-scrim-<name>` so a test can tell the dialog's
-/// inside from the window behind it. The dialog itself holds the keyboard (`.modal`, Electron's `useModal`).
-fn dialog_scrim(name: &str) -> El {
-    el().key(format!("dialog-scrim-{name}")).absolute(0.0, 0.0).w_full().h_full().fill(Color::BLACK.alpha(0.55)).center()
+/// `.lc-scrim` (shell.css:10661-10672): the dim a dialog sits on, keyed `dialog-scrim-<name>` so a test can tell the
+/// dialog's inside from the window behind it. It lies "below the title bar, not over it" (`inset:
+/// var(--lc-titlebar-height) 0 0 0`), is `--lc-overlay-scrim`, and blurs the page by `--lc-scrim-blur`, in every look.
+/// The dialog itself holds the keyboard (`.modal`, Electron's `useModal`).
+fn dialog_scrim(name: &str, s: &State, p: &Palette) -> El {
+    let l = look::controls::Look::new(p.dark);
+    el().key(format!("dialog-scrim-{name}"))
+        .pin(Some(0.0), Some(window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
+        .fill(l.c("overlay-scrim"))
+        .backdrop_blur(l.t.px("scrim-blur"))
+        .center()
 }
 
 // Only the selected runtime may supply a display name: IDs can overlap across agents.

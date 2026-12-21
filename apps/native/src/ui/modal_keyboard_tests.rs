@@ -220,3 +220,40 @@ fn save_record_dialog_save_the_record_has_an_x() {
     key(&mut rt, Key::Text(" ".into()), false);
     assert!(!rt.state.save_record.open, "the x closes it");
 }
+
+// case: starts below the title bar, which is a drag region
+// Electron apps/desktop/src/main/a-dialog-fits-the-window.test.ts:29-32, on shell.css:10661-10672 `.lc-scrim`: every
+// dialog's dim lies under the title bar in Standard and in Liquid glass, is `--lc-overlay-scrim`, and blurs the page
+// behind it by `--lc-scrim-blur`.
+#[test]
+fn main_window_every_dialogs_dim_starts_below_the_title_bar_and_blurs_the_page() {
+    use locust_core::workspace_settings::LookChoice;
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let rule = css.split_once("\n.lc-scrim {").unwrap().1.split_once('}').unwrap().0;
+    for declared in ["inset: var(--lc-titlebar-height) 0 0 0;", "background: var(--lc-overlay-scrim);",
+        "  backdrop-filter: blur(var(--lc-scrim-blur));"] {
+        assert!(rule.contains(declared), "{declared}");
+    }
+    for d in dialogs() {
+        for (dark, look, bar) in [(true, LookChoice::Standard, 38.0), (false, LookChoice::Standard, 38.0), (true, LookChoice::Liquid, 50.0)] {
+            let mut rt = window();
+            rt.update(|s, _| {
+                s.appearance = Some(dark);
+                s.mac_glass = true;
+                s.settings_panel.liquid_offered = true;
+                s.settings_panel.look = look;
+                (d.open)(s);
+            });
+            settle(&mut rt);
+            let l = crate::look::controls::Look::new(dark);
+            let scrim = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(d.within))
+                .unwrap_or_else(|| panic!("{} opens", d.within));
+            assert_eq!(scrim.rect, [0.0, bar, 1400.0, 900.0 - bar], "{} under the title bar, {look:?}", d.within);
+            assert_eq!(scrim.fill, l.c("overlay-scrim"), "{} dark {dark}", d.within);
+            let blur = rt.instances.iter().find(|i| i.params[1] == rune::render::KIND_BACKDROP_BLUR
+                && i.rect.iter().zip(scrim.rect).all(|(px, pt)| (px / i.params[3] - pt).abs() <= 1.0))
+                .unwrap_or_else(|| panic!("{} blurs the page behind it, {look:?}", d.within));
+            assert!((blur.params[0] / blur.params[3] - l.t.px("scrim-blur")).abs() < 0.01, "{}", d.within);
+        }
+    }
+}

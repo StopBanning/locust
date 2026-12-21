@@ -142,6 +142,22 @@ fn import_dialog_caps_its_scroll_view_by_the_shorter_of_css_limits() {
 }
 
 #[test]
+fn import_dialog_measures_its_list_by_the_window_not_by_the_dim_under_the_title_bar() {
+    // shell.css:22442 `max-height: min(420px, 55vh)`: `vh` is the window's height, the title bar's 38 points included.
+    let mut state = State::default();
+    state.import_dialog.open = true;
+    state.import_dialog.sessions = Some((0..30).map(|n| session(&n.to_string())).collect());
+    let mut rt = rune::Runtime::new(state, |s, _| {
+        let p = Palette::new(true);
+        el().w_full().h_full().child(crate::dialog_scrim("import", s, &p).child(view_at(s, &p, 1_795_961_600_000)))
+    }, (1120.0, 720.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    assert_eq!(info(&rt, "dialog-scrim-import").rect[1], 38.0);
+    assert!((info(&rt, "import-dialog-list").rect[3] - 720.0 * 0.55).abs() < 0.01);
+}
+
+#[test]
 fn import_dialog_keeps_button_padding_inside_its_border() {
     // case: shell.css:686–698: 30px height, 12px padding, 1px border.
     let rt = runtime();

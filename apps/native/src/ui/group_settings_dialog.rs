@@ -700,7 +700,7 @@ mod tests {
                 let (_dir, s, _) = trading();
                 // 380px of text inside the 18px insets, 1px edge and 16px outer margins on both sides.
                 let mut rt = rune::Runtime::new(s, |s, cx| {
-                    col().w_full().h_full().child(crate::dialog_scrim("group-settings")
+                    col().w_full().h_full().child(crate::dialog_scrim("group-settings", s, &Palette::new(cx.system_dark()))
                         .child(view(s, &Palette::new(cx.system_dark()))))
                 },
                     (450.0, 800.0), rune::Env::new(dark, 1.0));
@@ -726,7 +726,7 @@ mod tests {
             for width in (330..=450).step_by(4) {
                 let (_dir, s, _) = trading();
                 let mut rt = rune::Runtime::new(s, |s, cx| {
-                    col().w_full().h_full().child(crate::dialog_scrim("group-settings")
+                    col().w_full().h_full().child(crate::dialog_scrim("group-settings", s, &Palette::new(cx.system_dark()))
                         .child(view(s, &Palette::new(cx.system_dark()))))
                 }, (width as f32, 800.0), rune::Env::new(true, 1.0));
                 rt.frame(0.0);
