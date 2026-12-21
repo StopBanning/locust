@@ -308,7 +308,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .center_y()
                 .children(crate::issue_list::header_chip(s, p))
                 .child(pull_request_chip::control(s, p))
-                .child(commit_panel::control(s, p))
+                .child(commit_panel::control(s, p, header_is_narrow(cx)))
                 .children(inspector_panel::control(s, p).map(head_icon_box))
                 .child(terminal_panel::toggle(s, p))
                 .children(review_changes::control(s, p).map(head_icon_box))
@@ -2182,6 +2182,12 @@ fn column(inner: El, width: f32) -> El {
     row().w_full().justify_center().child(inner.max_w(width + 48.0))
 }
 
+/// `@container lc-workhead (max-width: 560px)` (shell.css:672): one answer for the role, the name's room and Commit's word.
+/// The CSS container is the workroom's content box (its 20px left and right padding is outside).
+fn header_is_narrow(cx: Option<&Cx<State>>) -> bool {
+    cx.and_then(|cx| cx.layout_with("thread-header", |r| r[2] - 40.0 <= 560.0)).unwrap_or(false)
+}
+
 /// The workroom's recorded runtime sits beside the name, its model below
 /// (Electron App.tsx:10255–10358; shell.css:610–679).
 fn conversation_header_identity(s: &State, teammate: &Teammate, owner: Option<&Teammate>, l: &crate::look::controls::Look, cx: Option<&Cx<State>>) -> El {
@@ -2213,8 +2219,7 @@ fn conversation_header_identity(s: &State, teammate: &Teammate, owner: Option<&T
         Some(earned) => locust_core::mission_strip::mission_strip_earned(runtime, model, &phase, &cost, Some(earned)),
         None => locust_core::mission_strip::mission_strip(runtime, model, &phase, &cost),
     };
-    // The CSS container is the workroom's content box (its 20px left and right padding is outside).
-    let narrow = cx.and_then(|cx| cx.layout_with("thread-header", |r| r[2] - 40.0 <= 560.0)).unwrap_or(false);
+    let narrow = header_is_narrow(cx);
     let muted = l.c("text-muted");
     let name = text(header_name_from_owner(s, owner))
         .font(rune::TextStyle { weight: 500.0, ..type_::TEAMMATE_NAME }).color(l.c("text-name"))
