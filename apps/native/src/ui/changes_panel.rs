@@ -607,7 +607,7 @@ fn more_menu(s: &State, p: &Palette, beside: bool) -> El {
         // The menu sits 4px below More's bottom edge and ends at its right edge
         // (shell.css:7920–7939). Position it over the body, never put it in flow.
         let action = 13.0 + 2.0 * 3.0;
-        menu.pin(None, Some(l.t.px("space-4") + action + 4.0),
+        crate::window_glass::frosted_surface(s, p.dark, menu).pin(None, Some(l.t.px("space-4") + action + 4.0),
             Some(l.t.px("space-5") + action + l.t.px("space-3")), None)
     } else {
         row().w_full().justify_end().child(crate::window_glass::frosted_surface(s, p.dark, menu))

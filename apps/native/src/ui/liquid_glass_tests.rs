@@ -546,6 +546,15 @@ fn the_actual_usage_float_paints_frost_behind_its_content_only_in_liquid() {
                 SIZE, Env::new(dark, 1.0));
             rt.frame(0.0);
             assert_frost(&rt, "changes-menu", dark, liquid, look.c("bg-raised-2"));
+
+            // The same menu beside the conversation, where shell.css:7925-7937 draws it.
+            let mut s = state(if liquid { LookChoice::Liquid } else { LookChoice::Standard }, true, dark);
+            s.changes.open = true;
+            s.changes.menu = true;
+            let mut rt = Runtime::new(s, |s, cx| crate::changes_panel::beside_view(s, &Palette::new(s.appearance.unwrap()), 520.0, cx),
+                (520.0, 900.0), Env::new(dark, 1.0));
+            rt.frame(0.0);
+            assert_frost(&rt, "changes-menu", dark, liquid, look.c("bg-raised"));
         }
     }
 }
