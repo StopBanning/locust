@@ -642,6 +642,7 @@ fn mark_away_seen(s: &mut State) {
 fn compare_own_words(s: &mut State) {
     if !home_starters_shown(s) { return; }
     s.compare.composer_mode = crate::compare_view::CompareComposerMode::Compare;
+    s.compare.slot_picker = false;
     s.compare.model_menu = Some(0);
 }
 

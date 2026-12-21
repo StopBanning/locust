@@ -515,11 +515,17 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         } else {
             (None, shown)
         };
-        let mut chip = crate::look::controls::composer_route_chip(
-            &l, mark, &label, runtime_word, model_word, chip_is_free && !no_agent,
-            effort_text.as_deref().filter(|_| !no_agent), narrow, s.chip_hover,
-            no_agent || (model == locust_core::models::ACCOUNT_DEFAULT && runtime_word.is_none()),
-        )
+        // Composer.tsx:3024,3041: a comparison's models speak for the route chip, with no mark, level or usage of one.
+        let asking = crate::compare_view::asking_label(s);
+        let mut chip = match &asking {
+            Some(asking) => crate::look::controls::composer_route_chip(
+                &l, None, asking, None, asking, false, None, narrow, s.chip_hover, true),
+            None => crate::look::controls::composer_route_chip(
+                &l, mark, &label, runtime_word, model_word, chip_is_free && !no_agent,
+                effort_text.as_deref().filter(|_| !no_agent), narrow, s.chip_hover,
+                no_agent || (model == locust_core::models::ACCOUNT_DEFAULT && runtime_word.is_none()),
+            ),
+        }
             .key("model-chip")
             .focusable(matches!(handoff, crate::live_handoff::Availability::Available(_)))
             .expanded(s.model_menu.as_deref() == Some(id.as_str()))
@@ -536,7 +542,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let chip_account = active_account;
         // From 80% the chip wears an amber dot after its chevron, and its usage is read aloud as its description
         // (`.lc-control.is-pressing::after`, `aria-description`).
-        let chip_reading = s.usage_readings.get(&locust_core::agent_accounts::usage_key(runtime, chip_account)).map(String::as_str);
+        let chip_reading = s.usage_readings.get(&locust_core::agent_accounts::usage_key(runtime, chip_account)).map(String::as_str)
+            .filter(|_| asking.is_none());
         let now = chrono::Utc::now();
         if locust_core::agent_card::chip_is_pressing(chip_reading, now) {
             chip = chip.child(el().key("model-chip-dot").size(5.0, 5.0).radius(crate::look::shape::THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_MODEL_CHIP_DOT).fill(l.c("amber")).a11y_hidden());
@@ -544,11 +551,11 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if let Some(said) = locust_core::agent_card::chip_usage_sentence(chip_reading, now) {
             chip = chip.description(said);
         }
-        if let Some(card) = crate::agent_card_ui::chip_card(s, &l, runtime, chip_account) {
+        if asking.is_none() && let Some(card) = crate::agent_card_ui::chip_card(s, &l, runtime, chip_account) {
             chip = chip.child(card);
         }
         // Composer.tsx:2991–2996 keeps the route's own reading first and adds the handoff reason beneath it.
-        let exact = if let Some(asking) = crate::compare_view::asking_label(s) {
+        let exact = if let Some(asking) = asking {
             Some(("compare-route", asking))
         } else if no_agent && handoff.title().is_some() {
             Some(("model-chip-tip", "No AI agent on this machine can start yet.".to_owned()))
@@ -1207,9 +1214,21 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .label(format!("Mode: {}", compare_mode.as_ref().map(|(word, _)| *word)
                 .unwrap_or_else(|| own_mode.as_deref().unwrap_or(locust_core::mode_facts::fact(&mode_now).name))))
             .on_press(|s: &mut State| {
-                s.mode_menu = !s.mode_menu;
-                s.reference_menu = false;
+                let open = !s.mode_menu;
+                close_composer_menus(s);
+                s.mode_menu = open;
             });
+        // A chip per model in the route chip's place while a comparison is set up (Composer.tsx:2790). Then this group
+        // gives way too, and the folder is its icon alone (shell.css:25226,25230–25243).
+        let slots = crate::compare_view::composer_slots(s, &l, narrow);
+        let comparing_slots = slots.is_some();
+        let mut right = row().center_y().min_w(0.0).gap(2.0)
+            // ContextRing.tsx: how full the model's context is, a ring just before the model chip.
+            .children(context_ring::control(s, p).map(|ring| row().pr(l.t.px("space-2")).child(ring)))
+            .child(slots.unwrap_or(chip));
+        if comparing_slots {
+            right = right.shrink();
+        }
         // shell.css:25125–25140: the under-box row has 8px side insets and two groups with 2px between controls.
         let footer = row().key("composer-footer").w_full().center_y().justify_between().gap(8.0).px(8.0)
             .child(row().center_y().min_w(0.0).shrink().gap(2.0)
@@ -1221,16 +1240,18 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     row().key("composer-folder-anchor").center_y().shrink().min_w(30.0)
                         .motion(rune::Spring::NONE).child(
                         folder_chip(&l, folder, home.as_deref(), cfg!(windows), system.as_deref(), refusal.as_deref(),
-                            new_folder.as_deref(), s.folder_chip_hover, narrow)
+                            new_folder.as_deref(), s.folder_chip_hover, narrow || comparing_slots)
                             .expanded(s.reference_menu)
                             .on_hover_change(|s: &mut State, over, _| s.folder_chip_hover = over)
-                            .on_press(crate::reference_chips::toggle_folder_menu),
+                            .on_press(|s: &mut State| {
+                                let open = s.reference_menu;
+                                close_composer_menus(s);
+                                s.reference_menu = open;
+                                crate::reference_chips::toggle_folder_menu(s);
+                            }),
                     ),
                 ))
-            .child(row().center_y().min_w(0.0).gap(2.0)
-                // ContextRing.tsx: how full the model's context is, a ring just before the model chip.
-                .children(context_ring::control(s, p).map(|ring| row().pr(l.t.px("space-2")).child(ring)))
-                .child(chip));
+            .child(right);
         if let Some(chips) = crate::reference_chips::view(s, &l, teammate) {
             composer_stack = composer_stack.child(chips);
         }
@@ -2357,6 +2378,18 @@ fn droplet(l: &crate::look::controls::Look) -> El {
     drop
 }
 
+/// One menu over the box at a time: Electron's close on a press outside them (Composer.tsx:835-850
+/// `useDismissOnOutsidePress`), which a press on another chip is.
+pub(super) fn close_composer_menus(s: &mut State) {
+    s.model_menu = None;
+    s.mode_menu = false;
+    s.plus_menu = false;
+    s.reference_menu = false;
+    s.compare.mode_menu = false;
+    s.compare.model_menu = None;
+    s.compare.effort_menu = None;
+}
+
 fn plus_is_open(s: &State) -> bool {
     s.plus_menu && !turn_running(s)
 }
@@ -2365,9 +2398,9 @@ fn toggle_plus(s: &mut State) {
     if turn_running(s) {
         return;
     }
-    s.plus_menu = !s.plus_menu;
-    s.mode_menu = false;
-    s.reference_menu = false;
+    let open = !s.plus_menu;
+    close_composer_menus(s);
+    s.plus_menu = open;
 }
 
 /// PlusMenu.tsx:153–155,207–215; Composer.tsx:2281–2286. A running turn disables

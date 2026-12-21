@@ -148,3 +148,66 @@ fn auto_chosen_there_runs_every_column_in_auto_whatever_the_box_is_on() {
     assert_eq!(kept.slots.iter().map(|slot| slot.route.mode.as_deref()).collect::<Vec<_>>(), [Some("auto"), Some("auto")]);
     pump(&mut rt, "both columns to answer in Auto", all_slots_answered);
 }
+
+// ---- A chip per model (Composer.tsx:1122-1124, :2790-2859) -------------------------------------------------------------
+
+fn shown(rt: &Runtime<State>, key: &str) -> bool {
+    rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+fn a_running_turn(rt: &mut Runtime<State>) {
+    rt.update(|s, _| {
+        s.engine = Some(Kind::Door);
+        s.flight = Some(Flight {
+            teammate_id: "tm_codec".into(), conversation_id: None, header: None, after_tip: None, message: None,
+        });
+    });
+    settle(rt);
+}
+
+#[test]
+fn a_chip_per_model_stands_in_the_route_chips_place() {
+    let (_dirs, _store, mut rt) = window();
+    assert!(shown(&rt, "model-chip") && !shown(&rt, "compare-slots"));
+    compare_on(&mut rt);
+    assert!(!shown(&rt, "model-chip"), "the models being compared, not the box's own");
+    let (a, b) = (one(&rt, "compare-pick-0"), one(&rt, "compare-pick-1"));
+    assert_eq!(a.label.as_deref(), Some("Model A: model-alpha"));
+    assert_eq!(b.label.as_deref(), Some("Model B: model-beta"));
+    let mode = one(&rt, "mode-chip");
+    assert!(mode.rect[0] < a.rect[0] && a.rect[0] < b.rect[0], "{:?} {:?} {:?}", mode.rect, a.rect, b.rect);
+    assert!((mode.rect[1] - a.rect[1]).abs() < 4.0, "on the message box's own row");
+    // shell.css:25238-25243: the folder gives the chips its room.
+    assert!(shown(&rt, "folder-chip-mark") && !shown(&rt, "folder-chip-name"));
+
+    // Composer.tsx:2850: the agent and the model, one hover away.
+    let (x, y) = rt.find("compare-pick-0").unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(0.016);
+    rt.frame(0.6);
+    let tip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("compare-pick-0-tip-tooltip"));
+    assert_eq!(tip.and_then(|e| e.label).as_deref(), Some("Codex CLI / model-alpha"));
+}
+
+#[test]
+fn a_running_turn_and_a_comparison_of_none_keep_the_route_chip() {
+    let (_dirs, _store, mut rt) = window();
+    compare_on(&mut rt);
+    a_running_turn(&mut rt);
+    assert!(shown(&rt, "model-chip") && !shown(&rt, "compare-slots"), "Composer.tsx:1123: not while a turn runs");
+    rt.update(|s, _| { s.flight = None; s.compare.picks.clear(); });
+    settle(&mut rt);
+    assert!(shown(&rt, "model-chip") && !shown(&rt, "compare-slots"), "nothing picked, nothing to name");
+}
+
+#[test]
+fn one_menu_over_the_box_at_a_time() {
+    let (_dirs, _store, mut rt) = window();
+    compare_on(&mut rt);
+    click(&mut rt, "compare-pick-0");
+    assert_eq!(rt.state.compare.model_menu, Some(0));
+    click(&mut rt, "mode-chip");
+    assert!(rt.state.mode_menu && rt.state.compare.model_menu.is_none());
+    click(&mut rt, "compare-pick-1");
+    assert!(!rt.state.mode_menu && rt.state.compare.model_menu == Some(1));
+}

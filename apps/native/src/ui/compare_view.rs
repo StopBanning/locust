@@ -165,6 +165,11 @@ pub(super) struct CompareState {
     pub(super) copy_limits: Option<locust_core::routine_copy::Limits>,
     pub(super) effort_menu: Option<usize>,
     pub(super) model_menu: Option<usize>,
+    /// The picker was opened from a model's own chip, not as the list of models to tick (Composer.tsx `slotPicker`
+    /// against `pickerOpen`).
+    pub(super) slot_picker: bool,
+    /// The key of the control in the slots row the pointer is on: its words take the hover ink.
+    hovered_slot: Option<String>,
     pub(super) compares: Vec<Compare>,
     pub(super) loaded: bool,
     pub(super) active_id: Option<String>,
@@ -343,7 +348,7 @@ pub(super) fn effort_aria_label(
     models: &[locust_core::engine::Models],
 ) -> Option<String> {
     let eff = effective_effort(pick, models)?;
-    let letter = ["A", "B", "C"].get(slot_index).copied().unwrap_or("A");
+    let letter = slot_letter(slot_index);
     Some(format!("Effort for model {letter}: {}", effort_title(&eff)))
 }
 
@@ -553,6 +558,7 @@ pub(super) fn prepare_starter_picks(s: &mut State) {
             s.compare.picks = starting;
         }
     }
+    s.compare.slot_picker = false;
     s.compare.model_menu = (s.compare.picks.len() < MIN_COMPARE_SLOTS).then_some(s.compare.picks.len());
     if s.compare.model_menu.is_some() {
         read_catalog_if_needed(s);
@@ -2566,6 +2572,28 @@ pub(super) fn comparing(s: &State) -> bool {
     s.compare.composer_mode != CompareComposerMode::Direct && !s.compare.picks.is_empty()
 }
 
+/// The list of models to tick is open: Composer.tsx's route picker on fewer than two picks.
+pub(super) fn checklist_open(s: &State) -> bool {
+    s.compare.model_menu.is_some() && !s.compare.slot_picker && s.compare.picks.len() < MIN_COMPARE_SLOTS
+}
+
+/// Composer.tsx:1122: a chip per model in the route chip's place. Not while a turn runs, nor under the list that picks
+/// the first two.
+pub(super) fn slots_shown(s: &State) -> bool {
+    comparing(s) && !composer_running(s) && !checklist_open(s)
+}
+
+/// The models a comparison is set up from, the message box's own list first: what a chip shows, what its panel offers
+/// and what is sent are all read from here.
+fn catalogue(s: &State) -> Vec<engine::Models> {
+    let target = composer_target(s).map(|target| target.teammate.id.as_str());
+    let mut lists: Vec<_> = s.models.iter().collect();
+    lists.sort_by(|(left, _), (right, _)| {
+        (Some(left.as_str()) != target, left.as_str()).cmp(&(Some(right.as_str()) != target, right.as_str()))
+    });
+    lists.into_iter().flat_map(|(_, models)| models.iter().cloned()).collect()
+}
+
 fn auto_consequence(s: &State) -> &'static str {
     if in_place_here(s) { AUTO_COMPARE_IN_PLACE } else { AUTO_COMPARE_CONSEQUENCE }
 }
@@ -2733,6 +2761,7 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
             } else {
                 ensure_default_picks(s);
                 if s.compare.picks.is_empty() {
+                    s.compare.slot_picker = false;
                     s.compare.model_menu = Some(0);
                     read_catalog_if_needed(s);
                 }
@@ -2810,44 +2839,81 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
 #[path = "composer_chat_mode_audit_tests.rs"]
 mod composer_chat_mode_audit_tests;
 
+/// `.lc-compare-slots { gap: 8px }` (shell.css:6673).
+const COMPARE_SLOTS_GAP: f32 = 8.0;
+
+/// The hover ink of one control in the slots row; `hover::tip` takes the wrapper's own hover, so this is the chip's.
+fn slot_hover(chip: El, key: &str) -> El {
+    let own = key.to_owned();
+    chip.on_hover_change(move |s: &mut State, over, _| {
+        if over {
+            s.compare.hovered_slot = Some(own.clone());
+        } else if s.compare.hovered_slot.as_ref() == Some(&own) {
+            s.compare.hovered_slot = None;
+        }
+    })
+}
+
+/// A chip per model being compared, in the route chip's place (Composer.tsx:2790-2915, `.lc-compare-slots`).
+pub(super) fn composer_slots(s: &State, l: &crate::look::controls::Look, narrow: bool) -> Option<El> {
+    if !slots_shown(s) {
+        return None;
+    }
+    let models = catalogue(s);
+    let hovered = |key: &str| s.compare.hovered_slot.as_deref() == Some(key);
+    let mut slots = row().key("compare-slots").center_y().min_w(0.0).shrink().gap(COMPARE_SLOTS_GAP);
+    for (idx, pick) in s.compare.picks.iter().enumerate() {
+        let name = picker_name(s, pick);
+        let letter = slot_letter(idx);
+        let effort = effort_aria_label(idx, pick, &models);
+        let key = format!("compare-pick-{idx}");
+        let ink = crate::look::controls::composer_footer_ink(l, hovered(&key));
+        let chip = crate::look::controls::composer_slot_chip(l, crate::look::controls::agent_mark(l, &pick.runtime, 13.0, ink),
+            &name, effort.is_some(), narrow, hovered(&key))
+            .key(key.clone())
+            .label(format!("Model {letter}: {name}"))
+            .expanded(s.compare.model_menu == Some(idx))
+            .on_press(move |s: &mut State| toggle_slot_picker(s, idx));
+        let said = format!("{} / {name}", runtime_display_name(&pick.runtime));
+        let chip = crate::hover::tip(s, l, &format!("{key}-tip"), &said,
+            row().min_w(0.0).shrink().child(slot_hover(chip, &key))).min_w(0.0).shrink();
+        // `.lc-slotgroup` (shell.css:6701): the effort is joined to the model it belongs to.
+        let mut group = row().key(format!("compare-slot-{idx}")).center_y().min_w(0.0).shrink().child(chip);
+        if let Some(eff_label) = effort {
+            let eff_word = effective_effort(pick, &models).map(|e| effort_title(&e)).unwrap_or_default();
+            let key = format!("compare-effort-{idx}");
+            let chip = crate::look::controls::composer_footer_chip(l, None, &eff_word, false, 6.0, hovered(&key))
+                .key(key.clone())
+                .label(eff_label)
+                .on_press(move |s: &mut State| {
+                    s.compare.effort_menu = if s.compare.effort_menu == Some(idx) { None } else { Some(idx) };
+                });
+            group = group.child(slot_hover(chip, &key));
+        }
+        slots = slots.child(group);
+    }
+    Some(slots)
+}
+
+fn slot_letter(index: usize) -> &'static str {
+    ["A", "B", "C"].get(index).copied().unwrap_or("A")
+}
+
+/// Composer.tsx:2851-2854: a chip opens the picker for its own model, and a second press puts it away.
+fn toggle_slot_picker(s: &mut State, slot: usize) {
+    let open = s.compare.model_menu == Some(slot);
+    crate::thread_view::close_composer_menus(s);
+    if !open {
+        agent_accounts_card::reload(s);
+        s.compare.slot_picker = true;
+        s.compare.model_menu = Some(slot);
+    }
+}
+
+/// The picker over the message box, while it is open.
 pub(super) fn composer_picks_row(s: &State, l: &crate::look::controls::Look) -> Option<El> {
     if s.compare.composer_mode == CompareComposerMode::Direct {
         return None;
-    }
-    let models: Vec<locust_core::engine::Models> = s.models.values().flatten().cloned().collect();
-    let mut r = row().w_full().gap(8.0).px(6.0).center_y().wrap();
-    for (idx, pick) in s.compare.picks.iter().enumerate() {
-        let name = picker_name(s, pick);
-        let mut slot_row = row().gap(4.0).center_y().child(
-            crate::look::controls::composer_chip(l, None, &name, false)
-                .key(format!("compare-pick-{idx}"))
-                .role("button")
-                .on_press(move |s: &mut State| {
-                    s.compare.model_menu = if s.compare.model_menu == Some(idx) {
-                        None
-                    } else {
-                        agent_accounts_card::reload(s);
-                        Some(idx)
-                    };
-                }),
-        );
-        if let Some(eff_label) = effort_aria_label(idx, pick, &models) {
-            let eff_word = effective_effort(pick, &models).map(|e| effort_title(&e)).unwrap_or_default();
-            slot_row = slot_row.child(
-                crate::look::controls::composer_chip(l, None, &eff_word, false)
-                    .key(format!("compare-effort-{idx}"))
-                    .role("button")
-                    .label(eff_label)
-                    .on_press(move |s: &mut State| {
-                        s.compare.effort_menu = if s.compare.effort_menu == Some(idx) {
-                            None
-                        } else {
-                            Some(idx)
-                        };
-                    }),
-            );
-        }
-        r = r.child(slot_row);
     }
     if let Some(slot_idx) = s.compare.model_menu {
         let mut menu = row().key("compare-slot-model-menu").w_full().gap(6.0).px(6.0).wrap();
@@ -2885,9 +2951,9 @@ pub(super) fn composer_picks_row(s: &State, l: &crate::look::controls::Look) -> 
             let words = if s.model_job.is_pending() { "Reading the models…" } else { "Pick two models to compare." };
             menu = menu.child(text(words).font(l.ty.label).color(l.c("text-muted")));
         }
-        return Some(col().w_full().gap(6.0).child(r).child(menu));
+        return Some(menu);
     }
-    Some(r)
+    None
 }
 
 // ---- Main CompareView -----------------------------------------------------------------------------------------------
