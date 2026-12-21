@@ -66,7 +66,9 @@ fn a_search_draws_the_whole_page_and_opens_it_at_the_first_heading_that_answers(
     type_search(&mut rt, "update");
     assert_eq!(shown_page(&rt.state), Some(SettingsPageId::App));
     let drawn = headings(&rt);
-    for heading in settings_pages::page_by_id(SettingsPageId::App).headings.iter().filter(|h| **h != "Managed by your organization") {
+    for heading in settings_pages::page_by_id(SettingsPageId::App).headings.iter().filter(|h| **h != "Managed by your organization")
+        // Screens.tsx:3556, TalkShortcutSetting.tsx:24-28: Talk from any app is drawn on Windows only.
+        .filter(|h| **h != "Talk from any app" || locust_core::machine_words::this_platform() == "win32") {
         assert!(drawn.iter().any(|h| h == heading), "{heading} is still drawn under a search: {drawn:?}");
     }
     let at = below_pane_top(&rt, "Updates");

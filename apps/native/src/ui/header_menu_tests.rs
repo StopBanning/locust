@@ -152,7 +152,8 @@ fn save_as_routine_is_there_on_a_finished_conversation_with_turns_of_yours_in_it
     let mut rt = finished("completed", "Check the migration.");
     press(&mut rt, "thread-header-more");
     assert_eq!(labels(&rt), vec!["Verbose", "Ask on the side", "Save conversation as routine", "Send feedback", "Delete conversation"]);
-    // Pressed, the Routines screen opens with the editor on its draft: the words the person typed, for its teammate.
+    // Pressed, the editor opens on its draft over this conversation (App.tsx:6852-6885, :11688-11742): the words the
+    // person typed, for its teammate.
     rt.state.routines.read_saved = |tip| {
         assert_eq!(tip, "mission_1");
         Some(locust_core::routine_draft::Saved {
@@ -161,8 +162,12 @@ fn save_as_routine_is_there_on_a_finished_conversation_with_turns_of_yours_in_it
             chain: vec!["mission_1".into()],
         })
     };
+    let before = crate::page_shown(&rt.state);
     press(&mut rt, "row-menu-item-save-conversation-as-routine");
-    assert!(crate::pages::is(&rt.state, crate::pages::Page::Routines), "the Routines screen opened");
+    for _ in 0..6 { rt.frame(0.05); }
+    assert_eq!(crate::page_shown(&rt.state), before, "the conversation stays on screen");
+    assert!(rt.find("dialog-scrim-routines").is_some(), "the editor opened in the app's dialog");
+    assert!(rt.find("routine-editor").is_some());
     assert_eq!(rt.state.routines.steps.iter().map(|f| f.text.clone()).collect::<Vec<_>>(), ["Check the migration."]);
     assert_eq!(rt.state.routines.fields[0].text, "Check the migration.");
     assert_eq!(rt.state.routines.entry["teammateId"], "tm", "the conversation's own teammate runs it");
