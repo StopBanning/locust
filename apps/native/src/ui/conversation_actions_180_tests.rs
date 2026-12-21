@@ -96,6 +96,12 @@ fn a17_the_real_assign_menu_ticks_the_owner_and_persists_the_clicked_conversatio
     context(&mut rt,"menu_finished");
     press(&mut rt,"row-menu-item-assign-to");
     assert_eq!(el(&rt,"row-menu-tick-argon").text.as_deref(),Some("✓"));
+    // A mounted option captured before the engine begins must not write after it becomes live.
+    rt.update(|s, _| s.recent.iter_mut().find(|row| row.id == "menu_finished").unwrap().state = "running".into());
+    frame(&mut rt);
+    press(&mut rt,"row-menu-sub-item-scout");
+    assert_eq!(locust_core::people::mission_owners(&store).unwrap().get("menu_finished").map(String::as_str),Some("argon"));
+    assert_eq!(rt.state.status, "Wait for the run to finish before handing it over.");
     let _ = std::fs::remove_dir_all(home);
 }
 
