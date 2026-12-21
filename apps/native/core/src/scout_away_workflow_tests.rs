@@ -70,6 +70,27 @@ fn workflow_stops_before_github_when_locust_turns_it_off() { workflow_case("off"
 #[ignore = "requires Node; explicitly run scout_away_workflow_tests with --ignored"]
 fn workflow_rejects_settings_locust_did_not_write() { workflow_case("settings"); }
 
+// case: is what its source builds to
+#[test]
+#[ignore = "requires Node and the desktop's installed build dependencies"]
+fn the_packaged_away_workflow_matches_its_source() {
+    // scout-away-comes-in-by-a-pull-request.test.ts:283–287 calls builtScoutAway. Use its read-only CLI check
+    // against the very resource PACKAGED_AWAY_SCRIPT embeds; never run the workflow here.
+    let desktop = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop");
+    let node = std::env::var_os("LOCUST_TEST_NODE").unwrap_or_else(|| "node".into());
+    let output = Command::new(node)
+        .current_dir(desktop)
+        .args(["scripts/build-scout-away.mjs", "--check"])
+        .output()
+        .expect("run with Node on PATH or set LOCUST_TEST_NODE");
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 const HARNESS: &str = r#"
 import assert from 'node:assert/strict'
 import cp from 'node:child_process'
