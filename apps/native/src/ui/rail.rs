@@ -470,6 +470,8 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
         let now = chrono::Utc::now().timestamp_millis();
         let open_id = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
         let mut list = col().w_full().px(6.0).pb(6.0).gap(1.0);
+        // An unpicked row paints nothing (shell.css:18631 `background: transparent`), so the frosted card shows through.
+        let row_ground = if crate::window_glass::liquid(s) { Color::TRANSPARENT } else { l.c("bg-raised-2") };
         for mission in shown {
             let live = mission.phase == "running";
             let active = open_id.as_ref().is_some_and(|o| &mission.mission_id == o || mission.member_ids.contains(o));
@@ -498,7 +500,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
                 .gap(8.0)
                 .center_y()
                 .radius(crate::look::shape::RAIL_FLYOUT_CONVERSATION_ROW)
-                .fill(if live || active { l.c("bg-selected") } else { l.c("bg-raised-2") })
+                .fill(if live || active { l.c("bg-selected") } else { row_ground })
                 .hover(l.c("hover-surface"))
                 .child(mark);
             if mission.app_started {

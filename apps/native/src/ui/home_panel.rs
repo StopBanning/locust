@@ -3232,8 +3232,8 @@ pub(super) fn splash_layer(s: &State, p: &Palette) -> El {
 }
 
 fn splash_view(s: &State, p: &Palette) -> El {
-    use crate::look::controls::{self, Look};
-    let l = Look::new(p.dark);
+    use crate::look::controls;
+    let l = crate::window_glass::dialog_look(s, p.dark);
     // The later .lc-dialog wins the width over .lc-whatsnew__splash at equal specificity
     // (shell.css:6112–6114,10705–10717). The 1px edge consumes layout space in CSS.
     let radius = crate::look::shape::HOME_PANEL_SPLASH_WHATS_NEW_SPLASH;

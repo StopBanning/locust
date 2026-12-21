@@ -207,7 +207,7 @@ fn instructions_field(input: El, panel: &Panel, initial_height: f32) -> El {
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l: Look = crate::window_glass::dialog_look(s, p.dark);
     let panel = &s.group_settings;
     let generation = panel.generation;
     let trimmed_draft = utf16_prefix(panel.draft.text.trim(), MAX_GROUP_INSTRUCTIONS_LENGTH);

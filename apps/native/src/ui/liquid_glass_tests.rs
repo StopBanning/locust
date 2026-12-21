@@ -897,7 +897,9 @@ fn what_liquid_glass_says_differently_is_what_the_sheet_says() {
 fn a_dialogs_foot_lets_the_frost_through_only_in_liquid() {
     let Some(Drawn::Here(dialogs)) = drawn_as(".lc-dialog") else { panic!("the dialogs are drawn here") };
     for (dialog, foot) in [("tune-modal", "tune-footer"), ("usage-dialog", "usage-foot"), ("setup-card", "setup-foot"),
-        ("team-form", "team-dialog-foot")] {
+        ("team-form", "team-dialog-foot"), ("whats-new-splash", "whats-new-foot"), ("import-dialog", "dialog-foot"),
+        ("team-card-frame", "dialog-foot"), ("group-settings-dialog", "dialog-foot"), ("feedback-sheet", "dialog-foot"),
+        ("routine-templates-dialog", "routine-templates")] {
         let dialog = dialogs.iter().find(|d| d.id == dialog).unwrap();
         for dark in [true, false] {
             let strip = |liquid| info(&shown(dialog, dark, liquid), foot).unwrap_or_else(|| panic!("{foot}")).fill;
@@ -983,5 +985,29 @@ fn the_message_boxs_rim_is_lighter_under_the_pointer_only_in_liquid() {
             let after = rt.presented_pose("composer-box").unwrap().shadows().to_vec();
             assert!(same(rim(&after), rim(&at_rest)), "and it goes back: {:?}", rim(&after));
         }
+    }
+}
+
+// shell.css:18623-18631 `.lc-railflyout__row { background: transparent }`: the rail's card is one of the frosted
+// floats, and a row that is not picked lets it through.
+#[test]
+fn the_rail_cards_rows_let_the_frost_through_only_in_liquid() {
+    let Some(Drawn::Here(cards)) = drawn_as(".lc-railflyout") else { panic!("the rail's card is drawn here") };
+    let card = Float {
+        seed: |s| {
+            s.demo = true;
+            s.teammates = vec![a_teammate("tm_wren", "Wren")];
+            s.rail_open = Some("tm_wren".into());
+            s.recent = vec![engine::ConversationRow {
+                id: "m_01".into(), title: "Ship it".into(), teammate: "Wren".into(), started_by: "the person".into(),
+                state: "completed".into(), updated: "2026-09-08T12:00:00Z".into(),
+            }];
+        },
+        ..alone(cards[0].id, cards[0].normal, nothing, cards[0].view)
+    };
+    for dark in [true, false] {
+        let row = |liquid| info(&shown(&card, dark, liquid), "rail-row-m_01").expect("the conversation's row").fill;
+        assert_eq!(row(true), Color::TRANSPARENT);
+        assert_eq!(row(false), raised_2(&Look::new(dark)));
     }
 }

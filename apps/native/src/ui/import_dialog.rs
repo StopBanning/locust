@@ -164,7 +164,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
 }
 
 fn view_at(s: &State, p: &Palette, now_ms: i64) -> El {
-    let l = Look::new(p.dark);
+    let l: Look = crate::window_glass::dialog_look(s, p.dark);
     let query = s.import_dialog.query.text.trim().to_lowercase();
 
     // ImportDialog.tsx:83–92; shell.css:10821–10829,22521–22523.

@@ -410,7 +410,7 @@ fn textarea_field(description: El, generation: u64) -> El {
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = crate::window_glass::dialog_look(s, p.dark);
     let can_send = ready(s);
     let generation = s.feedback_dialog.generation;
     let facts = current_facts();

@@ -586,7 +586,7 @@ fn new_runner_field(s: &State, p: &Palette) -> El {
         // The blocked Save reason already paints the note (RoutineDialog.tsx:421–424).
         return el();
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::window_glass::dialog_look(s, p.dark);
     let options = new_runner_options(s);
     let spec = new_runner_select(s, &options);
     col().w_full().gap(l.t.px("space-4"))
@@ -722,11 +722,11 @@ pub(super) fn dialog_layer(s: &State, p: &Palette) -> Option<El> {
     } else if let Some(preview) = &panel.import_preview {
         (RoutineDialogKind::Import, import_preview_view(s, preview, p))
     } else if let Some(exp) = &panel.export_dialog {
-        (RoutineDialogKind::Export, export_dialog_view(exp, p))
+        (RoutineDialogKind::Export, export_dialog_view(s, exp, p))
     } else if let Some(run) = &panel.run_dialog {
         (RoutineDialogKind::Run, run_dialog_view(s, run, p))
     } else if panel.templates_open {
-        (RoutineDialogKind::Templates, templates_dialog(p))
+        (RoutineDialogKind::Templates, templates_dialog(s, p))
     } else {
         return None;
     };
@@ -753,16 +753,15 @@ fn routine_dialog_entry(t: rune::Transition, curve: rune::Curve, reduced: bool) 
     rune::Transition::asymmetric(t, rune::Transition::none()).springs(rune::SpringPair::NONE).entry_curve(curve)
 }
 
-fn routine_frame(p: &Palette, kind: RoutineDialogKind, title: &str, label: &str, body: El, foot: Option<El>) -> El {
-    use crate::look::controls::{self, Look};
-    let l = Look::new(p.dark);
+fn routine_frame(l: &crate::look::controls::Look, kind: RoutineDialogKind, title: &str, label: &str, body: El, foot: Option<El>) -> El {
+    use crate::look::controls;
     let (key, title_key, close_key) = kind.keys();
     let subtitle = matches!(kind, RoutineDialogKind::Editor).then(|| {
         // RoutineDialog.tsx:231; .lc-dialog__sub, shell.css:10737–10745.
         text("replayed step by step").key("routine-editor-subtitle")
             .font(type_::BODY).color(l.c("text-muted")).shrink().min_w(0.0).truncate()
     });
-    controls::dialog_frame(&l, controls::dialog_title(&l, title).key(title_key), subtitle, body, foot, true,
+    controls::dialog_frame(l, controls::dialog_title(l, title).key(title_key), subtitle, body, foot, true,
         |close| close.key(close_key)
             .on_press(move |s: &mut State| kind.close(s)))
         .key(key).label(label.to_owned())
@@ -788,7 +787,7 @@ fn dialog_line_input(l: &crate::look::controls::Look, input: El) -> El {
 
 fn editor_view(s: &State, p: &Palette) -> El {
     let panel = &s.routines;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::window_glass::dialog_look(s, p.dark);
     let refusal = save_refusal(s);
     let mut editor = col().w_full().gap(18.0);
     if let Some(reason) = refusal.as_ref().filter(|why| !why.is_empty() && !(panel.new_runner_prompt && *why == "Choose which teammate runs this routine.")) {
@@ -1050,7 +1049,7 @@ fn editor_view(s: &State, p: &Palette) -> El {
             });
     }
     let title = editor_title(&panel.entry);
-    routine_frame(p, RoutineDialogKind::Editor, title, title, editor, Some(dialog_actions()
+    routine_frame(&l, RoutineDialogKind::Editor, title, title, editor, Some(dialog_actions()
         .child(crate::look::controls::ghost_button(&l, "Cancel").key("routine-editor-cancel").on_press(close_editor))
         .child(save_button)))
 }
@@ -1687,7 +1686,7 @@ fn empty_shelf(s: &State, p: &Palette, templates: &[locust_core::routine_templat
     }
     if offered {
         let head = if s.routines.savable.is_empty() { "Start from a template, or press New routine to write your own." } else { "Or start from a template." };
-        shelf = shelf.child(text(head).key("routines-templates-head").font(type_::LABEL).color(p.secondary)).child(template_list(p, templates));
+        shelf = shelf.child(text(head).key("routines-templates-head").font(type_::LABEL).color(p.secondary)).child(template_list(&crate::look::controls::Look::new(p.dark), templates));
     }
     shelf
 }
@@ -2734,7 +2733,7 @@ fn run_choice_menu(s: &State, p: &Palette) -> Option<El> {
 }
 
 fn run_dialog_view(s: &State, dlg: &RunDialogState, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::window_glass::dialog_look(s, p.dark);
     let mut box_el = col().w_full().gap(18.0);
     for (i, inp) in dlg.inputs.iter().enumerate() {
         let label = if inp.required {
@@ -2799,7 +2798,7 @@ fn run_dialog_view(s: &State, dlg: &RunDialogState, p: &Palette) -> El {
     }
     let run = routine_primary(&l, "Run routine", settled.is_err())
         .key("routine-run-submit").disabled(settled.is_err());
-    routine_frame(p, RoutineDialogKind::Run, &format!("Run {}", dlg.routine_name), "Run routine", box_el, Some(
+    routine_frame(&l, RoutineDialogKind::Run, &format!("Run {}", dlg.routine_name), "Run routine", box_el, Some(
         dialog_actions()
             .child(crate::look::controls::ghost_button(&l, "Cancel").key("routine-run-cancel").on_press(close_run))
             .child(run
@@ -2863,8 +2862,7 @@ fn use_template(s: &mut State, tid: &str) {
 /// `RoutineTemplateList` (RoutineTemplates.tsx:34-54, `.lc-templates` shell.css:3119-3178): one card of rows, each row
 /// the whole button: the name with its facts at the far end, and what it does under them. No "Use template": the row
 /// is what is pressed.
-fn template_list(p: &Palette, templates: &[locust_core::routine_templates::RoutineTemplateInfo]) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+fn template_list(l: &crate::look::controls::Look, templates: &[locust_core::routine_templates::RoutineTemplateInfo]) -> El {
     let mut list = col()
         .key("routine-templates")
         .w_full()
@@ -2908,14 +2906,14 @@ fn template_list(p: &Palette, templates: &[locust_core::routine_templates::Routi
 
 /// `RoutineTemplateDialog` (RoutineTemplates.tsx:56-77): "Start from a template", its one × to close, the note, and
 /// the list. It holds the keyboard as `useModal` does; Escape closes it.
-fn templates_dialog(p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+fn templates_dialog(s: &State, p: &Palette) -> El {
+    let l = crate::window_glass::dialog_look(s, p.dark);
     let title = "Start from a template";
     let body = col().w_full().gap(18.0)
         .child(text("Each opens as a preview. Nothing is added until you give it to a teammate.")
             .key("routine-templates-note").font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap())
-        .child(template_list(p, &locust_core::routine_templates::list_shipped_templates()));
-    routine_frame(p, RoutineDialogKind::Templates, title, title, body, None)
+        .child(template_list(&l, &locust_core::routine_templates::list_shipped_templates()));
+    routine_frame(&l, RoutineDialogKind::Templates, title, title, body, None)
 }
 
 /// The editor, opened on a chain template (`chainDraftFrom`): who takes each step proposed from the team, the checker
@@ -2988,7 +2986,7 @@ fn import_owner_menu(s: &State, p: &Palette) -> Option<El> {
 
 fn import_preview_view(s: &State, imp: &ImportPreviewState, p: &Palette) -> El {
     // RoutineFileDialog.tsx:19–31; shell.css:10815–10819,11248–11260,23335–23368.
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::window_glass::dialog_look(s, p.dark);
     let pv = &imp.preview;
     let body = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * 1.55);
     let note = |words: String| text(words).font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap();
@@ -3057,7 +3055,7 @@ fn import_preview_view(s: &State, imp: &ImportPreviewState, p: &Palette) -> El {
     let title = if imp.from_template { pv.name.clone() } else { format!("Import {}", pv.name) };
     let confirm = routine_primary(&l, if imp.from_template { "Add routine" } else { "Import routine" }, !chosen)
         .disabled(!chosen);
-    routine_frame(p, RoutineDialogKind::Import, &title, label, box_el, Some(
+    routine_frame(&l, RoutineDialogKind::Import, &title, label, box_el, Some(
         dialog_actions()
             .child(crate::look::controls::ghost_button(&l, "Cancel").key("routine-import-cancel").on_press(close_import))
             .child(
@@ -3099,8 +3097,8 @@ fn import_preview_view(s: &State, imp: &ImportPreviewState, p: &Palette) -> El {
     ))
 }
 
-fn export_dialog_view(exp: &ExportDialogState, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+fn export_dialog_view(s: &State, exp: &ExportDialogState, p: &Palette) -> El {
+    let l = crate::window_glass::dialog_look(s, p.dark);
     // RoutineFileDialog.tsx:45 uses unclassed p/ul inside .lc-dialog__body.
     // Chromium's normal block margins are one inherited body em; the list
     // has its ordinary 40px start padding. The path's text itself wraps.
@@ -3115,7 +3113,7 @@ fn export_dialog_view(exp: &ExportDialogState, p: &Palette) -> El {
                     .child(text("•").font(body_style).color(ink).ml(-16.0).w(16.0).a11y_hidden())
                     .child(text(line.clone()).key(format!("routine-export-path-{at}")).font(body_style).color(ink).wrap().shrink().min_w(0.0))
             })));
-    routine_frame(p, RoutineDialogKind::Export, "Paths in this routine", "Export routine paths", body, Some(
+    routine_frame(&l, RoutineDialogKind::Export, "Paths in this routine", "Export routine paths", body, Some(
             // Both ghost actions have margin-left:auto; share the remaining width between them.
             row().w_full().center_y()
                 .child(rune::spacer())
