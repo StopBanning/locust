@@ -552,6 +552,7 @@ fn switching_conversations_restores_cancelled_ledger_send_and_drops_stale_result
         Ok(Started {
             conversation_id: "codec-new".into(),
             mode: "ask".into(),
+            turn: None,
         })
     });
     let deadline = std::time::Instant::now() + Duration::from_secs(2);

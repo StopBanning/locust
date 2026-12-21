@@ -23,8 +23,9 @@ pub(super) fn offered(s: &State) -> bool {
 /// Composer.tsx:2315–2333 (3f8b2e0b2): the run still occupies the Stop
 /// seat until its own terminal receipt, including after a successful IPC.
 pub(super) fn acknowledged_here(s: &State) -> bool {
-    let Some(id) = s.stop_acknowledged.as_deref() else { return false };
     let Some(pane) = s.ledger.as_ref().filter(|p| p.snapshot.running && p.after_tip.is_none()) else { return false };
+    if send_away::asked_to_stop(s, pane) { return true; }
+    let Some(id) = s.stop_acknowledged.as_deref() else { return false };
     if s.engine == Some(Kind::Native) {
         pane.snapshot.tip == id
     } else {
@@ -77,8 +78,10 @@ pub(super) fn named(s: &mut State) -> bool {
         stop(s);
         return true;
     }
-    // Native: by the engine's registry, before the window's ledger has seen the turn running.
-    s.stopping.request(conversation, |id| {
+    // Native: by the engine's registry, before the window's ledger has seen the turn running. By the turn's own id, as
+    // an ordinary Stop is: `acknowledged_here` looks for it, and a reply's differs from its conversation's.
+    let turn = send_away::turn_on_screen(s, &conversation).unwrap_or(conversation);
+    s.stopping.request(turn, |id| {
         let result = stop_by_id(true, &id);
         (id, result)
     });

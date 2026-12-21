@@ -18,6 +18,7 @@ impl EngineApi for FakeEngine {
         Ok(locust_core::engine::Started {
             conversation_id: format!("fixture_iso_judge_{}", calls.len()),
             mode: "ask".into(),
+            turn: None,
         })
     }
     fn stop(&self, _: &str) -> Result<String, String> { Err("no live run".into()) }

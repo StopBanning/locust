@@ -131,8 +131,11 @@ pub struct ConversationRow {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Started {
+    /// The conversation: its first turn's id, however many turns it has had.
     pub conversation_id: String,
     pub mode: String,
+    /// The turn this start made, which a reply's conversation id does not name. None when who answered did not say.
+    pub turn: Option<String>,
 }
 
 /// A conversation's newest turn, as `read_reply` gives it.
@@ -454,6 +457,7 @@ pub fn parse_started(said: &ToolText) -> Result<Started, String> {
     Ok(Started {
         conversation_id: optional(&value, "conversation_id").ok_or_else(|| said.text.clone())?,
         mode: optional(&value, "mode").unwrap_or_else(|| "ask".into()),
+        turn: None,
     })
 }
 
@@ -652,7 +656,8 @@ mod tests {
             started,
             Started {
                 conversation_id: "mission_9".into(),
-                mode: "ask".into()
+                mode: "ask".into(),
+                turn: None,
             }
         );
         assert_eq!(

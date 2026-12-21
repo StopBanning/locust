@@ -15,6 +15,8 @@ pub(super) struct Origin {
 pub(super) struct Start {
     attempt: u64,
     mode: Option<String>,
+    /// The conversation and the turn the host named for it, once it is accepted on screen.
+    named: Option<(String, String)>,
 }
 
 pub(super) struct Detached {
@@ -77,7 +79,7 @@ pub(super) fn begin(s: &mut State, origin: Origin) {
     }
     s.send_origin = Some(origin);
     s.send_starts += 1;
-    s.send_start = Start { attempt: s.send_starts, mode: s.composer_mode.clone() };
+    s.send_start = Start { attempt: s.send_starts, mode: s.composer_mode.clone(), named: None };
 }
 
 /// Whether the messages queued under the box's key are the start's on screen. Every start from one place shares that
@@ -247,7 +249,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                     queue_accepted(s, key, &started.conversation_id);
                 }
                 if send.stop_when_named.take().is_some() {
-                    stop_away(s, started.conversation_id.clone());
+                    stop_away(s, &started);
                 }
                 // Only the list receives a late success. The attached branch in main owns the visible pane.
                 refresh_recent(s);
@@ -283,52 +285,103 @@ pub(super) fn poll(s: &mut State) -> bool {
     changed
 }
 
-/// A Stop sent for a start the person had left. It has a slot of its own: `State::stopping` is the Stop of the
-/// conversation on screen, which draws it, and a second request there would drop the first.
+/// A Stop sent for a turn whose start the person had left, kept with that turn until it is over: Electron keeps the
+/// phase and the error on the run (App.tsx:6140-6151). `State::stopping` is the Stop of the conversation on screen,
+/// which draws it, and a second request there would drop the first.
 pub(super) struct AwayStop {
-    conversation: String,
+    /// The turn's own id, not its conversation's: a reply has the conversation's other turns before it.
+    turn: String,
     answer: Latest<Result<String, String>>,
+    /// Why it could not be stopped.
+    failed: Option<String>,
+}
+
+/// The turn a start made. A host that does not say names only the conversation, which is its first turn.
+fn turn_of(started: &Started) -> String {
+    started.turn.clone().unwrap_or_else(|| started.conversation_id.clone())
+}
+
+/// The start on screen was accepted: `stop_press_ui::named` may have a Stop for the turn it made.
+pub(super) fn accepted_on_screen(s: &mut State, started: &Started) {
+    s.send_start.named = Some((started.conversation_id.clone(), turn_of(started)));
+}
+
+/// The turn the start on screen made in `conversation`.
+pub(super) fn turn_on_screen(s: &State, conversation: &str) -> Option<String> {
+    s.send_start.named.as_ref().filter(|(at, _)| at == conversation).map(|(_, turn)| turn.clone())
 }
 
 /// App.tsx:6139-6162: stopped while it was still starting, so its turn is cancelled as soon as it has a name, whatever
 /// is on screen. A start opened again took its press with it (`open_row`), and `stop_press_ui::named` sends that one.
-fn stop_away(s: &mut State, conversation: String) {
+fn stop_away(s: &mut State, started: &Started) {
     let native = s.engine == Some(Kind::Native);
-    // Both marks hold one conversation. The one on screen keeps its own.
+    // The mark holds one conversation. The one on screen keeps its own.
     let shown = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_ref());
     if s.stopped_by_you.is_none() || s.stopped_by_you.as_ref() != shown {
-        s.stopped_by_you = Some(conversation.clone());
+        s.stopped_by_you = Some(started.conversation_id.clone());
     }
-    // Opened before its turn has ended, it does not offer Stop again. Through the door this mark is a conversation,
-    // not a turn, and would still be there for a later turn.
-    if native && !stop_press_ui::acknowledged_here(s) {
-        s.stop_acknowledged = Some(conversation.clone());
-    }
+    let turn = turn_of(started);
+    // Locust's door stops a conversation by its id; this window's engine knows the turn itself.
+    let asked = if native { turn.clone() } else { started.conversation_id.clone() };
     let answer = s.send_waker.clone().map(Latest::new).unwrap_or_default();
-    answer.request(conversation.clone(), move |id| stop_press_ui::stop_by_id(native, &id));
-    s.away_stops.push(AwayStop { conversation, answer });
+    answer.request(asked, move |id| stop_press_ui::stop_by_id(native, &id));
+    s.away_stops.push(AwayStop { turn, answer, failed: None });
 }
 
-/// A Stop that failed says so where a failed Stop always does. One that was taken says nothing: what is on screen is
-/// another conversation's.
+/// Reads the answers, and lets go of a turn that is over. Nothing is said here: what is on screen may be another
+/// conversation's.
 fn poll_stops(s: &mut State) -> bool {
     let mut changed = false;
-    for stop in std::mem::take(&mut s.away_stops) {
-        if stop.answer.is_pending() {
-            s.away_stops.push(stop);
-            continue;
+    let pane = s.ledger.as_ref();
+    s.away_stops.retain_mut(|stop| {
+        match stop.answer.take() {
+            // App.tsx:6148: a run that ended by itself first gets no words.
+            Some(Err(why)) if why == stop_press_ui::ALREADY_ENDED => {
+                changed = true;
+                return false;
+            }
+            Some(answer) => {
+                changed = true;
+                stop.failed = answer.err();
+            }
+            None => {}
         }
-        changed = true;
-        if let Some(Err(error)) = stop.answer.take() {
-            // It may still be running, so Stop is offered on it again.
-            if s.stop_acknowledged.as_ref() == Some(&stop.conversation) { s.stop_acknowledged = None; }
-            // App.tsx:6148: a run that ended by itself first gets no words, and these would be read as the shown one's.
-            if error == stop_press_ui::ALREADY_ENDED { continue; }
-            s.status = error;
-            s.status_tone = StatusTone::Red;
-        }
-    }
+        stop.answer.is_pending() || !pane.is_some_and(|pane| is_over(&stop.turn, pane))
+    });
     changed
+}
+
+/// Whether `pane` has read that `turn` ended, or that a newer one followed it. A conversation still being read, or
+/// last read before the turn began, does not say.
+fn is_over(turn: &str, pane: &LedgerPane) -> bool {
+    let read = &pane.snapshot;
+    if pane.loading { return false; }
+    if read.tip == turn { return !read.running && !read.interrupted; }
+    read.turn_metas.iter().any(|meta| meta.mission_id == turn)
+}
+
+/// Whether the running turn in `pane` has already been asked to stop, or will be as soon as its start is accepted.
+/// Composer.tsx:2315-2333: Stop is not offered on it again.
+pub(super) fn asked_to_stop(s: &State, pane: &LedgerPane) -> bool {
+    s.away_stops.iter().any(|stop| stop.failed.is_none() && stop.turn == pane.snapshot.tip)
+        || s.detached_sends.iter().any(|send| {
+            send.stop_when_named.is_some()
+                && send.flight.as_ref().is_some_and(|flight| {
+                    flight.conversation_id.is_some() && flight.conversation_id == pane.conversation.conversation_id
+                })
+        })
+}
+
+/// App.tsx:6144-6151: why the turn on screen could not be stopped, for as long as it is the one running there.
+pub(super) fn failed_stop(s: &State) -> Option<&str> {
+    let pane = s.ledger.as_ref().filter(|pane| pages::is(s, pages::Page::Conversation) && pane.snapshot.running)?;
+    s.away_stops.iter().find(|stop| stop.turn == pane.snapshot.tip)?.failed.as_deref()
+}
+
+/// Stop is pressed again on the turn on screen: that press has its own answer.
+pub(super) fn stop_pressed_again(s: &mut State) {
+    let Some(pane) = &s.ledger else { return };
+    s.away_stops.retain(|stop| stop.turn != pane.snapshot.tip);
 }
 
 pub(super) const RETURNED_ELSEWHERE: &str =

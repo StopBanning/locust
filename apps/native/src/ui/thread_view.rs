@@ -2137,6 +2137,9 @@ fn enable_auto_mode(s: &mut State) {
 /// ThreadItems.tsx), so neither a pulsing dot nor the window's "Working…" is drawn here (Colin, 29 Nov: "random
 /// working in the corner").
 fn composer_status(s: &State, p: &Palette) -> Option<El> {
+    if let Some(why) = send_away::failed_stop(s) {
+        return Some(status_line(why, p.status(StatusTone::Red)));
+    }
     // App.tsx:5827–5843 / Thread.tsx:527–545 (3f8b2e0b2): the
     // provisional run speaks in the thread. Composer.tsx:1821–1828
     // reserves its notice for something the person needs to read.
@@ -2148,11 +2151,14 @@ fn composer_status(s: &State, p: &Palette) -> Option<El> {
     let working = locust_core::thread_view::sweep_text("working");
     let said = (!s.status.trim().is_empty() && s.status != LOADING_CONVERSATION && s.status != "Ready" && s.status != working)
         .then_some(s.status.as_str())?;
-    let color = p.status(s.status_tone);
-    Some(row().key("composer-status").role("status").live_region(rune::LiveRegion::Polite)
+    Some(status_line(said, p.status(s.status_tone)))
+}
+
+fn status_line(said: &str, color: Color) -> El {
+    row().key("composer-status").role("status").live_region(rune::LiveRegion::Polite)
         .w_full().min_w(0.0).center_y().px(4.0).py(8.0)
         .child(text(said.to_owned()).font(type_::LABEL).color(color)
-            .grow(1.0).min_w(0.0).shrink().wrap_anywhere().selectable(true)))
+            .grow(1.0).min_w(0.0).shrink().wrap_anywhere().selectable(true))
 }
 
 // Composer.tsx:1822–1829 and shell.css:8624–8651 (c29efbfd1): the notice

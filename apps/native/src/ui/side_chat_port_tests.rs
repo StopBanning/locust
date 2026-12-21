@@ -32,7 +32,7 @@ impl EngineApi for Recording {
         if self.refuse {
             return Err("That copy is unavailable.".into());
         }
-        Ok(locust_core::engine::Started { conversation_id: "answer".into(), mode: "ask".into() })
+        Ok(locust_core::engine::Started { conversation_id: "answer".into(), mode: "ask".into(), turn: None })
     }
     fn stop(&self, id: &str) -> Result<String, String> {
         self.stops.lock().unwrap().push(id.to_owned());

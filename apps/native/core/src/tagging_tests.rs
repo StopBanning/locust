@@ -43,7 +43,7 @@ fn reaches_at_most_a_handful_of_teammates_at_once() {
         assert_eq!(job.prompt, "Look.\n\n(You were tagged in Wren's conversation.)");
         sent.lock().unwrap().push(job.teammate.id.clone());
         if job.teammate.id == "c" { return Err("Mate c is already active in another run.".into()); }
-        Ok(crate::engine::Started { conversation_id: format!("m_{}", job.teammate.id), mode: "ask".into() })
+        Ok(crate::engine::Started { conversation_id: format!("m_{}", job.teammate.id), mode: "ask".into(), turn: None })
     });
     assert_eq!(*sent.lock().unwrap(), ["a", "b", "c", "d", "e"]);
     assert_eq!(out.started, ["Mate a", "Mate b", "Mate d", "Mate e"]);

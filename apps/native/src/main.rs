@@ -1864,6 +1864,7 @@ fn stop(s: &mut State) {
     if !can_stop(s) || s.stopping.is_pending() {
         return;
     }
+    send_away::stop_pressed_again(s);
     // A stop seen in this window: its receipt says "You stopped this run".
     s.stopped_by_you = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
     if let Some(key) = native_stop_key(s) {
@@ -1920,13 +1921,13 @@ fn carry_on_account(s: &mut State, id: String, runtime: String, model: String, a
     s.sending.request((id, runtime, model, account), move |(id, runtime, model, account)| {
         if native {
             let model = Some(model.as_str()).filter(|m| !m.is_empty());
-            let (_, _, mode) = match account {
+            let (turn, _, mode) = match account {
                 None => locust_core::engine_api::api().carry(&id, &runtime, model),
                 Some(account) => locust_core::engine_api::api().carry_with(
                     &id, &runtime, model, &locust_core::carry_on::CarryOnAlso { account: Some(account), ..Default::default() },
                 ),
             }?;
-            return Ok(engine::Started { conversation_id: id, mode });
+            return Ok(engine::Started { conversation_id: id, mode, turn: Some(turn) });
         }
         Engine::local()?.carry_on(&id, &runtime, &model)
     });
@@ -3300,6 +3301,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             let after = s.flight.as_ref().and_then(|f| f.after_tip.clone());
             match result {
                 Ok(started) => {
+                    send_away::accepted_on_screen(s, &started);
                     issue_list::reload_on_receipt(s);
                     if let Some((cid, expected_tid, expected_conv)) =
                         s.scout.in_flight_comment_card.take()

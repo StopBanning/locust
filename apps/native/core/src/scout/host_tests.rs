@@ -736,7 +736,7 @@ fn use_job127_scout_admission(
         .unwrap();
     let outcome = host.ask_through(&teammate, "Read these cards", chosen_override, |job, origin| {
         check(&teammate, job, origin);
-        Ok(crate::engine::Started { conversation_id: "mis-test-look".into(), mode: "ask".into() })
+        Ok(crate::engine::Started { conversation_id: "mis-test-look".into(), mode: "ask".into(), turn: None })
     });
     assert!(matches!(
         outcome, super::AskResult::Started { mission_id, run_id }

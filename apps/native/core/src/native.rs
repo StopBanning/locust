@@ -4550,11 +4550,12 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         let _ = crate::github_issues::remember_admitted(&issue_store, &id, origin.issue.as_ref(), previous.as_deref());
     }
     if let Some(ticket) = handoff {
-        ticket.successor = Some(id);
+        ticket.successor = Some(id.clone());
     }
     Ok(Started {
         conversation_id: anchor,
         mode: mode.as_str().into(),
+        turn: Some(id),
     })
 }
 

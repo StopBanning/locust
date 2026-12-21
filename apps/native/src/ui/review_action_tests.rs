@@ -45,6 +45,7 @@ fn capture_sends() -> HookGuard {
         Ok(engine::Started {
             conversation_id: format!("review_conv_{n}"),
             mode: "ask".into(),
+            turn: None,
         })
     }));
     HookGuard { sent, _lock: lock }
