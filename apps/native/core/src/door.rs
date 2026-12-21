@@ -303,7 +303,10 @@ fn handle(mut stream: TcpStream, token: &Mutex<Option<String>>, call: &(dyn Fn(&
 
 struct Listening {
     stop: Arc<AtomicBool>,
-    /// The listener's port, which `stop` connects to once to wake its waiting `accept`.
+    /// Linux can shut down the listening socket even while its accept worker is parked.
+    #[cfg(target_os = "linux")]
+    socket: TcpListener,
+    /// The listener's port, used to wake its waiting `accept` when socket shutdown is unavailable.
     port: u16,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -514,7 +517,22 @@ impl Door {
         *self.token.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some(mut listening) = self.listening.lock().unwrap_or_else(|e| e.into_inner()).take() {
             listening.stop.store(true, Ordering::SeqCst);
-            crate::quiet_listener::wake_tcp(listening.port);
+            // Electron waits for listener.close (locust-mcp-host.ts:129–137).
+            // Shut down the *socket*, not just the worker: join_woken may leave the
+            // worker behind on a busy machine. Otherwise a client's handshake can
+            // succeed after the switch is off, only to be reset when the fd closes.
+            #[cfg(target_os = "linux")]
+            let closed = {
+                use std::os::fd::AsRawFd;
+                // SAFETY: Listening owns this duplicate for the duration of shutdown.
+                // On Linux SHUT_RDWR disables handshakes on the listener and wakes accept.
+                (unsafe { libc::shutdown(listening.socket.as_raw_fd(), libc::SHUT_RDWR) }) == 0
+            };
+            #[cfg(not(target_os = "linux"))]
+            let closed = false;
+            if !closed {
+                crate::quiet_listener::wake_tcp(listening.port);
+            }
             if let Some(thread) = listening.thread.take() {
                 crate::quiet_listener::join_woken(thread);
             }
@@ -553,6 +571,8 @@ impl Door {
         std::fs::create_dir_all(&self.dir).map_err(|_| failed())?;
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| failed())?;
         let port = listener.local_addr().map_err(|_| failed())?.port();
+        #[cfg(target_os = "linux")]
+        let socket = listener.try_clone().map_err(|_| failed())?;
         let next = random_hex(32).map_err(|_| failed())?;
         let connection = json!({"url": format!("http://127.0.0.1:{port}/tools/call"), "token": next});
         if write_private_with(&self.connection_path(), &connection.to_string(), self.protect_file.as_deref()).is_err() {
@@ -587,7 +607,13 @@ impl Door {
                 );
             })
             .map_err(|_| failed())?;
-        *self.listening.lock().unwrap_or_else(|e| e.into_inner()) = Some(Listening { stop, port, thread: Some(thread) });
+        *self.listening.lock().unwrap_or_else(|e| e.into_inner()) = Some(Listening {
+            stop,
+            #[cfg(target_os = "linux")]
+            socket,
+            port,
+            thread: Some(thread),
+        });
         Ok(())
     }
 
