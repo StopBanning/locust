@@ -546,6 +546,23 @@ fn a_replys_link_shows_its_host_in_the_line() {
     assert!(words.contains("(example.net)"), "beside inline maths too: {words}");
 }
 
+#[test]
+fn a_replys_links_show_their_hosts_in_lists_quotes_and_tables() {
+    let body = "- one [in a list](https://list.example/x)\n- two\n\n> [in a quote](https://quote.example/x)\n\n| Where |\n| --- |\n| [in a table](https://table.example/x) |\n";
+    let mut s = State::default();
+    crate::scenes::reply_links_scene(&mut s);
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = vec![ledger::Item::Assistant { item_id: "a1".into(), text: body.into(), r#final: true }];
+        pane.snapshot.items = pane.items.clone();
+    }
+    let mut rt = rune::Runtime::new(s, |s, cx| crate::view(s, cx), (1280.0, 900.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let words = rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n");
+    for said in ["in a list (list.example)", "in a quote (quote.example)", "in a table (table.example)"] {
+        assert!(words.contains(said), "{said}: {words}");
+    }
+}
+
 // a-quoted-equation-is-drawn.test.tsx
 
 const REPLY: &[&str] = &[
@@ -1108,5 +1125,48 @@ fn accepts_rrggbb_only_as_github_does_a_short_form_may_be_an_issue_number() {
     assert_eq!(hex_colour_of("#333333"), Some("#333333"));
     for no in ["#123", "#abc", "#a1b2c3d4", "#ggg000", "red", "#ffffff) no-repeat, url(x"] {
         assert_eq!(hex_colour_of(no), None, "{no}");
+    }
+}
+
+// The kit's link notes (vendor/rune `markdown/link_notes.rs`), tested here because the vendored kit's own tests cannot run
+// in this repository: their `rune-ref` is not in it.
+mod link_notes {
+    use rune_kit::markdown::{Block, Inline, Style, add_link_notes, parse};
+
+    fn para(src: &str) -> Inline {
+        match parse(src).into_iter().next() {
+            Some(Block::Para(i)) => i,
+            other => panic!("not a paragraph: {other:?}"),
+        }
+    }
+
+    fn site(_: &str, url: &str) -> Option<String> {
+        url.contains("noted").then(|| " (site)".to_owned())
+    }
+
+    fn drawn(i: &Inline, st: Style) -> Vec<&str> {
+        i.spans.iter().filter(|s| s.2 == st).map(|s| &i.text[s.0..s.1]).collect()
+    }
+
+    #[test]
+    fn a_note_joins_its_link_and_moves_what_follows() {
+        let mut i = para("See [one](https://noted.example/1), [two](https://plain.example) and [three](https://noted.example/3) **now**.");
+        add_link_notes(&mut i, site);
+        assert_eq!(i.text, "See one (site), two and three (site) now.");
+        let links: Vec<_> = i.links.iter().map(|l| &i.text[l.0..l.1]).collect();
+        assert_eq!(links, ["one (site)", "two", "three (site)"]);
+        assert_eq!(drawn(&i, Style::Link), ["one (site)", "two", "three (site)"]);
+        assert_eq!(drawn(&i, Style::LinkNote), [" (site)", " (site)"]);
+        assert_eq!(drawn(&i, Style::Strong), ["now"]);
+    }
+
+    #[test]
+    fn emphasis_inside_a_link_does_not_take_the_note_and_a_wrap_around_it_does() {
+        let mut inside = para("[the **notes**](https://noted.example)");
+        add_link_notes(&mut inside, site);
+        assert_eq!(drawn(&inside, Style::Strong), ["notes"]);
+        let mut around = para("**read [the notes](https://noted.example)** now");
+        add_link_notes(&mut around, site);
+        assert_eq!(drawn(&around, Style::Strong), ["read the notes (site)"]);
     }
 }
