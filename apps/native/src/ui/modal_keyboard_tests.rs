@@ -363,3 +363,83 @@ fn main_window_the_save_and_scout_dialogs_scroll_what_is_between() {
         assert_eq!([head, foot.unwrap()].map(|part| drawn(&rt, part).rect), held, "{within}: its head and buttons stay");
     }
 }
+
+/// Opens `d` in a window that has been on screen a while, and runs the frame that mounts it.
+fn just_opened(d: &Dialog, reduced: bool) -> Runtime<State> {
+    let mut rt = window();
+    rt.set_system_reduced_motion(reduced);
+    settle(&mut rt);
+    rt.update(|s, _| (d.open)(s));
+    rt.frame(0.0);
+    rt
+}
+
+// Electron shell.css:10670-10682,10716: the dim fades in over 160 ms and the dialog over it rises 8 points and grows from
+// .98 over 220 ms, both on `--lc-ease-out`, once; React then takes both away at once. What is in the dialog moves with it.
+#[test]
+fn main_window_every_dialog_rises_in_over_its_fading_dim_and_leaves_at_once() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    for declared in ["animation: lcScrimIn 160ms var(--lc-ease-out);", "animation: lcDialogIn 220ms var(--lc-ease-out);",
+        "from { opacity: 0; transform: translateY(8px) scale(0.98); }"] {
+        assert!(css.contains(declared), "{declared}");
+    }
+    let ease = crate::look::motion::COMMAND_PALETTE_HEIGHT_EASE;
+    for d in dialogs_and_forms() {
+        let Some((dialog, head, _)) = parts_of(d.within) else { continue };
+        let mut rt = just_opened(&d, false);
+        let (dim, card) = (drawn(&rt, d.within), drawn(&rt, dialog));
+        assert!(dim.opacity < 0.002, "{dialog}: the dim starts clear, {}", dim.opacity);
+        assert!((card.scale - 0.98).abs() < 0.002, "{dialog} starts at .98, {}", card.scale);
+        // Scaled about its middle, so its middle is what the 8 points show in.
+        let middle = |r: [f32; 4]| r[1] + r[3] / 2.0;
+        assert!((middle(card.rect) - middle(card.target) - 8.0).abs() < 0.5, "{dialog} starts 8 points low: {:?} for {:?}", card.rect, card.target);
+        rt.frame(0.08);
+        let (dim, card) = (drawn(&rt, d.within), drawn(&rt, dialog));
+        assert!((dim.opacity - ease.eval(0.08 / 0.16)).abs() < 0.04, "{dialog}: its dim at 80 ms, {}", dim.opacity);
+        assert!((card.opacity / dim.opacity - ease.eval(0.08 / 0.22)).abs() < 0.04, "{dialog} at 80 ms, {}", card.opacity / dim.opacity);
+        assert!((drawn(&rt, head).opacity - card.opacity).abs() < 0.004, "{dialog}: its head does not fade a second time");
+        settle(&mut rt);
+        let card = drawn(&rt, dialog);
+        assert!((card.scale - 1.0).abs() < 0.001 && (card.opacity - 1.0).abs() < 0.001, "{dialog} settles: {} and {}", card.scale, card.opacity);
+        let mut still = just_opened(&d, true);
+        settle(&mut still);
+        for (a, b) in card.rect.iter().zip(drawn(&still, dialog).rect) {
+            assert!((a - b).abs() < 0.05, "{dialog} ends where Reduce Motion has it: {:?}", card.rect);
+        }
+    }
+    for d in dialogs() {
+        let Some((dialog, ..)) = parts_of(d.within) else { continue };
+        let mut rt = just_opened(&d, false);
+        settle(&mut rt);
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        rt.frame(0.0);
+        assert!(!(d.is_open)(&rt.state), "{dialog}: Escape closes it");
+        assert!(rt.presented(dialog).is_none() && rt.presented(d.within).is_none(), "{dialog} and its dim are gone at once");
+    }
+}
+
+// Electron shell.css:10684-10691: "With Reduce Motion on, a dialog, the palette and the dim behind them are simply there",
+// and nothing in the dialog plays an entrance of its own in their place.
+#[test]
+fn main_window_with_reduce_motion_every_dialog_is_simply_there() {
+    for d in dialogs_and_forms() {
+        let Some((dialog, ..)) = parts_of(d.within) else { continue };
+        let mut rt = just_opened(&d, true);
+        assert!((drawn(&rt, d.within).opacity - 1.0).abs() < 0.001, "{dialog}: its dim");
+        let card = drawn(&rt, dialog);
+        assert!((card.scale - 1.0).abs() < 0.001 && (card.opacity - 1.0).abs() < 0.001, "{dialog}: {} and {}", card.scale, card.opacity);
+        let inside = |rt: &Runtime<State>| -> std::collections::HashMap<String, f32> {
+            let at = format!("{}/", drawn(rt, dialog).path);
+            rt.elements().into_iter().filter(|e| !e.exiting && e.path.starts_with(&at)).map(|e| (e.path, e.opacity)).collect()
+        };
+        let first = inside(&rt);
+        settle(&mut rt);
+        let settled = inside(&rt);
+        assert!(first.len() > 3, "{dialog} has something in it");
+        for (path, opacity) in &first {
+            if let Some(end) = settled.get(path) {
+                assert!((opacity - end).abs() < 0.01, "{path} is there on the first frame: {opacity}, then {end}");
+            }
+        }
+    }
+}

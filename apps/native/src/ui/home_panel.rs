@@ -3220,15 +3220,12 @@ fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool, reply_size: &
 pub(super) fn splash_layer(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let clearance = l.t.px("space-8") / 2.0;
-    col().key("dialog-scrim-splash")
+    let scrim = col().key("dialog-scrim-splash")
         .pin(Some(0.0), Some(crate::window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
         .padding(clearance).fill(l.c("overlay-scrim"))
         .backdrop_blur(l.t.px("scrim-blur")).center()
-        .transition(rune::Transition::asymmetric(
-            rune::Transition::opacity().springs(crate::look::motion::WHATS_NEW_SCRIM_IN),
-            rune::Transition::none(),
-        ))
-        .child(splash_view(s, p).modal(true, close_whats_new))
+        .child(crate::look::motion::rises_in(splash_view(s, p), s.reduced_motion.get()).modal(true, close_whats_new));
+    crate::look::motion::dims_in(scrim, s.reduced_motion.get())
 }
 
 fn splash_view(s: &State, p: &Palette) -> El {
@@ -3239,11 +3236,6 @@ fn splash_view(s: &State, p: &Palette) -> El {
     let radius = crate::look::shape::HOME_PANEL_SPLASH_WHATS_NEW_SPLASH;
     let mut panel = col().key("whats-new-splash").role("dialog").label(changelog::SPLASH_TITLE)
         .w_full().max_w(560.0).shrink().min_h(0.0).padding(1.0).radius(radius)
-        .transition(rune::Transition::asymmetric(
-            rune::Transition::scale(0.98).combined(rune::Transition::offset(0.0, 8.0))
-                .springs(crate::look::motion::WHATS_NEW_DIALOG_IN),
-            rune::Transition::none(),
-        ))
         .fill(l.c("bg-raised-2")).border(1.0, l.c("dialog-edge"))
         .box_shadow(rune::Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..Default::default() });
     for shadow in l.t.shadows("shadow-palette") {

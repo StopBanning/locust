@@ -259,7 +259,8 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
     let mut palette = col()
         .key("command-palette")
         .role("dialog")
-        .transition(palette_entry(
+        // CommandPalette.tsx:91–103,127–129: dismissal unmounts immediately; CSS only animates entry.
+        .transition(crate::look::motion::entry(
             rune::Transition::scale(crate::look::motion::COMMAND_PALETTE_ENTRY_SCALE)
                 .combined(rune::Transition::offset(0.0, crate::look::motion::COMMAND_PALETTE_ENTRY_Y)),
             crate::look::motion::COMMAND_PALETTE_ENTRY,
@@ -353,7 +354,7 @@ pub(super) fn palette_scrim_for(p: &Palette, reduce: bool) -> El {
     let bar = l.t.px("titlebar-height");
     col()
         .key("dialog-scrim-palette")
-        .transition(palette_entry(rune::Transition::opacity(), crate::look::motion::COMMAND_PALETTE_SCRIM_ENTRY, reduce))
+        .transition(crate::look::motion::entry(rune::Transition::opacity(), crate::look::motion::COMMAND_PALETTE_SCRIM_ENTRY, reduce))
         .pin(Some(0.0), Some(bar), Some(0.0), Some(0.0))
         .fill(l.c("overlay-scrim"))
         .backdrop_blur(l.t.px("scrim-blur"))
@@ -371,16 +372,6 @@ pub(super) fn palette_scrim_below(s: &State, scrim: El) -> El {
     }
     let bar = crate::window_glass::titlebar_height(s);
     scrim.pin(Some(0.0), Some(bar), Some(0.0), Some(0.0)).pt(120.0 - bar)
-}
-
-// CommandPalette.tsx:91–103,127–129: dismissal unmounts immediately; CSS only animates entry.
-fn palette_entry(effect: rune::Transition, curve: rune::Curve, reduce: bool) -> rune::Transition {
-    if reduce {
-        return rune::Transition::none();
-    }
-    rune::Transition::asymmetric(effect, rune::Transition::none())
-        .springs(rune::SpringPair::NONE)
-        .entry_curve(curve)
 }
 
 pub(super) fn run_palette_action(s: &mut State, id: &str, tx: &mut Tx) {

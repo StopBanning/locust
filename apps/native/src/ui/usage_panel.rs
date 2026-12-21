@@ -139,11 +139,12 @@ pub(super) fn close(s: &mut State) {
 /// Electron's scrim starts below the titlebar, includes the viewport clearance and has no press action.
 pub(super) fn layer(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    col().key("dialog-scrim-usage")
+    let still = s.reduced_motion.get();
+    crate::look::motion::dims_in(col().key("dialog-scrim-usage"), still)
         .pin(Some(0.0), Some(crate::window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
         .padding(l.t.px("space-8") / 2.0)
         .fill(l.c("overlay-scrim")).backdrop_blur(l.t.px("scrim-blur")).center()
-        .child(view(s, p).modal(true, close))
+        .child(crate::look::motion::rises_in(view(s, p), still).modal(true, close))
 }
 
 fn description(l: &crate::look::controls::Look) -> rune::TextStyle {

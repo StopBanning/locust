@@ -734,23 +734,15 @@ pub(super) fn dialog_layer(s: &State, p: &Palette) -> Option<El> {
     let reduced = s.reduced_motion.get();
     // .lc-scrim is centred below, not over, the still draggable title bar.
     // Its 32px max-height clearance is split between the top and bottom.
-    Some(col().key("dialog-scrim-routines")
+    Some(motion::dims_in(col().key("dialog-scrim-routines")
         .pin(Some(0.0), Some(crate::window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
         .py(l.t.px("space-8") / 2.0)
-        .center().fill(l.c("overlay-scrim")).backdrop_blur(l.t.px("scrim-blur"))
-        .transition(routine_dialog_entry(rune::Transition::opacity(), motion::COMMAND_PALETTE_SCRIM_ENTRY, reduced))
-        .child(crate::window_glass::frosted_surface(s, p.dark, frame).transition(routine_dialog_entry(rune::Transition::opacity()
-            .combined(rune::Transition::offset(0.0, motion::COMMAND_PALETTE_ENTRY_Y))
-            .combined(rune::Transition::scale(motion::COMMAND_PALETTE_ENTRY_SCALE)), motion::ROUTINE_DIALOG_ENTRY, reduced)))
+        .center().fill(l.c("overlay-scrim")).backdrop_blur(l.t.px("scrim-blur")), reduced)
+        .child(motion::rises_in(crate::window_glass::frosted_surface(s, p.dark, frame), reduced))
         .children(new_runner_menu(s, p))
         .children(import_owner_menu(s, p))
         .children(run_choice_menu(s, p))
         .modal(false, move |s: &mut State| kind.close(s)))
-}
-
-fn routine_dialog_entry(t: rune::Transition, curve: rune::Curve, reduced: bool) -> rune::Transition {
-    if reduced { return rune::Transition::none(); }
-    rune::Transition::asymmetric(t, rune::Transition::none()).springs(rune::SpringPair::NONE).entry_curve(curve)
 }
 
 fn routine_frame(l: &crate::look::controls::Look, kind: RoutineDialogKind, title: &str, label: &str, body: El, foot: Option<El>) -> El {

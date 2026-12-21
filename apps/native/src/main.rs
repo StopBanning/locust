@@ -3938,6 +3938,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if home_panel::splash_shown(s) {
         app = app.child(home_panel::splash_layer(s, &p));
     }
+    // Reduce Motion: a dialog and its dim are simply there (look/motion.rs `rises_in`, `dims_in`).
+    let still = s.reduced_motion.get();
     if s.usage_panel.open {
         app = app.child(usage_panel::layer(s, &p));
     }
@@ -3954,7 +3956,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     app = app.children(people_panel::teammate_dialog(s, &p));
     if s.people_panel.share_card_open {
         app = app.child(
-            dialog_scrim("team-card", s, &p).child(people_panel::share_card_dialog(s, &p)),
+            dialog_scrim("team-card", s, &p).child(look::motion::rises_in(people_panel::share_card_dialog(s, &p), still)),
         );
     }
     app = app.children(setup_card::layer(s, &p));
@@ -3963,7 +3965,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.save_record.open {
         app = app.child(
             dialog_scrim("save-record", s, &p).child(
-                save_record::view(s, &p)
+                look::motion::rises_in(save_record::view(s, &p), still)
                     .modal(true, |s: &mut State| s.save_record.open = false),
             ),
         );
@@ -3971,7 +3973,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.import_dialog.open {
         app = app.child(
             dialog_scrim("import", s, &p).child(
-                import_dialog::view(s, &p)
+                look::motion::rises_in(import_dialog::view(s, &p), still)
                     .modal(true, crate::import_dialog::close),
             ),
         );
@@ -3979,7 +3981,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.scout.invite_open {
         app = app.child(
             dialog_scrim("scout-invite", s, &p).child(
-                scout_cards::invite_dialog(s, &p).modal(true, |s: &mut State| {
+                look::motion::rises_in(scout_cards::invite_dialog(s, &p), still).modal(true, |s: &mut State| {
                     s.scout.invite_open = false;
                     s.scout.invite_message = None;
                 }),
@@ -3989,7 +3991,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.feedback_dialog.open {
         app = app.child(
             dialog_scrim("feedback", s, &p).child(
-                feedback_dialog::view(s, &p)
+                look::motion::rises_in(feedback_dialog::view(s, &p), still)
                     .modal(true, crate::feedback_dialog::close),
             ),
         );
@@ -3997,7 +3999,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.group_settings.open {
         app = app.child(
             dialog_scrim("group-settings", s, &p).child(
-                group_settings_dialog::view(s, &p)
+                look::motion::rises_in(group_settings_dialog::view(s, &p), still)
                     .modal(true, crate::group_settings_dialog::close),
             ),
         );
@@ -4005,7 +4007,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.quit_guard.open {
         app = app.child(
             dialog_scrim("quit-guard", s, &p).child(
-                quit_guard_dialog::view(s, &p)
+                look::motion::rises_in(quit_guard_dialog::view(s, &p), still)
                     .modal(true, |s: &mut State| s.quit_guard.open = false),
             ),
         );
@@ -4039,7 +4041,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 /// height, and one that says `.w_full()` takes the width there is.
 fn dialog_scrim(name: &str, s: &State, p: &Palette) -> El {
     let l = look::controls::Look::new(p.dark);
-    col().key(format!("dialog-scrim-{name}"))
+    look::motion::dims_in(col().key(format!("dialog-scrim-{name}")), s.reduced_motion.get())
         .pin(Some(0.0), Some(window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
         .padding(l.t.px("space-8") / 2.0)
         .fill(l.c("overlay-scrim"))

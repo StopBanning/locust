@@ -181,12 +181,13 @@ fn facts(l: &crate::look::controls::Look, key: &str, rows: impl IntoIterator<Ite
 pub(super) fn layer(s: &State, p: &Palette) -> Option<El> {
     let frame = view(s, p)?;
     let l = crate::look::controls::Look::new(p.dark);
-    Some(col().key("dialog-scrim-setup")
+    let still = s.reduced_motion.get();
+    Some(crate::look::motion::dims_in(col().key("dialog-scrim-setup"), still)
         .pin(Some(0.0), Some(crate::window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
         .px(24.0).py(l.t.px("space-8") / 2.0)
         .fill(l.c("overlay-scrim")).backdrop_blur(l.t.px("scrim-blur"))
         .center()
-        .child(frame))
+        .child(crate::look::motion::rises_in(frame, still)))
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {

@@ -909,13 +909,13 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     Some(
         // `.lc-dialog`'s `max-height: calc(100% - var(--lc-space-8))` (shell.css:10708): half above, half below, and
         // the body between the head and the foot scrolls (10785-10794).
-        col().key("tune-backdrop")
+        crate::look::motion::dims_in(col().key("tune-backdrop"), s.reduced_motion.get())
             .pin(Some(0.0), Some(crate::window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
             .px(24.0).py(l.t.px("space-8") / 2.0)
             .center()
             .fill(l.c("overlay-scrim")).backdrop_blur(4.0)
             // `useModal(box, onCancel)`: focus held inside, Escape cancels as Cancel does, focus goes back after.
-            .child(modal.modal(true, move |s| cancel_tune(s, opening))),
+            .child(crate::look::motion::rises_in(modal, s.reduced_motion.get()).modal(true, move |s| cancel_tune(s, opening))),
     )
 }
 

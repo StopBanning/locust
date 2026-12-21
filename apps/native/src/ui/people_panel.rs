@@ -1214,15 +1214,15 @@ fn close_form(s: &mut State) {
 /// does nothing, as in Electron (its scrim has no handler).
 fn teammate_dialog_layer(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
-    col()
-        .key("team-dialog-scrim")
+    let still = s.reduced_motion.get();
+    crate::look::motion::dims_in(col().key("team-dialog-scrim"), still)
         .pin(Some(0.0), Some(crate::window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
         .fill(l.c("overlay-scrim"))
         .backdrop_blur(l.t.px("scrim-blur"))
         // `max-width` and `max-height: calc(100% - var(--lc-space-8))` (shell.css:10707-10708): half of it on each side.
         .padding(l.t.px("space-8") / 2.0)
         .center()
-        .child(edit_form(s, p).modal(false, close_form))
+        .child(crate::look::motion::rises_in(edit_form(s, p), still).modal(false, close_form))
         // The Voice select's list (Select.tsx's portal), over the dialog.
         .children(crate::settings_panel::components::select_menu(&l, s, voice_select(s)))
 }
