@@ -11,7 +11,15 @@ fn max() -> Account {
 }
 
 fn read_chip(shown: bool, accounts: Vec<Account>, account: Option<&str>, for_new: bool) -> String {
+    read_chip_on("claude-opus-5-5", None, shown, accounts, account, for_new)
+}
+
+/// The chip on `model`; `resolved` is the model a finished run said `account-default` is (Electron's `resolvedModels`).
+fn read_chip_on(model: &str, resolved: Option<&str>, shown: bool, accounts: Vec<Account>, account: Option<&str>, for_new: bool) -> String {
     let mut s = State::default();
+    if let Some(resolved) = resolved {
+        s.resolved_model_names.insert(format!("claude:{model}"), resolved.into());
+    }
     s.settings_panel.settings.account_on_chip = shown;
     s.agent_accounts.accounts = accounts;
     if for_new {
@@ -19,7 +27,7 @@ fn read_chip(shown: bool, accounts: Vec<Account>, account: Option<&str>, for_new
     }
     let mut header = Teammate {
         id: LEDGER_TARGET.into(), name: "Claude Code".into(), role: "Conversation".into(),
-        runtime: Some("claude".into()), model: Some("claude-opus-5-5".into()),
+        runtime: Some("claude".into()), model: Some(model.into()),
         account: None, busy: false, runs_in: "accept-edits".into(), folder: None,
     };
     let conversation = Conversation { conversation_id: (!for_new).then(|| "mission_chip".into()), turns: vec![] };
@@ -62,6 +70,10 @@ fn the_only_signin_needs_no_account_name() {
     let label = read_chip(true, vec![], None, false);
     assert!(label.contains("Opus 5.5"), "{label}");
     assert!(!label.contains("This Mac") && !label.contains("This computer"), "{label}");
+    // Electron's own row here is the account's default model (`account-default`, :27, :43-48).
+    let label = read_chip_on("account-default", None, true, vec![], None, false);
+    assert!(label.contains("Claude"), "{label}");
+    assert!(!label.contains("This Mac") && !label.contains("This computer"), "{label}");
 }
 
 // case: names nothing for the computer's own sign-in, even beside an added account
@@ -70,6 +82,13 @@ fn the_computers_signin_stays_unnamed_beside_added_accounts() {
     let label = read_chip(true, vec![max()], None, false);
     assert!(label.contains("Opus 5.5"), "{label}");
     assert!(!label.contains("This Mac") && !label.contains(" · max"), "{label}");
+    // The account's default model, before and after a run has said which model that is (:52-54, :58-59).
+    for resolved in [None, Some("claude-opus-5-5")] {
+        let label = read_chip_on("account-default", resolved, true, vec![max()], None, false);
+        assert!(label.contains("Claude"), "{label}");
+        assert_eq!(label.contains("Opus 5.5"), resolved.is_some(), "{label}");
+        assert!(!label.contains("This Mac") && !label.contains("This computer") && !label.contains(" · max"), "{label}");
+    }
 }
 
 // case: names no account on the chip unless the person turned it on, even on an added account
@@ -78,6 +97,11 @@ fn added_accounts_are_unnamed_on_the_chip_by_default() {
     let label = read_chip(false, vec![max()], Some(MAX), false);
     assert!(label.contains("Opus 5.5") && !label.contains(" · max"), "{label}");
     assert!(!read_chip(false, vec![max()], None, true).contains(" · max"));
+    // The account's default model, picked on the added account and set for new conversations (:70-72).
+    for (account, for_new) in [(Some(MAX), false), (None, true)] {
+        let label = read_chip_on("account-default", None, false, vec![max()], account, for_new);
+        assert!(label.contains("Claude") && !label.contains(" · max"), "{label}");
+    }
 }
 
 // case: names the added account when the conversation is on it, or when it is set for new conversations, once turned on
@@ -85,6 +109,14 @@ fn added_accounts_are_unnamed_on_the_chip_by_default() {
 fn the_enabled_chip_names_both_the_recorded_account_and_a_new_default() {
     assert!(read_chip(true, vec![max()], Some(MAX), false).contains(" · max"));
     assert!(read_chip(true, vec![max()], None, true).contains(" · max"));
+    // The model and the account are one name (:91-92), and the account's default model takes it too (:89-90, :93-96).
+    let label = read_chip(true, vec![max()], Some(MAX), false);
+    assert!(label.contains("Opus 5.5 · max"), "{label}");
+    for (account, for_new) in [(Some(MAX), false), (None, true)] {
+        let label = read_chip_on("account-default", None, true, vec![max()], account, for_new);
+        assert!(label.contains("Claude · max"), "{label}");
+        assert!(!label.contains("This Mac") && !label.contains("This computer"), "{label}");
+    }
 }
 
 // case: says Removed account for an id that is no longer on the list

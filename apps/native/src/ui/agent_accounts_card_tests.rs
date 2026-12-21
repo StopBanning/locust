@@ -138,7 +138,17 @@ fn an_added_account_offers_the_chip_switch_and_the_press_is_kept() {
     }));
     rt.frame(0.0);
     assert!(!rt.state.settings_panel.settings.account_on_chip);
+    // :80-83: `role="switch" aria-checked="false" aria-label="Show the account on the model chip"`, then checked.
+    let switch = |rt: &Runtime<State>| {
+        const NAME: &str = "Show the account on the model chip";
+        let tree = rt.accessibility_tree();
+        let named: Vec<_> = tree.nodes.iter().filter(|(_, n)| n.role() == rune::accesskit::Role::Switch && n.label() == Some(NAME)).collect();
+        assert_eq!(named.len(), 1, "one switch named {NAME}");
+        named[0].1.toggled()
+    };
+    assert_eq!(switch(&rt), Some(rune::accesskit::Toggled::False));
     click(&mut rt, "account-on-chip-claude");
+    assert_eq!(switch(&rt), Some(rune::accesskit::Toggled::True));
     assert!(rt.state.settings_panel.settings.account_on_chip);
     assert!(locust_core::workspace_settings::load(&store).unwrap().account_on_chip);
     click(&mut rt, "account-on-chip-claude");
