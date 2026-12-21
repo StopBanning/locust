@@ -35,6 +35,10 @@ done
 [ -z "$BUDDY" ] || [ "$MODE" != release ] || { echo "bundle-mac.sh: --buddy and --release do not go together: the buddy is a preview app of its own" >&2; exit 2; }
 VERSION="$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' "$HERE/Cargo.toml" | head -n 1)"
 [ -n "$VERSION" ] || { echo "bundle-mac.sh: no [package] version in $HERE/Cargo.toml" >&2; exit 1; }
+# The notices of what the app is made with, its recall model included, go into every app. Without them none is made,
+# and that is said before the build, not after it.
+NOTICES="$REPO/THIRD_PARTY_NOTICES.md"
+[ -s "$NOTICES" ] || { echo "bundle-mac.sh: no third-party notices at $NOTICES; an app is not made without them" >&2; exit 1; }
 
 if [ -n "${LOCUST_BUILD_COMMIT:-}" ]; then
   export LOCUST_BUILD_COMMIT
@@ -79,6 +83,8 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns "$SET" -o "$APP/Contents/Resources/icon.icns"
 rm -rf "$ICONS"
+# Beside the icon: the folder Electron's app keeps its own loose files in (electron-builder.yml extraResources).
+cp "$NOTICES" "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
 # Memory recall's model and its vocabulary (core/src/memory_recall.rs), staged by `node _tools/vendor-recall.mjs`: 23 MB
 # that is not in the repository. An app made without them ranks memories by keyword, so it is said, loudly.
 if [ -z "$BUDDY" ]; then

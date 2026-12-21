@@ -74,6 +74,13 @@ fn bundle(root: &Path, args: &[&str], commit: Option<&str>) -> Bundled {
     Bundled { out, cargo_log: std::fs::read_to_string(&log).unwrap_or_default(), said }
 }
 
+/// The app holds the repository's third-party notices, whole.
+fn holds_the_notices(app: &Path) {
+    let ours = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../THIRD_PARTY_NOTICES.md")).unwrap();
+    let packed = app.join("Contents/Resources/THIRD_PARTY_NOTICES.md");
+    assert_eq!(std::fs::read(&packed).unwrap_or_else(|e| panic!("{}: {e}", packed.display())), ours);
+}
+
 fn plist_value(plist: &Path, key: &str) -> String {
     let read = Command::new("/usr/bin/plutil").args(["-extract", key, "raw", "-o", "-"]).arg(plist).output().unwrap();
     assert!(read.status.success(), "{key} in {}: {}", plist.display(), String::from_utf8_lossy(&read.stderr));
@@ -130,6 +137,7 @@ fn release_mode_makes_a_locust_app_with_electrons_id_and_this_crates_version_in_
     let executable = plist_value(&plist, "CFBundleExecutable");
     assert!(app.join("Contents/MacOS").join(&executable).is_file(), "{executable}");
     assert!(app.join("Contents/Resources/icon.icns").is_file());
+    holds_the_notices(&app);
     // Memory recall's model travels with the app; where it has not been staged, the script says the app has none.
     let staged = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/resources/recall");
     let staged = ["model.onnx", "vocab.txt"].iter().all(|name| staged.join(name).is_file());
@@ -153,6 +161,7 @@ fn release_mode_makes_a_locust_app_with_electrons_id_and_this_crates_version_in_
     assert_eq!(plist_value(&packed, "CFBundleIdentifier"), "com.automatedworkflow.locust");
     assert_eq!(plist_value(&packed, "CFBundleShortVersionString"), version);
     assert!(mounted.0.join("Locust.app/Contents/MacOS").join(&executable).is_file());
+    holds_the_notices(&mounted.0.join("Locust.app"));
     drop(mounted);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -173,6 +182,7 @@ fn the_preview_keeps_its_own_name_and_id_takes_the_crate_version_too_and_makes_n
     // Beside Electron's Locust, the preview leaves locust:// links alone unless asked.
     let links = Command::new("/usr/bin/plutil").args(["-extract", "CFBundleURLTypes", "raw", "-o", "-"]).arg(&plist).output().unwrap();
     assert!(!links.status.success());
+    holds_the_notices(&made.out.join("Locust Native.app"));
     assert_eq!(visible_names(&made.out), vec!["Locust Native.app".to_owned()]);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -190,6 +200,45 @@ fn an_argument_it_does_not_know_stops_it_before_anything_is_built() {
     assert!(!done.status.success());
     assert!(String::from_utf8_lossy(&done.stderr).contains("--relase"));
     assert!(!root.join("target").exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The script beside a repository of its own that has no notices, or empty ones: it stops in every mode, says which file
+/// is missing, builds nothing and leaves no app.
+#[test]
+fn without_the_third_party_notices_it_stops_before_anything_is_built() {
+    let root = temp_root("nonotices");
+    let repo = root.join("repo");
+    let (native, bin) = (repo.join("apps/native"), root.join("bin"));
+    std::fs::create_dir_all(native.join("scripts")).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(script(), native.join("scripts/bundle-mac.sh")).unwrap();
+    std::fs::write(native.join("Cargo.toml"), "[package]\nname = \"locust-native\"\nversion = \"1.2.3\"\n").unwrap();
+    let cargo = bin.join("cargo");
+    std::fs::write(&cargo, format!("#!/bin/sh\ntouch '{}'\n", root.join("built").display())).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let notices = repo.join("THIRD_PARTY_NOTICES.md");
+    for empty in [false, true] {
+        if empty {
+            std::fs::write(&notices, "").unwrap();
+        }
+        for mode in [&["--release"][..], &["--buddy"], &[]] {
+            let done = Command::new("/bin/sh")
+                .arg(native.join("scripts/bundle-mac.sh"))
+                .args(mode)
+                .args(["--out", root.join("out").to_str().unwrap()])
+                .env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()))
+                .env("CARGO_TARGET_DIR", root.join("target"))
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&done.stderr).into_owned();
+            assert!(!done.status.success(), "{mode:?}: {said}");
+            assert!(said.contains("no third-party notices at") && said.contains("THIRD_PARTY_NOTICES.md"), "{mode:?}: {said}");
+            assert!(!root.join("built").exists(), "{mode:?} was built");
+            assert!(!root.join("out").exists(), "{mode:?} left an app");
+        }
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -241,6 +290,7 @@ fn the_buddy_bundle_is_its_own_app() {
     assert!(app.join("Contents/MacOS/locust-buddy").is_file());
     assert!(!app.join("Contents/MacOS/locust-native").exists());
     assert!(app.join("Contents/Resources/icon.icns").is_file());
+    holds_the_notices(&app);
     let signed = Command::new("/usr/bin/codesign").args(["--verify", "--deep"]).arg(&app).output().unwrap();
     assert!(signed.status.success(), "{}", String::from_utf8_lossy(&signed.stderr));
     // It listens and speaks aloud, but never records: no microphone string, and no locust:// links.

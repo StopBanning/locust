@@ -80,6 +80,18 @@ the installer. Their MIT notices are kept alongside the downloaded files in
   `apps/native/core/src/memory_recall.rs`), on this machine; nothing is
   fetched.
 
+## ONNX Runtime Web
+
+- Project: https://github.com/microsoft/onnxruntime
+- Licence: MIT, Copyright (c) Microsoft Corporation.
+  https://github.com/microsoft/onnxruntime/blob/main/README.md#license
+- Version: `onnxruntime-web` 1.30.0, unmodified.
+- What Locust uses: the library, bundled into the Electron app, and its
+  WebAssembly build and that build's loader (`ort-wasm-simd-threaded.wasm`,
+  `ort-wasm-simd-threaded.mjs`), carried in the app's `recall` folder. They
+  run the all-MiniLM-L6-v2 model above
+  (`apps/desktop/src/main/memory-recall.ts`). The Rust app has none of it.
+
 ## OpenPets
 
 - Project: https://github.com/OpenPetsHQ/openpets
