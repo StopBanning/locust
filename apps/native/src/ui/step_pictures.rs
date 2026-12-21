@@ -2,7 +2,7 @@
 //! Files that are missing, denied, unsupported or undecodable leave their row untouched.
 
 use super::*;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Electron's `.lc-threadimage__picture`: never taller than 320 points, never cropped.
 pub(super) const PICTURE_MAX_HEIGHT: f32 = 320.0;
@@ -135,25 +135,35 @@ pub(super) fn fitted(size: [u32; 2], max_w: f32, max_h: f32) -> (f32, f32) {
 /// The picture for `path` in this conversation, when it may be drawn and has decoded.
 pub(super) fn thread_picture(s: &State, path: &str) -> Option<rune::Image> {
     let folder = std::path::PathBuf::from(crate::activity_drawers::foot_workspace(s)?);
-    picture_from(s, path, &folder, &folder)
+    picture_from(s, path, &folder, &folder, || {
+        crate::workspace_image::workspace_image(path, &folder, std::slice::from_ref(&folder)).ok()
+    })
 }
 
 /// FileViewer.tsx:350–352: each page PNG belongs to the opened PDF's folder.
 /// Keep the active thread's cache scope even when the viewer reads a different known root.
 pub(super) fn viewer_pdf_picture(s: &State, path: &str, folder: &Path) -> Option<rune::Image> {
     let active = crate::activity_drawers::foot_workspace(s);
-    picture_from(s, path, folder, active.as_deref().map(Path::new).unwrap_or(folder))
+    picture_from(s, path, folder, active.as_deref().map(Path::new).unwrap_or(folder), || {
+        crate::workspace_image::workspace_image(path, folder, &[folder.to_path_buf()]).ok()
+    })
 }
 
-fn picture_from(s: &State, path: &str, folder: &Path, cache_folder: &Path) -> Option<rune::Image> {
+pub(super) fn column_picture(s: &State, column: &super::compare_view::ColumnFiles, path: &str) -> Option<rune::Image> {
+    let folder = column.folder()?;
+    let scope = column.picture_scope(s)?;
+    picture_from(s, path, folder, &scope, || column.file(s, path))
+}
+
+fn picture_from(
+    s: &State, path: &str, folder: &Path, cache_folder: &Path, resolve: impl FnOnce() -> Option<PathBuf>,
+) -> Option<rune::Image> {
     let cache = s.image_cache.as_ref()?;
     scope(s, cache_folder);
     let key = (folder.to_path_buf(), path.to_owned());
     let mut kept = s.thread_pictures.borrow_mut();
     if !kept.contains_key(&key) {
-        let picture = crate::workspace_image::workspace_image(path, folder, std::slice::from_ref(&key.0))
-            .ok()
-            .map(|real| stamped_image(cache, &s.picture_checks.stamps, &key, real));
+        let picture = resolve().map(|real| stamped_image(cache, &s.picture_checks.stamps, &key, real));
         kept.insert(key.clone(), picture);
     }
     let image = kept.get(&key)?.clone()?;
@@ -415,9 +425,7 @@ pub(super) fn activity_file_picture(s: &State, path: &str, after_preview: bool, 
 
 pub(super) fn column_activity_picture(s: &State, column: &super::compare_view::ColumnFiles, path: &str, after_preview: bool, p: &Palette) -> Option<El> {
     if !locust_core::image_files::is_image_path(path) { return None; }
-    let folder = column.folder()?;
-    let cache_folder = crate::activity_drawers::foot_workspace(s);
-    let image = picture_from(s, path, folder, cache_folder.as_deref().map(Path::new).unwrap_or(folder))?;
+    let image = column_picture(s, column, path)?;
     let l = crate::look::controls::Look::new(p.dark);
     let mut card = card(&image, path, None, false, l.c("focus-ring"))?;
     let (name, file) = (format!("Open {path}"), path.to_owned());

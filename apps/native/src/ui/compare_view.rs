@@ -3726,6 +3726,11 @@ impl ColumnFiles {
 
     pub(super) fn folder(&self) -> Option<&Path> { self.folder.as_deref() }
 
+    pub(super) fn picture_scope(&self, s: &State) -> Option<PathBuf> {
+        Some(s.data.as_ref()?.root().join("compare-picture-cache").join(&self.compare))
+    }
+
+
     fn matches(&self, s: &State, compare: &Compare) -> bool {
         s.compare.active_id.as_deref() == Some(self.compare.as_str())
             && compare.compare_id == self.compare

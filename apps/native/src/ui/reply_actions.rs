@@ -1942,8 +1942,8 @@ fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Opt
         Ok(_) if office.is_some() => pane = pane.child(scroll_content(office)),
         Ok(_) if picture => {
             // ThreadImage's press: the picture at the pane's width, with zoom and pan controls (ZoomableImage.tsx).
-            let image = if s.compare.file_column.is_some() {
-                folder.as_deref().and_then(|root| crate::step_pictures::viewer_pdf_picture(s, &target.path, root))
+            let image = if let Some(column) = &s.compare.file_column {
+                crate::step_pictures::column_picture(s, column, &target.path)
             } else {
                 crate::step_pictures::thread_picture(s, &target.path).or_else(|| match crate::step_pictures::link_picture(s, &target.path) { crate::step_pictures::LinkPicture::Shown(image) => Some(image), _ => None })
             };
