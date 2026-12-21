@@ -86,6 +86,7 @@ fn settings_come_back_as_they_were_saved() {
     let saved = BuddySettings {
         look: Look::DotOnly,
         corner: Corner::TopLeft,
+        spot: Some(crate::buddy::spot::Spot { x: 2100.5, y: -80.0 }),
         pet: Some(("codex".into(), "dewey".into())),
         speak: true,
         volume: Volume::Quiet,
@@ -122,6 +123,14 @@ fn a_damaged_settings_file_falls_back_to_the_defaults() {
     assert_eq!(load(&store).port, crate::buddy::DEFAULT_PORT);
     write(r#"{"port": 4242}"#);
     assert_eq!(load(&store).port, 4242);
+    // A spot missing a number, or with one that is not a number, keeps the pet in its corner.
+    write(r#"{"spot": {"x": 10}}"#);
+    assert_eq!(load(&store).spot, None);
+    write(r#"{"spot": {"x": "left", "y": 4}}"#);
+    assert_eq!(load(&store).spot, None);
+    // Control: a whole spot is kept, off the main screen too.
+    write(r#"{"spot": {"x": -900.5, "y": 120}}"#);
+    assert_eq!(load(&store).spot, Some(crate::buddy::spot::Spot { x: -900.5, y: 120.0 }));
 }
 
 #[test]
