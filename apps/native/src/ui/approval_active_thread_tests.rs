@@ -272,3 +272,87 @@ fn the_saved_allow_press_keeps_only_the_exact_scoped_rule() {
 fn the_saved_deny_press_keeps_a_refusal_not_a_grant() {
     a_command_button("approval-save-deny", "decline", Some(crate::approval_rules::RuleEffect::Deny));
 }
+
+// case: maps every waiting card and decides only the card pressed (Thread.tsx:1918–1935, App.tsx:4082–4097)
+#[test]
+fn job181_each_pending_card_on_the_same_thread_answers_independently() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let ch = real_approval_test_channel();
+    let stop = Stop(Arc::new(AtomicBool::new(false)));
+    let mission = format!("approval_parallel_{}", locust_core::invariants::unique_nanos());
+    let command = |wire: i64, detail: &'static str| {
+        let (ch, mission, stop) = (ch.clone(), mission.clone(), stop.0.clone());
+        std::thread::spawn(move || ch.ask_codex(
+            &mission, &mission, "item/commandExecution/requestApproval",
+            &json!({ "command": detail, "cwd": "/work/app" }), json!(wire),
+            &|| stop.load(Ordering::SeqCst),
+        ))
+    };
+    let first = command(1, "echo first");
+    let first_card = wait_for_card(&ch, &mission);
+    let first_key = format!("approval-{}", first_card.approval_id);
+    let mut s = State::default();
+    s.engine = Some(Kind::Native);
+    s.browser.initialized = true;
+    s.ledger = Some(pane(&mission, "Codec"));
+    sync_approvals(&mut s);
+    let mut rt = Runtime::new(s, crate::view, (1440., 1500.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "deny");
+    press(&mut rt, "approval-reason");
+    rt.paste("keep the first reason");
+    settle(&mut rt);
+
+    let second = command(2, "echo second");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let second_key = loop {
+        if let Some(card) = ch.waiting_for_mission(&mission).into_iter().find(|c| c.approval_id != first_card.approval_id) {
+            break format!("approval-{}", card.approval_id);
+        }
+        assert!(Instant::now() < deadline, "the second request did not reach the engine");
+        std::thread::yield_now();
+    };
+    rt.update(|s, _| assert!(sync_approvals(s), "a second same-turn request changes the mounted view"));
+    settle(&mut rt);
+
+    fn press_in(rt: &mut Runtime<State>, card: &str, key: &str) {
+        let all = rt.elements();
+        let within = all.iter().find(|e| !e.exiting && e.key.as_deref() == Some(card)).expect(card).rect;
+        let [x, y, w, h] = all.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)
+            && e.rect[1] >= within[1] && e.rect[1] + e.rect[3] <= within[1] + within[3]).expect(key).rect;
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        settle(rt);
+    }
+
+    assert!(drawn(&rt, &first_key) && drawn(&rt, &second_key), "both requests must remain visible");
+    press_in(&mut rt, &second_key, "deny");
+    press_in(&mut rt, &second_key, "approval-reason");
+    rt.paste("only the second reason");
+    settle(&mut rt);
+    press_in(&mut rt, &second_key, "approval-confirm-denial");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !second.is_finished() && Instant::now() < deadline {
+        rt.update(|s, _| { sync_approvals(s); });
+        settle(&mut rt);
+        std::thread::yield_now();
+    }
+    assert!(second.is_finished() && !first.is_finished(), "the second press must not decide the first request");
+    assert_eq!(second.join().unwrap().unwrap(), json!({ "decision": "decline" }));
+    rt.update(|s, _| { sync_approvals(s); });
+    settle(&mut rt);
+    assert!(drawn(&rt, &first_key) && !drawn(&rt, &second_key));
+    let records = ch.take_recorded_for(&mission);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].words.as_deref(), Some("only the second reason"));
+    press_in(&mut rt, &first_key, "approval-confirm-denial");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !first.is_finished() && Instant::now() < deadline {
+        rt.update(|s, _| { sync_approvals(s); });
+        settle(&mut rt);
+        std::thread::yield_now();
+    }
+    assert!(first.is_finished());
+    assert_eq!(first.join().unwrap().unwrap(), json!({ "decision": "decline" }));
+    assert_eq!(ch.take_recorded_for(&mission)[0].words.as_deref(), Some("keep the first reason"));
+}
