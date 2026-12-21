@@ -58,17 +58,19 @@ pub fn saved(store: &Store, voice: &str) -> Option<Vec<u8>> {
 
 /// A kept greeting can play with no call (voicePreview.ts:35–72). Native's
 /// own saved greeting wins. The Electron companion profile is read-only:
-/// fixed allowlisted name, no symlink components, same bounded WebM check.
+/// fixed allowlisted name, no symlinks from the profile root down, and the
+/// same bounded WebM check.
 pub fn saved_for_desktop(store: &Store, voice: &str) -> Option<Vec<u8>> {
     if !is_voice(voice) {
         return None;
     }
     saved(store, voice).or_else(|| {
-        let root = File::open(store.electron()).ok()?;
-        let file = crate::page_preview::open_beneath(
-            &root,
-            &Path::new(DIRECTORY).join(format!("{voice}.webm")),
-        ).ok()?;
+        let profile = store.electron();
+        // Anchor at the configured parent, then openat walks the companion
+        // profile itself, cache directory and file without following links.
+        let parent = File::open(profile.parent()?).ok()?;
+        let relative = Path::new(profile.file_name()?).join(DIRECTORY).join(format!("{voice}.webm"));
+        let file = crate::page_preview::open_beneath(&parent, &relative).ok()?;
         let bytes = bounded(file)?;
         valid_greeting(&bytes).then_some(bytes)
     })

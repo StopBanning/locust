@@ -81,7 +81,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             }
             None => {
                 preview.voice = None;
-                // voicePreview.ts:76. Native has no microphone-free transport that
+                // voicePreview.ts:69. Native has no microphone-free transport that
                 // can make, keep and replay the first greeting yet.
                 preview.message = Some(format!("{} cannot be played here.", name(voice)));
             }
