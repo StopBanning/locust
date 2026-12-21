@@ -111,7 +111,7 @@ fn css_token(value: &str) -> &str {
 // the pre, never resize the pane; the source includes its whitespace, with no prepended numbers.
 #[test]
 fn html_source_is_unnumbered_coloured_mono_and_scrolls_inside_its_own_pre() {
-    let body = format!("<!doctype html>\n<html lang=\"en\">\n  <!-- A comment. -->\n  <p class=\"hero\">café &amp; {}</p>\n</html>", "wide ".repeat(100));
+    let body = format!("<!doctype html>\n<html lang=\"en\">\n  <!-- A comment. -->\n  <p class=\"hero\">café &amp; {}</p>\n</html>\n", "wide ".repeat(100));
     let rule = "\n.lc-viewer__code {";
     assert_eq!(css_value(rule, "white-space"), "pre");
     assert_eq!(css_value(rule, "overflow-x"), "auto");
