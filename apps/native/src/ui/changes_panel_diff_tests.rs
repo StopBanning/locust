@@ -214,7 +214,7 @@ fn approval_with(patch: &str, truncated: bool, added: usize, removed: usize) -> 
         questions: Vec::new(),
     };
     let mut rt = drawn_with(|s, _| crate::approval_card::approval_card(s, &Palette::new(true)));
-    rt.update(|s, _| s.pending_approvals = vec![request)];
+    rt.update(|s, _| s.pending_approvals = vec![request]);
     for _ in 0..20 {
         rt.frame(0.1);
     }

@@ -111,7 +111,7 @@ fn asked() -> locust_core::approval::Request {
 fn after_an_approval_is_answered_every_orb_turns_again() {
     let mut rt = window(crate::scenes::native_scene_live, false, false);
     assert!(polled(&mut rt, 1.0, 4).0 > 0);
-    rt.update(|s, _| s.pending_approvals = vec![asked())];
+    rt.update(|s, _| s.pending_approvals = vec![asked()]);
     rt.frame(1.0 / FPS);
     polled(&mut rt, 2.0, 3);
     rt.update(|s, _| s.pending_approvals.clear());
