@@ -1210,6 +1210,39 @@ pub(super) fn file_viewer_light_scene(s: &mut State) {
     s.appearance = Some(false);
 }
 #[cfg(any(test, feature = "tooling"))]
+pub(super) fn file_viewer_code_scene(s: &mut State) {
+    reply_code_scene(s);
+    let body = r#"import { formatPrice } from "./money"
+
+// The total now keeps the original price, so a refund can find it again.
+export interface Item {
+  id: string
+  price: number
+  quantity: number
+}
+
+export function total(items: Item[], discount = 0): number {
+  const sum = items.reduce((running, item) => running + item.price * item.quantity, 0)
+  return Math.max(0, sum - discount)
+}
+
+export function receiptLine(item: Item): string {
+  return `${item.quantity} x ${item.id} at ${formatPrice(item.price)} each, kept at its original price for refunds and for the monthly report`
+}
+
+export default "done" // keep every character
+"#;
+    s.file_view = Some((
+        reply_actions::FileTarget { path: "src/cart.ts".into(), start: 10, end: 13 },
+        Ok(body.into()),
+    ));
+}
+#[cfg(any(test, feature = "tooling"))]
+pub(super) fn file_viewer_code_light_scene(s: &mut State) {
+    file_viewer_code_scene(s);
+    s.appearance = Some(false);
+}
+#[cfg(any(test, feature = "tooling"))]
 pub(super) fn recovery_scene(s: &mut State) {
     reply_code_scene(s);
     if let Some(pane) = &mut s.ledger {

@@ -21,6 +21,8 @@ pub(crate) const ACTIVITY_DRAWERS_SANDBOX_BADGE_BADGE: f32 = 5.0;
 pub(crate) const ADD_CONNECTOR_SECTION_ADD_CONNECTOR_TRACK: f32 = 9.0;
 pub(crate) const ADD_CONNECTOR_SECTION_CORNER: f32 = 7.0;
 pub(crate) const AGENTS_SECTION_COPY_LINE_CORNER: f32 = 4.0;
+/// `.lc-code__lang` border-radius, shell.css:16291: the file viewer's language chip.
+pub(crate) const CODE_LANGUAGE_CHIP_CORNER: f32 = 4.0;
 pub(crate) const AGENTS_SECTION_NODEJS_MISSING_NOTE_CORNER: f32 = 4.0;
 // Existing Electron reference: shell.css:25890–25906.
 pub(crate) const AGENTS_SECTION_SECTION_INNER_AGENTS_SETTINGS_LIST: f32 = 12.0;
