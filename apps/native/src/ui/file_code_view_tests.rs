@@ -1,0 +1,151 @@
+//! The viewer's code view (file_code_view.rs): Electron's token colours, a dim number per line in its own gutter, long
+//! lines wrapped under themselves with no number on the wrapped part, the language chip and Copy.
+use super::*;
+use crate::reply_actions::FileTarget;
+
+fn viewer(path: &str, body: &str, dark: bool) -> rune::Runtime<State> {
+    viewer_at(path, body, dark, 0, 0)
+}
+
+fn viewer_at(path: &str, body: &str, dark: bool, start: usize, end: usize) -> rune::Runtime<State> {
+    let mut s = State::default();
+    s.teammates.push(Teammate { id: "tm".into(), name: "Wren".into(), role: String::new(), runtime: None, model: None, account: None, busy: false, runs_in: "ask".into(), folder: Some("/work".into()) });
+    s.conversations.insert("tm".into(), Default::default());
+    s.file_view = Some((FileTarget { path: path.into(), start, end }, Ok(body.into())));
+    let view: fn(&State, &mut rune::Cx<State>) -> El = if dark {
+        |s, _| crate::reply_actions::viewer_on(s, &Palette::new(true), "darwin", &[]).unwrap_or_else(col)
+    } else {
+        |s, _| crate::reply_actions::viewer_on(s, &Palette::new(false), "darwin", &[]).unwrap_or_else(col)
+    };
+    let mut rt = rune::Runtime::new(s, view, (900.0, 1200.0), rune::Env::new(dark, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn el(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}"))
+}
+
+fn has(rt: &rune::Runtime<State>, key: &str) -> bool {
+    rt.elements().iter().any(|e| e.key.as_deref() == Some(key))
+}
+
+const CART: &str = "// The cart's total.\nexport function total(items: Item[]): number {\n  return items.reduce((sum, item) => sum + item.price * 2, 0)\n}\n";
+
+#[test]
+fn each_line_has_its_number_in_a_dim_gutter_beside_its_own_words() {
+    for dark in [true, false] {
+        let rt = viewer("/work/cart.ts", CART, dark);
+        let l = crate::look::controls::Look::new(dark);
+        for n in 1..=4 {
+            let number = el(&rt, &format!("file-reader/number-{n}"));
+            let words = el(&rt, &format!("file-reader/text-{n}"));
+            // The number is its own element in the diff's gutter ink, left of the line, never part of its words.
+            let digit = rt.elements().into_iter()
+                .find(|e| e.path.starts_with(&format!("{}/", number.path)) && e.text.as_deref() == Some(&*n.to_string()))
+                .unwrap_or_else(|| panic!("line {n} has no number"));
+            assert_eq!(digit.text_color, Some(l.c("diff-gutter")), "line {n}");
+            assert!(number.rect[0] + number.rect[2] <= words.rect[0], "line {n}: the number sits left of the words");
+            assert!(!words.text.as_deref().unwrap_or("").starts_with(&n.to_string()), "line {n}: {:?}", words.text);
+        }
+        // The file's closing line break makes no fifth line.
+        assert!(!has(&rt, "file-reader/number-5"));
+        // Lines are the code's own words, in the secondary ink and the reply code's mono face.
+        assert_eq!(el(&rt, "file-reader/text-2").text.as_deref(), Some("export function total(items: Item[]): number {"));
+        assert_eq!(el(&rt, "file-reader/text-2").text_color, Some(l.c("text-secondary")));
+    }
+}
+
+#[test]
+fn tokens_take_electrons_viewer_colours() {
+    // shell.css:1545–1561: keyword violet, string green, constant amber, function blue, comment muted.
+    for dark in [true, false] {
+        let l = crate::look::controls::Look::new(dark);
+        let code = "const name = \"cart\" // why\nlet n = 42\nfoo(n)\n";
+        let lang = crate::reply_actions::language_of_path("a.ts");
+        let highlights = crate::reply_actions::highlight_reply_code(false, lang.as_deref(), code);
+        let ink = l.c("text-secondary");
+        let colour_of = |line: &str, offset: usize, word: &str| {
+            let at = line.find(word).unwrap();
+            crate::file_code_view::line_spans(&l, line, offset, &highlights, ink).into_iter()
+                .find(|s| s.start as usize <= at && at < s.end as usize).and_then(|s| s.color)
+        };
+        let first = "const name = \"cart\" // why";
+        assert_eq!(colour_of(first, 0, "const"), Some(l.c("violet-text")));
+        assert_eq!(colour_of(first, 0, "\"cart\""), Some(l.c("green-text")));
+        assert_eq!(colour_of(first, 0, "// why"), Some(l.c("text-muted")));
+        let second = "let n = 42";
+        assert_eq!(colour_of(second, first.len() + 1, "42"), Some(l.c("amber-text")));
+        let third = "foo(n)";
+        assert_eq!(colour_of(third, first.len() + second.len() + 2, "foo"), Some(l.c("blue-text")));
+    }
+}
+
+#[test]
+fn spans_stay_inside_their_line() {
+    let l = crate::look::controls::Look::new(true);
+    let code = "let a = \"x\"\nlet b = \"y\"\n";
+    let highlights = crate::reply_actions::highlight_reply_code(false, Some("ts"), code);
+    let second = "let b = \"y\"";
+    for span in crate::file_code_view::line_spans(&l, second, 12, &highlights, Color::WHITE) {
+        assert!(span.start < span.end && span.end as usize <= second.len(), "{span:?}");
+    }
+}
+
+#[test]
+fn a_long_line_wraps_under_itself_and_its_wrapped_part_has_no_number() {
+    let long = format!("const words = [{}]", (0..80).map(|i| format!("\"word{i}\"")).collect::<Vec<_>>().join(", "));
+    let rt = viewer("/work/list.ts", &format!("{long}\nconst next = 1\n"), true);
+    let words = el(&rt, "file-reader/text-1");
+    let number = el(&rt, "file-reader/number-1");
+    let next = el(&rt, "file-reader/number-2");
+    let line_height = type_::REPLY_CODE.line_height;
+    // Several lines tall, inside the pane, and the next number waits under all of it.
+    assert!(words.rect[3] > 2.5 * line_height, "wrapped to {}", words.rect[3]);
+    let pane = el(&rt, "file-reader");
+    assert!(words.rect[0] + words.rect[2] <= pane.rect[0] + pane.rect[2], "the line stays inside the pane");
+    assert!(next.rect[1] >= words.rect[1] + words.rect[3] - 0.5, "line 2 starts after line 1's wrapped part");
+    // Only one number for the whole line.
+    let numbers: Vec<_> = rt.elements().into_iter().filter(|e| e.path.starts_with(&format!("{}/", number.path)) && e.text.is_some()).collect();
+    assert_eq!(numbers.len(), 1);
+    assert!(numbers[0].rect[3] < 1.5 * line_height);
+}
+
+#[test]
+fn the_language_chip_names_the_files_language_and_a_plain_file_has_none() {
+    let rt = viewer("/work/cart.ts", CART, true);
+    let chip = el(&rt, "file-reader/language");
+    assert_eq!(chip.text.as_deref(), Some("TS"));
+    let l = crate::look::controls::Look::new(true);
+    assert_eq!(chip.text_color, Some(l.c("text-muted")));
+    assert_eq!(chip.fill, l.c("bg-raised-2"));
+    let plain = viewer("/work/notes.txt", "just words\n", true);
+    assert!(!has(&plain, "file-reader/language"));
+    assert!(has(&plain, "file-reader/copy"), "Copy is there for any file");
+}
+
+#[test]
+fn copy_copies_the_whole_file_and_says_copied() {
+    let mut rt = viewer("/work/cart.ts", CART, true);
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    let (x, y) = rt.find("file-reader/copy").expect("copy");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..4 { rt.frame(0.05); }
+    assert_eq!(clipboard.text().as_deref().map(String::as_str), Some(CART));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Copied")), "the receipt shows");
+}
+
+#[test]
+fn the_lines_asked_for_are_marked_and_the_view_starts_three_lines_before_them() {
+    let body = (1..=30).map(|n| format!("let v{n} = {n}")).collect::<Vec<_>>().join("\n");
+    let rt = viewer_at("/work/v.ts", &body, true, 12, 14);
+    assert!(!has(&rt, "file-reader/number-8"));
+    assert!(has(&rt, "file-reader/number-9"));
+    let p = Palette::new(true);
+    for n in 12..=14 {
+        assert_eq!(el(&rt, &format!("file-reader/line-{n}")).fill, p.selected, "line {n}");
+    }
+    assert_eq!(el(&rt, "file-reader/line-15").fill, Color::TRANSPARENT);
+}
