@@ -1004,6 +1004,12 @@ fn job183_a16_an_uncached_greeting_explains_the_unavailable_first_call() {
         assert!(std::time::Instant::now() < deadline, "the missing greeting never lands");
         std::thread::yield_now();
     }
-    assert!(texts(&rt).iter().any(|t| t == "Maple cannot be played here."));
+    let note = info(&rt, "team-voice-preview-note");
+    let l = look();
+    assert_eq!(note.text.as_deref(), Some("Maple cannot be played here."));
+    assert_eq!(note.role, "status");
+    assert!(same(note.text_color.unwrap(), colour(&l, ".lc-voiceplay__note", "color")));
+    let leading: f32 = l.t.raw(token(decl("body", "line-height"))).parse().unwrap();
+    assert!(near(note.rect[3], length(&l, decl(".lc-voiceplay__note", "font-size")) * leading));
     assert_eq!(trace.started.load(std::sync::atomic::Ordering::SeqCst), 0);
 }

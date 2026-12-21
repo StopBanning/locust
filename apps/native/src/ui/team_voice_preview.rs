@@ -135,7 +135,9 @@ pub(super) fn control(s: &State, l: &crate::look::controls::Look) -> Option<El> 
     }
     let mut wrap = row().center_y().gap(l.t.px("space-3")).shrink_weight(0.0).child(button);
     if let Some(message) = &preview.message {
-        wrap = wrap.child(text(message.clone()).font(l.ty.body).color(l.c("text-muted")).role("status"));
+        let description = l.t.px("text-description");
+        let style = rune::TextStyle { size: description, ..l.ty.body }.lh(description * type_::LEADING);
+        wrap = wrap.child(text(message.clone()).key("team-voice-preview-note").font(style).color(l.c("text-muted")).role("status"));
     }
     Some(wrap)
 }
