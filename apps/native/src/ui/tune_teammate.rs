@@ -647,7 +647,8 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     }).is_none();
 
     // .lc-dialog, .lc-tune (shell.css:10705–10735,25036).
-    let mut modal = col().key("tune-modal").w(1040.0).mx(24.0).shrink()
+    // As wide as `min(1040px, calc(100vw - 48px))` (shell.css:25050), the 48 the backdrop's; never taller than it.
+    let mut modal = col().key("tune-modal").w_full().max_w(1040.0).shrink().min_h(0.0)
         .radius(crate::look::shape::TUNE_TEAMMATE_TUNE_MODAL).role("dialog").label(format!("Tune {}", card.teammate_name))
         .fill(l.c("bg-raised-2")).border(1.0, l.c("dialog-edge")).border_layout()
         .box_shadow(rune::Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..Default::default() });
@@ -661,7 +662,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             .focusable(true).hover(l.c("hover-surface-strong"))
             .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(p.muted)))
             .on_press(move |s| cancel_tune(s, opening)));
-    let mut body = col().key("tune-body").w_full().padding(18.0).gap(12.0).max_h(548.0)
+    let mut body = col().key("tune-body").w_full().padding(18.0).gap(12.0).shrink().min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false });
 
     body = body.child(col().gap(4.0).w_full()
@@ -906,8 +907,11 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let modal = crate::window_glass::frosted_surface(s, p.dark, modal.child(head).child(body).child(foot));
 
     Some(
-        el().key("tune-backdrop")
+        // `.lc-dialog`'s `max-height: calc(100% - var(--lc-space-8))` (shell.css:10708): half above, half below, and
+        // the body between the head and the foot scrolls (10785-10794).
+        col().key("tune-backdrop")
             .pin(Some(0.0), Some(crate::window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
+            .px(24.0).py(l.t.px("space-8") / 2.0)
             .center()
             .fill(l.c("overlay-scrim")).backdrop_blur(4.0)
             // `useModal(box, onCancel)`: focus held inside, Escape cancels as Cancel does, focus goes back after.

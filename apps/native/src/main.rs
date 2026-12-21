@@ -3887,9 +3887,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else if let Some(inspector) = inspector {
         right = right.child(inspector);
     }
-    if let Some(tune_modal) = tune_teammate::view(s, &p) {
-        right = right.child(tune_modal);
-    }
     if file_viewer_shown {
         // SheetView's scroll frame is capped by the whole viewport, not the remaining pane.
         let height = cx.layout_with("app-window", |r| r[3]);
@@ -3960,6 +3957,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     app = app.children(setup_card::layer(s, &p));
+    // App.tsx:11709 draws it in the shell, not in the pane: its dim covers the sidebar too, from under the title bar.
+    app = app.children(tune_teammate::view(s, &p));
     if s.save_record.open {
         app = app.child(
             dialog_scrim("save-record", s, &p).child(
