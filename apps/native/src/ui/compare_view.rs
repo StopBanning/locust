@@ -3698,6 +3698,8 @@ pub(super) struct ColumnFiles {
     pub(super) running: bool,
 }
 
+enum ColumnFileRefusal { Missing, Outside }
+
 impl ColumnFiles {
     fn drawn(s: &State, compare: &Compare, slot: &locust_core::compare::CompareSlot, mission: &str, snap: &ledger::Snapshot) -> Self {
         Self {
@@ -3745,7 +3747,7 @@ impl ColumnFiles {
 
     /// Called only for the file actions, not to draw a diff. Validate again against the durable comparison record,
     /// since Keep can remove a column between painting its control and dispatching a press.
-    pub(super) fn file(&self, s: &State, path: &str) -> Option<PathBuf> {
+    fn current_folder(&self, s: &State) -> Option<PathBuf> {
         if !self.active(s) { return None; }
         let data = s.data.as_ref()?;
         let current = locust_core::compare::CompareStore::from_store(data).ok()?.get(&self.compare).ok()??;
@@ -3762,21 +3764,48 @@ impl ColumnFiles {
                 .and_then(|m| m.cwd.as_deref())
                 && Path::new(recorded).canonicalize().ok().as_ref() != Some(&root) { return None; }
         }
-        let resolved = folder.join(path).canonicalize().ok()?;
-        (resolved.is_file() && resolved.starts_with(&root)).then_some(resolved)
+        Some(root)
+    }
+
+    fn file_at(&self, root: &Path, path: &str) -> Result<PathBuf, ColumnFileRefusal> {
+        let wanted = self.folder().unwrap_or(root).join(path);
+        match wanted.canonicalize() {
+            Ok(resolved) if resolved.is_file() && resolved.starts_with(root) => Ok(resolved),
+            // Only a missing file in a retained, authorized worktree gets the ordinary reader refusal.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound
+                && (crate::file_menu::contains(root, &wanted)
+                    || self.folder().is_some_and(|folder| crate::file_menu::contains(folder, &wanted))) => Err(ColumnFileRefusal::Missing),
+            _ => Err(ColumnFileRefusal::Outside),
+        }
+    }
+
+    pub(super) fn file(&self, s: &State, path: &str) -> Option<PathBuf> {
+        self.file_at(&self.current_folder(s)?, path).ok()
     }
 
     pub(super) fn open(&self, s: &mut State, path: &str) {
-        let Some(file) = self.file(s, path) else { return };
-        let Some(root) = self.folder().and_then(|folder| folder.canonicalize().ok()) else { return };
-        super::reply_actions::open_file_in(s, super::reply_actions::FileTarget {
-            path: file.to_string_lossy().into_owned(), start: 0, end: 0,
-        }, Some(&root));
+        let Some(root) = self.current_folder(s) else { return };
+        let target = |path: String| super::reply_actions::FileTarget { path, start: 0, end: 0 };
+        match self.file_at(&root, path) {
+            Ok(file) => super::reply_actions::open_file_in(s, target(file.to_string_lossy().into_owned()), Some(&root)),
+            Err(ColumnFileRefusal::Missing) => super::reply_actions::install_view(
+                s, target(path.to_owned()), Err(locust_core::text_files::NOT_THERE.into()), Some(&root),
+            ),
+            Err(ColumnFileRefusal::Outside) => return,
+        }
         s.compare.file_column = Some(self.clone());
     }
 
     pub(super) fn reveal(&self, s: &mut State, key: &str, path: &str) {
-        let Some(file) = self.file(s, path) else { return };
+        let Some(root) = self.current_folder(s) else { return };
+        let file = match self.file_at(&root, path) {
+            Ok(file) => file,
+            Err(ColumnFileRefusal::Missing) => {
+                s.handed_file_refusal = Some((key.to_owned(), locust_core::text_files::NOT_THERE.into()));
+                return;
+            }
+            Err(ColumnFileRefusal::Outside) => return,
+        };
         #[cfg(test)]
         if compare_column_files_tests::capture_reveal(&file) { return; }
         s.handed_file_refusal = crate::file_menu::reveal_path(&file).err().map(|err| (key.to_owned(), err));

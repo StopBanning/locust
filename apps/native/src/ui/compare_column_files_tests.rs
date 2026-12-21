@@ -190,3 +190,17 @@ fn job183_a46_deleting_a_copy_does_not_fall_back_to_the_conversation() {
     press(&mut rt, &open);
     assert!(rt.state.file_view.is_none());
 }
+
+// case: apps/desktop/src/renderer/src/App.tsx:2326–2335,11169–11178 — a missing file in a retained workspace has a viewer refusal.
+#[test]
+fn job183_a46_only_the_missing_file_gets_a_refusal_in_the_retained_column() {
+    let (f, mut rt) = window();
+    open_activity(&mut rt);
+    let open = key(&rt, OPEN).expect("the second column's Open");
+    std::fs::remove_file(f.worktree.join("same.txt")).unwrap();
+    press(&mut rt, &open);
+    assert_eq!(rt.state.file_view_folder.as_ref(), Some(&f.worktree));
+    assert!(rt.find("file-reader/refused").is_some());
+    assert_eq!(rt.state.file_view.as_ref().and_then(|(_, result)| result.as_ref().err()).map(String::as_str),
+        Some(locust_core::text_files::NOT_THERE));
+}
