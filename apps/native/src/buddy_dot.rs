@@ -150,6 +150,8 @@ pub fn dot_picked(s: &mut State, id: &str, store: Option<&Store>) -> DotEffect {
         }
         "quiet" => s.settings.quiet = if s.settings.quiet.is_some() { None } else { Some(QUIET_DEFAULT) },
         "corner" => {
+            // From a dragged spot, the pet goes back to the main screen, at the corner after the one its bubble opened from.
+            s.settings.spot = None;
             s.settings.corner = next_corner(s.settings.corner);
             effect = DotEffect::Moved(s.settings.corner);
         }
