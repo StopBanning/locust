@@ -1491,3 +1491,46 @@ fn why_a_reply_stopped_while_it_started_on_screen_goes_on_outlasts_the_next_read
     assert_eq!(stop_offered(&rt), Some(true));
     drop(turn);
 }
+
+/// Takes every worker the window's requests share, until the senders it returns are dropped.
+fn every_shared_worker_busy() -> Vec<(Latest<()>, mpsc::Sender<()>)> {
+    let (began, begun) = mpsc::channel();
+    let busy = (0..4).map(|_| {
+        let (open, shut) = mpsc::channel::<()>();
+        let (request, began) = (Latest::default(), began.clone());
+        request.request((), move |()| { let _ = began.send(()); let _ = shut.recv(); });
+        (request, open)
+    }).collect();
+    for _ in 0..4 { begun.recv_timeout(Duration::from_secs(3)).expect("a shared worker takes it"); }
+    let (ran, runs) = mpsc::channel();
+    let next: Latest<()> = Latest::default();
+    next.request((), move |()| { let _ = ran.send(()); });
+    assert!(runs.recv_timeout(Duration::from_millis(300)).is_err(), "there is no shared worker left");
+    busy
+}
+
+// Electron starts and stops a run in calls of their own (App.tsx:6114-6162), so neither waits for other work.
+#[test]
+fn starts_and_a_stop_left_behind_go_while_every_shared_worker_is_busy() {
+    if ran_in_its_own_process("starts_and_a_stop_left_behind_go_while_every_shared_worker_is_busy") { return; }
+    let _busy = every_shared_worker_busy();
+    let StoppedStart { starts, turns, _hook, _folder } = stop_pressed_on_the_second_start(None);
+    let TwoStarts { mut rt, first, second, landed, .. } = starts;
+    press(&mut rt, "sidebar-home-button");
+    answer(&mut rt, &second, &landed, started("second-start"));
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"]);
+    let _ = first.send(Err(REFUSAL.into()));
+}
+
+#[test]
+fn a_stop_on_screen_goes_while_every_shared_worker_is_busy() {
+    if ran_in_its_own_process("a_stop_on_screen_goes_while_every_shared_worker_is_busy") { return; }
+    let _busy = every_shared_worker_busy();
+    let StoppedStart { starts, turns, _hook, _folder } = stop_pressed_on_the_second_start(None);
+    let TwoStarts { mut rt, first, second, landed, .. } = starts;
+    answer(&mut rt, &second, &landed, started("second-start"));
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"]);
+    let _ = first.send(Err(REFUSAL.into()));
+}

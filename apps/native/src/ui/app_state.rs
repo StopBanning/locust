@@ -880,7 +880,7 @@ impl Default for State {
             rail_left_at: None,
             model_job: Latest::default(),
             own_turn: None,
-            stopping: Latest::default(),
+            stopping: Latest::default().own_workers(),
             stop_acknowledged: None,
             status: "Loading teammates…".into(),
             status_tone: StatusTone::Muted,
@@ -917,7 +917,8 @@ impl Default for State {
             voice: crate::voice_panel::Panel::live(),
             opening: Latest::default(),
             team: Latest::default(),
-            sending: Latest::default(),
+            // A start is held until its host answers, so a few of them would fill the workers everything else shares.
+            sending: Latest::default().own_workers(),
             send_waker: None,
             send_origin: None,
             detached_sends: Vec::new(),

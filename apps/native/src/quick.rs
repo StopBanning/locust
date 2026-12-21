@@ -183,7 +183,7 @@ impl Default for State {
             flight: None,
             team: Latest::default(),
             engine: None,
-            sending: Latest::default(),
+            sending: Latest::default().own_workers(),
             waiting: Latest::default(),
             stream: Latest::default(),
             reduced_motion: std::cell::Cell::new(false),

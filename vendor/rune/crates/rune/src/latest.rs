@@ -155,6 +155,21 @@ impl<T: Send + 'static> Latest<T> {
         self
     }
 
+    /// Runs this slot's requests (and its [`sibling`](Latest::sibling)s') on workers of its own, started when first
+    /// asked and gone when idle. For work that can wait long on something else, such as an agent starting: on the
+    /// shared workers a few of those hold up every other request in the window.
+    pub fn own_workers(self) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let slot = {
+            let mut slot = self;
+            slot.pool = pool::own();
+            slot
+        };
+        #[cfg(target_arch = "wasm32")]
+        let slot = self;
+        slot
+    }
+
     /// Attaches or replaces the waker, for a `Latest` built in `init` (with
     /// [`default`](Latest::default) and [`debounce`](Latest::debounce)) that gets its waker in
     /// `AppSpec::setup`. Pending requests, an answer not yet taken, the debounce and the key

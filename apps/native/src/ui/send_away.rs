@@ -140,7 +140,7 @@ pub(super) fn detach(s: &mut State) -> bool {
     let Some(origin) = s.send_origin.take() else { return false };
     // Latest may already have an answer (not pending) that has not yet been polled.
     // Move that slot intact instead of cancelling or superseding its request.
-    let fresh = s.send_waker.clone().map(Latest::new).unwrap_or_default();
+    let fresh = s.send_waker.clone().map(Latest::new).unwrap_or_default().own_workers();
     s.detached_sends.push(Detached {
         origin,
         start: std::mem::take(&mut s.send_start),
@@ -327,7 +327,7 @@ fn stop_away(s: &mut State, started: &Started) {
     let turn = turn_of(started);
     // Locust's door stops a conversation by its id; this window's engine knows the turn itself.
     let asked = if native { turn.clone() } else { started.conversation_id.clone() };
-    let answer = s.send_waker.clone().map(Latest::new).unwrap_or_default();
+    let answer = s.send_waker.clone().map(Latest::new).unwrap_or_default().own_workers();
     answer.request(asked, move |id| stop_press_ui::stop_by_id(native, &id));
     s.away_stops.push(AwayStop { turn, answer, failed: None });
 }

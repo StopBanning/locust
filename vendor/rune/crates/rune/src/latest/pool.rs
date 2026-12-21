@@ -37,6 +37,11 @@ pub(crate) fn shared() -> Arc<Pool> {
     POOL.get_or_init(|| Pool::new(MAX_THREADS, IDLE_EXIT)).clone()
 }
 
+/// Workers one `Latest` keeps to itself. No thread runs until its first request.
+pub(crate) fn own() -> Arc<Pool> {
+    Pool::new(MAX_THREADS, IDLE_EXIT)
+}
+
 impl Pool {
     pub(crate) fn new(max: usize, idle_exit: Duration) -> Arc<Pool> {
         Arc::new(Pool { state: Mutex::default(), ready: Condvar::new(), max: max.max(1), idle_exit })
