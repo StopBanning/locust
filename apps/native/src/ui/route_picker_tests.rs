@@ -892,3 +892,58 @@ fn job172_capture_older_versions_on_the_real_picker() {
     }
     crate::picture_render(SCENES, args);
 }
+
+fn a28_rect(rt: &Runtime<State>, matching: impl Fn(&rune::ElementInfo) -> bool) -> [f32; 4] {
+    rt.elements().into_iter().find(|e| !e.exiting && matching(e)).expect("mounted picker element").target
+}
+
+fn a28_px(word: &str) -> f32 {
+    word.strip_suffix("px").unwrap().parse().unwrap()
+}
+
+fn a28_near(actual: f32, expected: f32, part: &str) {
+    assert!((actual - expected).abs() < 0.55, "{part}: measured {actual}, Electron {expected}");
+}
+
+// case: RoutePicker.tsx:617–628,645–649; shell.css:14080–14122,14160–14164 — list starts after the padded search and its rule.
+#[test]
+fn job182_a28_search_and_list_use_electrons_header_geometry() {
+    let rt = picker(claude_now(), Some("opus"));
+    let l = crate::look::controls::Look::new(true);
+    let lead: f32 = l.t.raw("leading-prose").parse().unwrap();
+    let pad_y = a28_px(fold_rule(".lc-picker__head", "padding").split_whitespace().next().unwrap());
+    let border = a28_px(fold_rule(".lc-picker__head", "border-bottom").split_whitespace().next().unwrap());
+    let search = fold_element(&rt, "model-search").target;
+    let list = fold_element(&rt, "model-menu").target;
+    let slash = a28_rect(&rt, |e| e.text.as_deref() == Some("/"));
+    a28_near(slash[0] - list[0], l.t.px("space-5"), "search head's horizontal inset");
+    a28_near(search[0] - slash[0] - slash[2], a28_px(fold_rule(".lc-picker__head", "gap")), "slash to input");
+    a28_near(search[3], l.t.px("text-control") * lead, "search line height");
+    a28_near(list[1] - search[1] - search[3], pad_y + border, "list after search's bottom padding and rule");
+}
+
+// case: RoutePicker.tsx:740–744; shell.css:14311–14329 — no slider means no gap, and the list's footer keeps its own rule.
+#[test]
+fn job182_a28_privacy_foot_reserves_only_electrons_padding_rule_and_line() {
+    let rt = picker(claude_now(), Some("opus"));
+    let l = crate::look::controls::Look::new(true);
+    let lead: f32 = l.t.raw("leading-prose").parse().unwrap();
+    let list = fold_element(&rt, "model-menu").target;
+    let note = a28_rect(&rt, |e| e.text.as_deref() == Some("Privacy and permissions live in Settings."));
+    let pad_y = a28_px(fold_rule(".lc-picker__foot", "padding").split_whitespace().next().unwrap());
+    let border = a28_px(fold_rule(".lc-picker__foot", "border-top").split_whitespace().next().unwrap());
+    assert!(rt.find("effort-panel").is_none(), "this route takes no effort");
+    a28_near(note[0] - list[0], l.t.px("space-5"), "footer horizontal inset");
+    a28_near(note[1] - list[1] - list[3], pad_y + border, "footer rule and padding, without a ghost effort row");
+    a28_near(note[3], l.t.px("text-description") * lead, "Privacy line height");
+}
+
+// case: RoutePicker.tsx:740–744; shell.css:14323–14330 — an actual effort control is followed by its own bottom margin.
+#[test]
+fn job182_a28_effort_not_privacy_owns_the_conditional_gap() {
+    let rt = picker(vec![agent("claude", vec![m("opus", "Opus", &["low", "medium", "high"])])], Some("opus"));
+    let l = crate::look::controls::Look::new(true);
+    let panel = fold_element(&rt, "effort-panel").target;
+    let note = a28_rect(&rt, |e| e.text.as_deref() == Some("Privacy and permissions live in Settings."));
+    a28_near(note[1] - panel[1] - panel[3], l.t.px("space-4"), "effort panel's bottom margin");
+}
