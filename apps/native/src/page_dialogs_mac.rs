@@ -97,7 +97,7 @@ pub(super) fn save_own(view: &WKWebView, host: &Shared, address: &str) {
     let host = host.clone();
     choose(view, &name, move |place| {
         if let Some(place) = place && let Err(why) = std::fs::write(place, &body) {
-            crate::invariants::lock(&host).error = Some(format!("That file was not saved: {why}"));
+            crate::invariants::lock(&host).say(format!("That file was not saved: {why}"));
         }
     });
 }

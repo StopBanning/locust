@@ -51,6 +51,8 @@ pub struct Tab {
     pub console: VecDeque<Value>,
     pub network: VecDeque<Value>,
     pub commands: VecDeque<Command>,
+    /// Why the page this tab was asked for cannot be shown. `Host::error` also holds smaller troubles of a page that runs.
+    pub failed: Option<String>,
 }
 /// One teammate tool while the browser host is answering it (browser-host.ts:789–805).
 pub struct Activity {
@@ -116,6 +118,19 @@ impl Host {
         ticket
     }
 
+    /// Something a person should read about a page, said at once though the window is resting.
+    pub fn say(&mut self, why: String) {
+        self.error = Some(why);
+        if let Some(wake) = &self.wake_first_tab { wake(); }
+    }
+
+    /// The page in tab `id` cannot be shown. A tab already closed has nothing to say about the one after it.
+    pub fn cannot_show(&mut self, id: u64, why: &str) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return };
+        tab.failed = Some(why.to_owned());
+        self.say(why.to_owned());
+    }
+
     pub fn end_activity(&mut self, ticket: u64) {
         if self.activities.remove(&ticket).is_some() {
             self.activity_revision += 1;
@@ -157,6 +172,7 @@ impl Host {
             console: VecDeque::new(),
             network: VecDeque::new(),
             commands: VecDeque::new(),
+            failed: None,
         });
         self.active = Some(self.next);
         self.open = true;

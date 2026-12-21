@@ -495,6 +495,24 @@ from a locally previewed page. Electron's eight-library exception is not an
 exception in the Rust app. The preview still serves its own local assets
 through `locust-page` without giving the page an address for your files.
 
+Those rules do not see everything WebKit can send, so a preview is also made
+with WebKit's own switches for the rest turned off: WebRTC, WebTransport, and
+the early connection WebKit opens to a link's address when the link is
+pressed. If your version of macOS does not have one of these switches, or it
+does not stay off, the page is not shown and Locust says so. This was measured
+on macOS 27 with a listener on the same Mac. With only the rules, a page's
+WebRTC and WebTransport reached the listener, and so did the connection from a
+pressed link that Locust then refused, which also looked its name up. With the
+switches off, nothing arrived from the page, from frames it made (empty,
+`about:blank`, `srcdoc`, sandboxed, `blob:`, or a page of its own folder), or
+from workers it started; nor from images, styles, fonts, media and video
+playlists, forms, pings, redirects, preconnect or DNS hints.
+
+A preview is refused your location, your clipboard's contents, your camera and
+microphone, and a recording of your screen, without asking you. Speech
+recognition, passkeys and the share sheet are turned off in it too. Ordinary
+browser tabs in Locust keep all of WebKit's usual features.
+
 **HTML FileViewer on Mac.** Opening a workspace HTML file in the FileViewer
 may run it in a separate, nonpersistent local preview surface. Page and
 Reload use the same workspace-checked `locust-page` handler; Source closes

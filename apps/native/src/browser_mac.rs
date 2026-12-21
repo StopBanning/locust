@@ -6,12 +6,12 @@ mod floating_hint;
 #[path = "page_dialogs_mac.rs"]
 mod dialogs;
 use objc2::{
-    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
-    rc::Retained, runtime::ProtocolObject,
+    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
+    rc::Retained, runtime::ProtocolObject, sel,
 };
 use objc2_app_kit::NSView;
 use objc2_foundation::{
-    NSData, NSDictionary, NSHTTPURLResponse, NSObject, NSObjectProtocol, NSPoint, NSProcessInfo,
+    NSArray, NSData, NSDictionary, NSHTTPURLResponse, NSObject, NSObjectProtocol, NSPoint, NSProcessInfo,
     NSRect, NSSize, NSString, NSURL, NSURLRequest, NSURLResponse, NSUUID,
 };
 use locust_core::page_preview::rules;
@@ -116,11 +116,9 @@ define_class!(
             } else {
                 rules::Go::Refuse
             };
-            if go == rules::Go::Refuse {
-                host.error = Some(
-                    "The browser navigation was refused. Open an allowed address to continue."
-                        .into(),
-                );
+            // An embed refused inside a page that runs is not news about the page: Electron says nothing of it either.
+            if go == rules::Go::Refuse && (main_frame || !self.ivars().preview) {
+                host.say("The browser navigation was refused. Open an allowed address to continue.".into());
             }
             drop(host);
             decision.call((match go {
@@ -383,7 +381,7 @@ impl BrowserDelegate {
         if !finished {
             let _ = std::fs::remove_file(&coming.waiting);
         } else if let Err(why) = rules::keep_download(&coming.waiting, &coming.chosen) {
-            crate::invariants::lock(&self.ivars().host).error = Some(format!("That file was not saved: {why}"));
+            crate::invariants::lock(&self.ivars().host).say(format!("That file was not saved: {why}"));
         }
     }
 }
@@ -489,6 +487,29 @@ fn store(
     n.stores.insert(profile.clone(), s.clone());
     Ok(s)
 }
+/// Turns off, in a preview's own settings, what `BLOCK_RULES` cannot see, and says whether the page is closed in. The
+/// switches are private to WebKit, so each is asked for first; where one is missing the answer is no.
+fn close_in(settings: &WKPreferences) -> bool {
+    if !WKPreferences::class().metaclass().responds_to(sel!(_features))
+        || !settings.respondsToSelector(sel!(_setEnabled:forFeature:))
+        || !settings.respondsToSelector(sel!(_isEnabledForFeature:))
+    {
+        return false;
+    }
+    let features: Option<Retained<NSArray<NSObject>>> = unsafe { msg_send![WKPreferences::class(), _features] };
+    let mut after = Vec::new();
+    for feature in features.iter().flat_map(|all| all.iter()) {
+        if !feature.respondsToSelector(sel!(key)) { continue; }
+        let key: Option<Retained<NSString>> = unsafe { msg_send![&*feature, key] };
+        let Some(key) = key.map(|key| key.to_string()).filter(|key| rules::turns_off(key)) else { continue };
+        let on: bool = unsafe {
+            let _: () = msg_send![settings, _setEnabled: false, forFeature: &*feature];
+            msg_send![settings, _isEnabledForFeature: &*feature]
+        };
+        after.push((key, on));
+    }
+    rules::isolated(&after)
+}
 fn page(
     n: &mut Native,
     shared: &Shared,
@@ -499,6 +520,9 @@ fn page(
 ) -> Result<Page, String> {
     let delegate = BrowserDelegate::new(mtm, shared.clone(), id, preview);
     let config = unsafe { WKWebViewConfiguration::new(mtm) };
+    if let Some(tab) = crate::invariants::lock(shared).tabs.iter_mut().find(|t| t.id == id) {
+        tab.failed = None;
+    }
     unsafe {
         let data_store = if preview {
             WKWebsiteDataStore::nonPersistentDataStore(mtm)
@@ -522,6 +546,8 @@ fn page(
             Some(ProtocolObject::from_ref(&*delegate)),
             &NSString::from_str("locust-page"),
         );
+        // Before the view is made: it keeps the settings it was made with. An ordinary tab keeps WebKit's own.
+        let closed_in = !preview || close_in(&config.preferences());
         let view = WKWebView::initWithFrame_configuration(
             WKWebView::alloc(mtm),
             NSRect::new(NSPoint::new(0., 0.), NSSize::new(1., 1.)),
@@ -530,7 +556,11 @@ fn page(
         view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         let ready = Rc::new(Cell::new(!preview));
-        if preview {
+        if !closed_in {
+            // Never `ready`, so nothing is loaded in it. Not an `Err`, which would stop every other tab's sync too.
+            crate::invariants::lock(shared).cannot_show(id, rules::NOT_ISOLATED);
+            view.setHidden(true);
+        } else if preview {
             // Fail closed: block every network resource, including subframes and sockets.
             // CDN exceptions require a request-method-aware transport; do not weaken to host-only rules.
             let controller = controller.clone();
@@ -538,17 +568,23 @@ fn page(
             let host = shared.clone();
             let block = block2::RcBlock::new(
                 move |rule: *mut WKContentRuleList, error: *mut objc2_foundation::NSError| {
-                    if error.is_null() {
-                        if let Some(rule) = rule.as_ref() {
+                    match rule.as_ref() {
+                        Some(rule) if error.is_null() => {
                             controller.addContentRuleList(rule);
                             ready2.set(true);
                         }
-                    } else {
-                        crate::invariants::lock(&host).error=Some("Local preview isolation could not be installed. The page was not loaded.".into());
+                        _ => crate::invariants::lock(&host).cannot_show(id, rules::NOT_ISOLATED),
                     }
                 },
             );
-            WKContentRuleListStore::defaultStore(mtm).ok_or("WebKit preview isolation is unavailable.")?.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&NSString::from_str(rules::BLOCK_RULES_NAME)),Some(&NSString::from_str(rules::BLOCK_RULES)),Some(&block));
+            match WKContentRuleListStore::defaultStore(mtm) {
+                Some(store) => store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+                    Some(&NSString::from_str(rules::BLOCK_RULES_NAME)),
+                    Some(&NSString::from_str(rules::BLOCK_RULES)),
+                    Some(&block),
+                ),
+                None => crate::invariants::lock(shared).cannot_show(id, rules::NOT_ISOLATED),
+            }
             view.setHidden(true);
         }
         Ok(Page {
@@ -593,22 +629,28 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
         let ids={let host=crate::invariants::lock(shared);host.tabs.iter().map(|t|t.id).collect::<Vec<_>>()};
         n.pages.retain(|id,page|{if ids.contains(id){true}else{unsafe {page.view.stopLoading();page.view.removeFromSuperview();}false}});
         for id in ids {
-            let (profile,commands)={let mut h=crate::invariants::lock(shared);let Some(t)=h.tabs.iter_mut().find(|t|t.id==id)else{continue;};{let mut commands=std::mem::take(&mut t.commands);if commands.is_empty()&&!n.pages.contains_key(&id)&&!t.url.is_empty(){commands.push_back(Command::Load(t.url.clone()));}(t.profile.clone(),commands)}};
+            let (profile,commands)={let mut h=crate::invariants::lock(shared);let Some(t)=h.tabs.iter_mut().find(|t|t.id==id)else{continue;};{let mut commands=std::mem::take(&mut t.commands);if commands.is_empty()&&!n.pages.contains_key(&id)&&!t.url.is_empty()&&t.failed.is_none(){commands.push_back(Command::Load(t.url.clone()));}(t.profile.clone(),commands)}};
             for command in commands {
                 let is_preview=match &command {Command::Load(url)=>url.starts_with("locust-page:"),_=>n.pages.get(&id).is_some_and(|p|p.preview)};
                 if n.pages.get(&id).is_some_and(|p|p.preview!=is_preview)&& let Some(p)=n.pages.remove(&id){unsafe {p.view.stopLoading();p.view.removeFromSuperview();}}
+                // What was asked of a page that could not be shown goes with it: only a new address starts another.
+                if !n.pages.contains_key(&id)&&!matches!(command,Command::Load(_))&&crate::invariants::lock(shared).tabs.iter().any(|t|t.id==id&&t.failed.is_some()){continue;}
                 if !n.pages.contains_key(&id){let p=page(&mut n,shared,id,&profile,is_preview,mtm)?;n.pages.insert(id,p);}
                 let Some(p)=n.pages.get(&id)else{continue;};
                 unsafe {
                     match command {
                         Command::Load(url) => {
                             if !p.ready.get() {
-                                if let Some(t) = crate::invariants::lock(shared)
+                                // Waits for the isolation; dropped with its view once that has failed, so the window
+                                // rests and the next press starts afresh.
+                                let waiting = crate::invariants::lock(shared)
                                     .tabs
                                     .iter_mut()
-                                    .find(|t| t.id == id)
-                                {
-                                    t.commands.push_back(Command::Load(url));
+                                    .find(|t| t.id == id && t.failed.is_none())
+                                    .map(|t| t.commands.push_back(Command::Load(url)))
+                                    .is_some();
+                                if !waiting && let Some(p) = n.pages.remove(&id) {
+                                    p.view.removeFromSuperview();
                                 }
                                 continue;
                             }

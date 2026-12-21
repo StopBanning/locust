@@ -20,6 +20,34 @@ pub const BLOCK_RULES: &str = r#"[
 {"trigger":{"url-filter":".*","resource-type":["popup"]},"action":{"type":"ignore-previous-rules"}}
 ]"#;
 
+/// WebKit features no preview is shown without turning off: `BLOCK_RULES` does not see what they send, or they put a
+/// question over Locust that a page may not ask. Turned off in the preview's own settings, they are gone from every frame
+/// and worker the page can make, so nothing in the page brings them back. Each was watched on macOS 27 (21 Dec 2026):
+/// the first two send UDP and TCP past the rules; the third connects to a link's address, and looks its name up, when
+/// the link is only pressed and the press is then refused; the fourth holds the page still behind a Paste button; the
+/// last asks to record the screen.
+pub const MUST_BE_OFF: [&str; 5] =
+    ["PeerConnectionEnabled", "WebTransportEnabled", "LinkPreconnect", "DOMPasteAccessRequestsEnabled", "ScreenCaptureEnabled"];
+/// Turned off too where WebKit has them. A page is shown without these switches, because WebKit or Locust refuses the
+/// first two anyway, and a person has to agree to the others.
+pub const ALSO_OFF: [&str; 4] = ["GeolocationAPIEnabled", "SpeechRecognitionEnabled", "WebAuthenticationEnabled", "WebShareEnabled"];
+/// What a person is told when a page may not be shown because its isolation is not whole.
+pub const NOT_ISOLATED: &str = "Local preview isolation could not be installed. The page was not loaded.";
+
+/// Whether a preview turns the WebKit feature `key` off.
+pub fn turns_off(key: &str) -> bool {
+    MUST_BE_OFF.contains(&key) || ALSO_OFF.contains(&key)
+}
+
+/// Whether a page may be shown, from what WebKit says of each feature after the switching (its key, and whether it is
+/// still on). A feature this WebKit does not name counts as on: nobody can say it is closed.
+pub fn isolated(after: &[(String, bool)]) -> bool {
+    MUST_BE_OFF.iter().all(|key| {
+        let mut said = after.iter().filter(|(named, _)| named == key).peekable();
+        said.peek().is_some() && said.all(|(_, on)| !on)
+    })
+}
+
 /// What becomes of a navigation a previewed page, or a frame inside it, asks for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Go {

@@ -45,6 +45,44 @@ fn every_rule_is_one_webkit_compiles() {
     }
 }
 
+/// What WebKit answers when every switch took.
+fn all_off() -> Vec<(String, bool)> {
+    MUST_BE_OFF.iter().chain(&ALSO_OFF).map(|key| ((*key).to_owned(), false)).collect()
+}
+
+// docs/NETWORK.md, "HTML FileViewer on Mac": what the block rules do not see is switched off, or the page is not shown.
+#[test]
+fn a_page_is_shown_only_when_every_way_round_the_rules_is_off() {
+    // WebRTC, WebTransport and the connection a pressed link opens; then the Paste button and the screen.
+    for key in ["PeerConnectionEnabled", "WebTransportEnabled", "LinkPreconnect", "DOMPasteAccessRequestsEnabled", "ScreenCaptureEnabled"] {
+        assert!(turns_off(key), "{key} is left on");
+        let mut on = all_off();
+        on.iter_mut().find(|(named, _)| named == key).unwrap().1 = true;
+        assert!(!isolated(&on), "shown with {key} on");
+        let missing: Vec<_> = all_off().into_iter().filter(|(named, _)| named != key).collect();
+        assert!(!isolated(&missing), "shown where WebKit has no {key} to turn off");
+    }
+    assert!(isolated(&all_off()));
+    assert!(!isolated(&[]));
+    // Where one of the others is missing, WebKit has nothing to refuse and the page is still shown.
+    let required: Vec<_> = MUST_BE_OFF.iter().map(|key| ((*key).to_owned(), false)).collect();
+    assert!(isolated(&required));
+    for key in ["GeolocationAPIEnabled", "SpeechRecognitionEnabled", "WebAuthenticationEnabled", "WebShareEnabled"] { assert!(turns_off(key), "{key}"); }
+    // Nothing a page needs goes with them.
+    for key in ["JavaScriptEnabled", "WebGLEnabled", "LocalStorageEnabled", "FullScreenEnabled"] { assert!(!turns_off(key), "{key}"); }
+}
+
+// WebKit's view keeps the settings it was made with, so they are closed first, and in a preview only.
+#[test]
+fn the_view_is_made_with_the_ways_round_already_off_and_ordinary_tabs_keep_theirs() {
+    let host = include_str!("../../src/browser_mac.rs");
+    let made = host.split_once("\nfn page(").unwrap().1.split_once("\n}\n").unwrap().0;
+    let closed = made.find("let closed_in = !preview || close_in(&config.preferences());").expect("a preview is closed in");
+    assert!(closed < made.find("WKWebView::initWithFrame_configuration(").unwrap());
+    let refused = made.find("if !closed_in {").expect("a page that is not closed in is refused");
+    assert!(made[refused..].split_once("} else if preview {").unwrap().0.contains("cannot_show(id, rules::NOT_ISOLATED)"));
+}
+
 // case: runs a page in a sandboxed frame at its own address, with Page and Source
 #[test]
 fn a_page_moves_only_among_its_own_pages_as_electrons_sandbox_without_top_navigation() {
