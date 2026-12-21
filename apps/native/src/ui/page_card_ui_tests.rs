@@ -118,8 +118,14 @@ fn a_folded_card_lets_its_page_go_with_no_further_frame() {
     assert_eq!(running(&rt.state).len(), 1);
     // Nothing polls after this: the build that leaves the card out is what closes the page.
     rt.poll = None;
-    press(&mut rt, |e| e.key.as_deref().is_some_and(|k| k.starts_with("fold/") && k.ends_with("/files")));
+    let head = |e: &rune::ElementInfo| e.key.as_deref().is_some_and(|k| k.starts_with("fold/") && k.ends_with("/files"));
+    press(&mut rt, head);
     assert!(running(&rt.state).is_empty(), "{:?}", keys(&rt));
+    // Opened again before anything looked: the page starts afresh, not a white box with nothing behind it.
+    press(&mut rt, head);
+    rt.poll = Some(|s, _, tx| poll(s, tx));
+    settle(&mut rt);
+    assert_eq!(running(&rt.state).len(), 1);
 }
 
 #[test]
@@ -160,6 +166,18 @@ fn a_page_that_cannot_run_says_why_in_its_place() {
     assert!(host(&s).tabs.is_empty());
     let nowhere = Drawn { path: "index.html".into(), owner: Owner { folder: None, ..owner } };
     assert_eq!(start(&mut s, &nowhere), Err(NO_FOLDER.to_owned()));
+}
+
+#[test]
+fn a_transcript_that_is_not_the_open_conversation_keeps_its_page_button() {
+    let (_t, work) = temp("apart");
+    let mut s = state(&work);
+    s.ledger = Some(pane(&s, "mission_page", turn(&[("index.html", PAGE)])));
+    s.page_cards.here = true;
+    let mut rt = rune::Runtime::new(s, |s, _| message_column(&s.ledger.as_ref().unwrap().items, "Codec", &Palette::new(true), s), (800.0, HIGH), rune::Env::new(true, 1.0));
+    settle(&mut rt);
+    let said = texts(&rt);
+    assert!(said.contains(crate::reply_page_ui::RUNS_APART) && !said.contains(OPENING), "{said}");
 }
 
 #[test]

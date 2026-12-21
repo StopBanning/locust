@@ -20,8 +20,10 @@ pub enum Part {
     Start,
     Move,
     End,
-    /// What is left of the gesture once the fingers are up.
+    /// What is left of a gesture once the fingers are up: its start, its middle and its end.
+    GlideStart,
     Glide,
+    GlideEnd,
 }
 
 #[derive(Debug, Default)]
@@ -29,7 +31,10 @@ pub struct Wheel {
     /// The gesture under way began over this page. One that began over the conversation stays the conversation's, though
     /// the scroll brings a page under the pointer.
     here: bool,
+    /// The page could scroll that way at some point of the gesture, so the rest of it is the page's.
     held: bool,
+    /// The fingers came up from a gesture begun here, so the glide that follows is its own.
+    lifted: bool,
 }
 
 impl Wheel {
@@ -39,15 +44,17 @@ impl Wheel {
         let can = (up > 0. && room[0]) || (up < 0. && room[1]);
         match part {
             Part::Notch => return if can { To::Page } else { To::Both },
-            Part::Glide => return if self.held { To::Page } else { To::Both },
             Part::Start => (self.here, self.held) = (true, false),
-            Part::Move | Part::End => {}
+            Part::GlideStart => self.here = self.lifted,
+            _ => {}
         }
-        if !self.here {
+        let here = self.here;
+        self.lifted = here && part == Part::End;
+        self.here = here && !matches!(part, Part::End | Part::GlideEnd);
+        if !here {
             return To::Thread;
         }
         self.held |= can;
-        self.here = part != Part::End;
         if self.held { To::Page } else { To::Both }
     }
 }
@@ -65,7 +72,7 @@ mod tests {
         let mut wheel = Wheel::default();
         assert_eq!(wheel.send(Part::Notch, DOWN, SHORT), To::Both);
         assert_eq!(wheel.send(Part::Notch, -DOWN, AT_ITS_TOP), To::Both);
-        for part in [Part::Start, Part::Move, Part::End, Part::Glide] {
+        for part in [Part::Start, Part::Move, Part::End, Part::GlideStart, Part::Glide, Part::GlideEnd] {
             assert_eq!(wheel.send(part, DOWN, SHORT), To::Both, "{part:?}");
         }
     }
@@ -77,7 +84,7 @@ mod tests {
         assert_eq!(wheel.send(Part::Start, 0., AT_ITS_TOP), To::Both, "no way chosen yet");
         assert_eq!(wheel.send(Part::Move, DOWN, AT_ITS_TOP), To::Page);
         // It reached its end on the way: the conversation does not lurch on under the same flick.
-        for part in [Part::Move, Part::End, Part::Glide] {
+        for part in [Part::Move, Part::End, Part::GlideStart, Part::Glide, Part::GlideEnd] {
             assert_eq!(wheel.send(part, DOWN, [true, false]), To::Page, "{part:?}");
         }
         assert_eq!(wheel.send(Part::Start, DOWN, [true, false]), To::Both, "the next one goes on");
@@ -90,5 +97,23 @@ mod tests {
         wheel.send(Part::Start, DOWN, AT_ITS_TOP);
         wheel.send(Part::End, DOWN, AT_ITS_TOP);
         assert_eq!(wheel.send(Part::Move, DOWN, AT_ITS_TOP), To::Thread, "a gesture of its own, begun elsewhere");
+    }
+
+    #[test]
+    fn a_glide_of_the_conversation_carries_on_over_a_page() {
+        // Whatever the last gesture over this page came to: one it scrolled in, and one it had no room for.
+        for room in [AT_ITS_TOP, SHORT] {
+            let mut wheel = Wheel::default();
+            for part in [Part::Start, Part::End, Part::GlideStart, Part::GlideEnd] {
+                wheel.send(part, DOWN, room);
+            }
+            for part in [Part::Glide, Part::GlideEnd] {
+                assert_eq!(wheel.send(part, DOWN, AT_ITS_TOP), To::Thread, "{part:?}");
+            }
+            // The fingers came up over the page, though they came down on the conversation.
+            for part in [Part::Move, Part::End, Part::GlideStart, Part::Glide] {
+                assert_eq!(wheel.send(part, DOWN, AT_ITS_TOP), To::Thread, "{part:?}");
+            }
+        }
     }
 }

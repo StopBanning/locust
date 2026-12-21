@@ -61,14 +61,20 @@ pub(super) struct PageCards {
     pub here: bool,
 }
 
+impl PageCards {
+    fn runs(&self, tab: u64) -> bool {
+        self.host.as_ref().is_some_and(|host| crate::invariants::lock(host).tabs.iter().any(|t| t.id == tab))
+    }
+}
+
 /// Whether this window can run a page inside its card: on a Mac. Elsewhere, and in a drawn example, the card's Page opens
 /// it in the browser.
 #[cfg(not(test))]
-pub(super) fn here(s: &State) -> bool {
+fn here(s: &State) -> bool {
     cfg!(target_os = "macos") && !s.demo
 }
 #[cfg(test)]
-pub(super) fn here(s: &State) -> bool {
+fn here(s: &State) -> bool {
     s.page_cards.here && !s.demo
 }
 
@@ -82,14 +88,17 @@ fn owner(s: &State) -> Option<Owner> {
     })
 }
 
-/// The card's page: the frame it runs in, or the line that stands there instead.
-pub(super) fn page(s: &State, l: &Look, key: &str, name: &str, path: &str) -> El {
-    let drawn = s.view_memo.drew_page(key, || Some(Drawn { path: path.to_owned(), owner: owner(s)? }));
+/// The card's page: the frame it runs in, or the line that stands there instead. None where no page can run in its card:
+/// off a Mac, and in a transcript that is not the open conversation.
+pub(super) fn page(s: &State, l: &Look, key: &str, name: &str, path: &str) -> Option<El> {
+    if !here(s) || !s.view_memo.drew_page(key, || Some(Drawn { path: path.to_owned(), owner: owner(s)? })) {
+        return None;
+    }
     // `.lc-docpreview__framewait` (shell.css:21260-21265): padded 12, 13 muted.
     let wait = |words: &str| text(words.to_owned()).key(format!("{key}/framewait")).font(l.ty.body).color(l.c("text-muted")).w_full().wrap_anywhere();
     let running = match s.page_cards.cards.get(key).map(|card| &card.shown) {
         Some(Shown::Refused(why)) => {
-            return col().key(format!("{key}/page")).w_full().padding(l.t.px("space-5")).child(wait(why));
+            return Some(col().key(format!("{key}/page")).w_full().padding(l.t.px("space-5")).child(wait(why)));
         }
         shown => shown.is_some(),
     };
@@ -100,21 +109,24 @@ pub(super) fn page(s: &State, l: &Look, key: &str, name: &str, path: &str) -> El
         // At the frame's height from the start, so that a page let go and started again moves nothing in the scroll.
         frame.padding(l.t.px("space-5")).child(wait(OPENING))
     };
-    if drawn {
-        let at = key.to_owned();
-        frame = frame.on_layout_tx(move |s: &mut State, rect, tx| {
-            if s.page_cards.rects.insert(at.clone(), rect) != Some(rect) {
-                // The view goes along now; whether it still shows is the poll's to say.
-                place(s);
-                tx.wake_after(Duration::ZERO);
-            }
-            tx.live_only();
+    let at = key.to_owned();
+    let frame = frame.on_layout_tx(move |s: &mut State, rect, tx| {
+        let moved = s.page_cards.rects.insert(at.clone(), rect) != Some(rect);
+        let settled = s.page_cards.cards.get(&at).is_some_and(|card| match card.shown {
+            Shown::Running(tab) => s.page_cards.runs(tab),
+            Shown::Refused(_) => true,
         });
-    }
-    col().key(format!("{key}/page")).role("region").label(format!("{name}, running"))
+        if moved || !settled {
+            // The view goes along now; whether it still shows is the poll's to say.
+            place(s);
+            tx.wake_after(Duration::ZERO);
+        }
+        tx.live_only();
+    });
+    Some(col().key(format!("{key}/page")).role("region").label(format!("{name}, running"))
         .w_full().h(FRAME_H)
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-card")).border_layout()
-        .child(frame)
+        .child(frame))
 }
 
 /// The part of the window a page may be seen through: the conversation's scroll, less the strip at its end where the way
@@ -141,14 +153,16 @@ fn in_sight(s: &State, key: &str) -> bool {
 fn covered(s: &State) -> bool {
     let p = Palette::new(s.appearance.unwrap_or(true));
     // The composer's menus, and the cards over its chips.
-    s.model_menu.is_some() || s.mode_menu || s.plus_menu || s.reference_menu || s.compare.mode_menu || s.chip_hover
+    s.model_menu.is_some() || s.mode_menu || s.plus_menu || s.reference_menu || s.compare.mode_menu
+        || (s.chip_hover && !s.usage_readings.is_empty())
         || crate::runtime_commands_ui::menu(s, &p).is_some()
         || crate::voice_panel::mic_notice(s, &p).is_some()
         // The window's.
         || s.row_menu.is_some() || s.rail_open.is_some() || s.prompt_rail.hovered.is_some()
         || s.palette_open || s.usage_panel.open || s.keyboard_sheet.open || s.save_record.open || s.import_dialog.open
         || s.scout.invite_open || s.feedback_dialog.open || s.group_settings.open || s.quit_guard.open
-        || s.people_panel.share_card_open || s.setup_card.is_some() || s.tune_card.is_some()
+        || s.people_panel.share_card_open || s.tune_card.is_some()
+        || crate::setup_card::layer(s, &p).is_some()
         || crate::home_panel::splash_shown(s)
         || crate::routines_panel::dialog_layer(s, &p).is_some()
         || crate::people_panel::teammate_dialog(s, &p).is_some()
@@ -260,7 +274,11 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
     let gone: Vec<String> = s.page_cards.cards.iter().filter(|(key, card)| {
         // A refusal stays while its card does: it is shorter than the frame, and taking it away would move the scroll.
-        !card.stands(key, &drawn, owner.as_ref()) || (matches!(card.shown, Shown::Running(_)) && !in_sight(s, key))
+        !card.stands(key, &drawn, owner.as_ref()) || match card.shown {
+            // Closed by `built` while its card was away, or out of sight now.
+            Shown::Running(tab) => !s.page_cards.runs(tab) || !in_sight(s, key),
+            Shown::Refused(_) => false,
+        }
     }).map(|(key, _)| key.clone()).collect();
     for key in &gone {
         let_go(s, key);

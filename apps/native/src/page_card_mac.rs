@@ -36,14 +36,19 @@ define_class!(
 
 impl CardView {
     fn whose(&self, event: &NSEvent) -> To {
-        let phase = event.phase();
-        let part = if event.momentumPhase() != NSEventPhase::None {
+        let ended = |phase: NSEventPhase| phase == NSEventPhase::Ended || phase == NSEventPhase::Cancelled;
+        let (phase, glide) = (event.phase(), event.momentumPhase());
+        let part = if glide == NSEventPhase::Began {
+            Part::GlideStart
+        } else if ended(glide) {
+            Part::GlideEnd
+        } else if glide != NSEventPhase::None {
             Part::Glide
         } else if phase == NSEventPhase::None {
             Part::Notch
         } else if phase == NSEventPhase::Began || phase == NSEventPhase::MayBegin {
             Part::Start
-        } else if phase == NSEventPhase::Ended || phase == NSEventPhase::Cancelled {
+        } else if ended(phase) {
             Part::End
         } else {
             Part::Move

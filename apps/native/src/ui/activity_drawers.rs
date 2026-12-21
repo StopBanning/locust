@@ -1201,8 +1201,8 @@ fn doc_preview_with_disk(s: &State, key: &str, entry: &locust_core::activity_ent
 fn page_preview(s: &State, key: &str, entry: &locust_core::activity_entries::FileEntry, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let name = entry.file.path.replace('\\', "/").rsplit('/').next().unwrap_or(&entry.file.path).to_owned();
-    if super::page_card_ui::here(s) {
-        return super::page_card_ui::page(s, &l, key, &name, &entry.file.path);
+    if let Some(page) = super::page_card_ui::page(s, &l, key, &name, &entry.file.path) {
+        return page;
     }
     col()
         .w_full()
