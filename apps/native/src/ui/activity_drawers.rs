@@ -727,7 +727,8 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
                 Some(locust_core::changes::NewDocument::Markdown) => doc_preview_with_disk(s, &key, entry, p, DocKind::Document, authority),
                 Some(locust_core::changes::NewDocument::Page) if authority.column.is_none() && authority.show_disk_actions() => doc_preview_as(s, &key, entry, p, DocKind::Page),
                 Some(locust_core::changes::NewDocument::Table) => doc_preview_with_disk(s, &key, entry, p, DocKind::Table, authority),
-                _ => super::review_changes::file_diff_reported(s, authority.column.as_ref().and_then(|_| folder.as_deref()), false, &entry.file, entry.truncated, entry.reported, p),
+                _ if authority.column.is_some() => super::review_changes::file_diff_in_column(s, &key, folder.as_deref(), &entry.file, entry.truncated, entry.reported, p),
+                _ => super::review_changes::file_diff_reported(s, None, false, &entry.file, entry.truncated, entry.reported, p),
             });
         }
         if authority.show_disk_actions() && entry.file.status != "DELETED"
@@ -1111,9 +1112,14 @@ fn doc_preview_with_disk(s: &State, key: &str, entry: &locust_core::activity_ent
     let t = l.t;
     let name = entry.file.path.replace('\\', "/").rsplit('/').next().unwrap_or(&entry.file.path).to_owned();
     if s.activity_open.get(&format!("{key}/as-change")).copied().unwrap_or(false) {
-        let folder = authority.column.as_ref().and_then(|col| col.folder()).and_then(|root| root.to_str());
+        let diff = if let Some(column) = &authority.column {
+            let folder = column.folder().and_then(|root| root.to_str());
+            super::review_changes::file_diff_in_column(s, key, folder, &entry.file, entry.truncated, entry.reported, p)
+        } else {
+            super::review_changes::file_diff_reported(s, None, false, &entry.file, entry.truncated, entry.reported, p)
+        };
         return doc_band(&l, key, true)
-            .child(super::review_changes::file_diff_reported(s, folder, false, &entry.file, entry.truncated, entry.reported, p))
+            .child(diff)
             .child(doc_foot(&l, key).child(el().grow(1.0)).child(doc_switch(&l, s, key, "Show it as a document", false)));
     }
     let clipped_key = format!("{key}/clipped");
