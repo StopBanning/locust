@@ -246,6 +246,9 @@ pub(super) fn poll(s: &mut State) -> bool {
                 if let Some(key) = &send.origin.queue_key {
                     queue_accepted(s, key, &started.conversation_id);
                 }
+                if send.stop_when_named.take().is_some() {
+                    stop_away(s, started.conversation_id.clone());
+                }
                 // Only the list receives a late success. The attached branch in main owns the visible pane.
                 refresh_recent(s);
             }
@@ -276,6 +279,53 @@ pub(super) fn poll(s: &mut State) -> bool {
     });
     changed |= before != old.len();
     s.detached_sends = old;
+    changed |= poll_stops(s);
+    changed
+}
+
+/// A Stop sent for a start the person had left. It has a slot of its own: `State::stopping` is the Stop of the
+/// conversation on screen, which draws it, and a second request there would drop the first.
+pub(super) struct AwayStop {
+    conversation: String,
+    answer: Latest<Result<String, String>>,
+}
+
+/// App.tsx:6139-6162: stopped while it was still starting, so its turn is cancelled as soon as it has a name, whatever
+/// is on screen. A start opened again took its press with it (`open_row`), and `stop_press_ui::named` sends that one.
+fn stop_away(s: &mut State, conversation: String) {
+    let native = s.engine == Some(Kind::Native);
+    // Both marks hold one conversation. The one on screen keeps its own.
+    let shown = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_ref());
+    if s.stopped_by_you.is_none() || s.stopped_by_you.as_ref() != shown {
+        s.stopped_by_you = Some(conversation.clone());
+    }
+    // Opened before its turn has ended, it does not offer Stop again. Through the door this mark is a conversation,
+    // not a turn, and would still be there for a later turn.
+    if native && !stop_press_ui::acknowledged_here(s) {
+        s.stop_acknowledged = Some(conversation.clone());
+    }
+    let answer = s.send_waker.clone().map(Latest::new).unwrap_or_default();
+    answer.request(conversation.clone(), move |id| stop_press_ui::stop_by_id(native, &id));
+    s.away_stops.push(AwayStop { conversation, answer });
+}
+
+/// A Stop that failed says so where a failed Stop always does. One that was taken says nothing: what is on screen is
+/// another conversation's.
+fn poll_stops(s: &mut State) -> bool {
+    let mut changed = false;
+    for stop in std::mem::take(&mut s.away_stops) {
+        if stop.answer.is_pending() {
+            s.away_stops.push(stop);
+            continue;
+        }
+        changed = true;
+        if let Some(Err(error)) = stop.answer.take() {
+            // It may still be running, so Stop is offered on it again.
+            if s.stop_acknowledged.as_ref() == Some(&stop.conversation) { s.stop_acknowledged = None; }
+            s.status = error;
+            s.status_tone = StatusTone::Red;
+        }
+    }
     changed
 }
 

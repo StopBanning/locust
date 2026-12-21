@@ -79,14 +79,27 @@ pub(super) fn named(s: &mut State) -> bool {
     }
     // Native: by the engine's registry, before the window's ledger has seen the turn running.
     s.stopping.request(conversation, |id| {
-        let api = locust_core::engine_api::api();
-        let result = match api.owned_key(None, Some(&id)) {
-            Some(key) => api.stop(&key),
-            None => Err("That turn had already ended.".to_owned()),
-        };
+        let result = stop_by_id(true, &id);
         (id, result)
     });
     true
+}
+
+/// Asks for one conversation's turn to stop, by its id alone, whatever is on screen. Waits for the answer, so call it
+/// off the window's thread.
+pub(super) fn stop_by_id(native: bool, id: &str) -> Result<String, String> {
+    // A turn this process runs stops through the runtime (turn/interrupt, recorded as cancelled); any other goes
+    // through Locust's door.
+    let api = locust_core::engine_api::api();
+    if let Some(key) = api.owned_key(None, Some(id)) {
+        return api.stop(&key);
+    }
+    if native {
+        return Err("That turn had already ended.".to_owned());
+    }
+    Engine::local().and_then(|e| e.stop_turn(id)).map_err(|words| {
+        if native::door_unreachable(&words) { STOP_ELSEWHERE.to_owned() } else { words }
+    })
 }
 
 #[cfg(test)]

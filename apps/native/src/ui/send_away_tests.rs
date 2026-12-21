@@ -560,9 +560,13 @@ fn two_new_conversations_starting() -> TwoStarts {
     TwoStarts { rt, first, second, landed, fresh }
 }
 
-fn answer(rt: &mut Runtime<State>, host: &mpsc::Sender<Result<Started, String>>, landed: &mpsc::Receiver<()>, with: Result<Started, String>) {
+fn host_answers(host: &mpsc::Sender<Result<Started, String>>, landed: &mpsc::Receiver<()>, with: Result<Started, String>) {
     host.send(with).unwrap();
     landed.recv_timeout(Duration::from_secs(3)).expect("the host's answer wakes the window");
+}
+
+fn answer(rt: &mut Runtime<State>, host: &mpsc::Sender<Result<Started, String>>, landed: &mpsc::Receiver<()>, with: Result<Started, String>) {
+    host_answers(host, landed, with);
     rt.update_if(|s, tx| poll(s, 0.0, tx));
     rt.frame(0.05);
 }
@@ -954,4 +958,170 @@ fn an_unconfirmed_first_start_is_not_said_on_the_later_starts_row() {
     assert_eq!(conversation_draft_key(&rt.state), Some(fresh));
     assert_eq!(send_away::refusal(&rt.state), Some(&note));
     assert!(drawn(&rt), "the new conversation's box does");
+}
+
+/// The engine of a window whose sends are `test_send`'s: what it runs, and every Stop that reached it.
+struct Turns {
+    running: std::sync::Mutex<Vec<String>>,
+    stops: std::sync::Mutex<Vec<String>>,
+    refuses: Option<&'static str>,
+}
+
+impl locust_core::engine_api::EngineApi for Turns {
+    fn send(&self, _: native::Send, _: native::Origin) -> Result<Started, String> { unreachable!() }
+    fn stop(&self, id: &str) -> Result<String, String> {
+        self.stops.lock().unwrap().push(id.to_owned());
+        if let Some(why) = self.refuses { return Err(why.into()); }
+        self.running.lock().unwrap().retain(|turn| turn != id);
+        Ok("Stop requested".into())
+    }
+    fn owns(&self, id: &str) -> bool { self.running.lock().unwrap().iter().any(|turn| turn == id) }
+    fn running(&self) -> Vec<String> { self.running.lock().unwrap().clone() }
+    fn waiting(&self) -> Vec<locust_core::approval::Request> { Vec::new() }
+    fn decide(&self, _: &str, _: locust_core::approval::Decision, _: Option<String>) -> Result<(), String> { unreachable!() }
+    fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { unreachable!() }
+    fn save_rule_and_decide(&self, _: &locust_core::approval::Request, _: locust_core::approval_rules::RuleEffect) -> Result<(), String> { unreachable!() }
+    fn carry(&self, _: &str, _: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> { unreachable!() }
+    fn shut_down(&self) {}
+    fn wait_for_shutdown(&self) {}
+    fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { Vec::new() }
+}
+
+impl Turns {
+    fn stops(&self) -> Vec<String> { self.stops.lock().unwrap().clone() }
+}
+
+const STOP_CHILD: &str = "LOCUST_SEND_AWAY_STOP_CHILD";
+
+/// `engine_api::install` chooses the engine for the whole process, so each Stop case runs in one of its own.
+/// Runs `test` there and says so; false in that process, where the case itself runs.
+fn ran_in_its_own_process(test: &str) -> bool {
+    if std::env::var_os(STOP_CHILD).is_some() { return false; }
+    let name = format!("{}::{test}", module_path!());
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+        .env(STOP_CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    true
+}
+
+struct StoppedStart {
+    starts: TwoStarts,
+    turns: Arc<Turns>,
+    _hook: native::hooks::Guard,
+    _folder: QueueFolder,
+}
+
+/// Two new conversations starting on this window's own engine, with Stop pressed on the second, which is on screen
+/// and has no id yet.
+fn stop_pressed_on_the_second_start(refuses: Option<&'static str>) -> StoppedStart {
+    let mut starts = two_new_conversations_starting();
+    let folder = with_a_queue_file(&mut starts.rt);
+    let hook = native::hooks::install(starts.rt.state.data.clone().unwrap(), None);
+    let turns = Arc::new(Turns {
+        running: std::sync::Mutex::new(vec!["first-start".into(), "second-start".into()]),
+        stops: Default::default(),
+        refuses,
+    });
+    locust_core::engine_api::install(turns.clone()).unwrap();
+    starts.rt.state.engine = Some(Kind::Native);
+    press(&mut starts.rt, "send");
+    assert_eq!(starts.rt.state.stop_when_named.as_deref(), Some(starts.fresh.as_str()), "the press is remembered");
+    assert!(turns.stops().is_empty(), "there is nothing to name yet");
+    StoppedStart { starts, turns, _hook: hook, _folder: folder }
+}
+
+/// The window's own poll until every Stop it sent is answered, then a few more: a second Stop would go out in those.
+fn settle_stops(rt: &mut Runtime<State>) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !rt.state.away_stops.is_empty() || rt.state.stopping.is_pending() {
+        assert!(std::time::Instant::now() < deadline, "a Stop was never answered");
+        rt.update_if(|s, tx| poll(s, 0.0, tx));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..3 {
+        rt.update_if(|s, tx| poll(s, 0.0, tx));
+        rt.frame(0.05);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// Electron main c29efbfd1 App.tsx:6137–6162: the Stop is honoured once the start is named, whatever is on screen.
+#[test]
+fn stop_on_a_start_then_home_stops_the_turn_once_it_is_accepted() {
+    if ran_in_its_own_process("stop_on_a_start_then_home_stops_the_turn_once_it_is_accepted") { return; }
+    let StoppedStart { starts, turns, _hook, _folder } = stop_pressed_on_the_second_start(None);
+    let TwoStarts { mut rt, first, second, landed, fresh } = starts;
+    press(&mut rt, "sidebar-home-button");
+    assert!(pages::is(&rt.state, pages::Page::Home));
+    assert!(turns.stops().is_empty());
+
+    answer(&mut rt, &second, &landed, started("second-start"));
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"]);
+    assert_eq!(turns.running.lock().unwrap().as_slice(), ["first-start"]);
+    assert!(pages::is(&rt.state, pages::Page::Home), "the person stays where they are");
+    assert_eq!(conversation_draft_key(&rt.state), Some(fresh));
+    assert_eq!(rt.state.stopped_by_you.as_deref(), Some("second-start"), "its receipt says who stopped it");
+    assert_eq!(rt.state.stop_acknowledged.as_deref(), Some("second-start"), "opened now, it does not offer Stop again");
+    let _ = first.send(Err(REFUSAL.into()));
+}
+
+#[test]
+fn stop_on_a_start_left_behind_leaves_the_conversation_on_screen_running() {
+    if ran_in_its_own_process("stop_on_a_start_left_behind_leaves_the_conversation_on_screen_running") { return; }
+    let StoppedStart { starts, turns, _hook, _folder } = stop_pressed_on_the_second_start(None);
+    let TwoStarts { mut rt, first, second, landed, fresh } = starts;
+    press(&mut rt, &format!("conversation-open-{fresh}:1"));
+    answer(&mut rt, &first, &landed, started("first-start"));
+    assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("first-start"));
+    assert!(turns.stops().is_empty(), "the press was not made on this one");
+
+    host_answers(&second, &landed, started("second-start"));
+    rt.update_if(|s, tx| poll(s, 0.0, tx));
+    assert!(!rt.state.stopping.is_pending(), "the conversation on screen is not the one stopping");
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"]);
+    assert_eq!(turns.running.lock().unwrap().as_slice(), ["first-start"], "the one on screen keeps running");
+    assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("first-start"));
+}
+
+#[test]
+fn stop_on_a_start_opened_again_before_its_answer_is_sent_once() {
+    if ran_in_its_own_process("stop_on_a_start_opened_again_before_its_answer_is_sent_once") { return; }
+    let StoppedStart { starts, turns, _hook, _folder } = stop_pressed_on_the_second_start(None);
+    let TwoStarts { mut rt, first, second, landed, fresh } = starts;
+    press(&mut rt, "sidebar-home-button");
+    press(&mut rt, &format!("conversation-open-{fresh}:2"));
+    assert_eq!(rt.state.stop_when_named.as_deref(), Some(fresh.as_str()));
+
+    answer(&mut rt, &second, &landed, started("second-start"));
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"]);
+    // Nor does leaving it afterwards send another.
+    press(&mut rt, "sidebar-home-button");
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"], "one press, one Stop");
+    assert_eq!(turns.running.lock().unwrap().as_slice(), ["first-start"]);
+    let _ = first.send(Err(REFUSAL.into()));
+}
+
+// Electron main c29efbfd1 App.tsx:6144–6151 says why on the run; here a failed Stop is the window's status line.
+#[test]
+fn a_stop_that_fails_for_a_start_left_behind_is_said_like_any_failed_stop() {
+    if ran_in_its_own_process("a_stop_that_fails_for_a_start_left_behind_is_said_like_any_failed_stop") { return; }
+    const WHY: &str = "The engine could not stop that turn.";
+    let StoppedStart { starts, turns, _hook, _folder } = stop_pressed_on_the_second_start(Some(WHY));
+    let TwoStarts { mut rt, first, second, landed, .. } = starts;
+    press(&mut rt, "sidebar-home-button");
+    answer(&mut rt, &second, &landed, started("second-start"));
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"], "it is not tried again");
+    assert_eq!(rt.state.status, WHY);
+    assert!(rt.state.status_tone == StatusTone::Red);
+    assert_eq!(rt.state.stop_acknowledged, None, "still running, so Stop is offered on it again");
+    let _ = first.send(Err(REFUSAL.into()));
 }

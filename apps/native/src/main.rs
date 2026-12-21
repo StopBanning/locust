@@ -1875,15 +1875,7 @@ fn stop(s: &mut State) {
     }
     if let Some(own) = &s.own_turn {
         s.stopping.request(own.conversation.clone(), |id| {
-            // A turn this process runs stops through the runtime (turn/interrupt, recorded as cancelled); any other
-            // goes through Locust's door.
-            let result = if locust_core::engine_api::api().owns(&id) {
-                locust_core::engine_api::api().stop(&id)
-            } else {
-                Engine::local().and_then(|e| e.stop_turn(&id)).map_err(|words| {
-                    if native::door_unreachable(&words) { STOP_ELSEWHERE.to_owned() } else { words }
-                })
-            };
+            let result = stop_press_ui::stop_by_id(false, &id);
             (id, result)
         });
     }

@@ -515,6 +515,8 @@ pub(super) struct State {
     pub(super) send_waker: Option<Waker>,
     pub(super) send_origin: Option<send_away::Origin>,
     pub(super) detached_sends: Vec<send_away::Detached>,
+    /// Stops sent for starts the person had left, until each is answered.
+    pub(super) away_stops: Vec<send_away::AwayStop>,
     /// The send on screen as its own start, and how many this window has made (App.tsx:5771 `pendingKeyCounter`).
     pub(super) send_start: send_away::Start,
     pub(super) send_starts: u64,
@@ -917,6 +919,7 @@ impl Default for State {
             send_waker: None,
             send_origin: None,
             detached_sends: Vec::new(),
+            away_stops: Vec::new(),
             send_start: send_away::Start::default(),
             send_starts: 0,
             send_refusals: HashMap::new(),
