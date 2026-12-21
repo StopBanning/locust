@@ -735,6 +735,16 @@ fn compares_the_same_agent_and_model_on_two_distinct_accounts_and_keeps_both_acr
 #[test]
 fn a_comparison_shows_its_models_on_hover() {
     let (_dirs, _store, mut rt) = window();
+    // Electron's case renders a comparison being asked (`asking={{ label, columns: 3 }}`), not one being set up: while
+    // three models are only picked, Composer.tsx:1122 `slotsShown` puts a chip per model in the route chip's place. A
+    // running turn is where this window keeps the route chip with models picked. The older engine has no handoff, whose
+    // own sentence would share the hover.
+    rt.update(|s, _| {
+        s.engine = Some(Kind::Door);
+        s.flight = Some(Flight {
+            teammate_id: "tm_codec".into(), conversation_id: None, header: None, after_tip: None, message: None,
+        });
+    });
     settle(&mut rt);
     let pick = |label: &str| crate::compare_view::ComparePick {
         runtime: "opencode".into(),
