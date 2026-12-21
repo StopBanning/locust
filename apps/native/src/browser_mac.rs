@@ -123,19 +123,23 @@ define_class!(
             action: &WKNavigationAction,
             _features: &WKWindowFeatures,
         ) -> Option<Retained<WKWebView>> {
-            let url = unsafe { action.request().URL() }
-                .and_then(|u| u.absoluteString())
-                .map(|s| s.to_string())
-                .unwrap_or_default();
-            let mut host = crate::invariants::lock(&self.ivars().host);
-            let workspace = host.workspace.clone();
-            match crate::browser::resolve(&url, workspace.as_deref()) {
-                Ok(allowed) => {
-                    if let Some(tab) = host.tabs.iter_mut().find(|t| t.id == self.ivars().id) {
-                        tab.commands.push_back(Command::Load(allowed.to_string()));
+            // A file's preview opens no other page, not even in its own tab. `define_class!` methods may not
+            // `return` early (it wraps the body's value), so the browser's own handling sits under this check.
+            if !self.ivars().preview {
+                let url = unsafe { action.request().URL() }
+                    .and_then(|u| u.absoluteString())
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+                let mut host = crate::invariants::lock(&self.ivars().host);
+                let workspace = host.workspace.clone();
+                match crate::browser::resolve(&url, workspace.as_deref()) {
+                    Ok(allowed) => {
+                        if let Some(tab) = host.tabs.iter_mut().find(|t| t.id == self.ivars().id) {
+                            tab.commands.push_back(Command::Load(allowed.to_string()));
+                        }
                     }
+                    Err(message) => host.error = Some(message),
                 }
-                Err(message) => host.error = Some(message),
             }
             None
         }
@@ -238,30 +242,33 @@ struct Native {
     stores: HashMap<Profile, Retained<WKWebsiteDataStore>>,
     pending: Rc<RefCell<HashMap<Profile, Retained<NSUUID>>>>,
 }
-thread_local! {static NATIVE:RefCell<Native>=RefCell::new(Native::default());}
+thread_local! {
+    static NATIVE: RefCell<Native> = RefCell::new(Native::default());
+    static FILE_PREVIEW: RefCell<Native> = RefCell::new(Native::default());
+}
 pub fn is_attached() -> bool {
     NATIVE.with(|n| n.borrow().window.is_some())
 }
 pub fn attach(window: &rune::WindowHandle) {
-    NATIVE.with(|n| {
+    for host in [&NATIVE, &FILE_PREVIEW] { host.with(|n| {
         let mut n = n.borrow_mut();
         n.pages.clear();
         n.window = Some(window.clone());
-    });
+    }); }
 }
 // A native child view can cover the recovery button even after Rune swaps its tree.
 pub(crate) fn hide_for_window_failure() {
-    NATIVE.with(|n| {
+    for host in [&NATIVE, &FILE_PREVIEW] { host.with(|n| {
         if let Ok(n) = n.try_borrow() {
             for p in n.pages.values() {
                 p.view.setHidden(true);
             }
         }
-    });
+    }); }
 }
 
 pub fn dispose() {
-    NATIVE.with(|n| {
+    for host in [&NATIVE, &FILE_PREVIEW] { host.with(|n| {
         let mut n = n.borrow_mut();
         for p in n.pages.values() {
             unsafe {
@@ -272,7 +279,7 @@ pub fn dispose() {
         n.pages.clear();
         n.stores.clear();
         n.window = None;
-    });
+    }); }
 }
 pub fn persistent_available() -> bool {
     NSProcessInfo::processInfo()
@@ -391,10 +398,17 @@ fn page(
     }
 }
 pub fn sync(shared: &Shared) -> Result<bool, String> {
+    sync_in(shared, &NATIVE)
+}
+/// Only the FileViewer owns this nonpersistent preview surface. The ordinary browser and its tools never see it.
+pub fn sync_file_preview(shared: &Shared) -> Result<bool, String> {
+    sync_in(shared, &FILE_PREVIEW)
+}
+fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Native>>) -> Result<bool, String> {
     let Some(mtm) = MainThreadMarker::new() else {
         return Err("Browser views require the UI thread.".into());
     };
-    NATIVE.with(|native|{
+    surface.with(|native|{
         let mut n=native.borrow_mut();let Some(window)=n.window.clone()else{return Ok(false);};
         let forgotten=std::mem::take(&mut crate::invariants::lock(shared).forgotten);
         for profile in forgotten {

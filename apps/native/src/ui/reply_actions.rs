@@ -312,7 +312,12 @@ pub(super) fn open_file(s: &mut State, target: FileTarget) {
     let root = if locust_core::image_files::is_image_path(&target.path) {
         crate::activity_drawers::foot_workspace(s).map(PathBuf::from)
     } else {
-        selected_conversation(s).and_then(|(t, _)| t.folder.as_ref()).map(PathBuf::from)
+        selected_conversation(s).and_then(|(t, _)| {
+            t.folder.as_deref().map(PathBuf::from).or_else(|| {
+                locust_core::page_preview::is_page_path(Path::new(&target.path))
+                    .then(|| s.data.as_ref().and_then(|store| native::folder_for(t, store.electron()).ok())).flatten()
+            })
+        })
     };
     let body = root.as_deref()
         .ok_or_else(|| "This conversation has no folder.".into())
@@ -327,6 +332,7 @@ pub(super) fn install_view(s: &mut State, target: FileTarget, body: Result<Strin
     s.file_view_draft = crate::composer_wiring::conversation_draft_key(s);
     s.viewer_image_view = None;
     history::opened(s, folder);
+    crate::file_view_page::opened(s);
 }
 
 /// UTF-8 text, or extracted PDF/office/sheet words when the path is one of those.
@@ -1727,10 +1733,11 @@ pub(super) fn viewer_folder(s: &State) -> Option<PathBuf> {
     })
 }
 
-fn viewer_register(l: &crate::look::controls::Look, platform: &str) -> El {
+fn viewer_register(l: &crate::look::controls::Look, platform: &str, running: bool) -> El {
     // FileViewer.tsx:387–395, shell.css:21677–21684.
     let manager = if platform == "darwin" { "the Finder" } else { "Windows" };
-    text(format!("Shown here only: Locust never runs a file a teammate made, or opens it in another app. Reveal shows where it is in {manager}."))
+    let words = if running { crate::file_view_page::register().to_owned() } else { format!("Shown here only: Locust never runs a file a teammate made, or opens it in another app. Reveal shows where it is in {manager}.") };
+    text(words)
         .key("file-reader/register").w_full().wrap().font(type_::BODY).color(l.c("text-muted"))
         .px(l.t.px("space-5")).py(l.t.px("space-4"))
         .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
@@ -1757,7 +1764,8 @@ fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Opt
         .hover_motion(hover, hover);
     let head = crate::browser_panel::viewer_head(&l, "file-reader/head")
         .child(crate::look::controls::glyph(&l, &icons::FILE, 13.0, Some(l.c("text-muted"))).key("file-reader/icon").a11y_hidden())
-        .child(name).child(rune::spacer())
+        .child(name).child(rune::spacer());
+    let head = crate::file_view_page::chrome(s, &l, head)
         .child(action(&icons::FOLDER, "file-reader/reveal", "Show it in the file manager")
             .on_press({
                 let viewer_owner = viewer_owner.clone();
@@ -1778,6 +1786,7 @@ fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Opt
             }))
         .child(action(&icons::CLOSE, "file-reader/close", "Close the file")
             .on_press_tx(move |s: &mut State, tx| {
+                crate::file_view_page::close(s);
                 s.file_view = None;
                 s.file_view_folder = None;
                 s.file_view_draft = None;
@@ -1801,21 +1810,10 @@ fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Opt
         pane = pane.child(strip);
     }
     if let Some(earlier) = history::selected(s, p) {
-        return Some(pane.child(earlier).child(viewer_register(&l, platform)));
+        return Some(pane.child(earlier).child(viewer_register(&l, platform, false)));
     }
-    // FileViewer.tsx (0.425): a web page runs, its source a tab away. Electron frames it in the viewer; here its Page
-    // runs it at its own address in the browser beside the conversation, and the viewer stays its Source. Any other
-    // file runs nothing.
-    if body.is_ok() && matches!(locust_core::text_files::extension_of(&target.path).to_ascii_lowercase().as_str(), "html" | "htm") {
-        pane = pane
-            .child(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .child(crate::reply_page_ui::page_control("file-reader/page".into(), target.path.clone(), p))
-                    .child(el().key("file-reader/source").role("tab").label("Source").child(text("Source").font(type_::LABEL).color(p.text))),
-            )
-            .child(text(crate::reply_page_ui::RUNS_APART).font(type_::LABEL).color(p.muted).wrap_anywhere());
+    if let Some(body) = crate::file_view_page::page_body(s, &l) {
+        return Some(pane.child(body).child(viewer_register(&l, platform, true)));
     }
     // A PDF is shown as the pages Locust drew of it (PdfPages, 0.714); its words stay its text when none were drawn.
     let pdf_pages = if body.is_ok() && crate::pdf::is_pdf_path(&target.path) { crate::pdf_pages_ui::pages(s, &target.path, p) } else { None };
@@ -1886,7 +1884,7 @@ fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Opt
         }
         Err(error) => pane = pane.child(text(error.clone()).color(p.red).wrap_anywhere()),
     }
-    Some(pane.child(viewer_register(&l, platform)))
+    Some(pane.child(viewer_register(&l, platform, false)))
 }
 
 #[cfg(test)]

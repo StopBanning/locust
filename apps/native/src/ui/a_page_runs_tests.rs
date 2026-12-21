@@ -1,10 +1,8 @@
 //! A page a teammate made runs (Electron `renderer/src/a-page-opens-running.test.tsx`, 0.425, and
 //! `a-page-a-teammate-made-runs-in-its-turn.test.tsx`, 0.580), drawn headless.
 //!
-//! Electron runs the page in a sandboxed frame inside the viewer and inside the turn's card. This window has no frame
-//! inside the thread: a page's Page runs it at its own `locust-page` address in the browser panel beside the
-//! conversation (page_preview; WKWebView gives a preview page a store of its own and blocks the network), and the
-//! viewer and the card's "Show the change" are its source. Which page opens, and what stays folded, is Electron's.
+//! The FileViewer now owns its isolated local HTML surface (FileViewer.tsx:319–335). A page in a turn's card
+//! still runs in Native's Browser beside the thread and its "Show the change" is source.
 use super::*;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -254,7 +252,8 @@ fn runs_the_new_page_beside_the_conversation_at_its_own_address_when_its_page_is
 
 fn viewer(folder: &Path, path: &str, body: &str) -> rune::Runtime<State> {
     let mut s = state(folder);
-    s.file_view = Some((reply_actions::FileTarget { path: path.into(), start: 1, end: 1 }, Ok(body.into())));
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    reply_actions::install_view(&mut s, reply_actions::FileTarget { path: path.into(), start: 1, end: 1 }, Ok(body.into()), Some(folder));
     let mut rt = rune::Runtime::new(s, |s, _| reply_actions::viewer(s, &Palette::new(true)).unwrap_or_else(col), (800.0, 1200.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt
@@ -266,18 +265,17 @@ fn runs_a_page_in_a_sandboxed_frame_at_its_own_address_with_page_and_source() {
     let (_t, work) = temp("viewer");
     std::fs::create_dir_all(work.join("site")).unwrap();
     std::fs::write(work.join("site/index.html"), "<h1>Corner Shop</h1>").unwrap();
-    let mut rt = viewer(&work, "site/index.html", "<h1>Corner Shop</h1>");
+    let rt = viewer(&work, "site/index.html", "<h1>Corner Shop</h1>");
     let said = texts(&rt);
     assert!(said.lines().any(|l| l == "Page"), "{said}");
     assert!(said.lines().any(|l| l == "Source"), "{said}");
     assert!(said.contains("cannot reach Locust, your files or your accounts"), "{said}");
-    press(&mut rt, "file-reader/page");
-    let urls = loaded(&rt.state);
+    let urls = viewer_loaded(&rt.state);
     assert_eq!(urls.len(), 1, "{urls:?} status: {}", rt.state.status);
     // Its own address: the page's folder under a 24-hex token, never the file path or the project above it.
     let re = locust_core::invariants::regex(r"^locust-page://[0-9a-f]{24}/index\.html$");
     assert!(re.is_match(&urls[0]), "{urls:?}");
-    let res = crate::invariants::lock(&rt.state.browser.host).read_preview(&urls[0]);
+    let res = crate::invariants::lock(crate::file_view_page::test_host(&rt.state).unwrap()).read_preview(&urls[0]);
     assert_eq!(res.status, 200, "body: {}", String::from_utf8_lossy(&res.body));
     assert!(res.mime.contains("text/html"), "{}", res.mime);
     assert_eq!(res.body, b"<h1>Corner Shop</h1>");
@@ -289,7 +287,8 @@ fn runs_nothing_without_a_page_address_the_same_file_shows_as_its_source() {
     let (_t, work) = temp("source");
     let rt = viewer(&work, "site/index.html", "<h1>Corner Shop</h1>");
     assert!(texts(&rt).contains("<h1>Corner Shop</h1>"), "the page's own words, as text");
-    assert!(loaded(&rt.state).is_empty(), "opening the viewer runs nothing");
+    assert!(viewer_loaded(&rt.state).is_empty(), "a file with no granted address runs nothing");
+    assert!(rt.find("file-reader/page").is_none() && rt.find("file-reader/point").is_none());
     // Any other file has no Page at all.
     let rt = viewer(&work, "src/cart.ts", "export const x = 1");
     assert!(!keys(&rt).iter().any(|k| k == "file-reader/page"), "{:?}", keys(&rt));
@@ -450,10 +449,8 @@ fn file_viewer_page_uses_workspace_json_fallback_refuses_outside_and_stays_confi
         busy: false,
     });
     s.conversations.insert("tm".into(), Default::default());
-    s.file_view = Some((
-        reply_actions::FileTarget { path: "site/index.html".into(), start: 1, end: 1 },
-        Ok("<h1>Workspace A</h1>".into()),
-    ));
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    reply_actions::open_file(&mut s, reply_actions::FileTarget { path: "site/index.html".into(), start: 1, end: 1 });
     let mut rt = rune::Runtime::new(
         s,
         |s, _| reply_actions::viewer(s, &Palette::new(true)).unwrap_or_else(col),
@@ -461,25 +458,30 @@ fn file_viewer_page_uses_workspace_json_fallback_refuses_outside_and_stays_confi
         rune::Env::new(true, 1.0),
     );
     rt.frame(0.0);
-    press(&mut rt, "file-reader/page");
-    let urls = loaded(&rt.state);
+    let urls = viewer_loaded(&rt.state);
     assert_eq!(urls.len(), 1, "status: {}", rt.state.status);
     let url = urls[0].clone();
-    let res = crate::invariants::lock(&rt.state.browser.host).read_preview(&url);
+    let res = crate::invariants::lock(crate::file_view_page::test_host(&rt.state).unwrap()).read_preview(&url);
     assert_eq!(res.status, 200);
     assert_eq!(res.body, b"<h1>Workspace A</h1>");
 
-    // Switching to another workspace revokes read access to Workspace A's preview address.
+    // Switching workspace revokes the token; this file's private host is not part of the browser poll.
     rt.state.teammates[0].folder = Some(folder_b.to_string_lossy().into_owned());
-    crate::browser_panel::attach_in_tests();
-    // Past the first poll's setup: it installs the browser tools for the whole process (browser_rest_tests.rs).
-    rt.state.browser.initialized = true;
-    crate::browser_panel::poll(&mut rt.state, &mut Tx::default());
-    assert_eq!(crate::invariants::lock(&rt.state.browser.host).read_preview(&url).status, 403);
+    crate::file_view_page::poll(&mut rt.state, &mut Tx::default());
+    let revoked = crate::invariants::lock(crate::file_view_page::test_host(&rt.state).unwrap()).read_preview(&url);
+    assert_eq!(revoked.status, 404, "the old local authority no longer exists");
 
-    // An outside path via ../ is refused and queues no load.
-    let mut rt_outside = viewer(&folder_b, "../outside/secret.html", "<h1>Secret</h1>");
-    press(&mut rt_outside, "file-reader/page");
-    assert!(loaded(&rt_outside.state).is_empty(), "outside page must never load");
-    assert!(rt_outside.state.status.contains("outside"), "status: {}", rt_outside.state.status);
+    // App.tsx:2339–2341: a refused page address exposes no Page, Point or Reload.
+    let rt_outside = viewer(&folder_b, "../outside/secret.html", "<h1>Secret</h1>");
+    assert!(viewer_loaded(&rt_outside.state).is_empty(), "outside page must never load");
+    assert!(rt_outside.find("file-reader/page").is_none());
+    assert!(rt_outside.find("file-reader/point").is_none());
+    assert!(rt_outside.find("file-reader/reload").is_none());
+}
+
+
+fn viewer_loaded(s: &State) -> Vec<String> {
+    let Some(host) = crate::file_view_page::test_host(s) else { return vec![] };
+    crate::invariants::lock(host).tabs.iter().flat_map(|tab| &tab.commands)
+        .filter_map(|command| match command { crate::browser::Command::Load(url) => Some(url.clone()), _ => None }).collect()
 }

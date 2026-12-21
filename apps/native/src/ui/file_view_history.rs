@@ -41,6 +41,11 @@ impl History {
     }
 }
 
+/// A selected historical snapshot is source, not the running current file.
+pub(crate) fn showing(s: &State) -> bool {
+    s.file_view_history.showing.is_some() && s.file_view_history.current(s).is_some()
+}
+
 pub(crate) fn opened(s: &mut State, folder: Option<&Path>) {
     let scope = s.file_view.as_ref().and_then(|(target, body)| {
         // A represented image/office body can be synthetic or extracted. Only

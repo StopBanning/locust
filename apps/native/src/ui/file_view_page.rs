@@ -1,0 +1,337 @@
+//! FileViewer's isolated Page/Source surface (FileViewer.tsx:104–138, 157–184, 319–335).
+use super::*;
+use crate::browser::{Command, Host, Profile, Shared};
+use crate::look::{controls::Look, icons};
+use locust_core::browser_point::{BrowserPoint, PointAnswer};
+use std::sync::{Arc, Mutex, mpsc};
+use std::path::{Path, PathBuf};
+
+const REGISTER: &str = "This page runs here, in a frame of its own: it cannot reach Locust, your files or your accounts.";
+const POINT: &str = "Point at a part of the page to ask about it";
+const STOP: &str = "Stop pointing";
+const RELOAD: &str = "Reload the page";
+const HINT: &str = "Click a part of the page to ask about it. Esc stops.";
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Owner {
+    path: String,
+    folder: PathBuf,
+    conversation: Option<String>,
+    workspace_hint: Option<PathBuf>,
+}
+
+#[derive(Default)]
+pub(super) struct FilePage {
+    // Separate from the Browser panel's host, sign-in profiles, IPC and tools.
+    host: Option<Shared>,
+    owner: Option<Owner>,
+    tab: Option<u64>,
+    picking: Option<mpsc::Receiver<PointAnswer>>,
+    said: Option<String>,
+    #[cfg(target_os = "macos")]
+    sync_pending: bool,
+}
+
+fn owner(s: &State) -> Option<Owner> {
+    let (file, body) = s.file_view.as_ref()?;
+    if body.is_err() || !locust_core::page_preview::is_page_path(Path::new(&file.path)) {
+        return None;
+    }
+    let conversation = crate::composer_wiring::conversation_draft_key(s);
+    if s.file_view_draft.as_ref().is_some_and(|held| conversation.as_ref() != Some(held)) {
+        return None;
+    }
+    let workspace_hint = selected_conversation(s).and_then(|(t, _)| t.folder.as_deref()).map(PathBuf::from);
+    Some(Owner {
+        path: file.path.clone(),
+        folder: reply_actions::viewer_folder(s)?,
+        conversation,
+        workspace_hint,
+    })
+}
+
+fn available(s: &State) -> bool {
+    cfg!(any(target_os = "macos", test))
+        && !s.demo
+        && locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "browser").is_none()
+}
+
+pub(super) fn opened(s: &mut State) {
+    close(s);
+    if available(s) && let Some(place) = owner(s) {
+        // App.tsx:2336–2341: when the host grants a local page address the current file opens running.
+        let prior = s.file_view_page.host.as_ref().map_or(0, |host| crate::invariants::lock(host).next);
+        let mut fresh = Host { workspace: Some(place.folder.clone()), next: prior, ..Default::default() };
+        let absolute = crate::file_menu::rooted_path(&place.path, place.folder.to_str());
+        let Ok(tab) = fresh.add(Profile(None)) else { return };
+        if fresh.open_page(tab, Path::new(&absolute), &place.folder).is_err() {
+            return;
+        }
+        let host = s.file_view_page.host.get_or_insert_with(|| Arc::new(Mutex::new(Host::default())));
+        *crate::invariants::lock(host) = fresh;
+        s.file_view_page.owner = Some(place);
+        s.file_view_page.tab = Some(tab);
+        #[cfg(target_os = "macos")]
+        { s.file_view_page.sync_pending = true; }
+    }
+}
+
+pub(super) fn close(s: &mut State) {
+    if let Some(host) = &s.file_view_page.host {
+        let mut host = crate::invariants::lock(host);
+        if let Some(id) = s.file_view_page.tab.take() {
+            host.close(id);
+        }
+        host.open = false;
+        host.rect = [0.; 4];
+        host.workspace = None;
+        host.preview = Default::default();
+        #[cfg(target_os = "macos")]
+        { s.file_view_page.sync_pending = true; }
+    }
+    s.file_view_page.owner = None;
+    s.file_view_page.picking = None;
+    s.file_view_page.said = None;
+}
+
+fn current(s: &State, expected: &Owner) -> bool {
+    s.file_view_page.owner.as_ref() == Some(expected) && owner(s).as_ref() == Some(expected)
+        && crate::pages::is(s, crate::pages::Page::Conversation)
+}
+
+fn visible(s: &State, expected: &Owner) -> bool {
+    current(s, expected) && !reply_actions::history::showing(s)
+}
+
+fn select(s: &mut State, expected: &Owner, page: bool) {
+    if !current(s, expected) || s.file_view_page.tab.is_some() == page { return; }
+    let Some(host) = &s.file_view_page.host else { return };
+    let mut host = crate::invariants::lock(host);
+    if let Some(tab) = s.file_view_page.tab.take() {
+        host.close(tab);
+        host.rect = [0.; 4];
+        host.open = false;
+        host.workspace = None;
+    } else if let Ok(tab) = host.add(Profile(None)) {
+        host.workspace = Some(expected.folder.clone());
+        let path = crate::file_menu::rooted_path(&expected.path, expected.folder.to_str());
+        match host.open_page(tab, Path::new(&path), &expected.folder) {
+            Ok(()) => s.file_view_page.tab = Some(tab),
+            Err(why) => {
+                host.close(tab);
+                host.open = false;
+                s.file_view_page.said = Some(why);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    { s.file_view_page.sync_pending = true; }
+    s.file_view_page.picking = None;
+    if s.file_view_page.tab.is_some() { s.file_view_page.said = None; }
+}
+
+fn reload(s: &mut State, expected: &Owner) {
+    if !current(s, expected) || s.file_view_page.tab.is_none() { return; }
+    // FileViewer.tsx:180,329–331 remounts the frame at the original src, not at a descendant
+    // page the person opened later. The current frame and any waiting pick go away with it.
+    select(s, expected, false);
+    select(s, expected, true);
+}
+
+fn command(s: &State, command: Command) -> bool {
+    let Some(host) = &s.file_view_page.host else { return false };
+    let mut host = crate::invariants::lock(host);
+    let Some(tab) = host.tabs.iter_mut().find(|t| Some(t.id) == s.file_view_page.tab) else { return false };
+    tab.commands.push_back(command);
+    true
+}
+
+fn point(s: &mut State, expected: &Owner) {
+    if !visible(s, expected) { return; }
+    if s.file_view_page.picking.is_some() {
+        command(s, Command::CancelPoint);
+    } else {
+        let (reply, answer) = mpsc::sync_channel(1);
+        if command(s, Command::Point { reply }) {
+            s.file_view_page.said = None;
+            s.file_view_page.picking = Some(answer);
+        }
+    }
+}
+
+fn page_quote(name: &str, point: &BrowserPoint) -> String {
+    // shared/page-pick.ts:60–71 uses a fence longer than the longest backtick run, not the page's own fence.
+    let mut shown = 0;
+    let end = point.html().char_indices().find_map(|(offset, c)| {
+        let next = shown + c.len_utf16();
+        if next > locust_core::browser_point::MAX_POINTED_HTML { return Some(offset); }
+        shown = next;
+        None
+    }).unwrap_or(point.html().len());
+    let left = point.html_length().saturating_sub(shown);
+    let html = point.html()[..end].replace("\r\n", "\n");
+    let mut longest = 0;
+    let mut count = 0;
+    for c in html.bytes() {
+        if c == b'`' { count += 1; longest = longest.max(count); } else { count = 0; }
+    }
+    let fence = "`".repeat((longest + 1).max(3));
+    let mut quote = format!("> About this part of {name}: `{}`\n> {fence}html\n", point.selector().replace('`', "'"));
+    for line in html.split('\n') {
+        quote.push_str("> ");
+        quote.push_str(line);
+        quote.push('\n');
+    }
+    quote.push_str(&format!("> {fence}"));
+
+    if left > 0 {
+        quote.push_str(&format!("\n> ({left} more characters of its code not shown)"));
+    }
+    quote
+}
+
+pub(super) fn escape(s: &State, event: &KeyEvent) -> bool {
+    matches!(event.key, Key::Escape)
+        && s.file_view_page.picking.is_some()
+        && s.file_view_page.owner.as_ref().is_some_and(|place| visible(s, place))
+        && command(s, Command::CancelPoint)
+}
+
+pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    if let Some(place) = s.file_view_page.owner.as_ref() && !visible(s, place) {
+        // Scope errors (a different folder/conversation or closed file) retire the ephemeral surface and all answers.
+        // A temporarily occluded page (a different app tab or showing history) is hidden instead.
+        if owner(s).as_ref() != Some(place) {
+            close(s);
+            changed = true;
+        } else if s.file_view_page.picking.take().is_some() {
+            command(s, Command::CancelPoint);
+            changed = true;
+        }
+    }
+    let answer = s.file_view_page.picking.as_ref().and_then(|recv| match recv.try_recv() {
+        Ok(answer) => Some(answer),
+        Err(mpsc::TryRecvError::Disconnected) => Some(PointAnswer::Nothing),
+        Err(mpsc::TryRecvError::Empty) => None,
+    });
+    if let Some(answer) = answer {
+        s.file_view_page.picking = None;
+        if let Some(place) = s.file_view_page.owner.as_ref().filter(|place| visible(s, place)) {
+            match answer {
+                PointAnswer::Nothing => {}
+                PointAnswer::Refused { message, .. } => s.file_view_page.said = Some(message),
+                PointAnswer::Picked { point, png } => {
+                    // App.tsx:11191–11201 and Composer.tsx:1367–1370: insert a quote in this same box, keep typed words,
+                    // and add a possible screenshot, never dispatch it.
+                    let quote = page_quote(&crate::file_menu::file_base_name(&place.path), &point);
+                    let prior = if s.draft.text.trim().is_empty() { "" } else { &s.draft.text };
+                    s.draft.replace_text(format!("{quote}\n\n{prior}"));
+                    if let Some(png) = png && let Some(path) = crate::page_points_ui::keep_picture(s, "viewer-part", &png) {
+                        s.attached.push(path);
+                    }
+                }
+            }
+        }
+        changed = true;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(host) = &s.file_view_page.host {
+        if s.file_view_page.tab.is_some() || std::mem::take(&mut s.file_view_page.sync_pending) {
+            let shown = s.file_view_page.owner.as_ref().is_some_and(|place| visible(s, place));
+            crate::invariants::lock(host).occluded = !shown || crate::browser_panel::occluded(s);
+            changed |= crate::browser_mac::sync_file_preview(host).unwrap_or(false);
+            if shown {
+                // The existing browser host cadence while a WebKit request or pointer action is live; never wakes an idle window.
+                if let Some(tab) = crate::invariants::lock(host).tabs.first() && (tab.loading || !tab.commands.is_empty() || s.file_view_page.picking.is_some()) {
+                    tx.wake_after(crate::browser_panel::BUSY);
+                }
+            }
+        }
+    }
+    let _ = tx;
+    changed
+}
+
+fn tab_choice(l: &Look, key: &str, words: &str, checked: bool) -> El {
+    // shell.css:21267–21269: scoped padding and caption size over the shared segmented radio states.
+    let colors = if checked { l.c("text-primary") } else { l.c("text-muted") };
+    let mut e = row().key(key.to_owned()).role("radio").checked(checked).label(words.to_owned()).focusable(true)
+        .center().h(24.0).min_w(34.0).focus_ring(1.0, 0.0, l.c("focus-ring"))
+        .px(l.t.px("space-3")).py(2.0).radius(crate::look::shape::SEGMENTED_CONTROL_CHOICE)
+        .hover_group().cursor(rune::Cursor::Pointer)
+        .child(text(words.to_owned()).font(rune::TextStyle { size: l.t.px("text-mono-caption"), weight: 500., ..type_::BODY })
+            .color(colors).group_color(if checked { colors } else { l.c("text-secondary") }));
+    if !checked { e = e.hover(l.c("hover-surface")); }
+    if checked {
+        e = e.fill(l.c("segment-thumb"));
+        for shadow in l.t.shadows("segment-thumb-shadow") { e = e.box_shadow(shadow); }
+    }
+    crate::look::press::hover_fade(e, crate::look::press::Fade::SEGMENT)
+}
+
+pub(super) fn chrome(s: &State, l: &Look, head: El) -> El {
+    let Some(place) = s.file_view_page.owner.as_ref().filter(|place| current(s, place)) else { return head };
+    let running = s.file_view_page.tab.is_some();
+    let tabs = crate::settings_panel::components::segmented(l, "file-reader/pagetabs", "Show the page or its source",
+        [("file-reader/page", "Page", true), ("file-reader/source", "Source", false)].map(|(key, words, page)| {
+            let place = place.clone();
+            tab_choice(l, key, words, running == page).on_press_tx(move |s: &mut State, tx| {
+                select(s, &place, page);
+                tx.wake_after(Duration::ZERO);
+            })
+        }));
+    let mut head = head.child(tabs);
+    if running {
+        let pointing = s.file_view_page.picking.is_some();
+        let name = if pointing { STOP } else { POINT };
+        let target = crate::browser_panel::viewer_action_active(l, &icons::TARGET, "file-reader/point", name, name, false, pointing);
+        head = head.child(target.checked(pointing).on_press_tx({
+            let place = place.clone();
+            move |s: &mut State, tx| { point(s, &place); tx.wake_after(Duration::ZERO); }
+        })).child(crate::browser_panel::viewer_action(l, &icons::REFRESH, "file-reader/reload", RELOAD, RELOAD, false)
+            .on_press_tx({
+                let place = place.clone();
+                move |s: &mut State, tx| {
+                    reload(s, &place);
+                    tx.wake_after(Duration::ZERO);
+                }
+            }));
+    }
+    head
+}
+
+pub(super) fn page_body(s: &State, l: &Look) -> Option<El> {
+    let owner = s.file_view_page.owner.as_ref().filter(|place| current(s, place))?.clone();
+    s.file_view_page.tab?;
+    let hint = s.file_view_page.picking.is_some().then_some((HINT, l.c("text-primary")))
+        .or_else(|| s.file_view_page.said.as_deref().map(|said| (said, l.c("amber-text"))));
+    // The host view is an AppKit child, not a Rune element; this band keeps the hint visible without
+    // inserting it into the page DOM (which could alter it) or intercepting the page's input.
+    Some(col().key("file-reader/pagewrap").w_full().grow(1.0).min_h(0.0).fill(rune::Color::WHITE)
+        .children(hint.map(|(said, ink)| row().key("file-reader/pagehint-band").w_full().center()
+            .padding(l.t.px("space-4")).child(text(said.to_owned()).key("file-reader/pagehint").role("status").wrap()
+                .px(l.t.px("space-4")).py(l.t.px("space-2")).radius(l.t.px("radius-control"))
+                .border(1.0, l.c("border-control")).fill(l.c("bg-control"))
+                .font(rune::TextStyle { size: l.t.px("text-description"), ..type_::BODY }).color(ink))))
+        .child(col().key("file-reader/frame").label(format!("{}, running", crate::file_menu::file_base_name(&owner.path)))
+            .w_full().grow(1.0).min_h(0.0)
+            .on_layout_tx(move |s: &mut State, rect, tx| {
+                if visible(s, &owner) && let Some(host) = &s.file_view_page.host {
+                    let mut host = crate::invariants::lock(host);
+                    if host.rect != rect {
+                        host.rect = rect;
+                        tx.wake_after(Duration::ZERO);
+                    }
+                }
+            })))
+}
+
+pub(super) fn register() -> &'static str { REGISTER }
+
+#[cfg(test)]
+pub(super) fn test_host(s: &State) -> Option<&Shared> { s.file_view_page.host.as_ref() }
+
+#[cfg(test)]
+#[path = "file_view_page_tests.rs"]
+mod tests;

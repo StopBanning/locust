@@ -494,3 +494,12 @@ The Rust preview on the Mac currently blocks **all network subresources**
 from a locally previewed page. Electron's eight-library exception is not an
 exception in the Rust app. The preview still serves its own local assets
 through `locust-page` without giving the page an address for your files.
+
+**HTML FileViewer on Mac.** Opening a workspace HTML file in the FileViewer
+may run it in a separate, nonpersistent local preview surface. Page and
+Reload use the same workspace-checked `locust-page` handler; Source closes
+the running surface. This surface does not join the browser or its
+teammate tools, does not use browser sign-ins, and does not allow external
+subresources, navigation, pop-up windows or a network destination.
+Point runs locally against that preview, only on request. Its quote and
+optional image are put in the current draft; nothing is sent until Send.

@@ -171,6 +171,19 @@ pub(super) fn made(s: &State) -> Option<Arc<RemoteMcp>> {
     Some(service)
 }
 
+/// For a test that must see no pairing: waits for the tests that hold one (they take `tests::TURN`), empties the
+/// process-wide pairing, and puts back what was there when the guard drops. Other tests keep seeing what they saw.
+#[cfg(test)]
+#[must_use]
+pub(super) fn without_service() -> impl Drop {
+    struct Put(Option<Arc<RemoteMcp>>, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+    impl Drop for Put {
+        fn drop(&mut self) { *SERVICE.lock().unwrap_or_else(|e| e.into_inner()) = self.0.take(); }
+    }
+    let turn = tests::TURN.lock().unwrap_or_else(|e| e.into_inner());
+    Put(SERVICE.lock().unwrap_or_else(|e| e.into_inner()).take(), turn)
+}
+
 #[cfg(test)]
 pub(super) fn use_service(service: Arc<RemoteMcp>) {
     *SERVICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(service);
@@ -416,7 +429,7 @@ mod tests {
     use serde_json::json;
 
     /// The window's pairing is one per process: tests that stand one in take turns.
-    static TURN: Mutex<()> = Mutex::new(());
+    pub(super) static TURN: Mutex<()> = Mutex::new(());
 
     struct Relay(Mutex<Option<String>>);
     impl McpRelay for Relay {

@@ -151,7 +151,7 @@ pub(super) fn take_answer(s: &mut State, answer: PointAnswer) {
 }
 
 /// The picture of a part, kept in the app's own data folder until it is sent with the message.
-fn keep_picture(s: &State, id: &str, png: &[u8]) -> Option<String> {
+pub(super) fn keep_picture(s: &State, id: &str, png: &[u8]) -> Option<String> {
     let folder = s.data.as_ref()?.root().join(PAGE_PARTS_FOLDER);
     std::fs::create_dir_all(&folder).ok()?;
     let path = folder.join(format!("{id}-{}.png", locust_core::native::uuid_v4().ok()?.replace('-', "")));

@@ -51,7 +51,6 @@ fn texts<T>(rt: &rune::Runtime<T>) -> Vec<String> {
 #[test]
 fn changes_panel_draws_markdown_file_as_struck_and_marked_words_and_toggles_to_lines() {
     let mut rt = panel_of(POLICY_MD_DIFF);
-    let els = rt.elements();
     let said = texts(&rt);
 
     // Drawn as passages, not raw diff lines or Markdown pipes.

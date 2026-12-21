@@ -1,0 +1,127 @@
+use super::*;
+
+const HTML: &str = "<!doctype html>\n<html lang=\"en\">\n<title>File viewer fixture</title>\n<h1>File viewer fixture</h1>\n<p>A page beside the conversation.</p>\n</html>\n";
+const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+const COMPONENT: &str = include_str!("../../../desktop/src/renderer/src/components/FileViewer.tsx");
+
+struct Folder(PathBuf);
+impl Drop for Folder {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+
+fn fixture(dark: bool) -> (Folder, rune::Runtime<State>) {
+    let folder = Folder(std::env::temp_dir().join(format!("file-view-page-{}-{}", std::process::id(), locust_core::invariants::unique_nanos())));
+    std::fs::create_dir_all(&folder.0).unwrap();
+    std::fs::write(folder.0.join("preview.html"), HTML).unwrap();
+    let mut s = State::default();
+    if dark { crate::scenes::thread_rich_scene(&mut s); } else { crate::scenes::thread_rich_light_scene(&mut s); }
+    s.demo = false;
+    s.ledger.as_mut().unwrap().header.folder = Some(folder.0.to_string_lossy().into_owned());
+    crate::reply_actions::open_file(&mut s, crate::reply_actions::FileTarget { path: "preview.html".into(), start: 0, end: 0 });
+    let mut rt = rune::Runtime::with_text(s, crate::view, (1219.0, 800.0), rune::Env::new(dark, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")));
+    rt.frame(0.25);
+    (folder, rt)
+}
+
+fn info(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing {key}"))
+}
+fn press(rt: &mut rune::Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.25);
+}
+fn take_commands(s: &State) -> Vec<Command> {
+    let mut host = crate::invariants::lock(s.file_view_page.host.as_ref().expect("isolated host"));
+    host.tabs.first_mut().expect("local preview tab").commands.drain(..).collect()
+}
+
+// FileViewer.tsx:104–109,326–334; App.tsx:2336–2341. This witness uses only the existing mount and
+// ledger routes so the same test compiles unchanged on the old product and witnesses its missing frame.
+#[test]
+fn a_real_html_file_opens_running_inside_file_viewer_on_first_frame() {
+    let (_folder, rt) = fixture(true);
+    assert!(rt.find("file-reader").is_some(), "the file reached its real viewer");
+    assert!(rt.find("file-reader/frame").is_some(), "missing file-reader/frame");
+    assert!(rt.find("file-reader/point").is_some(), "Point is in the FileViewer heading");
+    assert!(rt.find("file-reader/reload").is_some(), "Reload is in the FileViewer heading");
+    assert!(rt.find("browser-viewport").is_none(), "no parallel Browser was opened");
+}
+
+// FileViewer.tsx:157–184,319–335, shell.css:21152–21183,21241–21247 and App.tsx:2336–2341.
+#[test]
+fn opening_html_mounts_its_own_surface_and_only_page_has_point_or_reload() {
+    assert!(COMPONENT.contains("key={reloads}") && CSS.contains(".lc-viewer__pagetabs .lc-button"));
+    let rule = CSS.split_once(".lc-viewer__action,").unwrap().1.split_once('}').unwrap().0;
+    let padding: f32 = rule.split_once("padding: ").unwrap().1.split_once("px").unwrap().0.parse().unwrap();
+    let point_icon: f32 = COMPONENT.split_once("<Icon name=\"target\" size={").unwrap().1.split_once('}').unwrap().0.parse().unwrap();
+    let expected_action = point_icon + 2.0 * padding;
+    for dark in [true, false] {
+        let (_folder, mut rt) = fixture(dark);
+        let frame = info(&rt, "file-reader/frame");
+        let pane = info(&rt, "file-reader");
+        assert!(frame.rect[0] >= pane.rect[0] && frame.rect[0] + frame.rect[2] <= pane.rect[0] + pane.rect[2]);
+        let order = ["file-reader/name", "file-reader/page", "file-reader/source", "file-reader/point", "file-reader/reload", "file-reader/close"]
+            .map(|key| info(&rt, key).rect[0]);
+        assert!(order.windows(2).all(|p| p[0] < p[1]), "{order:?}");
+        assert!((info(&rt, "file-reader/point").rect[2] - expected_action).abs() < 0.01);
+        assert!((info(&rt, "file-reader/reload").rect[2] - expected_action).abs() < 0.01);
+        assert!(rt.find("file-reader/code").is_none());
+        assert!(crate::invariants::lock(&rt.state.browser.host).tabs.is_empty());
+        let [Command::Load(address)]: [Command; 1] = take_commands(&rt.state).try_into().expect("one isolated load") else { panic!("not a local preview load") };
+        assert!(address.starts_with("locust-page://") && address.ends_with("/preview.html"), "{address}");
+        assert_eq!(crate::invariants::lock(rt.state.file_view_page.host.as_ref().unwrap()).read_preview(&address).body, HTML.as_bytes());
+        let old = rt.state.file_view_page.tab;
+        {
+            let mut host = crate::invariants::lock(rt.state.file_view_page.host.as_ref().unwrap());
+            host.tabs.first_mut().unwrap().url = address.replace("preview.html", "visited.html");
+        }
+        press(&mut rt, "file-reader/reload");
+        assert_ne!(rt.state.file_view_page.tab, old, "Electron remounts the frame");
+        assert!(matches!(take_commands(&rt.state).as_slice(), [Command::Load(original)] if original == &address));
+        press(&mut rt, "file-reader/source");
+        assert!(rt.find("file-reader/code").is_some());
+        for control in ["file-reader/frame", "file-reader/point", "file-reader/reload"] { assert!(rt.find(control).is_none(), "{control}"); }
+        assert!(crate::invariants::lock(rt.state.file_view_page.host.as_ref().unwrap()).tabs.is_empty());
+        press(&mut rt, "file-reader/page");
+        assert!(matches!(take_commands(&rt.state)[..], [Command::Load(_)]));
+    }
+}
+
+// FileViewer.tsx:118–138,167–177,320–324; App.tsx:11191–11201; Composer.tsx:1367–1370.
+#[test]
+fn point_in_the_viewer_inserts_the_quote_without_sending_or_losing_typed_words() {
+    let (_folder, mut rt) = fixture(true);
+    let _ = take_commands(&rt.state);
+    rt.state.draft.replace_text("My own question");
+    press(&mut rt, "file-reader/point");
+    let [Command::Point { reply }]: [Command; 1] = take_commands(&rt.state).try_into().expect("one Point") else { panic!("not Point") };
+    assert_eq!(info(&rt, "file-reader/pagehint").text.as_deref(), Some(HINT));
+    assert_eq!(info(&rt, "file-reader/point").label.as_deref(), Some(STOP));
+    let raw = serde_json::json!({"selector":"h1","html":"<h1>File viewer fixture</h1>","rect":{"x":4,"y":4,"width":70,"height":15}, "viewport":{"width":520,"height":590}});
+    let part = locust_core::browser_point::read_browser_point(&raw, "locust-page://fixture/preview.html").unwrap();
+    reply.send(PointAnswer::Picked { point: part.point, png: None }).unwrap();
+    assert!(poll(&mut rt.state, &mut Tx::default()));
+    assert_eq!(rt.state.draft.text, "> About this part of preview.html: `h1`\n> ```html\n> <h1>File viewer fixture</h1>\n> ```\n\nMy own question");
+    rt.frame(0.25);
+    assert!(rt.find("file-reader/pagehint").is_none());
+}
+
+// FileViewer.tsx:111–125: cancellation and teardown never apply to a different view.
+#[test]
+fn pointing_stops_on_a_second_press_and_cannot_answer_after_the_viewer_closes() {
+    let (_folder, mut rt) = fixture(false);
+    let _ = take_commands(&rt.state);
+    press(&mut rt, "file-reader/point");
+    let [Command::Point { reply }]: [Command; 1] = take_commands(&rt.state).try_into().expect("one Point") else { panic!("not Point") };
+    press(&mut rt, "file-reader/point");
+    assert!(matches!(take_commands(&rt.state)[..], [Command::CancelPoint]));
+    crate::on_key(&mut rt.state, &KeyEvent { key: Key::Escape, mods: Default::default() }, &mut Tx::default());
+    assert!(matches!(take_commands(&rt.state)[..], [Command::CancelPoint]), "Escape also reaches only this waiting view");
+    press(&mut rt, "file-reader/close");
+    assert!(rt.find("file-reader/frame").is_none());
+    assert!(reply.send(PointAnswer::Nothing).is_err());
+    assert!(crate::invariants::lock(rt.state.file_view_page.host.as_ref().unwrap()).tabs.is_empty());
+}

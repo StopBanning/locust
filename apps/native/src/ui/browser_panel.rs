@@ -236,7 +236,7 @@ fn schedule_look(s: &mut State, tx: &mut Tx) {
 }
 
 /// How soon the browser looks again: while it shows or holds tabs, often enough to follow its pages.
-const BUSY: Duration = Duration::from_millis(100);
+pub(super) const BUSY: Duration = Duration::from_millis(100);
 /// Host refresh cadence hint when there is nothing to follow, not an idle wake.
 const RESTING: Duration = Duration::from_secs(1);
 
@@ -246,6 +246,14 @@ thread_local! {
     static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// A test's window, for `attached`.
     static TEST_ATTACHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn occluded(s: &State) -> bool {
+    s.pending_approval.is_some()
+        || s.palette_open
+        || s.keyboard_sheet.open
+        || crate::pages::is(s, crate::pages::Page::Settings)
+        || crate::pages::is(s, crate::pages::Page::Team)
 }
 
 /// Keeps the browser's folder, sign-ins list and occlusion up to date, and says when to look again.
@@ -264,11 +272,7 @@ fn keep_up(s: &mut State) -> Duration {
             .as_ref()
             .map(|store| store.root().to_string_lossy().into_owned())
             .unwrap_or_default();
-        h.occluded = s.pending_approval.is_some()
-            || s.palette_open
-            || s.keyboard_sheet.open
-            || crate::pages::is(s, crate::pages::Page::Settings)
-            || crate::pages::is(s, crate::pages::Page::Team);
+        h.occluded = occluded(s);
         let due = s.browser.profile_refresh.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
         if due {
             #[cfg(test)]
@@ -361,19 +365,27 @@ fn keep_up(s: &mut State) -> Duration {
 /// the control radius, transparent in muted ink; under the pointer, primary ink on the control fill. The rule has no
 /// `:not(:disabled)`, so a disabled one (Back with nothing behind it) looks the same and only refuses the press.
 pub(super) fn viewer_action(l: &crate::look::controls::Look, icon: &'static rune::Icon, key: &str, name: &str, help: &str, disabled: bool) -> El {
-    row()
+    viewer_action_active(l, icon, key, name, help, disabled, false)
+}
+
+/// shell.css:21236–21239 also lifts the pressed FileViewer Point button's resting ink.
+pub(super) fn viewer_action_active(l: &crate::look::controls::Look, icon: &'static rune::Icon, key: &str, name: &str, help: &str, disabled: bool, active: bool) -> El {
+    let ink = l.c(if active { "text-primary" } else { "text-muted" });
+    let mut button = row()
         .key(key.to_owned())
         .padding(3.)
         .radius(l.t.px("radius-control"))
         .hover(l.c("bg-control"))
         .hover_group()
         .cursor(rune::Cursor::Pointer)
-        .child(crate::look::controls::glyph(l, icon, 13., Some(l.c("text-muted"))).group_color(l.c("text-primary")))
+        .child(crate::look::controls::glyph(l, icon, 13., Some(ink)).group_color(l.c("text-primary")))
         .role("button")
         .label(name.to_owned())
         .help(help.to_owned())
         .focusable(!disabled)
-        .disabled(disabled)
+        .disabled(disabled);
+    if active { button = button.fill(l.c("bg-control")); }
+    button
 }
 
 /// `.lc-viewer` (shell.css:20883-20903 at 3f8b2e0b2): `--lc-viewer-width`, clamp(420px, 44vw, 520px) (tokens.css:655),
