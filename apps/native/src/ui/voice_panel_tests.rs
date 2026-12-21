@@ -1072,3 +1072,26 @@ fn the_voice_microphone_focus_ring_reads_the_global_keyboard_rule() {
         rt.pointer_up(x, y);
     }
 }
+
+// Electron a-call-sums-up-what-it-handed-out.test.tsx:46–49; VoiceCall.tsx:349–355.
+// case: open nothing while the call is on: opening a conversation would leave the one the call lives in
+#[test]
+fn a_live_call_keeps_the_working_todo_but_only_the_receipt_can_open_it() {
+    let mut s = sidebar_with(&["m_note"]);
+    s.recent[0].state = "running".into();
+    s.voice.platform = Some("darwin");
+    let (_started, events) = on_call(&mut s, "m_call", true);
+    let mut rt = window(s);
+    rt.poll = None;
+    events.send(CallEvent::HandedStarted {
+        mission_id: "m_note".into(), name: "Wren".into(), task: "Draft the release note".into(),
+    }).unwrap();
+    rt.update(|s, tx| { poll_call(s, 2.0, tx); });
+    rt.frame(0.05);
+    let rows = rt.elements();
+    assert!(rows.iter().any(|e| e.key.as_deref() == Some("voice-home-handoff-m_note")));
+    assert!(rows.iter().any(|e| e.text.as_deref() == Some("Working")));
+    assert!(rt.find("voice-home-handoff-open-m_note").is_none());
+    click(&mut rt, "voice-call-end");
+    assert!(rt.find("voice-home-handoff-open-m_note").is_some(), "the saved summary can leave the call");
+}
