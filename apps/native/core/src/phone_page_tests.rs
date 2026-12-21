@@ -5,7 +5,21 @@ use super::*;
 use serde_json::Value;
 use std::process::Command;
 
-fn run_phone_answer_js(expr: &str) -> Option<Value> {
+/// What node says to `script`. These tests run the pages' own scripts, so without node they have checked nothing: they
+/// fail, and say what is missing.
+fn node(script: &str) -> std::process::Output {
+    let out = match Command::new("node").arg("-e").arg(script).output() {
+        Ok(out) => out,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            panic!("node is not on this computer's PATH, and the phone page's scripts are checked by running them with it")
+        }
+        Err(e) => panic!("node failed: {e}"),
+    };
+    assert!(out.status.success(), "node exited with {:?}: {}", out.status.code(), String::from_utf8_lossy(&out.stderr));
+    out
+}
+
+fn run_phone_answer_js(expr: &str) -> Value {
     let script = format!(
         r#"
 function el(tag, attrs, children) {{
@@ -29,29 +43,16 @@ const out = (() => {{ {expr} }})();
 process.stdout.write(JSON.stringify(out));
 "#
     );
-    let output = match Command::new("node").arg("-e").arg(&script).output() {
-        Ok(out) => out,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(e) => panic!("node failed: {e}"),
-    };
-    assert!(
-        output.status.success(),
-        "node exited with {:?}: {}",
-        output.status.code(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).expect("valid JSON from node"))
+    serde_json::from_slice(&node(&script).stdout).expect("valid JSON from node")
 }
 
 #[test]
 fn draws_the_bullets_kit_sent_the_phone_as_a_list_with_bold_names() {
     let kit = "- **Plan header**: The weekend name and proposed dates set by the host.\n- **Availability grid**: A day-by-day time grid.\n- **Share prompt**: An \"Invite friends\" button.";
-    let Some(res) = run_phone_answer_js(&format!(
+    let res = run_phone_answer_js(&format!(
         "return shape(answerOf({}));",
         serde_json::to_string(kit).unwrap()
-    )) else {
-        return;
-    };
+    ));
     assert_eq!(
         res,
         "<div.answer><ul><li><strong>Plan header</strong>: The weekend name and proposed dates set by the host.</li><li><strong>Availability grid</strong>: A day-by-day time grid.</li><li><strong>Share prompt</strong>: An \"Invite friends\" button.</li></ul></div>"
@@ -61,12 +62,10 @@ fn draws_the_bullets_kit_sent_the_phone_as_a_list_with_bold_names() {
 #[test]
 fn draws_paragraphs_a_heading_a_numbered_list_code_and_emphasis() {
     let source = "## Steps\nFirst, run `npm test`\nand read it.\n\n1. Open *it*\n2. Close __it__\n\n```js\nnpm run build\n  --watch\n```\nDone.";
-    let Some(res) = run_phone_answer_js(&format!(
+    let res = run_phone_answer_js(&format!(
         "return shape(answerOf({}));",
         serde_json::to_string(source).unwrap()
-    )) else {
-        return;
-    };
+    ));
     assert_eq!(
         res,
         "<div.answer><p.h>Steps</p><p>First, run <code>npm test</code>\nand read it.</p><ol><li>Open <em>it</em></li><li>Close <strong>it</strong></li></ol><pre><code>npm run build\n  --watch</code></pre><p>Done.</p></div>"
@@ -75,11 +74,9 @@ fn draws_paragraphs_a_heading_a_numbered_list_code_and_emphasis() {
 
 #[test]
 fn carries_an_item_on_over_a_line_indented_under_it_and_shows_an_unclosed_fence_as_code() {
-    let Some(res) = run_phone_answer_js(
+    let res = run_phone_answer_js(
         r#"return [shape(answerOf("- one\n  more of one\n- two")), shape(answerOf("Run this:\n```\nls -la"))];"#,
-    ) else {
-        return;
-    };
+    );
     assert_eq!(res[0], "<div.answer><ul><li>one more of one</li><li>two</li></ul></div>");
     assert_eq!(res[1], "<div.answer><p>Run this:</p><pre><code>ls -la</code></pre></div>");
 }
@@ -87,12 +84,10 @@ fn carries_an_item_on_over_a_line_indented_under_it_and_shows_an_unclosed_fence_
 #[test]
 fn keeps_every_word_from_a_run_as_text_never_as_html_and_a_link_as_its_words() {
     let source = "<img src=x onerror=alert(1)> **<b>bold</b>** [click](javascript:alert(1)) 2 * 3 * 4";
-    let Some(res) = run_phone_answer_js(&format!(
+    let res = run_phone_answer_js(&format!(
         "const made = answerOf({}); return {{ tags: tags(made), shape: shape(made) }};",
         serde_json::to_string(source).unwrap()
-    )) else {
-        return;
-    };
+    ));
     assert_eq!(
         res["tags"],
         serde_json::json!(["div", "p", "#text", "strong", "#text", "#text", "#text"])
@@ -106,12 +101,10 @@ fn keeps_every_word_from_a_run_as_text_never_as_html_and_a_link_as_its_words() {
 #[test]
 fn gives_the_list_of_conversations_the_words_without_the_marks() {
     let source = "- **Plan header**: The `weekend` name\n## Next\n```\ncode\n```\n[docs](https://example.com) __done__";
-    let Some(res) = run_phone_answer_js(&format!(
+    let res = run_phone_answer_js(&format!(
         "return plainOf({});",
         serde_json::to_string(source).unwrap()
-    )) else {
-        return;
-    };
+    ));
     assert_eq!(res, "Plan header: The weekend name Next code docs done");
 }
 
@@ -133,7 +126,7 @@ fn is_in_the_page_both_ways_drawing_the_thread_and_the_snippets() {
 
 // THE PAGES A BROWSER RUNS ARE WHOLE (`main/the-pages-a-browser-runs-are-whole.test.ts`, 0.830). Electron's pages are
 // scripts inside template strings, where `\/` came out as `/`; Rust's raw strings keep every character, but the page
-// must still parse as the browser receives it. Run with node, as the tests above are; skipped where node is missing.
+// must still parse as the browser receives it. Run with node, as the tests above are.
 
 fn script_of(html: &str) -> &str {
     let start = html.find("<script>").expect("the page has a script");
@@ -142,16 +135,10 @@ fn script_of(html: &str) -> &str {
     &html[start + "<script>".len()..end]
 }
 
-/// Whether node parses `script` as a function body, as `new Function` does; `None` without node.
-fn parses(script: &str) -> Option<bool> {
+/// Whether node parses `script` as a function body, as `new Function` does.
+fn parses(script: &str) -> bool {
     let probe = format!("try {{ new Function({}); process.stdout.write('true') }} catch (e) {{ process.stdout.write('false') }}", serde_json::to_string(script).unwrap());
-    let out = match Command::new("node").arg("-e").arg(&probe).output() {
-        Ok(out) => out,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(e) => panic!("node failed: {e}"),
-    };
-    assert!(out.status.success(), "node: {}", String::from_utf8_lossy(&out.stderr));
-    Some(out.stdout == b"true")
+    node(&probe).stdout == b"true"
 }
 
 // case: parses as the browser receives it: the phone page both ways, its service worker, and the way in
@@ -165,11 +152,10 @@ fn parses_as_the_browser_receives_it_the_phone_page_both_ways_its_service_worker
         ("the way in", script_of(&crate::desk_page::desk_page(false)).to_owned()),
         ("the way in, with GitHub", script_of(&crate::desk_page::desk_page(true)).to_owned()),
     ] {
-        let Some(ok) = parses(&script) else { return };
-        assert!(ok, "{name} does not parse as the browser receives it");
+        assert!(parses(&script), "{name} does not parse as the browser receives it");
     }
     // And a page that does not parse is caught, so the check is not always yes.
-    assert_eq!(parses("var a = /Edg//; }"), Some(false));
+    assert!(!parses("var a = /Edg//; }"));
 }
 
 // case: names a computer’s browser by its name and system, as Settings lists it
@@ -191,13 +177,7 @@ fn names_a_computers_browser_by_its_name_and_system_as_settings_lists_it() {
         "const named = new Function('navigator', {} + '; return deviceName();'); process.stdout.write(JSON.stringify({uas}.map((userAgent) => named({{ userAgent }}))));",
         serde_json::to_string(named).unwrap()
     );
-    let out = match Command::new("node").arg("-e").arg(&probe).output() {
-        Ok(out) => out,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-        Err(e) => panic!("node failed: {e}"),
-    };
-    assert!(out.status.success(), "node: {}", String::from_utf8_lossy(&out.stderr));
-    let names: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
+    let names: Vec<String> = serde_json::from_slice(&node(&probe).stdout).unwrap();
     assert_eq!(names, agents.iter().map(|(_, n)| n.to_string()).collect::<Vec<_>>());
 }
 
@@ -218,13 +198,7 @@ process.stdout.write(JSON.stringify(cases.map(([h, m]) => clock(new Date(2026, 1
 "#,
         phone_clock_script(),
     );
-    let output = match Command::new("node").arg("-e").arg(script).output() {
-        Ok(out) => out,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-        Err(e) => panic!("node failed: {e}"),
-    };
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let words: Vec<String> = serde_json::from_slice(&output.stdout).unwrap();
+    let words: Vec<String> = serde_json::from_slice(&node(&script).stdout).unwrap();
     assert_eq!(words, ["5:34 PM", "9:05 AM", "12:00 AM", "12:00 PM"]);
 }
 
