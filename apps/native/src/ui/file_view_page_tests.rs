@@ -217,8 +217,8 @@ fn the_file_view_point_hint_floats_over_both_frames_without_moving_the_page() {
         assert!(w <= original[2] - 32.);
         let [Command::Point { reply }]: [Command; 1] = take_commands(&rt.state).try_into().unwrap() else { panic!("Point did not reach the frame") };
         reply.send(PointAnswer::Refused { message: "That part was not picked.".into(), blocked: false }).unwrap();
-        assert!(poll(&mut rt.state, &mut Tx::default()));
-        rt.frame(0.25);
+        assert!(rt.update_if(poll), "the real window poll schedules a fresh presentation");
+        rt.frame(0.0);
         assert_eq!(pin(&rt, "file-reader/frame"), original);
         let status = info(&rt, "file-reader/pagehint");
         assert_eq!(status.text.as_deref(), Some("That part was not picked."));

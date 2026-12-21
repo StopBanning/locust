@@ -403,7 +403,9 @@ fn hint(s: &State, l: &Look, owner: &Owner) -> Option<El> {
         shadow: l.t.shadows("shadow-pending").first().copied(),
     };
     let owner = owner.clone();
+    // shell.css:21214–21234 gives the status no transition; the first refusal frame is already amber.
     let mut label = text(words.to_owned()).key("file-reader/pagehint").role("status").wrap()
+        .motion(rune::Spring::NONE).transition(rune::Transition::none())
         .px(paint.horizontal).py(paint.vertical).radius(paint.radius)
         .border(1.0, paint.edge).fill(paint.fill).border_layout()
         .font((rune::TextStyle { size: paint.size, ..type_::BODY }).lh(paint.size * type_::LEADING)).color(paint.ink);
