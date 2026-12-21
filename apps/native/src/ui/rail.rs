@@ -238,7 +238,7 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
             .child(
                 row()
                     .absolute(8.0, 6.0)
-                    .w(RAIL_WIDTH - 16.0)
+                    .w(crate::window_glass::rail_width(s) - crate::window_glass::sidebar_inset(s) - 16.0)
                     .h(48.0)
                     .center()
                     .radius(crate::look::shape::RAIL_CORNER)
@@ -308,8 +308,11 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
 
     col()
         .key("rail")
-        .w(RAIL_WIDTH)
+        .w(crate::window_glass::rail_width(s))
         .h_full()
+        // Inside the panel, not against its edge (shell.css:25484-25486): nothing in any other look.
+        .pl(crate::window_glass::sidebar_inset(s))
+        .pb(crate::window_glass::sidebar_inset(s))
         .fill(crate::window_glass::sidebar_ground(s, p))
         .border_sides([0.0, 1.0, 0.0, 0.0], crate::window_glass::edge(s, p.hairline))
         .child(brand)
@@ -588,7 +591,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
     });
     let card = if s.rail_pinned { card.modal(true, close) } else { card };
     // Beside the rail, or beside the wide sidebar's faces row.
-    let left = if s.layout_compact.get() { RAIL_WIDTH } else { crate::window_glass::sidebar_width(s) };
+    let left = if s.layout_compact.get() { crate::window_glass::rail_width(s) } else { crate::window_glass::sidebar_width(s) };
     Some(el().absolute(left + 8.0, (top - 6.0).max(8.0)).child(crate::window_glass::frosted_surface(s, p.dark, card)))
 }
 
@@ -728,7 +731,7 @@ pub(super) fn open_needs_you_menu(s: &mut State) {
     }
     s.row_menu = Some(crate::context_menu::MenuState {
         x: 680.0,
-        y: TITLEBAR_HEIGHT + 4.0,
+        y: crate::window_glass::titlebar_height(s) + 4.0,
         title: "Waiting for you".to_owned(),
         target: String::new(),
         anchor: None,
@@ -870,7 +873,7 @@ fn build_title_bar(
     row()
         .key("titlebar")
         .w_full()
-        .h(TITLEBAR_HEIGHT)
+        .h(crate::window_glass::titlebar_height(s))
         .px(12.0)
         .center_y()
         .fill(crate::window_glass::title_bar_ground(s, p, &l))

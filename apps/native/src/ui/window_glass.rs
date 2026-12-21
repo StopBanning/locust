@@ -99,6 +99,35 @@ pub(crate) fn sidebar_inset(s: &State) -> f32 {
     if liquid(s) { GLASS_INSET } else { 0.0 }
 }
 
+/// The compact rail's width: in Liquid glass wide enough that the traffic lights sit inside its panel, not across its
+/// edge (shell.css:25436-25438 `--lc-sidebar-rail-width: 82px`), else Standard's 64 (tokens.css:611).
+pub(crate) fn rail_width(s: &State) -> f32 {
+    if liquid(s) { LIQUID_RAIL_WIDTH } else { crate::rail::RAIL_WIDTH }
+}
+
+/// The title bar's height: in Liquid glass as tall as macOS 26's own, so the lights sit inside the panel's corner
+/// (shell.css:25395-25396 `--lc-titlebar-height: 50px`), else Standard's 38 (tokens.css:607).
+pub(crate) fn titlebar_height(s: &State) -> f32 {
+    if liquid(s) { LIQUID_TITLEBAR_HEIGHT } else { crate::rail::TITLEBAR_HEIGHT }
+}
+
+/// The title bar the window takes while it is drawn in Liquid glass, its lights moved into the panel (mac-glass.ts:33
+/// `LIQUID_LIGHTS`). None in any other look: the window's own, `standard_titlebar`, comes back with its lights where
+/// the window was made with them (mac-glass.ts `apply`, `STANDARD_LIGHTS`).
+pub(crate) fn liquid_titlebar(s: &State) -> Option<rune::Titlebar> {
+    liquid(s).then(|| rune::Titlebar::new(LIQUID_TITLEBAR_HEIGHT).traffic_lights(LIQUID_LIGHTS.0, LIQUID_LIGHTS.1))
+}
+
+/// The title bar the main window is made with. It names no lights, so they stay where `WINDOW_CHROME` puts them; it is
+/// there because Rune only moves the lights of a window that has one (`Cx::set_titlebar`).
+pub(crate) fn standard_titlebar() -> rune::Titlebar {
+    rune::Titlebar::new(crate::rail::TITLEBAR_HEIGHT)
+}
+
+pub(crate) const LIQUID_LIGHTS: (f32, f32) = (20.0, 18.0);
+pub(crate) const LIQUID_TITLEBAR_HEIGHT: f32 = 50.0;
+pub(crate) const LIQUID_RAIL_WIDTH: f32 = 82.0;
+
 /// The sidebar's Standard width (tokens.css `--lc-sidebar-width: 268px`). Liquid glass draws it the inset wider, 276
 /// (shell.css `[data-look='liquid'] { --lc-sidebar-width: 276px }`), in `sidebar_width`.
 pub(crate) const SIDEBAR_WIDTH: f32 = 268.0;

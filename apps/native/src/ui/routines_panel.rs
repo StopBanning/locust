@@ -735,7 +735,7 @@ pub(super) fn dialog_layer(s: &State, p: &Palette) -> Option<El> {
     // .lc-scrim is centred below, not over, the still draggable title bar.
     // Its 32px max-height clearance is split between the top and bottom.
     Some(col().key("dialog-scrim-routines")
-        .pin(Some(0.0), Some(l.t.px("titlebar-height")), Some(0.0), Some(0.0))
+        .pin(Some(0.0), Some(crate::window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
         .py(l.t.px("space-8") / 2.0)
         .center().fill(l.c("overlay-scrim")).backdrop_blur(l.t.px("scrim-blur"))
         .transition(routine_dialog_entry(rune::Transition::opacity(), motion::COMMAND_PALETTE_SCRIM_ENTRY, reduced))

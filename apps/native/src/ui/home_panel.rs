@@ -3221,7 +3221,7 @@ pub(super) fn splash_layer(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let clearance = l.t.px("space-8") / 2.0;
     col().key("dialog-scrim-splash")
-        .pin(Some(0.0), Some(l.t.px("titlebar-height")), Some(0.0), Some(0.0))
+        .pin(Some(0.0), Some(crate::window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
         .padding(clearance).fill(l.c("overlay-scrim"))
         .backdrop_blur(l.t.px("scrim-blur")).center()
         .transition(rune::Transition::asymmetric(

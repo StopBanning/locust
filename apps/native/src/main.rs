@@ -3752,6 +3752,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.reduced_motion.set(cx.is_reduced_motion());
     s.bot_stage.begin_frame();
     look::faces::set_plush(s.settings_panel.settings.plush);
+    // The lights move for the glass whatever page is open, and move back once no view asks (mac-glass.ts `apply`).
+    if let Some(titlebar) = window_glass::liquid_titlebar(s) {
+        cx.set_titlebar(titlebar);
+    }
     if s.icon_gallery {
         return look::gallery::icons_view(s.appearance.unwrap_or_else(|| cx.system_dark()));
     }
@@ -3911,11 +3915,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(sidebar)
         .child(right);
     if let Some(top) = flyout_top
-        && let Some(card) = rail::flyout(s, &p, top - rail::TITLEBAR_HEIGHT)
+        && let Some(card) = rail::flyout(s, &p, top - window_glass::titlebar_height(s))
     {
         body = body.child(card);
     }
-    let side_width = if compact { rail::RAIL_WIDTH } else { window_glass::sidebar_width(s) };
+    let side_width = if compact { window_glass::rail_width(s) } else { window_glass::sidebar_width(s) };
     let mut app = window_glass::window_ground(col().key("app-window").w_full().h_full(), s, &p)
         .children(window_glass::liquid_panel(s, &p, side_width))
         .child(rail::title_bar(s, &p, running))
@@ -4007,9 +4011,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     if s.palette_open {
-        app = app.child(
+        app = app.child(command_palette::palette_scrim_below(
+            s,
             command_palette::palette_scrim_for(&p, s.reduced_motion.get()).child(command_palette(s, &p).modal(true, |s: &mut State| s.palette_open = false)),
-        );
+        ));
     }
     app
         // Locust taps you on the shoulder only while its window is elsewhere (attention.ts shouldNotify).
@@ -5045,9 +5050,11 @@ fn main_window_app(placement: &locust_core::window_bounds::OpeningPlacement, cod
 
 /// The main window's glass options, glyph smoothing and frame: main() and the picture tests' render both take them here.
 fn main_window_look<S: 'static>(app: App<S>) -> App<S> {
-    app.window_options(window_glass::window_options(std::env::consts::OS))
+    let app = app.window_options(window_glass::window_options(std::env::consts::OS))
         .font_smoothing(crate::look::type_::SMOOTHING)
-        .chrome(WINDOW_CHROME)
+        .chrome(WINDOW_CHROME);
+    // A Mac only: on Windows this would replace the native title bar and its controls.
+    if cfg!(target_os = "macos") { app.titlebar(window_glass::standard_titlebar()) } else { app }
 }
 
 /// What `--scene NAME --snap` draws (main, above), rendered in-process for the picture tests (picture_tests.rs), with

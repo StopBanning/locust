@@ -140,7 +140,7 @@ pub(super) fn close(s: &mut State) {
 pub(super) fn layer(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     col().key("dialog-scrim-usage")
-        .pin(Some(0.0), Some(l.t.px("titlebar-height")), Some(0.0), Some(0.0))
+        .pin(Some(0.0), Some(crate::window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
         .padding(l.t.px("space-8") / 2.0)
         .fill(l.c("overlay-scrim")).backdrop_blur(l.t.px("scrim-blur")).center()
         .child(view(s, p).modal(true, close))

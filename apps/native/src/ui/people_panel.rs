@@ -1227,7 +1227,7 @@ fn teammate_dialog_layer(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     col()
         .key("team-dialog-scrim")
-        .pin(Some(0.0), Some(l.t.px("titlebar-height")), Some(0.0), Some(0.0))
+        .pin(Some(0.0), Some(crate::window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
         .fill(l.c("overlay-scrim"))
         .backdrop_blur(l.t.px("scrim-blur"))
         // `max-width` and `max-height: calc(100% - var(--lc-space-8))` (shell.css:10707-10708): half of it on each side.

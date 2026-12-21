@@ -363,6 +363,16 @@ pub(super) fn palette_scrim_for(p: &Palette, reduce: bool) -> El {
         .pt(120.0 - bar)
 }
 
+/// The scrim under the window's title bar as it is drawn now: Liquid glass's is taller (shell.css:25396), and the box
+/// still sits 120 from the window's top (shell.css:10663,13272).
+pub(super) fn palette_scrim_below(s: &State, scrim: El) -> El {
+    if !crate::window_glass::liquid(s) {
+        return scrim;
+    }
+    let bar = crate::window_glass::titlebar_height(s);
+    scrim.pin(Some(0.0), Some(bar), Some(0.0), Some(0.0)).pt(120.0 - bar)
+}
+
 // CommandPalette.tsx:91–103,127–129: dismissal unmounts immediately; CSS only animates entry.
 fn palette_entry(effect: rune::Transition, curve: rune::Curve, reduce: bool) -> rune::Transition {
     if reduce {

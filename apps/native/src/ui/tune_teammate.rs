@@ -907,7 +907,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
 
     Some(
         el().key("tune-backdrop")
-            .pin(Some(0.0), Some(crate::rail::TITLEBAR_HEIGHT), Some(0.0), Some(0.0))
+            .pin(Some(0.0), Some(crate::window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
             .center()
             .fill(l.c("overlay-scrim")).backdrop_blur(4.0)
             // `useModal(box, onCancel)`: focus held inside, Escape cancels as Cancel does, focus goes back after.

@@ -200,6 +200,80 @@ fn the_sidebar_and_the_title_bar_paint_nothing_and_light_has_its_own_washes() {
     assert_ne!(liquid_washes(true), liquid_washes(false), "light has its own washes");
 }
 
+const MAC_GLASS_TS: &str = include_str!("../../../desktop/src/main/mac-glass.ts");
+const TOKENS_CSS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+
+fn px(value: &str) -> f32 {
+    value.trim().trim_end_matches(';').strip_suffix("px").unwrap().parse().unwrap()
+}
+
+fn token_px(name: &str) -> f32 {
+    px(TOKENS_CSS.lines().find_map(|line| line.trim().strip_prefix(name)).unwrap())
+}
+
+// case: the sheet and the window agree on where the lights sit
+// Electron apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts:179-193.
+#[test]
+fn the_sheet_and_the_window_agree_on_where_the_lights_sit() {
+    let lights = MAC_GLASS_TS.split_once("LIQUID_LIGHTS = { x: ").unwrap().1.split_once(" }").unwrap().0;
+    let (x, y) = lights.split_once(", y: ").unwrap();
+    let (x, y): (f32, f32) = (x.parse().unwrap(), y.parse().unwrap());
+    let bar = px(glass_css_value(true, "--lc-titlebar-height:"));
+    let rail = GLASS_CSS.split_once(":root[data-look='liquid'] .lc-shell.is-compact {").unwrap().1.split_once('}').unwrap().0;
+    let rail = px(rail.lines().find_map(|line| line.trim().strip_prefix("--lc-sidebar-rail-width:")).unwrap());
+
+    let titlebar = liquid_titlebar(&state(LookChoice::Liquid, true, true)).expect("the glass has a title bar of its own");
+    assert_eq!(titlebar.traffic_lights_origin(), Some((x, y)));
+    assert_eq!(titlebar.height(), bar);
+    // The lights are 14 tall, in the middle of the bar, inside the panel and inside the rail's panel.
+    assert_eq!(y * 2.0 + 14.0, bar);
+    assert!(x > GLASS_INSET && x + 52.0 < rail);
+
+    // Drawn: the bar and the rail are the sheet's in Liquid glass and the tokens' in Standard.
+    for (look, height, width) in [(LookChoice::Liquid, bar, rail),
+        (LookChoice::Standard, token_px("--lc-titlebar-height:"), token_px("--lc-sidebar-rail-width:"))] {
+        let mut s = state(look, true, true);
+        s.layout_pref = "compact".to_owned();
+        let rt = drawn(s);
+        assert_eq!(info(&rt, "titlebar").unwrap().rect[3], height, "{look:?}");
+        assert_eq!(info(&rt, "rail").unwrap().rect[2], width, "{look:?}");
+    }
+}
+
+// The rail's contents sit inside its panel (shell.css:25484-25486 pads the sidebar by the inset, left and bottom).
+#[test]
+fn the_rails_contents_sit_inside_its_panel() {
+    for (look, inset) in [(LookChoice::Liquid, GLASS_INSET), (LookChoice::Standard, 0.0)] {
+        let mut s = state(look, true, true);
+        s.layout_pref = "compact".to_owned();
+        let rt = drawn(s);
+        let rail = info(&rt, "rail").unwrap().rect;
+        let home = info(&rt, "rail-home-button").unwrap().rect;
+        assert_eq!(home[0] + home[2] / 2.0, inset + (rail[2] - inset) / 2.0, "{look:?}: the mark is centred in the panel");
+        let board = info(&rt, "rail-place-board").unwrap().rect;
+        assert_eq!(rail[1] + rail[3] - (board[1] + board[3]), 12.0 + inset, "{look:?}: the foot clears the panel's edge");
+    }
+}
+
+// case: goes back exactly: the glass off, the material and the lights where the window was made with them
+// Electron apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts:116-139, through the real window's look.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_lights_move_into_the_panel_and_back_as_the_look_changes() {
+    let app = crate::main_window_look(rune::App::new(rune::AppSpec::new(
+        "Lights", SIZE, || state(LookChoice::Standard, true, true), crate::view)));
+    let mut rt = app.headless_runtime(SIZE, Env::new(true, 1.0));
+    let made = WINDOW_CHROME.titlebar_inset();
+    for (look, moved, height) in [(LookChoice::Standard, 0.0, 38.0), (LookChoice::Liquid, 20.0 - 14.0, 50.0),
+        (LookChoice::Standard, 0.0, 38.0)] {
+        rt.update(move |s, _| s.settings_panel.look = look);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let insets = rt.chrome_insets();
+        assert_eq!((insets.leading - made, insets.height), (moved, height), "{look:?}");
+    }
+}
+
 // case: the panel runs from the window's top inset to its bottom inset, as wide as the sidebar, or is none
 #[test]
 fn the_panel_runs_from_the_windows_top_inset_to_its_bottom_inset_as_wide_as_the_sidebar_or_is_none() {
