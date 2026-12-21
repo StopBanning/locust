@@ -361,3 +361,30 @@ pub(crate) fn select_menu(l: &Look, s: &State, spec: Select<'_>) -> Option<El> {
 #[cfg(test)]
 #[path = "settings_select_accessibility_tests.rs"]
 mod select_accessibility_tests;
+
+/// Screens.tsx:1395–1400; shell.css:12435–12469,13125–13131,25757–25764.
+/// The caller owns the collapsed top margin (e.g. the lede's 10px wins over
+/// details' 6px). The inline summary sits in a description-size line strut.
+pub(crate) fn section_more(s: &State, l: &Look, key: &'static str) -> El {
+    let open = s.settings_panel.folds.is_open(key);
+    let muted = l.c("text-muted");
+    let hover = l.c("text-secondary");
+    let summary = row().key(format!("how-it-works-{key}")).role("button")
+        .label(crate::settings_pages::HOW_IT_WORKS).expanded(open).focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring")).center_y().gap(l.t.px("space-3")).hover_group()
+        .child(text("›").font(type_::LABEL).w(10.0).color(muted).group_color(hover)
+            .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).a11y_hidden())
+        .child(text(crate::settings_pages::HOW_IT_WORKS).font(type_::LABEL).color(muted).group_color(hover))
+        .on_press(move |s: &mut State| s.settings_panel.folds.toggle(key));
+    let mut details = col().w_full()
+        .child(row().w_full().min_h(type_::BODY.line_height).center_y().child(summary));
+    if open {
+        let gap = l.t.px("space-3");
+        let mut words = col().key(format!("how-it-works-{key}-text")).w_full().mt(gap).gap(gap);
+        for paragraph in crate::how_it_works::words(key) {
+            words = words.child(text(*paragraph).font(type_::BODY).color(muted).wrap().pretty_lines());
+        }
+        details = details.child(words);
+    }
+    details
+}

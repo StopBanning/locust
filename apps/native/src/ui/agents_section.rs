@@ -1161,7 +1161,8 @@ fn head_note(checking_any: bool, none_answering: bool, on_this_machine: usize) -
 }
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
-    section_inner(s, p, false, Some(crate::settings_panel::more(s, p, "agents")))
+    let l = crate::look::controls::Look::new(p.dark);
+    section_inner(s, p, false, Some(crate::settings_panel::components::section_more(s, &l, "agents")))
 }
 
 /// Home's expanded agents panel (FirstLaunch.tsx): defers unowned, uninstalled agents behind a press while nothing is
@@ -1194,7 +1195,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
     body = body.child(if for_home {
         text(intro).font(l.ty.body).color(l.c("text-secondary")).wrap().key("agents-lede")
     } else {
-        crate::settings_components::setting_lede(&l, "agents-lede", intro).self_start().mb(10.0)
+        crate::settings_panel::components::setting_lede(&l, "agents-lede", intro).self_start().mb(10.0)
     });
     let Some(found) = &s.settings_panel.agents else {
         return body.children(more).child(text(checking()).font(l.ty.body).color(l.c("text-muted")));

@@ -649,7 +649,7 @@ fn auto_mode_section(s: &State, p: &Palette, first: bool) -> El {
 }
 
 /// The section's "How it works" (`how_it_works::FOLDS` under `key`), kept open or closed in `settings_panel.folds`.
-pub(super) fn more(s: &State, p: &Palette, key: &'static str) -> El {
+fn more(s: &State, p: &Palette, key: &'static str) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     crate::how_it_works::fold(&l, &s.settings_panel.folds, key, crate::how_it_works::words(key), move |s: &mut State| {
         s.settings_panel.folds.toggle(key)
@@ -2168,7 +2168,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 .child(components::setting_lede(&l, "own-models-lede",
                     "A model your company runs, or one on this machine, in every teammate’s model list under its own name.")
                     .self_start().mb(10.0))
-                .child(more(s, p, "own-models"))
+                .child(components::section_more(s, &l, "own-models"))
                 .child(crate::own_models_card::section(s, p));
         }
         _ => {

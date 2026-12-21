@@ -330,6 +330,14 @@ fn first_section_margin(index: usize) -> f32 {
         .trim_end_matches("px").parse().unwrap()
 }
 
+fn first_section_more(rt: &Runtime<State>, key: &str, heading: &ElementInfo) -> ElementInfo {
+    let summary = element(rt, key);
+    assert_eq!(summary.label.as_deref(), Some("How it works"));
+    near(summary.target[0], heading.target[0]);
+    near(summary.target[3], px(".lc-settings__pane .lc-settings__more > summary", "font-size") * type_::LEADING);
+    summary
+}
+
 fn first_section_title(rt: &Runtime<State>, words: &str, dark: bool) -> ElementInfo {
     let l = crate::look::controls::Look::new(dark);
     let heading = mounted_words(rt, words);
@@ -362,8 +370,7 @@ fn job180_ai_agents_title_and_more_lead_the_installed_rows() {
         assert!(heading.target[1] + heading.target[3] < remote.target[1]);
         let lede = element(&rt, "agents-lede");
         assert!(lede.text.as_deref().unwrap().ends_with("Claude Code and Codex can also use accounts you add here."));
-        let more = element(&rt, "how-it-works-agents");
-        assert_eq!(more.label.as_deref(), Some("How it works"));
+        let more = first_section_more(&rt, "how-it-works-agents", &heading);
         assert!(lede.target[1] + lede.target[3] <= more.target[1]);
         assert!(more.target[1] + more.target[3] <= element(&rt, "agents-settings-list").target[1]);
         press(&mut rt, "how-it-works-agents");
@@ -384,8 +391,7 @@ fn job180_own_models_title_lede_and_more_lead_the_empty_form() {
         let l = crate::look::controls::Look::new(dark);
         assert_eq!(lede.text_color, Some(l.c("text-secondary")));
         near(lede.target[1] - heading.target[1] - heading.target[3], first_section_margin(2));
-        let more = element(&rt, "how-it-works-own-models");
-        assert_eq!(more.label.as_deref(), Some("How it works"));
+        let more = first_section_more(&rt, "how-it-works-own-models", &heading);
         assert!(lede.target[1] + lede.target[3] <= more.target[1]);
         assert!(more.target[1] + more.target[3] <= element(&rt, "own-model-form").target[1]);
         press(&mut rt, "how-it-works-own-models");
