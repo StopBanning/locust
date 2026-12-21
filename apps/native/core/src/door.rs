@@ -323,6 +323,9 @@ pub struct Door {
     protect_file: Option<Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>>,
     /// Once disposed, the door never reopens.
     disposed: AtomicBool,
+    // Pause one listener at startup to exercise a shutdown while its worker is descheduled.
+    #[cfg(all(test, target_os = "linux"))]
+    before_accept: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The editors' sessions on this door, closed with it.
     editors: Option<Arc<crate::cli_sessions::CliSessions>>,
 }
@@ -457,6 +460,8 @@ impl Door {
             settings,
             token: Arc::new(Mutex::new(None)),
             listening: Mutex::new(None),
+            #[cfg(all(test, target_os = "linux"))]
+            before_accept: None,
             call,
             refusal: Arc::new(|| crate::org_policy::feature_refusal(Some(&crate::org_policy::current()), "otherApps")),
             protect_file: None,
@@ -557,9 +562,15 @@ impl Door {
         *self.token.lock().unwrap_or_else(|e| e.into_inner()) = Some(next);
         let stop = Arc::new(AtomicBool::new(false));
         let (stopping, token, call) = (stop.clone(), self.token.clone(), self.call.clone());
+        #[cfg(all(test, target_os = "linux"))]
+        let before_accept = self.before_accept.clone();
         let thread = std::thread::Builder::new()
             .name("locust-door".into())
             .spawn(move || {
+                #[cfg(all(test, target_os = "linux"))]
+                if let Some(before_accept) = before_accept {
+                    before_accept();
+                }
                 // Waits in `accept` until a connection comes; `stop` wakes it with one of its own (speed-3 row 5: a
                 // 25 ms poll woke the Mac about 40 times a second with nobody connecting).
                 crate::quiet_listener::accept_until_stopped(
