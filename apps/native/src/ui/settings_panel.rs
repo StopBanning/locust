@@ -649,7 +649,7 @@ fn auto_mode_section(s: &State, p: &Palette, first: bool) -> El {
 }
 
 /// The section's "How it works" (`how_it_works::FOLDS` under `key`), kept open or closed in `settings_panel.folds`.
-fn more(s: &State, p: &Palette, key: &'static str) -> El {
+pub(super) fn more(s: &State, p: &Palette, key: &'static str) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     crate::how_it_works::fold(&l, &s.settings_panel.folds, key, crate::how_it_works::words(key), move |s: &mut State| {
         s.settings_panel.folds.toggle(key)
@@ -2118,7 +2118,6 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                     section = section.child(crate::what_locust_can_stop_ui::section(s, p));
                 } else if heading == crate::agents_section::HEADING {
                     section = section.child(crate::agents_section::section(s, p));
-                    section = section.child(more(s, p, "agents"));
                 } else if heading == own_agents_section::HEADING {
                     section = section.child(own_agents_section::section(s, p));
                 } else {
@@ -2162,7 +2161,15 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
         }
 
         SettingsPageId::Models => {
-            body = body.child(section_heading("Your own models", p)).child(crate::own_models_card::section(s, p)).child(more(s, p, "own-models"));
+            // Screens.tsx:2563–2585; shell.css:25696–25711,25730–25740.
+            let l = crate::look::controls::Look::new(p.dark);
+            body = body.gap(0.0)
+                .child(first_section_heading("Your own models", p))
+                .child(components::setting_lede(&l, "own-models-lede",
+                    "A model your company runs, or one on this machine, in every teammate’s model list under its own name.")
+                    .self_start().mb(10.0))
+                .child(more(s, p, "own-models"))
+                .child(crate::own_models_card::section(s, p));
         }
         _ => {
             looped = true;
