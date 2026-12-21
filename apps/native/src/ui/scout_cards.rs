@@ -355,6 +355,18 @@ pub(super) fn default_scout_route(s: &State) -> Option<(ScoutRoute, String)> {
     s.models.scout_route()
 }
 
+/// "Space Bunny Free through OpenCode" (App.tsx:7901-7905 `scoutModelWords`): the model's name as the team card says it
+/// (`homeRouteOf`), its agent, and ", free" when the id ends in free and the name does not say it. The invite
+/// (App.tsx:10101) and Settings (App.tsx:9765) both say these words.
+pub(super) fn scout_model_words(runtime: &str, model: &str, catalog: &[engine::Model]) -> String {
+    let name = crate::home_panel::home_route_of(runtime, model, None, catalog).model;
+    let id = model.to_ascii_lowercase();
+    let costs_nothing = id == "free" || id.ends_with("-free") || id.ends_with("/free");
+    let says_free = name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|word| word.eq_ignore_ascii_case("free"));
+    let free = if costs_nothing && !says_free { ", free" } else { "" };
+    if runtime == "opencode" { format!("{name} through OpenCode{free}") } else { format!("{name}{free}") }
+}
+
 pub(super) fn compute_scout_route<'a>(groups: impl Iterator<Item = &'a engine::Models>) -> Option<(ScoutRoute, String)> {
     let mut candidates = Vec::new();
     for group in groups.filter(|group| group.runtime == "opencode") {
@@ -363,11 +375,7 @@ pub(super) fn compute_scout_route<'a>(groups: impl Iterator<Item = &'a engine::M
         candidates.extend(group.models.iter().cloned());
     }
     let best = free_models_best_first(&candidates).into_iter().next()?;
-    let label = if best.name.trim().is_empty() {
-        best.id.clone()
-    } else {
-        best.name.clone()
-    };
+    let label = scout_model_words("opencode", &best.id, &candidates);
     Some((
         ScoutRoute {
             runtime: "opencode".into(),
@@ -1119,7 +1127,9 @@ fn render_card(
                         .color(l.c("text-secondary")),
                 )
                 .child(
+                    // At its own width: `.lc-scoutcard__draft > button { align-self: flex-start }`, shell.css:7099.
                     controls::button(l, "Open the comment", Tone::Neutral, false)
+                        .self_start()
                         .role("button")
                         .label("Open the comment")
                         .key(format!("scout-post-open-{}", card.card_id))
@@ -1652,6 +1662,9 @@ pub(super) fn invite_dialog(s: &State, p: &Palette) -> El {
         .fill(l.c("bg-raised"))
         .border(1.0, l.c("dialog-edge"))
         .key("scout-invite-dialog")
+        // ScoutCards.tsx:271.
+        .role("dialog")
+        .label(SCOUT_INVITE_NAME)
         .child(
             text(SCOUT_INVITE_TITLE)
                 .font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_TITLE_PX, 600.0))
@@ -1879,6 +1892,11 @@ pub(super) mod tests {
         assert!(rt.find("scout-row-title-soon-1").is_some(), "the plain notice is a row");
         assert!(all.contains("Drafted for Lin"));
         assert!(all.contains("Use the small token table."));
+        // Raised, in amber: `lc-card is-pending is-amber` (ScoutCards.tsx:113; shell.css:1924-1932).
+        let look = Look::new(true);
+        let raised = scout_element(&rt, "scout-card-now-1");
+        assert_eq!((raised.border.hex(), raised.border_width), (look.c("amber-border").hex(), 1.0));
+        assert_eq!(raised.fill.hex(), look.c("bg-pending").hex());
     }
 
     // case: lead with Locust’s sentence, say who noticed it and when, and open what it is about
@@ -2069,6 +2087,7 @@ pub(super) mod tests {
         let card = |key| elements.iter().position(|e| e.key.as_deref() == Some(key)).unwrap();
         assert!(card("home-card-lin") < card("scout-invite-card"));
         assert_eq!(elements[card("scout-not-now")].label.as_deref(), Some("Not now: do not offer Scout again"));
+        assert!(elements.iter().any(|e| e.text.as_deref() == Some("Meet Scout")), "the card's own words");
 
         click_key(&mut home, "scout-invite-card");
         assert!(home.state.scout.invite_open);
@@ -2095,6 +2114,20 @@ pub(super) mod tests {
         assert!(joined.contains("It never sends, merges or changes anything: you press."));
         assert!(dlg.find("scout-invite-turn-on").is_some());
         assert!(dlg.find("scout-invite-not-now").is_some());
+        assert!(joined.contains("That model is Qwen3 Free through OpenCode."), "{joined}");
+        let dialog = scout_element(&dlg, "scout-invite-dialog");
+        assert_eq!((dialog.role, dialog.label.as_deref()), ("dialog", Some("Meet Scout")));
+    }
+
+    // App.tsx:7901-7905: "through OpenCode" only for OpenCode, ", free" only when the name does not say it.
+    #[test]
+    fn scouts_model_is_said_with_its_agent_and_what_it_costs() {
+        assert_eq!(scout_model_words("opencode", "opencode/space-bunny-free", &[]), "Space Bunny Free through OpenCode");
+        assert_eq!(scout_model_words("opencode", "opencode/big-pickle", &[]), "Big Pickle through OpenCode");
+        assert_eq!(scout_model_words("antigravity", "flash", &[]), "Gemini 3.8 Flash");
+        let own = "own-1a2b3c4d/acme-70b-free";
+        locust_core::teammate_tooltip::remember_own_models([("opencode", own, "Acme 70B")]);
+        assert_eq!(scout_model_words("opencode", own, &[]), "Acme 70B through OpenCode, free");
     }
 
     #[test]
@@ -3135,6 +3168,10 @@ pub(super) mod tests {
         assert!(!w1.contains("Change it first"));
         assert!(rt1.find("scout-post-open-c_posted").is_some());
         assert!(rt1.find("scout-post-send-c_posted").is_none());
+        // At its own width, not across the card (shell.css:7099): its words and 12 on each side.
+        let open = scout_element(&rt1, "scout-post-open-c_posted").rect;
+        let words = rt1.elements().into_iter().find(|e| e.text.as_deref() == Some("Open the comment")).unwrap().rect;
+        assert!((open[2] - words[2] - 24.0).abs() < 1.0, "{open:?} around {words:?}");
 
         let mut failed = make_card("c_failed", ScoutUrgency::Now, "Ada answered your ask on #212");
         failed.fact.post = Some(locust_core::scout::types::ScoutPost {

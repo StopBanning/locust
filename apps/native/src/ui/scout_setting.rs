@@ -29,23 +29,20 @@ fn platform_name() -> &'static str {
     }
 }
 
+/// What Scout reads with, for its teammate as it is now (App.tsx:9765).
 fn scout_model_display(s: &State, st: &ScoutState) -> Option<String> {
     let tid = st.settings.teammate_id.as_deref()?;
     let tm = s.teammates.iter().find(|t| t.id == tid)?;
+    let runtime = tm.runtime.as_deref()?;
     let model_id = tm.model.as_deref()?.trim();
     if model_id.is_empty() {
         return None;
     }
-    for list in s.models.values() {
-        for group in list {
-            if let Some(found) = group.models.iter().find(|m| m.id == model_id) {
-                if !found.name.trim().is_empty() {
-                    return Some(found.name.clone());
-                }
-            }
-        }
-    }
-    Some(model_id.to_owned())
+    // Scout's own catalogue first, else any teammate's for the same agent.
+    let listed = s.models.get(tid).into_iter().flatten().chain(s.models.values().flatten())
+        .find(|group| group.runtime == runtime)
+        .map_or(&[][..], |group| group.models.as_slice());
+    Some(scout_cards::scout_model_words(runtime, model_id, listed))
 }
 
 fn clip_goal(text: &str) -> String {
@@ -1138,7 +1135,7 @@ mod tests {
         s.teammates.push(Teammate {
             id: "tm_scout".into(),
             name: "Scout".into(),
-            model: Some("Space Bunny Free through OpenCode".into()),
+            model: Some("opencode/space-bunny-free".into()),
             runtime: Some("opencode".into()),
             role: "Keeps watch".into(),
             account: None,
