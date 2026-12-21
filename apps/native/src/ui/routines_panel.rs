@@ -761,6 +761,14 @@ fn routine_frame(p: &Palette, kind: RoutineDialogKind, title: &str, label: &str,
 // shell.css:11262–11282: 10px gap; the ghost starts at its auto left margin.
 fn dialog_actions() -> El { row().w_full().gap(10.0).center_y().justify_end() }
 
+// shell.css:11317–11341: the dialog primary has a layout-consuming
+// transparent edge and uses the authored 38% disabled opacity.
+fn routine_primary(l: &crate::look::controls::Look, label: &str, disabled: bool) -> El {
+    crate::look::controls::primary_button(l, label, disabled)
+        .border(1.0, Color::TRANSPARENT).border_layout()
+        .opacity(if disabled { 0.38 } else { 1.0 })
+}
+
 // The single-line .lc-input in shell.css:10821–10830.
 fn dialog_line_input(l: &crate::look::controls::Look, input: El) -> El {
     input.single_line().w_full().h(34.0).px(11.0)
@@ -970,7 +978,7 @@ fn editor_view(s: &State, p: &Palette) -> El {
             .font(type_::BODY).color(l.c("red-text")).wrap());
     }
     let save_words = if editor_title(&panel.entry) == "Edit routine" { "Save changes" } else { "Save routine" };
-    let mut save_button = crate::look::controls::primary_button(&l, save_words, refusal.is_some())
+    let mut save_button = routine_primary(&l, save_words, refusal.is_some())
         .key("routine-save").disabled(refusal.is_some());
     if refusal.is_none() {
         save_button = save_button.on_press(|s: &mut State| {
@@ -2754,7 +2762,7 @@ fn run_dialog_view(dlg: &RunDialogState, p: &Palette) -> El {
     if let Err(missing) = &settled {
         box_el = box_el.child(text(missing.clone()).key("routine-run-unsettled").font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap());
     }
-    let run = crate::look::controls::primary_button(&l, "Run routine", settled.is_err())
+    let run = routine_primary(&l, "Run routine", settled.is_err())
         .key("routine-run-submit").disabled(settled.is_err());
     routine_frame(p, RoutineDialogKind::Run, &format!("Run {}", dlg.routine_name), "Run routine", box_el, Some(
         dialog_actions()
@@ -3012,7 +3020,7 @@ fn import_preview_view(s: &State, imp: &ImportPreviewState, p: &Palette) -> El {
     let chosen = s.teammates.iter().any(|t| t.id == imp.teammate_id);
     let label = if imp.from_template { "Add a starter routine" } else { "Import routine" };
     let title = if imp.from_template { pv.name.clone() } else { format!("Import {}", pv.name) };
-    let confirm = crate::look::controls::primary_button(&l, if imp.from_template { "Add routine" } else { "Import routine" }, !chosen)
+    let confirm = routine_primary(&l, if imp.from_template { "Add routine" } else { "Import routine" }, !chosen)
         .disabled(!chosen);
     routine_frame(p, RoutineDialogKind::Import, &title, label, box_el, Some(
         dialog_actions()
@@ -3088,7 +3096,7 @@ fn export_dialog_view(exp: &ExportDialogState, p: &Palette) -> El {
                         }),
                 )
                 .child(
-                    crate::look::controls::primary_button(&l, "Make paths inputs", false).ml(10.0)
+                    routine_primary(&l, "Make paths inputs", false).ml(10.0)
                         .key("routine-export-as-inputs")
                         .on_press_tx(|s: &mut State, tx: &mut Tx| {
                             if let Some(exp) = s.routines.export_dialog.take() {
