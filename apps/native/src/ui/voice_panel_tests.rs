@@ -1125,7 +1125,7 @@ fn a_named_call_mounts_its_teammates_full_face_and_home_does_not() {
 // Electron a-call-sums-up-what-it-handed-out.test.tsx:46–49; VoiceCall.tsx:349–355.
 // case: open nothing while the call is on: opening a conversation would leave the one the call lives in
 #[test]
-fn a_live_call_keeps_the_working_todo_but_only_the_receipt_can_open_it() {
+fn open_nothing_while_the_call_is_on_opening_a_conversation_would_leave_the_one_the_call_lives_in() {
     let mut s = sidebar_with(&["m_note"]);
     s.recent[0].state = "running".into();
     s.voice.platform = Some("darwin");

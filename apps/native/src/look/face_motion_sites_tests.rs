@@ -37,7 +37,7 @@ fn without_tests(text: &str) -> &str {
 // Electron only-the-face-you-talk-to-hops.test.ts:37–43; TeammateBot.tsx:361.
 // case: is full in three places only: the face beside the live line, the New teammate preview, and the teammate on a call
 #[test]
-fn the_window_asks_for_full_teammate_motion_only_in_the_three_electron_sites() {
+fn is_full_in_three_places_only_the_face_beside_the_live_line_the_new_teammate_preview_and_the_teammate_on_a_call() {
     let mut asking: Vec<(String, usize)> = window_sources()
         .into_iter()
         // Buddy View is the desktop pet surface, not a teammate copy inside the main window.
