@@ -17,11 +17,6 @@ pub(super) fn scoped_service() -> Option<Arc<RemoteMcp>> {
     LOCAL.with(|cell| cell.borrow().clone())
 }
 
-/// Puts `remote` in this thread's scope and hands back what was there, for the caller to put back.
-pub(super) fn set_scoped(remote: Option<Arc<RemoteMcp>>) -> Option<Arc<RemoteMcp>> {
-    LOCAL.with(|cell| cell.replace(remote))
-}
-
 struct Scope {
     previous: Option<Arc<RemoteMcp>>,
     remote: Arc<RemoteMcp>,

@@ -105,6 +105,8 @@ fn remote_mcp_an_address_has_its_small_copy_control_at_the_top_right() {
 // on the previous snapshot until the host's reply is delivered; disconnected reply retains it.
 #[test]
 fn a_remote_mcp_request_holds_the_switch_and_every_remove_until_the_reply() {
+    // This window has no pairing of its own; another remote test's must not answer its polls.
+    let _no_pairing = super::without_service();
     let mut rt = settings(true);
     let (send, receive) = std::sync::mpsc::channel();
     rt.update(|s, _| {
