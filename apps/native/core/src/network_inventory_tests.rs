@@ -167,5 +167,6 @@ fn the_html_file_viewer_runs_on_the_existing_local_preview_transport_only() {
     assert!(viewer.contains("sync_file_preview(host)") && host.contains("sync_in(shared, &FILE_PREVIEW)"));
     assert!(!viewer.contains("browser_tools::") && !viewer.contains(".navigate("));
     assert!(host.contains("WKWebsiteDataStore::nonPersistentDataStore"));
-    assert!(host.contains("if self.ivars().preview {\n                return None;"));
+    // The preview opens no new page: the browser's new-window handling only runs when it is not the preview.
+    assert!(host.contains("if !self.ivars().preview {\n                let url = unsafe { action.request().URL() }"));
 }

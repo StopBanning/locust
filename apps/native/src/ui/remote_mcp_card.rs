@@ -171,9 +171,16 @@ pub(super) fn made(s: &State) -> Option<Arc<RemoteMcp>> {
     Some(service)
 }
 
+/// A test's own pairing, on this test's thread only, until the guard drops. Never the process-wide `SERVICE`: a pairing
+/// left there was read by every later test in the same process (the Mac job runs them all in one).
 #[cfg(test)]
-pub(super) fn use_service(service: Arc<RemoteMcp>) {
-    *SERVICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(service);
+#[must_use]
+pub(super) fn use_service(service: Arc<RemoteMcp>) -> impl Drop {
+    struct Restore(Option<Arc<RemoteMcp>>);
+    impl Drop for Restore {
+        fn drop(&mut self) { grant_press_tests::set_scoped(self.0.take()); }
+    }
+    Restore(grant_press_tests::set_scoped(Some(service)))
 }
 
 /// Locust is quitting: a card still waiting is answered No, so no app is left holding a request.
@@ -503,7 +510,7 @@ mod tests {
     fn reads_the_pairing_it_holds_on_every_look_and_keeps_what_it_drew_until_that_changes() {
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let (remote, dir) = pairing("kept", None);
-        use_service(remote.clone());
+        let _service = use_service(remote.clone());
         let mut s = State::default();
         assert!(poll(&mut s), "the first look draws the pairing");
         let drawn = s.remote_mcp.clone().expect("what it drew");
@@ -526,7 +533,7 @@ mod tests {
     fn off_it_says_so_and_on_without_from_anywhere_it_says_what_to_turn_on_first() {
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let (remote, dir) = pairing("off", None);
-        use_service(remote.clone());
+        let _service = use_service(remote.clone());
         let mut s = State::default();
         assert!(poll(&mut s));
         let said = words(State { remote_mcp: s.remote_mcp.clone(), ..State::default() });
@@ -543,7 +550,7 @@ mod tests {
     fn on_it_shows_the_address_with_copy_and_each_app_with_its_line_and_remove() {
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let (remote, dir) = pairing("on", Some("https://app.locust.lol/v1/room/r/mcp"));
-        use_service(remote.clone());
+        let _service = use_service(remote.clone());
         remote.set_enabled(&json!(true));
         let sign_in = {
             let remote = remote.clone();
