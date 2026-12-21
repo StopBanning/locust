@@ -94,7 +94,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             changed = true;
         } else {
             // Observe the Playback lease's completion. Only the playing preview wakes.
-            tx.wake_after(std::time::Duration::from_millis(50));
+            tx.wake_after(crate::look::motion::VOICE_PREVIEW_COMPLETION_POLL);
         }
     }
     changed
