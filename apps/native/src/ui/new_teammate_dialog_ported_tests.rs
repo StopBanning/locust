@@ -848,6 +848,7 @@ struct PreviewTrace {
     started: std::sync::atomic::AtomicUsize,
     dropped: std::sync::atomic::AtomicUsize,
     finished: std::sync::atomic::AtomicBool,
+    no_output: std::sync::atomic::AtomicBool,
 }
 struct PreviewAudio(Arc<PreviewTrace>);
 struct PreviewLease(Arc<PreviewTrace>);
@@ -860,6 +861,9 @@ impl locust_core::voice_audio::Audio for PreviewAudio {
     }
     fn play(&self, audio: &[u8]) -> Result<Box<dyn locust_core::voice_audio::Playback>, String> {
         assert!(locust_core::voice_preview::valid_greeting(audio));
+        if self.0.no_output.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("No audio output device is available.".into());
+        }
         self.0.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(Box::new(PreviewLease(Arc::clone(&self.0))))
     }
@@ -963,5 +967,43 @@ fn job183_a16_talks_own_keeps_the_preview_disabled() {
     assert_eq!(button.help.as_deref(), Some("Pick a voice to hear it"));
     assert!(texts(&rt).iter().any(|t| t == "Hear it"));
     press_at(&mut rt, "team-voice-play");
+    assert_eq!(trace.started.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+// case: VoicePlay.tsx:22,33–37,50 — no host mounts no preview; refused playback restores the button.
+#[test]
+fn job183_a16_no_preview_host_or_output_is_not_a_playing_sample() {
+    let (_dir, mut rt, trace) = voice_preview_fixture(Some("maple"));
+    trace.no_output.store(true, std::sync::atomic::Ordering::SeqCst);
+    press_at(&mut rt, "team-voice-play");
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while preview_button(&rt).label.as_deref() != Some("Hear Maple") {
+        rt.update_if(|s, tx| crate::poll_data(s, 0.0, tx));
+        rt.frame(0.0);
+        assert!(std::time::Instant::now() < deadline, "the player refusal never lands");
+        std::thread::yield_now();
+    }
+    assert!(texts(&rt).iter().any(|t| t == "The kept greeting could not play."));
+    assert_eq!(trace.started.load(std::sync::atomic::Ordering::SeqCst), 0);
+    rt.update(|s, _| s.voice.audio = None);
+    for _ in 0..4 { rt.frame(0.05); }
+    assert!(!has(&rt, "team-voice-play"));
+    assert!(has(&rt, "team-voice"), "the voice choice still works with no preview host");
+}
+
+// case: voicePreview.ts:64–69 — a host with no kept greeting and no live preview reports unavailable, never fakes sound.
+#[test]
+fn job183_a16_an_uncached_greeting_explains_the_unavailable_first_call() {
+    let (dir, mut rt, trace) = voice_preview_fixture(Some("maple"));
+    std::fs::remove_file(dir.0.join("native/voice-previews/maple.webm")).unwrap();
+    press_at(&mut rt, "team-voice-play");
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while preview_button(&rt).label.as_deref() != Some("Hear Maple") {
+        rt.update_if(|s, tx| crate::poll_data(s, 0.0, tx));
+        rt.frame(0.0);
+        assert!(std::time::Instant::now() < deadline, "the missing greeting never lands");
+        std::thread::yield_now();
+    }
+    assert!(texts(&rt).iter().any(|t| t == "Maple cannot be played here."));
     assert_eq!(trace.started.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
