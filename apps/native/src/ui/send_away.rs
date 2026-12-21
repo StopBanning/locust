@@ -96,7 +96,10 @@ pub(super) fn holds_queue(s: &State, key: &str) -> bool {
 pub(super) fn claim_queue(s: &mut State) -> bool {
     if owns_queue(s) { return true; }
     let Some(key) = s.send_origin.as_ref().map(|origin| origin.draft_key.clone()) else { return true };
-    if s.queue_io.blocked() || s.queue_rows.iter().any(|row| row.key == key) { return false; }
+    if s.queue_io.blocked() || s.queue_rows.iter().any(|row| row.key == key) {
+        s.composer_note = Some("Not queued: a message is still waiting for another new conversation here. Your words are in the box.".into());
+        return false;
+    }
     for other in &mut s.detached_sends {
         if other.origin.draft_key == key { other.origin.queue_key = None; }
     }

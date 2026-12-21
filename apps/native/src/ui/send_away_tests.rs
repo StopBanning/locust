@@ -795,11 +795,15 @@ fn a_message_queued_on_a_starting_row_opened_again_goes_to_that_rows_conversatio
     enter(&mut rt, "for the first");
     assert_eq!(queued_under(&rt), [(fresh.as_str(), "for the first")]);
 
-    // On the other row it can be neither added to nor pressed: it is not that row's.
+    // The other row neither shows it nor can add to it, press it or discard it.
     press(&mut rt, &format!("conversation-open-{fresh}:2"));
+    assert!(composer_wiring::queue_front(&rt.state).is_none());
+    assert!(!rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some("for the first")));
+    rt.update(|s, _| assert!(!composer_wiring::unqueue(s, false)));
     enter(&mut rt, "for the second");
     assert_eq!(queued_under(&rt), [(fresh.as_str(), "for the first")]);
     assert_eq!(rt.state.draft.text, "for the second", "words that were not queued stay in the box");
+    assert!(rt.state.composer_note.as_deref().is_some_and(|note| note.starts_with("Not queued:")));
     let id = rt.state.queue_rows[0].id.clone();
     rt.update(|s, tx| composer_wiring::press_queue_send(s, tx, &fresh, &id, true));
     assert!(rt.state.queue_send_now.is_none() && rt.state.stop_when_named.is_none());
@@ -907,6 +911,8 @@ fn a_background_start_goes_while_new_conversations_are_still_unanswered() {
                 waiting_for: None, name: None, brought_in: None, not_brought_in: None,
             })
         }));
+        // No look at the real `claude agents` from the polls below.
+        s.background_runs.next_poll_at = f64::INFINITY;
         crate::background_runs::choose(s, true);
         assert!(crate::background_runs::chosen(s));
     });

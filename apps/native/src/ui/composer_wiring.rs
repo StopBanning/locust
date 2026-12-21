@@ -434,6 +434,8 @@ pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'
 }
 
 pub(super) fn queue_front(s: &State) -> Option<composer::QueuedRow> {
+    // Another start's message under the shared key is not this row's to show, edit, discard or send.
+    if !crate::send_away::owns_queue(s) { return None; }
     let (key, _) = queue_route(s);
     let own: Vec<_> = composer::queued_in(&s.queue_rows, key.as_deref())
         .into_iter()
