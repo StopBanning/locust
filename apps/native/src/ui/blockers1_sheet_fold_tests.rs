@@ -107,3 +107,107 @@ fn still_says_a_runtime_did_not_report_a_change_it_did_not_see_on_disk() {
     rt.frame(0.0);
     assert!(words(&rt).contains("OpenCode did not report the change"));
 }
+
+// Electron ActivityCard.tsx:923–932 sends the file row's exact path;
+// App.tsx:2268–2274,2326–2335,11180–11190 preserves it across the read and mount.
+fn job181_a35_open_worktree_file(path: &str, file: &[u8], other: &[u8]) -> (Temp, rune::Runtime<State>) {
+    let (dir, mut s) = setup();
+    let root = dir.0.canonicalize().unwrap();
+    let shown = root.join("shown-conversation");
+    let worktree = root.join("recorded-copy");
+    std::fs::create_dir(&shown).unwrap();
+    std::fs::create_dir(&worktree).unwrap();
+    std::fs::write(shown.join(path), other).unwrap();
+    std::fs::write(worktree.join(path), file).unwrap();
+    let store = locust_core::store::Store::new(dir.0.join("data"), dir.0.join("electron")).unwrap();
+    let copy = locust_core::folders::use_folder(&store, &worktree, "2026-12-18T00:00:00Z").unwrap();
+    crate::scenes::thread_rich_scene(&mut s);
+    s.data = Some(store);
+    let pane = s.ledger.as_mut().expect("the mounted conversation");
+    pane.header.folder = Some(shown.to_string_lossy().into_owned());
+    pane.snapshot.turn_metas = vec![ledger::Metadata {
+        mission_id: "worktree-file".into(), workspace_id: Some(copy.id), ..Default::default()
+    }];
+    let path = path.to_owned();
+    let recorded = worktree.join(&path).to_string_lossy().into_owned();
+    let mut rt = rune::Runtime::with_text(s, move |s, _| {
+        let p = Palette::new(true);
+        if let Some(viewer) = crate::reply_actions::viewer_on(s, &p, "darwin", &[]) {
+            viewer
+        } else {
+            let turn = [edit(&recorded, "observed_edit", "observed on disk", None)];
+            turn_foot_card(&turn, &p, s, "worktree", None).unwrap()
+        }
+    }, (1219.0, 800.0), rune::Env::new(true, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")));
+    rt.frame(0.0);
+    let key = format!("worktree/seen/{}/view", worktree.join(&path).display());
+    let point = rt.find(&key).unwrap_or_else(|| panic!("no mounted Open: {key}"));
+    rt.pointer_down(point.0, point.1);
+    rt.pointer_up(point.0, point.1);
+    rt.frame(0.25);
+    assert_eq!(rt.state.file_view_folder.as_deref(), Some(worktree.as_path()), "the viewer owns the recorded copy (App.tsx:2330,11184–11185)");
+    (dir, rt)
+}
+
+// case: FileViewer.tsx:356–358 — Open shows the parsed document at the file row's absolute path.
+#[test]
+fn job181_a35_a_document_opened_from_a_worktree_keeps_its_structured_words() {
+    let (_dir, rt) = job181_a35_open_worktree_file("report.docx",
+        include_bytes!("../../../desktop/test/documents/report-python-docx.docx"), b"not the document");
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.role == "heading"
+        && e.text.as_deref() == Some("Quarterly Report")), "worktree document: {}", words(&rt));
+    assert!(rt.find("file-reader/code").is_none());
+}
+
+// case: FileViewer.tsx:353–355 — Open shows the workbook from the recorded path, not the selected folder.
+#[test]
+fn job181_a35_a_worktree_spreadsheet_keeps_its_own_cells() {
+    let (_dir, rt) = job181_a35_open_worktree_file("budget.csv", b"Category,Value\nWorktree,560\n", b"Category,Value\nWrong folder,500\n");
+    assert!(rt.find("sheet/grid").is_some(), "worktree workbook grid");
+    let visible = words(&rt);
+    assert!(visible.contains("Worktree") && visible.contains("560") && !visible.contains("Wrong folder"), "{visible}");
+}
+
+// case: App.tsx:2268–2274,11184–11185; FileViewer.tsx:350–352 — page data belongs to the opened path.
+// Feed the read response directly: PDFKit's actual extraction is Mac-only.
+#[test]
+fn job181_a35_the_file_viewer_uses_the_opened_pdf_page_record() {
+    let (dir, mut s) = setup();
+    let worktree = dir.0.join("copy");
+    let path = "report.pdf";
+    let reading = |pages| crate::pdf::ReadablePdf {
+        pdf: path.into(), text: None, pictures: vec!["fixture-page.png".into()], pages
+    };
+    crate::pdf_pages_ui::keep(&dir.0, path, reading(1));
+    crate::pdf_pages_ui::keep(&worktree, path, reading(2));
+    crate::reply_actions::install_view(&mut s, crate::reply_actions::FileTarget {
+        path: path.into(), start: 0, end: 0,
+    }, Ok("extracted from the copy".into()), Some(&worktree));
+    let mut rt = rune::Runtime::new(s, |s, _| {
+        crate::reply_actions::viewer_on(s, &Palette::new(true), "darwin", &[]).unwrap()
+    }, (1219.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let visible = words(&rt);
+    assert!(visible.contains("1 of 2") && !visible.contains("1 of 1"), "{visible}");
+}
+
+// case: Desktop workspace text is a confined read (main/index.ts WORKSPACE_TEXT_CHANNEL).
+// The Office decoder gets only an admitted local file, just as the text decoder does.
+#[test]
+fn job181_a35_the_office_viewer_does_not_replace_folder_authority_with_a_whole_path() {
+    let (dir, mut s) = setup();
+    let outside = Temp(dir.0.with_extension("elsewhere"));
+    std::fs::create_dir(&outside.0).unwrap();
+    let path = outside.0.join("report.docx");
+    std::fs::write(&path, include_bytes!("../../../desktop/test/documents/report-python-docx.docx")).unwrap();
+    crate::reply_actions::open_file(&mut s, crate::reply_actions::FileTarget {
+        path: path.to_string_lossy().into_owned(), start: 0, end: 0,
+    });
+    let mut rt = rune::Runtime::new(s, |s, _| {
+        crate::reply_actions::viewer_on(s, &Palette::new(true), "darwin", &[]).unwrap()
+    }, (1219.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let visible = words(&rt);
+    assert!(visible.contains("This file is outside the conversation's folder.") && !visible.contains("Quarterly Report"), "{visible}");
+}
