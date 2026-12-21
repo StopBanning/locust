@@ -3101,6 +3101,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= side_chat::poll(s);
     changed |= review_changes::poll(s, tx);
     changed |= compare_view::poll_file_work(s);
+    changed |= compare_view::poll_in_place(s);
     changed |= compare_view::poll(s);
     changed |= compare_view::poll_kept_sources(s);
     changed |= tune_teammate::poll(s);

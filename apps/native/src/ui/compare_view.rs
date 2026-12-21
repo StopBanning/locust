@@ -155,6 +155,14 @@ pub(super) struct CompareState {
     pub(super) mode_menu: bool,
     pub(super) picks: Vec<ComparePick>,
     pub(super) changes: bool,
+    /// What App.tsx:2877-2895 asks main about the open folder while Compare is on: whether a comparison that edits
+    /// would work in the folder itself. The answer is kept with the folder it is about.
+    in_place_job: rune::Latest<(PathBuf, bool)>,
+    in_place_asked: Option<PathBuf>,
+    pub(super) in_place: Option<(PathBuf, bool)>,
+    /// A test's smaller copy limits, so a folder is too big to copy without 20,000 files in it.
+    #[cfg(test)]
+    pub(super) copy_limits: Option<locust_core::routine_copy::Limits>,
     pub(super) effort_menu: Option<usize>,
     pub(super) model_menu: Option<usize>,
     pub(super) compares: Vec<Compare>,
@@ -690,16 +698,59 @@ fn resolve_changes_in(
     if !changes {
         return (None, None);
     }
-    if let Some(f) = folder {
-        if is_git_repo(f) {
-            (None, git_head(f))
-        } else if copy_refusal(f, limits).is_none() {
-            (Some(ChangesIn::Copy), None)
-        } else {
-            (Some(ChangesIn::Folder), None)
-        }
-    } else {
-        (Some(ChangesIn::Folder), None)
+    if works_in_place(folder, limits) {
+        return (Some(ChangesIn::Folder), None);
+    }
+    match folder {
+        Some(f) if is_git_repo(f) => (None, git_head(f)),
+        _ => (Some(ChangesIn::Copy), None),
+    }
+}
+
+/// main/index.ts:8488-8490 (COMPARE_IN_PLACE_CHANNEL): no git project, and too big to copy. The start and the line
+/// that warns of it before the start both ask here, so they cannot disagree.
+fn works_in_place(folder: Option<&Path>, limits: Option<locust_core::routine_copy::Limits>) -> bool {
+    folder.is_none_or(|f| !is_git_repo(f) && copy_refusal(f, limits).is_some())
+}
+
+/// Ask whether a comparison that edits would work in the open folder itself, off the window's thread: it counts the
+/// folder's files. Asked as Compare is switched on and again for another folder (App.tsx:2877-2895).
+pub(super) fn ask_in_place(s: &mut State) {
+    if s.compare.composer_mode == CompareComposerMode::Direct {
+        // Switched on again, it is asked again: the folder may have grown.
+        s.compare.in_place_asked = None;
+        return;
+    }
+    let Some(folder) = active_folder(s) else { return };
+    if s.compare.in_place_asked.as_ref() == Some(&folder) {
+        return;
+    }
+    s.compare.in_place_asked = Some(folder.clone());
+    #[cfg(test)]
+    let limits = s.compare.copy_limits;
+    #[cfg(not(test))]
+    let limits = None;
+    s.compare.in_place_job.request((folder, limits), |(folder, limits)| {
+        let in_place = works_in_place(Some(&folder), limits);
+        (folder, in_place)
+    });
+}
+
+pub(super) fn poll_in_place(s: &mut State) -> bool {
+    ask_in_place(s);
+    let Some(answer) = s.compare.in_place_job.take() else { return false };
+    let changed = s.compare.in_place.as_ref() != Some(&answer);
+    s.compare.in_place = Some(answer);
+    changed
+}
+
+/// The answer for the folder open now, never the last folder's; until it lands, Electron's own starting value (App.tsx
+/// `compareInPlace`, false). With no folder at all nothing is copied (`works_in_place`), so that is what is said.
+fn in_place_here(s: &State) -> bool {
+    match (active_folder(s), &s.compare.in_place) {
+        (Some(folder), Some((asked, in_place))) => *asked == folder && *in_place,
+        (Some(_), None) => false,
+        (None, _) => works_in_place(None, None),
     }
 }
 
@@ -735,6 +786,7 @@ pub(super) fn file_work_busy(s: &State) -> bool {
 }
 
 pub(super) fn set_file_work_waker(s: &State, waker: Waker) {
+    s.compare.in_place_job.set_waker(waker.clone());
     s.compare.file_work.set_waker(waker);
 }
 
@@ -2502,6 +2554,69 @@ pub(super) fn benchmark_entries(s: &State) -> Vec<BenchmarkEntry> {
 
 // ---- Composer controls ----------------------------------------------------------------------------------------------
 
+/// Composer.tsx:98-101.
+const AUTO_COMPARE_CONSEQUENCE: &str = "Each model works in its own copy and runs what it needs without asking; only the one you keep comes into your folder. A copy is not a wall: like Auto anywhere, a model can still change files outside it.";
+/// Composer.tsx:103-106: the same choice in a folder too big to copy.
+const AUTO_COMPARE_IN_PLACE: &str = "This folder is too big to copy, so each model works in the folder itself and runs what it needs without asking: every model\u{2019}s changes land in your folder as it makes them, whichever one you keep.";
+/// Composer.tsx:2548,2652.
+const ASK_COMPARE_CONSEQUENCE: &str = "Each model answers. Nothing in your folder changes.";
+
+/// Composer.tsx:1095: models are picked, so the box speaks for the comparison and not for one route.
+pub(super) fn comparing(s: &State) -> bool {
+    s.compare.composer_mode != CompareComposerMode::Direct && !s.compare.picks.is_empty()
+}
+
+fn auto_consequence(s: &State) -> &'static str {
+    if in_place_here(s) { AUTO_COMPARE_IN_PLACE } else { AUTO_COMPARE_CONSEQUENCE }
+}
+
+/// What the mode chip says while models are picked, and its hover (Composer.tsx:2647-2657): Auto only when Settings'
+/// Auto is on, otherwise the columns run in Edit and the chip says so.
+pub(super) fn comparison_mode_words(s: &State) -> Option<(&'static str, String)> {
+    if !comparing(s) {
+        return None;
+    }
+    Some(if !s.compare.changes {
+        ("Ask", ASK_COMPARE_CONSEQUENCE.to_owned())
+    } else {
+        (if s.settings_panel.settings.auto_mode { "Auto" } else { "Edit" }, format!("Auto: {}", auto_consequence(s)))
+    })
+}
+
+/// "What the comparison does" (Composer.tsx:2544-2575), over the mode chip in the permission modes' place. Electron
+/// greys Auto only on a refusal main has not given since 0.555 (main/index.ts:8486), so neither row is ever greyed.
+pub(super) fn comparison_mode_menu(s: &State, l: &crate::look::controls::Look) -> El {
+    let mut menu = crate::window_glass::frosted_surface(s, l.dark,
+        crate::thread_view::menu_card(l, "comparison-mode-menu", crate::thread_view::MENU_W, "mode-chip"))
+        .label("What the comparison does");
+    for (edits, key, name, consequence) in [
+        (false, "comparison-mode-ask", "Ask", ASK_COMPARE_CONSEQUENCE),
+        (true, "comparison-mode-auto", "Auto", auto_consequence(s)),
+    ] {
+        let chosen = s.compare.changes == edits;
+        menu = menu.child(crate::thread_view::menu_item(l, key, name, Some((consequence, l.c("text-muted"))), chosen, true)
+            .role("menuitemradio").checked(chosen).focusable(true)
+            .on_press(move |s: &mut State| choose_comparison_mode(s, edits)));
+    }
+    menu
+}
+
+/// Composer.tsx:2559-2564: choosing Auto here is switching Auto on, as in the permission modes' menu.
+fn choose_comparison_mode(s: &mut State, edits: bool) {
+    if edits {
+        crate::thread_view::enable_auto_mode(s);
+    }
+    s.compare.changes = edits;
+    s.mode_menu = false;
+}
+
+/// The digit of a row in that menu (Composer.tsx `menuRowFromDigit`), while it is the menu that is open.
+pub(super) fn comparison_mode_digit(s: &mut State, nth: usize) -> bool {
+    let Some(edits) = [false, true].get(nth).copied() else { return false };
+    choose_comparison_mode(s, edits);
+    true
+}
+
 pub(super) fn asking_label(s: &State) -> Option<String> {
     if s.compare.composer_mode == CompareComposerMode::Direct || s.compare.picks.is_empty() {
         return None;
@@ -2734,13 +2849,6 @@ pub(super) fn composer_picks_row(s: &State, l: &crate::look::controls::Look) -> 
         }
         r = r.child(slot_row);
     }
-    let changes_label = if s.compare.changes { "Changes" } else { "Answers" };
-    r = r.child(
-        crate::look::controls::composer_chip(l, None, changes_label, s.compare.changes)
-            .key("compare-changes-toggle")
-            .role("button")
-            .on_press(|s: &mut State| s.compare.changes = !s.compare.changes),
-    );
     if let Some(slot_idx) = s.compare.model_menu {
         let mut menu = row().key("compare-slot-model-menu").w_full().gap(6.0).px(6.0).wrap();
         // RoutePicker.tsx:533–538: a model's record is news on a comparison choice, not on a direct route.

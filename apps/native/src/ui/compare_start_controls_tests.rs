@@ -1,0 +1,134 @@
+//! The controls that set a comparison up, before it starts (Composer.tsx, RoutePicker.tsx, App.tsx `startCompare`),
+//! pressed as a person presses them. Electron has no test of its own for most of them; where it has one, the test here
+//! names it on a `// case:` line.
+use super::*;
+use locust_core::compare::{Compare, CompareStore};
+
+const COMPOSER: &str = include_str!("../../../desktop/src/renderer/src/components/Composer.tsx");
+
+const OWN_COPY: &str = "Each model works in its own copy and runs what it needs without asking; only the one you keep comes into your folder. A copy is not a wall: like Auto anywhere, a model can still change files outside it.";
+const IN_PLACE: &str = "This folder is too big to copy, so each model works in the folder itself and runs what it needs without asking: every model’s changes land in your folder as it makes them, whichever one you keep.";
+const ANSWERS: &str = "Each model answers. Nothing in your folder changes.";
+
+fn one(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("no element {key} on screen"))
+}
+
+fn compare_on(rt: &mut Runtime<State>) {
+    click(rt, "compare-mode-chip");
+    click(rt, "compare-mode-compare");
+}
+
+/// A folder over the test's own limits, which are counted by the same job the app counts with.
+fn too_big(rt: &mut Runtime<State>, folder: &Path) {
+    std::fs::write(folder.join("big.bin"), [b'x'; 64]).unwrap();
+    rt.update(|s, _| s.compare.copy_limits = Some(locust_core::routine_copy::Limits { files: 1, bytes: 10 }));
+}
+
+/// Send what is in the box and read back the comparison the store was given.
+fn sent(rt: &mut Runtime<State>, store: &Store, words: &str) -> Compare {
+    type_and_send(rt, words);
+    pump(rt, "the comparison to be kept", |s| s.compare.active_id.is_some());
+    let id = rt.state.compare.active_id.clone().unwrap();
+    CompareStore::from_store(store).unwrap().get(&id).unwrap().unwrap()
+}
+
+// ---- What the comparison does (Composer.tsx:2544-2575, :2643-2660) ----------------------------------------------------
+
+#[test]
+fn auto_says_before_the_start_that_a_folder_too_big_to_copy_is_edited_itself() {
+    assert!(COMPOSER.replace("\\u2019", "’").contains(IN_PLACE), "Electron's own sentence");
+    let (dirs, store, mut rt) = window();
+    let _hooks = native::hooks::install(store.clone(), None);
+    too_big(&mut rt, &dirs.0.join("work"));
+    compare_on(&mut rt);
+    pump(&mut rt, "the folder to be measured", |s| s.compare.in_place.is_some());
+    click(&mut rt, "mode-chip");
+    assert_eq!(one(&rt, "comparison-mode-menu").label.as_deref(), Some("What the comparison does"));
+    assert!(text_in(&rt, "comparison-mode-auto").contains(&IN_PLACE.to_owned()), "{:?}", text_in(&rt, "comparison-mode-auto"));
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some(OWN_COPY)), "no copy is promised here");
+    assert!(CompareStore::from_store(&store).unwrap().list().unwrap().is_empty(), "said before anything starts");
+}
+
+#[test]
+fn auto_promises_a_copy_where_the_folder_fits_one() {
+    assert!(COMPOSER.contains(OWN_COPY) && COMPOSER.contains(ANSWERS));
+    let (_dirs, store, mut rt) = window();
+    let _hooks = native::hooks::install(store, None);
+    compare_on(&mut rt);
+    pump(&mut rt, "the folder to be measured", |s| s.compare.in_place.is_some());
+    click(&mut rt, "mode-chip");
+    assert!(text_in(&rt, "comparison-mode-ask").contains(&ANSWERS.to_owned()));
+    assert!(text_in(&rt, "comparison-mode-auto").contains(&OWN_COPY.to_owned()));
+}
+
+// App.tsx:2877-2895: asked again for another folder, and the last folder's answer is not this one's.
+#[test]
+fn the_warning_is_about_the_folder_open_now() {
+    let (dirs, store, mut rt) = window();
+    let _hooks = native::hooks::install(store, None);
+    too_big(&mut rt, &dirs.0.join("work"));
+    compare_on(&mut rt);
+    pump(&mut rt, "the big folder to be measured", |s| s.compare.in_place.is_some());
+    click(&mut rt, "mode-chip");
+    assert!(text_in(&rt, "comparison-mode-auto").contains(&IN_PLACE.to_owned()));
+    let small = dirs.0.join("small");
+    std::fs::create_dir_all(&small).unwrap();
+    std::fs::write(small.join("a.txt"), "hi").unwrap();
+    let folder = small.to_string_lossy().into_owned();
+    rt.update(move |s, _| s.teammates[0].folder = Some(folder));
+    settle(&mut rt);
+    assert!(text_in(&rt, "comparison-mode-auto").contains(&OWN_COPY.to_owned()), "the big folder's answer is not this one's");
+    pump(&mut rt, "the small folder to be measured", |s| s.compare.in_place.as_ref().is_some_and(|(at, _)| *at == small));
+    assert_eq!(rt.state.compare.in_place.as_ref().map(|(_, in_place)| *in_place), Some(false));
+}
+
+#[test]
+fn choosing_auto_turns_auto_on_and_the_chip_says_what_will_run() {
+    let (_dirs, store, mut rt) = window();
+    compare_on(&mut rt);
+    assert_eq!(one(&rt, "mode-chip").label.as_deref(), Some("Mode: Ask"));
+    // Picked for editing with Settings' Auto off, the columns run in Edit, and the chip says so (Composer.tsx:2655).
+    rt.update(|s, _| s.compare.changes = true);
+    settle(&mut rt);
+    assert_eq!(one(&rt, "mode-chip").label.as_deref(), Some("Mode: Edit"));
+    rt.update(|s, _| s.compare.changes = false);
+
+    click(&mut rt, "mode-chip");
+    click(&mut rt, "comparison-mode-auto");
+    assert!(rt.state.compare.changes, "the models may edit");
+    assert!(locust_core::workspace_settings::load(&store).unwrap().auto_mode, "choosing Auto is switching it on");
+    assert!(!rt.state.mode_menu, "and the menu goes");
+    assert_eq!(one(&rt, "mode-chip").label.as_deref(), Some("Mode: Auto"));
+
+    click(&mut rt, "mode-chip");
+    click(&mut rt, "comparison-mode-ask");
+    assert!(!rt.state.compare.changes);
+    assert_eq!(one(&rt, "mode-chip").label.as_deref(), Some("Mode: Ask"));
+    assert_eq!(rt.state.composer_mode, None, "the box's own permission mode is not what was chosen");
+}
+
+#[test]
+fn a_digit_picks_the_row_of_the_menu_that_is_open() {
+    let (_dirs, _store, mut rt) = window();
+    compare_on(&mut rt);
+    click(&mut rt, "mode-chip");
+    rt.update(|s, tx| assert!(on_key(s, &KeyEvent::from(Key::Text("2".into())), tx)));
+    assert!(rt.state.compare.changes, "the second row is Auto");
+    assert!(!rt.state.mode_menu);
+    assert_eq!(rt.state.composer_mode, None, "not the second permission mode");
+}
+
+// Composer.tsx:1095,2577: until a model is picked the chip and its menu are the permission mode's.
+#[test]
+fn the_permission_modes_are_there_until_a_model_is_picked() {
+    let (_dirs, _store, mut rt) = window();
+    rt.update(|s, _| {
+        s.compare.composer_mode = compare_view::CompareComposerMode::Compare;
+        s.compare.picks.clear();
+    });
+    click(&mut rt, "mode-chip");
+    assert!(rt.find("mode-menu").is_some());
+    assert!(rt.find("comparison-mode-menu").is_none());
+}

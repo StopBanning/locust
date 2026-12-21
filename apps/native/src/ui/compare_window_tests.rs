@@ -1844,3 +1844,6 @@ fn compare_background_refusal_preserves_newer_words_and_the_original_owner() {
         assert_eq!(rt.state.send_refusals.get(&original).map(String::as_str), Some(locust_core::compare::UNREADABLE));
     }
 }
+
+#[path = "compare_start_controls_tests.rs"]
+mod compare_start_controls_tests;

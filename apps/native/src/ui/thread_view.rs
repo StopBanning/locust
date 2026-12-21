@@ -1180,9 +1180,13 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let mode_now = target.mode(s, mode_runtime);
         // Your own agent's chip says the mode it was set to from its own (Composer.tsx:2624 says the mode in force).
         let own_mode = own_mode_chosen(mode_runtime);
-        let mode_word = own_mode.as_deref().unwrap_or(locust_core::mode_facts::fact(&mode_now).chip);
+        // While models are being picked the chip is the comparison's (Composer.tsx:2647-2657).
+        let compare_mode = crate::compare_view::comparison_mode_words(s);
+        let mode_word = compare_mode.as_ref().map(|(word, _)| *word)
+            .unwrap_or_else(|| own_mode.as_deref().unwrap_or(locust_core::mode_facts::fact(&mode_now).chip));
         let has_connectors = s.connectors.connectors.as_ref().is_some_and(|c| !c.is_empty());
-        let mode_tip = locust_core::mode_facts::connectors_note(mode_runtime, &mode_now, has_connectors)
+        let mode_tip = compare_mode.as_ref().map(|(_, said)| said.clone())
+            .or_else(|| locust_core::mode_facts::connectors_note(mode_runtime, &mode_now, has_connectors))
             .unwrap_or_else(|| "Permission mode".to_owned());
         // Where the turn runs: the conversation's own folder once it has one (native::resolve_run_folder), else where
         // native::folder_for starts a new one: the teammate's own folder, else the one Locust has open.
@@ -1200,7 +1204,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .expanded(s.mode_menu)
             .on_hover_change(|s: &mut State, over, _| s.mode_chip_hover = over)
             .role("button")
-            .label(format!("Mode: {}", own_mode.as_deref().unwrap_or(locust_core::mode_facts::fact(&mode_now).name)))
+            .label(format!("Mode: {}", compare_mode.as_ref().map(|(word, _)| *word)
+                .unwrap_or_else(|| own_mode.as_deref().unwrap_or(locust_core::mode_facts::fact(&mode_now).name))))
             .on_press(|s: &mut State| {
                 s.mode_menu = !s.mode_menu;
                 s.reference_menu = false;
@@ -1269,7 +1274,12 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         overlays.extend(crate::voice_panel::mic_notice(s, p));
         overlays.extend(crate::reference_chips::folder_menu(s, &l));
         if s.mode_menu {
-            overlays.push(mode_menu(s, &l, teammate, &mode_now));
+            // Composer.tsx:2544,2577: one or the other, over the same chip.
+            overlays.push(if crate::compare_view::comparing(s) {
+                crate::compare_view::comparison_mode_menu(s, &l)
+            } else {
+                mode_menu(s, &l, teammate, &mode_now)
+            });
         }
         if let Some(menu) = context_ring::menu(s, p) {
             // Composer.tsx:2721–2751 nests this under the ring's anchor. shell.css:13369–13373,
@@ -2096,6 +2106,9 @@ pub(super) fn mode_menu_digit(s: &mut State, event: &KeyEvent) -> bool {
     let Key::Text(typed) = &event.key else { return false };
     let held = Held { ctrl: event.mods.ctrl, meta: event.mods.cmd, alt: event.mods.alt, shift: event.mods.shift };
     let Some(nth) = menu_row_from_digit(typed, held, false) else { return false };
+    if crate::compare_view::comparing(s) {
+        return crate::compare_view::comparison_mode_digit(s, nth);
+    }
     let Some(teammate) = composer_target(s).map(|target| target.teammate) else { return false };
     let runtime = mode_menu_runtime(s, teammate);
     let own = locust_core::mode_facts::own_agent_modes(&runtime);
@@ -2120,7 +2133,7 @@ pub(super) fn mode_menu_digit(s: &mut State, event: &KeyEvent) -> bool {
 }
 
 /// Settings' Auto switch, turned on where the person chose Auto (Electron's onEnableAutoMode).
-fn enable_auto_mode(s: &mut State) {
+pub(super) fn enable_auto_mode(s: &mut State) {
     let Some(store) = s.data.clone() else { return };
     if let Ok(mut settings) = crate::workspace_settings::load(&store)
         && !settings.auto_mode
