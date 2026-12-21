@@ -1438,7 +1438,14 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .code_block_font(type_::REPLY_CODE)
         .code_block(
             color(if p.dark { "#16191a" } else { "#f7f7f4" }),
-            if p.dark { Color::WHITE.alpha(0.07) } else { p.text.alpha(0.09) },
+            // `.lc-code { border: 1px solid var(--lc-border-card) }` (shell.css:16268).
+            if p.glass {
+                crate::look::controls::Look::of(p).c("border-card")
+            } else if p.dark {
+                Color::WHITE.alpha(0.07)
+            } else {
+                p.text.alpha(0.09)
+            },
         )
         .code_block_text(p.secondary)
         .wide_fade(0.0)
@@ -1447,7 +1454,8 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
             stroke: 1.0,
             badge_font: type_::REPLY_CODE_BADGE,
             badge_text: p.muted,
-            badge_fill: color(if p.dark { "#1b1e1f" } else { "#fcfbf9" }),
+            // `.lc-code__lang { background: var(--lc-bg-raised-2) }` (shell.css:16284-16292), a wash in Liquid glass.
+            badge_fill: crate::look::controls::Look::of(p).c("bg-raised-2"),
             badge_border: p.hairline,
         })
         // `.lc-code`'s 10 by 12 plus its 1px border: Rune measures the padding from the card's outer edge, CSS inside the border.
@@ -1509,12 +1517,13 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
     let framed: std::collections::HashSet<String> = pictures.keys().cloned().collect();
     let style = reply_style(p, &s.settings_panel.settings.reply_size);
     let dark = p.dark;
+    let page = *p;
     let secondary = p.secondary;
 
     let file_menu_owner = inline_file_menu::owner(s);
     let render_md_chunk = |chunk: String| -> El {
-        let frame_palette = Palette::new(dark);
-        let picture_palette = Palette::new(dark);
+        let frame_palette = page;
+        let picture_palette = page;
         let feedback = feedback.clone();
         let undrawn = undrawn.clone();
         let math_pngs = math_pngs.clone();
@@ -1583,7 +1592,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
             .highlight(move |language, code| highlight_reply_code(live, language, code))
             .diagram_frame({
                 let tabs = diagram_tabs.clone();
-                let palette = Palette::new(dark);
+                let palette = page;
                 move |card, frame| {
                     let key = body_key(frame.source);
                     let code_on = tabs.get(&key).copied().unwrap_or(false);

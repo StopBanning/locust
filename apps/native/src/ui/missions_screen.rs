@@ -550,7 +550,10 @@ fn mission_row(
             .label(label)
             .checked(is_picked);
         if is_picked {
-            boxed = boxed.child(text("✓".to_owned()).font(l.ty.mono).color(l.c("bg-raised")));
+            // The tick is cut out of the lime in the solid ground's colour, in Liquid glass too: Electron's box is the
+            // system's own checkbox, whose tick no token of the page's reaches.
+            let tick = crate::look::tokens(l.dark).color("bg-raised");
+            boxed = boxed.child(text("✓".to_owned()).font(l.ty.mono).color(tick));
         }
         if live {
             boxed = crate::hover::tip(s, l, &format!("missions-pick-tip-{key}"), STILL_RUNNING, boxed.opacity(0.35).disabled(true));

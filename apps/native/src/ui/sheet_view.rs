@@ -117,7 +117,8 @@ fn sheet_view(book: &Workbook, shown: usize, key: Option<WorkbookKey>, p: &Palet
         // The hover declaration replaces bg-control with a transparent CSS surface. Composite the
         // surface in CSS sRGB on the actual Native viewer's bg-sidebar before setting Rune's hover fill.
         let hover = theme.color("hover-surface");
-        let hover_fill = css_surface_on(hover, p.sidebar);
+        // In Liquid glass there is no solid ground to composite it on, and the hover is the wash itself.
+        let hover_fill = if p.glass { hover } else { css_surface_on(hover, p.sidebar) };
         for (i, one) in book.sheets.iter().enumerate() {
             let key = key.clone();
             // .lc-sheet__tab (shell.css:21374–21399): same ground even when selected.

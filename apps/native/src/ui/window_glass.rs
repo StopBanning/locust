@@ -312,9 +312,16 @@ pub(crate) fn sidebar_look(s: &State, dark: bool) -> Look {
     if liquid(s) { Look::on_glass(dark, Glass::Sidebar) } else { Look::new(dark) }
 }
 
+/// The palette of this window's page: in Liquid glass its grounds are washes over the glass, and every screen that asks
+/// `Look::of` it reads the sheet's Liquid tokens; in any other look, the ordinary one.
+pub(crate) fn page_palette(s: &State, dark: bool) -> Palette {
+    let p = Palette::new(dark);
+    if liquid(s) { p.on_glass() } else { p }
+}
+
 /// The sidebar's palette, its quiet words as `sidebar_look`'s (shell.css:25481 `--lc-text-muted: var(--lc-text-secondary)`).
 pub(crate) fn sidebar_palette(s: &State, dark: bool) -> Palette {
-    let p = Palette::new(dark);
+    let p = page_palette(s, dark);
     if liquid(s) { Palette { muted: p.secondary, ..p } } else { p }
 }
 

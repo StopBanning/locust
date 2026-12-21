@@ -1068,3 +1068,84 @@ fn the_message_box_shows_the_keyboards_focus_in_liquid_too() {
         }
     }
 }
+
+/// `token` as `dark`'s page says it: the Liquid block's own value in Liquid glass, else Standard's.
+fn page_token(token: &str, dark: bool, liquid: bool) -> Color {
+    if liquid {
+        crate::look::parse_color(glass_css_value(dark, &format!("--lc-{token}:"))).unwrap()
+    } else {
+        Look::new(dark).c(token)
+    }
+}
+
+// shell.css:25384-25385, "the surfaces inside it (cards, fields, controls, bubbles) are washes of white instead of solid
+// greys, so they sit on the glass rather than cover it": on the page itself, not only in what floats. In Standard each
+// is the ground it was.
+#[test]
+fn the_pages_own_surfaces_are_washes_only_in_liquid() {
+    let whats_new = float("app-window", raised, |s| {
+        crate::pages::show(s, crate::pages::Page::Settings);
+        s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
+        s.home.changelog = crate::changelog::entries(
+            &(0..17).map(|n| format!("## 0.{}.0 - 2026-09-23\n\n### New\n\n- Change {n}.\n", 281 - n)).collect::<String>());
+        s.home.changelog_read = true;
+        s.home.changelog_shown = 2;
+    }, nothing);
+    let home = float("app-window", raised, |s| {
+        crate::apply_team(s, vec![a_teammate("tm_wren", "Wren")]);
+        s.demo = true;
+        s.settings_panel.agents = Some(Vec::new());
+        crate::pages::show(s, crate::pages::Page::Home);
+    }, nothing);
+    for dark in [true, false] {
+        for liquid in [true, false] {
+            let at = format!("dark {dark}, Liquid {liquid}");
+            let rt = shown(&whats_new, dark, liquid);
+            // `.lc-release__version` (6078-6086), `.lc-button` (686-690), `.lc-settings__navitem.is-current` (5984-5985)
+            // and `.lc-search` in the sidebar.
+            for (key, ground) in [("release-version-0.281.0", "bg-raised"), ("whats-new-older", "bg-control"),
+                ("settings-nav-whatsnew", "bg-selected"), ("sidebar-search-box", "bg-raised-2")] {
+                let drawn = info(&rt, key).unwrap_or_else(|| panic!("{key}, {at}"));
+                assert_eq!(drawn.fill, page_token(ground, dark, liquid), "{key} is on --lc-{ground}, {at}");
+            }
+            assert_eq!(info(&rt, "release-version-0.281.0").unwrap().border, page_token("border-card", dark, liquid), "{at}");
+            // `.lc-hometeam__card` on Home.
+            let rt = shown(&home, dark, liquid);
+            let card = info(&rt, "home-card-tm_wren").unwrap_or_else(|| panic!("the team card, {at}"));
+            assert_eq!((card.fill, card.border), (page_token("bg-raised", dark, liquid), page_token("border-card", dark, liquid)), "{at}");
+        }
+    }
+}
+
+// shell.css:5957-5960 and 5984-5988: the rule for the page you are on comes after `:hover`, so the pointer changes nothing
+// about its ground. Rune lays a hover over the fill, and over a wash a second one would show.
+#[test]
+fn the_page_you_are_on_keeps_its_ground_under_the_pointer_in_liquid() {
+    let settings = float("app-window", raised, |s| {
+        crate::pages::show(s, crate::pages::Page::Settings);
+        s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
+    }, nothing);
+    for dark in [true, false] {
+        let mut rt = shown(&settings, dark, true);
+        let rest = rt.painted_fill("settings-nav-app").expect("the page's entry");
+        let (x, y) = rt.find("settings-nav-app").unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..8 { rt.frame(0.05); }
+        assert_eq!(info(&rt, "settings-nav-app").unwrap().hover, 1.0, "the pointer is on it");
+        assert!((rt.painted_fill("settings-nav-app").unwrap().a - rest.a).abs() < 0.002, "dark {dark}");
+    }
+}
+
+// shell.css:7514 `color-mix(in srgb, var(--lc-tile) 11%, var(--lc-bg-raised))`. CSS mixes a see-through colour by how much
+// of it there is: 11% of a solid hue over .045 of white is .15 in all, and most of what shows is the hue.
+#[test]
+fn a_hue_mixed_into_a_wash_is_not_drowned_by_it() {
+    use crate::look::controls::mix_in;
+    let (hue, solid) = (color("#3060c0"), color("#191c1d"));
+    assert_eq!(mix_in(solid, hue, 0.11), solid.mix(hue, 0.11), "over a solid ground, as it was");
+    let mixed = mix_in(Color::WHITE.alpha(0.045), hue, 0.11);
+    let share = 0.11 / (0.11 + 0.045 * 0.89);
+    assert!((mixed.a - (0.11 + 0.045 * 0.89)).abs() < 0.001, "{}", mixed.a);
+    let red = rune::color::srgb_encode(mixed.r);
+    assert!((red - (48.0 / 255.0 * share + (1.0 - share))).abs() < 0.002, "{red}");
+}

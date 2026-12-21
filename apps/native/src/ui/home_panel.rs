@@ -2234,7 +2234,7 @@ fn home_team_card(
     let raised = l.c("bg-raised");
     let (edge, ground) = match tone {
         Some("live") => (l.c("border-strong"), raised),
-        Some("amber") => (l.c("border-card").mix(l.c("amber-text"), 0.45), raised.mix(l.c("amber-text").alpha(1.0), 0.05)),
+        Some("amber") => (l.c("border-card").mix(l.c("amber-text"), 0.45), crate::look::controls::mix_in(raised, l.c("amber-text").alpha(1.0), 0.05)),
         _ => (l.c("border-card"), raised),
     };
     let id = mate.id.clone();

@@ -2281,7 +2281,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         let mut item = col().key(format!("settings-nav-{}", id.as_str())).w_full().gap(2.0)
             .px(10.0).py(6.0).radius(crate::look::shape::SETTINGS_PANEL_SETTINGS_NAV).border(1.0, rune::Color::TRANSPARENT).border_layout()
             .role("button").label(entry.label).focusable(true)
-            .hover_group().hover(l.c(if selected { "bg-selected" } else { "bg-raised-2" })).child(label_row)
+            // The page you are on keeps its ground under the pointer (shell.css:5984 comes after :5957).
+            .hover_group().hover(if selected { rune::Color::TRANSPARENT } else { l.c("bg-raised-2") }).child(label_row)
             .on_press_tx(move |s: &mut State, tx| {
                 let query = s.settings_panel.search.text.trim();
                 if crate::pages::is(s, crate::pages::Page::Settings) && (query.is_empty() || settings_pages::page_matches(settings_pages::page_by_id(id), query)) {

@@ -13,8 +13,11 @@ pub(super) enum StatusTone {
     Red,
 }
 
+/// The window's colours by name. `glass` says the page they are for is drawn in Liquid glass (`on_glass`).
+#[derive(Clone, Copy)]
 pub(super) struct Palette {
     pub(super) dark: bool,
+    pub(super) glass: bool,
     pub(super) bg: Color,
     pub(super) sidebar: Color,
     pub(super) raised: Color,
@@ -60,6 +63,7 @@ impl Palette {
 
         Self {
             dark,
+            glass: false,
             bg,
             sidebar,
             raised,
@@ -77,6 +81,19 @@ impl Palette {
             green,
             amber,
             red,
+        }
+    }
+
+    /// The same colours for a page drawn in Liquid glass: its raised, chosen and field grounds are washes over the
+    /// glass (shell.css:25407,25409,25412 and, light, 25425,25427,25430). `Look::of` reads the rest from `glass`.
+    pub(super) fn on_glass(self) -> Self {
+        let t = crate::look::glass_tokens(self.dark, crate::look::Glass::Page);
+        Self {
+            glass: true,
+            raised: t.color("bg-raised"),
+            selected: t.color("bg-selected"),
+            field: t.color("bg-field"),
+            ..self
         }
     }
 

@@ -2311,7 +2311,7 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
             .border(if filtering { 1.5 } else { FACE_EDGE }, if on || filtering { l.c("focus-edge") } else { Color::TRANSPARENT })
             .fill(if on { selected } else { crate::window_glass::sidebar_row_ground(s, p) })
             // In Electron the selected rule comes after :hover. Pointing at the active face keeps its square.
-            .hover(if on { selected } else { l.c("hover-surface") })
+            .hover(if on { Color::TRANSPARENT } else { l.c("hover-surface") })
             .hover_group_focus()
             .child(roster_face(s, "roster", teammate, view, glances.get(&teammate.id).copied(), STRIP_FACE, l));
         if view.is_some() {

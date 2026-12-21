@@ -879,7 +879,9 @@ fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette, beside: boo
                 .label(words.clone()).key(format!("changes-commit-{sha}"))
                 .focusable(true).focus_ring(2.0, 1.0, l.c("focus-ring"))
                 .fill(if active { l.c("bg-control") } else { Color::TRANSPARENT })
-                .hover(l.c(if active { "bg-control" } else { "hover-surface" }))
+                // The commit on show keeps its ground under the pointer: Rune's hover lies over the fill, and a second wash would
+                // brighten it in Liquid glass.
+                .hover(if active { Color::TRANSPARENT } else { l.c("hover-surface") })
                 .child(text(words).font(if beside { description(&l) } else { type_::BODY })
                     .color(l.c(if active { "text-primary" } else { "text-secondary" })).truncate());
             if let Some(meta) = meta {

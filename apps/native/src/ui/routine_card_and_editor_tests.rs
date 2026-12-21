@@ -571,3 +571,24 @@ fn a_scheduled_routine_in_approve_each_says_on_its_card_that_it_waits_for_you() 
     r["route"]["mode"] = json!("accept-edits");
     assert!(shown(&draw(screen(vec![r], None)), "routine-waits-rt_1").is_none());
 }
+
+// shell.css:25407,25409 and, light, 25425,25427. The editor's choices are drawn on the raised and the selected ground,
+// which are washes in Liquid glass, so nothing solid is left on the page. In Standard they are the grounds they were.
+#[test]
+fn the_editors_choices_are_washes_only_in_liquid() {
+    use locust_core::workspace_settings::LookChoice;
+    for dark in [true, false] {
+        for liquid in [true, false] {
+            let mut s = file_routine("ask");
+            s.appearance = Some(dark);
+            s.mac_glass = true;
+            s.settings_panel.liquid_offered = true;
+            s.settings_panel.look = if liquid { LookChoice::Liquid } else { LookChoice::Standard };
+            let all = draw(s);
+            let fill = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).fill;
+            let p = if liquid { Palette::new(dark).on_glass() } else { Palette::new(dark) };
+            assert_eq!((fill("routine-may-read"), fill("routine-may-change")), (p.selected, p.raised), "dark {dark}, Liquid {liquid}");
+            assert_eq!(p.raised.a < 1.0, liquid);
+        }
+    }
+}

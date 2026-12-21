@@ -18,9 +18,10 @@ impl Look {
     pub fn new(dark: bool) -> Look {
         Look { dark, t: tokens(dark), k: kit(dark), ty: locust_type() }
     }
-    /// The look of the page `p` is the palette of: what every screen in the main window is drawn in.
+    /// The look of the page `p` is the palette of: what every screen in the main window is drawn in. In Liquid glass
+    /// its cards, fields and controls are washes over the glass (shell.css:25384-25385,25407-25415,25425-25433).
     pub(crate) fn of(p: &crate::Palette) -> Look {
-        Look::new(p.dark)
+        if p.glass { Look::on_glass(p.dark, Glass::Page) } else { Look::new(p.dark) }
     }
     /// The same in a window drawn in Liquid glass, for what is drawn at `place` (`window_glass::dialog_look` and
     /// `sidebar_look` ask for it only there).
@@ -104,6 +105,18 @@ pub(crate) fn over_to(under: Color, want: Color) -> Color {
     let a = (want.a - under.a) / (1.0 - under.a);
     let ch = |w: f32, u: f32| ((w * want.a - u * under.a * (1.0 - a)) / a).clamp(0.0, 1.0);
     Color { r: ch(want.r, under.r), g: ch(want.g, under.g), b: ch(want.b, under.b), a }
+}
+
+/// `color-mix(in srgb, ink t, under)`. Over a solid ground it is Rune's own `mix`; over a see-through one the two mix by
+/// how much of each there is, as CSS mixes them (premultiplied), or the ground's white would drown the ink.
+pub(crate) fn mix_in(under: Color, ink: Color, t: f32) -> Color {
+    if under.a >= 1.0 {
+        return under.mix(ink, t);
+    }
+    let (u, i) = (under.premul_srgb(1.0 - t), ink.premul_srgb(t));
+    let a = u[3] + i[3];
+    let ch = |n: usize| if a > 0.0 { rune::color::srgb_decode((u[n] + i[n]) / a) } else { 0.0 };
+    Color { r: ch(0), g: ch(1), b: ch(2), a }
 }
 
 /// `.lc-primarybutton`: the one filled control in a dialog, ivory on dark and ink on light, 32 high, semibold 14.
