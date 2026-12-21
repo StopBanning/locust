@@ -855,7 +855,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 let can_here = !running
                     && s.flight.is_none()
                     && !s.sending.is_pending()
-                    && s.pending_approval.is_none();
+                    && s.pending_approvals.is_empty();
                 // Thread.tsx:1853 passes no `nextSteps` while a turn is running: the cards come once it is over.
                 if !running && let Some(steps_el) = next_steps::view(s, &steps, &scope, can_here, p) {
                     msg = msg.child(steps_el);
@@ -1185,9 +1185,8 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     // Thread.tsx:1918–1926 maps only actual approvals. An empty child consumes
     // the column's flex gap (shell.css:741–747) and raises the entire thread
     // above the bottom inset when opening a long saved transcript.
-    let approval = crate::approval_card::active_approval(s).map(|_| approval_card(s, p));
     messages
-        .children(approval)
+        .children(crate::approval_card::cards(s, p))
         // Thread.tsx:1926–1975 places the receipt after the current turn's
         // memories, calls, notices and approvals, not at its cancel log row.
         .children(stopped_receipt)
@@ -1554,7 +1553,7 @@ pub(super) fn live_sweeping(s: &State) -> bool {
 }
 
 fn visible_live_line(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLine>> {
-    locust_core::thread_view::live_visible(turn_running(s), s.pending_approval.is_some())
+    locust_core::thread_view::live_visible(turn_running(s), s.pending_approvals.first().is_some())
         .then(|| live_for_thread(s)).flatten()
 }
 

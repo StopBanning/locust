@@ -2,6 +2,7 @@
 //! Files that are missing, denied, unsupported or undecodable leave their row untouched.
 
 use super::*;
+use std::path::Path;
 
 /// Electron's `.lc-threadimage__picture`: never taller than 320 points, never cropped.
 pub(super) const PICTURE_MAX_HEIGHT: f32 = 320.0;
@@ -134,12 +135,23 @@ pub(super) fn fitted(size: [u32; 2], max_w: f32, max_h: f32) -> (f32, f32) {
 /// The picture for `path` in this conversation, when it may be drawn and has decoded.
 pub(super) fn thread_picture(s: &State, path: &str) -> Option<rune::Image> {
     let folder = std::path::PathBuf::from(crate::activity_drawers::foot_workspace(s)?);
+    picture_from(s, path, &folder, &folder)
+}
+
+/// FileViewer.tsx:350–352: each page PNG belongs to the opened PDF's folder.
+/// Keep the active thread's cache scope even when the viewer reads a different known root.
+pub(super) fn viewer_pdf_picture(s: &State, path: &str, folder: &Path) -> Option<rune::Image> {
+    let active = crate::activity_drawers::foot_workspace(s);
+    picture_from(s, path, folder, active.as_deref().map(Path::new).unwrap_or(folder))
+}
+
+fn picture_from(s: &State, path: &str, folder: &Path, cache_folder: &Path) -> Option<rune::Image> {
     let cache = s.image_cache.as_ref()?;
-    scope(s, &folder);
-    let key = (folder.clone(), path.to_owned());
+    scope(s, cache_folder);
+    let key = (folder.to_path_buf(), path.to_owned());
     let mut kept = s.thread_pictures.borrow_mut();
     if !kept.contains_key(&key) {
-        let picture = crate::workspace_image::workspace_image(path, &folder, std::slice::from_ref(&folder))
+        let picture = crate::workspace_image::workspace_image(path, folder, std::slice::from_ref(&key.0))
             .ok()
             .map(|real| stamped_image(cache, &s.picture_checks.stamps, &key, real));
         kept.insert(key.clone(), picture);

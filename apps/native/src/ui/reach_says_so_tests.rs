@@ -32,7 +32,7 @@ fn asked(detail: &str) -> Request {
 
 fn card(req: Request) -> Vec<String> {
     let mut s = State::default();
-    s.pending_approval = Some(req);
+    s.pending_approvals = vec![req];
     let mut rt = rune::Runtime::new(s, |s, _| col().w_full().child(crate::approval_card::approval_card(s, &Palette::new(true))), (800.0, 900.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.elements().into_iter().flat_map(|e| [e.text, e.label]).flatten().collect()

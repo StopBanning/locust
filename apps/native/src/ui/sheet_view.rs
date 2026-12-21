@@ -69,7 +69,7 @@ fn note(sheet: &SheetTable, more_sheets: usize, compact: bool) -> Option<String>
 
 /// The workbook at `path` in the viewer, as its grid (`SheetView`), when the viewer read one; `None` leaves its text.
 pub(super) fn grid(s: &State, path: &str, p: &Palette, viewport_height: Option<f32>) -> Option<El> {
-    let folder = std::path::PathBuf::from(selected_conversation(s)?.0.folder.as_deref()?);
+    let folder = crate::reply_actions::viewer_folder(s)?;
     let key = (folder, path.to_owned());
     let book = READ.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned()?;
     let shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied().unwrap_or(0);

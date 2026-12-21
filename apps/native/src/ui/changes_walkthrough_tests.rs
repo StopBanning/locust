@@ -118,3 +118,32 @@ fn close_the_walkthrough_puts_the_files_back_in_gits_order() {
     assert_eq!(file_order(&rt), ["src/total.js · MODIFIED", "test/total.test.js · MODIFIED"]);
     assert!(t.iter().rposition(|x| x == "total.js").unwrap() < t.iter().rposition(|x| x == "total.test.js").unwrap());
 }
+
+// case: ChangesPanel.tsx:216–233,264–273; ThreadItems.tsx:251–257,279–342 — the completed walk uses inline prose in all three places.
+#[test]
+fn job182_a30_a_completed_walk_paints_inline_prose_and_opens_only_its_web_links() {
+    let mut rt = panel_with(Some(Walk::Shown(Walkthrough {
+        summary: "Use `invoice` in **the total**. [Summary guide](https://example.com/summary)".into(),
+        files: vec![WalkthroughFile {
+            path: "src/total.js".into(),
+            why: "It adds `tax` *first*. [Why guide](https://example.com/why)".into(),
+            check: Some("Check `zero` in **an empty invoice**. [Check guide](https://example.com/check) [Local guide](file:///tmp/notes)".into()),
+        }],
+    })));
+    let visible = texts(&rt).join("\n");
+    for phrase in ["invoice", "the total", "tax", "first", "zero", "an empty invoice", "Local guide"] {
+        assert!(visible.contains(phrase), "{phrase:?} missing from {visible}");
+    }
+    for mark in ['`', '*', '['] {
+        assert!(!visible.contains(mark), "Markdown delimiter {mark:?} still drawn: {visible}");
+    }
+    let urls = ["https://example.com/summary", "https://example.com/why", "https://example.com/check"];
+    for &url in &urls {
+        let (x, y) = rt.find(url).unwrap_or_else(|| panic!("no clickable link for {url}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.25);
+    }
+    assert_eq!(rt.state.opened_links, urls);
+    assert!(rt.find("file:///tmp/notes").is_none());
+}

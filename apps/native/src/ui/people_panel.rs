@@ -1565,16 +1565,21 @@ fn role_section(s: &State, l: &crate::look::controls::Look) -> El {
     let panel = &s.people_panel;
     let chosen = panel.fields.get(1).map(|f| f.text.trim().to_owned()).unwrap_or_default();
     let gap = l.t.px("space-4");
+    // shell.css:24–37,11140–11170: the name inherits the shell's leading. The
+    // button centers its content in its grid slot, inside its border and padding.
+    let name_style = l.ty.control.lh(l.t.px("text-control") * type_::LEADING);
     let card = |role: &'static str, desc: &'static str| {
         let on = chosen == role;
         row()
             .key(format!("team-role-{role}"))
             .w_full()
             .min_w(0.0)
+            .center_y()
             .py(10.0)
             .px(12.0)
             .radius(crate::look::shape::PEOPLE_PANEL_ROLE_SECTION_TEAM_ROLE)
             .border(1.0, l.c(if on { "lime-border" } else { "border-card" }))
+            .border_layout()
             .fill(l.c(if on { "lime-tint" } else { "bg-raised" }))
             .hover_border(if on { l.c("lime-border") } else { l.c("hover-border") })
             .role("radio")
@@ -1585,7 +1590,7 @@ fn role_section(s: &State, l: &crate::look::controls::Look) -> El {
                 col()
                     .grow(1.0)
                     .min_w(0.0)
-                    .child(text(role.to_owned()).key(format!("team-role-name-{role}")).font(rune::TextStyle { size: l.t.px("text-control"), weight: 400.0, line_height: 0.0, ..l.ty.body }).color(l.c("text-primary")))
+                    .child(text(role.to_owned()).key(format!("team-role-name-{role}")).font(name_style).color(l.c("text-primary")).wrap())
                     .child(
                         text(desc.to_owned())
                             .key(format!("team-role-desc-{role}"))

@@ -114,6 +114,8 @@ pub(crate) const CONTROLS_DIALOG_SURFACE: f32 = 14.0;
 pub(crate) const CONTROLS_SEND_CIRCLE_PILL: f32 = 999.0;
 pub(crate) const CONTROLS_SWITCH_KNOB: f32 = 7.0;
 pub(crate) const CONTROLS_SWITCH_TRACK: f32 = 999.0;
+/// Empty-screen glyph tile (shell.css:11575–11584).
+pub(crate) const BOARD_EMPTY_TILE: f32 = 12.0;
 pub(crate) const CONVERSATION_BOARD_BOARD_COLUMN_TITLE: f32 = 3.5;
 pub(crate) const CONVERSATION_BOARD_CONV_CARD_TILE: f32 = 10.0;
 pub(crate) const DECISION_CARD_CARD_CORNER: f32 = 5.0;
@@ -380,5 +382,5 @@ pub(crate) const HOME_STARTER_COMPARE_CORNER: f32 = 999.0;
 /// Browser live activity pip, Electron shell.css:470–475, BrowserPanel.tsx:394.
 pub(crate) const BROWSER_ACTIVITY_DOT: f32 = 6.0;
 
-// The armed Automation button clips the text to its content box, without
-// rounding the anonymous inline text (shell.css:11272–11282,17683–17693).
+/// PdfPages.tsx paper and waiting surface; Electron shell.css:24514–24521.
+pub(crate) const PDF_VIEWER_PAGE: f32 = 4.0;

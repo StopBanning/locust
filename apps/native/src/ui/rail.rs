@@ -597,7 +597,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
 pub(super) fn needs_you_items(s: &State) -> Vec<locust_core::needs_you::NeedsYouItem> {
     use locust_core::needs_you::{ApprovalInput, ConversationInput, RoutineInput, ScoutCardInput, needs_you};
     let approvals: Vec<ApprovalInput<'_>> = s
-        .pending_approval
+        .pending_approvals
         .iter()
         .map(|req| ApprovalInput {
             approval_id: &req.approval_id,

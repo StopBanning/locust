@@ -42,7 +42,7 @@ fn may_start(s: &State) -> bool {
     !turn_running(s)
         && !s.sending.is_pending()
         && !s.next_steps_starting
-        && s.pending_approval.is_none()
+        && s.pending_approvals.is_empty()
         && s.own_commands.ask.is_none()
         && !s.terminal.catchup.is_pending()
         && !s.demo
@@ -400,7 +400,7 @@ mod tests {
         let idle = thread(false, true);
         assert!(idle.contains("2 suggested tasks") && idle.contains("Do it here"), "{idle}");
         // An approval waiting for the person: the cards stay, each with its Start, and none offers Do it here.
-        let busy = thread_with(false, true, |s| s.pending_approval = Some(approval()));
+        let busy = thread_with(false, true, |s| s.pending_approvals = vec![approval()]);
         assert!(busy.contains("2 suggested tasks") && busy.contains("Clean the Linux cache too"), "{busy}");
         assert!(busy.contains("Start") && !busy.contains("Do it here"), "{busy}");
         // A turn running: Thread.tsx:1853 passes no `nextSteps` and :436 draws nothing, so no card offers it either.
@@ -432,7 +432,7 @@ mod tests {
             s.flight = Some(Flight { teammate_id: "tm_wren".into(), conversation_id: None, header: None, after_tip: None, message: Some("Go on.".into()) });
         });
         assert!(!sending.contains("suggested task") && !sending.contains("Do it here"), "{sending}");
-        let waiting = thread_with(false, true, |s| s.pending_approval = Some(approval()));
+        let waiting = thread_with(false, true, |s| s.pending_approvals = vec![approval()]);
         assert!(waiting.contains("2 suggested tasks") && waiting.contains("Start") && !waiting.contains("Do it here"), "{waiting}");
     }
 

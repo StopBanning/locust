@@ -69,7 +69,7 @@ fn request(kind: approval::Kind, detail: &str) -> approval::Request {
 
 fn card_words(request: approval::Request) -> String {
     let mut s = State::default();
-    s.pending_approval = Some(request);
+    s.pending_approvals = vec![request];
     let mut rt = rune::Runtime::new(s, |s, _| col().w_full().child(approval_card(s, &Palette::new(true))), (600.0, 900.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n")

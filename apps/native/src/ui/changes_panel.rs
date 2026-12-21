@@ -957,8 +957,8 @@ fn walkthrough_box(walk: &Walk, teammate: &str, p: &Palette) -> El {
                 .child(text(format!("{teammate}’s walkthrough")).font(label)
                     .key("changes-walk-who").color(l.c("text-secondary")))
                 .child(rune::spacer()).child(close))
-                .child(text(walk.summary.clone()).key("changes-walk-summary")
-                    .font(type_::REPLY_LIST).color(l.c("text-primary")).pretty_lines());
+                .child(crate::reply_actions::walkthrough_prose(&walk.summary, p, type_::REPLY_LIST, l.c("text-primary"))
+                    .key("changes-walk-summary"));
         }
     }
     col().w_full().padding(12.0).child(card)
@@ -1154,15 +1154,15 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>, body_height: Option<f3
                     // .lc-changes__whytext p (shell.css:8153–8166): 1.5 leading and pretty wrapping.
                     let why_style = type_::BODY.lh(type_::BODY.size * 1.5);
                     let mut words = col().gap(4.0).shrink().child(
-                        text(note.why.clone()).key(format!("changes-why-text-{i}"))
-                            .font(why_style).color(l.c("text-secondary")).pretty_lines(),
+                        crate::reply_actions::walkthrough_prose(&note.why, p, why_style, l.c("text-secondary"))
+                            .key(format!("changes-why-text-{i}")),
                     );
                     if let Some(check) = &note.check {
                         words = words.child(
                             row()
                                 .gap(6.0)
                                 .child(text("Check").font(rune::TextStyle { weight: 500.0, ..why_style }).color(l.c("amber-text")))
-                                .child(text(check.clone()).font(why_style).color(l.c("text-muted")).pretty_lines().shrink()),
+                                .child(crate::reply_actions::walkthrough_prose(check, p, why_style, l.c("text-muted")).shrink()),
                         );
                     }
                     file = file.child(

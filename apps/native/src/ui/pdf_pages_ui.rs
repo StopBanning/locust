@@ -211,31 +211,45 @@ fn kept_for_card(key: &CardKey, stamp: Option<&SourceStamp>) -> Option<CardReadi
 
 /// A successful PDF read has its own viewer, even when no pages could be drawn (FileViewer.tsx:350–352).
 pub(super) fn pages(s: &State, path: &str, p: &Palette) -> Option<El> {
-    let folder = std::path::PathBuf::from(selected_conversation(s)?.0.folder.as_deref()?);
+    let folder = crate::reply_actions::viewer_folder(s)?;
     let read = remembered(&folder, path)?;
+    // PdfPages.tsx:39–55; shell.css:24497–24540, inside the FileViewer's own scroll.
+    const PAGE_STACK_GAP: f32 = 18.0;
+    const PAGE_CAPTION_GAP: f32 = 7.0;
+    const PAGE_WIDTH_CAP: f32 = 820.0;
+    const WAITING_RATIO: f32 = 8.5 / 11.0;
+    const NOTE_MEASURE: f32 = 46.0;
     let name = crate::file_menu::file_base_name(path);
-    let mut list = col().key("pdf-pages").w_full().gap(12.0);
+    let l = crate::look::controls::Look::new(p.dark);
+    let caption_size = l.t.px("text-mono-caption");
+    let caption = rune::TextStyle { size: caption_size, ..type_::SIDEBAR_MONO_CAPTION }
+        .features("'tnum' 1").lh(caption_size * type_::LEADING);
+    let radius = crate::look::shape::PDF_VIEWER_PAGE;
+    let mut list = col().key("pdf-pages").w_full().center_y().gap(PAGE_STACK_GAP)
+        .pt(l.t.px("space-5")).pb(l.t.px("space-6"));
     for (i, picture) in read.pictures.iter().enumerate() {
         let n = i + 1;
-        let shown = match crate::step_pictures::thread_picture(s, picture) {
-            Some(image) => {
-                let fit = image.size().map(|[w, h]| 300.0 * h.max(1) as f32 / w.max(1) as f32).unwrap_or(400.0);
-                el().size(300.0, fit).pixels(image.pixels()).border(1.0, p.hairline).role("image").label(format!("{name}, page {n}"))
-            }
-            None => el().w(300.0).h(400.0).fill(p.raised).label(format!("Page {n}, being drawn")),
+        let surface = el().key(format!("pdf-raster/{i}")).w_full().max_w(PAGE_WIDTH_CAP)
+            .shrink_weight(0.0).radius(radius)
+            .box_shadow(rune::Shadow { spread: 1.0, color: l.c("border-strong"), ..Default::default() });
+        let mut surface = match crate::step_pictures::viewer_pdf_picture(s, picture, &folder) {
+            Some(image) => surface.pixels(image.pixels()).role("image").label(format!("{name}, page {n}")),
+            None => surface.aspect_ratio(WAITING_RATIO).fill(l.c("bg-control")).label(format!("Page {n}, being drawn")),
         };
-        list = list.child(
-            col()
-                .key(format!("pdf-pages/page-{n}"))
-                .gap(4.0)
-                .child(shown)
-                .child(text(format!("{n} of {}", read.pages)).font(type_::LABEL).color(p.muted)),
-        );
+        for shadow in l.t.shadows("shadow-pending") { surface = surface.box_shadow(shadow); }
+        list = list.child(col().key(format!("pdf-pages/page-{n}")).w_full().center_y()
+            .shrink_weight(0.0).gap(PAGE_CAPTION_GAP).child(surface)
+            .child(text(format!("{n} of {}", read.pages)).key(format!("pdf-number/{i}"))
+                .font(caption).color(l.c("text-muted"))));
     }
     if let Some(more) = more_said(read.pictures.len(), read.pages) {
-        list = list.child(text(more).key("pdf-pages/more").font(type_::LABEL).color(p.muted).wrap_anywhere());
+        let size = l.t.px("text-description");
+        let face = rune::TextStyle { size, ..type_::BODY }.lh(size * type_::LEADING);
+        let measure = NOTE_MEASURE * rune::text::measure("0", &[], face, None).0;
+        list = list.child(text(more).key("pdf-pages/more").max_w(measure).font(face).color(l.c("text-muted"))
+            .align(rune::Align::Center).wrap());
     }
-    Some(col().grow(1.0).min_h(0.0).w_full().scroll(ScrollSpec { stick_bottom: false }).child(list))
+    Some(list)
 }
 
 #[cfg(test)]

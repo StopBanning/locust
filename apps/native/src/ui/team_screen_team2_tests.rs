@@ -51,12 +51,12 @@ fn asks(s: &mut State, id: &str, owner: &str, words: &str) {
 /// An approval `owner`'s run waits on (NeedsYouItem `approval`).
 fn approval(s: &mut State, mission: &str, owner: &str, kind: Kind, summary: &str, detail: &str) {
     s.mission_owners.insert(mission.into(), owner.into());
-    s.pending_approval = Some(Request {
+    s.pending_approvals = vec![Request {
         approval_id: "one".into(), mission_id: mission.into(), runtime: "codex".into(), kind,
         summary: summary.into(), detail: detail.into(), cwd: None, requested_at: NOW.into(), always_covers: None,
         always_key: None, data_sent_says: None, reversible_says: None, patch: None, claude_input: None, skippable: false,
         answer_in: None, questions: Vec::new(),
-    });
+    }];
 }
 
 fn draw(s: State, width: f32) -> Runtime<State> {

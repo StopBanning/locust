@@ -319,11 +319,17 @@ pub(super) fn open_file(s: &mut State, target: FileTarget) {
             })
         })
     };
-    let body = root.as_deref()
+    open_file_in(s, target, root.as_deref());
+}
+
+/// App.tsx:2268–2274,2326–2335: the caller's resolved folder owns both the read and the mounted viewer.
+/// The Files card passes the turn's checked worktree rather than asking this conversation for a new folder.
+pub(super) fn open_file_in(s: &mut State, target: FileTarget, folder: Option<&Path>) {
+    let body = folder
         .ok_or_else(|| "This conversation has no folder.".into())
         // A picture is drawn by the viewer itself (step_pictures::thread_picture), never read as text.
         .and_then(|root| if locust_core::image_files::is_image_path(&target.path) { Ok(String::new()) } else { read_document(root, &target) });
-    install_view(s, target, body, root.as_deref());
+    install_view(s, target, body, folder);
 }
 
 pub(super) fn install_view(s: &mut State, target: FileTarget, body: Result<String, String>, folder: Option<&Path>) {
@@ -341,6 +347,8 @@ fn read_document(root: &Path, target: &FileTarget) -> Result<String, String> {
     if ext == "pdf" || crate::pdf::is_pdf_path(&target.path) {
         let name = crate::file_menu::file_base_name(&target.path);
         // Write its text and page PNGs into .locust/attachments (Electron readablePdf, as pdf-pages.ts does), then show the text.
+        let abs = crate::pdf::decide_pdf_pages(&target.path, &root.to_string_lossy())
+            .map_err(str::to_owned)?;
         let readable = crate::pdf::readable_pdf(
             root,
             &target.path,
@@ -349,29 +357,19 @@ fn read_document(root: &Path, target: &FileTarget) -> Result<String, String> {
         )?;
         // Its pages, for the viewer to draw (pdf_pages_ui, Electron PdfPages).
         crate::pdf_pages_ui::keep(root, &target.path, readable);
-        let abs = crate::pdf::decide_pdf_pages(&target.path, &root.to_string_lossy())
-            .map_err(str::to_owned)?;
-        if abs.metadata().map(|m| m.len()).unwrap_or(0) > crate::pdf::MAX_PDF_BYTES {
-            return Err(crate::pdf::pages_refusal("too-large").into());
-        }
         let bytes = std::fs::read(&abs).map_err(|e| e.to_string())?;
         let reading = crate::pdf::read_pdf_bytes(&bytes)?;
         return Ok(crate::pdf::reading_text(&name, &reading));
     }
     if ext == "docx" || ext == "pptx" {
-        let path = root.join(&target.path);
-        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > crate::office::MAX_OFFICE_FILE_BYTES {
-            return Err("That document is too large to show here.".into());
-        }
+        let bytes = read_office_file(root, target)?;
         let doc = crate::office::read_office(&bytes, &ext)?;
         let words = crate::office::document_words(&crate::file_menu::file_base_name(&target.path), &doc);
         keep_office_document(root, &target.path, doc);
         return Ok(words);
     }
     if ext == "xlsx" {
-        let path = root.join(&target.path);
-        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+        let bytes = read_office_file(root, target)?;
         let book = crate::office::read_xlsx(&bytes)?;
         let words = format_workbook(&book);
         // Its grid, for the viewer to draw (sheet_view, Electron SheetView).
@@ -387,6 +385,31 @@ fn read_document(root: &Path, target: &FileTarget) -> Result<String, String> {
         return Ok(words);
     }
     read_file(root, target)
+}
+
+/// main/index.ts:7049–7066,7072–7090: Office and spreadsheet reads keep the same folder containment as text.
+fn read_office_file(root: &Path, target: &FileTarget) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let path = root.join(&target.path).canonicalize().map_err(|_| locust_core::text_files::NOT_THERE)?;
+    if !path.starts_with(&root) {
+        return Err("This file is outside the conversation's folder.".into());
+    }
+    let limit = crate::office::MAX_OFFICE_FILE_BYTES;
+    let size = path.metadata().map_err(|_| locust_core::text_files::NOT_THERE)?;
+    if !size.is_file() {
+        return Err("That is a folder, not a file.".into());
+    }
+    if size.len() > limit {
+        return Err("That document is too large to show here.".into());
+    }
+    let file = std::fs::File::open(path).map_err(|_| locust_core::text_files::NOT_THERE)?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(|_| locust_core::text_files::NOT_THERE)?;
+    if bytes.len() as u64 > limit {
+        return Err("That document is too large to show here.".into());
+    }
+    Ok(bytes)
 }
 
 type OfficeRead = (std::path::PathBuf, String, std::sync::Arc<crate::office::OfficeDocument>);
@@ -407,11 +430,10 @@ fn office_document_view(s: &State, path: &str, p: &Palette) -> Option<El> {
     if !matches!(crate::file_menu::file_extension(path).as_str(), "docx" | "pptx") {
         return None;
     }
-    let (teammate, _) = selected_conversation(s)?;
-    let folder = Path::new(teammate.folder.as_deref()?);
+    let folder = viewer_folder(s)?;
     let document = {
         let reads = crate::invariants::lock(&OFFICE_READS);
-        reads.iter().find(|(root, name, _)| root == folder && name == path)?.2.clone()
+        reads.iter().find(|(root, name, _)| root == &folder && name == path)?.2.clone()
     };
     let slides = document.kind == DocumentKind::Slides;
     Some(col().grow(1.0).min_h(0.0).w_full().scroll(ScrollSpec { stick_bottom: false })
@@ -1063,6 +1085,58 @@ fn wire_inline_links(
         item = item.on_link_secondary(move |s: &mut State, id, at, _| inline_file_menu::open(s, owner.as_ref(), id, at));
     }
     item
+}
+
+/// The completed Changes walkthrough is inline prose, not a Markdown document
+/// (ChangesPanel.tsx:230,268–272; ThreadItems.tsx:251–257,279–342).
+pub(super) fn walkthrough_prose(words: &str, p: &Palette, font: rune::TextStyle, ink: Color) -> El {
+    // Walkthrough's reader collects each field as one line (walkthrough.rs).
+    // A leading joiner keeps "1. ..." and "# ..." from becoming blocks; remove
+    // it again before drawing and before giving Rune the byte ranges.
+    const PREFIX: &str = "\u{2060}";
+    let marked = format!("{PREFIX}{words}");
+    let mut inline = match rune_kit::markdown::parse(&marked).into_iter().next() {
+        Some(rune_kit::markdown::Block::Para(inline)) if inline.text.starts_with(PREFIX) => inline,
+        _ => return text(words).font(font).color(ink).pretty_lines(),
+    };
+    inline.text.drain(..PREFIX.len());
+    for (a, b, _) in &mut inline.spans {
+        *a = a.saturating_sub(PREFIX.len());
+        *b = b.saturating_sub(PREFIX.len());
+    }
+    for (a, b, _) in &mut inline.links {
+        *a = a.saturating_sub(PREFIX.len());
+        *b = b.saturating_sub(PREFIX.len());
+    }
+    let mut spans = inline_markdown_spans(&inline, p, font);
+    // ThreadItems.tsx:307–312: a non-web target is a label with a title,
+    // never a clickable address. Keep the user's chosen reply-link ink.
+    for (a, b, url) in &inline.links {
+        if !locust_core::published_links::is_web_link(url) {
+            if let Some(span) = spans.iter_mut().find(|span| span.start == *a as u32 && span.end == *b as u32) {
+                *span = rune::Span::new(*a, *b).mono().size(font.size * FILE_LABEL_EM).color(p.secondary);
+            }
+        }
+    }
+    let rings = inline_code_rings(&inline, p);
+    let strikes = inline_strike_ranges(&inline);
+    let mut line = rune::rich(inline.text, spans).font(font).color(ink)
+        .pretty_lines().span_rings(rings);
+    for (a, b) in strikes {
+        line = line.strike(a, b, None);
+    }
+    for (a, b, url) in inline.links {
+        if locust_core::published_links::is_web_link(&url) {
+            let mut link = rune::Link::new(a..b, url.clone()).hover(reply_link_hover(p));
+            if let Some(host) = crate::markdown_prep::link_host(&url) {
+                link = link.help(host);
+            }
+            line = line.link(link);
+        } else {
+            line = line.secondary_text_span_with_help(a..b, url.clone(), url);
+        }
+    }
+    line.on_link(|s: &mut State, url, _| crate::published_cards::open_web_link(s, url))
 }
 
 fn prose_flex_items(
@@ -1743,10 +1817,55 @@ fn viewer_register(l: &crate::look::controls::Look, platform: &str, running: boo
         .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
 }
 
+/// App.tsx:11168–11180. Only the refusal is hidden by the independent Browser and Terminal panes.
+pub(super) fn viewer_in_slot(s: &State) -> bool {
+    s.file_view.as_ref().is_some_and(|(_, read)| {
+        read.is_ok() || !s.terminal.open && !crate::invariants::lock(&s.browser.host).open
+    })
+}
+
+fn close_view(s: &mut State, tx: &mut Tx) {
+    crate::file_view_page::close(s);
+    s.file_view = None;
+    s.file_view_folder = None;
+    s.file_view_draft = None;
+    s.viewer_image_view = None;
+    s.file_view_history = history::History::default();
+    tx.settle();
+}
+
+/// App.tsx:11169–11178; shell.css:21686–21695. A refusal has no file actions,
+/// document inset, or viewer foot; the host's own reason stays amber.
+fn refusal_view(s: &State, l: &crate::look::controls::Look, target: &FileTarget, why: &str, window: Option<f32>) -> El {
+    let name = crate::file_menu::file_base_name(&target.path);
+    let heading = if name.is_empty() { "Could not open that file".into() } else { format!("Could not open {name}") };
+    let hover = crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS);
+    let head = crate::browser_panel::viewer_head(l, "file-reader/head")
+        .child(crate::browser_panel::viewer_name(l, heading).key("file-reader/refused-name").min_w(0.0).shrink())
+        .child(rune::spacer())
+        .child(crate::browser_panel::viewer_action(l, &crate::look::icons::CLOSE, "file-reader/dismiss", "Dismiss", "Dismiss", false)
+            .hover_motion(hover, hover).on_press_tx(close_view));
+    let size = l.t.px("text-description");
+    let message = text(why.to_owned()).key("file-reader/refused-message")
+        .font(rune::TextStyle { size, ..type_::BODY }.lh(size * type_::LEADING))
+        .color(l.c("amber-text")).wrap_anywhere();
+    let mut pane = col().key("file-reader/refused").role("status").w(viewer_width(window)).h_full().min_h(0.0)
+        .fill(l.c("bg-chrome")).border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-hairline")).border_layout()
+        .child(head).child(col().w_full().padding(l.t.px("space-5")).child(message));
+    if s.layout_compact.get() && window.is_some() {
+        pane = pane.pin(None, Some(0.0), Some(0.0), Some(0.0)).raise();
+        for shadow in l.t.shadows("shadow-drawer") { pane = pane.box_shadow(shadow); }
+    }
+    pane
+}
+
 fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Option<f32>, platform: &'static str, editor_ids: Option<&[&str]>) -> Option<El> {
     use crate::look::{controls::Look, icons};
     let (target, body) = s.file_view.as_ref()?;
     let l = Look::new(p.dark);
+    if let Err(why) = body {
+        return Some(refusal_view(s, &l, target, why, window));
+    }
     let folder = viewer_folder(s);
     let absolute = crate::file_menu::rooted_path(&target.path, folder.as_deref().and_then(Path::to_str));
     // FileViewer.tsx:145–206 and the shared .lc-viewer chrome.
@@ -1784,16 +1903,7 @@ fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Opt
                     }
                 }
             }))
-        .child(action(&icons::CLOSE, "file-reader/close", "Close the file")
-            .on_press_tx(move |s: &mut State, tx| {
-                crate::file_view_page::close(s);
-                s.file_view = None;
-                s.file_view_folder = None;
-                s.file_view_draft = None;
-                s.viewer_image_view = None;
-                s.file_view_history = history::History::default();
-                tx.settle();
-            }));
+        .child(action(&icons::CLOSE, "file-reader/close", "Close the file").on_press_tx(close_view));
     let picture = locust_core::image_files::is_image_path(&target.path);
     let mut pane = col().key("file-reader").role("complementary").label(format!("Viewing {absolute}"))
         .w(viewer_width(window)).h_full().min_h(0.0).fill(l.c("bg-chrome"))
@@ -1858,7 +1968,7 @@ fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Opt
         Ok(body) => {
             pane = pane.child(crate::file_code_view::code_view(s, &l, p, target, body, viewer_width(window)));
         }
-        Err(error) => pane = pane.child(text(error.clone()).color(p.red).wrap_anywhere()),
+        Err(_) => unreachable!("refusal has its own panel"),
     }
     Some(pane.child(viewer_register(&l, platform, false)))
 }

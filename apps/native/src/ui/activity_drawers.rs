@@ -1331,12 +1331,7 @@ pub(super) fn open_in_folder(s: &mut State, root: Option<&str>, path: &str, scop
     });
     let Some((root, in_folder)) = reached else { return refuse_unreachable(s, scope) };
     let target = super::reply_actions::FileTarget { path: in_folder, start: 0, end: 0 };
-    if selected_conversation(s).and_then(|(t, _)| t.folder.as_deref()) == Some(root.as_str()) {
-        super::reply_actions::open_file(s, target);
-    } else {
-        let body = super::reply_actions::read_file(Path::new(&root), &target);
-        super::reply_actions::install_view(s, target, body, Some(Path::new(&root)));
-    }
+    super::reply_actions::open_file_in(s, target, Some(Path::new(&root)));
 }
 
 /// A files-card row's Show in the file manager (ActivityCard.tsx:636-646).

@@ -26,7 +26,7 @@ fn state_with_two_waiting() -> State {
         state: "running".into(),
         updated: "2026-11-23T12:00:00Z".into(),
     });
-    s.pending_approval = Some(locust_core::approval::Request {
+    s.pending_approvals = vec![locust_core::approval::Request {
         approval_id: "a1".into(),
         mission_id: "m_w".into(),
         runtime: "codex".into(),
@@ -44,7 +44,7 @@ fn state_with_two_waiting() -> State {
         skippable: false,
         answer_in: None,
         questions: vec![],
-    });
+    }];
     s.people_panel.memories = json!({
         "memories": [
             { "id": "mem_1", "text": "Use port 3001", "status": "proposed" }

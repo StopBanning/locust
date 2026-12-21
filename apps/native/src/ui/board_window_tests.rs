@@ -157,3 +157,177 @@ fn a_narrow_window_wraps_the_columns_onto_a_new_line() {
     assert!((rect(&wide, "board-column/working")[1] - rect(&wide, "board-column/needs-you")[1]).abs() < 1.0);
     assert!(rect(&narrow, "board-column/working")[1] > rect(&narrow, "board-column/needs-you")[1] + 10.0, "wrapped under, not squeezed");
 }
+
+fn posted_room(id: &str, name: &str, post_missions: &[&[(&str, &str)]]) -> locust_core::room_store::PublicRoom {
+    use locust_core::room_store::{PublicRoom, RoomPost};
+    PublicRoom {
+        room_id: id.into(),
+        name: name.into(),
+        teammate_ids: vec!["tm_wren".into(), "tm_booty".into()],
+        created_at: ago(60),
+        posts: post_missions.iter().enumerate().map(|(i, missions)| RoomPost {
+            post_id: format!("{id}-post-{i}"),
+            text: format!("Post {i}"),
+            at: ago(50 - i as i64),
+            missions: missions.iter().map(|(mate, id)| (mate.to_string(), id.to_string())).collect(),
+            queued: Vec::new(),
+            refused: Default::default(),
+            to: Vec::new(),
+        }).collect(),
+        tasks: Vec::new(),
+    }
+}
+
+fn has_card(all: &[rune::ElementInfo], mission_id: &str) -> bool {
+    let key = format!("board-card-{mission_id}");
+    all.iter().any(|el| el.key.as_deref() == Some(key.as_str()))
+}
+
+// case: Board leaves room answers out before making its columns (App.tsx:9547-9552; BoardScreen.tsx:120,263-268; conversationBoard.ts:104-117; conversationList.ts:249-272)
+#[test]
+fn job181_a48_folds_every_rooms_posts_and_answers_before_making_board_columns() {
+    let s = state(
+        vec![
+            conversation("solo-live", "Working alone", "running", 6),
+            conversation("solo-done", "Finished alone", "completed", 7),
+            conversation("solo-review", "Ready alone", "completed", 8),
+            conversation("room-a", "First answer", "running", 5),
+            conversation("room-b", "Second answer", "running", 4),
+            conversation("room-c", "New post's answer", "completed", 3),
+            conversation("room-d", "Another room's answer", "completed", 2),
+        ],
+        |s| {
+            s.rooms.rooms = vec![
+                posted_room("first", "Release", &[&[("tm_wren", "room-a"), ("tm_booty", "room-b")], &[("tm_wren", "room-c")]]),
+                posted_room("second", "Maintenance", &[&[("tm_wren", "room-d")]]),
+            ];
+            s.home.asks.insert("room-b".into(), ask("room-b", None));
+            s.home.to_look_at.extend(["room-d".to_owned(), "solo-review".to_owned()]);
+        },
+    );
+    let all = elements(&runtime(s, 1219.0));
+    let drawn = ["solo-live", "solo-done", "solo-review", "room-a", "room-b", "room-c", "room-d"]
+        .into_iter().filter(|id| has_card(&all, id)).collect::<Vec<_>>();
+    assert_eq!(drawn, ["solo-live", "solo-done", "solo-review"], "only ordinary conversations are Board cards; roster membership alone doesn't hide one");
+    assert_eq!(words(&all, "board-meta").as_deref(), Some("1 working"));
+    assert!(!all.iter().any(|el| el.key.as_deref() == Some("board-column/needs-you")), "a room approval isn't a Board conversation");
+    for column in ["working", "done", "to-look-at"] {
+        assert_eq!(words(&all, &format!("board-{column}-count")).as_deref(), Some("1"), "{column}");
+    }
+}
+
+// case: Board folds a room answer found by an earlier turn (conversationList.ts:249-263; conversationBoard.ts:110-115)
+#[test]
+fn job181_a48_a_follow_up_to_a_room_answer_is_not_a_separate_board_conversation() {
+    let s = state(
+        vec![
+            conversation("room-answer", "Answer in Release", "completed", 3),
+            conversation("room-follow-up", "Follow-up in Release", "running", 2),
+            conversation("ordinary", "Done by itself", "completed", 4),
+        ],
+        |s| {
+            s.rooms.rooms = vec![posted_room("release", "Release", &[&[("tm_wren", "room-answer")]])];
+            s.ledger_summaries.insert("room-follow-up".into(), locust_core::ledger::Summary {
+                parent: Some("room-answer".into()),
+                ..Default::default()
+            });
+        },
+    );
+    let all = elements(&runtime(s, 1219.0));
+    assert!(!has_card(&all, "room-follow-up"));
+    assert!(has_card(&all, "ordinary"));
+    assert_eq!(words(&all, "board-meta").as_deref(), Some("all quiet"));
+    assert!(!all.iter().any(|el| el.key.as_deref() == Some("board-column/working")));
+}
+
+// case: A quiet Board still lists Done from the unsectioned missions (BoardScreen.tsx:266-271,303-330)
+#[test]
+fn job181_a48_a_completed_room_answer_stays_in_the_quiet_board_fallback() {
+    let s = state(vec![conversation("room-answer", "Answer in Release", "completed", 3)], |s| {
+        s.rooms.rooms = vec![posted_room("release", "Release", &[&[("tm_wren", "room-answer")]])];
+    });
+    let all = elements(&runtime(s, 1219.0));
+    assert_eq!(words(&all, "board-meta").as_deref(), Some("all quiet"));
+    assert_eq!(words(&all, "board-done-count").as_deref(), Some("1"));
+    assert!(has_card(&all, "room-answer"), "BoardScreen's quiet fallback does not use the sectioned members");
+}
+
+fn job182_a47_window(rows: Vec<ConversationRow>, height: f32, dark: bool) -> Vec<rune::ElementInfo> {
+    let mut s = state(rows, |_| {});
+    s.appearance = Some(dark);
+    s.reduced_motion.set(true);
+    let mut rt = rune::Runtime::new(s, crate::view, (1219.0, height), rune::Env::new(dark, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.01);
+    rt.frame(0.02);
+    elements(&rt)
+}
+
+fn job182_a47_part<'a>(all: &'a [rune::ElementInfo], key: &str) -> &'a rune::ElementInfo {
+    all.iter().find(|el| el.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn job182_a47_near(a: f32, b: f32) {
+    assert!((a - b).abs() <= 0.6, "{a} != {b}");
+}
+
+// case: An empty Board says so in its centered empty treatment (BoardScreen.tsx:309-316; shell.css:11564-11601,11666-11671)
+#[test]
+fn job182_a47_empty_board_centres_the_columns_tile_and_its_words() {
+    for (dark, height) in [(true, 800.0), (false, 960.0)] {
+        let all = job182_a47_window(vec![], height, dark);
+        let p = Palette::new(dark);
+        let l = crate::look::controls::Look::new(p.dark);
+        let scroll = rect(&all, "board-scroll");
+        let header = rect(&all, "board-header");
+        let block = rect(&all, "board-empty");
+        let tile = job182_a47_part(&all, "board-empty-tile");
+        let icon = rect(&all, "board-empty-columns");
+        let title = job182_a47_part(&all, "board-empty-title");
+        let description = job182_a47_part(&all, "board-empty-description");
+        assert_eq!(words(&all, "board-meta").as_deref(), Some("all quiet"));
+        assert_eq!(title.text.as_deref(), Some("Your board is clear"));
+        assert_eq!(description.text.as_deref(), Some(BOARD_CLEAR_LINE));
+        assert!(!all.iter().any(|el| el.key.as_deref() == Some("board-column/done")));
+        let middle = |r: [f32; 4]| r[0] + r[2] / 2.0;
+        for part in [block, tile.rect, icon, title.rect, description.rect] {
+            job182_a47_near(middle(part), middle(scroll));
+        }
+        job182_a47_near(scroll[1] - header[1] - header[3], l.t.px("space-3"));
+        job182_a47_near(block[1] - scroll[1], 14.0 + height * 0.14);
+        job182_a47_near(block[2], 440.0);
+        job182_a47_near(description.rect[2], 440.0 - 2.0 * l.t.px("space-6"));
+        assert_eq!((tile.rect[2], tile.rect[3], tile.radius), (44.0, 44.0, 12.0));
+        assert_eq!((icon[2], icon[3]), (18.0, 18.0));
+        assert_eq!((tile.fill, tile.border, tile.border_width), (l.c("chip-bg"), l.c("border-hairline"), 1.0));
+        assert_eq!(title.text_color, Some(l.c("text-name")));
+        assert_eq!(description.text_color, Some(l.c("text-muted")));
+        job182_a47_near(title.rect[1] - tile.rect[1] - tile.rect[3], l.t.px("space-2") + l.t.px("space-3"));
+        job182_a47_near(title.rect[3], 15.0 * type_::LEADING);
+        job182_a47_near(description.rect[1] - title.rect[1] - title.rect[3], l.t.px("space-3"));
+    }
+}
+
+// case: A Done-only Board uses its note before the column rather than the empty block (BoardScreen.tsx:317-330; shell.css:11605-11612)
+#[test]
+fn job182_a47_done_only_board_leads_with_the_inline_columns_note() {
+    let rows = (0..14).map(|i| conversation(&format!("done-{i}"), &format!("Done conversation {i}"), "completed", i)).collect();
+    let all = job182_a47_window(rows, 800.0, false);
+    let l = crate::look::controls::Look::new(false);
+    let scroll = rect(&all, "board-scroll");
+    let note = rect(&all, "board-quiet-note");
+    let glyph = rect(&all, "board-quiet-columns");
+    let detail = job182_a47_part(&all, "board-quiet-description");
+    let done = rect(&all, "board-column/done");
+    assert!(!all.iter().any(|el| el.key.as_deref() == Some("board-empty")));
+    assert_eq!(words(&all, "board-meta").as_deref(), Some("all quiet"));
+    assert_eq!(detail.text.as_deref(), Some(BOARD_CLEAR_LINE));
+    assert_eq!(detail.text_color, Some(l.c("text-muted")));
+    assert_eq!(words(&all, "board-done-count").as_deref(), Some("14"));
+    assert_eq!((0..14).filter(|i| has_card(&all, &format!("done-{i}"))).count(), 12);
+    job182_a47_near(note[1] - scroll[1], 14.0 + l.t.px("space-6"));
+    job182_a47_near(glyph[3], 12.0);
+    job182_a47_near(glyph[1] + glyph[3] / 2.0, detail.rect[1] + detail.rect[3] / 2.0);
+    job182_a47_near(detail.rect[0] - glyph[0] - glyph[2], l.t.px("space-3"));
+    job182_a47_near(done[1] - note[1] - note[3], 13.0);
+}

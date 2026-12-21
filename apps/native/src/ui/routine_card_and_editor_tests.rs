@@ -462,7 +462,12 @@ fn fills_defaults_draws_each_kind_and_a_folder_has_a_picker_with_no_typed_path_f
     let all = draw(s);
     assert!(any_text(&all, "Run Notes"));
     assert!(labelled(&all, "Value for Topic") && labelled(&all, "Value for Note"));
-    assert!(all.iter().any(|e| e.key.as_deref() == Some("routine-run-choice-2-0") && e.fill != rune::Color::TRANSPARENT), "Brief is chosen");
+    // RoutineInputs.tsx:62 and Select.tsx:188–193,329–352: the chosen default is the
+    // closed combobox's visible value, not a highlighted button in a row of choices.
+    assert!(all.iter().any(|e| e.key.as_deref() == Some("routine-run-select-2")
+        && e.role == "combobox" && e.label.as_deref() == Some("Value for Tone") && e.expanded == Some(false)));
+    assert!(any_text(&all, "Brief"), "Brief is the closed picker's value");
+    assert!(!all.iter().any(|e| e.key.as_deref() == Some("routine-run-choice-2-0")), "options are absent until opened");
     assert!(all.iter().any(|e| e.text.as_deref() == Some("Choose Folder")));
     assert!(!labelled(&all, "Value for Folder"), "a folder is chosen with the picker, never typed");
     assert!(any_text(&all, "No folder chosen"));

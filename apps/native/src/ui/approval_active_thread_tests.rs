@@ -120,6 +120,8 @@ fn approval_routes_a_denial_to_the_active_thread_and_only_its_request() {
     assert_eq!(fern.join().unwrap().unwrap(), json!({
         "behavior": "deny", "message": "Denied in Locust. The person declined this, and said: draft it instead of sending"
     }));
+    rt.update(|s, _| { sync_approvals(s); });
+    settle(&mut rt);
     assert!(!drawn(&rt, &fern_key));
     assert!(ch.waiting_for_mission(&second).is_empty());
     assert_eq!(ch.waiting_for_mission(&first).len(), 1);
@@ -163,7 +165,7 @@ fn approval_a_question_sends_its_answers_only_from_its_own_thread() {
     settle(&mut rt);
     rt.key(KeyEvent { key: Key::Text("1".into()), mods: Default::default() });
     settle(&mut rt);
-    assert!(rt.state.question_answers.chosen.is_empty(), "a number key on Fern must not choose an answer for Wren");
+    assert!(rt.state.approval_forms.get(&card.approval_id).is_none_or(|form| form.answers.chosen.is_empty()), "a number key on Fern must not choose an answer for Wren");
 
     rt.update(|s, _| { sync_approvals(s); });
     rt.update(|s, _| { s.ledger = Some(pane(&mission, "Wren")); sync_approvals(s); });
@@ -208,23 +210,28 @@ fn a_command_button(key: &str, answer: &str, saved: Option<crate::approval_rules
     settle(&mut rt);
     if key == "approve-once" || key == "approve-always" {
         // A double click meant for the old card must not approve the new one (ApprovalCard.tsx:286–298).
-        rt.update(|s, _| s.approval_shown = Instant::now() + Duration::from_secs(60));
+        rt.update(|s, _| s.approval_forms.get_mut(&card.approval_id).unwrap().shown = Instant::now() + Duration::from_secs(60));
         press(&mut rt, key);
         assert_eq!(ch.waiting_for_mission(&mission).len(), 1, "nothing approved a fresh card");
     }
     if key == "dont-ask-again" {
-        rt.update(|s, _| s.approval_shown = Instant::now() + Duration::from_secs(60));
+        rt.update(|s, _| s.approval_forms.get_mut(&card.approval_id).unwrap().shown = Instant::now() + Duration::from_secs(60));
         press(&mut rt, key);
         assert_eq!(ch.waiting_for_mission(&mission).len(), 1, "nothing answered a fresh card");
         let store = native::store().expect("the engine test uses its own store");
         assert!(crate::approval_rule_store::list(&store).unwrap().is_empty(), "nothing granted a fresh card");
     }
-    rt.update(|s, _| s.approval_shown = Instant::now() - Duration::from_secs(2));
+    rt.update(|s, _| s.approval_forms.get_mut(&card.approval_id).unwrap().shown = Instant::now() - Duration::from_secs(2));
     if key == "approval-save-deny" {
         press(&mut rt, "deny");
         assert_eq!(ch.waiting_for_mission(&mission).len(), 1, "opening the reason does not deny");
     }
     press(&mut rt, key);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !handle.is_finished() && Instant::now() < deadline {
+        rt.update(|s, _| { sync_approvals(s); });
+        std::thread::yield_now();
+    }
     assert!(ch.waiting_for_mission(&mission).is_empty(), "the clicked action answered the request");
     assert_eq!(handle.join().unwrap().unwrap(), json!({ "decision": answer }));
     let records = ch.take_recorded_for(&mission);
@@ -271,4 +278,148 @@ fn the_saved_allow_press_keeps_only_the_exact_scoped_rule() {
 #[test]
 fn the_saved_deny_press_keeps_a_refusal_not_a_grant() {
     a_command_button("approval-save-deny", "decline", Some(crate::approval_rules::RuleEffect::Deny));
+}
+
+// case: maps every waiting card and decides only the card pressed (Thread.tsx:1918–1935, App.tsx:4082–4097)
+#[test]
+fn job181_each_pending_card_on_the_same_thread_answers_independently() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let ch = real_approval_test_channel();
+    let stop = Stop(Arc::new(AtomicBool::new(false)));
+    let mission = format!("approval_parallel_{}", locust_core::invariants::unique_nanos());
+    let command = |wire: i64, detail: &'static str| {
+        let (ch, mission, stop) = (ch.clone(), mission.clone(), stop.0.clone());
+        std::thread::spawn(move || ch.ask_codex(
+            &mission, &mission, "item/commandExecution/requestApproval",
+            &json!({ "command": detail, "cwd": "/work/app" }), json!(wire),
+            &|| stop.load(Ordering::SeqCst),
+        ))
+    };
+    let first = command(1, "echo first");
+    let first_card = wait_for_card(&ch, &mission);
+    let first_key = format!("approval-{}", first_card.approval_id);
+    let mut s = State::default();
+    s.engine = Some(Kind::Native);
+    s.browser.initialized = true;
+    s.ledger = Some(pane(&mission, "Codec"));
+    sync_approvals(&mut s);
+    let mut rt = Runtime::new(s, crate::view, (1440., 1500.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "deny");
+    press(&mut rt, "approval-reason");
+    rt.paste("keep the first reason");
+    settle(&mut rt);
+
+    let second = command(2, "echo second");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let second_key = loop {
+        if let Some(card) = ch.waiting_for_mission(&mission).into_iter().find(|c| c.approval_id != first_card.approval_id) {
+            break format!("approval-{}", card.approval_id);
+        }
+        assert!(Instant::now() < deadline, "the second request did not reach the engine");
+        std::thread::yield_now();
+    };
+    rt.update(|s, _| assert!(sync_approvals(s), "a second same-turn request changes the mounted view"));
+    settle(&mut rt);
+
+    fn press_in(rt: &mut Runtime<State>, card: &str, key: &str) {
+        let all = rt.elements();
+        let within = all.iter().find(|e| !e.exiting && e.key.as_deref() == Some(card)).expect(card).rect;
+        let [x, y, w, h] = all.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)
+            && e.rect[1] >= within[1] && e.rect[1] + e.rect[3] <= within[1] + within[3]).expect(key).rect;
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        settle(rt);
+    }
+
+    assert!(drawn(&rt, &first_key) && drawn(&rt, &second_key), "both requests must remain visible");
+    press_in(&mut rt, &second_key, "deny");
+    press_in(&mut rt, &second_key, "approval-reason");
+    rt.paste("only the second reason");
+    settle(&mut rt);
+    press_in(&mut rt, &second_key, "approval-confirm-denial");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !second.is_finished() && Instant::now() < deadline {
+        rt.update(|s, _| { sync_approvals(s); });
+        settle(&mut rt);
+        std::thread::yield_now();
+    }
+    assert!(second.is_finished() && !first.is_finished(), "the second press must not decide the first request");
+    assert_eq!(second.join().unwrap().unwrap(), json!({ "decision": "decline" }));
+    rt.update(|s, _| { sync_approvals(s); });
+    settle(&mut rt);
+    assert!(drawn(&rt, &first_key) && !drawn(&rt, &second_key));
+    let records = ch.take_recorded_for(&mission);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].words.as_deref(), Some("only the second reason"));
+    press_in(&mut rt, &first_key, "approval-confirm-denial");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !first.is_finished() && Instant::now() < deadline {
+        rt.update(|s, _| { sync_approvals(s); });
+        settle(&mut rt);
+        std::thread::yield_now();
+    }
+    assert!(first.is_finished());
+    assert_eq!(first.join().unwrap().unwrap(), json!({ "decision": "decline" }));
+    assert_eq!(ch.take_recorded_for(&mission)[0].words.as_deref(), Some("keep the first reason"));
+}
+
+// case: an in-flight or refused answer affects only that card (Thread.tsx:1932–1934, App.tsx:4082–4100)
+#[test]
+fn job181_a_pending_reply_disables_its_own_card_then_a_refusal_reopens_it() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let ch = real_approval_test_channel();
+    let stop = Stop(Arc::new(AtomicBool::new(false)));
+    let mission = format!("approval_busy_{}", locust_core::invariants::unique_nanos());
+    let _first = ask(ch.clone(), mission.clone(), stop.0.clone());
+    let first = wait_for_card(&ch, &mission);
+    let mut s = State::default();
+    s.engine = Some(Kind::Native);
+    s.browser.initialized = true;
+    s.ledger = Some(pane(&mission, "Codec"));
+    sync_approvals(&mut s);
+    let mut rt = Runtime::new(s, crate::view, (1440., 1500.), Env::new(true, 1.));
+    settle(&mut rt);
+
+    let (entered, start) = std::sync::mpsc::channel();
+    let (release, gated) = std::sync::mpsc::channel::<()>();
+    let gated = std::sync::Mutex::new(gated);
+    let first_id = first.approval_id.clone();
+    rt.update(|s, _| {
+        s.before_approval_reply = Some(Arc::new(move |id| {
+            assert_eq!(id, first_id);
+            entered.send(id.to_owned()).unwrap();
+            gated.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+            Err("The approval bridge refused the answer".into())
+        }));
+    });
+    press(&mut rt, "deny");
+    press(&mut rt, "approval-confirm-denial");
+    assert_eq!(start.recv_timeout(Duration::from_secs(5)).unwrap(), first.approval_id);
+
+    let _second = ask(ch.clone(), mission.clone(), stop.0.clone());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ch.waiting_for_mission(&mission).len() != 2 {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    rt.update(|s, _| { sync_approvals(s); });
+    settle(&mut rt);
+    let disabled = |rt: &Runtime<State>, key: &str| {
+        rt.accessibility_tree().nodes.into_iter()
+            .find(|(_, node)| node.author_id() == Some(key)).expect(key).1.is_disabled()
+    };
+    assert!(disabled(&rt, "approval-confirm-denial"), "the pressed card waits for its own reply");
+    assert!(!disabled(&rt, "deny"), "the other card is independently answerable");
+
+    release.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rt.state.approval_replies.contains_key(&first.approval_id) {
+        assert!(Instant::now() < deadline);
+        rt.update(|s, _| { sync_approvals(s); });
+        std::thread::yield_now();
+    }
+    settle(&mut rt);
+    assert_eq!(ch.waiting_for_mission(&mission).len(), 2);
+    assert!(!disabled(&rt, "approval-confirm-denial"), "delivery failure leaves the pressed request on screen and retryable");
 }

@@ -601,18 +601,18 @@ fn new_runner_field(s: &State, p: &Palette) -> El {
 
 // Select.tsx:303–319; its face inherits the .lc-input field style.
 fn routine_select_face(s: &State, l: &crate::look::controls::Look, spec: crate::settings_panel::components::Select<'_>) -> El {
-    let words = &spec.options[spec.current.unwrap_or_default()].words;
+    let words = spec.current.and_then(|i| spec.options.get(i)).map(|option| option.words.as_str()).unwrap_or("");
     let open = s.settings_panel.select.is_open(spec.key);
     // shell.css:10821–10830,13465–13479,21938–21944: Select's chevron on an .lc-input.
     static CHEVRON: rune::Icon = rune::Icon {
         name: "routine-dialog-select-chevron", view: 16.0,
         body: r#"<path d="M5 7L8 10L11 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
     };
-    let face = row().key(spec.key).role("combobox").label(spec.label).a11y_value(words.clone()).expanded(open)
+    let face = row().key(spec.key).role("combobox").label(spec.label).a11y_value(words).expanded(open)
         .focusable(true).focus_ring(3.0, 0.0, l.c("focus-glow"))
         .self_start().h(34.0).px(11.0).gap(8.0).center_y().justify_between().radius(l.t.px("radius-button"))
         .border(1.0, l.c("border-card")).fill(l.c("bg-raised"))
-        .child(text(words.clone()).font(l.ty.control).color(l.c("text-primary")).shrink().min_w(0.0).truncate())
+        .child(text(words).font(l.ty.control).color(l.c("text-primary")).shrink().min_w(0.0).truncate())
         .child(rune::icon(&CHEVRON, 16.0).color(l.c("chip-chevron")).a11y_hidden());
     crate::settings_panel::components::select_with_face(s, spec, face)
 }
@@ -701,7 +701,12 @@ fn close_editor(s: &mut State) {
     s.routines.fields.clear();
     s.settings_panel.select.close(NEW_RUNNER);
 }
-fn close_run(s: &mut State) { s.routines.run_dialog = None; }
+fn close_run(s: &mut State) {
+    s.routines.run_dialog = None;
+    for (key, _) in RUN_SELECTS {
+        s.settings_panel.select.close(key);
+    }
+}
 fn close_import(s: &mut State) {
     s.routines.import_preview = None;
     s.settings_panel.select.close(IMPORT_OWNER);
@@ -719,7 +724,7 @@ pub(super) fn dialog_layer(s: &State, p: &Palette) -> Option<El> {
     } else if let Some(exp) = &panel.export_dialog {
         (RoutineDialogKind::Export, export_dialog_view(exp, p))
     } else if let Some(run) = &panel.run_dialog {
-        (RoutineDialogKind::Run, run_dialog_view(run, p))
+        (RoutineDialogKind::Run, run_dialog_view(s, run, p))
     } else if panel.templates_open {
         (RoutineDialogKind::Templates, templates_dialog(p))
     } else {
@@ -739,6 +744,7 @@ pub(super) fn dialog_layer(s: &State, p: &Palette) -> Option<El> {
             .combined(rune::Transition::scale(motion::COMMAND_PALETTE_ENTRY_SCALE)), motion::ROUTINE_DIALOG_ENTRY, reduced)))
         .children(new_runner_menu(s, p))
         .children(import_owner_menu(s, p))
+        .children(run_choice_menu(s, p))
         .modal(false, move |s: &mut State| kind.close(s)))
 }
 
@@ -2671,7 +2677,63 @@ fn run_values_settled(dlg: &RunDialogState) -> Result<(), String> {
     locust_core::routine_inputs::resolve_values(&dlg.inputs, Some(&Value::Object(given))).map(|_| ())
 }
 
-fn run_dialog_view(dlg: &RunDialogState, p: &Palette) -> El {
+// A RoutineRunDialog can hold MAX_INPUTS independent Select instances, each
+// with its own trigger and destination. The picker in settings_components
+// supplies the shared pointer, keyboard, typeahead and dismissal behaviour.
+use crate::settings_panel::components::{Select, SelectOption};
+type RunSelect = (&'static str, fn(&mut State, usize));
+
+macro_rules! run_selects {
+    ($($i:literal),+ $(,)?) => {
+        [$((concat!("routine-run-select-", stringify!($i)), choose_run_value::<$i>)),+]
+    };
+}
+const RUN_SELECTS: [RunSelect; locust_core::routine_inputs::MAX_INPUTS] =
+    run_selects![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+
+fn choose_run_value<const I: usize>(s: &mut State, picked: usize) {
+    let Some(dlg) = &mut s.routines.run_dialog else { return };
+    let Some(input) = dlg.inputs.get(I) else { return };
+    if input.kind != locust_core::routine_inputs::RoutineInputKind::Choice { return; }
+    let value = if picked == 0 {
+        ""
+    } else {
+        let Some(value) = input.choices.as_deref().and_then(|choices| choices.get(picked - 1)) else { return };
+        value
+    };
+    if let Some(entry) = dlg.values.get_mut(I) {
+        entry.replace_text(value);
+    }
+}
+
+fn run_choice_options(i: usize, input: &locust_core::routine_inputs::RoutineInput) -> Vec<SelectOption> {
+    // RoutineInputs.tsx:62 includes a selectable empty answer even for required values.
+    std::iter::once(SelectOption {
+        key: format!("routine-run-choice-{i}-blank"), words: "Choose an answer".into(), disabled: false,
+    }).chain(input.choices.as_deref().unwrap_or_default().iter().enumerate().map(|(j, option)| SelectOption {
+        key: format!("routine-run-choice-{i}-{j}"), words: option.clone(), disabled: false,
+    })).collect()
+}
+
+fn run_choice_select<'a>(dlg: &RunDialogState, i: usize, label: &'a str, options: &'a [SelectOption]) -> Select<'a> {
+    let (key, choose) = RUN_SELECTS[i];
+    let value = dlg.values.get(i).map(|v| v.text.as_str()).unwrap_or_default();
+    let current = if value.is_empty() { Some(0) } else { options.iter().skip(1).position(|opt| opt.words == value).map(|j| j + 1) };
+    Select { key, label, current, options, disabled: false, width: 0.0, choose }
+}
+
+fn run_choice_menu(s: &State, p: &Palette) -> Option<El> {
+    let dlg = s.routines.run_dialog.as_ref()?;
+    let i = RUN_SELECTS.iter().position(|(key, _)| s.settings_panel.select.is_open(key))?;
+    let input = dlg.inputs.get(i)?;
+    if input.kind != locust_core::routine_inputs::RoutineInputKind::Choice { return None; }
+    let label = format!("Value for {}", input.label);
+    let options = run_choice_options(i, input);
+    let spec = run_choice_select(dlg, i, &label, &options);
+    crate::settings_panel::components::select_menu(&crate::look::controls::Look::new(p.dark), s, spec)
+}
+
+fn run_dialog_view(s: &State, dlg: &RunDialogState, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let mut box_el = col().w_full().gap(18.0);
     for (i, inp) in dlg.inputs.iter().enumerate() {
@@ -2704,24 +2766,9 @@ fn run_dialog_view(dlg: &RunDialogState, p: &Palette) -> El {
                     })),
             );
         } else if inp.kind == locust_core::routine_inputs::RoutineInputKind::Choice {
-            let current = dlg.values.get(i).map(|v| v.text.as_str()).unwrap_or("");
-            let mut choices = row().gap(6.0);
-            for (j, opt) in inp.choices.as_deref().unwrap_or(&[]).iter().enumerate() {
-                let opt_val = opt.clone();
-                choices = choices.child(
-                    button(opt, p)
-                        .key(format!("routine-run-choice-{i}-{j}"))
-                        .fill(if current == opt { p.selected } else { p.raised })
-                        .on_press(move |s: &mut State| {
-                            if let Some(d) = &mut s.routines.run_dialog
-                                && let Some(v) = d.values.get_mut(i)
-                            {
-                                *v = field(&opt_val);
-                            }
-                        }),
-                );
-            }
-            input_group = input_group.child(choices);
+            let label = format!("Value for {}", inp.label);
+            let options = run_choice_options(i, inp);
+            input_group = input_group.child(routine_select_face(s, &l, run_choice_select(dlg, i, &label, &options)));
         } else if let Some(val_edit) = dlg.values.get(i) {
             input_group = input_group.child(
                 {
@@ -2774,7 +2821,7 @@ fn run_dialog_view(dlg: &RunDialogState, p: &Palette) -> El {
                     {
                         Ok(_) => {
                             let chosen = s.routines.io.chosen_folders();
-                            s.routines.run_dialog = None;
+                            close_run(s);
                             background(s, move |e| {
                                 let check = |p: &str| chosen.contains(p);
                                 match e.runner.run_with_inputs(&id, None, Some(&given_val), Some(&check)) {
@@ -3710,3 +3757,7 @@ mod routine_shelf_case_tests;
 #[cfg(test)]
 #[path = "routine_dialog_parity_tests.rs"]
 mod routine_dialog_parity_tests;
+
+#[cfg(test)]
+#[path = "routine_run_select_tests.rs"]
+mod routine_run_select_tests;

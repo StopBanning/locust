@@ -140,18 +140,30 @@ fn compare_judges_use_the_points_typed_in_this_comparison() {
     let (_dir, store, mut rt) = window(true);
     let id = rt.state.compare.active_id.clone().unwrap();
 
+    let judge = |rt: &Runtime<State>| rt.elements().into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("compare-ask-judge")).unwrap();
     press(&mut rt, "compare-judge-three-toggle");
     press(&mut rt, "compare-ask-judge");
     assert!(engine.0.lock().unwrap().is_empty(), "blank points sent no turns");
-    let note = "Three judges vote on the points you write: say what a good answer does, one point a line.";
-    assert!(words(&rt).contains(note));
+    // CompareView.tsx:737,759: a blank panel is disabled and explains why, before a press.
+    assert!(!judge(&rt).focusable);
+    assert_eq!(judge(&rt).help.as_deref(), Some("Write the points they vote on first"));
+    assert!(rt.state.compare.problem.is_none(), "the disabled press does not enter the refusal path");
 
     let available = rt.state.models["opencode"].clone();
-    rt.update(|s, _| s.models.get_mut("opencode").unwrap()[0].models.truncate(1));
+    rt.update(|s, _| {
+        s.models.get_mut("opencode").unwrap()[0].models.truncate(1);
+        s.compare.criteria.entry(id.clone()).or_default().replace_text("Enough written points");
+    });
     press(&mut rt, "compare-ask-judge");
     assert!(engine.0.lock().unwrap().is_empty(), "three judges cannot silently become one");
-    assert!(words(&rt).contains("Pick three different models to judge."));
-    rt.update(|s, _| { s.models.insert("opencode".into(), available); });
+    // CompareView.tsx:737,759: too few models still disables even with written points.
+    assert!(!judge(&rt).focusable);
+    assert!(rt.state.compare.problem.is_none(), "no insufficient-model refusal is shown after pressing");
+    rt.update(|s, _| {
+        s.models.insert("opencode".into(), available);
+        s.compare.criteria.remove(&id);
+    });
     settle(&mut rt);
 
     let points = "Names a price for five seats\nNames the assumptions";

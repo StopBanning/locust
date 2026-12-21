@@ -282,8 +282,6 @@ pub(super) struct State {
     pub(super) link_refusal: Option<(String, String)>,
     /// Web links a test pressed, kept instead of opened.
     pub(super) opened_links: Vec<String>,
-    /// What the person has chosen and typed on a question card.
-    pub(super) question_answers: crate::question_card::Answers,
     /// Side answers belong to the side turn and card, not even to another card with the same question id.
     pub(super) side_question_answers: HashMap<(String, String), crate::question_card::Answers>,
     #[cfg(test)]
@@ -522,13 +520,15 @@ pub(super) struct State {
     #[cfg(test)]
     pub(super) test_send: Option<Arc<dyn Fn(Option<String>, String) -> Result<Started, String> + Send + Sync>>,
     pub(super) waiting: Latest<Result<Reply, String>>,
-    /// First card waiting on the person in this window (Approve each).
-    pub(super) pending_approval: Option<approval::Request>,
-    /// Visible refusal when answering after the turn ended.
+    /// All requests for the shown turn, ordered by arrival.
+    pub(super) pending_approvals: Vec<approval::Request>,
+    pub(super) approval_forms: HashMap<String, crate::approval_card::Form>,
+    pub(super) approval_replies: HashMap<String, Latest<Result<(), String>>>,
+    #[cfg(test)]
+    pub(super) before_approval_reply: Option<Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>>,
+    /// A successful response can land before the engine's next waiting snapshot.
+    pub(super) approval_delivered: std::collections::HashSet<String>,
     pub(super) approval_notice: Option<String>,
-    pub(super) approval_shown: std::time::Instant,
-    pub(super) approval_denying: bool,
-    pub(super) approval_reason: TextEdit,
     // --- M4b composer (Electron Composer.tsx) ---
     pub(super) drafts: composer::Drafts,
     pub(super) attached: Vec<String>,
@@ -769,7 +769,6 @@ impl Default for State {
             agent_accounts: Default::default(),
             link_refusal: None,
             opened_links: Vec::new(),
-            question_answers: Default::default(),
             side_question_answers: Default::default(),
             #[cfg(test)]
             side_question_engine: None,
@@ -920,11 +919,13 @@ impl Default for State {
             #[cfg(test)]
             test_send: None,
             waiting: Latest::default(),
-            pending_approval: None,
+            pending_approvals: Vec::new(),
+            approval_forms: HashMap::new(),
+            approval_replies: HashMap::new(),
+            #[cfg(test)]
+            before_approval_reply: None,
+            approval_delivered: Default::default(),
             approval_notice: None,
-            approval_shown: std::time::Instant::now(),
-            approval_denying: false,
-            approval_reason: TextEdit::new(""),
             drafts: composer::Drafts::default(),
             attached: Vec::new(),
             tagged: Vec::new(),

@@ -155,7 +155,7 @@ fn do_it_here_and_start_pressed_after_the_window_stopped_being_able_to_start_a_t
             s.flight = Some(Flight { teammate_id: "tm_wren".into(), conversation_id: None, header: None, after_tip: None, message: Some("Go on.".into()) });
         }),
         ("an approval is waiting", |s| {
-            s.pending_approval = Some(locust_core::approval::Request {
+            s.pending_approvals = vec![locust_core::approval::Request {
                 approval_id: "ap_1".into(),
                 mission_id: "m1".into(),
                 runtime: "codex".into(),
@@ -173,7 +173,7 @@ fn do_it_here_and_start_pressed_after_the_window_stopped_being_able_to_start_a_t
                 skippable: false,
                 answer_in: None,
                 questions: Vec::new(),
-            });
+            }];
         }),
         ("the route cannot run", |s| s.route_can_run = false),
     ];
