@@ -36,6 +36,14 @@ fn italic_bit(face: &[u8]) -> bool {
     u16_at(face, at + 44) & 0b10 != 0
 }
 
+/// `OS/2.usWeightClass` (offset 4): the weight a face says it is.
+fn weight_class(face: &[u8]) -> usize {
+    let tables = u16_at(face, 4);
+    let os2 = (0..tables).map(|i| 12 + i * 16).find(|&r| &face[r..r + 4] == b"OS/2").expect("an OS/2 table");
+    let at = u32::from_be_bytes([face[os2 + 8], face[os2 + 9], face[os2 + 10], face[os2 + 11]]) as usize;
+    u16_at(face, at + 4)
+}
+
 /// The first family `--lc-font-ui` names, as a browser would try it first.
 fn ui_face() -> String {
     tokens(true).raw("font-ui").split(',').next().unwrap_or("").trim().trim_matches('\'').to_owned()
@@ -51,8 +59,19 @@ fn is_figtree_with_geist_behind_it_for_what_figtree_does_not_draw() {
     assert_eq!(families_for("geist").0, ui_face());
     assert_eq!(families_for("paper").0, ui_face());
     assert!(names(FONTS[0], &ui_face()) && names(FONTS[1], &ui_face()));
-    // Geist (the sans) is not bundled: Rune's `AppSpec::families` takes one sans family, and a glyph Figtree lacks
-    // falls to Rune's system fallbacks (`rune::text::fallback`), not to a second bundled face.
+    // Geist is in the app behind it, in the two weights Electron ships (tokens.css:157-171), each under its own name.
+    for (weight, face) in [(400, FONTS[4]), (500, FONTS[5])] {
+        assert_eq!(&face[..4], &[0, 1, 0, 0], "Geist {weight} is not TrueType");
+        assert!(names(face, "Geist") && !names(face, "Geist Mono") && !italic_bit(face), "Geist {weight}");
+        assert_eq!(weight_class(face), weight);
+    }
+    // And it draws what Figtree does not: these are Geist's own widths, out of 1000, not a system face's.
+    let mut app = rune::text::TextSystem::new(FONTS, FAMILIES);
+    let style = rune::TextStyle { size: 100.0, weight: 400.0, ..type_::BODY };
+    for (lacking, width) in [("\u{42f}", 66.4), ("\u{21e7}", 79.6)] {
+        let (drawn, _) = app.measure(lacking, style, 10.0);
+        assert!((drawn - width).abs() < 0.3, "{lacking} is {drawn} wide, Geist's is {width}");
+    }
 }
 
 #[test]

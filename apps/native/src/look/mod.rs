@@ -41,16 +41,20 @@ pub(crate) fn content_scrollbar(dark: bool) -> rune_kit::ScrollBarStyle {
 /// Electron's token file, compiled in.
 pub const TOKENS_CSS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
 
-/// `AppSpec::fonts`: Figtree for the app's own words, Geist Mono for the machine's (`assets/fonts/README.md`).
+/// `AppSpec::fonts`: Figtree for the app's own words, Geist Mono for the machine's, Paper Mono when it is picked, and
+/// Geist for what Figtree does not draw, in Electron's two weights (tokens.css:157-171; `assets/fonts/README.md`).
 pub const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Figtree-Variable.ttf"),
     include_bytes!("../../assets/fonts/Figtree-Italic-Variable.ttf"),
     include_bytes!("../../assets/fonts/GeistMono-Variable.ttf"),
     include_bytes!("../../assets/fonts/PaperMono-Variable.ttf"),
+    include_bytes!("../../assets/fonts/Geist-Regular.ttf"),
+    include_bytes!("../../assets/fonts/Geist-Medium.ttf"),
 ];
 
-/// `AppSpec::families`: (sans, mono), as `--lc-font-ui` and `--lc-font-mono` name them.
-pub const FAMILIES: (&str, &str) = ("Figtree", "Geist Mono");
+/// `AppSpec::families`: (sans, mono), as `--lc-font-ui` (tokens.css:453) and `--lc-font-mono` name them. Geist is behind
+/// Figtree, as there: a character Figtree lacks (Cyrillic, Vietnamese, `\u{21e7}`) is Geist's before it is the system's.
+pub const FAMILIES: (&str, &str) = ("Figtree, Geist", "Geist Mono");
 
 /// The families for the person's chosen code font (`codeFont` in the workspace settings): Geist Mono by default,
 /// Paper Mono when picked, with Geist Mono behind it. The same slots are used at launch and on a live switch.
