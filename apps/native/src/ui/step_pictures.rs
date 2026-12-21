@@ -152,7 +152,11 @@ pub(super) fn viewer_pdf_picture(s: &State, path: &str, folder: &Path) -> Option
 pub(super) fn column_picture(s: &State, column: &super::compare_view::ColumnFiles, path: &str) -> Option<rune::Image> {
     let folder = column.folder()?;
     let scope = column.picture_scope(s)?;
-    picture_from(s, path, folder, &scope, || column.file(s, path))
+    picture_from(s, path, folder, &scope, || {
+        let checked = column.file(s, path)?;
+        let image = crate::workspace_image::workspace_image(path, folder, &[folder.to_path_buf()]).ok()?;
+        (image == checked).then_some(image)
+    })
 }
 
 fn picture_from(
