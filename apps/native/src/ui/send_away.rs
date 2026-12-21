@@ -296,6 +296,10 @@ pub(super) struct AwayStop {
     failed: Option<String>,
 }
 
+impl AwayStop {
+    pub(super) fn unanswered(&self) -> bool { self.answer.is_pending() }
+}
+
 /// The turn a start made. A host that does not say names only the conversation, which is its first turn.
 fn turn_of(started: &Started) -> String {
     started.turn.clone().unwrap_or_else(|| started.conversation_id.clone())
@@ -346,7 +350,7 @@ fn poll_stops(s: &mut State) -> bool {
             }
             None => {}
         }
-        stop.answer.is_pending() || !pane.is_some_and(|pane| is_over(&stop.turn, pane))
+        stop.unanswered() || !pane.is_some_and(|pane| is_over(&stop.turn, pane))
     });
     changed
 }

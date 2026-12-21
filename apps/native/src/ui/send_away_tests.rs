@@ -561,6 +561,8 @@ fn two_new_conversations_starting() -> TwoStarts {
 }
 
 fn host_answers(host: &mpsc::Sender<Result<Started, String>>, landed: &mpsc::Receiver<()>, with: Result<Started, String>) {
+    // A Stop wakes the window through the same channel; its wake is not this answer's.
+    while landed.try_recv().is_ok() {}
     host.send(with).unwrap();
     landed.recv_timeout(Duration::from_secs(3)).expect("the host's answer wakes the window");
 }
@@ -1044,7 +1046,7 @@ fn stop_pressed_on_the_second_start(refuses: Option<&'static str>) -> StoppedSta
 /// The window's own poll until every Stop it sent is answered, then a few more: a second Stop would go out in those.
 fn settle_stops(rt: &mut Runtime<State>) {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while rt.state.away_stops.iter().any(|stop| stop.answer.is_pending()) || rt.state.stopping.is_pending() {
+    while rt.state.away_stops.iter().any(|stop| stop.unanswered()) || rt.state.stopping.is_pending() {
         assert!(std::time::Instant::now() < deadline, "a Stop was never answered");
         rt.update_if(|s, tx| poll(s, 0.0, tx));
         std::thread::sleep(Duration::from_millis(5));
@@ -1212,9 +1214,12 @@ fn why_a_left_behind_turn_was_not_stopped_is_said_on_that_turn_only() {
 
     press(&mut rt, &format!("conversation-open-{fresh}:1"));
     assert!(!drawn(&rt, WHY));
+    let _other = recorded(&rt, "first-start", None);
     answer(&mut rt, &first, &landed, started("first-start"));
     assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("first-start"));
-    assert!(!drawn(&rt, WHY), "nor is another conversation");
+    read_until(&mut rt, "another running turn", |s| shows_running(s, "first-start"));
+    assert!(!drawn(&rt, WHY), "nor is another conversation, with a turn of its own running");
+    assert_eq!(stop_offered(&rt), Some(true));
 
     // Opened, it is kept while the record is read, then said, with Stop to press again.
     let turn = recorded(&rt, "second-start", None);
