@@ -503,6 +503,7 @@ teammate tools, does not use browser sign-ins, and does not allow external
 subresources, navigation, pop-up windows or a network destination. A web
 link the page opens in a new window is shown to you first, with its whole
 address or its first 300 characters, and opens in your browser only if you
-press **Open in your browser**.
+press **Open in your browser**. A file the page offers is saved only where
+you choose, and never from a web address.
 Point runs locally against that preview, only on request. Its quote and
 optional image are put in the current draft; nothing is sent until Send.

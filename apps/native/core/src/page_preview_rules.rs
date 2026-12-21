@@ -1,7 +1,8 @@
 //! What a page shown in a preview may load, open and go to (Electron: the `sandbox` of FileViewer.tsx's frame,
 //! `main/page-preview.ts` and the one web filter in `main/index.ts`). Decisions only: `src/browser_mac.rs` asks them
 //! from WebKit's delegate, so a test needs no window.
-use super::PAGE_SCHEME;
+use super::{PAGE_SCHEME, Response, decode};
+use std::path::Path;
 use url::Url;
 
 /// The name WebKit keeps the compiled rules under. Change it whenever the rules change.
@@ -25,6 +26,11 @@ pub enum Go {
     Allow,
     /// On to the new-window question; nothing is loaded.
     NewWindow,
+    /// A download of a file in the page's own folder, which Locust reads and saves itself: WebKit's downloader does not
+    /// know the page's scheme ("unsupported URL").
+    Save,
+    /// A download of something the page made (`blob:`, `data:`), which WebKit saves where the person chooses.
+    Download,
     Refuse,
 }
 
@@ -40,10 +46,24 @@ fn own(page: &str, to: &str) -> bool {
     token(page).is_some_and(|folder| token(to) == Some(folder))
 }
 
+/// Whether `to` holds what the page at `page` made itself.
+fn made_by(page: &str, to: &str) -> bool {
+    match to.split_once(':') {
+        Some(("data", _)) => token(page).is_some(),
+        Some(("blob", made)) => own(page, made),
+        _ => false,
+    }
+}
+
 /// A page goes to its own folder's pages and nowhere else, itself and its frames alike: Electron's sandbox has no
 /// `allow-top-navigation`, and its filter refuses the rest of the web. A link to a new window (`new_window`: WebKit names
-/// no frame for it) only gets as far as `link_ask`.
-pub fn navigation(page: &str, to: &str, new_window: bool) -> Go {
+/// no frame for it) only gets as far as `link_ask`. A `download` is the page's own file or something it made, never a
+/// web address.
+pub fn navigation(page: &str, to: &str, new_window: bool, download: bool) -> Go {
+    if download {
+        if own(page, to) { return Go::Save; }
+        return if made_by(page, to) { Go::Download } else { Go::Refuse };
+    }
     if new_window { return Go::NewWindow; }
     if own(page, to) { return Go::Allow; }
     Go::Refuse
@@ -103,6 +123,49 @@ pub fn link_ask(to: &str, asking: bool) -> Option<Dialog> {
         default: Some(1),
         cancel: 1,
     })
+}
+
+/// The button of `confirm` that says yes to the page.
+pub const CONFIRMED: usize = 0;
+
+/// A page's `alert()`, as Electron shows it: the page's words over one OK.
+pub fn alert(words: &str) -> Dialog {
+    Dialog { message: words.into(), detail: String::new(), buttons: &["OK"], default: None, cancel: 0 }
+}
+
+/// A page's `confirm()`, as Electron shows it. `prompt()` shows nothing and answers null in both apps.
+pub fn confirm(words: &str) -> Dialog {
+    Dialog { message: words.into(), detail: String::new(), buttons: &["OK", "Cancel"], default: None, cancel: 1 }
+}
+
+/// A name a page gave a file, made safe to offer: one plain name, not hidden, with nothing in it that reads backwards.
+pub fn file_name(suggested: &str) -> String {
+    let mut name: String = suggested.trim().chars().map(|c| match c {
+        '/' | '\\' | ':' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '_',
+        c if c.is_control() => '_',
+        c => c,
+    }).collect();
+    if name.starts_with('.') { name.replace_range(..1, "_"); }
+    if name.is_empty() { "download".into() } else { name }
+}
+
+/// The file at the page's own `address`, to be saved under its own name. None for one the page may not read, so a
+/// refusal's words are never saved as if they were the file.
+pub fn own_file(address: &str, answer: Response) -> Option<(String, Vec<u8>)> {
+    if answer.status != 200 { return None; }
+    let path = decode(Url::parse(address).ok()?.path()).ok()?;
+    let last = path.rsplit('/').next().filter(|last| !last.is_empty()).unwrap_or("index.html");
+    Some((file_name(last), answer.body))
+}
+
+/// Puts a finished download where the person chose, over a file they agreed to replace. WebKit will not write over one
+/// itself, so what it downloads waits in `waiting` until it is whole.
+pub fn keep_download(waiting: &Path, chosen: &Path) -> std::io::Result<()> {
+    if std::fs::rename(waiting, chosen).is_ok() { return Ok(()); }
+    // Another disk: copied, then the waiting one removed, whatever became of the copy.
+    let copied = std::fs::copy(waiting, chosen).map(|_| ());
+    let _ = std::fs::remove_file(waiting);
+    copied
 }
 
 #[cfg(test)]

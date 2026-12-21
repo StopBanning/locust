@@ -6,13 +6,13 @@ mod floating_hint;
 #[path = "page_dialogs_mac.rs"]
 mod dialogs;
 use objc2::{
-    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
     rc::Retained, runtime::ProtocolObject,
 };
 use objc2_app_kit::NSView;
 use objc2_foundation::{
     NSData, NSDictionary, NSHTTPURLResponse, NSObject, NSObjectProtocol, NSPoint, NSProcessInfo,
-    NSRect, NSSize, NSString, NSURL, NSURLRequest, NSUUID,
+    NSRect, NSSize, NSString, NSURL, NSURLRequest, NSURLResponse, NSUUID,
 };
 use locust_core::page_preview::rules;
 use objc2_web_kit::*;
@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    path::PathBuf,
     rc::Rc,
 };
 
@@ -27,6 +28,16 @@ pub struct Ivars {
     host: Shared,
     id: u64,
     preview: bool,
+    downloads: RefCell<Vec<Coming>>,
+}
+/// Something a page made, on its way to the file the person chose.
+struct Coming {
+    download: Retained<WKDownload>,
+    waiting: PathBuf,
+    chosen: PathBuf,
+    /// WebKit holds its delegate weakly, so the one that finishes the save is kept here until it has, though the viewer
+    /// closes first. `settle` takes this out again, however the download ends.
+    _until_done: Retained<BrowserDelegate>,
 }
 define_class!(
     #[unsafe(super(NSObject))]
@@ -61,7 +72,7 @@ define_class!(
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         unsafe fn policy(
             &self,
-            _view: &WKWebView,
+            view: &WKWebView,
             action: &WKNavigationAction,
             decision: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>,
         ) {
@@ -74,6 +85,7 @@ define_class!(
             // embeds) are the site's own business: blocking them broke ordinary sites.
             let target = unsafe { action.targetFrame() };
             let new_window = target.is_none();
+            let download = unsafe { action.shouldPerformDownload() };
             let main_frame = target.is_none_or(|f| unsafe { f.isMainFrame() });
             if !crate::browser::navigation_is_checked(main_frame, &url, self.ivars().preview) {
                 decision.call((WKNavigationActionPolicy::Allow,));
@@ -98,7 +110,7 @@ define_class!(
                 host.tabs
                     .iter()
                     .find(|t| t.id == self.ivars().id)
-                    .map_or(rules::Go::Refuse, |t| rules::navigation(&t.url, &url, new_window))
+                    .map_or(rules::Go::Refuse, |t| rules::navigation(&t.url, &url, new_window, download))
             } else if parsed.as_ref().is_some_and(|u| matches!(u.scheme(), "https" | "http")) {
                 rules::Go::Allow
             } else {
@@ -114,8 +126,94 @@ define_class!(
             decision.call((match go {
                 // A new window goes on to `new_window` below, which makes none.
                 rules::Go::Allow | rules::Go::NewWindow => WKNavigationActionPolicy::Allow,
-                rules::Go::Refuse => WKNavigationActionPolicy::Cancel,
+                rules::Go::Download => WKNavigationActionPolicy::Download,
+                rules::Go::Save | rules::Go::Refuse => WKNavigationActionPolicy::Cancel,
             },));
+            if go == rules::Go::Save {
+                dialogs::save_own(view, &self.ivars().host, &url);
+            }
+        }
+        /// What WebKit does by itself when nobody answers this: show what it can, drop the rest. A previewed page's own
+        /// file that cannot be shown (a .zip) is offered for saving instead, as Electron's frame does.
+        #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+        unsafe fn response_policy(
+            &self,
+            view: &WKWebView,
+            response: &WKNavigationResponse,
+            decision: &block2::DynBlock<dyn Fn(WKNavigationResponsePolicy)>,
+        ) {
+            if unsafe { response.canShowMIMEType() } {
+                decision.call((WKNavigationResponsePolicy::Allow,));
+                return;
+            }
+            decision.call((WKNavigationResponsePolicy::Cancel,));
+            if !self.ivars().preview {
+                return;
+            }
+            let url = unsafe { response.response() }
+                .URL()
+                .and_then(|u| u.absoluteString())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let page = crate::invariants::lock(&self.ivars().host)
+                .tabs
+                .iter()
+                .find(|t| t.id == self.ivars().id)
+                .map(|t| t.url.clone())
+                .unwrap_or_default();
+            if rules::navigation(&page, &url, false, true) == rules::Go::Save {
+                dialogs::save_own(view, &self.ivars().host, &url);
+            }
+        }
+        #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
+        unsafe fn became_download(
+            &self,
+            _view: &WKWebView,
+            _action: &WKNavigationAction,
+            download: &WKDownload,
+        ) {
+            unsafe { download.setDelegate(Some(ProtocolObject::from_ref(self))) };
+        }
+    }
+    unsafe impl WKDownloadDelegate for BrowserDelegate {
+        #[unsafe(method(download:decideDestinationUsingResponse:suggestedFilename:completionHandler:))]
+        unsafe fn destination(
+            &self,
+            download: &WKDownload,
+            _response: &NSURLResponse,
+            suggested: &NSString,
+            reply: &block2::DynBlock<dyn Fn(*mut NSURL)>,
+        ) {
+            let reply = reply.copy();
+            let Some(view) = (unsafe { download.webView() }) else {
+                reply.call((std::ptr::null_mut(),));
+                return;
+            };
+            // The viewer may be closed while the panel is up: the panel keeps both until it is answered, and `Coming` after.
+            let (this, download) = (self.retain(), download.retain());
+            dialogs::choose(&view, &rules::file_name(&suggested.to_string()), move |chosen| {
+                let waiting = locust_core::native::uuid_v4().ok().map(|id| std::env::temp_dir().join(format!("locust-download-{id}")));
+                let (Some(chosen), Some(waiting)) = (chosen, waiting) else {
+                    reply.call((std::ptr::null_mut(),));
+                    return;
+                };
+                let url = NSURL::fileURLWithPath(&NSString::from_str(&waiting.to_string_lossy()));
+                this.ivars().downloads.borrow_mut().push(Coming { download, waiting, chosen, _until_done: this.clone() });
+                reply.call((Retained::as_ptr(&url).cast_mut(),));
+            });
+        }
+        #[unsafe(method(downloadDidFinish:))]
+        unsafe fn download_finished(&self, download: &WKDownload) {
+            self.settle(download, true);
+        }
+        #[unsafe(method(download:didFailWithError:resumeData:))]
+        unsafe fn download_failed(
+            &self,
+            download: &WKDownload,
+            _error: &objc2_foundation::NSError,
+            _resume: Option<&NSData>,
+        ) {
+            self.settle(download, false);
         }
     }
     unsafe impl WKUIDelegate for BrowserDelegate {
@@ -156,6 +254,40 @@ define_class!(
                 dialogs::ask_to_open(view, &url);
             }
             None
+        }
+        /// A page's `alert()`. In an ordinary tab nothing is shown and the page goes on, as before.
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        unsafe fn alert(
+            &self,
+            view: &WKWebView,
+            message: &NSString,
+            _frame: &WKFrameInfo,
+            done: &block2::DynBlock<dyn Fn()>,
+        ) {
+            if !self.ivars().preview {
+                done.call(());
+                return;
+            }
+            let done = done.copy();
+            dialogs::show(view, &rules::alert(&message.to_string()), move |_| done.call(()));
+        }
+        /// A page's `confirm()`. In an ordinary tab the answer is no, as before.
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        unsafe fn confirm(
+            &self,
+            view: &WKWebView,
+            message: &NSString,
+            _frame: &WKFrameInfo,
+            done: &block2::DynBlock<dyn Fn(objc2::runtime::Bool)>,
+        ) {
+            if !self.ivars().preview {
+                done.call((objc2::runtime::Bool::NO,));
+                return;
+            }
+            let done = done.copy();
+            dialogs::show(view, &rules::confirm(&message.to_string()), move |pressed| {
+                done.call((objc2::runtime::Bool::new(pressed == rules::CONFIRMED),));
+            });
         }
         #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
         unsafe fn media(
@@ -238,8 +370,21 @@ define_class!(
 );
 impl BrowserDelegate {
     fn new(mtm: MainThreadMarker, host: Shared, id: u64, preview: bool) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(Ivars { host, id, preview });
+        let this = Self::alloc(mtm).set_ivars(Ivars { host, id, preview, downloads: RefCell::default() });
         unsafe { msg_send![super(this), init] }
+    }
+    /// A download ended: kept where the person chose, or forgotten.
+    fn settle(&self, download: &WKDownload, finished: bool) {
+        let coming = {
+            let mut all = self.ivars().downloads.borrow_mut();
+            let Some(at) = all.iter().position(|one| std::ptr::eq(&*one.download, download)) else { return };
+            all.remove(at)
+        };
+        if !finished {
+            let _ = std::fs::remove_file(&coming.waiting);
+        } else if let Err(why) = rules::keep_download(&coming.waiting, &coming.chosen) {
+            crate::invariants::lock(&self.ivars().host).error = Some(format!("That file was not saved: {why}"));
+        }
     }
 }
 struct Page {

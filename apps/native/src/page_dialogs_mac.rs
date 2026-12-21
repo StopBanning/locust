@@ -1,11 +1,15 @@
 //! The native sheets a previewed page brings up, over the window the page is in. The words, the buttons and when to ask
 //! are `page_preview::rules`; this only shows them. Nothing here holds the browser host's lock while a sheet is up.
+use crate::browser::Shared;
 use locust_core::page_preview::rules::{self, Dialog};
 use objc2::MainThreadOnly;
-use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSModalResponse, NSWorkspace};
+use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSModalResponse, NSModalResponseOK, NSSavePanel, NSWorkspace};
 use objc2_foundation::{NSString, NSURL};
 use objc2_web_kit::WKWebView;
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+};
 
 thread_local! {
     /// One question about a link at a time for the whole window, as Electron's `askingToOpen`: a page that keeps opening
@@ -34,7 +38,7 @@ impl<T> Drop for Answer<T> {
 }
 
 /// Shows `dialog` as a sheet and tells which button was pressed: Cancel where there is no window to show it over.
-fn show(view: &WKWebView, dialog: &Dialog, tell: impl FnOnce(usize) + 'static) {
+pub(super) fn show(view: &WKWebView, dialog: &Dialog, tell: impl FnOnce(usize) + 'static) {
     let answer = Answer::new(dialog.cancel, tell);
     let Some(window) = view.window() else { return };
     let alert = NSAlert::new(view.mtm());
@@ -61,6 +65,39 @@ pub(super) fn ask_to_open(view: &WKWebView, address: &str) {
         ASKING.set(false);
         if pressed == rules::OPEN_IT && let Some(url) = NSURL::URLWithString(&NSString::from_str(&address)) {
             NSWorkspace::sharedWorkspace().openURL(&url);
+        }
+    });
+}
+
+/// Asks where to keep a file, starting in Downloads, as Electron does for a download nothing else handles. None when the
+/// person cancels, and where there is no window to ask over.
+pub(super) fn choose(view: &WKWebView, name: &str, tell: impl FnOnce(Option<PathBuf>) + 'static) {
+    let answer = Answer::new(None, tell);
+    let Some(window) = view.window() else { return };
+    let panel = NSSavePanel::savePanel(view.mtm());
+    panel.setNameFieldStringValue(&NSString::from_str(name));
+    panel.setCanCreateDirectories(true);
+    let downloads = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(|home| PathBuf::from(home).join("Downloads"));
+    if let Some(downloads) = downloads.filter(|folder| folder.is_dir()) {
+        panel.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&downloads.to_string_lossy()))));
+    }
+    let asked = panel.clone();
+    let done = block2::RcBlock::new(move |response: NSModalResponse| {
+        let place = if response == NSModalResponseOK { asked.URL().and_then(|place| place.path()) } else { None };
+        answer.give(place.map(|place| PathBuf::from(place.to_string())));
+    });
+    panel.beginSheetModalForWindow_completionHandler(&window, &done);
+}
+
+/// Saves a file of the page's own folder where the person chooses: read as the page itself reads it, so what the preview
+/// never serves is never saved either.
+pub(super) fn save_own(view: &WKWebView, host: &Shared, address: &str) {
+    let answer = crate::invariants::lock(host).read_preview(address);
+    let Some((name, body)) = rules::own_file(address, answer) else { return };
+    let host = host.clone();
+    choose(view, &name, move |place| {
+        if let Some(place) = place && let Err(why) = std::fs::write(place, &body) {
+            crate::invariants::lock(&host).error = Some(format!("That file was not saved: {why}"));
         }
     });
 }

@@ -7,7 +7,7 @@ const VIEWER: &str = include_str!("../../../desktop/src/renderer/src/components/
 const MAIN: &str = include_str!("../../../desktop/src/main/index.ts");
 const PAGE: &str = "locust-page://0123456789abcdef01234567/index.html";
 
-fn go(to: &str) -> Go { navigation(PAGE, to, false) }
+fn go(to: &str) -> Go { navigation(PAGE, to, false, false) }
 
 fn rules() -> Vec<Value> { serde_json::from_str(BLOCK_RULES).expect("the rules are JSON") }
 
@@ -65,14 +65,15 @@ fn a_page_moves_only_among_its_own_pages_as_electrons_sandbox_without_top_naviga
         assert_eq!(go(away), Go::Refuse, "{away}");
     }
     // And a tab that is not showing a page has no folder to be inside of.
-    assert_eq!(navigation("", "locust-page://0123456789abcdef01234567/index.html", false), Go::Refuse);
-    assert_eq!(navigation("https://example.com/", "https://example.com/next", false), Go::Refuse);
+    assert_eq!(navigation("", "locust-page://0123456789abcdef01234567/index.html", false, false), Go::Refuse);
+    assert_eq!(navigation("https://example.com/", "https://example.com/next", false, false), Go::Refuse);
 }
 
 // case: a page’s own frame, or anything it embedded, but never the app’s window
 #[test]
 fn a_frame_the_page_embedded_is_held_to_the_same_rules() {
-    // Every navigation in a preview is judged, frames included, by the page the tab shows.
+    // Electron asks of each request whether a previewed page made it, because one filter serves its whole window. Here a
+    // preview has a web view and rules of its own, so what is left to hold is that its frames are under them too.
     assert!(crate::browser::navigation_is_checked(false, "https://www.youtube.com/embed/x", true));
     unreachable("https://www.youtube.com/embed/x");
     assert_eq!(go("locust-page://0123456789abcdef01234567/frame.html"), Go::Allow);
@@ -121,7 +122,7 @@ fn a_look_alike_address_is_not_the_host() {
 fn a_new_window_only_ever_becomes_a_question() {
     // Both ways a page opens one reach the question: a link to a new window through the navigation, window.open through
     // the block rules. Nothing but that asking gets past them.
-    assert_eq!(navigation(PAGE, "https://example.com/", true), Go::NewWindow);
+    assert_eq!(navigation(PAGE, "https://example.com/", true, false), Go::NewWindow);
     assert!(!blocked("https://example.com/", "popup"));
     let past: Vec<_> = rules().into_iter().filter(|rule| rule["action"]["type"] != "block").collect();
     assert_eq!(past.len(), 1, "{past:?}");
@@ -163,4 +164,80 @@ fn an_answer_that_is_no_button_is_cancel() {
     assert_eq!((ask.pressed(0), ask.pressed(1)), (OPEN_IT, 1));
     // NSModalResponseAbort and Stop, counted from the first button, and one past the last.
     for stray in [-2001, -2000, -1, 2] { assert_eq!(ask.pressed(stray), 1, "{stray}"); }
+}
+
+// FileViewer.tsx: `allow-modals`. The boxes are Electron's own (its JavaScript dialogs), not words of Locust's.
+#[test]
+fn a_page_may_say_and_ask_as_electrons_sandbox_lets_it() {
+    assert!(VIEWER.contains("allow-modals"));
+    let said = alert("Saved.\nTwice.");
+    assert_eq!((said.message.as_str(), said.detail.as_str(), said.buttons), ("Saved.\nTwice.", "", &["OK"][..]));
+    assert_eq!(said.keys(), ["\r"]);
+    let asked = confirm("Delete it?");
+    assert_eq!((asked.message.as_str(), asked.buttons), ("Delete it?", &["OK", "Cancel"][..]));
+    assert_eq!(asked.keys(), ["\r", "\u{1b}"]);
+    assert_eq!(asked.pressed(0), CONFIRMED);
+    // A sheet that went away unanswered is never a yes.
+    for stray in [1, -2000, 7] { assert_ne!(asked.pressed(stray), CONFIRMED, "{stray}"); }
+}
+
+// FileViewer.tsx: `allow-downloads`.
+#[test]
+fn a_page_may_offer_its_own_files_and_what_it_made_and_no_other() {
+    assert!(VIEWER.contains("allow-downloads"));
+    for new_window in [false, true] {
+        let get = |to: &str| navigation(PAGE, to, new_window, true);
+        assert_eq!(get("locust-page://0123456789abcdef01234567/data.csv"), Go::Save);
+        assert_eq!(get("blob:locust-page://0123456789abcdef01234567/6c1f"), Go::Download);
+        assert_eq!(get("data:text/plain,hi"), Go::Download);
+        for other in ["https://example.com/e.txt", "https://cdn.jsdelivr.net/npm/x", "locust-page://76543210fedcba9876543210/data.csv", "blob:https://example.com/6c1f", "blob:locust-page://76543210fedcba9876543210/6c1f", "file:///etc/hosts", ""] {
+            assert_eq!(get(other), Go::Refuse, "{other}");
+        }
+    }
+    // Only as a download: neither is a place a page goes.
+    for made in ["blob:locust-page://0123456789abcdef01234567/6c1f", "data:text/html,hi"] { assert_eq!(go(made), Go::Refuse, "{made}"); }
+    assert_eq!(navigation("", "data:text/plain,hi", false, true), Go::Refuse);
+}
+
+#[test]
+fn a_file_is_offered_under_one_plain_name() {
+    for (given, offered) in [
+        ("prices.csv", "prices.csv"),
+        ("../../.ssh/config", "_._.._.ssh_config"),
+        (".zshrc", "_zshrc"),
+        ("a:b\\c.txt", "a_b_c.txt"),
+        ("invoice\u{202e}fdp.app", "invoice_fdp.app"),
+        ("two\nlines.txt", "two_lines.txt"),
+        ("  ", "download"),
+        ("", "download"),
+    ] {
+        assert_eq!(file_name(given), offered, "{given:?}");
+    }
+}
+
+#[test]
+fn only_a_file_the_page_may_read_is_saved() {
+    let answer = |status: u16| Response { status, body: b"a,b".to_vec(), mime: "text/plain".into() };
+    let at = |path: &str| format!("locust-page://0123456789abcdef01234567/{path}");
+    assert_eq!(own_file(&at("data/my%20prices.csv?v=2"), answer(200)), Some(("my prices.csv".into(), b"a,b".to_vec())));
+    assert_eq!(own_file(&at(""), answer(200)).unwrap().0, "index.html");
+    for refused in [400, 403, 404, 413] { assert_eq!(own_file(&at(".env"), answer(refused)), None, "{refused}"); }
+}
+
+#[test]
+fn a_finished_download_replaces_the_file_the_person_agreed_to_replace() {
+    let folder = std::env::temp_dir().join(format!("locust-keep-download-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (waiting, chosen) = (folder.join("waiting"), folder.join("chosen.txt"));
+    std::fs::write(&waiting, "new").unwrap();
+    std::fs::write(&chosen, "old").unwrap();
+    let kept = keep_download(&waiting, &chosen);
+    let now = std::fs::read_to_string(&chosen);
+    let left = waiting.exists();
+    let missing = keep_download(&waiting, &chosen);
+    let after = std::fs::read_to_string(&chosen);
+    std::fs::remove_dir_all(&folder).unwrap();
+    kept.unwrap();
+    assert_eq!((now.unwrap().as_str(), left), ("new", false));
+    assert!(missing.is_err() && after.unwrap() == "new", "nothing to keep leaves the file alone");
 }
