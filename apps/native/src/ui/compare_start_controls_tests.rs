@@ -26,6 +26,11 @@ fn too_big(rt: &mut Runtime<State>, folder: &Path) {
     rt.update(|s, _| s.compare.copy_limits = Some(locust_core::routine_copy::Limits { files: 1, bytes: 10 }));
 }
 
+/// The engine on a fake agent. A test that sends must hold this: with no fake, a start runs the real one.
+fn stand_in(store: &Store) -> native::hooks::Guard {
+    native::hooks::install(store.clone(), fake("m1-app-server.py", "success"))
+}
+
 /// Send what is in the box and read back the comparison the store was given.
 fn sent(rt: &mut Runtime<State>, store: &Store, words: &str) -> Compare {
     type_and_send(rt, words);
@@ -210,4 +215,134 @@ fn one_menu_over_the_box_at_a_time() {
     assert!(rt.state.mode_menu && rt.state.compare.model_menu.is_none());
     click(&mut rt, "compare-pick-1");
     assert!(!rt.state.mode_menu && rt.state.compare.model_menu == Some(1));
+}
+
+// ---- Each model's own effort (Composer.tsx:2829-2908, App.tsx:5155-5171) ------------------------------------------------
+
+/// The models the two picks come from, with levels: the first plain, the second with fast variants.
+fn with_levels(rt: &mut Runtime<State>) {
+    let model = |id: &str, name: &str, efforts: &[&str]| engine::Model {
+        id: id.into(), name: name.into(), efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
+    };
+    let models = vec![
+        model("synthetic-model", "model-alpha", &["low", "medium", "high", "xhigh"]),
+        model("synthetic-model-beta", "model-beta", &["low", "low-fast", "medium", "medium-fast", "high", "high-fast"]),
+    ];
+    rt.update(move |s, _| {
+        s.models.insert("tm_codec".into(), vec![engine::Models {
+            teammate: Some("tm_codec".into()), runtime: "codex".into(), model: Some("synthetic-model".into()),
+            effort: Some("medium".into()), models,
+        }]);
+    });
+    settle(rt);
+}
+
+fn lit_bars(rt: &Runtime<State>, chip: &str) -> usize {
+    let within = format!("{}/", one(rt, chip).path);
+    rt.elements().iter().filter(|e| e.path.starts_with(&within)
+        && e.key.as_deref().is_some_and(|key| key.starts_with("effort-bar-on-"))).count()
+}
+
+/// Press the slider's track at one end of it.
+fn press_track(rt: &mut Runtime<State>, smarter: bool) {
+    let ([x, y, w, h], _) = rt.presented("effort-scale").expect("the effort slider");
+    let at = if smarter { x + w - 4.0 } else { x + 4.0 };
+    rt.pointer_down(at, y + h / 2.0);
+    rt.frame(0.016);
+    rt.pointer_up(at, y + h / 2.0);
+    settle(rt);
+}
+
+fn efforts(kept: &Compare) -> Vec<(Option<&str>, Option<&str>)> {
+    kept.slots.iter().map(|slot| (slot.route.effort.as_deref(), slot.route.label.as_deref())).collect()
+}
+
+#[test]
+fn the_effort_chip_opens_that_models_slider_and_its_level_goes_out_with_its_column() {
+    let (_dirs, store, mut rt) = window();
+    let _hooks = stand_in(&store);
+    compare_on(&mut rt);
+    with_levels(&mut rt);
+    assert_eq!(one(&rt, "compare-effort-0").label.as_deref(), Some("Effort for model A: Medium"));
+    assert_eq!(lit_bars(&rt, "compare-effort-0"), 2, "the second of four");
+
+    click(&mut rt, "compare-effort-0");
+    assert_eq!(one(&rt, "compare-effort-menu").label.as_deref(), Some("Reasoning effort for model A"));
+    assert!(text_in(&rt, "compare-effort-menu").contains(&"Smarter".to_owned()));
+    assert!(!shown(&rt, "effort-fast") && !shown(&rt, "effort-footer"), "this model has no fast variant, nor a note");
+    let (menu, group) = (one(&rt, "compare-effort-menu").rect, one(&rt, "compare-slot-0").rect);
+    assert!((menu[0] + menu[2] - group[0] - group[2]).abs() < 1.0 || menu[0] <= 9.0, "its right edge over its model's: {menu:?} {group:?}");
+    assert!(menu[1] + menu[3] <= group[1], "above it");
+
+    press_track(&mut rt, true);
+    assert_eq!(one(&rt, "compare-effort-0").label.as_deref(), Some("Effort for model A: Extra high"));
+    assert_eq!(lit_bars(&rt, "compare-effort-0"), 4);
+    assert_eq!(one(&rt, "compare-effort-1").label.as_deref(), Some("Effort for model B: Medium"), "the other keeps its own");
+    assert!(shown(&rt, "compare-effort-menu"), "still open to choose another");
+
+    click(&mut rt, "compare-effort-0");
+    let kept = sent(&mut rt, &store, "Compare the levels");
+    // App.tsx:5160: a level only shown is sent and named too, so the columns read apart.
+    assert_eq!(efforts(&kept), [
+        (Some("xhigh"), Some("model-alpha · Extra high")),
+        (Some("medium"), Some("model-beta · Medium")),
+    ]);
+}
+
+#[test]
+fn the_fast_variant_of_a_compared_model_goes_out_with_its_column() {
+    let (_dirs, store, mut rt) = window();
+    let _hooks = stand_in(&store);
+    compare_on(&mut rt);
+    with_levels(&mut rt);
+    click(&mut rt, "compare-effort-1");
+    assert_eq!(one(&rt, "compare-effort-menu").label.as_deref(), Some("Reasoning effort for model B"));
+    click(&mut rt, "effort-fast");
+    assert_eq!(one(&rt, "compare-effort-1").label.as_deref(), Some("Effort for model B: Medium, fast"));
+    click(&mut rt, "compare-effort-1");
+    let kept = sent(&mut rt, &store, "Compare the variants");
+    assert_eq!(kept.slots[0].route.effort.as_deref(), Some("medium"));
+    assert_eq!(kept.slots[1].route.effort.as_deref(), Some("medium-fast"));
+}
+
+#[test]
+fn a_cursor_model_says_where_its_effort_goes() {
+    let (_dirs, store, mut rt) = window();
+    let _hooks = stand_in(&store);
+    compare_on(&mut rt);
+    rt.update(|s, _| {
+        s.models.insert("tm_codec".into(), argon_catalog());
+        s.compare.picks[0] = compare_view::ComparePick {
+            runtime: "cursor".into(), model: "gemini-4-argon-low".into(), account: None, effort: None,
+            label: Some("Gemini 4 Argon".into()),
+        };
+    });
+    settle(&mut rt);
+    assert_eq!(lit_bars(&rt, "compare-effort-0"), 1, "the level its id names");
+    click(&mut rt, "compare-effort-0");
+    assert!(text_in(&rt, "compare-effort-menu").contains(&"Cursor puts the effort in the model name.".to_owned()));
+    click(&mut rt, "compare-effort-0");
+    let kept = sent(&mut rt, &store, "Compare a named level");
+    assert_eq!(efforts(&kept)[0], (None, Some("Gemini 4 Argon · Low")), "the id says it, so nothing else does");
+}
+
+#[test]
+fn a_model_with_no_levels_has_no_effort_chip_and_the_menu_closes_as_the_others_do() {
+    let (_dirs, _store, mut rt) = window();
+    compare_on(&mut rt);
+    assert!(!shown(&rt, "compare-effort-0"), "no levels are known for it");
+    with_levels(&mut rt);
+    let escape = |rt: &mut Runtime<State>| {
+        rt.update(|s, tx| assert!(on_key(s, &KeyEvent::from(Key::Escape), tx)));
+        settle(rt);
+    };
+    click(&mut rt, "compare-effort-0");
+    click(&mut rt, "compare-effort-0");
+    assert!(!shown(&rt, "compare-effort-menu"), "a second press puts it away");
+    click(&mut rt, "compare-effort-0");
+    escape(&mut rt);
+    assert!(!shown(&rt, "compare-effort-menu"), "and so does Escape");
+    click(&mut rt, "compare-effort-0");
+    click(&mut rt, "compare-pick-1");
+    assert!(!shown(&rt, "compare-effort-menu"), "and so does another chip");
 }

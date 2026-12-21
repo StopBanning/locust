@@ -1294,6 +1294,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             );
         overlays.extend(crate::voice_panel::mic_notice(s, p));
         overlays.extend(crate::reference_chips::folder_menu(s, &l));
+        overlays.extend(crate::compare_view::comparison_effort_menu(s, &l));
         if s.mode_menu {
             // Composer.tsx:2544,2577: one or the other, over the same chip.
             overlays.push(if crate::compare_view::comparing(s) {
@@ -2388,6 +2389,7 @@ pub(super) fn close_composer_menus(s: &mut State) {
     s.compare.mode_menu = false;
     s.compare.model_menu = None;
     s.compare.effort_menu = None;
+    s.effort_held = None;
 }
 
 fn plus_is_open(s: &State) -> bool {

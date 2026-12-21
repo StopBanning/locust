@@ -285,15 +285,6 @@ pub(super) fn three_judges(
     chosen
 }
 
-/// Capitalize effort name (`"high"` -> `"High"`).
-fn effort_title(effort: &str) -> String {
-    let mut chars = effort.chars();
-    match chars.next() {
-        Some(c) => format!("{}{}", c.to_ascii_uppercase(), chars.as_str()),
-        None => String::new(),
-    }
-}
-
 fn catalog_model<'a>(agent: &'a engine::Models, id: &str) -> Option<&'a engine::Model> {
     agent.models.iter().find(|model| model.id == id).or_else(|| {
         if agent.runtime != "cursor" {
@@ -325,21 +316,31 @@ fn picker_name(s: &State, pick: &ComparePick) -> String {
         .unwrap_or_else(|| pick.model.clone())
 }
 
-/// Effective effort for a pick against the model catalog (`each-compared-model-has-its-own-effort`).
-pub(super) fn effective_effort(pick: &ComparePick, models: &[locust_core::engine::Models]) -> Option<String> {
-    let agent = models.iter().find(|agent| agent.runtime == pick.runtime);
-    let entry = agent.and_then(|agent| catalog_model(agent, &pick.model));
-    let supported = entry.map(|model| model.efforts.as_slice()).unwrap_or(&[]);
-    if let Some(effort) = &pick.effort {
-        return Some(effort.clone());
-    }
-    if pick.runtime == "cursor" {
-        let (_, level) = locust_core::models::split_cursor_model_id(&pick.model);
-        if let Some(level) = level.filter(|level| supported.is_empty() || supported.contains(level)) {
-            return Some(level);
-        }
-    }
-    locust_core::effort_levels::default_effort(supported, agent.and_then(|agent| agent.effort.as_deref()))
+/// A compared model's levels and the one it is on (Composer.tsx:2840-2856).
+struct SlotEffort {
+    levels: Vec<String>,
+    level: String,
+}
+
+/// The level chosen for it, else the one its id already names, else its default; `None` where the model lists no
+/// levels (`each-compared-model-has-its-own-effort`). What the chip shows is what is sent (App.tsx:5160-5166).
+fn slot_effort(pick: &ComparePick, models: &[engine::Models]) -> Option<SlotEffort> {
+    let (agent, entry) = models.iter().filter(|agent| agent.runtime == pick.runtime)
+        .find_map(|agent| catalog_model(agent, &pick.model).map(|entry| (agent, entry)))?;
+    let named = level_in_id(pick).filter(|level| entry.efforts.contains(level));
+    let level = pick.effort.clone().or(named)
+        .or_else(|| locust_core::effort_levels::default_effort(&entry.efforts, agent.effort.as_deref()))?;
+    (!entry.efforts.is_empty()).then(|| SlotEffort { levels: entry.efforts.clone(), level })
+}
+
+/// The level a Cursor id names: `cursor-grok-4.7-low`.
+fn level_in_id(pick: &ComparePick) -> Option<String> {
+    (pick.runtime == "cursor").then(|| locust_core::models::split_cursor_model_id(&pick.model).1).flatten()
+}
+
+/// App.tsx `samePick`: the same agent, model and account, whatever its effort.
+fn same_pick(left: &ComparePick, right: &ComparePick) -> bool {
+    left.runtime == right.runtime && left.model == right.model && left.account == right.account
 }
 
 pub(super) fn effort_aria_label(
@@ -347,9 +348,10 @@ pub(super) fn effort_aria_label(
     pick: &ComparePick,
     models: &[locust_core::engine::Models],
 ) -> Option<String> {
-    let eff = effective_effort(pick, models)?;
-    let letter = slot_letter(slot_index);
-    Some(format!("Effort for model {letter}: {}", effort_title(&eff)))
+    let effort = slot_effort(pick, models)?;
+    let (base, fast) = locust_core::effort_levels::split_effort(&effort.level);
+    Some(format!("Effort for model {}: {}{}", slot_letter(slot_index), locust_core::effort_levels::effort_name(base),
+        if fast { ", fast" } else { "" }))
 }
 
 fn available_choices(s: &State) -> Vec<ModelChoice> {
@@ -634,21 +636,31 @@ pub(super) fn start_comparison(s: &mut State, typed_draft: Option<String>) {
     let blind = s.compare.composer_mode == CompareComposerMode::Blind;
     let changes = s.compare.changes;
 
+    let models = catalogue(s);
     let mut routes: Vec<CompareRoute> = s
         .compare
         .picks
         .iter()
-        .map(|p| CompareRoute {
-            runtime: p.runtime.clone(),
-            model: p.model.clone(),
-            account: p.account.clone(),
-            effort: p.effort.clone(),
-            label: cursor_family_label(s, &p.runtime, &p.model)
-                .or_else(|| p.label.clone()),
-            mode: column_mode(changes, &p.runtime),
-            instructions: None,
-            why: None,
-            skill: None,
+        .map(|p| {
+            // The level its chip showed, chosen or not, and the column is named with it, so two levels of one model
+            // read apart (App.tsx:5160-5171). A Cursor id that names its level already says it.
+            let level = slot_effort(p, &models).map(|effort| effort.level);
+            let label = cursor_family_label(s, &p.runtime, &p.model).or_else(|| p.label.clone());
+            CompareRoute {
+                runtime: p.runtime.clone(),
+                model: p.model.clone(),
+                account: p.account.clone(),
+                effort: level.clone().filter(|level| p.effort.is_some() || level_in_id(p).as_ref() != Some(level)),
+                label: match level {
+                    Some(level) => Some(format!("{} · {}", label.unwrap_or_else(|| p.model.clone()),
+                        locust_core::effort_levels::effort_name(&level))),
+                    None => label,
+                },
+                mode: column_mode(changes, &p.runtime),
+                instructions: None,
+                why: None,
+                skill: None,
+            }
         })
         .collect();
 
@@ -2865,7 +2877,7 @@ pub(super) fn composer_slots(s: &State, l: &crate::look::controls::Look, narrow:
     for (idx, pick) in s.compare.picks.iter().enumerate() {
         let name = picker_name(s, pick);
         let letter = slot_letter(idx);
-        let effort = effort_aria_label(idx, pick, &models);
+        let effort = effort_aria_label(idx, pick, &models).zip(slot_effort(pick, &models));
         let key = format!("compare-pick-{idx}");
         let ink = crate::look::controls::composer_footer_ink(l, hovered(&key));
         let chip = crate::look::controls::composer_slot_chip(l, crate::look::controls::agent_mark(l, &pick.runtime, 13.0, ink),
@@ -2879,16 +2891,17 @@ pub(super) fn composer_slots(s: &State, l: &crate::look::controls::Look, narrow:
             row().min_w(0.0).shrink().child(slot_hover(chip, &key))).min_w(0.0).shrink();
         // `.lc-slotgroup` (shell.css:6701): the effort is joined to the model it belongs to.
         let mut group = row().key(format!("compare-slot-{idx}")).center_y().min_w(0.0).shrink().child(chip);
-        if let Some(eff_label) = effort {
-            let eff_word = effective_effort(pick, &models).map(|e| effort_title(&e)).unwrap_or_default();
+        if let Some((eff_label, SlotEffort { levels, level })) = effort {
+            let (base, fast) = locust_core::effort_levels::split_effort(&level);
+            let filled = locust_core::effort_levels::meter_bars(&locust_core::effort_levels::effort_scale(&levels).bases, base);
             let key = format!("compare-effort-{idx}");
-            let chip = crate::look::controls::composer_footer_chip(l, None, &eff_word, false, 6.0, hovered(&key))
+            let chip = crate::look::controls::composer_effort_chip(l, filled, fast, hovered(&key))
                 .key(key.clone())
                 .label(eff_label)
-                .on_press(move |s: &mut State| {
-                    s.compare.effort_menu = if s.compare.effort_menu == Some(idx) { None } else { Some(idx) };
-                });
-            group = group.child(slot_hover(chip, &key));
+                .expanded(s.compare.effort_menu == Some(idx))
+                .on_press(move |s: &mut State| toggle_slot_effort(s, idx));
+            group = group.child(crate::hover::tip(s, l, &format!("{key}-tip"), &format!("How hard {name} thinks"),
+                row().child(slot_hover(chip, &key))));
         }
         slots = slots.child(group);
     }
@@ -2908,6 +2921,50 @@ fn toggle_slot_picker(s: &mut State, slot: usize) {
         s.compare.slot_picker = true;
         s.compare.model_menu = Some(slot);
     }
+}
+
+/// One of Compare's own menus over the message box is open.
+pub(super) fn compare_menu_open(s: &State) -> bool {
+    comparing(s) && (s.compare.model_menu.is_some() || s.compare.effort_menu.is_some()) || s.compare.mode_menu
+}
+
+/// Composer.tsx:2869-2872: the effort of one model, and a second press puts it away.
+pub(super) fn toggle_slot_effort(s: &mut State, slot: usize) {
+    let open = s.compare.effort_menu == Some(slot);
+    crate::thread_view::close_composer_menus(s);
+    s.compare.effort_menu = (!open).then_some(slot);
+}
+
+/// The effort chord while models are being picked (Composer.tsx:1140-1144): opens, never closes.
+pub(super) fn open_first_effort(s: &mut State) {
+    crate::thread_view::close_composer_menus(s);
+    s.compare.effort_menu = Some(0);
+}
+
+/// The width of `.lc-effortpanel` (shell.css:18299).
+const EFFORT_MENU_W: f32 = 244.0;
+
+/// The effort of the model whose meter was pressed, over that model's chip (Composer.tsx:2884-2905): the slider the
+/// model picker ends with, with its Fast variant and its footer where they apply.
+pub(super) fn comparison_effort_menu(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+    let idx = s.compare.effort_menu.filter(|_| slots_shown(s))?;
+    let drawn = s.compare.picks.get(idx)?.clone();
+    let SlotEffort { levels, level } = slot_effort(&drawn, &catalogue(s))?;
+    let runtime = drawn.runtime.clone();
+    // The level is the drawn model's: another put in its place since is not given it.
+    let choose: crate::effort_slider::PickLevel = std::rc::Rc::new(move |s: &mut State, level: String| {
+        if let Some(pick) = s.compare.picks.get_mut(idx).filter(|pick| same_pick(pick, &drawn)) {
+            pick.effort = Some(level);
+        }
+    });
+    let panel = crate::effort_slider::standalone_effort_panel(s, l, &levels, Some(level.as_str()), &runtime, choose);
+    let chip = format!("compare-slot-{idx}");
+    Some(crate::window_glass::frosted_surface(s, l.dark,
+        crate::thread_view::menu_card(l, "compare-effort-menu", EFFORT_MENU_W, &chip))
+        .role("group").label(format!("Reasoning effort for model {}", slot_letter(idx)))
+        .padding(l.t.px("space-5"))
+        .anchored(chip, rune::Side::Top, rune::Align::End, l.t.px("space-4"))
+        .child(panel))
 }
 
 /// The picker over the message box, while it is open.
@@ -2994,7 +3051,9 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             compare_route_name(&slot.route)
         } else {
             let route = &slot.route;
+            // A column started with its level in its name keeps it (App.tsx:5170-5171).
             cursor_family_label(s, &route.runtime, &route.model)
+                .filter(|family| !route.label.as_ref().is_some_and(|label| label.starts_with(&format!("{family} · "))))
                 .unwrap_or_else(|| compare_route_name(route))
         };
         let newest = slot.mission_ids.last().and_then(|id| s.compare.snapshots.get(id));

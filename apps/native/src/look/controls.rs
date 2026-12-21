@@ -508,6 +508,21 @@ pub(crate) fn composer_slot_chip(l: &Look, lead: Option<El>, name: &str, joined:
     e.role("button").label(name)
 }
 
+/// A compared model's effort, joined to its chip: four bars, `filled` of them lit (Composer.tsx:2861–2883,
+/// `EffortMeter`; shell.css:6715–6745). The level's name is the control's label.
+pub(crate) fn composer_effort_chip(l: &Look, filled: usize, fast: bool, hovered: bool) -> El {
+    let mut meter = row().h(12.0).gap(2.0).items_end().a11y_hidden();
+    for bar in 1..=4_usize {
+        let lit = bar <= filled;
+        let ink = if !lit { "text-muted" } else if fast { "amber-text" } else { "text-secondary" };
+        meter = meter.child(el().key(format!("{}-{bar}", if lit { "effort-bar-on" } else { "effort-bar" }))
+            .size(3.0, 4.0 + bar as f32 * 2.0).radius(crate::look::shape::COMPARE_EFFORT_BAR)
+            .fill(l.c(ink)).opacity(if lit { 1.0 } else { 0.35 }));
+    }
+    composer_footer_row_cornered(l, None, 6.0, hovered, crate::look::shape::COMPARE_EFFORT_JOINED)
+        .ml(-1.0).child(meter).role("button")
+}
+
 /// The under-box model chip. Only the model can give way to the other items in this control.
 pub(crate) fn composer_route_chip(
     l: &Look, lead: Option<El>, accessible: &str, runtime: Option<&str>, model: &str,

@@ -150,6 +150,16 @@ pub fn effort_after_route_change(current: Option<&str>, supported: &[String], ru
     }
 }
 
+/// Composer.tsx meterBars: where a level sits on four bars, the lowest one bar and the highest four.
+pub fn meter_bars(bases: &[String], base: &str) -> usize {
+    let Some(at) = bases.iter().position(|b| b == base) else { return 2 };
+    if bases.len() == 1 {
+        return 4;
+    }
+    // Math.round rounds halves up.
+    ((1.0 + at as f32 * 3.0 / (bases.len() - 1) as f32 + 0.5).floor() as usize).clamp(1, 4)
+}
+
 /// EffortSlider.tsx EFFORT_TRACK_WIDTH: the track's inner width.
 pub const EFFORT_TRACK_WIDTH: f32 = 216.0;
 /// EffortSlider.tsx THUMB_WIDTH: Claude Code's thumb, 16 wide (and 20 tall, the track's height).
