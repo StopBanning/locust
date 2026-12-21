@@ -3783,6 +3783,14 @@ impl ColumnFiles {
         self.file_at(&self.current_folder(s)?, path).ok()
     }
 
+    pub(super) fn file_for_copy(&self, s: &State, path: &str) -> Result<PathBuf, Option<&'static str>> {
+        let root = self.current_folder(s).ok_or(None)?;
+        self.file_at(&root, path).map_err(|why| match why {
+            ColumnFileRefusal::Missing => Some(locust_core::text_files::NOT_THERE),
+            ColumnFileRefusal::Outside => None,
+        })
+    }
+
     pub(super) fn open(&self, s: &mut State, path: &str) {
         let Some(root) = self.current_folder(s) else { return };
         let target = |path: String| super::reply_actions::FileTarget { path, start: 0, end: 0 };

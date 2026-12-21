@@ -647,12 +647,15 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
 }
 
 /// A changed file's row's Copy: the file as it reads now, from the conversation's folder, read as a handed file's Copy
-/// reads it (`text_files::read_for_copy`); a file that cannot be read says why in the status line.
-fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str, authority: &CloudFileAuthority) {
+/// reads it (`text_files::read_for_copy`); a file that cannot be read says why.
+fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str, authority: &CloudFileAuthority, key: &str) {
     let folder = selected_conversation(s).and_then(|(t, _)| t.folder.clone());
     let file = if let Some(column) = &authority.column {
-        let Some(file) = column.file(s, path) else { return };
-        file
+        match column.file_for_copy(s, path) {
+            Ok(file) => file,
+            Err(Some(why)) => return refuse_foot_copy(s, tx, key, why),
+            Err(None) => return,
+        }
     } else {
         let file = match &folder {
             Some(folder) => std::path::Path::new(folder).join(path),
@@ -664,6 +667,7 @@ fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str, authority: &CloudFile
     };
     match locust_core::text_files::read_for_copy(path, &file) {
         Ok(text) => crate::reply_actions::request_copy(tx, text),
+        Err(why) if authority.column.is_some() => refuse_foot_copy(s, tx, key, &why),
         Err(why) => {
             s.status = why;
             s.status_tone = StatusTone::Amber;
@@ -708,9 +712,24 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
         if authority.show_disk_actions() && entry.file.status != "DELETED" {
             let copy = authority.clone();
             let path = entry.file.path.clone();
-            heading = heading.child(control("Copy", format!("Copy {shown}"), "copy").on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                if copy.files_on_disk_now(s) { copy_whole_file(s, tx, &path, &copy); }
-            }));
+            let copy_key = format!("{key}/copy");
+            let refusal = s.copy_feedback.as_ref().filter(|feedback| {
+                super::reply_actions::copy_label(Some(feedback), &copy_key, std::time::Instant::now()) == "Not copied"
+            }).and_then(|feedback| feedback.refusal.as_deref());
+            let button = control("Copy", format!("Copy {shown}"), "copy");
+            heading = heading.child(if let Some(why) = refusal { button.help(why) } else { button }
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    if copy.files_on_disk_now(s) {
+                        copy_whole_file(s, tx, &path, &copy, &copy_key);
+                    } else if copy.column.is_some() {
+                        // ActivityCard.tsx:65–72,629–634 and CopyButton.tsx:44–50.
+                        refuse_foot_copy(s, tx, &copy_key, locust_core::text_files::NOT_THERE);
+                    }
+                }));
+            if refusal.is_some() {
+                let l = crate::look::controls::Look::new(p.dark);
+                heading = heading.child(super::reply_actions::copy_receipt(&l, "Not copied", l.c("text-secondary")));
+            }
         }
         if authority.show_disk_actions() {
             let reveal = entry.file.path.clone();
@@ -1260,7 +1279,8 @@ impl CloudFileAuthority {
     }
 
     fn files_on_disk_now(&self, s: &State) -> bool {
-        self.mission.as_deref().and_then(|id| super::messages::cloud_files_here(s, id)) != Some(false)
+        self.column.as_ref().is_none_or(|column| column.folder().is_some_and(std::path::Path::is_dir))
+            && self.mission.as_deref().and_then(|id| super::messages::cloud_files_here(s, id)) != Some(false)
     }
 }
 

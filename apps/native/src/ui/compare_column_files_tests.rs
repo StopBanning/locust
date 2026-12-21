@@ -209,3 +209,50 @@ fn job183_a46_only_the_missing_file_gets_a_refusal_in_the_retained_column() {
     assert_eq!(rt.state.file_view.as_ref().and_then(|(_, result)| result.as_ref().err()).map(String::as_str),
         Some(locust_core::text_files::NOT_THERE));
 }
+
+// case: ActivityCard.tsx:65–72,629–634 — Copy reads the column at the press and explains an absent file.
+#[test]
+fn job183b_copy_refuses_a_file_or_worktree_removed_after_the_row_was_drawn() {
+    for remove_worktree in [false, true] {
+        let (f, mut rt) = window();
+        open_activity(&mut rt);
+        let copy = key(&rt, "/edit/file/0/copy").expect("the second column's whole-file Copy");
+        let clipboard = rune::clipboard::memory();
+        clipboard.set_text("already on clipboard");
+        rt.use_clipboard(&clipboard);
+        // The same-named conversation file and first column's file still exist.
+        press(&mut rt, &copy);
+        assert_eq!(clipboard.text().as_deref().map(String::as_str), Some("the second column's current words"));
+        clipboard.set_text("already on clipboard");
+        if remove_worktree {
+            std::fs::remove_dir_all(&f.worktree).unwrap();
+        } else {
+            std::fs::remove_file(f.worktree.join("same.txt")).unwrap();
+        }
+        press(&mut rt, &copy);
+        assert_eq!(clipboard.text().as_deref().map(String::as_str), Some("already on clipboard"));
+        let elements = rt.elements();
+        let button = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some(copy.as_str())).unwrap();
+        assert_eq!(button.help.as_deref(), Some(locust_core::text_files::NOT_THERE),
+            "the stale Copy explains why it copied nothing (removed worktree: {remove_worktree})");
+        assert!(elements.iter().any(|e| !e.exiting && e.text.as_deref() == Some("Not copied")));
+    }
+}
+
+// case: CompareView.tsx:443–444; ActivityCard.tsx:657; DiffView.tsx:53–68,322–345 — pass the column's workspace with the recorded diff.
+#[test]
+fn job183b_the_mounted_diff_receives_the_second_columns_recorded_folder() {
+    let (f, mut rt) = window();
+    crate::review_changes::COLUMN_DIFF_FOLDERS.with_borrow_mut(|capture| *capture = Some(Vec::new()));
+    open_activity(&mut rt);
+    let recorded = crate::review_changes::COLUMN_DIFF_FOLDERS.with_borrow_mut(|capture| capture.take().unwrap());
+    assert!(!recorded.is_empty(), "the opened fold must mount the real diff");
+    for (path, folder) in recorded {
+        assert_eq!(path, "same.txt");
+        assert_eq!(folder.and_then(|p| p.canonicalize().ok()), Some(f.worktree.clone()),
+            "the diff receives the column's workspace, not the selected conversation's or no workspace");
+    }
+    let words: String = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect();
+    assert!(words.contains("second column recorded change"));
+    assert!(!words.contains("not this conversation's file"));
+}

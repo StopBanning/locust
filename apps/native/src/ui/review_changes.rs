@@ -517,6 +517,12 @@ pub(super) fn file_diff_in_column(
     s: &State, scope: &str, folder: Option<&str>, f: &changes::File, truncated: bool,
     reported: Option<(usize, usize)>, p: &Palette,
 ) -> El {
+    #[cfg(test)]
+    COLUMN_DIFF_FOLDERS.with_borrow_mut(|capture| {
+        if let Some(capture) = capture {
+            capture.push((f.path.clone(), folder.map(std::path::PathBuf::from)));
+        }
+    });
     diff_card(s, folder, false, f, truncated, reported, p, None, scope)
 }
 
@@ -819,3 +825,13 @@ mod race_tests {
 #[cfg(test)]
 #[path = "review_changes_port_tests.rs"]
 mod port_tests;
+
+// The recorded diff renders hunks, not a second read of the live file. Observe
+// the workspace at the real DiffView call without enabling line-note controls.
+#[cfg(test)]
+pub(super) type ColumnDiffFolders = Vec<(String, Option<std::path::PathBuf>)>;
+#[cfg(test)]
+thread_local! {
+    pub(super) static COLUMN_DIFF_FOLDERS: std::cell::RefCell<Option<ColumnDiffFolders>> =
+        const { std::cell::RefCell::new(None) };
+}
