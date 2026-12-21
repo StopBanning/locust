@@ -401,6 +401,10 @@ pub trait UpdaterLike: Send + Sync {
     fn check_for_updates_deferred(&mut self) -> Result<UpdateCheck, String> {
         self.check_for_updates().map(|result| UpdateCheck { result, download: None })
     }
+    /// The person asked for this look, so an image refused earlier in this launch may be downloaded and looked at again.
+    /// Not in Electron, whose updater has no other app's images to refuse (mac_self_update.rs). An updater that wraps
+    /// another passes it on.
+    fn forget_refused_images(&mut self) {}
     fn download_update(&mut self) -> Result<(), String>;
     fn quit_and_install(&mut self, is_silent: Option<bool>, is_force_run_after: Option<bool>);
     fn on(&mut self, event: &str, listener: EventListener);
@@ -442,6 +446,9 @@ impl<U: UpdaterLike + ?Sized> UpdaterLike for Box<U> {
     }
     fn check_for_updates_deferred(&mut self) -> Result<UpdateCheck, String> {
         (**self).check_for_updates_deferred()
+    }
+    fn forget_refused_images(&mut self) {
+        (**self).forget_refused_images();
     }
     fn download_update(&mut self) -> Result<(), String> {
         (**self).download_update()
@@ -490,6 +497,9 @@ impl<U: UpdaterLike + ?Sized> UpdaterLike for Arc<Mutex<U>> {
     }
     fn check_for_updates_deferred(&mut self) -> Result<UpdateCheck, String> {
         self.lock().unwrap_or_else(|e| e.into_inner()).check_for_updates_deferred()
+    }
+    fn forget_refused_images(&mut self) {
+        self.lock().unwrap_or_else(|e| e.into_inner()).forget_refused_images();
     }
     fn download_update(&mut self) -> Result<(), String> {
         self.lock().unwrap_or_else(|e| e.into_inner()).download_update()
@@ -1256,11 +1266,13 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
                 held_back: None,
             });
         }
-        let checked = self
-            .updater
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .check_for_updates_deferred();
+        let checked = {
+            let mut updater = self.updater.lock().unwrap_or_else(|e| e.into_inner());
+            if !quiet {
+                updater.forget_refused_images();
+            }
+            updater.check_for_updates_deferred()
+        };
         match checked {
             Ok(UpdateCheck { result, download }) => {
                 let version = result.as_ref().map(|r| r.update_info.version.as_str());

@@ -13,7 +13,7 @@ use crate::updates::{
     newer_mac_release,
 };
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -189,6 +189,9 @@ struct MacUpdaterInner {
     listeners: HashMap<String, Vec<EventListener>>,
     found: Option<crate::updates::MacRelease>,
     ready: Option<String>,
+    /// The version and SHA-256 of each image opened in this launch and refused as not the Rust app: an hourly look
+    /// says so again without downloading it again, and a look the person asks for starts afresh.
+    refused: HashSet<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -217,6 +220,7 @@ pub fn create_mac_updater(options: MacUpdaterOptions) -> MacUpdater {
             listeners: HashMap::new(),
             found: None,
             ready: None,
+            refused: HashSet::new(),
         })),
     }
 }
@@ -248,6 +252,12 @@ impl MacUpdater {
 
     fn download_release(&self, release: &crate::updates::MacRelease) -> Result<(), String> {
         if let Err(err) = self.prepare(release) {
+            if err == IMAGE_NOT_RUST
+                && let Some(sha256) = &release.sha256
+            {
+                let refused = (release.version.clone(), sha256.clone());
+                self.inner.lock().unwrap_or_else(|e| e.into_inner()).refused.insert(refused);
+            }
             // Refused for its signature: the window says so in its own words (Electron `NotLocustsOwn`, 1e1b39a78).
             let payload = match err.as_str() {
                 NOT_SIGNED => EventPayload::not_locusts_own(err.clone()),
@@ -291,6 +301,10 @@ impl MacUpdater {
             // the signature, so it only saves a download; the image's own word, below, is what is relied on.
             if release.app.as_deref() != Some(RUST_APP) {
                 return Err(ENTRY_NOT_RUST.into());
+            }
+            let image = (release.version.clone(), expected_sha256.clone());
+            if self.inner.lock().unwrap_or_else(|e| e.into_inner()).refused.contains(&image) {
+                return Err(IMAGE_NOT_RUST.into());
             }
             std::fs::create_dir_all(&self.options.cache_folder).map_err(|e| e.to_string())?;
             let img = self.options.cache_folder.join(format!(
@@ -449,6 +463,10 @@ impl UpdaterLike for MacUpdater {
             answer.download_result = download.map(|run| run());
         }
         Ok(result)
+    }
+
+    fn forget_refused_images(&mut self) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).refused.clear();
     }
 
     fn check_for_updates_deferred(&mut self) -> Result<UpdateCheck, String> {

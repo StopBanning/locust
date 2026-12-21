@@ -328,6 +328,108 @@ fn an_electron_image_signed_with_the_same_key_is_refused_on_the_list_and_again_o
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// An image the list marks as the Rust app's and that is not: opened and refused once, it is not fetched again by the
+/// hourly look, which still says so. The same version with another image is, and so is the first when the person asks.
+#[test]
+fn an_image_refused_as_not_the_rust_app_is_not_downloaded_again_until_the_image_changes_or_the_person_asks() {
+    use crate::updates::{AppUpdatePhase, NOT_THE_RUST_APP, UPDATE_CHECK_EVERY_MS, UpdateService, UpdateServiceOptions};
+    let root = temp_root("refused-once");
+    let key = crate::update_signature::test_signing::new_key();
+    let image_name = format!("Locust-{NEW_VERSION}-mac-{}.dmg", arch());
+    let image = |marker: &str| std::fs::read(release_image(&root, marker, false)).unwrap();
+    let (first, second) = (image("an Electron Locust"), image("another Electron Locust, longer"));
+    assert_ne!(first, second);
+    let listed = |bytes: &[u8]| {
+        let digest = format!("{:x}", Sha256::digest(bytes));
+        serde_json::json!([{ "tag_name": NEW_VERSION, "assets": [{
+            "name": image_name,
+            "browser_download_url": format!("{}{image_name}", crate::updates::DOWNLOADS),
+            "size": bytes.len(),
+            "digest": format!("sha256:{digest}"),
+            "locust_signature": crate::update_signature::test_signing::sign(&key, NEW_VERSION, &image_name, &digest),
+            "locust_app": RUST_APP,
+        }] }])
+    };
+    let served = Arc::new(Mutex::new((listed(&first), first.clone())));
+    let (looks, downloads) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+    let (served_list, served_image, looks_in, downloads_in) = (served.clone(), served.clone(), looks.clone(), downloads.clone());
+    let updater = create_mac_updater(MacUpdaterOptions {
+        current_version: "0.883.0".into(),
+        arch: arch().into(),
+        bundle: root.join("Apps/Locust.app"),
+        cache_folder: root.join("cache"),
+        quit: Arc::new(|| panic!("nothing is installed")),
+        pid: None,
+        fetch_releases: Some(Arc::new(move || {
+            looks_in.fetch_add(1, Ordering::SeqCst);
+            Ok(served_list.lock().unwrap().0.clone())
+        })),
+        download: Some(Arc::new(move |_, to, _| {
+            downloads_in.fetch_add(1, Ordering::SeqCst);
+            std::fs::write(to, &served_image.lock().unwrap().1).map_err(|e| e.to_string())
+        })),
+        run: Some(Arc::new(run_command)),
+        start_swap: None,
+        test_image: None,
+        relaunch: Vec::new(),
+        update_key: Some(crate::update_signature::test_signing::public(&key)),
+    });
+    let refusals = Arc::new(AtomicU64::new(0));
+    let refusals_in = refusals.clone();
+    // Boxed, as the app holds it.
+    let service: UpdateService<Box<dyn UpdaterLike>> = crate::updates::create_update_service(UpdateServiceOptions {
+        updater: Box::new(updater),
+        current_version: "0.883.0".into(),
+        supported: true,
+        held_back: None,
+        check_only: false,
+        package_url: None,
+        live_mission_count: Arc::new(|| 0),
+        request_quit: Arc::new(|_| {}),
+        on_state_change: Some(Arc::new(move |state| {
+            if state.phase == AppUpdatePhase::Failed {
+                refusals_in.fetch_add(1, Ordering::SeqCst);
+            }
+        })),
+        every_build: false,
+    });
+    let _hourly = service.start_periodic_checks();
+    // Looks once, and waits for what came of it: each look here ends in one refusal. A look made while the one before is
+    // still ending asks nothing, so it is made again until the releases list has been read.
+    let looked = |look: &dyn Fn()| {
+        let (read, refused) = (looks.load(Ordering::SeqCst), refusals.load(Ordering::SeqCst));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while looks.load(Ordering::SeqCst) == read {
+            assert!(Instant::now() < deadline, "no look was made: {:?}", service.state());
+            look();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        while refusals.load(Ordering::SeqCst) == refused {
+            assert!(Instant::now() < deadline, "the look came to nothing: {:?}", service.state());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!((looks.load(Ordering::SeqCst), refusals.load(Ordering::SeqCst)), (read + 1, refused + 1));
+        assert_eq!(service.state().message.as_deref(), Some(NOT_THE_RUST_APP));
+        downloads.load(Ordering::SeqCst)
+    };
+    let press = || {
+        service.check();
+    };
+    let an_hour = || service.advance_timers_by_ms(UPDATE_CHECK_EVERY_MS);
+
+    assert_eq!(looked(&an_hour), 1, "the first look opens it");
+    assert_eq!(looked(&an_hour), 1, "an hour later it is known");
+    assert_eq!(looked(&an_hour), 1, "and the looks go on");
+    *served.lock().unwrap() = (listed(&second), second);
+    assert_eq!(looked(&an_hour), 2, "the same version with another image is looked at");
+    assert_eq!(looked(&an_hour), 2);
+    *served.lock().unwrap() = (listed(&first), first);
+    assert_eq!(looked(&an_hour), 2, "the first is still known");
+    assert_eq!(looked(&press), 3, "a press of Check now tries again");
+    assert_eq!(looked(&an_hour), 3);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn the_real_download_writes_every_byte_and_counts_up_to_100() {
     let body: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
