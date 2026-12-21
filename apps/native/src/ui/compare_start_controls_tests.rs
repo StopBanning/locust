@@ -346,3 +346,177 @@ fn a_model_with_no_levels_has_no_effort_chip_and_the_menu_closes_as_the_others_d
     click(&mut rt, "compare-pick-1");
     assert!(!shown(&rt, "compare-effort-menu"), "and so does another chip");
 }
+
+// ---- Which models (RoutePicker.tsx `slot` and `compare`, App.tsx:4865-4931) ---------------------------------------------
+
+fn listed(runtime: &str, models: &[&str]) -> engine::Models {
+    engine::Models {
+        teammate: Some("tm_codec".into()), runtime: runtime.into(), model: None, effort: None,
+        models: models.iter().map(|id| engine::Model { id: (*id).into(), name: (*id).into(), efforts: vec![] }).collect(),
+    }
+}
+
+/// The two picks' own names, with others of two agents beside them.
+fn with_choices(rt: &mut Runtime<State>) {
+    rt.update(|s, _| {
+        s.models.insert("tm_codec".into(), vec![
+            listed("codex", &["synthetic-model", "synthetic-model-beta", "gamma one"]),
+            listed("opencode", &["delta one"]),
+        ]);
+    });
+    settle(rt);
+}
+
+fn picks(rt: &Runtime<State>) -> Vec<&str> {
+    rt.state.compare.picks.iter().map(|pick| pick.model.as_str()).collect()
+}
+
+fn chord(rt: &mut Runtime<State>, c: char) {
+    let event = KeyEvent { key: Key::Command(c), mods: rune::Mods { cmd: true, shift: true, ..Default::default() } };
+    rt.update(|s, tx| assert!(on_key(s, &event, tx)));
+    settle(rt);
+}
+
+#[test]
+fn a_models_chip_opens_the_message_boxs_own_picker_for_that_column() {
+    let (_dirs, store, mut rt) = window();
+    let _hooks = stand_in(&store);
+    compare_on(&mut rt);
+    with_choices(&mut rt);
+    click(&mut rt, "compare-pick-0");
+    let menu = text_in(&rt, "compare-model-picker");
+    for said in ["Codex CLI · your account", "OpenCode", "ACTIVE", "Privacy and permissions live in Settings."] {
+        assert!(menu.iter().any(|text| text == said), "{said}: {menu:?}");
+    }
+    let mine = one(&rt, "compare-slot-choice-codex:synthetic-model");
+    assert!(mine.label.as_deref().unwrap().ends_with(", in use"), "{:?}", mine.label);
+
+    // What another column has is listed, and says why it cannot be picked twice.
+    let taken = one(&rt, "compare-slot-choice-codex:synthetic-model-beta");
+    assert!(taken.label.as_deref().unwrap().ends_with(". Already in this comparison."), "{:?}", taken.label);
+    assert!(!taken.focusable && (taken.opacity - 0.75).abs() < 0.01, "{taken:?}");
+    click(&mut rt, "compare-slot-choice-codex:synthetic-model-beta");
+    assert_eq!(picks(&rt), ["synthetic-model", "synthetic-model-beta"], "a press on it does nothing");
+    assert!(shown(&rt, "compare-model-picker"));
+    let (x, y) = rt.find("compare-slot-choice-codex:synthetic-model-beta").unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(0.016);
+    rt.frame(0.6);
+    let tip = rt.elements().into_iter()
+        .find(|e| e.key.as_deref() == Some("compare-slot-choice-codex:synthetic-model-beta-tip-tooltip"));
+    assert_eq!(tip.and_then(|e| e.label).as_deref(), Some("Already in this comparison."));
+
+    // A search, and Enter takes the one model left.
+    click(&mut rt, "model-search");
+    rt.paste("delta");
+    settle(&mut rt);
+    assert!(!shown(&rt, "compare-slot-choice-codex:synthetic-model"));
+    rt.key(Key::Enter.into());
+    settle(&mut rt);
+    assert_eq!(picks(&rt), ["delta one", "synthetic-model-beta"], "only that column changed");
+    assert!(!shown(&rt, "compare-model-picker"), "and the picker goes");
+    let kept = sent(&mut rt, &store, "Compare what was picked");
+    assert_eq!(kept.slots.iter().map(|slot| (slot.route.runtime.as_str(), slot.route.model.as_str())).collect::<Vec<_>>(),
+        [("opencode", "delta one"), ("codex", "synthetic-model-beta")]);
+}
+
+#[test]
+fn an_agent_that_cannot_edit_says_so_only_when_the_comparison_edits() {
+    let (_dirs, _store, mut rt) = window();
+    compare_on(&mut rt);
+    rt.update(|s, _| {
+        s.models.insert("tm_codec".into(), vec![listed("codex", &["synthetic-model"]), listed("apple", &["on-device"])]);
+        s.compare.changes = true;
+    });
+    click(&mut rt, "compare-pick-0");
+    let row = one(&rt, "compare-slot-choice-apple:on-device");
+    assert!(row.label.as_deref().unwrap().ends_with("So it cannot join a comparison that edits."), "{:?}", row.label);
+    click(&mut rt, "compare-slot-choice-apple:on-device");
+    assert_eq!(picks(&rt), ["synthetic-model", "synthetic-model-beta"]);
+    rt.update(|s, _| s.compare.changes = false);
+    settle(&mut rt);
+    click(&mut rt, "compare-slot-choice-apple:on-device");
+    assert_eq!(picks(&rt), ["on-device", "synthetic-model-beta"], "it can answer");
+}
+
+#[test]
+fn a_recent_model_follows_the_rules_of_its_own_row() {
+    let (_dirs, _store, mut rt) = window();
+    compare_on(&mut rt);
+    rt.update(|s, _| {
+        s.models.insert("tm_codec".into(), vec![
+            listed("codex", &["synthetic-model", "synthetic-model-beta", "m3", "m4", "m5", "m6"]),
+            listed("opencode", &["o1", "o2", "o3", "o4"]),
+        ]);
+        s.recent_route_keys = vec!["codex:synthetic-model-beta".into(), "opencode:o3".into()];
+    });
+    click(&mut rt, "compare-pick-0");
+    let taken = one(&rt, "compare-recent-codex:synthetic-model-beta");
+    assert!(taken.label.as_deref().unwrap().ends_with(". Already in this comparison."), "{:?}", taken.label);
+    click(&mut rt, "compare-recent-codex:synthetic-model-beta");
+    assert_eq!(picks(&rt), ["synthetic-model", "synthetic-model-beta"]);
+    // Its agent signed out, the shortcut is as dead as the row in its group (status.ts:236-242).
+    let agent = |auth, status| locust_core::agents::Found {
+        id: "opencode".into(), display_name: "OpenCode".into(), installed: true, version: None,
+        auth, ready: false, status, unsupported_note: None, through_cli: false, checking: false,
+    };
+    rt.update(|s, _| s.settings_panel.agents = Some(vec![agent(locust_core::agents::Auth::Unauthenticated, locust_core::agents::Probe::AuthRequired)]));
+    settle(&mut rt);
+    for key in ["compare-recent-opencode:o3", "compare-slot-choice-opencode:o3"] {
+        assert!(one(&rt, key).label.as_deref().unwrap().ends_with(", sign in"), "{key}: {:?}", one(&rt, key).label);
+        assert!(!one(&rt, key).focusable, "{key}");
+    }
+    click(&mut rt, "compare-recent-opencode:o3");
+    assert_eq!(picks(&rt), ["synthetic-model", "synthetic-model-beta"]);
+    rt.update(|s, _| s.settings_panel.agents = None);
+    click(&mut rt, "compare-recent-opencode:o3");
+    assert_eq!(picks(&rt), ["o3", "synthetic-model-beta"]);
+    assert_eq!(rt.state.compare.picks[0].runtime, "opencode");
+}
+
+// Composer.tsx:1118-1124 and RoutePicker.tsx:827-838: with nothing picked the route chip's list ticks the first two.
+#[test]
+fn the_route_chips_list_ticks_the_first_two_models() {
+    let (_dirs, _store, mut rt) = window();
+    compare_on(&mut rt);
+    with_choices(&mut rt);
+    rt.update(|s, _| s.compare.picks.clear());
+    click(&mut rt, "model-chip");
+    assert!(rt.state.model_menu.is_none(), "not the turn's own picker");
+    let foot = |rt: &Runtime<State>, words: &str| assert!(text_in(rt, "compare-model-picker").iter().any(|t| t == words),
+        "{words}: {:?}", text_in(rt, "compare-model-picker"));
+    foot(&rt, "Pick two or three models. Each answers the same ask without changing files.");
+    let ticked = |rt: &Runtime<State>, key: &str| text_in(rt, key).contains(&"✓".to_owned());
+    let alpha = "compare-slot-choice-codex:synthetic-model";
+    click(&mut rt, alpha);
+    assert!(ticked(&rt, alpha) && !ticked(&rt, "compare-slot-choice-opencode:delta one"));
+    assert!(shown(&rt, "model-chip") && !shown(&rt, "compare-slots"), "one is not a comparison yet");
+    rt.update(|s, _| s.compare.changes = true);
+    settle(&mut rt);
+    foot(&rt, "Pick one or two more. Each works in its own copy of your folder.");
+    click(&mut rt, alpha);
+    assert!(picks(&rt).is_empty() && !ticked(&rt, alpha), "a second press takes it off");
+    click(&mut rt, alpha);
+    click(&mut rt, "compare-slot-choice-opencode:delta one");
+    assert_eq!(picks(&rt), ["synthetic-model", "delta one"]);
+    assert!(shown(&rt, "compare-slots") && !shown(&rt, "compare-model-picker"), "two are, each on its own chip");
+}
+
+#[test]
+fn escape_closes_the_picker_and_the_chords_open_the_first_columns() {
+    let (_dirs, _store, mut rt) = window();
+    compare_on(&mut rt);
+    with_levels(&mut rt);
+    chord(&mut rt, 'i');
+    assert!(shown(&rt, "compare-model-picker") && rt.state.model_menu.is_none());
+    assert_eq!(rt.state.compare.model_menu, Some(0));
+    chord(&mut rt, 'e');
+    assert!(shown(&rt, "compare-effort-menu") && !shown(&rt, "compare-model-picker"));
+    chord(&mut rt, 'm');
+    assert!(shown(&rt, "comparison-mode-menu") && !shown(&rt, "compare-effort-menu"));
+    click(&mut rt, "compare-pick-1");
+    rt.update(|s, tx| assert!(on_key(s, &KeyEvent::from(Key::Escape), tx)));
+    settle(&mut rt);
+    assert!(!shown(&rt, "compare-model-picker"));
+    assert!(shown(&rt, "compare-slots"), "the models picked stay");
+}

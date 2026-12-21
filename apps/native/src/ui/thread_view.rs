@@ -528,14 +528,21 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         }
             .key("model-chip")
             .focusable(matches!(handoff, crate::live_handoff::Availability::Available(_)))
-            .expanded(s.model_menu.as_deref() == Some(id.as_str()))
+            .expanded(s.model_menu.as_deref() == Some(id.as_str()) || crate::compare_view::checklist_open(s))
             .on_hover_change(|s: &mut State, over, _| {
                 s.chip_hover = over;
                 if over {
                     crate::agent_card_ui::request(s);
                 }
             })
-            .on_press(move |s: &mut State| crate::live_handoff::model_chip_pressed(s, chip_id.clone()));
+            .on_press(move |s: &mut State| {
+                // Composer.tsx:2925–2966: while Compare is on, this chip's list ticks the models to compare.
+                if crate::compare_view::ticks_models(s) {
+                    crate::compare_view::toggle_checklist(s);
+                } else {
+                    crate::live_handoff::model_chip_pressed(s, chip_id.clone());
+                }
+            });
         if handoff.locked() { chip = chip.disabled(true); }
         if let Some(reason) = handoff.title() { chip = chip.help(reason); }
         // Its usage on hover (Composer.tsx, 2026-10-30): the agent's card above the chip, aligned to its right.
@@ -1267,9 +1274,6 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if let Some(tile) = crate::diff_notes_ui::tile(s, p) {
             composer_stack = composer_stack.child(row().w_full().child(tile));
         }
-        if let Some(picks) = crate::compare_view::composer_picks_row(s, &l) {
-            composer_stack = composer_stack.child(picks);
-        }
         if let Some(form) = crate::claude_cloud_panel::start_form(s, p) {
             composer_stack = composer_stack.child(form);
         }
@@ -1295,6 +1299,11 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         overlays.extend(crate::voice_panel::mic_notice(s, p));
         overlays.extend(crate::reference_chips::folder_menu(s, &l));
         overlays.extend(crate::compare_view::comparison_effort_menu(s, &l));
+        if let Some(menu) = crate::compare_view::composer_picks_row(s, &l) {
+            // `.lc-picker { bottom: calc(100% + 10px); right: 0 }`, over the slots or the route chip (Composer.tsx:2800,2925).
+            let over = if crate::compare_view::checklist_open(s) { "model-chip" } else { "compare-slots" };
+            overlays.push(menu.key("compare-model-picker").anchored(over, rune::Side::Top, rune::Align::End, PICKER_GAP));
+        }
         if s.mode_menu {
             // Composer.tsx:2544,2577: one or the other, over the same chip.
             overlays.push(if crate::compare_view::comparing(s) {
@@ -1472,17 +1481,56 @@ pub(super) fn model_picker(
     effort: Option<&str>,
     for_team: bool,
 ) -> El {
+    let agents = s.models.get(id).map(Vec::as_slice).unwrap_or_default();
+    model_picker_for(s, l, id, teammate, current, model, effort, agents, if for_team { PickerFor::Team } else { PickerFor::Turn })
+}
+
+/// What a row of the model picker does when it is pressed (RoutePicker.tsx `onSelect`, `compare`, `slot`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PickerFor {
+    /// The route of the message box's next turn.
+    Turn,
+    /// The route the people panel starts teammates on.
+    Team,
+    /// A model of the comparison being set up.
+    Compare(crate::compare_view::PickPlace),
+}
+
+/// How one row stands: its route in use, two lines or one, and, in a comparison, whether it can be picked and is.
+struct RowLook {
+    active: bool,
+    plain: bool,
+    can: bool,
+    /// The checklist's box, ticked or not; `None` in every other list.
+    ticked: Option<bool>,
+}
+
+pub(super) fn model_picker_for(
+    s: &State,
+    l: &crate::look::controls::Look,
+    id: &str,
+    teammate: &Teammate,
+    current: Option<&engine::Models>,
+    model: &str,
+    effort: Option<&str>,
+    agents: &[engine::Models],
+    purpose: PickerFor,
+) -> El {
+    let for_team = purpose == PickerFor::Team;
+    let comparing = match purpose { PickerFor::Compare(place) => Some(place), _ => None };
+    let checklist = comparing == Some(crate::compare_view::PickPlace::Checklist);
     // .lc-picker__list (shell.css:14160–14164) with the shared thin auto scrollbar
     // (18077–18085). The track does not take the fold's width until the list overflows.
     let mut list = col().key("model-menu").w_full().max_h(330.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .auto_scrollbar_lane(crate::look::content_scrollbar(l.dark).strip())
         .padding(l.t.px("space-3"));
-    let Some(agents) = s.models.get(id).filter(|a| !a.is_empty()) else {
+    if agents.is_empty() {
         let reading = picker_card(l, list.child(text("Reading the models…").font(l.ty.body).color(l.c("text-muted")).padding(10.0)), None);
         return crate::window_glass::frosted_surface(s, l.dark, reading);
-    };
-    let row_of = |label: String, detail: String, active: bool, plain: bool| -> El {
+    }
+    let row_of = |label: String, detail: String, look: RowLook| -> El {
+        let RowLook { active, plain, can, ticked } = look;
         let plain = plain && detail.is_empty();
         let dot = row().w(7.0).h(7.0).radius(crate::look::shape::THREAD_VIEW_MODEL_PICKER_MODEL_MENU).fill(l.c(if active { "lime-text" } else { "green-text" }));
         let mut r = row()
@@ -1493,7 +1541,8 @@ pub(super) fn model_picker(
             .px(PICKER_ROW_PAD_X)
             .center_y()
             .radius(l.t.px("radius-control"))
-            .hover(l.c("bg-selected"))
+            // RoutePicker.tsx:603: `.lc-picker__check`, before the dot.
+            .children(ticked.map(|ticked| crate::compare_view::pick_check(l, ticked)))
             .child(dot)
             .child(text(label).font(l.ty.control).color(l.c("text-primary")));
         let spare = col().grow(1.0);
@@ -1505,18 +1554,23 @@ pub(super) fn model_picker(
                 .color(l.c("text-muted")).shrink().truncate()));
         }
         if active {
-            r = r
-                .fill(l.c("lime-tint"))
-                .border(1.0, l.c("lime-border"))
-                .child(text("ACTIVE").font(l.ty.mono).color(l.c("lime-text")));
+            // Picking what to compare, the route in use is only named (RoutePicker.tsx:523 `!comparing`).
+            if ticked.is_none() {
+                r = r.fill(l.c("lime-tint")).border(1.0, l.c("lime-border"));
+            }
+            r = r.child(text("ACTIVE").font(l.ty.mono).color(l.c("lime-text")));
         }
+        // `.lc-picker__row:disabled { opacity: 0.75 }`, and no hover (shell.css:14250–14262).
+        r = if can { r.hover(l.c("bg-selected")) } else { r.opacity(0.75).disabled(true) };
         r.role("button")
     };
+    // Presses of the rows a search leaves: Enter takes the one model left (RoutePicker.tsx:505–518).
+    let presses: std::cell::RefCell<Vec<std::rc::Rc<dyn Fn(&mut State)>>> = Default::default();
     // Capture the source with the drawn rows. A later press from this menu cannot act on a reopened menu's new run.
-    let handoff_source = (!for_team && s.model_menu.as_deref() == Some(id)).then_some(s.handoff_menu.as_ref()).flatten();
+    let handoff_source = (purpose == PickerFor::Turn && s.model_menu.as_deref() == Some(id)).then_some(s.handoff_menu.as_ref()).flatten();
     let effort = handoff_source.and(s.handoff_effort.as_deref()).or(effort);
     // RoutePicker.tsx lists the routes and nothing before them: the teammate's own model is its row in its group.
-    let picked = (!for_team && handoff_source.is_none()).then(|| composer_pick_for(s, id)).flatten();
+    let picked = (purpose == PickerFor::Turn && handoff_source.is_none()).then(|| composer_pick_for(s, id)).flatten();
     let needle = route_search_text(&s.model_query.text);
     let searching = !needle.is_empty();
     let policy = locust_core::org_policy::current();
@@ -1532,16 +1586,21 @@ pub(super) fn model_picker(
             None => teammate.account.as_deref(),
         }
     };
+    let every_agent = for_team || comparing.is_some() || handoff_source.is_some();
+    // A route nobody chose marks no row; a compared model is always one that was.
+    let marked = for_team || comparing.is_some() || picked.is_some() || active_account.is_some();
+    // The record is news where models are ticked, and nowhere else (RoutePicker.tsx:535, App.tsx:4916).
+    let record = if checklist { locust_core::compare::compare_record(&s.compare.compares) } else { Default::default() };
     let mut groups: Vec<(&engine::Models, Option<&locust_core::agent_accounts::Account>)> = agents
         .iter()
-        .filter(|a| for_team || handoff_source.is_some() || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
+        .filter(|a| every_agent || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
         .map(|a| (a, None))
         .collect();
     if locust_core::org_policy::feature_refusal(Some(&policy), "accounts").is_none() {
         for acc in &s.agent_accounts.accounts {
             if let Some(agent) = agents
                 .iter()
-                .filter(|a| for_team || handoff_source.is_some() || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
+                .filter(|a| every_agent || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
                 .find(|a| a.runtime == acc.agent.as_str())
             {
                 groups.push((agent, Some(acc)));
@@ -1549,10 +1608,18 @@ pub(super) fn model_picker(
         }
     }
     let offered: Vec<String> = agents.iter()
-        .filter(|a| for_team || handoff_source.is_some() || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
+        .filter(|a| every_agent || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
         .flat_map(|a| a.models.iter().filter(|m| locust_core::org_policy::model_allowed(Some(&policy), &a.runtime, Some(&m.id))).map(|m| format!("{}:{}", a.runtime, m.id)))
         .collect();
     let shortcuts = locust_core::recent_routes::shortcut_keys(&offered, &s.recent_route_keys);
+    let needs_sign_in = |runtime: &str, account: Option<&locust_core::agent_accounts::Account>| {
+        use locust_core::agents::{Auth, Probe};
+        match account {
+            Some(a) => a.state != locust_core::agent_accounts::AccountState::Ready,
+            None => s.settings_panel.agents.iter().flatten().any(|a|
+                a.id == runtime && (a.auth == Auth::Unauthenticated || a.status == Probe::AuthRequired)),
+        }
+    };
     let mut recent_header = false;
     for key in shortcuts {
         let Some((agent, m)) = agents.iter().find_map(|a| a.models.iter().find(|m| format!("{}:{}",a.runtime,m.id)==key).map(|m|(a,m))) else { continue };
@@ -1563,13 +1630,36 @@ pub(super) fn model_picker(
             recent_header = true;
         }
         let detail = if s.limited_runtimes.contains_key(&agent.runtime) { "AT LIMIT".to_owned() } else { s.resolved_model_names.get(&key).cloned().unwrap_or_default() };
-        let active = active_runtime == agent.runtime && active_account.is_none() && picked.is_some() && model == m.id;
+        let active = active_runtime == agent.runtime && active_account.is_none() && (picked.is_some() || comparing.is_some()) && model == m.id;
         let (target, choice, levels) = (id.to_owned(),m.id.clone(),m.efforts.clone());
         let runtime = (teammate.runtime.as_deref()!=Some(agent.runtime.as_str())).then(||agent.runtime.clone());
         let keep = effort.map(str::to_owned);
         let runtime_default = agent.effort.clone();
         let drawn_source = handoff_source.cloned();
-        list = list.child(row_of(label,detail,active,false).key(format!("recent-model-{}-{}",agent.runtime,m.id)).on_press(move |s:&mut State| {
+        if let Some(place) = comparing {
+            // RoutePicker.tsx:521–533: a shortcut follows every rule its own row does.
+            let route = crate::compare_view::ComparePick {
+                runtime: agent.runtime.clone(), model: m.id.clone(), account: None, effort: None,
+                label: Some(locust_core::route_rows::picker_row_label(&agent.runtime, &m.id, &m.name,
+                    s.resolved_model_names.get(&key).map(String::as_str))),
+            };
+            let refused = crate::compare_view::pick_refusal(s, place, &route);
+            let row_key = format!("compare-recent-{key}");
+            let signed_out = needs_sign_in(&agent.runtime, None);
+            let can = refused.is_none() && !signed_out;
+            let tag = if signed_out { Some("sign in") } else { s.limited_runtimes.contains_key(&agent.runtime).then_some("at limit") };
+            let look = RowLook { active, plain: false, can, ticked: crate::compare_view::ticked(s, place, &route) };
+            let said = compared_row_label(&label, active && !checklist, tag, refused.as_deref());
+            let mut drawn = row_of(label.clone(), detail, look).key(row_key.clone()).label(said);
+            if let Some(ticked) = crate::compare_view::ticked(s, place, &route) { drawn = drawn.checked(ticked); }
+            if can {
+                drawn = drawn.on_press(move |s: &mut State| crate::compare_view::choose_model(s, place, route.clone()));
+            }
+            list = list.child(crate::hover::tip(s, l, &format!("{row_key}-tip"), refused.as_deref().unwrap_or(&label), drawn));
+            continue;
+        }
+        let look = RowLook { active, plain: false, can: true, ticked: None };
+        list = list.child(row_of(label,detail,look).key(format!("recent-model-{}-{}",agent.runtime,m.id)).on_press(move |s:&mut State| {
             let effort = locust_core::effort_levels::effort_after_route_change(keep.as_deref(), &levels, runtime_default.as_deref());
             apply_model_pick(s, &target, TurnPick {model:choice.clone(),effort,runtime:runtime.clone(),account:Some(None)}, for_team, drawn_source.as_ref());
             s.model_menu=None;
@@ -1584,14 +1674,6 @@ pub(super) fn model_picker(
             None => own_group_name(&agent.runtime, base),
         }
     };
-    let needs_sign_in = |runtime: &str, account: Option<&locust_core::agent_accounts::Account>| {
-        use locust_core::agents::{Auth, Probe};
-        match account {
-            Some(a) => a.state != locust_core::agent_accounts::AccountState::Ready,
-            None => s.settings_panel.agents.iter().flatten().any(|a|
-                a.id == runtime && (a.auth == Auth::Unauthenticated || a.status == Probe::AuthRequired)),
-        }
-    };
     let mut route_rows: Vec<locust_core::route_rows::RouteRow> = Vec::new();
     for (agent, acc) in &groups {
         let acc_id = acc.map(|a| a.id.as_str());
@@ -1604,7 +1686,7 @@ pub(super) fn model_picker(
         };
         let is_active_group = active_runtime == agent.runtime && active_account == acc_id;
         for m in &agent.models {
-            let active = is_active_group && (for_team || picked.is_some() || active_account.is_some()) && m.id == model;
+            let active = is_active_group && marked && m.id == model;
             route_rows.push(locust_core::route_rows::RouteRow {
                 key: format!("{}:{}", agent.runtime, m.id),
                 group: group_name_of(agent, *acc),
@@ -1676,7 +1758,7 @@ pub(super) fn model_picker(
         any = true;
         let acc_id = acc.map(|a| a.id.as_str());
         let is_active_group = active_runtime == agent.runtime && active_account == acc_id;
-        let active_at = matched.iter().position(|m| is_active_group && (for_team || picked.is_some() || active_account.is_some()) && m.id == model);
+        let active_at = matched.iter().position(|m| is_active_group && marked && m.id == model);
         let (shown, hidden) = cap_rows(matched.len(), active_at, if searching { ROUTE_GROUP_LIMIT * 2 } else { ROUTE_GROUP_LIMIT });
         // A row says the model's name, spelled out when the catalogue's name is only its id (RoutePicker).
         let runtime_now = agent.runtime.clone();
@@ -1699,7 +1781,7 @@ pub(super) fn model_picker(
         // RoutePicker.tsx:521–565,669,696. Opened versions are ordinary
         // rows, with the same route label, account, detail, refusal indicator and hover.
         let draw_row = |m: &engine::Model| {
-            let active = is_active_group && (for_team || picked.is_some() || active_account.is_some()) && m.id == model;
+            let active = is_active_group && marked && m.id == model;
             // RoutePicker.tsx:535–540,580–585: a reset and own endpoint add information; a tag is separate.
             let own = s.own_models.models.iter().find(|own|
                 locust_core::own_models::own_route_model(&own.own_id, &own.model) == m.id);
@@ -1711,8 +1793,14 @@ pub(super) fn model_picker(
                 })
             }).or_else(|| locust_core::models::catalogue_description(&agent.runtime, &m.id));
             let resolved = s.resolved_model_names.get(&format!("{}:{}", agent.runtime, m.id)).map(String::as_str);
+            let past = record.get(&format!("{}:{}", agent.runtime, m.id));
             let raw = limit.cloned().unwrap_or_else(|| locust_core::route_rows::row_detail(description.as_deref(), resolved, &m.efforts));
-            let detail = if locust_core::route_rows::row_detail_repeats_heading(&raw, &group_name) { String::new() } else { raw };
+            let detail = match past {
+                // RoutePicker.tsx:535–540: a model's own record, in place of what the catalogue says.
+                Some((kept, compared)) => format!("kept {kept} of {compared}"),
+                None if locust_core::route_rows::row_detail_repeats_heading(&raw, &group_name) => String::new(),
+                None => raw,
+            };
             let title = locust_core::route_rows::row_title(&m.name, description.as_deref(), resolved, &m.efforts);
             let (key, choice, levels) = (id.to_owned(), m.id.clone(), m.efforts.clone());
             let keep = effort.map(str::to_owned);
@@ -1724,22 +1812,53 @@ pub(super) fn model_picker(
                 Some(a) => (format!("{} · {}", label_of(m), a.name), format!("model-{}-{}:{}", agent.runtime, m.id, a.id)),
                 None => (label_of(m), format!("model-{}-{}", agent.runtime, m.id)),
             };
-            let tip_key = format!("{row_key}-tip");
             let drawn_source = handoff_source.cloned();
-            let mut drawn = row_of(row_label, detail, active, true).key(row_key);
+            // In a comparison a row says why its model cannot join, and is not a button then (RoutePicker.tsx:526–553).
+            let compared = comparing.map(|place| {
+                let route = crate::compare_view::ComparePick {
+                    runtime: agent.runtime.clone(), model: m.id.clone(), account: acc.map(|a| a.id.clone()), effort: None,
+                    // App.tsx names a ticked account's model with its account; Composer.tsx:2809 names a chip's without.
+                    label: Some(if checklist { row_label.clone() } else { label_of(m) }),
+                };
+                (place, crate::compare_view::pick_refusal(s, place, &route), route)
+            });
+            let refused = compared.as_ref().and_then(|(_, refused, _)| refused.clone());
+            // status.ts:236–242: an agent that is not signed in is listed and cannot be picked; an account's rows can.
+            let can = refused.is_none() && !(comparing.is_some() && group_auth_required && acc.is_none());
+            let ticked = compared.as_ref().and_then(|(place, _, route)| crate::compare_view::ticked(s, *place, route));
+            let row_key = match &compared {
+                Some(_) => match acc {
+                    Some(a) => format!("compare-slot-choice-{}:{}:{}", agent.runtime, m.id, a.id),
+                    None => format!("compare-slot-choice-{}:{}", agent.runtime, m.id),
+                },
+                None => row_key,
+            };
+            let tip_key = format!("{row_key}-tip");
+            let said = compared.is_some().then(|| compared_row_label(&row_label, active && !checklist,
+                if group_auth_required { Some("sign in") } else if limit.is_some() { Some("at limit") } else { None }, refused.as_deref()));
+            let mut drawn = row_of(row_label, detail, RowLook { active, plain: true, can, ticked }).key(row_key);
+            if let Some(said) = said { drawn = drawn.label(said); }
+            if let Some(ticked) = ticked { drawn = drawn.checked(ticked); }
             if group_auth_required {
                 drawn = drawn.child(text("SIGN IN").font(l.ty.mono).color(l.c("red-text")));
             } else if limit.is_some() {
                 drawn = drawn.child(text("AT LIMIT").font(l.ty.mono).color(l.c("amber-text")));
             }
-            let drawn = drawn.on_press(move |s: &mut State| {
-                // The level stays with the turn when the new model takes it; otherwise that model's default
-                // (effortAfterRouteChange), never nothing while it lists levels.
-                let effort = locust_core::effort_levels::effort_after_route_change(keep.as_deref(), &levels, runtime_default.as_deref());
-                apply_model_pick(s, &key, TurnPick { model: choice.clone(), effort, runtime: runtime.clone(), account: account_pick.clone() }, for_team, drawn_source.as_ref());
-                s.model_menu = None;
-            });
-            crate::hover::tip(s, l, &tip_key, &title, drawn)
+            let press: std::rc::Rc<dyn Fn(&mut State)> = match compared {
+                Some((place, _, route)) => std::rc::Rc::new(move |s: &mut State| crate::compare_view::choose_model(s, place, route.clone())),
+                None => std::rc::Rc::new(move |s: &mut State| {
+                    // The level stays with the turn when the new model takes it; otherwise that model's default
+                    // (effortAfterRouteChange), never nothing while it lists levels.
+                    let effort = locust_core::effort_levels::effort_after_route_change(keep.as_deref(), &levels, runtime_default.as_deref());
+                    apply_model_pick(s, &key, TurnPick { model: choice.clone(), effort, runtime: runtime.clone(), account: account_pick.clone() }, for_team, drawn_source.as_ref());
+                    s.model_menu = None;
+                }),
+            };
+            if can {
+                presses.borrow_mut().push(press.clone());
+                drawn = drawn.on_press(move |s: &mut State| press(s));
+            }
+            crate::hover::tip(s, l, &tip_key, refused.as_deref().unwrap_or(&title), drawn)
         };
         for m in shown.into_iter().map(|i| matched[i]) {
             list = list.child(draw_row(m));
@@ -1784,7 +1903,7 @@ pub(super) fn model_picker(
     // RoutePicker.tsx:740–744, shell.css:14311–14329. The margin belongs to the
     // slider, not to an empty row on routes without effort.
     let mut foot = col().w_full().gap(l.t.px("space-4"));
-    if !levels.is_empty() && !for_team {
+    if !levels.is_empty() && purpose == PickerFor::Turn {
         let (key, pick_model) = (id.to_owned(), model.to_owned());
         let pick_runtime = picked.and_then(|p| p.runtime.clone());
         let pick_account = picked.and_then(|p| p.account.clone());
@@ -1803,7 +1922,15 @@ pub(super) fn model_picker(
         let shown_effort = locust_core::run_effort::run_effort(shown_runtime, model, &levels, None, effort);
         foot = foot.child(crate::effort_slider::effort_panel(s, l, &levels, shown_effort.as_deref(), shown_runtime, pick));
     }
-    let foot = foot.child(text("Privacy and permissions live in Settings.").font(type_::BODY).color(l.c("text-muted")));
+    let foot = if checklist {
+        crate::compare_view::checklist_foot(s, l)
+    } else {
+        foot.child(text("Privacy and permissions live in Settings.").font(type_::BODY).color(l.c("text-muted")))
+    };
+    let only_left = match presses.into_inner() {
+        mut left if searching && left.len() == 1 => left.pop(),
+        _ => None,
+    };
     // `.lc-picker__head` (shell.css:14093–14122): a mono slash, then the search;
     // the bottom border takes one point before the list's own padding starts.
     let head_rule = l.c(if s.model_query.focused { "border-hover" } else { "border-card" });
@@ -1825,10 +1952,14 @@ pub(super) fn model_picker(
                 .on_edit(|s: &mut State| &mut s.model_query)
                 // The search holds the focus while the picker is open, so Escape reaches it first: it puts the picker
                 // away, as Electron's does (Big Brother's side-by-side drive, 29 Nov).
-                .on_input_key(|s: &mut State, event: &KeyEvent, _: &mut Tx| {
+                .on_input_key(move |s: &mut State, event: &KeyEvent, _: &mut Tx| {
                     if event.key == Key::Escape {
                         s.model_menu = None;
+                        s.compare.model_menu = None;
                         s.model_query.clear();
+                        true
+                    } else if event.key == Key::Enter && let Some(take) = &only_left {
+                        take(s);
                         true
                     } else {
                         false
@@ -1836,6 +1967,13 @@ pub(super) fn model_picker(
                 }),
         );
     crate::window_glass::frosted_surface(s, l.dark, picker_card_with(l, Some(head), list, Some(foot)))
+}
+
+/// RoutePicker.tsx:546: a compared row's name, then its state, then why it cannot be picked, and nothing twice.
+fn compared_row_label(label: &str, in_use: bool, tag: Option<&str>, refused: Option<&str>) -> String {
+    let state = if in_use { Some("in use") } else { tag };
+    format!("{label}{}{}", state.map(|state| format!(", {state}")).unwrap_or_default(),
+        refused.map(|why| format!(". {why}")).unwrap_or_default())
 }
 
 fn apply_model_pick(s: &mut State, target: &str, pick: TurnPick, for_team: bool, drawn: Option<&crate::live_handoff::Source>) {

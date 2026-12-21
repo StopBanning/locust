@@ -474,11 +474,7 @@ fn default_compare_picks(s: &State, changes: bool) -> Vec<ComparePick> {
             Some(_) => discovered.is_some_and(|agent| agent.ready),
             None => known || (s.selected_ready && composer.as_ref().is_some_and(|route| route.runtime == runtime)),
         };
-        let mode = if changes { "accept-edits" } else { "ask" };
-        if !ready || compare_refusal_of(runtime, discovered.is_none_or(|agent| agent.through_cli)).is_some()
-            || !(locust_core::mode_facts::runs_on(mode, runtime)
-                || !changes && locust_core::compare::compare_needs_copy(runtime))
-        {
+        if !ready || choice_refusal(s, runtime, changes).is_some() {
             return;
         }
         let key = format!("{runtime}:{model}");
@@ -560,10 +556,10 @@ pub(super) fn prepare_starter_picks(s: &mut State) {
             s.compare.picks = starting;
         }
     }
-    s.compare.slot_picker = false;
-    s.compare.model_menu = (s.compare.picks.len() < MIN_COMPARE_SLOTS).then_some(s.compare.picks.len());
-    if s.compare.model_menu.is_some() {
-        read_catalog_if_needed(s);
+    if s.compare.picks.len() < MIN_COMPARE_SLOTS {
+        open_checklist(s);
+    } else {
+        s.compare.model_menu = None;
     }
 }
 
@@ -2586,7 +2582,137 @@ pub(super) fn comparing(s: &State) -> bool {
 
 /// The list of models to tick is open: Composer.tsx's route picker on fewer than two picks.
 pub(super) fn checklist_open(s: &State) -> bool {
-    s.compare.model_menu.is_some() && !s.compare.slot_picker && s.compare.picks.len() < MIN_COMPARE_SLOTS
+    pick_place(s) == Some(PickPlace::Checklist)
+}
+
+/// Where a picked model goes: into one column (Composer.tsx `slotPicker`), or on to the list being ticked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PickPlace {
+    /// The column with this index; one past the last adds a column.
+    Slot(usize),
+    Checklist,
+}
+
+/// Which model picker is open over the message box while a comparison is set up.
+fn pick_place(s: &State) -> Option<PickPlace> {
+    let slot = s.compare.model_menu.filter(|_| s.compare.composer_mode != CompareComposerMode::Direct && !composer_running(s))?;
+    if s.compare.slot_picker {
+        (!s.compare.picks.is_empty() && slot <= s.compare.picks.len() && slot < MAX_COMPARE_SLOTS).then_some(PickPlace::Slot(slot))
+    } else {
+        (s.compare.picks.len() < MIN_COMPARE_SLOTS).then_some(PickPlace::Checklist)
+    }
+}
+
+/// The route chip opens the checklist and not the turn's own picker (Composer.tsx:2925 `compare`).
+pub(super) fn ticks_models(s: &State) -> bool {
+    s.compare.composer_mode != CompareComposerMode::Direct && !composer_running(s)
+}
+
+pub(super) fn toggle_checklist(s: &mut State) {
+    let open = checklist_open(s);
+    crate::thread_view::close_composer_menus(s);
+    if !open {
+        open_checklist(s);
+    }
+}
+
+/// The list that picks the first models, wherever it is opened from.
+pub(super) fn open_checklist(s: &mut State) {
+    let next = s.compare.picks.len();
+    open_picker(s, next, false);
+}
+
+fn open_picker(s: &mut State, at: usize, slot_picker: bool) {
+    crate::thread_view::close_composer_menus(s);
+    agent_accounts_card::reload(s);
+    // RoutePicker.tsx:417–418: a new picker starts with no search and its folds closed.
+    s.older_models_open = false;
+    s.model_query = Default::default();
+    crate::picker_limits::opened(s);
+    s.compare.slot_picker = slot_picker;
+    s.compare.model_menu = Some(at);
+    read_catalog_if_needed(s);
+}
+
+/// App.tsx:4865 `compareChoiceRefusal`: why an agent cannot join this comparison.
+fn choice_refusal(s: &State, runtime: &str, changes: bool) -> Option<String> {
+    let through_cli = s.settings_panel.agents.as_ref()
+        .and_then(|agents| agents.iter().find(|agent| agent.id == runtime)).is_none_or(|agent| agent.through_cli);
+    if let Some(why) = compare_refusal_of(runtime, through_cli) {
+        return Some(why.to_owned());
+    }
+    let mode = if changes { "accept-edits" } else { "ask" };
+    if locust_core::mode_facts::runs_on(mode, runtime) || !changes && locust_core::compare::compare_needs_copy(runtime) {
+        return None;
+    }
+    let why = locust_core::mode_facts::unavailable_reason(mode, runtime);
+    Some(if changes {
+        format!("{} So it cannot join a comparison that edits.", why.as_deref().unwrap_or("It cannot edit here."))
+    } else {
+        format!("{} A comparison answers read-only, so it cannot join one.", why.as_deref().unwrap_or("It cannot answer read-only here."))
+    })
+}
+
+/// Why this model cannot be picked there (RoutePicker.tsx:526–531): its agent cannot join, or another column has it.
+pub(super) fn pick_refusal(s: &State, place: PickPlace, pick: &ComparePick) -> Option<String> {
+    choice_refusal(s, &pick.runtime, s.compare.changes).or_else(|| match place {
+        PickPlace::Slot(slot) => s.compare.picks.iter().enumerate()
+            .any(|(other, taken)| other != slot && same_pick(taken, pick))
+            .then(|| "Already in this comparison.".to_owned()),
+        PickPlace::Checklist => None,
+    })
+}
+
+/// Whether the checklist has this model ticked; `None` where nothing is ticked.
+pub(super) fn ticked(s: &State, place: PickPlace, pick: &ComparePick) -> Option<bool> {
+    (place == PickPlace::Checklist).then(|| s.compare.picks.iter().any(|taken| same_pick(taken, pick)))
+}
+
+/// A picked model takes its column, or is added after the last (App.tsx:4908-4923 `onReplace`, `onToggle`). Ticked again
+/// in the checklist it is taken off; two ticked are a comparison, and the list goes (Composer.tsx:1118-1124).
+pub(super) fn choose_model(s: &mut State, place: PickPlace, pick: ComparePick) {
+    if pick_refusal(s, place, &pick).is_some() {
+        return;
+    }
+    let ticked = s.compare.picks.iter().position(|taken| same_pick(taken, &pick));
+    match (place, ticked) {
+        (PickPlace::Checklist, Some(at)) => { s.compare.picks.remove(at); }
+        (PickPlace::Slot(slot), _) if slot < s.compare.picks.len() => s.compare.picks[slot] = pick,
+        _ if s.compare.picks.len() < MAX_COMPARE_SLOTS => s.compare.picks.push(pick),
+        _ => {}
+    }
+    if place == PickPlace::Checklist && s.compare.picks.len() < MIN_COMPARE_SLOTS {
+        s.compare.model_menu = Some(s.compare.picks.len());
+    } else {
+        crate::thread_view::close_composer_menus(s);
+    }
+}
+
+/// `.lc-picker__check` (RoutePicker.tsx:603; shell.css:14362-14378).
+pub(super) fn pick_check(l: &crate::look::controls::Look, ticked: bool) -> El {
+    let size = crate::look::type_::PICKER_FOLD_COUNT.size;
+    let mut check = row().size(14.0, 14.0).shrink_weight(0.0).center().radius(crate::look::shape::COMPARE_PICK_CHECK)
+        .border(1.0, l.c(if ticked { "text-primary" } else { "border-strong" })).a11y_hidden();
+    if ticked {
+        check = check.fill(l.c("text-primary"))
+            .child(text("✓").font(rune::TextStyle { size, line_height: size, ..l.ty.body }).color(l.c("bg-window")));
+    }
+    check
+}
+
+/// `.lc-picker__foot--compare` (shell.css:14380-14396): the sentence keeps 260 points or takes a line of its own.
+fn compare_foot(l: &crate::look::controls::Look, said: &str, button: El) -> El {
+    row().w_full().flex_wrap().center_y().gaps(6.0, l.t.px("space-4"))
+        .child(col().w(260.0).grow(1.0).shrink().min_w(0.0)
+            .child(text(said.to_owned()).font(crate::look::type_::BODY).color(l.c("text-muted")).wrap()))
+        .child(button)
+}
+
+/// The checklist's foot (RoutePicker.tsx:827-838). It is up only while fewer than two are ticked, so Done waits.
+pub(super) fn checklist_foot(s: &State, l: &crate::look::controls::Look) -> El {
+    let said = format!("Pick {}. {}", if s.compare.picks.is_empty() { "two or three models" } else { "one or two more" },
+        if s.compare.changes { "Each works in its own copy of your folder." } else { "Each answers the same ask without changing files." });
+    compare_foot(l, &said, crate::look::controls::primary_button(l, "Done", true).key("compare-pick-done"))
 }
 
 /// Composer.tsx:1122: a chip per model in the route chip's place. Not while a turn runs, nor under the list that picks
@@ -2603,7 +2729,19 @@ fn catalogue(s: &State) -> Vec<engine::Models> {
     lists.sort_by(|(left, _), (right, _)| {
         (Some(left.as_str()) != target, left.as_str()).cmp(&(Some(right.as_str()) != target, right.as_str()))
     });
-    lists.into_iter().flat_map(|(_, models)| models.iter().cloned()).collect()
+    // One entry an agent, with every model any of its lists names.
+    let mut agents: Vec<engine::Models> = Vec::new();
+    for listed in lists.into_iter().flat_map(|(_, models)| models) {
+        match agents.iter_mut().find(|agent| agent.runtime == listed.runtime) {
+            Some(agent) => for model in &listed.models {
+                if !agent.models.iter().any(|known| known.id == model.id) {
+                    agent.models.push(model.clone());
+                }
+            },
+            None => agents.push(listed.clone()),
+        }
+    }
+    agents
 }
 
 fn auto_consequence(s: &State) -> &'static str {
@@ -2773,9 +2911,7 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
             } else {
                 ensure_default_picks(s);
                 if s.compare.picks.is_empty() {
-                    s.compare.slot_picker = false;
-                    s.compare.model_menu = Some(0);
-                    read_catalog_if_needed(s);
+                    open_checklist(s);
                 }
             }
         }));
@@ -2884,7 +3020,7 @@ pub(super) fn composer_slots(s: &State, l: &crate::look::controls::Look, narrow:
             &name, effort.is_some(), narrow, hovered(&key))
             .key(key.clone())
             .label(format!("Model {letter}: {name}"))
-            .expanded(s.compare.model_menu == Some(idx))
+            .expanded(pick_place(s) == Some(PickPlace::Slot(idx)))
             .on_press(move |s: &mut State| toggle_slot_picker(s, idx));
         let said = format!("{} / {name}", runtime_display_name(&pick.runtime));
         let chip = crate::hover::tip(s, l, &format!("{key}-tip"), &said,
@@ -2914,18 +3050,16 @@ fn slot_letter(index: usize) -> &'static str {
 
 /// Composer.tsx:2851-2854: a chip opens the picker for its own model, and a second press puts it away.
 fn toggle_slot_picker(s: &mut State, slot: usize) {
-    let open = s.compare.model_menu == Some(slot);
-    crate::thread_view::close_composer_menus(s);
-    if !open {
-        agent_accounts_card::reload(s);
-        s.compare.slot_picker = true;
-        s.compare.model_menu = Some(slot);
+    if pick_place(s) == Some(PickPlace::Slot(slot)) {
+        crate::thread_view::close_composer_menus(s);
+    } else {
+        open_picker(s, slot, true);
     }
 }
 
 /// One of Compare's own menus over the message box is open.
 pub(super) fn compare_menu_open(s: &State) -> bool {
-    comparing(s) && (s.compare.model_menu.is_some() || s.compare.effort_menu.is_some()) || s.compare.mode_menu
+    pick_place(s).is_some() || s.compare.effort_menu.is_some() || s.compare.mode_menu
 }
 
 /// Composer.tsx:2869-2872: the effort of one model, and a second press puts it away.
@@ -2939,6 +3073,15 @@ pub(super) fn toggle_slot_effort(s: &mut State, slot: usize) {
 pub(super) fn open_first_effort(s: &mut State) {
     crate::thread_view::close_composer_menus(s);
     s.compare.effort_menu = Some(0);
+}
+
+/// The model chord (Composer.tsx:1145-1152): the first column's picker, or the list that picks the first two.
+pub(super) fn open_first_picker(s: &mut State) {
+    if slots_shown(s) {
+        open_picker(s, 0, true);
+    } else {
+        open_checklist(s);
+    }
 }
 
 /// The width of `.lc-effortpanel` (shell.css:18299).
@@ -2967,50 +3110,30 @@ pub(super) fn comparison_effort_menu(s: &State, l: &crate::look::controls::Look)
         .child(panel))
 }
 
-/// The picker over the message box, while it is open.
+/// The model picker over the message box while a comparison is set up: the message box's own, for one column or for the
+/// list of models to tick (Composer.tsx:2800-2826, 2925-2966).
 pub(super) fn composer_picks_row(s: &State, l: &crate::look::controls::Look) -> Option<El> {
-    if s.compare.composer_mode == CompareComposerMode::Direct {
-        return None;
-    }
-    if let Some(slot_idx) = s.compare.model_menu {
-        let mut menu = row().key("compare-slot-model-menu").w_full().gap(6.0).px(6.0).wrap();
-        // RoutePicker.tsx:533–538: a model's record is news on a comparison choice, not on a direct route.
-        let record = locust_core::compare::compare_record(&s.compare.compares);
-        for ch in available_choices(s) {
-            if ch.model == locust_core::models::ACCOUNT_DEFAULT || s.compare.picks.iter().enumerate().any(|(other, pick)|
-                other != slot_idx && pick.runtime == ch.runtime && pick.model == ch.model && pick.account == ch.account)
-            {
-                continue;
-            }
-            let label = ch.label.clone();
-            let key = format!("compare-slot-choice-{}", ch.key);
-            let mut option = crate::look::controls::button(l, &label, crate::look::controls::Tone::Neutral, false).key(key);
-            if let Some((kept, compared)) = record.get(&format!("{}:{}", ch.runtime, ch.model)) {
-                // RoutePicker.tsx:535,580–585; shell.css:14296–14304 uses --lc-text-description and --lc-text-muted.
-                option = option.child(text(format!("kept {kept} of {compared}")).font(rune::TextStyle { size: l.t.px("text-description"), ..l.ty.body }).color(l.c("text-muted")));
-            }
-            menu = menu.child(
-                option.on_press(move |s: &mut State| {
-                        let chosen = ComparePick {
-                            runtime: ch.runtime.clone(), model: ch.model.clone(), account: ch.account.clone(),
-                            effort: None, label: Some(ch.label.clone()),
-                        };
-                        if let Some(pick) = s.compare.picks.get_mut(slot_idx) {
-                            *pick = chosen;
-                        } else if slot_idx == s.compare.picks.len() && slot_idx < MIN_COMPARE_SLOTS {
-                            s.compare.picks.push(chosen);
-                        }
-                        s.compare.model_menu = (s.compare.picks.len() < MIN_COMPARE_SLOTS).then_some(s.compare.picks.len());
-                    }),
-            );
-        }
-        if s.compare.picks.len() < MIN_COMPARE_SLOTS {
-            let words = if s.model_job.is_pending() { "Reading the models…" } else { "Pick two models to compare." };
-            menu = menu.child(text(words).font(l.ty.label).color(l.c("text-muted")));
-        }
-        return Some(menu);
-    }
-    None
+    let place = pick_place(s)?;
+    let agents = catalogue(s);
+    // The column's own model is the one in use; for one not picked yet, the message box's route is.
+    let slot = match place {
+        PickPlace::Slot(slot) => s.compare.picks.get(slot),
+        PickPlace::Checklist => None,
+    };
+    let (runtime, model, account) = match slot {
+        Some(pick) => (Some(pick.runtime.clone()), pick.model.clone(), pick.account.clone()),
+        None => crate::group_settings_dialog::current_composer_route(s)
+            .map_or_else(Default::default, |route| (Some(route.runtime), route.model, route.account)),
+    };
+    // A Cursor route on one of a family's levels is on that family's row.
+    let model = agents.iter().filter(|agent| Some(&agent.runtime) == runtime.as_ref())
+        .find_map(|agent| catalog_model(agent, &model)).map_or(model.clone(), |entry| entry.id.clone());
+    let route = locust_core::engine::Teammate {
+        id: String::new(), name: String::new(), role: String::new(), runtime, model: Some(model.clone()), account,
+        busy: false, runs_in: String::new(), folder: None,
+    };
+    Some(crate::thread_view::model_picker_for(s, l, "", &route, None, &model, None, &agents,
+        crate::thread_view::PickerFor::Compare(place)))
 }
 
 // ---- Main CompareView -----------------------------------------------------------------------------------------------

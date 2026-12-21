@@ -2594,21 +2594,25 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if event.mods.shift && !event.mods.alt && event.is_command('m') {
         if selected_conversation(s).is_some() {
-            s.model_menu = None;
-            s.reference_menu = false;
-            s.plus_menu = false;
+            thread_view::close_composer_menus(s);
             s.mode_menu = true;
         }
         return true;
     }
     if event.mods.shift && !event.mods.alt && event.is_command('i') {
-        open_route_picker(s);
+        if compare_view::ticks_models(s) {
+            compare_view::open_first_picker(s);
+        } else {
+            open_route_picker(s);
+        }
         return true;
     }
     if event.mods.shift && !event.mods.alt && event.is_command('e') {
         // Composer.tsx:1140-1144: a comparison's first model has the effort then.
         if compare_view::slots_shown(s) {
             compare_view::open_first_effort(s);
+        } else if compare_view::ticks_models(s) {
+            compare_view::open_first_picker(s);
         } else {
             open_route_picker(s);
         }
