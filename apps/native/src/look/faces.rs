@@ -691,6 +691,11 @@ mod renderer_screen_tests {
 }
 
 #[cfg(test)]
+pub(crate) fn take_drawn_motion(slot_key: &str) -> Option<BotMotionLevel> {
+    DRAWN_MOTION.with(|drawn| drawn.borrow_mut().remove(slot_key))
+}
+
+#[cfg(test)]
 thread_local! {
     static DRAWN_MOTION: std::cell::RefCell<std::collections::HashMap<String, BotMotionLevel>> = Default::default();
 }
