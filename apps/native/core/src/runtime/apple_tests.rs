@@ -471,6 +471,8 @@ fn is_asked_once_a_launch_and_says_why_the_model_is_not_there_in_its_row() {
 }
 
 // case: has no row where there is no helper, or it cannot say
+// case: has a row among the agents, ready or saying why not, and none where it cannot be asked
+// (its "saying why not" half is the test above)
 #[cfg(unix)]
 #[test]
 fn has_no_row_where_there_is_no_helper_or_it_cannot_say() {

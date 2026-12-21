@@ -1245,6 +1245,14 @@ apps/desktop/src/main/a-teammate-keeps-the-hub-their-replies-live-in.test.ts	ign
 apps/desktop/src/main/a-teammate-keeps-the-hub-their-replies-live-in.test.ts	reads a hub that is not a mission id as no hub	yes
 apps/desktop/src/main/a-teammate-keeps-the-hub-their-replies-live-in.test.ts	goes with the teammate when they are removed	yes
 apps/desktop/src/main/a-teammate-keeps-the-hub-their-replies-live-in.test.ts	is untouched by an edit of the file that drops it	yes
+apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	answers, and a follow-up is told what was said, in its own short brief	yes
+apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	refuses a mode with tools before anything is sent or written	yes
+apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	refuses a hand-off into a mode with tools before the running mission is stopped	yes
+apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	says it may not touch files, commands or the web	yes
+apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	is offered as one model, with no account-default row, only where it answers	yes
+apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	is found beside the main bundle, outside the archive in an installed app, and only on a Mac	yes
+apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	is asked once a launch, and says why the model is not there in its row	yes
+apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	has no row where there is no helper, or it cannot say	yes
 apps/desktop/src/main/a-teammates-key-reaches-only-its-runs.test.ts	is in its own teammate’s run, under its name, beside what the launch had	yes
 apps/desktop/src/main/a-teammates-key-reaches-only-its-runs.test.ts	is never in what Locust keeps of the run, whatever printed it	yes
 apps/desktop/src/main/a-teammates-key-reaches-only-its-runs.test.ts	is in no other run: another teammate’s, one with no teammate, a sealed one, or one on Codex	yes
@@ -4700,9 +4708,9 @@ apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-con
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	comes back into the box while the box is still on its conversation, a new one included	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	never writes over what was typed in its conversation since	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	is not taken for the box of another conversation that is starting, and is there when A is again	yes
-apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	is not taken for the box of a later send from the same place	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	is not taken for the box of a later send from the same place	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	gives its files and reason back once, and only to its own conversation	yes
-apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	counts a starting row as the conversation it replaced, however often the box comes back to it	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	counts a starting row as the conversation it replaced, however often the box comes back to it	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	leaves each conversation its own unsent words, as before	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	asks where a refused send belongs before it puts the words back in the box	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	moves the box between conversations through the drafts, giving back what waited there	yes
@@ -5913,7 +5921,7 @@ apps/desktop/src/renderer/src/missionView.test.ts	reads as what it did, not the 
 apps/desktop/src/renderer/src/missionView.test.ts	says the git a run with no shell ran, as a shell’s git reads	yes
 apps/desktop/src/renderer/src/missionView.test.ts	says a tool call OpenCode could not run, never "used invalid"	yes
 apps/desktop/src/renderer/src/missionView.test.ts	folds projected targets, prefers a known command, and describes a targetless call in words	no
-apps/desktop/src/renderer/src/missionView.test.ts	does not claim a file was produced based on a display-only argument	no
+apps/desktop/src/renderer/src/missionView.test.ts	does not claim a file was produced based on a display-only argument	yes
 apps/desktop/src/renderer/src/missionView.test.ts	does not treat a fallback shell label as a reported command	no
 apps/desktop/src/renderer/src/missionView.test.ts	uses readable words for an unknown tool with no target	no
 apps/desktop/src/renderer/src/missions-lists-conversations.test.tsx	is one row per conversation, where its newest turn stood	yes
@@ -8065,6 +8073,24 @@ packages/runtime-adapters/test/app-server.test.ts	does not confuse a server requ
 packages/runtime-adapters/test/app-server.test.ts	writes newline-delimited JSON-RPC with an incrementing id	yes
 packages/runtime-adapters/test/app-server.test.ts	sends notifications without an id	yes
 packages/runtime-adapters/test/app-server.test.ts	goes quiet after dispose	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	an answer streams as it comes, then is kept whole, and the turn completes	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	an answer that rewrites its earlier words replaces them	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	says in words why the model did not answer	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	a helper that ends without answering is a failure, never a finished turn	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	a stopped turn is cancelled, once, and reads nothing after	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	a line it cannot read is said, not dropped	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	reads the probe, and takes anything else as not there	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	says what to do for each reason it is not there	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	has a row among the agents, ready or saying why not, and none where it cannot be asked	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	runs in Ask only, because it has no tools	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	sends the prompt as one request line on its input, and the spec says so	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	its brief names the teammate, says it only talks, and keeps the person's instructions	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	sends the prompt on its input and reads the answer back whole	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	a refusal from the helper ends the turn with its words	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	a helper that says nothing and exits is a failure	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	stopping it mid-answer cancels the turn	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	real_apple: answers one line through the helper, as a teammate briefed by Locust	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	real_apple: a follow-up told what was said fits and answers	yes
 packages/runtime-adapters/test/background-work-ends-with-the-run.test.ts	is keyed by the call that started it, not filed as a subagent	yes
 packages/runtime-adapters/test/background-work-ends-with-the-run.test.ts	says it was stopped when the run ended, because that is when it came	no
 packages/runtime-adapters/test/background-work-ends-with-the-run.test.ts	the call itself carries the flag, its command and what it was for	yes
