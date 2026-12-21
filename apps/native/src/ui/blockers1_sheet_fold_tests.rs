@@ -130,13 +130,13 @@ fn job181_a35_open_worktree_file(path: &str, file: &[u8], other: &[u8]) -> (Temp
     }];
     let path = path.to_owned();
     let recorded = worktree.join(&path).to_string_lossy().into_owned();
-    let mut rt = rune::Runtime::with_text(s, move |s, _| {
+    pane.items = vec![edit(&recorded, "observed_edit", "observed on disk", None)];
+    let mut rt = rune::Runtime::with_text(s, |s, _| {
         let p = Palette::new(true);
         if let Some(viewer) = crate::reply_actions::viewer_on(s, &p, "darwin", &[]) {
             viewer
         } else {
-            let turn = [edit(&recorded, "observed_edit", "observed on disk", None)];
-            turn_foot_card(&turn, &p, s, "worktree", None).unwrap()
+            turn_foot_card(&s.ledger.as_ref().unwrap().items, &p, s, "worktree", None).unwrap()
         }
     }, (1219.0, 800.0), rune::Env::new(true, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")));
