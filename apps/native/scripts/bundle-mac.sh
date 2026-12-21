@@ -79,6 +79,17 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns "$SET" -o "$APP/Contents/Resources/icon.icns"
 rm -rf "$ICONS"
+# Memory recall's model and its vocabulary (core/src/memory_recall.rs), staged by `node _tools/vendor-recall.mjs`: 23 MB
+# that is not in the repository. An app made without them ranks memories by keyword, so it is said, loudly.
+if [ -z "$BUDDY" ]; then
+  RECALL="$REPO/apps/desktop/resources/recall"
+  if [ -f "$RECALL/model.onnx" ] && [ -f "$RECALL/vocab.txt" ]; then
+    mkdir -p "$APP/Contents/Resources/recall"
+    cp "$RECALL/model.onnx" "$RECALL/vocab.txt" "$APP/Contents/Resources/recall/"
+  else
+    echo "bundle-mac.sh: WARNING: $NAME.app has no memory-recall model; run node _tools/vendor-recall.mjs first" >&2
+  fi
+fi
 URLS=""
 if [ "$LINKS" = "1" ]; then
   URLS="<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Locust link</string><key>CFBundleURLSchemes</key><array><string>locust</string></array></dict></array>"

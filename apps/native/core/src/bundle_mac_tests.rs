@@ -130,6 +130,13 @@ fn release_mode_makes_a_locust_app_with_electrons_id_and_this_crates_version_in_
     let executable = plist_value(&plist, "CFBundleExecutable");
     assert!(app.join("Contents/MacOS").join(&executable).is_file(), "{executable}");
     assert!(app.join("Contents/Resources/icon.icns").is_file());
+    // Memory recall's model travels with the app; where it has not been staged, the script says the app has none.
+    let staged = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/resources/recall");
+    let staged = ["model.onnx", "vocab.txt"].iter().all(|name| staged.join(name).is_file());
+    for name in ["model.onnx", "vocab.txt"] {
+        assert_eq!(app.join("Contents/Resources/recall").join(name).is_file(), staged, "{name}");
+    }
+    assert_eq!(made.said.contains("has no memory-recall model"), !staged, "{}", made.said);
     // Electron's Locust claims locust:// links; the copy that takes its place does too.
     assert_eq!(plist_value(&plist, "CFBundleURLTypes.0.CFBundleURLSchemes.0"), "locust");
     assert!(!made.out.join("Locust Native.app").exists(), "{:?}", visible_names(&made.out));

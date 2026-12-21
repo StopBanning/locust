@@ -3640,6 +3640,12 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             .and_then(|c| crate::brief_sessions::BriefSessions::for_store(&store).after(&c.mission_id));
         let plan = crate::brief_sessions::brief_plan(resumed.is_some(), resumed_compacted, earlier_brief.as_ref());
         clock.mark(crate::start_timing::Phase::Briefing);
+        // The memories closest in meaning to what was asked come first, when this machine's recall answers in time; the
+        // keyword order otherwise (memory_recall.rs). A relayed run is asked by the messages it was started to answer.
+        let answering: Option<Vec<_>> = (!origin.include_messages.is_empty())
+            .then(|| waiting.iter().filter(|m| origin.include_messages.contains(&m.message_id)).cloned().collect());
+        let asked = crate::peer_exchange::asked_in(&words, answering.as_deref());
+        let recalled = crate::people::recall_for_brief(&store, brief_folder, &asked);
         let (brief, quoted, given) = crate::people::turn_brief_held_in(
             &store,
             &job.teammate.id,
@@ -3656,6 +3662,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             own_folder,
             plan.already_given.as_ref(),
             Some(mode),
+            recalled.as_ref(),
         )?;
         brief_record = Some(crate::brief_sessions::BriefRecord {
             given: crate::brief_sessions::brief_held(plan.already_given.as_ref(), &given),
@@ -3663,7 +3670,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         });
         delivered = quoted;
         // A1.4: which memories this teammate was given, so one nobody is given in a month can say so.
-        if let Err(error) = crate::people::note_brief_given(&store, brief_folder, own_folder, &words) {
+        if let Err(error) = crate::people::note_brief_given_by(&store, brief_folder, own_folder, &words, recalled.as_ref()) {
             eprintln!("Which memories were briefed was not noted: {error}");
         }
         format!("{brief}\n\n{}", crate::references::section(&references))

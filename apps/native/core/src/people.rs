@@ -1,8 +1,10 @@
 //! Native-owned Electron-shaped people and memory files. All mutations read first and fail closed.
+use crate::memory_recall::{RECALL_CACHE_FILE, RECALL_WAIT, Recall, Recalled};
 use crate::store::Store;
 use serde_json::{Value, json};
-use std::path::Path;
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 static WRITES: Mutex<()> = Mutex::new(());
 /// The one lock every read-modify-write of teammates.json and memories.json holds (Electron's teammate store and
 /// memory store write one at a time). A writer outside this file takes it here; it is not re-entrant, so a holder
@@ -1786,8 +1788,10 @@ pub fn briefed_memories_by<'a>(
     briefed
 }
 
-/// Electron `memory.memorySection` (with topic recall and optional workspace file disclosure).
-pub(crate) fn memory_section(
+/// Electron `memory.memorySection` (with topic recall and optional workspace file disclosure), its memories ranked by
+/// recall's `similarity` when it answered (`memories_for_brief_by`).
+#[allow(clippy::too_many_arguments)]
+fn memory_section_by(
     self_name: Option<&str>,
     workspace_name: Option<&str>,
     rows: &[Value],
@@ -1796,6 +1800,7 @@ pub(crate) fn memory_section(
     now: chrono::DateTime<chrono::Utc>,
     file: Option<&str>,
     query: Option<&str>,
+    similarity: Option<&[f64]>,
 ) -> String {
     let heading = match workspace_name {
         None => {
@@ -1806,7 +1811,7 @@ pub(crate) fn memory_section(
             "Your team keeps a shared memory. What is remembered for the folder \"{name}\" and everywhere:"
         ),
     };
-    let briefed = briefed_memories(rows, query, file);
+    let briefed = briefed_memories_by(rows, query, file, similarity);
     let dropped = rows.len().saturating_sub(briefed.len());
     let listed = if rows.is_empty() {
         "Nothing is remembered yet.".to_owned()
@@ -1934,6 +1939,7 @@ pub fn brief_with_instructions(
         None,
         Some(prompt),
         None,
+        None,
     )?;
     sections.push(prompt.to_owned());
     Ok(sections.join("\n\n"))
@@ -2058,11 +2064,12 @@ pub fn turn_brief_held(
     own_folder: Option<&Path>,
     already_given: Option<&std::collections::HashSet<String>>,
 ) -> Result<(String, Vec<crate::workroom::Message>, Vec<String>), String> {
-    turn_brief_held_in(store, who, folder, prompt, instructions_override, group, runtime, inbound, remaining, room_history, own_folder, already_given, None)
+    turn_brief_held_in(store, who, folder, prompt, instructions_override, group, runtime, inbound, remaining, room_history, own_folder, already_given, None, None)
 }
 
 /// `turn_brief_held` for a turn whose mode is known, so a runtime that asks with its own tool there is not taught the
-/// ask block (briefing::standing_formats_in).
+/// ask block (briefing::standing_formats_in), and whose memories were ranked by meaning (`recall_for_brief`), when they
+/// were.
 #[allow(clippy::too_many_arguments)]
 pub fn turn_brief_held_in(
     store: &Store,
@@ -2078,6 +2085,7 @@ pub fn turn_brief_held_in(
     own_folder: Option<&Path>,
     already_given: Option<&std::collections::HashSet<String>>,
     mode: Option<crate::approval::Mode>,
+    recalled: Option<&Recalled>,
 ) -> Result<(String, Vec<crate::workroom::Message>, Vec<String>), String> {
     let file = team(store)?;
     let roster: Vec<crate::briefing::PeerEntry> = file["teammates"].as_array().into_iter().flatten().filter_map(peer_entry).collect();
@@ -2103,6 +2111,7 @@ pub fn turn_brief_held_in(
         runtime,
         Some(prompt),
         own_folder,
+        recalled,
     )?);
     // Which connectors it can call, by NAME (teammate-knows-its-connectors): Cursor only, standing beside memory, so it
     // sits in the cached prefix rather than ahead of the ask.
@@ -2174,6 +2183,11 @@ pub fn share_reply_for_relay(
 pub const MEMORY_NOT_READ: &str =
     "TEAM MEMORY could not be read for this run. Nothing in it was changed; do not assume it is empty.";
 
+/// Kept, switched on, and this folder's or everywhere's.
+fn stands_in_brief(memory: &Value, here: &str) -> bool {
+    memory["status"] == "kept" && memory["enabled"] == true && (memory["scope"] == "global" || memory["workspaceId"] == here)
+}
+
 /// The memories a brief in `folder` stands on -- kept, switched on, this folder's and everywhere's -- each marked with
 /// the files it names that changed since it was written, checked where the run stands. `None` when the memory file
 /// cannot be read.
@@ -2188,7 +2202,7 @@ pub(crate) fn briefed_rows(store: &Store, folder: &Path, stands_in: Option<&Path
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|m| m["status"] == "kept" && m["enabled"] == true && (m["scope"] == "global" || m["workspaceId"] == here))
+            .filter(|m| stands_in_brief(m, &here))
             .map(|m| {
                 let mut row = m.clone();
                 let changed = crate::memory_file::changed_since(
@@ -2279,8 +2293,14 @@ pub fn note_briefed(store: &Store, ids: &[String]) -> Result<(), String> {
 }
 
 /// After a run's brief: note what it was given -- exactly what the section pasted, the same choice made by the same
-/// function (`briefed_memories`, with the prompt and the file as the brief had them).
-pub fn note_brief_given(store: &Store, folder: &Path, stands_in: Option<&Path>, prompt: &str) -> Result<(), String> {
+/// function (`briefed_memories_by`, with the prompt, the file and recall's answer as the brief had them).
+pub fn note_brief_given_by(
+    store: &Store,
+    folder: &Path,
+    stands_in: Option<&Path>,
+    prompt: &str,
+    recalled: Option<&Recalled>,
+) -> Result<(), String> {
     if team(store).is_ok_and(|f| f["settings"]["memoryMode"] == "off") {
         return Ok(());
     }
@@ -2292,11 +2312,67 @@ pub fn note_brief_given(store: &Store, folder: &Path, stands_in: Option<&Path>, 
         &crate::memory_file::memory_file_text(&rows, chrono::Utc::now()),
     )
     .then_some(crate::memory_file::MEMORY_FILE_IN_FOLDER);
-    let ids: Vec<String> = briefed_memories(&rows, Some(prompt), file)
+    let similarity = recalled.and_then(|r| r.for_rows(&rows));
+    let ids: Vec<String> = briefed_memories_by(&rows, Some(prompt), file, similarity.as_deref())
         .into_iter()
         .filter_map(|m| m["memoryId"].as_str().map(str::to_owned))
         .collect();
     note_briefed(store, &ids)
+}
+
+/// Each data folder's recall, made on its first brief and kept for the session.
+static RECALLS: LazyLock<Mutex<HashMap<PathBuf, Arc<Recall>>>> = LazyLock::new(Default::default);
+
+/// The recall that ranks this store's memories. A test has none unless it brings its own (`use_recall`): whether the
+/// model happens to be staged on a machine must not change what its tests see.
+fn recall_for(store: &Store) -> Option<Arc<Recall>> {
+    let mut recalls = RECALLS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(recall) = recalls.get(store.root()) {
+        return Some(recall.clone());
+    }
+    if cfg!(any(test, feature = "test-hooks")) {
+        return None;
+    }
+    let root = store.root().to_path_buf();
+    let log = root.clone();
+    let note = move |said: &str| crate::diagnostic_log::note(&log, "memory-recall", said);
+    let recall = Arc::new(Recall::new(recall_folder()?, root.join(RECALL_CACHE_FILE), note));
+    recalls.insert(root, recall.clone());
+    Some(recall)
+}
+
+/// Where the model is: the app's own `recall` resource (scripts/bundle-mac.sh), or in a debug build that has none, the
+/// folder `_tools/vendor-recall.mjs` stages (index.ts:2283).
+fn recall_folder() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    let beside = executable.parent()?;
+    let resources = if beside.file_name().is_some_and(|n| n == "MacOS") { beside.join("../Resources") } else { beside.to_path_buf() };
+    let packaged = resources.join("recall");
+    #[cfg(debug_assertions)]
+    if !packaged.is_dir() {
+        return Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/resources/recall"));
+    }
+    Some(packaged)
+}
+
+/// Before a run: this folder's memories ranked by how close each is in meaning to what was asked (index.ts:2287
+/// `recallSimilarity`). Asked once a run, and the one answer given to both the brief and the record of what it held
+/// (`note_brief_given_by`): a second asking could be answered where the first was late. `None` keeps the keyword order.
+pub fn recall_for_brief(store: &Store, folder: &Path, asked: &str) -> Option<Recalled> {
+    if team(store).is_ok_and(|f| f["settings"]["memoryMode"] == "off") {
+        return None;
+    }
+    let here = workspace_id(folder);
+    let texts: Vec<String> = memories(store).ok()?["memories"]
+        .as_array()?
+        .iter()
+        .filter(|m| stands_in_brief(m, &here))
+        .map(|m| m["text"].as_str().unwrap_or("").to_owned())
+        .collect();
+    // A test waits for its stand-in however busy the machine is; a run waits no longer than Electron's does.
+    let wait = if cfg!(test) { std::time::Duration::from_secs(60) } else { RECALL_WAIT };
+    let scores = recall_for(store)?.similarity(asked, &texts, wait)?;
+    Some(Recalled::new(texts, scores))
 }
 
 /// The workspace, the teammate's standing instructions, the person's note, the memory, and the folder's office files.
@@ -2310,6 +2386,7 @@ fn workspace_sections(
     runtime: Option<&str>,
     query: Option<&str>,
     stands_in: Option<&Path>,
+    recalled: Option<&Recalled>,
 ) -> Result<Vec<String>, String> {
     let stands_apart = stands_in.is_some();
     let file = team(store)?;
@@ -2363,7 +2440,8 @@ fn workspace_sections(
             .and_then(|n| n.to_str())
             .map(str::to_owned);
         let ask_first = file["settings"]["memoryMode"] == "ask";
-        sections.push(memory_section(
+        let similarity = recalled.and_then(|r| r.for_rows(&applicable));
+        sections.push(memory_section_by(
             teammate.and_then(|t| t["name"].as_str()),
             workspace_name.as_deref(),
             &applicable,
@@ -2372,6 +2450,7 @@ fn workspace_sections(
             chrono::Utc::now(),
             named_file,
             query,
+            similarity.as_deref(),
         ));
     } else {
         // A memory file that cannot be read is never a refusal to run, and never passes for empty.
@@ -2887,6 +2966,34 @@ pub fn propose_tidy_from(
         store.save_json("memories.json", &file)?;
     }
     Ok((proposed, refused))
+}
+
+/// `memory_section_by` in the keyword order.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn memory_section(
+    self_name: Option<&str>,
+    workspace_name: Option<&str>,
+    rows: &[Value],
+    ask_first: bool,
+    about_you_given: bool,
+    now: chrono::DateTime<chrono::Utc>,
+    file: Option<&str>,
+    query: Option<&str>,
+) -> String {
+    memory_section_by(self_name, workspace_name, rows, ask_first, about_you_given, now, file, query, None)
+}
+
+/// `note_brief_given_by` in the keyword order.
+#[cfg(test)]
+pub(crate) fn note_brief_given(store: &Store, folder: &Path, stands_in: Option<&Path>, prompt: &str) -> Result<(), String> {
+    note_brief_given_by(store, folder, stands_in, prompt, None)
+}
+
+/// The recall this store's briefs ask for the rest of the test.
+#[cfg(test)]
+pub(crate) fn use_recall(store: &Store, recall: Recall) {
+    RECALLS.lock().unwrap_or_else(|e| e.into_inner()).insert(store.root().to_path_buf(), Arc::new(recall));
 }
 
 #[cfg(test)]

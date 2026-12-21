@@ -585,7 +585,7 @@ fn names_each_memory_by_its_id_so_a_tidy_pass_can() {
 }
 
 // ---- memory-recall.test.ts (0.454): the brief ranked by meaning. Recall itself (the WordPiece tokenizer, the
-// all-MiniLM model through onnxruntime, its cache and its wait) needs an ONNX runtime this app does not have. ----
+// all-MiniLM model, its cache and its wait) is in memory_recall_tests.rs; here is what a brief does with its answer. ----
 fn recall_notes() -> Vec<Value> {
     [
         ("The site deploys from the gh-pages branch; pushing there makes it live.", "2026-09-01T00:00:00.000Z"),
@@ -599,6 +599,7 @@ fn recall_notes() -> Vec<Value> {
 }
 const RECALL_QUERY: &str = "how do I publish the website?";
 
+// case: pastes the closest first, the newer first on a tie
 #[test]
 fn pastes_the_closest_first_the_newer_first_on_a_tie() {
     let notes = recall_notes();
@@ -619,6 +620,84 @@ fn is_exactly_the_keyword_brief_when_recall_did_not_answer() {
     assert_eq!(briefed_memories_by(&notes, None, None, Some(&[0.4, 0.1, 0.1, 0.2])), briefed_memories(&notes, None, None));
     // The keyword brief leads with the note that says "website".
     assert_eq!(briefed_memories(&notes, Some(RECALL_QUERY), None)[0]["text"], notes[3]["text"]);
+}
+
+/// Stands in for the model with two directions: a text about publishing or deploying, and any other.
+struct Publishing;
+impl crate::memory_recall::Embedder for Publishing {
+    fn embed(&self, ids: &[u32]) -> Result<Vec<f32>, String> {
+        Ok(if ids.iter().any(|id| *id > 3) { vec![1.0, 0.0] } else { vec![0.0, 1.0] })
+    }
+}
+
+/// Twelve notes about the build, all newer than the one about deploying, and the file that lists them: the brief
+/// pastes eight. The store's recall is `Publishing`; its cache is the path answered.
+fn twelve_newer_notes(store: &Store, folder: &Path) -> PathBuf {
+    let ws = workspace_id(folder);
+    add_memory(store, "The site deploys from the gh-pages branch.", None, "workspace", &ws, json!({"name":"you"}), "kept").unwrap();
+    for index in 0..12 {
+        add_memory(store, &format!("Note number {index} about the build."), None, "workspace", &ws, json!({"name":"you"}), "kept").unwrap();
+    }
+    assert!(crate::people::write_brief_memory_file(store, folder, None).is_some());
+    let place = folder.with_file_name("recall");
+    std::fs::create_dir_all(&place).unwrap();
+    std::fs::write(place.join(crate::memory_recall::VOCAB), "[PAD]\n[UNK]\n[CLS]\n[SEP]\npublish\ndeploys").unwrap();
+    let cache = place.join("cache.json");
+    let recall = crate::memory_recall::Recall::with_embedder(place, cache.clone(), |said| panic!("{said}"), || Ok(Box::new(Publishing)));
+    crate::people::use_recall(store, recall);
+    cache
+}
+
+fn brief_with(store: &Store, folder: &Path, prompt: &str, recalled: Option<&crate::memory_recall::Recalled>) -> String {
+    crate::people::turn_brief_held_in(store, "", folder, prompt, None, None, Some("codex"), &[], 0, None, None, None, None, recalled).unwrap().0
+}
+
+#[test]
+fn a_run_is_given_the_notes_recall_found_and_those_are_the_ones_noted_as_given() {
+    let (_t, store, folder) = fixture();
+    let cache = twelve_newer_notes(&store, &folder);
+    let prompt = "How do I publish it?";
+    let recalled = crate::people::recall_for_brief(&store, &folder, prompt).expect("recall answered");
+    let deploys = "The site deploys from the gh-pages branch.";
+    // The keyword brief never reaches it: no word in common, and eight newer notes.
+    assert!(!brief_with(&store, &folder, prompt, None).contains(deploys));
+    let briefed = brief_with(&store, &folder, prompt, Some(&recalled));
+    assert!(briefed.contains(deploys), "{briefed}");
+    assert!(briefed.find(deploys).unwrap() < briefed.find("Note number").unwrap(), "{briefed}");
+    // The record is the same choice, from the same answer.
+    crate::people::note_brief_given_by(&store, &folder, None, prompt, Some(&recalled)).unwrap();
+    for row in rows(&store) {
+        let text = row["text"].as_str().unwrap();
+        assert_eq!(row.get("lastBriefedAt").is_some(), briefed.contains(text), "{text}");
+    }
+    // The cache is written after the answer; the folder goes once it is.
+    for _ in 0..6000 {
+        if cache.is_file() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the cache was never written");
+}
+
+#[test]
+fn recall_is_not_asked_with_memory_off_or_nothing_remembered() {
+    let (_t, store, folder) = fixture();
+    let cache = twelve_newer_notes(&store, &folder);
+    // A folder with no memories of its own has nothing to rank.
+    assert!(crate::people::recall_for_brief(&store, &folder.with_file_name("empty"), "How do I publish it?").is_none());
+    store.save_json("teammates.json", &json!({"schemaVersion":1,"teammates":[],"missionOwners":{},"settings":{"memoryMode":"off"}})).unwrap();
+    assert!(crate::people::recall_for_brief(&store, &folder, "How do I publish it?").is_none());
+    assert!(!cache.exists());
+}
+
+// peer-exchange.ts `askedIn`: what a relayed run is searched by, and a message with files.
+#[test]
+fn recall_is_asked_by_what_was_asked_and_not_the_hosts_words_around_it() {
+    use crate::peer_exchange::asked_in;
+    assert_eq!(asked_in("Read this file in the workspace before you answer:\n- notes.md\n\nWhat is in it?", None), "What is in it?");
+    assert_eq!(asked_in("Attached files: none.\nGo on.", None), "Attached files: none.\nGo on.");
+    assert_eq!(asked_in("The relay's rules.", Some(&[])), "");
 }
 
 // ---- a-memory-nobody-is-given-says-so.test.ts (A1.4) ----
