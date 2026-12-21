@@ -33,25 +33,46 @@ fn temp_root(name: &str) -> PathBuf {
     root
 }
 
-/// A stand-in `cargo` in `bin`: `build` is the caller's script, and `tree` and `metadata` tell of one library beside
-/// Locust's own, from a folder in `root` that holds its licence, so no real library's folder is read.
+const STD_NOTICES: &str = "<h1>Copyright notices for a stand-in standard library</h1>\n";
+
+/// A stand-in `rustc` in `bin`, whose toolchain is a folder in `root` with the standard library's notices in it.
+fn stand_in_rustc(root: &Path, bin: &Path) {
+    let docs = root.join("toolchain/share/doc/rust");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(docs.join("COPYRIGHT-library.html"), STD_NOTICES).unwrap();
+    let rustc = bin.join("rustc");
+    std::fs::write(&rustc, format!("#!/bin/sh\n[ \"$*\" = '--print sysroot' ] && echo '{}'\n", root.join("toolchain").display())).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&rustc, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A stand-in `cargo` in `bin`: `build` is the caller's script, and `tree` and `metadata` tell of three libraries beside
+/// Locust's own, from a folder in `root` that holds their licence, so no real library's folder is read: one under a
+/// permissive licence, and two under the MPL, as crates.io published it and from a folder of the repository.
 fn stand_in_cargo(root: &Path, bin: &Path, build: &str) {
+    stand_in_rustc(root, bin);
     let library = root.join("a-library-1.2.3");
     std::fs::create_dir_all(&library).unwrap();
     std::fs::write(library.join("LICENSE-MIT"), LIBRARY_LICENCE).unwrap();
-    let package = |name: &str, version: &str, folder: &Path| {
+    let package = |name: &str, version: &str, folder: &Path, licence: &str, source: &str| {
         format!(
-            r#"{{"name":"{name}","version":"{version}","license":"MIT","license_file":null,"repository":null,"source":"registry+a","manifest_path":"{}/Cargo.toml"}}"#,
+            r#"{{"name":"{name}","version":"{version}","license":"{licence}","license_file":null,"repository":null,"source":{source},"manifest_path":"{}/Cargo.toml"}}"#,
             folder.display()
         )
     };
-    let metadata = format!(r#"{{"packages":[{},{}]}}"#, package("locust-native", "0.0.1", root), package("a-library", "1.2.3", &library));
+    let metadata = format!(
+        r#"{{"packages":[{},{},{},{}]}}"#,
+        package("locust-native", "0.0.1", root, "MIT", r#""registry+a""#),
+        package("a-library", "1.2.3", &library, "MIT", r#""registry+a""#),
+        package("an-mpl-library", "4.5.6", &library, "MPL-2.0", r#""registry+https://github.com/rust-lang/crates.io-index""#),
+        package("a-changed-library", "7.8.9", &library, "MPL-2.0", "null"),
+    );
     std::fs::write(root.join("metadata.json"), metadata).unwrap();
     let cargo = bin.join("cargo");
     std::fs::write(
         &cargo,
         format!(
-            "#!/bin/sh\ncase \"$1\" in\n  tree) printf 'locust-native v0.0.1\\na-library v1.2.3\\n'; exit ;;\n  metadata) cat '{}'; exit ;;\nesac\n{build}",
+            "#!/bin/sh\ncase \"$1\" in\n  tree) printf 'locust-native v0.0.1\\na-library v1.2.3\\nan-mpl-library v4.5.6\\na-changed-library v7.8.9\\n'; exit ;;\n  metadata) cat '{}'; exit ;;\nesac\n{build}",
             root.join("metadata.json").display()
         ),
     )
@@ -101,7 +122,8 @@ fn bundle(root: &Path, args: &[&str], commit: Option<&str>) -> Bundled {
 }
 
 /// The app holds the repository's third-party notices, whole, and the Rust libraries' (scripts/rust-notices.py): each
-/// library in the build, and its licence as its author wrote it.
+/// library in the build, and its licence as its author wrote it. One whose licence asks for it says where its source is,
+/// and one Locust builds from a copy of its own says that instead. The standard library's notices are the toolchain's.
 fn holds_the_notices(app: &Path) {
     let ours = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../THIRD_PARTY_NOTICES.md")).unwrap();
     let packed = app.join("Contents/Resources/THIRD_PARTY_NOTICES.md");
@@ -110,6 +132,14 @@ fn holds_the_notices(app: &Path) {
     let rust = std::fs::read_to_string(&rust).unwrap_or_else(|e| panic!("{}: {e}", rust.display()));
     assert!(rust.contains("| a-library | 1.2.3 | MIT | LICENSE-MIT (text-"), "{rust}");
     assert!(rust.contains(LIBRARY_LICENCE.trim_end()), "{rust}");
+    let line = |who: &str| rust.lines().find(|line| line.starts_with(&format!("- {who}, MPL-2.0"))).unwrap_or_else(|| panic!("{who}: {rust}"));
+    assert_eq!(
+        line("an-mpl-library 4.5.6"),
+        "- an-mpl-library 4.5.6, MPL-2.0. Locust uses it as published, unchanged, and its source is at https://static.crates.io/crates/an-mpl-library/4.5.6/download"
+    );
+    let changed = line("a-changed-library 7.8.9");
+    assert!(changed.contains("any file changed in it has to be offered too") && !changed.contains("unchanged"), "{changed}");
+    assert_eq!(std::fs::read_to_string(app.join("Contents/Resources/COPYRIGHT-library.html")).unwrap(), STD_NOTICES);
 }
 
 fn plist_value(plist: &Path, key: &str) -> String {
@@ -284,6 +314,7 @@ fn without_the_rust_libraries_licences_it_makes_no_app() {
     let root = temp_root("norustnotices");
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
+    stand_in_rustc(&root, &bin);
     let cargo = bin.join("cargo");
     std::fs::write(&cargo, "#!/bin/sh\n[ \"$1\" = build ] || exit 101\np=release; [ \"$2\" = --profile ] && p=$3; mkdir -p \"$CARGO_TARGET_DIR/$p\" && cp /usr/bin/true \"$CARGO_TARGET_DIR/$p/locust-native\"\n").unwrap();
     use std::os::unix::fs::PermissionsExt;
@@ -301,6 +332,36 @@ fn without_the_rust_libraries_licences_it_makes_no_app() {
         assert!(!done.status.success(), "{mode:?}: {said}");
         assert!(said.contains("the Rust libraries' licences could not be gathered"), "{mode:?}: {said}");
         assert!(!root.join("out").exists(), "{mode:?} left an app");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A toolchain with no notices for the standard library, or no toolchain to ask: it stops before anything is built.
+#[test]
+fn without_the_standard_librarys_notices_it_stops_before_anything_is_built() {
+    let root = temp_root("nostdnotices");
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    stand_in_cargo(&root, &bin, &format!("touch '{}'\n", root.join("built").display()));
+    for gone in [root.join("toolchain/share/doc/rust/COPYRIGHT-library.html"), bin.join("rustc")] {
+        std::fs::remove_file(&gone).unwrap();
+        for mode in [&["--release"][..], &["--buddy"], &[]] {
+            let done = Command::new("/bin/sh")
+                .arg(script())
+                .args(mode)
+                .args(["--out", root.join("out").to_str().unwrap()])
+                .env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()))
+                .env("CARGO_TARGET_DIR", root.join("target"))
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&done.stderr).into_owned();
+            assert!(!done.status.success(), "{mode:?}, no {}: {said}", gone.display());
+            assert!(!root.join("built").exists(), "{mode:?} was built: {said}");
+            assert!(!root.join("out").exists(), "{mode:?} left an app");
+            if gone.ends_with("COPYRIGHT-library.html") {
+                assert!(said.contains("no notices for Rust's standard library at"), "{mode:?}: {said}");
+            }
+        }
     }
     let _ = std::fs::remove_dir_all(&root);
 }

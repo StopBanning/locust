@@ -8,7 +8,8 @@ Cargo.lock, without Locust's own entries: `9c24c2ab509f72ec84a377037a191fd751cfe
 
 The 396 libraries below are compiled into Locust for the Mac. Each licence is the one the library's
 own manifest names, and each text is the one in its own source folder. Rust's standard library is compiled in
-too; it is not one of cargo's packages, so it is not listed here.
+too. It is not one of cargo's packages, so it is not listed here: the notices it comes with are beside this list in
+the app, in `COPYRIGHT-library.html`.
 
 ## No licence text in the library's folder (59)
 
@@ -76,14 +77,17 @@ These name their licence and carry no text of it.
 
 ## Not a permissive licence, or not known (8)
 
-- opuscule 0.2.2, MPL-2.0
-- symphonia 0.5.5, MPL-2.0
-- symphonia-codec-vorbis 0.5.5, MPL-2.0
-- symphonia-core 0.5.5, MPL-2.0
-- symphonia-format-mkv 0.5.5, MPL-2.0
-- symphonia-format-ogg 0.5.5, MPL-2.0
-- symphonia-metadata 0.5.5, MPL-2.0
-- symphonia-utils-xiph 0.5.5, MPL-2.0
+The Mozilla Public License 2.0 (MPL-2.0) asks that whoever gets the app is told how to get the source of the files
+under it. Each address is of the exact version compiled in, as an archive (.tar.gz).
+
+- opuscule 0.2.2, MPL-2.0. Locust uses it as published, unchanged, and its source is at https://static.crates.io/crates/opuscule/0.2.2/download
+- symphonia 0.5.5, MPL-2.0. Locust uses it as published, unchanged, and its source is at https://static.crates.io/crates/symphonia/0.5.5/download
+- symphonia-codec-vorbis 0.5.5, MPL-2.0. Locust uses it as published, unchanged, and its source is at https://static.crates.io/crates/symphonia-codec-vorbis/0.5.5/download
+- symphonia-core 0.5.5, MPL-2.0. Locust uses it as published, unchanged, and its source is at https://static.crates.io/crates/symphonia-core/0.5.5/download
+- symphonia-format-mkv 0.5.5, MPL-2.0. Locust uses it as published, unchanged, and its source is at https://static.crates.io/crates/symphonia-format-mkv/0.5.5/download
+- symphonia-format-ogg 0.5.5, MPL-2.0. Locust uses it as published, unchanged, and its source is at https://static.crates.io/crates/symphonia-format-ogg/0.5.5/download
+- symphonia-metadata 0.5.5, MPL-2.0. Locust uses it as published, unchanged, and its source is at https://static.crates.io/crates/symphonia-metadata/0.5.5/download
+- symphonia-utils-xiph 0.5.5, MPL-2.0. Locust uses it as published, unchanged, and its source is at https://static.crates.io/crates/symphonia-utils-xiph/0.5.5/download
 
 ## Libraries
 

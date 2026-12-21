@@ -34,6 +34,9 @@ NAME = "THIRD_PARTY_NOTICES_RUST.md"
 OUT = os.path.join(REPO, NAME)
 TARGETS = {"aarch64-apple-darwin": "Apple silicon", "x86_64-apple-darwin": "Intel"}
 OURS = {"locust-native", "locust-core"}
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+# Where crates.io serves a library's published source from: `dl` in its index's config.json, then cargo's own path.
+CRATES_IO_SOURCE = "https://static.crates.io/crates/{name}/{version}/download"
 
 PERMISSIVE = {
     "0BSD", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "BSL-1.0", "BlueOak-1.0.0", "CC0-1.0", "CDLA-Permissive-2.0",
@@ -151,6 +154,15 @@ def holds_terms(path):
     return TERMS.search(" ".join(read(path).split())) is not None
 
 
+def source_of(package):
+    """One sentence on where the source of a library under a licence that asks for it (the MPL, 3.2) is to be had."""
+    if package["source"] == CRATES_IO:
+        address = CRATES_IO_SOURCE.format(name=package["name"], version=package["version"])
+        return f"Locust uses it as published, unchanged, and its source is at {address}"
+    return (f"LOOK AT THIS: it is not crates.io's published copy (it is from {package['source'] or 'a folder of this repository'}), "
+            "so any file changed in it has to be offered too")
+
+
 class Texts:
     """Each different text once, named by its content, so one more library does not renumber the rest."""
 
@@ -208,7 +220,7 @@ def build(with_texts):
             note += f"; its folder holds only {', '.join(inside)}, for a part of it" if inside and not named else ""
             no_text.append(f"- {who}, {licence}{note}")
         if not is_permissive(p["license"]):
-            not_permissive.append(f"- {who}, {licence}")
+            not_permissive.append(f"- {who}, {licence}. {source_of(p)}")
 
     fonts, folder = [], os.path.join(NATIVE, "assets/fonts")
     for f in licence_files(folder, deep=False):
@@ -223,11 +235,14 @@ def build(with_texts):
         f"Cargo.lock, without Locust's own entries: `{lock_mark()}`",
         f"The {len(libraries)} libraries below are compiled into Locust for the Mac. Each licence is the one the library's\n"
         "own manifest names, and each text is the one in its own source folder. Rust's standard library is compiled in\n"
-        "too; it is not one of cargo's packages, so it is not listed here.",
+        "too. It is not one of cargo's packages, so it is not listed here: the notices it comes with are beside this list in\n"
+        "the app, in `COPYRIGHT-library.html`.",
         f"## No licence text in the library's folder ({len(no_text)})",
         "These name their licence and carry no text of it.",
         "\n".join(no_text) or "None.",
         f"## Not a permissive licence, or not known ({len(not_permissive)})",
+        "The Mozilla Public License 2.0 (MPL-2.0) asks that whoever gets the app is told how to get the source of the files\n"
+        "under it. Each address is of the exact version compiled in, as an archive (.tar.gz).",
         "\n".join(not_permissive) or "None.",
         "## Libraries",
         "| Library | Version | Licence | Texts |\n|---|---|---|---|\n" + "\n".join(rows),

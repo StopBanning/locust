@@ -39,6 +39,10 @@ VERSION="$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' "$HERE
 # and that is said before the build, not after it.
 NOTICES="$REPO/THIRD_PARTY_NOTICES.md"
 [ -s "$NOTICES" ] || { echo "bundle-mac.sh: no third-party notices at $NOTICES; an app is not made without them" >&2; exit 1; }
+# Rust's standard library is compiled into the app and is not one of cargo's packages: its notices are the file the
+# toolchain that builds the app carries for it (1.5 MB, every text in full).
+STD_NOTICES="$(cd "$HERE" && rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html"
+[ -s "$STD_NOTICES" ] || { echo "bundle-mac.sh: no notices for Rust's standard library at $STD_NOTICES; an app is not made without them" >&2; exit 1; }
 
 if [ -n "${LOCUST_BUILD_COMMIT:-}" ]; then
   export LOCUST_BUILD_COMMIT
@@ -90,6 +94,7 @@ rm -rf "$ICONS"
 # Beside the icon: the folder Electron's app keeps its own loose files in (electron-builder.yml extraResources).
 cp "$NOTICES" "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
 mv "$RUST_NOTICES" "$APP/Contents/Resources/THIRD_PARTY_NOTICES_RUST.md" && chmod 644 "$APP/Contents/Resources/THIRD_PARTY_NOTICES_RUST.md"
+cp "$STD_NOTICES" "$APP/Contents/Resources/COPYRIGHT-library.html"
 # Memory recall's model and its vocabulary (core/src/memory_recall.rs), staged by `node _tools/vendor-recall.mjs`: 23 MB
 # that is not in the repository. An app made without them ranks memories by keyword, so it is said, loudly.
 if [ -z "$BUDDY" ]; then

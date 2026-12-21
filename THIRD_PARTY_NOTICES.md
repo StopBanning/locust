@@ -8,7 +8,8 @@ The Rust app for the Mac (`apps/native`) is built from several hundred Rust
 libraries. Each one's name, version and licence is in
 `THIRD_PARTY_NOTICES_RUST.md`, beside this file here and in the app; the app's
 copy holds every licence text too. That file is written by
-`apps/native/scripts/rust-notices.py`.
+`apps/native/scripts/rust-notices.py`. The notices of Rust's own standard
+library are beside it in the app, in `COPYRIGHT-library.html`.
 
 ## Terminal
 
