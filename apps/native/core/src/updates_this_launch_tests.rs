@@ -96,12 +96,27 @@ fn the_lane_chosen_before_is_the_one_a_launch_starts_on() {
 }
 
 #[test]
-fn a_copy_with_no_feed_does_not_read_the_lane() {
-    let folder = std::env::temp_dir().join(format!("locust-update-lane-unread-{}", std::process::id()));
+fn a_launch_is_what_its_arguments_allow_on_the_saved_lane_which_only_a_copy_with_a_feed_reads() {
+    let folder = std::env::temp_dir().join(format!("locust-update-lane-launch-{}", std::process::id()));
     let file = folder.join(UPDATE_LANE_FILE);
     write_update_lane(&file, UpdateLane { every_build: true }).unwrap();
-    let service = this_copys_update_service(None, Some(&file), "0.883.0", Arc::new(|| 0), Arc::new(|_| {}), Arc::new(|_| {}));
+    let person = this_launch(Some(FEED), Some(&file), &argv(&["Locust"]), &|_| None);
+    let script = this_launch(Some(FEED), Some(&file), &driven(), &|_| None);
+    let no_feed = this_launch(None, Some(&file), &argv(&["Locust"]), &|_| None);
+    let no_folder = this_launch(Some(FEED), None, &argv(&["Locust"]), &|_| None);
     let _ = std::fs::remove_dir_all(&folder);
-    assert!(!service.state().every_build);
-    assert_eq!(service.state().held_back, Some(HeldBack::NoFeed));
+    assert_eq!((person.updates_itself, person.lane.every_build), (true, true));
+    assert_eq!((script.updates_itself, script.lane.every_build), (false, true));
+    assert_eq!(no_feed.lane, TESTER_LANE);
+    assert_eq!(no_folder.lane, TESTER_LANE);
+}
+
+/// The app's own service is made for this launch: this process's arguments and environment, and the lane file it is given.
+/// Read from the source, since a test cannot change its own process's arguments.
+#[test]
+fn the_apps_own_service_is_made_for_this_launch() {
+    let source = include_str!("updates.rs");
+    let body = &source[source.find("pub fn this_copys_update_service(").expect("the service")..];
+    let body = &body[..body.find("\n}\n").expect("its end")];
+    assert!(body.contains("this_launch(feed, lane_file, &std::env::args().collect::<Vec<_>>(), &|name| std::env::var(name).ok()),"), "{body}");
 }

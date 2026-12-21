@@ -40,7 +40,7 @@ VERSION="$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' "$HERE
 NOTICES="$REPO/THIRD_PARTY_NOTICES.md"
 [ -s "$NOTICES" ] || { echo "bundle-mac.sh: no third-party notices at $NOTICES; an app is not made without them" >&2; exit 1; }
 # Rust's standard library is compiled into the app and is not one of cargo's packages: its notices are the file the
-# toolchain that builds the app carries for it (1.5 MB, every text in full).
+# toolchain that builds the app carries for it (1.5 MB).
 STD_NOTICES="$(cd "$HERE" && rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html"
 [ -s "$STD_NOTICES" ] || { echo "bundle-mac.sh: no notices for Rust's standard library at $STD_NOTICES; an app is not made without them" >&2; exit 1; }
 

@@ -89,6 +89,14 @@ struct Launch {
     lane: UpdateLane,
 }
 
+/// This launch: what its arguments and environment allow, and the lane in `lane_file`, read only when there is a feed.
+fn this_launch(feed: Option<&str>, lane_file: Option<&std::path::Path>, argv: &[String], environment: &dyn Fn(&str) -> Option<String>) -> Launch {
+    Launch {
+        updates_itself: may_update_itself(argv, environment),
+        lane: feed.and(lane_file).map_or(TESTER_LANE, read_update_lane),
+    }
+}
+
 pub fn installing_line(version: Option<&str>) -> String {
     match version.filter(|v| !v.is_empty()) {
         Some(v) => format!(
@@ -630,10 +638,7 @@ pub fn this_copys_update_service(
     app_update_service_telling(
         feed,
         |feed| crate::mac_self_update::this_mac(feed, current_version),
-        Launch {
-            updates_itself: may_update_itself(&std::env::args().collect::<Vec<_>>(), &|name| std::env::var(name).ok()),
-            lane: feed.and(lane_file).map_or(TESTER_LANE, read_update_lane),
-        },
+        this_launch(feed, lane_file, &std::env::args().collect::<Vec<_>>(), &|name| std::env::var(name).ok()),
         current_version,
         live_mission_count,
         request_quit,

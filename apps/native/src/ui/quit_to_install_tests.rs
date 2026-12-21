@@ -56,3 +56,16 @@ fn main_does_it_last() {
     let after = body[end..].split_once("{").expect("its failure").1;
     assert!(after.contains("std::process::exit(1);") && !after.contains("locust_core::") && !after.contains("dispose"), "{after}");
 }
+
+/// The service the window builds only holds the install for that end, and is given the file the lane is kept in. Read from
+/// the source: the service runs its request only with a feed and a downloaded version.
+#[test]
+fn the_windows_own_service_holds_the_install_and_reads_the_saved_lane() {
+    let source = include_str!("settings_panel.rs");
+    let body = &source[source.find("\nfn build_update_service(").expect("the service")..];
+    let body = &body[..body.find("\n}\n").expect("its end")];
+    assert!(body.contains("std::sync::Arc::new(|then| crate::quit_to_install::LAST_STEP.hold(then)),"), "{body}");
+    assert!(!body.contains("then()"), "{body}");
+    assert!(body.contains("let lane_file = settings_updates_job::lane_file(s.data.as_ref());"), "{body}");
+    assert!(body.contains("            feed,\n            lane_file.as_deref(),\n"), "{body}");
+}

@@ -214,6 +214,7 @@ fn choosing_beta_builds_keeps_the_choice_and_looks_at_the_new_lane_at_once() {
     assert!(!file.exists());
 
     press(&mut rt, "settings-update-beta-builds");
+    rt.frame(0.016);
     host.active.recv_timeout(Duration::from_secs(20)).expect("the new lane is looked at without another press");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"everyBuild":true}"#);
     assert!(svc.state().every_build, "the look is on the new lane");
@@ -225,6 +226,7 @@ fn choosing_beta_builds_keeps_the_choice_and_looks_at_the_new_lane_at_once() {
     press(&mut rt, "settings-update-check");
     rt.frame(0.016);
     press(&mut rt, "settings-update-beta-builds");
+    rt.frame(0.016);
     rt.update(wait_for_work);
     frame(&mut rt);
     assert!(!svc.state().every_build);
