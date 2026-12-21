@@ -1210,6 +1210,7 @@ fn split_restated(parts: &BTreeMap<u64, Value>) -> Vec<Message> {
 #[derive(Clone, Debug, Default)]
 pub struct Transcript {
     signal_rail: std::sync::OnceLock<Vec<crate::inspector::SignalRow>>,
+    named_files: std::sync::OnceLock<Vec<crate::inspector::NamedFile>>,
     pub live: Option<crate::thread_view::LiveLine>,
     pub metadata: Option<Metadata>,
     pub items: Vec<Item>,
@@ -1269,6 +1270,11 @@ fn parse_peer_link(record: &Value) -> Option<PeerLink> {
 impl Transcript {
     pub fn signal_rail(&self) -> &[crate::inspector::SignalRow] {
         self.signal_rail.get_or_init(|| crate::signal_rail::build_from(self.events.values(), self.running))
+    }
+
+    /// The files this turn's items name, for the inspector's Artifacts tab.
+    pub fn named_files(&self) -> &[crate::inspector::NamedFile] {
+        self.named_files.get_or_init(|| crate::inspector::named_files(&self.items))
     }
 
     /// The live line, from the held events, the start's phase the host sent and whether the turn is in Plan mode.
@@ -2112,6 +2118,7 @@ impl Transcript {
         }
         items.extend(receipts);
         self.items = items;
+        self.named_files.take();
     }
 }
 
@@ -2883,6 +2890,7 @@ impl Session {
                     event_count: t.event_count(),
                     events_truncated: t.trimmed,
                     signal_rail: t.signal_rail().to_vec(),
+                    named_files: t.named_files().to_vec(),
                     checkpoints_count: t.checkpoints.len(),
                     last_checkpoint_epoch,
                     integrity_issue_count: usize::from(t.error.is_some())

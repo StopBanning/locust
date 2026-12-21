@@ -74,6 +74,48 @@ fn names_a_workbook_a_command_made_as_a_changed_file_and_opens_it() {
     rt.frame(0.016);
     assert!(rt.state.file_view.as_ref().is_some_and(|(target, body)| target.path == PATH && body.is_ok()));
     assert!(rt.find("sheet/grid").is_some());
+
+    // "And the Artifacts tab lists it" (:104-105): the host's own record of the change, by its whole path, read back.
+    let (record, s) = turn_that_changed("/work/monthly_budget.xlsx", "/work");
+    let mut tab = rune::Runtime::new(s, |s, _| crate::inspector_panel::panel(s, &Palette::new(false)).expect("open inspector"),
+        (500.0, 700.0), rune::Env::new(false, 1.0));
+    tab.frame(0.0);
+    let listed = words(&tab);
+    assert!(listed.lines().any(|line| line == PATH), "{listed}");
+    assert!(!listed.contains("No changed files were reported"), "{listed}");
+    drop(record);
+}
+
+/// A finished turn in `folder` whose one change the host saw on disk, its record written as the app writes it, with
+/// the inspector open on Artifacts.
+fn turn_that_changed(path: &str, folder: &str) -> (crate::tests::TempDir, State) {
+    const AT: &str = "2026-12-21T10:00:00.000Z";
+    let record = crate::tests::TempDir::new();
+    let mut events = vec![serde_json::json!({"id": "opened", "sequence": 1, "type": "run.started", "sourceAdapter": "opencode",
+        "occurredAt": AT, "payload": {}}), serde_json::json!({"id": "ended", "sequence": 2, "type": "run.completed",
+        "sourceAdapter": "opencode", "occurredAt": AT, "payload": {}})];
+    events.extend(locust_core::disk_observation::observed_edit_events("run_sheet", "m_sheet", "opencode", 3,
+        &[path.to_owned()], AT, &Default::default(), &Default::default()));
+    let mut records = vec![serde_json::json!({"schemaVersion": 24, "recordType": "mission.created", "occurredAt": AT,
+        "metadata": {"missionId": "m_sheet", "runId": "run_sheet", "prompt": "Make the budget", "runtime": "opencode",
+            "model": "synthetic-model", "createdAt": AT, "sandbox": "workspace-write"}})];
+    records.extend(events.into_iter().map(|event| serde_json::json!({"schemaVersion": 24, "recordType": "mission.event",
+        "occurredAt": AT, "event": event})));
+    record.write("m_sheet", &records);
+    let mut worker = ledger::Session::new(record.0.clone(), "m_sheet".into());
+    let snapshot = worker.poll().unwrap();
+    let mut s = State::default();
+    crate::team_scene(&mut s);
+    let mut header = s.teammates[0].clone();
+    header.folder = Some(folder.into());
+    s.inspector_open = true;
+    s.inspector_tab = crate::inspector_panel::Tab::Artifacts;
+    s.ledger = Some(LedgerPane {
+        header, conversation: Conversation { conversation_id: Some("m_sheet".into()), turns: vec![] },
+        items: snapshot.items.clone(), dir: record.0.clone(), worker: Some(worker), snapshot,
+        cold_tip: None, due: 0.0, loading: false, after_tip: None, after_tip_deadline: None, backoff: 0.0,
+    });
+    (record, s)
 }
 
 // case: keeps the teammate's own word on a changed file the host could not read (0.597)
