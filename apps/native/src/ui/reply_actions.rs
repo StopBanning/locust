@@ -1087,6 +1087,58 @@ fn wire_inline_links(
     item
 }
 
+/// The completed Changes walkthrough is inline prose, not a Markdown document
+/// (ChangesPanel.tsx:230,268–272; ThreadItems.tsx:251–257,279–342).
+pub(super) fn walkthrough_prose(words: &str, p: &Palette, font: rune::TextStyle, ink: Color) -> El {
+    // Walkthrough's reader collects each field as one line (walkthrough.rs).
+    // A leading joiner keeps "1. ..." and "# ..." from becoming blocks; remove
+    // it again before drawing and before giving Rune the byte ranges.
+    const PREFIX: &str = "\u{2060}";
+    let marked = format!("{PREFIX}{words}");
+    let mut inline = match rune_kit::markdown::parse(&marked).into_iter().next() {
+        Some(rune_kit::markdown::Block::Para(inline)) if inline.text.starts_with(PREFIX) => inline,
+        _ => return text(words).font(font).color(ink).pretty_lines(),
+    };
+    inline.text.drain(..PREFIX.len());
+    for (a, b, _) in &mut inline.spans {
+        *a = a.saturating_sub(PREFIX.len());
+        *b = b.saturating_sub(PREFIX.len());
+    }
+    for (a, b, _) in &mut inline.links {
+        *a = a.saturating_sub(PREFIX.len());
+        *b = b.saturating_sub(PREFIX.len());
+    }
+    let mut spans = inline_markdown_spans(&inline, p, font);
+    // ThreadItems.tsx:307–312: a non-web target is a label with a title,
+    // never a clickable address. Keep the user's chosen reply-link ink.
+    for (a, b, url) in &inline.links {
+        if !locust_core::published_links::is_web_link(url) {
+            if let Some(span) = spans.iter_mut().find(|span| span.start == *a as u32 && span.end == *b as u32) {
+                *span = rune::Span::new(*a, *b).mono().size(font.size * FILE_LABEL_EM).color(p.secondary);
+            }
+        }
+    }
+    let rings = inline_code_rings(&inline, p);
+    let strikes = inline_strike_ranges(&inline);
+    let mut line = rune::rich(inline.text, spans).font(font).color(ink)
+        .pretty_lines().span_rings(rings);
+    for (a, b) in strikes {
+        line = line.strike(a, b, None);
+    }
+    for (a, b, url) in inline.links {
+        if locust_core::published_links::is_web_link(&url) {
+            let mut link = rune::Link::new(a..b, url.clone()).hover(reply_link_hover(p));
+            if let Some(host) = crate::markdown_prep::link_host(&url) {
+                link = link.help(host);
+            }
+            line = line.link(link);
+        } else {
+            line = line.secondary_text_span_with_help(a..b, url.clone(), url);
+        }
+    }
+    line.on_link(|s: &mut State, url, _| crate::published_cards::open_web_link(s, url))
+}
+
 fn prose_flex_items(
     raw: &str,
     p: &Palette,
