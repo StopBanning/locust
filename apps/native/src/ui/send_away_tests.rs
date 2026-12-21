@@ -485,3 +485,154 @@ fn job142_clicked_send_returns_the_attachment_chip_not_its_prompt_encoding() {
     assert_eq!(rt.state.attached, ["notes.md"]);
     assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
 }
+
+const SECOND: &str = "then check the signup page";
+const SECOND_REFUSAL: &str = "The host declined the second one too.";
+
+struct TwoStarts {
+    rt: Runtime<State>,
+    first: mpsc::Sender<Result<Started, String>>,
+    second: mpsc::Sender<Result<Started, String>>,
+    landed: mpsc::Receiver<()>,
+    /// The key the new conversation's box and both starting rows share.
+    fresh: String,
+}
+
+/// Two new conversations sent with the mounted Send button, the second while the host still holds the first.
+/// The box is left on the second one's starting row.
+fn two_new_conversations_starting() -> TwoStarts {
+    let mut s = State::default();
+    crate::scenes::team_scene(&mut s);
+    seed_picture_agents(&mut s);
+    s.demo = false;
+    s.ledger_available = false;
+    s.selected_ready = true;
+    s.route_can_run = true;
+    s.nothing_installed = false;
+    s.browser.initialized = true;
+    s.selected = 0;
+    pages::show(&mut s, pages::Page::Home);
+    sync_draft_key(&mut s);
+    let fresh = conversation_draft_key(&s).expect("Home has a box");
+    assert!(fresh.starts_with("pending:"), "{fresh}");
+
+    let (sent, seen) = mpsc::channel();
+    let (first, first_answer) = mpsc::channel::<Result<Started, String>>();
+    let (second, second_answer) = mpsc::channel::<Result<Started, String>>();
+    let answers = std::sync::Mutex::new((Some(first_answer), Some(second_answer)));
+    s.test_send = Some(Arc::new(move |target: Option<String>, prompt: String| {
+        let answer = {
+            let mut answers = answers.lock().unwrap();
+            if prompt.contains(SECOND) { answers.1.take() } else { answers.0.take() }
+        }.expect("each message is dispatched once");
+        sent.send((target, prompt)).unwrap();
+        answer.recv_timeout(Duration::from_secs(8)).unwrap()
+    }));
+    // `detach` builds the next send's slot from `send_waker`, as the window's own setup leaves it.
+    let (land, landed) = mpsc::channel();
+    let waker: Waker = Arc::new(move || { let _ = land.send(()); });
+    s.sending.set_waker(waker.clone());
+    s.send_waker = Some(waker);
+
+    let mut rt = Runtime::new(s, view, (1215.0, 800.0), Env::new(true, 1.0));
+    rt.on_key = Some(on_key);
+    rt.frame(0.05);
+    rt.update(|s, _| {
+        s.draft.replace_text(WORDS);
+        s.attached = vec!["notes.md".into()];
+    });
+    press(&mut rt, "send");
+    assert_eq!(seen.recv_timeout(Duration::from_secs(3)).expect("the first new conversation is dispatched"),
+        (None, composer::with_attachments(WORDS, &["notes.md".into()])));
+    assert!(pages::is(&rt.state, pages::Page::Conversation), "its starting row takes the screen");
+
+    press(&mut rt, "sidebar-home-button");
+    assert!(pages::is(&rt.state, pages::Page::Home));
+    assert_eq!(rt.state.draft.text, "");
+    rt.update(|s, _| s.draft.replace_text(SECOND));
+    press(&mut rt, "send");
+    assert_eq!(seen.recv_timeout(Duration::from_secs(3)).expect("a second new conversation starts beside the first"),
+        (None, SECOND.to_owned()));
+    assert!(pages::is(&rt.state, pages::Page::Conversation));
+    assert!(rt.state.sending.is_pending(), "the second is the start on screen");
+    assert!(send_away::pending_here(&rt.state), "the first is still with the host");
+    assert_eq!(rt.state.draft.text, "");
+    TwoStarts { rt, first, second, landed, fresh }
+}
+
+fn answer(rt: &mut Runtime<State>, host: &mpsc::Sender<Result<Started, String>>, landed: &mpsc::Receiver<()>, with: Result<Started, String>) {
+    host.send(with).unwrap();
+    landed.recv_timeout(Duration::from_secs(3)).expect("the host's answer wakes the window");
+    rt.update_if(|s, tx| poll(s, 0.0, tx));
+    rt.frame(0.05);
+}
+
+fn started(id: &str) -> Result<Started, String> {
+    Ok(Started { conversation_id: id.into(), mode: "ask".into() })
+}
+
+fn queued_for(key: &str) -> composer::QueuedRow {
+    composer::QueuedRow {
+        id: "follow-up".into(), key: key.into(), wait_for: None, text: "and the footer".into(),
+        origin: composer::queue::Origin::Person, attachments: Vec::new(), issue: None, restored: false,
+        held: None, retry_at: None, tries: None,
+    }
+}
+
+// case: is not taken for the box of a later send from the same place
+// Electron main c29efbfd1 a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts:98–111.
+#[test]
+fn a_refused_first_start_is_not_put_in_the_box_of_a_later_start_from_the_same_place() {
+    let TwoStarts { mut rt, first, second, landed, .. } = two_new_conversations_starting();
+    answer(&mut rt, &first, &landed, Err(REFUSAL.into()));
+    assert_eq!(rt.state.draft.text, "", "the second one's starting row keeps its own box");
+    assert!(rt.state.attached.is_empty());
+    assert!(rt.state.sending.is_pending(), "the second is still starting");
+    assert!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(send_away::RETURNED_ELSEWHERE)));
+
+    // The second, refused on its own row, comes back into the box; the new conversation is then back on screen,
+    // and the first is there too, before the second, with its file and its reason.
+    answer(&mut rt, &second, &landed, Err(SECOND_REFUSAL.into()));
+    assert_eq!(rt.state.draft.text, format!("{WORDS}\n\n{SECOND}"));
+    assert_eq!(rt.state.attached, ["notes.md"]);
+    assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
+    assert!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(REFUSAL)));
+
+    press(&mut rt, "sidebar-home-button");
+    assert_eq!(rt.state.draft.text, format!("{WORDS}\n\n{SECOND}"), "given back once");
+    assert_eq!(rt.state.attached, ["notes.md"]);
+}
+
+// The other end of the same case: the later start is accepted and takes its id, so the box leaves with it.
+#[test]
+fn a_refused_first_start_outlives_a_later_start_that_was_accepted() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    answer(&mut rt, &first, &landed, Err(REFUSAL.into()));
+    answer(&mut rt, &second, &landed, started("second-start"));
+    assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("second-start"));
+    assert_eq!(rt.state.draft.text, "", "the first one's words are not the second conversation's");
+    assert!(rt.state.attached.is_empty());
+
+    rt.key(rune::Key::Command('n').into());
+    for _ in 0..5 { rt.frame(0.1); }
+    assert_eq!(conversation_draft_key(&rt.state), Some(fresh));
+    assert_eq!(rt.state.draft.text, WORDS);
+    assert_eq!(rt.state.attached, ["notes.md"]);
+    assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
+}
+
+// Both starts share one queue key, so an earlier one's answer must not take what was queued behind the later one.
+#[test]
+fn a_message_queued_behind_the_later_start_never_goes_to_the_earlier_conversation() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    rt.update(|s, _| s.queue_rows.push(queued_for(&fresh)));
+    press(&mut rt, "sidebar-home-button");
+    rt.update(|s, _| s.draft.replace_text("a third"));
+    assert!(!can_send(&rt.state), "another start would share the key of the row that is waiting");
+    rt.update(|s, _| s.draft.clear());
+
+    answer(&mut rt, &first, &landed, started("first-start"));
+    assert_eq!(rt.state.queue_rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(), [fresh.as_str()]);
+    answer(&mut rt, &second, &landed, started("second-start"));
+    assert_eq!(rt.state.queue_rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(), ["second-start"]);
+}

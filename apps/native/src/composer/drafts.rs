@@ -42,6 +42,9 @@ pub struct Drafts {
     map: HashMap<String, Saved>,
     current: Option<String>,
     starting: HashMap<String, Weak<OnceLock<String>>>,
+    /// Refused first sends whose box a later first send is using. Both use the same `pending:` key, so
+    /// they stay out of `map`: `promote` clears that key when the later send is accepted.
+    held: HashMap<String, BoxDraft>,
 }
 
 /// Electron boxDrafts.ts:135–139 and Composer.tsx arrival: stable set union.
@@ -130,6 +133,19 @@ impl Drafts {
         add_unique_files(&mut saved.returned_files, files.iter().cloned());
         if let Some(why) = why { saved.why = Some(why.to_owned()); }
     }
+
+    /// Electron boxDrafts.ts:142–155 (`handBack` answering 'kept') while a later start from the same place
+    /// is on screen. Kept until `take_held`, whatever becomes of that later start.
+    pub(crate) fn hold(&mut self, key: &str, words: &str, files: &[String], why: &str) {
+        let held = self.held.entry(key.to_owned()).or_default();
+        held.words = Self::restored_text(words, &held.words);
+        add_unique_files(&mut held.files, files.iter().cloned());
+        held.why = Some(why.to_owned());
+    }
+
+    pub(crate) fn holds_any(&self) -> bool { !self.held.is_empty() }
+
+    pub(crate) fn take_held(&mut self, key: &str) -> Option<BoxDraft> { self.held.remove(key) }
 
     pub(crate) fn restore_at(&mut self, key: &str, message: &str) {
         self.return_to(key, message, &[], None);

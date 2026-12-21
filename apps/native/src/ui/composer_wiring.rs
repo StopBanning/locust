@@ -107,6 +107,7 @@ pub(super) fn switch_draft_box(s: &mut State, previous: Option<String>, next: Op
         s.attached = arrival.files;
         s.draft_return_note = arrival.why;
     }
+    crate::send_away::deliver_held(s);
 }
 
 pub(super) fn promote_draft(s: &mut State, previous: &str, next: &str) {

@@ -24,6 +24,46 @@ pub(super) fn pending_here(s: &State) -> bool {
     s.detached_sends.iter().any(|send| key.as_deref() == Some(send.origin.draft_key.as_str()))
 }
 
+/// Whether an unanswered send from here keeps the box from sending. A reply waits for the one before it.
+/// A new conversation does not (Electron boxDrafts.ts:11–13, App.tsx:5771: every start has its own row),
+/// unless queued messages still belong to the earlier start: both starts share one queue key.
+pub(super) fn blocks_send(s: &State) -> bool {
+    if !pending_here(s) { return false; }
+    if composer_target(s).is_none_or(|target| target.conversation_id().is_some()) { return true; }
+    let Some(key) = conversation_draft_key(s) else { return true };
+    s.queue_io.writing()
+        || s.queue_rows.iter().any(|row| row.key == key)
+        || s.detached_sends.iter().any(|send| send.origin.draft_key == key && send.queued.is_some())
+}
+
+/// A send leaves the box. Messages queued from now on belong to it, not to an earlier start from the same place.
+pub(super) fn begin(s: &mut State, origin: Origin) {
+    for earlier in &mut s.detached_sends {
+        if earlier.origin.draft_key == origin.draft_key { earlier.origin.queue_key = None; }
+    }
+    s.send_origin = Some(origin);
+}
+
+/// The box is on the row of a send still starting from `key`. Electron gives that row its own key (`pending:N`);
+/// here it shares the new conversation's, so the attached send says which of the two is on screen.
+fn on_a_starting_row(s: &State, key: &str) -> bool {
+    s.send_origin.as_ref().is_some_and(|origin| origin.draft_key == key)
+}
+
+/// boxDrafts.ts:109–140: back on the new conversation, an earlier refused start goes before what the box holds,
+/// with its files and its reason, once.
+pub(super) fn deliver_held(s: &mut State) -> bool {
+    if !s.drafts.holds_any() { return false; }
+    let Some(key) = conversation_draft_key(s) else { return false };
+    if on_a_starting_row(s, &key) { return false; }
+    let Some(held) = s.drafts.take_held(&key) else { return false };
+    let text = composer::Drafts::restored_text(&held.words, &s.draft.text);
+    s.draft.replace_text(text);
+    composer::drafts::add_unique_files(&mut s.attached, held.files);
+    if held.why.is_some() { s.draft_return_note = held.why; }
+    true
+}
+
 pub(super) fn detach(s: &mut State) -> bool {
     let Some(origin) = s.send_origin.take() else { return false };
     // Latest may already have an answer (not pending) that has not yet been polled.
@@ -110,14 +150,21 @@ pub(super) const RETURNED_ELSEWHERE: &str =
 
 /// Composer.tsx:1323–1340 receives the send's original words and files, not the assembled host prompt.
 pub(super) fn return_draft(s: &mut State, origin: &Origin, why: &str) {
-    if conversation_draft_key(s).as_ref() == Some(&origin.draft_key) {
+    // boxDrafts.ts:142–148: a later start's row is not this send's box, even from the same place.
+    let later_start = on_a_starting_row(s, &origin.draft_key);
+    if !later_start && conversation_draft_key(s).as_ref() == Some(&origin.draft_key) {
         let text = composer::Drafts::restored_text(&origin.words, &s.draft.text);
         s.draft.replace_text(text);
         // The live box gets the same attachment list that was cleared on Send.
         if let Some(files) = &origin.files { s.attached.clone_from(files); }
         s.draft_return_note = Some(why.to_owned());
     } else {
-        s.drafts.return_to(&origin.draft_key, &origin.words, origin.files.as_deref().unwrap_or_default(), Some(why));
+        let files = origin.files.as_deref().unwrap_or_default();
+        if later_start {
+            s.drafts.hold(&origin.draft_key, &origin.words, files, why);
+        } else {
+            s.drafts.return_to(&origin.draft_key, &origin.words, files, Some(why));
+        }
         if matches!(s.page, pages::Page::Home | pages::Page::Conversation) {
             s.draft_return_note = Some(RETURNED_ELSEWHERE.to_owned());
         }
@@ -134,5 +181,7 @@ pub(super) fn queue_accepted(s: &mut State, from: &str, to: &str) {
 
 pub(super) fn refusal(s: &State) -> Option<&String> {
     let key = conversation_draft_key(s)?;
+    // The note is about an earlier send, not the one now starting in this box.
+    if on_a_starting_row(s, &key) { return None; }
     s.send_refusals.get(&key)
 }

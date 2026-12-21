@@ -135,7 +135,7 @@ pub(super) fn send(s: &mut State, tx: &mut Tx, typed: &str) -> bool {
     if !chosen(s) {
         return false;
     }
-    if pending(s) || s.sending.is_pending() || s.flight.is_some() || crate::send_away::pending_here(s) {
+    if pending(s) || s.sending.is_pending() || s.flight.is_some() || crate::send_away::blocks_send(s) {
         return true;
     }
     let prompt = composer::with_attachments(typed, &s.attached);

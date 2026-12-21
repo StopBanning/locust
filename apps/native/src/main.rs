@@ -1427,7 +1427,7 @@ fn can_send(s: &State) -> bool {
         && (s.load_error.is_none() || target.ledger.is_some())
         && !s.team.is_pending()
         && s.flight.is_none()
-        && !send_away::pending_here(s)
+        && !send_away::blocks_send(s)
         && (target.conversation.is_none() || s.opening_teammate.is_none())
         && !target.ledger.is_some_and(|pane| pane.loading)
         && !native_blocked(s)
@@ -1563,7 +1563,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         || (words.clone(), None), |draft| (draft.words, Some(draft.files)),
     );
     let consumes_files = files.is_some();
-    s.send_origin = Some(send_away::Origin { draft_key, queue_key, words: original_words, files });
+    send_away::begin(s, send_away::Origin { draft_key, queue_key, words: original_words, files });
     let message = terminal_panel::carry(s, words);
     // The notes on the changes go with this message, as one block after the person's words.
     let message = diff_notes_ui::take_into(s, message);
@@ -3449,6 +3449,9 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             s.scout.in_flight_comment_card = None;
         }
     }
+
+    // The start on screen was answered or left: an earlier refused one from the same place comes back now.
+    changed |= send_away::deliver_held(s);
 
     if stop_press_ui::named(s) {
         changed = true;
