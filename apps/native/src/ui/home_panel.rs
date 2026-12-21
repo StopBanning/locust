@@ -2746,9 +2746,15 @@ pub(super) fn board_view(s: &State, p: &Palette) -> El {
         })
         .collect();
     let waits = scout_waits.len() + routine_waits.len();
+    // App.tsx:9547–9552 passes the same rooms as the sidebar. BoardScreen.tsx:120 and
+    // conversationBoard.ts:110–115 fold those room answers out before splitting the columns.
+    let rooms: Vec<_> = s.rooms.rooms.iter().map(|room| conversation_board::BoardRoom {
+        room_id: room.room_id.clone(),
+        mission_ids: room.posts.iter().flat_map(|post| post.missions.values().cloned()).collect(),
+    }).collect();
     let board = conversation_board::conversation_board_with_extra(
         &missions,
-        &[],
+        &rooms,
         &HashSet::new(),
         &facts,
         waits,
