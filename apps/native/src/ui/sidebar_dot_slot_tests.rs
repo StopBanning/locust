@@ -122,8 +122,8 @@ fn colins_unseen_dot_takes_the_left_slot() {
     let rt = draw(s);
     let away = dot_of(&rt, "away");
     let here = dot_of(&rt, "here");
-    assert_eq!(away.key.as_deref(), Some("conversation-dot-away"));
-    assert_eq!(away.fill.a, 0.0, "the quiet dot: the footprint stays, the colour goes");
+    assert_eq!(away.key.as_deref(), Some("conversation-unseen-dot-away"));
+    assert_eq!(away.fill, tone("text-primary"), "the text's own colour (Colin, 21 Dec)");
     assert_eq!(away.label, None);
     assert_eq!(away.rect[0], here.rect[0], "the slot the quiet dot holds on the next row");
 }

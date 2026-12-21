@@ -610,9 +610,14 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     let owner = row_owner(s, item);
     let by = owner.as_deref().and_then(|id| s.teammates.iter().find(|mate| mate.id == id));
     // THE DOT, at the row's left before its face, on every row (Sidebar.tsx:976-985; row 52 of Colin's 28 Nov look):
-    // amber when it waits, empty while it runs, else the phase's tone. Nothing for a finish not yet seen; Electron has
-    // no such mark (round 22: "a port is a port").
-    let dot = row_dot_of(&item.phase, item.needs_you, item.integrity_issue_count);
+    // amber when it waits, empty while it runs, else the phase's tone. A clean finish not opened yet wears the text's
+    // own colour until it is (Colin, 21 Dec; KNOWN-DIFFERENCES.md), where Electron draws nothing.
+    let unseen = !s.home.to_look_at.is_empty()
+        && crate::conversation_list::conversation_keys(item).iter().any(|key| s.home.to_look_at.contains(key));
+    let dot = match row_dot_of(&item.phase, item.needs_you, item.integrity_issue_count) {
+        RowDot::Quiet if unseen => RowDot::Unseen,
+        dot => dot,
+    };
     title = title.child(row_dot(p, &item.mission_id, dot));
     // Every row's mark takes the owner's face footprint (`BOT_SIZE.conversationOwner`), so titles start on one x.
     if blind {
@@ -815,11 +820,13 @@ pub(super) enum RowDot {
     Cancelled,
     /// Completed, and nothing to say (`lc-tone-blue is-quiet`: the footprint stays, the colour goes).
     Quiet,
+    /// Completed while it was not open, and not opened since: ours, not Electron's.
+    Unseen,
 }
 
 /// Electron's order (Sidebar.tsx:976-985): waiting first, then running, then the phase's tone (`missionPhaseView`:
-/// interrupted and failed red, cancelled muted, an incomplete record amber, else the quiet completed). Nothing else:
-/// a finish not yet seen draws the quiet dot, as Electron's does.
+/// interrupted and failed red, cancelled muted, an incomplete record amber, else the quiet completed). The row turns a
+/// quiet finish nobody has opened into [`RowDot::Unseen`].
 pub(super) fn row_dot_of(phase: &str, needs_you: bool, integrity_issues: u32) -> RowDot {
     if needs_you {
         return RowDot::NeedsYou;
@@ -849,6 +856,7 @@ pub(super) fn row_dot(p: &Palette, id: &str, dot: RowDot) -> El {
         RowDot::Incomplete => spot(l.c("amber-text"), format!("conversation-dot-{id}")),
         RowDot::Cancelled => spot(l.c("text-muted"), format!("conversation-dot-{id}")),
         RowDot::Quiet => spot(rune::Color::TRANSPARENT, format!("conversation-dot-{id}")),
+        RowDot::Unseen => spot(l.c("text-primary"), format!("conversation-unseen-dot-{id}")),
     }
 }
 
