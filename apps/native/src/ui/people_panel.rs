@@ -12,7 +12,8 @@ pub(super) struct Panel {
     pub month_read: Option<std::time::Instant>,
     pub limit: TextEdit,
     pub memory_tab: bool,
-    tidy_menu_open: bool,
+    /// Where "Tidy up…" was last laid out, in window points after scrolling: its menu hangs from it.
+    tidy_at: [f32; 4],
     /// 0 teammates, 1 memory, 2 saved approvals
     pub tab: u8,
     pub entry: Value,
@@ -107,7 +108,6 @@ fn field(value: &str) -> TextEdit {
 pub(super) fn open(s: &mut State) {
     s.people_panel.tried_rule = RuleTrial::default();
     crate::pages::show(s, crate::pages::Page::Team);
-    s.people_panel.tidy_menu_open = false;
     reload(s);
     edit(s, None);
     s.people_panel.form_open = false;
@@ -133,7 +133,6 @@ pub(super) fn open_new(s: &mut State) {
     crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.tab = 0;
     s.people_panel.memory_tab = false;
-    s.people_panel.tidy_menu_open = false;
     reload(s);
     edit(s, None);
     s.people_panel.removing = None;
@@ -176,7 +175,6 @@ pub(super) fn open_edit(s: &mut State, id: &str) {
     crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.tab = 0;
     s.people_panel.memory_tab = false;
-    s.people_panel.tidy_menu_open = false;
     reload(s);
     edit(s, Some(id));
     s.people_panel.removing = None;
@@ -738,15 +736,6 @@ fn memory_done(s: &mut State, result: Result<(), String>) {
     if result.is_ok() {
         done(s, result);
     }
-}
-/// A button of the team screen: one the keyboard reaches (Tab, then Space), so a dialog it opens can give focus back.
-fn button(label: &str, p: &Palette) -> El {
-    text(label.to_owned())
-        .font(type_::BODY)
-        .color(p.secondary)
-        .padding(6.0)
-        .role("button")
-        .focusable(true)
 }
 /// The same verdict a card gets, with one hypothetical context per command-rule scope.
 fn tried_rule_lines(
@@ -2334,7 +2323,6 @@ fn team_new(l: &crate::look::controls::Look) -> El {
 }
 
 fn set_memory_mode(s: &mut State, mode: &str) {
-    s.people_panel.tidy_menu_open = false;
     let result = s.data.clone().ok_or("No native data folder".to_owned()).and_then(|store| {
         let mut settings = crate::workspace_settings::load(&store)?;
         settings.memory_mode = mode.to_owned();
@@ -2356,14 +2344,13 @@ fn tidy_kept_here(s: &State) -> usize {
         .count()
 }
 
-fn tidy_teammates(s: &State) -> impl Iterator<Item = &Teammate> {
+pub(super) fn tidy_teammates(s: &State) -> impl Iterator<Item = &Teammate> {
     s.teammates.iter().filter(|t| !t.id.is_empty() && t.id != LEDGER_TARGET)
 }
 
 /// App.tsx tidyMemory: a new conversation as the chosen teammate. Use the same
 /// start route as their composer. Tidy blocks are proposals, not edits.
-fn ask_to_tidy(s: &mut State, teammate_id: &str, tx: &mut Tx) {
-    s.people_panel.tidy_menu_open = false;
+pub(super) fn ask_to_tidy(s: &mut State, teammate_id: &str, tx: &mut Tx) {
     if !tidy_available(s, tidy_kept_here(s)) {
         return;
     }
@@ -2639,22 +2626,15 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
                 .child(
                     crate::look::controls::ghost_button(&l, "Tidy up…")
                         .key("memory-tidy")
-                        .expanded(panel.tidy_menu_open)
-                        .on_press(|s: &mut State| s.people_panel.tidy_menu_open = !s.people_panel.tidy_menu_open),
+                        .expanded(crate::context_menu::is_anchored_to(s, "memory-tidy"))
+                        // Nothing drawn reads it, so a scroll runs no view for it.
+                        .on_layout_tx(|s: &mut State, r, tx| {
+                            s.people_panel.tidy_at = r;
+                            tx.live_only();
+                        })
+                        .on_press(|s: &mut State| crate::context_menu::toggle_tidy_menu(s, "memory-tidy", s.people_panel.tidy_at)),
                 ),
         );
-        if panel.tidy_menu_open {
-            let mut menu = col().key("memory-tidy-menu").gap(4.0).padding(8.0).radius(crate::look::shape::PEOPLE_PANEL_MEMORY_SCREEN_PARTS_MEMORY_TIDY_MENU).border(1.0, l.c("border-hairline")).child(heading("Tidy up with".into()));
-            let mut teammates = tidy_teammates(s).peekable();
-            if teammates.peek().is_none() {
-                menu = menu.child(button("Add a teammate first", p).disabled(true)).child(note("A tidy pass is a teammate reading the memories."));
-            }
-            for teammate in teammates {
-                let id = teammate.id.clone();
-                menu = menu.child(button(&format!("Ask {}", teammate.name), p).key(format!("memory-tidy-with-{id}")).on_press_tx(move |s: &mut State, tx: &mut Tx| ask_to_tidy(s, &id, tx)));
-            }
-            here_card = here_card.child(menu);
-        }
     }
     here_card = if here.is_empty() {
         here_card.child(note("Nothing remembered for this folder yet."))
@@ -4480,6 +4460,27 @@ mod memory_proposal_tests {
         elsewhere.update(|s, _| s.people_panel.memories["memories"][1]["workspaceId"] = json!("ws_other"));
         elsewhere.frame(0.05);
         assert!(elsewhere.find("memory-tidy").is_none());
+    }
+
+    // App.tsx:7961-7964: `x: box.left, y: box.bottom + 4`, the box being getBoundingClientRect's, so where the page is
+    // scrolled to counts. It floats: nothing under the button moves.
+    #[test]
+    fn the_tidy_menu_hangs_from_its_button_wherever_the_page_is_scrolled_to() {
+        let rows = (0..40).map(|i| kept(&format!("mem_{i}"), &format!("Deploy note {i}."))).collect();
+        let mut rt = tidy_window(rows, "auto", true);
+        let place = |rt: &Runtime<State>, key: &str| rt.elements().into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing {key}")).rect;
+        for _ in 0..12 { rt.frame(0.05); }
+        let top = place(&rt, "memory-tidy");
+        rt.wheel(top[0] - 40.0, top[1] + 200.0, -40.0);
+        for _ in 0..12 { rt.frame(0.05); }
+        let button = place(&rt, "memory-tidy");
+        assert!((top[1] - button[1] - 40.0).abs() < 1.0, "the page scrolled: {top:?} {button:?}");
+        let list = place(&rt, "memory-here-list");
+        click_memory(&mut rt, "memory-tidy");
+        let menu = rt.state.row_menu.as_ref().expect("the menu opened");
+        assert!((menu.x - button[0]).abs() < 1.0 && (menu.y - (button[1] + button[3] + 4.0)).abs() < 1.0, "{} {} under {button:?}", menu.x, menu.y);
+        assert_eq!(place(&rt, "memory-here-list"), list, "the memories stay where they were");
     }
 
     // App.tsx tidyMemory and the merge from a-tidy-pass-only-suggests.test.ts.

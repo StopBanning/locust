@@ -265,6 +265,31 @@ pub(super) fn toggle_add_menu(s: &mut State, anchor: &str, box_rect: [f32; 4]) {
     });
 }
 
+/// The Memory page's "Tidy up…" (App.tsx:7956-7974 `openTidyMenu`): who reads the memories, 4px under the button's left
+/// edge. Pressing the button again closes it.
+pub(super) fn toggle_tidy_menu(s: &mut State, anchor: &str, box_rect: [f32; 4]) {
+    if is_anchored_to(s, anchor) {
+        s.row_menu = None;
+        return;
+    }
+    let mut items: Vec<Item> = crate::people_panel::tidy_teammates(s)
+        .map(|t| Item::new(&format!("Ask {}", t.name), &format!("tidy:{}", t.id)))
+        .collect();
+    if items.is_empty() {
+        items.push(Item::new("Add a teammate first", "").refused(Some("A tidy pass is a teammate reading the memories.")));
+    }
+    s.row_menu = Some(MenuState {
+        x: box_rect[0],
+        y: box_rect[1] + box_rect[3] + 4.0,
+        title: "Tidy up with".into(),
+        target: String::new(),
+        anchor: Some(anchor.to_owned()),
+        items,
+        armed: None,
+        open_sub: None,
+    });
+}
+
 /// Does what `item` says (ContextMenu.tsx `choose`): a refused row or a list does nothing; a destructive row arms
 /// on its first press and acts on its second.
 pub(super) fn choose(s: &mut State, item: &Item, tx: &mut Tx) {
@@ -307,6 +332,9 @@ fn run(s: &mut State, target: &str, action: &str, tx: &mut Tx) {
         }
         action if action.starts_with("assign:") => {
             assign_conversation(s, target, &action["assign:".len()..]);
+        }
+        action if action.starts_with("tidy:") => {
+            crate::people_panel::ask_to_tidy(s, &action["tidy:".len()..], tx);
         }
         "add:new-teammate" => crate::people_panel::open_new(s),
         "add:new-room" => crate::room_screen::open_new(s),
