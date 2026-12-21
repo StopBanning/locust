@@ -36,6 +36,8 @@ pub(super) struct Panel {
     /// "What a face says": which face the legend shows, and since when.
     pub face_legend: locust_core::face_legend::LegendClock,
     pub page: Option<SettingsPageId>,
+    #[cfg(test)]
+    platform_for_test: Option<&'static str>,
     pub search: TextEdit,
     /// The page shown and the heading the search answered with, as the pane last landed on them (Screens.tsx:1979–1991,
     /// the effect on `[landOn, shownPage]`): the pane moves only when one of the two changes.
@@ -617,10 +619,9 @@ fn toggle_conversations(s: &mut State) {
 
 /// Screens.tsx "Auto mode": one setting line, the switch named for what it controls. Off unless picked; the
 /// organization can hold it off (`mode_allowed(.., "auto")`), and then the switch is drawn but does nothing.
-/// Its one line (review change 6), and what it used to say after "On." or "Off.", now under its More.
-pub(super) const AUTO_LINE: &str = "Lets a run started in Auto go ahead without asking, outside the project folder too.";
-pub(super) const AUTO_ON: &str = "A run started in Auto goes ahead without asking and is not kept to the project folder.";
-pub(super) const AUTO_OFF: &str = "Teammates may change files inside the project folder and nowhere else.";
+/// Screens.tsx:2863–2878 puts the state in the lede; its separate explanation follows below the row.
+pub(super) const AUTO_ON: &str = "On. A run started in Auto goes ahead without asking and is not kept to the project folder.";
+pub(super) const AUTO_OFF: &str = "Off. Teammates may change files inside the project folder and nowhere else.";
 
 fn auto_mode_section(s: &State, p: &Palette, first: bool) -> El {
     let l = crate::look::controls::Look::new(p.dark);
@@ -633,9 +634,7 @@ fn auto_mode_section(s: &State, p: &Palette, first: bool) -> El {
         // ManagedPolicyNote in organizationPolicy.tsx:7–9 is a Settings note, without punctuation.
         words = words.child(components::note(&l, "Set by your organization"));
     }
-    words = words
-        .child(text(AUTO_LINE).font(l.ty.body).color(l.c("text-secondary")).wrap())
-        .child(switch_more(s, &l, "auto-mode", &[if on { AUTO_ON } else { AUTO_OFF }]));
+    words = words.child(components::note(&l, if on { AUTO_ON } else { AUTO_OFF }));
     let mut knob = crate::look::controls::switch(&l, on, "Auto mode", managed).key("settings-auto-mode");
     if !managed {
         knob = knob.on_press(|s: &mut State| {
@@ -694,6 +693,7 @@ pub(crate) fn switch_more(s: &State, l: &crate::look::controls::Look, key: &str,
 
 /// The door's four switches (LocustMcpSettings.tsx:56, :66, :80, :90), each in one line of what it does (review change
 /// 6). What each used to say after its "On." or "Off." is under its More, every fact kept (`door_more` and the rest).
+const DOOR_OFF: &str = "Off. No local server is listening.";
 pub(crate) const DOOR_LINE: &str = "Lets other apps on this computer ask your teammates, run your routines and read replies.";
 pub(crate) const OWN_MODE_LINE: &str = "Lets a turn another app starts use the teammate's own mode, so it can edit files.";
 pub(crate) const EDITOR_ANSWERS_LINE: &str = "Lets an editor approve or deny the cards for a turn it started.";
@@ -711,7 +711,7 @@ pub(crate) fn door_more(set: &locust_core::door::Settings) -> String {
             if set.own_mode { "New turns use each teammate's own mode" } else { "New turns are Ask mode (read only)" }
         )
     } else {
-        "No local server is listening.".to_owned()
+        DOOR_OFF.to_owned()
     }
 }
 
@@ -752,7 +752,7 @@ fn door_section_at(s: &State, p: &Palette, _first: bool) -> El {
         if managed {
             words = words.child(components::note(&l, "Set by your organization"));
         }
-        words = words.child(components::note(&l, "No local server is listening."));
+        words = words.child(components::note(&l, DOOR_OFF));
         section = section.child(door_line(&l, "door-setting-readonly", false, words,
             crate::look::controls::switch(&l, false, DOOR_HEADING, true).key("door-switch")));
         if let Some(card) = crate::claude_app_card::section(s, p)
@@ -764,17 +764,16 @@ fn door_section_at(s: &State, p: &Palette, _first: bool) -> El {
     }
     let door = current.expect("the ready door was checked above");
     let set = &door.settings;
-    section = section.child(setting_line(
-        s,
-        &l,
-        DOOR_HEADING,
-        DOOR_LINE,
-        "door",
-        &[&door_more(set)],
-        set.enabled,
-        false,
-        toggle_door,
-    ));
+    // LocustMcpSettings.tsx:55–59: when off, say so directly beside the switch.
+    if set.enabled {
+        section = section.child(setting_line(
+            s, &l, DOOR_HEADING, DOOR_LINE, "door", &[&door_more(set)], true, false, toggle_door,
+        ));
+    } else {
+        let words = components::line_words(&l, DOOR_HEADING, DOOR_OFF);
+        section = section.child(door_line(&l, "settings-line-let-your-other-ai-apps-use-locust", false, words,
+            crate::look::controls::switch(&l, false, DOOR_HEADING, false).on_press(toggle_door)));
+    }
     if set.enabled {
         section = section
             .child(setting_line(
@@ -2007,7 +2006,14 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
             });
             let mut first_section = true;
             looped = true;
+            let platform = locust_core::machine_words::this_platform();
+            #[cfg(test)]
+            let platform = s.settings_panel.platform_for_test.unwrap_or(platform);
             for heading in headings {
+                // Screens.tsx:3556, TalkShortcutSetting.tsx:28: leave the Windows lane alone.
+                if heading == "Talk from any app" && platform != "win32" {
+                    continue;
+                }
                 if heading == "Managed by your organization" {
                     if let Some(policy) = org_policy_section(p) {
                         body = body.child(col().w_full().gap(8.0).key(section_key(heading)).child(policy));
@@ -3070,3 +3076,7 @@ mod content_scrollbar_tests;
 #[cfg(test)]
 #[path = "settings_organization_policy_tests.rs"]
 mod settings_organization_policy_tests;
+
+#[cfg(test)]
+#[path = "job180_settings_basics_tests.rs"]
+mod job180_settings_basics_tests;

@@ -71,25 +71,34 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         browse,
     ).py(11.0).border_sides([1.0, 0.0, 0.0, 0.0], l.c("text-primary").alpha(0.08)).border_layout();
     let open = s.settings_panel.folds.is_open("memory");
-    let chevron = if open { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
-    let mut fold = col().key("settings-memory-fold").w_full().mt(6.0).child(
-        row().key("how-it-works-memory").role("button").label("How it works").expanded(open)
-            .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).gap(6.0).center_y()
-            .child(crate::look::controls::glyph(&l, chevron, 10.0, Some(l.c("text-muted"))))
-            .child(text("How it works").font(type_::LABEL).color(l.c("text-muted")))
-            .on_press(|s: &mut State| {
-                if is_showing(s) { s.settings_panel.folds.toggle("memory"); }
-            }),
-    );
+    // Screens.tsx:1395–1400, 3021–3030; shell.css:12435–12469, 13125–13131,
+    // 25738–25739 and 25757–25764. The inline summary occupies an anonymous line
+    // whose leading comes from its 13px description parent, not its own 12px type.
+    let summary = row().key("how-it-works-memory").role("button").label("How it works").expanded(open)
+        .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).gap(6.0).center_y().hover_group()
+        .child(text("›").font(type_::LABEL).w(10.0).color(l.c("text-muted")).group_color(l.c("text-secondary"))
+            .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).a11y_hidden())
+        .child(text("How it works").font(type_::LABEL).color(l.c("text-muted")).group_color(l.c("text-secondary")))
+        .on_press(|s: &mut State| {
+            if is_showing(s) { s.settings_panel.folds.toggle("memory"); }
+        });
+    let line = row().key("settings-memory-summary-line").w_full().min_h(type_::BODY.line_height)
+        .center_y().child(summary);
+    let mut fold = col().key("settings-memory-fold").w_full().child(line);
     if open {
+        let gap = l.t.px("space-3");
+        let mut words = col().key("how-it-works-memory-text").w_full().pt(gap).gap(gap);
         for paragraph in crate::how_it_works::words("memory") {
-            fold = fold.child(components::note(&l, *paragraph));
+            words = words.child(text(*paragraph).font(type_::BODY)
+                .color(l.c("text-muted")).wrap().pretty_lines());
         }
+        fold = fold.child(words);
     }
     components::settings_box(&l, "settings-memory-card",
         col().w_full()
             .child(text("What your team remembers").role("heading").level(2)
                 .font(type_::TITLE.lh(type_::BODY.line_height)).color(p.text).mb(4.0))
+            // The lede’s 10px and the details’ 6px vertical margins collapse to 10px.
             .child(components::setting_lede(&l, "settings-memory-lede", LEDE).mb(10.0))
             .child(fold)
             .child(col().w_full().mt(4.0).child(policy).child(history)),
