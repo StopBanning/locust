@@ -2719,7 +2719,12 @@ pub(super) fn open_board_for(s: &mut State, teammate: &str) {
     s.home.board_teammate = Some(teammate.to_owned());
 }
 
+#[cfg(test)]
 pub(super) fn board_view(s: &State, p: &Palette) -> El {
+    board_view_with_viewport(s, p, 0.0)
+}
+
+pub(super) fn board_view_with_viewport(s: &State, p: &Palette, viewport_height: f32) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     // The runs Electron never lists: Scout's own, a judge's, a question on the side, a panel's run (App.tsx:2016
     // `isHiddenRun`).
@@ -2787,24 +2792,18 @@ pub(super) fn board_view(s: &State, p: &Palette) -> El {
         Vec::new()
     };
     let quiet_count = quiet.len();
+    let is_quiet = board.is_none();
+    if is_quiet {
+        // shell.css:4758–4766,11666–11671: the empty/note branch follows the screen's scroll insets.
+        body = body.gap(0.0).pt(14.0).pb(22.0);
+    }
     let board = match board {
         None if quiet.is_empty() => {
-            body = body
-                .child(
-                    text(BOARD_CLEAR.to_owned())
-                        .font(type_::TITLE)
-                        .color(p.text),
-                )
-                .child(
-                    text(BOARD_CLEAR_LINE.to_owned())
-                        .font(type_::LABEL)
-                        .color(p.muted)
-                        .wrap(),
-                );
+            body = body.child(board_empty(&l, viewport_height));
             None
         }
         None => {
-            body = body.child(text(BOARD_CLEAR_LINE.to_owned()).font(type_::LABEL).color(p.muted).wrap().key("board-quiet-note"));
+            body = body.child(board_quiet_note(&l));
             Some(vec![conversation_board::ConversationBoardSection {
                 key: ConversationBoardKey::Done,
                 title: ConversationBoardKey::Done.title(),
@@ -2843,8 +2842,36 @@ pub(super) fn board_view(s: &State, p: &Palette) -> El {
     col()
         .w_full()
         .h_full()
+        .gap(if is_quiet { l.t.px("space-3") } else { 0.0 })
         .child(conversation_board::board_header(&l, &meta))
-        .child(body.scroll(ScrollSpec { stick_bottom: false }).grow(1.0))
+        .child(body.key("board-scroll").scroll(ScrollSpec { stick_bottom: false }).grow(1.0))
+}
+
+// BoardScreen.tsx:311–316; shell.css:11564–11601, shared centered empty treatment.
+fn board_empty(l: &crate::look::controls::Look, viewport_height: f32) -> El {
+    let muted = l.c("text-muted");
+    col().key("board-empty").w_full().max_w(440.0).min_w(0.0)
+        .self_center().items_center().mt(viewport_height * 0.14)
+        .gap(l.t.px("space-3")).px(l.t.px("space-6"))
+        .child(el().key("board-empty-tile").size(44.0, 44.0).center().mb(l.t.px("space-2"))
+            .radius(crate::look::shape::BOARD_EMPTY_TILE)
+            .fill(l.c("chip-bg")).border(1.0, l.c("border-hairline"))
+            .child(crate::look::controls::glyph(l, &crate::look::icons::COLUMNS, 18.0, Some(muted)).key("board-empty-columns")))
+        .child(text(BOARD_CLEAR).key("board-empty-title").font(type_::BOARD_EMPTY_TITLE)
+            .align(rune::Align::Center).color(l.c("text-name")))
+        .child(text(BOARD_CLEAR_LINE).key("board-empty-description").w_full().font(type_::BODY)
+            .pretty_lines().align(rune::Align::Center).color(muted))
+}
+
+// BoardScreen.tsx:317–320 and shell.css:11605–11612; the anonymous text is the second item of the flex row.
+// The paragraph's default bottom margin is 1em of the description size.
+fn board_quiet_note(l: &crate::look::controls::Look) -> El {
+    let muted = l.c("text-muted");
+    row().key("board-quiet-note").w_full().center_y().gap(l.t.px("space-3"))
+        .mt(l.t.px("space-6")).mb(type_::BODY.size)
+        .child(crate::look::controls::glyph(l, &crate::look::icons::COLUMNS, 12.0, Some(muted)).key("board-quiet-columns").shrink())
+        .child(text(BOARD_CLEAR_LINE).key("board-quiet-description").font(type_::BODY)
+            .color(muted).wrap().min_w(0.0).shrink())
 }
 
 #[cfg(test)]

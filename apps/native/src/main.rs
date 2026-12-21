@@ -3790,7 +3790,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         pages::Page::Changes => changes_panel::view(s, &p),
         pages::Page::Routines => routines_panel::view(s, &p),
         pages::Page::Boot => unreachable!("Boot is drawn before the workroom"),
-        pages::Page::Board => home_panel::board_view(s, &p),
+        pages::Page::Board => home_panel::board_view_with_viewport(
+            s, &p, cx.layout_with("app-window", |r| r[3]).unwrap_or(0.0),
+        ),
         // With a conversation to send in, Home is drawn inside the thread column, above its message box.
         pages::Page::Home if home_with_composer => thread_view_with_layout(s, &p, Some(cx)),
         pages::Page::Home => home_panel::home_view(s, &p),

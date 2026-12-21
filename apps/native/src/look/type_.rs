@@ -272,6 +272,8 @@ pub const APPROVAL_PATCH_CAPTION_PX: f32 = 11.0;
 pub const APPROVAL_PATCH_LANGUAGE_PX: f32 = 10.5;
 /// Board conversation title.
 pub const BOARD_CONVERSATION_TITLE_PX: f32 = 13.0;
+/// Centered empty Board title (shell.css:11587–11593).
+pub const BOARD_EMPTY_TITLE: TextStyle = TextStyle::new(15.0, 600.0).lh(15.0 * LEADING).tracking(-0.01 * 15.0);
 /// Board screen meta.
 pub const BOARD_SCREEN_META_PX: f32 = 13.0;
 /// Board screen title.
