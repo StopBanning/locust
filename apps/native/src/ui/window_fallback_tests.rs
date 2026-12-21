@@ -106,6 +106,8 @@ fn reload_reads_saved_state_and_keeps_the_browser_host() {
     });
     let browser = rt.state.browser.host.clone();
     rt.update(|s, _| {
+        use locust_core::updates::{NoFeedUpdater, app_update_service};
+        s.settings_panel.update_service = Some(app_update_service(None, |_| None::<NoFeedUpdater>, "9.9.9", Arc::new(|| 0), Arc::new(|_| {})));
         s.draft.replace_text("old window state");
         s.window_fallback.fail_next.set(true);
     });
@@ -133,6 +135,8 @@ fn reload_reads_saved_state_and_keeps_the_browser_host() {
     assert!(rt.state.queue_rows[0].restored, "a reload does not auto-send the saved draft");
     assert_eq!(composer::read_queue(&store).unwrap()[0].text, "a queued draft stays on disk");
     assert!(Arc::ptr_eq(&browser, &rt.state.browser.host));
+    let updates = rt.state.settings_panel.update_service.as_ref().expect("Reload keeps the update service");
+    assert_eq!(updates.state().current_version, "9.9.9", "the same one, so nothing looks for updates twice");
     assert_eq!(workspace_settings::load_appearance(&store), prefs);
 }
 

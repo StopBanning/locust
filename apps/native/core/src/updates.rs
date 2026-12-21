@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex};
 
 pub const UPDATE_CHECK_EVERY_MS: u64 = 60 * 60 * 1000;
 pub const UPDATE_RETRY_AFTER_RUN_MS: u64 = 15 * 60 * 1000;
+/// The first look, this long after launch (`setTimeout(..., 8_000)` in Electron's main/index.ts).
+pub const UPDATE_FIRST_CHECK_MS: u64 = 8_000;
 pub const DOWNLOADS: &str = "https://dl.locust.lol/";
 pub const MAC_RELEASES_API: &str = "https://dl.locust.lol/mac-releases.json";
 
@@ -521,6 +523,11 @@ pub fn app_updater<M: UpdaterLike + 'static>(feed: Option<&str>, mac: impl FnOnc
     mac(feed).map(|updater| Box::new(updater) as Box<dyn UpdaterLike>)
 }
 
+/// The feed this copy may update itself from, read from its environment: None in every copy until one is set.
+pub fn this_copys_feed() -> Option<String> {
+    self_update_feed(|name| std::env::var(name).ok())
+}
+
 /// The app's update service: switched off (the default) it is `NoFeedUpdater`, held back as `NoFeed`, and never asks
 /// any updater anything; switched on with a feed, the Mac self-updater runs in its place.
 pub fn app_update_service<M: UpdaterLike + 'static>(
@@ -529,6 +536,19 @@ pub fn app_update_service<M: UpdaterLike + 'static>(
     current_version: &str,
     live_mission_count: LiveMissionCountFn,
     request_quit: RequestQuitFn,
+) -> UpdateService<Box<dyn UpdaterLike>> {
+    app_update_service_telling(feed, mac, current_version, live_mission_count, request_quit, None)
+}
+
+/// `app_update_service`, telling `on_state_change` each time where the update stands changes (Electron's
+/// `onStateChange`, which main/index.ts sends to every window).
+fn app_update_service_telling<M: UpdaterLike + 'static>(
+    feed: Option<&str>,
+    mac: impl FnOnce(&str) -> Option<M>,
+    current_version: &str,
+    live_mission_count: LiveMissionCountFn,
+    request_quit: RequestQuitFn,
+    on_state_change: Option<OnStateChangeFn>,
 ) -> UpdateService<Box<dyn UpdaterLike>> {
     let chosen = app_updater(feed, mac);
     let supported = chosen.is_some();
@@ -541,25 +561,28 @@ pub fn app_update_service<M: UpdaterLike + 'static>(
         package_url: None,
         live_mission_count,
         request_quit,
-        on_state_change: None,
+        on_state_change,
         every_build: false,
     })
 }
 
-/// This copy's update service, on this Mac: the switch and feed read from the environment, the self-updater made by
-/// `mac_self_update::this_mac` only when both are set.
+/// This copy's update service, on this Mac: with a feed (`this_copys_feed`), the self-updater `mac_self_update::this_mac`
+/// makes; without one, `NoFeedUpdater`. Making the self-updater reads the disk, so a copy with a feed asks for its
+/// service away from the window's thread; without a feed this touches memory only.
 pub fn this_copys_update_service(
+    feed: Option<&str>,
     current_version: &str,
     live_mission_count: LiveMissionCountFn,
     request_quit: RequestQuitFn,
+    on_state_change: OnStateChangeFn,
 ) -> UpdateService<Box<dyn UpdaterLike>> {
-    let feed = self_update_feed(|name| std::env::var(name).ok());
-    app_update_service(
-        feed.as_deref(),
+    app_update_service_telling(
+        feed,
         |feed| crate::mac_self_update::this_mac(feed, current_version),
         current_version,
         live_mission_count,
         request_quit,
+        Some(on_state_change),
     )
 }
 
@@ -621,6 +644,31 @@ impl UpdateClock {
     pub fn cancel(&self, id: u64) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.timers.retain(|t| t.id != id);
+    }
+
+    /// How many timers are set.
+    pub fn waiting(&self) -> usize {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).timers.len()
+    }
+
+    /// How long until the next timer is due; None when none is set.
+    fn next_due_in_ms(&self) -> Option<u64> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.timers.iter().map(|t| t.due_ms.saturating_sub(guard.now_ms)).min()
+    }
+
+    /// Runs this clock on real time, asleep on a thread of its own until each timer is due. It ends when none is set.
+    fn run_on_real_time(&self) {
+        let clock = self.clone();
+        let _ = std::thread::Builder::new().name("update-checks".to_owned()).spawn(move || {
+            let mut at = std::time::Instant::now();
+            while let Some(due_ms) = clock.next_due_in_ms() {
+                std::thread::sleep(std::time::Duration::from_millis(due_ms).saturating_sub(at.elapsed()));
+                let passed_ms = u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                at += std::time::Duration::from_millis(passed_ms);
+                clock.advance_by(passed_ms);
+            }
+        });
     }
 
     pub fn advance_by(&self, delta_ms: u64) {
@@ -1309,6 +1357,25 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
             timer_id,
             clock: self.clock.clone(),
         }
+    }
+
+    /// What Electron starts at launch (main/index.ts): one look a few seconds in, then one every hour while the app stays
+    /// open. A service with no updater to ask starts nothing, no timer and no thread, and returns None.
+    pub fn keep_looking(&self) -> Option<PeriodicChecks> {
+        self.keep_looking_with(UPDATE_FIRST_CHECK_MS, UPDATE_CHECK_EVERY_MS, UPDATE_RETRY_AFTER_RUN_MS)
+    }
+
+    fn keep_looking_with(&self, first_ms: u64, every_ms: u64, retry_ms: u64) -> Option<PeriodicChecks> {
+        if !self.supported {
+            return None;
+        }
+        let service = self.clone();
+        self.clock.schedule_after(first_ms, move || {
+            service.check();
+        });
+        let checks = self.start_periodic_checks_with(every_ms, retry_ms);
+        self.clock.run_on_real_time();
+        Some(checks)
     }
 
     pub fn hold_install_for_relaunch(&self) {
@@ -2421,6 +2488,10 @@ mod testers_get_one_build_a_day_tests {
 #[cfg(test)]
 #[path = "updates_self_update_switch_tests.rs"]
 mod self_update_switch_tests;
+
+#[cfg(test)]
+#[path = "updates_keep_looking_tests.rs"]
+mod keep_looking_tests;
 
 #[cfg(test)]
 #[path = "updates_not_locusts_own_tests.rs"]

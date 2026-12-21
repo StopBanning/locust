@@ -99,7 +99,9 @@ pub(super) struct Panel {
     pub update: locust_core::updates::AppUpdateState,
     pub update_refusal: Option<String>,
     pub update_installing: bool,
-    pub update_service: Option<locust_core::updates::UpdateService<Box<dyn locust_core::updates::UpdaterLike>>>,
+    pub update_service: Option<AppUpdates>,
+    /// The service of a copy with a feed, being made away from the window's thread.
+    update_making: Latest<AppUpdates>,
     update_jobs: settings_updates_job::UpdateJobs,
     /// "Voice typing": the model picked, whether a key is kept, and the key field.
     pub voice: crate::voice_settings::Line,
@@ -159,27 +161,86 @@ pub(super) fn open(s: &mut State) {
     }
 }
 
-/// The app's update service (Electron builds its own at launch, main/index.ts), built once, the first time Settings
-/// opens: through updates.rs's `this_copys_update_service`, so the Mac self-updater is in `NoFeedUpdater`'s place only
-/// when LOCUST_NATIVE_SELF_UPDATE=1 and LOCUST_NATIVE_UPDATE_FEED is set. Off (the default) it is held back as no-feed
-/// and never fetches, downloads or replaces anything. A service already there is kept.
+type AppUpdates = locust_core::updates::UpdateService<Box<dyn locust_core::updates::UpdaterLike>>;
+
+/// The app's update service at launch, as Electron builds its own (main/index.ts), not when Settings first opens. From
+/// the window's poll, once its first frame has been drawn, or at once for a window that starts hidden and has none to
+/// wait for. Only in a window its `setup` has wired: a test's own window has no updates unless it asks for them.
+pub(super) fn launch_update_service(s: &mut State, tx: &rune::Tx) {
+    if s.settings_panel.update_service.is_none() && s.send_waker.is_some() && (rune::commit_generation() > 0 || !tx.shown()) {
+        build_update_service(s);
+    }
+}
+
+/// Builds the service once, at launch, or when Settings opens if it is open before that: through updates.rs's
+/// `this_copys_update_service`, so the Mac self-updater is in `NoFeedUpdater`'s place only when
+/// LOCUST_NATIVE_SELF_UPDATE=1 and LOCUST_NATIVE_UPDATE_FEED is set. Off (the default) it is held back as no-feed and
+/// never fetches, downloads or replaces anything. A service already there is kept.
 fn build_update_service(s: &mut State) {
-    if s.settings_panel.update_service.is_some() {
+    // A picture or a scripted run never updates anything.
+    let headless = crate::HEADLESS.load(std::sync::atomic::Ordering::Relaxed);
+    let feed = if headless { None } else { locust_core::updates::this_copys_feed() };
+    let version = if s.home.current_version.is_empty() { env!("CARGO_PKG_VERSION").to_owned() } else { s.home.current_version.clone() };
+    let waker = s.send_waker.clone();
+    build_update_service_with(s, feed, move |feed| {
+        locust_core::updates::this_copys_update_service(
+            feed,
+            &version,
+            std::sync::Arc::new(|| locust_core::engine_api::api().running().len()),
+            // Install and restart: the installer's own step, which waits for this copy to quit before it swaps.
+            std::sync::Arc::new(|then| {
+                if let Some(then) = then {
+                    then();
+                }
+            }),
+            // A version found or downloaded while the window rests wakes it, and `update_banner::poll` shows it.
+            std::sync::Arc::new(move |_| {
+                if let Some(wake) = &waker {
+                    wake();
+                }
+            }),
+        )
+    });
+}
+
+/// With no feed the service is made here: memory only, and `keep_looking` sets no timer and starts no thread. With a
+/// feed it is made by a job, since making the self-updater reads the disk, and looks from then on.
+fn build_update_service_with(s: &mut State, feed: Option<String>, make: impl FnOnce(Option<&str>) -> AppUpdates + Send + 'static) {
+    let panel = &mut s.settings_panel;
+    if panel.update_service.is_some() || panel.update_making.is_pending() {
         return;
     }
-    let version = if s.home.current_version.is_empty() { env!("CARGO_PKG_VERSION").to_owned() } else { s.home.current_version.clone() };
-    let svc = locust_core::updates::this_copys_update_service(
-        &version,
-        std::sync::Arc::new(|| locust_core::engine_api::api().running().len()),
-        // Install and restart: the installer's own step, which waits for this copy to quit before it swaps.
-        std::sync::Arc::new(|then| {
-            if let Some(then) = then {
-                then();
+    if let Some(svc) = panel.update_making.take() {
+        panel.update_service = Some(svc);
+        return;
+    }
+    let make = move |feed: Option<&str>| {
+        let svc = make(feed);
+        let _ = svc.keep_looking();
+        svc
+    };
+    match feed {
+        None => {
+            let svc = make(None);
+            panel.update = svc.state();
+            panel.update_service = Some(svc);
+        }
+        Some(feed) => {
+            if let Some(waker) = &s.send_waker {
+                panel.update_making.set_waker(waker.clone());
             }
-        }),
-    );
-    s.settings_panel.update = svc.state();
-    s.settings_panel.update_service = Some(svc);
+            panel.update_making.request(feed, move |feed| make(Some(&feed)));
+        }
+    }
+}
+
+/// A window drawn again after a failure (window_fallback.rs) keeps the service it had: a second one would look for
+/// updates beside the first.
+pub(super) fn keep_update_service(from: &mut State, to: &mut State) {
+    let (from, to) = (&mut from.settings_panel, &mut to.settings_panel);
+    to.update = std::mem::take(&mut from.update);
+    to.update_service = from.update_service.take();
+    to.update_making = std::mem::take(&mut from.update_making);
 }
 
 fn active_project_folder(s: &State) -> Option<String> {
