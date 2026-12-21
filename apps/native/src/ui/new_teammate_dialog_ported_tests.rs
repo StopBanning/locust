@@ -889,6 +889,8 @@ fn voice_preview_fixture(voice: Option<&str>) -> (Temp, Runtime<State>, Arc<Prev
         locust_core::voice_preview::save(&store, voice, &kept).unwrap();
     }
     let mut s = state(Some(teammate));
+    // The mounted action wears the real window poll, which bypasses data work in demo mode.
+    s.demo = false;
     s.data = Some(store);
     s.browser.initialized = true;
     s.voice = crate::voice_panel::Panel::picture();
