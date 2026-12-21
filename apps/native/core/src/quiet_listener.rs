@@ -68,6 +68,7 @@ pub(crate) fn accept_until_stopped<L: Accepts>(
         match listener.accept_one() {
             Ok(_) if stopped() => break,
             Ok(connection) => take(connection),
+            Err(_) if stopped() => break,
             Err(_) => match on_error {
                 OnError::Pause(pause) => std::thread::sleep(pause),
                 OnError::End => break,
