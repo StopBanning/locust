@@ -88,9 +88,16 @@ fn job181_a45_three_judges_disable_if_a_choice_disappears() {
 // case: apps/desktop/src/renderer/src/components/CompareView.tsx:713,737,759 — single Judge needs a model, not criteria.
 #[test]
 fn job181_a45_single_judge_requires_a_model_but_no_points() {
-    let rt = window(state(0, false, ""));
+    let mut rt = window(state(0, false, ""));
     assert_disabled(&rt, "Judge", None);
-    let rt = window(state(1, false, ""));
+    rt.update(|s, _| s.models.get_mut("opencode").unwrap()[0].models.push(engine::Model {
+        id: "opencode/judge-0".into(),
+        name: "Judge 0".into(),
+        efforts: vec![],
+    }));
+    rt.frame(0.05);
+    rt.settle_all();
+    rt.frame(0.05);
     let b = judge(&rt);
     assert!(b.focusable, "the one judge can still draft its own points");
     assert_eq!(b.help, None);
