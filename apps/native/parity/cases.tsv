@@ -3810,6 +3810,10 @@ apps/desktop/src/renderer/src/a-button-turn-says-what-was-asked.test.ts	a tidy p
 apps/desktop/src/renderer/src/a-button-turn-says-what-was-asked.test.ts	a tidy pass sent with the brief before 0.372, its example in a code fence: the same	yes
 apps/desktop/src/renderer/src/a-button-turn-says-what-was-asked.test.ts	a review: whose work, not the review material	yes
 apps/desktop/src/renderer/src/a-button-turn-says-what-was-asked.test.ts	a person's own words, even ones that begin the same way, are left as they are	yes
+apps/desktop/src/renderer/src/a-call-asks-on-a-card-in-the-thread.test.tsx	is an approval card under what was said: the action, each value, what leaves, and Allow once or Deny	yes
+apps/desktop/src/renderer/src/a-call-asks-on-a-card-in-the-thread.test.tsx	says what it would do when Codex named no values, and asks nothing once the call has ended	yes
+apps/desktop/src/renderer/src/a-call-asks-on-a-card-in-the-thread.test.tsx	answers through the call that is on, and only through it	yes
+apps/desktop/src/renderer/src/a-call-asks-on-a-card-in-the-thread.test.tsx	is never kept with the call	yes
 apps/desktop/src/renderer/src/a-call-is-said-in-the-thread.test.tsx	keeps the words still being said, from when they began, and nothing blank	yes
 apps/desktop/src/renderer/src/a-call-is-said-in-the-thread.test.tsx	stamps cut-off words with the end when nothing says when they began	yes
 apps/desktop/src/renderer/src/a-call-is-said-in-the-thread.test.tsx	live: opens with its divider and your words and theirs, each marked as said	yes
@@ -3818,6 +3822,9 @@ apps/desktop/src/renderer/src/a-call-is-said-in-the-thread.test.tsx	is kept, wit
 apps/desktop/src/renderer/src/a-call-joined-later-is-not-where-it-began.test.tsx	is not said of a conversation the person typed, that a call joined later	yes
 apps/desktop/src/renderer/src/a-call-joined-later-is-not-where-it-began.test.tsx	is said of one a call began, however many turns follow, and of a call that is its only turn	yes
 apps/desktop/src/renderer/src/a-call-joined-later-is-not-where-it-began.test.tsx	is never said of a conversation with no call in it	yes
+apps/desktop/src/renderer/src/a-call-shows-on-its-conversation-row.test.tsx	says "on a call" on the row whose turns the call is among, and on no other	yes
+apps/desktop/src/renderer/src/a-call-shows-on-its-conversation-row.test.tsx	is gone once the call has ended, and was never there without one	yes
+apps/desktop/src/renderer/src/a-call-shows-on-its-conversation-row.test.tsx	keys the call by where it is, not by what is being said	yes
 apps/desktop/src/renderer/src/a-call-sums-up-what-it-handed-out.test.tsx	each say who has it, what was asked and how it is going, with Open for one not on screen	yes
 apps/desktop/src/renderer/src/a-call-sums-up-what-it-handed-out.test.tsx	open nothing while the call is on: opening a conversation would leave the one the call lives in	yes
 apps/desktop/src/renderer/src/a-call-sums-up-what-it-handed-out.test.tsx	read as starting until the window has seen them run	yes
@@ -3829,6 +3836,7 @@ apps/desktop/src/renderer/src/a-call-sums-up-what-it-handed-out.test.tsx	lists e
 apps/desktop/src/renderer/src/a-call-sums-up-what-it-handed-out.test.tsx	leaves out what a kept call could not hold, rather than have the whole call refused when it is saved	yes
 apps/desktop/src/renderer/src/a-call-sums-up-what-it-handed-out.test.tsx	begins again with each call, and a call from Home keeps nothing	yes
 apps/desktop/src/renderer/src/a-call-sums-up-what-it-handed-out.test.tsx	is refused when saved only for a to-do no call could hold	yes
+apps/desktop/src/renderer/src/a-call-with-chatgpt-wears-an-orb.test.tsx	is a canvas the size of a face, and hidden from screen readers	yes
 apps/desktop/src/renderer/src/a-called-link-says-what-leaves-the-computer.test.tsx	offers the new kind and its privacy and Ask words, with a save-first message for a new routine	yes
 apps/desktop/src/renderer/src/a-called-link-says-what-leaves-the-computer.test.tsx	tells a browser the link stays on this computer, with no Copy or New link	yes
 apps/desktop/src/renderer/src/a-cancelled-run-spent-nothing.test.ts	says nothing at all about a run that reported nothing	yes
@@ -4964,6 +4972,16 @@ apps/desktop/src/renderer/src/a-turns-steps-read-like-claude-code.test.ts	cuts a
 apps/desktop/src/renderer/src/a-turns-steps-read-like-claude-code.test.ts	offers shorter forms: names give way to counts, then the last phrases to "and N more"	yes
 apps/desktop/src/renderer/src/a-turns-steps-read-like-claude-code.test.ts	leaves a thought out of a line with other steps, and has nothing shorter for a lone failure	yes
 apps/desktop/src/renderer/src/a-verbose-transcript-opens-every-step.test.tsx	times the folded line and the open steps	yes
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	opens, and hangs up everything: microphone, connection, and Codex	yes
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	turns the microphone off when the audio cannot be built (#8)	yes
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	stops Codex’s call when its answer is refused here (#9)	yes
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	gives up in words when the connection never comes up (#10)	no
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	is reached by End while Codex is still placing it (#5)	yes
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	says a dropped call dropped, after a disconnection that does not come back (#10)	no
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	keeps a call whose connection comes back in time	no
+apps/desktop/src/renderer/src/a-voice-is-heard-before-it-is-chosen.test.tsx	names the voice it plays, and says it is a play	yes
+apps/desktop/src/renderer/src/a-voice-is-heard-before-it-is-chosen.test.tsx	waits for a voice to be picked, and is not there without a way to play one	yes
+apps/desktop/src/renderer/src/a-voice-is-heard-before-it-is-chosen.test.tsx	sits beside Talk's voice in Settings	yes
 apps/desktop/src/renderer/src/a-waiting-conversation-is-first-in-the-sidebar.test.tsx	keeps a waiting parent and its nested conversations visible exactly once	yes
 apps/desktop/src/renderer/src/a-waiting-conversation-is-first-in-the-sidebar.test.tsx	stands above a running row with an amber mark and words, even when nested	yes
 apps/desktop/src/renderer/src/a-week-with-scout-is-one-card.test.tsx	is one card, its lines under its sentence, its one suggestion as its button	yes
@@ -6868,6 +6886,12 @@ apps/desktop/src/renderer/src/voice-capture-closes-every-track.test.ts	readies t
 apps/desktop/src/renderer/src/voice-capture-closes-every-track.test.ts	closes the audio graph when microphone access is denied	yes
 apps/desktop/src/renderer/src/voice-capture-closes-every-track.test.ts	stops even a device granted after Escape while its prompt was pending	yes
 apps/desktop/src/renderer/src/voice-capture-closes-every-track.test.ts	cancel returns no WAV and clears RMS	yes
+apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	says allowing OpenAI is done on the computer, instead of asking here	no
+apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	says the download is made on the computer, and asks the computer's settings, not this system	no
+apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	says the key is added on the computer	no
+apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	records here and types through the computer once it is allowed there	no
+apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	says a refusal for what it is, not a microphone to check	no
+apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	asks to allow OpenAI there, as ever	yes
 apps/desktop/src/renderer/src/voice-typing-is-editable-and-cancellable.test.tsx	does not draw a microphone on %s	yes
 apps/desktop/src/renderer/src/voice-typing-is-editable-and-cancellable.test.tsx	draws it on a Mac too	yes
 apps/desktop/src/renderer/src/voice-typing-is-editable-and-cancellable.test.tsx	draws it on Windows and loads nothing on mount	yes
