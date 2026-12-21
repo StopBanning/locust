@@ -960,9 +960,9 @@ fn an_unconfirmed_first_start_is_not_said_on_the_later_starts_row() {
     assert!(drawn(&rt), "the new conversation's box does");
 }
 
-/// The engine of a window whose sends are `test_send`'s: what it runs, and every Stop that reached it.
+/// The engine of a window whose sends are `test_send`'s, and every Stop that reached it. A turn it was asked to stop
+/// is still its own while it winds down, as in native.rs `stop`, so a second Stop would reach it too.
 struct Turns {
-    running: std::sync::Mutex<Vec<String>>,
     stops: std::sync::Mutex<Vec<String>>,
     refuses: Option<&'static str>,
 }
@@ -971,12 +971,10 @@ impl locust_core::engine_api::EngineApi for Turns {
     fn send(&self, _: native::Send, _: native::Origin) -> Result<Started, String> { unreachable!() }
     fn stop(&self, id: &str) -> Result<String, String> {
         self.stops.lock().unwrap().push(id.to_owned());
-        if let Some(why) = self.refuses { return Err(why.into()); }
-        self.running.lock().unwrap().retain(|turn| turn != id);
-        Ok("Stop requested".into())
+        self.refuses.map_or_else(|| Ok("Stop requested".into()), |why| Err(why.into()))
     }
-    fn owns(&self, id: &str) -> bool { self.running.lock().unwrap().iter().any(|turn| turn == id) }
-    fn running(&self) -> Vec<String> { self.running.lock().unwrap().clone() }
+    fn owns(&self, id: &str) -> bool { TURNS.contains(&id) }
+    fn running(&self) -> Vec<String> { TURNS.map(String::from).into() }
     fn waiting(&self) -> Vec<locust_core::approval::Request> { Vec::new() }
     fn decide(&self, _: &str, _: locust_core::approval::Decision, _: Option<String>) -> Result<(), String> { unreachable!() }
     fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { unreachable!() }
@@ -986,6 +984,9 @@ impl locust_core::engine_api::EngineApi for Turns {
     fn wait_for_shutdown(&self) {}
     fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { Vec::new() }
 }
+
+/// The two starts' turns, both running.
+const TURNS: [&str; 2] = ["first-start", "second-start"];
 
 impl Turns {
     fn stops(&self) -> Vec<String> { self.stops.lock().unwrap().clone() }
@@ -1022,7 +1023,6 @@ fn stop_pressed_on_the_second_start(refuses: Option<&'static str>) -> StoppedSta
     let folder = with_a_queue_file(&mut starts.rt);
     let hook = native::hooks::install(starts.rt.state.data.clone().unwrap(), None);
     let turns = Arc::new(Turns {
-        running: std::sync::Mutex::new(vec!["first-start".into(), "second-start".into()]),
         stops: Default::default(),
         refuses,
     });
@@ -1062,7 +1062,6 @@ fn stop_on_a_start_then_home_stops_the_turn_once_it_is_accepted() {
     answer(&mut rt, &second, &landed, started("second-start"));
     settle_stops(&mut rt);
     assert_eq!(turns.stops(), ["second-start"]);
-    assert_eq!(turns.running.lock().unwrap().as_slice(), ["first-start"]);
     assert!(pages::is(&rt.state, pages::Page::Home), "the person stays where they are");
     assert_eq!(conversation_draft_key(&rt.state), Some(fresh));
     assert_eq!(rt.state.stopped_by_you.as_deref(), Some("second-start"), "its receipt says who stopped it");
@@ -1084,8 +1083,7 @@ fn stop_on_a_start_left_behind_leaves_the_conversation_on_screen_running() {
     rt.update_if(|s, tx| poll(s, 0.0, tx));
     assert!(!rt.state.stopping.is_pending(), "the conversation on screen is not the one stopping");
     settle_stops(&mut rt);
-    assert_eq!(turns.stops(), ["second-start"]);
-    assert_eq!(turns.running.lock().unwrap().as_slice(), ["first-start"], "the one on screen keeps running");
+    assert_eq!(turns.stops(), ["second-start"], "the one on screen is never asked to stop");
     assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("first-start"));
 }
 
@@ -1105,7 +1103,6 @@ fn stop_on_a_start_opened_again_before_its_answer_is_sent_once() {
     press(&mut rt, "sidebar-home-button");
     settle_stops(&mut rt);
     assert_eq!(turns.stops(), ["second-start"], "one press, one Stop");
-    assert_eq!(turns.running.lock().unwrap().as_slice(), ["first-start"]);
     let _ = first.send(Err(REFUSAL.into()));
 }
 
@@ -1122,6 +1119,8 @@ fn a_stop_that_fails_for_a_start_left_behind_is_said_like_any_failed_stop() {
     assert_eq!(turns.stops(), ["second-start"], "it is not tried again");
     assert_eq!(rt.state.status, WHY);
     assert!(rt.state.status_tone == StatusTone::Red);
+    assert!(pages::is(&rt.state, pages::Page::Home));
+    assert!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(WHY)), "drawn over the box on screen");
     assert_eq!(rt.state.stop_acknowledged, None, "still running, so Stop is offered on it again");
     let _ = first.send(Err(REFUSAL.into()));
 }
