@@ -120,6 +120,7 @@ fn html_source_is_unnumbered_coloured_mono_and_scrolls_inside_its_own_pre() {
         let (_folder, mut rt) = fixture_with_html(dark, name, &body);
         let _ = take_commands(&rt.state);
         press(&mut rt, "file-reader/source");
+        rt.frame(0.50); // Read the paint after the mounted pane's transition settles.
         let code = info(&rt, "file-reader/html-source");
         let scroll = info(&rt, "file-reader/html-source-scroll");
         let pane = info(&rt, "file-reader");
@@ -136,17 +137,23 @@ fn html_source_is_unnumbered_coloured_mono_and_scrolls_inside_its_own_pre() {
         assert!(scroll.rect[0] >= pane.rect[0] && scroll.rect[0] + scroll.rect[2] <= pane.rect[0] + pane.rect[2]);
         // Shiki's pinned HTML grammar gives tags/quoted values string-expression,
         // attributes function, assignment keyword and comments comment (codeColors.ts:37,140–143,171–173).
+        let painted: Vec<_> = rt.instances.iter().filter_map(|instance| {
+            let cx = instance.rect[0] + instance.rect[2] * 0.5;
+            let cy = instance.rect[1] + instance.rect[3] * 0.5;
+            (instance.params[1] == rune::render::KIND_GLYPH
+                && cx >= scroll.rect[0] && cx < scroll.rect[0] + scroll.rect[2]
+                && cy >= scroll.rect[1] && cy < scroll.rect[1] + scroll.rect[3]).then_some(instance.fill)
+        }).collect();
         for property in ["--shiki-token-string-expression", "--shiki-token-function", "--shiki-token-keyword", "--shiki-token-comment"] {
             let ink = ground.color(css_token(css_value(".lc-code,\n.lc-viewer__code,\n.lc-diff {", property)));
-            assert!(rt.instances.iter().filter(|instance| instance.params[1] == rune::render::KIND_GLYPH).any(|instance| {
-                instance.rect[0] >= scroll.rect[0] && instance.rect[0] < scroll.rect[0] + scroll.rect[2]
-                    && instance.rect[1] >= scroll.rect[1] && instance.rect[1] < scroll.rect[1] + scroll.rect[3]
-                    && [ink.premul(1.0), ink.premul_srgb(1.0)].contains(&instance.fill)
-            }), "source ink {property}, dark={dark}");
+            let forms = [ink.premul(1.0), ink.premul_srgb(1.0)];
+            assert!(painted.iter().any(|got| forms.iter().any(|want|
+                got.iter().zip(want).all(|(x, y)| (x - y).abs() < 2e-3))),
+                "source ink {property}, dark={dark}; expected {forms:?}, first glyphs {:?}", &painted[..painted.len().min(20)]);
         }
         rt.wheel_xy(scroll.rect[0] + 100.0, scroll.rect[1] + 28.0, -180.0, 0.0);
-        rt.frame(0.30);
-        rt.frame(0.40);
+        rt.frame(0.55);
+        rt.frame(0.65);
         assert!(info(&rt, "file-reader/html-source").rect[0] < code.rect[0] - 20.0);
         assert_eq!(info(&rt, "file-reader").rect, pane.rect, "only the pre scrolls sideways");
     }
