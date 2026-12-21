@@ -84,7 +84,7 @@ fn window() -> (Fixture, Runtime<State>) {
         });
     }
     crate::pages::show(&mut s, crate::pages::Page::Compare);
-    let mut rt = Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1450.0, 1350.0), Env::new(true, 1.0));
+    let mut rt = Runtime::new(s, crate::view, (1450.0, 1350.0), Env::new(true, 1.0));
     settle(&mut rt);
     (Fixture { folder, worktree: worktree.canonicalize().unwrap(), compare, store }, rt)
 }
@@ -129,6 +129,7 @@ fn job183_a46_an_open_in_the_second_column_uses_its_own_worktree() {
     let open = key(&rt, OPEN).expect("Open for the checked column file");
     press(&mut rt, &open);
     assert_eq!(rt.state.file_view_folder.as_ref(), Some(&f.worktree));
+    assert!(rt.find("file-reader").is_some(), "the real viewer mounts beside Compare");
     assert_eq!(rt.state.file_view.as_ref().and_then(|(_, text)| text.as_deref().ok()), Some("the second column's current words"));
 }
 
@@ -171,4 +172,16 @@ fn job183_a46_a_link_outside_the_column_is_not_opened_or_revealed() {
     press(&mut rt, &reveal);
     assert!(rt.state.file_view.is_none(), "the old Open cannot follow a replacement link out of the worktree");
     assert!(REVEALS.with_borrow(|targets| targets.as_ref().unwrap().is_empty()));
+}
+
+// case: apps/desktop/src/renderer/src/components/CompareView.tsx:411–418 — when a copy is gone, its old path cannot read another workspace.
+#[test]
+fn job183_a46_deleting_a_copy_does_not_fall_back_to_the_conversation() {
+    let (f, mut rt) = window();
+    open_activity(&mut rt);
+    let open = key(&rt, OPEN).expect("Open was available before the copy disappeared");
+    std::fs::remove_dir_all(&f.worktree).unwrap();
+    press(&mut rt, &open);
+    assert!(rt.state.file_view.is_none());
+    assert!(key(&rt, OPEN).is_none());
 }
