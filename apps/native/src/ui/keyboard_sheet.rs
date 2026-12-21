@@ -182,7 +182,7 @@ pub(super) fn view_on(s: &State, p: &Palette, platform: &str) -> El {
         frame = frame.box_shadow(shadow);
     }
     // Keep focus and outside dismissal on the inner frame, not on this sizing box.
-    col().w_full().h_full().padding(l.t.px("space-8") / 2.0).center().child(frame
+    col().w_full().h_full().padding(l.t.px("space-8") / 2.0).center().child(crate::window_glass::frosted_surface(s, p.dark, frame)
         .modal(false, move |s: &mut State| close(s, generation))
         .child(header)
         .child(col().key("keyboard-scroll").w_full().min_h(0.0).shrink()

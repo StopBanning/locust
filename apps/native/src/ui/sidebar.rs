@@ -1021,6 +1021,11 @@ pub(super) fn source_menu_layer(s: &State, p: &Palette) -> Vec<El> {
     if s.sidebar_source_open && source_menu_shown(s) {
         let l = crate::look::controls::Look::new(p.dark);
         source_select(s).build(&l.k, &mut layer);
+        // The list itself, the last laid (rune-kit select.rs `build`), and not the clear press target under it: Select.tsx
+        // draws it as `.lc-menu`.
+        if let Some(list) = layer.pop() {
+            layer.push(crate::window_glass::frosted_surface(s, p.dark, list));
+        }
     }
     layer.into_iter().map(|e| e.on_key(source_key)).collect()
 }

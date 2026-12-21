@@ -3280,7 +3280,7 @@ fn splash_view(s: &State, p: &Palette) -> El {
                 s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
             }))
         .child(controls::primary_button(&l, changelog::GOT_IT, false).key("whats-new-got-it").on_press(close_whats_new));
-    panel.child(col().w_full().shrink().min_h(0.0).clip_rounded(radius)
+    crate::window_glass::frosted_surface(s, p.dark, panel).child(col().w_full().shrink().min_h(0.0).clip_rounded(radius)
         .child(head).child(body).child(foot))
 }
 

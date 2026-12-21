@@ -304,9 +304,9 @@ fn view_at(s: &State, p: &Palette, now_ms: i64) -> El {
         .child(text("Only the words come in; the steps it took stay in the session. Your next message continues it in its own folder.")
             .key("import-dialog-note").font(type_::BODY).color(l.c("text-muted")).grow(1.0).min_w(0.0).wrap())
         .child(controls::button(&l, "Close", Tone::Neutral, false).border_layout().key("import-dialog-close").on_press(close));
-    controls::dialog(&l, "Import a conversation",
+    crate::window_glass::frosted_surface(s, p.dark, controls::dialog(&l, "Import a conversation",
         Some(text("the last 30 days").font(type_::BODY).color(l.c("text-muted")).shrink().truncate()),
-        card, foot, |x| x.key("import-dialog-x").on_press(close))
+        card, foot, |x| x.key("import-dialog-x").on_press(close)))
         // shell.css:22428—Import overrides the shared 560px cap.
         .max_w(640.0).key("import-dialog")
 }

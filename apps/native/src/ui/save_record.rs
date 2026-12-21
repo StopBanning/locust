@@ -179,7 +179,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         );
     }
 
-    card.child(
+    crate::window_glass::frosted_surface(s, p.dark, card).child(
         row()
             .w_full()
             .gap(8.0)

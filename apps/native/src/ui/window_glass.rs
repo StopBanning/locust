@@ -287,12 +287,16 @@ pub(crate) fn liquid_washes(dark: bool) -> (Color, Color, Color) {
 /// `--lc-liquid-blur: blur(26px) saturate(1.7)` (shell.css:25403): the blur's radius in points and its saturation.
 pub(crate) const LIQUID_BLUR: (f32, f32) = (26.0, 1.7);
 
+/// `--lc-liquid-float` (shell.css:25402,25423): the tint over the blur of whatever floats.
+pub(crate) fn liquid_float(dark: bool) -> Color {
+    if dark { color("#1e2122").alpha(0.68) } else { color("#fcfbf9").alpha(0.74) }
+}
+
 /// The in-window glass of raised surfaces, not a blur of the desktop.
 pub(crate) fn frosted_surface(s: &State, dark: bool, surface: El) -> El {
     if !liquid(s) { return surface; }
-    // shell.css:25402–25403,25423,25493–25509 at af9822642.
-    let tint = if dark { color("#1e2122").alpha(0.68) } else { color("#fcfbf9").alpha(0.74) };
-    surface.fill(tint).border(1.0, liquid_washes(dark).2).backdrop_blur_saturated(LIQUID_BLUR.0, LIQUID_BLUR.1)
+    // shell.css:25494–25509. The rule outweighs each float's own `:hover` and `:focus-within` ground and edge.
+    surface.fill(liquid_float(dark)).border(1.0, liquid_washes(dark).2).backdrop_blur_saturated(LIQUID_BLUR.0, LIQUID_BLUR.1)
 }
 
 /// The message box in Liquid glass (shell.css `:root[data-look='liquid'] .lc-composer__box`): a half-point rim in

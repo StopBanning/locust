@@ -1563,7 +1563,7 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
     for shadow in l.t.shadows("shadow-palette") {
         dialog = dialog.box_shadow(shadow);
     }
-    dialog
+    crate::window_glass::frosted_surface(s, p.dark, dialog)
         .child(head)
         .child(el().key("team-dialog-head-edge").w_full().h(1.0).fill(l.c("border-hairline")))
         .child(col().key("team-dialog-body").w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(body))
@@ -3311,8 +3311,8 @@ fn share_card_view(s: &State, p: &Palette) -> El {
     let foot = row().w_full().justify_end().gap(l.t.px("space-3"))
         .child(button(&l, "Close", Tone::Neutral, false).key("team-card-footer-close").on_press(close_share_card))
         .child(save);
-    dialog(&l, "Share your team", None, body, foot, |close| close.key("team-card-close").on_press(close_share_card))
-        .max_w(TEAM_CARD_DIALOG_WIDTH)
+    crate::window_glass::frosted_surface(s, p.dark, dialog(&l, "Share your team", None, body, foot, |close| close.key("team-card-close").on_press(close_share_card)))
+        .key("team-card-frame").max_w(TEAM_CARD_DIALOG_WIDTH)
 }
 
 fn share_card_art(picture: &ShareCardPicture, l: &crate::look::controls::Look) -> El {

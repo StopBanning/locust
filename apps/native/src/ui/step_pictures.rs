@@ -204,14 +204,8 @@ fn card(image: &rune::Image, path: &str, caption: Option<&str>, open: bool, focu
 
 /// The shared surface around the zoom controls. Liquid floats over the picture (shell.css:25376-25409,
 /// 25479-25487 at 3f8b2e0b2), so frost the content already painted behind it, not the desktop.
-fn zoom_tools_surface(tools: El, l: &crate::look::controls::Look, liquid: bool, dark: bool) -> El {
-    if liquid {
-        let tint = if dark { color("#1e2122").alpha(0.68) } else { color("#fcfbf9").alpha(0.74) };
-        let rim = Color::WHITE.alpha(if dark { 0.13 } else { 0.55 });
-        tools.fill(tint).border(1.0, rim).backdrop_blur(26.0)
-    } else {
-        tools.fill(l.c("bg-raised")).border(1.0, l.c("border-hairline"))
-    }
+fn zoom_tools_surface(s: &State, tools: El, l: &crate::look::controls::Look) -> El {
+    crate::window_glass::frosted_surface(s, l.dark, tools.fill(l.c("bg-raised")).border(1.0, l.c("border-hairline")))
 }
 
 /// The picture in the file viewer, zoomed and panned in its own pane (ZoomableImage.tsx at 3f8b2e0b2). The pane fills
@@ -323,7 +317,7 @@ pub(super) fn viewer_picture(s: &State, image: &rune::Image, path: &str, p: &Pal
         .child(fit_btn)
         .child(zoom_in)
         .child(actual_btn);
-    tools = zoom_tools_surface(tools, &l, liquid, p.dark);
+    tools = zoom_tools_surface(s, tools, &l);
     for shadow in l.t.shadows("shadow-dropdown") {
         tools = tools.box_shadow(shadow);
     }

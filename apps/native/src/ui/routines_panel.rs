@@ -739,7 +739,7 @@ pub(super) fn dialog_layer(s: &State, p: &Palette) -> Option<El> {
         .py(l.t.px("space-8") / 2.0)
         .center().fill(l.c("overlay-scrim")).backdrop_blur(l.t.px("scrim-blur"))
         .transition(routine_dialog_entry(rune::Transition::opacity(), motion::COMMAND_PALETTE_SCRIM_ENTRY, reduced))
-        .child(frame.transition(routine_dialog_entry(rune::Transition::opacity()
+        .child(crate::window_glass::frosted_surface(s, p.dark, frame).transition(routine_dialog_entry(rune::Transition::opacity()
             .combined(rune::Transition::offset(0.0, motion::COMMAND_PALETTE_ENTRY_Y))
             .combined(rune::Transition::scale(motion::COMMAND_PALETTE_ENTRY_SCALE)), motion::ROUTINE_DIALOG_ENTRY, reduced)))
         .children(new_runner_menu(s, p))

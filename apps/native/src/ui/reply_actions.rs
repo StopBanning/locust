@@ -31,7 +31,7 @@ pub struct CopyFeedback {
     pub(super) refusal: Option<String>,
 }
 
-fn body_key(body: &str) -> u64 {
+pub(super) fn body_key(body: &str) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     body.hash(&mut hasher);
     hasher.finish()

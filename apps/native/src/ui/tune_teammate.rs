@@ -903,7 +903,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
         .child(crate::look::controls::ghost_button(&l, "Cancel").key("tune-cancel").on_press(move |s| cancel_tune(s, opening)))
         .child(run);
-    let modal = modal.child(head).child(body).child(foot);
+    let modal = crate::window_glass::frosted_surface(s, p.dark, modal.child(head).child(body).child(foot));
 
     Some(
         el().key("tune-backdrop")

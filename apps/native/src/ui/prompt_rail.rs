@@ -382,7 +382,9 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
                 jump(s, index, &key_owned, tx);
             });
         if s.prompt_rail.hovered == Some(index) {
-            mark = mark.child(
+            mark = mark.child(crate::window_glass::frosted_surface(
+                s,
+                p.dark,
                 col()
                     .key("prompt-rail-tip")
                     .anchored_fit(
@@ -409,7 +411,7 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
                             .font(l.ty.body)
                             .color(l.c("text-muted")),
                     ),
-            );
+            ));
         }
         track = track.child(mark);
     }

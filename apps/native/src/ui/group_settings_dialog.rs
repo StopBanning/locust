@@ -344,11 +344,11 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         }));
     let subtitle = text(panel.group_name.clone()).key("group-settings-name").font(type_::BODY)
         .color(l.c("text-muted")).min_w(0.0).shrink().truncate();
-    dialog(&l, "Project settings", Some(subtitle), body, actions, |close_button| {
+    crate::window_glass::frosted_surface(s, p.dark, dialog(&l, "Project settings", Some(subtitle), body, actions, |close_button| {
         close_button.key("group-settings-close").on_press(move |s: &mut State| {
             if shown_group(s, &close_id, generation) { close(s); }
         })
-    }).key("group-settings-dialog").label(format!("Project settings for {}", panel.group_name))
+    })).key("group-settings-dialog").label(format!("Project settings for {}", panel.group_name))
 }
 
 #[cfg(test)]

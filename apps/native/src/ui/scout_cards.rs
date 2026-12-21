@@ -1654,13 +1654,13 @@ pub(super) fn invite_dialog(s: &State, p: &Palette) -> El {
         });
 
     let actions = vec![turn_on_btn, not_now_btn, close_btn];
-    col()
+    crate::window_glass::frosted_surface(s, p.dark, col()
         .w(440.0)
         .padding(20.0)
         .gap(14.0)
         .radius(crate::look::shape::SCOUT_CARDS_INVITE_DIALOG_CORNER)
         .fill(l.c("bg-raised"))
-        .border(1.0, l.c("dialog-edge"))
+        .border(1.0, l.c("dialog-edge")))
         .key("scout-invite-dialog")
         // ScoutCards.tsx:271.
         .role("dialog")

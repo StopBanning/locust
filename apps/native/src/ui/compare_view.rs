@@ -4097,7 +4097,7 @@ fn compare_model_picker(s: &State, l: &crate::look::controls::Look, choices: &[M
         menus.push(col().key("compare-judge-menu-layer").absolute(0.0, 0.0).w_full().h_full()
             .child(el().key("compare-judge-menu-scrim").absolute(0.0, 0.0).w_full().h_full()
                 .role("presentation").on_press(|s: &mut State| s.compare.judge_menu = None))
-            .child(surface));
+            .child(crate::window_glass::frosted_surface(s, l.dark, surface)));
     }
     Some(face)
 }

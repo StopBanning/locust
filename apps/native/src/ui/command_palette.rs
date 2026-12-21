@@ -277,7 +277,7 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
     for shadow in l.t.shadows("shadow-palette") {
         palette = palette.box_shadow(shadow);
     }
-    palette
+    crate::window_glass::frosted_surface(s, p.dark, palette)
         .child(
             col()
                 .key("palette-head")

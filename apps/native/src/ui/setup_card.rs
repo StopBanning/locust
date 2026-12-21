@@ -264,7 +264,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     for shadow in l.t.shadows("shadow-palette") {
         frame = frame.box_shadow(shadow);
     }
-    Some(frame.role("dialog").label(format!("{}’s setup", teammate.name))
+    Some(crate::window_glass::frosted_surface(s, p.dark, frame).role("dialog").label(format!("{}’s setup", teammate.name))
         .child(col().w_full().shrink().min_h(0.0).clip_rounded(radius)
             .child(head)
             .child(col().key("setup-scroll").w_full().shrink().min_h(0.0).padding(18.0)

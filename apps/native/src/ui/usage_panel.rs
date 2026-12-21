@@ -206,7 +206,7 @@ fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
         frame = frame.box_shadow(shadow);
     }
     // Clip the interior, not the dialog's shadow.
-    frame.child(col().w_full().shrink().min_h(0.0).clip_rounded(crate::look::shape::USAGE_PANEL_DIALOG_CLIP)
+    crate::window_glass::frosted_surface(s, p.dark, frame).child(col().w_full().shrink().min_h(0.0).clip_rounded(crate::look::shape::USAGE_PANEL_DIALOG_CLIP)
         .child(head)
         .child(col().key("usage-scroll").w_full().shrink().min_h(0.0).px(24.0).pt(22.0).pb(26.0)
             .scroll(ScrollSpec { stick_bottom: false }).child(body))

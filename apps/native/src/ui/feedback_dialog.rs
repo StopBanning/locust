@@ -494,7 +494,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .child(el().grow(1.0)).child(email)
         .child(send);
     // FeedbackDialog.tsx:135–141: the band holds only the title, without a header close button.
-    dialog(&l, "Send feedback", None, body, foot, |_| el()).key("feedback-sheet")
+    crate::window_glass::frosted_surface(s, p.dark, dialog(&l, "Send feedback", None, body, foot, |_| el())).key("feedback-sheet")
 }
 
 #[cfg(test)]

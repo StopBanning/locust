@@ -84,7 +84,8 @@ pub(super) fn thread_find_bar(s: &State, p: &Palette) -> Option<El> {
             })
         }));
     // `.lc-threadfind__box` (shell.css:7064): the bar, and under it at its right edge the button for earlier turns.
-    let mut boxed = col().key("find-box").items_end().gap(l.t.px("space-2")).mt(l.t.px("space-3")).raise().child(bar);
+    let mut boxed = col().key("find-box").items_end().gap(l.t.px("space-2")).mt(l.t.px("space-3")).raise()
+        .child(crate::window_glass::frosted_surface(s, p.dark, bar));
     if s.find_earlier_turns > 0 && !s.find_query.text.trim().is_empty() {
         let n = s.find_earlier_turns;
         let label = if n == 1 {

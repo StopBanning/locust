@@ -550,6 +550,285 @@ fn the_actual_usage_float_paints_frost_behind_its_content_only_in_liquid() {
     }
 }
 
+/// One floating surface as the window draws it: `seed` before the first frame, `open` once that has settled, then a
+/// press on `press`. `normal` is its fill in Standard.
+struct Float {
+    id: &'static str,
+    normal: fn(&crate::look::controls::Look) -> Color,
+    seed: fn(&mut State),
+    open: fn(&mut State),
+    press: Option<&'static str>,
+    view: fn(&State, &mut Cx<State>) -> El,
+}
+
+/// Where a selector of Electron's frosted list is drawn here.
+enum Drawn {
+    Here(Vec<Float>),
+    /// By a test of its own: the file's text and the test's name.
+    Tested(&'static str, &'static str),
+    /// Not by Rune: why the page's blur cannot reach it.
+    Native(&'static str),
+}
+
+fn raised(l: &crate::look::controls::Look) -> Color {
+    l.c("bg-raised")
+}
+
+fn raised_2(l: &crate::look::controls::Look) -> Color {
+    l.c("bg-raised-2")
+}
+
+fn palette_raised(l: &crate::look::controls::Look) -> Color {
+    Palette::new(l.dark).raised
+}
+
+fn nothing(_: &mut State) {}
+
+/// In the whole window, over the page `seed` leaves it on.
+fn float(id: &'static str, normal: fn(&crate::look::controls::Look) -> Color, seed: fn(&mut State), open: fn(&mut State)) -> Float {
+    Float { id, normal, seed, open, press: None, view: crate::view }
+}
+
+/// Drawn by its own view, where the window needs a store or a measured layout to reach it.
+fn alone(id: &'static str, normal: fn(&crate::look::controls::Look) -> Color, seed: fn(&mut State), view: fn(&State, &mut Cx<State>) -> El) -> Float {
+    Float { id, normal, seed, open: nothing, press: None, view }
+}
+
+fn over_page(s: &State, float: impl FnOnce(&Palette) -> Option<El>) -> El {
+    el().w_full().h_full().children(float(&Palette::new(s.appearance.unwrap())))
+}
+
+fn a_teammate(id: &str, name: &str) -> Teammate {
+    Teammate {
+        id: id.into(), name: name.into(), role: "Code".into(), runtime: Some("codex".into()), model: None, account: None,
+        busy: false, runs_in: "ask".into(), folder: None,
+    }
+}
+
+fn a_room(s: &mut State) {
+    use locust_core::room_store::{PublicRoom, RoomTask};
+    s.teammates = vec![a_teammate("tm_wren", "Wren"), a_teammate("tm_gem", "Gem")];
+    crate::pages::show(s, crate::pages::Page::Rooms);
+    s.rooms.active = crate::room_screen::RoomView::Room("room_style".into());
+    s.rooms.rooms = vec![PublicRoom {
+        room_id: "room_style".into(), name: "Style".into(), teammate_ids: vec!["tm_wren".into(), "tm_gem".into()],
+        created_at: "2026-09-11T09:59:00.000Z".into(), posts: Vec::new(),
+        tasks: vec![RoomTask {
+            task_id: "rt_1".into(), text: "Pick one".into(), owner_id: None, state: "todo".into(), mission_id: None,
+            handed_by: None, handed_without_note: false, at: "2026-09-11T10:00:00.000Z".into(),
+        }],
+    }];
+}
+
+fn a_judged_comparison(s: &mut State) {
+    *s = crate::working_spark::working_spark_tests::benchmark(false, false);
+    s.compare.compares[0].judge = None;
+    for mission in ["cmp_origin_a", "cmp_origin_b"] {
+        s.compare.snapshots.get_mut(mission).unwrap().items.push(ledger::Item::Assistant {
+            item_id: mission.into(), text: "A finished answer.".into(), r#final: true,
+        });
+    }
+    s.models.insert("opencode".into(), vec![engine::Models {
+        teammate: None, runtime: "opencode".into(), model: None, effort: None,
+        models: (0..3).map(|i| engine::Model {
+            id: format!("opencode/judge-{i}"), name: format!("Judge {i}"), efforts: vec![],
+        }).collect(),
+    }]);
+}
+
+const STATUS_TABLE: &str = "| Task | Status |\n| --- | --- |\n| **Billing** rename | Blocked |\n";
+
+/// Every surface that wears each class of Electron's frosted list (shell.css:25494-25497).
+fn drawn_as(selector: &str) -> Option<Drawn> {
+    use crate::pages::{show, Page};
+    use Drawn::{Here, Native, Tested};
+    Some(match selector {
+        ".lc-dialog" => Here(vec![
+            float("keyboard-sheet", raised_2, nothing, |s| s.keyboard_sheet.open = true),
+            float("tune-modal", raised_2, nothing, |s| s.tune_card = Some(crate::tune_teammate::sample_card("claude"))),
+            float("usage-dialog", raised_2, nothing, |s| s.usage_panel.open = true),
+            float("setup-card", raised_2, |s| s.teammates.push(a_teammate("tm_wren", "Wren")),
+                |s| { crate::setup_card::open_for_teammate(s, "tm_wren"); }),
+            float("import-dialog", raised_2, nothing, |s| s.import_dialog.open = true),
+            alone("team-form", raised_2, |s| { crate::people_panel::open_new(s); },
+                |s, _| over_page(s, |p| Some(crate::people_panel::edit_form(s, p)))),
+            float("team-card-frame", raised_2, nothing, |s| s.people_panel.share_card_open = true),
+            float("scout-invite-dialog", raised, nothing, |s| s.scout.invite_open = true),
+            float("whats-new-splash", raised_2, nothing, |s| s.home.splash_open = true),
+            float("routine-templates-dialog", raised_2, |s| show(s, Page::Routines), |s| s.routines.templates_open = true),
+            float("group-settings-dialog", raised_2, nothing, |s| s.group_settings.open = true),
+            float("feedback-sheet", raised_2, nothing, |s| s.feedback_dialog.open = true),
+            float("save-record-dialog", palette_raised, nothing, |s| { crate::save_record::open(s, "m1"); }),
+        ]),
+        ".lc-palette" => Here(vec![float("command-palette", raised_2, nothing, |s| s.palette_open = true)]),
+        ".lc-menu" => Here(vec![
+            Float { press: Some("glass-select"), ..alone("glass-select-menu", raised_2, nothing, |s, _| {
+                use crate::settings_panel::components::{select, select_menu, Select, SelectOption};
+                let l = crate::look::controls::Look::new(s.appearance.unwrap());
+                let options = [SelectOption { key: "glass-option".into(), words: "Every hour".into(), disabled: false }];
+                let spec = || Select {
+                    key: "glass-select", label: "How often", current: Some(0), options: &options, disabled: false,
+                    width: 192.0, choose: |_, _| {},
+                };
+                col().w_full().h_full().child(select(&l, s, spec())).children(select_menu(&l, s, spec()))
+            }) },
+            Float {
+                press: Some("compare-judge-model"),
+                ..alone("compare-judge-model-menu", raised_2, a_judged_comparison,
+                    |s, _| crate::compare_view::view(s, &Palette::new(s.appearance.unwrap())))
+            },
+            float("folder-menu", raised_2, crate::menu_folder_scene, nothing),
+            float("mode-menu", raised_2, crate::mode_menu_scene, nothing),
+            float("compare-mode-menu", raised_2, |s| crate::composer_base_scene(s, false), |s| s.compare.mode_menu = true),
+            float("context-ring-menu", raised_2, crate::context_menu_scene, nothing),
+            float("room-menu", raised_2, a_room, |s| s.rooms.menu_open = true),
+            float("room-task-menu-rt_1", raised_2, a_room, |s| s.rooms.open_task_menu = Some("rt_1".into())),
+            float("sidebar-source-content", raised, crate::sidebar_sources_open_scene, nothing),
+        ]),
+        ".lc-slash" => Here(vec![
+            float("slash-menu", palette_raised, crate::composer_slash_scene, nothing),
+            float("at-menu", palette_raised, |s| { crate::composer_base_scene(s, false); s.draft.replace_text("@README"); }, nothing),
+            float("room-mention-popup", palette_raised, a_room, |s| s.rooms.draft.replace_text("@")),
+        ]),
+        ".lc-picker" => Here(vec![float("model-picker", raised_2, crate::menu_model_scene, nothing)]),
+        ".lc-context" => Here(vec![alone("row-menu", raised_2, a_row_menu, row_menu)]),
+        ".lc-context__sub" => Here(vec![alone("row-menu-sub-move-to", raised_2, a_row_menu, row_menu)]),
+        ".lc-railflyout" => Here(vec![alone("rail-flyout", raised_2, |s| {
+            s.teammates = vec![a_teammate("tm_wren", "Wren")];
+            s.rail_open = Some("tm_wren".into());
+            s.rail_pinned = true;
+        }, |s, _| over_page(s, |p| crate::rail::flyout(s, p, 0.0)))]),
+        // Under the pointer: the rim holds where Standard's edge lights.
+        ".lc-jumpdown" => Here(vec![float("jump-to-bottom", raised_2, crate::thread_next_scene, |s| {
+            s.thread_away = true;
+            s.jump_hover = true;
+        })]),
+        ".lc-commit" => Here(vec![alone("commit-form", raised_2, crate::commit_panel::scene,
+            |s, _| over_page(s, |p| crate::commit_panel::view(s, p)))]),
+        ".lc-statusmenu" => Here(vec![alone("status-change", |_| Color::TRANSPARENT, |s| {
+            s.status_change = Some(crate::reply_actions::StatusChange {
+                reply: crate::reply_actions::body_key(STATUS_TABLE), tone: "red".into(), item: "Billing rename".into(),
+            });
+        }, |s, _| over_page(s, |p| Some(crate::reply_actions::reply_in_thread(s, STATUS_TABLE, false, false, p))))]),
+        ".lc-changes__menu" | ".lc-agentcard" => Tested(include_str!("liquid_glass_tests.rs"),
+            "the_actual_usage_float_paints_frost_behind_its_content_only_in_liquid"),
+        ".lc-terminal__menu" => Here(vec![alone("terminal-shell-menu", raised, |s| {
+            s.terminal.open = true;
+            s.terminal.menu = true;
+            s.terminal.shells = ["zsh", "bash"].into_iter().map(|name| crate::terminal_panel::Shell {
+                id: name.into(), name: name.into(), file: format!("/bin/{name}").into(), args: Vec::new(),
+            }).collect();
+        }, |s, _| over_page(s, |p| Some(crate::terminal_panel::view_in(s, p, Some(1400.0)))))]),
+        // With the cursor in it: the rim holds where Standard's edge lights.
+        ".lc-threadfind__bar" => Here(vec![float("find-bar", raised, crate::thread_next_scene, crate::open_find)]),
+        ".lc-promptrail__tip" => Here(vec![alone("prompt-rail-tip", raised, |s| {
+            s.prompt_rail.viewport_rect = [0.0, 0.0, 1400.0, 800.0];
+            s.prompt_rail.column_rect = [200.0, 0.0, 800.0, 4000.0];
+            s.prompt_rail.hovered = Some(1);
+        }, |s, _| {
+            let asked: Vec<_> = (1..=5).map(|i| ledger::Item::User(format!("Question {i}"))).collect();
+            over_page(s, |p| crate::prompt_rail::view(s, &asked, p))
+        })]),
+        ".lc-zoomimage__tools" => Tested(include_str!("zoomable_image_liquid_tests.rs"),
+            "the_tools_frost_the_picture_only_in_liquid_with_each_themes_tint_rim_and_hover"),
+        ".lc-selectionask" => Here(vec![alone("selection-ask", raised_2, |s| {
+            s.selection_ask = Some(crate::side_chat::SelectionAskState { scope: "m1/ledger-item-1".into(), text: "A line".into() });
+        }, |s, _| over_page(s, |p| crate::side_chat::selection_ask_chip(s, p)))]),
+        ".lc-viewer__pointhint" => Native("an AppKit label over the web view, which Rune's blur cannot sample"),
+        _ => return None,
+    })
+}
+
+fn a_row_menu(s: &mut State) {
+    use crate::context_menu::{Item, MenuState};
+    let move_to = Item { submenu: Some(vec![Item::new("Inbox", "inbox")]), ..Item::new("Move to", "move") };
+    s.row_menu = Some(MenuState {
+        x: 300.0, y: 300.0, title: "Rows".into(), target: "m_one".into(), anchor: None, items: vec![move_to],
+        armed: None, open_sub: Some("Move to".into()),
+    });
+}
+
+fn row_menu(s: &State, cx: &mut Cx<State>) -> El {
+    let measured = cx.layout("row-menu").map(|r| (r[2], r[3]));
+    over_page(s, |p| crate::context_menu::view(s, p, (1400.0, 1800.0), measured))
+}
+
+fn shown(float: &Float, dark: bool, liquid: bool) -> Runtime<State> {
+    let settle = |rt: &mut Runtime<State>| {
+        for _ in 0..8 { rt.frame(0.05); }
+        rt.settle_all();
+        rt.frame(0.05);
+    };
+    let look = if liquid { LookChoice::Liquid } else { LookChoice::Standard };
+    let mut s = state(look, true, dark);
+    (float.seed)(&mut s);
+    // A scene picks a theme, and may start the state over.
+    s.mac_glass = true;
+    s.appearance = Some(dark);
+    s.layout_pref = "wide".to_owned();
+    s.settings_panel.look = look;
+    s.settings_panel.liquid_offered = true;
+    let mut rt = Runtime::new(s, float.view, (1400.0, 1800.0), Env::new(dark, 1.0));
+    settle(&mut rt);
+    rt.update(|s, _| (float.open)(s));
+    settle(&mut rt);
+    if let Some(key) = float.press {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key} to press"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+    }
+    rt
+}
+
+// case: everything that floats over the page is frosted, so nothing under it reads through
+// Electron apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts:195-211 checks its list against its
+// sheet; this draws every surface on that list. One at a time: Rune blurs four surfaces a frame at most.
+#[test]
+fn every_surface_on_electrons_frosted_list_is_frosted_only_in_liquid() {
+    let list = GLASS_CSS.split_once(":root[data-look='liquid'] :is(.lc-dialog").unwrap().1.split_once(')').unwrap().0;
+    let list = format!(".lc-dialog{list}");
+    let selectors: Vec<&str> = list.split(',').map(str::trim).collect();
+    assert_eq!(selectors.len(), 19, "{selectors:?}");
+    let mut native = Vec::new();
+    for selector in selectors {
+        match drawn_as(selector).unwrap_or_else(|| panic!("{selector} is frosted in Electron and is not placed here")) {
+            Drawn::Native(why) => native.push((selector, why)),
+            Drawn::Tested(file, name) => assert!(file.contains(&format!("#[test]\nfn {name}()")), "{selector}: {name}"),
+            Drawn::Here(floats) => for float in &floats {
+                for dark in [true, false] {
+                    let rt = shown(float, dark, true);
+                    assert_frost(&rt, float.id, dark, true, Color::TRANSPARENT);
+                    let rt = shown(float, dark, false);
+                    let card = info(&rt, float.id).unwrap_or_else(|| panic!("{} opens in Standard", float.id));
+                    let look = crate::look::controls::Look::new(dark);
+                    assert_eq!(card.fill, (float.normal)(&look), "{} keeps its Standard fill", float.id);
+                    // A dialog's scrim blurs the page in Standard too: only the surface itself must not.
+                    assert!(!rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_BACKDROP_BLUR
+                        && i.rect.iter().zip(card.rect).all(|(px, pt)| (px / i.params[3] - pt).abs() <= 1.0)),
+                        "{} is not frosted in Standard", float.id);
+                }
+            },
+        }
+    }
+    assert_eq!(native.len(), 1, "only the page's own hint is left out: {native:?}");
+}
+
+/// shell.css:25404 `--lc-bg-window: transparent` in Liquid glass: the way down's halo, a ring of the window's ground,
+/// is not painted over the glass; in Standard it is.
+#[test]
+fn the_way_downs_halo_is_the_windows_ground_so_it_goes_in_liquid() {
+    assert_eq!(glass_css_value(true, "--lc-bg-window:"), "transparent");
+    let Some(Drawn::Here(floats)) = drawn_as(".lc-jumpdown") else { panic!("the way down is drawn here") };
+    let halo = |liquid| {
+        let rt = shown(&floats[0], true, liquid);
+        let ground = crate::look::controls::Look::new(true).c("bg-window");
+        rt.presented_pose("jump-to-bottom").expect("the way down").shadows().iter().any(|s| s.spread == 4.0 && s.color == ground)
+    };
+    assert!(halo(false), "Standard rings it with the window's ground");
+    assert!(!halo(true), "Liquid does not");
+}
+
 // case: a floating panel that paints through a card inside it is frosted too
 // Electron af9822642 apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts:213–243.
 #[test]
