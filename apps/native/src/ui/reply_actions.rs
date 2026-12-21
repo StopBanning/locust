@@ -1854,38 +1854,9 @@ fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Opt
         Ok(body) if locust_core::page_preview::is_page_path(Path::new(&target.path)) => {
             pane = pane.child(crate::file_view_page::source_body(&l, body));
         }
-        // Anything else verbatim, in its own scroll box.
+        // Anything else verbatim, in its own scroll box: coloured, numbered and wrapped (file_code_view.rs).
         Ok(body) => {
-            let mut lines = col().w_full().gap(2.0);
-            for (i, line) in body
-                .lines()
-                .enumerate()
-                .skip(target.start.saturating_sub(4))
-            {
-                lines = lines.child(
-                    text(format!("{:4}  {line}", i + 1))
-                        .font(type_::LABEL)
-                        .color(p.text)
-                        .wrap_anywhere()
-                        .fill(if (target.start..=target.end).contains(&(i + 1)) {
-                            p.selected
-                        } else {
-                            p.sidebar
-                        }),
-                );
-            }
-            pane = pane.child(
-                    col()
-                        .key("file-reader/code")
-                        .padding(l.t.px("space-5"))
-                        .grow(1.0)
-                        .min_h(0.0)
-                        .w_full()
-                        .scroll(ScrollSpec {
-                            stick_bottom: false,
-                        })
-                        .child(lines),
-                );
+            pane = pane.child(crate::file_code_view::code_view(s, &l, p, target, body, viewer_width(window)));
         }
         Err(error) => pane = pane.child(text(error.clone()).color(p.red).wrap_anywhere()),
     }

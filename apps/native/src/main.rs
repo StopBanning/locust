@@ -153,6 +153,8 @@ mod elsewhere_cover;
 mod reply_actions;
 #[path = "ui/pdf_pages_ui.rs"]
 mod pdf_pages_ui;
+#[path = "ui/file_code_view.rs"]
+mod file_code_view;
 #[path = "ui/sheet_view.rs"]
 mod sheet_view;
 #[path = "ui/markdown_prep.rs"]
@@ -4604,6 +4606,8 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("reply-code-light", reply_code_light_scene),
     ("file-viewer", file_viewer_scene),
     ("file-viewer-light", file_viewer_light_scene),
+    ("file-viewer-code", file_viewer_code_scene),
+    ("file-viewer-code-light", file_viewer_code_light_scene),
     ("recovery", recovery_scene),
     ("recovery-light", recovery_light_scene),
     ("org-sidebar", org_sidebar_scene),
