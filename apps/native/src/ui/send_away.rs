@@ -287,7 +287,7 @@ pub(super) fn poll(s: &mut State) -> bool {
 
 /// A Stop sent for a turn whose start the person had left, kept with that turn until it is over: Electron keeps the
 /// phase and the error on the run (App.tsx:6140-6151). `State::stopping` is the Stop of the conversation on screen,
-/// which draws it, and a second request there would drop the first.
+/// which draws it, and a second request there would drop the first. One that failed is kept here too (`stop_failed`).
 pub(super) struct AwayStop {
     /// The turn's own id, not its conversation's: a reply has the conversation's other turns before it.
     turn: String,
@@ -380,6 +380,37 @@ pub(super) fn asked_to_stop(s: &State, pane: &LedgerPane) -> bool {
 pub(super) fn failed_stop(s: &State) -> Option<&str> {
     let pane = s.ledger.as_ref().filter(|pane| pages::is(s, pages::Page::Conversation) && pane.snapshot.running)?;
     s.away_stops.iter().find(|stop| stop.turn == pane.snapshot.tip)?.failed.as_deref()
+}
+
+/// The turn on screen, by its own id, for the Stop about to be sent. None when no record of it is open.
+pub(super) fn turn_to_stop(s: &State) -> Option<String> {
+    let pane = s.ledger.as_ref()?;
+    // Until a reply's own record is read, the tip is still the turn before it.
+    if pane.after_tip.is_none() && !pane.snapshot.tip.is_empty() {
+        return Some(pane.snapshot.tip.clone());
+    }
+    let conversation = pane.conversation.conversation_id.as_ref()?;
+    Some(turn_on_screen(s, conversation).unwrap_or_else(|| conversation.clone()))
+}
+
+/// App.tsx:6372-6388: the Stop in `State::stopping` failed, and why is kept with the turn it was pressed on. The
+/// window's one status line is written again by the next read of a running turn, and is over whatever is on screen.
+pub(super) fn stop_failed(s: &mut State, asked: &str, why: String) {
+    let turn = s.stopping_turn.take();
+    // App.tsx:6376: a run that ended by itself first gets no words.
+    if why == stop_press_ui::ALREADY_ENDED { return; }
+    if let Some(turn) = turn {
+        s.away_stops.retain(|stop| stop.turn != turn);
+        s.away_stops.push(AwayStop { turn, answer: Latest::default(), failed: Some(why) });
+        return;
+    }
+    // With no record there is no turn to keep it with, and no read to write over it either.
+    let here = pages::is(s, pages::Page::Conversation)
+        && selected_conversation(s).is_some_and(|(_, shown)| shown.conversation_id.as_deref() == Some(asked));
+    if here {
+        s.status = why;
+        s.status_tone = StatusTone::Red;
+    }
 }
 
 /// Stop is pressed again on the turn on screen: that press has its own answer.

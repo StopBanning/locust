@@ -1029,18 +1029,23 @@ struct StoppedStart {
     _folder: QueueFolder,
 }
 
-/// Two new conversations starting on this window's own engine, with Stop pressed on the second, which is on screen
-/// and has no id yet.
-fn stop_pressed_on_the_second_start(refuses: Option<&'static str>) -> StoppedStart {
+/// Two new conversations starting on this window's own engine, the second on screen.
+fn starting_on_this_engine(refuses: Option<&'static str>) -> StoppedStart {
     let mut starts = two_new_conversations_starting();
     let folder = with_a_queue_file(&mut starts.rt);
     let hook = native::hooks::install(starts.rt.state.data.clone().unwrap(), None);
     let turns = Turns::installed(["first-start", "second-start"], refuses);
     starts.rt.state.engine = Some(Kind::Native);
-    press(&mut starts.rt, "send");
-    assert_eq!(starts.rt.state.stop_when_named.as_deref(), Some(starts.fresh.as_str()), "the press is remembered");
-    assert!(turns.stops().is_empty(), "there is nothing to name yet");
     StoppedStart { starts, turns, _hook: hook, _folder: folder }
+}
+
+/// The same, with Stop pressed on the second, which has no id yet.
+fn stop_pressed_on_the_second_start(refuses: Option<&'static str>) -> StoppedStart {
+    let mut stopped = starting_on_this_engine(refuses);
+    press(&mut stopped.starts.rt, "send");
+    assert_eq!(stopped.starts.rt.state.stop_when_named.as_deref(), Some(stopped.starts.fresh.as_str()), "the press is remembered");
+    assert!(stopped.turns.stops().is_empty(), "there is nothing to name yet");
+    stopped
 }
 
 /// The window's own poll until every Stop it sent is answered, then a few more: a second Stop would go out in those.
@@ -1397,5 +1402,92 @@ fn a_reply_stopped_while_it_starts_on_screen_is_not_asked_again_after_leaving() 
     press(&mut rt, "send");
     settle_stops(&mut rt);
     assert_eq!(turns.stops(), [REPLY]);
+    drop(turn);
+}
+
+/// One more read of the conversation on screen, asked for now and landed.
+fn read_again(rt: &mut Runtime<State>) {
+    rt.state.ledger.as_mut().unwrap().cold_tip = None; // Every read that lands writes it.
+    read_until(rt, "one more read", |s| s.ledger.as_ref().is_some_and(|pane| pane.cold_tip.is_some()));
+}
+
+// Electron main c29efbfd1 App.tsx:6370-6388: an ordinary Stop that failed is said on its run while that run is active.
+#[test]
+fn why_a_running_turn_was_not_stopped_outlasts_the_next_read() {
+    if ran_in_its_own_process("why_a_running_turn_was_not_stopped_outlasts_the_next_read") { return; }
+    let StoppedStart { starts, turns, _hook, _folder } = starting_on_this_engine(Some(WHY));
+    let TwoStarts { mut rt, first, second, landed, .. } = starts;
+    let turn = recorded(&rt, "second-start", None);
+    answer(&mut rt, &second, &landed, started("second-start"));
+    read_until(&mut rt, "the running turn", |s| shows_running(s, "second-start"));
+
+    press(&mut rt, "send");
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"]);
+    assert!(drawn(&rt, WHY));
+    for _ in 0..2 {
+        read_again(&mut rt);
+        assert!(drawn(&rt, WHY), "a read of the running turn does not take it away");
+        assert_eq!(stop_offered(&rt), Some(true), "it is still running, so Stop can be pressed again");
+    }
+
+    press(&mut rt, "send");
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start", "second-start"]);
+    read_again(&mut rt);
+    assert!(!drawn(&rt, WHY), "the second Stop was taken");
+    assert_eq!(stop_offered(&rt), Some(false));
+
+    completed(turn);
+    turns.end("second-start");
+    read_until(&mut rt, "the turn's end", |s| s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running));
+    assert!(rt.state.away_stops.is_empty());
+    let _ = first.send(Err(REFUSAL.into()));
+}
+
+#[test]
+fn why_a_running_turn_was_not_stopped_is_not_said_over_what_the_person_went_to() {
+    if ran_in_its_own_process("why_a_running_turn_was_not_stopped_is_not_said_over_what_the_person_went_to") { return; }
+    let StoppedStart { starts, turns, _hook, _folder } = starting_on_this_engine(Some(WHY));
+    let TwoStarts { mut rt, first, second, landed, fresh } = starts;
+    let turn = recorded(&rt, "second-start", None);
+    let _other = recorded(&rt, "first-start", None);
+    answer(&mut rt, &second, &landed, started("second-start"));
+    read_until(&mut rt, "the running turn", |s| shows_running(s, "second-start"));
+
+    // Left before the window has read the answer.
+    press(&mut rt, "send");
+    press(&mut rt, &format!("conversation-open-{fresh}:1"));
+    answer(&mut rt, &first, &landed, started("first-start"));
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"]);
+    assert_ne!(rt.state.status, WHY, "the window's one status line is about what is on screen");
+    assert!(!drawn(&rt, WHY));
+    read_until(&mut rt, "the other running turn", |s| shows_running(s, "first-start"));
+    assert!(!drawn(&rt, WHY));
+
+    open(&mut rt, "second-start");
+    read_until(&mut rt, "the turn that was not stopped", |s| shows_running(s, "second-start"));
+    read_again(&mut rt);
+    assert!(drawn(&rt, WHY), "it waited with its own turn");
+
+    completed(turn);
+    turns.end("second-start");
+    read_until(&mut rt, "the turn's end", |s| s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running));
+    assert!(!drawn(&rt, WHY), "and goes with it");
+}
+
+// App.tsx:6139-6151, seen to its start: `named` sends this one, under the reply's own name.
+#[test]
+fn why_a_reply_stopped_while_it_started_on_screen_goes_on_outlasts_the_next_read() {
+    if ran_in_its_own_process("why_a_reply_stopped_while_it_started_on_screen_goes_on_outlasts_the_next_read") { return; }
+    let StoppedReply { mut rt, host, landed, turns, turn, _hook, _folder } = a_reply_stopped_while_starting(Some(WHY));
+    answer(&mut rt, &host, &landed, replied());
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), [REPLY]);
+    read_until(&mut rt, "the reply's turn", |s| shows_running(s, REPLY));
+    read_again(&mut rt);
+    assert!(drawn(&rt, WHY));
+    assert_eq!(stop_offered(&rt), Some(true));
     drop(turn);
 }

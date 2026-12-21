@@ -1865,6 +1865,7 @@ fn stop(s: &mut State) {
         return;
     }
     send_away::stop_pressed_again(s);
+    s.stopping_turn = send_away::turn_to_stop(s);
     // A stop seen in this window: its receipt says "You stopped this run".
     s.stopped_by_you = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
     if let Some(key) = native_stop_key(s) {
@@ -3234,10 +3235,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     s.status_tone = StatusTone::Muted;
                 }
             }
-            Err(error) => {
-                s.status = error;
-                s.status_tone = StatusTone::Red;
-            }
+            Err(error) => send_away::stop_failed(s, &id, error),
         }
     }
 

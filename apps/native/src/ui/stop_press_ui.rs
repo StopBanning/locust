@@ -81,6 +81,7 @@ pub(super) fn named(s: &mut State) -> bool {
     // Native: by the engine's registry, before the window's ledger has seen the turn running. By the turn's own id, as
     // an ordinary Stop is: `acknowledged_here` looks for it, and a reply's differs from its conversation's.
     let turn = send_away::turn_on_screen(s, &conversation).unwrap_or(conversation);
+    s.stopping_turn = Some(turn.clone());
     s.stopping.request(turn, |id| {
         let result = stop_by_id(true, &id);
         (id, result)
