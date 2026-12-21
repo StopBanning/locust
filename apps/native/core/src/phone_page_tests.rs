@@ -8,7 +8,11 @@ use std::process::Command;
 /// What node says to `script`. These tests run the pages' own scripts, so without node they have checked nothing: they
 /// fail, and say what is missing.
 fn node(script: &str) -> std::process::Output {
-    let out = match Command::new("node").arg("-e").arg(script).output() {
+    node_with(script, &[])
+}
+
+fn node_with(script: &str, environment: &[(&str, &str)]) -> std::process::Output {
+    let out = match Command::new("node").arg("-e").arg(script).envs(environment.iter().copied()).output() {
         Ok(out) => out,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             panic!("node is not on this computer's PATH, and the phone page's scripts are checked by running them with it")
@@ -181,25 +185,36 @@ fn names_a_computers_browser_by_its_name_and_system_as_settings_lists_it() {
     assert_eq!(names, agents.iter().map(|(_, n)| n.to_string()).collect::<Vec<_>>());
 }
 
-#[test]
-fn the_phone_conversation_uses_am_and_pm_despite_a_twenty_four_hour_setting() {
-    // Exercise the clock from the app's actual phone page, with the computer's locale clock
-    // configured to yield a 24-hour result. No process-global environment settings in Rust.
+/// What the page's own clock says at each of `times` (UTC), on a phone set to `language` in New York at 5 AM on 22
+/// November. The language and the time zone are given to node alone, never to this process, and node says which it took.
+fn phone_clock_says(language: &str, times: &[&str]) -> Vec<String> {
     let script = format!(
         r#"
-Date.prototype.toLocaleTimeString = function () {{ return '17:34'; }};
-function FakeDate(at) {{ return at === undefined ? new Date(2026, 10, 22, 1, 0) : new Date(at); }}
+const Real = Date;
+class Now extends Real {{ constructor(...at) {{ super(...(at.length ? at : ['2026-11-22T10:00:00Z'])); }} }}
 const clock = (function (Date) {{
 {}
   return clock;
-}})(FakeDate);
-const cases = [[17, 34], [9, 5], [0, 0], [12, 0]];
-process.stdout.write(JSON.stringify(cases.map(([h, m]) => clock(new Date(2026, 10, 22, h, m)))));
+}})(Now);
+const set = Intl.DateTimeFormat().resolvedOptions();
+process.stdout.write(JSON.stringify([set.locale, set.timeZone, ...{}.map((at) => clock(at))]));
 "#,
         phone_clock_script(),
+        serde_json::to_string(times).unwrap(),
     );
-    let words: Vec<String> = serde_json::from_slice(&node(&script).stdout).unwrap();
-    assert_eq!(words, ["5:34 PM", "9:05 AM", "12:00 AM", "12:00 PM"]);
+    let out = node_with(&script, &[("LC_ALL", &format!("{}.UTF-8", language.replace('-', "_"))), ("TZ", "America/New_York")]);
+    let mut said: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said[..2], [language, "America/New_York"], "node took the language and time zone it was given");
+    // Newer language data puts a narrow no-break space before AM and PM.
+    said.drain(2..).map(|words| words.replace(['\u{202f}', '\u{a0}'], " ")).collect()
+}
+
+/// Electron's clock is `then.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true })`
+/// (phone-page.ts:917). German writes 17:34 when it is not asked for AM and PM, so it shows that the page asks.
+#[test]
+fn the_phone_conversation_uses_am_and_pm_despite_a_twenty_four_hour_setting() {
+    let times = ["2026-11-22T22:34:00Z", "2026-11-22T14:05:00Z", "2026-11-22T05:00:00Z", "2026-11-22T17:00:00Z"];
+    assert_eq!(phone_clock_says("de-DE", &times), ["5:34 PM", "9:05 AM", "12:00 AM", "12:00 PM"]);
 }
 
 fn phone_clock_script() -> String {
