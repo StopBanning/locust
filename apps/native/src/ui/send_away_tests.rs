@@ -809,3 +809,21 @@ fn a_message_queued_on_a_starting_row_opened_again_goes_to_that_rows_conversatio
     answer(&mut rt, &first, &landed, started("first-start"));
     assert_eq!(queued_under(&rt), [("first-start", "for the first")]);
 }
+
+// Electron steering.ts:218–227 and App.tsx:7443: the live run on screen takes the message, whoever else is busy.
+#[test]
+fn a_message_queued_on_a_starting_row_waits_for_it_not_for_the_teammates_other_live_conversation() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    let _folder = with_a_queue_file(&mut rt);
+    let teammate = rt.state.flight.as_ref().unwrap().teammate_id.clone();
+    rt.update(|s, _| {
+        s.mission_owners.insert("another-live-one".into(), teammate);
+        s.seen_live = vec!["another-live-one".into()];
+    });
+    enter(&mut rt, "and the footer");
+    assert_eq!(queued_under(&rt), [(fresh.as_str(), "and the footer")]);
+    assert_eq!(rt.state.queue_rows[0].wait_for, None, "it waits for the row it was typed on");
+    answer(&mut rt, &second, &landed, started("second-start"));
+    assert_eq!(queued_under(&rt), [("second-start", "and the footer")]);
+    let _ = first.send(Err(REFUSAL.into()));
+}

@@ -105,6 +105,13 @@ fn on_a_starting_row(s: &State, key: &str) -> bool {
     s.send_origin.as_ref().is_some_and(|origin| origin.draft_key == key)
 }
 
+/// A new conversation that has no id yet is on screen.
+pub(super) fn on_starting_row(s: &State) -> bool {
+    pages::is(s, pages::Page::Conversation)
+        && s.flight.as_ref().is_some_and(|flight| flight.conversation_id.is_none())
+        && conversation_draft_key(s).is_some_and(|key| on_a_starting_row(s, &key))
+}
+
 /// boxDrafts.ts:109–140: back on the new conversation, an earlier refused start goes before what the box holds,
 /// with its files and its reason, once.
 pub(super) fn deliver_held(s: &mut State) -> bool {

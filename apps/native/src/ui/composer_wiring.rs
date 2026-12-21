@@ -152,6 +152,8 @@ pub(super) fn queue_key_now(s: &State) -> Option<String> {
 /// other working run can prevent this conversation from sending another turn.
 fn queue_route(s: &State) -> (Option<String>, Option<String>) {
     let Some(target) = composer_target(s) else { return (None, None); };
+    // A starting row is itself the live run on screen (App.tsx:7443 `liveOnScreen`), before it has an id.
+    if crate::send_away::on_starting_row(s) { return (queue_key_now(s), None); }
     let shown = target.conversation_id();
     let shown_live = shown.filter(|_| target.ledger.is_some_and(|p| p.snapshot.running || p.after_tip.is_some())
         || s.flight.as_ref().is_some_and(|f| f.conversation_id.as_deref() == shown)
