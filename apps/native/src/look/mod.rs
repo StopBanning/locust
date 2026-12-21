@@ -110,30 +110,57 @@ pub fn tokens(dark: bool) -> &'static Tokens {
 /// Where a token of Liquid glass's own (shell.css:25390-25439) is read, besides the washes `window_glass` paints.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Glass {
-    /// In a dialog. Its strips and fields are see-through (`--lc-bg-raised`, shell.css:25407,25425) and their edges
-    /// follow (`--lc-border-card`, 25415,25433), so nothing solid is left on the frost.
-    Dialog,
-    /// In the sidebar, the rail and the card beside it: "Over a bright desktop the quiet words would fade into it: on
-    /// the panel they are a step stronger" (shell.css:25480-25482).
+    /// Anywhere in the window. "The surfaces inside it (cards, fields, controls, bubbles) are washes of white instead of
+    /// solid greys, so they sit on the glass rather than cover it" (shell.css:25384-25385): the sheet says so once, on
+    /// `:root`, and no later rule says otherwise, so a dialog and the sidebar read the same ones.
+    Page,
+    /// In the sidebar, the rail and the card beside it, over what `Page` says: "Over a bright desktop the quiet words
+    /// would fade into it: on the panel they are a step stronger" (shell.css:25480-25482).
     Sidebar,
 }
 
-/// What Liquid glass says differently at `place`: each token's name and value, as shell.css writes them.
+/// What Liquid glass says differently at `place`: each token's name and value, as shell.css writes them (dark
+/// 25407-25415, light 25425-25433).
+///
+/// NOT HERE, though the same block says them: `--lc-bg-chrome` (25405,25424), the bubbles (25410-25411,25428-25429) and
+/// `--lc-chat-bg` (25414,25432). What reads those keeps Standard's colour for now.
 pub(crate) fn glass_overrides(dark: bool, place: Glass) -> &'static [(&'static str, &'static str)] {
     match (place, dark) {
-        (Glass::Dialog, true) => &[("bg-raised", "rgba(255, 255, 255, 0.045)"), ("border-card", "rgba(255, 255, 255, 0.09)")],
-        (Glass::Dialog, false) => &[("bg-raised", "rgba(255, 255, 255, 0.5)"), ("border-card", "rgba(28, 30, 29, 0.08)")],
+        (Glass::Page, true) => &[
+            ("bg-raised", "rgba(255, 255, 255, 0.045)"),
+            ("bg-raised-2", "rgba(255, 255, 255, 0.06)"),
+            ("bg-selected", "rgba(255, 255, 255, 0.09)"),
+            ("bg-field", "rgba(255, 255, 255, 0.05)"),
+            ("bg-control", "rgba(255, 255, 255, 0.065)"),
+            ("border-card", "rgba(255, 255, 255, 0.09)"),
+        ],
+        (Glass::Page, false) => &[
+            ("bg-raised", "rgba(255, 255, 255, 0.5)"),
+            ("bg-raised-2", "rgba(255, 255, 255, 0.6)"),
+            ("bg-selected", "rgba(28, 30, 29, 0.07)"),
+            ("bg-field", "rgba(255, 255, 255, 0.55)"),
+            ("bg-control", "rgba(255, 255, 255, 0.45)"),
+            ("border-card", "rgba(28, 30, 29, 0.08)"),
+        ],
         (Glass::Sidebar, _) => &[("text-muted", "var(--lc-text-secondary)"), ("text-faint", "var(--lc-text-control-fg)")],
     }
+}
+
+/// `dark`'s tokens with what Liquid glass says at each of `places` laid over them, in order.
+fn laid_over(dark: bool, places: &[Glass]) -> Tokens {
+    let mut values = tokens(dark).values.clone();
+    for place in places {
+        values.extend(glass_overrides(dark, *place).iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
+    }
+    Tokens { values }
 }
 
 /// The tokens of one appearance with Liquid glass's own laid over them, for what is drawn at `place`.
 pub(crate) fn glass_tokens(dark: bool, place: Glass) -> &'static Tokens {
     static PLACES: [[OnceLock<Tokens>; 2]; 2] = [const { [const { OnceLock::new() }; 2] }; 2];
-    PLACES[(place == Glass::Sidebar) as usize][dark as usize].get_or_init(|| {
-        let mut values = tokens(dark).values.clone();
-        values.extend(glass_overrides(dark, place).iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
-        Tokens { values }
+    PLACES[(place == Glass::Sidebar) as usize][dark as usize].get_or_init(|| match place {
+        Glass::Page => laid_over(dark, &[Glass::Page]),
+        Glass::Sidebar => laid_over(dark, &[Glass::Page, Glass::Sidebar]),
     })
 }
 
@@ -255,11 +282,13 @@ pub fn kit(dark: bool) -> &'static Kit {
 }
 
 /// The kit in Liquid glass's sidebar: its icons and quiet words take the sidebar's stronger ones (shell.css:25481-25482).
+/// Its grounds stay Standard's, as the page's own kit's do: the kit draws only what Electron leaves to the system, a
+/// tooltip (`title`) and a checkbox, and lists `window_glass::frosted_surface` paints over.
 pub(crate) fn glass_sidebar_kit(dark: bool) -> &'static Kit {
     static KITS: [[OnceLock<Kit>; 2]; 2] = [const { [const { OnceLock::new() }; 2] }; 2];
     let srgb = rune::theme::blends_srgb();
     KITS[dark as usize][srgb as usize]
-        .get_or_init(|| rune::theme::with_blend(srgb, || build(glass_tokens(dark, Glass::Sidebar))))
+        .get_or_init(|| rune::theme::with_blend(srgb, || build(&laid_over(dark, &[Glass::Sidebar]))))
 }
 
 fn build(t: &Tokens) -> Kit {

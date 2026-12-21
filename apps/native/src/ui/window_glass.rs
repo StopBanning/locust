@@ -300,10 +300,10 @@ pub(crate) fn frosted_surface(s: &State, dark: bool, surface: El) -> El {
     surface.fill(liquid_float(dark)).border(1.0, liquid_washes(dark).2).backdrop_blur_saturated(LIQUID_BLUR.0, LIQUID_BLUR.1)
 }
 
-/// The look a dialog is drawn in: in Liquid glass its strips and fields let the frost through (shell.css:25407,25415,
-/// 25425,25433); in any other look, the ordinary one.
+/// The look a dialog is drawn in: in Liquid glass its strips, fields and buttons let the frost through
+/// (shell.css:25407-25415,25425-25433); in any other look, the ordinary one.
 pub(crate) fn dialog_look(s: &State, dark: bool) -> Look {
-    if liquid(s) { Look::on_glass(dark, Glass::Dialog) } else { Look::new(dark) }
+    if liquid(s) { Look::on_glass(dark, Glass::Page) } else { Look::new(dark) }
 }
 
 /// The look the sidebar, the rail and its card are drawn in: in Liquid glass their quiet words and icons are a step

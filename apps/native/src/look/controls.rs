@@ -26,7 +26,7 @@ impl Look {
     /// `sidebar_look` ask for it only there).
     pub(crate) fn on_glass(dark: bool, place: Glass) -> Look {
         let k = match place {
-            Glass::Dialog => kit(dark),
+            Glass::Page => kit(dark),
             Glass::Sidebar => glass_sidebar_kit(dark),
         };
         Look { dark, t: glass_tokens(dark, place), k, ty: locust_type() }

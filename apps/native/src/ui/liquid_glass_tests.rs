@@ -876,17 +876,19 @@ fn liquid_rule(selector: &str, declares: &str) -> &'static str {
         .find(|rule| rule.contains(declares)).unwrap_or_else(|| panic!("{selector} declares {declares}"))
 }
 
-// shell.css:25407,25415,25425,25433 and 25481-25482: the values a dialog and the sidebar read in Liquid glass are the
-// sheet's own.
+// shell.css:25407-25415,25425-25433 and 25481-25482: the values the page, a dialog and the sidebar read in Liquid glass
+// are the sheet's own.
 #[test]
 fn what_liquid_glass_says_differently_is_what_the_sheet_says() {
     use crate::look::glass_overrides;
     for dark in [true, false] {
-        let dialog = glass_overrides(dark, Glass::Dialog);
-        assert_eq!(dialog.iter().map(|(name, _)| *name).collect::<Vec<_>>(), ["bg-raised", "border-card"]);
-        for (name, value) in dialog {
+        let page = glass_overrides(dark, Glass::Page);
+        assert_eq!(page.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            ["bg-raised", "bg-raised-2", "bg-selected", "bg-field", "bg-control", "border-card"]);
+        for (name, value) in page {
             assert_eq!(*value, glass_css_value(dark, &format!("--lc-{name}:")), "--lc-{name}, dark {dark}");
-            assert_eq!(Look::on_glass(dark, Glass::Dialog).c(name), crate::look::parse_color(value).unwrap());
+            assert_eq!(Look::on_glass(dark, Glass::Page).c(name), crate::look::parse_color(value).unwrap());
+            assert_eq!(Look::on_glass(dark, Glass::Sidebar).c(name), crate::look::parse_color(value).unwrap(), "the sidebar reads the page's");
         }
         let sidebar = glass_overrides(dark, Glass::Sidebar);
         assert_eq!(sidebar.len(), 2);
