@@ -420,7 +420,8 @@ fn sends_the_prompt_as_one_request_line_on_its_input() {
     assert_eq!(apple::request_line("What is \"rebase\"?"), "{\"prompt\":\"What is \\\"rebase\\\"?\"}\n");
     let temp = Temp::new();
     let mut command = Command::new("/bin/sh");
-    command.args(["-c", "cat > sent"]).current_dir(&temp.0);
+    // The shell outlives `cat`, so the run's end means the file is whole.
+    command.args(["-c", "cat > sent; exit 3"]).current_dir(&temp.0);
     let mut rt = Apple::spawn(&mut command).unwrap();
     rt.start(&turn(temp.0.clone(), "What is \"rebase\"?\nIn a line.", Mode::Ask)).unwrap();
     let deadline = Instant::now() + crate::load_waits::UNDER_LOAD;
