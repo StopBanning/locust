@@ -783,7 +783,7 @@ fn shown(float: &Float, dark: bool, liquid: bool) -> Runtime<State> {
 
 // case: everything that floats over the page is frosted, so nothing under it reads through
 // Electron apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts:195-211 checks its list against its
-// sheet; this draws every surface on that list. One at a time: Rune blurs four surfaces a frame at most.
+// sheet; this draws every surface on that list, one at a time.
 #[test]
 fn every_surface_on_electrons_frosted_list_is_frosted_only_in_liquid() {
     let list = GLASS_CSS.split_once(":root[data-look='liquid'] :is(.lc-dialog").unwrap().1.split_once(')').unwrap().0;
@@ -1010,4 +1010,25 @@ fn the_rail_cards_rows_let_the_frost_through_only_in_liquid() {
         assert_eq!(row(true), Color::TRANSPARENT);
         assert_eq!(row(false), raised_2(&Look::new(dark)));
     }
+}
+
+// shell.css:25494-25501 and 25513-25517 frost every float, however many are open. Rune counts blurs from the bottom
+// up, so with too little room it is the dialog or the palette on top that would lose its frost.
+#[test]
+fn what_floats_together_is_all_frosted() {
+    let all = float("command-palette", raised_2, crate::thread_next_scene, |s| {
+        crate::open_find(s);
+        s.thread_away = true;
+        s.jump_hover = true;
+        a_row_menu(s);
+        s.usage_panel.open = true;
+        s.palette_open = true;
+    });
+    let rt = shown(&all, true, true);
+    for id in ["composer-box", "find-bar", "jump-to-bottom", "row-menu", "usage-dialog", "command-palette"] {
+        assert_blur(&rt, id);
+    }
+    let blurs = rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_BACKDROP_BLUR).count();
+    assert!(blurs >= 8, "with the dims under the dialog and the palette: {blurs}");
+    assert!(blurs < rune::MAX_BACKDROP_BLURS, "and there is room for more: {blurs}");
 }

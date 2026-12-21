@@ -270,6 +270,15 @@ Move it on purpose, in its own commit, never alongside a feature.
 
 - Liquid floating surfaces can opt in to a saturation multiplier on the existing
   per-element backdrop blur. Standard blur leaves saturation untouched.
+- A frame blurs up to 24 surfaces, not 4 (`render/backdrop_blur.rs` `MAX_BACKDROP_BLURS`). They are counted in paint
+  order, so past the limit it was the topmost, the dialog or menu in hand, that lost its frost. 24 counts every float
+  with a place of its own over one conversation, so it is a ceiling, not a usual sight: nine of the thread's own
+  (message box, find bar, way down, ask about a selection, plan card, status strip, commit form, changes menu, shell
+  menu), five on the message box (`/` or `@`, model, mode, folder, context), five beside it (the card under the
+  pointer, the rail's card, the source list, the row menu and its list), a dialog's three (its dim, itself, a list in
+  it) and the palette's two. The room for them is 48 KB of uniform buffer instead of 8, taken once with the first blur;
+  the per-frame scratch is now sized by the blurs drawn. Tested by `tests/backdrop_blur.rs`
+  `bars_past_the_cap_draw_only_their_fill` and the app's `what_floats_together_is_all_frosted`.
 - An embedded `MaterialImage` may back native macOS Glass views. Its image view
   sits below the system material slots in their window transaction and is
   removed when the last glass image request goes away. Other platforms still
