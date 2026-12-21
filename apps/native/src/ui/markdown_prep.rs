@@ -207,6 +207,20 @@ pub fn link_host(url: &str) -> Option<String> {
     Some(host.strip_prefix("www.").map(str::to_owned).unwrap_or(host))
 }
 
+/// The host drawn after a link's words, `.lc-link__host`'s " (host)" (ThreadItems.tsx:85-94), so a label cannot lie
+/// about where it goes. Electron draws it on every web link; here it is left out when the words already name that host
+/// (Colin, 21 Dec: "https://example.com/a (example.com)" says it twice). A word names a host only when it reads as an
+/// address on it: "github.com/example.org" does not name example.org.
+pub fn link_host_note(label: &str, url: &str) -> Option<String> {
+    let host = link_host(url)?;
+    let names_it = label.split_whitespace().any(|word| {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let address = if word.contains("://") { word.to_owned() } else { format!("https://{word}") };
+        link_host(&address).as_deref() == Some(host.as_str())
+    });
+    (!names_it).then(|| format!(" ({host})"))
+}
+
 /// A tool call a model wrote as TEXT (`<tool_call><function=edit>…`), fenced so it is drawn as code labelled "tool call"
 /// (agentText.ts `fenceToolCalls`, `a-tool-call-written-as-text.test.ts`). An unclosed one runs to the end.
 pub fn fence_tool_calls(text: &str) -> String {

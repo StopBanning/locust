@@ -513,6 +513,39 @@ fn names_where_a_link_actually_goes_so_a_label_cannot_lie_about_it() {
     assert_eq!(link_host("C:/Users/<home>/notes.md"), None);
 }
 
+// ThreadItems.tsx:85-94 draws the host after every web link. Here it is left out only when the words name that same host.
+#[test]
+fn the_host_is_written_after_a_link_whose_words_do_not_name_it() {
+    use crate::markdown_prep::link_host_note;
+    let note = |label: &str, url: &str| link_host_note(label, url);
+    assert_eq!(note("his essay", "https://www.example.com/x").as_deref(), Some(" (example.com)"));
+    assert_eq!(note("https://example.com/x", "https://example.com/x"), None);
+    assert_eq!(note("www.example.com", "https://example.com/"), None);
+    assert_eq!(note("the page (example.com).", "https://example.com/x"), None);
+    // Words that only mention the real host inside another address, or a longer one, still get it.
+    assert_eq!(note("github.com/example.org", "https://example.org/x").as_deref(), Some(" (example.org)"));
+    assert_eq!(note("example.org.github.com", "https://example.org/x").as_deref(), Some(" (example.org)"));
+    assert_eq!(note("github.com", "https://example.org/x").as_deref(), Some(" (example.org)"));
+    // What is not a web address never gets one.
+    assert_eq!(note("notes", "file:///tmp/notes.md"), None);
+}
+
+#[test]
+fn a_replys_link_shows_its_host_in_the_line_and_presses_as_one_link() {
+    let body = "Read [his essay](https://www.example.com/x) or https://example.org/y now.\n\nWith $a+b$, see [the notes](https://example.net/z) too.";
+    let mut s = State::default();
+    crate::scenes::reply_links_scene(&mut s);
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = vec![ledger::Item::Assistant { item_id: "a1".into(), text: body.into(), r#final: true }];
+        pane.snapshot.items = pane.items.clone();
+    }
+    let mut rt = rune::Runtime::new(s, |s, cx| crate::view(s, cx), (1280.0, 900.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let words = rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n");
+    assert!(words.contains("Read his essay (example.com) or https://example.org/y now."), "{words}");
+    assert!(words.contains("(example.net)"), "beside inline maths too: {words}");
+}
+
 // a-quoted-equation-is-drawn.test.tsx
 
 const REPLY: &[&str] = &[

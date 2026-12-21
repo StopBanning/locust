@@ -131,7 +131,7 @@ fn job182_a30_a_completed_walk_paints_inline_prose_and_opens_only_its_web_links(
         }],
     })));
     let visible = texts(&rt).join("\n");
-    for phrase in ["invoice", "the total", "tax", "first", "zero", "an empty invoice", "Local guide"] {
+    for phrase in ["invoice", "the total", "tax", "first", "zero", "an empty invoice", "Local guide", "Why guide (example.com)"] {
         assert!(visible.contains(phrase), "{phrase:?} missing from {visible}");
     }
     for mark in ['`', '*', '['] {

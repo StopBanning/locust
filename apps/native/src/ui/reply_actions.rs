@@ -972,6 +972,7 @@ pub(super) fn inline_markdown_spans(
                     sp.underline = Some(line);
                 }
             }
+            rune_kit::markdown::Style::LinkNote => sp = style.link_note_drawn(a, b, font.size),
             rune_kit::markdown::Style::Strike => continue,
         }
         spans.push(sp);
@@ -1109,6 +1110,7 @@ pub(super) fn walkthrough_prose(words: &str, p: &Palette, font: rune::TextStyle,
         *a = a.saturating_sub(PREFIX.len());
         *b = b.saturating_sub(PREFIX.len());
     }
+    rune_kit::markdown::add_link_notes(&mut inline, crate::markdown_prep::link_host_note);
     let mut spans = inline_markdown_spans(&inline, p, font);
     // ThreadItems.tsx:307–312: a non-web target is a label with a title,
     // never a clickable address. Keep the user's chosen reply-link ink.
@@ -1160,7 +1162,8 @@ fn prose_flex_items(
         _ => None,
     });
     let (plain, spans, strikes, links, rings, file_spans) = match inl {
-        Some(i) => {
+        Some(mut i) => {
+            rune_kit::markdown::add_link_notes(&mut i, crate::markdown_prep::link_host_note);
             let sp = inline_markdown_spans(&i, p, font);
             let st = inline_strike_ranges(&i);
             let rg = inline_code_rings(&i, p);
@@ -1550,6 +1553,8 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                     .or_else(|| file_label_path(url).map(|_| url.to_owned()))
                     .or_else(|| crate::markdown_prep::link_host(url))
             })
+            // The same host in the line, muted, when the link's own words do not name it (ThreadItems.tsx:85-94).
+            .link_note(crate::markdown_prep::link_host_note)
             // A table's status as a chip, a colour code's swatch (statusChips.ts, hexColourOf).
             .link_style(move |url| crate::markdown_prep::reply_link_look(url, dark))
             .image_frame(move |shown, frame| {
