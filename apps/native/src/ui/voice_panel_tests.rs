@@ -1122,6 +1122,44 @@ fn a_named_call_mounts_its_teammates_full_face_and_home_does_not() {
     assert!(rt.find("voice-chatgpt-orb").is_some());
 }
 
+// Electron VoiceCall.tsx:294 reads the peer output level, :301 chooses responding/idle,
+// and :327–328 mounts the named teammate with that activity (neither state has a presence dot).
+#[test]
+fn job185_a_named_call_face_responds_only_to_the_peers_output() {
+    use crate::look::faces::take_drawn_activity;
+    use locust_core::bot_rig::FaceActivity;
+
+    let mut s = State::default();
+    crate::scenes::team_scene(&mut s);
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    s.selected = 0;
+    s.voice.platform = Some("darwin");
+    let (started, _events) = on_call(&mut s, "m_named_call", false);
+    let target = conversation_draft_key(&s);
+    s.voice.call.as_mut().unwrap().target = target;
+    s.voice.call_name = Some("Codec".into());
+    let mut rt = window(s);
+    rt.poll = None;
+    started.send(Ok("answer".into())).unwrap();
+
+    let slot = "voice-call-teammate";
+    for (now, levels, want) in [
+        (1.0, [0.0, CALL_SPEAKING_LEVEL * 2.0], FaceActivity::Responding),
+        (2.0, [CALL_SPEAKING_LEVEL * 2.0, CALL_SPEAKING_LEVEL * 0.5], FaceActivity::Idle),
+    ] {
+        let _ = take_drawn_activity(slot);
+        rt.update(|s, tx| {
+            let Some(Talk { state: TalkState::Connected(peer, ..), .. }) = &mut s.voice.call else {
+                panic!("the fake peer is mounted in the named call");
+            };
+            *peer = Box::new(MeteredPeer(levels));
+            poll_call(s, now, tx);
+        });
+        rt.frame(0.05);
+        assert_eq!(take_drawn_activity(slot), Some(want), "input/output {levels:?}");
+    }
+}
+
 // Electron a-call-sums-up-what-it-handed-out.test.tsx:46–49; VoiceCall.tsx:349–355.
 // case: open nothing while the call is on: opening a conversation would leave the one the call lives in
 #[test]
