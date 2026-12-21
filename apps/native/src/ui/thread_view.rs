@@ -1922,11 +1922,8 @@ pub(super) fn model_picker_for(
         let shown_effort = locust_core::run_effort::run_effort(shown_runtime, model, &levels, None, effort);
         foot = foot.child(crate::effort_slider::effort_panel(s, l, &levels, shown_effort.as_deref(), shown_runtime, pick));
     }
-    let foot = if checklist {
-        crate::compare_view::checklist_foot(s, l)
-    } else {
-        foot.child(text("Privacy and permissions live in Settings.").font(type_::BODY).color(l.c("text-muted")))
-    };
+    let foot = comparing.and_then(|place| crate::compare_view::picker_foot(s, l, place)).unwrap_or_else(||
+        foot.child(text("Privacy and permissions live in Settings.").font(type_::BODY).color(l.c("text-muted"))));
     let only_left = match presses.into_inner() {
         mut left if searching && left.len() == 1 => left.pop(),
         _ => None,

@@ -520,3 +520,55 @@ fn escape_closes_the_picker_and_the_chords_open_the_first_columns() {
     assert!(!shown(&rt, "compare-model-picker"));
     assert!(shown(&rt, "compare-slots"), "the models picked stay");
 }
+
+// ---- A third model, and back to two (Composer.tsx:2823, 2911-2923; RoutePicker.tsx:839-845) -----------------------------
+
+#[test]
+fn the_plus_adds_a_third_model_and_its_own_picker_takes_one_away() {
+    let (_dirs, store, mut rt) = window();
+    let _hooks = stand_in(&store);
+    compare_on(&mut rt);
+    with_choices(&mut rt);
+    let add = one(&rt, "compare-add-model");
+    assert_eq!(add.label.as_deref(), Some("Add a third model"));
+    assert!(add.rect[0] > one(&rt, "compare-pick-1").rect[0], "after the models picked");
+    click(&mut rt, "compare-pick-0");
+    assert!(!shown(&rt, "compare-remove-model"), "two is the fewest");
+
+    click(&mut rt, "compare-add-model");
+    assert!(shown(&rt, "compare-model-picker") && !shown(&rt, "compare-remove-model"));
+    for taken in ["compare-slot-choice-codex:synthetic-model", "compare-slot-choice-codex:synthetic-model-beta"] {
+        assert!(one(&rt, taken).label.as_deref().unwrap().ends_with(". Already in this comparison."), "{taken}");
+    }
+    click(&mut rt, "compare-slot-choice-opencode:delta one");
+    assert_eq!(picks(&rt), ["synthetic-model", "synthetic-model-beta", "delta one"]);
+    assert!(shown(&rt, "compare-pick-2") && !shown(&rt, "compare-model-picker"));
+    assert!(!shown(&rt, "compare-add-model"), "three is the most");
+
+    click(&mut rt, "compare-pick-1");
+    let menu = text_in(&rt, "compare-model-picker");
+    assert!(menu.contains(&"Compare two instead of three.".to_owned()), "{menu:?}");
+    click(&mut rt, "compare-remove-model");
+    assert_eq!(picks(&rt), ["synthetic-model", "delta one"], "that column and no other");
+    assert!(!shown(&rt, "compare-model-picker") && shown(&rt, "compare-add-model"));
+
+    click(&mut rt, "compare-add-model");
+    click(&mut rt, "compare-slot-choice-codex:gamma one");
+    let kept = sent(&mut rt, &store, "Compare three");
+    assert_eq!(kept.slots.iter().map(|slot| slot.route.model.as_str()).collect::<Vec<_>>(),
+        ["synthetic-model", "delta one", "gamma one"]);
+}
+
+#[test]
+fn the_plus_beside_one_model_adds_the_second() {
+    let (_dirs, _store, mut rt) = window();
+    compare_on(&mut rt);
+    with_choices(&mut rt);
+    rt.update(|s, _| s.compare.picks.truncate(1));
+    settle(&mut rt);
+    assert_eq!(one(&rt, "compare-add-model").label.as_deref(), Some("Add a second model"));
+    click(&mut rt, "compare-add-model");
+    assert!(shown(&rt, "compare-slots"), "the chip stays while its own picker is open");
+    click(&mut rt, "compare-slot-choice-codex:gamma one");
+    assert_eq!(picks(&rt), ["synthetic-model", "gamma one"]);
+}

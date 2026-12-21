@@ -2708,8 +2708,25 @@ fn compare_foot(l: &crate::look::controls::Look, said: &str, button: El) -> El {
         .child(button)
 }
 
+/// The foot of a picker that has one of its own: the checklist's, or the remove of a column that can go.
+pub(super) fn picker_foot(s: &State, l: &crate::look::controls::Look, place: PickPlace) -> Option<El> {
+    let slot = match place {
+        PickPlace::Checklist => return Some(checklist_foot(s, l)),
+        PickPlace::Slot(slot) => slot,
+    };
+    // RoutePicker.tsx:839-845, Composer.tsx:2823: only a column that is there, and only while two would be left.
+    let drawn = s.compare.picks.get(slot).filter(|_| s.compare.picks.len() > MIN_COMPARE_SLOTS)?.clone();
+    let remove = crate::look::controls::button(l, "Remove this model", crate::look::controls::Tone::Neutral, false)
+        .key("compare-remove-model")
+        .on_press(move |s: &mut State| {
+            s.compare.picks.retain(|pick| !same_pick(pick, &drawn));
+            crate::thread_view::close_composer_menus(s);
+        });
+    Some(compare_foot(l, "Compare two instead of three.", remove))
+}
+
 /// The checklist's foot (RoutePicker.tsx:827-838). It is up only while fewer than two are ticked, so Done waits.
-pub(super) fn checklist_foot(s: &State, l: &crate::look::controls::Look) -> El {
+fn checklist_foot(s: &State, l: &crate::look::controls::Look) -> El {
     let said = format!("Pick {}. {}", if s.compare.picks.is_empty() { "two or three models" } else { "one or two more" },
         if s.compare.changes { "Each works in its own copy of your folder." } else { "Each answers the same ask without changing files." });
     compare_foot(l, &said, crate::look::controls::primary_button(l, "Done", true).key("compare-pick-done"))
@@ -3040,6 +3057,20 @@ pub(super) fn composer_slots(s: &State, l: &crate::look::controls::Look, narrow:
                 row().child(slot_hover(chip, &key))));
         }
         slots = slots.child(group);
+    }
+    let picked = s.compare.picks.len();
+    if picked < MAX_COMPARE_SLOTS {
+        // Composer.tsx:2911-2923: the one after those picked.
+        let said = format!("Add a {} model", if picked == 1 { "second" } else { "third" });
+        let key = "compare-add-model";
+        let plus = crate::look::controls::glyph(l, &crate::look::icons::PLUS, 13.0,
+            Some(crate::look::controls::composer_footer_ink(l, hovered(key))));
+        let chip = crate::look::controls::composer_footer_chip(l, Some(plus), "", false, 6.0, hovered(key))
+            .key(key)
+            .label(said.clone())
+            .expanded(pick_place(s) == Some(PickPlace::Slot(picked)))
+            .on_press(move |s: &mut State| toggle_slot_picker(s, picked));
+        slots = slots.child(crate::hover::tip(s, l, "compare-add-model-tip", &said, row().child(slot_hover(chip, key))));
     }
     Some(slots)
 }
