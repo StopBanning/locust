@@ -3490,19 +3490,32 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         };
         let point_note = if points_written { " End a point with ×2 to count it twice." } else { "" };
         let owner = cmp.compare_id.clone();
-        // CompareView.tsx:763–795; the short actions are links, not a second row of filled buttons.
-        if !s.compare.three_judges && choices.len() >= 3 {
+        // CompareView.tsx:770–779 and shell.css:4029–4037,14555–14559: the
+        // inherited, underlined button is the last words of this very paragraph.
+        const ASK_THREE: &str = "Ask three judges to vote";
+        const PANEL_TOGGLE: &str = "compare-judge-three-toggle";
+        let offer_panel = !s.compare.three_judges && choices.len() >= 3;
+        let mut words = format!("{explain}{point_note}");
+        let action = offer_panel.then(|| {
+            words.push(' ');
+            let start = words.len();
+            words.push_str(ASK_THREE);
+            start..words.len()
+        });
+        let mut note = text(words).key("compare-judge-note").font(type_::LABEL).color(l.c("text-muted")).wrap();
+        if let Some(action) = action {
+            let ink = l.c("lime");
             let owner = owner.clone();
-            // Keep the proven hit target until Rune can wrap an interactive link in the note's last line.
-            ask_box = ask_box.child(crate::look::controls::button(
-                &l, "Ask three judges to vote", crate::look::controls::Tone::Neutral, false,
-            ).key("compare-judge-three-toggle").on_press(move |s: &mut State| {
-                if s.compare.active_id.as_deref() == Some(owner.as_str()) && judge_choices(s).len() >= 3 {
-                    s.compare.three_judges = true;
-                }
-            }));
+            note = note.spans(vec![rune::Span::new(action.start, action.end).color(ink).underline(ink)])
+                .link(rune::Link::new(action, PANEL_TOGGLE).role("button").label(ASK_THREE))
+                .on_link(move |s: &mut State, key, _| {
+                    if key == PANEL_TOGGLE && s.compare.active_id.as_deref() == Some(owner.as_str())
+                        && judge_choices(s).len() >= 3 {
+                        s.compare.three_judges = true;
+                    }
+                });
         }
-        ask_box = ask_box.child(text(format!("{explain}{point_note}")).font(type_::LABEL).color(l.c("text-muted")).wrap());
+        ask_box = ask_box.child(note);
         if !points_written {
             let drafter = judges.first().and_then(|key| choices.iter().find(|choice| &choice.key == key));
             if let Some(drafter) = drafter {
