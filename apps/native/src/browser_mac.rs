@@ -123,22 +123,23 @@ define_class!(
             action: &WKNavigationAction,
             _features: &WKWindowFeatures,
         ) -> Option<Retained<WKWebView>> {
-            if self.ivars().preview {
-                return None;
-            }
-            let url = unsafe { action.request().URL() }
-                .and_then(|u| u.absoluteString())
-                .map(|s| s.to_string())
-                .unwrap_or_default();
-            let mut host = crate::invariants::lock(&self.ivars().host);
-            let workspace = host.workspace.clone();
-            match crate::browser::resolve(&url, workspace.as_deref()) {
-                Ok(allowed) => {
-                    if let Some(tab) = host.tabs.iter_mut().find(|t| t.id == self.ivars().id) {
-                        tab.commands.push_back(Command::Load(allowed.to_string()));
+            // A file's preview opens no other page, not even in its own tab. `define_class!` methods may not
+            // `return` early (it wraps the body's value), so the browser's own handling sits under this check.
+            if !self.ivars().preview {
+                let url = unsafe { action.request().URL() }
+                    .and_then(|u| u.absoluteString())
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+                let mut host = crate::invariants::lock(&self.ivars().host);
+                let workspace = host.workspace.clone();
+                match crate::browser::resolve(&url, workspace.as_deref()) {
+                    Ok(allowed) => {
+                        if let Some(tab) = host.tabs.iter_mut().find(|t| t.id == self.ivars().id) {
+                            tab.commands.push_back(Command::Load(allowed.to_string()));
+                        }
                     }
+                    Err(message) => host.error = Some(message),
                 }
-                Err(message) => host.error = Some(message),
             }
             None
         }
