@@ -323,6 +323,13 @@ pub(crate) fn sidebar_palette(s: &State, dark: bool) -> Palette {
 /// 22% black under it, and the thread blurred behind it (shell.css:25513-25517 `backdrop-filter: var(--lc-liquid-blur)`).
 /// Its own see-through colour stays as it is. Under the pointer the rim is `--lc-border-hover` (25519-25521), and that
 /// rule's shadow takes the place of Standard's hairline (8710-8712). Any other look leaves the box as it is.
+///
+/// A KNOWN DIFFERENCE: the focus ring stays here and is lost in Electron. There it is a `box-shadow` of
+/// `.lc-composer__box:focus-within` (8714-8733, weight 0,2,0), and `:root[data-look='liquid'] .lc-composer__box`
+/// (25513-25517, weight 0,3,0) and its `:hover` (25519-25521, 0,4,0) set `box-shadow` too, so they win over it; the field
+/// itself has `outline: none` (8772). Only forced colours still draw one (22195-22199, an outline). Nothing would then
+/// tell a person on the keyboard that the box has the keys, which 8718-8720 says the ring is there for. So
+/// `composer_box`'s ring is kept over the glass.
 pub(crate) fn liquid_composer(s: &State, dark: bool, composer: El) -> El {
     if !liquid(s) {
         return composer;

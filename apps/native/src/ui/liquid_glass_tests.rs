@@ -1041,3 +1041,28 @@ fn what_floats_together_is_all_frosted() {
     assert!(blurs >= 8, "with the dims under the dialog and the palette: {blurs}");
     assert!(blurs < rune::MAX_BACKDROP_BLURS, "and there is room for more: {blurs}");
 }
+
+// A known difference (window_glass.rs `liquid_composer`): shell.css:25513-25517 outweighs the `:focus-within` ring of
+// 8714-8733 with a shadow that has no ring, so Electron's box shows no focus in Liquid glass. Here it does.
+#[test]
+fn the_message_box_shows_the_keyboards_focus_in_liquid_too() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let focus = css.split_once("\n.lc-composer__box:focus-within {").unwrap().1.split_once("\n}").unwrap().0;
+    assert!(focus.contains("box-shadow: 0 0 0 1px var(--lc-focus-edge-box), 0 0 0 3px var(--lc-focus-glow);"), "{focus}");
+    assert!(!liquid_rule(".lc-composer__box", "box-shadow").contains("--lc-focus"), "Electron's Liquid box has a ring now: drop the note");
+    for dark in [true, false] {
+        for liquid in [true, false] {
+            let ringed = |focused: bool| {
+                let rt = shown(&float("composer-box", raised, crate::thread_next_scene,
+                    if focused { |s| s.draft.focused = true } else { |s| s.draft.focused = false }), dark, liquid);
+                let card = info(&rt, "composer-box").unwrap().rect;
+                let edge = Look::new(dark).c("focus-edge-box").premul(1.0);
+                rt.instances.iter().any(|i| i.fill == [0.0; 4] && i.params[0] > 0.0
+                    && i.border.iter().zip(edge).all(|(a, b)| (a - b).abs() < 0.002)
+                    && i.rect.iter().zip(card).all(|(px, pt)| (px / i.params[3] - pt).abs() <= 2.5))
+            };
+            assert!(ringed(true), "the ring with the keys in it, dark {dark}, Liquid {liquid}");
+            assert!(!ringed(false), "and none without, dark {dark}, Liquid {liquid}");
+        }
+    }
+}
