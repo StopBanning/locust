@@ -1654,10 +1654,12 @@ pub(super) fn invite_dialog(s: &State, p: &Palette) -> El {
         });
 
     let actions = vec![turn_on_btn, not_now_btn, close_btn];
+    // Never taller than the window: the title and the buttons keep their size and what is between them scrolls
+    // (`.lc-dialog`, `__head`, `__body` and `__foot`, shell.css:10705-10717,10719-10735,10785-10794,11262-11270). The
+    // three parts divide the card's own padding of 20 and gap of 14 between them, so nothing moves while it fits.
     crate::window_glass::frosted_surface(s, p.dark, col()
-        .w(440.0)
-        .padding(20.0)
-        .gap(14.0)
+        .w_full().max_w(440.0)
+        .shrink().min_h(0.0)
         .radius(crate::look::shape::SCOUT_CARDS_INVITE_DIALOG_CORNER)
         .fill(l.c("bg-raised"))
         .border(1.0, l.c("dialog-edge")))
@@ -1666,13 +1668,16 @@ pub(super) fn invite_dialog(s: &State, p: &Palette) -> El {
         .role("dialog")
         .label(SCOUT_INVITE_NAME)
         .child(
-            text(SCOUT_INVITE_TITLE)
-                .font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_TITLE_PX, 600.0))
-                .color(l.c("text-primary"))
-                .wrap(),
+            col().key("scout-invite-head").w_full().px(20.0).pt(20.0).pb(7.0).child(
+                text(SCOUT_INVITE_TITLE)
+                    .font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_TITLE_PX, 600.0))
+                    .color(l.c("text-primary"))
+                    .wrap(),
+            ),
         )
-        .child(body)
-        .child(row().gap(8.0).children(actions))
+        .child(col().key("scout-invite-body").w_full().shrink().min_h(0.0).px(20.0).py(7.0)
+            .scroll(rune::ScrollSpec { stick_bottom: false }).child(body))
+        .child(row().key("scout-invite-foot").w_full().px(20.0).pt(7.0).pb(20.0).gap(8.0).children(actions))
 }
 
 #[cfg(test)]

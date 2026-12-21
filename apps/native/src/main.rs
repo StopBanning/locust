@@ -3943,7 +3943,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.keyboard_sheet.open {
         app = app.child(
-            dialog_scrim("keyboard-sheet", s, &p).child(
+            // The sheet's own sizing box keeps the 32 points (keyboard_sheet.rs `view_on`), so the scrim keeps none.
+            dialog_scrim("keyboard-sheet", s, &p).padding(0.0).child(
                 keyboard_sheet::view(s, &p)
                     .modal(true, |s: &mut State| s.keyboard_sheet.open = false),
             ),
@@ -4032,10 +4033,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 /// dialog's inside from the window behind it. It lies "below the title bar, not over it" (`inset:
 /// var(--lc-titlebar-height) 0 0 0`), is `--lc-overlay-scrim`, and blurs the page by `--lc-scrim-blur`, in every look.
 /// The dialog itself holds the keyboard (`.modal`, Electron's `useModal`).
+///
+/// "Never taller than the window" (`.lc-dialog`, shell.css:10707-10708): `max-width` and `max-height: calc(100% -
+/// var(--lc-space-8))`, half of it kept on each side. A column, so a dialog that says `.shrink().min_h(0.0)` gives way in
+/// height, and one that says `.w_full()` takes the width there is.
 fn dialog_scrim(name: &str, s: &State, p: &Palette) -> El {
     let l = look::controls::Look::new(p.dark);
-    el().key(format!("dialog-scrim-{name}"))
+    col().key(format!("dialog-scrim-{name}"))
         .pin(Some(0.0), Some(window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
+        .padding(l.t.px("space-8") / 2.0)
         .fill(l.c("overlay-scrim"))
         .backdrop_blur(l.t.px("scrim-blur"))
         .center()

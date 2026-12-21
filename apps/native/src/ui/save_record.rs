@@ -123,17 +123,21 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         submit = submit.on_press_tx(|s: &mut State, tx: &mut Tx| start_save(s, tx));
     }
 
-    let mut card = col()
-        .w(440.0)
-        .padding(20.0)
-        .gap(14.0)
+    // Never taller than the window: the head and the buttons keep their size and what is between them scrolls
+    // (`.lc-dialog`, `__head`, `__body` and `__foot`, shell.css:10705-10717,10719-10735,10785-10794,11262-11270). The
+    // three parts divide the card's own padding of 20 and gap of 14 between them, so nothing moves while it fits.
+    let card = col()
+        .w_full().max_w(440.0)
+        .shrink().min_h(0.0)
         .fill(p.raised)
         .border(1.0, p.hairline)
         .radius(crate::look::shape::SAVE_RECORD_DIALOG)
         .key("save-record-dialog")
         .child(
             row()
+                .key("save-record-head")
                 .w_full()
+                .px(20.0).pt(20.0).pb(7.0)
                 .center_y()
                 .child(
                     text("Save the record")
@@ -148,7 +152,14 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                         .build(l.k)
                         .key("save-record-x"),
                 ),
-        )
+        );
+    let mut body = col()
+        .key("save-record-body")
+        .w_full()
+        .shrink().min_h(0.0)
+        .px(20.0).py(7.0)
+        .gap(14.0)
+        .scroll(rune::ScrollSpec { stick_bottom: false })
         .child(
             text(RECORD_CLAIM)
                 .font(type_::BODY)
@@ -167,7 +178,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         );
 
     if let Some(said) = &s.save_record.said {
-        card = card.child(
+        body = body.child(
             text(said.clone())
                 .font(type_::LABEL)
                 // SaveRecordDialog.tsx:63–66; shell.css:23497–23500 uses the same secondary ink for either receipt.
@@ -179,11 +190,13 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         );
     }
 
-    crate::window_glass::frosted_surface(s, p.dark, card).child(
+    crate::window_glass::frosted_surface(s, p.dark, card).child(body).child(
         row()
+            .key("save-record-foot")
             .w_full()
             .gap(8.0)
-            .pt(4.0)
+            // The gap's other 7, and the 4 the row always had above it.
+            .px(20.0).pt(11.0).pb(20.0)
             .child(el().grow(1.0))
             .child(
                 ghost_button(&l, "Close")

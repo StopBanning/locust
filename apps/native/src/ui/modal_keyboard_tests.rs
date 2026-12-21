@@ -51,7 +51,7 @@ struct Dialog {
     is_open: fn(&State) -> bool,
 }
 
-/// Every dialog the window draws over itself, one per `dialog_scrim("…")` in `view`, and the Tune card over the pane.
+/// Every dialog the window draws over itself, one per `dialog_scrim("…")` in `view`, and the Tune card.
 fn dialogs() -> Vec<Dialog> {
     vec![
         Dialog { within: "dialog-scrim-splash", open: |s| s.home.splash_open = true, is_open: |s| s.home.splash_open },
@@ -255,5 +255,111 @@ fn main_window_every_dialogs_dim_starts_below_the_title_bar_and_blurs_the_page()
                 .unwrap_or_else(|| panic!("{} blurs the page behind it, {look:?}", d.within));
             assert!((blur.params[0] / blur.params[3] - l.t.px("scrim-blur")).abs() < 0.01, "{}", d.within);
         }
+    }
+}
+
+/// A dialog's own box, its head and its foot, by the scrim it lies on. None for the two that are no `.lc-dialog`: the
+/// command palette (`.lc-palette`, shell.css:13276-13285, which has no `max-height`) and the quit question, which
+/// Electron asks in a box of the system's.
+fn parts_of(within: &str) -> Option<(&'static str, &'static str, Option<&'static str>)> {
+    Some(match within {
+        "dialog-scrim-splash" => ("whats-new-splash", "whats-new-head", Some("whats-new-foot")),
+        "dialog-scrim-usage" => ("usage-dialog", "usage-head", Some("usage-foot")),
+        "dialog-scrim-keyboard-sheet" => ("keyboard-sheet", "keyboard-head", None),
+        "dialog-scrim-team-card" => ("team-card-frame", "dialog-head", Some("dialog-foot")),
+        "dialog-scrim-setup" => ("setup-card", "setup-head", Some("setup-foot")),
+        "dialog-scrim-save-record" => ("save-record-dialog", "save-record-head", Some("save-record-foot")),
+        "dialog-scrim-import" => ("import-dialog", "dialog-head", Some("dialog-foot")),
+        "dialog-scrim-scout-invite" => ("scout-invite-dialog", "scout-invite-head", Some("scout-invite-foot")),
+        "dialog-scrim-feedback" => ("feedback-sheet", "dialog-head", Some("dialog-foot")),
+        "dialog-scrim-group-settings" => ("group-settings-dialog", "dialog-head", Some("dialog-foot")),
+        "team-dialog-scrim" => ("team-form", "team-dialog-head", Some("team-dialog-foot")),
+        "dialog-scrim-routines" => ("routine-templates-dialog", "dialog-head", None),
+        "tune-backdrop" => ("tune-modal", "tune-head", Some("tune-footer")),
+        "dialog-scrim-palette" | "dialog-scrim-quit-guard" => return None,
+        other => panic!("{other} says neither its parts nor that it is no `.lc-dialog`"),
+    })
+}
+
+/// Every dialog of `dialogs`, and the two whose scrims are their pages' own.
+fn dialogs_and_forms() -> Vec<Dialog> {
+    let mut all = dialogs();
+    all.push(Dialog {
+        within: "team-dialog-scrim",
+        open: |s| { crate::people_panel::open_new(s); },
+        is_open: |_| true,
+    });
+    all.push(Dialog {
+        within: "dialog-scrim-routines",
+        open: |s| {
+            crate::pages::show(s, crate::pages::Page::Routines);
+            s.routines.templates_open = true;
+        },
+        is_open: |s| s.routines.templates_open,
+    });
+    all
+}
+
+fn drawn(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is drawn"))
+}
+
+// case: is capped at the window height, as a column
+// case: keeps its name and its buttons on screen, and scrolls what is between
+// Electron apps/desktop/src/main/a-dialog-fits-the-window.test.ts:22-27,34-41, on `.lc-dialog`'s `max-height: calc(100% -
+// var(--lc-space-8))` (shell.css:10708). The window is far shorter than the app lets it be, so that every dialog has
+// more to say than fits.
+#[test]
+fn main_window_no_dialog_is_taller_than_the_window_and_its_head_and_foot_stay_on_screen() {
+    const TALL: f32 = 240.0;
+    let gap = crate::look::controls::Look::new(true).t.px("space-8") / 2.0;
+    let (top, bottom) = (38.0 + gap, TALL - gap);
+    for d in dialogs_and_forms() {
+        let Some((dialog, head, foot)) = parts_of(d.within) else { continue };
+        let mut rt = Runtime::new(State::default(), crate::view, (1120.0, TALL), Env::new(true, 1.0));
+        settle(&mut rt);
+        rt.update(|s, _| {
+            (d.open)(s);
+            s.scout.invite_message = Some("Scout could not be turned on. ".repeat(6));
+        });
+        settle(&mut rt);
+        let at = drawn(&rt, dialog).rect;
+        assert!(at[1] >= top - 0.5 && at[1] + at[3] <= bottom + 0.5, "{dialog} lies between {top} and {bottom}: {at:?}");
+        for part in [Some(head), foot].into_iter().flatten() {
+            let part_at = drawn(&rt, part);
+            assert!(part_at.rect[3] > 20.0, "{dialog}: {part} keeps its size, {:?}", part_at.rect);
+            assert!(part_at.visible.iter().zip(part_at.rect).all(|(seen, whole)| (seen - whole).abs() < 0.5),
+                "{dialog}: all of {part} shows, {:?} of {:?}", part_at.visible, part_at.rect);
+            assert!(part_at.rect[1] >= at[1] - 0.5 && part_at.rect[1] + part_at.rect[3] <= at[1] + at[3] + 0.5,
+                "{dialog}: {part} is inside it, {:?} in {at:?}", part_at.rect);
+        }
+    }
+}
+
+// The same rule on the two dialogs drawn without the shared frame: what does not fit is reached by scrolling, and the
+// head and the buttons stay where they are.
+#[test]
+fn main_window_the_save_and_scout_dialogs_scroll_what_is_between() {
+    for (within, body) in [("dialog-scrim-save-record", "save-record-body"), ("dialog-scrim-scout-invite", "scout-invite-body")] {
+        let (_, head, foot) = parts_of(within).unwrap();
+        let mut rt = Runtime::new(State::default(), crate::view, (1120.0, 240.0), Env::new(true, 1.0));
+        settle(&mut rt);
+        rt.update(|s, _| {
+            let d = dialogs().into_iter().find(|d| d.within == within).unwrap();
+            (d.open)(s);
+            s.save_record.said = Some("Saved nothing. ".repeat(12));
+            s.scout.invite_message = Some("Scout could not be turned on. ".repeat(6));
+        });
+        settle(&mut rt);
+        let words = |rt: &Runtime<State>| -> Vec<f32> {
+            let path = drawn(rt, body).path;
+            rt.elements().into_iter().filter(|e| e.path.starts_with(&format!("{path}/")) && e.text.is_some()).map(|e| e.rect[1]).collect()
+        };
+        let (before, held) = (words(&rt), [head, foot.unwrap()].map(|part| drawn(&rt, part).rect));
+        let [x, y, w, h] = drawn(&rt, body).visible;
+        rt.wheel(x + w / 2.0, y + h / 2.0, -40.0);
+        settle(&mut rt);
+        assert!(words(&rt)[0] < before[0] - 1.0, "{body} scrolls: {before:?} then {:?}", words(&rt));
+        assert_eq!([head, foot.unwrap()].map(|part| drawn(&rt, part).rect), held, "{within}: its head and buttons stay");
     }
 }
