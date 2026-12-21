@@ -2935,6 +2935,16 @@ apps/desktop/src/main/runtime-updates.test.ts	waits for it, and installs once	no
 apps/desktop/src/main/runtime-updates.test.ts	holds only the versions it ran and could not read	yes
 apps/desktop/src/main/runtime-updates.test.ts	reads anything else as nothing held	yes
 apps/desktop/src/main/runtime-updates.test.ts	keeps what it held across a restart	yes
+apps/desktop/src/main/scout-away-comes-in-by-a-pull-request.test.ts	cannot be turned on without the phone’s way from anywhere	yes
+apps/desktop/src/main/scout-away-comes-in-by-a-pull-request.test.ts	needs an owner or admin of the repository, who can add its secret	yes
+apps/desktop/src/main/scout-away-comes-in-by-a-pull-request.test.ts	puts its settings in the secret on stdin only, and opens a pull request with the workflow and its file	yes
+apps/desktop/src/main/scout-away-comes-in-by-a-pull-request.test.ts	is on once the pull request is merged, and off when it is closed unmerged	yes
+apps/desktop/src/main/scout-away-comes-in-by-a-pull-request.test.ts	gives Scout the away looks’ letters in order, a page at a time, and only theirs	yes
+apps/desktop/src/main/scout-away-comes-in-by-a-pull-request.test.ts	leaves what Scout told only when it changed	yes
+apps/desktop/src/main/scout-away-comes-in-by-a-pull-request.test.ts	off: the relay lets it go, the secret is deleted, and the merged workflow is turned off	yes
+apps/desktop/src/main/scout-away-comes-in-by-a-pull-request.test.ts	stops, and says why, when the phones were turned off and their room is gone	yes
+apps/desktop/src/main/scout-away-comes-in-by-a-pull-request.test.ts	as cards told already, said nowhere else, each look in What Scout saw	yes
+apps/desktop/src/main/scout-away-comes-in-by-a-pull-request.test.ts	is what its source builds to	yes
 apps/desktop/src/main/scout-brings-a-morning-brief.test.ts	says each count in Locust’s words, and one sentence when nothing happened	yes
 apps/desktop/src/main/scout-brings-a-morning-brief.test.ts	is kept as an hour Settings offers, and turned off with null	yes
 apps/desktop/src/main/scout-brings-a-morning-brief.test.ts	comes with the first look from its hour on, once a day, counting since the last	yes
@@ -3024,6 +3034,15 @@ apps/desktop/src/main/scout-turns-your-comments-into-asks.test.ts	records an att
 apps/desktop/src/main/scout-turns-your-comments-into-asks.test.ts	says why a post failed and never retries after looks or restart	yes
 apps/desktop/src/main/scout-turns-your-comments-into-asks.test.ts	does not call gh when the attempt marker cannot be saved	yes
 apps/desktop/src/main/scout-turns-your-comments-into-asks.test.ts	refuses malformed targets before calling gh	yes
+apps/desktop/src/main/scouts-away-look-tells-only-what-is-new.test.ts	does nothing more while Locust is open on the PC	yes
+apps/desktop/src/main/scouts-away-look-tells-only-what-is-new.test.ts	only notes what is open the first time, then tells and rings for a check that starts failing	yes
+apps/desktop/src/main/scouts-away-look-tells-only-what-is-new.test.ts	does not tell again what the PC told before it went off	yes
+apps/desktop/src/main/scouts-away-look-tells-only-what-is-new.test.ts	keeps quiet hours, in the person’s own time zone	yes
+apps/desktop/src/main/scouts-away-look-tells-only-what-is-new.test.ts	brings the morning brief once a day from its hour on, and rings for it	yes
+apps/desktop/src/main/scouts-away-look-tells-only-what-is-new.test.ts	says GitHub could not be read, rings nothing, and keeps what was known for the next look	yes
+apps/desktop/src/main/scouts-away-look-tells-only-what-is-new.test.ts	stops quietly once the away look is off in Locust	yes
+apps/desktop/src/main/scouts-away-look-tells-only-what-is-new.test.ts	takes a letter’s links only to its own repository on GitHub, and a look only from the away look	yes
+apps/desktop/src/main/scouts-away-look-tells-only-what-is-new.test.ts	reads its settings only as Locust wrote them	yes
 apps/desktop/src/main/scouts-cards-are-on-your-phone.test.ts	in Locust’s words, newest first, with a GitHub link only, and nothing the window keeps	yes
 apps/desktop/src/main/scouts-cards-are-on-your-phone.test.ts	dismisses a card the phone names, and nothing that is not a card’s id	yes
 apps/desktop/src/main/scouts-cards-are-on-your-phone.test.ts	has the page show them, and what the away looks found with the computer off	yes
@@ -4402,6 +4421,9 @@ apps/desktop/src/renderer/src/a-new-teammate-wears-a-new-colour.test.tsx	is the 
 apps/desktop/src/renderer/src/a-new-teammate-wears-a-new-colour.test.tsx	is where the dialog opens, and an edit keeps the colour it has	yes
 apps/desktop/src/renderer/src/a-new-teammate-wears-a-new-colour.test.tsx	says when it is taken, and will not save it	yes
 apps/desktop/src/renderer/src/a-new-teammate-wears-a-new-colour.test.tsx	says nothing about a name nobody else has	yes
+apps/desktop/src/renderer/src/a-newer-away-look-is-offered-in-settings.test.tsx	offers the newer away look, and says what it does	yes
+apps/desktop/src/renderer/src/a-newer-away-look-is-offered-in-settings.test.tsx	says the update waits to be merged, and opens its pull request	yes
+apps/desktop/src/renderer/src/a-newer-away-look-is-offered-in-settings.test.tsx	offers nothing on the newest look	yes
 apps/desktop/src/renderer/src/a-note-between-steps-renders-its-code.test.tsx	is drawn by the reply’s renderer	yes
 apps/desktop/src/renderer/src/a-note-between-steps-renders-its-code.test.tsx	which turns a fenced block into code, with no fences left as text	yes
 apps/desktop/src/renderer/src/a-note-can-be-left-in-the-changes-panel.test.ts	can be left in the Changes panel: it sits inside the notes of the conversation on screen	yes
