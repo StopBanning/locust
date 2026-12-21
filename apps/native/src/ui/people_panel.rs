@@ -4453,12 +4453,16 @@ mod memory_proposal_tests {
         assert!(texts(&rt).join("\n").contains("suggests merges and retirements; nothing changes until you keep it"));
         click_memory(&mut rt, "memory-tidy");
         let menu = texts(&rt).join("\n");
-        assert!(menu.contains("Tidy up with") && menu.contains("Ask Wren"), "{menu}");
+        assert!(menu.contains("Ask Wren"), "{menu}");
+        // App.tsx:7966 `title: 'Tidy up with'`, which ContextMenu.tsx:320 says and does not draw:
+        // `aria-label={state.title}`.
+        assert_eq!(rt.elements().into_iter().find(|e| e.key.as_deref() == Some("row-menu")).and_then(|e| e.label).as_deref(), Some("Tidy up with"));
         assert_eq!(rt.state.people_panel.memories, before);
         assert!(rt.state.flight.is_none(), "opening the chooser must not send");
         click_memory(&mut rt, "memory-tidy");
-        assert!(!rt.state.people_panel.tidy_menu_open, "the second press closes the chooser");
-        assert!(rt.find("memory-tidy-menu").is_none(), "the closed chooser is not live");
+        // App.tsx:7957-7958: `if (rowMenu?.anchor === anchor) { setRowMenu(undefined)`.
+        assert!(rt.state.row_menu.is_none(), "the second press closes the chooser");
+        assert!(rt.find("row-menu").is_none(), "the closed chooser is not live");
 
         assert!(tidy_window(vec![a.clone()], "auto", true).find("memory-tidy").is_none());
         assert!(tidy_window(vec![a.clone(), b.clone()], "off", true).find("memory-tidy").is_none());
@@ -4598,7 +4602,8 @@ for line in sys.stdin:
         assert_eq!(rt.state.teammates[rt.state.selected].id, "tm_mira");
         click_memory(&mut rt, "memory-tidy");
         assert_eq!(people::memories(&store).unwrap()["memories"], json!([a,b]));
-        click_memory(&mut rt, "memory-tidy-with-tm_wren");
+        // A row of the window's one menu (App.tsx:7961-7972), which ContextMenu.tsx knows by its words.
+        click_memory(&mut rt, "row-menu-item-ask-wren");
         let flight = rt.state.flight.as_ref().expect("Ask Wren must start a turn");
         assert_eq!(flight.teammate_id, "tm_wren");
         assert_eq!(rt.state.teammates[rt.state.selected].id, "tm_wren");
