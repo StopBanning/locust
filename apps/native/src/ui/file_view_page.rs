@@ -20,6 +20,23 @@ struct Owner {
     workspace_hint: Option<PathBuf>,
 }
 
+// shell.css:21214–21234: the status floats over the frame, inset 16px on either side.
+const HINT_SIDE_INSET: f32 = 16.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PointHint {
+    pub rect: [f32; 4],
+    pub words: String,
+    pub horizontal: f32,
+    pub vertical: f32,
+    pub radius: f32,
+    pub size: f32,
+    pub ink: rune::Color,
+    pub fill: rune::Color,
+    pub edge: rune::Color,
+    pub shadow: Option<rune::Shadow>,
+}
+
 #[derive(Default)]
 pub(super) struct FilePage {
     // Separate from the Browser panel's host, sign-in profiles, IPC and tools.
@@ -27,6 +44,7 @@ pub(super) struct FilePage {
     owner: Option<Owner>,
     tab: Option<u64>,
     picking: Option<mpsc::Receiver<PointAnswer>>,
+    positioned_hint: Option<PointHint>,
     said: Option<String>,
     #[cfg(target_os = "macos")]
     sync_pending: bool,
@@ -90,6 +108,7 @@ pub(super) fn close(s: &mut State) {
         { s.file_view_page.sync_pending = true; }
     }
     s.file_view_page.owner = None;
+    s.file_view_page.positioned_hint = None;
     s.file_view_page.picking = None;
     s.file_view_page.said = None;
 }
@@ -126,6 +145,7 @@ fn select(s: &mut State, expected: &Owner, page: bool) {
     }
     #[cfg(target_os = "macos")]
     { s.file_view_page.sync_pending = true; }
+    s.file_view_page.positioned_hint = None;
     s.file_view_page.picking = None;
     if s.file_view_page.tab.is_some() { s.file_view_page.said = None; }
 }
@@ -153,6 +173,7 @@ fn point(s: &mut State, expected: &Owner) {
     } else {
         let (reply, answer) = mpsc::sync_channel(1);
         if command(s, Command::Point { reply }) {
+            s.file_view_page.positioned_hint = None;
             s.file_view_page.said = None;
             s.file_view_page.picking = Some(answer);
         }
@@ -206,6 +227,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             close(s);
             changed = true;
         } else if s.file_view_page.picking.take().is_some() {
+            s.file_view_page.positioned_hint = None;
             command(s, Command::CancelPoint);
             changed = true;
         }
@@ -216,6 +238,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         Err(mpsc::TryRecvError::Empty) => None,
     });
     if let Some(answer) = answer {
+        s.file_view_page.positioned_hint = None;
         s.file_view_page.picking = None;
         if let Some(place) = s.file_view_page.owner.as_ref().filter(|place| visible(s, place)) {
             match answer {
@@ -240,7 +263,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         if s.file_view_page.tab.is_some() || std::mem::take(&mut s.file_view_page.sync_pending) {
             let shown = s.file_view_page.owner.as_ref().is_some_and(|place| visible(s, place));
             crate::invariants::lock(host).occluded = !shown || crate::browser_panel::occluded(s);
-            changed |= crate::browser_mac::sync_file_preview(host).unwrap_or(false);
+            changed |= crate::browser_mac::sync_file_preview(host, s.file_view_page.positioned_hint.as_ref()).unwrap_or(false);
             if shown {
                 // The existing browser host cadence while a WebKit request or pointer action is live; never wakes an idle window.
                 if let Some(tab) = crate::invariants::lock(host).tabs.first() && (tab.loading || !tab.commands.is_empty() || s.file_view_page.picking.is_some()) {
@@ -342,16 +365,10 @@ pub(super) fn source_body(l: &Look, source: &str) -> El {
 pub(super) fn page_body(s: &State, l: &Look) -> Option<El> {
     let owner = s.file_view_page.owner.as_ref().filter(|place| current(s, place))?.clone();
     s.file_view_page.tab?;
-    let hint = s.file_view_page.picking.is_some().then_some((HINT, l.c("text-primary")))
-        .or_else(|| s.file_view_page.said.as_deref().map(|said| (said, l.c("amber-text"))));
-    // The host view is an AppKit child, not a Rune element; this band keeps the hint visible without
-    // inserting it into the page DOM (which could alter it) or intercepting the page's input.
+    // FileViewer.tsx:319–335 and shell.css:21206–21234. The frame always fills the pane;
+    // the hint is outside the flow and AppKit paints a non-hitting twin above its child web view.
+    let hint = hint(s, l, &owner);
     Some(col().key("file-reader/pagewrap").w_full().grow(1.0).min_h(0.0).fill(rune::Color::WHITE)
-        .children(hint.map(|(said, ink)| row().key("file-reader/pagehint-band").w_full().center()
-            .padding(l.t.px("space-4")).child(text(said.to_owned()).key("file-reader/pagehint").role("status").wrap()
-                .px(l.t.px("space-4")).py(l.t.px("space-2")).radius(l.t.px("radius-control"))
-                .border(1.0, l.c("border-control")).fill(l.c("bg-control"))
-                .font(rune::TextStyle { size: l.t.px("text-description"), ..type_::BODY }).color(ink))))
         .child(col().key("file-reader/frame").label(format!("{}, running", crate::file_menu::file_base_name(&owner.path)))
             .w_full().grow(1.0).min_h(0.0)
             .on_layout_tx(move |s: &mut State, rect, tx| {
@@ -362,7 +379,54 @@ pub(super) fn page_body(s: &State, l: &Look) -> Option<El> {
                         tx.wake_after(Duration::ZERO);
                     }
                 }
-            })))
+            }))
+        .children(hint))
+}
+
+fn hint(s: &State, l: &Look, owner: &Owner) -> Option<El> {
+    let (words, ink) = s.file_view_page.picking.is_some().then_some((HINT, l.c("text-primary")))
+        .or_else(|| s.file_view_page.said.as_deref().map(|said| (said, l.c("amber-text"))))?;
+    let paint = PointHint {
+        rect: [0.; 4],
+        words: words.to_owned(), ink,
+        horizontal: l.t.px("space-4"),
+        vertical: l.t.px("space-2"),
+        radius: l.t.px("radius-control"),
+        size: l.t.px("text-description"),
+        fill: l.c("bg-control"),
+        edge: l.c("border-control"),
+        shadow: l.t.shadows("shadow-pending").first().copied(),
+    };
+    let owner = owner.clone();
+    let mut label = text(words.to_owned()).key("file-reader/pagehint").role("status").wrap()
+        .px(paint.horizontal).py(paint.vertical).radius(paint.radius)
+        .border(1.0, paint.edge).fill(paint.fill).border_layout()
+        .font((rune::TextStyle { size: paint.size, ..type_::BODY }).lh(paint.size * type_::LEADING)).color(paint.ink);
+    if let Some(host) = &s.file_view_page.host {
+        let width = crate::invariants::lock(host).rect[2];
+        if width > 0. {
+            // CSS's shrink-to-fit absolute width starts at left:50%, then translation centers the result.
+            label = label.max_w((width * 0.5).min((width - 2. * HINT_SIDE_INSET).max(0.))).min_w(0.);
+        }
+    }
+    if let Some(shadow) = paint.shadow {
+        label = label.box_shadow(shadow);
+    }
+    let label = label.on_layout_tx(move |s: &mut State, rect, tx| {
+        if !visible(s, &owner) { return; }
+        // An absent hint, or an old queued layout decision, must not leave an AppKit overlay behind.
+        let said_now = if s.file_view_page.picking.is_some() { Some(HINT) } else { s.file_view_page.said.as_deref() };
+        if said_now != Some(paint.words.as_str()) { return; }
+        let mut placed = paint.clone();
+        placed.rect = rect;
+        if s.file_view_page.positioned_hint.as_ref() != Some(&placed) {
+            s.file_view_page.positioned_hint = Some(placed);
+            tx.wake_after(Duration::ZERO);
+        }
+    });
+    Some(row().key("file-reader/pagehint-band")
+        .pin(Some(HINT_SIDE_INSET), Some(l.t.px("space-4")), Some(HINT_SIDE_INSET), None)
+        .center().child(label))
 }
 
 pub(super) fn register() -> &'static str { REGISTER }

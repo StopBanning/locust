@@ -187,3 +187,34 @@ fn pointing_stops_on_a_second_press_and_cannot_answer_after_the_viewer_closes() 
     assert!(reply.send(PointAnswer::Nothing).is_err());
     assert!(crate::invariants::lock(rt.state.file_view_page.host.as_ref().unwrap()).tabs.is_empty());
 }
+
+// FileViewer.tsx:319–335; shell.css:21202–21234. A fresh build of the real
+// window, then a press of Point, then a host refusal, in both themes.
+#[test]
+fn the_file_view_point_hint_floats_over_both_frames_without_moving_the_page() {
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let top = tokens.split_once("--lc-space-4: ").unwrap().1.split_once("px").unwrap().0.parse::<f32>().unwrap();
+    assert!(CSS.contains("max-width: calc(100% - 32px);"));
+    assert!(CSS.contains(".lc-viewer__pointhint.is-said"));
+    for dark in [true, false] {
+        let (_folder, mut rt) = fixture(dark);
+        let original = info(&rt, "file-reader/frame").rect;
+        let _ = take_commands(&rt.state);
+        press(&mut rt, "file-reader/point");
+        let pin = |rt: &rune::Runtime<State>, key| info(rt, key).rect;
+        let nearly = |a: f32, b: f32| assert!((a - b).abs() < 0.35, "{a} vs {b}");
+        assert_eq!(pin(&rt, "file-reader/frame"), original);
+        let [x, y, w, _h] = pin(&rt, "file-reader/pagehint");
+        nearly(y, original[1] + top);
+        nearly(x + w / 2.0, original[0] + original[2] / 2.0);
+        assert!(w <= original[2] - 32.);
+        let [Command::Point { reply }]: [Command; 1] = take_commands(&rt.state).try_into().unwrap() else { panic!("Point did not reach the frame") };
+        reply.send(PointAnswer::Refused { message: "That part was not picked.".into(), blocked: false }).unwrap();
+        assert!(poll(&mut rt.state, &mut Tx::default()));
+        rt.frame(0.25);
+        assert_eq!(pin(&rt, "file-reader/frame"), original);
+        let status = info(&rt, "file-reader/pagehint");
+        assert_eq!(status.text.as_deref(), Some("That part was not picked."));
+        assert_eq!(status.text_color, Some(Look::new(dark).c("amber-text")));
+    }
+}
