@@ -319,3 +319,77 @@ fn escape_cleans_a_hidden_draft_even_when_the_search_has_no_page() {
     assert!(!rt.state.chat_apps.discord_open);
     assert!(rt.state.chat_apps.discord_token.text.is_empty());
 }
+
+fn mounted_words(rt: &Runtime<State>, words: &str) -> ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref() == Some(words))
+        .unwrap_or_else(|| panic!("missing text {words:?}"))
+}
+
+fn first_section_margin(index: usize) -> f32 {
+    rule(PAGE_HEAD, "margin").split_whitespace().nth(index).unwrap()
+        .trim_end_matches("px").parse().unwrap()
+}
+
+fn first_section_title(rt: &Runtime<State>, words: &str, dark: bool) -> ElementInfo {
+    let l = crate::look::controls::Look::new(dark);
+    let heading = mounted_words(rt, words);
+    let pane = element(rt, "settings-pane");
+    let (width, height) = text_metrics(words, PAGE_HEAD, FontSmoothing::On);
+    assert_eq!(heading.role, "heading");
+    near(heading.target[0], pane.target[0]);
+    near(heading.target[1] - pane.target[1], first_section_margin(0));
+    near(heading.target[2], width);
+    near(heading.target[3], height);
+    assert_eq!(heading.text_color, Some(l.c("text-primary")));
+    heading
+}
+
+#[test]
+fn job180_ai_agents_title_and_more_lead_the_installed_rows() {
+    // Screens.tsx:2336–2372,1395–1400; shell.css:25696–25711,25730–25740.
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+    for dark in [false, true] {
+        let mut rt = window(SettingsPageId::Runtimes, dark, FontSmoothing::On);
+        rt.update(|s, tx| {
+            crate::agents_section::scene(s);
+            s.appearance = Some(dark);
+            s.settings_panel.landed = (Some(SettingsPageId::Runtimes), None);
+            tx.instant();
+        });
+        rt.frame(0.016);
+        let heading = first_section_title(&rt, "AI agents & accounts", dark);
+        let remote = element(&rt, "remote-control");
+        assert!(heading.target[1] + heading.target[3] < remote.target[1]);
+        let lede = element(&rt, "agents-lede");
+        assert!(lede.text.as_deref().unwrap().ends_with("Claude Code and Codex can also use accounts you add here."));
+        let more = element(&rt, "how-it-works-agents");
+        assert_eq!(more.label.as_deref(), Some("How it works"));
+        assert!(lede.target[1] + lede.target[3] <= more.target[1]);
+        assert!(more.target[1] + more.target[3] <= element(&rt, "agents-settings-list").target[1]);
+        press(&mut rt, "how-it-works-agents");
+        let detail = element(&rt, "how-it-works-agents-text");
+        assert!(detail.target[1] + detail.target[3] <= element(&rt, "agents-settings-list").target[1]);
+    }
+}
+
+#[test]
+fn job180_own_models_title_lede_and_more_lead_the_empty_form() {
+    // Screens.tsx:2563–2585,1395–1400; shell.css:25696–25711,25730–25740.
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+    for dark in [false, true] {
+        let mut rt = window(SettingsPageId::Models, dark, FontSmoothing::On);
+        let heading = first_section_title(&rt, "Your own models", dark);
+        let lede = mounted_words(&rt,
+            "A model your company runs, or one on this machine, in every teammate’s model list under its own name.");
+        let l = crate::look::controls::Look::new(dark);
+        assert_eq!(lede.text_color, Some(l.c("text-secondary")));
+        near(lede.target[1] - heading.target[1] - heading.target[3], first_section_margin(2));
+        let more = element(&rt, "how-it-works-own-models");
+        assert_eq!(more.label.as_deref(), Some("How it works"));
+        assert!(lede.target[1] + lede.target[3] <= more.target[1]);
+        assert!(more.target[1] + more.target[3] <= element(&rt, "own-model-form").target[1]);
+        press(&mut rt, "how-it-works-own-models");
+        let detail = element(&rt, "how-it-works-own-models-text");
+        assert!(detail.target[1] + detail.target[3] <= element(&rt, "own-model-form").target[1]);
+    }
+}
