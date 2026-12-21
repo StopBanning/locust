@@ -355,11 +355,16 @@ pub(super) fn source_body(l: &Look, source: &str) -> El {
     };
     // shell.css:21192–21197 gives the vertical viewer its inset. :21484–21491
     // gives only the pre its x-scroll, on the inherited pane ground.
+    let code = rune::rich(source.to_owned(), spans).key("file-reader/html-source")
+        .font(type_::REPLY_CODE).color(l.c("text-secondary")).no_wrap().selectable(true);
+    // Chromium's pre keeps the final newline in the text but does not lay out an
+    // extra blank row for it. Keep those bytes available to selection and copy.
+    let code = if source.is_empty() || source.ends_with('\n') {
+        code.h(source.lines().count() as f32 * type_::REPLY_CODE.line_px())
+    } else { code };
     col().key("file-reader/code").w_full().grow(1.0).min_h(0.0)
         .padding(l.t.px("space-5")).scroll(ScrollSpec { stick_bottom: false })
-        .child(col().key("file-reader/html-source-scroll").w_full().min_w(0.0).scroll_x()
-            .child(rune::rich(source.to_owned(), spans).key("file-reader/html-source")
-                .font(type_::REPLY_CODE).color(l.c("text-secondary")).no_wrap().selectable(true)))
+        .child(col().key("file-reader/html-source-scroll").w_full().min_w(0.0).scroll_x().child(code))
 }
 
 pub(super) fn page_body(s: &State, l: &Look) -> Option<El> {
