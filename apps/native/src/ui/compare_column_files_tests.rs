@@ -127,11 +127,16 @@ fn job183_a46_an_open_in_the_second_column_uses_its_own_worktree() {
     let (f, mut rt) = window();
     open_activity(&mut rt);
     let file = key(&rt, FILE).expect("a disclosed file row");
-    if !rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("second column recorded change"))) {
+    // DiffView.tsx paints changed words as spans in the same code line. Read the
+    // line's words in paint order rather than insisting on a single text node.
+    let painted = |rt: &Runtime<State>| rt.elements().into_iter().filter(|e| !e.exiting)
+        .filter_map(|e| e.text).collect::<String>();
+    if !painted(&rt).contains("second column recorded change") {
         press(&mut rt, &file);
     }
-    assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("second column recorded change"))),
-        "the result's diff says what this turn recorded, not the conversation's current disk text");
+    let words = painted(&rt);
+    assert!(words.contains("second column recorded change"),
+        "the result's diff says what this turn recorded, not the conversation's current disk text: {words}");
     let open = key(&rt, OPEN).expect("Open for the checked column file");
     press(&mut rt, &open);
     assert_eq!(rt.state.file_view_folder.as_ref(), Some(&f.worktree));
