@@ -25,7 +25,7 @@ fn received_in(s: &State, message_id: &str) -> Option<String> {
 /// receiving turn's record ends. A turn the window has not seen yet is Starting.
 pub(super) fn state_of(s: &State, mission_id: &str) -> TodoState {
     let needs_you = s.home.waiting_for.contains_key(mission_id)
-        || s.pending_approval.as_ref().is_some_and(|card| card.mission_id == mission_id);
+        || s.pending_approvals.iter().any(|card| card.mission_id == mission_id);
     let phase = s.ledger_summaries.get(mission_id).map(|sum| {
         if sum.running {
             "running"

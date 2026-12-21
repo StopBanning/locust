@@ -3,120 +3,173 @@ use super::*;
 const APPROVAL_REASON_LIMIT: usize = 500; // ApprovalCard.tsx:510, HTML input.maxLength counts UTF-16.
 const APPROVAL_REASON_HEIGHT: f32 = 34.0; // shell.css:10821–10829, .lc-input border-box height.
 
+pub(super) struct Form {
+    pub(super) shown: std::time::Instant,
+    pub(super) denying: bool,
+    pub(super) reason: TextEdit,
+    pub(super) answers: crate::question_card::Answers,
+    pub(super) notice: Option<String>,
+}
+
+impl Default for Form {
+    fn default() -> Self {
+        Self {
+            shown: std::time::Instant::now(),
+            denying: false, reason: TextEdit::default(), answers: Default::default(), notice: None,
+        }
+    }
+}
+
 pub(super) fn sync_approvals(s: &mut State) -> bool {
     if s.engine != Some(Kind::Native) {
-        if s.pending_approval.is_some() {
-            s.pending_approval = None;
-            return true;
-        }
-        return false;
+        let changed = !s.pending_approvals.is_empty();
+        s.pending_approvals.clear();
+        s.approval_forms.clear();
+        return changed;
+    }
+    // App.tsx:9062 selects all requests for the shown run. App.tsx:4082–4097
+    // retires exactly the successfully answered request; a failed call leaves it available.
+    let landed: Vec<_> = s.approval_replies.iter().filter_map(|(id, job)| job.take().map(|result| (id.clone(), result))).collect();
+    let mut changed = !landed.is_empty();
+    for (id, result) in landed {
+        s.approval_replies.remove(&id);
+        reply_finished(s, &id, result);
     }
     let waiting = locust_core::engine_api::api().waiting();
+    s.approval_delivered.retain(|id| waiting.iter().any(|card| &card.approval_id == id));
+    s.approval_forms.retain(|id, _| waiting.iter().any(|card| &card.approval_id == id));
     let mission = s.ledger.as_ref().map(|pane| pane.snapshot.tip.as_str());
-    let next = waiting
-        .into_iter()
-        .find(|request| Some(request.mission_id.as_str()) == mission);
-    let changed = match (&s.pending_approval, &next) {
-        (Some(a), Some(b)) => a.approval_id != b.approval_id,
-        (None, None) => false,
-        _ => true,
-    };
-    if changed {
-        s.pending_approval = next;
-        s.approval_shown = std::time::Instant::now();
-        close_denial(s);
-        s.question_answers = crate::question_card::Answers::default();
-        if s.pending_approval.is_some() {
-            let id = selected_conversation(s)
-                .map(|(t, _)| t.id.clone())
-                .unwrap_or_default();
-            set_status(s, &id, "Needs you", StatusTone::Amber);
+    let next: Vec<_> = waiting.into_iter().filter(|request| Some(request.mission_id.as_str()) == mission
+        && !s.approval_delivered.contains(&request.approval_id)).collect();
+    if !s.pending_approvals.iter().map(|card| &card.approval_id).eq(next.iter().map(|card| &card.approval_id)) {
+        for card in &next {
+            s.approval_forms.entry(card.approval_id.clone()).or_default();
         }
-    } else if s.pending_approval.is_some() {
-        // Keep the amber "Needs you" while a card waits, even if Working… would overwrite it.
-        if !s.status.starts_with("Needs you") && !s.status.contains("need you") {
-            s.status = approval::needs_you_status(1);
-            s.status_tone = StatusTone::Amber;
+        changed = true;
+    }
+    s.pending_approvals = next;
+    if !s.pending_approvals.is_empty() {
+        let status = approval::needs_you_status(s.pending_approvals.len());
+        if !s.status.ends_with(&status) || s.status_tone != StatusTone::Amber {
+            let id = selected_conversation(s).map(|(t, _)| t.id.clone()).unwrap_or_default();
+            set_status(s, &id, &status, StatusTone::Amber);
+            changed = true;
         }
     }
     changed
 }
 
-/// The pane can change before the engine poll replaces the cached card. Never display or answer the old turn's card
-/// in that gap. A standalone card (without a running window engine) is used in the app's scenes and previews.
-pub(super) fn active_approval(s: &State) -> Option<&approval::Request> {
-    s.pending_approval.as_ref().filter(|card| {
-        s.engine != Some(Kind::Native)
-            || s.ledger.as_ref().is_some_and(|pane| pane.snapshot.tip == card.mission_id)
-    })
+/// A pane can change before the first engine poll. Every callback checks the old card's own identity again.
+pub(super) fn active_approvals(s: &State) -> impl Iterator<Item = &approval::Request> {
+    s.pending_approvals.iter().filter(|card| s.engine != Some(Kind::Native)
+        || s.ledger.as_ref().is_some_and(|pane| pane.snapshot.tip == card.mission_id))
 }
 
-pub(super) fn decide_pending(s: &mut State, decision: approval::Decision) {
-    let Some(card) = active_approval(s).cloned() else {
-        return;
-    };
-    if decision != approval::Decision::Deny && s.approval_shown.elapsed().as_millis() < 500 {
-        return;
+pub(super) fn active_approval(s: &State) -> Option<&approval::Request> {
+    active_approvals(s).next()
+}
+
+pub(super) fn active_for<'s>(s: &'s State, id: &str, mission: &str) -> Option<&'s approval::Request> {
+    active_approvals(s).find(|card| card.approval_id == id && card.mission_id == mission)
+}
+
+pub(super) fn typing_reason(s: &State) -> bool {
+    active_approvals(s).any(|card| s.approval_forms.get(&card.approval_id).is_some_and(|form| form.reason.focused))
+}
+
+pub(super) fn dismiss(s: &mut State, id: &str) {
+    s.pending_approvals.retain(|card| card.approval_id != id);
+    s.approval_forms.remove(id);
+    s.approval_delivered.insert(id.to_owned());
+    if s.approval_keyboard_card.as_deref() == Some(id) {
+        s.approval_keyboard_card = None;
     }
-    let reason = s
-        .approval_reason
-        .text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let reason = if reason.is_empty() {
-        None
-    } else {
-        Some(locust_core::groups::utf16_prefix(&reason, APPROVAL_REASON_LIMIT))
-    };
-    match locust_core::engine_api::api().decide(&card.approval_id, decision, reason) {
+}
+
+fn reply_finished(s: &mut State, id: &str, result: Result<(), String>) {
+    let shown = active_approvals(s).any(|card| card.approval_id == id);
+    match result {
         Ok(()) => {
-            close_denial(s);
-            s.pending_approval = None;
-            s.approval_notice = None;
-            s.status = "Working…".into();
-            s.status_tone = StatusTone::Green;
+            dismiss(s, id);
+            if shown && active_approval(s).is_none() {
+                s.status = "Working…".into();
+                s.status_tone = StatusTone::Green;
+            }
         }
         Err(words) => {
-            close_denial(s);
-            s.pending_approval = None;
-            s.approval_notice = Some(words.clone());
-            s.status = words;
-            s.status_tone = StatusTone::Amber;
+            // Preview cards never have a host, and aren't part of the actual pending list.
+            if s.engine != Some(Kind::Native) {
+                dismiss(s, id);
+            } else if s.approval_forms.contains_key(id) {
+                s.approval_forms.entry(id.to_owned()).or_default().notice = Some(words.clone());
+            }
+            if shown {
+                s.status = words;
+                s.status_tone = StatusTone::Amber;
+            }
         }
     }
 }
 
-/// A callback belongs to the request that rendered it, even before the next frame replaces it.
+pub(super) fn reply(
+    s: &mut State, id: &str, work: impl FnOnce(String) -> Result<(), String> + Send + 'static,
+) {
+    if s.approval_replies.contains_key(id) {
+        return;
+    }
+    if s.engine != Some(Kind::Native) {
+        let result = work(id.to_owned());
+        reply_finished(s, id, result);
+        return;
+    }
+    s.approval_forms.entry(id.to_owned()).or_default().notice = None;
+    let job = s.waiting.sibling();
+    job.request(id.to_owned(), work);
+    s.approval_replies.insert(id.to_owned(), job);
+}
+
+fn fresh(s: &State, id: &str) -> bool {
+    s.approval_forms.get(id).is_none_or(|form| form.shown.elapsed().as_millis() < 500)
+}
+
+fn decide(s: &mut State, id: &str, decision: approval::Decision) {
+    if decision != approval::Decision::Deny && fresh(s, id) {
+        return;
+    }
+    let reason = s.approval_forms.get(id).map(|form| {
+        form.reason.text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }).filter(|reason| !reason.is_empty()).map(|reason| locust_core::groups::utf16_prefix(&reason, APPROVAL_REASON_LIMIT));
+    reply(s, id, move |id| locust_core::engine_api::api().decide(&id, decision, reason));
+}
+
+#[cfg(test)]
+pub(super) fn decide_pending(s: &mut State, decision: approval::Decision) {
+    if let Some(id) = active_approval(s).map(|card| card.approval_id.clone()) {
+        decide(s, &id, decision);
+    }
+}
+
+/// A callback belongs to the card that rendered it, not to the first waiting request.
 fn approval_press<F>(card: &approval::Request, act: F) -> impl Fn(&mut State) + 'static + use<F>
 where
-    F: Fn(&mut State) + 'static,
+    F: Fn(&mut State, &str) + 'static,
 {
     let id = card.approval_id.clone();
     let mission = card.mission_id.clone();
     move |s| {
-        if active_approval(s).is_some_and(|active| active.approval_id == id && active.mission_id == mission) {
-            act(s);
+        if active_for(s, &id, &mission).is_some() && !s.approval_replies.contains_key(&id) {
+            act(s, &id);
         }
     }
 }
 
-fn save_approval_rule(s: &mut State, effect: crate::approval_rules::RuleEffect) {
-    use crate::approval_rules::RuleEffect;
-    let Some(card) = active_approval(s).cloned() else { return };
-    // A fresh card's timing gate applies before persisting a grant as well as before answering it.
-    if effect == RuleEffect::Allow && s.approval_shown.elapsed().as_millis() < 500 {
+fn save_approval_rule(s: &mut State, id: &str, effect: crate::approval_rules::RuleEffect) {
+    let Some(card) = active_approvals(s).find(|card| card.approval_id == id).cloned() else { return };
+    if effect == crate::approval_rules::RuleEffect::Allow && fresh(s, id) {
         return;
     }
-    let decision = if effect == RuleEffect::Deny {
-        approval::Decision::Deny
-    } else {
-        approval::Decision::ApproveOnce
-    };
-    match locust_core::engine_api::api().save_rule_and_decide(&card, effect) {
-        Ok(()) => decide_pending(s, decision),
-        Err(words) => s.approval_notice = Some(words),
-    }
+    // This single host call persists the rule and answers the held request.
+    reply(s, id, move |_| locust_core::engine_api::api().save_rule_and_decide(&card, effect));
 }
 
 fn runtime_display_name(runtime: &str) -> &'static str {
@@ -181,10 +234,23 @@ fn plain_action_for(card: &approval::Request) -> Option<locust_core::command_pla
         .flatten()
 }
 
+pub(super) fn cards<'s>(s: &'s State, p: &'s Palette) -> impl Iterator<Item = El> + 's {
+    active_approvals(s).map(move |card| render_card(s, card, p))
+}
+
+/// The single card is also mounted in paint fixtures.
+#[cfg(test)]
 pub(super) fn approval_card(s: &State, p: &Palette) -> El {
-    let Some(card) = active_approval(s) else {
-        return col().w_full();
-    };
+    cards(s, p).next().unwrap_or_else(|| col().w_full())
+}
+
+fn render_card(s: &State, card: &approval::Request, p: &Palette) -> El {
+    let form = s.approval_forms.get(&card.approval_id);
+    let busy = s.approval_replies.contains_key(&card.approval_id);
+    let denying = form.is_some_and(|form| form.denying);
+    let empty_reason = TextEdit::default();
+    let reason = form.map_or(&empty_reason, |form| &form.reason);
+    let notice = form.and_then(|form| form.notice.as_ref());
     let l = crate::look::controls::Look::new(p.dark);
     // `.lc-card__head` (ApprovalCard.tsx): the shield and the title in amber on the left; on the right which program is
     // asking, its mark then its name in the code face (`lc-rail__meta`), so a card says who asks at a glance.
@@ -401,12 +467,12 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
     // A question is answered, never approved: its choices take the buttons' place.
     if card.kind == approval::Kind::Question && !card.questions.is_empty() {
         body = body.px(12.0).pb(12.0).gap(8.0).child(crate::question_card::questions(s, card, p));
-        if let Some(notice) = &s.approval_notice {
+        if let Some(notice) = notice {
             body = body.child(text(notice.clone()).font(type_::LABEL).color(p.amber).w_full().wrap());
         }
         return finish(patch, body);
     }
-    if !s.approval_denying {
+    if !denying {
         body = body.child(
             row()
                 .key("approval-actions")
@@ -416,35 +482,37 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
                 .px(l.t.px("space-5"))
                 .pb(l.t.px("space-4"))
                 .child(
-                    crate::look::controls::primary_button(&l, "Allow once", false)
+                    crate::look::controls::primary_button(&l, "Allow once", busy)
                         .key("approve-once")
-                        .on_press(approval_press(card, |s| decide_pending(s, approval::Decision::ApproveOnce))),
+                        .on_press(approval_press(card, |s, id| decide(s, id, approval::Decision::ApproveOnce))),
                 )
                 .children((!approval::asks_every_time(card)).then(|| {
                     crate::look::controls::ghost_button(&l, "Always allow this session")
-                        .key("approve-always")
-                        .on_press(approval_press(card, |s| decide_pending(s, approval::Decision::ApproveAlways)))
+                        .key("approve-always").disabled(busy)
+                        .on_press(approval_press(card, |s, id| decide(s, id, approval::Decision::ApproveAlways)))
                 }))
                 .children(approval::can_save_allow_rule(card).then(|| {
                     crate::look::controls::ghost_button(&l, "Allow this command from now on")
-                        .key("dont-ask-again")
-                        .on_press(approval_press(card, |s| {
-                            save_approval_rule(s, crate::approval_rules::RuleEffect::Allow)
+                        .key("dont-ask-again").disabled(busy)
+                        .on_press(approval_press(card, |s, id| {
+                            save_approval_rule(s, id, crate::approval_rules::RuleEffect::Allow)
                         }))
                 }))
                 .child(
                     crate::look::controls::deny_button(&l, "Deny…")
-                        .key("deny")
-                        .on_press(approval_press(card, |s| {
-                            s.approval_denying = true;
-                            s.approval_reason = TextEdit::default().max_utf16(APPROVAL_REASON_LIMIT);
-                            s.approval_reason.focused = true;
+                        .key("deny").disabled(busy)
+                        .on_press(approval_press(card, |s, id| {
+                            let form = s.approval_forms.entry(id.to_owned()).or_default();
+                            form.denying = true;
+                            form.reason = TextEdit::default().max_utf16(APPROVAL_REASON_LIMIT);
+                            form.reason.focused = true;
                         })),
                 ),
         );
     }
-    if s.approval_denying {
-        let submit = approval_press(card, |s| decide_pending(s, approval::Decision::Deny));
+    if denying {
+        let edit_id = card.approval_id.clone();
+        let submit = approval_press(card, |s, id| decide(s, id, approval::Decision::Deny));
         let cancel = approval_press(card, close_denial);
         // shell.css:10821–10830,15223–15246: a 34px field with a 260px basis beside the actions, wrapping if needed.
         // The browser centers the single line inside the border box, leaving 11px to the inner edge.
@@ -454,7 +522,7 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
             row().key("approval-denial").w_full().flex_wrap().center_y()
                 .gap(l.t.px("space-4")).px(l.t.px("space-5")).pb(l.t.px("space-4"))
                 .child(
-                    text_input(&s.approval_reason, reason_face)
+                    text_input(reason, reason_face)
                         .key("approval-reason")
                         .label("Why you are denying it")
                         .single_line()
@@ -471,7 +539,7 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
                         .grow(1.0)
                         .shrink()
                         .h(APPROVAL_REASON_HEIGHT)
-                        .on_edit(|s: &mut State| &mut s.approval_reason)
+                        .on_edit(move |s: &mut State| &mut s.approval_forms.entry(edit_id.clone()).or_default().reason)
                         .on_submit(move |s: &mut State, _: &mut Tx| submit(s))
                         .on_input_key(move |s: &mut State, event: &KeyEvent, _: &mut Tx| {
                             if event.key == Key::Escape {
@@ -485,20 +553,18 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
                 .child(
                     crate::look::controls::deny_button(
                         &l,
-                        if s.approval_reason.text.trim().is_empty() { "Deny" } else { "Deny and say why" },
+                        if reason.text.trim().is_empty() { "Deny" } else { "Deny and say why" },
                     )
-                    .key("approval-confirm-denial")
-                    .on_press(approval_press(card, |s| decide_pending(s, approval::Decision::Deny))),
+                    .key("approval-confirm-denial").disabled(busy)
+                    .on_press(approval_press(card, |s, id| decide(s, id, approval::Decision::Deny))),
                 )
                 .child(
-                    if s.pending_approval
-                        .as_ref()
-                        .is_some_and(approval::can_save_allow_rule)
+                    if approval::can_save_allow_rule(card)
                     {
                         crate::look::controls::deny_button(&l, "Never allow this (saves a rule)")
-                            .key("approval-save-deny")
-                            .on_press(approval_press(card, |s| {
-                                save_approval_rule(s, crate::approval_rules::RuleEffect::Deny)
+                            .key("approval-save-deny").disabled(busy)
+                            .on_press(approval_press(card, |s, id| {
+                                save_approval_rule(s, id, crate::approval_rules::RuleEffect::Deny)
                             }))
                     } else {
                         col()
@@ -506,22 +572,24 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
                 )
                 .child(
                     crate::look::controls::ghost_button(&l, "Back")
-                        .key("approval-denial-back")
+                        .key("approval-denial-back").disabled(busy)
                         .on_press(approval_press(card, close_denial)),
                 ),
         );
     }
     body = body.child(approval_note(approval::card_note(card), "approval-note", l.c("text-muted"), &l));
-    if let Some(notice) = &s.approval_notice {
+    if let Some(notice) = notice {
         body = body.child(approval_note(notice.clone(), "approval-notice", l.c("text-muted"), &l).role("status"));
     }
     finish(patch, body)
 }
 
-fn close_denial(s: &mut State) {
-    s.approval_denying = false;
-    s.approval_reason.clear();
-    s.approval_reason.focused = false;
+fn close_denial(s: &mut State, id: &str) {
+    if let Some(form) = s.approval_forms.get_mut(id) {
+        form.denying = false;
+        form.reason.clear();
+        form.reason.focused = false;
+    }
 }
 
 /// shell.css:15317–15323: the text-description face and 0 12px 12px insets under the actions.
@@ -565,7 +633,7 @@ mod tests {
 
     fn card_text(runtime: &str) -> String {
         let mut s = State::default();
-        s.pending_approval = Some(request(runtime));
+        s.pending_approvals = vec![request(runtime)];
         let mut rt = Runtime::new(
             s,
             |s, _| approval_card(s, &Palette::new(true)),
@@ -594,7 +662,7 @@ mod tests {
     #[test]
     fn an_approval_card_says_which_program_is_asking_with_its_mark() {
         let mut s = State::default();
-        s.pending_approval = Some(request("copilot"));
+        s.pending_approvals = vec![request("copilot")];
         let mut rt = Runtime::new(s, |s, _| approval_card(s, &Palette::new(true)), (600.0, 800.0), Env::new(true, 1.0));
         rt.frame(0.0);
         let elements = rt.elements();

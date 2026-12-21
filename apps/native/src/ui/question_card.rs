@@ -17,47 +17,62 @@ pub(super) struct Answers {
 /// A number key on the card (questionKeys.ts, 0.801): 1 to 9 choose that option of the question the focus is in, else
 /// of the first still without a choice. Not while a field takes the typing, nor with Ctrl, Alt or Cmd held.
 pub(super) fn handle_key(s: &mut State, event: &KeyEvent) -> bool {
-    // Not on a card answered elsewhere: it has nothing to choose.
-    let Some(card) = crate::approval_card::active_approval(s).filter(|card| !card.questions.is_empty() && card.answer_in.is_none()) else { return false };
+    let eligible = || crate::approval_card::active_approvals(s).filter(|card| {
+        !card.questions.is_empty() && card.answer_in.is_none()
+            && !s.approval_replies.contains_key(&card.approval_id)
+    });
+    let Some(card) = eligible().find(|card| s.approval_keyboard_card.as_deref() == Some(&card.approval_id))
+        .or_else(|| eligible().next()) else { return false };
     let Key::Text(ref key) = event.key else { return false };
     let modified = event.mods.cmd || event.mods.ctrl || event.mods.alt;
-    let typing = s.draft.focused || s.approval_reason.focused || s.question_answers.typed.values().any(|field| field.focused);
+    let typing = s.draft.focused || crate::approval_card::typing_reason(s)
+        || crate::approval_card::active_approvals(s).any(|card| {
+            s.approval_forms.get(&card.approval_id).is_some_and(|form| form.answers.typed.values().any(|field| field.focused))
+        });
+    let id = card.approval_id.clone();
+    let blank = Answers::default();
+    let inputs = s.approval_forms.get(&id).map_or(&blank, |form| &form.answers);
     let questions: Vec<_> = card
         .questions
         .iter()
         .map(|q| locust_core::question_keys::NumberKeyQuestion { id: &q.id, options: q.options.iter().map(|o| o.label.as_str()).collect() })
         .collect();
-    let answer = locust_core::question_keys::number_key_answer(key, modified, typing, &questions, &s.question_answers.chosen, s.question_answers.focused.as_deref());
+    let answer = locust_core::question_keys::number_key_answer(key, modified, typing, &questions, &inputs.chosen, inputs.focused.as_deref());
     let Some((question, label)) = answer else { return false };
-    s.question_answers.chosen.insert(question.clone(), label);
-    s.question_answers.focused = Some(question);
+    let inputs = &mut s.approval_forms.entry(id.clone()).or_default().answers;
+    inputs.chosen.insert(question.clone(), label);
+    inputs.focused = Some(question);
+    s.approval_keyboard_card = Some(id);
     true
 }
 
 #[derive(Clone)]
 enum Target {
-    Main,
+    Main { mission: String, approval_id: String },
     Side { mission: String, approval_id: String },
 }
 
 impl Target {
     fn current<'s>(&self, s: &'s State) -> Option<&'s approval::Request> {
         match self {
-            Self::Main => crate::approval_card::active_approval(s),
+            Self::Main { mission, approval_id } => crate::approval_card::active_for(s, approval_id, mission),
             Self::Side { mission, approval_id } => crate::side_chat::live_question(s, mission, approval_id),
         }
     }
 
     fn inputs<'s>(&self, s: &'s State) -> Option<&'s Answers> {
         match self {
-            Self::Main => Some(&s.question_answers),
+            Self::Main { approval_id, .. } => s.approval_forms.get(approval_id).map(|form| &form.answers),
             Self::Side { mission, approval_id } => s.side_question_answers.get(&(mission.clone(), approval_id.clone())),
         }
     }
 
     fn inputs_mut<'s>(&self, s: &'s mut State) -> &'s mut Answers {
         match self {
-            Self::Main => &mut s.question_answers,
+            Self::Main { approval_id, .. } => {
+                s.approval_keyboard_card = Some(approval_id.clone());
+                &mut s.approval_forms.entry(approval_id.clone()).or_default().answers
+            }
             Self::Side { mission, approval_id } => {
                 s.side_question_answers.entry((mission.clone(), approval_id.clone())).or_default()
             }
@@ -105,32 +120,14 @@ fn skip(s: &mut State, target: &Target) {
 
 fn answer_to(s: &mut State, target: &Target, card: &approval::Request, answers: Vec<(String, Vec<String>)>) {
     match target {
-        Target::Main => answer(s, card, answers),
+        Target::Main { .. } => crate::approval_card::reply(s, &card.approval_id, move |id| locust_core::engine_api::api().answer(&id, answers)),
         Target::Side { .. } => crate::side_chat::answer_question(s, card, answers),
-    }
-}
-
-fn answer(s: &mut State, card: &approval::Request, answers: Vec<(String, Vec<String>)>) {
-    match locust_core::engine_api::api().answer(&card.approval_id, answers) {
-        Ok(()) => {
-            s.pending_approval = None;
-            s.approval_notice = None;
-            s.question_answers = Answers::default();
-            s.status = "Working…".into();
-            s.status_tone = StatusTone::Green;
-        }
-        Err(words) => {
-            s.pending_approval = None;
-            s.approval_notice = Some(words.clone());
-            s.status = words;
-            s.status_tone = StatusTone::Amber;
-        }
     }
 }
 
 /// The card's questions and Send, in place of Approve and Deny.
 pub(super) fn questions(s: &State, card: &approval::Request, p: &Palette) -> El {
-    question_fields(s, card, p, Target::Main)
+    question_fields(s, card, p, Target::Main { mission: card.mission_id.clone(), approval_id: card.approval_id.clone() })
 }
 
 pub(super) fn side_questions(s: &State, card: &approval::Request, p: &Palette) -> El {
@@ -149,6 +146,7 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
     let l = crate::look::controls::Look::new(p.dark);
     let blank = Answers::default();
     let inputs = target.inputs(s).unwrap_or(&blank);
+    let busy = matches!(target, Target::Main { .. }) && s.approval_replies.contains_key(&card.approval_id);
     let mut out = col().w_full().gap(10.0).key("questions");
     for question in &card.questions {
         let mut block = col().w_full().gap(6.0).key(format!("question-{}", question.id));
@@ -175,9 +173,10 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
                     .border(1.0, if on { p.amber } else { p.hairline })
                     .key(format!("question-{}-option-{index}", question.id))
                     .role("radio")
+                    .disabled(busy)
                     .label(option.label.clone())
                     .on_press(move |s: &mut State| {
-                        if matches!(pick, Target::Main) || pick.current(s).is_some() {
+                        if pick.current(s).is_some() && !matches!(&pick, Target::Main { approval_id, .. } if s.approval_replies.contains_key(approval_id)) {
                             let inputs = pick.inputs_mut(s);
                             inputs.chosen.insert(qid.clone(), label.clone());
                             inputs.focused = Some(qid.clone());
@@ -203,6 +202,7 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
             let mut field = text_input(typed, type_::BODY)
                 .key(format!("question-{}-free", question.id))
                 .single_line()
+                .disabled(busy)
                 .label(if question.options.is_empty() { question.question.clone() } else { "Something else".into() })
                 .placeholder(if question.options.is_empty() { "Your answer" } else { "Something else\u{2026}" }, p.muted)
                 .w_full()
@@ -219,14 +219,14 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
     let label = if card.questions.len() > 1 { "Send answers" } else { "Send answer" };
     let submit = target.clone();
     let mut buttons = row().gap(8.0).child(
-        crate::look::controls::primary_button(&l, label, !ready)
+        crate::look::controls::primary_button(&l, label, busy || !ready)
             .key("send-answers")
             .on_press(move |s| send(s, &submit)),
     );
     if card.skippable {
         buttons = buttons.child(
             crate::look::controls::ghost_button(&l, "Skip")
-                .key("skip-answers")
+                .key("skip-answers").disabled(busy)
                 .role("button")
                 .on_press(move |s| skip(s, &target)),
         );

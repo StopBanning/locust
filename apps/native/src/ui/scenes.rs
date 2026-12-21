@@ -483,7 +483,7 @@ pub(super) fn approval_scene(s: &mut State, light: bool) {
     if let Some(pane) = &mut s.ledger {
         pane.snapshot.items = pane.items.clone();
     }
-    s.pending_approval = Some(approval::Request {
+    s.pending_approvals = vec![approval::Request {
         approval_id: "ap_snap".into(),
 
         mission_id: "synthetic-approval".into(),
@@ -502,7 +502,7 @@ pub(super) fn approval_scene(s: &mut State, light: bool) {
         skippable: false, answer_in: None, claude_input: None,
 
         questions: Vec::new(),
-    });
+    }];
     s.status = "Needs you".into();
     s.status_tone = StatusTone::Amber;
 }
@@ -519,7 +519,7 @@ pub(super) fn approval_scene_light(s: &mut State) {
 #[cfg(any(test, feature = "tooling"))]
 pub(super) fn approval_reach_scene(s: &mut State, light: bool) {
     approval_scene(s, light);
-    if let Some(card) = &mut s.pending_approval {
+    if let Some(card) = s.pending_approvals.first_mut() {
         card.detail = "taskkill //F //IM python.exe".into();
         card.summary = "Run a command".into();
         card.always_covers = None;

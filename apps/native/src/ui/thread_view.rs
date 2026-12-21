@@ -199,7 +199,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             // The greeting has its own measure, even with the sidebar in rail mode.
             let greeting_width = cx.and_then(|cx| cx.layout_with("app-body", |r| thread_width(r[2], false)))
                 .unwrap_or(THREAD_MAX - 48.0);
-            crate::idle_teammate::view(s, teammate, p, greeting_width).child(approval_card(s, p))
+            crate::idle_teammate::view(s, teammate, p, greeting_width).children(crate::approval_card::cards(s, p))
         } else if items.is_empty() {
             let title = if let Some(pane) = &s.ledger {
                 if pane.loading {
@@ -240,7 +240,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .wrap_anywhere(),
                 );
             }
-            empty.child(approval_card(s, p))
+            empty.children(crate::approval_card::cards(s, p))
         } else {
             rune_kit::ScrollBar::scroll_bar_styled(
                 col()

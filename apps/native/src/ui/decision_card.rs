@@ -41,7 +41,7 @@ struct CurrentDecision {
 }
 
 fn current_decision(s: &State) -> Option<CurrentDecision> {
-    if turn_running(s) || s.flight.is_some() || s.sending.is_pending() || s.pending_approval.is_some()
+    if turn_running(s) || s.flight.is_some() || s.sending.is_pending() || s.pending_approvals.first().is_some()
     {
         return None;
     }
@@ -121,7 +121,7 @@ pub(super) fn flight_identity(s: &State) -> Option<(String, Option<String>, Opti
 }
 
 fn answer_decision(s: &mut State, option: &DecisionOption, tx: &mut Tx) {
-    if turn_running(s) || s.flight.is_some() || s.sending.is_pending() || s.pending_approval.is_some()
+    if turn_running(s) || s.flight.is_some() || s.sending.is_pending() || s.pending_approvals.first().is_some()
     {
         return;
     }
@@ -164,7 +164,7 @@ pub(super) fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if s.draft.focused
         || s.find_query.focused
         || s.palette_query.focused
-        || s.approval_reason.focused
+        || crate::approval_card::typing_reason(s)
         || s.sidebar_query.focused
         || s.rename_id.is_some()
         || s.palette_open
@@ -179,7 +179,7 @@ pub(super) fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         || crate::pages::is(s, crate::pages::Page::Boot)
         || crate::pages::is(s, crate::pages::Page::Board)
         || crate::pages::is(s, crate::pages::Page::Home)
-        || s.pending_approval.is_some()
+        || s.pending_approvals.first().is_some()
     {
         return false;
     }

@@ -501,12 +501,7 @@ fn answer_board(s: &mut State, approval_id: &str, approve: bool) {
     };
     match locust_core::engine_api::api().decide(approval_id, decision, None) {
         Ok(()) => {
-            if s.pending_approval
-                .as_ref()
-                .is_some_and(|req| req.approval_id == approval_id)
-            {
-                s.pending_approval = None;
-            }
+            crate::approval_card::dismiss(s, approval_id);
             s.approval_notice = None;
             sync_board_asks(s);
         }
@@ -3336,7 +3331,7 @@ pub(super) fn board_scene(s: &mut State) {
             updated: "2026-11-10T11:00:00.000Z".into(),
         },
     ];
-    s.pending_approval = Some(approval::Request {
+    s.pending_approvals = vec![approval::Request {
         approval_id: "ask_demo".into(),
         mission_id: "m_ask".into(),
         runtime: "codex".into(),
@@ -3352,11 +3347,11 @@ pub(super) fn board_scene(s: &mut State) {
         patch: None,
         skippable: false, answer_in: None, claude_input: None,
         questions: Vec::new(),
-    });
+    }];
     s.home.to_look_at.insert("m_done".into());
     update_board_asks(
         s,
-        &s.pending_approval.clone().into_iter().collect::<Vec<_>>(),
+        &s.pending_approvals.clone(),
     );
 }
 
@@ -3565,7 +3560,7 @@ mod review_tests {
         let mut s = State::default();
         assert!(update_board_asks(&mut s, &waiting));
         assert!(!update_board_asks(&mut s, &waiting));
-        assert!(s.pending_approval.is_none());
+        assert!(s.pending_approvals.is_empty());
         let id = waiting[0].approval_id.clone();
         answer_board(&mut s, &id, true);
         assert_eq!(
