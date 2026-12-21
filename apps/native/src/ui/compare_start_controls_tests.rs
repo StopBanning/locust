@@ -132,3 +132,19 @@ fn the_permission_modes_are_there_until_a_model_is_picked() {
     assert!(rt.find("mode-menu").is_some());
     assert!(rt.find("comparison-mode-menu").is_none());
 }
+
+// App.tsx:5172 and main/index.ts:8009. The fake agent answers only a turn on the widest sandbox (scenario `auto`), so the
+// answers themselves say that both columns ran in Auto.
+#[test]
+fn auto_chosen_there_runs_every_column_in_auto_whatever_the_box_is_on() {
+    let (_dirs, store, mut rt) = window();
+    let _hooks = native::hooks::install(store.clone(), fake("m1-app-server.py", "auto"));
+    rt.update(|s, _| s.composer_mode = Some("ask".into()));
+    compare_on(&mut rt);
+    click(&mut rt, "mode-chip");
+    click(&mut rt, "comparison-mode-auto");
+    let kept = sent(&mut rt, &store, "Synthetic prompt");
+    assert!(kept.changes);
+    assert_eq!(kept.slots.iter().map(|slot| slot.route.mode.as_deref()).collect::<Vec<_>>(), [Some("auto"), Some("auto")]);
+    pump(&mut rt, "both columns to answer in Auto", all_slots_answered);
+}

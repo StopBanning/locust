@@ -596,6 +596,17 @@ fn synthetic_teammate(s: &State, teammate_id: Option<&str>, route: &CompareRoute
     }
 }
 
+/// App.tsx:5172: a comparison that edits runs each column in Auto where its agent can, whatever mode the message box is
+/// in. Settings' Auto still has the last word, at each start (`auto_is_on`).
+fn column_mode(changes: bool, runtime: &str) -> Option<String> {
+    (changes && locust_core::mode_facts::runs_on("auto", runtime)).then(|| "auto".into())
+}
+
+/// main/index.ts:8009 reads the setting at every start of a column, a follow-up and a retry among them.
+fn auto_is_on(store: &locust_core::store::Store) -> bool {
+    locust_core::workspace_settings::load(store).is_ok_and(|w| w.auto_mode)
+}
+
 pub(super) fn start_comparison(s: &mut State, typed_draft: Option<String>) {
     if file_work_busy(s) { return }
     let prompt = s.draft.text.trim().to_owned();
@@ -616,7 +627,6 @@ pub(super) fn start_comparison(s: &mut State, typed_draft: Option<String>) {
     }
     let blind = s.compare.composer_mode == CompareComposerMode::Blind;
     let changes = s.compare.changes;
-    let mode_auto = s.composer_mode.as_deref() == Some("auto");
 
     let mut routes: Vec<CompareRoute> = s
         .compare
@@ -629,11 +639,7 @@ pub(super) fn start_comparison(s: &mut State, typed_draft: Option<String>) {
             effort: p.effort.clone(),
             label: cursor_family_label(s, &p.runtime, &p.model)
                 .or_else(|| p.label.clone()),
-            mode: if changes && mode_auto {
-                Some("auto".into())
-            } else {
-                None
-            },
+            mode: column_mode(changes, &p.runtime),
             instructions: None,
             why: None,
             skill: None,
@@ -651,7 +657,7 @@ pub(super) fn start_comparison(s: &mut State, typed_draft: Option<String>) {
     let teammate_id = selected_conversation(s).map(|(t, _)| t.id.clone());
     // App.tsx send: a comparison that could not start returns its reason and the words stay in the box.
     let draft_words = typed_draft.unwrap_or_else(|| s.draft.text.clone());
-    match launch_compare(s, teammate_id, prompt, routes, changes, blind, Some((mode_auto, &draft_words))) {
+    match launch_compare(s, teammate_id, prompt, routes, changes, blind, Some(&draft_words)) {
         Ok(()) => {
             if let Some(key) = crate::composer_wiring::conversation_draft_key(s) {
                 s.send_refusals.remove(&key);
@@ -876,7 +882,7 @@ fn launch_compare(
     routes: Vec<CompareRoute>,
     changes: bool,
     blind: bool,
-    composer: Option<(bool, &str)>,
+    composer: Option<&str>,
 ) -> Result<(), String> {
     if file_work_busy(s) { return Ok(()) }
     let Some(store) = s.data.clone() else {
@@ -891,7 +897,7 @@ fn launch_compare(
     s.compare.file_request = Some(FileRequest {
         store: store.clone(), page_visit: s.page_visit,
         draft_key: crate::composer_wiring::conversation_draft_key(s),
-        draft_words: composer.map(|(_, words)| words.to_owned()),
+        draft_words: composer.map(str::to_owned),
         compare: s.compare.active_id.clone(),
         action: FileAction::Launch { tune },
     });
@@ -901,13 +907,12 @@ fn launch_compare(
     #[cfg(test)]
     let gate = s.compare.file_work_test_gate.take();
     let initial = !s.compare.loaded;
-    let composer_auto = composer.map(|(auto, _)| auto);
     s.compare.file_work.request((store, folder, CreateCompareInput {
         teammate_id, prompt, routes, changes, changes_in: None, blind, base: None, rerun_of: None,
-    }, teammates, composer_auto), move |(store, folder, input, teammates, composer_auto)| {
+    }, teammates), move |(store, folder, input, teammates)| {
         #[cfg(test)]
         if let Some(gate) = gate { gate(); }
-        create_and_start_columns(store, folder, input, teammates, composer_auto, initial).map(Some)
+        create_and_start_columns(store, folder, input, teammates, initial).map(Some)
     });
     Ok(())
 }
@@ -917,15 +922,9 @@ fn create_and_start_columns(
     folder: Option<std::path::PathBuf>,
     mut input: CreateCompareInput,
     teammates: Vec<locust_core::engine::Teammate>,
-    composer_auto: Option<bool>,
     initial: bool,
 ) -> Result<FileReceipt, String> {
-    let auto_on = locust_core::workspace_settings::load(&store).is_ok_and(|w| w.auto_mode);
-    if let Some(auto) = composer_auto {
-        for route in &mut input.routes {
-            route.mode = (input.changes && auto && auto_on).then(|| "auto".into());
-        }
-    }
+    let auto_on = auto_is_on(&store);
     (input.changes_in, input.base) = resolve_changes_in(folder.as_deref(), input.changes, None);
     let prompt = input.prompt.clone();
     let cmp_store = locust_core::compare::CompareStore::from_store(&store)
@@ -1577,6 +1576,7 @@ fn slot_origin_for(
     col: &locust_core::compare::CompareSlot,
     folder: Option<&std::path::Path>,
     copy_root: &std::path::Path,
+    auto_on: bool,
 ) -> (Option<std::path::PathBuf>, Origin) {
     let slot_key = compare_slot_key(cmp.teammate_id.as_deref(), &cmp.compare_id, col.slot);
     let slot_cwd = if cmp.changes && cmp.changes_in != Some(ChangesIn::Folder) {
@@ -1598,7 +1598,7 @@ fn slot_origin_for(
     };
     let mode = if !cmp.changes {
         locust_core::approval::Mode::Ask
-    } else if col.route.mode.as_deref() == Some("auto") {
+    } else if col.route.mode.as_deref() == Some("auto") && auto_on {
         locust_core::approval::Mode::Auto
     } else {
         locust_core::approval::Mode::AcceptEdits
@@ -1668,7 +1668,7 @@ pub(super) fn retry_column(s: &mut State, slot: CompareSlotId) {
     } else {
         None
     };
-    let (_, origin) = slot_origin_for(&cmp, &col, folder.as_deref(), &copy_root);
+    let (_, origin) = slot_origin_for(&cmp, &col, folder.as_deref(), &copy_root, auto_is_on(&store));
     match send_column_turn(tm, &col.route, &cmp.prompt, follow_id, origin) {
         Ok(started) => {
             let _ = cmp_store.retry(&cmp.compare_id, slot, &started.conversation_id);
@@ -1710,7 +1710,7 @@ pub(super) fn ask_compare(s: &mut State) {
     for col in &cmp.slots {
         let tm = synthetic_teammate(s, cmp.teammate_id.as_deref(), &col.route);
         let follow_id = col.mission_ids.last().cloned();
-        let (_, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &copy_root);
+        let (_, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &copy_root, auto_is_on(&store));
         match send_column_turn(tm, &col.route, &prompt, follow_id, origin) {
             Ok(started) => {
                 let _ = cmp_store.add_turn(&cmp.compare_id, col.slot, &started.conversation_id);
@@ -1906,7 +1906,7 @@ impl CompareRerunsHost for NativeRerunsHost {
                     runs_in: "ask".into(),
                     folder: self.folder.as_ref().map(|p| p.to_string_lossy().into_owned()),
                 });
-            let (_, origin) = slot_origin_for(compare, col, self.folder.as_deref(), &copy_root);
+            let (_, origin) = slot_origin_for(compare, col, self.folder.as_deref(), &copy_root, auto_is_on(&self.store));
             match send_column_turn(tm, &col.route, &compare.prompt, None, origin) {
                 Ok(started) => {
                     let _ = self.cmp_store.add_turn(&compare.compare_id, col.slot, &started.conversation_id);
@@ -2067,7 +2067,7 @@ impl CompareRerunsHost for NativeRerunsHost {
     fn retry(&self, compare: &Compare, slot: CompareSlotId) -> Option<String> {
         let col = compare.slots.iter().find(|c| c.slot == slot)?;
         let copy_root = compare_root(&self.store);
-        let (_, origin) = slot_origin_for(compare, col, self.folder.as_deref(), &copy_root);
+        let (_, origin) = slot_origin_for(compare, col, self.folder.as_deref(), &copy_root, auto_is_on(&self.store));
         let tm = locust_core::engine::Teammate {
             id: "nobody".into(),
             name: col.route.label.clone().unwrap_or_else(|| col.route.model.clone()),
@@ -5787,6 +5787,10 @@ mod tests {
 #[cfg(test)]
 #[path = "compared_effort_tests.rs"]
 mod compared_effort_tests;
+
+#[cfg(test)]
+#[path = "compare_start_rules_tests.rs"]
+mod compare_start_rules_tests;
 
 #[cfg(test)]
 #[path = "keep_carries_tests.rs"]
