@@ -249,3 +249,94 @@ fn the_rendered_phone_page_mounts_scout_cards_and_the_relay_away_receipt() {
     assert!(relay.contains("seen.found.forEach(function (one)"));
     assert!(relay.contains("el('div', { class: 'what', text: one.said })"));
 }
+
+// THE SAME PAGES AS ELECTRON'S. The relay serves the TypeScript pages and this app the Rust ones, so each Rust page is
+// the text `phone-page.ts` and `desk-page.ts` in this repository produce, letter for letter. When a page changes there,
+// the same change is made here.
+
+/// What `phone-page.ts` and `desk-page.ts` produce: each page by its name.
+fn electrons_pages() -> serde_json::Map<String, Value> {
+    let main = concat!(env!("CARGO_MANIFEST_DIR"), "/../../desktop/src/main/");
+    // Node runs TypeScript by leaving its types out, from 22.18; `./phone-page.js`, as Electron's build names it, is
+    // the .ts file here.
+    let script = format!(
+        r#"
+if (!process.features.typescript) {{
+  console.error('node ' + process.version + ' does not run TypeScript; the phone pages are compared with 22.18 or later');
+  process.exit(1);
+}}
+const {{ registerHooks }} = require('node:module');
+const {{ pathToFileURL }} = require('node:url');
+registerHooks({{ resolve: (name, from, next) => next(name === './phone-page.js' ? './phone-page.ts' : name, from) }});
+const main = {};
+(async () => {{
+  const {{ phonePage, phoneManifest, PHONE_SERVICE_WORKER }} = await import(pathToFileURL(main + 'phone-page.ts'));
+  const {{ deskPage, deskNotePage }} = await import(pathToFileURL(main + 'desk-page.ts'));
+  process.stdout.write(JSON.stringify({{
+    'the home Wi-Fi page': phonePage({{ via: 'lan' }}),
+    'the relay page': phonePage({{ via: 'relay' }}),
+    'the relay page with the alerts key': phonePage({{ via: 'relay', alertsKey: 'k'.repeat(87) }}),
+    'the relay page with a key that is not one': phonePage({{ via: 'relay', alertsKey: "k'" }}),
+    'the service worker': PHONE_SERVICE_WORKER,
+    'the manifest': phoneManifest(),
+    'the way in': deskPage(),
+    'the way in, with GitHub': deskPage({{ github: true }}),
+    'a note page': deskNotePage({{ title: `A & <b> "q" 'a'`, words: 'w’s <x>', links: [{{ label: 'One & two', href: '/a?b="c"&d' }}, {{ label: 'T', href: '/t' }}] }}),
+    'a note page with no links': deskNotePage({{ title: 't', words: 'w' }}),
+  }}));
+}})().catch((why) => {{ console.error(why); process.exit(1); }});
+"#,
+        serde_json::to_string(main).unwrap(),
+    );
+    serde_json::from_slice(&node(&script).stdout).expect("the pages, from node")
+}
+
+/// The first line at which two texts differ, said with both; None when they are the same.
+fn first_difference(ours: &str, electrons: &str) -> Option<String> {
+    if ours == electrons {
+        return None;
+    }
+    let (mut a, mut b) = (ours.split('\n'), electrons.split('\n'));
+    let mut line = 1;
+    loop {
+        match (a.next(), b.next()) {
+            (Some(x), Some(y)) if x == y => line += 1,
+            (x, y) => {
+                let shown = |text: Option<&str>| text.map_or("(the page has ended)".to_owned(), |text| format!("{:?}", text.chars().take(300).collect::<String>()));
+                return Some(format!("line {line}\n  Rust's:     {}\n  Electron's: {}", shown(x), shown(y)));
+            }
+        }
+    }
+}
+
+#[test]
+fn each_page_is_the_same_text_as_electrons() {
+    use crate::desk_page::{DeskNoteLink, desk_note_page, desk_page};
+    let link = |label: &str, href: &str| DeskNoteLink { label: label.into(), href: href.into() };
+    let ours = [
+        ("the home Wi-Fi page", phone_page(PhonePageVia::Lan, None)),
+        ("the relay page", phone_page(PhonePageVia::Relay, None)),
+        ("the relay page with the alerts key", phone_page(PhonePageVia::Relay, Some(&"k".repeat(87)))),
+        ("the relay page with a key that is not one", phone_page(PhonePageVia::Relay, Some("k'"))),
+        ("the service worker", PHONE_SERVICE_WORKER.to_owned()),
+        ("the manifest", phone_manifest()),
+        ("the way in", desk_page(false)),
+        ("the way in, with GitHub", desk_page(true)),
+        ("a note page", desk_note_page("A & <b> \"q\" 'a'", "w’s <x>", &[link("One & two", "/a?b=\"c\"&d"), link("T", "/t")])),
+        ("a note page with no links", desk_note_page("t", "w", &[])),
+    ];
+    let electrons = electrons_pages();
+    assert_eq!(electrons.len(), ours.len());
+    let differ: Vec<String> = ours
+        .iter()
+        .filter_map(|(name, page)| first_difference(page, electrons[*name].as_str().expect(name)).map(|at| format!("{name}, {at}")))
+        .collect();
+    assert!(differ.is_empty(), "not the same text as apps/desktop/src/main/phone-page.ts and desk-page.ts:\n{}", differ.join("\n"));
+}
+
+#[test]
+fn a_difference_between_two_pages_is_said_by_its_line() {
+    assert_eq!(first_difference("a\nb", "a\nb"), None);
+    assert_eq!(first_difference("a\nb\nc", "a\nB\nc").unwrap(), "line 2\n  Rust's:     \"b\"\n  Electron's: \"B\"");
+    assert_eq!(first_difference("a", "a\n").unwrap(), "line 2\n  Rust's:     (the page has ended)\n  Electron's: \"\"");
+}

@@ -2,10 +2,10 @@
 # parity/linux-not-yet.txt names, and a compile check on Linux and Windows that is allowed to fail while the port is
 # Mac-only, so each push shows what stops it building there.
 # Runs on pushes to exec/native or exec/native-engine (where the port is built until it merges into exec/native) that
-# touch the port, and on pull requests into exec/native-engine (28 Nov: checked batches land as pull requests, and a
-# request that ran nothing of the port said nothing about it). One run at a time per branch. The macOS job runs on
-# pushes only: a batch has already passed the full gate on Colin's Mac before its request opens. Every job runs on
-# GitHub's runners. No secrets.
+# touch the port or the TypeScript pages its own are checked against, and on pull requests into exec/native-engine (28
+# Nov: checked batches land as pull requests, and a request that ran nothing of the port said nothing about it). One
+# run at a time per branch. The macOS job runs on pushes only: a batch has already passed the full gate on Colin's Mac
+# before its request opens. Every job runs on GitHub's runners. No secrets.
 
 name: native
 
@@ -14,11 +14,15 @@ on:
     branches: [exec/native, exec/native-engine]
     paths:
       - apps/native/**
+      - apps/desktop/src/main/phone-page.ts
+      - apps/desktop/src/main/desk-page.ts
       - .github/workflows/native.yml
   pull_request:
     branches: [exec/native-engine]
     paths:
       - apps/native/**
+      - apps/desktop/src/main/phone-page.ts
+      - apps/desktop/src/main/desk-page.ts
       - .github/workflows/native.yml
   workflow_dispatch:
 
@@ -112,6 +116,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      # The phone pages' check runs Electron's TypeScript pages (phone_page_tests.rs): node 22.18 or later.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - name: Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
       # ALSA's headers for the microphone crate (cpal), xkbcommon's for the window toolkit, and the sqlite3 program the
