@@ -112,6 +112,19 @@ fn slug(label: &str) -> String {
         .collect()
 }
 
+/// Each row's name within its menu, no two alike: its label's slug, with the row's place after a point where the slug is
+/// empty or a row above has it (ContextMenu.tsx:159,343,381 key a row by its whole label; a slug keeps only the Latin
+/// letters of one, and holds no point of its own).
+fn row_names(items: &[Item]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let plain = slug(&item.label);
+        let taken = plain.is_empty() || names.contains(&plain);
+        names.push(if taken { format!("{plain}.{i}") } else { plain });
+    }
+    names
+}
+
 fn row_height(item: &Item) -> f32 {
     if item.disabled_reason.is_some() { ROW_H + WHY_H } else { ROW_H }
 }
@@ -427,7 +440,7 @@ fn close(s: &mut State) {
 
 /// The list behind a row, its left edge at `at.0` (a pixel over the menu's right edge) and its top at `at.1`; `menu_left`
 /// is the menu's own left edge, for the side it opens on when the right has no room.
-fn sub_panel(l: &crate::look::controls::Look, menu: &MenuState, parent: &Item, at: (f32, f32), menu_left: f32, win: (f32, f32)) -> El {
+fn sub_panel(l: &crate::look::controls::Look, menu: &MenuState, name: &str, parent: &Item, at: (f32, f32), menu_left: f32, win: (f32, f32)) -> El {
     let entries = parent.submenu.clone().unwrap_or_default();
     let h = (PAD * 2.0 + 2.0 + entries.len() as f32 * ROW_H).min(SUB_MAX_HEIGHT);
     // To the right of its row, to the left when the right would cross the window's edge (`.is-left`, its right edge a
@@ -435,15 +448,15 @@ fn sub_panel(l: &crate::look::controls::Look, menu: &MenuState, parent: &Item, a
     let to_left = at.0 + SUB_MIN_WIDTH > win.0 - EDGE;
     let below = at.1 + h - (win.1 - EDGE);
     let top = if below > 0.0 { at.1 - below.min((at.1 - EDGE).max(0.0)) } else { at.1 };
-    let mut panel = sub_surface(l, col().key(format!("row-menu-sub-{}", slug(&parent.label))).role("menu").label(parent.label.clone()))
+    let mut panel = sub_surface(l, col().key(format!("row-menu-sub-{name}")).role("menu").label(parent.label.clone()))
         .min_w(SUB_MIN_WIDTH)
         .max_h(SUB_MAX_HEIGHT)
         .scroll(ScrollSpec { stick_bottom: false });
     panel = if to_left { panel.pin(None, Some(top), Some(win.0 - (menu_left + 1.0)), None) } else { panel.absolute(at.0, top) };
     let _ = menu;
-    for entry in entries {
+    for (name, entry) in row_names(&entries).into_iter().zip(entries) {
         let pick = entry.clone();
-        let mut r = item_row(l, &format!("row-menu-sub-item-{}", slug(&entry.label)), &entry.label, false)
+        let mut r = item_row(l, &format!("row-menu-sub-item-{name}"), &entry.label, false)
             .role("menuitemradio")
             .checked(entry.checked)
             .on_press_tx(move |s: &mut State, tx| {
@@ -452,7 +465,7 @@ fn sub_panel(l: &crate::look::controls::Look, menu: &MenuState, parent: &Item, a
             });
         if entry.checked {
             // `.lc-context__tick` (shell.css:20821-20824): lime, at the row's own size.
-            r = r.child(text("✓").key(format!("row-menu-tick-{}", slug(&entry.label))).font(row_face(l)).color(l.c("lime")).a11y_hidden());
+            r = r.child(text("✓").key(format!("row-menu-tick-{name}")).font(row_face(l)).color(l.c("lime")).a11y_hidden());
         }
         panel = panel.child(r);
     }
@@ -527,13 +540,13 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
         .on_key(on_key);
     let width = size.0;
     let mut sub = None;
-    for (i, item) in menu.items.iter().enumerate() {
+    for ((i, item), name) in menu.items.iter().enumerate().zip(row_names(&menu.items)) {
         if item.divider_above && i > 0 {
             list = list.child(
                 el().key(format!("row-menu-sep-{i}")).role("separator").h(1.0).mx(6.0).my(4.0).fill(l.c("border-hairline")),
             );
         }
-        let key = format!("row-menu-item-{}", slug(&item.label));
+        let key = format!("row-menu-item-{name}");
         let chosen = item.clone();
         if item.submenu.is_some() && item.disabled_reason.is_none() {
             // A row that opens a list rather than doing something: on hover as on press, as a submenu does everywhere.
@@ -551,7 +564,7 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
                 .on_press_tx(move |s: &mut State, tx| choose(s, &chosen, tx));
             if open {
                 r = r.fill(l.c("bg-selected"));
-                sub = Some(crate::window_glass::frosted_surface(s, p.dark, sub_panel(&l, menu, item, (left + width - 1.0, top + row_top(&menu.items, i) - PAD - 1.0), left, win)));
+                sub = Some(crate::window_glass::frosted_surface(s, p.dark, sub_panel(&l, menu, &name, item, (left + width - 1.0, top + row_top(&menu.items, i) - PAD - 1.0), left, win)));
             }
             list = list.child(r);
             continue;
