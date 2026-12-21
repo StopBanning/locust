@@ -53,14 +53,21 @@ fn tick(rt: &mut Runtime<State>, now_ms: i64) {
 }
 
 fn land(rt: &mut Runtime<State>, reading: &str) {
-    // The same result slot as a real /usage call. Wait for Latest to land it,
-    // not for wall-clock time to happen to pass. No CLI or account is used.
-    let (tx, rx) = std::sync::mpsc::channel();
-    rt.state.picker_usage_job.set_waker(std::sync::Arc::new(move || { let _ = tx.send(()); }));
+    // The real poll consumes this answer only while the picker is open. Wait for the
+    // request to settle even when closed, so that reopening tests the stale answer,
+    // not an answer that has never been produced. No CLI or account is used.
     let reading = reading.to_owned();
     rt.state.picker_usage_job.request((), move |()| Some(reading));
-    rx.recv_timeout(Duration::from_secs(5)).expect("the fixture lands its usage answer");
-    tick(rt, ms("2026-11-17T20:11:00Z"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let now = ms("2026-11-17T20:11:00Z");
+    while rt.state.picker_usage_job.is_pending() {
+        tick(rt, now);
+        assert!(std::time::Instant::now() < deadline, "the fixture lands its usage answer");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // Poll after observing completion, even if it settled between the previous poll
+    // and the condition check.
+    tick(rt, now);
 }
 
 #[test]
