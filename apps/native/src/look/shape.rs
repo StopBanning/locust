@@ -226,7 +226,6 @@ pub(crate) const REMOTE_MCP_CARD_IN_DOOR_BOX_REMOTE_MCP_DOOR_BOX: f32 = 12.0;
 pub(crate) const REPLY_ACTIONS_REPLY_MARKDOWN_DIAGRAM_MODE_TAB: f32 = 4.0;
 pub(crate) const REPLY_ACTIONS_REPLY_STYLE_OVERLAY: f32 = 8.0;
 pub(crate) const REPLY_ACTIONS_STATUS_STRIP_CORNER: f32 = 3.0;
-pub(crate) const REPLY_ACTIONS_VIEWER_ON_CORNER: f32 = 4.0;
 // Existing Electron reference: shell.css:21020–21057.
 pub(crate) const REVIEW_CHANGES_EL: f32 = 6.0;
 // Existing Electron reference: shell.css:20978–20998.

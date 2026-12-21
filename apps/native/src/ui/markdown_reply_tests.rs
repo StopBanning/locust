@@ -531,7 +531,7 @@ fn the_host_is_written_after_a_link_whose_words_do_not_name_it() {
 }
 
 #[test]
-fn a_replys_link_shows_its_host_in_the_line_and_presses_as_one_link() {
+fn a_replys_link_shows_its_host_in_the_line() {
     let body = "Read [his essay](https://www.example.com/x) or https://example.org/y now.\n\nWith $a+b$, see [the notes](https://example.net/z) too.";
     let mut s = State::default();
     crate::scenes::reply_links_scene(&mut s);
