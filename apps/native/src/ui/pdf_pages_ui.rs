@@ -217,7 +217,7 @@ pub(super) fn pages(s: &State, path: &str, p: &Palette) -> Option<El> {
     let mut list = col().key("pdf-pages").w_full().gap(12.0);
     for (i, picture) in read.pictures.iter().enumerate() {
         let n = i + 1;
-        let shown = match crate::step_pictures::thread_picture(s, picture) {
+        let shown = match crate::step_pictures::viewer_pdf_picture(s, picture, &folder) {
             Some(image) => {
                 let fit = image.size().map(|[w, h]| 300.0 * h.max(1) as f32 / w.max(1) as f32).unwrap_or(400.0);
                 el().size(300.0, fit).pixels(image.pixels()).border(1.0, p.hairline).role("image").label(format!("{name}, page {n}"))

@@ -175,6 +175,11 @@ fn job181_a35_a_worktree_spreadsheet_keeps_its_own_cells() {
 fn job181_a35_the_file_viewer_uses_the_opened_pdf_page_record() {
     let (dir, mut s) = setup();
     let worktree = dir.0.join("copy");
+    std::fs::create_dir(&worktree).unwrap();
+    // A synthetic decoded page, not a PDFKit dependency.
+    const PNG: &[u8] = &[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,4,0,0,0,2,8,6,0,0,0,127,168,125,99,0,0,0,18,73,68,65,84,120,156,99,56,161,161,241,31,25,51,160,11,0,0,25,213,16,185,253,47,204,55,0,0,0,0,73,69,78,68,174,66,96,130];
+    std::fs::write(worktree.join("fixture-page.png"), PNG).unwrap();
+    s.image_cache = Some(std::sync::Arc::new(rune::ImageCache::new(std::sync::Arc::new(|| {}))));
     let path = "report.pdf";
     let reading = |pages| crate::pdf::ReadablePdf {
         pdf: path.into(), text: None, pictures: vec!["fixture-page.png".into()], pages
@@ -190,6 +195,8 @@ fn job181_a35_the_file_viewer_uses_the_opened_pdf_page_record() {
     rt.frame(0.0);
     let visible = words(&rt);
     assert!(visible.contains("1 of 2") && !visible.contains("1 of 1"), "{visible}");
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.role == "image"
+        && e.label.as_deref() == Some("report.pdf, page 1")), "the opened worktree owns the page pixels too");
 }
 
 // case: Desktop workspace text is a confined read (main/index.ts WORKSPACE_TEXT_CHANNEL).
