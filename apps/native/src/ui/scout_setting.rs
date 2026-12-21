@@ -1353,7 +1353,7 @@ mod tests {
             name: "Scout".into(),
             role: "Custom".into(),
             runtime: Some("opencode".into()),
-            model: Some("deepseek/v4.1:free".into()),
+            model: Some("opencode/deepseek-v4.1-flash-free".into()),
             account: None,
             busy: false,
             runs_in: "local".into(),
@@ -1367,7 +1367,7 @@ mod tests {
                 model: None,
                 effort: None,
                 models: vec![engine::Model {
-                    id: "deepseek/v4.1:free".into(),
+                    id: "opencode/deepseek-v4.1-flash-free".into(),
                     name: "Deepseek V4.1 Flash Free".into(),
                     efforts: vec![],
                 }],
@@ -1387,7 +1387,7 @@ mod tests {
         let rt = render_state(s, draw_no_cmd);
         assert!(
             collect_rt_text(&rt)
-                .contains("Today: 14 looks, 2 of them read by Deepseek V4.1 Flash Free.")
+                .contains("Today: 14 looks, 2 of them read by Deepseek V4.1 Flash Free through OpenCode.")
         );
 
         let mut quiet_day = State::default();

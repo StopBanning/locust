@@ -2109,7 +2109,8 @@ pub(super) mod tests {
         let dlg = render_state(eligible_invite_state(), invite_dlg_el);
         let joined = collect_rt_text(&dlg);
         assert!(joined.contains(SCOUT_INVITE_TITLE));
-        assert!(joined.contains("Qwen 3 Free"));
+        // routeName.ts:248,259-261: the id spelt out; the catalogue's "Qwen 3 Free" is another spelling, never taken.
+        assert!(joined.contains("Qwen3 Free"));
         assert!(joined.contains("pull requests and their checks"));
         assert!(joined.contains("It never sends, merges or changes anything: you press."));
         assert!(dlg.find("scout-invite-turn-on").is_some());
@@ -2598,7 +2599,7 @@ pub(super) mod tests {
         SCOUT_CANDIDATES.with(|n| n.set(0));
         rt.update(|_, _| {});
         rt.frame(0.0);
-        assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("Choice 0"))));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("Sample/0 Free"))));
         assert_eq!(SCOUT_CANDIDATES.with(|n| n.replace(0)), 0, "redraw rescanned the Scout catalogue");
         rt.update(|s, _| {
             s.models.remove("opencode");
@@ -2608,7 +2609,7 @@ pub(super) mod tests {
             }]);
         });
         rt.frame(0.0);
-        assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("New choice"))));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("Sample/Updated Free"))));
         assert_eq!(SCOUT_CANDIDATES.with(|n| n.replace(0)), 1, "catalogue edit did not refresh the route");
     }
 
