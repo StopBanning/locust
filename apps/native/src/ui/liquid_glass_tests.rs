@@ -167,7 +167,8 @@ fn places_the_sidebars_panel_only_on_a_window_drawn_in_it() {
     let mut s = state(LookChoice::Liquid, true, true);
     s.layout_pref = "compact".to_owned();
     let rt = drawn(s);
-    assert_eq!(info(&rt, "liquid-panel").unwrap().rect[2], crate::rail::RAIL_WIDTH - GLASS_INSET);
+    // shell.css:25438 `--lc-sidebar-rail-width: 82px;`: the glass has a wider rail than Standard's 64.
+    assert_eq!(info(&rt, "liquid-panel").unwrap().rect[2], 82.0 - GLASS_INSET);
 }
 
 // case: takes a panel from the page only when every number is finite, positive and sane
