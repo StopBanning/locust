@@ -50,7 +50,8 @@ impl Overlay {
 
     pub(super) fn show(&mut self, parent: &NSView, page: &NSView, page_id: u64, paint: &PointHint) {
         // Position above this page, not above other windows, and redo the order when Reload remounts it.
-        if self.attached_to != page_id || self.view.superview().is_none() {
+        // SAFETY: reading the view's own superview on the main thread, which `show` runs on.
+        if self.attached_to != page_id || unsafe { self.view.superview() }.is_none() {
             self.view.removeFromSuperview();
             parent.addSubview_positioned_relativeTo(&self.view, NSWindowOrderingMode::Above, Some(page));
             self.attached_to = page_id;
