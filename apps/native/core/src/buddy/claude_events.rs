@@ -48,6 +48,11 @@ fn text<'a>(body: &'a Value, field: &str) -> Option<&'a str> {
 
 fn permission_ask(body: &Value) -> Ask {
     let tool = text(body, "tool_name").unwrap_or_default();
+    // Claude Code asks for its question tool with a PermissionRequest too; named as the question, its answer (the tool
+    // finishing, `answered`) clears it. Named as a tool, it stayed "needs you" after the answer (Colin, 21 Dec).
+    if let Some(question) = (tool == "AskUserQuestion").then(|| first_question(body)).flatten() {
+        return Ask { kind: AskKind::Question, what: question };
+    }
     let input = |field: &str| body.get("tool_input").and_then(|input| text(input, field)).unwrap_or_default().to_owned();
     match tool {
         "Bash" => Ask { kind: AskKind::Run, what: input("command") },
@@ -59,11 +64,15 @@ fn permission_ask(body: &Value) -> Ask {
 /// The ask a finished tool answers, as `Asked` would have named it; `None` when the payload does not say enough to tell.
 fn answered(body: &Value) -> Option<Ask> {
     if text(body, "tool_name")? == "AskUserQuestion" {
-        let first = body.get("tool_input")?.get("questions")?.get(0)?.get("question")?.as_str()?;
-        return Some(Ask { kind: AskKind::Question, what: first.to_owned() });
+        return Some(Ask { kind: AskKind::Question, what: first_question(body)? });
     }
     let ask = permission_ask(body);
     (ask.kind == AskKind::Use || !ask.what.is_empty()).then_some(ask)
+}
+
+/// The question tool's first question.
+fn first_question(body: &Value) -> Option<String> {
+    Some(body.get("tool_input")?.get("questions")?.get(0)?.get("question")?.as_str()?.to_owned())
 }
 
 /// What a failed run says: the person's words when Claude Code sent them, else its short error code.
