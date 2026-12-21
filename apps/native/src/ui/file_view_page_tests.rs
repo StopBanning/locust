@@ -240,12 +240,14 @@ fn a_page_that_cannot_be_shown_gives_way_to_its_source_and_says_why() {
         let (_folder, mut rt) = fixture(dark);
         let _ = take_commands(&rt.state);
         let host = rt.state.file_view_page.host.clone().unwrap();
-        // A file that was not saved is said over the page, which goes on running.
-        crate::invariants::lock(&host).say("That file was not saved: no room".into());
-        assert!(rt.update_if(poll));
-        rt.frame(0.25);
-        assert!(said(&rt, "That file was not saved: no room").is_some());
-        assert!(rt.find("file-reader/frame").is_some(), "the page still runs");
+        // A link it may not follow, or a file that was not saved, is said over the page, which goes on running.
+        for trouble in [locust_core::page_preview::rules::STAYED, "That file was not saved: no room"] {
+            crate::invariants::lock(&host).say(trouble.into());
+            assert!(rt.update_if(poll));
+            rt.frame(0.25);
+            assert!(said(&rt, trouble).is_some(), "{trouble}");
+            assert!(rt.find("file-reader/frame").is_some(), "the page still runs");
+        }
         // What browser_mac says when the isolation cannot be installed.
         let tab = rt.state.file_view_page.tab.unwrap();
         crate::invariants::lock(&host).cannot_show(tab, why);

@@ -34,6 +34,9 @@ pub const ALSO_OFF: [&str; 4] = ["GeolocationAPIEnabled", "SpeechRecognitionEnab
 /// What a person is told when a page may not be shown because its isolation is not whole.
 pub const NOT_ISOLATED: &str = "Local preview isolation could not be installed. The page was not loaded.";
 
+/// Said over a page that tried to leave its folder. The page goes on, and a viewer has no address bar to try instead.
+pub const STAYED: &str = "This page tried to go to another address. Locust stopped it.";
+
 /// Whether a preview turns the WebKit feature `key` off.
 pub fn turns_off(key: &str) -> bool {
     MUST_BE_OFF.contains(&key) || ALSO_OFF.contains(&key)

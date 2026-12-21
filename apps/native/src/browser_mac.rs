@@ -118,7 +118,11 @@ define_class!(
             };
             // An embed refused inside a page that runs is not news about the page: Electron says nothing of it either.
             if go == rules::Go::Refuse && (main_frame || !self.ivars().preview) {
-                host.say("The browser navigation was refused. Open an allowed address to continue.".into());
+                host.say(if self.ivars().preview {
+                    rules::STAYED
+                } else {
+                    "The browser navigation was refused. Open an allowed address to continue."
+                }.into());
             }
             drop(host);
             decision.call((match go {
