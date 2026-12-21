@@ -142,3 +142,57 @@ fn a_short_windows_team_card_lines_sit_on_electrons_line_height() {
     let tall = window_at(1215.0, 1200.0);
     assert!(rect(&tall, "home-card-name-tm_wren")[3] > size * line + 1.0, "a window past 860 keeps the looser lines");
 }
+
+// case: HomeCover.tsx:435–453,487–495,511–528 and shell.css:23978–23985
+#[test]
+fn a_short_stock_cover_transforms_the_rounded_css_boxes() {
+    use locust_core::home_cover::{COVER_CAST, COVER_FACE, COVER_MACHINE};
+    let rt = window(1219.0);
+    let [x, y, width, _] = rect(&rt, "home-cover");
+    let fit = SHELL.split_once("--lc-cover-fit: ").unwrap().1.split(';').next().unwrap().parse::<f32>().unwrap();
+    // HomeCover measures the integer clientWidth, rounds the local boxes, then CSS scales about the card's top centre.
+    let fit_state = &rt.state.home.fit;
+    let at = locust_core::home_cover::cover_place(f64::from(width.round()), fit_state.grow.unwrap_or(1.0));
+    let r = |v: f64| (v * at.drawn + 0.5).floor() as f32;
+    let expected = |left, top, wide, high| [
+        x + width * (1.0 - fit) / 2.0 + (at.origin_x as f32 + r(left)) * fit,
+        y + r(top) * fit,
+        r(wide) * fit,
+        r(high) * fit,
+    ];
+    let close = |key, want: [f32; 4]| {
+        let got = rect(&rt, key);
+        for (g, w) in got.into_iter().zip(want) {
+            assert!((g - w).abs() < 0.03, "{key}: {got:?} should be {want:?}");
+        }
+    };
+    let m = COVER_MACHINE;
+    close("home-cover-machine", expected(m.x, m.y, m.width, m.height));
+    for mate in COVER_CAST {
+        close(&format!("home-cover-face-{}", mate.key), expected(mate.x, mate.y, COVER_FACE, COVER_FACE));
+    }
+}
+
+// case: HomeCover.tsx:487–497 and shell.css:5102–5127,5131–5141,23978–23985
+#[test]
+fn the_stock_glass_and_its_scanlines_start_inside_the_scaled_bezel() {
+    let bezel = block(SHELL, "\n.lc-cover__machine {", "\n");
+    let glass_css = block(SHELL, "\n.lc-cover__glass {", "\n");
+    let fit = SHELL.split_once("--lc-cover-fit: ").unwrap().1.split(';').next().unwrap().parse::<f32>().unwrap();
+    let px_before = |b: &str, marker: &str| b.split_once(marker).unwrap().1.split("px").next().unwrap().parse::<f32>().unwrap();
+    for (height, fit) in [(800.0, fit), (1200.0, 1.0)] {
+        let rt = window_at(1219.0, height);
+        let m = rect(&rt, "home-cover-machine");
+        let glass = rect(&rt, "home-cover-glass");
+        let scan = rect(&rt, "home-cover-scan");
+        let at = locust_core::home_cover::cover_place(f64::from(rect(&rt, "home-cover")[2].round()), rt.state.home.fit.grow.unwrap_or(1.0));
+        let padding = (px_before(bezel, "padding: calc(") * at.drawn as f32 + px_before(bezel, "border: ")) * fit;
+        let rim = px_before(glass_css, "border: ") * fit;
+        for (inner, outer, inset) in [(glass, m, padding), (scan, glass, rim)] {
+            let offsets = [inner[0] - outer[0], inner[1] - outer[1], outer[0] + outer[2] - inner[0] - inner[2], outer[1] + outer[3] - inner[1] - inner[3]];
+            for side in offsets {
+                assert!((side - inset).abs() < 0.03, "{height}: inset {offsets:?} should be {inset}");
+            }
+        }
+    }
+}
