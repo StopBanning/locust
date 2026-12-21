@@ -380,4 +380,3 @@ pub(crate) const BROWSER_ACTIVITY_DOT: f32 = 6.0;
 
 // The armed Automation button clips the text to its content box, without
 // rounding the anonymous inline text (shell.css:11272–11282,17683–17693).
-pub(crate) const ROUTINE_ARMED_TEXT_CLIP: f32 = 0.0;

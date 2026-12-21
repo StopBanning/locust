@@ -1214,24 +1214,6 @@ fn icon_button(l: &crate::look::controls::Look, icon: &'static rune::Icon, label
         .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-muted"))).group_color(l.c("text-primary"))))
 }
 
-/// The ghost-button text is centred in the icon-button's content box. At
-/// this fixed width the three words of its confirmation wrap one per line.
-/// Clip just the words, not the button's focus ring or its pointer target.
-fn armed_remove_words(l: &crate::look::controls::Look, id: &str, content_side: f32) -> El {
-    let size = l.t.px("text-control");
-    let font = TextStyle { size, weight: 400.0, line_height: size * type_::LEADING, ..l.ty.body };
-    let mut words = col()
-        .key(format!("routine-remove-armed-{id}"))
-        .role("text")
-        .label(REMOVE_ARMED)
-        .items_center();
-    for (at, word) in REMOVE_ARMED.split_whitespace().enumerate() {
-        words = words.child(text(word).key(format!("routine-remove-armed-{id}-{at}"))
-            .font(font).color(l.c("text-muted")).group_color(l.c("red-text")).single_line().a11y_hidden());
-    }
-    row().size(content_side, content_side).clip_rounded(crate::look::shape::ROUTINE_ARMED_TEXT_CLIP).center().child(words)
-}
-
 /// One routine as the Routines screen draws it (AutomationsScreen.tsx:289-436, `.lc-automations .lc-routinerow`,
 /// shell.css:17502-17605): one line -- the teammate's face, the name over its meta, the schedule chip, Run, then Export,
 /// Pause, Edit and Remove -- with its recovery and kept-changes cards across the row under it.
@@ -1335,17 +1317,19 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
     } else {
         "Remove routine"
     };
-    // ArmedButton.tsx:50–52,71–73 keeps the same icon class and names the
-    // full confirmation. Chromium wraps its words and clips its fixed button box
-    // (shell.css:11272–11282,17683–17693); it never covers the neighboring Edit.
+    // ArmedButton.tsx:50–52,71–73 names the full confirmation. Electron keeps its 28-point icon box and clips the
+    // words to "for" (shell.css:11272–11282,17683–17693); here the armed question reads whole, drawn as Team's armed
+    // Remove is (people_panel.rs, a 26-point red-tinted button): a decided difference (Big Brother, 21 Dec 2026).
     let side = 28.0;
     let border = 1.0;
-    let mut remove = row()
-        .key(format!("routine-remove-{id}"))
-        .size(side, side)
-        .center()
+    let mut remove = row().key(format!("routine-remove-{id}"));
+    remove = if armed {
+        remove.h(26.0).px(l.t.px("space-3")).center().fill(l.c("red-tint")).border(border, l.c("red-border")).border_layout()
+    } else {
+        remove.size(side, side).center().border(border, Color::TRANSPARENT)
+    };
+    let mut remove = remove
         .radius(l.t.px("radius-button"))
-        .border(border, Color::TRANSPARENT)
         // shell.css:17707–17712: keyboard focus gets the same red wash
         // and glyph ink as pointer hover, without arming the button.
         .hover(l.c("red-tint"))
@@ -1356,7 +1340,7 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
         .label(if armed { REMOVE_ARMED.to_owned() } else { format!("Remove {name}") })
         .help(remove_help.to_owned());
     remove = if armed {
-        remove.child(armed_remove_words(l, &id, side - 2.0 * border))
+        remove.child(text(REMOVE_ARMED).key(format!("routine-remove-armed-{id}")).font(type_::LABEL).color(l.c("red-text")).single_line())
     } else {
         remove.child(crate::look::controls::glyph(l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted"))).group_color(l.c("red-text")))
     };

@@ -542,42 +542,24 @@ fn a03_the_login_clock_uses_the_screen_edge_not_the_card_inset() {
 }
 
 #[test]
-fn a04_armed_remove_wraps_and_clips_its_words_inside_the_same_icon_button() {
-    // The icon class remains when armed (AutomationsScreen.tsx:398–408,
-    // ArmedButton.tsx:50–52,71–73). Chromium centers the wrapped question
-    // inside the same fixed content box (shell.css:11272–11282,17683–17693).
-    let l = look();
+fn a04_armed_remove_reads_whole_as_teams_armed_remove_does() {
+    // A decided difference (Big Brother, 21 Dec 2026): Electron keeps the 28-point icon box when armed and clips
+    // "Remove for good?" to its middle word (AutomationsScreen.tsx:398–408, ArmedButton.tsx:50–52,71–73,
+    // shell.css:11272–11282). Here it reads whole, drawn as Team's armed Remove is: a 26-point red-tinted button.
     let (s, _root) = on_disk(json!([routine("rt_one", "Ship the release", None)]));
     let mut rt = window(s);
     let key = "routine-remove-rt_one";
-    let at_rest = info(&rt, key).rect;
-    let edit = info(&rt, "routine-edit-rt_one").rect;
     press(&mut rt, key);
     let armed = info(&rt, key);
-    assert_eq!(armed.rect, at_rest, "the icon button doesn't change size or move");
-    assert_eq!(info(&rt, "routine-edit-rt_one").rect, edit);
-    let (w, h) = (
-        length(&l, decl(".lc-iconbutton", "width")),
-        length(&l, decl(".lc-iconbutton", "height")),
-    );
-    assert_eq!([armed.rect[2], armed.rect[3]], [w, h]);
+    let edit = info(&rt, "routine-edit-rt_one").rect;
     assert_eq!(armed.label.as_deref(), Some(armed_words()));
     assert_eq!(armed.help.as_deref(), Some(armed_words()));
-    let wrapped = info(&rt, "routine-remove-armed-rt_one");
-    assert!(wrapped.rect[3] > h, "the text wraps rather than crossing the actions in one line");
-    let center = |rect: [f32; 4]| rect[1] + rect[3] / 2.0;
-    assert!((center(armed.rect) - center(wrapped.rect)).abs() < 0.1, "the words stay centred");
-    assert_eq!(wrapped.text.as_deref(), Some(armed_words()));
-    for (i, _) in armed_words().split_whitespace().enumerate() {
-        let word = info(&rt, &format!("routine-remove-armed-rt_one-{i}"));
-        let [x, y, width, height] = word.visible;
-        if width > 0.0 && height > 0.0 {
-            assert!(x >= armed.rect[0] && x + width <= armed.rect[0] + w);
-            assert!(y >= armed.rect[1] && y + height <= armed.rect[1] + h);
-        }
-    }
-    let middle = info(&rt, "routine-remove-armed-rt_one-1");
-    assert!(middle.visible[2] > 0.0 && middle.visible[3] > 0.0, "the middle line is painted");
+    assert_eq!(armed.rect[3], 26.0, "Team's armed height");
+    let words = info(&rt, "routine-remove-armed-rt_one");
+    assert_eq!(words.text.as_deref(), Some(armed_words()));
+    assert!(words.visible[2] >= words.rect[2] - 0.5 && words.visible[3] >= words.rect[3] - 0.5, "no part of the question is clipped");
+    assert!(words.rect[0] >= armed.rect[0] && words.rect[0] + words.rect[2] <= armed.rect[0] + armed.rect[2], "the words sit inside the button");
+    assert!(edit[0] + edit[2] <= armed.rect[0] || armed.rect[0] + armed.rect[2] <= edit[0], "the armed button never covers Edit");
     assert_eq!(saved_ids(&rt.state), ["rt_one"], "the first press only arms");
 }
 
