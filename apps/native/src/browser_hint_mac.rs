@@ -1,16 +1,19 @@
 //! App-owned mirror of FileViewer's Rune status label. A child WKWebView sits above the Rune layer, so the
 //! label has to be a sibling of that view to cover it. It is not a child of the untrusted document.
 use crate::file_view_page::PointHint;
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained};
-use objc2_app_kit::{NSAccessibility, NSColor, NSFont, NSLineBreakMode, NSTextField, NSView, NSWindowOrderingMode};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::AnyObject};
+use objc2_app_kit::{NSMutableParagraphStyle, NSAccessibility, NSColor, NSFont, NSFontAttributeName,
+    NSForegroundColorAttributeName, NSLineBreakMode, NSParagraphStyleAttributeName, NSTextField, NSView,
+    NSWindowOrderingMode};
 use objc2_core_foundation::{CFData, CFNumber, CFRetained};
 use objc2_core_graphics::{CGDataProvider, CGFont};
 use objc2_core_text::CTFont;
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
 define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
+    #[name = "LocustFileViewerPassThroughHint"]
     struct PointerTransparent;
     impl PointerTransparent {
         // shell.css:21229: pointer-events:none. Returning nil for the whole subtree (including the label)
@@ -60,12 +63,7 @@ impl Overlay {
             let px = f64::from(paint.horizontal) + 1.;
             let py = f64::from(paint.vertical) + 1.;
             self.label.setFrame(NSRect::new(NSPoint::new(px, py), NSSize::new((w - 2. * px).max(0.), (h - 2. * py).max(0.))));
-            self.label.setStringValue(&NSString::from_str(&paint.words));
-            self.label.setTextColor(Some(&nscolor(paint.ink)));
-            if let Some(font) = app_font(paint.size.into()) {
-                // SAFETY: CTFont is toll-free bridged to NSFont; setFont retains it while it is still alive.
-                self.label.setFont(Some(unsafe { &*CFRetained::as_ptr(&font).as_ptr().cast::<NSFont>() }));
-            }
+            self.paint_words(paint);
             if let Some(layer) = self.view.layer() {
                 layer.setCornerRadius(paint.radius.into());
                 layer.setBorderWidth(1.);
@@ -83,6 +81,31 @@ impl Overlay {
         }
         self.view.setHidden(false);
     }
+
+    fn paint_words(&self, paint: &PointHint) {
+        let line_height = f64::from(paint.size * crate::look::type_::LEADING);
+        let leading = NSMutableParagraphStyle::new();
+        leading.setMinimumLineHeight(line_height);
+        leading.setMaximumLineHeight(line_height);
+        leading.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+        let ink = nscolor(paint.ink);
+        let font = app_font(paint.size.into());
+        // SAFETY: CoreText owns a font for the duration of this call, bridged to NSFont by AppKit.
+        // NSDictionary retains each accepted attribute; its keys are AppKit's NSAttributedString keys.
+        let said = unsafe {
+            let mut keys = vec![NSForegroundColorAttributeName, NSParagraphStyleAttributeName];
+            let mut values: Vec<&AnyObject> = vec![&ink, &leading];
+            if let Some(font) = &font {
+                let font = &*CFRetained::as_ptr(font).as_ptr().cast::<NSFont>();
+                keys.push(NSFontAttributeName);
+                values.push(font);
+            }
+            let attrs = NSDictionary::from_slices(&keys, &values);
+            NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &NSString::from_str(&paint.words), Some(&attrs))
+        };
+        self.label.setAttributedStringValue(&said);
+    }
+
 }
 
 fn nscolor(ink: rune::Color) -> Retained<NSColor> {
