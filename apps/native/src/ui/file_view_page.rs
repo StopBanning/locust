@@ -301,6 +301,44 @@ pub(super) fn chrome(s: &State, l: &Look, head: El) -> El {
     head
 }
 
+/// FileViewer.tsx:363–370 and ColouredCode.tsx:30–46. The original file bytes
+/// form a single preformatted surface; colouring never inserts prefixes or alters its width.
+pub(super) fn source_body(l: &Look, source: &str) -> El {
+    use rune_kit::syntax::{Highlighter, Paint, Syntax};
+    thread_local! {
+        static HTML: Highlighter = Highlighter::new(|_, code| rune_kit::syntax::html_source(code));
+    }
+    // codeColors.ts:98–99,158–160 measures the plain fallback in UTF-16 units.
+    const MAX_COLOURED_CHARACTERS: usize = 60_000;
+    let spans = if source.encode_utf16().take(MAX_COLOURED_CHARACTERS + 1).count() <= MAX_COLOURED_CHARACTERS {
+        let highlights = HTML.with(|html| html.highlight(Some("html"), source));
+        // shell.css:1544–1561 and the pinned HTML grammar in codeColors.ts:37,140–143.
+        highlights.iter().filter_map(|(range, paint)| {
+            let ink = match paint {
+                Paint::Color(color) => *color,
+                Paint::Kind(Syntax::String | Syntax::Inserted) => l.c("green-text"),
+                Paint::Kind(Syntax::Keyword | Syntax::Type) => l.c("violet-text"),
+                Paint::Kind(Syntax::Function) => l.c("blue-text"),
+                Paint::Kind(Syntax::Number) => l.c("amber-text"),
+                Paint::Kind(Syntax::Comment) => l.c("text-muted"),
+                Paint::Kind(Syntax::Deleted) => l.c("red-text"),
+                Paint::Kind(Syntax::Parameter) => l.c("text-primary"),
+                _ => return None,
+            };
+            Some(rune::Span::new(range.start, range.end).color(ink))
+        }).collect()
+    } else {
+        vec![]
+    };
+    // shell.css:21192–21197 gives the vertical viewer its inset. :21484–21491
+    // gives only the pre its x-scroll, on the inherited pane ground.
+    col().key("file-reader/code").w_full().grow(1.0).min_h(0.0)
+        .padding(l.t.px("space-5")).scroll(ScrollSpec { stick_bottom: false })
+        .child(col().key("file-reader/html-source-scroll").w_full().min_w(0.0).scroll_x()
+            .child(rune::rich(source.to_owned(), spans).key("file-reader/html-source")
+                .font(type_::REPLY_CODE).color(l.c("text-secondary")).no_wrap().selectable(true)))
+}
+
 pub(super) fn page_body(s: &State, l: &Look) -> Option<El> {
     let owner = s.file_view_page.owner.as_ref().filter(|place| current(s, place))?.clone();
     s.file_view_page.tab?;

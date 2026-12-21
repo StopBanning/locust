@@ -1849,6 +1849,11 @@ fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Opt
                     .child(reply_markdown(s, body, false, false, false, false, p)),
             );
         }
+        // FileViewer.tsx:363–370 — Source is a pre of the file itself, not the
+        // numbered/ranged line reader. History and a running Page were handled above.
+        Ok(body) if locust_core::page_preview::is_page_path(Path::new(&target.path)) => {
+            pane = pane.child(crate::file_view_page::source_body(&l, body));
+        }
         // Anything else verbatim, in its own scroll box.
         Ok(body) => {
             let mut lines = col().w_full().gap(2.0);
