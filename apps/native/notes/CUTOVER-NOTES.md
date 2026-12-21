@@ -357,5 +357,6 @@ status code, the half-file clean-up, the process group, the arguments handed to 
   it will take. It has to write it on Rust images only, best read from the image's own `Info.plist`.
 - Restart and install goes through the window's ordinary quit, and the installer is the last thing `main` does
   (`src/ui/quit_to_install.rs`); the quit seam's `std::process::exit(0)` above is that last step.
-- A launch with `--remote-debugging-port` never updates itself (`updates::may_update_itself`, Electron's rule). Rust's own
-  drives are told apart by `LOCUST_NATIVE_DATA` instead, which this does not look at.
+- A launch with `--remote-debugging-port` never updates itself (`updates::may_update_itself`, Electron's rule), and
+  neither does one with `LOCUST_NATIVE_DATA` set (Rust's own rule: that is how its drives are told apart). An update
+  tried by hand on a scratch data folder needs `LOCUST_UPDATE_ITSELF=1` as well.

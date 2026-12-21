@@ -72,9 +72,16 @@ pub fn write_update_lane(file: &std::path::Path, lane: UpdateLane) -> std::io::R
 /// installed app on a throwaway profile: on the first Mac run (30 Oct 2026) two began staging a new version into
 /// /Applications, and being killed left half a copy. The update smokes say what they test with hooks of their own, and
 /// `LOCUST_UPDATE_ITSELF=1` lets any other drive that is about updating do it.
+///
+/// Rust's own rule, which Electron has not: a copy started on other data (`LOCUST_NATIVE_DATA`, store.rs `local_folders`)
+/// does not update itself either, whatever hook is set beside it, unless `LOCUST_UPDATE_ITSELF=1`. Rust's drives name a
+/// data folder and no debugging port, and nothing a person installs sets it. Set and empty is not set, as store.rs has it.
 pub fn may_update_itself(argv: &[String], environment: &dyn Fn(&str) -> Option<String>) -> bool {
     if environment("LOCUST_UPDATE_ITSELF").as_deref() == Some("1") {
         return true;
+    }
+    if environment("LOCUST_NATIVE_DATA").is_some_and(|folder| !folder.is_empty()) {
+        return false;
     }
     if environment("LOCUST_MAC_UPDATE_TEST_DMG").is_some() || environment("LOCUST_LINUX_UPDATE_TEST_FEED").is_some() {
         return true;

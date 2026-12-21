@@ -42,6 +42,19 @@ fn is_still_done_by_the_update_smokes_which_say_so_and_by_a_drive_that_asks() {
     assert!(!may(&driven(), &[("LOCUST_UPDATE_ITSELF", "0")]), "only 1 asks for it");
 }
 
+/// Rust's own rule; Electron has none like it.
+#[test]
+fn a_copy_started_on_other_data_does_not_update_itself_unless_it_asks_by_name() {
+    let person = argv(&["Locust"]);
+    let on_other_data = ("LOCUST_NATIVE_DATA", "/tmp/drive/data");
+    assert!(!may(&person, &[on_other_data]));
+    assert!(!may(&person, &[on_other_data, ("LOCUST_MAC_UPDATE_TEST_DMG", "/x.dmg")]), "only LOCUST_UPDATE_ITSELF=1 asks for it here");
+    assert!(!may(&person, &[on_other_data, ("LOCUST_UPDATE_ITSELF", "0")]));
+    assert!(may(&person, &[on_other_data, ("LOCUST_UPDATE_ITSELF", "1")]));
+    assert!(may(&person, &[("LOCUST_NATIVE_DATA", "")]), "set and empty is the app's own folder");
+    assert!(!this_launch(Some(FEED), None, &person, &|name| (name == on_other_data.0).then(|| on_other_data.1.to_owned())).updates_itself);
+}
+
 fn service(feed: Option<&str>, launch: Launch, made: &Arc<AtomicUsize>, updater: &FakeUpdater) -> UpdateService<Box<dyn UpdaterLike>> {
     let (made, updater) = (Arc::clone(made), updater.clone());
     let mac = move |_: &str| {
