@@ -38,6 +38,36 @@ fn thread_face(s: &State, key: &str, size: f32, p: &Palette) -> El {
         .key(format!("thread-face-{key}-{shape}-{hue}"))
 }
 
+/// ThreadItems.tsx:1373–1411: this face keeps its full rig beside the current live register;
+/// recorded reply faces still go through the transcript's static path.
+fn live_thread_face(s: &State, live: &locust_core::thread_view::LiveLine, p: &Palette) -> El {
+    use locust_core::bot_rig::{BotMotionLevel, FaceActivity};
+    let owner = selected_conversation(s).map(|(t, _)| t).filter(|t| t.id != LEDGER_TARGET);
+    let plain = plain_chat_look();
+    let id = owner.map_or(LEDGER_TARGET, |t| t.id.as_str());
+    let look = owner.and_then(|t| s.looks.get(&t.id)).or_else(|| owner.is_none().then_some(&plain));
+    let (shape, _, hue) = crate::look::faces::bot_of(id, look);
+    let activity = if live.waiting {
+        FaceActivity::Thinking
+    } else if live.register == "writing" {
+        FaceActivity::Responding
+    } else {
+        FaceActivity::Working
+    };
+    let l = crate::look::controls::Look::new(p.dark);
+    let key = format!("thread-face-live-{shape}-{hue}");
+    col().size(34.0, 34.0).key(key).child(crate::look::faces::bot_face_with_look(
+        s, "thread-live", id, look, 34.0,
+        crate::look::faces::BotFaceOpts {
+            activity,
+            motion: BotMotionLevel::Full,
+            a11y_label: owner.map(|t| t.name.as_str()),
+            ..Default::default()
+        },
+        &l,
+    ))
+}
+
 /// Where the ui-th bubble's turn is among the conversation's turns: every turn but the fixes Locust sent back.
 fn person_turn_at(metas: &[ledger::Metadata], ui: usize) -> Option<usize> {
     metas.iter().enumerate().filter(|(_, m)| locust_core::conversation_turns::fix_of_turn(m).is_none()).nth(ui).map(|(i, _)| i)
@@ -1089,7 +1119,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             // .lc-livestep (shell.css:10043–10047) pads the face, action
             // and caption together, whether the whole plan is in sight or not.
             .py(crate::look::controls::Look::new(p.dark).t.px("space-3"))
-            .child(thread_face(s, "live", 34.0, p))
+            .child(live_thread_face(s, &live, p))
             // The same live projection supplies the register, words and orb.
             .children(crate::look::orb::view(
                 "live-step-orb".into(), live.orb, crate::look::orb::Surface::Live, s, p.dark,

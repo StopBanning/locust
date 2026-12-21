@@ -57,11 +57,13 @@ struct OrbFrame {
     moving: bool,
 }
 
+const CALL_SPEAKING_LEVEL: f32 = 0.08;
+
 impl OrbFrame {
     fn sample(previous: Self, [you, voice]: [f32; 2], now: f64, reduced: bool) -> Self {
         // VoiceCall.tsx:294,331; VoiceOrb.tsx:25–27,48–59. Use the existing voice
         // media poll; no wake is installed by the drawing or while the call is idle.
-        let speaking = voice > 0.08;
+        let speaking = voice > CALL_SPEAKING_LEVEL;
         let wanted = if speaking { voice } else { you * 0.6 };
         let gain = if wanted > previous.shown { 0.35 } else { 0.12 };
         let shown = if reduced {
@@ -681,10 +683,18 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 }
                 changed |= *connected;
             }
-            if *connected && s.voice.call_name.is_none() {
-                let next = OrbFrame::sample(s.voice.orb_frame, peer.take_levels(), now, s.reduced_motion.get());
-                changed |= s.voice.orb_frame != next;
-                s.voice.orb_frame = next;
+            if *connected {
+                let levels = peer.take_levels();
+                if s.voice.call_name.is_none() {
+                    let next = OrbFrame::sample(s.voice.orb_frame, levels, now, s.reduced_motion.get());
+                    changed |= s.voice.orb_frame != next;
+                    s.voice.orb_frame = next;
+                } else {
+                    // A named call needs only the face's responding bit, not the animated Home orb.
+                    let speaking = levels[1] > CALL_SPEAKING_LEVEL;
+                    changed |= s.voice.orb_frame.speaking != speaking;
+                    s.voice.orb_frame.speaking = speaking;
+                }
             }
             if let Some(clock) = &mut s.voice.call_clock {
                 let seconds = (now - clock.started).max(0.0).floor() as u64;
@@ -934,6 +944,33 @@ fn strip_control(l: &crate::look::controls::Look, label: &str, ink: &str, boxed:
     control
 }
 
+/// VoiceCall.tsx:301,327–331: only a named call wears its teammate's full face.
+fn call_teammate_face(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+    use crate::look::bot_stage::PresenceDot;
+    use crate::look::faces::{self, BotFaceOpts};
+    use locust_core::bot_rig::{BotMotionLevel, FaceActivity};
+
+    s.voice.call_name.as_ref()?;
+    let (mate, _) = selected_conversation(s).filter(|(mate, _)| !native::is_nobody(mate))?;
+    let waiting = !s.voice.questions.is_empty();
+    let (activity, presence) = if waiting {
+        (FaceActivity::Waiting, Some(PresenceDot::Waiting))
+    } else if s.voice.call_working {
+        (FaceActivity::Working, Some(PresenceDot::Working))
+    } else if s.voice.orb_frame.speaking {
+        (FaceActivity::Responding, None)
+    } else {
+        (FaceActivity::Idle, None)
+    };
+    Some(faces::bot_face(s, "voice-call-teammate", &mate.id, CALL_HEAD_MIN_HEIGHT, BotFaceOpts {
+        activity,
+        presence,
+        motion: BotMotionLevel::Full,
+        a11y_label: Some(&mate.name),
+        ..Default::default()
+    }, l))
+}
+
 fn call_strip(s: &State, p: &Palette) -> Option<El> {
     let l = crate::look::controls::Look::new(p.dark);
     let target = conversation_draft_key(s);
@@ -981,6 +1018,7 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
         // retains the Arc, so its allocation can't be reused while it is still actionable.
         let live_lease_scope = col().w_full().key(format!("voice-call-lease:{:p}", Arc::as_ptr(&lease)));
         return Some(strip.child(live_lease_scope.child(group
+            .children(call_teammate_face(s, &l))
             .children(name.is_none().then(|| home_voice_orb(p, if live { s.voice.orb_frame } else { OrbFrame::default() })))
             .child(status)
             .child(acts.children(live.then(|| {
