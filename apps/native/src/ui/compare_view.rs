@@ -5578,3 +5578,7 @@ mod kept_instructions_port_tests;
 #[cfg(test)]
 #[path = "compare_judge_readiness_tests.rs"]
 mod compare_judge_readiness_tests;
+
+#[cfg(test)]
+#[path = "compare_judge_note_tests.rs"]
+mod compare_judge_note_tests;
