@@ -44,7 +44,9 @@ fn is_full_in_three_places_only_the_face_beside_the_live_line_the_new_teammate_p
         .filter(|(name, _)| !name.ends_with("look/bot_stage.rs") && !name.ends_with("buddy_view.rs"))
         .map(|(name, text)| {
             let at = name.split("/src/").nth(1).unwrap_or(&name).to_owned();
-            (at, without_tests(&text).matches("BotMotionLevel::Full").count())
+            // External test modules do not contribute literals to the file. VoicePanel has two
+            // such declarations before its real strip, so don't cut off the rest of the file.
+            (at, text.matches("BotMotionLevel::Full").count())
         })
         .filter(|(_, n)| *n > 0)
         .collect();
