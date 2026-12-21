@@ -649,7 +649,7 @@ fn twelve_newer_notes(store: &Store, folder: &Path) -> PathBuf {
 }
 
 fn brief_with(store: &Store, folder: &Path, prompt: &str, recalled: Option<&crate::memory_recall::Recalled>) -> String {
-    crate::people::turn_brief_held_in(store, "", folder, prompt, None, None, Some("codex"), &[], 0, None, None, None, None, recalled).unwrap().0
+    crate::people::turn_brief_held_in(store, "", folder, prompt, None, None, Some("codex"), &[], 0, None, None, None, None, prompt, recalled).unwrap().0
 }
 
 #[test]

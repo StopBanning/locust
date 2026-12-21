@@ -2064,12 +2064,13 @@ pub fn turn_brief_held(
     own_folder: Option<&Path>,
     already_given: Option<&std::collections::HashSet<String>>,
 ) -> Result<(String, Vec<crate::workroom::Message>, Vec<String>), String> {
-    turn_brief_held_in(store, who, folder, prompt, instructions_override, group, runtime, inbound, remaining, room_history, own_folder, already_given, None, None)
+    turn_brief_held_in(store, who, folder, prompt, instructions_override, group, runtime, inbound, remaining, room_history, own_folder, already_given, None, prompt, None)
 }
 
 /// `turn_brief_held` for a turn whose mode is known, so a runtime that asks with its own tool there is not taught the
-/// ask block (briefing::standing_formats_in), and whose memories were ranked by meaning (`recall_for_brief`), when they
-/// were.
+/// ask block (briefing::standing_formats_in). Its memories are chosen by `asked` (`peer_exchange::asked_in`), never by
+/// the host's words in `prompt`: by meaning when `recalled` has recall's answer to it (`recall_for_brief`), by the words
+/// they share when it has not (peer-exchange.ts:246-257).
 #[allow(clippy::too_many_arguments)]
 pub fn turn_brief_held_in(
     store: &Store,
@@ -2085,6 +2086,7 @@ pub fn turn_brief_held_in(
     own_folder: Option<&Path>,
     already_given: Option<&std::collections::HashSet<String>>,
     mode: Option<crate::approval::Mode>,
+    asked: &str,
     recalled: Option<&Recalled>,
 ) -> Result<(String, Vec<crate::workroom::Message>, Vec<String>), String> {
     let file = team(store)?;
@@ -2109,7 +2111,7 @@ pub fn turn_brief_held_in(
         instructions_override,
         group,
         runtime,
-        Some(prompt),
+        Some(asked),
         own_folder,
         recalled,
     )?);
@@ -2293,12 +2295,12 @@ pub fn note_briefed(store: &Store, ids: &[String]) -> Result<(), String> {
 }
 
 /// After a run's brief: note what it was given -- exactly what the section pasted, the same choice made by the same
-/// function (`briefed_memories_by`, with the prompt, the file and recall's answer as the brief had them).
+/// function (`briefed_memories_by`, with what was asked, the file and recall's answer as the brief had them).
 pub fn note_brief_given_by(
     store: &Store,
     folder: &Path,
     stands_in: Option<&Path>,
-    prompt: &str,
+    asked: &str,
     recalled: Option<&Recalled>,
 ) -> Result<(), String> {
     if team(store).is_ok_and(|f| f["settings"]["memoryMode"] == "off") {
@@ -2313,7 +2315,7 @@ pub fn note_brief_given_by(
     )
     .then_some(crate::memory_file::MEMORY_FILE_IN_FOLDER);
     let similarity = recalled.and_then(|r| r.for_rows(&rows));
-    let ids: Vec<String> = briefed_memories_by(&rows, Some(prompt), file, similarity.as_deref())
+    let ids: Vec<String> = briefed_memories_by(&rows, Some(asked), file, similarity.as_deref())
         .into_iter()
         .filter_map(|m| m["memoryId"].as_str().map(str::to_owned))
         .collect();
@@ -2986,8 +2988,8 @@ pub(crate) fn memory_section(
 
 /// `note_brief_given_by` in the keyword order.
 #[cfg(test)]
-pub(crate) fn note_brief_given(store: &Store, folder: &Path, stands_in: Option<&Path>, prompt: &str) -> Result<(), String> {
-    note_brief_given_by(store, folder, stands_in, prompt, None)
+pub(crate) fn note_brief_given(store: &Store, folder: &Path, stands_in: Option<&Path>, asked: &str) -> Result<(), String> {
+    note_brief_given_by(store, folder, stands_in, asked, None)
 }
 
 /// The recall this store's briefs ask for the rest of the test.
