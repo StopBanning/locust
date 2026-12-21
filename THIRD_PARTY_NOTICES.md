@@ -2,6 +2,14 @@
 
 Locust includes work from the projects below, under their licences.
 
+## Rust libraries
+
+The Rust app for the Mac (`apps/native`) is built from several hundred Rust
+libraries. Each one's name, version and licence is in
+`THIRD_PARTY_NOTICES_RUST.md`, beside this file here and in the app; the app's
+copy holds every licence text too. That file is written by
+`apps/native/scripts/rust-notices.py`.
+
 ## Terminal
 
 - xterm.js (`@xterm/xterm` 6.0.0, `@xterm/addon-fit` 0.11.0, `@xterm/addon-web-links` 0.12.0), MIT.

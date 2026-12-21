@@ -33,6 +33,35 @@ fn temp_root(name: &str) -> PathBuf {
     root
 }
 
+/// A stand-in `cargo` in `bin`: `build` is the caller's script, and `tree` and `metadata` tell of one library beside
+/// Locust's own, from a folder in `root` that holds its licence, so no real library's folder is read.
+fn stand_in_cargo(root: &Path, bin: &Path, build: &str) {
+    let library = root.join("a-library-1.2.3");
+    std::fs::create_dir_all(&library).unwrap();
+    std::fs::write(library.join("LICENSE-MIT"), LIBRARY_LICENCE).unwrap();
+    let package = |name: &str, version: &str, folder: &Path| {
+        format!(
+            r#"{{"name":"{name}","version":"{version}","license":"MIT","license_file":null,"repository":null,"source":"registry+a","manifest_path":"{}/Cargo.toml"}}"#,
+            folder.display()
+        )
+    };
+    let metadata = format!(r#"{{"packages":[{},{}]}}"#, package("locust-native", "0.0.1", root), package("a-library", "1.2.3", &library));
+    std::fs::write(root.join("metadata.json"), metadata).unwrap();
+    let cargo = bin.join("cargo");
+    std::fs::write(
+        &cargo,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in\n  tree) printf 'locust-native v0.0.1\\na-library v1.2.3\\n'; exit ;;\n  metadata) cat '{}'; exit ;;\nesac\n{build}",
+            root.join("metadata.json").display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+const LIBRARY_LICENCE: &str = "Copyright (c) 2026 A Library's Author <author@example.com>\n\nPermission is hereby granted, by the stand-in.\n";
+
 struct Bundled {
     out: PathBuf,
     cargo_log: String,
@@ -44,18 +73,15 @@ fn bundle(root: &Path, args: &[&str], commit: Option<&str>) -> Bundled {
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let log = root.join("cargo.log");
-    let cargo = bin.join("cargo");
-    std::fs::write(
-        &cargo,
-        format!(
-            "#!/bin/sh\nprintf 'args=%s\\ncommit=%s\\n' \"$*\" \"${{LOCUST_BUILD_COMMIT-(unset)}}\" > '{}'\n\
+    stand_in_cargo(
+        root,
+        &bin,
+        &format!(
+            "printf 'args=%s\\ncommit=%s\\n' \"$*\" \"${{LOCUST_BUILD_COMMIT-(unset)}}\" > '{}'\n\
              p=release; [ \"$2\" = --profile ] && p=$3; mkdir -p \"$CARGO_TARGET_DIR/$p\" && cp /usr/bin/true \"$CARGO_TARGET_DIR/$p/locust-native\"\n",
             log.display()
         ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let out = root.join("out");
     let mut command = Command::new("/bin/sh");
     command
@@ -74,11 +100,16 @@ fn bundle(root: &Path, args: &[&str], commit: Option<&str>) -> Bundled {
     Bundled { out, cargo_log: std::fs::read_to_string(&log).unwrap_or_default(), said }
 }
 
-/// The app holds the repository's third-party notices, whole.
+/// The app holds the repository's third-party notices, whole, and the Rust libraries' (scripts/rust-notices.py): each
+/// library in the build, and its licence as its author wrote it.
 fn holds_the_notices(app: &Path) {
     let ours = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../THIRD_PARTY_NOTICES.md")).unwrap();
     let packed = app.join("Contents/Resources/THIRD_PARTY_NOTICES.md");
     assert_eq!(std::fs::read(&packed).unwrap_or_else(|e| panic!("{}: {e}", packed.display())), ours);
+    let rust = app.join("Contents/Resources/THIRD_PARTY_NOTICES_RUST.md");
+    let rust = std::fs::read_to_string(&rust).unwrap_or_else(|e| panic!("{}: {e}", rust.display()));
+    assert!(rust.contains("| a-library | 1.2.3 | MIT | LICENSE-MIT (text-"), "{rust}");
+    assert!(rust.contains(LIBRARY_LICENCE.trim_end()), "{rust}");
 }
 
 fn plist_value(plist: &Path, key: &str) -> String {
@@ -242,6 +273,33 @@ fn without_the_third_party_notices_it_stops_before_anything_is_built() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The libraries' licences cannot be gathered (here cargo cannot name the libraries): it stops, says so and leaves no app.
+#[test]
+fn without_the_rust_libraries_licences_it_makes_no_app() {
+    let root = temp_root("norustnotices");
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    std::fs::write(&cargo, "#!/bin/sh\n[ \"$1\" = build ] || exit 101\np=release; [ \"$2\" = --profile ] && p=$3; mkdir -p \"$CARGO_TARGET_DIR/$p\" && cp /usr/bin/true \"$CARGO_TARGET_DIR/$p/locust-native\"\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for mode in [&["--release"][..], &["--buddy"], &[]] {
+        let done = Command::new("/bin/sh")
+            .arg(script())
+            .args(mode)
+            .args(["--out", root.join("out").to_str().unwrap()])
+            .env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()))
+            .env("CARGO_TARGET_DIR", root.join("target"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&done.stderr).into_owned();
+        assert!(!done.status.success(), "{mode:?}: {said}");
+        assert!(said.contains("the Rust libraries' licences could not be gathered"), "{mode:?}: {said}");
+        assert!(!root.join("out").exists(), "{mode:?} left an app");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn a_disk_image_that_cannot_be_made_stops_it_saying_why_and_leaves_no_image() {
     let root = temp_root("noimage");
@@ -252,9 +310,7 @@ fn a_disk_image_that_cannot_be_made_stops_it_saying_why_and_leaves_no_image() {
     std::fs::write(&hdiutil, "#!/bin/sh\necho 'hdiutil: create failed - No space left on device'\nexit 1\n").unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&hdiutil, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let cargo = bin.join("cargo");
-    std::fs::write(&cargo, "#!/bin/sh\np=release; [ \"$2\" = --profile ] && p=$3; mkdir -p \"$CARGO_TARGET_DIR/$p\" && cp /usr/bin/true \"$CARGO_TARGET_DIR/$p/locust-native\"\n").unwrap();
-    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    stand_in_cargo(&root, &bin, "p=release; [ \"$2\" = --profile ] && p=$3; mkdir -p \"$CARGO_TARGET_DIR/$p\" && cp /usr/bin/true \"$CARGO_TARGET_DIR/$p/locust-native\"\n");
     let out = root.join("out");
     let done = Command::new("/bin/sh")
         .arg(script())

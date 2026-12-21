@@ -48,6 +48,10 @@ fi
 PROFILE=release
 if [ "$MODE" = release ] && [ -z "$BUDDY" ]; then PROFILE=product; fi
 if [ "$PROFILE" = product ]; then (cd "$HERE" && cargo build --profile product); else (cd "$HERE" && cargo build --release); fi
+# The Rust libraries in that build, each with its licence text, from the source folders cargo has just built from. An app
+# is not made without these either.
+RUST_NOTICES="$(mktemp)"
+python3 "$HERE/scripts/rust-notices.py" --app "$RUST_NOTICES" || { rm -f "$RUST_NOTICES"; echo "bundle-mac.sh: the Rust libraries' licences could not be gathered; an app is not made without them" >&2; exit 1; }
 
 EXE=locust-native
 MIC="<key>NSMicrophoneUsageDescription</key><string>Locust uses the microphone only while you use voice typing or a voice call.</string>"
@@ -85,6 +89,7 @@ iconutil -c icns "$SET" -o "$APP/Contents/Resources/icon.icns"
 rm -rf "$ICONS"
 # Beside the icon: the folder Electron's app keeps its own loose files in (electron-builder.yml extraResources).
 cp "$NOTICES" "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
+mv "$RUST_NOTICES" "$APP/Contents/Resources/THIRD_PARTY_NOTICES_RUST.md" && chmod 644 "$APP/Contents/Resources/THIRD_PARTY_NOTICES_RUST.md"
 # Memory recall's model and its vocabulary (core/src/memory_recall.rs), staged by `node _tools/vendor-recall.mjs`: 23 MB
 # that is not in the repository. An app made without them ranks memories by keyword, so it is said, loudly.
 if [ -z "$BUDDY" ]; then
