@@ -887,6 +887,7 @@ fn voice_preview_fixture(voice: Option<&str>) -> (Temp, Runtime<State>, Arc<Prev
     let mut s = state(Some(teammate));
     s.data = Some(store);
     s.browser.initialized = true;
+    s.voice = crate::voice_panel::Panel::picture();
     let trace = Arc::<PreviewTrace>::default();
     s.voice.audio = Some(Arc::new(PreviewAudio(Arc::clone(&trace))));
     (dir, draw_screen(s, (1219.0, 3000.0)), trace)
