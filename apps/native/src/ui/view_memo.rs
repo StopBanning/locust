@@ -25,6 +25,9 @@ pub(crate) struct ViewMemo {
     /// A clipped piece still counts as mounted; the intersection handlers
     /// track whether those mounted pieces have paint to update.
     live_register: Cell<(bool, bool)>,
+    /// The new web pages whose cards the last build drew open, by their row's key. Kept past the build: a page runs only
+    /// while its card is drawn (page_card_ui.rs).
+    pages: RefCell<std::collections::BTreeMap<String, crate::page_card_ui::Drawn>>,
     /// The teammates file as last read, with the size and time it had on disk then. Kept across builds: a build whose
     /// file has not changed since takes it from here, so a window at work reads the file only when someone changes it.
     team_file: RefCell<Option<(TeamStamp, Rc<serde_json::Value>)>>,
@@ -51,6 +54,7 @@ impl ViewMemo {
         self.team.borrow_mut().take();
         self.open.set(true);
         self.live_register.set((false, false));
+        self.pages.borrow_mut().clear();
         Open(self)
     }
 
@@ -112,6 +116,18 @@ impl ViewMemo {
         if !self.open.get() { return false; }
         self.live_register.set((true, has_clock));
         true
+    }
+
+    /// True when this page's card was drawn inside the main window's view; a transcript drawn on its own runs none.
+    pub(crate) fn drew_page(&self, key: &str, page: impl FnOnce() -> Option<crate::page_card_ui::Drawn>) -> bool {
+        if !self.open.get() { return false; }
+        let Some(page) = page() else { return false };
+        self.pages.borrow_mut().insert(key.to_owned(), page);
+        true
+    }
+
+    pub(crate) fn drawn_pages(&self) -> std::collections::BTreeMap<String, crate::page_card_ui::Drawn> {
+        self.pages.borrow().clone()
     }
 
     pub(crate) fn live_register(&self) -> (bool, bool) {

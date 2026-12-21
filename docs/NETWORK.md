@@ -525,3 +525,5 @@ press **Open in your browser**. A file the page offers is saved only where
 you choose, and never from a web address.
 Point runs locally against that preview, only on request. Its quote and
 optional image are put in the current draft; nothing is sent until Send.
+A new page in its turn's card runs in the same kind of surface, under the
+same limits, while its card shows in the open conversation.

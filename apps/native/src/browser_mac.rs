@@ -3,6 +3,8 @@ use crate::browser::{Command, Profile, Shared};
 use crate::file_view_page::PointHint;
 #[path = "browser_hint_mac.rs"]
 mod floating_hint;
+#[path = "page_card_mac.rs"]
+mod card;
 #[path = "page_dialogs_mac.rs"]
 mod dialogs;
 use objc2::{
@@ -62,6 +64,8 @@ define_class!(
                             crate::browser::bounded_log(&mut tab.console, value);
                         } else if value["kind"] == "network" {
                             crate::browser::bounded_log(&mut tab.network, value);
+                        } else if value["kind"] == "wheel" {
+                            tab.room = [value["up"] == true, value["down"] == true];
                         }
                     }
                 }
@@ -395,6 +399,15 @@ struct Page {
     preview: bool,
     ready: Rc<Cell<bool>>,
     layout: crate::browser_panel::NativeFrame,
+    /// A page in its turn's card: what it is seen through, and where the page sits in that.
+    frame: Option<Retained<NSView>>,
+    inside: crate::browser_panel::NativeFrame,
+}
+/// However a page is let go of, what it was seen through goes with it.
+impl Drop for Page {
+    fn drop(&mut self) {
+        if let Some(frame) = &self.frame { frame.removeFromSuperview(); }
+    }
 }
 #[derive(Default)]
 struct Native {
@@ -407,12 +420,13 @@ struct Native {
 thread_local! {
     static NATIVE: RefCell<Native> = RefCell::new(Native::default());
     static FILE_PREVIEW: RefCell<Native> = RefCell::new(Native::default());
+    static CARD_PAGES: RefCell<Native> = RefCell::new(Native::default());
 }
 pub fn is_attached() -> bool {
     NATIVE.with(|n| n.borrow().window.is_some())
 }
 pub fn attach(window: &rune::WindowHandle) {
-    for host in [&NATIVE, &FILE_PREVIEW] { host.with(|n| {
+    for host in [&NATIVE, &FILE_PREVIEW, &CARD_PAGES] { host.with(|n| {
         let mut n = n.borrow_mut();
         n.pages.clear();
         if let Some(hint) = n.hint.take() { hint.unmount(); }
@@ -421,10 +435,11 @@ pub fn attach(window: &rune::WindowHandle) {
 }
 // A native child view can cover the recovery button even after Rune swaps its tree.
 pub(crate) fn hide_for_window_failure() {
-    for host in [&NATIVE, &FILE_PREVIEW] { host.with(|n| {
+    for host in [&NATIVE, &FILE_PREVIEW, &CARD_PAGES] { host.with(|n| {
         if let Ok(n) = n.try_borrow() {
             if let Some(hint) = &n.hint { hint.hide(); }
             for p in n.pages.values() {
+                if let Some(frame) = &p.frame { frame.setHidden(true); }
                 p.view.setHidden(true);
             }
         }
@@ -432,7 +447,7 @@ pub(crate) fn hide_for_window_failure() {
 }
 
 pub fn dispose() {
-    for host in [&NATIVE, &FILE_PREVIEW] { host.with(|n| {
+    for host in [&NATIVE, &FILE_PREVIEW, &CARD_PAGES] { host.with(|n| {
         let mut n = n.borrow_mut();
         for p in n.pages.values() {
             unsafe {
@@ -524,6 +539,7 @@ fn page(
 ) -> Result<Page, String> {
     let delegate = BrowserDelegate::new(mtm, shared.clone(), id, preview);
     let config = unsafe { WKWebViewConfiguration::new(mtm) };
+    let in_card = crate::invariants::lock(shared).places.is_some();
     if let Some(tab) = crate::invariants::lock(shared).tabs.iter_mut().find(|t| t.id == id) {
         tab.failed = None;
     }
@@ -546,17 +562,37 @@ fn page(
             false,
         );
         controller.addUserScript(&script);
+        if in_card {
+            let world = WKContentWorld::worldWithName(&NSString::from_str("locust-native-wheel"), mtm);
+            controller.addScriptMessageHandler_contentWorld_name(
+                ProtocolObject::from_ref(&*delegate),
+                &world,
+                &NSString::from_str("locustLog"),
+            );
+            let wheel = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(include_str!("browser_wheel.js")),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                true,
+                &world,
+            );
+            controller.addUserScript(&wheel);
+        }
         config.setURLSchemeHandler_forURLScheme(
             Some(ProtocolObject::from_ref(&*delegate)),
             &NSString::from_str("locust-page"),
         );
         // Before the view is made: it keeps the settings it was made with. An ordinary tab keeps WebKit's own.
         let closed_in = !preview || close_in(&config.preferences());
-        let view = WKWebView::initWithFrame_configuration(
-            WKWebView::alloc(mtm),
-            NSRect::new(NSPoint::new(0., 0.), NSSize::new(1., 1.)),
-            &config,
-        );
+        let view = if in_card {
+            card::view(mtm, &config, shared, id)
+        } else {
+            WKWebView::initWithFrame_configuration(
+                WKWebView::alloc(mtm),
+                NSRect::new(NSPoint::new(0., 0.), NSSize::new(1., 1.)),
+                &config,
+            )
+        };
         view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         let ready = Rc::new(Cell::new(!preview));
@@ -592,6 +628,8 @@ fn page(
             view.setHidden(true);
         }
         Ok(Page {
+            frame: in_card.then(|| card::window_onto(mtm, &view)),
+            inside: Default::default(),
             view,
             delegate,
             preview,
@@ -606,6 +644,10 @@ pub fn sync(shared: &Shared) -> Result<bool, String> {
 /// Only the FileViewer owns this nonpersistent preview surface. The ordinary browser and its tools never see it.
 pub fn sync_file_preview(shared: &Shared, hint: Option<&PointHint>) -> Result<bool, String> {
     sync_in(shared, &FILE_PREVIEW, hint)
+}
+/// The pages that run in the open conversation's turns (page_card_ui): each in its own place, none of them the browser's.
+pub fn sync_cards(shared: &Shared) -> Result<bool, String> {
+    sync_in(shared, &CARD_PAGES, None)
 }
 fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Native>>, hint: Option<&PointHint>) -> Result<bool, String> {
     let Some(mtm) = MainThreadMarker::new() else {
@@ -757,13 +799,24 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
             let mut h=crate::invariants::lock(shared);
             let mut overlay_page = None;
             for (id,p) in &mut n.pages {unsafe {
-                let visible=p.ready.get()&&!h.occluded&&h.open&&h.refusal.is_none()&&h.active==Some(*id)&&h.rect[2]>0.&&h.rect[3]>0.;
-                if p.view.superview().is_none() { parent.addSubview(&p.view); p.layout = Default::default(); }
-                let [x,y,w,height]=h.rect;
+                let cut=h.places.as_ref().map(|places|places.get(id).and_then(crate::browser::Place::cut));
+                let here=match &cut{Some(cut)=>cut.is_some(),None=>h.active==Some(*id)&&h.rect[2]>0.&&h.rect[3]>0.};
+                let visible=p.ready.get()&&!h.occluded&&h.open&&h.refusal.is_none()&&here;
+                let outer: &NSView = match &p.frame { Some(frame) => frame, None => &p.view };
+                if outer.superview().is_none() { parent.addSubview(outer); p.layout = Default::default(); }
+                let [x,y,w,height]=match cut{Some(cut)=>cut.map_or([0.;4],|(seen,_)|seen),None=>h.rect};
                 let y=if parent.isFlipped(){y as f64}else{parent.bounds().size.height-y as f64-height as f64};
                 p.layout.apply([x as f64,y,w.max(0.) as f64,height.max(0.) as f64], |[x,y,w,height]| {
-                    p.view.setFrame(NSRect::new(NSPoint::new(x,y),NSSize::new(w,height)));
+                    outer.setFrame(NSRect::new(NSPoint::new(x,y),NSSize::new(w,height)));
                 });
+                if let (Some(frame), Some(Some((seen, page)))) = (&p.frame, cut) {
+                    // A plain NSView counts up from its bottom edge.
+                    let [left, top, wide, tall] = page.map(f64::from);
+                    p.inside.apply([left, seen[3] as f64 - top - tall, wide, tall], |[x,y,w,height]| {
+                        p.view.setFrame(NSRect::new(NSPoint::new(x,y),NSSize::new(w,height)));
+                    });
+                    frame.setHidden(!visible);
+                } else if let Some(frame) = &p.frame { frame.setHidden(true); }
                 if !visible&& let Some(window)=parent.window()&& window.firstResponder().and_then(|r|r.downcast::<NSView>().ok()).is_some_and(|v|v.isDescendantOf(&p.view)){window.makeFirstResponder(Some(parent));}
                 p.view.setHidden(!visible);
                 if visible && hint.is_some() { overlay_page = Some((*id, p.view.clone())); }

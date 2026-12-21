@@ -2672,7 +2672,7 @@ mod turn_foot_notice_tests;
 mod long_fold_tests;
 #[cfg(test)]
 #[path = "a_page_runs_tests.rs"]
-mod a_page_runs_tests;
+pub(crate) mod a_page_runs_tests;
 
 #[cfg(test)]
 #[path = "proposed_plan_answer_tests.rs"]

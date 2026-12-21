@@ -1195,12 +1195,15 @@ fn doc_preview_with_disk(s: &State, key: &str, entry: &locust_core::activity_ent
 }
 
 /// DocPreview.tsx's PagePreview (0.425): a new web page, run. Electron frames it inside the card in an iframe 360
-/// high; this window has no web view inside the thread, so it says where the page runs, in the place and voice of
-/// `.lc-docpreview__framewait` (shell.css:21260-21265: padded 12, 13 muted), and its Page runs it at its own address in
-/// the browser beside the conversation.
-fn page_preview(_s: &State, key: &str, entry: &locust_core::activity_entries::FileEntry, p: &Palette) -> El {
+/// high, and so does this window on a Mac (page_card_ui.rs). Elsewhere it has no web view, so it says where the page
+/// runs, in the place and voice of `.lc-docpreview__framewait` (shell.css:21260-21265: padded 12, 13 muted), and its
+/// Page runs it at its own address in the browser beside the conversation.
+fn page_preview(s: &State, key: &str, entry: &locust_core::activity_entries::FileEntry, p: &Palette) -> El {
     let l = crate::look::controls::Look::new(p.dark);
     let name = entry.file.path.replace('\\', "/").rsplit('/').next().unwrap_or(&entry.file.path).to_owned();
+    if super::page_card_ui::here(s) {
+        return super::page_card_ui::page(s, &l, key, &name, &entry.file.path);
+    }
     col()
         .w_full()
         .gap(l.t.px("space-3"))
