@@ -234,7 +234,7 @@ pub(crate) struct SelectOption {
 
 pub(crate) struct Select<'a> {
     pub key: &'static str,
-    pub label: &'static str,
+    pub label: &'a str,
     pub current: Option<usize>,
     pub options: &'a [SelectOption],
     pub disabled: bool,
