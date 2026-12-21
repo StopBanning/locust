@@ -83,7 +83,7 @@ pub(super) fn code_view(
         bar = bar.child(
             text(words.clone()).key("file-reader/language").label(format!("Language: {words}"))
                 .font(type_::REPLY_CODE_BADGE).color(l.c("text-muted"))
-                .py(1.0).px(l.t.px("space-3")).radius(4.0)
+                .py(1.0).px(l.t.px("space-3")).radius(crate::look::shape::CODE_LANGUAGE_CHIP_CORNER)
                 .fill(l.c("bg-raised-2")).border(1.0, l.c("border-hairline")),
         );
     }
