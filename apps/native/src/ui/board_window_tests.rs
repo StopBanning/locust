@@ -157,3 +157,97 @@ fn a_narrow_window_wraps_the_columns_onto_a_new_line() {
     assert!((rect(&wide, "board-column/working")[1] - rect(&wide, "board-column/needs-you")[1]).abs() < 1.0);
     assert!(rect(&narrow, "board-column/working")[1] > rect(&narrow, "board-column/needs-you")[1] + 10.0, "wrapped under, not squeezed");
 }
+
+fn posted_room(id: &str, name: &str, post_missions: &[&[(&str, &str)]]) -> locust_core::room_store::PublicRoom {
+    use locust_core::room_store::{PublicRoom, RoomPost};
+    PublicRoom {
+        room_id: id.into(),
+        name: name.into(),
+        teammate_ids: vec!["tm_wren".into(), "tm_booty".into()],
+        created_at: ago(60),
+        posts: post_missions.iter().enumerate().map(|(i, missions)| RoomPost {
+            post_id: format!("{id}-post-{i}"),
+            text: format!("Post {i}"),
+            at: ago(50 - i as i64),
+            missions: missions.iter().map(|(mate, id)| (mate.to_string(), id.to_string())).collect(),
+            queued: Vec::new(),
+            refused: Default::default(),
+            to: Vec::new(),
+        }).collect(),
+        tasks: Vec::new(),
+    }
+}
+
+fn has_card(all: &[rune::ElementInfo], mission_id: &str) -> bool {
+    let key = format!("board-card-{mission_id}");
+    all.iter().any(|el| el.key.as_deref() == Some(key.as_str()))
+}
+
+// case: Board leaves room answers out before making its columns (App.tsx:9547-9552; BoardScreen.tsx:120,263-268; conversationBoard.ts:104-117; conversationList.ts:249-272)
+#[test]
+fn job181_a48_folds_every_rooms_posts_and_answers_before_making_board_columns() {
+    let s = state(
+        vec![
+            conversation("solo-live", "Working alone", "running", 6),
+            conversation("solo-done", "Finished alone", "completed", 7),
+            conversation("solo-review", "Ready alone", "completed", 8),
+            conversation("room-a", "First answer", "running", 5),
+            conversation("room-b", "Second answer", "running", 4),
+            conversation("room-c", "New post's answer", "completed", 3),
+            conversation("room-d", "Another room's answer", "completed", 2),
+        ],
+        |s| {
+            s.rooms.rooms = vec![
+                posted_room("first", "Release", &[&[("tm_wren", "room-a"), ("tm_booty", "room-b")], &[("tm_wren", "room-c")]]),
+                posted_room("second", "Maintenance", &[&[("tm_wren", "room-d")]]),
+            ];
+            s.home.asks.insert("room-b".into(), ask("room-b", None));
+            s.home.to_look_at.extend(["room-d".to_owned(), "solo-review".to_owned()]);
+        },
+    );
+    let all = elements(&runtime(s, 1219.0));
+    let drawn = ["solo-live", "solo-done", "solo-review", "room-a", "room-b", "room-c", "room-d"]
+        .into_iter().filter(|id| has_card(&all, id)).collect::<Vec<_>>();
+    assert_eq!(drawn, ["solo-live", "solo-done", "solo-review"], "only ordinary conversations are Board cards; roster membership alone doesn't hide one");
+    assert_eq!(words(&all, "board-meta").as_deref(), Some("1 working"));
+    assert!(!all.iter().any(|el| el.key.as_deref() == Some("board-column/needs-you")), "a room approval isn't a Board conversation");
+    for column in ["working", "done", "to-look-at"] {
+        assert_eq!(words(&all, &format!("board-{column}-count")).as_deref(), Some("1"), "{column}");
+    }
+}
+
+// case: Board folds a room answer found by an earlier turn (conversationList.ts:249-263; conversationBoard.ts:110-115)
+#[test]
+fn job181_a48_a_follow_up_to_a_room_answer_is_not_a_separate_board_conversation() {
+    let s = state(
+        vec![
+            conversation("room-answer", "Answer in Release", "completed", 3),
+            conversation("room-follow-up", "Follow-up in Release", "running", 2),
+            conversation("ordinary", "Done by itself", "completed", 4),
+        ],
+        |s| {
+            s.rooms.rooms = vec![posted_room("release", "Release", &[&[("tm_wren", "room-answer")]])];
+            s.ledger_summaries.insert("room-follow-up".into(), locust_core::ledger::Summary {
+                parent: Some("room-answer".into()),
+                ..Default::default()
+            });
+        },
+    );
+    let all = elements(&runtime(s, 1219.0));
+    assert!(!has_card(&all, "room-follow-up"));
+    assert!(has_card(&all, "ordinary"));
+    assert_eq!(words(&all, "board-meta").as_deref(), Some("all quiet"));
+    assert!(!all.iter().any(|el| el.key.as_deref() == Some("board-column/working")));
+}
+
+// case: A quiet Board still lists Done from the unsectioned missions (BoardScreen.tsx:266-271,303-330)
+#[test]
+fn job181_a48_a_completed_room_answer_stays_in_the_quiet_board_fallback() {
+    let s = state(vec![conversation("room-answer", "Answer in Release", "completed", 3)], |s| {
+        s.rooms.rooms = vec![posted_room("release", "Release", &[&[("tm_wren", "room-answer")]])];
+    });
+    let all = elements(&runtime(s, 1219.0));
+    assert_eq!(words(&all, "board-meta").as_deref(), Some("all quiet"));
+    assert_eq!(words(&all, "board-done-count").as_deref(), Some("1"));
+    assert!(has_card(&all, "room-answer"), "BoardScreen's quiet fallback does not use the sectioned members");
+}
