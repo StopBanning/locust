@@ -787,3 +787,58 @@ fn job171_name_replacement_can_use_the_room_in_its_selection() {
     rt.frame(0.0);
     assert_eq!(rt.state.people_panel.fields[0].text, "B".repeat(limit));
 }
+
+/// CSS line boxes and the border box, not a held font's glyph ink (shell.css:24–37,
+/// 10785–10808,11134–11170,11248–11254; NewTeammateDialog.tsx:507–515,769–785).
+#[test]
+fn job182_a15_the_mounted_opening_note_and_role_cards_keep_the_css_line_boxes() {
+    let l = look();
+    let rt = draw_screen(state(None), (1219.0, 800.0));
+    let note = info(&rt, "team-dialog-note");
+    let note_lh = length(&l, decl(".lc-dialog__note", "font-size"))
+        * decl(".lc-dialog__note", "line-height").parse::<f32>().unwrap();
+    let note_lines = (note.rect[3] / note_lh).round();
+    assert!(note_lines >= 1.0 && near(note.rect[3], note_lines * note_lh), "opening note line box: {note:?}");
+    assert!(near(info(&rt, "team-identity").rect[1] - note.rect[1] - note.rect[3],
+        length(&l, decl(".lc-dialog__body", "gap"))), "note and identity keep the body gap");
+
+    let role = "Docs & QA";
+    let card = info(&rt, &format!("team-role-{role}"));
+    let name = info(&rt, &format!("team-role-name-{role}"));
+    let desc = info(&rt, &format!("team-role-desc-{role}"));
+    let inherited: f32 = l.t.raw(token(decl("body", "line-height"))).parse().unwrap();
+    let name_lh = length(&l, decl(".lc-rolecard__name", "font-size")) * inherited;
+    let desc_lh = length(&l, decl(".lc-rolecard__desc", "font-size"))
+        * decl(".lc-rolecard__desc", "line-height").parse::<f32>().unwrap();
+    let desc_gap = length(&l, decl(".lc-rolecard__desc", "margin-top"));
+    let [_, _, _, left] = sides(&l, ".lc-rolecard");
+    let border = length(&l, decl(".lc-rolecard", "border").split_whitespace().next().unwrap());
+    assert!(near(name.rect[0] - card.rect[0], left + border), "border lays out inside the card's padding, {:?} {:?}", name.rect, card.rect);
+    assert!(near(name.rect[3], name_lh), "the role name inherits the shell's leading: {:?} vs {name_lh}", name.rect);
+    assert!(near(desc.rect[3], desc_lh), "the description has its own leading: {:?} vs {desc_lh}", desc.rect);
+    assert!(near(desc.rect[1] - name.rect[1] - name.rect[3], desc_gap), "the description follows its name");
+}
+
+// case: The short member of an equal-height Role row centers its contents inside the button (NewTeammateDialog.tsx:771–783; shell.css:11134–11170).
+#[test]
+fn job182_a15_a_short_role_centers_beside_a_wrapping_description() {
+    let rt = draw_screen(state(None), (470.0, 800.0));
+    let mut uneven = false;
+    for pair in ROLE_CARDS.chunks_exact(2) {
+        let box_parts = |(role, _): (&str, &str)| {
+            (info(&rt, &format!("team-role-{role}")).rect,
+             info(&rt, &format!("team-role-name-{role}")).rect,
+             info(&rt, &format!("team-role-desc-{role}")).rect)
+        };
+        let boxes = [box_parts(pair[0]), box_parts(pair[1])];
+        let [(a, an, ad), (b, bn, bd)] = boxes;
+        assert!(near(a[3], b[3]), "the CSS grid gives both buttons the same row height");
+        uneven |= !near(ad[3], bd[3]);
+        for (card, name, desc) in boxes {
+            let above = name[1] - card[1];
+            let below = card[1] + card[3] - desc[1] - desc[3];
+            assert!(near(above, below), "the button centers its content: top {above}, bottom {below}");
+        }
+    }
+    assert!(uneven, "the narrow fixture must contain unequal descriptions");
+}
