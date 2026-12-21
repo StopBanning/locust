@@ -54,10 +54,13 @@ fn is_figtree_with_geist_behind_it_for_what_figtree_does_not_draw() {
     // case: is Figtree, with Geist behind it for what Figtree does not draw
     assert_eq!(ui_face(), "Figtree");
     assert!(tokens(true).raw("font-ui").starts_with("'Figtree', 'Geist',"), "{}", tokens(true).raw("font-ui"));
-    // The family the window is started with is the one the CSS names first, and both Figtree files are that family.
-    assert_eq!(FAMILIES.0, ui_face());
-    assert_eq!(families_for("geist").0, ui_face());
-    assert_eq!(families_for("paper").0, ui_face());
+    // The families the window is started with are the two the CSS names first, in its order, and both Figtree files are
+    // the first.
+    let css = tokens(true).raw("font-ui").split(',').take(2).map(|f| f.trim().trim_matches('\'').to_owned()).collect::<Vec<_>>().join(", ");
+    assert_eq!(css, "Figtree, Geist");
+    assert_eq!(FAMILIES.0, css);
+    assert_eq!(families_for("geist").0, css);
+    assert_eq!(families_for("paper").0, css);
     assert!(names(FONTS[0], &ui_face()) && names(FONTS[1], &ui_face()));
     // Geist is in the app behind it, in the two weights Electron ships (tokens.css:157-171), each under its own name.
     for (weight, face) in [(400, FONTS[4]), (500, FONTS[5])] {

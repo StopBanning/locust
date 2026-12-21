@@ -394,13 +394,16 @@ mod tests {
     /// wrong or renamed file fails here instead of falling back to Inter unseen.
     #[test]
     fn the_fonts_are_the_faces_the_app_names() {
-        assert_eq!(FONTS.len(), 4);
+        assert_eq!(FONTS.len(), 6);
         let utf16 = |s: &str| s.encode_utf16().flat_map(|u| u.to_be_bytes()).collect::<Vec<u8>>();
         let names = |face: &[u8], family: &str| face.windows(utf16(family).len()).any(|w| w == utf16(family).as_slice());
         for face in FONTS {
             assert_eq!(&face[..4], &[0, 1, 0, 0], "not TrueType");
         }
-        assert!(names(FONTS[0], FAMILIES.0) && names(FONTS[1], FAMILIES.0));
+        // tokens.css:453 names two faces for the app's words: 'Figtree', then 'Geist'.
+        let (first, behind) = FAMILIES.0.split_once(", ").unwrap();
+        assert!(names(FONTS[0], first) && names(FONTS[1], first));
+        assert!(names(FONTS[4], behind) && names(FONTS[5], behind));
         assert!(names(FONTS[2], FAMILIES.1));
         assert!(names(FONTS[3], "Paper Mono"));
     }
@@ -408,8 +411,8 @@ mod tests {
     /// The code font is Geist Mono unless the person picked Paper Mono; anything else is Geist Mono.
     #[test]
     fn the_code_font_is_geist_unless_paper_was_picked() {
-        assert_eq!(families_for("geist"), ("Figtree", "Geist Mono"));
-        assert_eq!(families_for("paper"), ("Figtree", "Paper Mono, Geist Mono"));
+        assert_eq!(families_for("geist"), ("Figtree, Geist", "Geist Mono"));
+        assert_eq!(families_for("paper"), ("Figtree, Geist", "Paper Mono, Geist Mono"));
         assert_eq!(families_for(""), FAMILIES);
         assert_eq!(families_for("comic"), FAMILIES);
     }

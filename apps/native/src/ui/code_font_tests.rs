@@ -99,12 +99,12 @@ fn pressing_paper_changes_only_the_live_code_face() {
     let _families = rune::text::with_families("Figtree", "Geist Mono");
     let (_root, store) = data();
     let mut rt = window(&store);
-    assert_eq!(rt.font_families(), ("Figtree", "Geist Mono"));
+    assert_eq!(rt.font_families(), ("Figtree, Geist", "Geist Mono"));
     press(&mut rt, "settings-code-font-paper");
-    assert_eq!(rt.font_families(), ("Figtree", "Paper Mono, Geist Mono"));
+    assert_eq!(rt.font_families(), ("Figtree, Geist", "Paper Mono, Geist Mono"));
     assert_eq!(workspace_settings::load(&store).unwrap().code_font, "paper");
     press(&mut rt, "settings-code-font-geist");
-    assert_eq!(rt.font_families(), ("Figtree", "Geist Mono"));
+    assert_eq!(rt.font_families(), ("Figtree, Geist", "Geist Mono"));
 }
 
 #[test]
@@ -115,14 +115,14 @@ fn the_window_reads_the_code_face_again_when_settings_reopens() {
     let (_root, store) = data();
     workspace_settings::write_settings(&store, &json!({"codeFont": "paper"})).unwrap();
     let mut rt = window(&store);
-    assert_eq!(rt.font_families(), ("Figtree", "Paper Mono, Geist Mono"));
+    assert_eq!(rt.font_families(), ("Figtree, Geist", "Paper Mono, Geist Mono"));
     workspace_settings::write_settings(&store, &json!({"codeFont": "geist"})).unwrap();
     rt.update(|s, tx| {
         open(s);
         sync_code_font(s, tx);
     });
     rt.frame(0.016);
-    assert_eq!(rt.font_families(), ("Figtree", "Geist Mono"));
+    assert_eq!(rt.font_families(), ("Figtree, Geist", "Geist Mono"));
 }
 
 #[test]
@@ -143,7 +143,7 @@ fn font_click_keeps_newer_settings_and_a_failed_write_keeps_the_old_face() {
     press(&mut rt, "settings-code-font-geist");
     assert!(!rt.state.settings_panel.error.is_empty());
     assert_eq!(rt.state.settings_panel.settings.code_font, "paper");
-    assert_eq!(rt.font_families(), ("Figtree", "Paper Mono, Geist Mono"));
+    assert_eq!(rt.font_families(), ("Figtree, Geist", "Paper Mono, Geist Mono"));
 }
 
 #[test]

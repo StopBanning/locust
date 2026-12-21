@@ -52,6 +52,6 @@ fn the_windows_poll_applies_a_code_face_a_browser_wrote() {
         crate::poll(s, 0.0, tx);
     });
     rt.frame(0.016);
-    assert_eq!(rt.font_families(), ("Figtree", "Paper Mono, Geist Mono"), "the poll applied the browser's code face");
+    assert_eq!(rt.font_families(), ("Figtree, Geist", "Paper Mono, Geist Mono"), "the poll applied the browser's code face");
     assert_eq!(rt.state.settings_panel.settings.code_font, "paper");
 }
