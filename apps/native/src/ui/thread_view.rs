@@ -1749,8 +1749,9 @@ pub(super) fn model_picker(
             .and_then(|a| a.models.iter().find(|m| Some(m.id.as_str()) == a.model.as_deref()))
             .map(|m| m.efforts.clone()))
         .unwrap_or_default();
-    // Claude Code's effort control (EffortSlider in the RoutePicker's effort slot), on the level shown or its default.
-    let mut foot = row().w_full().gap(6.0).center_y();
+    // RoutePicker.tsx:740–744, shell.css:14311–14329. The margin belongs to the
+    // slider, not to an empty row on routes without effort.
+    let mut foot = col().w_full().gap(l.t.px("space-4"));
     if !levels.is_empty() && !for_team {
         let (key, pick_model) = (id.to_owned(), model.to_owned());
         let pick_runtime = picked.and_then(|p| p.runtime.clone());
@@ -1770,23 +1771,21 @@ pub(super) fn model_picker(
         let shown_effort = locust_core::run_effort::run_effort(shown_runtime, model, &levels, None, effort);
         foot = foot.child(crate::effort_slider::effort_panel(s, l, &levels, shown_effort.as_deref(), shown_runtime, pick));
     }
-    // The note on a line of its own: beside four levels it ran past the card's edge.
-    let foot = col()
-        .w_full()
-        .gap(8.0)
-        .child(foot)
-        .child(text("Privacy and permissions live in Settings.").font(l.ty.body).color(l.c("text-muted")));
-    // `.lc-picker__head`: a mono slash, then the search.
+    let foot = foot.child(text("Privacy and permissions live in Settings.").font(type_::BODY).color(l.c("text-muted")));
+    // `.lc-picker__head` (shell.css:14093–14122): a mono slash, then the search;
+    // the bottom border takes one point before the list's own padding starts.
+    let head_rule = l.c(if s.model_query.focused { "border-hover" } else { "border-card" });
+    let slash_type = type_::BODY_INHERITED.mono().lh(type_::BODY_INHERITED.size * type_::LEADING);
     let head = row()
         .w_full()
         .gap(9.0)
         .py(10.0)
-        .px(14.0)
+        .px(l.t.px("space-5"))
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-card"))
-        .child(text("/").font(l.ty.mono).color(l.c("text-muted")))
+        .border_sides([0.0, 0.0, 1.0, 0.0], head_rule).border_layout()
+        .child(text("/").font(slash_type).color(l.c("text-faint")))
         .child(
-            text_input(&s.model_query, l.ty.control)
+            text_input(&s.model_query, l.ty.control.lh(l.ty.control.size * type_::LEADING))
                 .key("model-search")
                 .grow(1.0)
                 .color(l.c("text-primary"))
@@ -1858,7 +1857,9 @@ fn picker_card_with(l: &crate::look::controls::Look, head: Option<El>, list: El,
     }
     card = card.child(list);
     if let Some(foot) = foot {
-        card = card.child(row().w_full().py(10.0).px(14.0).border_sides([0.5, 0.0, 0.0, 0.0], l.c("border-hairline")).child(foot));
+        card = card.child(row().w_full().py(10.0).px(l.t.px("space-5"))
+            .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
+            .child(foot));
     }
     card
 }
