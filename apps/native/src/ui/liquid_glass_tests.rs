@@ -363,6 +363,12 @@ fn assert_frost(rt: &Runtime<State>, id: &str, dark: bool, liquid: bool, normal:
     }
     assert_eq!(card.fill, rgba(glass_css_value(dark, "--lc-liquid-float:")), "{id} uses Liquid float tint");
     assert_eq!(card.border, rgba(glass_css_value(dark, "--lc-liquid-rim:")), "{id} uses Liquid rim");
+    assert_blur(rt, id);
+}
+
+/// `id` blurs what is behind exactly its own rect, by Electron's `--lc-liquid-blur`.
+fn assert_blur(rt: &Runtime<State>, id: &str) {
+    let card = info(rt, id).expect(id);
     let filter = glass_css_value(true, "--lc-liquid-blur:");
     let (radius, sat) = filter.strip_prefix("blur(").unwrap().split_once("px) saturate(").unwrap();
     let radius: f32 = radius.parse().unwrap();
@@ -372,6 +378,37 @@ fn assert_frost(rt: &Runtime<State>, id: &str, dark: bool, liquid: bool, normal:
         .unwrap_or_else(|| panic!("{id} blurs exactly behind the painted card"));
     assert!((blur.params[0] / blur.params[3] - radius).abs() < 0.01, "{id} carries Electron's blur radius");
     assert!((blur.fill[0] - sat).abs() < 0.01, "{id} carries Electron's backdrop saturation");
+}
+
+// case: the sheet and the window agree on where the lights sit
+// Electron apps/desktop/src/main/the-whole-window-can-be-liquid-glass.test.ts:190: "the composer is a glass pill".
+#[test]
+fn the_composer_blurs_the_thread_behind_it_only_in_liquid() {
+    let rule = GLASS_CSS.split_once(":root[data-look='liquid'] .lc-composer__box {").unwrap().1.split_once('}').unwrap().0;
+    assert!(rule.contains("  backdrop-filter: var(--lc-liquid-blur);"), "{rule}");
+    for dark in [true, false] {
+        for look in [LookChoice::Liquid, LookChoice::Standard] {
+            let mut s = state(look, true, dark);
+            s.demo = true;
+            s.teammates.push(Teammate {
+                id: "tm_wren".into(), name: "Wren".into(), role: "Code".into(), runtime: Some("codex".into()),
+                model: Some("gpt-6-astra".into()), account: None, busy: false, runs_in: "accept-edits".into(), folder: None,
+            });
+            s.selected = 0;
+            s.conversations.insert("tm_wren".into(), Conversation::default());
+            let mut rt = Runtime::new(s, |s, _| crate::thread_view::thread_view(s, &Palette::new(s.appearance.unwrap())),
+                SIZE, Env::new(dark, 1.0));
+            rt.frame(0.0);
+            let fill = info(&rt, "composer-box").expect("the message box").fill;
+            assert_eq!(fill, crate::look::controls::Look::new(dark).c("chat-bg"), "its own colour stays");
+            assert!(fill.a < 1.0, "the blur shows through it");
+            if look == LookChoice::Liquid {
+                assert_blur(&rt, "composer-box");
+            } else {
+                assert!(!rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_BACKDROP_BLUR));
+            }
+        }
+    }
 }
 
 // case: Rainbow puts its picture under the glass, the desktop takes it away, and neither touches a window off the glass

@@ -222,23 +222,28 @@ pub(crate) fn liquid_washes(dark: bool) -> (Color, Color, Color) {
     }
 }
 
+/// `--lc-liquid-blur: blur(26px) saturate(1.7)` (shell.css:25403): the blur's radius in points and its saturation.
+pub(crate) const LIQUID_BLUR: (f32, f32) = (26.0, 1.7);
+
 /// The in-window glass of raised surfaces, not a blur of the desktop.
 pub(crate) fn frosted_surface(s: &State, dark: bool, surface: El) -> El {
     if !liquid(s) { return surface; }
     // shell.css:25402–25403,25423,25493–25509 at af9822642.
     let tint = if dark { color("#1e2122").alpha(0.68) } else { color("#fcfbf9").alpha(0.74) };
-    surface.fill(tint).border(1.0, liquid_washes(dark).2).backdrop_blur_saturated(26.0, 1.7)
+    surface.fill(tint).border(1.0, liquid_washes(dark).2).backdrop_blur_saturated(LIQUID_BLUR.0, LIQUID_BLUR.1)
 }
 
 /// The message box in Liquid glass (shell.css `:root[data-look='liquid'] .lc-composer__box`): a half-point rim in
 /// `--lc-liquid-rim`, a one-point inset shine along its top in `--lc-liquid-rim-top`, and `0 10px 30px` of shadow at
-/// 22% black under it. Any other look leaves the box as it is.
+/// 22% black under it, and the thread blurred behind it (shell.css:25513-25517 `backdrop-filter: var(--lc-liquid-blur)`).
+/// Its own see-through colour stays as it is. Any other look leaves the box as it is.
 pub(crate) fn liquid_composer(s: &State, dark: bool, composer: El) -> El {
     if !liquid(s) {
         return composer;
     }
     let (_, _, rim) = liquid_washes(dark);
     composer
+        .backdrop_blur_saturated(LIQUID_BLUR.0, LIQUID_BLUR.1)
         .box_shadow(rune::Shadow { spread: LIQUID_COMPOSER_RIM, color: rim, inset: true, ..Default::default() })
         .box_shadow(rune::Shadow { y: 1.0, color: liquid_rim_top(dark), inset: true, ..Default::default() })
         .box_shadow(rune::Shadow { y: 10.0, blur: 30.0, color: Color::BLACK.alpha(0.22), ..Default::default() })
