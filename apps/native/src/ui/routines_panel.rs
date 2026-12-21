@@ -301,7 +301,7 @@ pub(super) fn login_note(s: &State, p: &Palette) -> El {
 
 /// The note in the words of `platform` (Node's name): "log in" on a Mac, "sign in" elsewhere (`windowWords().logIn`).
 pub(super) fn login_note_on(s: &State, p: &Palette, platform: &str) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let log_in = locust_core::machine_words::machine_words(Some(platform)).log_in;
     let on = s.settings_panel.login_item.open_at_login;
     let size = TextStyle { size: l.t.px("text-description"), weight: 400.0, line_height: 0.0, ..l.ty.body };
@@ -415,7 +415,7 @@ fn result(s: &mut State, r: Result<(), String>) {
 }
 /// `.lc-ghostbutton`: the routine row's actions (AutomationsScreen.tsx:347-417), boxed, at the row's far end.
 fn ghost(label: &str, p: &Palette) -> El {
-    crate::look::controls::ghost_button(&crate::look::controls::Look::new(p.dark), label)
+    crate::look::controls::ghost_button(&crate::look::controls::Look::of(p), label)
 }
 
 fn button(label: &str, p: &Palette) -> El {
@@ -575,7 +575,7 @@ pub(super) fn new_runner_menu(s: &State, p: &Palette) -> Option<El> {
     if !s.routines.new_runner_prompt || s.routines.fields.is_empty() || s.teammates.is_empty() {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let options = new_runner_options(s);
     crate::settings_panel::components::select_menu(&l, s, new_runner_select(s, &options))
 }
@@ -653,7 +653,7 @@ fn runner_choice(s: &State, p: &Palette) -> El {
             line.push_str(&format!(", and always {mode}"));
         }
         line.push('.');
-        let l = crate::look::controls::Look::new(p.dark);
+        let l = crate::look::controls::Look::of(p);
         return row().gap(l.t.px("space-2")).center_y()
             .child(crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name,
                 s.looks.get(&teammate.id), 22.0, s.settings_panel.settings.terminal_faces, &l)
@@ -730,7 +730,7 @@ pub(super) fn dialog_layer(s: &State, p: &Palette) -> Option<El> {
     } else {
         return None;
     };
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let reduced = s.reduced_motion.get();
     // .lc-scrim is centred below, not over, the still draggable title bar.
     // Its 32px max-height clearance is split between the top and bottom.
@@ -1053,7 +1053,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     // give it a margin, not a second top inset around the scrolling body.
     let plain_shelf = panel.file["routines"].as_array().is_some_and(|rows| !rows.is_empty())
         && panel.said.is_empty() && panel.error.is_empty();
-    let shelf_inset = crate::look::controls::Look::new(p.dark).t.px("space-7");
+    let shelf_inset = crate::look::controls::Look::of(p).t.px("space-7");
     let mut body = col().key("routines-body").w_full().px(shelf_inset)
         .pt(if plain_shelf { 0.0 } else { 14.0 }).pb(22.0).gap(12.0);
     if !panel.said.is_empty() {
@@ -1072,7 +1072,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             body = body.child(empty_shelf(s, p, &locust_core::routine_templates::list_shipped_templates()));
         }
         let known = known_folders(s);
-        let l = crate::look::controls::Look::new(p.dark);
+        let l = crate::look::controls::Look::of(p);
         // `.lc-routinelist.lc-settingcard` (AutomationsScreen.tsx:281): ONE card of rows -- the card edge, its radius,
         // raised -- 24 in from each side (the page's own padding) and 8 under what is above it.
         let mut list = col()
@@ -1394,7 +1394,7 @@ pub(super) fn team_routines(s: &State, owner: &str, p: &Palette) -> Option<El> {
     let routines = s.routines.file["routines"].as_array()?;
     let mut owned = routines.iter().filter(|r| r["teammateId"] == owner).peekable();
     owned.peek()?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let replaying = owned.clone().find(|r| r["execution"]["status"] == "running");
     let mut out = col().key(format!("team-routines-{owner}")).w_full().min_w(0.0).gap(l.t.px("space-3"))
         .child(row().px(l.t.px("space-4")).pb(l.t.px("space-2"))
@@ -1549,7 +1549,7 @@ fn lc_button(l: &crate::look::controls::Look, label: &str, words_key: String, di
 /// screen's two actions, Import routine and New routine, as ghost buttons at the far end (`.lc-screen__actions`,
 /// `margin-left: auto`). No Close: a screen is left from the sidebar, as every other one is.
 fn routines_header(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let actions = row().key("routines-actions").gap(6.0).center_y()
         .child(crate::look::controls::ghost_button(&l, "Import routine")
             .key("routine-import-file")
@@ -1611,7 +1611,7 @@ fn empty_shelf(s: &State, p: &Palette, templates: &[locust_core::routine_templat
     } else {
         shelf = shelf.child(text("Save one of your finished conversations to start.").font(type_::LABEL).color(p.secondary));
         let now = chrono::Utc::now().timestamp_millis();
-        let l = crate::look::controls::Look::new(p.dark);
+        let l = crate::look::controls::Look::of(p);
         // `.lc-savable__card` (shell.css:3053-3060): one card -- the card edge and radius, raised, padded 2 -- of rows
         // padded 6/8, a hairline between them, the hover surface under the pointer (shell.css:3062-3079).
         let mut card = col()
@@ -1678,7 +1678,7 @@ fn empty_shelf(s: &State, p: &Palette, templates: &[locust_core::routine_templat
     }
     if offered {
         let head = if s.routines.savable.is_empty() { "Start from a template, or press New routine to write your own." } else { "Or start from a template." };
-        shelf = shelf.child(text(head).key("routines-templates-head").font(type_::LABEL).color(p.secondary)).child(template_list(&crate::look::controls::Look::new(p.dark), templates));
+        shelf = shelf.child(text(head).key("routines-templates-head").font(type_::LABEL).color(p.secondary)).child(template_list(&crate::look::controls::Look::of(p), templates));
     }
     shelf
 }
@@ -2190,7 +2190,7 @@ fn changes_card(s: &State, r: &Value, card: El, p: &Palette) -> El {
     } else {
         "Nothing has reached the folder. Keep writes them into the folder; Discard throws them away. It runs again once you choose."
     };
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let name = r["name"].as_str().unwrap_or("Routine");
     let (keep, open) = (id.clone(), id.clone());
     let waiting = "Waiting for you";
@@ -2721,7 +2721,7 @@ fn run_choice_menu(s: &State, p: &Palette) -> Option<El> {
     let label = format!("Value for {}", input.label);
     let options = run_choice_options(i, input);
     let spec = run_choice_select(dlg, i, &label, &options);
-    crate::settings_panel::components::select_menu(&crate::look::controls::Look::new(p.dark), s, spec)
+    crate::settings_panel::components::select_menu(&crate::look::controls::Look::of(p), s, spec)
 }
 
 fn run_dialog_view(s: &State, dlg: &RunDialogState, p: &Palette) -> El {
@@ -2971,7 +2971,7 @@ fn import_owner_select<'a>(s: &State, preview: &ImportPreviewState, options: &'a
 
 fn import_owner_menu(s: &State, p: &Palette) -> Option<El> {
     let preview = s.routines.import_preview.as_ref()?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let options = import_owner_options(s);
     crate::settings_panel::components::select_menu(&l, s, import_owner_select(s, preview, &options))
 }

@@ -7,7 +7,7 @@ use super::*;
 use locust_core::cancellation::{self, Summary};
 
 pub(super) fn card(summary: &Summary, by_person: bool, stopped_at: Option<&str>, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let opencode = summary.tools_reported_when_done;
     let activity = !summary.settled.is_empty() || !summary.interrupted.is_empty();
     let who = if by_person { "You stopped this run" } else { "This run was stopped" };

@@ -1055,7 +1055,7 @@ fn room_mention_key(s: &mut State, members: &[MentionMember], event: &KeyEvent) 
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     match &s.rooms.active {
         RoomView::Room(id) => {
             if let Some(room) = s.rooms.rooms.iter().find(|r| &r.room_id == id) {

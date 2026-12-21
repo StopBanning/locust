@@ -14,7 +14,7 @@ fn open_key(runtime: &str) -> String {
 }
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     // Screens.tsx:2721–2727 mounts the list inside a later Settings section, not
     // as the first page section. shell.css:25606–25623 boxes the outer section;
     // :12945–12952,25775–25779 keep the inner list transparent and unboxed.

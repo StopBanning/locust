@@ -249,7 +249,7 @@ fn code_block(l: &crate::look::controls::Look, children: El) -> El {
 }
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let card = &s.github;
     let signed_in = matches!(card.account, Some(GithubAccount::SignedIn { .. }));
     let busy = card.signing_in || card.installing || card.updating;

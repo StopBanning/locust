@@ -354,7 +354,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 // An oversized clipboard file was handled even when not attached.
                 !files.is_empty()
             });
-        let l = crate::look::controls::Look::new(p.dark);
+        let l = crate::look::controls::Look::of(p);
         let composer = rune::auto_grow(
             field,
             composer::COMPOSER_MIN_LINES,
@@ -807,7 +807,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             // Where the run takes it at its next step, Send now gives it there without stopping it, first; Stop and
             // send now stays beside it (Composer.tsx@3dd0bca:1949-1961).
             if queue_on_screen_running(s) && !s.steering.is_pending() && steerable_now(s).is_some() {
-                let look = crate::look::controls::Look::new(p.dark);
+                let look = crate::look::controls::Look::of(p);
                 let send_now = el()
                     .key("queued-steer-now")
                     .padding(6.0)

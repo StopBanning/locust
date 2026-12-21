@@ -115,7 +115,7 @@ pub(super) fn strip(s: &State, p: &Palette) -> Option<El> {
     let held = history.current(s)?;
     let n = history.turns.len();
     if n == 0 { return None; }
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     // shell.css:21497–21511 and tokens.css:566; the label tracks 0.06em.
     let size = l.t.px("text-mono-label");
     let label = type_::LABEL.mono();
@@ -150,7 +150,7 @@ pub(super) fn selected(s: &State, p: &Palette) -> Option<El> {
     let held = history.current(s)?;
     let idx = history.showing?;
     let version = history.turns.get(idx)?;
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let turn = format!("turn {}", idx + 1);
     let size = l.t.px("space-5");
     let note = || row().w_full().flex_wrap().items_baseline().px(size).py(l.t.px("space-4"));

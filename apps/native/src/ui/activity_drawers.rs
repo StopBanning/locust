@@ -75,7 +75,7 @@ fn folded_line_counts(added: usize, removed: usize, gap: f32, p: &Palette) -> El
 }
 
 fn step_words(key: &str, text: String, amber: Option<rune::Color>, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let words = rune::text(text).key(format!("fold-words/{key}")).font(step_line_font(&l)).color(amber.unwrap_or(l.c("text-muted")));
     // Amber words keep their ink under the pointer (`.lc-steps__text.is-amber`).
     if amber.is_some() { words } else { words.group_color(l.c("text-secondary")) }
@@ -88,7 +88,7 @@ fn steps_disclosure(key: String, label: String, words: El, extras: Vec<El>, open
     // as what it says, muted, and brighter under the pointer (`:hover { color: var(--lc-text-secondary) }`). The arrow
     // led the words here, so a row read as a tree, and nothing changed under the pointer (REVIEW-visual finding 10).
     // Its parts' keys lead with the part, so nothing reading the row's own key as a prefix takes them for more rows.
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let chevron = if open { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
     let lit = l.c("text-secondary");
     row()
@@ -232,7 +232,7 @@ pub(super) fn shell_command_folded(summary: &str, arguments: &str) -> bool {
 /// `.lc-filerow.is-shell`: the command first, then its verdict in a green, red, amber or quiet badge, then the
 /// quiet words after it ("no output", the time it took). A chevron only when something is behind it (`is-static`).
 fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, badges: Vec<El>, took: Option<String>, in_steps: bool, expandable: bool, open: bool, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let marker = format!(" · {result}");
     let (title, rest) = match label.rfind(&marker) {
         Some(at) => (label[..at].to_owned(), label[at + marker.len()..].trim_start_matches(" · ").to_owned()),
@@ -300,7 +300,7 @@ fn reach_badge(s: &State, key: &str, d: &ledger::ToolDetail, p: &Palette) -> Opt
         return None;
     }
     let reach = locust_core::command_reach::command_reach(Some(&d.arguments))?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let badge_key = format!("{key}/reach/{}", reach.kind.as_str());
     let badge = el()
         .key(badge_key.clone())
@@ -322,7 +322,7 @@ fn sandbox_badge(s: &State, key: &str, status: ledger::Status, d: &ledger::ToolD
     if !sandbox_never_started(status, d) {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let said = locust_core::codex_failure::SANDBOX_DID_NOT_START;
     let badge_key = format!("{key}/sandbox");
     let badge = el()
@@ -488,7 +488,7 @@ pub(super) fn plan_answer(steps: &[ledger::PlanStep], scope: &str, p: &Palette) 
     if steps.is_empty() {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let wide = steps.len() > 9;
     let gutter = if wide { ANSWER_GUTTER_WIDE } else { ANSWER_GUTTER };
     let gap = l.t.px("space-3");
@@ -541,7 +541,7 @@ pub(super) const UNTICKED_ENDED: &str =
 const PLAN_ORB: &str = "listening";
 
 fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, stopped: bool, underway: bool, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let done = steps.iter().filter(|r| r.state == "done").count();
     let unreached = steps.len() - done;
     // shell.css:29,9879–9888,9914–9927: both sizes inherit the unitless prose leading.
@@ -700,7 +700,7 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
         let mut filename = disclosure(key.clone(), label, open, p).grow(1.0).shrink().self_center();
         if authority.here == Some(false) { filename = filename.help(format!("{shown}\n{CLOUD_FILES_ELSEWHERE}")); }
         let mut heading = row().w_full().center_y().gap(6.0)
-            .child(row().grow(1.0).min_w(0.0).center_y().gap(crate::look::controls::Look::new(p.dark).t.px("space-5"))
+            .child(row().grow(1.0).min_w(0.0).center_y().gap(crate::look::controls::Look::of(p).t.px("space-5"))
                 .child(file_badge(&entry.file.path, p)).child(filename));
         if authority.show_disk_actions() && folder.is_some() {
             let open = authority.clone();
@@ -727,7 +727,7 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
                     }
                 }));
             if refusal.is_some() {
-                let l = crate::look::controls::Look::new(p.dark);
+                let l = crate::look::controls::Look::of(p);
                 heading = heading.child(super::reply_actions::copy_receipt(&l, "Not copied", l.c("text-secondary")));
             }
         }
@@ -801,7 +801,7 @@ fn file_without_diff(item: &ledger::Item, path: &str, observed: bool, s: &State,
         else if *status == ledger::Status::Running { "not confirmed".into() }
         else if authority.here.is_some() { "changed on your cloud computer".into() }
         else { runtime.map_or_else(|| "change not reported".into(), |name| format!("{name} did not report the change")) };
-        return row().w_full().items_start().gap(crate::look::controls::Look::new(p.dark).t.px("space-5"))
+        return row().w_full().items_start().gap(crate::look::controls::Look::of(p).t.px("space-5"))
             .child(reported_file_badge(path, name, p))
             .child(text(format!("{shown} · {words}")).font(type_::LABEL).color(p.muted).grow(1.0).shrink().wrap_anywhere());
     }
@@ -954,7 +954,7 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
     card = card.child(heading);
     if open {
         // Under the chevron, not flush with it; a command and its output in the code face on a quiet well.
-        let l = crate::look::controls::Look::new(p.dark);
+        let l = crate::look::controls::Look::of(p);
         let code = rune::TextStyle::new(crate::look::type_::ACTIVITY_COMMAND_PREVIEW_PX, 400.0).mono().lh(17.0);
         let mut body = col().w_full().pl(20.0).pr(4.0).pb(6.0).gap(8.0);
         match item {
@@ -1127,7 +1127,7 @@ fn doc_preview_as(s: &State, key: &str, entry: &locust_core::activity_entries::F
 }
 
 fn doc_preview_with_disk(s: &State, key: &str, entry: &locust_core::activity_entries::FileEntry, p: &Palette, kind: DocKind, authority: &CloudFileAuthority) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let t = l.t;
     let name = entry.file.path.replace('\\', "/").rsplit('/').next().unwrap_or(&entry.file.path).to_owned();
     if s.activity_open.get(&format!("{key}/as-change")).copied().unwrap_or(false) {
@@ -1199,7 +1199,7 @@ fn doc_preview_with_disk(s: &State, key: &str, entry: &locust_core::activity_ent
 /// `.lc-docpreview__framewait` (shell.css:21260-21265: padded 12, 13 muted), and its Page runs it at its own address in
 /// the browser beside the conversation.
 fn page_preview(_s: &State, key: &str, entry: &locust_core::activity_entries::FileEntry, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let name = entry.file.path.replace('\\', "/").rsplit('/').next().unwrap_or(&entry.file.path).to_owned();
     col()
         .w_full()
@@ -1348,7 +1348,7 @@ fn file_badge(path: &str, p: &Palette) -> El {
 /// file name. Named edits use the same Catppuccin set as counted edits.
 fn reported_file_badge(path: &str, tool: &str, p: &Palette) -> El {
     if path.is_empty() || path == tool {
-        let l = crate::look::controls::Look::new(p.dark);
+        let l = crate::look::controls::Look::of(p);
         crate::look::controls::glyph(&l, &crate::look::icons::FILE, 14.0, Some(l.c("text-muted"))).a11y_hidden()
     } else {
         file_badge(path, p)
@@ -1440,7 +1440,7 @@ fn finished_file_row(
     scope: &str,
 ) -> El {
     use crate::look::icons;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let key = format!("{scope}/{}", entry.key);
     let open = s.activity_open.get(&key).copied().unwrap_or(verbose(s) || default == Some(entry.key.as_str()));
     let path = &entry.file.path;
@@ -1534,7 +1534,7 @@ fn reveal_finished_file(file: &Path) -> Result<(), String> {
 /// one that ran the turn, in runtimes.ts words, as the card was told it (`turn_runtime`).
 fn unreported_file_row(item: &ledger::Item, path: &str, workspace: Option<&str>, p: &Palette, runtime: Option<&str>, ran_on_cloud: bool, finished: bool) -> El {
     let ledger::Item::Tool { name, status, summary, detail } = item else { return el() };
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let style = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING);
     let shown = locust_core::path_words::display_path(path, workspace);
     let (outcome, ink) = if *status == ledger::Status::Running {
@@ -1587,7 +1587,7 @@ fn unreported_file_row(item: &ledger::Item, path: &str, workspace: Option<&str>,
 fn finished_seen_row(item: &ledger::Item, path: &str, duplicate: bool, guard: &FilesPress, p: &Palette, scope: &str) -> El {
     use crate::look::icons;
     let ledger::Item::Tool { name: tool, .. } = item else { return el() };
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let key = format!("{scope}/seen/{path}");
     let shown = locust_core::path_words::relative_path(path, guard.workspace.as_deref());
     let tooltip = locust_core::path_words::display_path(path, guard.workspace.as_deref());
@@ -1638,7 +1638,7 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
     let workspace = foot_workspace(s);
     let foot = locust_core::turn_foot::turn_foot(turn, workspace.as_deref())?;
     let guard = FilesPress::new(s, turn, scope, workspace, mission);
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let key = format!("{scope}/files");
     let open = s.activity_open.get(&key).copied().unwrap_or(true);
     let undone = mission.is_some_and(|m| crate::turn_undo::put_back(s, m));
@@ -1853,7 +1853,7 @@ fn activity_group_with_authority(
     let counts = locust_core::activity_entries::header_counts_of(&entries);
     let mut label = line.segments[0].text.clone();
     let rest: Vec<&locust_core::steps_line::Segment> = line.segments[1..].iter().collect();
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // The outcomes ride the line, after its words (`.lc-steps__extra`), never a caption under it (Colin, 29 Nov 22:33:
     // "tiny captions under rows"); a line that is itself the failure is amber (`.lc-steps__text.is-amber`).
     let mut extras = step_extras(&key, &rest, &l);

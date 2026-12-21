@@ -439,7 +439,7 @@ pub(super) fn beside(s: &State, p: &Palette) -> Option<El> {
     if let Some(side) = panel.claude.as_mut() {
         side.picked = claude_picked(s);
     }
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     // CloudTasks.tsx:86–101, shell.css:20900–20902,22530–22551. The outer app owns the
     // viewport; the fraction here is relative to the pane row, bounded by the viewer's token limits.
     // Rune paints border_sides without reserving the CSS border's space.
@@ -660,7 +660,7 @@ pub(super) fn sessions_view(s: &State, p: &Palette) -> Option<El> {
     if !picked && side.sessions.is_empty() {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mut list = col().key("cloud-sessions").w_full().gap(l.t.px("space-3"));
     if picked || side.sessions.is_empty() {
         list = list.child(cloud_note(&l, INTRO).key("cloud-sessions-intro"));
@@ -972,7 +972,7 @@ fn panel_head(panel: &Panel, l: &Look) -> El {
 
 #[cfg(test)]
 fn view(panel: &Panel, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     col().child(panel_head(panel, &l)).children(elsewhere(panel, &l))
 }
 
@@ -1020,7 +1020,7 @@ pub(super) fn environment_field(
     edit: impl Fn(&mut State) -> &mut TextEdit + Clone + 'static,
     p: &Palette,
 ) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let typed = value.text.trim_end_matches(['\r', '\n']);
     let valid = typed.is_empty() || locust_core::claude_cloud::is_cloud_environment_id(typed);
     // .lc-input (shell.css:10821–10830,10846–10862); center its one line inside the CSS border box.

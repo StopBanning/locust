@@ -61,7 +61,7 @@ fn draw_with_live(s: &State, p: &Palette, place: &Place<'_>, pieces: &[Piece<'_>
             let open = live || s.calls.open.contains(id);
             let mut view = col().key(format!("call-{id}-{place:?}")).w_full().gap(crate::look::tokens(p.dark).px("space-5"));
             let duration = length(call);
-            let l = Look::new(p.dark);
+            let l = Look::of(p);
             if piece.first {
                 view = view.child(call_head(s, &l, call, id, name, &duration, live, open));
             }
@@ -250,7 +250,7 @@ fn handed_summary(s: &State, call: &serde_json::Value, p: &Palette) -> Option<El
     if handed.len() == 1 && handed[0]["missionId"].as_str().is_some_and(|id| turn_on_screen(s, id)) {
         return None;
     }
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let call_id = call["callId"].as_str()?;
     let count = handed.len();
     let title = format!(

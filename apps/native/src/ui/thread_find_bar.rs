@@ -7,7 +7,7 @@ pub(super) fn thread_find_bar(s: &State, p: &Palette) -> Option<El> {
     if !s.find_open {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let current = find_pieces_now(s);
     let pieces: Vec<&str> = current.iter().map(String::as_str).collect();
     let hits = find_in(&pieces, &s.find_query.text, MAX_FIND_HITS);

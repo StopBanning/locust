@@ -276,7 +276,7 @@ fn input(l: &crate::look::controls::Look, edit: &TextEdit, key: &str, label: &st
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
     use crate::look::controls::{Tone, button, primary_button};
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let form = &s.connectors.add;
     let choices = offered(form);
     let mut body = col().w_full().gap(l.t.px("space-4")).key("add-connector");

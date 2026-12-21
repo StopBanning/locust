@@ -348,7 +348,7 @@ pub(crate) const NARROW_BELOW: f32 = 960.0;
 
 /// `narrow`: the list was narrower than `NARROW_BELOW` when last laid out (the window reads `missions-rows`).
 pub(crate) fn view(s: &State, p: &Palette, narrow: bool) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let running = &s.missions.running;
     let entries = conversations(s);
     let shown = shown(s, &entries, running);

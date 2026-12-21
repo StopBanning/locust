@@ -281,7 +281,7 @@ pub(super) fn copy_receipt(l: &crate::look::controls::Look, word: &str, hover_in
 }
 
 fn copy_button_after_reading_label(label: &'static str, body: String, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let (glyph, said, help) = match label {
         "Copied" => (&crate::look::icons::CHECK, Some(label), "Copied"),
         "Not copied" => (&crate::look::icons::COPY, Some(label), CLIPBOARD_REFUSED),
@@ -444,7 +444,7 @@ fn office_document_view(s: &State, path: &str, p: &Palette) -> Option<El> {
 /// DocumentView.tsx. Each block is literal text, never reparsed as Markdown.
 fn document_reading_view(document: &crate::office::OfficeDocument, slides: bool, reply_size: &str, p: &Palette) -> El {
     use crate::office::DocumentBlock;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let size = type_::prose_px(reply_size);
     let leading: f32 = l.t.raw("leading-prose").parse().expect("--lc-leading-prose is a number");
     let prose = type_::prose(reply_size).lh(size * leading);
@@ -590,7 +590,7 @@ pub(super) struct StatusChange {
 /// Thread.tsx:343,688 and CopyButton.tsx:44: the hidden-at-rest button is still named and in keyboard order.
 pub(super) fn thread_copy_button(s: &State, body: String, p: &Palette) -> El {
     let label = copy_label(s.copy_feedback.as_ref(), &body, Instant::now());
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let button = copy_button_after_reading_label(label, body, p)
         .focusable(true).focus_ring(2.0, 1.0, l.c("focus-ring"));
     // shell.css:23083–23115, including the exception for completed Copy feedback. Group opacity does not
@@ -1869,7 +1869,7 @@ fn refusal_view(s: &State, l: &crate::look::controls::Look, target: &FileTarget,
 fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Option<f32>, platform: &'static str, editor_ids: Option<&[&str]>) -> Option<El> {
     use crate::look::{controls::Look, icons};
     let (target, body) = s.file_view.as_ref()?;
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     if let Err(why) = body {
         return Some(refusal_view(s, &l, target, why, window));
     }

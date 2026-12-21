@@ -241,7 +241,7 @@ fn log_byte_label(bytes: u64) -> String {
 }
 
 pub(super) fn settings_section(s: &State, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     // Screens.tsx:1512–1526, main/index.ts:6578–6587. The receipt only needs metadata for this profile's own log.
     let (path, size) = match &s.data {
         Some(store) => {

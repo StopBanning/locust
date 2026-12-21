@@ -52,7 +52,7 @@ pub(super) fn beside_panel(s: &State, p: &Palette) -> Option<El> {
         return None;
     }
     let beside = s.beside.as_ref()?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // App.tsx:11350 passes a looked-up teammate, not the run’s stored label.
     let owner = beside.owner_name.as_ref().and_then(|n| s.teammates.iter().find(|t| &t.name == n));
     let name = owner.map_or_else(|| BESIDE_FALLBACK_NAME.into(), |t| t.name.clone());

@@ -138,7 +138,7 @@ pub(super) fn close(s: &mut State) {
 
 /// Electron's scrim starts below the titlebar, includes the viewport clearance and has no press action.
 pub(super) fn layer(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let still = s.reduced_motion.get();
     crate::look::motion::dims_in(col().key("dialog-scrim-usage"), still)
         .pin(Some(0.0), Some(crate::window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
@@ -216,7 +216,7 @@ fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
 
 // UsageDialog.tsx:113–116,133–136,182–185; the heading and note share a baseline (shell.css:24045–24069).
 fn section(p: &Palette, title: &str, note: &str) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let px = l.t.px("text-body");
     let heading = rune::TextStyle { size: px, weight: 600.0, ..type_::BODY }.lh(px * type_::LEADING);
     col().key(format!("usage-section-{title}")).role("region").label(title.to_owned()).w_full().gap(14.0)
@@ -399,7 +399,7 @@ fn limit_card(
             .map_or("Removed account", |account| account.name.as_str());
         format!("{runtime_name} · {name}")
     });
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let key = format!("usage-limit-{key}");
     let head = row().key(format!("{key}-head")).w_full().gap(8.0).center_y()
         .children(crate::look::controls::agent_mark(&l, runtime, 15.0, l.c("text-name"))
@@ -458,7 +458,7 @@ pub(super) fn heatmap(summary: &usage::UsageSummary, p: &Palette) -> El {
     const LABEL_TRACK: f32 = 24.0;
     const LABEL_GAP: f32 = 6.0;
     const OFFSET: f32 = LABEL_TRACK + LABEL_GAP;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let muted = l.c("text-muted");
     let month_face = rune::TextStyle { size: type_::USAGE_HEAT_MONTH_PX, ..type_::BODY }.lh(12.0);
     let weekday_face = rune::TextStyle { size: type_::USAGE_HEAT_WEEKDAY_PX, ..type_::BODY }.lh(CELL);
@@ -513,7 +513,7 @@ pub(super) fn heatmap(summary: &usage::UsageSummary, p: &Palette) -> El {
 }
 
 fn stat_row(label: &str, value: &str, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // shell.css:24305–24316: 17px, semibold, tighter tabular figures on a 1.2× line.
     const VALUE_PX: f32 = 17.0;
     let figures = rune::TextStyle { size: VALUE_PX, weight: 600.0, ..type_::BODY }

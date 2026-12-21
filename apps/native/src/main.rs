@@ -4040,7 +4040,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 /// var(--lc-space-8))`, half of it kept on each side. A column, so a dialog that says `.shrink().min_h(0.0)` gives way in
 /// height, and one that says `.w_full()` takes the width there is.
 fn dialog_scrim(name: &str, s: &State, p: &Palette) -> El {
-    let l = look::controls::Look::new(p.dark);
+    let l = look::controls::Look::of(p);
     look::motion::dims_in(col().key(format!("dialog-scrim-{name}")), s.reduced_motion.get())
         .pin(Some(0.0), Some(window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
         .padding(l.t.px("space-8") / 2.0)

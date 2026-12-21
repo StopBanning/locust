@@ -38,7 +38,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     }
     let installing = s.settings_panel.update_installing;
     let line = update_banner_line(Some(&s.settings_panel.update), installing)?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mut words = row()
         .grow(1.0)
         .shrink()

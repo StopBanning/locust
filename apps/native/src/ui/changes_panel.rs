@@ -193,7 +193,7 @@ pub(super) fn close(s: &mut State) {
 
 pub(super) fn control(s: &State, p: &Palette, window: Option<f32>) -> Option<El> {
     let folder = header_folder(s)?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     Some(crate::look::controls::head_glyph(
         &l, &crate::look::icons::DIFF, "Changes".into(),
         "Changes: every file this folder's branch changed, against where it left its base".into(),
@@ -441,7 +441,7 @@ pub(super) fn line_count_marks_at(added: usize, removed: usize, p: &Palette, siz
 }
 /// .lc-viewer__action and .lc-viewer__close (shell.css:21167–21193).
 fn viewer_action(p: &Palette, icon: &'static rune::Icon, name: &'static str, active: bool, icon_size: f32) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     row()
         .key(format!("changes-action-{name}"))
         .role("button")
@@ -460,7 +460,7 @@ fn viewer_action(p: &Palette, icon: &'static rune::Icon, name: &'static str, act
 /// (show or hide files, collapse, expand, refresh) and Close, as icon buttons with their names.
 fn head(s: &State, p: &Palette, beside: bool) -> El {
     let panel = &s.changes;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let shortcut = if cfg!(target_os = "macos") { "Cmd+Shift+Y" } else { "Ctrl+Shift+Y" };
     let files = viewer_action(p, &crate::look::icons::COLUMNS, "Show files", panel.files, 13.0)
         .help(format!("Show the files ({shortcut})"))
@@ -553,7 +553,7 @@ fn head(s: &State, p: &Palette, beside: bool) -> El {
 
 /// The More menu, in Electron's words and order.
 fn more_menu(s: &State, p: &Palette, beside: bool) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let item = |words: &'static str, run: fn(&mut State)| {
         row()
             .w_full()
@@ -618,7 +618,7 @@ fn more_menu(s: &State, p: &Palette, beside: bool) -> El {
 pub(super) fn document_change_view(file_index: usize, f: &changes::File, reply_size: &str, p: &Palette) -> El {
     use locust_core::document_change::ChangedPassage;
 
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let outer_pad = l.t.px("space-5");
     let key = format!("changes-doc-{file_index}");
     let passages = locust_core::document_change::document_changes(f);
@@ -718,7 +718,7 @@ fn version_strip(
     showing: Option<usize>,
     p: &Palette,
 ) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let n = turns.len();
     let label = format!("CHANGED IN {n} {}", if n == 1 { "TURN" } else { "TURNS" });
     let mut strip = row()
@@ -787,7 +787,7 @@ fn render_file_tree(
     p: &Palette,
     out: &mut Vec<El>,
 ) {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let beside = beside_folder.is_some();
     for (name, child) in &folder.folders {
         let key = format!("{prefix}{name}/");
@@ -826,7 +826,7 @@ fn render_file_tree(
         let (a, d) = f.counts();
         let path = f.path.clone();
         let display_name = f.path.rsplit('/').next().unwrap_or(&f.path);
-        let l = crate::look::controls::Look::new(p.dark);
+        let l = crate::look::controls::Look::of(p);
         // ChangesPanel.tsx:357–373 and shell.css:7983–8014. FileTypeIcon is an activity-row detail;
         // this tree has only a file name and counts.
         let row = row().w_full().pl(20.0 + depth as f32 * 12.0).pr(8.0).py(3.0).gap(6.0).center_y()
@@ -862,7 +862,7 @@ const FILE_RAIL_WIDTH: f32 = 190.0;
 
 /// The file tree and commits occupy this rail, separate from the diff scroller (shell.css:7969–8046).
 fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette, beside: bool, body_height: Option<f32>) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let tree = changes::tree_of(&diff.files);
     let mut rows = Vec::new();
     render_file_tree(&tree, &diff.files, &panel.closed_folders, beside.then_some(panel.folder.as_path()), "", 0, p, &mut rows);
@@ -929,14 +929,14 @@ fn description(l: &crate::look::controls::Look) -> rune::TextStyle {
 
 /// .lc-changes__note (shell.css:7964–7968).
 fn changes_note(words: impl Into<String>, p: &Palette, beside: bool) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     text(words.into()).font(if beside { description(&l) } else { type_::BODY })
         .color(l.c("text-muted")).padding(l.t.px("space-5")).wrap()
 }
 
 /// The same card owns the reading, refusal and summary. ChangesPanel.tsx:216–233 / shell.css:8093–8126.
 fn walkthrough_box(walk: &Walk, teammate: &str, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mut card = col().w_full().gap(6.0).px(14.0).py(12.0)
         .radius(l.t.px("radius-card")).border(1.0, l.c("border-card")).border_layout()
         .fill(l.c("bg-raised")).key("changes-walkthrough").role("status").label("Walkthrough");
@@ -1083,7 +1083,7 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>, body_height: Option<f3
                     !panel.folded.contains(&i)
                 };
                 // .lc-changes__filehead, .lc-changes__filename and .lc-changes__filedir (shell.css:8171–8201).
-                let l = crate::look::controls::Look::new(p.dark);
+                let l = crate::look::controls::Look::of(p);
                 let chevron = if open { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
                 let (folder, name) = f.path.rsplit_once('/').unwrap_or(("", f.path.as_str()));
                 let file_label = if beside {
@@ -1150,7 +1150,7 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>, body_height: Option<f3
                 if let Some(walk) = shown
                     && let Some((order, note)) = locust_core::walkthrough::note_on(walk, &f.path)
                 {
-                    let l = crate::look::controls::Look::new(p.dark);
+                    let l = crate::look::controls::Look::of(p);
                     // .lc-changes__whytext p (shell.css:8153–8166): 1.5 leading and pretty wrapping.
                     let why_style = type_::BODY.lh(type_::BODY.size * 1.5);
                     let mut words = col().gap(4.0).shrink().child(
@@ -1377,7 +1377,7 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>, body_height: Option<f3
     if let Some(side) = side {
         content = content.child(side);
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // .lc-viewer, shell.css:20883–20902; the host still controls which pane contains it.
     let frame = col()
         .key("changes-panel")

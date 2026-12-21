@@ -181,7 +181,7 @@ pub(super) fn view(
     if files.is_empty() && refused.is_empty() {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mut container = col().w_full().gap(6.0);
 
     if !files.is_empty() {

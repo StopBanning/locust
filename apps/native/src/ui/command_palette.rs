@@ -162,7 +162,7 @@ pub(super) fn command_palette(s: &State, p: &Palette) -> El {
 
 /// The palette drawn on `platform`: a shortcut hint is keycaps, in a Mac's marks on a Mac (CommandPalette.tsx:167-169).
 pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // shell.css:24–36 (3f8b2e0b2): the body defines 1.55, and inputs/buttons inherit it.
     // Neither .lc-palette nor its head, group, label and hint rules change the leading.
     let face = |size: f32, weight: f32| rune::TextStyle {
@@ -350,7 +350,7 @@ pub(super) fn palette_scrim(p: &Palette) -> El {
 }
 
 pub(super) fn palette_scrim_for(p: &Palette, reduce: bool) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let bar = l.t.px("titlebar-height");
     col()
         .key("dialog-scrim-palette")

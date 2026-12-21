@@ -757,7 +757,7 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
 pub(super) fn for_runtime(s: &State, p: &Palette, runtime: &str) -> Option<El> {
     let agent = Agent::parse(runtime)?;
     accounts(s)?;
-    Some(agent_block(s, &crate::look::controls::Look::new(p.dark), agent))
+    Some(agent_block(s, &crate::look::controls::Look::of(p), agent))
 }
 
 #[cfg(any(test, feature = "tooling"))]

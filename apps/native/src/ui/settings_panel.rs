@@ -365,7 +365,7 @@ fn save_appearance_panel(s: &mut State) {
 /// Screens.tsx's Sidebar line: Auto follows the window, Full and Rail hold whatever its width.
 fn sidebar_line(s: &State, p: &Palette, first: bool) -> El {
     let pref = s.layout_pref.as_str();
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let choices = [("auto", "Auto"), ("wide", "Full"), ("compact", "Rail")].into_iter().map(|(value, label)| {
         let on = pref == value || (value == "auto" && !matches!(pref, "wide" | "compact"));
         components::segmented_choice(&l, &format!("settings-sidebar-{value}"), label, on)
@@ -422,7 +422,7 @@ pub(super) const PLANS_ON: &str =
 pub(super) const PLANS_OFF: &str = "Not asking. A teammate keeps a list only if it decides to on its own.";
 
 fn plans_line(s: &State, p: &Palette, first: bool) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let on = s.settings_panel.settings.keep_a_todo_list;
     let said = if on { "Stop asking teammates to keep a todo list" } else { "Ask teammates to keep a todo list" };
     let knob = crate::look::controls::switch(&l, on, said, false).key("settings-plans").on_press(|s: &mut State| {
@@ -438,7 +438,7 @@ pub(super) const OWN_SKILLS_ON: &str = "Lent. Claude Code teammates can use your
 pub(super) const OWN_SKILLS_OFF: &str = "Not lent. Claude Code teammates use the folder's skills, not yours.";
 
 fn own_skills_line(s: &State, p: &Palette, first: bool) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let on = s.settings_panel.settings.claude_own_skills;
     let said = if on { "Stop lending your skills to Claude Code teammates" } else { "Lend your skills to Claude Code teammates" };
     let knob = crate::look::controls::switch(&l, on, said, false).key("settings-own-skills").on_press(|s: &mut State| {
@@ -452,7 +452,7 @@ fn own_skills_line(s: &State, p: &Palette, first: bool) -> El {
 /// Screens.tsx "Boot screen" (Appearance): how much of the boot screen to draw. Home's glass reads it
 /// (`home_cover::lighting_plan`).
 fn boot_screen_line(s: &State, p: &Palette, first: bool) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let tube = s.settings_panel.settings.tube.as_str();
     let lede = match tube {
         "off" => "Off. Locust goes straight to the workspace while it finds your AI agents.",
@@ -626,7 +626,7 @@ pub(super) const AUTO_ON: &str = "On. A run started in Auto goes ahead without a
 pub(super) const AUTO_OFF: &str = "Off. Teammates may change files inside the project folder and nowhere else.";
 
 fn auto_mode_section(s: &State, p: &Palette, first: bool) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let managed = !locust_core::org_policy::mode_allowed(Some(&locust_core::org_policy::current()), "auto");
     let on = s.settings_panel.settings.auto_mode;
     let mut words = col()
@@ -652,7 +652,7 @@ fn auto_mode_section(s: &State, p: &Palette, first: bool) -> El {
 
 /// The section's "How it works" (`how_it_works::FOLDS` under `key`), kept open or closed in `settings_panel.folds`.
 fn more(s: &State, p: &Palette, key: &'static str) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     crate::how_it_works::fold(&l, &s.settings_panel.folds, key, crate::how_it_works::words(key), move |s: &mut State| {
         s.settings_panel.folds.toggle(key)
     })
@@ -741,7 +741,7 @@ fn door_section(s: &State, p: &Palette) -> El {
 }
 
 fn door_section_at(s: &State, p: &Palette, _first: bool) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let managed = door_managed();
     let current = s.settings_panel.door.as_ref();
     let mut section = col().w_full();
@@ -959,7 +959,7 @@ fn carry_policy_more(s: &State, l: &crate::look::controls::Look) -> El {
 /// Screens.tsx "When an agent cannot go on": First one ready, or one agent; and Without asking once one is picked.
 fn plan_runs_out_section(s: &State, p: &Palette) -> El {
     use locust_core::carry_on::{PlanRunsOut, display_name};
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let plan = s.settings_panel.plan_runs_out.clone();
     let mut choices: Vec<String> = s.settings_panel.carry_choices.clone();
     if let Some(chosen) = &plan
@@ -1039,7 +1039,7 @@ fn org_policy_section(p: &Palette) -> Option<El> {
     if !policy.present {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let note = |key, words: String| components::setting_lede(&l, key, words).pretty_lines();
     let mut content = col().w_full()
         .child(text("Managed by your organization").key("org-policy-heading").role("heading").level(2)
@@ -1120,7 +1120,7 @@ fn install_ready_update(s: &mut State) {
 fn updates_section(s: &State, p: &Palette) -> El {
     use crate::look::controls::{self, Look, Tone};
     use locust_core::updates::{AppUpdatePhase, update_control_line};
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let update = &s.settings_panel.update;
     let phase = update.phase;
     let line_text = update_control_line(Some(update), s.settings_panel.update_installing);
@@ -1702,7 +1702,7 @@ fn send_metal_card(s: &State, l: &crate::look::controls::Look) -> El {
 }
 
 fn appearance_body(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // The theme heads Appearance and Look sits under it (Screens.tsx:3067–3075): both drawn whatever was searched for,
     // as every section is; neither is a heading of the index (settingsPages.ts:128).
     let mut group = col().w_full().child(theme_row(s, &l));
@@ -1799,7 +1799,7 @@ fn change_relay(s: &mut State, change: RelayChange, drawn_root: Option<&std::pat
 }
 
 fn between_teammates(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let relay = s.settings_panel.settings.relay;
     let cap = s.settings_panel.settings.relay_hop_cap;
     let interrupt = s.settings_panel.settings.interrupt;
@@ -1969,7 +1969,7 @@ fn connector_settings_header(
 }
 
 fn github_settings_box(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let header = connector_settings_header(s, &l, "github", "GitHub",
         "Teammates push and open pull requests as you, through your own GitHub CLI.");
     components::settings_box(&l, "settings-section-github", col().w_full()
@@ -1981,7 +1981,7 @@ fn github_settings_box(s: &State, p: &Palette) -> El {
 fn add_connector_settings_box(s: &State, p: &Palette) -> El {
     // Screens.tsx:2697–2714 gives the real form its own full Settings
     // section; its words and padding are content, not a reserved gutter.
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let header = connector_settings_header(s, &l, "add-connector", "Add a connector",
         "One MCP server, given to each AI agent you choose through that agent’s own command.");
     components::settings_box(&l, "settings-section-add-a-connector", col().w_full()
@@ -2030,7 +2030,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                     // Screens.tsx:3480–3489 and shell.css:25620–25637. The local
                     // section still has its group when the remote feature is absent.
                     let local = if s.remote_mcp.is_none() {
-                        let l = crate::look::controls::Look::new(p.dark);
+                        let l = crate::look::controls::Look::of(p);
                         components::settings_box(&l, "door-local-box", local)
                     } else {
                         crate::remote_mcp_card::in_door_box(s, p, local)
@@ -2039,7 +2039,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 } else if heading == "Chat apps" {
                     // Screens.tsx:3521–3542: the grouping box encloses the list
                     // and its More, not one box around each app or its controls.
-                    let l = crate::look::controls::Look::new(p.dark);
+                    let l = crate::look::controls::Look::of(p);
                     let apps = crate::chat_apps_section::section_with_more(s, p);
                     section = section.child(components::settings_box(&l, "chat-apps-box", apps));
                 } else if heading == crate::your_account_section::HEADING {
@@ -2049,12 +2049,12 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 } else if heading == crate::voice_settings::HEADING {
                     section = section.child(crate::voice_settings::section(s, p, first));
                 } else if heading == "Startup" {
-                    let l = crate::look::controls::Look::new(p.dark);
+                    let l = crate::look::controls::Look::of(p);
                     section = section.child(components::settings_box(&l, "settings-startup-box", crate::quit_guard_dialog::startup_section(s, p)));
                 } else if heading == "Updates" {
                     section = section.child(updates_section(s, p));
                 } else if heading == "Report a problem" {
-                    let l = crate::look::controls::Look::new(p.dark);
+                    let l = crate::look::controls::Look::of(p);
                     section = section.child(components::settings_box(&l, "settings-problem-report-box", crate::feedback_dialog::settings_section(s, p)));
                 } else if heading == locust_core::scout::view::SCOUT_SETTING_HEADING {
                     section = section.child(crate::scout_setting::section(
@@ -2164,7 +2164,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
 
         SettingsPageId::Models => {
             // Screens.tsx:2563–2585; shell.css:25696–25711,25730–25740.
-            let l = crate::look::controls::Look::new(p.dark);
+            let l = crate::look::controls::Look::of(p);
             body = body.gap(0.0)
                 .child(first_section_heading("Your own models", p))
                 .child(components::setting_lede(&l, "own-models-lede",
@@ -2240,7 +2240,7 @@ fn screen_header(s: &State, l: &crate::look::controls::Look) -> El {
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
     let query = s.settings_panel.search.text.trim().to_owned();
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let css = l.t;
     let page = shown_page(s);
     // Screens.tsx:2004–2047 and shell.css:5917–6027 put the single search before the first nav group.

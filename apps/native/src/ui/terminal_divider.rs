@@ -39,7 +39,7 @@ pub(super) fn brought_in_from_background(s: &State, mission_id: &str) -> bool {
 /// a 12 code glyph (a 12 clock in the background); the note is muted at 13 (`--lc-text-description`), 4 under it
 /// (`--lc-space-2`, :574). "Back in Locust" has no glyph and no note.
 pub(super) fn view_with(seam: &TerminalSeam, background: bool, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let muted = l.c("text-muted");
     let inherited = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING);
     let said = |words: String, ink: Color| text(words).font(inherited).color(ink);

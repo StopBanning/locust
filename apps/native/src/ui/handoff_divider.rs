@@ -37,7 +37,7 @@ pub(super) fn view(
     if to_meta.continues_reason.as_deref() != Some("route-switch") && !carried_on {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let from_rt = from_meta.map(|m| m.runtime.as_str()).unwrap_or("codex");
     let to_rt = to_meta.runtime.as_str();
     let from_label = divider_label(from_rt);
@@ -221,7 +221,7 @@ pub(super) fn composer_omissions(s: &State, teammate: &Teammate, p: &Palette) ->
         return None;
     }
 
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let sections = [
         ("earlier", "the earlier messages"),
         ("settled", "the steps it finished"),

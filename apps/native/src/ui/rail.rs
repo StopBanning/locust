@@ -801,7 +801,7 @@ pub(super) fn title_bar_with_needs_you(
 fn build_title_bar(
     s: &State, p: &Palette, (browser, terminal): (bool, bool), running: usize, needs_you: usize, has_list: bool,
 ) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // Electron's title reads the window workspace (App.tsx:3602–3603,7471–7473,9372–9381;
     // main/index.ts:9488 at 3f8b2e0b2). A page covering the workroom does not make its hidden
     // conversation the workspace. While the conversation is visible, preserve Native's

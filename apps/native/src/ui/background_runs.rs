@@ -468,7 +468,7 @@ pub(super) fn header_badge(s: &State, p: &Palette) -> Option<El> {
     if panel.runs.is_empty() && panel.note.is_none() {
         return None;
     }
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let live = live_count(&panel.runs);
     let label = if live > 0 {
         format!("{TITLE} · {live} live")
@@ -507,7 +507,7 @@ fn view_at(s: &State, p: &Palette, width: f32, now: chrono::DateTime<chrono::Utc
     if !panel.open {
         return None;
     }
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let newest_first = sorted_newest_first(&panel.runs);
     let gap = l.t.px("space-3"); // shell.css .lc-viewer__head / .lc-cloudtask: 6px.
     let inset = l.t.px("space-5"); // .lc-cloudtasks__list: 12px padding and gap.

@@ -52,7 +52,7 @@ fn button(shown: bool, working: bool, hovered: bool, halo: bool, p: &Palette) ->
     if !shown {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let icon_color = l.c(if hovered { "text-primary" } else { "text-muted" });
     let border_color = l.c(if hovered { "border-hover" } else { "border-button" });
     // Electron's shell.css draws both while a run works and lets `:hover` and `:focus-visible` swap them: the chevron
@@ -105,7 +105,7 @@ fn button(shown: bool, working: bool, hovered: bool, halo: bool, p: &Palette) ->
 /// scroller. Native puts it over the scroller, so the overlay anchor must
 /// include the viewport's end padding (shell.css:728) as well as :19142.
 pub(super) fn in_thread(jump: El, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let inset = l.t.px("space-7") + l.t.px("space-4");
     jump.pin(None, None, None, Some(inset))
 }

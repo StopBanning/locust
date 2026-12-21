@@ -524,7 +524,7 @@ pub(super) fn selection_ask_chip(s: &State, p: &Palette) -> Option<El> {
     if ask.text.trim().is_empty() {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let selected_text = ask.text.clone();
     let mut chip = el().key("selection-ask");
     // In Liquid glass the frosted ground holds under the pointer (shell.css:25494 outweighs `.lc-selectionask:hover`).
@@ -572,7 +572,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
 }
 
 fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let latest = side.turns.last();
     let answering = latest.is_some_and(|t| is_going(&t.phase));
 

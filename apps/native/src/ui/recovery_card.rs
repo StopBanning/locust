@@ -105,7 +105,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     if offer.is_none() && refusal.is_none() {
         return None;
     }
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let gap = l.t.px("space-4");
     let inset = l.t.px("space-5");
     let (mut card, standing) = match offer {

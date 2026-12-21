@@ -18,6 +18,10 @@ impl Look {
     pub fn new(dark: bool) -> Look {
         Look { dark, t: tokens(dark), k: kit(dark), ty: locust_type() }
     }
+    /// The look of the page `p` is the palette of: what every screen in the main window is drawn in.
+    pub(crate) fn of(p: &crate::Palette) -> Look {
+        Look::new(p.dark)
+    }
     /// The same in a window drawn in Liquid glass, for what is drawn at `place` (`window_glass::dialog_look` and
     /// `sidebar_look` ask for it only there).
     pub(crate) fn on_glass(dark: bool, place: Glass) -> Look {

@@ -180,7 +180,7 @@ fn facts(l: &crate::look::controls::Look, key: &str, rows: impl IntoIterator<Ite
 /// stays below the titlebar; its own width rule leaves 24px on either side.
 pub(super) fn layer(s: &State, p: &Palette) -> Option<El> {
     let frame = view(s, p)?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let still = s.reduced_motion.get();
     Some(crate::look::motion::dims_in(col().key("dialog-scrim-setup"), still)
         .pin(Some(0.0), Some(crate::window_glass::titlebar_height(s)), Some(0.0), Some(0.0))

@@ -64,7 +64,7 @@ pub(super) fn cards(s: &State, body: &str, p: &Palette) -> Option<El> {
     if items.is_empty() {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // Electron shell.css:8311–8322, tokens.css:573–575.
     let mut out = col().w_full().max_w(560.0).self_start().mt(l.t.px("space-3"))
         .gap(l.t.px("space-2")).key("published").label("What this reply links to");

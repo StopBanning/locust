@@ -864,7 +864,7 @@ pub(super) const ROW_DOT: f32 = 6.0;
 
 /// The row's left dot, drawn: hidden from a screen reader as Electron's spans are.
 pub(super) fn row_dot(p: &Palette, id: &str, dot: RowDot) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let spot = |fill: rune::Color, key: String| {
         el().size(ROW_DOT, ROW_DOT).radius(crate::look::shape::disc_radius(ROW_DOT)).fill(fill).a11y_hidden().key(key)
     };
@@ -1020,7 +1020,7 @@ fn source_menu(s: &State, l: &crate::look::controls::Look) -> Option<El> {
 pub(super) fn source_menu_layer(s: &State, p: &Palette) -> Vec<El> {
     let mut layer = Vec::new();
     if s.sidebar_source_open && source_menu_shown(s) {
-        let l = crate::look::controls::Look::new(p.dark);
+        let l = crate::look::controls::Look::of(p);
         source_select(s).build(&l.k, &mut layer);
         // The list itself, the last laid (rune-kit select.rs `build`), and not the clear press target under it: Select.tsx
         // draws it as `.lc-menu`.

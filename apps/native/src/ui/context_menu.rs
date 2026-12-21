@@ -530,7 +530,7 @@ fn item_row(l: &crate::look::controls::Look, key: &str, label: &str, danger: boo
 /// `place_menu` puts a menu of `measured` size (or its estimate, before it has been laid out) in a window `win` big.
 pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f32, f32)>) -> Option<El> {
     let menu = s.row_menu.as_ref()?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let size = measured.unwrap_or_else(|| estimated_size(&menu.items));
     let (left, top) = place_menu((menu.x, menu.y), size, win);
     let mut list = crate::window_glass::frosted_surface(s, p.dark, surface(&l, col().key("row-menu").role("menu").label(menu.title.clone())))

@@ -571,7 +571,7 @@ fn pr_button_type(l: &crate::look::controls::Look) -> rune::TextStyle {
 
 /// The pull request chip itself, from FolderPullRequest (PullRequestChip.tsx:87–105).
 pub(super) fn chip_view(pr: &FolderPullRequest, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let line = pull_request_line(pr);
     // The dot paints currentColor (shell.css:7860–7866), so the lc-tone-* text roles apply (19015–19032).
     let tone = match pr_tone_name(pr) {
@@ -596,7 +596,7 @@ pub(super) fn chip_view(pr: &FolderPullRequest, p: &Palette) -> El {
 
 /// Watch / Watching in the normal control fill, with the green stroke and ink when pressed.
 pub(super) fn watch_toggle(watching: bool, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let (label, border, ink, help) = if watching {
         ("Watching", "green-border", "green-text",
             "Watching: Locust looks every few minutes and says when a check fails, a review lands or it conflicts. Press to stop.")
@@ -623,7 +623,7 @@ pub(super) fn control(s: &State, p: &Palette) -> El {
             open_github_url(s, &open_url);
         }
     });
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mut out = row().gap(l.t.px("space-3")).center_y().child(chip);
     if matches!(pr.state, PullRequestState::Open | PullRequestState::Draft) {
         let watching = is_watched(s, &pr.url);
@@ -657,7 +657,7 @@ fn news_banner_view(
     draft_key: Option<String>,
     p: &Palette,
 ) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // PullRequestNewsBanner.tsx:24–39 and shell.css:8208–8227,8640–8666.
     let (border, fill, ink) = if news.needs_work {
         ("amber-border", l.c("amber-tint"), "amber-text")
@@ -750,7 +750,7 @@ fn news_banner_view(
 
 /// Chip beside/below a pull request link in a conversation reply.
 pub(super) fn pull_link_chip(link: &LinkedPullRequest, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let hover = pull_link_hover(link);
     let word = pull_link_word(link.state);
     let mut chip = row()
@@ -789,7 +789,7 @@ pub(super) fn linked_words(body: &str, style: rune::TextStyle, p: &Palette) -> E
             .wrap_anywhere()
             .selectable(true);
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mut line = row().flex_wrap().shrink();
     for piece in pieces {
         match piece {
@@ -824,7 +824,7 @@ pub(super) fn linked_words(body: &str, style: rune::TextStyle, p: &Palette) -> E
 
 /// Chip for a linked GitHub issue in a conversation reply.
 pub(super) fn issue_link_chip(link: &LinkedIssue, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let hover = issue_link_hover(link);
     let word = issue_link_word(link.state);
     // shell.css `.lc-prlink[data-issue-state=...]`: open green, completed violet, not planned grey; never a pull

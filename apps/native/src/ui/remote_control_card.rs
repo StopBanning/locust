@@ -134,7 +134,7 @@ fn managed() -> bool {
 
 pub(super) fn section(s: &State, p: &Palette) -> Option<El> {
     let state = s.remote_control.as_ref();
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let managed = managed();
     let pending = held_service().as_ref()
         .is_some_and(|service| service.pending.load(Ordering::Acquire) != 0);

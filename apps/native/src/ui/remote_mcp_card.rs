@@ -273,7 +273,7 @@ fn button(l: &crate::look::controls::Look, label: &str, key: String, boxed: bool
 /// Settings' .lc-settingline--sub as scoped by shell.css:25747–25771: the next row of one box, not a left rule.
 pub(super) fn in_door_box(s: &State, p: &Palette, local_apps: El) -> El {
     let Some(remote) = section(s, p) else { return local_apps };
-    let look = crate::look::controls::Look::new(p.dark);
+    let look = crate::look::controls::Look::of(p);
     // shell.css:25607–25622. The remote subrow belongs to this same group (Screens.tsx:3479–3488).
     col().key("remote-mcp-door-box").w_full().max_w(680.0).px(16.0).py(14.0).mb(20.0).radius(crate::look::shape::REMOTE_MCP_CARD_IN_DOOR_BOX_REMOTE_MCP_DOOR_BOX)
         .fill(look.c("text-primary").alpha(0.035)).border(0.5, look.c("text-primary").alpha(0.07))
@@ -313,7 +313,7 @@ fn copy_address(s: &State, l: &crate::look::controls::Look, address: String) -> 
 
 fn section(s: &State, p: &Palette) -> Option<El> {
     let state: &RemoteMcpState = s.remote_mcp.as_ref()?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let on = state.enabled;
     let busy = s.phone_anywhere_link.remote_mcp_change.is_some();
     let switch = crate::look::controls::switch(&l, on, SWITCH_LABEL, busy).key("remote-mcp-switch");
@@ -394,7 +394,7 @@ fn section(s: &State, p: &Palette) -> Option<El> {
 /// The card an app's sign-in becomes, over every screen: the only place it is answered. The first one waiting is shown.
 pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let one = s.remote_mcp.as_ref()?.asking.first()?.clone();
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let digits = format!("{} {}", &one.match_digits[..3.min(one.match_digits.len())], one.match_digits.get(3..).unwrap_or(""));
     let said = format!("From anywhere, through Locust\u{2019}s relay. It sends you back to {}. Allow it only if you started this, and its sign-in page shows {digits}.", one.host);
     let (allow_request, deny_request) = (one.request.clone(), one.request.clone());

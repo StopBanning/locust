@@ -513,7 +513,7 @@ fn teammate_folder_row(s: &State, p: &Palette) -> Option<El> {
     let id = panel.entry["teammateId"].as_str().filter(|id| !id.is_empty())?;
     s.engine.as_ref()?;
     let folder = panel.fields.get(7)?.text.trim();
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // `.lc-folderrow` with its `__path` in mono (`.is-default` when it is the project folder) and `.lc-button`s.
     let mut choices = row().w_full().gap(8.0).center_y()
         .child(text(if folder.is_empty() { "The project folder" } else { folder }.to_owned()).key("team-folder-path").font(l.ty.mono)
@@ -548,7 +548,7 @@ fn teammate_folder_row(s: &State, p: &Palette) -> Option<El> {
 /// line with Change (Cancel while the picker is open) at its right, the chat box's picker opening under it, the effort,
 /// and what the model is used for.
 fn model_row(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let route = shown_route(s);
     let catalog = s.models.get(LEDGER_TARGET);
     let mut row_ = col().key("team-model").w_full().gap(l.t.px("space-2")).child(field_label(&l, "Model"));
@@ -791,7 +791,7 @@ fn tried_rule_sentence(
 fn try_saved_rule(panel: &Panel, p: &Palette) -> El {
     const LABEL: &str = "What would happen if a teammate asked to run:";
     let command = &panel.tried_rule.0.text;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // .lc-ruletry inherits the pane's transparent settingcard and the input's own border (shell.css:10821,25775).
     let mut body = col().key("try-saved-rule").w_full().mt(4.0).gap(l.t.px("space-3"))
         .child(saved_rule_note(&l, LABEL))
@@ -953,7 +953,7 @@ pub(super) fn saved_approvals(s: &State, p: &Palette) -> El {
     use crate::approval_rule_store as rules;
     use crate::look::controls::{Look, deny_button, ghost_button};
     let panel = &s.people_panel;
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let mut body = col().key("saved-approvals").w_full().max_w(680.0).mb(20.0).px(16.0).py(14.0)
         .radius(crate::look::shape::PEOPLE_PANEL_SAVED_APPROVALS).fill(l.c("text-primary").alpha(0.035))
         .box_shadow(rune::Shadow { inset: true, spread: 0.5, color: l.c("text-primary").alpha(0.07), ..Default::default() })
@@ -1034,7 +1034,7 @@ pub(super) fn saved_approvals(s: &State, p: &Palette) -> El {
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
     let panel = &s.people_panel;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     if panel.memory_tab && panel.tab != 2 {
         // `.lc-screen` (shell.css:11521-11527) holds `.lc-screen__header` (`flex: none`, 11529-11538) above
         // `.lc-screen__scroll` (`flex: 1; overflow-y: auto`, 11666-11671): the band stays put, the sections scroll under it.
@@ -1213,7 +1213,7 @@ fn close_form(s: &mut State) {
 /// shell.css:10661-10671), the dialog centred in it. The dialog holds the keyboard as `useModal` does; pressing the dim
 /// does nothing, as in Electron (its scrim has no handler).
 fn teammate_dialog_layer(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let still = s.reduced_motion.get();
     crate::look::motion::dims_in(col().key("team-dialog-scrim"), still)
         .pin(Some(0.0), Some(crate::window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
@@ -1889,7 +1889,7 @@ fn account_row(s: &State, p: &Palette) -> Option<El> {
     if matches.is_empty() && panel.account.is_none() {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let pick_btn = |title: String, key: String, selected: bool| {
         row()
             .child(text(title).font(type_::LABEL).color(if selected { p.text } else { p.secondary }))
@@ -1915,7 +1915,7 @@ fn account_row(s: &State, p: &Palette) -> Option<El> {
 fn team_grid(s: &State, p: &Palette) -> El {
     use crate::team_board::Section;
     let panel = &s.people_panel;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let team = panel.team["teammates"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let mut missions = s.ledger_summaries.clone();
     // Sidebar loads both profiles. Its rows can arrive before their full summaries have been painted.
@@ -2405,7 +2405,7 @@ fn memory_screen(s: &State, p: &Palette) -> El {
 /// other.
 fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
     let panel = &s.people_panel;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let ink = l.c("text-primary");
     // `.lc-screen__scroll:has(.lc-memoryform) > .lc-settings__section` (shell.css:26086-26094): a 680 column, 20 under
     // each, padded 14/16, radius 12, a 3.5% wash of the primary ink and a 0.5 ring of 7%.
@@ -3272,7 +3272,7 @@ fn share_card_picture(s: &State, payload: &Value, dark: bool) -> ShareCardPictur
 
 fn share_card_view(s: &State, p: &Palette) -> El {
     use crate::look::controls::{Look, Tone, button, dialog, primary_button};
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let payload = &s.people_panel.share_card_payload;
     let picture = share_card_picture(s, payload, p.dark);
     let generation = s.people_panel.share_card_generation;

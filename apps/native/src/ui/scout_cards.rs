@@ -1594,7 +1594,7 @@ pub(super) fn invite_team_tile(l: &Look) -> El {
 
 /// Modal dialog opened from Home's `Meet Scout` tile.
 pub(super) fn invite_dialog(s: &State, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let mut body = col()
         .w_full()
         .gap(10.0)

@@ -42,7 +42,7 @@ impl Tab {
 
 pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
     selected_conversation(s)?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // M3: the header icons' one look, fade and press (look::controls::head_glyph), `aria-pressed` while open.
     let icon = crate::look::controls::head_glyph(
         &l,
@@ -231,7 +231,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
     }
     selected_conversation(s)?;
     let reports = reports_for_state(s);
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let header = inspector_head(&l);
     let tabs = inspector_tabs(s.inspector_tab, &l);
     let mut body = col().key("inspector-scroll").w_full().grow(1.0).min_h(0.0)

@@ -100,7 +100,7 @@ fn sheet_view(book: &Workbook, shown: usize, key: Option<WorkbookKey>, p: &Palet
     };
     let shown = shown.min(last);
     let sheet = &book.sheets[shown];
-    let theme = crate::look::tokens(p.dark);
+    let theme = crate::look::controls::Look::of(p).t;
     // .lc-sheet is a 6px stack; a short workbook needn't fill the viewer's available height.
     let mut view = col().key(mode.key("")).w_full().gap(theme.px("space-3")).min_h(0.0);
     if matches!(mode, Mode::Viewer { viewport_height: None }) {
@@ -198,7 +198,7 @@ fn one_line(value: &str) -> std::borrow::Cow<'_, str> {
 fn sheet_grid(sheet: &SheetTable, p: &Palette, mode: Mode) -> El {
     let rows = if mode.compact() { &sheet.rows[..sheet.rows.len().min(COMPACT_ROWS)] } else { &sheet.rows };
 
-    let theme = crate::look::tokens(p.dark);
+    let theme = crate::look::controls::Look::of(p).t;
     let hairline = theme.color("border-hairline");
     let ruled = |e: El| e.border_sides([0.0, 1.0, 1.0, 0.0], hairline).border_layout();
 

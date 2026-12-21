@@ -220,7 +220,7 @@ pub(super) const PENCIL_BOX: f32 = PENCIL_GLYPH + 2.0 * PENCIL_PADDING;
 
 fn pencil(s: &State, ui: usize, words: &str, p: &Palette) -> Option<El> {
     let turn = editable_turn(s, ui)?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let words = words.to_owned();
     let id = turn.clone();
     Some(
@@ -258,7 +258,7 @@ fn link(l: &crate::look::controls::Look, label: &str, key: String, target: Strin
 /// Above a turn an edit touched: a turn this window started again says so (and what was put back), another says it was
 /// edited, and each names the way to the other version.
 pub(super) fn note_above(s: &State, meta: &ledger::Metadata, p: &Palette) -> Option<El> {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let pane = s.ledger.as_ref()?;
     let versions = s.edit.versions.get(&meta.mission_id);
     let ours = s
@@ -287,7 +287,7 @@ pub(super) fn note_above(s: &State, meta: &ledger::Metadata, p: &Palette) -> Opt
 /// Over the box while an earlier message is edited: what sending will do, the tick for the files, and Cancel.
 pub(super) fn line(s: &State, p: &Palette) -> Option<El> {
     let editing = s.edit.editing.as_ref()?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let (total, cannot) = match &editing.offer {
         Some(offer) => (offer.files.len() + offer.cannot.len(), offer.cannot.len()),
         None => (0, 0),

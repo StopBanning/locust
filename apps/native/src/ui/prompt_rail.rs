@@ -333,7 +333,7 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
         return None;
     }
 
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let client_h = s.prompt_rail.viewport_rect[3];
     let scroll_h = s.prompt_rail.column_rect[3];
     // shell.css:728,764–782: the zero-height nav sticks inside the

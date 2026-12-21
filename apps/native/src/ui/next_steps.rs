@@ -183,7 +183,7 @@ pub(super) fn view(
         return None;
     }
 
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // Match `Start all` below (`s.demo || can_start_all(s)`): the demo/picture scene renders enabled buttons at full
     // opacity as Electron does, while `on_press_tx` still guards clicks with `may_start(s)`.
     let disabled = !s.demo && !may_start(s);

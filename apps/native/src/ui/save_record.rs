@@ -115,7 +115,7 @@ fn start_save(s: &mut State, tx: &mut Tx) {
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     // Electron keeps this name during the save and only disables the button (SaveRecordDialog.tsx:73–75).
     let save_label = "Save the record…";
     let mut submit = primary_button(&l, save_label, s.save_record.busy).key("save-record-submit");

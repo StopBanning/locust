@@ -149,7 +149,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     if finding.matches.is_empty() {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mut body = col()
         .key("restore-folders")
         .role("region")

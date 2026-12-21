@@ -210,7 +210,7 @@ fn enable_auto_mode(s: &mut State) {
 /// leaves the box as it was.
 pub(super) fn ask_card(s: &State, p: &Palette) -> Option<El> {
     let ask = s.own_commands.ask.as_ref()?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mono = l.ty.mono.lh(l.ty.mono.size * crate::look::type_::LEADING);
     let mut lines = col().key("command-ask-lines").w_full().pl(l.t.px("space-6")).role("list");
     for line in &ask.lines {
