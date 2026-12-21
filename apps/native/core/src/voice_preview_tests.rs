@@ -160,3 +160,22 @@ fn the_macs_say_produces_the_preview_wave() {
     assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()), 24_000);
     assert_eq!(u16::from_le_bytes(bytes[34..36].try_into().unwrap()), 16);
 }
+
+// case: voicePreview.ts:64–69 — a kept recording is offered only if it passes the audio check.
+#[test]
+fn job183b_an_invalid_companion_greeting_is_not_offered() {
+    let p = Profile::new();
+    let dir = p.1.electron().join(DIRECTORY);
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("maple.webm");
+    let valid = webm(2_000);
+    fs::write(&file, &valid).unwrap();
+    assert_eq!(saved_for_desktop(&p.1, "maple"), Some(valid));
+    for invalid in [webm(999), vec![1; 2_000]] {
+        fs::write(&file, invalid).unwrap();
+        assert!(
+            saved_for_desktop(&p.1, "maple").is_none(),
+            "an invalid WebM in the companion cache must not be offered"
+        );
+    }
+}

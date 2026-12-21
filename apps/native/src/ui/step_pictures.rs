@@ -2,7 +2,7 @@
 //! Files that are missing, denied, unsupported or undecodable leave their row untouched.
 
 use super::*;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Electron's `.lc-threadimage__picture`: never taller than 320 points, never cropped.
 pub(super) const PICTURE_MAX_HEIGHT: f32 = 320.0;
@@ -135,25 +135,39 @@ pub(super) fn fitted(size: [u32; 2], max_w: f32, max_h: f32) -> (f32, f32) {
 /// The picture for `path` in this conversation, when it may be drawn and has decoded.
 pub(super) fn thread_picture(s: &State, path: &str) -> Option<rune::Image> {
     let folder = std::path::PathBuf::from(crate::activity_drawers::foot_workspace(s)?);
-    picture_from(s, path, &folder, &folder)
+    picture_from(s, path, &folder, &folder, || {
+        crate::workspace_image::workspace_image(path, &folder, std::slice::from_ref(&folder)).ok()
+    })
 }
 
 /// FileViewer.tsx:350–352: each page PNG belongs to the opened PDF's folder.
 /// Keep the active thread's cache scope even when the viewer reads a different known root.
 pub(super) fn viewer_pdf_picture(s: &State, path: &str, folder: &Path) -> Option<rune::Image> {
     let active = crate::activity_drawers::foot_workspace(s);
-    picture_from(s, path, folder, active.as_deref().map(Path::new).unwrap_or(folder))
+    picture_from(s, path, folder, active.as_deref().map(Path::new).unwrap_or(folder), || {
+        crate::workspace_image::workspace_image(path, folder, &[folder.to_path_buf()]).ok()
+    })
 }
 
-fn picture_from(s: &State, path: &str, folder: &Path, cache_folder: &Path) -> Option<rune::Image> {
+pub(super) fn column_picture(s: &State, column: &super::compare_view::ColumnFiles, path: &str) -> Option<rune::Image> {
+    let folder = column.folder()?;
+    let scope = column.picture_scope(s)?;
+    picture_from(s, path, folder, &scope, || {
+        let checked = column.file(s, path)?;
+        let image = crate::workspace_image::workspace_image(path, folder, &[folder.to_path_buf()]).ok()?;
+        (image == checked).then_some(image)
+    })
+}
+
+fn picture_from(
+    s: &State, path: &str, folder: &Path, cache_folder: &Path, resolve: impl FnOnce() -> Option<PathBuf>,
+) -> Option<rune::Image> {
     let cache = s.image_cache.as_ref()?;
     scope(s, cache_folder);
     let key = (folder.to_path_buf(), path.to_owned());
     let mut kept = s.thread_pictures.borrow_mut();
     if !kept.contains_key(&key) {
-        let picture = crate::workspace_image::workspace_image(path, folder, std::slice::from_ref(&key.0))
-            .ok()
-            .map(|real| stamped_image(cache, &s.picture_checks.stamps, &key, real));
+        let picture = resolve().map(|real| stamped_image(cache, &s.picture_checks.stamps, &key, real));
         kept.insert(key.clone(), picture);
     }
     let image = kept.get(&key)?.clone()?;
@@ -409,8 +423,24 @@ pub(super) fn activity_file_picture(s: &State, path: &str, after_preview: bool, 
     if !locust_core::image_files::is_image_path(path) { return None; }
     let image = thread_picture(s, path)?;
     let l = crate::look::controls::Look::new(p.dark);
-    let gap = l.t.px("space-5");
     let card = card(&image, path, None, true, l.c("focus-ring"))?;
+    Some(activity_picture_frame(path, after_preview, &l, card))
+}
+
+pub(super) fn column_activity_picture(s: &State, column: &super::compare_view::ColumnFiles, path: &str, after_preview: bool, p: &Palette) -> Option<El> {
+    if !locust_core::image_files::is_image_path(path) { return None; }
+    let image = column_picture(s, column, path)?;
+    let l = crate::look::controls::Look::new(p.dark);
+    let mut card = card(&image, path, None, false, l.c("focus-ring"))?;
+    let (name, file) = (format!("Open {path}"), path.to_owned());
+    let column = column.clone();
+    card = card.role("button").focusable(true).label(name).cursor(rune::Cursor::Pointer)
+        .focus_ring(2.0, 2.0, l.c("focus-ring")).on_press(move |s: &mut State| column.open(s, &file));
+    Some(activity_picture_frame(path, after_preview, &l, card))
+}
+
+fn activity_picture_frame(path: &str, after_preview: bool, l: &crate::look::controls::Look, card: El) -> El {
+    let gap = l.t.px("space-5");
     let frame = row().key(format!("activity-picture:{path}")).w_full();
     // If a diff/preview sits between the row and the thumbnail (ActivityCard.tsx:651–660,1016),
     // the adjacent-sibling inset no longer applies. It has ThreadImage's ordinary 8px block margins.
@@ -419,7 +449,7 @@ pub(super) fn activity_file_picture(s: &State, path: &str, after_preview: bool, 
     } else {
         frame.pt(l.t.px("space-1")).pr(gap).pb(l.t.px("space-4")).pl(gap * 2.0 + 14.0)
     };
-    Some(frame.child(card))
+    frame.child(card)
 }
 
 /// The pictures a reply's `![alt](path)` images name inside the conversation's folder, decoded, for Markdown's image

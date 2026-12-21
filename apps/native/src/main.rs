@@ -1185,6 +1185,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     *s.pet_faces.waker.borrow_mut() = Some(waker.clone());
     s.people_panel.month_job.set_waker(waker.clone());
     s.people_panel.share_card_job.set_waker(waker.clone());
+    people_panel::set_voice_preview_waker(s, waker.clone());
     s.rooms.load_job.set_waker(waker.clone());
     scout_cards::setup_wakers(s, &waker);
     phone_section::setup(s, waker.clone());
@@ -3067,6 +3068,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= take_limits(s);
     changed |= picker_limits::poll(s, chrono::Utc::now().timestamp_millis(), tx);
     changed |= people_panel::poll(s);
+    changed |= people_panel::poll_voice_preview(s, tx);
     changed |= own_models_card::poll(s);
     changed |= key_card::poll(s);
     changed |= runtime_commands_ui::poll(s);
@@ -3836,7 +3838,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let inspector = (!changes_shown && pages::is(s, pages::Page::Conversation))
         .then(|| inspector_panel::panel(s, &p)).flatten();
     // App.tsx:11168–11180: a refusal gives way to Browser/Terminal, unlike a successful FileViewer.
-    let file_viewer_shown = pages::is(s, pages::Page::Conversation) && reply_actions::viewer_in_slot(s);
+    let file_viewer_shown = (pages::is(s, pages::Page::Conversation) && s.compare.file_column.is_none()
+        || compare_view::column_viewer_shown(s)) && reply_actions::viewer_in_slot(s);
     let window = if terminal_shown || changes_shown || file_viewer_shown {
         cx.layout_with("app-window", |r| r[2])
     } else { None };

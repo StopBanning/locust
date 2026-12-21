@@ -1298,12 +1298,18 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
     // The claim on the glass at its floor size, its spacing taken in to sit inside a clean margin, and stepping aside
     // only when even the tightest spacing would not (`home_cover::claim_tracking`). Measured as it will be set, with the
     // window's own fonts, so it never runs into the bezel as Electron's stale measure lets it.
-    let glass_w = m.width as f32 - 2.0 * 9.0 * k - 2.0;
+    // Both borders occupy layout room, including the short-window transform (shell.css:5102–5127,23978–23985).
+    let rim = fit as f32;
+    let bezel_inset = 9.0 * k + rim;
+    let glass_w = m.width as f32 - 2.0 * bezel_inset;
+    let glass_h = m.height as f32 - 2.0 * bezel_inset;
+    let tube_w = glass_w - 2.0 * rim;
+    let tube_h = glass_h - 2.0 * rim;
     // The 10.5 floor is the stylesheet's, and the scale takes it down with the rest.
     let claim_px = (claim_size(at.drawn / fit) * fit) as f32;
     let shout = line.to_uppercase();
     let claim_at = |em: f64| rune::TextStyle::new(claim_px, 400.0).mono().tracking(em as f32 * claim_px);
-    let room = f64::from(glass_w) - 2.0 * locust_core::home_cover::CLAIM_INSET * at.drawn;
+    let room = f64::from(tube_w) - 2.0 * locust_core::home_cover::CLAIM_INSET * at.drawn;
     let tracking = locust_core::home_cover::claim_tracking(
         f64::from(rune::text::measure(&shout, &[], claim_at(locust_core::home_cover::CLAIM_TRACKING), None).0),
         f64::from(rune::text::measure(&shout, &[], claim_at(0.0), None).0),
@@ -1358,25 +1364,24 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
     // `.lc-cover__scan` (shell.css:5131–5142 at 3f8b2e0b2): boot-scan from 0 to 1px, clear through 3px,
     // over both the lockup and the claim. It is drawn after them, as the CSS z-index requires.
     let scan = rune::canvas({
-        let (w, h) = (glass_w, m.height as f32 - 2.0 * 9.0 * k - 2.0);
+        let (w, h) = (tube_w, tube_h);
         let mut shape = rune::Shape::new().view_box(w, h);
         let ink = l.c("boot-scan");
         let mut y = 0.0;
         while y < h {
-            shape = shape.fill(vec![[0.0, y], [w, y], [w, y + 1.0], [0.0, y + 1.0]], ink);
-            y += 3.0;
+            shape = shape.fill(vec![[0.0, y], [w, y], [w, y + rim], [0.0, y + rim]], ink);
+            y += 3.0 * rim;
         }
         #[cfg(test)]
         DRAWN_COVER_SCAN.with(|drawn| drawn.replace(Some(([w, h], shape.clone()))));
         shape
     })
     // CSS absolute inset:0 is inside the glass's 1px cold border, not at its outer edge.
-    .pin(Some(1.0), Some(1.0), Some(1.0), Some(1.0))
+    .pin(Some(rim), Some(rim), Some(rim), Some(rim))
     .key("home-cover-scan")
     .a11y_hidden();
     // `.lc-cover__glass` (shell.css:5112 at 3f8b2e0b2): a radial tube, 130% by 100% of the glass, centred at 50% 40%,
     // hot to mid at 58% to cold at the edge; inside it a 1px glow-soft ring and a cold 14px shadow 2px down.
-    let glass_h = m.height as f32 - 2.0 * 9.0 * k - 2.0;
     let glass = col()
         .w_full()
         .h_full()
@@ -1384,13 +1389,13 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         .radius(crate::look::shape::HOME_PANEL_COVER_GLASS * k)
         .fill(l.c("boot-screen-mid"))
         .radial_gradient(
-            [0.5, 0.4],
-            [1.3 * glass_w, glass_h],
+            [(rim + 0.5 * tube_w) / glass_w, (rim + 0.4 * tube_h) / glass_h],
+            [1.3 * tube_w, tube_h],
             [(0.0, l.c("boot-screen-hot")), (0.58, l.c("boot-screen-mid")), (1.0, l.c("boot-screen-cold"))],
         )
-        .border(1.0, l.c("boot-screen-cold"))
-        .box_shadow(rune::Shadow { spread: 1.0, color: l.c("boot-glow-soft"), inset: true, ..rune::Shadow::default() })
-        .box_shadow(rune::Shadow { y: 2.0, blur: 14.0, color: l.c("boot-screen-cold"), inset: true, ..rune::Shadow::default() })
+        .border(rim, l.c("boot-screen-cold"))
+        .box_shadow(rune::Shadow { spread: rim, color: l.c("boot-glow-soft"), inset: true, ..rune::Shadow::default() })
+        .box_shadow(rune::Shadow { y: 2.0 * rim, blur: 14.0 * rim, color: l.c("boot-screen-cold"), inset: true, ..rune::Shadow::default() })
         .clip_rounded(crate::look::shape::HOME_PANEL_COVER_HOME_COVER_GLASS * k)
         .key("home-cover-glass")
         .on_press_tx(|s: &mut State, tx: &mut Tx| {
@@ -1407,18 +1412,18 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         })
         .child(screen)
         .child(scan)
-        .children(lighting.map(|lit| lockup_tube(l, lit, glass_w, m.height as f32 - 2.0 * 9.0 * k - 2.0)));
+        .children(lighting.map(|lit| lockup_tube(l, lit, glass_w, glass_h)));
     let machine = col()
         .absolute(m.x as f32, m.y as f32)
         .w(m.width as f32)
         .h(m.height as f32)
-        .padding(9.0 * k)
+        .padding(bezel_inset)
         .radius(crate::look::shape::HOME_PANEL_COVER_MACHINE * k)
         // `.lc-cover__machine` (shell.css:5102 at 3f8b2e0b2): the bezel lit from the top, `linear-gradient(170deg,
         // --lc-boot-bezel-hi 8%, --lc-boot-bezel-lo 100%)`, standing off the page on `--lc-shadow-window`.
         .fill(l.c("boot-bezel-hi"))
         .linear_gradient(170f32.to_radians(), [(0.08, l.c("boot-bezel-hi")), (1.0, l.c("boot-bezel-lo"))])
-        .border(1.0, l.c("border-hairline"))
+        .border(rim, l.c("border-hairline"))
         .key("home-cover-machine")
         .child(glass)
         .role("img")
@@ -1973,26 +1978,30 @@ fn card_line(style: rune::TextStyle) -> rune::TextStyle {
 const SHORT_WINDOW_HEIGHT: f32 = 860.0;
 const COVER_FIT: f64 = 0.86;
 
-/// The cover as this window draws it: HomeCover's own placement, then drawn `COVER_FIT` of its size in a short window.
-/// Electron scales the card about its top centre and hands back what the scale no longer paints
-/// (`margin-top: 48px * k * fit`, `margin-bottom: 254px * k * (fit - 1)`), which is the same card at `k * fit`.
+/// HomeCover measures the integer clientWidth, then rounds the machine and face boxes at the untransformed scale
+/// (HomeCover.tsx:435–453,487–495,511–528). The short-window rule scales those already placed boxes around the card's
+/// top centre and hands back their unused height (shell.css:23978–23985).
 fn cover_placed(s: &State) -> (locust_core::home_cover::CoverPlace, f64) {
-    use locust_core::home_cover::{COVER_CAST, COVER_FACE, COVER_HEIGHT, COVER_MACHINE, COVER_REACH, COVER_WIDTH, CoverBox, cover_place};
-    let at = cover_place(s.home.fit.card_width.unwrap_or(0.0), s.home.fit.grow.unwrap_or(1.0));
+    use locust_core::home_cover::{CoverBox, cover_place};
+    let width = s.home.fit.card_width.unwrap_or(HOME_COLUMN_FLOOR as f64);
+    let at = cover_place(width.round(), s.home.fit.grow.unwrap_or(1.0));
     if !window_short() {
         return (at, 1.0);
     }
-    let drawn = at.drawn * COVER_FIT;
-    let origin_x = ((at.scale - drawn) * COVER_WIDTH / 2.0).round();
-    let place = |v: f64| (v * drawn).round();
-    let face = |bot: &locust_core::home_cover::CoverBot| CoverBox { x: origin_x + place(bot.x), y: place(bot.y), width: place(COVER_FACE), height: place(COVER_FACE) };
+    let inset = width * (1.0 - COVER_FIT) / 2.0;
+    let fit_box = |b: CoverBox| CoverBox {
+        x: inset + b.x * COVER_FIT,
+        y: b.y * COVER_FIT,
+        width: b.width * COVER_FIT,
+        height: b.height * COVER_FIT,
+    };
     let fitted = locust_core::home_cover::CoverPlace {
-        drawn,
-        origin_x,
-        machine: CoverBox { x: origin_x + place(COVER_MACHINE.x), y: place(COVER_MACHINE.y), width: place(COVER_MACHINE.width), height: place(COVER_MACHINE.height) },
-        faces: [face(&COVER_CAST[0]), face(&COVER_CAST[1]), face(&COVER_CAST[2])],
-        height: COVER_HEIGHT * drawn,
-        reach: COVER_REACH * drawn,
+        drawn: at.drawn * COVER_FIT,
+        origin_x: inset + at.origin_x * COVER_FIT,
+        machine: fit_box(at.machine),
+        faces: at.faces.map(fit_box),
+        height: at.height * COVER_FIT,
+        reach: at.reach * COVER_FIT,
         ..at
     };
     (fitted, COVER_FIT)

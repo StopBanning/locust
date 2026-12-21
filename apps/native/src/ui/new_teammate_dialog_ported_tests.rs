@@ -842,3 +842,179 @@ fn job182_a15_a_short_role_centers_beside_a_wrapping_description() {
     }
     assert!(uneven, "the narrow fixture must contain unequal descriptions");
 }
+
+#[derive(Default)]
+struct PreviewTrace {
+    started: std::sync::atomic::AtomicUsize,
+    dropped: std::sync::atomic::AtomicUsize,
+    finished: std::sync::atomic::AtomicBool,
+    no_output: std::sync::atomic::AtomicBool,
+}
+struct PreviewAudio(Arc<PreviewTrace>);
+struct PreviewLease(Arc<PreviewTrace>);
+impl locust_core::voice_audio::Audio for PreviewAudio {
+    fn record(&self, _: &std::sync::atomic::AtomicBool) -> Result<Box<dyn locust_core::voice_audio::Recording>, String> {
+        panic!("A kept greeting must never open the microphone")
+    }
+    fn call(&self, _: &std::sync::atomic::AtomicBool) -> Result<Box<dyn locust_core::voice_audio::AudioPeer>, String> {
+        panic!("A kept greeting must never start a call")
+    }
+    fn play(&self, audio: &[u8]) -> Result<Box<dyn locust_core::voice_audio::Playback>, String> {
+        assert!(locust_core::voice_preview::valid_greeting(audio));
+        if self.0.no_output.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("No audio output device is available.".into());
+        }
+        self.0.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Box::new(PreviewLease(Arc::clone(&self.0))))
+    }
+}
+impl locust_core::voice_audio::Playback for PreviewLease {
+    fn finished(&self) -> bool {
+        self.0.finished.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+impl Drop for PreviewLease {
+    fn drop(&mut self) {
+        self.0.dropped.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn voice_preview_fixture(voice: Option<&str>) -> (Temp, Runtime<State>, Arc<PreviewTrace>) {
+    let mut teammate = wren();
+    teammate["voice"] = json!(voice);
+    let (dir, store) = store_with(&teammate);
+    if let Some(voice) = voice {
+        let mut kept = vec![0; 1000];
+        kept[..4].copy_from_slice(&[0x1a, 0x45, 0xdf, 0xa3]);
+        locust_core::voice_preview::save(&store, voice, &kept).unwrap();
+    }
+    let mut s = state(Some(teammate));
+    // The mounted action wears the real window poll, which bypasses data work in demo mode.
+    s.demo = false;
+    s.data = Some(store);
+    s.browser.initialized = true;
+    s.voice = crate::voice_panel::Panel::picture();
+    let trace = Arc::<PreviewTrace>::default();
+    s.voice.audio = Some(Arc::new(PreviewAudio(Arc::clone(&trace))));
+    (dir, draw_screen(s, (1219.0, 3000.0)), trace)
+}
+
+fn preview_button(rt: &Runtime<State>) -> ElementInfo {
+    info(rt, "team-voice-play")
+}
+
+fn wait_for_preview_state(
+    rt: &mut Runtime<State>,
+    why: &str,
+    reached: impl Fn(&Runtime<State>) -> bool,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !reached(rt) {
+        assert!(std::time::Instant::now() < deadline, "{why}");
+        rt.update_if(|s, tx| crate::poll_data(s, 0.0, tx));
+        rt.frame(0.0);
+        if !reached(rt) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+fn wait_for_preview(rt: &mut Runtime<State>, trace: &PreviewTrace, count: usize) {
+    wait_for_preview_state(rt, "the kept greeting never starts", |rt| {
+        trace.started.load(std::sync::atomic::Ordering::SeqCst) == count
+            && texts(rt).iter().any(|t| t == "Stop")
+    });
+}
+
+// case: VoicePlay.tsx:25–37,41–48 — second press stops the only playing greeting.
+#[test]
+fn job183_a16_a_second_press_stops_the_only_mounted_preview() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (_dir, mut rt, trace) = voice_preview_fixture(Some("maple"));
+    assert_eq!(preview_button(&rt).label.as_deref(), Some("Hear Maple"));
+    press_at(&mut rt, "team-voice-play");
+    assert_eq!(preview_button(&rt).label.as_deref(), Some("Stop Maple"));
+    assert!(texts(&rt).iter().any(|t| t == "Getting Maple…"));
+    wait_for_preview(&mut rt, &trace, 1);
+    assert!(texts(&rt).iter().any(|t| t == "Stop"));
+    press_at(&mut rt, "team-voice-play");
+    assert_eq!(trace.started.load(SeqCst), 1, "a stop is not another start");
+    assert_eq!(trace.dropped.load(SeqCst), 1, "the live lease is released");
+    assert_eq!(preview_button(&rt).label.as_deref(), Some("Hear Maple"));
+}
+
+// case: VoicePlay.tsx:20,34–37 — end and unmount stop the preview and release it.
+#[test]
+fn job183_a16_end_and_dialog_close_release_the_preview_and_restore_idle() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (_dir, mut rt, trace) = voice_preview_fixture(Some("maple"));
+    press_at(&mut rt, "team-voice-play");
+    wait_for_preview(&mut rt, &trace, 1);
+    trace.finished.store(true, SeqCst);
+    wait_for_preview_state(&mut rt, "the ended greeting never returns to idle", |rt| {
+        preview_button(rt).label.as_deref() == Some("Hear Maple")
+            && trace.dropped.load(SeqCst) == 1
+    });
+    assert_eq!(preview_button(&rt).label.as_deref(), Some("Hear Maple"));
+    assert_eq!(trace.dropped.load(SeqCst), 1);
+    trace.finished.store(false, SeqCst);
+    press_at(&mut rt, "team-voice-play");
+    wait_for_preview(&mut rt, &trace, 2);
+    press_at(&mut rt, "team-dialog-close");
+    assert_eq!(trace.dropped.load(SeqCst), 2, "closing cancels before another poll");
+    assert!(!rt.state.people_panel.form_open);
+    rt.update(|s, _| edit(s, Some("tm_wren")));
+    rt.frame(0.0);
+    assert_eq!(preview_button(&rt).label.as_deref(), Some("Hear Maple"));
+}
+
+// case: VoicePlay.tsx:41–48 — Tell why Hear it waits when Talk's own voice is held.
+#[test]
+fn job183_a16_talks_own_keeps_the_preview_disabled() {
+    let (_dir, mut rt, trace) = voice_preview_fixture(None);
+    let button = preview_button(&rt);
+    assert!(!button.focusable);
+    assert_eq!(button.label.as_deref(), Some("Pick a voice to hear it"));
+    assert_eq!(button.help.as_deref(), Some("Pick a voice to hear it"));
+    assert!(texts(&rt).iter().any(|t| t == "Hear it"));
+    press_at(&mut rt, "team-voice-play");
+    assert_eq!(trace.started.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+// case: VoicePlay.tsx:22,33–37,50 — no host mounts no preview; refused playback restores the button.
+#[test]
+fn job183_a16_no_preview_host_or_output_is_not_a_playing_sample() {
+    let (_dir, mut rt, trace) = voice_preview_fixture(Some("maple"));
+    trace.no_output.store(true, std::sync::atomic::Ordering::SeqCst);
+    press_at(&mut rt, "team-voice-play");
+    wait_for_preview_state(&mut rt, "the player refusal never lands", |rt| {
+        preview_button(rt).label.as_deref() == Some("Hear Maple")
+    });
+    assert!(texts(&rt).iter().any(|t| t == "The kept greeting could not play."));
+    assert_eq!(trace.started.load(std::sync::atomic::Ordering::SeqCst), 0);
+    rt.update(|s, _| s.voice.audio = None);
+    wait_for_preview_state(&mut rt, "the preview control must leave when its host is removed", |rt| {
+        !has(rt, "team-voice-play")
+    });
+    assert!(!has(&rt, "team-voice-play"));
+    assert!(has(&rt, "team-voice"), "the voice choice still works with no preview host");
+}
+
+// case: voicePreview.ts:64–69 — a host with no kept greeting and no live preview reports unavailable, never fakes sound.
+#[test]
+fn job183_a16_an_uncached_greeting_explains_the_unavailable_first_call() {
+    let (dir, mut rt, trace) = voice_preview_fixture(Some("maple"));
+    std::fs::remove_file(dir.0.join("native/voice-previews/maple.webm")).unwrap();
+    press_at(&mut rt, "team-voice-play");
+    wait_for_preview_state(&mut rt, "the missing greeting never lands", |rt| {
+        preview_button(rt).label.as_deref() == Some("Hear Maple")
+    });
+    let note = info(&rt, "team-voice-preview-note");
+    let l = look();
+    assert_eq!(note.text.as_deref(), Some("Maple cannot be played here."));
+    assert_eq!(note.role, "status");
+    assert!(same(note.text_color.unwrap(), colour(&l, ".lc-voiceplay__note", "color")));
+    let leading: f32 = l.t.raw(token(decl("body", "line-height"))).parse().unwrap();
+    assert!(near(note.rect[3], length(&l, decl(".lc-voiceplay__note", "font-size")) * leading));
+    assert_eq!(trace.started.load(std::sync::atomic::Ordering::SeqCst), 0);
+}

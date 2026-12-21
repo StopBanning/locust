@@ -34,6 +34,7 @@ use locust_core::ledger;
 use locust_core::native::{self, Origin, SlotOrigin};
 use locust_core::routine_copy::BringIn;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -159,6 +160,7 @@ pub(super) struct CompareState {
     pub(super) compares: Vec<Compare>,
     pub(super) loaded: bool,
     pub(super) active_id: Option<String>,
+    pub(super) file_column: Option<ColumnFiles>,
     scroll: CompareScroll,
     focused: Option<(String, CompareSlotId)>,
     pub(super) problem: Option<String>,
@@ -3195,7 +3197,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 scroll.columns[idx].place(scroll.port);
                 tx.live_only();
             })
-            .child(column_answer(s, p, slot, newest_index, format!("compare-said-{letter}")));
+            .child(column_answer(s, p, cmp, slot, newest_index, format!("compare-said-{letter}")));
 
         // What your check said in its copy after that turn (0.810): its judges read the same.
         if let Some(chk) = check
@@ -3324,7 +3326,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 .border_sides([0.0, 0.0, 0.0, if at == 0 { 0.0 } else { 1.0 }], l.c("border-card"));
             if !rail {
                 cell = cell.role("group").label(format!("{}'s answer", col_names[at]))
-                    .child(column_answer(s, p, slot, index, format!("compare-said-{}-{index}", slot.slot.as_str())));
+                    .child(column_answer(s, p, cmp, slot, index, format!("compare-said-{}-{index}", slot.slot.as_str())));
                 if slot.mission_ids.len().saturating_sub(1) == index && !col_running[at]
                     && let Some(check) = &col_checks[at] {
                     cell = cell.child(column_check_card(slot.slot, check, p, s));
@@ -3684,16 +3686,169 @@ fn compare_questions(cmp: &Compare, snapshots: &HashMap<String, ledger::Snapshot
     })).collect()
 }
 
+/// CompareView.tsx:411–418,436–448: a file action belongs to the specific recorded column,
+/// including when another conversation or a second column has a file with the same name.
+#[derive(Clone)]
+pub(super) struct ColumnFiles {
+    compare: String,
+    slot: CompareSlotId,
+    mission: String,
+    folder: Option<PathBuf>,
+    pub(super) runtime: String,
+    pub(super) running: bool,
+}
+
+enum ColumnFileRefusal { Missing, Outside }
+
+impl ColumnFiles {
+    fn drawn(s: &State, compare: &Compare, slot: &locust_core::compare::CompareSlot, mission: &str, snap: &ledger::Snapshot) -> Self {
+        Self {
+            compare: compare.compare_id.clone(), slot: slot.slot, mission: mission.to_owned(),
+            folder: Self::folder_of(s, compare, slot.slot, mission),
+            runtime: slot.route.runtime.clone(), running: snap.running,
+        }
+    }
+
+    fn folder_of(s: &State, compare: &Compare, slot: CompareSlotId, mission: &str) -> Option<PathBuf> {
+        if compare.changes && compare.changes_in != Some(ChangesIn::Folder) {
+            if compare.settled || compare.kept.as_ref().is_some_and(|kept| kept.slot != slot) {
+                return None;
+            }
+            // Same safe name as compare_copies.rs. The draw records the configured path without
+            // a filesystem probe on every frame, even for historical cells.
+            let id = compare.compare_id.strip_prefix("cmp_")?;
+            if !(1..=40).contains(&id.len()) || !id.bytes().all(|c| c.is_ascii_alphanumeric()) { return None; }
+            return Some(compare_root(s.data.as_ref()?).join(locust_core::compare::compare_tree_id(&compare.compare_id, slot)));
+        }
+        // An in-folder turn's admitted cwd is its authority. The selected teammate's current folder is not.
+        let snap = s.compare.snapshots.get(mission)?;
+        let cwd = Path::new(snap.turn_metas.iter().find(|m| m.mission_id == mission)?.cwd.as_deref()?);
+        cwd.is_absolute().then(|| cwd.to_owned())
+    }
+
+    pub(super) fn folder(&self) -> Option<&Path> { self.folder.as_deref() }
+
+    pub(super) fn picture_scope(&self, s: &State) -> Option<PathBuf> {
+        Some(s.data.as_ref()?.root().join("compare-picture-cache").join(&self.compare))
+    }
+
+
+    fn matches(&self, s: &State, compare: &Compare) -> bool {
+        s.compare.active_id.as_deref() == Some(self.compare.as_str())
+            && compare.compare_id == self.compare
+            && compare.slots.iter().any(|slot| slot.slot == self.slot && slot.mission_ids.contains(&self.mission))
+            && !(compare.changes && compare.changes_in != Some(ChangesIn::Folder)
+                && (compare.settled || compare.kept.as_ref().is_some_and(|kept| kept.slot != self.slot)))
+    }
+
+    pub(super) fn active(&self, s: &State) -> bool {
+        pages::is(s, pages::Page::Compare) && s.compare.compares.iter().any(|c| self.matches(s, c))
+    }
+
+    /// Called only for the file actions, not to draw a diff. Validate again against the durable comparison record,
+    /// since Keep can remove a column between painting its control and dispatching a press.
+    fn current_folder(&self, s: &State) -> Option<PathBuf> {
+        if !self.active(s) { return None; }
+        let data = s.data.as_ref()?;
+        let current = locust_core::compare::CompareStore::from_store(data).ok()?.get(&self.compare).ok()??;
+        if !self.matches(s, &current) { return None; }
+        let folder = self.folder()?;
+        if Self::folder_of(s, &current, self.slot, &self.mission).as_deref() != Some(folder) { return None; }
+        let root = folder.canonicalize().ok()?;
+        if current.changes && current.changes_in != Some(ChangesIn::Folder) {
+            // The configured root itself can be a symlink, but the named copy inside it cannot.
+            let copy_root = compare_root(data).canonicalize().ok()?;
+            if root != copy_root.join(locust_core::compare::compare_tree_id(&current.compare_id, self.slot)) { return None; }
+            if let Some(recorded) = s.compare.snapshots.get(&self.mission)
+                .and_then(|snap| snap.turn_metas.iter().find(|m| m.mission_id == self.mission))
+                .and_then(|m| m.cwd.as_deref())
+                && Path::new(recorded).canonicalize().ok().as_ref() != Some(&root) { return None; }
+        }
+        Some(root)
+    }
+
+    fn file_at(&self, root: &Path, path: &str) -> Result<PathBuf, ColumnFileRefusal> {
+        let wanted = self.folder().unwrap_or(root).join(path);
+        match wanted.canonicalize() {
+            Ok(resolved) if resolved.is_file() && resolved.starts_with(root) => Ok(resolved),
+            // Only a missing file in a retained, authorized worktree gets the ordinary reader refusal.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound
+                && (crate::file_menu::contains(root, &wanted)
+                    || self.folder().is_some_and(|folder| crate::file_menu::contains(folder, &wanted))) => Err(ColumnFileRefusal::Missing),
+            _ => Err(ColumnFileRefusal::Outside),
+        }
+    }
+
+    pub(super) fn file(&self, s: &State, path: &str) -> Option<PathBuf> {
+        self.file_at(&self.current_folder(s)?, path).ok()
+    }
+
+    pub(super) fn file_for_copy(&self, s: &State, path: &str) -> Result<PathBuf, Option<&'static str>> {
+        let root = self.current_folder(s).ok_or(None)?;
+        self.file_at(&root, path).map_err(|why| match why {
+            ColumnFileRefusal::Missing => Some(locust_core::text_files::NOT_THERE),
+            ColumnFileRefusal::Outside => None,
+        })
+    }
+
+    pub(super) fn open(&self, s: &mut State, path: &str) {
+        let Some(root) = self.current_folder(s) else { return };
+        let target = |path: String| super::reply_actions::FileTarget { path, start: 0, end: 0 };
+        match self.file_at(&root, path) {
+            Ok(file) => super::reply_actions::open_file_in(s, target(file.to_string_lossy().into_owned()), Some(&root)),
+            Err(ColumnFileRefusal::Missing) => super::reply_actions::install_view(
+                s, target(path.to_owned()), Err(locust_core::text_files::NOT_THERE.into()), Some(&root),
+            ),
+            Err(ColumnFileRefusal::Outside) => return,
+        }
+        s.compare.file_column = Some(self.clone());
+    }
+
+    pub(super) fn reveal(&self, s: &mut State, key: &str, path: &str) {
+        let Some(root) = self.current_folder(s) else { return };
+        let file = match self.file_at(&root, path) {
+            Ok(file) => file,
+            Err(ColumnFileRefusal::Missing) => {
+                s.handed_file_refusal = Some((key.to_owned(), locust_core::text_files::NOT_THERE.into()));
+                return;
+            }
+            Err(ColumnFileRefusal::Outside) => return,
+        };
+        #[cfg(test)]
+        if compare_column_files_tests::capture_reveal(&file) { return; }
+        s.handed_file_refusal = crate::file_menu::reveal_path(&file).err().map(|err| (key.to_owned(), err));
+    }
+}
+
+pub(super) fn column_viewer_shown(s: &State) -> bool {
+    s.compare.file_column.as_ref().is_some_and(|owner| owner.active(s))
+}
+
 /// CompareView.tsx:404–449: the shared ask is above the columns. Each answer renders its
-/// own recorded turn, with the thread's prose and thought disclosures, but no face gutter.
+/// own recorded turn, with the thread's activity and prose, but no face gutter.
 /// Copy still reads just the words, through compare_turn_answer.
-fn column_answer(s: &State, p: &Palette, slot: &locust_core::compare::CompareSlot, at: usize, key: String) -> El {
+fn column_answer(s: &State, p: &Palette, cmp: &Compare, slot: &locust_core::compare::CompareSlot, at: usize, key: String) -> El {
     let mission = slot.mission_ids.get(at);
     let snapshot = mission.and_then(|id| s.compare.snapshots.get(id));
     if let Some(snap) = snapshot {
         let mut reply = col().w_full().min_w(0.0).gap(crate::look::controls::Look::new(p.dark).t.px("space-4"));
         let mut any = false;
-        for item in compare_own_turn(snap) {
+        use locust_core::steps_fold::{Piece, thread_pieces};
+        let items = compare_own_turn(snap);
+        let column = ColumnFiles::drawn(s, cmp, slot, mission.expect("a column snapshot has a mission"), snap);
+        let scope = format!("compare/{}/{key}/{}", cmp.compare_id, snap.tip);
+        for piece in thread_pieces(items, snap.running) {
+            let item = match piece {
+                Piece::Item(at) => &items[at],
+                Piece::Steps { group, .. } => {
+                    let grouped: Vec<_> = group.items.iter().map(|&at| items[at].clone()).collect();
+                    any = true;
+                    reply = reply.child(crate::activity_drawers::activity_group_for_column(
+                        &grouped, p, s, &scope, group.position, &column,
+                    ));
+                    continue;
+                }
+            };
             match item {
                 ledger::Item::Assistant { text: body, r#final, .. } => {
                     let shown = locust_core::protocol_tags::shown_text_shared(body);
@@ -3719,10 +3874,9 @@ fn column_answer(s: &State, p: &Palette, slot: &locust_core::compare::CompareSlo
                             .omit_unavailable_images().render(&style));
                     }
                 }
-                ledger::Item::Thought { .. } => {
+                ledger::Item::Plan { .. } => {
                     any = true;
-                    let scope = format!("compare/{}/{key}/{}", s.compare.active_id.as_deref().unwrap_or(""), snap.tip);
-                    reply = reply.child(crate::activity_drawers::activity_item(item, p, s, &scope));
+                    reply = reply.child(crate::activity_drawers::activity_plan_for_column(item, p, s, &scope, &column));
                 }
                 _ => (),
             }
@@ -5595,3 +5749,7 @@ mod compare_judge_readiness_tests;
 #[cfg(test)]
 #[path = "compare_judge_note_tests.rs"]
 mod compare_judge_note_tests;
+
+#[cfg(test)]
+#[path = "compare_column_files_tests.rs"]
+mod compare_column_files_tests;

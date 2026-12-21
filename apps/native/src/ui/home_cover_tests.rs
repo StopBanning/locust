@@ -602,7 +602,7 @@ fn the_mounted_home_cast_matches_terminal_faces_and_a_settled_sleeper() {
     }
 }
 
-// case: HomeCover.tsx:49–50,127,276,435–453; shell.css:23992–23999,7339–7354.
+// case: HomeCover.tsx:49–50,127,276,435–453,511–528; shell.css:23978–23985,7339–7354.
 #[test]
 fn mounted_home_gives_the_cover_cast_and_cards_their_electron_sizes() {
     const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
@@ -636,15 +636,18 @@ fn mounted_home_gives_the_cover_cast_and_cards_their_electron_sizes() {
         for _ in 0..16 { rt.frame(0.25); }
         let [_, _, w, h] = rect(&rt, "home-cover");
         let round = |x: f64| (x * 1000.0).round() / 1000.0;
-        let scale = round(f64::from(w) / width);
+        let scale = round(f64::from(w.round()) / width);
         let grown = round(scale * rt.state.home.fit.grow.unwrap() * home_scale);
         let fit = if short { short_fit } else { 1.0 };
         assert!((f64::from(h) - height * grown * fit).abs() <= 1.0,
             "the mounted cover uses Electron’s own canvas and short-window scale");
         for key in ["wren", "atlas", "sable"] {
             let box_ = rect(&rt, &format!("home-cover-face-{key}"));
-            let expect = if short { (face * grown * fit).round() } else { (face * grown).round() } as f32;
-            assert_eq!(box_[2..], [expect, expect], "{key}: same face square as Electron");
+            // HomeCover rounds the local face size, then the CSS short-window rule transforms it.
+            let expect = ((face * grown).round() * fit) as f32;
+            // Rune reports layout on a 1/64-point grid.
+            assert!(box_[2..].iter().all(|side| (side - expect).abs() <= 1.0 / 64.0),
+                "{key}: {:?}, Electron's face square is {expect}", &box_[2..]);
         }
         let card = rect(&rt, "home-card-codec");
         if !short {

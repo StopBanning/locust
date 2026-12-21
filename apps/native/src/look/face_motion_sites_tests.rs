@@ -34,20 +34,24 @@ fn without_tests(text: &str) -> &str {
     &text[..at.unwrap_or(text.len())]
 }
 
-// Electron TeammateBot.tsx:361 — the default is subtle; pin only explicit Full sites.
+// Electron only-the-face-you-talk-to-hops.test.ts:37–43; TeammateBot.tsx:361.
+// case: is full in three places only: the face beside the live line, the New teammate preview, and the teammate on a call
 #[test]
-fn the_window_asks_for_full_motion_only_in_the_buddy_view_and_look_pickers_preview() {
+fn is_full_in_three_places_only_the_face_beside_the_live_line_the_new_teammate_preview_and_the_teammate_on_a_call() {
     let mut asking: Vec<(String, usize)> = window_sources()
         .into_iter()
-        .filter(|(name, _)| !name.ends_with("look/bot_stage.rs") && !name.ends_with("look/face_motion_sites_tests.rs"))
+        // Buddy View is the desktop pet surface, not a teammate copy inside the main window.
+        .filter(|(name, _)| !name.ends_with("look/bot_stage.rs") && !name.ends_with("buddy_view.rs"))
         .map(|(name, text)| {
             let at = name.split("/src/").nth(1).unwrap_or(&name).to_owned();
-            (at, without_tests(&text).matches("BotMotionLevel::Full").count())
+            // External test modules do not contribute literals to the file. VoicePanel has two
+            // such declarations before its real strip, so don't cut off the rest of the file.
+            (at, text.matches("BotMotionLevel::Full").count())
         })
         .filter(|(_, n)| *n > 0)
         .collect();
     asking.sort();
-    assert_eq!(asking, vec![("buddy_view.rs".to_owned(), 1), ("ui/look_picker.rs".to_owned(), 1)]);
+    assert_eq!(asking, vec![("ui/look_picker.rs".to_owned(), 1), ("ui/messages.rs".to_owned(), 1), ("ui/voice_panel.rs".to_owned(), 1)]);
 }
 
 // case: is never computed, so the list above is the whole list
@@ -77,4 +81,25 @@ fn the_sidebar_and_the_rail_and_settings_leave_faces_subtle() {
     }
     let sidebar = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui/sidebar.rs")).unwrap();
     assert!(sidebar.contains("BotMotionLevel::Subtle"));
+}
+
+// Electron ThreadItems.tsx:1373–1411; NewTeammateDialog.tsx:509–516.
+#[test]
+fn the_real_live_line_and_new_teammate_preview_ask_the_stage_for_full_motion() {
+    use crate::look::faces::take_drawn_motion;
+    use locust_core::bot_rig::BotMotionLevel;
+    let _ = take_drawn_motion("thread-live");
+    let _ = take_drawn_motion("team-look-preview");
+    let mut live = crate::messages::tests_live_state();
+    let face = crate::messages::tests_live_face(&mut live);
+    assert_eq!([face.rect[2], face.rect[3]], [34.0, 34.0]);
+    assert_eq!(take_drawn_motion("thread-live"), Some(BotMotionLevel::Full));
+
+    let mut state = crate::State::default();
+    crate::people_panel::open_new(&mut state);
+    let mut dialog = rune::Runtime::new(state, |s, _| {
+        crate::people_panel::edit_form(s, &crate::Palette::new(true))
+    }, (1219.0, 800.0), rune::Env::new(true, 1.0));
+    dialog.frame(0.0);
+    assert_eq!(take_drawn_motion("team-look-preview"), Some(BotMotionLevel::Full));
 }

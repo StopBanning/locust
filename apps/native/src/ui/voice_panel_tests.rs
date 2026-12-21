@@ -1072,3 +1072,75 @@ fn the_voice_microphone_focus_ring_reads_the_global_keyboard_rule() {
         rt.pointer_up(x, y);
     }
 }
+
+// Electron VoiceCall.tsx:301,322–331: the face in the named call is Full; Home has its orb and no teammate face.
+#[test]
+fn a_named_call_mounts_its_teammates_full_face_and_home_does_not() {
+    use crate::look::faces::{drawn_presence, take_drawn_motion};
+    use crate::look::bot_stage::PresenceDot;
+    use locust_core::bot_rig::BotMotionLevel;
+
+    let mut s = State::default();
+    crate::scenes::team_scene(&mut s);
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    s.selected = 0;
+    s.voice.platform = Some("darwin");
+    let (started, events) = on_call(&mut s, "m_call", false);
+    let target = conversation_draft_key(&s);
+    s.voice.call.as_mut().unwrap().target = target;
+    s.voice.call_name = Some("Codec".into());
+    let _ = take_drawn_motion("voice-call-teammate");
+    let mut rt = window(s);
+    rt.poll = None;
+    assert_eq!(take_drawn_motion("voice-call-teammate"), Some(BotMotionLevel::Full));
+    assert!(rt.find("voice-chatgpt-orb").is_none(), "a named call is not the Home call");
+    started.send(Ok("answer".into())).unwrap();
+    events.send(CallEvent::Working(true)).unwrap();
+    rt.update(|s, tx| { poll_call(s, 2.0, tx); });
+    rt.frame(0.05);
+    assert_eq!(drawn_presence("voice-call-teammate"), Some(Some(PresenceDot::Working)));
+    events.send(CallEvent::Asks {
+        id: "call-decision".into(),
+        question: locust_core::runtime::codex_voice::ConnectorQuestion {
+            what: "Check status".into(), detail: String::new(), fields: vec![],
+        },
+    }).unwrap();
+    rt.update(|s, tx| { poll_call(s, 3.0, tx); });
+    rt.frame(0.05);
+    assert_eq!(drawn_presence("voice-call-teammate"), Some(Some(PresenceDot::Waiting)));
+    click(&mut rt, "voice-call-end");
+    let _ = take_drawn_motion("voice-call-teammate");
+    rt.update(|s, _| { s.voice.call = None; });
+    rt.frame(0.05);
+    assert_eq!(take_drawn_motion("voice-call-teammate"), None, "ended receipt has no face");
+
+    let mut home = State::default();
+    home.voice.platform = Some("darwin");
+    let (_started, _events) = on_call(&mut home, "m_home", false);
+    let rt = window(home);
+    assert_eq!(take_drawn_motion("voice-call-teammate"), None);
+    assert!(rt.find("voice-chatgpt-orb").is_some());
+}
+
+// Electron a-call-sums-up-what-it-handed-out.test.tsx:46–49; VoiceCall.tsx:349–355.
+// case: open nothing while the call is on: opening a conversation would leave the one the call lives in
+#[test]
+fn open_nothing_while_the_call_is_on_opening_a_conversation_would_leave_the_one_the_call_lives_in() {
+    let mut s = sidebar_with(&["m_note"]);
+    s.recent[0].state = "running".into();
+    s.voice.platform = Some("darwin");
+    let (_started, events) = on_call(&mut s, "m_call", true);
+    let mut rt = window(s);
+    rt.poll = None;
+    events.send(CallEvent::HandedStarted {
+        mission_id: "m_note".into(), name: "Wren".into(), task: "Draft the release note".into(),
+    }).unwrap();
+    rt.update(|s, tx| { poll_call(s, 2.0, tx); });
+    rt.frame(0.05);
+    let rows = rt.elements();
+    assert!(rows.iter().any(|e| e.key.as_deref() == Some("voice-home-handoff-m_note")));
+    assert!(rows.iter().any(|e| e.text.as_deref() == Some("Working")));
+    assert!(rt.find("voice-home-handoff-open-m_note").is_none());
+    click(&mut rt, "voice-call-end");
+    assert!(rt.find("voice-home-handoff-open-m_note").is_some(), "the saved summary can leave the call");
+}

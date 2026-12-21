@@ -207,3 +207,7 @@ pub(crate) const COMMAND_PALETTE_ENTRY_SCALE: f32 = 0.98;
 // .lc-dialog mounts with lcDialogIn, shell.css:10678–10682,10716.
 pub(crate) const ROUTINE_DIALOG_ENTRY: rune::Curve =
     rune::Curve::tween(0.220, COMMAND_PALETTE_HEIGHT_EASE);
+
+/// VoicePlay.tsx:32–37 receives an audio completion callback; the Native Playback lease
+/// exposes a completion flag. Only a playing preview asks the window to observe it.
+pub(crate) const VOICE_PREVIEW_COMPLETION_POLL: std::time::Duration = std::time::Duration::from_millis(50);

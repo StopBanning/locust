@@ -1,5 +1,7 @@
 use super::*;
 use serde_json::{Value, json};
+#[path = "team_voice_preview.rs"]
+mod voice_preview;
 #[derive(Default)]
 pub(super) struct Panel {
     pub model_open: bool,
@@ -37,6 +39,7 @@ pub(super) struct Panel {
     memory_error: Option<String>,
     /// The edit form is open (a teammate's pencil, or New teammate); closed, the Team screen is the cards alone.
     pub form_open: bool,
+    voice_preview: voice_preview::Preview,
     home_form_visit: Option<u64>,
     /// The teammate whose remove button was pressed once, asking before it removes (Electron's armed confirm).
     pub removing: Option<String>,
@@ -147,12 +150,24 @@ pub(super) fn open_home_new(s: &mut State) {
 /// App.tsx:11610–11624 (3f8b2e0b2): New/Edit teammate is mounted in the
 /// shell, not inside the Team or Home workroom that opened it.
 pub(super) fn teammate_dialog(s: &State, p: &Palette) -> Option<El> {
+    teammate_dialog_open(s).then(|| teammate_dialog_layer(s, p))
+}
+
+fn teammate_dialog_open(s: &State) -> bool {
     let panel = &s.people_panel;
     let from_home = crate::pages::is(s, crate::pages::Page::Home)
         && panel.home_form_visit == Some(s.page_visit);
     let from_team = crate::pages::is(s, crate::pages::Page::Team)
         && !panel.memory_tab && panel.tab != 2 && panel.home_form_visit.is_none();
-    (panel.form_open && (from_home || from_team)).then(|| teammate_dialog_layer(s, p))
+    panel.form_open && (from_home || from_team)
+}
+
+pub(super) fn set_voice_preview_waker(s: &State, waker: rune::Waker) {
+    s.people_panel.voice_preview.set_waker(waker);
+}
+
+pub(super) fn poll_voice_preview(s: &mut State, tx: &mut Tx) -> bool {
+    voice_preview::poll(s, tx)
 }
 
 pub(super) fn open_edit(s: &mut State, id: &str) {
@@ -289,6 +304,7 @@ fn changed_in_folder(memories: &Value, folder: Option<&str>) -> std::collections
         .collect()
 }
 pub(super) fn edit(s: &mut State, id: Option<&str>) {
+    s.people_panel.voice_preview.reset();
     let mut entry = id.and_then(|id|s.people_panel.team["teammates"].as_array()?.iter().find(|t|t["teammateId"] == id)).cloned().unwrap_or_else(||json!({"teammateId":"","role":"Research & Briefs"}));
     if id.is_none() {
         let taken: Vec<&str> = s.people_panel.team["teammates"].as_array().into_iter().flatten().filter_map(|t| t["hue"].as_str()).collect();
@@ -641,7 +657,7 @@ fn save(s: &mut State) {
         .and_then(|store| people::save_teammate(store, entry));
     done(s, result);
     if s.people_panel.error.is_empty() {
-        s.people_panel.form_open = false;
+        close_form(s);
     }
 }
 
@@ -668,7 +684,7 @@ fn save_and_interview(s: &mut State, tx: &mut Tx) {
     if !s.people_panel.error.is_empty() {
         return;
     }
-    s.people_panel.form_open = false;
+    close_form(s);
     if crate::pages::is(s, crate::pages::Page::Team) {
         crate::pages::show(s, crate::pages::Page::Conversation);
     }
@@ -1197,6 +1213,7 @@ fn set_own_browser(s: &mut State, id: &str, on: bool) {
 }
 
 fn close_form(s: &mut State) {
+    s.people_panel.voice_preview.reset();
     s.people_panel.form_open = false;
     s.people_panel.model_open = false;
 }
@@ -1264,8 +1281,7 @@ fn voice_select(s: &State) -> crate::settings_panel::components::Select<'static>
 }
 
 /// Voice (NewTeammateDialog.tsx:1071-1084): `.lc-voicepick`'s select wears `.lc-input` (shell.css:10829-10838, 13542),
-/// full width, and the hint says how it sounds. VoicePlay, the button that plays a voice before it is chosen, is
-/// Talk's, which is paused (KNOWN-DIFFERENCES); the select and what it saves are here.
+/// letting the Select grow beside VoicePlay. The kept greeting belongs to the dialog, not the eventual save.
 fn voice_field(s: &State, l: &crate::look::controls::Look, name: &str) -> El {
     let spec = voice_select(s);
     let open = s.settings_panel.select.is_open(spec.key);
@@ -1284,7 +1300,11 @@ fn voice_field(s: &State, l: &crate::look::controls::Look, name: &str) -> El {
     let (who, whose) = if name.is_empty() { ("this teammate".to_owned(), "its".to_owned()) } else { (name.to_owned(), format!("{name}\u{2019}s")) };
     col().key("team-voice-field").w_full().gap(l.t.px("space-3"))
         .child(field_label(l, "Voice"))
-        .child(crate::settings_panel::components::select_with_face(s, spec, face))
+        .child(
+            row().w_full().min_w(0.0).center_y().gap(l.t.px("space-3"))
+                .child(crate::settings_panel::components::select_with_face(s, spec, face).grow(1.0).shrink().min_w(0.0))
+                .children(voice_preview::control(s, l))
+        )
         .child(field_hint(l, format!("How {who} sounds when you press Talk in {whose} conversation. ChatGPT\u{2019}s voices, on your ChatGPT plan; the work stays on its own AI agent.")))
 }
 

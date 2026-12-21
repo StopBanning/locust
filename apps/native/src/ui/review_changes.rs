@@ -508,12 +508,27 @@ pub(super) fn file_diff_reported(
     reported: Option<(usize, usize)>,
     p: &Palette,
 ) -> El {
-    diff_card(s, folder, may_note, f, truncated, reported, p, None)
+    diff_card(s, folder, may_note, f, truncated, reported, p, None, "drawer")
+}
+
+/// ActivityCard.tsx:648–657 mounts this result inside the specific column's ActivityCard,
+/// so two matching file paths and hunks in different columns do not share fold state.
+pub(super) fn file_diff_in_column(
+    s: &State, scope: &str, folder: Option<&str>, f: &changes::File, truncated: bool,
+    reported: Option<(usize, usize)>, p: &Palette,
+) -> El {
+    #[cfg(test)]
+    COLUMN_DIFF_FOLDERS.with_borrow_mut(|capture| {
+        if let Some(capture) = capture {
+            capture.push((f.path.clone(), folder.map(std::path::PathBuf::from)));
+        }
+    });
+    diff_card(s, folder, false, f, truncated, reported, p, None, scope)
 }
 
 fn diff_card(
     s: &State, folder: Option<&str>, may_note: bool, f: &changes::File, truncated: bool,
-    reported: Option<(usize, usize)>, p: &Palette, review: Option<&Look>,
+    reported: Option<(usize, usize)>, p: &Palette, review: Option<&Look>, scope: &str,
 ) -> El {
     let (a, d) = f.counts();
     let mut head = row().w_full().center_y();
@@ -549,7 +564,7 @@ fn diff_card(
         .w_full()
         .gap(review.map_or(2.0, |l| l.t.px("space-2")))
         .child(head.child(crate::changes_panel::line_count_marks(a, d, p)))
-        .child(crate::diff_view::diff_view(s, crate::diff_view::Place::of("drawer", f), f, truncated, reported, (folder, may_note), copy, p))
+        .child(crate::diff_view::diff_view(s, crate::diff_view::Place::of(scope, f), f, truncated, reported, (folder, may_note), copy, p))
 }
 
 fn show_turn(s: &mut State, owner: &str, folder: &std::path::Path, sha: &str) {
@@ -730,7 +745,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
         let may_note = crate::diff_notes_ui::may_note(s)
             && selected_conversation(s).is_some_and(|(t, _)| t.id == r.teammate_id);
         for f in &files {
-            body = body.child(diff_card(s, r.folder.to_str(), may_note, f, false, None, p, Some(&l)));
+            body = body.child(diff_card(s, r.folder.to_str(), may_note, f, false, None, p, Some(&l), "drawer"));
         }
     }
     Some(
@@ -810,3 +825,13 @@ mod race_tests {
 #[cfg(test)]
 #[path = "review_changes_port_tests.rs"]
 mod port_tests;
+
+// The recorded diff renders hunks, not a second read of the live file. Observe
+// the workspace at the real DiffView call without enabling line-note controls.
+#[cfg(test)]
+pub(super) type ColumnDiffFolders = Vec<(String, Option<std::path::PathBuf>)>;
+#[cfg(test)]
+thread_local! {
+    pub(super) static COLUMN_DIFF_FOLDERS: std::cell::RefCell<Option<ColumnDiffFolders>> =
+        const { std::cell::RefCell::new(None) };
+}

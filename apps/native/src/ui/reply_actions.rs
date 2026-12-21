@@ -333,6 +333,7 @@ pub(super) fn open_file_in(s: &mut State, target: FileTarget, folder: Option<&Pa
 }
 
 pub(super) fn install_view(s: &mut State, target: FileTarget, body: Result<String, String>, folder: Option<&Path>) {
+    s.compare.file_column = None;
     s.file_view = Some((target, body));
     s.file_view_folder = folder.map(Path::to_path_buf);
     s.file_view_draft = crate::composer_wiring::conversation_draft_key(s);
@@ -1827,6 +1828,7 @@ pub(super) fn viewer_in_slot(s: &State) -> bool {
 fn close_view(s: &mut State, tx: &mut Tx) {
     crate::file_view_page::close(s);
     s.file_view = None;
+    s.compare.file_column = None;
     s.file_view_folder = None;
     s.file_view_draft = None;
     s.viewer_image_view = None;
@@ -1940,7 +1942,12 @@ fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Opt
         Ok(_) if office.is_some() => pane = pane.child(scroll_content(office)),
         Ok(_) if picture => {
             // ThreadImage's press: the picture at the pane's width, with zoom and pan controls (ZoomableImage.tsx).
-            pane = match crate::step_pictures::thread_picture(s, &target.path).or_else(|| match crate::step_pictures::link_picture(s, &target.path) { crate::step_pictures::LinkPicture::Shown(image) => Some(image), _ => None }).and_then(|image| crate::step_pictures::viewer_picture(s, &image, &target.path, p)) {
+            let image = if let Some(column) = &s.compare.file_column {
+                crate::step_pictures::column_picture(s, column, &target.path)
+            } else {
+                crate::step_pictures::thread_picture(s, &target.path).or_else(|| match crate::step_pictures::link_picture(s, &target.path) { crate::step_pictures::LinkPicture::Shown(image) => Some(image), _ => None })
+            };
+            pane = match image.and_then(|image| crate::step_pictures::viewer_picture(s, &image, &target.path, p)) {
                 Some(shown) => pane.child(col().w_full().grow(1.0).min_h(0.0)
                     .padding(l.t.px("space-5")).scroll(ScrollSpec { stick_bottom: false }).child(shown)),
                 None => pane.child(text("This picture cannot be shown here.").color(p.muted).wrap_anywhere()),
