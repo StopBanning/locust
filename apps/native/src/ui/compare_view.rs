@@ -5563,3 +5563,7 @@ mod compare_judge_criteria_isolation_tests;
 #[cfg(test)]
 #[path = "kept_instructions_port_tests.rs"]
 mod kept_instructions_port_tests;
+
+#[cfg(test)]
+#[path = "compare_judge_readiness_tests.rs"]
+mod compare_judge_readiness_tests;
