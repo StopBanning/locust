@@ -3836,7 +3836,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let inspector = (!changes_shown && pages::is(s, pages::Page::Conversation))
         .then(|| inspector_panel::panel(s, &p)).flatten();
     // App.tsx:11168–11180: a refusal gives way to Browser/Terminal, unlike a successful FileViewer.
-    let file_viewer_shown = pages::is(s, pages::Page::Conversation) && reply_actions::viewer_in_slot(s);
+    let file_viewer_shown = (pages::is(s, pages::Page::Conversation) && s.compare.file_column.is_none()
+        || compare_view::column_viewer_shown(s)) && reply_actions::viewer_in_slot(s);
     let window = if terminal_shown || changes_shown || file_viewer_shown {
         cx.layout_with("app-window", |r| r[2])
     } else { None };

@@ -333,6 +333,7 @@ pub(super) fn open_file_in(s: &mut State, target: FileTarget, folder: Option<&Pa
 }
 
 pub(super) fn install_view(s: &mut State, target: FileTarget, body: Result<String, String>, folder: Option<&Path>) {
+    s.compare.file_column = None;
     s.file_view = Some((target, body));
     s.file_view_folder = folder.map(Path::to_path_buf);
     s.file_view_draft = crate::composer_wiring::conversation_draft_key(s);
@@ -1827,6 +1828,7 @@ pub(super) fn viewer_in_slot(s: &State) -> bool {
 fn close_view(s: &mut State, tx: &mut Tx) {
     crate::file_view_page::close(s);
     s.file_view = None;
+    s.compare.file_column = None;
     s.file_view_folder = None;
     s.file_view_draft = None;
     s.viewer_image_view = None;

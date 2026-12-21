@@ -409,8 +409,26 @@ pub(super) fn activity_file_picture(s: &State, path: &str, after_preview: bool, 
     if !locust_core::image_files::is_image_path(path) { return None; }
     let image = thread_picture(s, path)?;
     let l = crate::look::controls::Look::new(p.dark);
-    let gap = l.t.px("space-5");
     let card = card(&image, path, None, true, l.c("focus-ring"))?;
+    Some(activity_picture_frame(path, after_preview, &l, card))
+}
+
+pub(super) fn column_activity_picture(s: &State, column: &super::compare_view::ColumnFiles, path: &str, after_preview: bool, p: &Palette) -> Option<El> {
+    if !locust_core::image_files::is_image_path(path) { return None; }
+    let folder = column.folder()?;
+    let cache_folder = crate::activity_drawers::foot_workspace(s);
+    let image = picture_from(s, path, folder, cache_folder.as_deref().map(Path::new).unwrap_or(folder))?;
+    let l = crate::look::controls::Look::new(p.dark);
+    let mut card = card(&image, path, None, false, l.c("focus-ring"))?;
+    let (name, file) = (format!("Open {path}"), path.to_owned());
+    let column = column.clone();
+    card = card.role("button").focusable(true).label(name).cursor(rune::Cursor::Pointer)
+        .focus_ring(2.0, 2.0, l.c("focus-ring")).on_press(move |s: &mut State| column.open(s, &file));
+    Some(activity_picture_frame(path, after_preview, &l, card))
+}
+
+fn activity_picture_frame(path: &str, after_preview: bool, l: &crate::look::controls::Look, card: El) -> El {
+    let gap = l.t.px("space-5");
     let frame = row().key(format!("activity-picture:{path}")).w_full();
     // If a diff/preview sits between the row and the thumbnail (ActivityCard.tsx:651–660,1016),
     // the adjacent-sibling inset no longer applies. It has ThreadImage's ordinary 8px block margins.
@@ -419,7 +437,7 @@ pub(super) fn activity_file_picture(s: &State, path: &str, after_preview: bool, 
     } else {
         frame.pt(l.t.px("space-1")).pr(gap).pb(l.t.px("space-4")).pl(gap * 2.0 + 14.0)
     };
-    Some(frame.child(card))
+    frame.child(card)
 }
 
 /// The pictures a reply's `![alt](path)` images name inside the conversation's folder, decoded, for Markdown's image

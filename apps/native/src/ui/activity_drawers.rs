@@ -648,16 +648,20 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
 
 /// A changed file's row's Copy: the file as it reads now, from the conversation's folder, read as a handed file's Copy
 /// reads it (`text_files::read_for_copy`); a file that cannot be read says why in the status line.
-fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str) {
+fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str, authority: &CloudFileAuthority) {
     let folder = selected_conversation(s).and_then(|(t, _)| t.folder.clone());
-    let file = match &folder {
-        Some(folder) => std::path::Path::new(folder).join(path),
-        None => std::path::PathBuf::from(path),
+    let file = if let Some(column) = &authority.column {
+        let Some(file) = column.file(s, path) else { return };
+        file
+    } else {
+        let file = match &folder {
+            Some(folder) => std::path::Path::new(folder).join(path),
+            None => std::path::PathBuf::from(path),
+        };
+        let roots: Vec<std::path::PathBuf> = folder.iter().map(std::path::PathBuf::from).collect();
+        if !roots.is_empty() && !crate::file_menu::inside_on_disk(&file, &roots) { return; }
+        file
     };
-    let roots: Vec<std::path::PathBuf> = folder.iter().map(std::path::PathBuf::from).collect();
-    if !roots.is_empty() && !crate::file_menu::inside_on_disk(&file, &roots) {
-        return;
-    }
     match locust_core::text_files::read_for_copy(path, &file) {
         Ok(text) => crate::reply_actions::request_copy(tx, text),
         Err(why) => {
@@ -684,13 +688,13 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
         // ActivityCard.tsx's file row: Open it in the viewer beside the conversation where one can (a conversation with a
         // folder), Copy the whole file as it is now (0.649, not for a deleted one), and Show it in the file manager.
         // None of them hands the file to the system to run.
-        let folder = selected_conversation(s).and_then(|(t, _)| t.folder.clone());
+        let folder = authority.folder(s);
         let shown = locust_core::path_words::relative_path(&entry.file.path, folder.as_deref());
         let control = |word: &str, label: String, end: &str| {
             text(word.to_owned()).font(type_::LABEL).color(p.secondary).role("button").label(label).key(format!("{key}/{end}"))
         };
         let mut filename = disclosure(key.clone(), label, open, p).grow(1.0).shrink().self_center();
-        if !authority.show_disk_actions() { filename = filename.help(format!("{shown}\n{CLOUD_FILES_ELSEWHERE}")); }
+        if authority.here == Some(false) { filename = filename.help(format!("{shown}\n{CLOUD_FILES_ELSEWHERE}")); }
         let mut heading = row().w_full().center_y().gap(6.0)
             .child(row().grow(1.0).min_w(0.0).center_y().gap(crate::look::controls::Look::new(p.dark).t.px("space-5"))
                 .child(file_badge(&entry.file.path, p)).child(filename));
@@ -698,14 +702,14 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
             let open = authority.clone();
             let path = entry.file.path.clone();
             heading = heading.child(control("Open", format!("Open {shown}"), "view").on_press(move |s: &mut State| {
-                if open.files_on_disk_now(s) { super::reply_actions::open_file(s, super::reply_actions::FileTarget { path: path.clone(), start: 0, end: 0 }); }
+                open.open(s, &path);
             }));
         }
         if authority.show_disk_actions() && entry.file.status != "DELETED" {
             let copy = authority.clone();
             let path = entry.file.path.clone();
             heading = heading.child(control("Copy", format!("Copy {shown}"), "copy").on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                if copy.files_on_disk_now(s) { copy_whole_file(s, tx, &path); }
+                if copy.files_on_disk_now(s) { copy_whole_file(s, tx, &path, &copy); }
             }));
         }
         if authority.show_disk_actions() {
@@ -714,20 +718,20 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
             let reveal_here = authority.clone();
             heading = heading.child(control("Show", format!("Show {shown} in the file manager"), "reveal")
                 .on_press(move |s: &mut State| {
-                    if reveal_here.files_on_disk_now(s) { super::handed_files::reveal_handed_file(s, &scope_key, &reveal); }
+                    reveal_here.reveal(s, &scope_key, &reveal);
                 }));
         }
         let mut card = col().w_full().child(heading);
         if open {
             card = card.child(match locust_core::changes::new_document(&entry.file) {
                 Some(locust_core::changes::NewDocument::Markdown) => doc_preview_with_disk(s, &key, entry, p, DocKind::Document, authority),
-                Some(locust_core::changes::NewDocument::Page) if authority.show_disk_actions() => doc_preview_as(s, &key, entry, p, DocKind::Page),
+                Some(locust_core::changes::NewDocument::Page) if authority.column.is_none() && authority.show_disk_actions() => doc_preview_as(s, &key, entry, p, DocKind::Page),
                 Some(locust_core::changes::NewDocument::Table) => doc_preview_with_disk(s, &key, entry, p, DocKind::Table, authority),
-                _ => super::review_changes::file_diff_reported(s, None, false, &entry.file, entry.truncated, entry.reported, p),
+                _ => super::review_changes::file_diff_reported(s, authority.column.as_ref().and_then(|_| folder.as_deref()), false, &entry.file, entry.truncated, entry.reported, p),
             });
         }
         if authority.show_disk_actions() && entry.file.status != "DELETED"
-            && let Some(pic) = crate::step_pictures::activity_file_picture(s, &entry.file.path, open, p)
+            && let Some(pic) = authority.picture(s, &entry.file.path, open, p)
         {
             card = card.child(pic);
         }
@@ -760,10 +764,12 @@ fn tool_allows_picture(item: &ledger::Item) -> bool {
 fn file_without_diff(item: &ledger::Item, path: &str, observed: bool, s: &State, p: &Palette, scope: &str, authority: &CloudFileAuthority) -> El {
     let ledger::Item::Tool { name, status, detail, .. } = item else { return el() };
     let teammate = selected_conversation(s).map(|(teammate, _)| teammate);
-    let folder = teammate.and_then(|teammate| teammate.folder.as_deref());
+    let owned_folder = authority.folder(s);
+    let folder = owned_folder.as_deref();
     let shown = locust_core::path_words::display_path(path, folder);
     let seen = observed || detail.runtime_status.contains("on disk") || detail.runtime_status.contains("from disk");
-    let runtime = teammate.and_then(|t| t.runtime.as_deref()).map(locust_core::engine::runtime_name);
+    let runtime = authority.column.as_ref().map(|col| col.runtime.as_str())
+        .or_else(|| teammate.and_then(|t| t.runtime.as_deref())).map(locust_core::engine::runtime_name);
     if !seen {
         // The new path-only calls use Electron's unreported file row, not a made-up patch
         // (ActivityCard.tsx:949–1012). Keep the steps and finished receipt in the same words.
@@ -797,7 +803,7 @@ fn file_without_diff(item: &ledger::Item, path: &str, observed: bool, s: &State,
             .label(format!("Open {}", crate::file_menu::file_base_name(path)))
             .font(type_::LABEL).color(p.secondary)
             .on_press(move |s: &mut State| {
-                if open.files_on_disk_now(s) { crate::reply_actions::open_file(s, target.clone()); }
+                open.open(s, &target.path);
             }));
     }
     line
@@ -806,14 +812,20 @@ fn file_without_diff(item: &ledger::Item, path: &str, observed: bool, s: &State,
 pub(super) fn activity_item(item: &ledger::Item, p: &Palette, s: &State, scope: &str) -> El {
     activity_item_with_files(item, p, s, scope, locust_core::activity_entries::files(item), &CloudFileAuthority::default(), false)
 }
+pub(super) fn activity_plan_for_column(item: &ledger::Item, p: &Palette, s: &State, scope: &str, column: &super::compare_view::ColumnFiles) -> El {
+    activity_item_with_files(item, p, s, scope, Vec::new(), &CloudFileAuthority::column(column), false)
+}
+
 fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: &str, files: Vec<locust_core::activity_entries::FileEntry>, authority: &CloudFileAuthority, in_steps: bool) -> El {
-    let finished = s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running);
+    let finished = authority.column.as_ref().map_or_else(
+        || s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running), |col| !col.running);
     if let ledger::Item::Plan { id, steps, finished: ended, stopped, .. } = item
         && !steps.is_empty()
     {
         // Thread.tsx `underway={runningOrb !== undefined}`: whether the live line is up, and nothing about it.
-        let underway = super::messages::live_sweeping(s);
-        return plan_card(s, id, steps, finished || *ended, *stopped, underway, p);
+        let underway = authority.column.as_ref().map_or_else(|| super::messages::live_sweeping(s), |col| col.running);
+        let scoped = authority.column.as_ref().map(|_| format!("{scope}/{id}"));
+        return plan_card(s, scoped.as_deref().unwrap_or(id), steps, finished || *ended, *stopped, underway, p);
     }
     if files.is_empty() && !locust_core::activity_entries::files(item).is_empty() {
         let key = format!("{scope}/step/{}", activity_id(item));
@@ -838,7 +850,7 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
         } => {
             // A file the call acted on reads relative to the conversation's folder, and Locust's own copies as the
             // file they copy (displayPath); a command or a sentence is left as it is.
-            let folder = selected_conversation(s).and_then(|(t, _)| t.folder.clone());
+            let folder = authority.folder(s);
             let path_like = !summary.is_empty() && !summary.contains(char::is_whitespace) && (summary.contains('/') || summary.contains('\\'));
             let shown = if path_like && !is_shell_tool(name) { locust_core::path_words::display_path(summary, folder.as_deref()) } else { summary.clone() };
             tool_row_label(name, *status, &shown, d, finished)
@@ -956,7 +968,11 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
                 if !d.children.is_empty() {
                     body = body.child(text("What the helper did").font(type_::LABEL).color(p.muted).key(format!("{key}/helper-calls")));
                 }
-                for child in &d.children { body=body.child(activity_item(child,p,s,&key)); }
+                for child in &d.children {
+                    body = body.child(if authority.column.is_some() {
+                        activity_item_with_files(child, p, s, &key, locust_core::activity_entries::files(child), authority, false)
+                    } else { activity_item(child, p, s, &key) });
+                }
             }
             ledger::Item::Plan { steps, finished: ended, .. } => {
                 let finished=finished || *ended;
@@ -1077,9 +1093,7 @@ fn doc_open(l: &crate::look::controls::Look, key: &str, name: &str, path: String
         .child(crate::look::controls::glyph(l, &crate::look::icons::FILE, 12.0, Some(l.c("text-primary"))).key(format!("{key}/open-icon")))
         .child(text(words).key(format!("{key}/open-words")).font(l.ty.body).color(l.c("text-primary")))
         .on_press(move |s: &mut State| {
-            if authority.files_on_disk_now(s) {
-                super::reply_actions::open_file(s, super::reply_actions::FileTarget { path: path.clone(), start: 0, end: 0 }); // Open the written file, not the inline diff.
-            }
+            authority.open(s, &path); // Open the written file, not the inline diff.
         })
 }
 
@@ -1097,8 +1111,9 @@ fn doc_preview_with_disk(s: &State, key: &str, entry: &locust_core::activity_ent
     let t = l.t;
     let name = entry.file.path.replace('\\', "/").rsplit('/').next().unwrap_or(&entry.file.path).to_owned();
     if s.activity_open.get(&format!("{key}/as-change")).copied().unwrap_or(false) {
+        let folder = authority.column.as_ref().and_then(|col| col.folder()).and_then(|root| root.to_str());
         return doc_band(&l, key, true)
-            .child(super::review_changes::file_diff_reported(s, None, false, &entry.file, entry.truncated, entry.reported, p))
+            .child(super::review_changes::file_diff_reported(s, folder, false, &entry.file, entry.truncated, entry.reported, p))
             .child(doc_foot(&l, key).child(el().grow(1.0)).child(doc_switch(&l, s, key, "Show it as a document", false)));
     }
     let clipped_key = format!("{key}/clipped");
@@ -1114,8 +1129,14 @@ fn doc_preview_with_disk(s: &State, key: &str, entry: &locust_core::activity_ent
             // reply's own renderer draws it so), at most 340 high with the rest hidden. Electron measures
             // `scrollHeight > clientHeight + 1` after layout; the window reads the written page's height the same way.
             let pad = (t.px("space-5"), t.px("space-6"), t.px("space-3"));
-            let written = super::reply_actions::reply_with_copy(s, &locust_core::changes::document_text_of(&entry.file), false, false, p)
-                .key(format!("{key}/written"))
+            let document = locust_core::changes::document_text_of(&entry.file);
+            let written = if authority.column.is_some() {
+                // Column documentation is recorded text. It cannot borrow inline file controls from the thread.
+                Markdown::new(&document).omit_unavailable_images().selectable(true)
+                    .render(&super::reply_actions::reply_style(p, &s.settings_panel.settings.reply_size))
+            } else {
+                super::reply_actions::reply_with_copy(s, &document, false, false, p)
+            }.key(format!("{key}/written"))
                 .on_layout(move |s: &mut State, [_, _, _, h]| {
                     let cut = h + pad.0 + pad.2 > DOC_PAGE_MAX_H + 1.0;
                     if s.activity_open.get(&clipped_key).copied().unwrap_or(false) != cut {
@@ -1135,7 +1156,7 @@ fn doc_preview_with_disk(s: &State, key: &str, entry: &locust_core::activity_ent
         }
     };
     let mut foot = doc_foot(&l, key);
-    if authority.show_disk_actions() && selected_conversation(s).is_some_and(|(t, _)| t.folder.is_some()) {
+    if authority.show_disk_actions() && authority.folder(s).is_some() {
         foot = foot.child(doc_open(&l, key, &name, entry.file.path.clone(), authority.clone()));
     }
     if (clipped || entry.truncated) && kind != DocKind::Page {
@@ -1184,16 +1205,52 @@ const CLOUD_FILES_ELSEWHERE: &str = "On your cloud computer, not in this folder 
 struct CloudFileAuthority {
     mission: Option<String>,
     here: Option<bool>,
+    column: Option<super::compare_view::ColumnFiles>,
 }
 
 impl CloudFileAuthority {
+    fn column(column: &super::compare_view::ColumnFiles) -> Self {
+        Self { column: Some(column.clone()), ..Default::default() }
+    }
+
+    fn folder(&self, s: &State) -> Option<String> {
+        match &self.column {
+            Some(column) => column.folder().map(|p| p.to_string_lossy().into_owned()),
+            None => selected_conversation(s).and_then(|(t, _)| t.folder.clone()),
+        }
+    }
+
+    fn open(&self, s: &mut State, path: &str) {
+        if let Some(column) = &self.column {
+            column.open(s, path);
+        } else if self.files_on_disk_now(s) {
+            super::reply_actions::open_file(s, super::reply_actions::FileTarget { path: path.to_owned(), start: 0, end: 0 });
+        }
+    }
+
+    fn reveal(&self, s: &mut State, key: &str, path: &str) {
+        if let Some(column) = &self.column {
+            column.reveal(s, key, path);
+        } else if self.files_on_disk_now(s) {
+            super::handed_files::reveal_handed_file(s, key, path);
+        }
+    }
+
+    fn picture(&self, s: &State, path: &str, after_preview: bool, p: &Palette) -> Option<El> {
+        if let Some(column) = &self.column {
+            super::step_pictures::column_activity_picture(s, column, path, after_preview, p)
+        } else {
+            super::step_pictures::activity_file_picture(s, path, after_preview, p)
+        }
+    }
+
     fn of(s: &State, mission: Option<&str>) -> Self {
         let here = mission.and_then(|id| super::messages::cloud_files_here(s, id));
-        Self { mission: mission.map(str::to_owned), here }
+        Self { mission: mission.map(str::to_owned), here, column: None }
     }
 
     fn show_disk_actions(&self) -> bool {
-        self.here != Some(false)
+        self.here != Some(false) && self.column.as_ref().is_none_or(|column| column.folder().is_some())
     }
 
     fn files_on_disk_now(&self, s: &State) -> bool {
@@ -1736,7 +1793,18 @@ pub(super) fn activity_group(items: &[ledger::Item], p: &Palette, s: &State, sco
 pub(super) fn activity_group_for_thread(
     items: &[ledger::Item], p: &Palette, s: &State, scope: &str, position: locust_core::steps_fold::GroupPosition, mission: Option<&str>,
 ) -> El {
-    let authority = CloudFileAuthority::of(s, mission);
+    activity_group_with_authority(items, p, s, scope, position, &CloudFileAuthority::of(s, mission))
+}
+
+pub(super) fn activity_group_for_column(
+    items: &[ledger::Item], p: &Palette, s: &State, scope: &str, position: locust_core::steps_fold::GroupPosition, column: &super::compare_view::ColumnFiles,
+) -> El {
+    activity_group_with_authority(items, p, s, scope, position, &CloudFileAuthority::column(column))
+}
+
+fn activity_group_with_authority(
+    items: &[ledger::Item], p: &Palette, s: &State, scope: &str, position: locust_core::steps_fold::GroupPosition, authority: &CloudFileAuthority,
+) -> El {
     use locust_core::steps_fold::GroupPosition;
     let key = format!("{scope}/group/{}", activity_id(&items[0]));
     let clip_key = key.clone();
@@ -1749,7 +1817,8 @@ pub(super) fn activity_group_for_thread(
         (None, false, GroupPosition::Live | GroupPosition::Ordinary) => false,
     };
     let finished = items.iter().filter_map(|i| if let ledger::Item::Tool { detail, .. } = i { Some(detail.finished) } else { None }).all(|f| f);
-    let workspace = selected_conversation(s).and_then(|(t,_)| t.folder.as_deref());
+    let folder = authority.folder(s);
+    let workspace = folder.as_deref();
     // The line is `stepsLine`'s (Thread.tsx: the closed line, or the open one, which drops a lone thought's preview):
     // ActivityCard.tsx:493–518 and shell.css:2050–2083: only the sentence gives way.
     // Outcomes, mono line counts and the disclosure chevron keep their own boxes.
@@ -1843,19 +1912,19 @@ pub(super) fn activity_group_for_thread(
                             locust_core::activity_entries::unreported(item).map(|(path, _, _)| path),
                         _ => None,
                     };
-                    list = list.child(activity_item_with_files(item, p, s, scope, files, &authority, true));
+                    list = list.child(activity_item_with_files(item, p, s, scope, files, authority, true));
                     if authority.show_disk_actions() && let Some(path) = picture_path
-                        && let Some(pic) = crate::step_pictures::activity_picture(s, path, p)
+                        && let Some(pic) = authority.picture(s, path, false, p)
                     {
                         list = list.child(pic);
                     }
                 } else {
                     let mut rows = col().w_full();
                     for path in paths {
-                        rows = rows.child(file_without_diff(item, &path, false, s, p, scope, &authority));
+                        rows = rows.child(file_without_diff(item, &path, false, s, p, scope, authority));
                         // ActivityCard.tsx:1017: a failed/refused change does not get a thumbnail.
                         if authority.show_disk_actions() && tool_allows_picture(item)
-                            && let Some(pic) = crate::step_pictures::activity_picture(s, &path, p)
+                            && let Some(pic) = authority.picture(s, &path, false, p)
                         {
                             rows = rows.child(pic);
                         }
