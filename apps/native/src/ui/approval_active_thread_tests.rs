@@ -363,3 +363,63 @@ fn job181_each_pending_card_on_the_same_thread_answers_independently() {
     assert_eq!(first.join().unwrap().unwrap(), json!({ "decision": "decline" }));
     assert_eq!(ch.take_recorded_for(&mission)[0].words.as_deref(), Some("keep the first reason"));
 }
+
+// case: an in-flight or refused answer affects only that card (Thread.tsx:1932–1934, App.tsx:4082–4100)
+#[test]
+fn job181_a_pending_reply_disables_its_own_card_then_a_refusal_reopens_it() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let ch = real_approval_test_channel();
+    let stop = Stop(Arc::new(AtomicBool::new(false)));
+    let mission = format!("approval_busy_{}", locust_core::invariants::unique_nanos());
+    let _first = ask(ch.clone(), mission.clone(), stop.0.clone());
+    let first = wait_for_card(&ch, &mission);
+    let mut s = State::default();
+    s.engine = Some(Kind::Native);
+    s.browser.initialized = true;
+    s.ledger = Some(pane(&mission, "Codec"));
+    sync_approvals(&mut s);
+    let mut rt = Runtime::new(s, crate::view, (1440., 1500.), Env::new(true, 1.));
+    settle(&mut rt);
+
+    let (entered, start) = std::sync::mpsc::channel();
+    let (release, gated) = std::sync::mpsc::channel::<()>();
+    let gated = std::sync::Mutex::new(gated);
+    let first_id = first.approval_id.clone();
+    rt.update(|s, _| {
+        s.before_approval_reply = Some(Arc::new(move |id| {
+            assert_eq!(id, first_id);
+            entered.send(id.to_owned()).unwrap();
+            gated.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+            Err("The approval bridge refused the answer".into())
+        }));
+    });
+    press(&mut rt, "deny");
+    press(&mut rt, "approval-confirm-denial");
+    assert_eq!(start.recv_timeout(Duration::from_secs(5)).unwrap(), first.approval_id);
+
+    let _second = ask(ch.clone(), mission.clone(), stop.0.clone());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ch.waiting_for_mission(&mission).len() != 2 {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    rt.update(|s, _| { sync_approvals(s); });
+    settle(&mut rt);
+    let disabled = |rt: &Runtime<State>, key: &str| {
+        rt.accessibility_tree().nodes.into_iter()
+            .find(|(_, node)| node.author_id() == Some(key)).expect(key).1.is_disabled()
+    };
+    assert!(disabled(&rt, "approval-confirm-denial"), "the pressed card waits for its own reply");
+    assert!(!disabled(&rt, "deny"), "the other card is independently answerable");
+
+    release.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rt.state.approval_replies.contains_key(&first.approval_id) {
+        assert!(Instant::now() < deadline);
+        rt.update(|s, _| { sync_approvals(s); });
+        std::thread::yield_now();
+    }
+    settle(&mut rt);
+    assert_eq!(ch.waiting_for_mission(&mission).len(), 2);
+    assert!(!disabled(&rt, "approval-confirm-denial"), "delivery failure leaves the pressed request on screen and retryable");
+}

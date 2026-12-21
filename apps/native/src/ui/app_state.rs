@@ -524,6 +524,8 @@ pub(super) struct State {
     pub(super) pending_approvals: Vec<approval::Request>,
     pub(super) approval_forms: HashMap<String, crate::approval_card::Form>,
     pub(super) approval_replies: HashMap<String, Latest<Result<(), String>>>,
+    #[cfg(test)]
+    pub(super) before_approval_reply: Option<Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>>,
     /// A successful response can land before the engine's next waiting snapshot.
     pub(super) approval_delivered: std::collections::HashSet<String>,
     pub(super) approval_notice: Option<String>,
@@ -920,6 +922,8 @@ impl Default for State {
             pending_approvals: Vec::new(),
             approval_forms: HashMap::new(),
             approval_replies: HashMap::new(),
+            #[cfg(test)]
+            before_approval_reply: None,
             approval_delivered: Default::default(),
             approval_notice: None,
             drafts: composer::Drafts::default(),

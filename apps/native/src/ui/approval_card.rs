@@ -121,7 +121,15 @@ pub(super) fn reply(
     }
     s.approval_forms.entry(id.to_owned()).or_default().notice = None;
     let job = s.waiting.sibling();
-    job.request(id.to_owned(), work);
+    #[cfg(test)]
+    let before_reply = s.before_approval_reply.clone();
+    job.request(id.to_owned(), move |id| {
+        #[cfg(test)]
+        if let Some(before) = before_reply {
+            before(&id)?;
+        }
+        work(id)
+    });
     s.approval_replies.insert(id.to_owned(), job);
 }
 
