@@ -3293,6 +3293,13 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     if mode == Mode::Auto && !crate::workspace_settings::load(&store).map(|s| s.auto_mode).unwrap_or(false) {
         return Err(AUTO_OFF_REFUSAL.into());
     }
+    // codex-mission.ts targetRefusal (0.878): Apple's on-device model has no tools, so a mode with them is refused
+    // before anything is asked, written or, for a hand-off, stopped.
+    if runtime_name == crate::runtime::apple::APPLE_RUNTIME
+        && let Some(why) = crate::runtime::apple::refuse_mode(mode)
+    {
+        return Err(why.into());
+    }
     // codex-mission.ts: whether the runtime is ready is asked before anything is recorded or started, and a start on
     // one that is not says which kind of not ready.
     clock.mark(crate::start_timing::Phase::Looking);
@@ -3592,7 +3599,9 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
                     .map(str::to_owned)
             })
         });
-        crate::runtime::apple::brief(&job.teammate.name, &job.teammate.role, own.as_deref(), &words)
+        // A conversation with no teammate is Locust's own (codex-mission.ts `peer?.self.name ?? 'Locust'`).
+        let name = if is_nobody(&job.teammate) { "Locust" } else { job.teammate.name.as_str() };
+        crate::runtime::apple::brief(name, &job.teammate.role, own.as_deref(), &words)
     } else if sealed {
         let refs = crate::references::section(&references);
         let mut out = match origin

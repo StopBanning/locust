@@ -1180,7 +1180,7 @@ pub fn dispose_probes() {
 }
 
 /// Run a check, bounded: its output, or a timed-out answer once the limit passes.
-fn run_bounded(path: &std::path::Path, args: &[&str], limit: std::time::Duration) -> Option<Answer> {
+pub(crate) fn run_bounded(path: &std::path::Path, args: &[&str], limit: std::time::Duration) -> Option<Answer> {
     PROBES.run(std::process::Command::new(path).args(args), limit).ok()
 }
 
@@ -1478,14 +1478,7 @@ pub fn discover_with_deadline(deadline: std::time::Duration) -> Vec<Found> {
         pending: Box::new(|| pending_found("antigravity", "Antigravity")),
     });
     // Apple's on-device model, last: nothing to install or sign in to, it is part of the Mac.
-    extra.push(SweepCheck {
-        id: crate::runtime::apple::APPLE_RUNTIME.into(),
-        run: Box::new(|located| {
-            located();
-            apple_found(&crate::runtime::apple::probe())
-        }),
-        pending: Box::new(|| pending_found(crate::runtime::apple::APPLE_RUNTIME, crate::runtime::apple::APPLE_DISPLAY_NAME)),
-    });
+    extra.push(apple_check(crate::runtime::apple::probe));
     // Like index.ts:813–829, publish the sweep before allowing its late checks to patch it.
     let published = Gate::new(false);
     let _publish_on_drop = OpensOnDrop(published.clone());
@@ -1625,6 +1618,20 @@ pub fn waits_for_its_own_check(runtime_id: Option<&str>, found: Vec<Found>, ask_
     }
     let Some(answer) = ask_one(id) else { return found };
     found.into_iter().map(|entry| if entry.id == id { answer.clone() } else { entry }).collect()
+}
+
+/// Apple Intelligence as a check in the sweep beside the other agents (apple-model.ts `check`): `probe` is what its
+/// helper said, asked once a launch (`runtime::apple::Host`).
+pub(crate) fn apple_check(probe: impl FnOnce() -> crate::runtime::apple::Probe + Send + 'static) -> SweepCheck {
+    use crate::runtime::apple::{APPLE_DISPLAY_NAME, APPLE_RUNTIME};
+    SweepCheck {
+        id: APPLE_RUNTIME.into(),
+        run: Box::new(move |located| {
+            located();
+            apple_found(&probe())
+        }),
+        pending: Box::new(|| pending_found(APPLE_RUNTIME, APPLE_DISPLAY_NAME)),
+    }
 }
 
 /// Apple Intelligence's row, from what its helper's probe said: ready when the model answers; when the Mac says why it

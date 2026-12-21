@@ -40,6 +40,19 @@ with no account, and nothing sent anywhere. Colin: "Yes, build it."
 real model, ignored unless run with `LOCUST_REAL_APPLE=1 ... --run-ignored only -E 'test(/real_apple/)'`.
 Scene `models-apple`: the picker with Apple's model under Codex's.
 
+## Held to Electron's two test files (21 Dec 2026)
+Electron got the same runtime in 0.878. Its two files (`a-teammate-on-apple-intelligence-only-talks.test.ts`,
+`apple-intelligence-runs-on-this-mac.test.ts`) are carried case by case; what differed here and was changed:
+- The helper is built for macOS 26 on Apple silicon (`-target arm64-apple-macos26.0`), as Electron's is. Before, it asked
+  for the build Mac's own macOS (`vtool -show-build`: minos 27.2), so an older Mac would not have been offered it.
+- The probe is ended after ten seconds, as every other agent's check; before, a stuck helper was waited for.
+- A mode with tools is refused as a send begins, so a hand-off to it is refused in Apple's words with the run going on.
+- A conversation with no teammate is briefed as "Locust"; a helper that goes before reading its request ends the turn in
+  words, not "Broken pipe".
+
+A build that ships Apple Intelligence needs Swift and the macOS 26 SDK or newer, and `LOCUST_NO_APPLE_HELPER` unset;
+without them the build goes on and says so in a cargo warning. The helper is inside the program: nothing to copy or sign.
+
 ## Not done
 - **Electron** has none of this. Its ledger reader (`packages/mission-store`) refuses a runtime it does not list, so a
   Rust ledger of an Apple turn is not readable by Electron until Electron learns "apple" (a schema bump, v28). The

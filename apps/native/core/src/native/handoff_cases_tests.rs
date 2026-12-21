@@ -172,6 +172,38 @@ fn a_handoff_to_an_unreadable_or_signed_out_runtime_is_refused_before_anything_i
     assert_eq!(ledgers(&t).len(), 1);
 }
 
+// a-teammate-on-apple-intelligence-only-talks.test.ts; codex-mission.ts targetRefusal: asked before the run is stopped,
+// so the Codex run goes on.
+// case: refuses a hand-off into a mode with tools before the running mission is stopped
+#[test]
+fn refuses_a_hand_off_to_apples_model_in_a_mode_with_tools_before_the_running_mission_is_stopped() {
+    let t = Temp::new();
+    let _installed = hooks::install(t.store(), fake("success"));
+    // Auto is on, so what refuses it is Apple's model, not the switch in Settings.
+    let mut settings = crate::workspace_settings::load(&t.store()).unwrap();
+    settings.auto_mode = true;
+    crate::workspace_settings::save(&t.store(), &settings).unwrap();
+    let (source, let_start) = held_source(&t, "Synthetic prompt");
+    for mode in ["auto", "accept-edits", "approve-each"] {
+        let mut to_apple = request(&source, "apple");
+        to_apple.mode = mode.into();
+        to_apple.model = Some("apple-on-device".into());
+        let refused = crate::engine_api::InProcess.handoff(to_apple).unwrap_err();
+        assert_eq!(
+            refused,
+            "Apple's on-device model only talks: it cannot read or change files, so it runs in Ask mode only. \
+             Nothing was stopped: the mission is still running on Codex CLI.",
+            "{mode}"
+        );
+    }
+    assert!(!with_running(|m| m[&source].load(Ordering::Acquire)), "the run was not told to stop");
+    assert!(owns(&source), "the one live mission is still the source");
+    let_start.send(()).unwrap();
+    finished(&source);
+    assert_eq!(checkpoints(&path_of(&t, &source)), 0);
+    assert_eq!(ledgers(&t).len(), 1);
+}
+
 // The Windows-only handoffs to Cursor are later-platform (Windows and Linux stay on Electron until the Mac switch is
 // done, as the ledger's later-platform rows say); the Rust app runs on a Mac, where Cursor's sandbox is real and the
 // ordinary Cursor handoffs hold. Not ported:

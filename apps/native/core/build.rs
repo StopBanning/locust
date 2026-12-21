@@ -21,7 +21,12 @@ fn main() {
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR")).join("locust-apple-model");
     let built = Command::new("xcrun")
-        .args(["swiftc", "-O", "-suppress-warnings", "helpers/apple-model/main.swift", "-o"])
+        .args(["swiftc", "-O", "-suppress-warnings"])
+        // As Electron's helper is built (build-mac-apple-model.cjs): for macOS 26, the first with Foundation Models, and
+        // Apple silicon, the only Macs with Apple Intelligence. Without it the helper asks for the build Mac's own macOS
+        // (27.2, measured 21 Dec 2026), and an older Mac cannot start it, so the runtime would not be offered there.
+        .args(["-target", "arm64-apple-macos26.0"])
+        .args(["helpers/apple-model/main.swift", "-o"])
         .arg(&out)
         .status();
     match built {
