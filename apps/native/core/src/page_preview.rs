@@ -6,6 +6,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 use url::Url;
+#[path = "page_preview_rules.rs"]
+pub mod rules;
 pub const PAGE_SCHEME: &str = "locust-page";
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 struct Root {
@@ -67,6 +69,8 @@ pub fn never_served(path: &Path) -> bool {
                 None
             }
         })
+        // Electron splits a name on `\` too, on every system: a Mac file really called `x\.env` is still refused.
+        .flat_map(|p| p.split('\\').filter(|p| !p.is_empty()).map(str::to_owned).collect::<Vec<_>>())
         .collect();
     parts.iter().enumerate().any(|(i, p)| {
         p.starts_with('.')

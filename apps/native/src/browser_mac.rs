@@ -12,6 +12,7 @@ use objc2_foundation::{
     NSData, NSDictionary, NSHTTPURLResponse, NSObject, NSObjectProtocol, NSPoint, NSProcessInfo,
     NSRect, NSSize, NSString, NSURL, NSURLRequest, NSUUID,
 };
+use locust_core::page_preview::rules;
 use objc2_web_kit::*;
 use sha2::{Digest, Sha256};
 use std::{
@@ -88,19 +89,15 @@ define_class!(
             });
             let allowed = tool_allowed
                 && host.refusal.is_none()
-                && parsed.as_ref().is_some_and(|u| {
-                    if self.ivars().preview {
-                        u.scheme() == "locust-page"
-                            && host
-                                .tabs
-                                .iter()
-                                .find(|t| t.id == self.ivars().id)
-                                .and_then(|t| url::Url::parse(&t.url).ok())
-                                .is_some_and(|old| old.host_str() == u.host_str())
-                    } else {
-                        matches!(u.scheme(), "https" | "http")
-                    }
-                });
+                && if self.ivars().preview {
+                    // A page and its frames stay in the page's own folder (page_preview::rules).
+                    host.tabs
+                        .iter()
+                        .find(|t| t.id == self.ivars().id)
+                        .is_some_and(|t| rules::navigation(&t.url, &url) == rules::Go::Allow)
+                } else {
+                    parsed.as_ref().is_some_and(|u| matches!(u.scheme(), "https" | "http"))
+                };
             if !allowed {
                 host.error = Some(
                     "The browser navigation was refused. Open an allowed address to continue."
@@ -392,7 +389,7 @@ fn page(
                     }
                 },
             );
-            WKContentRuleListStore::defaultStore(mtm).ok_or("WebKit preview isolation is unavailable.")?.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&NSString::from_str("locust-native-preview-v1")),Some(&NSString::from_str(r#"[{"trigger":{"url-filter":"^(https?|wss?|ftp)://"},"action":{"type":"block"}}]"#)),Some(&block));
+            WKContentRuleListStore::defaultStore(mtm).ok_or("WebKit preview isolation is unavailable.")?.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&NSString::from_str(rules::BLOCK_RULES_NAME)),Some(&NSString::from_str(rules::BLOCK_RULES)),Some(&block));
             view.setHidden(true);
         }
         Ok(Page {
