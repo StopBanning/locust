@@ -572,8 +572,10 @@ fn a_scheduled_routine_in_approve_each_says_on_its_card_that_it_waits_for_you() 
     assert!(shown(&draw(screen(vec![r], None)), "routine-waits-rt_1").is_none());
 }
 
-// shell.css:25407,25409 and, light, 25425,25427. The editor's choices are drawn on the raised and the selected ground,
-// which are washes in Liquid glass, so nothing solid is left on the page. In Standard they are the grounds they were.
+// NOT ELECTRON'S OWN RULE FOR THESE BUTTONS. There they are a `.lc-segmented` control (RoutineDialog.tsx:282-294), on
+// `--lc-segment-track` and `--lc-segment-thumb` (shell.css:3608-3615,3640-3644), which Liquid glass leaves alone. Here
+// they are still plain buttons on the raised and the selected ground, and those two are washes in Liquid glass (25407,
+// 25409; light 25425,25427): they follow their page, not stay solid on it, until the control itself is ported.
 #[test]
 fn the_editors_choices_are_washes_only_in_liquid() {
     use locust_core::workspace_settings::LookChoice;
