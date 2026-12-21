@@ -53,11 +53,14 @@ fn settings_install_requests_one_restart_only_after_the_running_turn_ends() {
     let mut rt = ready_window(live.clone(), quits.clone());
     press(&mut rt, "settings-update-install");
     assert_eq!(quits.load(Ordering::SeqCst), 0);
+    assert_eq!(rt.shell_request, None, "the app stays open");
     assert_eq!(text_of(&rt, "settings-update-refusal").as_deref(),
         Some("A mission is still running. Stop it first, then install — restarting now would cut it off mid-run."));
     live.store(0, Ordering::SeqCst);
     press(&mut rt, "settings-update-install");
     assert_eq!(quits.load(Ordering::SeqCst), 1, "the real Settings press requests one restart");
+    assert_eq!(rt.shell_request, Some(rune::Shell::Quit), "by the app's ordinary quit");
+    assert!(rt.state.quit_guard.quit_requested, "which nothing asks about again");
     assert_eq!(text_of(&rt, "settings-update-refusal"), None);
     assert_eq!(text_of(&rt, "settings-update-line").as_deref(),
         Some("Installing Locust 0.406.0. It opens again by itself in a minute or two; there is no need to open it."));

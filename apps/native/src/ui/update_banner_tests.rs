@@ -159,6 +159,7 @@ fn has_the_words_for_after_the_click_installing_and_no_need_to_open_it() {
     rt.pointer_up(x, y);
     tick(&mut rt);
     assert_eq!(quits.load(Ordering::SeqCst), 0, "nothing is installed while a mission runs");
+    assert_eq!(rt.shell_request, None, "and the app stays open");
     assert_eq!(
         text_of(&rt, "update-banner-refusal").as_deref(),
         Some("A mission is still running. Stop it first, then install — restarting now would cut it off mid-run.")
@@ -170,6 +171,8 @@ fn has_the_words_for_after_the_click_installing_and_no_need_to_open_it() {
     rt.pointer_up(x, y);
     tick(&mut rt);
     assert_eq!(quits.load(Ordering::SeqCst), 1, "the install asks the app to quit");
+    assert_eq!(rt.shell_request, Some(rune::Shell::Quit), "by its ordinary quit");
+    assert!(rt.state.quit_guard.quit_requested, "which nothing asks about again");
     assert_eq!(
         text_of(&rt, "update-banner-line").as_deref(),
         Some("Installing Locust 0.406.0. It opens again by itself in a minute or two; there is no need to open it.")

@@ -182,17 +182,16 @@ fn build_update_service(s: &mut State) {
     let feed = if headless { None } else { locust_core::updates::this_copys_feed() };
     let version = if s.home.current_version.is_empty() { env!("CARGO_PKG_VERSION").to_owned() } else { s.home.current_version.clone() };
     let waker = s.send_waker.clone();
+    let lane_file = settings_updates_job::lane_file(s.data.as_ref());
     build_update_service_with(s, feed, move |feed| {
         locust_core::updates::this_copys_update_service(
             feed,
+            lane_file.as_deref(),
             &version,
             std::sync::Arc::new(|| locust_core::engine_api::api().running().len()),
-            // Install and restart: the installer's own step, which waits for this copy to quit before it swaps.
-            std::sync::Arc::new(|then| {
-                if let Some(then) = then {
-                    then();
-                }
-            }),
+            // Install and restart: the installer's own step is held for the end of the window's quit, which the press
+            // asks for (quit_to_install.rs).
+            std::sync::Arc::new(|then| crate::quit_to_install::LAST_STEP.hold(then)),
             // A version found or downloaded while the window rests wakes it, and `update_banner::poll` shows it.
             std::sync::Arc::new(move |_| {
                 if let Some(wake) = &waker {
@@ -1229,7 +1228,7 @@ fn updates_section(s: &State, p: &Palette) -> El {
             controls::button(&l, "Install and restart", Tone::Neutral, s.settings_panel.update_installing || s.settings_panel.update_jobs.checking())
                 .key("settings-update-install")
                 .role("button")
-                .on_press(install_ready_update),
+                .on_press_tx(|s: &mut State, tx| crate::quit_to_install::press(s, tx, install_ready_update)),
         );
     }
 

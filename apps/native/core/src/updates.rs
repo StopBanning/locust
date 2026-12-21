@@ -50,6 +50,45 @@ pub fn update_lane_from(value: Option<&serde_json::Value>) -> UpdateLane {
     UpdateLane { every_build }
 }
 
+/// Where the chosen lane is kept, a small file of its own in the app's data folder (main/index.ts:9540).
+pub const UPDATE_LANE_FILE: &str = "update-lane.json";
+
+/// The lane to start on: what `file` holds, and the tester lane when it is missing or unreadable (main/index.ts:9541-9547).
+pub fn read_update_lane(file: &std::path::Path) -> UpdateLane {
+    let saved = std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str(&text).ok());
+    update_lane_from(saved.as_ref())
+}
+
+/// Keeps the chosen lane for the next launch (main/index.ts:9723).
+pub fn write_update_lane(file: &std::path::Path, lane: UpdateLane) -> std::io::Result<()> {
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::write(file, serde_json::json!({ "everyBuild": lane.every_build }).to_string())
+}
+
+/// Whether this launch may download and install a new Locust over the installed one (`mayUpdateItself`,
+/// main/updates.ts:204-211). A script drives the app with `--remote-debugging-port`, and on a Mac the drives start the
+/// installed app on a throwaway profile: on the first Mac run (30 Oct 2026) two began staging a new version into
+/// /Applications, and being killed left half a copy. The update smokes say what they test with hooks of their own, and
+/// `LOCUST_UPDATE_ITSELF=1` lets any other drive that is about updating do it.
+pub fn may_update_itself(argv: &[String], environment: &dyn Fn(&str) -> Option<String>) -> bool {
+    if environment("LOCUST_UPDATE_ITSELF").as_deref() == Some("1") {
+        return true;
+    }
+    if environment("LOCUST_MAC_UPDATE_TEST_DMG").is_some() || environment("LOCUST_LINUX_UPDATE_TEST_FEED").is_some() {
+        return true;
+    }
+    !argv.iter().any(|argument| argument.starts_with("--remote-debugging-port"))
+}
+
+/// What one launch brings to its update service: whether it may update itself, and the lane saved before it.
+#[derive(Clone, Copy, Debug)]
+struct Launch {
+    updates_itself: bool,
+    lane: UpdateLane,
+}
+
 pub fn installing_line(version: Option<&str>) -> String {
     match version.filter(|v| !v.is_empty()) {
         Some(v) => format!(
@@ -543,40 +582,46 @@ pub fn app_update_service<M: UpdaterLike + 'static>(
     live_mission_count: LiveMissionCountFn,
     request_quit: RequestQuitFn,
 ) -> UpdateService<Box<dyn UpdaterLike>> {
-    app_update_service_telling(feed, mac, current_version, live_mission_count, request_quit, None)
+    let launch = Launch { updates_itself: true, lane: TESTER_LANE };
+    app_update_service_telling(feed, mac, launch, current_version, live_mission_count, request_quit, None)
 }
 
-/// `app_update_service`, telling `on_state_change` each time where the update stands changes (Electron's
-/// `onStateChange`, which main/index.ts sends to every window).
+/// `app_update_service` for this `launch`, telling `on_state_change` each time where the update stands changes (Electron's
+/// `onStateChange`, which main/index.ts sends to every window). A driven launch never makes the self-updater, and with a
+/// feed says that is why (main/index.ts:9563-9564 and 9607).
 fn app_update_service_telling<M: UpdaterLike + 'static>(
     feed: Option<&str>,
     mac: impl FnOnce(&str) -> Option<M>,
+    launch: Launch,
     current_version: &str,
     live_mission_count: LiveMissionCountFn,
     request_quit: RequestQuitFn,
     on_state_change: Option<OnStateChangeFn>,
 ) -> UpdateService<Box<dyn UpdaterLike>> {
-    let chosen = app_updater(feed, mac);
+    let driven = feed.is_some() && !launch.updates_itself;
+    let chosen = if driven { None } else { app_updater(feed, mac) };
     let supported = chosen.is_some();
     create_update_service(UpdateServiceOptions {
         updater: chosen.unwrap_or_else(|| Box::new(NoFeedUpdater::default())),
         current_version: current_version.to_owned(),
         supported,
-        held_back: (!supported).then_some(HeldBack::NoFeed),
+        held_back: (!supported).then_some(if driven { HeldBack::Driven } else { HeldBack::NoFeed }),
         check_only: false,
         package_url: None,
         live_mission_count,
         request_quit,
         on_state_change,
-        every_build: false,
+        every_build: launch.lane.every_build,
     })
 }
 
 /// This copy's update service, on this Mac: with a feed (`this_copys_feed`), the self-updater `mac_self_update::this_mac`
-/// makes; without one, `NoFeedUpdater`. Making the self-updater reads the disk, so a copy with a feed asks for its
-/// service away from the window's thread; without a feed this touches memory only.
+/// makes, on the lane saved in `lane_file`; without one, `NoFeedUpdater`. Making the self-updater and reading the lane
+/// read the disk, so a copy with a feed asks for its service away from the window's thread; without a feed this touches
+/// memory only.
 pub fn this_copys_update_service(
     feed: Option<&str>,
+    lane_file: Option<&std::path::Path>,
     current_version: &str,
     live_mission_count: LiveMissionCountFn,
     request_quit: RequestQuitFn,
@@ -585,6 +630,10 @@ pub fn this_copys_update_service(
     app_update_service_telling(
         feed,
         |feed| crate::mac_self_update::this_mac(feed, current_version),
+        Launch {
+            updates_itself: may_update_itself(&std::env::args().collect::<Vec<_>>(), &|name| std::env::var(name).ok()),
+            lane: feed.and(lane_file).map_or(TESTER_LANE, read_update_lane),
+        },
         current_version,
         live_mission_count,
         request_quit,
@@ -2515,3 +2564,7 @@ mod keep_looking_tests;
 #[cfg(test)]
 #[path = "updates_not_locusts_own_tests.rs"]
 mod not_locusts_own_tests;
+
+#[cfg(test)]
+#[path = "updates_this_launch_tests.rs"]
+mod this_launch_tests;

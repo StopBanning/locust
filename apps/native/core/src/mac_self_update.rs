@@ -666,7 +666,8 @@ fn start_swap(script: &Path, args: &[String]) {
 /// Only `updates::app_updater` asks for it (via `updates::this_copys_update_service`), and only once the self-update
 /// switch is on with a feed set. Every seam is the real one: the releases list from `feed`, the disk image from the
 /// release's own address, `hdiutil`/`ditto`/`xattr` for the image, the swap script started apart from the app, and the
-/// quit, which ends this process once the swap is handed over (the service has already flushed what it keeps).
+/// quit, which ends this process once the swap is handed over: the window runs the install as the last step of its own
+/// quit (src/ui/quit_to_install.rs), with every turn's ending written.
 pub fn this_mac(feed: &str, current_version: &str) -> Option<MacUpdater> {
     let exec = std::env::current_exe().ok()?;
     let bundle = mac_self_update_target(&exec.to_string_lossy(), |folder| {

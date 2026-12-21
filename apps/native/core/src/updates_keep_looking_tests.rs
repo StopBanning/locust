@@ -95,6 +95,7 @@ fn each_change_is_told_so_an_idle_window_can_be_woken() {
     let service = app_update_service_telling(
         Some("https://feed.test/r.json"),
         |_| Some(updater.clone()),
+        Launch { updates_itself: true, lane: TESTER_LANE },
         "0.366.0",
         Arc::new(|| 0),
         Arc::new(|_| {}),
