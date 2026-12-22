@@ -183,7 +183,7 @@ impl Default for State {
             flight: None,
             team: Latest::default(),
             engine: None,
-            sending: Latest::default(),
+            sending: Latest::default().own_workers(),
             waiting: Latest::default(),
             stream: Latest::default(),
             reduced_motion: std::cell::Cell::new(false),
@@ -2046,6 +2046,7 @@ mod tests {
         let started = Started {
             conversation_id: "conv9".into(),
             mode: "ask".into(),
+            turn: None,
         };
         land_started(&mut s, 6, Ok(started), now);
         assert_eq!(mode(&s), "starting");

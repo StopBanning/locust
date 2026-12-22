@@ -458,6 +458,10 @@ impl Audio for NativeAudio {
         peer::open(transport, self.call_devices.as_ref(), cancel)
     }
 
+    fn can_call(&self) -> bool {
+        self.peer.is_some()
+    }
+
     fn play(&self, audio: &[u8]) -> Result<Box<dyn Playback>, String> {
         crate::voice_hw_play::play_audio(audio)
     }
@@ -664,6 +668,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let err = audio.call(&cancel).err().unwrap();
         assert_eq!(err, "Talk is not here yet.");
+        assert!(!audio.can_call(), "so it does not say it can");
     }
 }
 

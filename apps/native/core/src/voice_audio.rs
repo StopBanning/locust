@@ -26,6 +26,9 @@ pub trait AudioPeer: Send {
 pub trait Audio: Send + Sync {
     fn record(&self, cancel: &AtomicBool) -> Result<Box<dyn Recording>, String>;
     fn call(&self, cancel: &AtomicBool) -> Result<Box<dyn AudioPeer>, String>;
+    /// Whether `call` has anything to place a call with. Recording and playing need no peer, so having audio at all
+    /// does not say.
+    fn can_call(&self) -> bool { false }
     fn play(&self, audio: &[u8]) -> Result<Box<dyn Playback>, String>;
 }
 

@@ -308,7 +308,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .center_y()
                 .children(crate::issue_list::header_chip(s, p))
                 .child(pull_request_chip::control(s, p))
-                .child(commit_panel::control(s, p))
+                .child(commit_panel::control(s, p, header_is_narrow(cx)))
                 .children(inspector_panel::control(s, p).map(head_icon_box))
                 .child(terminal_panel::toggle(s, p))
                 .children(review_changes::control(s, p).map(head_icon_box))
@@ -2137,6 +2137,9 @@ fn enable_auto_mode(s: &mut State) {
 /// ThreadItems.tsx), so neither a pulsing dot nor the window's "Working…" is drawn here (Colin, 29 Nov: "random
 /// working in the corner").
 fn composer_status(s: &State, p: &Palette) -> Option<El> {
+    if let Some(why) = send_away::failed_stop(s) {
+        return Some(status_line(why, p.status(StatusTone::Red)));
+    }
     // App.tsx:5827–5843 / Thread.tsx:527–545 (3f8b2e0b2): the
     // provisional run speaks in the thread. Composer.tsx:1821–1828
     // reserves its notice for something the person needs to read.
@@ -2148,11 +2151,14 @@ fn composer_status(s: &State, p: &Palette) -> Option<El> {
     let working = locust_core::thread_view::sweep_text("working");
     let said = (!s.status.trim().is_empty() && s.status != LOADING_CONVERSATION && s.status != "Ready" && s.status != working)
         .then_some(s.status.as_str())?;
-    let color = p.status(s.status_tone);
-    Some(row().key("composer-status").role("status").live_region(rune::LiveRegion::Polite)
+    Some(status_line(said, p.status(s.status_tone)))
+}
+
+fn status_line(said: &str, color: Color) -> El {
+    row().key("composer-status").role("status").live_region(rune::LiveRegion::Polite)
         .w_full().min_w(0.0).center_y().px(4.0).py(8.0)
         .child(text(said.to_owned()).font(type_::LABEL).color(color)
-            .grow(1.0).min_w(0.0).shrink().wrap_anywhere().selectable(true)))
+            .grow(1.0).min_w(0.0).shrink().wrap_anywhere().selectable(true))
 }
 
 // Composer.tsx:1822–1829 and shell.css:8624–8651 (c29efbfd1): the notice
@@ -2180,6 +2186,12 @@ pub(super) const THREAD_MAX: f32 = 840.0 + 48.0;
 
 fn column(inner: El, width: f32) -> El {
     row().w_full().justify_center().child(inner.max_w(width + 48.0))
+}
+
+/// `@container lc-workhead (max-width: 560px)` (shell.css:672): one answer for the role, the name's room and Commit's word.
+/// The CSS container is the workroom's content box (its 20px left and right padding is outside).
+fn header_is_narrow(cx: Option<&Cx<State>>) -> bool {
+    cx.and_then(|cx| cx.layout_with("thread-header", |r| r[2] - 40.0 <= 560.0)).unwrap_or(false)
 }
 
 /// The workroom's recorded runtime sits beside the name, its model below
@@ -2213,8 +2225,7 @@ fn conversation_header_identity(s: &State, teammate: &Teammate, owner: Option<&T
         Some(earned) => locust_core::mission_strip::mission_strip_earned(runtime, model, &phase, &cost, Some(earned)),
         None => locust_core::mission_strip::mission_strip(runtime, model, &phase, &cost),
     };
-    // The CSS container is the workroom's content box (its 20px left and right padding is outside).
-    let narrow = cx.and_then(|cx| cx.layout_with("thread-header", |r| r[2] - 40.0 <= 560.0)).unwrap_or(false);
+    let narrow = header_is_narrow(cx);
     let muted = l.c("text-muted");
     let name = text(header_name_from_owner(s, owner))
         .font(rune::TextStyle { weight: 500.0, ..type_::TEAMMATE_NAME }).color(l.c("text-name"))

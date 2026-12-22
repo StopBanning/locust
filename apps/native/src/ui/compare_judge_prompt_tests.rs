@@ -108,7 +108,7 @@ impl EngineApi for FakeEngine {
     fn send(&self, job: native::Send, origin: Origin) -> Result<locust_core::engine::Started, String> {
         let mut calls = self.0.lock().unwrap();
         calls.push((job, origin));
-        Ok(locust_core::engine::Started { conversation_id: format!("fixture_judge_{}", calls.len()), mode: "ask".into() })
+        Ok(locust_core::engine::Started { conversation_id: format!("fixture_judge_{}", calls.len()), mode: "ask".into(), turn: None })
     }
     fn stop(&self, _: &str) -> Result<String, String> { Err("no live run".into()) }
     fn owns(&self, _: &str) -> bool { false }

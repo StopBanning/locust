@@ -111,7 +111,7 @@ fn a_message_the_person_typed_and_was_refused_as_busy_comes_back_in_the_box() {
 fn a_queued_message_that_started_is_no_longer_in_flight() {
     let mut s = scene();
     s.queue_in_flight = Some(row("run_4"));
-    lands(&mut s, Ok(Started { conversation_id: "run_4".into(), mode: "ask".into() }));
+    lands(&mut s, Ok(Started { conversation_id: "run_4".into(), mode: "ask".into(), turn: None }));
     assert!(s.queue_in_flight.is_none(), "a later busy refusal cannot bring it back");
 }
 

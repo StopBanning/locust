@@ -44,7 +44,7 @@ impl EngineApi for Host {
             ]));
             self.store.save_json(github_issues::ISSUE_ORIGINS_FILE, &docs).unwrap();
         }
-        Ok(engine::Started { conversation_id: ANCHOR.into(), mode: "ask".into() })
+        Ok(engine::Started { conversation_id: ANCHOR.into(), mode: "ask".into(), turn: None })
     }
     fn stop(&self, _: &str) -> Result<String, String> { unreachable!() }
     fn owns(&self, _: &str) -> bool { false }

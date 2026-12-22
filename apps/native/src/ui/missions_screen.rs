@@ -336,6 +336,7 @@ fn last_at<'a>(s: &'a State, entry: &Entry) -> Option<&'a str> {
 }
 
 fn open_row(s: &mut State, leaf: &str, tx: &mut Tx) {
+    if crate::send_away::open_row(s, leaf, tx) { return; }
     if let Some(row) = s.recent.iter().find(|r| r.id == leaf).cloned() {
         close(s);
         open_recent(s, row, tx);

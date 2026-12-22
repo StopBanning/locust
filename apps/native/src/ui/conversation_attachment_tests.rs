@@ -95,7 +95,7 @@ fn accepted_first_send_keeps_what_was_added_while_starting() {
             assert_eq!(conversation, None);
             assert_eq!(words, "start here");
             wait.lock().unwrap().recv_timeout(Duration::from_secs(4)).unwrap();
-            Ok(crate::Started { conversation_id: CA.into(), mode: "ask".into() })
+            Ok(crate::Started { conversation_id: CA.into(), mode: "ask".into(), turn: None })
         }));
         s.sending.set_waker(Arc::new(move || { let _ = done.send(()); }));
         crate::submit_composer(s, tx, false);
@@ -245,7 +245,7 @@ fn accepting_the_first_send_does_not_revive_a_saved_starting_draft() {
             assert_eq!(conversation, None, "this is the teammate's first send");
             assert_eq!(words, "start here");
             wait.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
-            Ok(crate::Started { conversation_id: CA.into(), mode: "ask".into() })
+            Ok(crate::Started { conversation_id: CA.into(), mode: "ask".into(), turn: None })
         }));
         s.sending.set_waker(Arc::new(move || { let _ = done.send(()); }));
     });

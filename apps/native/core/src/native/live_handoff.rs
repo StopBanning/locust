@@ -164,7 +164,8 @@ pub fn handoff(request: Request) -> Result<Accepted, String> {
         return Err(NOT_ACTIVE.to_owned());
     }
     let mode = Mode::parse(&request.mode).ok_or("Choose a mode Locust knows. Nothing was changed.")?;
-    if !crate::mode_facts::runs_on(mode.as_str(), &request.runtime) {
+    // Apple's on-device model says why itself, in Electron's words: the send refuses it before the source is stopped.
+    if request.runtime != crate::runtime::apple::APPLE_RUNTIME && !crate::mode_facts::runs_on(mode.as_str(), &request.runtime) {
         return Err("The AI agent cannot run in that mode. Nothing was changed.".into());
     }
     if crate::limits::limited_runtimes(&store).contains_key(&crate::agent_accounts::usage_key(&request.runtime, request.account.as_deref())) {

@@ -146,7 +146,7 @@ fn at_width(s: State, width: f32) -> rune::Runtime<State> {
         s,
         |s, _| {
             let p = Palette::new(true);
-            col().w_full().child(row().child(control(s, &p)))
+            col().w_full().child(row().child(control(s, &p, false)))
                 .children(view(s, &p))
         },
         (width, 600.0),

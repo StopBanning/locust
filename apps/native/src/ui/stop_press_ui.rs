@@ -23,8 +23,9 @@ pub(super) fn offered(s: &State) -> bool {
 /// Composer.tsx:2315–2333 (3f8b2e0b2): the run still occupies the Stop
 /// seat until its own terminal receipt, including after a successful IPC.
 pub(super) fn acknowledged_here(s: &State) -> bool {
-    let Some(id) = s.stop_acknowledged.as_deref() else { return false };
     let Some(pane) = s.ledger.as_ref().filter(|p| p.snapshot.running && p.after_tip.is_none()) else { return false };
+    if send_away::asked_to_stop(s, pane) { return true; }
+    let Some(id) = s.stop_acknowledged.as_deref() else { return false };
     if s.engine == Some(Kind::Native) {
         pane.snapshot.tip == id
     } else {
@@ -77,16 +78,35 @@ pub(super) fn named(s: &mut State) -> bool {
         stop(s);
         return true;
     }
-    // Native: by the engine's registry, before the window's ledger has seen the turn running.
-    s.stopping.request(conversation, |id| {
-        let api = locust_core::engine_api::api();
-        let result = match api.owned_key(None, Some(&id)) {
-            Some(key) => api.stop(&key),
-            None => Err("That turn had already ended.".to_owned()),
-        };
+    // Native: by the engine's registry, before the window's ledger has seen the turn running. By the turn's own id, as
+    // an ordinary Stop is: `acknowledged_here` looks for it, and a reply's differs from its conversation's.
+    let turn = send_away::turn_on_screen(s, &conversation).unwrap_or(conversation);
+    s.stopping_turn = Some(turn.clone());
+    s.stopping.request(turn, |id| {
+        let result = stop_by_id(true, &id);
         (id, result)
     });
     true
+}
+
+/// Why a Stop had nothing to stop: the turn finished by itself first.
+pub(super) const ALREADY_ENDED: &str = "That turn had already ended.";
+
+/// Asks for one conversation's turn to stop, by its id alone, whatever is on screen. Waits for the answer, so call it
+/// off the window's thread.
+pub(super) fn stop_by_id(native: bool, id: &str) -> Result<String, String> {
+    // A turn this process runs stops through the runtime (turn/interrupt, recorded as cancelled); any other goes
+    // through Locust's door.
+    let api = locust_core::engine_api::api();
+    if let Some(key) = api.owned_key(None, Some(id)) {
+        return api.stop(&key);
+    }
+    if native {
+        return Err(ALREADY_ENDED.to_owned());
+    }
+    Engine::local().and_then(|e| e.stop_turn(id)).map_err(|words| {
+        if native::door_unreachable(&words) { STOP_ELSEWHERE.to_owned() } else { words }
+    })
 }
 
 #[cfg(test)]

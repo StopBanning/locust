@@ -396,6 +396,7 @@ pub(super) fn run_palette_action(s: &mut State, id: &str, tx: &mut Tx) {
         "keyboard" => crate::keyboard_sheet::open(s),
         id if id.starts_with("conv:") => {
             let mission_id = &id[5..];
+            if crate::send_away::open_row(s, mission_id, tx) { return; }
             if let Some(item) = s.recent.iter().find(|r| r.id == mission_id).cloned() {
                 // Use the same opener as a sidebar row.
                 open_recent(s, item, tx);

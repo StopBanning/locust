@@ -1245,6 +1245,14 @@ apps/desktop/src/main/a-teammate-keeps-the-hub-their-replies-live-in.test.ts	ign
 apps/desktop/src/main/a-teammate-keeps-the-hub-their-replies-live-in.test.ts	reads a hub that is not a mission id as no hub	yes
 apps/desktop/src/main/a-teammate-keeps-the-hub-their-replies-live-in.test.ts	goes with the teammate when they are removed	yes
 apps/desktop/src/main/a-teammate-keeps-the-hub-their-replies-live-in.test.ts	is untouched by an edit of the file that drops it	yes
+apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	answers, and a follow-up is told what was said, in its own short brief	yes
+apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	refuses a mode with tools before anything is sent or written	yes
+apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	refuses a hand-off into a mode with tools before the running mission is stopped	yes
+apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	says it may not touch files, commands or the web	yes
+apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	is offered as one model, with no account-default row, only where it answers	yes
+apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	is found beside the main bundle, outside the archive in an installed app, and only on a Mac	yes
+apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	is asked once a launch, and says why the model is not there in its row	yes
+apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	has no row where there is no helper, or it cannot say	yes
 apps/desktop/src/main/a-teammates-key-reaches-only-its-runs.test.ts	is in its own teammate’s run, under its name, beside what the launch had	yes
 apps/desktop/src/main/a-teammates-key-reaches-only-its-runs.test.ts	is never in what Locust keeps of the run, whatever printed it	yes
 apps/desktop/src/main/a-teammates-key-reaches-only-its-runs.test.ts	is in no other run: another teammate’s, one with no teammate, a sealed one, or one on Codex	yes
@@ -3810,6 +3818,10 @@ apps/desktop/src/renderer/src/a-button-turn-says-what-was-asked.test.ts	a tidy p
 apps/desktop/src/renderer/src/a-button-turn-says-what-was-asked.test.ts	a tidy pass sent with the brief before 0.372, its example in a code fence: the same	yes
 apps/desktop/src/renderer/src/a-button-turn-says-what-was-asked.test.ts	a review: whose work, not the review material	yes
 apps/desktop/src/renderer/src/a-button-turn-says-what-was-asked.test.ts	a person's own words, even ones that begin the same way, are left as they are	yes
+apps/desktop/src/renderer/src/a-call-asks-on-a-card-in-the-thread.test.tsx	is an approval card under what was said: the action, each value, what leaves, and Allow once or Deny	yes
+apps/desktop/src/renderer/src/a-call-asks-on-a-card-in-the-thread.test.tsx	says what it would do when Codex named no values, and asks nothing once the call has ended	yes
+apps/desktop/src/renderer/src/a-call-asks-on-a-card-in-the-thread.test.tsx	answers through the call that is on, and only through it	yes
+apps/desktop/src/renderer/src/a-call-asks-on-a-card-in-the-thread.test.tsx	is never kept with the call	yes
 apps/desktop/src/renderer/src/a-call-is-said-in-the-thread.test.tsx	keeps the words still being said, from when they began, and nothing blank	yes
 apps/desktop/src/renderer/src/a-call-is-said-in-the-thread.test.tsx	stamps cut-off words with the end when nothing says when they began	yes
 apps/desktop/src/renderer/src/a-call-is-said-in-the-thread.test.tsx	live: opens with its divider and your words and theirs, each marked as said	yes
@@ -3818,6 +3830,9 @@ apps/desktop/src/renderer/src/a-call-is-said-in-the-thread.test.tsx	is kept, wit
 apps/desktop/src/renderer/src/a-call-joined-later-is-not-where-it-began.test.tsx	is not said of a conversation the person typed, that a call joined later	yes
 apps/desktop/src/renderer/src/a-call-joined-later-is-not-where-it-began.test.tsx	is said of one a call began, however many turns follow, and of a call that is its only turn	yes
 apps/desktop/src/renderer/src/a-call-joined-later-is-not-where-it-began.test.tsx	is never said of a conversation with no call in it	yes
+apps/desktop/src/renderer/src/a-call-shows-on-its-conversation-row.test.tsx	says "on a call" on the row whose turns the call is among, and on no other	yes
+apps/desktop/src/renderer/src/a-call-shows-on-its-conversation-row.test.tsx	is gone once the call has ended, and was never there without one	yes
+apps/desktop/src/renderer/src/a-call-shows-on-its-conversation-row.test.tsx	keys the call by where it is, not by what is being said	yes
 apps/desktop/src/renderer/src/a-call-sums-up-what-it-handed-out.test.tsx	each say who has it, what was asked and how it is going, with Open for one not on screen	yes
 apps/desktop/src/renderer/src/a-call-sums-up-what-it-handed-out.test.tsx	open nothing while the call is on: opening a conversation would leave the one the call lives in	yes
 apps/desktop/src/renderer/src/a-call-sums-up-what-it-handed-out.test.tsx	read as starting until the window has seen them run	yes
@@ -3829,6 +3844,7 @@ apps/desktop/src/renderer/src/a-call-sums-up-what-it-handed-out.test.tsx	lists e
 apps/desktop/src/renderer/src/a-call-sums-up-what-it-handed-out.test.tsx	leaves out what a kept call could not hold, rather than have the whole call refused when it is saved	yes
 apps/desktop/src/renderer/src/a-call-sums-up-what-it-handed-out.test.tsx	begins again with each call, and a call from Home keeps nothing	yes
 apps/desktop/src/renderer/src/a-call-sums-up-what-it-handed-out.test.tsx	is refused when saved only for a to-do no call could hold	yes
+apps/desktop/src/renderer/src/a-call-with-chatgpt-wears-an-orb.test.tsx	is a canvas the size of a face, and hidden from screen readers	yes
 apps/desktop/src/renderer/src/a-called-link-says-what-leaves-the-computer.test.tsx	offers the new kind and its privacy and Ask words, with a save-first message for a new routine	yes
 apps/desktop/src/renderer/src/a-called-link-says-what-leaves-the-computer.test.tsx	tells a browser the link stays on this computer, with no Copy or New link	yes
 apps/desktop/src/renderer/src/a-cancelled-run-spent-nothing.test.ts	says nothing at all about a run that reported nothing	yes
@@ -4692,9 +4708,9 @@ apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-con
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	comes back into the box while the box is still on its conversation, a new one included	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	never writes over what was typed in its conversation since	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	is not taken for the box of another conversation that is starting, and is there when A is again	yes
-apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	is not taken for the box of a later send from the same place	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	is not taken for the box of a later send from the same place	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	gives its files and reason back once, and only to its own conversation	yes
-apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	counts a starting row as the conversation it replaced, however often the box comes back to it	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	counts a starting row as the conversation it replaced, however often the box comes back to it	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	leaves each conversation its own unsent words, as before	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	asks where a refused send belongs before it puts the words back in the box	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	moves the box between conversations through the drafts, giving back what waited there	yes
@@ -4964,6 +4980,16 @@ apps/desktop/src/renderer/src/a-turns-steps-read-like-claude-code.test.ts	cuts a
 apps/desktop/src/renderer/src/a-turns-steps-read-like-claude-code.test.ts	offers shorter forms: names give way to counts, then the last phrases to "and N more"	yes
 apps/desktop/src/renderer/src/a-turns-steps-read-like-claude-code.test.ts	leaves a thought out of a line with other steps, and has nothing shorter for a lone failure	yes
 apps/desktop/src/renderer/src/a-verbose-transcript-opens-every-step.test.tsx	times the folded line and the open steps	yes
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	opens, and hangs up everything: microphone, connection, and Codex	yes
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	turns the microphone off when the audio cannot be built (#8)	yes
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	stops Codex’s call when its answer is refused here (#9)	yes
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	gives up in words when the connection never comes up (#10)	no
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	is reached by End while Codex is still placing it (#5)	yes
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	says a dropped call dropped, after a disconnection that does not come back (#10)	no
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	keeps a call whose connection comes back in time	no
+apps/desktop/src/renderer/src/a-voice-is-heard-before-it-is-chosen.test.tsx	names the voice it plays, and says it is a play	yes
+apps/desktop/src/renderer/src/a-voice-is-heard-before-it-is-chosen.test.tsx	waits for a voice to be picked, and is not there without a way to play one	yes
+apps/desktop/src/renderer/src/a-voice-is-heard-before-it-is-chosen.test.tsx	sits beside Talk's voice in Settings	yes
 apps/desktop/src/renderer/src/a-waiting-conversation-is-first-in-the-sidebar.test.tsx	keeps a waiting parent and its nested conversations visible exactly once	yes
 apps/desktop/src/renderer/src/a-waiting-conversation-is-first-in-the-sidebar.test.tsx	stands above a running row with an amber mark and words, even when nested	yes
 apps/desktop/src/renderer/src/a-week-with-scout-is-one-card.test.tsx	is one card, its lines under its sentence, its one suggestion as its button	yes
@@ -5895,7 +5921,7 @@ apps/desktop/src/renderer/src/missionView.test.ts	reads as what it did, not the 
 apps/desktop/src/renderer/src/missionView.test.ts	says the git a run with no shell ran, as a shell’s git reads	yes
 apps/desktop/src/renderer/src/missionView.test.ts	says a tool call OpenCode could not run, never "used invalid"	yes
 apps/desktop/src/renderer/src/missionView.test.ts	folds projected targets, prefers a known command, and describes a targetless call in words	no
-apps/desktop/src/renderer/src/missionView.test.ts	does not claim a file was produced based on a display-only argument	no
+apps/desktop/src/renderer/src/missionView.test.ts	does not claim a file was produced based on a display-only argument	yes
 apps/desktop/src/renderer/src/missionView.test.ts	does not treat a fallback shell label as a reported command	no
 apps/desktop/src/renderer/src/missionView.test.ts	uses readable words for an unknown tool with no target	no
 apps/desktop/src/renderer/src/missions-lists-conversations.test.tsx	is one row per conversation, where its newest turn stood	yes
@@ -6868,6 +6894,12 @@ apps/desktop/src/renderer/src/voice-capture-closes-every-track.test.ts	readies t
 apps/desktop/src/renderer/src/voice-capture-closes-every-track.test.ts	closes the audio graph when microphone access is denied	yes
 apps/desktop/src/renderer/src/voice-capture-closes-every-track.test.ts	stops even a device granted after Escape while its prompt was pending	yes
 apps/desktop/src/renderer/src/voice-capture-closes-every-track.test.ts	cancel returns no WAV and clears RMS	yes
+apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	says allowing OpenAI is done on the computer, instead of asking here	no
+apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	says the download is made on the computer, and asks the computer's settings, not this system	no
+apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	says the key is added on the computer	no
+apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	records here and types through the computer once it is allowed there	no
+apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	says a refusal for what it is, not a microphone to check	no
+apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	asks to allow OpenAI there, as ever	yes
 apps/desktop/src/renderer/src/voice-typing-is-editable-and-cancellable.test.tsx	does not draw a microphone on %s	yes
 apps/desktop/src/renderer/src/voice-typing-is-editable-and-cancellable.test.tsx	draws it on a Mac too	yes
 apps/desktop/src/renderer/src/voice-typing-is-editable-and-cancellable.test.tsx	draws it on Windows and loads nothing on mount	yes
@@ -8041,6 +8073,24 @@ packages/runtime-adapters/test/app-server.test.ts	does not confuse a server requ
 packages/runtime-adapters/test/app-server.test.ts	writes newline-delimited JSON-RPC with an incrementing id	yes
 packages/runtime-adapters/test/app-server.test.ts	sends notifications without an id	yes
 packages/runtime-adapters/test/app-server.test.ts	goes quiet after dispose	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	an answer streams as it comes, then is kept whole, and the turn completes	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	an answer that rewrites its earlier words replaces them	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	says in words why the model did not answer	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	a helper that ends without answering is a failure, never a finished turn	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	a stopped turn is cancelled, once, and reads nothing after	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	a line it cannot read is said, not dropped	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	reads the probe, and takes anything else as not there	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	says what to do for each reason it is not there	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	has a row among the agents, ready or saying why not, and none where it cannot be asked	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	runs in Ask only, because it has no tools	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	sends the prompt as one request line on its input, and the spec says so	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	its brief names the teammate, says it only talks, and keeps the person's instructions	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	sends the prompt on its input and reads the answer back whole	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	a refusal from the helper ends the turn with its words	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	a helper that says nothing and exits is a failure	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	stopping it mid-answer cancels the turn	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	real_apple: answers one line through the helper, as a teammate briefed by Locust	yes
+packages/runtime-adapters/test/apple-intelligence-runs-on-this-mac.test.ts	real_apple: a follow-up told what was said fits and answers	yes
 packages/runtime-adapters/test/background-work-ends-with-the-run.test.ts	is keyed by the call that started it, not filed as a subagent	yes
 packages/runtime-adapters/test/background-work-ends-with-the-run.test.ts	says it was stopped when the run ended, because that is when it came	no
 packages/runtime-adapters/test/background-work-ends-with-the-run.test.ts	the call itself carries the flag, its command and what it was for	yes

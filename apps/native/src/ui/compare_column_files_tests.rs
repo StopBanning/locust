@@ -256,3 +256,19 @@ fn job183b_the_mounted_diff_receives_the_second_columns_recorded_folder() {
     assert!(words.contains("second column recorded change"));
     assert!(!words.contains("not this conversation's file"));
 }
+
+// ThreadItems.tsx:85-94: a compared reply's link names its site as a reply in the thread does.
+#[test]
+fn a_compared_replys_link_shows_its_host_in_the_line() {
+    let (_f, mut rt) = window();
+    rt.update(|s, _| {
+        for item in &mut s.compare.snapshots.get_mut("second").unwrap().items {
+            if let ledger::Item::Assistant { text, .. } = item {
+                *text = "Read [his essay](https://www.example.com/x) first.".into();
+            }
+        }
+    });
+    settle(&mut rt);
+    let words = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect::<Vec<_>>().join("\n");
+    assert!(words.contains("his essay (example.com) first."), "{words}");
+}

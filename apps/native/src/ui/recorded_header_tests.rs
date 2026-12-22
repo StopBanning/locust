@@ -83,6 +83,24 @@ fn the_narrow_workroom_gives_the_name_the_room_before_the_role() {
         let expected_width = line.rect[2] * if narrow { 1.0 } else { 0.6 };
         assert!((name.rect[2] - expected_width).abs() < 1.0,
             "header {width}: name {:?}, line {:?}, expected {expected_width}", name.rect, line.rect);
+
+        // The Electron case's last rule (:66), shell.css:681: Commit is its icon there, under the same name and title.
+        let mut s = state();
+        s.commit.changes = Some(("/work/locust.tv".into(), crate::folder_commit::FolderChanges::Changes {
+            branch: "main".into(),
+            files: vec![crate::folder_commit::ChangedFile {
+                path: "src/cart.ts".into(), status: crate::folder_commit::ChangeStatus::Modified,
+            }],
+            remote: None,
+        }));
+        let rt = window(s, width, true, rune::FontSmoothing::Off);
+        let commit = part(&rt, "commit-header");
+        assert_eq!((commit.role, commit.label.as_deref()), ("button", Some("Commit")), "header {width}");
+        assert_eq!(commit.help.as_deref(), Some("1 file changed in this folder and not committed"));
+        assert_eq!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("Commit")), !narrow,
+            "header {width}: the word on the Commit button");
+        // .lc-button (shell.css:686-690): 12 of padding and a 1px border on each side of the 13px icon.
+        assert_eq!((commit.rect[2] - 39.0).abs() < 0.5, narrow, "header {width}: {:?}", commit.rect);
     }
 }
 

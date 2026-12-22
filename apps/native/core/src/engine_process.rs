@@ -396,7 +396,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
     let result: Result<Value, String> = (|| match request["op"].as_str().unwrap_or("") {
         "send" => {
             let started = engine.send(send_from(&request["job"])?, origin_from(&request["origin"])?)?;
-            Ok(json!({"conversationId": started.conversation_id, "mode": started.mode}))
+            Ok(json!({"conversationId": started.conversation_id, "missionId": started.turn, "mode": started.mode}))
         }
         "handoff" => {
             let wire = &request["route"];
@@ -1075,7 +1075,7 @@ fn handoff_request(route: native::live_handoff::Request) -> Value {
 
 fn handoff_response(v: Value) -> Result<native::live_handoff::Accepted, String> {
     Ok(native::live_handoff::Accepted {
-        started: Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default() },
+        started: Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default(), turn: text(&v, "missionId") },
         mission: needed(&v, "missionId")?,
     })
 }
@@ -1101,7 +1101,7 @@ impl EngineApi for Client {
 
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
         let v = self.changing(self.call(json!({"op": "send", "job": send_json(&job), "origin": origin_json(&origin)})))?;
-        Ok(Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default() })
+        Ok(Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default(), turn: text(&v, "missionId") })
     }
     fn stop(&self, conversation: &str) -> Result<String, String> {
         Ok(self.changing(self.call(json!({"op": "stop", "conversation": conversation})))?.as_str().unwrap_or_default().to_owned())

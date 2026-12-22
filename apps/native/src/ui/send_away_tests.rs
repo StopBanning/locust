@@ -39,7 +39,7 @@ fn switching_away_while_the_host_is_paused(started: bool, queued: bool, lost: bo
         held.lock().unwrap().recv_timeout(Duration::from_secs(8)).unwrap();
         if started {
             wrote.lock().unwrap().push((target, prompt));
-            Ok(Started { conversation_id: ORIGINAL.into(), mode: "ask".into() })
+            Ok(Started { conversation_id: ORIGINAL.into(), mode: "ask".into(), turn: None })
         } else {
             Err(if lost { LOST } else { REFUSAL }.into())
         }
@@ -163,7 +163,7 @@ fn a_send_acknowledged_under_settings_updates_the_list_without_returning_to_the_
         assert_eq!(target.as_deref(), Some(ORIGINAL));
         assert_eq!(prompt, WORDS);
         hold.lock().unwrap().recv_timeout(Duration::from_secs(8)).unwrap();
-        Ok(Started { conversation_id: ORIGINAL.into(), mode: "ask".into() })
+        Ok(Started { conversation_id: ORIGINAL.into(), mode: "ask".into(), turn: None })
     }));
     let (land, landed) = mpsc::channel();
     s.sending.set_waker(Arc::new(move || { let _ = land.send(()); }));
@@ -484,4 +484,1053 @@ fn job142_clicked_send_returns_the_attachment_chip_not_its_prompt_encoding() {
     assert_eq!(rt.state.draft.text, WORDS);
     assert_eq!(rt.state.attached, ["notes.md"]);
     assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
+}
+
+const SECOND: &str = "then check the signup page";
+const SECOND_REFUSAL: &str = "The host declined the second one too.";
+
+struct TwoStarts {
+    rt: Runtime<State>,
+    first: mpsc::Sender<Result<Started, String>>,
+    second: mpsc::Sender<Result<Started, String>>,
+    landed: mpsc::Receiver<()>,
+    /// The key the new conversation's box and both starting rows share.
+    fresh: String,
+}
+
+/// Two new conversations sent with the mounted Send button, the second while the host still holds the first.
+/// The box is left on the second one's starting row.
+fn two_new_conversations_starting() -> TwoStarts {
+    let mut s = State::default();
+    crate::scenes::team_scene(&mut s);
+    seed_picture_agents(&mut s);
+    s.demo = false;
+    s.ledger_available = false;
+    s.selected_ready = true;
+    s.route_can_run = true;
+    s.nothing_installed = false;
+    s.browser.initialized = true;
+    s.selected = 0;
+    pages::show(&mut s, pages::Page::Home);
+    sync_draft_key(&mut s);
+    let fresh = conversation_draft_key(&s).expect("Home has a box");
+    assert!(fresh.starts_with("pending:"), "{fresh}");
+
+    let (sent, seen) = mpsc::channel();
+    let (first, first_answer) = mpsc::channel::<Result<Started, String>>();
+    let (second, second_answer) = mpsc::channel::<Result<Started, String>>();
+    let answers = std::sync::Mutex::new((Some(first_answer), Some(second_answer)));
+    s.test_send = Some(Arc::new(move |target: Option<String>, prompt: String| {
+        let answer = {
+            let mut answers = answers.lock().unwrap();
+            if prompt.contains(SECOND) { answers.1.take() } else { answers.0.take() }
+        }.expect("each message is dispatched once");
+        sent.send((target, prompt)).unwrap();
+        answer.recv_timeout(Duration::from_secs(8)).unwrap()
+    }));
+    // `detach` builds the next send's slot from `send_waker`, as the window's own setup leaves it.
+    let (land, landed) = mpsc::channel();
+    let waker: Waker = Arc::new(move || { let _ = land.send(()); });
+    s.sending.set_waker(waker.clone());
+    s.send_waker = Some(waker);
+
+    let mut rt = Runtime::new(s, view, (1215.0, 800.0), Env::new(true, 1.0));
+    rt.on_key = Some(on_key);
+    rt.frame(0.05);
+    rt.update(|s, _| {
+        s.draft.replace_text(WORDS);
+        s.attached = vec!["notes.md".into()];
+    });
+    press(&mut rt, "send");
+    assert_eq!(seen.recv_timeout(Duration::from_secs(3)).expect("the first new conversation is dispatched"),
+        (None, composer::with_attachments(WORDS, &["notes.md".into()])));
+    assert!(pages::is(&rt.state, pages::Page::Conversation), "its starting row takes the screen");
+
+    press(&mut rt, "sidebar-home-button");
+    assert!(pages::is(&rt.state, pages::Page::Home));
+    assert_eq!(rt.state.draft.text, "");
+    rt.update(|s, _| s.draft.replace_text(SECOND));
+    press(&mut rt, "send");
+    assert_eq!(seen.recv_timeout(Duration::from_secs(3)).expect("a second new conversation starts beside the first"),
+        (None, SECOND.to_owned()));
+    assert!(pages::is(&rt.state, pages::Page::Conversation));
+    assert!(rt.state.sending.is_pending(), "the second is the start on screen");
+    assert!(send_away::pending_here(&rt.state), "the first is still with the host");
+    assert_eq!(rt.state.draft.text, "");
+    TwoStarts { rt, first, second, landed, fresh }
+}
+
+fn host_answers(host: &mpsc::Sender<Result<Started, String>>, landed: &mpsc::Receiver<()>, with: Result<Started, String>) {
+    // A Stop wakes the window through the same channel; its wake is not this answer's.
+    while landed.try_recv().is_ok() {}
+    host.send(with).unwrap();
+    landed.recv_timeout(Duration::from_secs(3)).expect("the host's answer wakes the window");
+}
+
+fn answer(rt: &mut Runtime<State>, host: &mpsc::Sender<Result<Started, String>>, landed: &mpsc::Receiver<()>, with: Result<Started, String>) {
+    host_answers(host, landed, with);
+    rt.update_if(|s, tx| poll(s, 0.0, tx));
+    rt.frame(0.05);
+}
+
+fn started(id: &str) -> Result<Started, String> {
+    Ok(Started { conversation_id: id.into(), mode: "ask".into(), turn: None })
+}
+
+fn queued_for(key: &str) -> composer::QueuedRow {
+    composer::QueuedRow {
+        id: "follow-up".into(), key: key.into(), wait_for: None, text: "and the footer".into(),
+        origin: composer::queue::Origin::Person, attachments: Vec::new(), issue: None, restored: false,
+        held: None, retry_at: None, tries: None,
+    }
+}
+
+// case: is not taken for the box of a later send from the same place
+// Electron main c29efbfd1 a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts:98–111.
+#[test]
+fn a_refused_first_start_is_not_put_in_the_box_of_a_later_start_from_the_same_place() {
+    let TwoStarts { mut rt, first, second, landed, .. } = two_new_conversations_starting();
+    answer(&mut rt, &first, &landed, Err(REFUSAL.into()));
+    assert_eq!(rt.state.draft.text, "", "the second one's starting row keeps its own box");
+    assert!(rt.state.attached.is_empty());
+    assert!(rt.state.sending.is_pending(), "the second is still starting");
+    assert!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(send_away::RETURNED_ELSEWHERE)));
+
+    // The second, refused on its own row, comes back into the box; the new conversation is then back on screen,
+    // and the first is there too, before the second, with its file and its reason.
+    answer(&mut rt, &second, &landed, Err(SECOND_REFUSAL.into()));
+    assert_eq!(rt.state.draft.text, format!("{WORDS}\n\n{SECOND}"));
+    assert_eq!(rt.state.attached, ["notes.md"]);
+    assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
+    assert!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(REFUSAL)));
+
+    press(&mut rt, "sidebar-home-button");
+    assert_eq!(rt.state.draft.text, format!("{WORDS}\n\n{SECOND}"), "given back once");
+    assert_eq!(rt.state.attached, ["notes.md"]);
+}
+
+// The other end of the same case: the later start is accepted and takes its id, so the box leaves with it.
+#[test]
+fn a_refused_first_start_outlives_a_later_start_that_was_accepted() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    answer(&mut rt, &first, &landed, Err(REFUSAL.into()));
+    answer(&mut rt, &second, &landed, started("second-start"));
+    assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("second-start"));
+    assert_eq!(rt.state.draft.text, "", "the first one's words are not the second conversation's");
+    assert!(rt.state.attached.is_empty());
+
+    rt.key(rune::Key::Command('n').into());
+    for _ in 0..5 { rt.frame(0.1); }
+    assert_eq!(conversation_draft_key(&rt.state), Some(fresh));
+    assert_eq!(rt.state.draft.text, WORDS);
+    assert_eq!(rt.state.attached, ["notes.md"]);
+    assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
+}
+
+// Both starts share one queue key, so an earlier one's answer must not take what was queued behind the later one.
+#[test]
+fn a_message_queued_behind_the_later_start_never_goes_to_the_earlier_conversation() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    rt.update(|s, _| s.queue_rows.push(queued_for(&fresh)));
+    press(&mut rt, "sidebar-home-button");
+    rt.update(|s, _| s.draft.replace_text("a third"));
+    assert!(!can_send(&rt.state), "another start would share the key of the row that is waiting");
+    rt.update(|s, _| s.draft.clear());
+
+    answer(&mut rt, &first, &landed, started("first-start"));
+    assert_eq!(rt.state.queue_rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(), [fresh.as_str()]);
+    answer(&mut rt, &second, &landed, started("second-start"));
+    assert_eq!(rt.state.queue_rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(), ["second-start"]);
+}
+
+/// The starting rows as the sidebar lists them: key, then title.
+fn starting_rows(rt: &Runtime<State>) -> Vec<(String, String)> {
+    recent_as_missions(&rt.state).into_iter()
+        .filter(|row| row.mission_id.starts_with("pending:"))
+        .map(|row| (row.mission_id, row.title))
+        .collect()
+}
+
+/// The start with these words is on screen, still with the host, and still a send from the new conversation.
+fn is_on_screen(rt: &Runtime<State>, words: &str, fresh: &str) {
+    assert!(pages::is(&rt.state, pages::Page::Conversation));
+    let origin = rt.state.send_origin.as_ref().expect("a start is on screen");
+    assert_eq!(origin.words, words);
+    assert_eq!(origin.draft_key, fresh, "the row still counts as the new conversation");
+    let flight = rt.state.flight.as_ref().expect("its thread is drawn from its flight");
+    assert!(flight.message.as_deref().is_some_and(|message| message.contains(words)) && flight.conversation_id.is_none());
+    assert!(rt.state.sending.is_pending(), "opening a row neither answers nor cancels its send");
+    assert_eq!(rt.state.detached_sends.len(), 1, "the other start is still with the host");
+    assert!(rt.state.status.ends_with("Sending…"), "{}", rt.state.status);
+}
+
+// case: counts a starting row as the conversation it replaced, however often the box comes back to it
+// Electron main c29efbfd1 a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts:124–133.
+#[test]
+fn a_starting_row_counts_as_the_new_conversation_however_often_it_is_opened_again() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    let (row_1, row_2) = (format!("{fresh}:1"), format!("{fresh}:2"));
+    let row = |id: &str, title: &str| (id.to_owned(), title.to_owned());
+    is_on_screen(&rt, SECOND, &fresh);
+    assert_eq!(starting_rows(&rt), [row(&fresh, SECOND), row(&row_1, WORDS)], "the start left behind keeps a row");
+
+    // The first row opened again from the list, back, and once more. The rows do not change places.
+    press(&mut rt, &format!("conversation-open-{row_1}"));
+    is_on_screen(&rt, WORDS, &fresh);
+    assert_eq!(starting_rows(&rt), [row(&row_2, SECOND), row(&fresh, WORDS)]);
+    press(&mut rt, &format!("conversation-open-{row_2}"));
+    is_on_screen(&rt, SECOND, &fresh);
+    press(&mut rt, &format!("conversation-open-{row_1}"));
+    is_on_screen(&rt, WORDS, &fresh);
+    assert_eq!(rt.state.draft.text, "");
+
+    // Where a refusal goes says whose conversation each row was. The one left behind waits for the new conversation,
+    // not for the row on screen, and has no row once it is refused.
+    answer(&mut rt, &second, &landed, Err(SECOND_REFUSAL.into()));
+    assert_eq!(rt.state.draft.text, "", "the first one's row keeps its own box");
+    assert_eq!(starting_rows(&rt), [row(&fresh, WORDS)]);
+    answer(&mut rt, &first, &landed, Err(REFUSAL.into()));
+    assert_eq!(rt.state.draft.text, format!("{SECOND}\n\n{WORDS}"));
+    assert_eq!(rt.state.attached, ["notes.md"]);
+    assert!(starting_rows(&rt).is_empty());
+}
+
+#[test]
+fn a_starting_row_opened_again_takes_its_answer_as_the_conversation_on_screen() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    press(&mut rt, &format!("conversation-open-{fresh}:1"));
+    answer(&mut rt, &first, &landed, started("first-start"));
+    assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("first-start"));
+    assert_eq!(starting_rows(&rt), [(format!("{fresh}:2"), SECOND.to_owned())], "the second is still starting");
+    answer(&mut rt, &second, &landed, started("second-start"));
+    assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("first-start"), "a late start takes no screen");
+    assert!(starting_rows(&rt).is_empty());
+}
+
+#[test]
+fn a_starting_row_opened_again_keeps_its_stop_and_its_mode() {
+    let TwoStarts { mut rt, first, second, fresh, .. } = two_new_conversations_starting();
+    // Stop on the second, while it has no id to stop.
+    press(&mut rt, "send");
+    assert_eq!(rt.state.stop_when_named.as_deref(), Some(fresh.as_str()));
+
+    press(&mut rt, "sidebar-home-button");
+    let (hold, held) = mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    rt.update(|s, _| {
+        s.test_send = Some(Arc::new(move |_, _| {
+            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(8));
+            Err(REFUSAL.into())
+        }));
+        pick_composer_mode(s, "plan".into());
+        s.draft.replace_text("a third");
+    });
+    press(&mut rt, "send");
+    assert_eq!(rt.state.composer_mode.as_deref(), Some("plan"));
+
+    press(&mut rt, &format!("conversation-open-{fresh}:1"));
+    assert_eq!(rt.state.composer_mode, None, "the third one's mode is not the first one's");
+    assert_eq!(rt.state.stop_when_named, None, "nor is the second one's Stop");
+    press(&mut rt, &format!("conversation-open-{fresh}:2"));
+    assert_eq!(rt.state.stop_when_named.as_deref(), Some(fresh.as_str()), "the press is still remembered");
+    assert_eq!(rt.state.status, "Stopping…");
+    press(&mut rt, &format!("conversation-open-{fresh}:3"));
+    assert_eq!(rt.state.composer_mode.as_deref(), Some("plan"));
+    // Let the three host jobs end; nothing polls their answers.
+    let _ = (first.send(Err(REFUSAL.into())), second.send(Err(REFUSAL.into())), hold.send(()));
+}
+
+// The list can read a start's record before the host answers the send (sidebar_first_send_refresh_tests.rs).
+#[test]
+fn a_start_left_behind_is_not_listed_twice_when_its_record_is_read_first() {
+    let TwoStarts { mut rt, first, second, fresh, .. } = two_new_conversations_starting();
+    const MARK: &str = "window_7_2";
+    rt.update(|s, _| {
+        // What a Home send on the native engine leaves for its own record.
+        s.window_send_id = Some(MARK.into());
+        for (id, mark) in [("second-record", MARK), ("another-window", "window_8_2")] {
+            s.recent.push(ConversationRow {
+                id: id.into(), teammate: "Codec".into(), title: SECOND.into(), started_by: "native".into(),
+                state: "running".into(), updated: "2026-12-13T00:00:00Z".into(),
+            });
+            s.ledger_summaries.insert(id.into(), ledger::Summary {
+                mission_id: id.into(), window_send_id: Some(mark.into()), ..Default::default()
+            });
+        }
+    });
+    press(&mut rt, "sidebar-home-button");
+    let rows = recent_as_missions(&rt.state);
+    let listed = |id: &str| rows.iter().any(|row| row.mission_id == id);
+    assert!(listed(&format!("{fresh}:2")) && !listed("second-record"), "one row for the start");
+    assert!(listed("another-window"), "only its own record is hidden");
+    let _ = (first.send(Err(REFUSAL.into())), second.send(Err(REFUSAL.into())));
+}
+
+struct QueueFolder(std::path::PathBuf);
+impl Drop for QueueFolder {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+
+/// A data folder of its own, so a message is queued and sent through the window's real queue.
+fn with_a_queue_file(rt: &mut Runtime<State>) -> QueueFolder {
+    let root = std::env::temp_dir()
+        .join(format!("locust-send-away-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    rt.state.data = Some(store::Store::new(root.join("native"), root.join("electron")).unwrap());
+    QueueFolder(root)
+}
+
+/// Enter in the box, whatever is on screen.
+fn enter(rt: &mut Runtime<State>, words: &str) {
+    rt.update(|s, tx| {
+        s.draft.replace_text(words);
+        composer_wiring::submit_composer(s, tx, false);
+    });
+}
+
+fn queued_under(rt: &Runtime<State>) -> Vec<(&str, &str)> {
+    rt.state.queue_rows.iter().map(|row| (row.key.as_str(), row.text.as_str())).collect()
+}
+
+// Both starts share one queue key: what is queued on a row opened again is that row's.
+#[test]
+fn a_message_queued_on_a_starting_row_opened_again_goes_to_that_rows_conversation() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    let _folder = with_a_queue_file(&mut rt);
+    press(&mut rt, &format!("conversation-open-{fresh}:1"));
+    enter(&mut rt, "for the first");
+    assert_eq!(queued_under(&rt), [(fresh.as_str(), "for the first")]);
+
+    // The other row neither shows it nor can add to it, press it or discard it.
+    press(&mut rt, &format!("conversation-open-{fresh}:2"));
+    assert!(composer_wiring::queue_front(&rt.state).is_none());
+    assert!(!rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some("for the first")));
+    rt.update(|s, _| assert!(!composer_wiring::unqueue(s, false)));
+    enter(&mut rt, "for the second");
+    assert_eq!(queued_under(&rt), [(fresh.as_str(), "for the first")]);
+    assert_eq!(rt.state.draft.text, "for the second", "words that were not queued stay in the box");
+    assert!(rt.state.composer_note.as_deref().is_some_and(|note| note.starts_with("Not queued:")));
+    let id = rt.state.queue_rows[0].id.clone();
+    rt.update(|s, tx| composer_wiring::press_queue_send(s, tx, &fresh, &id, true));
+    assert!(rt.state.queue_send_now.is_none() && rt.state.stop_when_named.is_none());
+
+    answer(&mut rt, &second, &landed, started("second-start"));
+    assert_eq!(queued_under(&rt), [(fresh.as_str(), "for the first")], "the second one's answer leaves it alone");
+    answer(&mut rt, &first, &landed, started("first-start"));
+    assert_eq!(queued_under(&rt), [("first-start", "for the first")]);
+}
+
+// Electron steering.ts:218–227 and App.tsx:7443: the live run on screen takes the message, whoever else is busy.
+#[test]
+fn a_message_queued_on_a_starting_row_waits_for_it_not_for_the_teammates_other_live_conversation() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    let _folder = with_a_queue_file(&mut rt);
+    let teammate = rt.state.flight.as_ref().unwrap().teammate_id.clone();
+    rt.update(|s, _| {
+        s.mission_owners.insert("another-live-one".into(), teammate);
+        s.seen_live = vec!["another-live-one".into()];
+    });
+    enter(&mut rt, "and the footer");
+    assert_eq!(queued_under(&rt), [(fresh.as_str(), "and the footer")]);
+    assert_eq!(rt.state.queue_rows[0].wait_for, None, "it waits for the row it was typed on");
+    answer(&mut rt, &second, &landed, started("second-start"));
+    assert_eq!(queued_under(&rt), [("second-start", "and the footer")]);
+    let _ = first.send(Err(REFUSAL.into()));
+}
+
+/// The message queued behind a refused start is still in the queue, held, and nothing went to the host.
+fn still_held(rt: &mut Runtime<State>, fresh: &str) {
+    for _ in 0..3 { rt.update_if(|s, tx| poll(s, 0.0, tx)); }
+    rt.frame(0.05);
+    assert_eq!(queued_under(rt), [(fresh, "and the footer")]);
+    assert!(rt.state.flight.is_none() && !rt.state.sending.is_pending() && rt.state.queue_in_flight.is_none(), "nothing was sent");
+    let row = rt.state.queue_rows[0].clone();
+    assert!(matches!(composer_wiring::queue_verdict_for(&rt.state, &row).1, composer::QueuedVerdict::Held { .. }));
+}
+
+// Electron App.tsx:7343–7344: the queue sends by itself only into the conversation on screen, and Home shows none.
+#[test]
+fn a_message_queued_behind_a_start_refused_while_home_is_shown_is_not_sent_from_home() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    let _folder = with_a_queue_file(&mut rt);
+    enter(&mut rt, "and the footer");
+    press(&mut rt, "sidebar-home-button");
+    // While the start is out the message waits for it, and a press here must not arm it for later.
+    let row = rt.state.queue_rows[0].clone();
+    assert_eq!(composer_wiring::queue_verdict_for(&rt.state, &row), (true, composer::QueuedVerdict::Waiting));
+    rt.update(|s, tx| composer_wiring::press_queue_send(s, tx, &fresh, &row.id, false));
+    assert_eq!(rt.state.queue_send_now, None);
+    // The first goes too, so no unanswered start keeps the box from sending.
+    answer(&mut rt, &first, &landed, started("first-start"));
+    answer(&mut rt, &second, &landed, Err(REFUSAL.into()));
+    assert!(pages::is(&rt.state, pages::Page::Home));
+    assert_eq!(rt.state.draft.text, SECOND, "the refused words are back in the box");
+    still_held(&mut rt, &fresh);
+
+    // Pressed, it goes.
+    let id = rt.state.queue_rows[0].id.clone();
+    let (sent, seen) = mpsc::channel();
+    rt.update(|s, tx| {
+        s.test_send = Some(Arc::new(move |target, prompt| {
+            sent.send((target, prompt)).unwrap();
+            Err(REFUSAL.into())
+        }));
+        composer_wiring::press_queue_send(s, tx, &fresh, &id, false);
+    });
+    assert_eq!(seen.recv_timeout(Duration::from_secs(3)).expect("Send sends it"), (None, "and the footer".to_owned()));
+}
+
+// The other way there: refused on its own row, then the person goes Home.
+#[test]
+fn a_message_queued_behind_a_start_refused_on_screen_is_not_sent_by_going_home() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    let _folder = with_a_queue_file(&mut rt);
+    enter(&mut rt, "and the footer");
+    answer(&mut rt, &first, &landed, started("first-start"));
+    answer(&mut rt, &second, &landed, Err(REFUSAL.into()));
+    still_held(&mut rt, &fresh);
+    press(&mut rt, "sidebar-home-button");
+    still_held(&mut rt, &fresh);
+}
+
+// App.tsx:5062–5089: a background start is no turn of this window, and boxDrafts.ts:11–13 gives every start its own row.
+#[test]
+fn a_background_start_goes_while_new_conversations_are_still_unanswered() {
+    use locust_core::claude_background::{BackgroundRun, BackgroundState, StartBackgroundOutcome};
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    let folder = with_a_queue_file(&mut rt);
+    press(&mut rt, "sidebar-home-button");
+    let (sent, asked) = mpsc::channel();
+    let path = folder.0.to_string_lossy().into_owned();
+    rt.update(|s, _| {
+        s.home.folder_path = Some(path);
+        let teammate = composer_target(s).unwrap().teammate.id.clone();
+        pick_composer_model(s, &teammate, TurnPick {
+            runtime: Some("claude".into()), model: "account-default".into(), effort: None, account: None,
+        });
+        s.background_runs.start_fixture = Some(Arc::new(move |request| {
+            sent.send(request.prompt.clone()).unwrap();
+            StartBackgroundOutcome::Started(BackgroundRun {
+                account: None, id: "background-fixture".into(), session_id: None,
+                folder: request.folder, prompt: request.prompt, started_at: "2026-12-20T00:00:00Z".into(),
+                conversation: None, teammate_id: None, model: None, state: BackgroundState::Working,
+                waiting_for: None, name: None, brought_in: None, not_brought_in: None,
+            })
+        }));
+        // No look at the real `claude agents` from the polls below.
+        s.background_runs.next_poll_at = f64::INFINITY;
+        crate::background_runs::choose(s, true);
+        assert!(crate::background_runs::chosen(s));
+    });
+    assert!(send_away::pending_here(&rt.state), "both starts are still with the host");
+    enter(&mut rt, "watch the build");
+    assert_eq!(asked.recv_timeout(Duration::from_secs(2)).expect("the background start is not kept waiting"), "watch the build");
+    assert_eq!(rt.state.draft.text, "");
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while crate::background_runs::pending(&rt.state) {
+        rt.update(|s, tx| { crate::background_runs::poll(s, 0.0, tx); });
+        assert!(std::time::Instant::now() < deadline, "background receipt never landed");
+        std::thread::yield_now();
+    }
+    assert_eq!(rt.state.background_runs.runs[0].id, "background-fixture");
+
+    // The two it went past are untouched, and still answered as their own.
+    assert_eq!(starting_rows(&rt).len(), 2);
+    answer(&mut rt, &first, &landed, Err(REFUSAL.into()));
+    assert_eq!(rt.state.draft.text, WORDS);
+    answer(&mut rt, &second, &landed, started("second-start"));
+    assert_eq!(conversation_draft_key(&rt.state), Some(fresh), "Home stays on screen");
+    assert!(starting_rows(&rt).is_empty());
+}
+
+// The note is about the earlier send. On a later start's row it would read as that one's.
+#[test]
+fn an_unconfirmed_first_start_is_not_said_on_the_later_starts_row() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    let note = send_away::unconfirmed_note(LOST);
+    let drawn = |rt: &Runtime<State>| rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(note.as_str()));
+    answer(&mut rt, &first, &landed, Err(LOST.into()));
+    assert_eq!(rt.state.send_refusals.get(&fresh), Some(&note), "it is kept for the new conversation");
+    assert!(send_away::refusal(&rt.state).is_none() && !drawn(&rt), "the second one's row does not say it");
+
+    answer(&mut rt, &second, &landed, started("second-start"));
+    assert!(!drawn(&rt), "nor does the second conversation");
+    rt.key(rune::Key::Command('n').into());
+    for _ in 0..5 { rt.frame(0.1); }
+    assert_eq!(conversation_draft_key(&rt.state), Some(fresh));
+    assert_eq!(send_away::refusal(&rt.state), Some(&note));
+    assert!(drawn(&rt), "the new conversation's box does");
+}
+
+/// The engine of a window whose sends are `test_send`'s, and every Stop that reached it. A turn it was asked to stop
+/// is still its own while it winds down, as in native.rs `stop`, so a second Stop would reach it too.
+struct Turns {
+    running: std::sync::Mutex<Vec<String>>,
+    stops: std::sync::Mutex<Vec<String>>,
+    /// What the first Stop is refused with. A later one is taken.
+    refuses: std::sync::Mutex<Option<&'static str>>,
+}
+
+impl locust_core::engine_api::EngineApi for Turns {
+    fn send(&self, _: native::Send, _: native::Origin) -> Result<Started, String> { unreachable!() }
+    fn stop(&self, id: &str) -> Result<String, String> {
+        self.stops.lock().unwrap().push(id.to_owned());
+        self.refuses.lock().unwrap().take().map_or_else(|| Ok("Stop requested".into()), |why| Err(why.into()))
+    }
+    fn owns(&self, id: &str) -> bool { self.running.lock().unwrap().iter().any(|turn| turn == id) }
+    fn running(&self) -> Vec<String> { self.running.lock().unwrap().clone() }
+    fn waiting(&self) -> Vec<locust_core::approval::Request> { Vec::new() }
+    fn decide(&self, _: &str, _: locust_core::approval::Decision, _: Option<String>) -> Result<(), String> { unreachable!() }
+    fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { unreachable!() }
+    fn save_rule_and_decide(&self, _: &locust_core::approval::Request, _: locust_core::approval_rules::RuleEffect) -> Result<(), String> { unreachable!() }
+    fn carry(&self, _: &str, _: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> { unreachable!() }
+    fn shut_down(&self) {}
+    fn wait_for_shutdown(&self) {}
+    fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { Vec::new() }
+}
+
+impl Turns {
+    /// Chosen for this process, with these ids running.
+    fn installed(running: [&str; 2], refuses: Option<&'static str>) -> Arc<Self> {
+        let turns = Arc::new(Turns {
+            running: std::sync::Mutex::new(running.map(String::from).into()),
+            stops: Default::default(),
+            refuses: std::sync::Mutex::new(refuses),
+        });
+        locust_core::engine_api::install(turns.clone()).unwrap();
+        turns
+    }
+    fn stops(&self) -> Vec<String> { self.stops.lock().unwrap().clone() }
+    /// A turn has wound down and the engine lets go of it.
+    fn end(&self, id: &str) { self.running.lock().unwrap().retain(|turn| turn != id); }
+}
+
+const STOP_CHILD: &str = "LOCUST_SEND_AWAY_STOP_CHILD";
+
+/// `engine_api::install` chooses the engine for the whole process, so each Stop case runs in one of its own.
+/// Runs `test` there and says so; false in that process, where the case itself runs.
+fn ran_in_its_own_process(test: &str) -> bool {
+    if std::env::var_os(STOP_CHILD).is_some() { return false; }
+    let name = format!("{}::{test}", module_path!());
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+        .env(STOP_CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    true
+}
+
+struct StoppedStart {
+    starts: TwoStarts,
+    turns: Arc<Turns>,
+    _hook: native::hooks::Guard,
+    _folder: QueueFolder,
+}
+
+/// Two new conversations starting on this window's own engine, the second on screen.
+fn starting_on_this_engine(refuses: Option<&'static str>) -> StoppedStart {
+    let mut starts = two_new_conversations_starting();
+    let folder = with_a_queue_file(&mut starts.rt);
+    let hook = native::hooks::install(starts.rt.state.data.clone().unwrap(), None);
+    let turns = Turns::installed(["first-start", "second-start"], refuses);
+    starts.rt.state.engine = Some(Kind::Native);
+    StoppedStart { starts, turns, _hook: hook, _folder: folder }
+}
+
+/// The same, with Stop pressed on the second, which has no id yet.
+fn stop_pressed_on_the_second_start(refuses: Option<&'static str>) -> StoppedStart {
+    let mut stopped = starting_on_this_engine(refuses);
+    press(&mut stopped.starts.rt, "send");
+    assert_eq!(stopped.starts.rt.state.stop_when_named.as_deref(), Some(stopped.starts.fresh.as_str()), "the press is remembered");
+    assert!(stopped.turns.stops().is_empty(), "there is nothing to name yet");
+    stopped
+}
+
+/// The window's own poll until every Stop it sent is answered, then a few more: a second Stop would go out in those.
+fn settle_stops(rt: &mut Runtime<State>) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while rt.state.away_stops.iter().any(|stop| stop.unanswered()) || rt.state.stopping.is_pending() {
+        assert!(std::time::Instant::now() < deadline, "a Stop was never answered");
+        rt.update_if(|s, tx| poll(s, 0.0, tx));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..3 {
+        rt.update_if(|s, tx| poll(s, 0.0, tx));
+        rt.frame(0.05);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// Electron main c29efbfd1 App.tsx:6137–6162: the Stop is honoured once the start is named, whatever is on screen.
+#[test]
+fn stop_on_a_start_then_home_stops_the_turn_once_it_is_accepted() {
+    if ran_in_its_own_process("stop_on_a_start_then_home_stops_the_turn_once_it_is_accepted") { return; }
+    let StoppedStart { starts, turns, _hook, _folder } = stop_pressed_on_the_second_start(None);
+    let TwoStarts { mut rt, first, second, landed, fresh } = starts;
+    press(&mut rt, "sidebar-home-button");
+    assert!(pages::is(&rt.state, pages::Page::Home));
+    assert!(turns.stops().is_empty());
+
+    answer(&mut rt, &second, &landed, started("second-start"));
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"]);
+    assert!(pages::is(&rt.state, pages::Page::Home), "the person stays where they are");
+    assert_eq!(conversation_draft_key(&rt.state), Some(fresh));
+    assert_eq!(rt.state.stopped_by_you.as_deref(), Some("second-start"), "its receipt says who stopped it");
+    // Opened now, while it winds down, it does not offer Stop again.
+    let _turn = recorded(&rt, "second-start", None);
+    open(&mut rt, "second-start");
+    read_until(&mut rt, "the stopped turn", |s| shows_running(s, "second-start"));
+    assert_eq!(stop_offered(&rt), Some(false));
+    assert_eq!(turns.stops(), ["second-start"]);
+    let _ = first.send(Err(REFUSAL.into()));
+}
+
+#[test]
+fn stop_on_a_start_left_behind_leaves_the_conversation_on_screen_running() {
+    if ran_in_its_own_process("stop_on_a_start_left_behind_leaves_the_conversation_on_screen_running") { return; }
+    let StoppedStart { starts, turns, _hook, _folder } = stop_pressed_on_the_second_start(None);
+    let TwoStarts { mut rt, first, second, landed, fresh } = starts;
+    press(&mut rt, &format!("conversation-open-{fresh}:1"));
+    answer(&mut rt, &first, &landed, started("first-start"));
+    assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("first-start"));
+    assert!(turns.stops().is_empty(), "the press was not made on this one");
+
+    host_answers(&second, &landed, started("second-start"));
+    rt.update_if(|s, tx| poll(s, 0.0, tx));
+    assert!(!rt.state.stopping.is_pending(), "the conversation on screen is not the one stopping");
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"], "the one on screen is never asked to stop");
+    assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("first-start"));
+}
+
+#[test]
+fn stop_on_a_start_opened_again_before_its_answer_is_sent_once() {
+    if ran_in_its_own_process("stop_on_a_start_opened_again_before_its_answer_is_sent_once") { return; }
+    let StoppedStart { starts, turns, _hook, _folder } = stop_pressed_on_the_second_start(None);
+    let TwoStarts { mut rt, first, second, landed, fresh } = starts;
+    press(&mut rt, "sidebar-home-button");
+    press(&mut rt, &format!("conversation-open-{fresh}:2"));
+    assert_eq!(rt.state.stop_when_named.as_deref(), Some(fresh.as_str()));
+
+    answer(&mut rt, &second, &landed, started("second-start"));
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"]);
+    // Nor does leaving it afterwards send another.
+    press(&mut rt, "sidebar-home-button");
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"], "one press, one Stop");
+    let _ = first.send(Err(REFUSAL.into()));
+}
+
+// Electron main c29efbfd1 App.tsx:6148: words only while the run is still active.
+#[test]
+fn a_start_left_behind_that_ended_before_its_stop_says_nothing_over_another_view() {
+    if ran_in_its_own_process("a_start_left_behind_that_ended_before_its_stop_says_nothing_over_another_view") { return; }
+    let StoppedStart { starts, turns, _hook, _folder } = stop_pressed_on_the_second_start(Some(stop_press_ui::ALREADY_ENDED));
+    let TwoStarts { mut rt, first, second, landed, .. } = starts;
+    press(&mut rt, "sidebar-home-button");
+    answer(&mut rt, &second, &landed, started("second-start"));
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"]);
+    assert_ne!(rt.state.status, stop_press_ui::ALREADY_ENDED);
+    assert!(!rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(stop_press_ui::ALREADY_ENDED)));
+    let _ = first.send(Err(REFUSAL.into()));
+}
+
+const WHY: &str = "The engine could not stop that turn.";
+
+fn drawn(rt: &Runtime<State>, words: &str) -> bool {
+    rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(words))
+}
+
+/// Whether the box's Stop can be pressed; None when it is not a Stop.
+fn stop_offered(rt: &Runtime<State>) -> Option<bool> {
+    rt.elements().iter().find(|el| !el.exiting && el.key.as_deref() == Some("send"))
+        .filter(|el| el.label.as_deref() == Some("Stop the running reply"))
+        .map(|el| el.focusable)
+}
+
+/// The record a running turn writes, in the window's own data folder.
+fn recorded(rt: &Runtime<State>, id: &str, after: Option<&str>) -> locust_core::ledger_write::LedgerWriter {
+    let store = rt.state.data.clone().unwrap();
+    let after = after.map(|before| locust_core::ledger_write::Continuation { mission_id: before.into(), thread: None });
+    let mut turn = locust_core::ledger_write::LedgerWriter::create_continuing(
+        &store, id, WORDS, "synthetic-model", "fixture-agent", after.as_ref(),
+    ).unwrap();
+    turn.append("run.started", serde_json::json!({}), None).unwrap();
+    turn
+}
+
+fn completed(mut turn: locust_core::ledger_write::LedgerWriter) {
+    turn.append("run.completed", serde_json::json!({}), None).unwrap();
+}
+
+/// What a press on a conversation's row does.
+fn open(rt: &mut Runtime<State>, id: &str) {
+    rt.update(|s, tx| {
+        s.ledger_summaries.insert(id.into(), ledger::Summary {
+            mission_id: id.into(), title: WORDS.into(), words: WORDS.into(), runtime: "codex".into(), ..Default::default()
+        });
+        open_recent(s, ConversationRow {
+            id: id.into(), teammate: "Codec".into(), title: WORDS.into(), started_by: "native".into(),
+            state: "running".into(), updated: "2026-12-13T00:00:00Z".into(),
+        }, tx);
+    });
+    rt.frame(0.05);
+}
+
+fn shows_running(s: &State, turn: &str) -> bool {
+    s.ledger.as_ref().is_some_and(|pane| !pane.loading && pane.snapshot.running && pane.snapshot.tip == turn)
+}
+
+/// The window's own poll, on a clock that moves, until its reader has read what `done` looks for.
+fn read_until(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
+    let began = std::time::Instant::now();
+    while !done(&rt.state) {
+        assert!(began.elapsed() < Duration::from_secs(8), "never read: {what}");
+        let now = began.elapsed().as_secs_f64();
+        rt.update(|s, tx| {
+            // Each call has a clock of its own, so what the last one put off is due.
+            if let Some(pane) = s.ledger.as_mut() { pane.due = pane.due.min(now); }
+            poll(s, now, tx);
+        });
+        rt.frame(0.05);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..4 { rt.frame(0.1); }
+}
+
+// Electron main c29efbfd1 App.tsx:6144–6151 puts the reason on the run that was not stopped, while it is active.
+#[test]
+fn why_a_left_behind_turn_was_not_stopped_is_said_on_that_turn_only() {
+    if ran_in_its_own_process("why_a_left_behind_turn_was_not_stopped_is_said_on_that_turn_only") { return; }
+    let StoppedStart { starts, turns, _hook, _folder } = stop_pressed_on_the_second_start(Some(WHY));
+    let TwoStarts { mut rt, first, second, landed, fresh } = starts;
+    press(&mut rt, "sidebar-home-button");
+    answer(&mut rt, &second, &landed, started("second-start"));
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"], "it is not tried again");
+    assert!(pages::is(&rt.state, pages::Page::Home));
+    assert!(!drawn(&rt, WHY), "Home is not that turn");
+    assert_ne!(rt.state.status, WHY, "the window's one status line does not carry it either");
+
+    press(&mut rt, &format!("conversation-open-{fresh}:1"));
+    assert!(!drawn(&rt, WHY));
+    let _other = recorded(&rt, "first-start", None);
+    answer(&mut rt, &first, &landed, started("first-start"));
+    assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("first-start"));
+    read_until(&mut rt, "another running turn", |s| shows_running(s, "first-start"));
+    assert!(!drawn(&rt, WHY), "nor is another conversation, with a turn of its own running");
+    assert_eq!(stop_offered(&rt), Some(true));
+
+    // Opened, it is kept while the record is read, then said, with Stop to press again.
+    let turn = recorded(&rt, "second-start", None);
+    open(&mut rt, "second-start");
+    rt.update_if(|s, tx| poll(s, 0.0, tx));
+    assert_eq!(rt.state.away_stops.len(), 1, "a conversation still loading does not say its turn is over");
+    read_until(&mut rt, "the running turn", |s| shows_running(s, "second-start"));
+    assert!(drawn(&rt, WHY));
+    assert_eq!(stop_offered(&rt), Some(true));
+
+    press(&mut rt, "sidebar-home-button");
+    for _ in 0..4 { rt.frame(0.1); }
+    assert!(!drawn(&rt, WHY));
+    open(&mut rt, "second-start");
+    read_until(&mut rt, "the running turn again", |s| shows_running(s, "second-start"));
+    assert!(drawn(&rt, WHY), "looking elsewhere does not lose it");
+
+    completed(turn);
+    turns.end("second-start");
+    read_until(&mut rt, "the turn's end", |s| s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running));
+    assert!(!drawn(&rt, WHY), "it goes with the turn");
+    rt.update_if(|s, tx| poll(s, 0.0, tx));
+    assert!(rt.state.away_stops.is_empty());
+    assert_eq!(turns.stops(), ["second-start"]);
+}
+
+#[test]
+fn stop_pressed_again_takes_away_why_the_first_one_failed() {
+    if ran_in_its_own_process("stop_pressed_again_takes_away_why_the_first_one_failed") { return; }
+    let StoppedStart { starts, turns, _hook, _folder } = stop_pressed_on_the_second_start(Some(WHY));
+    let TwoStarts { mut rt, first, second, landed, .. } = starts;
+    press(&mut rt, "sidebar-home-button");
+    answer(&mut rt, &second, &landed, started("second-start"));
+    settle_stops(&mut rt);
+    let _turn = recorded(&rt, "second-start", None);
+    open(&mut rt, "second-start");
+    read_until(&mut rt, "the running turn", |s| shows_running(s, "second-start"));
+    assert!(drawn(&rt, WHY));
+
+    press(&mut rt, "send");
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start", "second-start"], "the second press is the second Stop");
+    for _ in 0..4 { rt.frame(0.1); }
+    assert!(!drawn(&rt, WHY));
+    assert_eq!(stop_offered(&rt), Some(false), "this one was taken");
+    let _ = first.send(Err(REFUSAL.into()));
+}
+
+const REPLY: &str = "synthetic-reply";
+
+struct StoppedReply {
+    rt: Runtime<State>,
+    host: mpsc::Sender<Result<Started, String>>,
+    landed: mpsc::Receiver<()>,
+    turns: Arc<Turns>,
+    /// The reply's own record: the host writes it before it answers the send.
+    turn: locust_core::ledger_write::LedgerWriter,
+    _hook: native::hooks::Guard,
+    _folder: QueueFolder,
+}
+
+/// A reply sent into a conversation that already has a turn, and stopped before the host has answered.
+fn a_reply_stopped_while_starting(refuses: Option<&'static str>) -> StoppedReply {
+    let mut s = State::default();
+    ledger_transcript_scene(&mut s);
+    seed_picture_agents(&mut s);
+    s.demo = false;
+    s.selected_ready = true;
+    s.route_can_run = true;
+    s.browser.initialized = true;
+    pages::show(&mut s, pages::Page::Conversation);
+    sync_draft_key(&mut s);
+    let (host, answers) = mpsc::channel::<Result<Started, String>>();
+    let answers = std::sync::Mutex::new(answers);
+    s.test_send = Some(Arc::new(move |target: Option<String>, _: String| {
+        assert_eq!(target.as_deref(), Some(ORIGINAL));
+        answers.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap()
+    }));
+    let (land, landed) = mpsc::channel();
+    let waker: Waker = Arc::new(move || { let _ = land.send(()); });
+    s.sending.set_waker(waker.clone());
+    s.send_waker = Some(waker);
+    s.draft.replace_text(WORDS);
+    let mut rt = Runtime::new(s, view, (1215.0, 800.0), Env::new(true, 1.0));
+    press(&mut rt, "send");
+    assert!(rt.state.sending.is_pending());
+
+    let folder = with_a_queue_file(&mut rt);
+    let hook = native::hooks::install(rt.state.data.clone().unwrap(), None);
+    let turns = Turns::installed([ORIGINAL, REPLY], refuses);
+    rt.state.engine = Some(Kind::Native);
+    completed(recorded(&rt, ORIGINAL, None));
+    let turn = recorded(&rt, REPLY, Some(ORIGINAL));
+    press(&mut rt, "send");
+    assert_eq!(rt.state.stop_when_named.as_deref(), Some(ORIGINAL), "the press is remembered");
+    StoppedReply { rt, host, landed, turns, turn, _hook: hook, _folder: folder }
+}
+
+/// The same, then left for Home.
+fn a_reply_stopped_then_left(refuses: Option<&'static str>) -> StoppedReply {
+    let mut reply = a_reply_stopped_while_starting(refuses);
+    press(&mut reply.rt, "sidebar-home-button");
+    assert_eq!(reply.rt.state.detached_sends.len(), 1, "the reply is left with the host");
+    reply
+}
+
+/// The host's answer to a reply names the conversation and, apart from it, the turn.
+fn replied() -> Result<Started, String> {
+    Ok(Started { conversation_id: ORIGINAL.into(), mode: "ask".into(), turn: Some(REPLY.into()) })
+}
+
+#[test]
+fn a_reply_stopped_then_left_is_asked_to_stop_once_however_often_it_is_opened() {
+    if ran_in_its_own_process("a_reply_stopped_then_left_is_asked_to_stop_once_however_often_it_is_opened") { return; }
+    let StoppedReply { mut rt, host, landed, turns, turn, _hook, _folder } = a_reply_stopped_then_left(None);
+    // Its record can be read before the host answers.
+    open(&mut rt, ORIGINAL);
+    read_until(&mut rt, "the reply's turn", |s| shows_running(s, REPLY));
+    assert_eq!(stop_offered(&rt), Some(false), "the press made before leaving still stands");
+    press(&mut rt, "send");
+    settle_stops(&mut rt);
+    assert!(turns.stops().is_empty());
+
+    answer(&mut rt, &host, &landed, replied());
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), [REPLY], "the turn, by its own name");
+    for left in [false, true] {
+        if left {
+            press(&mut rt, "sidebar-home-button");
+            open(&mut rt, ORIGINAL);
+            read_until(&mut rt, "the reply's turn again", |s| shows_running(s, REPLY));
+        }
+        assert_eq!(stop_offered(&rt), Some(false), "it is winding down");
+        press(&mut rt, "send");
+        settle_stops(&mut rt);
+        assert_eq!(turns.stops(), [REPLY]);
+    }
+    drop(turn);
+}
+
+#[test]
+fn why_a_left_behind_reply_was_not_stopped_goes_when_a_newer_turn_starts() {
+    if ran_in_its_own_process("why_a_left_behind_reply_was_not_stopped_goes_when_a_newer_turn_starts") { return; }
+    let StoppedReply { mut rt, host, landed, turns, turn, _hook, _folder } = a_reply_stopped_then_left(Some(WHY));
+    answer(&mut rt, &host, &landed, replied());
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), [REPLY]);
+    assert!(!drawn(&rt, WHY));
+    open(&mut rt, ORIGINAL);
+    read_until(&mut rt, "the reply's turn", |s| shows_running(s, REPLY));
+    assert!(drawn(&rt, WHY));
+    assert_eq!(stop_offered(&rt), Some(true));
+
+    completed(turn);
+    let _newer = recorded(&rt, "synthetic-newer", Some(REPLY));
+    read_until(&mut rt, "the newer turn", |s| shows_running(s, "synthetic-newer"));
+    assert!(!drawn(&rt, WHY), "it was not about this turn");
+    rt.update_if(|s, tx| poll(s, 0.0, tx));
+    assert!(rt.state.away_stops.is_empty());
+    assert_eq!(stop_offered(&rt), Some(true));
+}
+
+// The same reply, seen to its start: the Stop goes out by the window's own path, under the turn's name too.
+#[test]
+fn a_reply_stopped_while_it_starts_on_screen_is_not_asked_again_after_leaving() {
+    if ran_in_its_own_process("a_reply_stopped_while_it_starts_on_screen_is_not_asked_again_after_leaving") { return; }
+    let StoppedReply { mut rt, host, landed, turns, turn, _hook, _folder } = a_reply_stopped_while_starting(None);
+    answer(&mut rt, &host, &landed, replied());
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), [REPLY]);
+    press(&mut rt, "sidebar-home-button");
+    open(&mut rt, ORIGINAL);
+    read_until(&mut rt, "the reply's turn", |s| shows_running(s, REPLY));
+    assert_eq!(stop_offered(&rt), Some(false), "it is winding down");
+    press(&mut rt, "send");
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), [REPLY]);
+    drop(turn);
+}
+
+/// One more read of the conversation on screen, asked for now and landed.
+fn read_again(rt: &mut Runtime<State>) {
+    rt.state.ledger.as_mut().unwrap().cold_tip = None; // Every read that lands writes it.
+    read_until(rt, "one more read", |s| s.ledger.as_ref().is_some_and(|pane| pane.cold_tip.is_some()));
+}
+
+// Electron main c29efbfd1 App.tsx:6370-6388: an ordinary Stop that failed is said on its run while that run is active.
+#[test]
+fn why_a_running_turn_was_not_stopped_outlasts_the_next_read() {
+    if ran_in_its_own_process("why_a_running_turn_was_not_stopped_outlasts_the_next_read") { return; }
+    let StoppedStart { starts, turns, _hook, _folder } = starting_on_this_engine(Some(WHY));
+    let TwoStarts { mut rt, first, second, landed, .. } = starts;
+    let turn = recorded(&rt, "second-start", None);
+    answer(&mut rt, &second, &landed, started("second-start"));
+    read_until(&mut rt, "the running turn", |s| shows_running(s, "second-start"));
+
+    press(&mut rt, "send");
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"]);
+    assert!(drawn(&rt, WHY));
+    for _ in 0..2 {
+        read_again(&mut rt);
+        assert!(drawn(&rt, WHY), "a read of the running turn does not take it away");
+        assert_eq!(stop_offered(&rt), Some(true), "it is still running, so Stop can be pressed again");
+    }
+
+    press(&mut rt, "send");
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start", "second-start"]);
+    read_again(&mut rt);
+    assert!(!drawn(&rt, WHY), "the second Stop was taken");
+    assert_eq!(stop_offered(&rt), Some(false));
+
+    completed(turn);
+    turns.end("second-start");
+    read_until(&mut rt, "the turn's end", |s| s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running));
+    assert!(rt.state.away_stops.is_empty());
+    let _ = first.send(Err(REFUSAL.into()));
+}
+
+#[test]
+fn why_a_running_turn_was_not_stopped_is_not_said_over_what_the_person_went_to() {
+    if ran_in_its_own_process("why_a_running_turn_was_not_stopped_is_not_said_over_what_the_person_went_to") { return; }
+    let StoppedStart { starts, turns, _hook, _folder } = starting_on_this_engine(Some(WHY));
+    let TwoStarts { mut rt, first, second, landed, fresh } = starts;
+    let turn = recorded(&rt, "second-start", None);
+    let _other = recorded(&rt, "first-start", None);
+    answer(&mut rt, &second, &landed, started("second-start"));
+    read_until(&mut rt, "the running turn", |s| shows_running(s, "second-start"));
+
+    // Left before the window has read the answer.
+    press(&mut rt, "send");
+    press(&mut rt, &format!("conversation-open-{fresh}:1"));
+    answer(&mut rt, &first, &landed, started("first-start"));
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"]);
+    assert_ne!(rt.state.status, WHY, "the window's one status line is about what is on screen");
+    assert!(!drawn(&rt, WHY));
+    read_until(&mut rt, "the other running turn", |s| shows_running(s, "first-start"));
+    assert!(!drawn(&rt, WHY));
+
+    open(&mut rt, "second-start");
+    read_until(&mut rt, "the turn that was not stopped", |s| shows_running(s, "second-start"));
+    read_again(&mut rt);
+    assert!(drawn(&rt, WHY), "it waited with its own turn");
+
+    completed(turn);
+    turns.end("second-start");
+    read_until(&mut rt, "the turn's end", |s| s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running));
+    assert!(!drawn(&rt, WHY), "and goes with it");
+}
+
+// App.tsx:6139-6151, seen to its start: `named` sends this one, under the reply's own name.
+#[test]
+fn why_a_reply_stopped_while_it_started_on_screen_goes_on_outlasts_the_next_read() {
+    if ran_in_its_own_process("why_a_reply_stopped_while_it_started_on_screen_goes_on_outlasts_the_next_read") { return; }
+    let StoppedReply { mut rt, host, landed, turns, turn, _hook, _folder } = a_reply_stopped_while_starting(Some(WHY));
+    answer(&mut rt, &host, &landed, replied());
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), [REPLY]);
+    read_until(&mut rt, "the reply's turn", |s| shows_running(s, REPLY));
+    read_again(&mut rt);
+    assert!(drawn(&rt, WHY));
+    assert_eq!(stop_offered(&rt), Some(true));
+    drop(turn);
+}
+
+/// Takes every worker the window's requests share, until the senders it returns are dropped.
+fn every_shared_worker_busy() -> Vec<(Latest<()>, mpsc::Sender<()>)> {
+    let (began, begun) = mpsc::channel();
+    let busy = (0..4).map(|_| {
+        let (open, shut) = mpsc::channel::<()>();
+        let (request, began) = (Latest::default(), began.clone());
+        request.request((), move |()| { let _ = began.send(()); let _ = shut.recv(); });
+        (request, open)
+    }).collect();
+    for _ in 0..4 { begun.recv_timeout(Duration::from_secs(3)).expect("a shared worker takes it"); }
+    let (ran, runs) = mpsc::channel();
+    let next: Latest<()> = Latest::default();
+    next.request((), move |()| { let _ = ran.send(()); });
+    assert!(runs.recv_timeout(Duration::from_millis(300)).is_err(), "there is no shared worker left");
+    busy
+}
+
+// Electron starts and stops a run in calls of their own (App.tsx:6114-6162), so neither waits for other work.
+#[test]
+fn starts_and_a_stop_left_behind_go_while_every_shared_worker_is_busy() {
+    if ran_in_its_own_process("starts_and_a_stop_left_behind_go_while_every_shared_worker_is_busy") { return; }
+    let _busy = every_shared_worker_busy();
+    let StoppedStart { starts, turns, _hook, _folder } = stop_pressed_on_the_second_start(None);
+    let TwoStarts { mut rt, first, second, landed, .. } = starts;
+    press(&mut rt, "sidebar-home-button");
+    answer(&mut rt, &second, &landed, started("second-start"));
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"]);
+    let _ = first.send(Err(REFUSAL.into()));
+}
+
+#[test]
+fn a_stop_on_screen_goes_while_every_shared_worker_is_busy() {
+    if ran_in_its_own_process("a_stop_on_screen_goes_while_every_shared_worker_is_busy") { return; }
+    let _busy = every_shared_worker_busy();
+    let StoppedStart { starts, turns, _hook, _folder } = stop_pressed_on_the_second_start(None);
+    let TwoStarts { mut rt, first, second, landed, .. } = starts;
+    answer(&mut rt, &second, &landed, started("second-start"));
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"]);
+    let _ = first.send(Err(REFUSAL.into()));
 }

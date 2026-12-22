@@ -41,16 +41,20 @@ pub(crate) fn content_scrollbar(dark: bool) -> rune_kit::ScrollBarStyle {
 /// Electron's token file, compiled in.
 pub const TOKENS_CSS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
 
-/// `AppSpec::fonts`: Figtree for the app's own words, Geist Mono for the machine's (`assets/fonts/README.md`).
+/// `AppSpec::fonts`: Figtree for the app's own words, Geist Mono for the machine's, Paper Mono when it is picked, and
+/// Geist for what Figtree does not draw, in Electron's two weights (tokens.css:157-171; `assets/fonts/README.md`).
 pub const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Figtree-Variable.ttf"),
     include_bytes!("../../assets/fonts/Figtree-Italic-Variable.ttf"),
     include_bytes!("../../assets/fonts/GeistMono-Variable.ttf"),
     include_bytes!("../../assets/fonts/PaperMono-Variable.ttf"),
+    include_bytes!("../../assets/fonts/Geist-Regular.ttf"),
+    include_bytes!("../../assets/fonts/Geist-Medium.ttf"),
 ];
 
-/// `AppSpec::families`: (sans, mono), as `--lc-font-ui` and `--lc-font-mono` name them.
-pub const FAMILIES: (&str, &str) = ("Figtree", "Geist Mono");
+/// `AppSpec::families`: (sans, mono), as `--lc-font-ui` (tokens.css:453) and `--lc-font-mono` name them. Geist is behind
+/// Figtree, as there: a character Figtree lacks (Cyrillic, Vietnamese, `\u{21e7}`) is Geist's before it is the system's.
+pub const FAMILIES: (&str, &str) = ("Figtree, Geist", "Geist Mono");
 
 /// The families for the person's chosen code font (`codeFont` in the workspace settings): Geist Mono by default,
 /// Paper Mono when picked, with Geist Mono behind it. The same slots are used at launch and on a live switch.
@@ -390,13 +394,16 @@ mod tests {
     /// wrong or renamed file fails here instead of falling back to Inter unseen.
     #[test]
     fn the_fonts_are_the_faces_the_app_names() {
-        assert_eq!(FONTS.len(), 4);
+        assert_eq!(FONTS.len(), 6);
         let utf16 = |s: &str| s.encode_utf16().flat_map(|u| u.to_be_bytes()).collect::<Vec<u8>>();
         let names = |face: &[u8], family: &str| face.windows(utf16(family).len()).any(|w| w == utf16(family).as_slice());
         for face in FONTS {
             assert_eq!(&face[..4], &[0, 1, 0, 0], "not TrueType");
         }
-        assert!(names(FONTS[0], FAMILIES.0) && names(FONTS[1], FAMILIES.0));
+        // tokens.css:453 names two faces for the app's words: 'Figtree', then 'Geist'.
+        let (first, behind) = FAMILIES.0.split_once(", ").unwrap();
+        assert!(names(FONTS[0], first) && names(FONTS[1], first));
+        assert!(names(FONTS[4], behind) && names(FONTS[5], behind));
         assert!(names(FONTS[2], FAMILIES.1));
         assert!(names(FONTS[3], "Paper Mono"));
     }
@@ -404,8 +411,8 @@ mod tests {
     /// The code font is Geist Mono unless the person picked Paper Mono; anything else is Geist Mono.
     #[test]
     fn the_code_font_is_geist_unless_paper_was_picked() {
-        assert_eq!(families_for("geist"), ("Figtree", "Geist Mono"));
-        assert_eq!(families_for("paper"), ("Figtree", "Paper Mono, Geist Mono"));
+        assert_eq!(families_for("geist"), ("Figtree, Geist", "Geist Mono"));
+        assert_eq!(families_for("paper"), ("Figtree, Geist", "Paper Mono, Geist Mono"));
         assert_eq!(families_for(""), FAMILIES);
         assert_eq!(families_for("comic"), FAMILIES);
     }

@@ -9,9 +9,11 @@ fn calls_into_electrons_door_only_shrink() {
     // Built at run time so this file does not count itself.
     let needle = ["Engine", "::", "local()"].concat();
     let allowed: &[(&str, usize)] = &[
-        // choose_engine, send (door path), open_models, stop (a turn this process does not own), carry,
-        // refresh_recent (fallback), request_reply, open_recent, poll (model list).
-        ("src/main.rs", 9),
+        // choose_engine, send (door path), open_models, carry, refresh_recent (fallback), request_reply, open_recent,
+        // poll (model list).
+        ("src/main.rs", 8),
+        // Stop, for a turn this process does not own: the window's own Stop and a left-behind start's share the one call.
+        ("src/ui/stop_press_ui.rs", 1),
         // Quick Ask asks Electron's door first, as the window does; it falls back to the native door or engine.
         ("src/quick.rs", 1),
         // The ignored real test of the door client itself.

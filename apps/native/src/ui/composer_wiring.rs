@@ -107,6 +107,7 @@ pub(super) fn switch_draft_box(s: &mut State, previous: Option<String>, next: Op
         s.attached = arrival.files;
         s.draft_return_note = arrival.why;
     }
+    crate::send_away::deliver_held(s);
 }
 
 pub(super) fn promote_draft(s: &mut State, previous: &str, next: &str) {
@@ -151,6 +152,8 @@ pub(super) fn queue_key_now(s: &State) -> Option<String> {
 /// other working run can prevent this conversation from sending another turn.
 fn queue_route(s: &State) -> (Option<String>, Option<String>) {
     let Some(target) = composer_target(s) else { return (None, None); };
+    // A starting row is itself the live run on screen (App.tsx:7443 `liveOnScreen`), before it has an id.
+    if crate::send_away::on_starting_row(s) { return (queue_key_now(s), None); }
     let shown = target.conversation_id();
     let shown_live = shown.filter(|_| target.ledger.is_some_and(|p| p.snapshot.running || p.after_tip.is_some())
         || s.flight.as_ref().is_some_and(|f| f.conversation_id.as_deref() == shown)
@@ -172,10 +175,21 @@ pub(super) fn queue_on_screen_running(s: &State) -> bool {
         || target.conversation_id().is_some_and(|id| s.seen_live.iter().any(|live| live == id))
 }
 
+/// Home, or a new conversation nothing has been sent in: a message queued here outlived the start it waited for.
+fn on_an_empty_box(s: &State) -> bool {
+    composer_target(s).is_some_and(|target| target.conversation
+        .is_none_or(|shown| shown.conversation_id.is_none() && shown.turns.is_empty()))
+}
+
 fn queued_run(s: &State, row: &composer::QueuedRow) -> (bool, Option<&'static str>) {
     let key = row.wait_for.as_deref().unwrap_or(&row.key);
     if row.wait_for.is_none() && queue_key_now(s).as_deref() == Some(key) {
-        return (queue_on_screen_running(s), Some(queue_phase(s)));
+        // The start it was queued on is still with the host, though the person has left that row.
+        if crate::send_away::holds_queue(s, key) { return (true, Some("running")); }
+        let running = queue_on_screen_running(s);
+        // App.tsx:7344 `shownKey === undefined`: with no conversation on screen, nothing goes without a press.
+        let phase = Some(queue_phase(s)).filter(|phase| running || *phase != "completed" || !on_an_empty_box(s));
+        return (running, phase);
     }
     if s.seen_live.iter().any(|id| id == key)
         || s.flight.as_ref().is_some_and(|f| f.conversation_id.as_deref() == Some(key))
@@ -285,6 +299,7 @@ pub(super) fn enqueue_follow_up(s: &mut State, text: String, attachments: Vec<St
 
 fn enqueue_follow_up_with_issue(s: &mut State, text: String, attachments: Vec<String>, issue: Option<serde_json::Value>) -> bool {
     if s.queue_io.managed() { return queue_io::add(s, text, attachments); }
+    if !crate::send_away::claim_queue(s) { return false; }
     let (key, wait_for) = queue_route(s);
     let Some(key) = key else { return false; };
     s.queue_rows.push(composer::QueuedRow {
@@ -309,7 +324,7 @@ fn enqueue_follow_up_with_issue(s: &mut State, text: String, attachments: Vec<St
 }
 
 /// Electron `runtimeIsUsable`: it answered, and answered ready.
-fn usable(f: &locust_core::agents::Found) -> bool {
+pub(super) fn usable(f: &locust_core::agents::Found) -> bool {
     f.ready && f.status == locust_core::agents::Probe::Ready
 }
 
@@ -419,6 +434,8 @@ pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'
 }
 
 pub(super) fn queue_front(s: &State) -> Option<composer::QueuedRow> {
+    // Another start's message under the shared key is not this row's to show, edit, discard or send.
+    if !crate::send_away::owns_queue(s) { return None; }
     let (key, _) = queue_route(s);
     let own: Vec<_> = composer::queued_in(&s.queue_rows, key.as_deref())
         .into_iter()
@@ -1076,10 +1093,16 @@ pub(super) fn queue_phase(s: &State) -> &'static str {
 
 pub(super) fn press_queue_send(s: &mut State, tx: &mut Tx, key: &str, id: &str, stop_now: bool) {
     if s.queue_io.blocked() || s.queue_in_flight.is_some()
+        || !crate::send_away::owns_queue(s)
         || queue_key_now(s).as_deref() != Some(key)
         || !queue_front(s).is_some_and(|row| row.key == key && row.id == id)
         || (stop_now && !queue_on_screen_running(s))
     {
+        return;
+    }
+    if crate::send_away::holds_queue(s, key) {
+        // Armed now, it would go by itself if the send it waits for were refused.
+        s.composer_note = Some("The message before this one has not been answered yet. This one waits for it.".into());
         return;
     }
     s.queue_send_now = Some(key.to_owned());

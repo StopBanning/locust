@@ -42,7 +42,7 @@ fn resume(s: &mut State, mission: String, runtime: String) {
     });
     s.sending.request((mission, runtime), move |(mission, runtime)| {
         locust_core::engine_api::api().carry(&mission, &runtime, None)
-            .map(|(_, _, mode)| engine::Started { conversation_id: mission, mode })
+            .map(|(turn, _, mode)| engine::Started { conversation_id: mission, mode, turn: Some(turn) })
             .inspect_err(|why| { let _ = refusal.set(why.clone()); })
     });
 }

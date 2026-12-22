@@ -94,6 +94,15 @@ fn voice_choice_is_in_mac_talk_settings_but_not_linux() {
     composer_uses_voice(&profile, "sol");
 }
 
+/// Audio that can carry a call. This window's own cannot yet, so it draws no Talk to press.
+struct CallAudio;
+impl Audio for CallAudio {
+    fn record(&self, _: &AtomicBool) -> Result<Box<dyn Recording>, String> { Err("No microphone in this fixture.".into()) }
+    fn call(&self, _: &AtomicBool) -> Result<Box<dyn AudioPeer>, String> { Err("No peer in this fixture.".into()) }
+    fn can_call(&self) -> bool { true }
+    fn play(&self, _: &[u8]) -> Result<Box<dyn voice_audio::Playback>, String> { Err("No speaker in this fixture.".into()) }
+}
+
 fn composer_uses_voice(profile: &Profile, expected: &str) {
     let mut s = State::default();
     s.data = Some(
@@ -113,6 +122,8 @@ fn composer_uses_voice(profile: &Profile, expected: &str) {
     s.conversations
         .insert("tm_voice_fixture".into(), Conversation::default());
     s.voice.platform = Some("darwin");
+    s.voice.audio = Some(Arc::new(CallAudio));
+    codex_answered(&mut s, true);
     s.home.folder_path = Some(profile.0.to_string_lossy().into_owned());
     let mut composer = Runtime::new(
         s,

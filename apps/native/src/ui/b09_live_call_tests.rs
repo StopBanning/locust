@@ -327,3 +327,6 @@ fn home_voice_strip_shows_recent_words_then_puts_the_whole_call_in_its_box() {
     assert_eq!(rt.state.draft.text, "From a voice call:\n\nYou: First question\nChatGPT: First answer\nYou: Second question\nChatGPT: Second answer\n\nHanded over:\n- Ada: Check the readme");
     assert!(rt.find("voice-call-strip").is_none());
 }
+
+#[path = "job185_call_lifecycle_tests.rs"]
+mod job185_call_lifecycle_tests;

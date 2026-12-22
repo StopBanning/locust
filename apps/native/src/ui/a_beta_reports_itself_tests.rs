@@ -248,7 +248,10 @@ fn the_log_names_ids_never_prompts() {
 // case: forgets across restarts, since a durable list of deletions is the opposite of the point
 #[test]
 fn the_deleted_list_is_in_memory_only() {
-    let (_dirs, store, _hook) = data();
+    // Do not install this store in the engine. A history job can list the record
+    // before deletion, then consume its in-memory ID with check_read after
+    // deletion. No other test can list this private store.
+    let (_dirs, store) = own_data();
     record(&store, "m_gone_4", "Plan the launch");
     let mut s = State::default();
     s.data = Some(store.clone());

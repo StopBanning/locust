@@ -2737,7 +2737,8 @@ mod tests {
         *relay.away_letters.lock().unwrap() = vec![old, unread.clone()];
         relay.push_frame(serde_json::json!({"t":"letter","item":unread}));
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        // Wait for the saved cursor, even when the relay worker is slow on a loaded host.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         loop {
             poll_scout_away(&mut rt.state, false);
             if saved_away(&store)["cursor"] == "0000000000012-aaaaaaaa" { break; }

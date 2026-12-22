@@ -832,7 +832,7 @@ fn a_reply_link_under_the_pointer_draws_its_underline_in_the_full_ink() {
     // the probe to another set of coordinates when the paragraph moves.
     for name in ["design notes", "window notes"] {
         let link = measured.tree["elements"].as_array().unwrap().iter()
-            .find(|item| item["role"] == "link" && item["text"] == name)
+            .find(|item| item["role"] == "link" && item["text"] == format!("{name} (example.com)"))
             .unwrap_or_else(|| panic!("no positioned link for {name}"));
         let rect = link["rect"].as_array().unwrap();
         let left = rect[0].as_f64().unwrap();

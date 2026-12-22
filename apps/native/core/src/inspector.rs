@@ -2,6 +2,7 @@
 //! (Electron `renderer/src/components/Inspector.tsx`, `shared/may-do.ts`, `renderer/src/status.ts`,
 //! `renderer/src/cost.ts`, `renderer/src/missionView.ts`; PARITY row 26).
 
+use crate::ledger::{Item, Status};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -334,47 +335,55 @@ pub struct ArtifactRow {
     pub status: Option<String>,
 }
 
-fn relative_path(path: &str, workspace: Option<&str>) -> String {
-    let norm = path.replace('\\', "/");
-    if let Some(ws) = workspace {
-        let ws_norm = ws.replace('\\', "/");
-        let ws_trim = ws_norm.trim_end_matches('/');
-        if let Some(rest) = norm.strip_prefix(&format!("{ws_trim}/")) {
-            return rest.to_owned();
-        }
-    }
-    norm
+/// A file one of the turn's steps names, before the conversation's folder is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedFile {
+    pub path: String,
+    /// The diff's own word (ADDED, MODIFIED, DELETED); none for a file named with no diff to show.
+    pub status: Option<String>,
 }
 
-pub fn produced_files(events: &[Value], workspace_path: Option<&str>) -> Vec<ArtifactRow> {
-    let mut seen = HashSet::new();
+/// The files a turn's own entries name, in the order they are drawn (missionView.ts:6181-6206 `producedFiles` over
+/// `activityEntries`): each file of a step's diff, else the path an edit was given. A failed edit with no diff made no
+/// file, and one that named only its tool (`displayOnly`) names no file.
+pub fn named_files(items: &[Item]) -> Vec<NamedFile> {
     let mut out = Vec::new();
-    for event in events {
-        let ty = event["type"].as_str().unwrap_or("");
-        if ty != "tool.completed" {
+    for item in items {
+        let Item::Tool { status, detail, .. } = item else { continue };
+        let files = crate::activity_entries::files(item);
+        if !files.is_empty() {
+            out.extend(files.into_iter().map(|entry| NamedFile {
+                path: entry.file.path,
+                status: Some(entry.file.status),
+            }));
             continue;
         }
-        let payload = &event["payload"];
-        if let Some(changes) = payload["changes"].as_array() {
-            for ch in changes {
-                if let Some(path) = ch["path"].as_str() {
-                    let shown = relative_path(path, workspace_path);
-                    let key = shown.trim_start_matches("./").to_ascii_lowercase();
-                    if seen.insert(key) {
-                        out.push(ArtifactRow {
-                            path: path.to_owned(),
-                            shown,
-                            status: ch["kind"]
-                                .as_str()
-                                .or_else(|| ch["status"].as_str())
-                                .map(str::to_owned),
-                        });
-                    }
-                }
-            }
+        if !crate::activity_summary::is_edit(item) || *status == Status::Failed {
+            continue;
         }
+        // The step's `command`: one path, or one a line (missionView.ts:490-505). A tool's raw input is not a path.
+        let said = detail.arguments.trim();
+        if serde_json::from_str::<Value>(said).is_ok_and(|v| v.is_object() || v.is_array()) {
+            continue;
+        }
+        out.extend(said.lines().map(str::trim).filter(|path| !path.is_empty())
+            .map(|path| NamedFile { path: path.to_owned(), status: None }));
     }
     out
+}
+
+/// The Artifacts tab's rows (missionView.ts:6181 `producedFiles`): each named file once, by its path in the folder, as
+/// the first entry that names it says it.
+pub fn produced_files(named: &[NamedFile], workspace_path: Option<&str>) -> Vec<ArtifactRow> {
+    let mut seen = HashSet::new();
+    named.iter()
+        .filter(|file| seen.insert(crate::activity_entries::path_key(&file.path, workspace_path)))
+        .map(|file| ArtifactRow {
+            path: file.path.clone(),
+            shown: crate::path_words::relative_path(&file.path, workspace_path),
+            status: file.status.clone(),
+        })
+        .collect()
 }
 
 pub fn cost_label_and_line(events: &[Value], running: bool) -> (&'static str, String) {
@@ -445,6 +454,8 @@ pub struct TurnInput {
     pub events_truncated: bool,
     /// Projected on ledger ingestion, so drawing never consults the timezone database.
     pub signal_rail: Vec<SignalRow>,
+    /// The files the turn's entries name, projected with the rail: drawing never parses a diff.
+    pub named_files: Vec<NamedFile>,
     pub checkpoints_count: usize,
     pub last_checkpoint_epoch: Option<u64>,
     pub integrity_issue_count: usize,
@@ -543,7 +554,7 @@ pub fn build_run_report(
         cost_line,
         may_do,
         signal_rail: input.signal_rail.clone(),
-        artifacts: produced_files(&input.events, workspace_path),
+        artifacts: produced_files(&input.named_files, workspace_path),
         recovery_note,
     }
 }
@@ -558,6 +569,10 @@ pub fn build_conversation_reports(
         .map(|(i, turn)| build_run_report(turn, turns.get(i + 1), workspace_path))
         .collect()
 }
+
+#[cfg(test)]
+#[path = "produced_files_tests.rs"]
+mod produced_files_tests;
 
 #[cfg(test)]
 #[path = "may_do_given_tests.rs"]
@@ -733,6 +748,7 @@ mod tests {
             event_count: 2,
             events_truncated: false,
             signal_rail: Vec::new(),
+            named_files: Vec::new(),
             checkpoints_count: 1,
             last_checkpoint_epoch: Some(1),
             integrity_issue_count: 0,
@@ -758,6 +774,7 @@ mod tests {
             event_count: 2,
             events_truncated: false,
             signal_rail: Vec::new(),
+            named_files: Vec::new(),
             checkpoints_count: 1,
             last_checkpoint_epoch: Some(1),
             integrity_issue_count: 0,

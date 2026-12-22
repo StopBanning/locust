@@ -125,11 +125,13 @@ fn defer(s: &mut State, intent: Intent) -> bool {
 
 /// Toolbar-originated additions (such as Compact) leave the draft alone.
 pub(super) fn add(s: &mut State, text: String, attachments: Vec<String>) -> bool {
+    if !crate::send_away::claim_queue(s) { return false; }
     let Some(row) = row(s, text, attachments) else { return false; };
     defer(s, Intent::Add { row, draft: None })
 }
 
 pub(super) fn enqueue(s: &mut State, text: String, attachments: Vec<String>, typed: String, running: bool, send_now: bool) {
+    if !crate::send_away::claim_queue(s) { return; }
     let Some(mut row) = row(s, text, attachments) else { return; };
     row.issue = crate::issue_list::staged_for(s, &typed).map(|issue| issue.to_json());
     let draft = DraftAtPress::capture(s);

@@ -499,6 +499,12 @@ impl MarkdownStyle {
         span
     }
 
+    /// The span of a link's note ([`super::Markdown::link_note`]) in text `size` points high: mono, 0.86 of the
+    /// text and muted. Also usable by hosts for mixed inline content.
+    pub fn link_note_drawn(&self, start: usize, end: usize, size: f32) -> Span {
+        Span::new(start, end).mono().size(size * 0.86).color(self.muted)
+    }
+
     /// Blocks outside list items (at the top level and inside quotes) laid out as a flex column (see
     /// [`BlockFlow`]) instead of with collapsed margins. (Locust patch.)
     pub fn block_flow(mut self, flow: BlockFlow) -> Self {

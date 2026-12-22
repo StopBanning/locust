@@ -244,6 +244,7 @@ impl Renderer {
                 Style::Strong => sp.weight = Some(s.strong_weight),
                 Style::Em if prose => sp = s.emphasis_span_drawn(a, b),
                 Style::Em => sp.italic = true,
+                Style::LinkNote => sp = s.link_note_drawn(a, b, base),
                 Style::Strike | Style::Link => unreachable!(),
             }
             out.push(sp);

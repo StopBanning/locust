@@ -3,6 +3,7 @@ use super::*;
 use locust_core::peer_thread::Message as PeerMsgView;
 
 pub(super) fn open_mission_by_id(s: &mut State, mission_id: String, tx: &mut Tx) {
+    if crate::send_away::open_row(s, &mission_id, tx) { return; }
     if let Some(item) = s.recent.iter().find(|r| r.id == mission_id).cloned() {
         open_recent(s, item, tx);
         return;

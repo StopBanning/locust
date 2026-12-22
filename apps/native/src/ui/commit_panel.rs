@@ -164,7 +164,9 @@ fn action_key(then: Then) -> &'static str {
 }
 
 /// The header's Commit button: only while there is something to commit and nothing is running.
-pub(super) fn control(s: &State, p: &Palette) -> El {
+/// In a `narrow` header (thread_view.rs `header_is_narrow`) it is its icon alone: `.lc-commitwrap__word { display: none }`,
+/// shell.css:681, the word's span at CommitChanges.tsx:136. Its name (`aria-label`, CommitChanges.tsx:121) stays.
+pub(super) fn control(s: &State, p: &Palette, narrow: bool) -> El {
     let count = match s.commit.changes.as_ref().map(|(_, c)| c) {
         Some(FolderChanges::Changes { files, .. }) => files.len(),
         _ => 0,
@@ -200,7 +202,7 @@ pub(super) fn control(s: &State, p: &Palette) -> El {
         .expanded(s.commit.open)
         .key("commit-header")
         .child(crate::look::controls::glyph(&l, &crate::look::icons::COMMIT, 13.0, Some(ink)))
-        .child(text("Commit").font(type_::BODY).color(ink))
+        .children((!narrow).then(|| text("Commit").font(type_::BODY).color(ink)))
         .on_press(|s: &mut State| {
             if s.commit.open {
                 if s.commit.working.is_none() {

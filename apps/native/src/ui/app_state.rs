@@ -515,6 +515,13 @@ pub(super) struct State {
     pub(super) send_waker: Option<Waker>,
     pub(super) send_origin: Option<send_away::Origin>,
     pub(super) detached_sends: Vec<send_away::Detached>,
+    /// The turn the Stop in `stopping` was pressed on, by its own id. Locust's door is asked by the conversation's.
+    pub(super) stopping_turn: Option<String>,
+    /// Stops sent for starts the person had left, and any other that failed, each until its turn is known to be over.
+    pub(super) away_stops: Vec<send_away::AwayStop>,
+    /// The send on screen as its own start, and how many this window has made (App.tsx:5771 `pendingKeyCounter`).
+    pub(super) send_start: send_away::Start,
+    pub(super) send_starts: u64,
     pub(super) send_refusals: HashMap<String, String>,
     pub(super) draft_return_note: Option<String>,
     #[cfg(test)]
@@ -873,7 +880,7 @@ impl Default for State {
             rail_left_at: None,
             model_job: Latest::default(),
             own_turn: None,
-            stopping: Latest::default(),
+            stopping: Latest::default().own_workers(),
             stop_acknowledged: None,
             status: "Loading teammates…".into(),
             status_tone: StatusTone::Muted,
@@ -910,10 +917,15 @@ impl Default for State {
             voice: crate::voice_panel::Panel::live(),
             opening: Latest::default(),
             team: Latest::default(),
-            sending: Latest::default(),
+            // A start is held until its host answers, so a few of them would fill the workers everything else shares.
+            sending: Latest::default().own_workers(),
             send_waker: None,
             send_origin: None,
             detached_sends: Vec::new(),
+            stopping_turn: None,
+            away_stops: Vec::new(),
+            send_start: send_away::Start::default(),
+            send_starts: 0,
             send_refusals: HashMap::new(),
             draft_return_note: None,
             #[cfg(test)]

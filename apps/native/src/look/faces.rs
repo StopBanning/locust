@@ -287,6 +287,8 @@ pub fn bot_face_with_look(
     #[cfg(test)]
     DRAWN_MOTION.with(|drawn| drawn.borrow_mut().insert(slot_key.to_owned(), opts.motion));
     #[cfg(test)]
+    DRAWN_ACTIVITY.with(|drawn| drawn.borrow_mut().insert(slot_key.to_owned(), opts.activity));
+    #[cfg(test)]
     DRAWN_PRESENCE.with(|drawn| drawn.borrow_mut().insert(slot_key.to_owned(), opts.presence));
     #[cfg(test)]
     DRAWN_LOOK.with(|drawn| drawn.borrow_mut().insert(slot_key.to_owned(), (shape_name.clone(), hue.clone())));
@@ -698,6 +700,17 @@ pub(crate) fn take_drawn_motion(slot_key: &str) -> Option<BotMotionLevel> {
 #[cfg(test)]
 thread_local! {
     static DRAWN_MOTION: std::cell::RefCell<std::collections::HashMap<String, BotMotionLevel>> = Default::default();
+}
+
+/// The activity the mounted face last drew in this slot, independent of its presence dot.
+#[cfg(test)]
+pub(crate) fn take_drawn_activity(slot_key: &str) -> Option<FaceActivity> {
+    DRAWN_ACTIVITY.with(|drawn| drawn.borrow_mut().remove(slot_key))
+}
+
+#[cfg(test)]
+thread_local! {
+    static DRAWN_ACTIVITY: std::cell::RefCell<std::collections::HashMap<String, FaceActivity>> = Default::default();
 }
 
 #[cfg(test)]

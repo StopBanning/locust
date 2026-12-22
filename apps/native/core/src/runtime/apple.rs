@@ -15,9 +15,10 @@ use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
     io::{self, BufReader, Write},
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc,
+        Arc, LazyLock, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
     },
@@ -31,7 +32,7 @@ pub const APPLE_MODEL_NAME: &str = "On-device model";
 const MAX_LINE: u64 = 1024 * 1024;
 /// Matches Electron's default process runner queue cap (`records::MAX_QUEUED_RECORDS`, 2,048).
 pub const MAX_QUEUED_RECORDS: usize = super::records::MAX_QUEUED_RECORDS;
-pub const OVERFLOW_MESSAGE: &str = "Apple's on-device model sent more than Locust could record";
+pub const OVERFLOW_MESSAGE: &str = "Apple's on-device model sent more than Locust could record, so the run was stopped rather than leave a gap in its record.";
 
 /// What a person reads when the model is not there, by the reason Foundation Models gives.
 pub fn unavailable_words(reason: &str) -> &'static str {
@@ -82,9 +83,10 @@ pub fn brief(name: &str, role: &str, instructions: Option<&str>, words: &str) ->
     out
 }
 
-/// The request the helper reads: the whole prompt Locust composed, which already carries the brief and what was said.
-pub fn request(prompt: &str) -> Value {
-    json!({ "prompt": prompt })
+/// The one line the helper reads on stdin: the whole prompt Locust composed, brief and what was said included
+/// (apple-model.ts `appleRequestLine`).
+pub fn request_line(prompt: &str) -> String {
+    format!("{}\n", json!({ "prompt": prompt }))
 }
 
 // ---- the helper, embedded -----------------------------------------------------------------------------------------
@@ -92,22 +94,31 @@ pub fn request(prompt: &str) -> Value {
 #[cfg(apple_helper)]
 static HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/locust-apple-model"));
 
-/// The helper on disk, written from the copy this build carries the first time it is needed (and again if what is
-/// there is not byte for byte the same). None where this build carries none: not a Mac, or built without Swift.
+/// The helper on disk, written from the copy this build carries the first time it is needed. An error where this build
+/// carries none: not a Mac, or built without Swift.
 #[cfg(apple_helper)]
-pub fn helper_path() -> io::Result<std::path::PathBuf> {
+pub fn helper_path() -> io::Result<PathBuf> {
+    place_helper(&std::env::temp_dir(), HELPER)
+}
+
+/// `bytes` as a program in `folder`, named for what it holds: kept while it is byte for byte the same, else written anew.
+#[cfg(any(apple_helper, all(test, unix)))]
+pub(crate) fn place_helper(folder: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::PermissionsExt;
-    let digest = Sha256::digest(HELPER);
+    use std::sync::atomic::AtomicU64;
+    // Two threads may both find it missing: each writes a copy of its own, and either one's rename is the whole file.
+    static STAGED: AtomicU64 = AtomicU64::new(0);
+    let digest = Sha256::digest(bytes);
     let short: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
-    let path = std::env::temp_dir().join(format!("locust-apple-model-{short}"));
-    if std::fs::read(&path).is_ok_and(|on_disk| on_disk == HELPER) {
+    let path = folder.join(format!("locust-apple-model-{short}"));
+    if std::fs::read(&path).is_ok_and(|on_disk| on_disk == bytes) {
         return Ok(path);
     }
-    let staged = path.with_extension(format!("{}.part", std::process::id()));
+    let staged = path.with_extension(format!("{}-{}.part", std::process::id(), STAGED.fetch_add(1, Ordering::Relaxed)));
     {
         let mut file = std::fs::File::create(&staged)?;
-        file.write_all(HELPER)?;
+        file.write_all(bytes)?;
         file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
     }
     std::fs::rename(&staged, &path)?;
@@ -115,7 +126,7 @@ pub fn helper_path() -> io::Result<std::path::PathBuf> {
 }
 
 #[cfg(not(apple_helper))]
-pub fn helper_path() -> io::Result<std::path::PathBuf> {
+pub fn helper_path() -> io::Result<PathBuf> {
     Err(io::Error::other(unavailable_words("")))
 }
 
@@ -126,10 +137,18 @@ pub enum Probe {
     Unavailable { reason: String },
 }
 
+impl Probe {
+    /// Not there, for a reason nobody knows: no helper to ask, or one that could not say.
+    fn unknown() -> Self {
+        Self::Unavailable { reason: "unknown".into() }
+    }
+}
+
 /// Reads a `--probe` answer. Anything else (a helper that would not start, on a Mac too old for the framework, says
 /// nothing JSON) is unavailable.
 pub fn read_probe(stdout: &str) -> Probe {
-    let value: Value = stdout.lines().find_map(|l| serde_json::from_str(l).ok()).unwrap_or(Value::Null);
+    let value: Value =
+        stdout.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(Value::is_object).unwrap_or(Value::Null);
     if value["available"] == true {
         Probe::Available { context: value["contextSize"].as_u64().unwrap_or(0) }
     } else {
@@ -137,18 +156,38 @@ pub fn read_probe(stdout: &str) -> Probe {
     }
 }
 
-/// Whether Apple's model can answer on this Mac, asked once per launch (turning Apple Intelligence on needs no
-/// restart of Locust to be noticed in a new launch, and a probe costs a process start).
+/// How long the helper may take to say whether the model is there (apple-model.ts `runAppleProbe`): ten seconds, as every
+/// other agent's check.
+pub const PROBE_LIMIT: Duration = crate::agents::PROBE_TIMEOUT;
+
+/// Asks a helper whether the model is there. One that will not start, or has not answered within `limit` (it is ended
+/// then, so a stuck helper never holds the model list or the agents screen), could not say.
+pub(crate) fn ask_probe(helper: &Path, limit: Duration) -> Probe {
+    crate::agents::run_bounded(helper, &["--probe"], limit).map_or_else(Probe::unknown, |answer| read_probe(&answer.stdout))
+}
+
+/// A helper, and what its probe said (apple-model.ts `createAppleModelHost`): asked once, and the same answer after.
+pub(crate) struct Host {
+    helper: Option<PathBuf>,
+    asked: OnceLock<Probe>,
+}
+
+impl Host {
+    pub(crate) fn new(helper: Option<PathBuf>) -> Self {
+        Self { helper, asked: OnceLock::new() }
+    }
+
+    pub(crate) fn probe(&self) -> Probe {
+        let Some(helper) = &self.helper else { return Probe::unknown() };
+        self.asked.get_or_init(|| ask_probe(helper, PROBE_LIMIT)).clone()
+    }
+}
+
+/// Whether Apple's model can answer on this Mac, asked once a launch: a probe costs a process start, so turning Apple
+/// Intelligence on is noticed at the next launch.
 pub fn probe() -> Probe {
-    static ONCE: std::sync::OnceLock<Probe> = std::sync::OnceLock::new();
-    ONCE.get_or_init(|| {
-        let Ok(path) = helper_path() else { return Probe::Unavailable { reason: "unknown".into() } };
-        match Command::new(path).arg("--probe").stdin(Stdio::null()).stderr(Stdio::null()).output() {
-            Ok(out) => read_probe(&String::from_utf8_lossy(&out.stdout)),
-            Err(_) => Probe::Unavailable { reason: "unknown".into() },
-        }
-    })
-    .clone()
+    static THIS_MAC: LazyLock<Host> = LazyLock::new(|| Host::new(helper_path().ok()));
+    THIS_MAC.probe()
 }
 
 pub fn available() -> bool {
@@ -178,6 +217,8 @@ pub struct AppleNormalizer {
     step_open: bool,
     done: bool,
     failure: Option<(String, Option<String>)>,
+    /// The helper closed its input before it had read the whole request.
+    undelivered: bool,
     records: u64,
 }
 
@@ -260,7 +301,7 @@ impl AppleNormalizer {
         let process = json!({
             "exitCode": exit_code.map(Value::from).unwrap_or(Value::Null),
             "signal": null, "stderr": "", "stderrTruncated": false,
-            "recordCount": self.records, "inputDeliveryFailed": false,
+            "recordCount": self.records, "inputDeliveryFailed": self.undelivered,
         });
         if cancelled {
             return vec![Self::event("run.cancelled", json!({"process": process}))];
@@ -427,7 +468,11 @@ impl Runtime for Apple {
         }
         // The request goes in whole, then stdin closes: the helper reads to its end.
         let mut stdin = self.child.stdin.take().ok_or_else(|| err("Apple's on-device model helper has no input"))?;
-        stdin.write_all(request(&turn.prompt).to_string().as_bytes())?;
+        match stdin.write_all(request_line(&turn.prompt).as_bytes()) {
+            // It went before reading it all (it could not start, or gave up): how it ended says why, not a broken pipe.
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => self.normal.undelivered = true,
+            written => written?,
+        }
         drop(stdin);
         Ok(())
     }

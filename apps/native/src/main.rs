@@ -1427,7 +1427,7 @@ fn can_send(s: &State) -> bool {
         && (s.load_error.is_none() || target.ledger.is_some())
         && !s.team.is_pending()
         && s.flight.is_none()
-        && !send_away::pending_here(s)
+        && !send_away::blocks_send(s)
         && (target.conversation.is_none() || s.opening_teammate.is_none())
         && !target.ledger.is_some_and(|pane| pane.loading)
         && !native_blocked(s)
@@ -1563,7 +1563,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         || (words.clone(), None), |draft| (draft.words, Some(draft.files)),
     );
     let consumes_files = files.is_some();
-    s.send_origin = Some(send_away::Origin { draft_key, queue_key, words: original_words, files });
+    send_away::begin(s, send_away::Origin { draft_key, queue_key, words: original_words, files });
     let message = terminal_panel::carry(s, words);
     // The notes on the changes go with this message, as one block after the person's words.
     let message = diff_notes_ui::take_into(s, message);
@@ -1864,6 +1864,8 @@ fn stop(s: &mut State) {
     if !can_stop(s) || s.stopping.is_pending() {
         return;
     }
+    send_away::stop_pressed_again(s);
+    s.stopping_turn = send_away::turn_to_stop(s);
     // A stop seen in this window: its receipt says "You stopped this run".
     s.stopped_by_you = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
     if let Some(key) = native_stop_key(s) {
@@ -1875,15 +1877,7 @@ fn stop(s: &mut State) {
     }
     if let Some(own) = &s.own_turn {
         s.stopping.request(own.conversation.clone(), |id| {
-            // A turn this process runs stops through the runtime (turn/interrupt, recorded as cancelled); any other
-            // goes through Locust's door.
-            let result = if locust_core::engine_api::api().owns(&id) {
-                locust_core::engine_api::api().stop(&id)
-            } else {
-                Engine::local().and_then(|e| e.stop_turn(&id)).map_err(|words| {
-                    if native::door_unreachable(&words) { STOP_ELSEWHERE.to_owned() } else { words }
-                })
-            };
+            let result = stop_press_ui::stop_by_id(false, &id);
             (id, result)
         });
     }
@@ -1928,13 +1922,13 @@ fn carry_on_account(s: &mut State, id: String, runtime: String, model: String, a
     s.sending.request((id, runtime, model, account), move |(id, runtime, model, account)| {
         if native {
             let model = Some(model.as_str()).filter(|m| !m.is_empty());
-            let (_, _, mode) = match account {
+            let (turn, _, mode) = match account {
                 None => locust_core::engine_api::api().carry(&id, &runtime, model),
                 Some(account) => locust_core::engine_api::api().carry_with(
                     &id, &runtime, model, &locust_core::carry_on::CarryOnAlso { account: Some(account), ..Default::default() },
                 ),
             }?;
-            return Ok(engine::Started { conversation_id: id, mode });
+            return Ok(engine::Started { conversation_id: id, mode, turn: Some(turn) });
         }
         Engine::local()?.carry_on(&id, &runtime, &model)
     });
@@ -2876,6 +2870,10 @@ fn open_pressed_notification(s: &mut State, tx: &mut Tx, clicked: Option<String>
         refresh_recent(s);
     }
     let Some((id, until)) = s.open_when_listed.clone() else { return false };
+    if send_away::open_row(s, &id, tx) {
+        s.open_when_listed = None;
+        return true;
+    }
     let row = s.recent.iter().find(|r| r.id == id).cloned().or_else(|| {
         let tip = recent_as_missions(s).into_iter().find(|m| m.mission_id == id || m.member_ids.contains(&id))?;
         s.recent.iter().find(|r| r.id == tip.mission_id).cloned()
@@ -3237,10 +3235,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     s.status_tone = StatusTone::Muted;
                 }
             }
-            Err(error) => {
-                s.status = error;
-                s.status_tone = StatusTone::Red;
-            }
+            Err(error) => send_away::stop_failed(s, &id, error),
         }
     }
 
@@ -3304,6 +3299,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             let after = s.flight.as_ref().and_then(|f| f.after_tip.clone());
             match result {
                 Ok(started) => {
+                    send_away::accepted_on_screen(s, &started);
                     issue_list::reload_on_receipt(s);
                     if let Some((cid, expected_tid, expected_conv)) =
                         s.scout.in_flight_comment_card.take()
@@ -3327,7 +3323,12 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     edit_message::sent(s, &started.conversation_id);
                     s.queue_in_flight = None;
                     s.queue_originals.clear();
-                    if let Some(from) = origin.as_ref().and_then(|o| o.queue_key.clone()).or_else(|| queue_key_now(s)) {
+                    // A start that owns no queue leaves what waits under the shared key to the one that does.
+                    let from = match &origin {
+                        Some(origin) => origin.queue_key.clone(),
+                        None => queue_key_now(s),
+                    };
+                    if let Some(from) = from {
                         send_away::queue_accepted(s, &from, &started.conversation_id);
                     }
                     let same_conv =
@@ -3449,6 +3450,9 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             s.scout.in_flight_comment_card = None;
         }
     }
+
+    // The start on screen was answered or left: an earlier refused one from the same place comes back now.
+    changed |= send_away::deliver_held(s);
 
     if stop_press_ui::named(s) {
         changed = true;

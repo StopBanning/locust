@@ -2,7 +2,7 @@
 
 use super::*;
 use locust_core::{
-    runtime::codex_voice::{CallEvent, CallOptions, CallWindow, NativeHost, VoiceCalls},
+    runtime::codex_voice::{self, CallEvent, CallOptions, CallWindow, NativeHost, VoiceCalls},
     voice_audio::{self, Audio, AudioPeer, Recording},
     voice_call_rules::{Target, Teammate as VoiceTeammate},
     voice_transcript::{Speaker, Transcript},
@@ -539,6 +539,36 @@ fn call_options(s: &State, store: &store::Store) -> Option<CallOptions> {
     })
 }
 
+/// Why no call can be placed from here: voice-call.ts:231-239 `available()`, which VoiceCall.tsx:284-292 asks before it
+/// draws Talk. First whether this window's audio can carry one, which in Electron is the browser's own WebRTC.
+fn call_refusal(s: &State) -> Option<String> {
+    if !s.voice.audio.as_ref().is_some_and(|audio| audio.can_call()) {
+        return Some("Talk needs native microphone, playback and WebRTC support.".into());
+    }
+    if let Some(managed) = codex_voice::call_policy_refusal(false) {
+        return Some(managed);
+    }
+    if s.ledger.as_ref().is_none_or(|pane| pane.header.folder.is_none()) && s.home.folder_path.is_none() {
+        return Some("Pick a folder first.".into());
+    }
+    // Still being checked, or not asked yet, is not ready: Electron draws nothing until the answer is in.
+    let codex_ready = s.settings_panel.agents.as_ref()
+        .is_some_and(|found| found.iter().any(|agent| agent.id == "codex" && composer_wiring::usable(agent)));
+    (!codex_ready).then(|| codex_voice::MISSING_CODEX.into())
+}
+
+/// What the last look for agents said of Codex, for a test.
+#[cfg(test)]
+fn codex_answered(s: &mut State, ready: bool) {
+    use locust_core::agents::{Auth, Found, Probe};
+    s.settings_panel.agents = Some(vec![Found {
+        id: "codex".into(), display_name: "Codex CLI".into(), installed: true, version: Some("1.0.0".into()),
+        auth: if ready { Auth::Authenticated } else { Auth::Unauthenticated }, ready,
+        status: if ready { Probe::Ready } else { Probe::AuthRequired },
+        unsupported_note: None, through_cli: false, checking: false,
+    }]);
+}
+
 fn talk(s: &mut State, tx: &mut Tx) {
     if s.voice.consent_for.take().is_some() {
         s.voice.note = None;
@@ -561,10 +591,11 @@ fn talk(s: &mut State, tx: &mut Tx) {
         return;
     }
     cancel(s);
-    let Some(audio) = s.voice.audio.clone() else {
-        s.voice.call_note = Some("Talk needs native microphone, playback and WebRTC support.".into());
+    if let Some(why) = call_refusal(s) {
+        s.voice.call_note = Some(why);
         return;
-    };
+    }
+    let Some(audio) = s.voice.audio.clone() else { return };
     let Some(store) = s.data.clone() else { return };
     let Some(options) = call_options(s, &store) else {
         s.voice.call_note = Some("Pick a folder first.".into());
@@ -836,10 +867,8 @@ pub(super) fn controls(s: &State, p: &Palette) -> Vec<El> {
         // The CSS flex gap still exists during consent: VoiceButton.tsx:152 emits an empty span.
         .children(s.voice.consent_for.is_some().then(|| el().size(0.0, 0.0)));
     let mut controls = vec![if disabled { mic_button.disabled(true) } else { mic_button.on_press_tx(mic) }];
-    if !unavailable && (s.ledger.as_ref().is_some_and(|pane| pane.header.folder.is_some())
-        || s.home.folder_path.is_some()
-        || s.voice.call.is_some())
-    {
+    // A call that is on keeps its button, which ends it.
+    if !unavailable && (s.voice.call.is_some() || call_refusal(s).is_none()) {
         let on = s.voice.call.as_ref().is_some_and(|call| !matches!(call.state, TalkState::Closing(_)));
         let (label, help) = if on {
             ("End the voice call", "End the call".to_owned())

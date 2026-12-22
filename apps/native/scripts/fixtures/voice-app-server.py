@@ -38,7 +38,7 @@ def receive(message):
     if method == "thread/realtime/start":
         if case == "service-error":
             notify("error", message="realtime conversation requires API key auth")
-        else:
+        elif case != "hold-answer":
             notify("sdp", sdp="v=0\r\nanswer")
             if case == "closed-on-start":
                 notify("closed", reason="transport")
