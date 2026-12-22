@@ -184,6 +184,7 @@ pub trait ScoutFixDeps: Send + Sync {
     fn start(&self, input: FixStartRequest<'_>) -> Result<FixStarted, String>;
     fn stop(&self, run_id: &str);
     fn end_of(&self, mission_id: &str) -> FixTurnEnd;
+    fn has_ended(&self, _mission_id: &str) -> bool { false }
     fn git(&self, args: &[&str], cwd: &Path) -> Result<String, String> {
         default_fix_git(args, cwd)
     }
@@ -294,6 +295,10 @@ impl ScoutFixes {
             if let Some(run) = st.running.as_mut() {
                 run.wakes.push(signal.clone());
             }
+        }
+        // A shared-engine end can precede the wait registration or arrive while its feed is absent.
+        if self.deps.has_ended(mission_id) {
+            wake_with(&signal, true);
         }
         let timer_sig = signal.clone();
         let delay = ms.max(0) as u64;
@@ -607,6 +612,13 @@ impl ScoutFixes {
             .unwrap_or_else(|e| e.into_inner())
             .running
             .is_some()
+    }
+
+    pub fn reconcile_waiting(&self) {
+        let ids: Vec<String> = self.state.lock().unwrap_or_else(|e| e.into_inner()).waiting.keys().cloned().collect();
+        for id in ids {
+            if self.deps.has_ended(&id) { self.on_run_ended(&id); }
+        }
     }
 
     /// Every run's end: a fix's turn is waited on here.

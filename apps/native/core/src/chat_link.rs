@@ -13,7 +13,7 @@ use crate::protocol_tags::unwrap_protocol_tags;
 use crate::secrets::scrub_secrets;
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,7 +53,18 @@ pub struct ChatMission {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatStart {
     Ok { mission_id: String },
+    /// Native gives the actual admitted turn and its conversation's stable address.
+    Admitted { mission_id: String, conversation_id: String },
     Err { message: String },
+}
+
+impl ChatStart {
+    pub fn admitted(conversation_id: String, turn: Option<String>) -> Self {
+        match turn {
+            Some(mission_id) => Self::Admitted { mission_id, conversation_id },
+            None => Self::Ok { mission_id: conversation_id },
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -245,6 +256,7 @@ struct SavedChat {
 #[derive(Clone, Debug)]
 struct SavedTurn {
     mission_id: String,
+    conversation_id: Option<String>,
     teammate_id: String,
     answer_to: Option<String>,
     asked: Option<String>,
@@ -273,6 +285,7 @@ struct SavedCard {
 struct SavedAnswer {
     message_id: String,
     mission_id: String,
+    conversation_id: Option<String>,
     teammate_id: Option<String>,
 }
 
@@ -294,6 +307,9 @@ struct Saved {
     answers: Vec<SavedAnswer>,
     turns: Vec<SavedTurn>,
     cards: Vec<SavedCard>,
+    // Claim the card before its transport call. No retry if its message id was
+    // lost; the remote service may already have accepted the post.
+    card_posts: BTreeSet<String>,
     answered: Vec<SavedAnswered>,
     alerts: bool,
 }
@@ -311,6 +327,11 @@ struct HeldMessage {
     choices: Vec<String>,
 }
 
+struct PostingCard {
+    mission_id: String,
+    settled: Option<String>,
+}
+
 struct State {
     saved: Option<Saved>,
     secret: Option<String>,
@@ -323,7 +344,11 @@ struct State {
     commands_at: u64,
     held: Option<HeldMessage>,
     answering_here: HashSet<String>,
-    posting: HashSet<String>,
+    // A host can finish before its start receipt arrives. The incoming-message
+    // gate serializes starts; retain named ends until the receipt and working mark are installed.
+    opening_ends: Option<Vec<String>>,
+    ending: HashSet<String>,
+    posting: HashMap<String, PostingCard>,
     wrong_code_at: HashMap<String, u64>,
     seen: Vec<String>,
     ticker_stop: Option<Arc<AtomicBool>>,
@@ -448,7 +473,9 @@ pub fn create_chat_link(app: Arc<dyn ChatApp>, options: ChatLinkOptions) -> Arc<
             commands_at: 0,
             held: None,
             answering_here: HashSet::new(),
-            posting: HashSet::new(),
+            opening_ends: None,
+            ending: HashSet::new(),
+            posting: HashMap::new(),
             wrong_code_at: HashMap::new(),
             seen: Vec::new(),
             ticker_stop: None,
@@ -652,6 +679,7 @@ fn migrated(raw: &Value) -> Option<Saved> {
                 .map(|one| SavedAnswer {
                     message_id: json_id(&one["messageId"]).unwrap_or_default(),
                     mission_id: one["missionId"].as_str().unwrap_or("").to_owned(),
+                    conversation_id: one["conversationId"].as_str().map(str::to_owned),
                     teammate_id: one["teammateId"].as_str().map(str::to_owned),
                 })
                 .collect()
@@ -664,6 +692,7 @@ fn migrated(raw: &Value) -> Option<Saved> {
             arr.iter()
                 .map(|turn| SavedTurn {
                     mission_id: turn["missionId"].as_str().unwrap_or("").to_owned(),
+                    conversation_id: turn["conversationId"].as_str().map(str::to_owned),
                     teammate_id: turn["teammateId"].as_str().unwrap_or("").to_owned(),
                     answer_to: json_id(&turn["answerTo"]).or_else(|| json_id(&turn["replyTo"])),
                     asked: json_id(&turn["asked"]).or_else(|| json_id(&turn["replyTo"])),
@@ -674,7 +703,7 @@ fn migrated(raw: &Value) -> Option<Saved> {
         })
         .unwrap_or_default();
 
-    let cards = raw["cards"]
+    let cards: Vec<SavedCard> = raw["cards"]
         .as_array()
         .map(|arr| {
             arr.iter()
@@ -705,6 +734,15 @@ fn migrated(raw: &Value) -> Option<Saved> {
         })
         .unwrap_or_default();
 
+    let mut card_posts: BTreeSet<String> = raw["cardPosts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect();
+    // Existing saved cards already have a known message receipt.
+    card_posts.extend(cards.iter().map(|card| card.approval_id.clone()));
+
     let answered = raw["answered"]
         .as_array()
         .map(|arr| {
@@ -730,6 +768,7 @@ fn migrated(raw: &Value) -> Option<Saved> {
         answers,
         turns,
         cards,
+        card_posts,
         answered,
         alerts,
     })
@@ -776,6 +815,9 @@ fn saved_to_json(s: &Saved) -> Value {
     if !s.answers.is_empty() {
         out["answers"] = json!(s.answers.iter().map(|a| {
             let mut obj = json!({"messageId": a.message_id, "missionId": a.mission_id});
+            if let Some(conversation) = &a.conversation_id {
+                obj["conversationId"] = json!(conversation);
+            }
             if let Some(t) = &a.teammate_id {
                 obj["teammateId"] = json!(t);
             }
@@ -785,6 +827,9 @@ fn saved_to_json(s: &Saved) -> Value {
     if !s.turns.is_empty() {
         out["turns"] = json!(s.turns.iter().map(|t| {
             let mut obj = json!({"missionId": t.mission_id, "teammateId": t.teammate_id, "at": t.at});
+            if let Some(conversation) = &t.conversation_id {
+                obj["conversationId"] = json!(conversation);
+            }
             if let Some(to) = &t.answer_to {
                 obj["answerTo"] = json!(to);
             }
@@ -796,6 +841,9 @@ fn saved_to_json(s: &Saved) -> Value {
             }
             obj
         }).collect::<Vec<_>>());
+    }
+    if !s.card_posts.is_empty() {
+        out["cardPosts"] = json!(s.card_posts);
     }
     if !s.cards.is_empty() {
         out["cards"] = json!(s.cards.iter().map(|c| {
@@ -919,8 +967,11 @@ impl ChatLink {
         self.settings_from(&s)
     }
 
-    fn persist_snapshot(&self, snapshot: Option<Saved>) -> std::io::Result<()> {
+    fn persist_snapshot(&self, _snapshot: Option<Saved>) -> std::io::Result<()> {
         let _guard = crate::invariants::lock(&self.persist_lock);
+        // Serialize the current receipt, not a caller's earlier clone: an end may
+        // consume its turn while another thread is waiting to publish its snapshot.
+        let snapshot = crate::invariants::lock(&self.state).saved.clone();
         match snapshot {
             None => {
                 let _ = std::fs::remove_file(&self.file);
@@ -1032,6 +1083,7 @@ impl ChatLink {
                 answers: Vec::new(),
                 turns: Vec::new(),
                 cards: Vec::new(),
+                card_posts: BTreeSet::new(),
                 answered: Vec::new(),
                 alerts: false,
             });
@@ -1175,7 +1227,7 @@ impl ChatLink {
         {
             let s = crate::invariants::lock(&self.state);
             let has_card = s.saved.as_ref().is_some_and(|sv| sv.cards.iter().any(|c| c.approval_id == approval_id));
-            if !has_card || s.answering_here.contains(approval_id) {
+            if !(has_card || s.posting.contains_key(approval_id)) || s.answering_here.contains(approval_id) {
                 return;
             }
         }
@@ -1415,6 +1467,7 @@ impl ChatLink {
                     answers: Vec::new(),
                     turns: Vec::new(),
                     cards: Vec::new(),
+                    card_posts: BTreeSet::new(),
                     answered: Vec::new(),
                     alerts: sv.alerts,
                 };
@@ -1544,9 +1597,18 @@ impl ChatLink {
             .as_ref()
             .is_some_and(|k| (self.options.live)(k) || (self.options.read)(k).is_some());
         let follow_up_of = continues.or_else(|| if kept_stands { kept.as_deref() } else { None });
-        let started = (self.options.start)(&teammate.teammate_id, text, follow_up_of);
-        let mission_id = match started {
-            ChatStart::Ok { mission_id } => mission_id,
+        let anchor = {
+            let mut s = crate::invariants::lock(&self.state);
+            s.opening_ends = Some(Vec::new());
+            follow_up_of.and_then(|id| s.saved.as_ref().and_then(|sv| {
+                sv.turns.iter().find(|t| t.mission_id == id).and_then(|t| t.conversation_id.clone())
+                    .or_else(|| sv.answers.iter().rev().find(|a| a.mission_id == id).and_then(|a| a.conversation_id.clone()))
+            }))
+        };
+        let started = (self.options.start)(&teammate.teammate_id, text, anchor.as_deref().or(follow_up_of));
+        let (mission_id, conversation_id) = match started {
+            ChatStart::Ok { mission_id } => (mission_id, None),
+            ChatStart::Admitted { mission_id, conversation_id } => (mission_id, Some(conversation_id)),
             ChatStart::Err { message } => {
                 let escaped = self.app.escape(&message);
                 if let Some(r) = reply {
@@ -1555,6 +1617,7 @@ impl ChatLink {
                     let extra = ChatSendExtra { answer_to: origin_answer_to.map(str::to_owned), ..Default::default() };
                     let _ = self.send_raw(&escaped, extra);
                 }
+                self.finish_opening();
                 return;
             }
         };
@@ -1568,6 +1631,7 @@ impl ChatLink {
                 sv.conversations.insert(teammate.teammate_id.clone(), mission_id.clone());
                 sv.turns.push(SavedTurn {
                     mission_id: mission_id.clone(),
+                    conversation_id: conversation_id.clone(),
                     teammate_id: teammate.teammate_id.clone(),
                     answer_to: origin_answer_to.map(str::to_owned),
                     asked: Some(origin_id.to_owned()),
@@ -1581,6 +1645,7 @@ impl ChatLink {
                 sv.answers.push(SavedAnswer {
                     message_id: origin_id.to_owned(),
                     mission_id,
+                    conversation_id,
                     teammate_id: Some(teammate.teammate_id.clone()),
                 });
                 if sv.answers.len() > MAX_ANSWERS_KEPT {
@@ -1602,26 +1667,50 @@ impl ChatLink {
             t.working(&p, origin_id, true);
         }
         self.typing_on();
+        self.finish_opening();
+    }
+
+    fn finish_opening(&self) {
+        let ends = crate::invariants::lock(&self.state).opening_ends.take().unwrap_or_default();
+        for mission_id in ends {
+            self.run_ended(&mission_id);
+        }
     }
 
     fn post_card(&self, request: &Request, name: Option<&str>) {
-        {
+        let (place, transport, snapshot) = {
             let mut s = crate::invariants::lock(&self.state);
-            let Some(sv) = s.saved.as_ref() else { return };
-            if sv.chat.is_none() || sv.cards.iter().any(|c| c.approval_id == request.approval_id) {
+            // A turn ending and a post starting share this lock; neither waits
+            // for the other to return from the transport.
+            if s.ending.contains(&request.mission_id) || s.posting.contains_key(&request.approval_id) {
                 return;
             }
-            if s.posting.contains(&request.approval_id) {
+            let Some(transport) = s.transport.clone() else { return };
+            let Some(sv) = s.saved.as_mut() else { return };
+            let Some(place) = sv.chat.as_ref().map(|c| c.place.clone()) else { return };
+            if !sv.card_posts.insert(request.approval_id.clone()) {
                 return;
             }
-            s.posting.insert(request.approval_id.clone());
+            s.posting.insert(request.approval_id.clone(), PostingCard {
+                mission_id: request.mission_id.clone(), settled: None,
+            });
+            (place, transport, s.saved.clone())
+        };
+        // A lost receipt is not a failed post. Record the attempt before the
+        // operation. If that write fails, nothing is sent and the claim can go.
+        if self.persist_snapshot(snapshot).is_err() {
+            let mut s = crate::invariants::lock(&self.state);
+            s.posting.remove(&request.approval_id);
+            if let Some(sv) = s.saved.as_mut() {
+                sv.card_posts.remove(&request.approval_id);
+            }
+            return;
         }
-        self.post_card_now(request, name);
-        let mut s = crate::invariants::lock(&self.state);
-        s.posting.remove(&request.approval_id);
+        self.post_card_now(request, name, &place, &transport);
+        crate::invariants::lock(&self.state).posting.remove(&request.approval_id);
     }
 
-    fn post_card_now(&self, request: &Request, name: Option<&str>) {
+    fn post_card_now(&self, request: &Request, name: Option<&str>, place: &str, transport: &Arc<dyn ChatTransport>) {
         let who = name.unwrap_or("A teammate");
         let key = random_base64url(6);
         let words = self.app.words();
@@ -1700,18 +1789,23 @@ impl ChatLink {
             ]];
         }
 
-        let Some(message_id) = self.send_raw(&text, ChatSendExtra { buttons, ..Default::default() }) else {
+        let Some(message_id) = transport.send(place, &text, &ChatSendExtra { buttons, ..Default::default() }) else {
             return;
         };
-        let snapshot = {
+        let (settled, snapshot) = {
             let mut s = crate::invariants::lock(&self.state);
-            if let Some(sv) = s.saved.as_mut() {
+            let settled = s.posting.remove(&request.approval_id).and_then(|post| post.settled);
+            if let Some(sv) = s.saved.as_mut()
+                && sv.chat.as_ref().is_some_and(|chat| chat.place == place)
+                && sv.card_posts.contains(&request.approval_id)
+                && settled.is_none()
+            {
                 sv.cards.push(SavedCard {
                     key,
                     approval_id: request.approval_id.clone(),
                     mission_id: request.mission_id.clone(),
-                    message_id,
-                    text,
+                    message_id: message_id.clone(),
+                    text: text.clone(),
                     question,
                 });
                 if sv.cards.len() > MAX_CARDS_KEPT {
@@ -1719,14 +1813,26 @@ impl ChatLink {
                     sv.cards.drain(..drop_n);
                 }
             }
-            s.saved.clone()
+            (settled, s.saved.clone())
         };
         let _ = self.persist_snapshot(snapshot);
+        if let Some(said) = settled {
+            // The known message id arrived after the turn ended. No active
+            // card ever becomes visible to the press handler. Edit the exact
+            // message at its original transport, once, to remove its buttons.
+            transport.edit(place, &message_id, &format!("{text}\n\n{}", self.app.bold(&said)));
+        }
     }
 
     fn settle(&self, approval_id: &str, said: &str) {
         let (card, snapshot) = {
             let mut s = crate::invariants::lock(&self.state);
+            if let Some(post) = s.posting.get_mut(approval_id) {
+                if post.settled.is_none() {
+                    post.settled = Some(said.to_owned());
+                }
+                return;
+            }
             let Some(sv) = s.saved.as_mut() else { return };
             let Some(pos) = sv.cards.iter().position(|c| c.approval_id == approval_id) else {
                 return;
@@ -1745,6 +1851,9 @@ impl ChatLink {
             let sv = s.saved.as_ref()?;
             if let Some(t) = sv.turns.iter().find(|t| t.mission_id == mission_id) {
                 return Some((Some(t.clone()), None));
+            }
+            if sv.answered.iter().any(|a| a.mission_id == mission_id) {
+                return None;
             }
             let carried: Vec<String> = sv.turns.iter().filter(|t| t.carried).map(|t| t.mission_id.clone()).collect();
             let recent: Vec<String> = sv
@@ -1772,7 +1881,7 @@ impl ChatLink {
         }
     }
 
-    fn answer_turn(&self, mission_id: &str, teammate_id: Option<&str>, origin: Option<&SavedTurn>) {
+    fn answer_turn(&self, mission_id: &str, teammate_id: Option<&str>, origin: Option<&SavedTurn>, conversation_id: Option<String>) {
         let mission = (self.options.read)(mission_id);
         let team = (self.options.team)();
         let name = teammate_id
@@ -1796,12 +1905,12 @@ impl ChatLink {
                 sent.push(SavedAnswer {
                     message_id,
                     mission_id: mission_id.to_owned(),
+                    conversation_id: conversation_id.clone(),
                     teammate_id: teammate_id.map(str::to_owned),
                 });
             }
         }
         let (place, transport, snapshot) = {
-            let now = self.now();
             let mut s = crate::invariants::lock(&self.state);
             let place = s.saved.as_ref().and_then(|sv| sv.chat.as_ref()).map(|c| c.place.clone());
             let transport = s.transport.clone();
@@ -1810,12 +1919,6 @@ impl ChatLink {
                 if sv.answers.len() > MAX_ANSWERS_KEPT {
                     let drop_n = sv.answers.len() - MAX_ANSWERS_KEPT;
                     sv.answers.drain(..drop_n);
-                }
-                sv.answered.retain(|a| now.saturating_sub(a.at) < SUCCESSOR_MS);
-                sv.answered.push(SavedAnswered { mission_id: mission_id.to_owned(), at: now });
-                if sv.answered.len() > MAX_TURNS_KEPT {
-                    let drop_n = sv.answered.len() - MAX_TURNS_KEPT;
-                    sv.answered.drain(..drop_n);
                 }
                 if let Some(tid) = teammate_id {
                     sv.conversations.insert(tid.to_owned(), mission_id.to_owned());
@@ -1830,6 +1933,23 @@ impl ChatLink {
     }
 
     fn run_ended(&self, mission_id: &str) {
+        {
+            let mut s = crate::invariants::lock(&self.state);
+            if let Some(ends) = s.opening_ends.as_mut() {
+                if !ends.iter().any(|id| id == mission_id) {
+                    ends.push(mission_id.to_owned());
+                }
+                return;
+            }
+            if !s.ending.insert(mission_id.to_owned()) {
+                return;
+            }
+        }
+        self.run_ended_now(mission_id);
+        crate::invariants::lock(&self.state).ending.remove(mission_id);
+    }
+
+    fn run_ended_now(&self, mission_id: &str) {
         let cards_for_mission: Vec<String> = {
             let s = crate::invariants::lock(&self.state);
             let Some(sv) = s.saved.as_ref() else { return };
@@ -1840,6 +1960,7 @@ impl ChatLink {
                 .iter()
                 .filter(|c| c.mission_id == mission_id)
                 .map(|c| c.approval_id.clone())
+                .chain(s.posting.iter().filter(|(_, post)| post.mission_id == mission_id).map(|(id, _)| id.clone()))
                 .collect()
         };
         for approval_id in cards_for_mission {
@@ -1863,7 +1984,8 @@ impl ChatLink {
             let _ = self.persist_snapshot(snapshot);
             return;
         }
-        let (origin, teammate_id) = {
+        let now = self.now();
+        let (origin, teammate_id, conversation_id, snapshot) = {
             let mut s = crate::invariants::lock(&self.state);
             let sv = s.saved.as_mut();
             let origin = turn.or_else(|| {
@@ -1878,12 +2000,30 @@ impl ChatLink {
                     })
                 })
             });
+            let conversation_id = origin.as_ref().and_then(|t| t.conversation_id.clone()).or_else(|| {
+                successor_of.as_deref().and_then(|so| sv.as_ref().and_then(|v| {
+                    v.answers.iter().rev().find(|a| a.mission_id == so).and_then(|a| a.conversation_id.clone())
+                }))
+            });
             if let Some(v) = sv {
                 v.turns.retain(|t| t.mission_id != mission_id && Some(t.mission_id.as_str()) != successor_of.as_deref());
+                v.answered.retain(|a| now.saturating_sub(a.at) < SUCCESSOR_MS);
+                v.answered.push(SavedAnswered { mission_id: mission_id.to_owned(), at: now });
+                if v.answered.len() > MAX_TURNS_KEPT {
+                    let drop_n = v.answered.len() - MAX_TURNS_KEPT;
+                    v.answered.drain(..drop_n);
+                }
+            } else {
+                return;
             }
-            (origin, teammate_id)
+            (origin, teammate_id, conversation_id, s.saved.clone())
         };
-        self.answer_turn(mission_id, teammate_id.as_deref(), origin.as_ref());
+        // Consume the durable turn before sending anything: if posting loses its
+        // receipt, or Locust closes mid-send, a restart must not send it again.
+        if self.persist_snapshot(snapshot).is_err() {
+            return;
+        }
+        self.answer_turn(mission_id, teammate_id.as_deref(), origin.as_ref(), conversation_id);
     }
 
     pub fn handle_message(self: &Arc<Self>, incoming: ChatIncoming) {
