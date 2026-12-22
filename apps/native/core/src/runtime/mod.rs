@@ -145,6 +145,8 @@ pub trait Runtime {
 #[cfg(test)]
 mod antigravity_tests;
 #[cfg(test)]
+mod agy_stray_line_tests;
+#[cfg(test)]
 mod apple_tests;
 #[cfg(test)]
 mod compaction_tests;
