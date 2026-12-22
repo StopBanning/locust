@@ -538,3 +538,75 @@ fn provider_does_not_copy_raw_transport_errors_back_from_agent_status() {
         "Your cloud computer did not say whether Codex is signed in: It did not say why."
     );
 }
+
+#[test]
+fn a_refusal_keeps_a_safe_last_reason_and_never_copies_a_credential() {
+    // cloud-computer.ts:568–571,654–659: stderr comes after stdout and the
+    // SSH exit wrapper is not a reason.
+    let reason = "You have used all of your included Codespaces hours.";
+    let gh = |_: GhRequest<'_>| CommandAnswer {
+        code: 1,
+        stdout: TEST_TOKEN.into(),
+        stderr: format!("{reason}\r\nshell closed: exit status 1\n").into(),
+    };
+    let host = CloudComputerHost::new(&gh, &never_git, receipt());
+    assert_eq!(
+        host.find(REPO),
+        Err(CloudComputerError::Other(format!(
+            "GitHub did not list your codespaces: {reason}"
+        )))
+    );
+
+    let arbitrary = ["invented", "credential", "do-not-print"].join("-");
+    for unsafe_line in [
+        TEST_TOKEN.to_owned(),
+        format!("GH_TOKEN={TEST_TOKEN}"),
+        format!("Authorization: Bearer {arbitrary}"),
+        format!("password = {arbitrary}"),
+        format!("https://github.com/login/device?code={arbitrary}"),
+        format!("https://user:{arbitrary}@github.com/"),
+        format!("http://127.0.0.1:19000/callback?code={arbitrary}"),
+        format!("{reason} {arbitrary}"),
+        format!("\u{1b}[31m{arbitrary}"),
+    ] {
+        for stderr in [false, true] {
+            let gh = |_: GhRequest<'_>| CommandAnswer {
+                code: 1,
+                stdout: if stderr {
+                    vec![]
+                } else {
+                    unsafe_line.as_bytes().to_vec()
+                },
+                stderr: if stderr {
+                    unsafe_line.as_bytes().to_vec()
+                } else {
+                    vec![]
+                },
+            };
+            let host = CloudComputerHost::new(&gh, &never_git, receipt());
+            let refusal = host.find(REPO).err();
+            // Do not put unexpected provider text in assertion output.
+            assert!(
+                matches!(
+                    refusal,
+                    Some(CloudComputerError::Other(ref text))
+                        if text == "GitHub did not list your codespaces: It did not say why."
+                ),
+                "unsafe reason escaped"
+            );
+        }
+    }
+}
+
+#[test]
+fn bring_says_why_git_refused_a_local_step() {
+    // cloud-computer.ts:793–796: the local git step supplies the reason.
+    let git = |_: GitRequest<'_>| {
+        failed("fatal: not a git repository (or any of the parent directories): .git")
+    };
+    let host = CloudComputerHost::new(&|_| panic!("gh was not needed"), &git, receipt());
+    assert_eq!(
+        host.bring(NAME, REPO, Path::new("."), TASK).unwrap_err(),
+        "This folder could not be sent: fatal: not a git repository (or any of the parent directories): .git"
+    );
+}

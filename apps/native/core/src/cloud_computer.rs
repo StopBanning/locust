@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 const MAX_BUNDLE_BYTES: usize = 100 * 1024 * 1024;
 const MAX_CARRY_BYTES: usize = 50 * 1024 * 1024;
-const MISSING_PERMISSION: &str = "GitHub has not let Locust make codespaces yet. Allow it once in your browser, then send again.";
+pub(crate) const MISSING_PERMISSION: &str = "GitHub has not let Locust make codespaces yet. Allow it once in your browser, then send again.";
 
 pub struct GhRequest<'a> {
     pub args: &'a [String],
@@ -38,7 +38,7 @@ pub struct GitRequest<'a> {
 }
 
 /// Do not derive Debug: a transport reply can contain a credential in its own words.
-/// Only typed, validated answers and fixed refusal strings leave the provider.
+/// Only typed, validated answers and safe refusal strings leave the provider.
 pub struct CommandAnswer {
     pub code: i32,
     pub stdout: Vec<u8>,
@@ -291,7 +291,11 @@ impl<'a> CloudComputerHost<'a> {
         let step = |args: &[&str], env: &[(&'static str, &Path)]| {
             let answer = self.git(folder, words(args), env);
             if answer.code != 0 {
-                Err(error.to_owned())
+                Err(explained_refusal(
+                    &answer,
+                    "This folder could not be sent",
+                    false,
+                ))
             } else {
                 Ok(answer)
             }
@@ -801,8 +805,67 @@ fn refusal(answer: &CommandAnswer, what: &str) -> CloudComputerError {
     if answer.says(needs_codespace_permission) {
         CloudComputerError::Permission(MISSING_PERMISSION.into())
     } else {
-        CloudComputerError::Other(generic(what))
+        CloudComputerError::Other(explained_refusal(answer, what, true))
     }
+}
+
+/// Select the last useful line, as Electron's lastWord does (cloud-computer.ts:568–571).
+/// Do not display unknown free-form provider text: the shared scrubber handles known
+/// secret shapes, but cannot identify an arbitrary unlabelled credential.
+fn explained_refusal(answer: &CommandAnswer, what: &str, text_stdout: bool) -> String {
+    let last = [
+        if text_stdout {
+            answer.stdout.as_slice()
+        } else {
+            &[]
+        },
+        &answer.stderr,
+    ]
+    .into_iter()
+    .rev()
+    .flat_map(|stream| stream.rsplit(|&byte| byte == b'\n'))
+    .map(<[u8]>::trim_ascii)
+    .find(|line| {
+        !line.is_empty()
+            && !line
+                .get(..b"shell closed: exit status".len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"shell closed: exit status"))
+    });
+    if let Some(reason) = last
+        .filter(|line| line.len() <= 300)
+        .and_then(|line| std::str::from_utf8(line).ok())
+        .and_then(safe_provider_reason)
+    {
+        return format!("{what}: {reason}");
+    }
+    generic(what)
+}
+
+/// Unknown lines, token-bearing lines and all URLs stay private.
+pub(crate) fn safe_provider_reason(line: &str) -> Option<&'static str> {
+    const SAFE_REASONS: &[&str] = &[
+        "You have used all of your included Codespaces hours.",
+        "You have exceeded your Codespaces usage limit.",
+        "Codespaces usage limit reached.",
+        "Codespaces spending limit reached.",
+        "Codespaces has been disabled for this repository.",
+        "fatal: not a git repository (or any of the parent directories): .git",
+        "fatal: not a git repository",
+        "fatal: Needed a single revision",
+        "fatal: refusing to create an empty bundle",
+        "fatal: Unable to create temporary file: No space left on device",
+        "No space left on device",
+        "Permission denied",
+        "Connection timed out",
+    ];
+    if line.len() > 300 || line.chars().any(char::is_control) {
+        return None;
+    }
+    let scrubbed = crate::secrets::redact_secrets(line);
+    SAFE_REASONS
+        .iter()
+        .copied()
+        .find(|reason| *reason == scrubbed)
 }
 
 fn error_text(error: CloudComputerError) -> String {
