@@ -841,3 +841,30 @@ fn a_compared_models_picker_opens_on_its_search() {
     settle(&mut rt);
     assert_eq!(rt.state.model_query.text, "d", "typing searches at once");
 }
+
+/// The page's words that are on their way out just after `change`. A page that is only covered keeps its place.
+fn leaving_words(rt: &mut Runtime<State>, change: fn(&mut State)) -> Vec<String> {
+    settle(rt);
+    assert!(!rt.elements().iter().any(|e| e.exiting && e.text.is_some()), "nothing is leaving before");
+    rt.update(move |s, _| change(s));
+    rt.frame(0.016);
+    rt.elements().into_iter().filter(|e| e.exiting && !e.path.contains("mode-menu")).filter_map(|e| e.text).collect()
+}
+
+// Seen in the window on 22 December: the page under the box faded out and slid in again each time a menu over the box
+// opened, and again when it closed. Composer.tsx:822-839 only listens for the press; the page is not drawn anew.
+#[test]
+fn the_page_stays_where_it_is_as_a_menu_over_the_box_opens_and_closes() {
+    let (_dirs, _store, mut rt) = window();
+    let none: Vec<String> = Vec::new();
+    for (page, words) in [(None, "Codec"), (Some(crate::pages::Page::Home), "Locust")] {
+        if let Some(page) = page {
+            rt.update(move |s, _| crate::pages::show(s, page));
+        }
+        settle(&mut rt);
+        let shown: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(shown.iter().any(|t| t.contains(words)), "{words} is on the page: {shown:?}");
+        assert_eq!(leaving_words(&mut rt, |s| s.mode_menu = true), none, "{words}: the mode menu opens");
+        assert_eq!(leaving_words(&mut rt, |s| s.mode_menu = false), none, "{words}: it closes");
+    }
+}

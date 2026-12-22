@@ -1341,7 +1341,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .grow(1.0)
                 .shrink()
                 .h_full()
-                .children(menus_press_away(s))
+                .child(menus_press_away(s))
                 .child(crate::home_panel::home_view(s, p))
                 // App.tsx:10758,10837–10838: full main-column diagnostic, then the composer.
                 .children(keychain_note())
@@ -1353,7 +1353,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .grow(1.0)
             .shrink()
             .h_full()
-            .children(menus_press_away(s))
+            .child(menus_press_away(s))
             // App.tsx:10088-10144: the start screen takes the whole workroom, with no header; its browser and
             // terminal buttons move to the title bar (main.rs, TitleBar.tsx:36-38).
             .children((!start_screen_shown(s)).then(|| {
@@ -2573,12 +2573,13 @@ pub(crate) fn keeps_its_presses(card: El) -> El {
 
 /// A press on the workroom where nothing takes it puts the box's menus away (Composer.tsx:822-839,
 /// useDismissOnOutsidePress.ts:29-70). It lies under everything else in the column, so a press on a control is still that
-/// control's, and it is there only while a menu is open.
-fn menus_press_away(s: &State) -> Option<El> {
+/// control's. It takes a press only while a menu is open, but it is always there: the page under it has no key, so a
+/// child that came and went before it would make the page a new one each time, and it would fade out and slide in again.
+fn menus_press_away(s: &State) -> El {
     // The menus that keep their own presses (`keeps_its_presses`); the + and folder menus close as they did.
     let open = s.model_menu.is_some() || s.mode_menu || crate::compare_view::compare_menu_open(s);
-    open.then(|| el().key("composer-press-away").absolute(0.0, 0.0).w_full().h_full().role("presentation")
-        .cursor(rune::Cursor::Default).on_press(close_composer_menus))
+    let layer = el().key("composer-press-away").absolute(0.0, 0.0).w_full().h_full().role("presentation");
+    if open { layer.cursor(rune::Cursor::Default).on_press(close_composer_menus) } else { layer }
 }
 
 fn plus_is_open(s: &State) -> bool {
