@@ -112,6 +112,7 @@ mod connector;
 mod date;
 mod er;
 mod flowchart;
+mod flow_label;
 mod gantt;
 mod git;
 mod hover;

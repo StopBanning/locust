@@ -2,14 +2,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rune::Color;
+use rune::{Color, Span};
 
-use super::canvas::{Canvas, Scene, measure_balanced};
+use super::canvas::{Canvas, Scene, measure_spans_balanced};
+use super::flow_label::{FlowLabel, is_string};
 use super::layered::{MAX_MINLEN, Spacing};
 use super::layered_draw::{ClusterSpec, Dir, DrawNode, Edge, Head, Line, NodeShape, layered_canvas, node_size};
 use super::parts::Names;
 use super::{
-    Cur, DiagramStyle, EdgeStyle, Hover, MAX_DEPTH, MAX_ITEMS, NodeStyle, StyleSheet, clean, clean_quoted,
+    Cur, DiagramStyle, EdgeStyle, Hover, MAX_DEPTH, MAX_ITEMS, NodeStyle, StyleSheet, clean_quoted,
     parse_edge_style_props, statements,
 };
 
@@ -17,6 +18,7 @@ use super::{
 pub(crate) struct Node {
     pub id: String,
     pub label: String,
+    label_spans: Vec<Span>,
     pub shape: NodeShape,
     pub cluster: Option<usize>,
     pub style: NodeStyle,
@@ -27,6 +29,7 @@ pub(crate) struct Node {
 pub(crate) struct Subgraph {
     pub id: Option<String>,
     pub title: String,
+    title_spans: Vec<Span>,
     pub parent: Option<usize>,
 }
 
@@ -168,6 +171,7 @@ pub(crate) struct Link {
     pub end: Head,
     pub minlen: usize,
     pub label: Option<String>,
+    label_spans: Vec<Span>,
 }
 
 impl Parser {
@@ -185,11 +189,11 @@ impl Parser {
                     Some(i) if rest.ends_with(']') => {
                         let raw_id = rest[..i].trim();
                         let id = (!raw_id.is_empty()).then(|| raw_id.to_owned());
-                        (id, clean_quoted(&rest[i + 1..rest.len() - 1]))
+                        (id, FlowLabel::quoted(&rest[i + 1..rest.len() - 1], true))
                     }
                     _ => {
                         let id = (!rest.starts_with('"') && !rest.contains(char::is_whitespace) && !rest.is_empty()).then(|| rest.to_owned());
-                        (id, clean_quoted(rest))
+                        (id, FlowLabel::quoted(rest, true))
                     }
                 };
                 self.budget()?;
@@ -197,7 +201,7 @@ impl Parser {
                     self.over = true;
                     return None;
                 }
-                self.f.subgraphs.push(Subgraph { id: sg_id, title, parent: self.stack.last().copied() });
+                self.f.subgraphs.push(Subgraph { id: sg_id, title: title.text, title_spans: title.spans, parent: self.stack.last().copied() });
                 self.stack.push(self.f.subgraphs.len() - 1);
             }
             "end" if s == "end" => {
@@ -263,7 +267,7 @@ impl Parser {
             if c.done() {
                 break;
             }
-            links.push(link(&mut c)?);
+            links.push(link_in(&mut c, true)?);
             c.skip_ws();
             groups.push(group(&mut c)?);
         }
@@ -277,6 +281,7 @@ impl Parser {
                         from,
                         to,
                         label: link.label.clone(),
+                        label_spans: link.label_spans.clone(),
                         line: link.line,
                         start: link.start,
                         end: link.end,
@@ -302,6 +307,7 @@ impl Parser {
                 self.budget()?;
                 self.f.nodes.push(Node {
                     label: id.clone(),
+                    label_spans: Vec::new(),
                     id: id.clone(),
                     shape: NodeShape::Rect,
                     cluster,
@@ -318,7 +324,8 @@ impl Parser {
         }
         if let Some((label, shape)) = shape {
             if let Some(l) = label {
-                n.label = l;
+                n.label = l.text;
+                n.label_spans = l.spans;
             }
             n.shape = shape;
             n.explicit_shape = true;
@@ -330,7 +337,7 @@ impl Parser {
 /// A node as written in a chain: its id, its shape and label if given, and a `:::class`.
 struct NodeRef {
     id: String,
-    shape: Option<(Option<String>, NodeShape)>,
+    shape: Option<(Option<FlowLabel>, NodeShape)>,
     class: Option<String>,
 }
 
@@ -348,7 +355,7 @@ fn group(c: &mut Cur) -> Option<Vec<NodeRef>> {
 
 fn node_ref(c: &mut Cur) -> Option<NodeRef> {
     let id = ident(c)?;
-    let shape = shape(c);
+    let shape = shape_in(c, true);
     let class = if c.eat(":::") { Some(ident(c)?) } else { None };
     Some(NodeRef { id, shape, class })
 }
@@ -423,19 +430,34 @@ fn find_close(s: &str, open: &str, close: &str) -> Option<usize> {
     None
 }
 
-fn find_quote_end(s: &str) -> Option<(String, usize)> {
-    let mut out = String::new();
+fn find_quote_end(s: &str, markdown: bool) -> Option<(FlowLabel, usize)> {
     let mut escaped = false;
     for (i, ch) in s.char_indices() {
         if escaped {
-            out.push(ch);
             escaped = false;
             continue;
         }
         match ch {
             '\\' => escaped = true,
-            '"' => return Some((out, i + 1)),
-            _ => out.push(ch),
+            '"' => {
+                let source = &s[..i];
+                let preserve_markers = markdown && is_string(source);
+                let mut out = String::with_capacity(i);
+                let mut chars = source.chars();
+                while let Some(ch) = chars.next() {
+                    if ch == '\\' {
+                        let escaped = chars.next()?;
+                        if preserve_markers && matches!(escaped, '*' | '_' | '`' | '\\') {
+                            out.push('\\');
+                        }
+                        out.push(escaped);
+                    } else {
+                        out.push(ch);
+                    }
+                }
+                return Some((FlowLabel::read(&out, preserve_markers), i + 1));
+            }
+            _ => {}
         }
     }
     None
@@ -469,7 +491,7 @@ fn find_unquoted(s: &str, needle: &str) -> Option<usize> {
 
 /// Mermaid v11 `@{ shape: cyl, label: "Postgres" }` node metadata. Shapes it doesn't know, and
 /// parts it can't read, leave a plain rectangle.
-fn parse_at_shape(c: &mut Cur) -> Option<(Option<String>, NodeShape)> {
+fn parse_at_shape(c: &mut Cur, markdown: bool) -> Option<(Option<FlowLabel>, NodeShape)> {
     c.eat("@{");
     let end = find_close(c.rest(), "{", "}")?;
     let inner = &c.rest()[..end];
@@ -479,7 +501,7 @@ fn parse_at_shape(c: &mut Cur) -> Option<(Option<String>, NodeShape)> {
         let v = v.trim();
         match k.trim() {
             "shape" => kind = NodeShape::named(&v.trim_matches('"').to_ascii_lowercase()).unwrap_or(NodeShape::Rect),
-            "label" => label = Some(clean_quoted(v)),
+            "label" => label = Some(FlowLabel::quoted(v, markdown)),
             // Icons and images can't be fetched, so they draw as their frame with the label.
             "form" if kind == NodeShape::Rect => {
                 kind = match v.trim_matches('"') {
@@ -526,26 +548,30 @@ fn split_top_commas(s: &str) -> Vec<&str> {
 /// A node's bracketed label and shape, `None` when it has none. An opener without its closer
 /// reads as a plain rectangle holding the text as written, so `[/route]` is the label `/route`.
 pub(crate) fn shape(c: &mut Cur) -> Option<(Option<String>, NodeShape)> {
+    shape_in(c, false).map(|(l, kind)| (l.map(|l| l.text), kind))
+}
+
+fn shape_in(c: &mut Cur, markdown: bool) -> Option<(Option<FlowLabel>, NodeShape)> {
     let start = c.i;
     if !c.rest().starts_with("@{") && !matches!(c.peek()?, '[' | '(' | '{' | '>') {
         return None;
     }
-    exact_shape(c).or_else(|| {
+    exact_shape(c, markdown).or_else(|| {
         c.i = start;
         Some(loose_shape(c))
     })
 }
 
-fn exact_shape(c: &mut Cur) -> Option<(Option<String>, NodeShape)> {
+fn exact_shape(c: &mut Cur, markdown: bool) -> Option<(Option<FlowLabel>, NodeShape)> {
     if c.rest().starts_with("@{") {
-        return parse_at_shape(c);
+        return parse_at_shape(c, markdown);
     }
     for open in ["[/", "[\\"] {
         if c.eat(open) {
             let end = find_close(c.rest(), "[", "]")?;
             let inner = &c.rest()[..end];
             let close = inner.chars().last().filter(|&ch| ch == '/' || ch == '\\')?;
-            let label = clean_quoted(&inner[..inner.len() - 1]);
+            let label = FlowLabel::quoted(&inner[..inner.len() - 1], markdown);
             c.i += end + 1;
             let kind = match (open, close) {
                 ("[/", '/') => NodeShape::LeanRight,
@@ -561,7 +587,7 @@ fn exact_shape(c: &mut Cur) -> Option<(Option<String>, NodeShape)> {
     c.skip_ws();
     let label = if c.peek() == Some('"') {
         c.bump();
-        let (label, used) = find_quote_end(c.rest())?;
+        let (label, used) = find_quote_end(c.rest(), markdown)?;
         c.i += used;
         c.skip_ws();
         if !c.eat(close) {
@@ -570,15 +596,15 @@ fn exact_shape(c: &mut Cur) -> Option<(Option<String>, NodeShape)> {
         label
     } else {
         let end = find_close(c.rest(), open, close)?;
-        let label = c.rest()[..end].to_owned();
+        let label = FlowLabel::read(&c.rest()[..end], markdown);
         c.i += end + close.len();
         label
     };
-    Some((Some(clean(&label)), kind))
+    Some((Some(label), kind))
 }
 
 /// A rectangle from the opener's first bracket to its match, or to the end of the statement.
-fn loose_shape(c: &mut Cur) -> (Option<String>, NodeShape) {
+fn loose_shape(c: &mut Cur) -> (Option<FlowLabel>, NodeShape) {
     let rest = c.rest();
     let at = rest.starts_with("@{");
     let (open, close) = match rest.chars().next() {
@@ -592,8 +618,8 @@ fn loose_shape(c: &mut Cur) -> (Option<String>, NodeShape) {
     let body = &rest[skip..];
     let (text, used) = find_close(body, open, close).map_or((body, rest.len()), |e| (&body[..e], skip + e + 1));
     c.i += used;
-    let label = clean_quoted(text);
-    ((!at && !label.is_empty()).then_some(label), NodeShape::Rect)
+    let label = FlowLabel::quoted(text, false);
+    ((!at && !label.text.is_empty()).then_some(label), NodeShape::Rect)
 }
 
 fn run(c: &mut Cur) -> String {
@@ -619,6 +645,10 @@ fn end_head(c: &mut Cur) -> Head {
 }
 
 pub(crate) fn link(c: &mut Cur) -> Option<Link> {
+    link_in(c, false)
+}
+
+fn link_in(c: &mut Cur, markdown: bool) -> Option<Link> {
     // A v11 edge id, `A e1@--> B`, names the edge for a later `e1@{ … }`.
     let save = c.i;
     let id = ident(c).filter(|_| c.eat("@") && matches!(c.peek(), Some('-' | '=' | '.' | '~' | '<' | 'o' | 'x')));
@@ -644,8 +674,8 @@ pub(crate) fn link(c: &mut Cur) -> Option<Link> {
     if end == Head::None && matches!(first.as_str(), "--" | "==" | "-.") {
         let close = if first == "-." { ".-" } else { &first[..] };
         let at = find_unquoted(c.rest(), close)?;
-        let text = clean_quoted(&c.rest()[..at]);
-        if text.is_empty() {
+        let text = FlowLabel::quoted(&c.rest()[..at], markdown);
+        if text.text.is_empty() {
             return None;
         }
         label = Some(text);
@@ -674,13 +704,14 @@ pub(crate) fn link(c: &mut Cur) -> Option<Link> {
     c.skip_ws();
     if c.eat("|") {
         let at = find_unquoted(c.rest(), "|")?;
-        let text = clean_quoted(&c.rest()[..at]);
+        let text = FlowLabel::quoted(&c.rest()[..at], markdown);
         c.i += at + 1;
-        label = (!text.is_empty()).then_some(text).or(label);
+        label = (!text.text.is_empty()).then_some(text).or(label);
     } else {
         c.i = save;
     }
-    Some(Link { id, line, start, end, minlen, label })
+    let (label, label_spans) = label.map_or((None, Vec::new()), |l| (Some(l.text), l.spans));
+    Some(Link { id, line, start, end, minlen, label, label_spans })
 }
 
 const SPACING: Spacing = Spacing { node: 36.0, rank: 44.0, cluster: 14.0 };
@@ -695,11 +726,11 @@ pub(crate) fn draw_canvas(f: &Flowchart, paint: &DiagramStyle, hover: Option<(Ho
         .nodes
         .iter()
         .map(|n| {
-            let label = measure_balanced(&n.label, paint.font);
+            let label = measure_spans_balanced(&n.label, &n.label_spans, paint.font);
             DrawNode::Shape { shape: n.shape, size: node_size(n.shape, label.size), label, cluster: n.cluster, style: n.style }
         })
         .collect();
-    let clusters: Vec<ClusterSpec> = f.subgraphs.iter().map(|s| ClusterSpec { title: s.title.clone(), parent: s.parent }).collect();
+    let clusters: Vec<ClusterSpec> = f.subgraphs.iter().map(|s| ClusterSpec { title: s.title.clone(), title_spans: s.title_spans.clone(), parent: s.parent }).collect();
     let names = names(f);
     let mut c = layered_canvas(f.dir, &nodes, &names.nodes, &f.edges, &clusters, &SPACING, paint, hover)?;
     c.names = names;

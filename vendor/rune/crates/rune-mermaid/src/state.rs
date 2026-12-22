@@ -232,6 +232,7 @@ impl Parser {
             from: from[0],
             to: to[0],
             label,
+            label_spans: Vec::new(),
             line: Line::Solid,
             start: Head::None,
             end: Head::Arrow,
@@ -260,6 +261,7 @@ impl Parser {
                 from,
                 to,
                 label: None,
+                label_spans: Vec::new(),
                 line: Line::Invisible,
                 start: Head::None,
                 end: Head::None,
@@ -441,7 +443,7 @@ impl Parser {
         let note = self.d.states.len() - 1;
         let (from, to) = if side == Side::Left { (note, at) } else { (at, note) };
         self.budget()?;
-        self.d.edges.push(Edge { from, to, label: None, line: Line::Dotted, start: Head::None, end: Head::None, minlen: 1, style: EdgeStyle::default(), on_cluster: [None; 2] });
+        self.d.edges.push(Edge { from, to, label: None, label_spans: Vec::new(), line: Line::Dotted, start: Head::None, end: Head::None, minlen: 1, style: EdgeStyle::default(), on_cluster: [None; 2] });
         Some(())
     }
 
@@ -520,7 +522,7 @@ pub(crate) fn draw(d: &StateDiagram, paint: &DiagramStyle, hover: Option<(Hover,
             }
         })
         .collect();
-    let clusters: Vec<ClusterSpec> = d.composites.iter().map(|c| ClusterSpec { title: c.title.clone(), parent: c.parent }).collect();
+    let clusters: Vec<ClusterSpec> = d.composites.iter().map(|c| ClusterSpec { title: c.title.clone(), title_spans: Vec::new(), parent: c.parent }).collect();
     let names = Names::new(d.states.iter().map(|s| s.id.clone()).collect(), &d.edges, Vec::new());
     let mut c = layered_canvas(d.dir, &nodes, &names.nodes, &d.edges, &clusters, &SPACING, paint, hover)?;
     c.names = names;

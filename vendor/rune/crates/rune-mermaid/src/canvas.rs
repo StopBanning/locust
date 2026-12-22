@@ -1,6 +1,6 @@
 //! Vector canvas, text measurement, geometry primitives and scene assembly for [`crate::render`].
 
-use rune::{Align, Color, El, LineCap, Shape, TextStyle, Transition, canvas, col, el, text};
+use rune::{Align, Color, El, LineCap, Shape, Span, TextStyle, Transition, canvas, col, el, text};
 
 use crate::DiagramStyle;
 use crate::hover::{Hover, Spot, Trace};
@@ -24,6 +24,7 @@ fn fit(width: f32, paint: &DiagramStyle) -> f32 {
 #[derive(Clone, Default)]
 pub(crate) struct Measured {
     pub text: String,
+    pub spans: Vec<Span>,
     pub size: [f32; 2],
     pub wrap: bool,
 }
@@ -36,28 +37,40 @@ pub(crate) fn measure(s: &str, font: TextStyle) -> Measured {
 }
 
 pub(crate) fn measure_wrap(s: &str, font: TextStyle, max_w: f32) -> Measured {
+    measure_spans_wrap(s, &[], font, max_w)
+}
+
+pub(crate) fn measure_spans(s: &str, spans: &[Span], font: TextStyle) -> Measured {
+    measure_spans_wrap(s, spans, font, WRAP)
+}
+
+fn measure_spans_wrap(s: &str, spans: &[Span], font: TextStyle, max_w: f32) -> Measured {
     if s.is_empty() {
         return Measured::default();
     }
-    let (w, h) = rune::text::measure(s, &[], font, None);
+    let (w, h) = rune::text::measure(s, spans, font, None);
     if w <= max_w {
-        return Measured { text: s.to_owned(), size: [w, h], wrap: false };
+        return Measured { text: s.to_owned(), spans: spans.to_vec(), size: [w, h], wrap: false };
     }
-    let (w, h) = rune::text::measure(s, &[], font, Some(max_w));
-    Measured { text: s.to_owned(), size: [w, h], wrap: true }
+    let (w, h) = rune::text::measure(s, spans, font, Some(max_w));
+    Measured { text: s.to_owned(), spans: spans.to_vec(), size: [w, h], wrap: true }
 }
 
 /// [`measure`], wrapped to the narrowest width that takes as few lines, so the lines come out
 /// even and none is a lone word.
 pub(crate) fn measure_balanced(s: &str, font: TextStyle) -> Measured {
-    let mut m = measure(s, font);
+    measure_spans_balanced(s, &[], font)
+}
+
+pub(crate) fn measure_spans_balanced(s: &str, spans: &[Span], font: TextStyle) -> Measured {
+    let mut m = measure_spans(s, spans, font);
     if !m.wrap {
         return m;
     }
     let (mut lo, mut hi) = (0.0, m.size[0]);
     while hi - lo > 1.0 {
         let mid = (lo + hi) / 2.0;
-        let (w, h) = rune::text::measure(s, &[], font, Some(mid));
+        let (w, h) = rune::text::measure(s, spans, font, Some(mid));
         if h > m.size[1] + 0.5 {
             lo = mid;
         } else {
@@ -91,6 +104,7 @@ pub(crate) enum Op {
 
 pub(crate) struct Label {
     pub text: String,
+    pub spans: Vec<Span>,
     pub at: [f32; 2],
     pub size: [f32; 2],
     pub font: TextStyle,
@@ -189,7 +203,7 @@ impl Canvas {
 
     pub(crate) fn label_at(&mut self, m: &Measured, at: [f32; 2], font: TextStyle, color: Color, align: Align) {
         if !m.text.is_empty() {
-            self.labels.push(Label { text: m.text.clone(), at, size: m.size, font, color, wrap: m.wrap, align });
+            self.labels.push(Label { text: m.text.clone(), spans: m.spans.clone(), at, size: m.size, font, color, wrap: m.wrap, align });
         }
     }
 
@@ -327,6 +341,7 @@ impl Scene {
         let label = |l: &Label, color: Color| {
             // A point of slack so rounding never breaks a measured line.
             let t = text(l.text.clone()).font(l.font).color(color).align(l.align).w(l.size[0] + 2.0);
+            let t = if l.spans.is_empty() { t } else { t.spans(l.spans.clone()) };
             if l.wrap { t.wrap() } else { t }
         };
         // Labels and hover groups are placed by offset, as pieces are ([`Piece::el`]).

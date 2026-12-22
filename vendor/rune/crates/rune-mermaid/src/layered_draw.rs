@@ -1,9 +1,9 @@
 //! Shared node geometry, connector arrows and scene rendering on top of [`super::layered`] for
 //! flowcharts, state diagrams and class diagrams.
 
-use rune::{Align, Color, TextStyle};
+use rune::{Align, Color, Span, TextStyle};
 
-use super::canvas::{Canvas, Measured, Scene, ellipse, measure, measure_balanced, measure_wrap, over_color, room, rounded_rect};
+use super::canvas::{Canvas, Measured, Scene, ellipse, measure_spans, measure_spans_balanced, measure_wrap, over_color, room, rounded_rect};
 use super::chart::small;
 use super::connector::{self, label_box, title_box};
 use super::layered::{GCluster, GEdge, Graph, Spacing, layout};
@@ -64,6 +64,7 @@ pub(crate) struct Edge {
     pub from: usize,
     pub to: usize,
     pub label: Option<String>,
+    pub label_spans: Vec<Span>,
     pub line: Line,
     pub start: Head,
     pub end: Head,
@@ -82,6 +83,7 @@ const TITLE_INSET: [f32; 2] = [10.0, 7.0];
 
 pub(crate) struct ClusterSpec {
     pub title: String,
+    pub title_spans: Vec<Span>,
     pub parent: Option<usize>,
 }
 
@@ -189,9 +191,9 @@ pub(crate) fn layered_canvas(
     hover: Option<(Hover, Color)>,
 ) -> Option<Canvas> {
     let edge_font = small(paint);
-    let labels: Vec<Option<Measured>> = edges.iter().map(|e| e.label.as_ref().map(|l| measure_balanced(l, edge_font))).collect();
+    let labels: Vec<Option<Measured>> = edges.iter().map(|e| e.label.as_ref().map(|l| measure_spans_balanced(l, &e.label_spans, edge_font))).collect();
     let title_font = TextStyle { weight: 500.0, ..edge_font };
-    let titles: Vec<Measured> = clusters.iter().map(|c| measure(&c.title, title_font)).collect();
+    let titles: Vec<Measured> = clusters.iter().map(|c| measure_spans(&c.title, &c.title_spans, title_font)).collect();
     let fonts = Fonts { edge: edge_font, title: title_font };
     let parts = Parts { nodes, ids, edges, clusters, labels: &labels, titles: &titles };
     let mut canvas = draw_in(dir, &parts, fonts, spacing, paint, hover)?;

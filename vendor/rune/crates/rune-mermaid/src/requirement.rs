@@ -95,6 +95,7 @@ pub(crate) fn parse(body: &[&str]) -> Option<Requirements> {
                 from: a,
                 to: b,
                 label: Some(format!("«{rel}»")),
+                label_spans: Vec::new(),
                 line: if contains { Line::Solid } else { Line::Dotted },
                 start: if contains { Head::Contains } else { Head::None },
                 end: if contains { Head::None } else { Head::Arrow },

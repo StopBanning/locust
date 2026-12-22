@@ -308,3 +308,11 @@ controls without either opt-in retain Rune's existing default.
 - **Long words in a paragraph field (22 Dec):** `text_input` breaks a word too long for its line, as Chromium's own sheet
   does in every `<textarea>`; it ran past the field and its end could not be seen. Ordinary words still break at spaces,
   and `single_line` fields still scroll sideways. Test: `multi_line_input_breaks_a_word_too_long_for_its_line`.
+
+### Flowchart label spans
+
+The local `rune-mermaid` patch reads bold, italic and code only in closed backtick
+strings in flowchart labels. It passes Rune's spans to the same text measurement
+and paint path, before sizing node outlines and placing edge labels and groups.
+It does not interpret HTML or add link actions, and other diagram labels keep
+their plain-text path. No dependency or licence changes.

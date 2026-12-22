@@ -314,3 +314,140 @@ fn boundary_points_sit_on_the_outline() {
     let e = boundary(NodeShape::Circle, c, [40.0, 40.0], [30.0, 40.0]);
     assert!((dist(c, e) - 20.0).abs() < 1e-4);
 }
+
+#[test]
+fn markdown_node_shapes_carry_bold_italic_and_mono_byte_ranges() {
+    let s = crate::scene(
+        r#"flowchart LR
+            A["`λ **böld** and *ís* and `κά` plus **both *here***`"] --> B@{shape: rect,label:"`**other**`"}"#,
+        &DiagramStyle::neutral(true),
+        None,
+    ).unwrap();
+    let label = s.labels.iter().find(|l| l.text.starts_with('λ')).unwrap();
+    assert_eq!(label.text, "λ böld and ís and κά plus both here");
+    let range = |part: &str| {
+        let start = label.text.find(part).unwrap();
+        Span::new(start, start + part.len())
+    };
+    assert_eq!(label.spans, [
+        range("böld").bold(), range("ís").italic(), range("κά").mono(),
+        range("here").italic(), range("both here").bold(),
+    ]);
+    let other = s.labels.iter().find(|l| l.text == "other").unwrap();
+    assert_eq!(other.spans, [Span::new(0, 5).bold()]);
+}
+
+#[test]
+fn markdown_is_only_for_closed_backtick_strings_and_keeps_unmatched_markers() {
+    let s = crate::scene(
+        r#"flowchart TD
+            A["plain **bold** _em_ `code`"] --> B["`\*literal\* **unclosed `code` **bold** *unfinished`"]
+            B --> C["`unfinished string **raw**"] --> D["\`**escaped wrapper**\`"] --> E[plain **bold**]"#,
+        &DiagramStyle::neutral(true),
+        None,
+    ).unwrap();
+    let texts: Vec<_> = s.labels.iter().map(|l| (l.text.as_str(), l.spans.as_slice())).collect();
+    assert!(texts.contains(&("plain **bold** _em_ `code`", &[])));
+    assert!(texts.contains(&("`unfinished string **raw**", &[])));
+    assert!(texts.contains(&("**escaped wrapper**", &[])));
+    assert!(texts.contains(&("plain **bold**", &[])));
+    let lbl = s.labels.iter().find(|l| l.text.starts_with("*literal*")).unwrap();
+    assert_eq!(lbl.text, "*literal* **unclosed code bold *unfinished");
+    assert_eq!(lbl.spans.len(), 2, "only code and the closed bold are marked");
+    assert!(lbl.spans[0].mono && lbl.spans[1].weight.is_some());
+    let f = flow(r#"flowchart TD
+        A["`a `unclosed**`"]"#);
+    assert_eq!(f.nodes[0].label, "a `unclosed**");
+    assert!(f.nodes[0].label_spans.is_empty());
+}
+
+#[test]
+fn flowchart_markdown_shapes_entities_and_breaks_but_not_html_or_links() {
+    let s = crate::scene(
+        r#"flowchart TD
+            A["`**A &amp; B**<br/>_café_ &lt;b&gt; [label](other)`"]"#,
+        &DiagramStyle::neutral(true),
+        None,
+    ).unwrap();
+    let label = &s.labels[0];
+    assert_eq!(label.text, "A & B\ncafé <b> [label](other)");
+    assert_eq!(label.spans, [Span::new(0, 5).bold(), Span::new(6, 11).italic()]);
+    assert!(label.size[1] > label.font.line_height, "the break shapes a second line");
+}
+
+#[test]
+fn styled_flowchart_edges_and_subgraph_titles_share_their_scene_labels() {
+    let paint = DiagramStyle::neutral(true);
+    let s = crate::scene(
+        r#"flowchart TD
+            subgraph g ["`**Group**`"]
+            A -->|"`*Go*`"| B
+            end"#,
+        &paint,
+        Some((Hover::Edges, paint.text)),
+    ).unwrap();
+    let group = s.labels.iter().find(|l| l.text == "Group").unwrap();
+    assert_eq!(group.spans, [Span::new(0, 5).bold()]);
+    let go = s.labels.iter().position(|l| l.text == "Go").unwrap();
+    assert_eq!(s.labels[go].spans, [Span::new(0, 2).italic()]);
+    assert!(s.hovers.iter().any(|h| h.labels == [go]), "edge hover still uses the same label");
+}
+
+const MARKED_WORDS: &str = "iiiiiiiiiiiiiiii iiiiiiiiiiiiiiii iiiiiiiiiiiiiiii iiiiiiiiiiiiiiii";
+
+fn marked_wrapping_source() -> String {
+    format!("flowchart TD\nA[\"``{MARKED_WORDS}``\"]")
+}
+
+#[test]
+fn spans_measure_before_a_node_sets_its_outline() {
+    let (_families, _text) = label_fonts();
+    let paint = DiagramStyle::neutral(true);
+    let f = flow(&marked_wrapping_source());
+    let canvas = draw_canvas(&f, &paint, Some((Hover::Edges, paint.text))).unwrap();
+    let label = &canvas.labels[0];
+    let rich = crate::canvas::measure_spans_balanced(
+        MARKED_WORDS, &[Span::new(0, MARKED_WORDS.len()).mono()], paint.font,
+    );
+    let plain = crate::canvas::measure_balanced(MARKED_WORDS, paint.font);
+    assert_ne!(rich.size, plain.size);
+    assert_eq!(label.text, MARKED_WORDS);
+    assert_eq!(label.size, rich.size);
+    let expected = node_size(f.nodes[0].shape, rich.size);
+    let bounds = |points: &[[f32; 2]], axis: usize| {
+        let max = points.iter().map(|p| p[axis]).fold(f32::MIN, f32::max);
+        let min = points.iter().map(|p| p[axis]).fold(f32::MAX, f32::min);
+        max - min
+    };
+    let shape = &canvas.regions[0];
+    assert!((bounds(shape, 0) - expected[0]).abs() < 0.1);
+    assert!((bounds(shape, 1) - expected[1]).abs() < 0.1);
+}
+
+fn label_fonts() -> (rune::text::FamiliesGuard, rune::text::TextSystem) {
+    let families = rune::text::with_families("Inter", "IBM Plex Mono");
+    let text = rune::text::TextSystem::new(
+        &[include_bytes!("../../rune/assets/Inter-Regular.ttf"), include_bytes!("../../rune/assets/IBMPlexMono-Regular.ttf")],
+        ("Inter", "IBM Plex Mono"),
+    );
+    (families, text)
+}
+
+#[test]
+fn mounted_label_wraps_with_the_spans_used_for_measurement() {
+    fn view(_: &(), _: &mut rune::Cx<()>) -> rune::El {
+        let paint = DiagramStyle::neutral(true);
+        crate::scene(&marked_wrapping_source(), &paint, None).unwrap().el(&paint, false)
+    }
+    let (_families, text) = label_fonts();
+    let mut rt = rune::Runtime::with_text((), view, (600.0, 400.0), rune::Env::new(true, 1.0), text);
+    rt.frame(0.0);
+    let label = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(MARKED_WORDS)).unwrap();
+    let font = DiagramStyle::neutral(true).font;
+    let (_, rich_height) = rune::text::measure(
+        MARKED_WORDS, &[Span::new(0, MARKED_WORDS.len()).mono()], font, Some(label.rect[2]),
+    );
+    let (_, plain_height) = rune::text::measure(MARKED_WORDS, &[], font, Some(label.rect[2]));
+    assert!(rich_height > plain_height, "fixture distinguishes painted rich and plain");
+    assert!((label.rect[3] - rich_height).abs() < 0.1, "{label:?}");
+}

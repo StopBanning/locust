@@ -137,7 +137,7 @@ pub(crate) fn parse(header: &str, body: &[&str]) -> Option<C4> {
             Way::Back => (a, b, Head::Arrow, other),
         };
         let label = Some(label).filter(|l| !l.trim().is_empty());
-        d.edges.push(Edge { from, to, label, line: Line::Solid, start, end, minlen: 1, style: EdgeStyle::default(), on_cluster: [None; 2] });
+        d.edges.push(Edge { from, to, label, label_spans: Vec::new(), line: Line::Solid, start, end, minlen: 1, style: EdgeStyle::default(), on_cluster: [None; 2] });
     }
     (!d.elements.is_empty()).then_some(d)
 }
@@ -272,7 +272,7 @@ pub(crate) fn draw(d: &C4, paint: &DiagramStyle, hover: Option<(Hover, Color)>) 
             DrawNode::Card { shape, lines, size: [w.max(150.0), h.max(64.0)], cluster: e.boundary, colors: [f, border, ink(f)], person }
         })
         .collect();
-    let clusters: Vec<ClusterSpec> = d.boundaries.iter().map(|b| ClusterSpec { title: b.title.clone(), parent: b.parent }).collect();
+    let clusters: Vec<ClusterSpec> = d.boundaries.iter().map(|b| ClusterSpec { title: b.title.clone(), title_spans: Vec::new(), parent: b.parent }).collect();
     draw_layered(Dir::Down, &nodes, &d.edges, &clusters, &SPACING, paint, hover)
 }
 
