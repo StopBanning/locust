@@ -155,7 +155,7 @@ fn mission_record(store: &Store, mission_id: &str) -> Option<MissionOutcomeRecor
             events.push(v);
         }
     }
-    let phase = crate::carry_on::how_turn_ended(&events)
+    let phase = crate::carry_on::phase_of(&events)
         .unwrap_or("running")
         .to_owned();
     let final_text = crate::carry_on::latest_final(&events);
@@ -313,6 +313,17 @@ pub fn post_to_room(
     text: &str,
     to: Option<&[String]>,
 ) -> Result<RoomPostOutcome, String> {
+    post_and_start(store, room_id, text, to, start_room_member)
+}
+
+/// `post_to_room` over any way of starting a member, so a test can end a run while its start is still being recorded.
+fn post_and_start(
+    store: &Store,
+    room_id: &str,
+    text: &str,
+    to: Option<&[String]>,
+    start: impl Fn(&Store, &PublicRoom, &str, &RoomPost) -> (StartMemberOutcome, String),
+) -> Result<RoomPostOutcome, String> {
     if !room_store::valid_post_text(text) {
         return Err("Write something to post.".to_owned());
     }
@@ -346,7 +357,7 @@ pub fn post_to_room(
                 if !crate::room_tasks::still_queued(std::slice::from_ref(&fresh_room), room_id, &added.post_id, &teammate_id) {
                     return Ok::<_, String>(None);
                 }
-                let (outcome, name) = start_room_member(store, &fresh_room, &teammate_id, &added);
+                let (outcome, name) = start(store, &fresh_room, &teammate_id, &added);
                 match &outcome {
                     StartMemberOutcome::NoSlot | StartMemberOutcome::Busy => {}
                     StartMemberOutcome::Refused { message } => {
@@ -505,6 +516,10 @@ pub fn on_run_ended(store: &Store, mission_id: &str) {
     let host = NativeRoomHost { store };
     room_tasks::on_run_ended(&host, mission_id);
 }
+
+#[cfg(test)]
+#[path = "rooms_run_end_tests.rs"]
+mod rooms_run_end_tests;
 
 #[cfg(test)]
 mod review_tests {
