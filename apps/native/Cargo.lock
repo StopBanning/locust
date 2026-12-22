@@ -2688,7 +2688,6 @@ dependencies = [
  "objc2-user-notifications 0.3.2",
  "objc2-web-kit",
  "opus-pure",
- "opus2",
  "ratex-layout",
  "ratex-parser",
  "ratex-render",
@@ -2796,18 +2795,6 @@ dependencies = [
  "log",
  "wasi",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "mousiki"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "025feef2fc01604ee1fac4ae254b33480574b16210945d0096d665009ba9c666"
-dependencies = [
- "bitflags 2.13.2",
- "cfg-if",
- "libm",
- "log",
 ]
 
 [[package]]
@@ -3572,15 +3559,6 @@ name = "opus-pure"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5698f600b1e6ade6b0122e8de6f94c30cb2d15cd74df2e0e34ebaeca3c6ba7f7"
-
-[[package]]
-name = "opus2"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49521e33fbf825d2abc8d696506c278cb8469d0c6cc05d3785bef5c5f7ee957b"
-dependencies = [
- "mousiki",
-]
 
 [[package]]
 name = "opuscule"
