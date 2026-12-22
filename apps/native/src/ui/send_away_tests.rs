@@ -1549,3 +1549,30 @@ fn job189_alt_arrows_step_from_the_current_starting_row() {
     let _ = first.send(Err(REFUSAL.into()));
     let _ = second.send(Err(REFUSAL.into()));
 }
+
+// App.tsx:6106–6111,8263–8283: the receipt swaps the visible row to its real key before history answers.
+#[test]
+fn job189_detached_start_has_a_real_row_before_the_recent_read() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    answer(&mut rt, &first, &landed, started("first-start"));
+    assert!(!rt.state.recent.iter().any(|row| row.id == "first-start"), "history has no receipt");
+    let rows = recent_as_missions(&rt.state);
+    assert_eq!(rows.iter().filter(|row| row.title == WORDS).map(|row| row.mission_id.as_str()).collect::<Vec<_>>(), ["first-start"]);
+    is_on_screen_after_receipt(&rt, SECOND);
+    press(&mut rt, "conversation-open-first-start");
+    assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("first-start"), "receipt's row opens");
+    rt.update(|s, _| s.recent.push(ConversationRow {
+        id: "first-start".into(), teammate: "Codec".into(), title: WORDS.into(),
+        started_by: "the person".into(), state: "running".into(), updated: "2026-12-20T00:00:00Z".into(),
+    }));
+    rt.update(|s, _| { send_away::poll(s); });
+    assert!(rt.state.send_admitted_rows.is_empty());
+    assert_eq!(recent_as_missions(&rt.state).iter().filter(|row| row.mission_id == "first-start").count(), 1);
+    assert!(!starting_rows(&rt).iter().any(|(key, _)| *key == format!("{fresh}:1")));
+    let _ = second.send(Err(REFUSAL.into()));
+}
+
+fn is_on_screen_after_receipt(rt: &Runtime<State>, words: &str) {
+    assert!(pages::is(&rt.state, pages::Page::Conversation));
+    assert_eq!(rt.state.send_origin.as_ref().map(|origin| origin.words.as_str()), Some(words));
+}

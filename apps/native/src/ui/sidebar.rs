@@ -191,6 +191,15 @@ fn append_open_conversations(
             starts.push((crate::send_away::attempt_on_screen(s), live_row(s, id, flight, prompt)));
         }
     }
+    for admitted in &s.send_admitted_rows {
+        if !is_listed_or_hidden(&admitted.conversation, rows)
+            && !is_listed_or_hidden(&admitted.turn, rows)
+            && !starts.iter().any(|(_, row)| row.mission_id == admitted.conversation)
+        {
+            let prompt = admitted.flight.message.as_deref().unwrap_or("");
+            starts.push((admitted.attempt, live_row(s, admitted.conversation.clone(), &admitted.flight, prompt)));
+        }
+    }
     starts.sort_by_key(|(attempt, _)| std::cmp::Reverse(*attempt));
     rows.extend(starts.into_iter().map(|(_, row)| row));
 }

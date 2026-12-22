@@ -514,6 +514,7 @@ pub(super) struct State {
     pub(super) sending: Latest<Result<Started, String>>,
     pub(super) send_waker: Option<Waker>,
     pub(super) send_origin: Option<send_away::Origin>,
+    pub(super) send_admitted_rows: Vec<send_away::AdmittedRow>,
     pub(super) detached_sends: Vec<send_away::Detached>,
     /// The turn the Stop in `stopping` was pressed on, by its own id. Locust's door is asked by the conversation's.
     pub(super) stopping_turn: Option<String>,
@@ -921,6 +922,7 @@ impl Default for State {
             sending: Latest::default().own_workers(),
             send_waker: None,
             send_origin: None,
+            send_admitted_rows: Vec::new(),
             detached_sends: Vec::new(),
             stopping_turn: None,
             away_stops: Vec::new(),

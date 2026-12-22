@@ -50,6 +50,21 @@ impl Detached {
     }
 }
 
+/// The admitted first turn stands in until the asynchronous list reads its real row
+/// (App.tsx:6106–6111,8263–8283). It never lends its owner or title to an unrelated row.
+pub(super) struct AdmittedRow {
+    pub(super) conversation: String,
+    pub(super) turn: String,
+    pub(super) flight: Flight,
+    pub(super) attempt: u64,
+}
+
+impl AdmittedRow {
+    pub(super) fn listed_in(&self, rows: &[ConversationRow]) -> bool {
+        rows.iter().any(|row| row.id == self.conversation || row.id == self.turn)
+    }
+}
+
 /// Where the start on screen sits among the ones left behind. A running turn that is no start of ours goes first.
 pub(super) fn attempt_on_screen(s: &State) -> u64 {
     if s.send_origin.is_some() { s.send_start.attempt } else { u64::MAX }
@@ -160,6 +175,31 @@ pub(super) fn detach(s: &mut State) -> bool {
 /// back on screen as it was left. False when `row` is no start's. The box stays the new conversation's however often
 /// this happens (boxDrafts.ts:128 "a row opened again from the list replaces nothing"): the start keeps its origin.
 pub(super) fn open_row(s: &mut State, row: &str, tx: &mut Tx) -> bool {
+    if let Some(admitted) = s.send_admitted_rows.iter().find(|admitted| {
+        admitted.conversation == row && !admitted.listed_in(&s.recent)
+    }) {
+        let Some(header) = admitted.flight.header.clone() else { return false; };
+        let words = admitted.flight.message.clone().unwrap_or_default();
+        let previous = conversation_draft_key(s);
+        if s.ledger_available || s.engine == Some(Kind::Native) {
+            pages::show_without_draft(s, pages::Page::Conversation);
+            crate::detach_keeping_reader(s);
+            s.own_turn = None;
+            s.picks.remove(LEDGER_TARGET);
+            s.model_menu = None;
+            s.composer_mode = None;
+            s.mode_menu = false;
+            s.selected = s.teammates.iter().position(|mate| mate.id == header.id).unwrap_or(usize::MAX);
+            begin_ledger(s, row.to_owned(), words, header, None, tx);
+            switch_recent_draft(s, previous);
+        } else {
+            open_recent(s, ConversationRow {
+                id: row.to_owned(), teammate: header.name, title: words,
+                started_by: "the person".into(), state: "running".into(), updated: String::new(),
+            }, tx);
+        }
+        return true;
+    }
     let on_screen = s.flight.as_ref().filter(|flight| s.send_origin.is_some() && flight.conversation_id.is_none())
         .map(|flight| format!("pending:{}", flight.teammate_id));
     if on_screen.as_deref() == Some(row) {
@@ -231,7 +271,9 @@ pub(super) fn unconfirmed_note(error: &str) -> String {
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = false;
+    let before_admitted = s.send_admitted_rows.len();
+    s.send_admitted_rows.retain(|row| !row.listed_in(&s.recent));
+    let mut changed = before_admitted != s.send_admitted_rows.len();
     let mut old = std::mem::take(&mut s.detached_sends);
     let before = old.len();
     old.retain_mut(|send| {
@@ -242,6 +284,11 @@ pub(super) fn poll(s: &mut State) -> bool {
         match result {
             Ok(started) => {
                 issue_list::reload_on_receipt(s);
+                if let Some(flight) = send.flight.take().filter(|flight| flight.conversation_id.is_none()) {
+                    let admitted = AdmittedRow { conversation: started.conversation_id.clone(),
+                        turn: turn_of(&started), flight, attempt: send.start.attempt };
+                    if !admitted.listed_in(&s.recent) { s.send_admitted_rows.push(admitted); }
+                }
                 if let Some((card, teammate, _)) = send.scout.take() {
                     scout_cards::sent_comment(s, card, started.conversation_id.clone(), teammate);
                 }
