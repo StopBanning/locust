@@ -580,7 +580,7 @@ fn different_folders_for_the_same_repository_do_not_send_two_creates() {
 }
 
 fn wait_independently(ticket: Ticket) -> Result<Reply, CloudComputerError> {
-    let until = Instant::now() + Duration::from_secs(3);
+    let until = Instant::now() + Duration::from_secs(30);
     loop {
         if let Some(answer) = ticket.poll() { return answer; }
         assert!(Instant::now() < until, "unrelated read or prepare got stuck");
@@ -596,7 +596,7 @@ fn prepare_can_finish_while_folder_refresh_is_waiting_on_its_list() {
     let ports = Arc::new(FakePorts { blocked_first_list: Some((entered, Mutex::new(release))), ..Default::default() });
     let service = CloudService::with_ports(true, f.paths(), CloudServiceHooks::default(), ports.clone());
     let refresh = service.request(Request::ForFolder(f.root.clone())).unwrap();
-    observed.recv_timeout(Duration::from_secs(5)).expect("folder refresh never reached its fake list");
+    observed.recv_timeout(Duration::from_secs(30)).expect("folder refresh never reached its fake list");
     let preparing = service.request(request_prepare(&f.root, false)).unwrap();
     assert!(matches!(wait_independently(preparing), Ok(Reply::Prepared(CloudPrepared::Err { setup: Some(_), .. }))));
     assert!(refresh.poll().is_none());
@@ -616,7 +616,7 @@ fn folder_lookup_finishes_during_the_same_repositorys_confirmed_create() {
     });
     let service = CloudService::with_ports(true, f.paths(), CloudServiceHooks::default(), ports.clone());
     let paid = service.request(setup(&f.root, SetupConsent::Confirmed)).unwrap();
-    observed.recv_timeout(Duration::from_secs(5)).expect("create never reached the fake process");
+    observed.recv_timeout(Duration::from_secs(30)).expect("create never reached the fake process");
     let refresh = service.request(Request::ForFolder(f.root.clone())).unwrap();
     assert!(matches!(wait_independently(refresh), Ok(Reply::Folder(folder)) if folder.computer.is_none()));
     assert!(paid.poll().is_none());

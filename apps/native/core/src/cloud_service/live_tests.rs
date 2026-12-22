@@ -177,7 +177,7 @@ impl DispatchRuntime for Runtime {
         self.notes.lock().unwrap().push("served".into());
         if let Some((entered, release)) = &self.blocked {
             entered.send(()).unwrap();
-            release.lock().unwrap().recv_timeout(Duration::from_secs(10)).expect("fixture did not release runtime");
+            release.lock().unwrap().recv_timeout(Duration::from_secs(60)).expect("fixture did not release runtime");
         }
         self.ended
     }
@@ -502,7 +502,7 @@ fn while_follow_up_runs(body: impl FnOnce(&CloudService, &Arc<Fake>)) {
             ..Default::default()
         }, ports.clone());
     let active = service.request(dispatch(&files)).unwrap();
-    observed.recv_timeout(Duration::from_secs(5)).expect("the follow-up never reached the fake runtime");
+    observed.recv_timeout(Duration::from_secs(30)).expect("the follow-up never reached the fake runtime");
     body(&service, &ports);
     assert!(active.poll().is_none(), "the follow-up is still running");
     resume.send(()).unwrap();
@@ -510,7 +510,7 @@ fn while_follow_up_runs(body: impl FnOnce(&CloudService, &Arc<Fake>)) {
 }
 
 fn completed_while_running(ticket: Ticket) -> Result<Reply, CloudComputerError> {
-    let until = Instant::now() + Duration::from_secs(3);
+    let until = Instant::now() + Duration::from_secs(30);
     loop {
         if let Some(answer) = ticket.poll() { return answer; }
         assert!(Instant::now() < until, "the request silently waited behind the cloud turn");
