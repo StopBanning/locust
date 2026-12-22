@@ -1635,7 +1635,8 @@ fn phase_after_event(current: &'static str, event_type: Option<&str>) -> &'stati
 /// Matches `packages/mission-store`'s `readLedgerFile` shape so `mission_record_markdown` and
 /// `raw_record_json` read strictly what was recorded on disk.
 pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
-    let raw = std::fs::read_to_string(path).ok()?;
+    // index.ts reads the file as UTF-8 with replacement: a last line cut inside a character costs that line only.
+    let raw = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
     if raw.trim().is_empty() {
         return None;
     }
@@ -3163,6 +3164,38 @@ mod tests {
         assert!(md.contains("Checked from disk."));
         assert!(md.contains("**Finished.**"));
         assert!(md.contains("truncated-tail") || md.contains("incomplete"));
+    }
+
+    /// The header and events of a small turn, each record as the writer numbers it.
+    fn turn_lines(id: &str) -> (Vec<String>, Events) {
+        let meta = make_metadata(id, "Check the ledger.", "codex", iso(0, 1));
+        let mut ev = Events::new(&meta);
+        let record = |sequence: u64, at: String, event: Value| {
+            json!({"recordType": "mission.event", "schemaVersion": 22, "ledgerSequence": sequence, "occurredAt": at, "event": event})
+                .to_string()
+        };
+        let lines = vec![
+            json!({"recordType": "mission.created", "schemaVersion": 22, "ledgerSequence": 1, "occurredAt": iso(0, 1), "metadata": meta})
+                .to_string(),
+            record(2, iso(0, 0), ev.started(0)),
+            record(3, iso(0, 5), ev.said("Checked from disk.", 0, "msg_1")),
+        ];
+        (lines, ev)
+    }
+
+    #[test]
+    fn a_tail_cut_inside_a_character_keeps_the_turn() {
+        // index.ts readLedgerFile reads the file as UTF-8 with replacement, then drops only the unfinished last line.
+        let dir = TestDir::new("torn-character");
+        let path = dir.0.join("m_1.jsonl");
+        let (lines, _) = turn_lines("m_1");
+        let mut bytes = format!("{}\n", lines.join("\n")).into_bytes();
+        // The app stopped while writing a line with a curly quote in it: only the quote's first two bytes landed.
+        bytes.extend_from_slice(b"{\"recordType\":\"mission.event\",\"text\":\"it\xE2\x80");
+        std::fs::write(&path, bytes).unwrap();
+        let recovered = recover_mission_from_path(&path).expect("the turn is still read");
+        assert_eq!(recovered["issues"], json!(["truncated-tail"]));
+        assert_eq!(recovered["events"].as_array().unwrap().len(), 2);
     }
 
     #[test]
