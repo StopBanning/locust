@@ -914,6 +914,11 @@ fn launch_compare(
     composer: Option<&str>,
 ) -> Result<(), String> {
     if file_work_busy(s) { return Ok(()) }
+    // main/index.ts:8019-8020 (`noWorkspaceRefusal`, :2045-2049): with no folder chosen nothing starts, and that is the
+    // reason given, before any other.
+    if active_folder(s).is_none() {
+        return Err(locust_core::scout::host::NO_WORKSPACE_MESSAGE.to_owned());
+    }
     let Some(store) = s.data.clone() else {
         return Err("Could not open comparisons store.".into());
     };

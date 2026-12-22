@@ -604,3 +604,28 @@ fn a_comparison_that_could_not_start_keeps_its_models() {
     assert_eq!(picks(&rt), ["synthetic-model", "synthetic-model-beta"]);
     assert!(rt.state.compare.changes);
 }
+
+// ---- Round 41: Compare's start, finished against Electron ------------------------------------------------------------
+
+/// main/index.ts:2045-2046, Electron's words when no folder is chosen.
+const NO_FOLDER: &str = "Choose the folder your teammates work in first. Locust was opened from its own install folder, and no teammate should work in there.";
+
+// main/index.ts:8017-8020 (COMPARE_START_CHANNEL): with no folder chosen, the start says so before anything else, and
+// nothing is kept. The words stay in the box, as any start that could not begin leaves them.
+#[test]
+fn with_no_folder_a_comparison_says_to_choose_one_and_starts_nothing() {
+    assert!(include_str!("../../../desktop/src/main/index.ts").contains(NO_FOLDER), "Electron's own sentence");
+    let (_dirs, store, mut rt) = window();
+    let _hooks = stand_in(&store);
+    rt.update(|s, _| {
+        for mate in &mut s.teammates { mate.folder = None; }
+        s.home.folder_path = None;
+    });
+    compare_on(&mut rt);
+    type_and_send(&mut rt, "Compare with no folder");
+    settle(&mut rt);
+    assert_eq!(rt.state.compare.problem.as_deref(), Some(NO_FOLDER));
+    assert!(!compare_view::file_work_busy(&rt.state), "nothing was sent off to start");
+    assert!(CompareStore::from_store(&store).unwrap().list().unwrap().is_empty(), "no comparison was kept");
+    assert_eq!(rt.state.draft.text, "Compare with no folder");
+}
