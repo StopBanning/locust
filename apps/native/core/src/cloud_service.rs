@@ -716,3 +716,7 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "cloud_service/live_tests.rs"]
+mod live_tests;
