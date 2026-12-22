@@ -337,7 +337,10 @@ mod tests {
     use std::sync::Arc;
 
     fn fixture() -> (PathBuf, Store) {
-        let root = std::env::temp_dir().join(format!("locust-routine-host-{}", crate::native::uuid_v4().unwrap()));
+        fixture_at(std::env::temp_dir().join(format!("locust-routine-host-{}", crate::native::uuid_v4().unwrap())))
+    }
+
+    fn fixture_at(root: PathBuf) -> (PathBuf, Store) {
         let electron = root.join("electron");
         std::fs::create_dir_all(electron.join("mission-ledger")).unwrap();
         std::fs::create_dir_all(root.join("work")).unwrap();
@@ -435,6 +438,96 @@ mod tests {
         assert_ne!(second, first, "step 2 started and was kept");
         assert_eq!(tools.call("routine_status", &json!({"routine": id})).text, "Unknown cards scenario");
         drop(_hook);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// index.ts:10425–10428 exposes the same routine runner to outside apps. The window offers
+    /// its runner in a separate process; the engine's actual door still lists/runs/reads it.
+    #[test]
+    fn the_engines_outside_door_reaches_the_windows_routine_runner() {
+        use crate::engine_api::{DoorChange, EngineApi};
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+        const CHILD: &str = "LOCUST_ROUTINE_SPLIT_TEST";
+        if let Some(path) = std::env::var_os(CHILD) {
+            let root = PathBuf::from(path);
+            let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+            let _guard = crate::native::hooks::install(store.clone(), None);
+            let client = Arc::new(crate::engine_process::Client::new(store.root().join(crate::engine_process::SOCKET)));
+            crate::engine_api::install(client).unwrap();
+            let host = Arc::new(LiveHost::new(store.clone(), Utc::now()));
+            let runner = Arc::new(RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), host));
+            crate::door_routines::offer(runner.clone());
+            println!("ROUTINE_WINDOW_READY");
+            std::io::stdout().flush().unwrap();
+            let mut line = String::new();
+            std::io::stdin().lock().read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "finish");
+            wait("the outside run to finish", || {
+                runner.ended().unwrap();
+                crate::routines::progress::all(&store).unwrap().iter().any(|r| r["runs"] == 1)
+            });
+            println!("ROUTINE_WINDOW_FINISHED");
+            std::io::stdout().flush().unwrap();
+            line.clear();
+            std::io::stdin().lock().read_line(&mut line).unwrap();
+            return;
+        }
+        // A short socket pathname even beneath the isolated runner's canonical /private/tmp.
+        let short = std::env::temp_dir().join(format!("rt-{}", crate::invariants::unique_nanos() % 10_000_000));
+        let (root, store) = fixture_at(short);
+        let _guard = crate::native::hooks::install(
+            store.clone(),
+            Some(("python3".into(), vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/m1-app-server.py").into(), "cards-routine".into()])),
+        );
+        crate::routines::save(&store, json!({"name": "Door steps", "teammateId": "codec", "steps": ["First.", "Second."]})).unwrap();
+        let id = crate::routines::progress::all(&store).unwrap()[0]["routineId"].as_str().unwrap().to_owned();
+        let _server = crate::engine_process::Server::start(store.root()).unwrap();
+        let client = crate::engine_process::Client::new(store.root().join(crate::engine_process::SOCKET));
+        assert!(client.door(DoorChange::Enabled(true)).unwrap().settings.enabled);
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "routine_host::tests::the_engines_outside_door_reaches_the_windows_routine_runner", "--nocapture"])
+            .env(CHILD, &root).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut child = Child(child);
+        let mut to = child.0.stdin.take().unwrap();
+        let mut from = BufReader::new(child.0.stdout.take().unwrap());
+        let read_marker = |r: &mut BufReader<std::process::ChildStdout>, marker: &str| {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                assert_ne!(r.read_line(&mut line).unwrap(), 0, "window ended before {marker}");
+                if line.contains(marker) { break; }
+            }
+        };
+        read_marker(&mut from, "ROUTINE_WINDOW_READY");
+        let connection = store.root().join(crate::door::CONNECTION_FILE);
+        let call = |name: &str, args: Value| {
+            let v = crate::door::bridge_call(&connection, name, &args);
+            (v["isError"].as_bool().unwrap_or(false), v["content"][0]["text"].as_str().unwrap().to_owned())
+        };
+        let listed = call("list_routines", json!({}));
+        assert!(!listed.0, "engine door has no window runner: {}", listed.1);
+        assert!(serde_json::from_str::<Value>(&listed.1).unwrap().as_array().unwrap().iter().any(|r| r["id"] == id));
+        let ran = call("run_routine", json!({"routine": id}));
+        assert!(!ran.0, "{}", ran.1);
+        let first = serde_json::from_str::<Value>(&ran.1).unwrap()["first_conversation_id"].as_str().unwrap().to_owned();
+        assert_eq!(read_turn(&first).unwrap().started_by, json!({"kind": "routine", "routineId": id, "step": 1}));
+        assert_eq!(call("routine_status", json!({"routine": id})), (false, "Still working: step 1 of 2.".into()));
+        writeln!(to, "finish").unwrap();
+        read_marker(&mut from, "ROUTINE_WINDOW_FINISHED");
+        assert_eq!(call("routine_status", json!({"routine": id})), (false, "Unknown cards scenario".into()));
+        writeln!(to, "close").unwrap();
+        assert!(child.0.wait().unwrap().success());
+        client.shut_down();
+        client.wait_for_shutdown();
+        drop(_server);
         let _ = std::fs::remove_dir_all(root);
     }
 
