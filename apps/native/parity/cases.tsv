@@ -3959,6 +3959,12 @@ apps/desktop/src/renderer/src/a-claude-route-names-its-version.test.tsx	takes Cl
 apps/desktop/src/renderer/src/a-claude-route-names-its-version.test.tsx	names the version on the controls that pick a route, and nothing else changes	yes
 apps/desktop/src/renderer/src/a-claude-route-names-its-version.test.tsx	labels the row with the version	yes
 apps/desktop/src/renderer/src/a-claude-route-names-its-version.test.tsx	believes a finished run over the table	yes
+apps/desktop/src/renderer/src/a-cloud-agent-is-signed-in-with-one-click.test.tsx	says it will open its maker's own page, and that there is no code to copy, before anything opens	yes
+apps/desktop/src/renderer/src/a-cloud-agent-is-signed-in-with-one-click.test.tsx	shows each step as it happens, then that the rest is the person's, with Stop	yes
+apps/desktop/src/renderer/src/a-cloud-agent-is-signed-in-with-one-click.test.tsx	says when it is signed in, and what happens next	yes
+apps/desktop/src/renderer/src/a-cloud-agent-is-signed-in-with-one-click.test.tsx	offers it again after a failure, on the same computer	yes
+apps/desktop/src/renderer/src/a-cloud-agent-is-signed-in-with-one-click.test.tsx	says the agent goes on it, signed in with the account, and nothing to copy	yes
+apps/desktop/src/renderer/src/a-cloud-agent-is-signed-in-with-one-click.test.tsx	ends its steps with the sign-in, and waits on the person there with Stop	yes
 apps/desktop/src/renderer/src/a-cloud-environment-is-optional-and-validated.test.tsx	The cloud form names the optional environment and explains when it is saved.	yes
 apps/desktop/src/renderer/src/a-cloud-environment-is-optional-and-validated.test.tsx	The cloud form marks invalid environment ids and explains how to correct them.	yes
 apps/desktop/src/renderer/src/a-cloud-environment-is-optional-and-validated.test.tsx	Only a Claude cloud start form offers the organization environment field.	yes
@@ -3974,9 +3980,9 @@ apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	offers Ope
 apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	offers none of them while the change is on the cloud computer, and says where it is	yes
 apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	says an edit reported without its diff changed on the cloud computer, not that the runtime failed to say	yes
 apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	knows when they are here: a turn that ran here, a change brought home, or one carried into a change that was	yes
-apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	says what it is and what it costs before anything is made	no
-apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	shows each step as it happens, the one under way marked	no
-apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	asks for GitHub's permission in the person's own browser	no
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	says what it is and what it costs before anything is made	yes
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	shows each step as it happens, the one under way marked	yes
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	asks for GitHub's permission in the person's own browser	yes
 apps/desktop/src/renderer/src/a-cloud-watch-stops-when-it-should.test.ts	Watch reads every ninety seconds and stops after two unchanged reads despite new timestamps.	yes
 apps/desktop/src/renderer/src/a-cloud-watch-stops-when-it-should.test.ts	Watch resets its unchanged count when a reply or change arrives.	yes
 apps/desktop/src/renderer/src/a-cloud-watch-stops-when-it-should.test.ts	Watch stops after thirty minutes even when every read brings something new.	yes
