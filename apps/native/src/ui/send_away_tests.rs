@@ -1614,22 +1614,24 @@ fn stop_without_a_start_reply(detached: bool) {
     if detached { press(&mut rt, "sidebar-home-button"); }
     answer(&mut rt, &second, &landed, Err(LOST.into()));
     assert!(turns.stops().is_empty(), "no named turn yet");
+    // The list this test makes up stands in for the disk's. A poll may ask the disk for its own, which has neither run and
+    // would take this one's place, so each read is let go before the next poll takes it.
+    let poll = |s: &mut State, tx: &mut Tx| { s.recents.cancel(); poll(s, 0.0, tx); };
     rt.update(|s, tx| {
-        s.recents.cancel(); // deliver this fixture instead of a concurrent disk result
         s.ledger_summaries.insert("first-start".into(), ledger::Summary {
             mission_id: "first-start".into(), window_send_id: Some("different-window".into()),
             running: true, ..Default::default()
         });
-        poll(s, 0.0, tx);
+        poll(s, tx);
         assert!(s.away_stops.is_empty(), "no Stop for another send");
         s.ledger_summaries.insert("second-start".into(), ledger::Summary {
             mission_id: "second-start".into(), window_send_id: Some(MARK.into()),
             ..Default::default()
         });
-        poll(s, 0.0, tx);
+        poll(s, tx);
         assert!(s.away_stops.is_empty(), "a header alone is neither running nor ended");
         s.ledger_summaries.get_mut("second-start").unwrap().running = true;
-        poll(s, 0.0, tx);
+        poll(s, tx);
     });
     settle_stops(&mut rt);
     assert_eq!(turns.stops(), ["second-start"], "the exact recorded admission receives one Stop");
