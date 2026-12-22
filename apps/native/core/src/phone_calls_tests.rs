@@ -281,7 +281,7 @@ fn a_notes_send_is_busy_only_for_the_two_refusals_made_before_anything_started()
     for busy in ["That message is already on its way.", "This conversation is still working. Send when it finishes."] {
         assert_eq!(note_delivery_of(&PhoneSent::Err { message: busy.to_owned() }), NoteDelivery::Busy, "{busy}");
     }
-    for failed in ["Codex could not start.", CANNOT_READ] {
-        assert_eq!(note_delivery_of(&PhoneSent::Err { message: failed.to_owned() }), NoteDelivery::Failed, "{failed}");
-    }
+    // index.ts:10641, phoneSend's one `why: 'gone'`: "This conversation could not be read in Locust. ... Nothing was sent."
+    assert_eq!(note_delivery_of(&PhoneSent::Err { message: CANNOT_READ.to_owned() }), NoteDelivery::Gone);
+    assert_eq!(note_delivery_of(&PhoneSent::Err { message: "Codex could not start.".to_owned() }), NoteDelivery::Failed);
 }

@@ -165,13 +165,15 @@ impl PhoneCalls for EnginePhoneCalls {
 
 /// What a note's send came to, in the words the phone link keeps (index.ts `notes.deliver`: `sent.ok ? 'sent' :
 /// sent.why`). Busy only for a send refused before anything was started (`phoneSend`'s two `why: 'busy'`), so the link
-/// tries it again later; any other failure is held for the phone to decide, since whether anything was started is not
+/// tries it again later. Gone for a conversation that could not be read (its `why: 'gone'`), which the phone offers to
+/// copy, not to send now. Any other failure is held for the phone to decide, since whether anything was started is not
 /// known, and a note is never sent twice.
 pub fn note_delivery_of(sent: &PhoneSent) -> crate::phone_anywhere::NoteDelivery {
     use crate::phone_anywhere::NoteDelivery;
     match sent {
         PhoneSent::Ok => NoteDelivery::Sent,
         PhoneSent::Err { message } if message == ALREADY_ON_ITS_WAY || message == STILL_WORKING => NoteDelivery::Busy,
+        PhoneSent::Err { message } if message == CANNOT_READ => NoteDelivery::Gone,
         PhoneSent::Err { .. } => NoteDelivery::Failed,
     }
 }
