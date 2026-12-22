@@ -57,6 +57,10 @@ const permission = [
 console.log(JSON.stringify({
   referee: head,
   shellWord: E.shellWord('model or folder'),
+  jsonShellWord: E.shellWord('{"mode":"test"}'),
+  jsonAgentLine: E.agentLine({
+    dir, executable: '~/.locust/npm/bin/opencode', args: ['{"mode":"test"}'], env: {}
+  }),
   emptyShellWord: E.shellWord(''),
   envAssignment: E.envAssignment('OPENCODE_CONFIG_CONTENT', config),
   emptyEnvAssignment: E.envAssignment('OPENCODE_CONFIG_CONTENT', ''),
@@ -79,7 +83,7 @@ console.log(JSON.stringify({
     { path: '.locust/attachments/spec/page-1.png', bytes: Buffer.alloc(0) },
     { path: '.locust/attachments/76columns.bin', bytes: Buffer.alloc(100, 255) }
   ]),
-  carryQuotedElectronOnly: E.carryScript([{ path: ".locust/attachments/Colin's shot.png", bytes: png }]),
+  carryQuoted: E.carryScript([{ path: ".locust/attachments/Colin's photo.png", bytes: png }]),
   newPr,
   newPrLine: E.ownLine(newPr),
   defaultPr,

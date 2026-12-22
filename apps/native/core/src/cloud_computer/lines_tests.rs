@@ -195,7 +195,6 @@ fn refuses_quotes_control_and_non_program_words() {
     bytes_match("emptyShellWord", &shell_word("").unwrap());
     for word in [
         "it's",
-        r#"a "quote""#,
         "line\nbreak",
         "tabs\ttoo",
         "\0nul",
@@ -305,7 +304,7 @@ fn attachment(path: &str, bytes: &[u8]) -> CarriedFile {
 
 // case: writes each file from base64 between its own markers, its name quoted, and keeps .locust/ out of the change
 #[test]
-fn attachment_script_carries_bytes_but_refuses_to_escape_a_quote() {
+fn attachment_script_carries_bytes_and_refuses_control_characters() {
     let bytes = [137, 80, 78, 71, 13, 10];
     let script = carry_script(&[
         attachment(".locust/attachments/a shot.png", &bytes),
@@ -314,19 +313,14 @@ fn attachment_script_carries_bytes_but_refuses_to_escape_a_quote() {
     ])
     .unwrap();
     bytes_match("carryScript", &script);
-    // The pinned Electron case escapes a quote in a stdin path. Rust's requested
-    // policy is stronger: refuse that path rather than generating a different command.
+    // cloud-computer.ts:361-364,390 quotes path words in script input.
     assert!(
-        referee()["carryQuotedElectronOnly"]
+        referee()["carryQuoted"]
             .as_str()
             .unwrap()
-            .contains("Colin'\\''s shot.png")
+            .contains("Colin'\\''s photo.png")
     );
-    for path in [
-        ".locust/attachments/Colin's shot.png",
-        r#".locust/attachments/a"b"#,
-        ".locust/attachments/a\nb",
-    ] {
+    for path in [".locust/attachments/a\nb", ".locust/attachments/a\u{007f}b"] {
         assert_eq!(
             carry_script(&[attachment(path, &bytes)]).unwrap_err(),
             WORD_REFUSAL
@@ -403,4 +397,23 @@ fn permission_patterns_agree_with_the_pinned_github_error_classifier() {
             "{words:?}"
         );
     }
+}
+
+#[test]
+fn shell_word_and_agent_argument_keep_double_quoted_json() {
+    let arg = r#"{"mode":"test"}"#;
+    bytes_match("jsonShellWord", &shell_word(arg).unwrap());
+    bytes_match(
+        "jsonAgentLine",
+        &agent_line(FOLDER, CLOUD_OPENCODE, &strings(&[arg]), &[]).unwrap(),
+    );
+}
+
+#[test]
+fn attachment_script_quotes_an_apostrophe_as_electron_does() {
+    let bytes = [137, 80, 78, 71, 13, 10];
+    bytes_match(
+        "carryQuoted",
+        &carry_script(&[attachment(".locust/attachments/Colin's photo.png", &bytes)]).unwrap(),
+    );
 }

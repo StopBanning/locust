@@ -21,9 +21,7 @@ fn single_quoted(text: &str) -> Result<String, String> {
 
 /// One caller-supplied POSIX word, never a fragment of shell syntax.
 pub fn shell_word(text: &str) -> Result<String, String> {
-    if text.contains('"') {
-        return Err(WORD_REFUSAL.into());
-    }
+    // Electron cloud-computer.ts:96–99: a double quote is data inside the single-quoted word.
     single_quoted(text)
 }
 
@@ -212,8 +210,16 @@ pub fn open_code_install_line(version: &str) -> Result<String, String> {
     ))
 }
 
-/// Attachments arrive as stdin, not argv. Unlike Electron's scriptWord, apply the
-/// explicit quote refusal here too rather than inserting a shell escape.
+// Electron cloud-computer.ts:361–364. This encoder is only for validated
+// attachment paths written into the stdin script, never for agent arguments.
+fn script_word(text: &str) -> Result<String, String> {
+    if text.chars().any(char::is_control) {
+        return Err(WORD_REFUSAL.into());
+    }
+    Ok(format!("'{}'", text.replace('\'', "'\\''")))
+}
+
+/// Attachments arrive as stdin, not argv.
 pub fn carry_script(files: &[CarriedFile]) -> Result<String, String> {
     let mut script = String::from(concat!(
         "set -e\n",
@@ -225,14 +231,14 @@ pub fn carry_script(files: &[CarriedFile]) -> Result<String, String> {
         if !carried_path(&file.path) {
             return Err("That is not a file Locust attached.".into());
         }
-        let path = shell_word(&file.path)?;
+        let path = script_word(&file.path)?;
         let (folder, _) = file
             .path
             .rsplit_once('/')
             .expect("a carried path has a folder");
         script.push_str(&format!(
             "mkdir -p {}\nbase64 -d > {path} <<'LOCUST_FILE'\n",
-            shell_word(folder)?
+            script_word(folder)?
         ));
         let encoded = base64(&file.bytes);
         for from in (0..encoded.len()).step_by(76) {
