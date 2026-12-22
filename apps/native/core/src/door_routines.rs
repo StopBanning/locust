@@ -230,3 +230,74 @@ pub(crate) fn test_serve_one(store: &Store, stream: &mut std::net::TcpStream) {
     stream.set_write_timeout(Some(WAIT)).unwrap();
     serve_one(store, stream);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A dropped reply is not a refusal to start: a request can reach the owner and change its
+    /// state before the connection goes away. Keep the original ask to a single wire request.
+    #[test]
+    fn a_remote_routine_run_whose_reply_was_lost_is_not_retried() {
+        let base = std::env::temp_dir().join(format!("routine-wire-{}", crate::invariants::unique_nanos()));
+        std::fs::create_dir_all(&base).unwrap();
+        let store = Store::new(base.join("native"), base.join("electron")).unwrap();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        test_remote_at(&store, listener.local_addr().unwrap());
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_one(&mut stream, MAX_REQUEST).unwrap();
+            seen_tx.send(request).unwrap();
+            // It may already have started. Close before the reply, then accept any duplicate
+            // connections without making the caller wait out a read timeout.
+            drop(stream);
+            listener.set_nonblocking(true).unwrap();
+            loop {
+                if let Ok((mut again, _)) = listener.accept() {
+                    again.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    seen_tx.send(read_one(&mut again, MAX_REQUEST).unwrap()).unwrap();
+                }
+                if done_rx.try_recv().is_ok() { break; }
+                std::thread::yield_now();
+            }
+        });
+        let answer = run(&store, "routine_one", Some(&json!({"topic":"One"})));
+        done_tx.send(()).unwrap();
+        server.join().unwrap();
+        assert_eq!(answer, Err(UNKNOWN.to_owned()));
+        assert_eq!(seen_rx.try_iter().collect::<Vec<_>>(), vec![json!({"op":"run", "routine":"routine_one", "values":{"topic":"One"}})]);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_private_routine_message_must_be_complete_and_bounded() {
+        let read = |text: &[u8], max| read_one(&mut &*text, max);
+        assert_eq!(read(b"{\"op\":\"list\"}\n", 32).unwrap(), json!({"op":"list"}));
+        assert!(read(b"{\"op\":\"run\"}", 32).is_err());
+        assert!(read(b"{\"op\":\"list\"}\n", 8).is_err());
+        assert!(read(b"not-json\n", 32).is_err());
+    }
+
+    /// The native engine's socket convention is private and owned under a lock. No process can
+    /// unlink the first window's live socket; dropping the owner releases it for another window.
+    #[test]
+    fn the_routine_socket_is_private_and_only_its_owner_may_replace_it() {
+        let root = crate::invariants::socket_dir("rt").unwrap();
+        let store = Store::new(root.join("n"), root.join("e")).unwrap();
+        std::fs::create_dir_all(store.root()).unwrap();
+        let first = Server::start(store.clone()).unwrap();
+        let socket = store.root().join(SOCKET);
+        assert!(socket.as_os_str().len() <= 103);
+        assert_eq!(std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(Server::start(store.clone()).is_err());
+        assert!(socket.exists());
+        drop(first);
+        assert!(!socket.exists());
+        let second = Server::start(store.clone()).unwrap();
+        drop(second);
+        assert!(!socket.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

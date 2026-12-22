@@ -548,6 +548,7 @@ mod tests {
         assert!(!ran.0, "{}", ran.1);
         let first = serde_json::from_str::<Value>(&ran.1).unwrap()["first_conversation_id"].as_str().unwrap().to_owned();
         assert_eq!(read_turn(&first).unwrap().started_by, json!({"kind": "routine", "routineId": id, "step": 1}));
+        assert_eq!(crate::door_routines::steps(&store), vec![(id.clone(), 1, 2, first)]);
         assert_eq!(call("routine_status", json!({"routine": id})), (false, "Still working: step 1 of 2.".into()));
         writeln!(to, "finish").unwrap();
         read_marker("ROUTINE_WINDOW_FINISHED");
