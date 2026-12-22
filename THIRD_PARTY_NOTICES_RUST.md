@@ -504,7 +504,7 @@ repository's.
 
 ## Fonts
 
-Compiled in from `apps/native/assets/fonts`: `Figtree-Italic-Variable.ttf`, `Figtree-Variable.ttf`, `GeistMono-Variable.ttf`, `PaperMono-Variable.ttf`. Their licences:
+Compiled in from `apps/native/assets/fonts`: `Figtree-Italic-Variable.ttf`, `Figtree-Variable.ttf`, `Geist-Medium.ttf`, `Geist-Regular.ttf`, `GeistMono-Variable.ttf`, `PaperMono-Variable.ttf`. Their licences:
 
 - FIGTREE-LICENSE.txt (text-45558612bd)
 - GEIST-LICENSE.txt (text-6ccc431587)
