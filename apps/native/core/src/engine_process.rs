@@ -485,8 +485,12 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
         // Everything a window reads, in one answer (its client's reader asks this twice a second).
         "reads" => {
             if let Some(away) = request["chatAway"].as_bool() { engine.chat_away(away); }
+            let running = engine.running();
+            let (unsaid, carried) = engine.end_attention_state();
             let mut reads = json!({
-            "running": engine.running(),
+            "running": running,
+            "end_unsaid": unsaid,
+            "end_carried": carried,
             "running_checks": engine.running_checks(),
             "mid_turn": engine.taking_mid_turn(),
             "waiting": engine.waiting().iter().map(card_json).collect::<Vec<_>>(),
@@ -738,6 +742,7 @@ struct Reads {
     waiting: Vec<Request>,
     chat_changes: u64,
     fingerprint: u64,
+    end_attention: Option<(Vec<String>, Vec<String>)>,
 }
 
 #[cfg(test)]
@@ -752,6 +757,7 @@ impl Clone for Reads {
         Self {
             running: self.running.clone(), mid_turn: self.mid_turn.clone(),
             checks: self.checks.clone(), waiting: self.waiting.clone(), chat_changes: self.chat_changes, fingerprint: self.fingerprint,
+            end_attention: self.end_attention.clone(),
         }
     }
 }
@@ -822,11 +828,12 @@ fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
         items
     };
     let mut fingerprint = DefaultHasher::new();
-    for field in ["running", "running_checks", "waiting"] {
+    for field in ["running", "running_checks", "waiting", "end_unsaid", "end_carried"] {
         sorted(&v[field]).hash(&mut fingerprint);
     }
     let chat_changes = v["chat_changes"].as_u64().unwrap_or_default();
     chat_changes.hash(&mut fingerprint);
+    v["end_unsaid"].is_array().hash(&mut fingerprint);
     let fingerprint = fingerprint.finish();
     let reads = Reads {
         running: strings(&v["running"]),
@@ -834,6 +841,7 @@ fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
         checks: checks_from(&v["running_checks"]),
         waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|c| card_from(c).ok()).collect(),
         chat_changes, fingerprint,
+        end_attention: (v["end_unsaid"].is_array() && v["end_carried"].is_array()).then(|| (strings(&v["end_unsaid"]), strings(&v["end_carried"]))),
     };
     (reads, notices_from(&v["room_notices"]))
 }
@@ -1352,6 +1360,12 @@ impl EngineApi for Client {
     }
     fn memory_changes(&self) -> Vec<crate::people::MemoryChanged> {
         std::mem::take(&mut *crate::invariants::lock(&self.inner.memory_changes))
+    }
+    fn may_tell_of_end(&self, mission: &str) -> Option<bool> {
+        let reads = self.reads()?;
+        let (unsaid, carried) = reads.end_attention.as_ref()?;
+        if unsaid.iter().any(|id| id == mission) { return None; }
+        Some(!carried.iter().any(|id| id == mission))
     }
     fn room_notices(&self) -> Vec<crate::room_tasks::RoomNotice> {
         // The first read hands over what the engine holds; after that the reader collects them.

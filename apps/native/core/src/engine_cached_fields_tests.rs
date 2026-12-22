@@ -79,6 +79,17 @@ fn the_reader_wakes_for_content_or_a_notice_but_not_reordering() {
 }
 
 #[test]
+fn the_end_attention_state_changes_the_read_key_before_any_other_read_changes() {
+    let mut first = response();
+    first["end_unsaid"] = json!(["turn_a"]);
+    first["end_carried"] = json!([]);
+    let before = reads_from(&first).0.fingerprint;
+    first["end_unsaid"] = json!([]);
+    first["end_carried"] = json!(["turn_a"]);
+    assert_ne!(before, reads_from(&first).0.fingerprint, "a carried turn must wake the window even without another running-list change");
+}
+
+#[test]
 fn an_engine_memory_update_wakes_the_window_once_even_on_a_stale_read() {
     let client = Client::new(PathBuf::new());
     let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -100,5 +111,20 @@ fn an_engine_memory_update_wakes_the_window_once_even_on_a_stale_read() {
     assert_eq!(client.memory_changes(), vec![memory]);
     assert!(client.memory_changes().is_empty());
     assert!(crate::invariants::lock(&client.inner.reads).is_none(), "stale snapshot is not retained");
+}
+
+#[test]
+fn the_window_uses_the_engines_carried_and_undecided_missions() {
+    let client = Client::new(PathBuf::new());
+    let mut said = response();
+    said["end_unsaid"] = json!(["turn_a"]);
+    said["end_carried"] = json!(["turn_b"]);
+    client.inner.accept_reads(0, &said);
+    assert_eq!(client.may_tell_of_end("turn_a"), None);
+    assert_eq!(client.may_tell_of_end("turn_b"), Some(false));
+    assert_eq!(client.may_tell_of_end("turn_c"), Some(true));
+    said["end_unsaid"] = json!([]);
+    client.inner.accept_reads(0, &said);
+    assert_eq!(client.may_tell_of_end("turn_a"), Some(true));
 }
 

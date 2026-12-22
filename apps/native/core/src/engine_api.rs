@@ -126,6 +126,10 @@ pub trait EngineApi: std::marker::Send + Sync {
     }
     /// Memory updates from finished turns, handed over to the window once.
     fn memory_changes(&self) -> Vec<crate::people::MemoryChanged> { Vec::new() }
+    /// The carry-on decision for a turn that has left the running list.
+    fn may_tell_of_end(&self, _mission: &str) -> Option<bool> { Some(true) }
+    /// Read bundle's authoritative ending and carried-on mission ids.
+    fn end_attention_state(&self) -> (Vec<String>, Vec<String>) { Default::default() }
     /// Pending room notices (drained room queue wakeups, completion notices, board moves).
     fn room_notices(&self) -> Vec<crate::room_tasks::RoomNotice>;
 }
@@ -221,6 +225,8 @@ impl EngineApi for InProcess {
         native::relay_live_state(mission_ids)
     }
     fn memory_changes(&self) -> Vec<crate::people::MemoryChanged> { native::take_memory_changes() }
+    fn may_tell_of_end(&self, mission: &str) -> Option<bool> { native::may_tell_of_end(mission) }
+    fn end_attention_state(&self) -> (Vec<String>, Vec<String>) { native::end_attention_state() }
     fn room_notices(&self) -> Vec<crate::room_tasks::RoomNotice> {
         native::take_room_notices()
     }
