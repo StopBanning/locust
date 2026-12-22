@@ -338,9 +338,23 @@ fn loopback(port: u16) -> SocketAddr {
     SocketAddr::from((Ipv4Addr::LOCALHOST, port))
 }
 
+/// Release only a listener we created. On Linux, another thread may be
+/// between fork and exec and briefly hold a CLOEXEC copy of our descriptor.
+/// Shutdown withdraws our listening socket before even that copy is closed.
+fn release_probe(listener: TcpListener) -> io::Result<u16> {
+    let port = listener.local_addr()?.port();
+    // SAFETY: listener owns the open socket throughout this call.
+    #[cfg(target_os = "linux")]
+    if unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    drop(listener);
+    Ok(port)
+}
+
 /// Electron cloud-computer.ts:468–477. The port is released before returning.
 pub fn free_port() -> io::Result<u16> {
-    Ok(TcpListener::bind(loopback(0))?.local_addr()?.port())
+    TcpListener::bind(loopback(0)).and_then(release_probe)
 }
 
 fn http_answer(port: u16, total: Duration) -> bool {
@@ -487,7 +501,10 @@ impl SignInIo for LocalSignIn {
         }
     }
     fn port_free(&mut self, port: u16) -> bool {
-        port != 0 && TcpListener::bind(loopback(port)).is_ok()
+        port != 0
+            && TcpListener::bind(loopback(port))
+                .and_then(release_probe)
+                .is_ok()
     }
     fn reaches(&mut self, relay: u64, forward: u64, port: u16, max_wait: Duration) -> bool {
         if relay == forward || port == 0 {

@@ -121,7 +121,16 @@ fn sign_in_relays_stdout_but_only_classifies_stderr() {
 fn loopback_requires_an_http_answer_and_two_live_processes() {
     let server = TcpListener::bind(loopback(0)).unwrap();
     let port = server.local_addr().unwrap().port();
+    // Another thread can fork with a CLOEXEC listener still open. Before that
+    // child execs, its descriptor still keeps the socket listening. A held
+    // duplicate reproduces that interval, without depending on scheduling.
+    #[cfg(target_os = "linux")]
+    let inherited = server.try_clone().unwrap();
     let mut io = LocalSignIn::new(SH.into());
+    assert!(
+        !io.port_free(0),
+        "the sign-in callback must specify its port"
+    );
     assert!(!io.port_free(port));
     assert_ne!(free_port().unwrap(), port);
     let relay = io.start(&args("exec sleep 10")).unwrap();
@@ -129,6 +138,9 @@ fn loopback_requires_an_http_answer_and_two_live_processes() {
     let listener = thread::spawn(move || {
         let (mut conn, peer) = server.accept().unwrap();
         assert!(peer.ip().is_loopback());
+        // Exercise the same release as the probes while keeping an inherited
+        // descriptor live. It cannot withdraw this accepted HTTP stream.
+        assert_eq!(release_probe(server).unwrap(), port);
         let mut buf = [0; 512];
         conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let n = conn.read(&mut buf).unwrap();
@@ -141,6 +153,8 @@ fn loopback_requires_an_http_answer_and_two_live_processes() {
     io.stop(forward);
     assert!(!io.reaches(relay, forward, port, Duration::from_secs(1)));
     assert!(io.port_free(port));
+    #[cfg(target_os = "linux")]
+    drop(inherited);
 }
 
 #[test]
