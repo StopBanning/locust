@@ -49,3 +49,31 @@ fn words_typed_while_a_post_goes_out_are_kept() {
     });
     assert_eq!(rt.state.rooms.draft.text, "");
 }
+
+/// A teammate named for another room is not asked here, and with nobody left named the post asks everyone
+/// (RoomScreen.tsx:565-568). The names carry from room to room, and the post used to be refused instead.
+#[test]
+fn a_name_from_another_room_is_not_asked_and_the_post_asks_everyone() {
+    let (_temp, store) = crate::org::tests::temp_store();
+    room_store::create(&store, "Elsewhere", &["tm_wren".into()]).unwrap();
+    let here = room_store::create(&store, "The Library", &["tm_pip".into(), "tm_quill".into()]).unwrap();
+    let mut rt = room_window(store.clone(), &here.room_id);
+    let (send, done) = channel();
+    rt.update(|s, _| {
+        s.rooms.action_job.set_waker(Arc::new(move || {
+            let _ = send.send(());
+        }));
+        s.rooms.rooms = room_store::list(&store).unwrap();
+        s.rooms.ask_to = vec!["tm_wren".into()];
+        s.rooms.draft.replace_text("Anyone free?");
+        submit_post(s);
+    });
+    wait(&done);
+    rt.update(|s, tx| {
+        poll_at(s, tx, 0);
+    });
+    assert_eq!(rt.state.rooms.error, None);
+    let posts = room_store::get(&store, &here.room_id).unwrap().unwrap().posts;
+    assert_eq!(posts.len(), 1, "the post was made");
+    assert!(posts[0].to.is_empty(), "put to everyone: {:?}", posts[0].to);
+}
