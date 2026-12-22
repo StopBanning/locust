@@ -753,7 +753,10 @@ fn owner_processes(test_name: &str, tcp: bool) {
             writeln!(child.0.stdin.as_mut().unwrap(), "pair {code}").unwrap();
             await_word(&hear, "OWNER_PREPARED");
             assert!(request(app, ChatChange::Read).unwrap().chat.is_some());
-            assert_eq!(request(app, ChatChange::Alerts(false)).unwrap().alerts, Some(false));
+            assert_eq!(request(app, ChatChange::Alerts(true)).unwrap().alerts, Some(true));
+            // Electron chat-link.ts:379,949 omits the alerts field when off; it is not a false flag.
+            assert_eq!(request(app, ChatChange::Alerts(false)).unwrap().alerts, None);
+            assert_eq!(request(app, ChatChange::Read).unwrap().alerts, None);
             assert_eq!(request(app, ChatChange::Alerts(true)).unwrap().alerts, Some(true));
             let off = request(app, ChatChange::Remove).unwrap();
             assert!(off.bot.is_none() && off.chat.is_none());
