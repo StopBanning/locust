@@ -629,3 +629,18 @@ fn with_no_folder_a_comparison_says_to_choose_one_and_starts_nothing() {
     assert!(CompareStore::from_store(&store).unwrap().list().unwrap().is_empty(), "no comparison was kept");
     assert_eq!(rt.state.draft.text, "Compare with no folder");
 }
+
+// Composer.tsx:2497 `disabled={running || asking !== undefined}` and :2618 `disabled={running || ...}`: while a turn runs
+// neither the chat mode chip nor the permission mode chip can be pressed.
+#[test]
+fn the_mode_chips_cannot_be_pressed_while_a_turn_runs() {
+    let (_dirs, _store, mut rt) = window();
+    a_running_turn(&mut rt);
+    for key in ["compare-mode-chip", "mode-chip"] {
+        click(&mut rt, key);
+        assert!(!rt.state.compare.mode_menu && !rt.state.mode_menu, "{key} opens nothing");
+    }
+    rt.update(|s, _| s.flight = None);
+    click(&mut rt, "mode-chip");
+    assert!(rt.state.mode_menu, "once the turn is over it opens again");
+}

@@ -1213,18 +1213,24 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let new_folder = chip_folder(&for_new).0.filter(|new| Some(new.as_str()) != folder);
         let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok();
         let system = std::env::var("SystemRoot").ok();
-        let mode_btn = crate::look::controls::composer_footer_chip(&l, None, mode_word, true, 6.0, s.mode_chip_hover)
+        // Composer.tsx:2618 `disabled={running || ...}`: no mode is chosen while a turn runs; it keeps the muted ink
+        // (`.lc-control:disabled`, shell.css:9153-9156).
+        let mode_locked = composer_running(s);
+        let mut mode_btn = crate::look::controls::composer_footer_chip(&l, None, mode_word, true, 6.0, s.mode_chip_hover && !mode_locked)
             .key("mode-chip")
             .expanded(s.mode_menu)
             .on_hover_change(|s: &mut State, over, _| s.mode_chip_hover = over)
             .role("button")
             .label(format!("Mode: {}", compare_mode.as_ref().map(|(word, _)| *word)
                 .unwrap_or_else(|| own_mode.as_deref().unwrap_or(locust_core::mode_facts::fact(&mode_now).name))))
-            .on_press(|s: &mut State| {
+            .disabled(mode_locked);
+        if !mode_locked {
+            mode_btn = mode_btn.on_press(|s: &mut State| {
                 let open = !s.mode_menu;
                 close_composer_menus(s);
                 s.mode_menu = open;
             });
+        }
         // A chip per model in the route chip's place while a comparison is set up (Composer.tsx:2790). Then this group
         // gives way too, and the folder is its icon alone (shell.css:25226,25230–25243).
         let slots = crate::compare_view::composer_slots(s, &l, narrow);

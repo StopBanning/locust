@@ -2869,20 +2869,28 @@ pub(super) fn composer_mode_chip(s: &State, l: &crate::look::controls::Look) -> 
         }
     };
     let words = if !cloud_on && !background_on && s.compare.composer_mode == CompareComposerMode::Direct { "" } else { label };
-    let ink = crate::look::controls::composer_footer_ink(l, s.chat_mode_chip_hover);
+    // Composer.tsx:2497 `disabled={running || ...}`: the chat mode is not changed while a turn runs, and the chip keeps
+    // the muted ink (`.lc-control:disabled`, shell.css:9153-9156).
+    let locked = composer_running(s);
+    let hovered = s.chat_mode_chip_hover && !locked;
+    let ink = crate::look::controls::composer_footer_ink(l, hovered);
     let lead = crate::look::controls::glyph(l, glyph, 14.0, Some(ink));
-    crate::look::controls::composer_footer_chip(l, Some(lead), words, true, 6.0, s.chat_mode_chip_hover)
+    let chip = crate::look::controls::composer_footer_chip(l, Some(lead), words, true, 6.0, hovered)
         .key("compare-mode-chip")
         .expanded(s.compare.mode_menu)
         .on_hover_change(|s: &mut State, over, _| s.chat_mode_chip_hover = over)
         .role("button")
         .label(format!("Chat mode: {label}"))
-        .on_press(|s: &mut State| {
-            s.compare.mode_menu = !s.compare.mode_menu;
-            s.mode_menu = false;
-            s.reference_menu = false;
-            agent_accounts_card::reload(s);
-        })
+        .disabled(locked);
+    if locked {
+        return chip;
+    }
+    chip.on_press(|s: &mut State| {
+        s.compare.mode_menu = !s.compare.mode_menu;
+        s.mode_menu = false;
+        s.reference_menu = false;
+        agent_accounts_card::reload(s);
+    })
 }
 
 pub(super) fn read_catalog_if_needed(s: &mut State) {
