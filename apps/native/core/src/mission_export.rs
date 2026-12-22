@@ -1665,6 +1665,10 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
     let mut phase: &'static str = "pending";
     let mut last_updated_at = String::new();
     let mut ledger_sequence: u64 = 0;
+    // index.ts readLedgerFile: each record carries the next ledgerSequence (when the file numbers them at all), and the
+    // first record that does not, or that cannot be read, is kept out with everything after it.
+    let mut numbered: Option<bool> = None;
+    let mut expected: u64 = 1;
 
     for line in complete_slice.lines() {
         let trimmed = line.trim();
@@ -1673,8 +1677,13 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
         }
         let Ok(rec) = serde_json::from_str::<Value>(trimmed) else {
             push_issue(&mut issues, "invalid-record");
-            continue;
+            break;
         };
+        if *numbered.get_or_insert(rec.get("ledgerSequence").is_some()) && rec["ledgerSequence"].as_u64() != Some(expected) {
+            push_issue(&mut issues, "invalid-record");
+            break;
+        }
+        expected += 1;
         let kind = rec
             .get("recordType")
             .or_else(|| rec.get("type"))
@@ -1691,6 +1700,7 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                     metadata = Some(meta.clone());
                 } else {
                     push_issue(&mut issues, "invalid-record");
+                    break;
                 }
             }
             Some("mission.event") => {
@@ -1702,6 +1712,7 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                     events.push(event.clone());
                 } else {
                     push_issue(&mut issues, "invalid-record");
+                    break;
                 }
             }
             Some("mission.host_failure") => {
@@ -1713,6 +1724,7 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                     host_failures.push(failure.clone());
                 } else {
                     push_issue(&mut issues, "invalid-record");
+                    break;
                 }
             }
             Some("mission.checkpoint") => {
@@ -1728,6 +1740,7 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                     checkpoints.push(cp.clone());
                 } else {
                     push_issue(&mut issues, "invalid-record");
+                    break;
                 }
             }
             Some("mission.peer") => {
@@ -1742,6 +1755,7 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                     peer_links.push(peer.clone());
                 } else {
                     push_issue(&mut issues, "invalid-record");
+                    break;
                 }
             }
             Some("mission.edit_check") => {
@@ -1758,6 +1772,7 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                     edit_checks.push(check.clone());
                 } else {
                     push_issue(&mut issues, "invalid-record");
+                    break;
                 }
             }
             Some("mission.approval") => {
@@ -1777,7 +1792,10 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                 }
                 approvals.push(approval.clone());
             }
-            _ => push_issue(&mut issues, "invalid-record"),
+            _ => {
+                push_issue(&mut issues, "invalid-record");
+                break;
+            }
         }
         if let Some(seq) = rec
             .get("ledgerSequence")
@@ -3195,6 +3213,47 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         let recovered = recover_mission_from_path(&path).expect("the turn is still read");
         assert_eq!(recovered["issues"], json!(["truncated-tail"]));
+        assert_eq!(recovered["events"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_gap_in_the_ledger_is_not_called_readable() {
+        // index.ts readLedgerFile: a record out of sequence is "noncontiguous", and it and its tail are ignored.
+        let dir = TestDir::new("gap");
+        let path = dir.0.join("m_1.jsonl");
+        let (mut lines, mut ev) = turn_lines("m_1");
+        // Record 4 is lost; 5 and 6 follow.
+        lines.push(json!({"recordType": "mission.event", "schemaVersion": 22, "ledgerSequence": 5, "occurredAt": iso(0, 30),
+            "event": ev.said(" After the gap.", 0, "msg_2")}).to_string());
+        lines.push(json!({"recordType": "mission.event", "schemaVersion": 22, "ledgerSequence": 6, "occurredAt": iso(1, 0),
+            "event": ev.completed(1, Some("Done"))}).to_string());
+        std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+        let recovered = recover_mission_from_path(&path).expect("recovered mission");
+        assert_eq!(recovered["issues"], json!(["invalid-record"]));
+        assert_eq!(recovered["events"].as_array().unwrap().len(), 2);
+        let md = mission_record_markdown(&RecordSource {
+            missions: &[recovered],
+            teammate: Some("Wren"),
+            folder: None,
+            locust_version: "0.1.0",
+            saved_at: SAVED_AT,
+            missing_parent: None,
+        });
+        assert!(md.contains("record incomplete"), "{md}");
+        assert!(!md.contains("record readable"), "{md}");
+        assert!(!md.contains("After the gap."), "{md}");
+    }
+
+    #[test]
+    fn a_record_written_twice_is_not_kept_twice() {
+        // The same ledgerSequence again is out of sequence too: the answer is not doubled.
+        let dir = TestDir::new("twice");
+        let path = dir.0.join("m_1.jsonl");
+        let (mut lines, _) = turn_lines("m_1");
+        lines.push(lines[2].clone());
+        std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+        let recovered = recover_mission_from_path(&path).expect("recovered mission");
+        assert_eq!(recovered["issues"], json!(["invalid-record"]));
         assert_eq!(recovered["events"].as_array().unwrap().len(), 2);
     }
 
