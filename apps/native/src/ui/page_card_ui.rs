@@ -3,7 +3,9 @@
 //!
 //! A web view is no part of what Rune draws: it lies over the window until it is taken away. So a page runs only while
 //! the last build drew its card (`ViewMemo::drew_page`), in the conversation that is open, with part of it in sight.
-//! Once it folds, scrolls away or the conversation changes, its view is let go, and it starts afresh when it is back.
+//! Once it folds or the conversation changes, its view is let go, and it starts afresh when it is back. One that is only
+//! scrolled away stays open, hidden, and comes back where it was: the last three do, and only while the files they were
+//! made from are the same. (Electron's frame lives as long as its card is mounted, DocPreview.tsx:66-71.)
 //!
 //! What opens over a page is under its view, so the view gives way there to a still picture of the page, drawn in the
 //! card beneath it (core `page_still`). A picture is kept in memory, the newest one of each card, while its card is drawn.
@@ -51,6 +53,10 @@ struct Card {
     first: Option<u64>,
     /// Started again behind the picture it left, and until when that may stand there without its first paint.
     behind: Option<f64>,
+    /// Since when it has been out of sight, once it had loaded.
+    away: Option<f64>,
+    /// Since when only its picture has been seen.
+    covered: Option<f64>,
 }
 
 /// A card's picture, where the web view lands it and the card draws it.
@@ -306,7 +312,8 @@ fn wanted(s: &State, key: &str, card: &Card, now: f64) -> Gives {
     if card.behind.is_some_and(|until| now < until) && !card.first.is_some_and(|first| s.page_cards.held(key, &card.drawn).landed() >= first) {
         return Gives::All;
     }
-    let Some(seen) = seen(s, key) else { return Gives::Nothing };
+    // Out of sight it is pictured as it was left, then hidden.
+    let Some(seen) = seen(s, key) else { return Gives::All };
     let over = s.page_cards.over.borrow();
     if over.whole || over.parts.iter().any(|part| meets(*part, seen)) {
         Gives::All
@@ -370,13 +377,26 @@ fn hear(s: &mut State) -> bool {
     changed
 }
 
+/// Whether the page is hidden, WebKit's `setHidden`: its picture is up, as the page now is, and it is out of sight or has
+/// been covered for a while. One that is back in sight stays so until `poll` has seen whether its files have changed.
+fn rests(s: &State, key: &str, card: &Card, now: f64) -> bool {
+    let kept = s.page_cards.kept.borrow();
+    let Some(one) = kept.iter().find(|one| one.key == key && one.drawn == card.drawn) else { return false };
+    let pictured = card.first.is_some() && one.held.landed() >= one.asked
+        && s.page_cards.rects.get(key).is_some_and(|r| [r[2], r[3]] == one.size);
+    pictured && card.still.gives == Gives::All && (card.away.is_some() || card.covered.is_some_and(|since| now - since >= page_still::REST_AFTER))
+}
+
 /// Puts each running page where its card is now, less what it gives up.
 fn place(s: &State) {
     let Some(host) = s.page_cards.host.clone() else { return };
     let (whole, now) = (s.prompt_rail.viewport_rect, clock());
     let places = s.page_cards.cards.iter().filter_map(|(key, card)| {
         let Shown::Running(tab) = card.shown else { return None };
-        let through = match card.still.now(wanted(s, key, card, now), s.page_cards.pictured(tab)) {
+        let wanted = wanted(s, key, card, now);
+        // With no place of its own, a page is hidden (browser_mac.rs `sync_in`).
+        if (wanted == Gives::All || card.away.is_some()) && rests(s, key, card, now) { return None; }
+        let through = match card.still.now(wanted, s.page_cards.pictured(tab)) {
             Gives::Nothing => whole,
             Gives::Strip => through(s),
             Gives::All => [whole[0], whole[1], 0.0, 0.0],
@@ -466,6 +486,8 @@ fn look(s: &mut State, now: f64) -> (Vec<Take>, Option<f64>) {
             (one.asked, one.at, one.size) = (one.asked + 1, now, size);
             takes.push(Take { tab: id, number: one.asked, held: one.held.clone() });
         }
+        card.covered = (card.still.gives == Gives::All).then(|| card.covered.unwrap_or(now));
+        if let Some(rest) = card.covered.map(|since| since + page_still::REST_AFTER - now).filter(|rest| *rest > 0.0) { soon(rest); }
         if let Some(wait) = card.still.wait(landed, now) { soon(wait); }
         if let Some(until) = card.behind.filter(|_| card.still.gives == Gives::All) && until > now { soon(until - now); }
     }
@@ -478,6 +500,27 @@ fn look(s: &mut State, now: f64) -> (Vec<Take>, Option<f64>) {
     (takes, soonest)
 }
 
+/// Notes which pages have gone out of sight and which are back. Says which are to be closed: one that comes back to files
+/// that have changed, so that it starts again from them, and the one unused the longest once there are too many.
+fn away(s: &mut State, now: f64) -> Vec<String> {
+    let sight: Vec<(String, bool)> = s.page_cards.cards.keys().map(|key| (key.clone(), seen(s, key).is_some())).collect();
+    let PageCards { host: Some(host), cards, .. } = &mut s.page_cards else { return Vec::new() };
+    let host = crate::invariants::lock(host);
+    let (mut close, mut out) = (Vec::new(), Vec::new());
+    for (key, in_sight) in sight {
+        let Some(card) = cards.get_mut(&key) else { continue };
+        let Shown::Running(tab) = card.shown else { continue };
+        if !in_sight {
+            out.push((*card.away.get_or_insert(now), key));
+        } else if card.away.take().is_some() && host.page_changed(tab) {
+            close.push(key);
+        }
+    }
+    out.sort_by(|a, b| b.0.total_cmp(&a.0));
+    close.extend(out.into_iter().skip(page_still::MOST_AWAY).map(|(_, key)| key));
+    close
+}
+
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let drawn = s.view_memo.drawn_pages();
     if drawn.is_empty() && s.page_cards.cards.is_empty() && s.page_cards.kept.get_mut().is_empty() {
@@ -487,11 +530,12 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     s.page_cards.rects.retain(|key, _| drawn.contains_key(key));
     s.page_cards.kept.get_mut().retain(|one| drawn.get(&one.key) == Some(&one.drawn));
     let (mut changed, now) = (false, clock());
+    let leaving = away(s, now);
     let gone: Vec<String> = s.page_cards.cards.iter().filter(|(key, card)| {
         // A refusal stays while its card does: it is shorter than the frame, and taking it away would move the scroll.
         !card.stands(key, &drawn, owner.as_ref()) || match card.shown {
-            // Closed by `built` while its card was away, or out of sight now.
-            Shown::Running(tab) => !s.page_cards.runs(tab) || seen(s, key).is_none(),
+            // Closed by `built` while its card was away; or out of sight before it had loaded, with nothing to come back to.
+            Shown::Running(tab) => !s.page_cards.runs(tab) || leaving.contains(key) || (card.first.is_none() && seen(s, key).is_none()),
             Shown::Refused(_) => false,
         }
     }).map(|(key, _)| key.clone()).collect();
@@ -504,7 +548,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         let shown = start(s, page).map_or_else(Shown::Refused, Shown::Running);
         let behind = s.page_cards.held(key, page).holds().then(|| now + page_still::START_PATIENCE);
         let still = if behind.is_some() { Still::behind() } else { Still::default() };
-        s.page_cards.cards.insert(key.clone(), Card { drawn: page.clone(), shown, still, first: None, behind });
+        s.page_cards.cards.insert(key.clone(), Card { drawn: page.clone(), shown, still, first: None, behind, away: None, covered: None });
         changed = true;
     }
     let (takes, soonest) = look(s, now);

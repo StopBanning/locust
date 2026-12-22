@@ -326,12 +326,10 @@ define_class!(
                 return;
             };
             let response = {
-                let h = crate::invariants::lock(&self.ivars().host);
-                h.read_preview(
-                    &url.absoluteString()
-                        .map(|s| s.to_string())
-                        .unwrap_or_default(),
-                )
+                let mut h = crate::invariants::lock(&self.ivars().host);
+                let address = url.absoluteString().map(|s| s.to_string()).unwrap_or_default();
+                h.page_reads(self.ivars().id, &address);
+                h.read_preview(&address)
             };
             let keys = [
                 NSString::from_str("Content-Type"),

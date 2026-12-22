@@ -59,7 +59,11 @@ pub struct Tab {
     pub watched: bool,
     /// It has scrolled since that was last looked at.
     pub scrolled: bool,
+    /// The files a page in its turn's card has asked for, each as it was when it last did.
+    pub read: std::collections::HashMap<String, Option<crate::page_preview::Stamp>>,
 }
+/// A page that asks for more files than this is not followed: it counts as changed.
+const MOST_READ: usize = 256;
 /// Where one of several pages shown at once sits in the window, and what part of the window it may be seen through.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Place {
@@ -164,6 +168,23 @@ impl Host {
         if let Some(wake) = &self.wake_first_tab { wake(); }
     }
 
+    /// The page in tab `id` is about to read `address`. Asked before the file is, so that no change slips in between.
+    pub fn page_reads(&mut self, id: u64, address: &str) {
+        if self.places.is_none() { return; }
+        let file = address.split(['?', '#']).next().unwrap_or(address);
+        let stamp = self.preview.stamp(file);
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) && tab.read.len() <= MOST_READ {
+            tab.read.insert(file.to_owned(), stamp);
+        }
+    }
+
+    /// Whether any file the page in tab `id` was made from is no longer as it was read.
+    pub fn page_changed(&self, id: u64) -> bool {
+        self.tabs.iter().find(|t| t.id == id).is_some_and(|tab| {
+            tab.read.len() > MOST_READ || tab.read.iter().any(|(file, stamp)| self.preview.stamp(file) != *stamp)
+        })
+    }
+
     pub fn end_activity(&mut self, ticket: u64) {
         if self.activities.remove(&ticket).is_some() {
             self.activity_revision += 1;
@@ -209,6 +230,7 @@ impl Host {
             room: [false; 2],
             watched: false,
             scrolled: false,
+            read: Default::default(),
         });
         self.active = Some(self.next);
         self.open = true;

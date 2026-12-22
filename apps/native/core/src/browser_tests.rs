@@ -666,3 +666,39 @@ fn a_scrolling_page_wakes_the_window_once_and_only_while_it_is_watched() {
     h.page_scrolled(page);
     assert_eq!(said(), 2, "looked at since");
 }
+
+#[test]
+fn a_page_is_told_from_one_whose_files_have_changed() {
+    let folder = std::env::temp_dir().join(format!("locust-page-changed-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    std::fs::write(folder.join("index.html"), "one").unwrap();
+    let mut h = Host { places: Some(Default::default()), workspace: Some(folder.clone()), ..Default::default() };
+    let page = h.add(Profile(None)).unwrap();
+    h.open_page(page, std::path::Path::new("index.html"), &folder).unwrap();
+    let Some(Command::Load(url)) = h.tabs[0].commands.pop_front() else { panic!("its address") };
+    let style = url.replace("index.html", "style.css?v=1");
+    h.page_reads(page, &url);
+    h.page_reads(page, &style);
+    assert!(!h.page_changed(page));
+    std::fs::write(folder.join("style.css"), "p{}").unwrap();
+    assert!(h.page_changed(page), "one that was not there when it asked");
+    h.page_reads(page, &style);
+    assert!(!h.page_changed(page), "read again since");
+    std::fs::write(folder.join("index.html"), "three").unwrap();
+    assert!(h.page_changed(page));
+    h.page_reads(page, &url);
+    std::fs::remove_file(folder.join("index.html")).unwrap();
+    assert!(h.page_changed(page), "gone");
+    // Nothing outside the page's folder is looked at, whatever it asks for.
+    assert_eq!(h.preview.stamp(&url.replace("index.html", "..%2F..%2Fetc%2Fhosts")), None);
+    h.page_reads(page, &url);
+    for n in 0..300 { h.page_reads(page, &url.replace("index.html", &format!("{n}.js"))); }
+    assert!(h.page_changed(page), "too many to follow");
+    // The browser's own tabs are not followed.
+    h.places = None;
+    h.tabs[0].read.clear();
+    h.page_reads(page, &url);
+    assert!(h.tabs[0].read.is_empty());
+    std::fs::remove_dir_all(&folder).unwrap();
+}

@@ -7,6 +7,8 @@ use crate::messages::a_page_runs_tests::{PAGE, Temp, pane, state, temp, turn};
 const KEY: &str = "turn/page";
 const VIEW: [f32; 4] = [200.0, 50.0, 800.0, 600.0];
 const RECT: [f32; 4] = [220.0, 200.0, 700.0, 359.0];
+/// The scroll where nothing of the page is in sight.
+const AWAY: [f32; 4] = [VIEW[0], 900.0, VIEW[2], 300.0];
 
 thread_local! { static MENU: std::cell::Cell<Option<[f32; 4]>> = const { std::cell::Cell::new(None) }; }
 
@@ -30,11 +32,16 @@ fn look_once(s: &mut State) {
 /// The page has loaded.
 fn load(s: &State) {
     let mut host = crate::invariants::lock(s.page_cards.host.as_ref().expect("a page has run"));
+    let mut read = Vec::new();
     for tab in &mut host.tabs {
-        tab.commands.clear();
-        tab.url = "locust-page://page/index.html".into();
+        if let Some(crate::browser::Command::Load(url)) = tab.commands.pop_front() {
+            read.push((tab.id, url.clone()));
+            tab.url = url;
+        }
         tab.loading = false;
     }
+    // As browser_mac.rs does for each file it is asked for.
+    for (id, url) in read { host.page_reads(id, &url); }
 }
 
 /// How many pictures have been asked for since this was last called, and a white one of `width` landed for each.
@@ -55,6 +62,11 @@ fn view(s: &State) -> Option<[f32; 4]> {
     let host = crate::invariants::lock(s.page_cards.host.as_ref().unwrap());
     let place = *host.places.as_ref().unwrap().values().next().expect("it runs, and has its place");
     place.cut().map(|(seen, _)| seen)
+}
+
+/// Whether the one page that runs has no place, which is what hides its view.
+fn hidden(s: &State) -> bool {
+    crate::invariants::lock(s.page_cards.host.as_ref().unwrap()).places.as_ref().unwrap().is_empty() && running(s).len() == 1
 }
 
 fn running(s: &State) -> Vec<u64> {
@@ -221,10 +233,16 @@ fn the_strip_at_the_end_shows_the_picture_and_follows_the_page() {
 fn a_page_starts_again_behind_the_picture_it_left() {
     let (_t, mut s) = loaded("still-again");
     let first = running(&s);
-    s.prompt_rail.viewport_rect = [VIEW[0], 900.0, VIEW[2], 300.0];
+    let rewrite = |s: &State, words: &str| std::fs::write(s.page_cards.kept.borrow()[0].drawn.owner.folder.as_ref().unwrap().join("index.html"), words).unwrap();
+    s.prompt_rail.viewport_rect = AWAY;
     look_once(&mut s);
-    assert!(running(&s).is_empty() && picture(&s) == 1, "let go, and its picture kept while its card is drawn");
+    assert_eq!((land(&mut s, 1), picture(&s)), (1, 1), "its picture kept while its card is drawn");
+    frames(&mut s);
+    // A teammate writes the page again meanwhile: the one that comes back is made from that.
+    rewrite(&s, "<h1>Cozy Corner Coffee, open late</h1>");
     s.prompt_rail.viewport_rect = VIEW;
+    place(&s);
+    assert!(hidden(&s), "not shown as it was, even for a frame");
     look_once(&mut s);
     draw(&s);
     assert!(running(&s).len() == 1 && running(&s) != first);
@@ -236,8 +254,9 @@ fn a_page_starts_again_behind_the_picture_it_left() {
     look_once(&mut s);
     assert_eq!(view(&s), Some(RECT));
     // One whose first paint never comes is shown as it is.
-    s.prompt_rail.viewport_rect = [VIEW[0], 900.0, VIEW[2], 300.0];
+    s.prompt_rail.viewport_rect = AWAY;
     look_once(&mut s);
+    rewrite(&s, "<h1>Closed</h1>");
     s.prompt_rail.viewport_rect = VIEW;
     look_once(&mut s);
     assert_eq!(view(&s), None);
@@ -268,12 +287,95 @@ fn a_picture_goes_with_its_card_and_only_a_few_are_kept() {
 }
 
 #[test]
+fn a_page_scrolled_away_is_hidden_and_comes_back_as_it_was() {
+    let (_t, mut s) = loaded("still-away");
+    let ran = running(&s);
+    s.prompt_rail.viewport_rect = AWAY;
+    look_once(&mut s);
+    assert!(!hidden(&s), "pictured as it is left, first");
+    assert_eq!(land(&mut s, 2), 1);
+    frames(&mut s);
+    assert!(hidden(&s) && running(&s) == ran);
+    look_once(&mut s);
+    assert_eq!(land(&mut s, 9), 0, "nothing more to do for it");
+    s.prompt_rail.viewport_rect = VIEW;
+    look_once(&mut s);
+    assert_eq!((running(&s), view(&s), land(&mut s, 9)), (ran, Some(RECT), 0), "the same page, at once");
+    // Its card folded, or another conversation's, while it is out of sight: let go in that build, as ever.
+    s.prompt_rail.viewport_rect = AWAY;
+    look_once(&mut s);
+    { let _memo = s.view_memo.open(); built(&s, laid_out); }
+    assert!(running(&s).is_empty());
+}
+
+#[test]
+fn the_last_three_pages_out_of_sight_are_kept() {
+    let (_t, mut s) = loaded("still-three");
+    let keys: Vec<String> = (0..5).map(|n| format!("turn/{n}")).collect();
+    let rect = |n: usize| [RECT[0], 1000.0 * (n + 2) as f32, RECT[2], RECT[3]];
+    let draw_all = |s: &State| {
+        let _memo = s.view_memo.open();
+        for key in &keys { page(s, &Look::new(true), key, "index.html", "index.html").unwrap(); }
+        built(s, laid_out);
+    };
+    draw_all(&s);
+    for (n, key) in keys.iter().enumerate() { s.page_cards.rects.insert(key.clone(), rect(n)); }
+    let mut clock = 0.0;
+    let mut show = |s: &mut State, n: usize| {
+        clock += 1.0;
+        CLOCK.set(clock);
+        s.prompt_rail.viewport_rect = [VIEW[0], rect(n)[1] - 10.0, VIEW[2], VIEW[3]];
+        look_once(s);
+        load(s);
+        for _ in 0..5 { look_once(s); land(s, 1); }
+        s.page_cards.cards.keys().map(|key| key[5..].parse().unwrap()).collect::<Vec<usize>>()
+    };
+    for n in 0..3 { show(&mut s, n); }
+    assert_eq!(show(&mut s, 3), [0, 1, 2, 3], "one in sight, three that are not");
+    let kept = running(&s);
+    assert_eq!(show(&mut s, 0), [0, 1, 2, 3]);
+    assert_eq!(running(&s), kept, "the first is the same page still");
+    assert_eq!(show(&mut s, 4), [0, 2, 3, 4], "the one unused the longest goes, not the one opened first");
+}
+
+#[test]
+fn a_page_covered_for_a_while_rests_behind_its_picture() {
+    let (_t, mut s) = loaded("still-rest");
+    s.palette_open = true;
+    draw(&s);
+    look_once(&mut s);
+    assert_eq!(land(&mut s, 2), 1);
+    frames(&mut s);
+    assert!(view(&s).is_none() && !hidden(&s), "a menu open for a moment does not stop it");
+    let mut tx = Tx::default();
+    let (_, wait) = look(&mut s, 0.0);
+    assert_eq!(wait, Some(page_still::REST_AFTER), "looked at again then, though nothing else happens");
+    CLOCK.set(page_still::REST_AFTER);
+    poll(&mut s, &mut tx);
+    assert!(hidden(&s));
+    assert_eq!(look(&mut s, page_still::REST_AFTER).1, None, "and no more after that");
+    // Made narrower meanwhile: it is woken for a picture that fits, then rests again.
+    let narrow = [RECT[0], RECT[1], 500.0, RECT[3]];
+    s.page_cards.rects.insert(KEY.into(), narrow);
+    look_once(&mut s);
+    assert_eq!((hidden(&s), land(&mut s, 3)), (false, 1));
+    look_once(&mut s);
+    assert!(hidden(&s));
+    s.palette_open = false;
+    draw(&s);
+    assert_eq!(view(&s), Some(narrow), "back in the build that closes it");
+}
+
+#[test]
 fn the_window_takes_and_draws_the_pictures() {
     let ui = include_str!("page_card_ui.rs");
     assert!(ui.contains("crate::browser_mac::picture_card(one.tab, one.number, one.held, wake);"));
     assert!(ui.contains("for one in takes { take(s, one); }"));
     assert!(ui.contains("    if to_look_at(s, now) { tx.wake_after(Duration::ZERO); }"));
     let mac = include_str!("../browser_mac.rs");
+    // A page with no place is hidden, and one that reads a file is followed.
+    assert!(mac.contains("Some(place)=>place.is_some()") && mac.contains("frame.setHidden(!visible);") && mac.contains("p.view.setHidden(!visible);"));
+    assert!(mac.contains("h.page_reads(self.ivars().id, &address);\n                h.read_preview(&address)"));
     assert!(mac.contains("card::picture(page.as_deref(), move |taken|"));
     assert!(mac.contains(r#"if value["kind"] == "scrolled" { host.page_scrolled(self.ivars().id); }"#));
     assert!(include_str!("../browser_wheel.js").contains("handler.postMessage(JSON.stringify({ kind: 'scrolled' }))"));

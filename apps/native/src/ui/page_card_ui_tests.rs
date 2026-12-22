@@ -91,6 +91,7 @@ fn only_the_new_page_runs_and_only_once() {
 
 #[test]
 fn a_page_scrolled_away_is_let_go_and_starts_again_when_it_is_back() {
+    // This one has not loaded yet, so there is nothing to keep; page_still_ui_tests.rs has those that have.
     let (_t, mut rt) = thread("scroll", &[("index.html", PAGE)]);
     let first = running(&rt.state);
     let at = page_rect(&rt);
