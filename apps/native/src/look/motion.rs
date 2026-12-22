@@ -219,14 +219,14 @@ pub(crate) fn dims_in(scrim: rune::El, reduced: bool) -> rune::El {
 }
 
 /// `.lc-dialog`'s `lcDialogIn 220ms var(--lc-ease-out)` (shell.css:10678-10682,10716): it fades in over the fading dim,
-/// rising 8 points and growing from .98. What is in it moves with it; with Reduce Motion nothing in it plays an entrance
-/// of its own instead.
+/// rising 8 points and growing from .98, and is still with Reduce Motion. What is in it moves with it and plays no
+/// entrance of its own: the animation is the dialog's alone, where Rune would fade each new element in it by itself
+/// (`El::transition`'s default), a second fade over the dialog's.
 pub(crate) fn rises_in(dialog: rune::El, reduced: bool) -> rune::El {
     let from = rune::Transition::opacity()
         .combined(rune::Transition::offset(0.0, COMMAND_PALETTE_ENTRY_Y))
         .combined(rune::Transition::scale(COMMAND_PALETTE_ENTRY_SCALE));
-    let dialog = dialog.transition(entry(from, DIALOG_ENTRY, reduced));
-    if reduced { dialog.instant_changes() } else { dialog }
+    dialog.transition(entry(from, DIALOG_ENTRY, reduced)).instant_changes()
 }
 
 /// VoicePlay.tsx:32–37 receives an audio completion callback; the Native Playback lease
