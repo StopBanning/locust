@@ -544,6 +544,18 @@ mod tests {
         let listed = call("list_routines", json!({}));
         assert!(!listed.0, "engine door has no window runner: {}", listed.1);
         assert!(serde_json::from_str::<Value>(&listed.1).unwrap().as_array().unwrap().iter().any(|r| r["id"] == id));
+        // Talk straight to the private callback, simulating a stale sender or a local app
+        // bypassing the outside HTTP door. The receiving owner applies the saved door rules.
+        let find = |name: &str| crate::routines::progress::all(&store).unwrap().into_iter()
+            .find(|row| row["name"] == name).unwrap()["routineId"].as_str().unwrap().to_owned();
+        crate::routines::pause(&store, &id, true, "2026-12-22T00:00:00Z").unwrap();
+        assert!(crate::door_routines::run(&store, &id, None).unwrap_err().contains("is paused in Locust"));
+        crate::routines::pause(&store, &id, false, "2026-12-22T00:00:00Z").unwrap();
+        crate::routines::save(&store, json!({"name": "Folder rule", "teammateId": "codec", "steps": ["Read {{folder}}."],
+            "inputs": [{"key":"folder","label":"Folder","kind":"folder","required":true}]})).unwrap();
+        assert!(crate::door_routines::run(&store, &find("Folder rule"), None).unwrap_err().contains("asks for a folder"));
+        crate::routines::save(&store, json!({"name": "Write rule", "teammateId": "codec", "mode":"accept-edits","steps": ["Write it."]})).unwrap();
+        assert!(crate::door_routines::run(&store, &find("Write rule"), None).unwrap_err().contains("Use each teammate's own mode"));
         let ran = call("run_routine", json!({"routine": id}));
         assert!(!ran.0, "{}", ran.1);
         let first = serde_json::from_str::<Value>(&ran.1).unwrap()["first_conversation_id"].as_str().unwrap().to_owned();

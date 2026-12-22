@@ -18,7 +18,8 @@ const LOCK: &str = "rt.lock";
 const UNAVAILABLE: &str = "This Locust does not offer routines to other apps. Nothing was started.";
 const UNKNOWN: &str = "Locust's routine runner did not answer. The request was not retried. Check its routine card before trying again.";
 const WAIT: Duration = Duration::from_secs(30);
-const MAX_REQUEST: u64 = 256 * 1024;
+// Twelve values of 4,000 UTF-16 units can each need six JSON bytes (controls), plus escaped keys.
+const MAX_REQUEST: u64 = 512 * 1024;
 const MAX_REPLY: u64 = 5 * 1024 * 1024;
 
 struct Offered {
@@ -157,7 +158,13 @@ fn exchange(stream: &mut (impl Read + Write), request: &Value) -> Result<Value, 
 
 fn serve_one(store: &Store, stream: &mut (impl Read + Write)) {
     let Ok(request) = read_one(stream, MAX_REQUEST) else { return };
-    let result = runner_for(store).ok_or_else(|| UNAVAILABLE.to_owned()).and_then(|runner| dispatch(store, &runner, &request));
+    let result = runner_for(store).ok_or_else(|| UNAVAILABLE.to_owned()).and_then(|runner| {
+        if request["op"] == "run" {
+            crate::door::run_on_routine_owner(store, &request)
+        } else {
+            dispatch(store, &runner, &request)
+        }
+    });
     let reply = match result { Ok(v) => json!({"ok":v}), Err(why) => json!({"error":why}) };
     let _ = writeln!(stream, "{reply}");
 }
@@ -278,6 +285,9 @@ mod tests {
         assert!(read(b"{\"op\":\"run\"}", 32).is_err());
         assert!(read(b"{\"op\":\"list\"}\n", 8).is_err());
         assert!(read(b"not-json\n", 32).is_err());
+        let values: serde_json::Map<String, Value> = (0..12).map(|i| (format!("k{i}"), json!("\u{001f}".repeat(4000)))).collect();
+        let request = json!({"op":"run", "values":values});
+        assert_eq!(read_one(&mut format!("{request}\n").as_bytes(), MAX_REQUEST).unwrap(), request);
     }
 
     /// The native engine's socket convention is private and owned under a lock. No process can
