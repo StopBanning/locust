@@ -129,12 +129,48 @@ fn reaches_no_other_site_what_it_read_cannot_leave() {
     }
 }
 
+/// The kinds of load that only ever ask, and never send.
+const LIBRARY: [&str; 3] = ["script", "style-sheet", "font"];
+
+/// Electron's own list (main/page-preview.ts), read from its file.
+fn library_hosts() -> Vec<&'static str> {
+    let electron = include_str!("../../../desktop/src/main/page-preview.ts");
+    let list = electron.split_once("export const PAGE_LIBRARY_HOSTS:").unwrap().1.split_once("= [").unwrap().1.split_once(']').unwrap().0;
+    list.split('\'').skip(1).step_by(2).collect()
+}
+
+// case: loads a library, a stylesheet and a font from the common hosts
+#[test]
+fn loads_a_library_a_stylesheet_and_a_font_from_the_common_hosts() {
+    for (address, kind) in [
+        ("https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js", "script"),
+        ("https://cdn.jsdelivr.net/npm/chart.js@4", "script"),
+        ("https://fonts.googleapis.com/css2?family=Inter", "style-sheet"),
+        ("https://fonts.gstatic.com/s/inter/v1/a.woff2", "font"),
+        ("https://CDN.JSDELIVR.NET/npm/x", "script"),
+    ] {
+        assert!(!blocked(address, kind), "{kind} {address}");
+        // Loaded into the page, never gone to.
+        assert_eq!(go(address), Go::Refuse, "{address}");
+    }
+}
+
 // case: never sends, even to a host it may load from
 #[test]
 fn never_sends_even_to_a_host_electron_loads_from() {
-    // WebKit's rules here know no method, so nothing is sent because nothing is asked for at all.
+    // WebKit's rules match no method that can be relied on, so no rule names one: every kind of load that can carry a
+    // body or a method of the page's choosing stays blocked.
     for rule in rules() { assert!(rule["trigger"].get("request-method").is_none(), "{rule}"); }
-    unreachable("https://cdn.jsdelivr.net/npm/x");
+    for host in library_hosts() {
+        for kind in KINDS.iter().filter(|kind| !LIBRARY.contains(kind)) {
+            assert!(blocked(&format!("https://{host}/npm/x"), kind), "{kind} {host}");
+        }
+    }
+    // And no rule lets anything of the web in without saying which kinds.
+    for rule in rules().iter().filter(|rule| rule["action"]["type"] == "ignore-previous-rules") {
+        let kinds: Vec<_> = rule["trigger"]["resource-type"].as_array().expect("an exemption names its kinds").iter().map(|kind| kind.as_str().unwrap()).collect();
+        assert!(kinds == ["popup"] || kinds == LIBRARY, "{rule}");
+    }
 }
 
 // case: and a look-alike address is not the host
@@ -163,8 +199,12 @@ fn a_new_window_only_ever_becomes_a_question() {
     assert_eq!(navigation(PAGE, "https://example.com/", true, false), Go::NewWindow);
     assert!(!blocked("https://example.com/", "popup"));
     let past: Vec<_> = rules().into_iter().filter(|rule| rule["action"]["type"] != "block").collect();
-    assert_eq!(past.len(), 1, "{past:?}");
-    assert_eq!(past[0]["trigger"]["resource-type"], serde_json::json!(["popup"]));
+    // The others let a library in from one of Electron's eight hosts (page-preview.ts:189-210), and no window.
+    let (libraries, asking): (Vec<_>, Vec<_>) = past.into_iter().partition(|rule| rule["trigger"]["resource-type"] == serde_json::json!(LIBRARY));
+    assert_eq!(libraries.len(), library_hosts().len(), "{libraries:?}");
+    assert_eq!(asking.len(), 1, "{asking:?}");
+    assert_eq!(asking[0]["trigger"]["resource-type"], serde_json::json!(["popup"]));
+    for host in library_hosts() { assert!(blocked(&format!("https://{host}/"), "document"), "{host}"); }
 }
 
 #[test]
@@ -280,31 +320,26 @@ fn a_finished_download_replaces_the_file_the_person_agreed_to_replace() {
     assert!(missing.is_err() && after.unwrap() == "new", "nothing to keep leaves the file alone");
 }
 
-// Electron the-network-is-written-down.test.ts:139–143 and main/page-preview.ts:189–210.
-// This is a differential witness, not the Electron case: the Native preview does not have its exception.
+// case: every host a previewed page may load from, and no other
 #[test]
-fn the_eight_electron_library_hosts_are_documented_but_blocked_in_the_rust_preview() {
-    let electron = include_str!("../../../desktop/src/main/page-preview.ts");
-    let hosts = electron.split_once("export const PAGE_LIBRARY_HOSTS:")
-        .unwrap().1.split_once("= [").unwrap().1.split_once(']').unwrap().0;
-    let hosts: Vec<_> = hosts.lines().filter_map(|line| line.trim().split_once('\''))
-        .map(|(_, host)| host.split_once('\'').unwrap().0).collect();
+fn every_host_a_previewed_page_may_load_from_is_written_down_and_no_other() {
+    let hosts = library_hosts();
     assert_eq!(hosts.len(), 8);
     let doc = include_str!("../../../../docs/NETWORK.md");
-    let disclosure = doc.split_once("**A web page in the preview.**").unwrap()
-        .1.split_once("## What stays").unwrap().0;
     assert!(doc.contains("eight public hosts"));
-    assert!(disclosure.contains("In the Electron app"));
-    assert!(disclosure.contains("blocks all network subresources, including these eight hosts"));
-    for host in hosts {
-        assert!(disclosure.contains(&format!("`{host}`")), "{host}");
-        // Native's block rules are method-independent: both web schemes are
-        // blocked, even for ordinary library loads, not just a sending request.
-        for scheme in ["https", "http", "wss", "ws", "ftp"] {
-            unreachable(&format!("{scheme}://{host}/library"));
-        }
+    let said = doc.split_once("**A web page in the preview.**").unwrap().1.split_once("## What stays").unwrap().0;
+    for host in &hosts {
+        assert!(said.contains(&format!("`{host}`")), "{host}");
+        for kind in LIBRARY { assert!(!blocked(&format!("https://{host}/library"), kind), "{kind} {host}"); }
+        for scheme in ["http", "wss", "ws", "ftp"] { unreachable(&format!("{scheme}://{host}/library")); }
     }
-    // A WebKit popup exception is never permission to load a subresource.
+    // The rules let in those eight and nothing else: one rule each, for that host alone.
+    let mut let_in: Vec<_> = rules().iter().filter(|rule| rule["trigger"]["resource-type"][0] == "script")
+        .map(|rule| rule["trigger"]["url-filter"].as_str().unwrap().to_owned()).collect();
+    let mut expected: Vec<_> = hosts.iter().map(|host| format!("^https://{}/", host.replace('.', "\\."))).collect();
+    let_in.sort();
+    expected.sort();
+    assert_eq!(let_in, expected);
     unreachable("https://example.test/not-on-the-list");
     assert!(!blocked("locust-page://0123456789abcdef01234567/local.js", "script"));
 }
