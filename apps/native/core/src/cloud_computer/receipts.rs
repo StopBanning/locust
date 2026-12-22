@@ -8,6 +8,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const MAX: u64 = 4 * 1024 * 1024;
@@ -18,6 +19,50 @@ pub(super) const PENDING: &str = "An earlier cloud computer start has no confirm
 
 pub(super) struct ReceiptFile(PathBuf);
 pub(super) struct ReceiptLock(File);
+
+pub(super) struct RepoOperation {
+    // Release the OS lock before waking the next waiter in our process.
+    _file: ReceiptLock,
+    _local: LocalOperation,
+}
+
+struct LocalOperation(PathBuf);
+
+static LOCAL_OPERATIONS: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+static LOCAL_CHANGED: Condvar = Condvar::new();
+
+#[cfg(test)]
+static LOCAL_WAITERS: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+impl LocalOperation {
+    fn try_once(path: PathBuf) -> Option<Self> {
+        let mut held = LOCAL_OPERATIONS.lock().unwrap_or_else(|e| e.into_inner());
+        held.insert(path.clone()).then(|| Self(path))
+    }
+
+    fn wait(path: PathBuf) -> Self {
+        let mut held = LOCAL_OPERATIONS.lock().unwrap_or_else(|e| e.into_inner());
+        while held.contains(&path) {
+            #[cfg(test)]
+            LOCAL_WAITERS.lock().unwrap().insert(path.clone());
+            held = LOCAL_CHANGED.wait(held).unwrap_or_else(|e| e.into_inner());
+        }
+        #[cfg(test)]
+        LOCAL_WAITERS.lock().unwrap().remove(&path);
+        held.insert(path.clone());
+        Self(path)
+    }
+}
+
+impl Drop for LocalOperation {
+    fn drop(&mut self) {
+        LOCAL_OPERATIONS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+        LOCAL_CHANGED.notify_all();
+    }
+}
 
 #[derive(Default)]
 struct Pending {
@@ -95,20 +140,45 @@ impl ReceiptFile {
     /// One provider operation per normalized repository; paid work does not
     /// monopolize the shared receipt writer. Never delete lock files, since a
     /// waiter may already hold an open descriptor for that inode.
-    pub(super) fn operation(&self, repo: &str) -> Result<ReceiptLock, String> {
+    pub(super) fn operation(&self, repo: &str) -> Result<RepoOperation, String> {
+        let path = self.operation_path(repo)?;
+        let local = LocalOperation::wait(path.clone());
+        let file = lock_file(&path).map_err(|why| {
+            if why == BUSY {
+                "This repository’s cloud computer is busy. Try again.".into()
+            } else {
+                why
+            }
+        })?;
+        Ok(RepoOperation {
+            _file: file,
+            _local: local,
+        })
+    }
+
+    pub(super) fn operation_if_free(&self, repo: &str) -> Option<RepoOperation> {
+        let path = self.operation_path(repo).ok()?;
+        let local = LocalOperation::try_once(path.clone())?;
+        let file = lock_file(&path).ok()?;
+        Some(RepoOperation {
+            _file: file,
+            _local: local,
+        })
+    }
+
+    fn operation_path(&self, repo: &str) -> Result<PathBuf, String> {
         if !valid_repo(repo) {
             return Err(UNREADABLE.into());
         }
         let digest = Sha256::digest(repo.to_ascii_lowercase().as_bytes());
         let mut name = self.0.as_os_str().to_owned();
         name.push(format!(".{digest:x}.repo-lock"));
-        lock_file(Path::new(&name)).map_err(|why| {
-            if why == BUSY {
-                "This repository’s cloud computer is busy. Try again.".into()
-            } else {
-                why
-            }
-        })
+        Ok(PathBuf::from(name))
+    }
+
+    pub(super) fn pending_for(&self, repo: &str) -> io::Result<bool> {
+        let (_, held, _) = self.snapshot()?;
+        Ok(held.legacy_global || held.repos.contains(&repo.to_ascii_lowercase()))
     }
 
     pub(super) fn update(&self) -> Result<ReceiptUpdate<'_>, String> {

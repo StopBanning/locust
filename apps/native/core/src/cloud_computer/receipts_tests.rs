@@ -808,3 +808,140 @@ fn an_older_provider_reply_merges_into_the_latest_receipts() {
     assert_eq!(saved["pending"], false);
     assert!(saved.get("pendingRepos").is_none());
 }
+
+#[test]
+fn owned_refresh_needs_only_the_account_scoped_list_while_repo_gate_is_held() {
+    let f = Fixture::new(Some(EMPTY));
+    old_receipt(&f, true);
+    let receipt = ReceiptFile(f.local.clone());
+    let held = receipt.operation(REPO).unwrap();
+    let (done, finish) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let gh = |req: GhRequest<'_>| {
+                assert_eq!(req.args[0], "codespace", "a verified ordinary read must not ask /user again");
+                assert_eq!(req.args[1], "list");
+                answer(0, r#"[{"name":"owned-space","displayName":"locust-hearth","repository":"acme/hearth","state":"Available"}]"#)
+            };
+            let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+            let _ = done.send(host.find(REPO));
+        });
+        let read = finish.recv_timeout(std::time::Duration::from_secs(30));
+        drop(held);
+        assert_eq!(read.unwrap().unwrap().unwrap().name, NAMED);
+    });
+}
+
+#[test]
+fn refresh_during_create_ignores_an_early_listed_name_until_its_receipt_lands() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Mutex, mpsc};
+    let f = Fixture::new(Some(EMPTY));
+    let started = AtomicBool::new(false);
+    let (entered, observe) = mpsc::sync_channel(1);
+    let (release, wait) = mpsc::sync_channel(1);
+    let wait = Mutex::new(wait);
+    let makes = AtomicUsize::new(0);
+    let gh = |req: GhRequest<'_>| match req.args[1].as_str() {
+        "--hostname" => answer(1, ""),
+        "list" if started.load(Ordering::Acquire) => answer(
+            0,
+            r#"[{"name":"owned-space","displayName":"locust-hearth","repository":"acme/hearth","state":"Available"}]"#,
+        ),
+        "list" => answer(0, "[]"),
+        "create" => {
+            makes.fetch_add(1, Ordering::Relaxed);
+            started.store(true, Ordering::Release);
+            let _ = entered.try_send(());
+            let _ = wait
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(30));
+            answer(0, "owned-space\n")
+        }
+        other => panic!("unexpected fake request {other}"),
+    };
+    // Initialize the file before either worker opens it.
+    let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    std::thread::scope(|scope| {
+        let create = scope.spawn(|| host.make(REPO, None));
+        observe
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        let (done, finish) = mpsc::channel();
+        let done_scope = done.clone();
+        let f = &f;
+        scope.spawn(move || {
+            let reader =
+                CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+            let _ = done_scope.send(reader.find(REPO));
+        });
+        let refreshing = finish.recv_timeout(std::time::Duration::from_secs(30));
+        release.send(()).unwrap();
+        assert_eq!(create.join().unwrap().unwrap(), NAMED);
+        assert!(refreshing.unwrap().unwrap().is_none());
+        assert_eq!(makes.load(Ordering::Relaxed), 1);
+    });
+}
+
+#[test]
+fn repository_mutation_refuses_an_external_owner_without_stranding_the_local_gate() {
+    let f = Fixture::new(Some(EMPTY));
+    let file = ReceiptFile(f.local.clone());
+    let external = lock_file(&file.operation_path(REPO).unwrap()).unwrap();
+    // Another process has only the OS lock, never this process's local gate.
+    assert!(file.operation(REPO).is_err());
+    drop(external);
+    assert!(file.operation(REPO).is_ok());
+}
+
+#[test]
+fn two_owned_workers_wait_then_recheck_the_paid_claim_without_creating_twice() {
+    use std::sync::{Mutex, mpsc};
+    use std::time::{Duration, Instant};
+
+    let f = Fixture::new(Some(EMPTY));
+    let (entered, observe) = mpsc::sync_channel(1);
+    let (release, wait) = mpsc::sync_channel(1);
+    let wait = Mutex::new(wait);
+    let makes = AtomicUsize::new(0);
+    let gh = |req: GhRequest<'_>| match req.args[1].as_str() {
+        "--hostname" => answer(1, ""),
+        "list" => answer(0, "[]"),
+        "create" => {
+            makes.fetch_add(1, Ordering::Relaxed);
+            let _ = entered.try_send(());
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(30));
+            answer(-1, "")
+        }
+        other => panic!("unexpected fake request {other}"),
+    };
+    let open = || CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    let key = ReceiptFile(f.local.clone()).operation_path(REPO).unwrap();
+    std::thread::scope(|scope| {
+        let release = release;
+        let owner = open();
+        let first = scope.spawn(move || owner.make(REPO, None));
+        observe.recv_timeout(Duration::from_secs(30)).unwrap();
+        let other = open();
+        let (done, completion) = mpsc::channel();
+        scope.spawn(move || {
+            let _ = done.send(other.make("Acme/HEARTH", None));
+        });
+        let ceiling = Instant::now() + Duration::from_secs(30);
+        while !LOCAL_WAITERS.lock().unwrap().contains(&key) {
+            assert!(
+                matches!(completion.try_recv(), Err(mpsc::TryRecvError::Empty)),
+                "another own request refused rather than waited"
+            );
+            assert!(Instant::now() < ceiling);
+            std::thread::yield_now();
+        }
+        assert_eq!(makes.load(Ordering::Relaxed), 1);
+        release.send(()).unwrap();
+        assert!(first.join().unwrap().is_err());
+        let settled = completion.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(reason(settled.unwrap_err()), PENDING);
+        assert_eq!(makes.load(Ordering::Relaxed), 1);
+    });
+}
