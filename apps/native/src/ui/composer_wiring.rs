@@ -272,8 +272,8 @@ fn load_startup_appearance(s: &mut State, store: &store::Store, platform: &str) 
     s.settings_panel.glass_ground = prefs.glass_ground;
 }
 
-pub(super) fn rekey_queue(s: &mut State, from: &str, to: &str) {
-    queue_io::rekey(s, from, to);
+pub(super) fn rekey_queue(s: &mut State, from: &str, to: &str, hold: bool) {
+    queue_io::rekey(s, from, to, hold);
 }
 
 pub(super) fn persist_queue(s: &mut State) -> bool {

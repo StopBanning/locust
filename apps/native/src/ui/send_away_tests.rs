@@ -1660,3 +1660,20 @@ fn two_conversations_can_stop_while_the_first_reply_is_held() {
     assert_eq!(stop_offered(&rt), Some(false), "the first Stop remains acknowledged");
     assert_eq!(turns.stops(), ["first-start", "second-start"]);
 }
+
+// App.tsx:6136–6140 rekeys on a receipt, never admits a later first send as the earlier one.
+#[test]
+fn job189_an_unconfirmed_starts_queue_cannot_go_behind_a_later_send() {
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    let _folder = with_a_queue_file(&mut rt);
+    enter(&mut rt, "its original queued words");
+    press(&mut rt, "sidebar-home-button");
+    answer(&mut rt, &second, &landed, Err("Locust's engine did not answer: fixture disconnect".into()));
+    assert_eq!(queued_under(&rt), [(fresh.as_str(), "its original queued words")]);
+    assert!(rt.state.queue_rows[0].restored);
+    // This receipt is for the earlier, still distinct run; it must not take this one's saved words.
+    answer(&mut rt, &first, &landed, started("first-start"));
+    assert_eq!(queued_under(&rt), [(fresh.as_str(), "its original queued words")]);
+    assert!(matches!(composer_wiring::queue_verdict_for(&rt.state, &rt.state.queue_rows[0]).1, composer::QueuedVerdict::Held { .. }));
+    assert!(rt.state.queue_send_now.is_none());
+}

@@ -3418,7 +3418,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 Err(error) => {
                     // A refused send may be the runner finding the conversation's folder gone: the chip looks again.
                     thread_view::forget_run_folders();
-                    if let Some(origin) = &origin { send_away::queue_refused(s, origin); }
+                    if let Some(origin) = &origin { send_away::queue_refused(s, origin, send_away::unconfirmed(&error)); }
                     s.scout.in_flight_comment_card = None;
                     let stop_pressed = s.stop_when_named.take().is_some();
                     if origin.is_some() && send_away::unconfirmed(&error) {

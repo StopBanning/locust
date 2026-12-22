@@ -102,10 +102,10 @@ pub(super) fn starting_queue_key(s: &State) -> Option<&str> {
 
 /// A refused first send has no row left to edit its queued words. Preserve Native's
 /// existing held/editable queue at the origin rather than orphaning its new address.
-pub(super) fn queue_refused(s: &mut State, origin: &Origin) {
+pub(super) fn queue_refused(s: &mut State, origin: &Origin, unconfirmed: bool) {
     if let Some(from) = &origin.queue_key && *from != origin.draft_key {
         if s.queue_send_now.as_ref() == Some(from) { s.queue_send_now = None; }
-        queue_accepted(s, from, &origin.draft_key);
+        move_queue(s, from, &origin.draft_key, unconfirmed);
     }
 }
 
@@ -323,7 +323,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                         composer_wiring::requeue_detached(s, row, originals, &error)
                     }
                 });
-                queue_refused(s, &send.origin);
+                queue_refused(s, &send.origin, unconfirmed);
                 let key = &send.origin.draft_key;
                 if unconfirmed {
                     remember_unconfirmed_stop(s, send.window_send_id.take(), send.stop_when_named.take().is_some());
@@ -559,14 +559,18 @@ pub(super) fn return_draft(s: &mut State, origin: &Origin, why: &str) {
 }
 
 pub(super) fn queue_accepted(s: &mut State, from: &str, to: &str) {
+    move_queue(s, from, to, false);
+}
+
+fn move_queue(s: &mut State, from: &str, to: &str, hold: bool) {
     if from == to { return; }
     if s.queue_send_now.as_deref() == Some(from) {
         s.queue_send_now = Some(to.to_owned());
     }
     if s.queue_io.managed() {
-        composer_wiring::rekey_queue(s, from, to);
+        composer_wiring::rekey_queue(s, from, to, hold);
     } else if s.queue_rows.iter().any(|row| row.key == from) {
-        s.queue_rows = composer::queue::requeued_rows(&s.queue_rows, from, to);
+        composer::queue::rekey_start_rows(&mut s.queue_rows, from, to, hold);
         persist_queue(s);
     }
 }
