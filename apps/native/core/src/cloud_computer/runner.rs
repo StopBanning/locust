@@ -57,25 +57,48 @@ impl Running {
         Ok(running)
     }
     fn status(&mut self) -> io::Result<Option<i32>> {
-        let Some(child) = self.child.as_mut() else {
+        let Some(child) = self.child.as_ref() else {
             return Ok(Some(1));
         };
-        if let Some(status) = child.try_wait()? {
-            self.child = None;
-            Ok(Some(status.code().unwrap_or(1)))
-        } else {
-            Ok(None)
+        // SAFETY: siginfo is a C output struct. WNOWAIT leaves the leader
+        // waitable, so its pid cannot be reused before we signal its group.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                child.id() as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if result < 0 {
+            let err = io::Error::last_os_error();
+            return if err.kind() == io::ErrorKind::Interrupted {
+                Ok(None)
+            } else {
+                Err(err)
+            };
         }
+        if unsafe { info.si_pid() } == 0 {
+            return Ok(None);
+        }
+        let mut child = self.child.take().unwrap();
+        kill_group(&mut child);
+        Ok(Some(child.wait()?.code().unwrap_or(1)))
     }
+}
+
+fn kill_group(child: &mut Child) {
+    // SAFETY: spawn created a private process group; its leader has not been reaped.
+    unsafe {
+        libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
+    }
+    let _ = child.kill();
 }
 impl Drop for Running {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            // SAFETY: spawn created a private process group; its leader has not been reaped.
-            unsafe {
-                libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
-            }
-            let _ = child.kill();
+            kill_group(&mut child);
             let _ = child.wait();
         }
     }
@@ -165,6 +188,7 @@ fn once(command: &mut Command, mut input: &[u8], timeout: Duration, limit: usize
         // if a descendant inherited the pipe and its parent has already exited.
         if running.stdout.is_none() && running.stderr.is_none() {
             match running.status() {
+                Ok(Some(0)) if !input.is_empty() => break 1,
                 Ok(Some(code)) => break code,
                 Ok(None) => (),
                 Err(_) => break 1,

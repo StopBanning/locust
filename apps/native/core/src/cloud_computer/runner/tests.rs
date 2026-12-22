@@ -142,3 +142,33 @@ fn loopback_requires_an_http_answer_and_two_live_processes() {
     assert!(!io.reaches(relay, forward, port, Duration::from_secs(1)));
     assert!(io.port_free(port));
 }
+
+#[test]
+fn successful_exit_cannot_approve_a_truncated_input() {
+    let bytes = vec![0x6b; 1024 * 1024];
+    assert_ne!(
+        gh("exec 0<&-; exit 0", Some(&bytes), Duration::from_secs(3)).code,
+        0
+    );
+}
+
+#[test]
+fn ended_sign_in_leader_cannot_leave_an_inherited_pipe_open() {
+    let mut io = LocalSignIn::new(SH.into());
+    let id = io.start(&args("sleep 30 & exit 0")).unwrap();
+    let started = Instant::now();
+    while io.live(id) {
+        assert!(started.elapsed() < Duration::from_secs(3));
+        thread::sleep(TICK);
+    }
+    let mut ended = false;
+    while started.elapsed() < Duration::from_secs(2) {
+        if let SignInEvent::Exited { process, .. } = io.next_event(Duration::from_millis(100)) {
+            assert_eq!(process, id);
+            ended = true;
+            break;
+        }
+    }
+    // A background sleep keeps the parent's stdout and stderr write ends.
+    assert!(ended, "the abandoned sign-in pipe never closed");
+}
