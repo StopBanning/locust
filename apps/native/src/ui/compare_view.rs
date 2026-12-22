@@ -2648,6 +2648,8 @@ fn open_picker(s: &mut State, at: usize, slot_picker: bool) {
     // RoutePicker.tsx:417–418: a new picker starts with no search and its folds closed.
     s.older_models_open = false;
     s.model_query = Default::default();
+    // RoutePicker.tsx:421–430: the same picker, opened on its search.
+    s.model_query.focused = true;
     crate::picker_limits::opened(s);
     s.compare.slot_picker = slot_picker;
     s.compare.model_menu = Some(at);

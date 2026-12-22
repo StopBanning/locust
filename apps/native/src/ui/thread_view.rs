@@ -1574,6 +1574,8 @@ pub(super) fn model_picker_for(
     };
     // Presses of the rows a search leaves: Enter takes the one model left (RoutePicker.tsx:505–518).
     let presses: std::cell::RefCell<Vec<std::rc::Rc<dyn Fn(&mut State)>>> = Default::default();
+    // Every row that can be pressed, Recent's too, top to bottom: a digit presses one (RoutePicker.tsx:456–471).
+    let digit_rows: std::cell::RefCell<Vec<std::rc::Rc<dyn Fn(&mut State)>>> = Default::default();
     // Capture the source with the drawn rows. A later press from this menu cannot act on a reopened menu's new run.
     let handoff_source = (purpose == PickerFor::Turn && s.model_menu.as_deref() == Some(id)).then_some(s.handoff_menu.as_ref()).flatten();
     let effort = handoff_source.and(s.handoff_effort.as_deref()).or(effort);
@@ -1661,7 +1663,9 @@ pub(super) fn model_picker_for(
             let mut drawn = row_of(label.clone(), detail, look).key(row_key.clone()).label(said);
             if let Some(ticked) = crate::compare_view::ticked(s, place, &route) { drawn = drawn.checked(ticked); }
             if can {
-                drawn = drawn.on_press(move |s: &mut State| crate::compare_view::choose_model(s, place, route.clone()));
+                let press: std::rc::Rc<dyn Fn(&mut State)> = std::rc::Rc::new(move |s: &mut State| crate::compare_view::choose_model(s, place, route.clone()));
+                digit_rows.borrow_mut().push(press.clone());
+                drawn = drawn.on_press(move |s: &mut State| press(s));
             }
             list = list.child(crate::hover::tip(s, l, &format!("{row_key}-tip"), refused.as_deref().unwrap_or(&label), drawn));
             continue;
@@ -1674,11 +1678,13 @@ pub(super) fn model_picker_for(
             list = list.child(drawn);
             continue;
         }
-        list = list.child(drawn.on_press(move |s:&mut State| {
+        let press: std::rc::Rc<dyn Fn(&mut State)> = std::rc::Rc::new(move |s:&mut State| {
             let effort = locust_core::effort_levels::effort_after_route_change(keep.as_deref(), &levels, runtime_default.as_deref());
             apply_model_pick(s, &target, TurnPick {model:choice.clone(),effort,runtime:runtime.clone(),account:Some(None)}, for_team, drawn_source.as_ref());
             s.model_menu=None;
-        }));
+        });
+        digit_rows.borrow_mut().push(press.clone());
+        list = list.child(drawn.on_press(move |s: &mut State| press(s)));
     }
     // orderRouteRows: groups by what can run, alphabetical inside a band; inside a group the route in use, then what was
     // used, the flagships, the rest.
@@ -1872,6 +1878,7 @@ pub(super) fn model_picker_for(
             };
             if can {
                 presses.borrow_mut().push(press.clone());
+                digit_rows.borrow_mut().push(press.clone());
                 drawn = drawn.on_press(move |s: &mut State| press(s));
             }
             crate::hover::tip(s, l, &tip_key, refused.as_deref().unwrap_or(&title), drawn)
@@ -1979,7 +1986,19 @@ pub(super) fn model_picker_for(
                     }
                 }),
         );
-    crate::window_glass::frosted_surface(s, l.dark, picker_card_with(l, Some(head), list, Some(foot)))
+    // menuDigit.ts via RoutePicker.tsx:456–471: 1-9 press that row. A digit typed in the search is the search's: the field
+    // keeps its keys, as `isTypingTarget` leaves them. A press anywhere else in the picker gives it the keys, as a press
+    // off the field leaves Electron's focus on the page.
+    let digit_rows = digit_rows.into_inner();
+    let card = picker_card_with(l, Some(head), list, Some(foot)).focusable(true).no_focus_ring().on_key(move |s: &mut State, event: &KeyEvent, _: &mut Tx| {
+        use crate::look::select_keys::{Held, menu_row_from_digit};
+        let Key::Text(typed) = &event.key else { return false };
+        let held = Held { ctrl: event.mods.ctrl, meta: event.mods.cmd, alt: event.mods.alt, shift: event.mods.shift };
+        let Some(press) = menu_row_from_digit(typed, held, false).and_then(|nth| digit_rows.get(nth)) else { return false };
+        press(s);
+        true
+    });
+    crate::window_glass::frosted_surface(s, l.dark, card)
 }
 
 /// RoutePicker.tsx:546: a compared row's name, then its state, then why it cannot be picked, and nothing twice.

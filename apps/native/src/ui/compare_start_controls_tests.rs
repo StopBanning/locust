@@ -768,3 +768,30 @@ fn a_signed_out_agents_rows_cannot_be_pressed_in_the_ordinary_picker() {
     assert!(rt.state.model_menu.is_none(), "a signed-in agent's row still picks");
     assert!(rt.state.picks.values().any(|pick| pick.model == "m2"));
 }
+
+// RoutePicker.tsx:421-430: the picker opens with its search focused, so a digit typed is a search. RoutePicker.tsx:456-471
+// (menuDigit.ts): a digit no text field takes presses the nth row that can be pressed, counting from the top.
+#[test]
+fn the_ordinary_picker_opens_on_its_search_and_a_digit_presses_its_row() {
+    let (_dirs, _store, mut rt) = window();
+    ordinary_picker(&mut rt);
+    assert!(one(&rt, "model-search").focused, "the search has the focus");
+    rt.key(Key::Text("3".into()).into());
+    settle(&mut rt);
+    assert_eq!(rt.state.model_query.text, "3", "typed into the search");
+    rt.update(|s, _| s.model_query.clear());
+    // A press in the picker off its search, in the head's padding at its right end.
+    let [x, y, w, _] = one(&rt, "model-picker").rect;
+    rt.pointer_down(x + w - 4.0, y + 4.0);
+    rt.pointer_up(x + w - 4.0, y + 4.0);
+    settle(&mut rt);
+    assert!(rt.state.model_menu.is_some(), "a press inside the picker leaves it open");
+    assert!(!one(&rt, "model-search").focused, "and the search without the focus");
+    rt.key(Key::Text("3".into()).into());
+    settle(&mut rt);
+    assert!(rt.state.model_menu.is_some(), "the third row is a signed-out agent's: nothing to press");
+    rt.key(Key::Text("2".into()).into());
+    settle(&mut rt);
+    assert!(rt.state.model_menu.is_none(), "2 pressed the second row");
+    assert!(rt.state.picks.values().any(|pick| pick.model == "m2"), "{:?}", rt.state.picks.values().map(|p| &p.model).collect::<Vec<_>>());
+}
