@@ -1050,6 +1050,23 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         self.remember_agent(name, agent, CloudAgentState::SignedOut)
     }
 
+    /// Stop only the named owned computer; the agent's saved sign-in survives.
+    /// Electron cloud-turns.ts:650–656 forgets only this computer's readiness.
+    pub(crate) fn stop_computer(
+        &self,
+        name: &str,
+        stop: impl FnOnce(&C, &str) -> Result<(), String>,
+    ) -> Result<(), CloudComputerError> {
+        if !safe_computer_identity(name) {
+            return Err(CloudComputerError::Other("That cloud computer is not on GitHub any more.".into()));
+        }
+        stop(self.computers, name).map_err(|message|
+            Self::provider_step_error("Your cloud computer did not stop", "Your cloud computer did not stop.", message))?;
+        self.ready.lock().unwrap_or_else(|e| e.into_inner())
+            .retain(|key, _| key != name && !key.strip_prefix(name).is_some_and(|rest| rest.starts_with('/')));
+        Ok(())
+    }
+
     /// The same provider's explicit removal callback must succeed first (Electron
     /// cloud-turns.ts:660–668). Keep historical turns and hours; forget only this
     /// machine's ready entries and saved sign-ins. No caller in the app yet.

@@ -516,7 +516,9 @@ impl Inner {
             } => Ok(Reply::PullRequest(
                 turns.pull_request(&mission_id, &message),
             )),
-            Request::Stop(name) => host.stop(&name).map(|()| Reply::Done).map_err(other),
+            Request::Stop(name) => turns
+                .stop_computer(&name, CloudComputerHost::stop)
+                .map(|()| Reply::Done),
             Request::Remove(name) => turns
                 .remove_computer(&name, CloudComputerHost::remove)
                 .map(|()| Reply::Done),
@@ -551,7 +553,7 @@ impl Inner {
                     mutation: &self.mutation,
                     ended: std::cell::Cell::new(false),
                 };
-                Ok(Reply::Dispatch(dispatch_cloud_turn(
+                let result = dispatch_cloud_turn(
                     CloudDispatchInput {
                         mission_id: &input.mission_id,
                         folder: &input.folder,
@@ -565,7 +567,13 @@ impl Inner {
                     },
                     &adapter,
                     &mut |phase| progress(Progress::Prepare(phase)),
-                )))
+                );
+                if result.is_ok() && !adapter.ended.get() {
+                    return Err(other(
+                        "The cloud turn did not finish here. Locust will read its changes next time.",
+                    ));
+                }
+                Ok(Reply::Dispatch(result))
             }
             Request::Setup {
                 folder,
