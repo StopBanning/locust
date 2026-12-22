@@ -1572,6 +1572,20 @@ fn job189_detached_start_has_a_real_row_before_the_recent_read() {
     let rows = recent_as_missions(&rt.state);
     assert_eq!(rows.iter().filter(|row| row.title == WORDS).map(|row| row.mission_id.as_str()).collect::<Vec<_>>(), ["first-start"]);
     is_on_screen_after_receipt(&rt, SECOND);
+    let mate = rt.state.flight.as_ref().unwrap().teammate_id.clone();
+    rt.update(|s, _| s.sidebar_face_filter = Some(mate));
+    rt.frame(0.05);
+    let (x, y) = rt.find("conversation-open-first-start").expect("admitted row stays under its own face filter");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(0.05);
+    // App.tsx:1166–1168,1299–1321: a receipt makes this a live run before history.
+    let menu = rt.state.row_menu.as_ref().expect("real admitted row opens its menu");
+    assert_eq!(menu.target, "first-start");
+    let assign = menu.items.iter().find(|item| item.label == "Assign to").unwrap();
+    assert_eq!(assign.disabled_reason.as_deref(), Some("Wait for the run to finish before handing it over."));
+    rt.key(rune::Key::Escape.into());
+    rt.frame(0.05);
     press(&mut rt, "conversation-open-first-start");
     assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("first-start"), "receipt's row opens");
     rt.update(|s, _| s.recent.push(ConversationRow {
