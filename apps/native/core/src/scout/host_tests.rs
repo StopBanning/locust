@@ -13,7 +13,7 @@ use crate::people::{record_owner, save_teammate_id, team};
 use crate::store::Store;
 use crate::workspace_settings::{self, workspace_id_for};
 
-use super::host::{ScoutHost, ScoutHostDeps, is_free_route};
+use super::host::{ScoutHost, ScoutHostDeps, is_free_route, on_diagnostic};
 use super::scheduler::FakeScheduler;
 use super::{AnswerResult, ScoutDeps, ScoutRoute};
 
@@ -1077,6 +1077,18 @@ fn scout_feed_provider_refusal_arrives_while_the_turn_is_still_running() {
     crate::engine_process::announce_provider_refused(temp.store.root(), "look_feed", "Another notice");
     take_feed_line(&temp.store, &mut wire);
     assert_eq!(host.scout.state(), settled);
+    crate::engine_process::close_notice_streams_for_test(temp.store.root());
+}
+
+#[test]
+fn scout_feed_carries_a_refusal_the_engine_itself_met_to_a_window_in_another_process() {
+    // No host here: this process is the engine, and the window that shows the cards is at the far end of the feed.
+    let temp = HostTemp::new("feed-engine-refusal");
+    let mut wire = attach_feed(&temp.store);
+    on_diagnostic(&temp.store, "look_feed", &json!({ "code": "opencode.working", "detail": "Reading files." }));
+    on_diagnostic(&temp.store, "look_feed", &json!({ "code": "opencode.runtime_error", "detail": "The provider is out of room." }));
+    let line = take_feed_line(&temp.store, &mut wire);
+    assert!(line.contains("look_feed") && line.contains("The provider is out of room."), "the first notice is the refusal: {line}");
     crate::engine_process::close_notice_streams_for_test(temp.store.root());
 }
 
