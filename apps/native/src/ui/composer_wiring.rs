@@ -142,6 +142,7 @@ pub(super) fn fill_draft(s: &mut State, target: &composer::DraftTarget, text: St
 }
 
 pub(super) fn queue_key_now(s: &State) -> Option<String> {
+    if let Some(key) = crate::send_away::starting_queue_key(s) { return Some(key.to_owned()); }
     composer_target(s)?
         .conversation_id()
         .map(str::to_owned)
@@ -183,9 +184,9 @@ fn on_an_empty_box(s: &State) -> bool {
 
 fn queued_run(s: &State, row: &composer::QueuedRow) -> (bool, Option<&'static str>) {
     let key = row.wait_for.as_deref().unwrap_or(&row.key);
+    // A detached starting row still owns its queue, even while a different box is on screen.
+    if crate::send_away::holds_queue(s, key) { return (true, Some("running")); }
     if row.wait_for.is_none() && queue_key_now(s).as_deref() == Some(key) {
-        // The start it was queued on is still with the host, though the person has left that row.
-        if crate::send_away::holds_queue(s, key) { return (true, Some("running")); }
         let running = queue_on_screen_running(s);
         // App.tsx:7344 `shownKey === undefined`: with no conversation on screen, nothing goes without a press.
         let phase = Some(queue_phase(s)).filter(|phase| running || *phase != "completed" || !on_an_empty_box(s));
@@ -269,6 +270,10 @@ fn load_startup_appearance(s: &mut State, store: &store::Store, platform: &str) 
     s.settings_panel.theme = prefs.theme;
     s.settings_panel.look = prefs.look;
     s.settings_panel.glass_ground = prefs.glass_ground;
+}
+
+pub(super) fn rekey_queue(s: &mut State, from: &str, to: &str) {
+    queue_io::rekey(s, from, to);
 }
 
 pub(super) fn persist_queue(s: &mut State) -> bool {

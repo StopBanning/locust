@@ -3329,7 +3329,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     edit_message::sent(s, &started.conversation_id);
                     s.queue_in_flight = None;
                     s.queue_originals.clear();
-                    // A start that owns no queue leaves what waits under the shared key to the one that does.
+                    // The acknowledged start replaces only its own temporary queue address.
                     let from = match &origin {
                         Some(origin) => origin.queue_key.clone(),
                         None => queue_key_now(s),
@@ -3415,6 +3415,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 Err(error) => {
                     // A refused send may be the runner finding the conversation's folder gone: the chip looks again.
                     thread_view::forget_run_folders();
+                    if let Some(origin) = &origin { send_away::queue_refused(s, origin); }
                     s.scout.in_flight_comment_card = None;
                     if origin.is_some() && send_away::unconfirmed(&error) {
                         if let Some(row) = s.queue_in_flight.take() {

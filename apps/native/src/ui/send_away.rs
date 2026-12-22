@@ -75,30 +75,40 @@ pub(super) fn pending_here(s: &State) -> bool {
     s.detached_sends.iter().any(|send| key.as_deref() == Some(send.origin.draft_key.as_str()))
 }
 
-/// Whether an unanswered send from here keeps the box from sending. A reply waits for the one before it.
-/// A new conversation does not (Electron boxDrafts.ts:11–13, App.tsx:5771: every start has its own row),
-/// unless queued messages still belong to the earlier start: both starts share one queue key.
+/// App.tsx:5759: an independent first send never waits behind the unnamed start it left.
 pub(super) fn blocks_send(s: &State) -> bool {
-    if !pending_here(s) { return false; }
-    if composer_target(s).is_none_or(|target| target.conversation_id().is_some()) { return true; }
-    let Some(key) = conversation_draft_key(s) else { return true };
-    s.queue_io.writing()
-        || s.queue_rows.iter().any(|row| row.key == key)
-        || s.detached_sends.iter().any(|send| send.origin.draft_key == key && send.queued.is_some())
+    pending_here(s) && composer_target(s).is_none_or(|target| target.conversation_id().is_some())
 }
 
-/// A send leaves the box. Messages queued from now on belong to it, not to an earlier start from the same place.
-pub(super) fn begin(s: &mut State, origin: Origin) {
-    for earlier in &mut s.detached_sends {
-        if earlier.origin.draft_key == origin.draft_key { earlier.origin.queue_key = None; }
+/// The origin still identifies the draft to restore after a refusal. NEXT belongs to a
+/// different address: the one specific send (App.tsx:5759,6136–6140,7378–7390).
+pub(super) fn begin(s: &mut State, mut origin: Origin) {
+    if origin.draft_key.starts_with("pending:") {
+        let pending = format!("pending:{}", composer::new_queue_id());
+        if let Some(from) = &origin.queue_key {
+            queue_accepted(s, from, &pending);
+        }
+        origin.queue_key = Some(pending);
     }
     s.send_origin = Some(origin);
     s.send_starts += 1;
     s.send_start = Start { attempt: s.send_starts, mode: s.composer_mode.clone(), named: None };
 }
 
-/// Whether the messages queued under the box's key are the start's on screen. Every start from one place shares that
-/// key, and only one of them may own what waits under it.
+pub(super) fn starting_queue_key(s: &State) -> Option<&str> {
+    if !on_starting_row(s) { return None; }
+    s.send_origin.as_ref()?.queue_key.as_deref()
+}
+
+/// A refused first send has no row left to edit its queued words. Preserve Native's
+/// existing held/editable queue at the origin rather than orphaning its new address.
+pub(super) fn queue_refused(s: &mut State, origin: &Origin) {
+    if let Some(from) = &origin.queue_key && *from != origin.draft_key {
+        queue_accepted(s, from, &origin.draft_key);
+    }
+}
+
+/// Whether the start on screen owns a queue address (as distinct from its draft's key).
 pub(super) fn owns_queue(s: &State) -> bool {
     s.send_origin.as_ref().is_none_or(|origin| origin.queue_key.is_some())
 }
@@ -108,8 +118,7 @@ pub(super) fn holds_queue(s: &State, key: &str) -> bool {
     s.detached_sends.iter().any(|send| send.origin.queue_key.as_deref() == Some(key))
 }
 
-/// A message is about to be queued on the start on screen, so what waits under the shared key becomes that start's.
-/// False while the key still holds, or is being written with, another start's message.
+/// A legacy flight without a queue address must not take a different send's queue.
 pub(super) fn claim_queue(s: &mut State) -> bool {
     if owns_queue(s) { return true; }
     let Some(key) = s.send_origin.as_ref().map(|origin| origin.draft_key.clone()) else { return true };
@@ -313,6 +322,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                         composer_wiring::requeue_detached(s, row, originals, &error)
                     }
                 });
+                queue_refused(s, &send.origin);
                 let key = &send.origin.draft_key;
                 if unconfirmed {
                     refresh_recent(s);
@@ -493,11 +503,16 @@ pub(super) fn return_draft(s: &mut State, origin: &Origin, why: &str) {
 }
 
 pub(super) fn queue_accepted(s: &mut State, from: &str, to: &str) {
-    s.queue_rows = composer::queue::requeued_rows(&s.queue_rows, from, to);
+    if from == to { return; }
     if s.queue_send_now.as_deref() == Some(from) {
         s.queue_send_now = Some(to.to_owned());
     }
-    persist_queue(s);
+    if s.queue_io.managed() {
+        composer_wiring::rekey_queue(s, from, to);
+    } else if s.queue_rows.iter().any(|row| row.key == from) {
+        s.queue_rows = composer::queue::requeued_rows(&s.queue_rows, from, to);
+        persist_queue(s);
+    }
 }
 
 pub(super) fn refusal(s: &State) -> Option<&String> {
