@@ -2484,7 +2484,9 @@ fn parse_url_host_path(url: &str) -> Option<(String, String)> {
     let end = rest
         .find(['/', '?', '#', ' ', '\'', '"'])
         .unwrap_or(rest.len());
-    let host = rest[..end].to_string();
+    // What stands before the last `@` is a user name and password, never the server (`new URL(url).host`).
+    let authority = &rest[..end];
+    let host = authority.rsplit('@').next().unwrap_or(authority).to_string();
     if host.is_empty() {
         return None;
     }
@@ -2746,3 +2748,7 @@ mod command_plain_words_case_tests;
 #[cfg(test)]
 #[path = "command_plain_gh_tests.rs"]
 mod command_plain_gh_tests;
+
+#[cfg(test)]
+#[path = "command_plain_url_host_tests.rs"]
+mod url_host_tests;
