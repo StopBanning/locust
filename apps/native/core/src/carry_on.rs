@@ -392,7 +392,8 @@ fn action_name(p: &Value) -> String {
         Some(w) if !w.is_empty() && w != name => format!("{head}: {w}"),
         _ => head,
     };
-    full.chars().take(300).collect()
+    // checkpoint.ts `.slice(0, 300)` counts UTF-16 units, as the reader does.
+    crate::ledger_write::utf16_cut(&full, 300)
 }
 
 /// reconcileMission: the checkpoint a stopped turn gets, from its ledger alone. `incomplete` is a ledger that stopped
@@ -445,7 +446,8 @@ pub fn reconcile(metadata: &Value, events: &[Value], incomplete: bool, reason: &
             e["type"].as_str().unwrap_or("")
         ));
     }
-    let summary: String = latest_final(events).unwrap_or_default().replace('\0', "").chars().take(MAX_CHECKPOINT_SUMMARY_LENGTH).collect();
+    // boundedSummary counts UTF-16 units, as the reader does: a reply full of emoji still gives a checkpoint it keeps.
+    let summary = crate::ledger_write::utf16_cut(&latest_final(events).unwrap_or_default().replace('\0', ""), MAX_CHECKPOINT_SUMMARY_LENGTH);
     let mut checkpoint = json!({
         "schemaVersion": 1,
         "missionId": metadata["missionId"],
