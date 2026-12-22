@@ -199,8 +199,12 @@ fn a_new_window_only_ever_becomes_a_question() {
     assert_eq!(navigation(PAGE, "https://example.com/", true, false), Go::NewWindow);
     assert!(!blocked("https://example.com/", "popup"));
     let past: Vec<_> = rules().into_iter().filter(|rule| rule["action"]["type"] != "block").collect();
-    assert_eq!(past.len(), 1, "{past:?}");
-    assert_eq!(past[0]["trigger"]["resource-type"], serde_json::json!(["popup"]));
+    // The others let a library in from one of Electron's eight hosts (page-preview.ts:189-210), and no window.
+    let (libraries, asking): (Vec<_>, Vec<_>) = past.into_iter().partition(|rule| rule["trigger"]["resource-type"] == serde_json::json!(LIBRARY));
+    assert_eq!(libraries.len(), library_hosts().len(), "{libraries:?}");
+    assert_eq!(asking.len(), 1, "{asking:?}");
+    assert_eq!(asking[0]["trigger"]["resource-type"], serde_json::json!(["popup"]));
+    for host in library_hosts() { assert!(blocked(&format!("https://{host}/"), "document"), "{host}"); }
 }
 
 #[test]
