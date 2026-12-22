@@ -3,7 +3,7 @@
 //! toasts and segmented controls come from rune-kit, styled by `look::kit`, for their keyboard and overlay behaviour.
 
 use super::{LocustType, Tokens, kit, locust_type, tokens};
-use rune::{Color, Curve, Easing, El, Icon, Shadow, TextStyle, col, row, text};
+use rune::{Color, Curve, Easing, El, Icon, Shadow, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 
 /// One appearance's tokens, kit and type, handed to every builder.
