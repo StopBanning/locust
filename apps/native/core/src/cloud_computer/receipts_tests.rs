@@ -992,3 +992,54 @@ fn a_list_started_before_create_does_not_treat_the_new_receipt_as_stale() {
     );
     assert_eq!(open().creation_receipts()[NAMED], REPO);
 }
+
+#[test]
+fn an_older_list_miss_cannot_probe_or_clear_a_replacement_receipt() {
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+    const REPLACEMENT: &str = "replacement-space";
+    let f = Fixture::new(Some(EMPTY));
+    old_receipt(&f, true);
+    let (entered, observed) = mpsc::sync_channel(1);
+    let (release, wait) = mpsc::sync_channel(1);
+    let wait = Mutex::new(wait);
+    let gh = |req: GhRequest<'_>| {
+        assert_eq!(
+            &req.args[..2],
+            ["codespace", "list"],
+            "do not probe a name absent from the original snapshot"
+        );
+        entered.send(()).unwrap();
+        wait.lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap();
+        answer(0, "[]")
+    };
+    let open = || CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    std::thread::scope(|scope| {
+        let release = release;
+        let refresh = open();
+        let read = scope.spawn(move || refresh.find(REPO));
+        observed.recv_timeout(Duration::from_secs(30)).unwrap();
+        {
+            let file = ReceiptFile(f.local.clone());
+            let _operation = file.operation(REPO).unwrap();
+            let mut update = file.update_wait().unwrap();
+            update.owned.remove(NAMED);
+            update.accounts.remove(NAMED);
+            update.owned.insert(REPLACEMENT.into(), REPO.into());
+            update.accounts.insert(REPLACEMENT.into(), 42);
+            update.save().unwrap();
+        }
+        release.send(()).unwrap();
+        assert_eq!(
+            reason(read.join().unwrap().unwrap_err()),
+            super::super::reconcile::UNCLEAR
+        );
+    });
+    assert_eq!(
+        open().creation_receipts(),
+        BTreeMap::from([(REPLACEMENT.into(), REPO.into())])
+    );
+}

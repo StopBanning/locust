@@ -552,7 +552,7 @@ impl CloudComputers for CloudComputerHost<'_> {
         let Some(file) = &self.receipt_file else {
             return Ok(self.listed(Some(repo))?.into_iter().next());
         };
-        let (at_start, _, _) = file
+        let (at_start, _, accounts_at_start) = file
             .read()
             .map_err(|_| CloudComputerError::Other(reconcile::UNCLEAR.into()))?;
         let found = self.listed(Some(repo))?.into_iter().next();
@@ -611,6 +611,14 @@ impl CloudComputers for CloudComputerHost<'_> {
             .iter()
             .filter(|(_, held)| held.eq_ignore_ascii_case(repo))
             .collect();
+        if stale.iter().any(|(name, held)| {
+            at_start.get(*name) != Some(*held)
+                || accounts_at_start.get(*name) != accounts.get(*name)
+        }) {
+            // A different receipt (or newly bound account) was published
+            // while the list was in flight. This miss cannot dispose of it.
+            return Err(CloudComputerError::Other(reconcile::UNCLEAR.into()));
+        }
         if stale.is_empty() {
             return Err(CloudComputerError::Other(reconcile::CLEARED.into()));
         }
