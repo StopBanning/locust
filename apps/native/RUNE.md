@@ -301,3 +301,6 @@ controls without either opt-in retain Rune's existing default.
 - Command palette entry uses an opt-in `Transition::entry_curve` through Rune's presence track so
   Electron's fixed 160/200 ms CSS easing can run without changing existing spring-driven dialogs
   or leaving an exit frame (shell.css:10670–10690,13268–13285).
+- **Long words in a paragraph field (22 Dec):** `text_input` breaks a word too long for its line, as Chromium's own sheet
+  does in every `<textarea>`; it ran past the field and its end could not be seen. Ordinary words still break at spaces,
+  and `single_line` fields still scroll sideways. Test: `multi_line_input_breaks_a_word_too_long_for_its_line`.

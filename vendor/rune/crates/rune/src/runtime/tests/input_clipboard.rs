@@ -96,6 +96,28 @@ fn single_line_input_scrolls_to_the_caret_instead_of_wrapping() {
     assert!(!rt.input_scroll.contains_key(&path), "unfocused fields rest at their start");
 }
 
+/// Locust patch: a paragraph field breaks a word too long for its line, as a browser's `<textarea>` does, and still
+/// breaks ordinary words at their spaces.
+#[test]
+fn multi_line_input_breaks_a_word_too_long_for_its_line() {
+    fn view(s: &crate::TextEdit, _: &mut Cx<crate::TextEdit>) -> El {
+        crate::text_input(s, crate::TextStyle::new(16.0, 400.0))
+            .key("message").w(120.0).on_edit(|s: &mut crate::TextEdit| s)
+    }
+    let lines = |text: &str| {
+        let mut rt = Runtime::new(crate::TextEdit::new(text), view, (120.0, 400.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        let n = rt.nodes.iter().find(|n| n.key.as_deref() == Some("message")).unwrap();
+        let layout = n.text_layout.as_ref().unwrap();
+        (layout.lines().map(|l| text[l.text_range()].to_owned()).collect::<Vec<_>>(), layout.full_width() / 2.0)
+    };
+    let (broken, width) = lines(&"abcdefghij".repeat(6));
+    assert!(broken.len() > 1, "one word on several lines: {broken:?}");
+    assert!(width <= 120.5, "nothing runs past the field: {width}");
+    let (words, _) = lines("several ordinary words in a row");
+    assert!(words.len() > 1 && words[..words.len() - 1].iter().all(|l| l.ends_with(' ')), "broken at spaces: {words:?}");
+}
+
 #[test]
 fn grapheme_arrow_caret_hit_tests_roundtrip_after_single_line_scroll() {
     fn view(s: &crate::TextEdit, _: &mut Cx<crate::TextEdit>) -> El {
