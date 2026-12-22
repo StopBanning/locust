@@ -279,3 +279,46 @@ fn a_finished_download_replaces_the_file_the_person_agreed_to_replace() {
     assert_eq!((now.unwrap().as_str(), left), ("new", false));
     assert!(missing.is_err() && after.unwrap() == "new", "nothing to keep leaves the file alone");
 }
+
+// Electron the-network-is-written-down.test.ts:139–143 and main/page-preview.ts:189–210.
+// This is a differential witness, not the Electron case: the Native preview does not have its exception.
+#[test]
+fn the_eight_electron_library_hosts_are_documented_but_blocked_in_the_rust_preview() {
+    let electron = include_str!("../../../desktop/src/main/page-preview.ts");
+    let hosts = electron.split_once("export const PAGE_LIBRARY_HOSTS:")
+        .unwrap().1.split_once("= [").unwrap().1.split_once(']').unwrap().0;
+    let hosts: Vec<_> = hosts.lines().filter_map(|line| line.trim().split_once('\''))
+        .map(|(_, host)| host.split_once('\'').unwrap().0).collect();
+    assert_eq!(hosts.len(), 8);
+    let doc = include_str!("../../../../docs/NETWORK.md");
+    let disclosure = doc.split_once("**A web page in the preview.**").unwrap()
+        .1.split_once("## What stays").unwrap().0;
+    assert!(doc.contains("eight public hosts"));
+    assert!(disclosure.contains("In the Electron app"));
+    assert!(disclosure.contains("blocks all network subresources, including these eight hosts"));
+    for host in hosts {
+        assert!(disclosure.contains(&format!("`{host}`")), "{host}");
+        // Native's block rules are method-independent: both web schemes are
+        // blocked, even for ordinary library loads, not just a sending request.
+        for scheme in ["https", "http", "wss", "ws", "ftp"] {
+            unreachable(&format!("{scheme}://{host}/library"));
+        }
+    }
+    // A WebKit popup exception is never permission to load a subresource.
+    unreachable("https://example.test/not-on-the-list");
+    assert!(!blocked("locust-page://0123456789abcdef01234567/local.js", "script"));
+}
+
+#[test]
+fn the_mac_preview_passes_its_block_rules_before_the_view_becomes_ready() {
+    // The host is macOS-only; this checks the actual boundary call and ordering,
+    // not that Linux has installed or evaluated any WebKit rules.
+    let host = include_str!("../../src/browser_mac.rs");
+    let builder = host.split_once("\nfn page(").unwrap().1.split_once("\n}\n").unwrap().0;
+    let callback = builder.split_once("Some(rule) if error.is_null()").unwrap().1;
+    let added = callback.find("controller.addContentRuleList(rule)").unwrap();
+    let ready = callback.find("ready2.set(true)").unwrap();
+    assert!(added < ready, "the rule list must be installed before the view is ready");
+    let call = builder.split_once("store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(").unwrap().1;
+    assert!(call.contains("Some(&NSString::from_str(rules::BLOCK_RULES))"));
+}

@@ -38,7 +38,7 @@ until it is listed here.
 | Skills from GitHub | `api.github.com` and `raw.githubusercontent.com`, for the public repository you name | When you press Look, Look for changes, or Keep in Settings > Teammates |
 | Voice typing's one-time files | `github.com/ggml-org/whisper.cpp`, `huggingface.co/ggerganov/whisper.cpp`, and their download CDNs | On Windows x64, only when you press Download in the microphone's first-use prompt |
 | OpenAI voice typing | `https://api.openai.com/v1/audio/transcriptions` | Only after choosing Your OpenAI account, saving your API key, allowing audio upload, and recording with the microphone |
-| A web page a teammate made, open in the preview | eight public hosts, for libraries and fonts only | While the page is open |
+| A web page a teammate made, open in the preview | Electron: eight public hosts, for libraries and fonts only; Rust: none | While the page is open |
 | A voice call (Talk, beside the microphone) | OpenAI's voice service, at the media address the call's answer names | On Windows, only while a call you started is on |
 | Scout's looks (a teammate that keeps watch) | GitHub, through your own GitHub CLI; then Scout's own model, through its agent (free: OpenCode's) | Only after you turn Scout on, every 10, 30 or 60 minutes while Locust runs, and its model only when something is new |
 | Pictures on a GitHub issue | `github.com/user-attachments` and `githubusercontent.com` only | When you choose an issue, so its pictures can sit in the chat box |
@@ -218,12 +218,14 @@ connectors and no add-ons. The greeting that comes back is kept on this
 computer, in Locust's own folder, and every play after that is the kept one,
 sending nothing.
 
-**A web page in the preview.** A page a teammate made runs inside Locust. It may
-load libraries, stylesheets and fonts -- GET and HEAD over https only -- from
+**A web page in the preview.** A page a teammate made runs inside Locust.
+In the Electron app it may load libraries, stylesheets and fonts -- GET and
+HEAD over https only -- from
 `cdnjs.cloudflare.com`, `cdn.jsdelivr.net`, `unpkg.com`, `esm.sh`,
 `cdn.tailwindcss.com`, `code.jquery.com`, `fonts.googleapis.com` and
 `fonts.gstatic.com`. Everything else it asks of the web is refused, so what it
-reads of your folder stays on this machine.
+reads of your folder stays on this machine. The Rust preview on the Mac
+blocks all network subresources, including these eight hosts.
 
 ## What stays on this machine
 
