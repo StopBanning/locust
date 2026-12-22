@@ -1,0 +1,196 @@
+//! Machine ownership survives a restart; a display name alone is never a receipt.
+use super::{valid_name, valid_repo};
+use crate::cloud_turns::cloud_task_dir;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const MAX: u64 = 4 * 1024 * 1024;
+const UNREADABLE: &str =
+    "The cloud computer receipts could not be read. No new computer was started.";
+const UNWRITABLE: &str = "The cloud computer receipts could not be saved.";
+pub(super) const PENDING: &str = "An earlier cloud computer start has no confirmed receipt. Check your existing computers before starting another.";
+
+pub(super) struct ReceiptFile(PathBuf);
+pub(super) struct ReceiptUpdate<'a> {
+    file: &'a ReceiptFile,
+    _lock: File,
+    pub(super) owned: BTreeMap<String, String>,
+    pub(super) pending: bool,
+}
+
+impl ReceiptFile {
+    pub(super) fn open(
+        local: &Path,
+        electron: &Path,
+    ) -> Result<(Self, BTreeMap<String, String>), String> {
+        let parent = fs::canonicalize(local.parent().ok_or(UNREADABLE)?).map_err(|_| UNREADABLE)?;
+        if electron
+            .parent()
+            .and_then(|p| fs::canonicalize(p).ok())
+            .as_ref()
+            == Some(&parent)
+        {
+            return Err(UNREADABLE.into());
+        }
+        let local = parent.join(local.file_name().ok_or(UNREADABLE)?);
+        let legacy = fs::canonicalize(electron);
+        if legacy.as_ref().is_ok_and(|p| *p == local) {
+            return Err(UNREADABLE.into());
+        }
+        let file = Self(local);
+        let lock = file.lock()?;
+        match file.read() {
+            Ok((owned, _)) => Ok((file, owned)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                // Electron main/index.ts:6173–6177 uses userData/cloud-turns.json.
+                // Read it only on migration, never replace it or infer from a display name.
+                let source = legacy.map_err(|_| UNREADABLE)?;
+                let owned = legacy_receipts(&source)?;
+                file.write(&owned, false)?;
+                drop(lock);
+                Ok((file, owned))
+            }
+            Err(_) => Err(UNREADABLE.into()),
+        }
+    }
+
+    fn lock(&self) -> Result<File, String> {
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.0.with_extension("receipts-lock"))
+            .map_err(|_| UNWRITABLE)?;
+        lock.try_lock()
+            .map_err(|_| "Cloud computer receipts are busy. Try again.".to_owned())?;
+        Ok(lock)
+    }
+
+    pub(super) fn update(&self) -> Result<ReceiptUpdate<'_>, String> {
+        let lock = self.lock()?;
+        let (owned, pending) = self.read().map_err(|_| UNREADABLE)?;
+        Ok(ReceiptUpdate {
+            file: self,
+            _lock: lock,
+            owned,
+            pending,
+        })
+    }
+
+    fn read(&self) -> io::Result<(BTreeMap<String, String>, bool)> {
+        let root = read_json(&self.0)?;
+        if root["version"].as_u64() != Some(1) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let pending = root["pending"]
+            .as_bool()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let items = root["owned"]
+            .as_object()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let mut owned = BTreeMap::new();
+        for (name, value) in items {
+            put(
+                &mut owned,
+                name,
+                value.as_str().ok_or(io::ErrorKind::InvalidData)?,
+            )
+            .map_err(|_| io::ErrorKind::InvalidData)?;
+        }
+        Ok((owned, pending))
+    }
+
+    fn write(&self, owned: &BTreeMap<String, String>, pending: bool) -> Result<(), String> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let mut tmp = self.0.as_os_str().to_owned();
+        tmp.push(format!(
+            ".{}.{}.tmp",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let tmp = PathBuf::from(tmp);
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|_| UNWRITABLE)?;
+        let result = (|| -> io::Result<()> {
+            let bytes = json!({ "version": 1, "owned": owned, "pending": pending }).to_string();
+            if bytes.len() as u64 > MAX {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            output.write_all(bytes.as_bytes())?;
+            output.sync_all()?;
+            drop(output);
+            fs::rename(&tmp, &self.0)?;
+            #[cfg(unix)]
+            File::open(self.0.parent().ok_or(io::ErrorKind::InvalidData)?)?.sync_all()?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        result.map_err(|_| UNWRITABLE.to_owned())
+    }
+}
+
+impl ReceiptUpdate<'_> {
+    pub(super) fn save(&self, pending: bool) -> Result<(), String> {
+        self.file.write(&self.owned, pending)
+    }
+}
+
+fn read_json(path: &Path) -> io::Result<Value> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.len() > MAX {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut data = Vec::new();
+    File::open(path)?.take(MAX + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > MAX {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    serde_json::from_slice(&data).map_err(io::Error::other)
+}
+
+fn put(owned: &mut BTreeMap<String, String>, name: &str, repo: &str) -> Result<(), String> {
+    if !valid_name(name)
+        || !valid_repo(repo)
+        || owned
+            .get(name)
+            .is_some_and(|old| !old.eq_ignore_ascii_case(repo))
+    {
+        return Err(UNREADABLE.into());
+    }
+    owned.insert(name.into(), repo.to_ascii_lowercase());
+    Ok(())
+}
+
+fn legacy_receipts(path: &Path) -> Result<BTreeMap<String, String>, String> {
+    let root = read_json(path).map_err(|_| UNREADABLE)?;
+    let tasks = root["tasks"].as_object().ok_or(UNREADABLE)?;
+    root["turns"].as_object().ok_or(UNREADABLE)?;
+    // The same tasks as recorded_places, but retain the full owner/repository and
+    // the provider identifier, including retained tasks not currently shown in UI.
+    let mut owned = BTreeMap::new();
+    for (key, task) in tasks {
+        if cloud_task_dir(key).is_err() || task["taskId"].as_str().is_some_and(|id| id != key) {
+            return Err(UNREADABLE.into());
+        }
+        put(
+            &mut owned,
+            task["codespace"].as_str().ok_or(UNREADABLE)?,
+            task["repo"].as_str().ok_or(UNREADABLE)?,
+        )?;
+    }
+    Ok(owned)
+}
+
+#[cfg(test)]
+#[path = "receipts_tests.rs"]
+mod tests;

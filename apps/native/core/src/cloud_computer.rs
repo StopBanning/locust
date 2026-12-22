@@ -62,12 +62,12 @@ pub struct CloudComputerHost<'a> {
     gh: &'a GhRun<'a>,
     git: &'a GitRun<'a>,
     receipts: Mutex<BTreeMap<String, String>>,
+    receipt_file: Option<receipts::ReceiptFile>,
 }
 
 impl<'a> CloudComputerHost<'a> {
-    /// Construction is inert. Future application wiring must read the local creation
-    /// receipts here and durably record any new receipts, not infer ownership from
-    /// a user-editable GitHub display name.
+    /// In-memory constructor for transport seams. Application wiring must use
+    /// open_receipts, not infer ownership from a user-editable display name.
     pub fn new(
         gh: &'a GhRun<'a>,
         git: &'a GitRun<'a>,
@@ -76,6 +76,7 @@ impl<'a> CloudComputerHost<'a> {
         Self {
             gh,
             git,
+            receipt_file: None,
             receipts: Mutex::new(
                 receipts
                     .into_iter()
@@ -84,6 +85,20 @@ impl<'a> CloudComputerHost<'a> {
                     .collect(),
             ),
         }
+    }
+
+    /// Read local ownership, or seed it once from Electron's read-only cloud-turns.json.
+    /// Does not call either transport. Use a receipt path in Native's own data folder.
+    pub fn open_receipts(
+        gh: &'a GhRun<'a>,
+        git: &'a GitRun<'a>,
+        local: &Path,
+        electron: &Path,
+    ) -> Result<Self, String> {
+        let (receipt_file, owned) = receipts::ReceiptFile::open(local, electron)?;
+        let mut host = Self::new(gh, git, owned);
+        host.receipt_file = Some(receipt_file);
+        Ok(host)
     }
 
     /// Only provider-owned machine names and repository identities, not CLI output.
@@ -156,7 +171,7 @@ impl<'a> CloudComputerHost<'a> {
             return Err(refusal(&answer, "GitHub did not list your codespaces"));
         }
         let out = answer.stdout();
-        if out.trim().is_empty() {
+        if out.trim().is_empty() && self.receipt_file.is_none() {
             return Ok(Vec::new());
         }
         let value: serde_json::Value = serde_json::from_str(&out).map_err(|_| {
@@ -164,6 +179,28 @@ impl<'a> CloudComputerHost<'a> {
                 "GitHub did not list your codespaces: The reply was not readable.".into(),
             )
         })?;
+        if self.receipt_file.is_some() {
+            let items = value.as_array().ok_or_else(|| {
+                CloudComputerError::Other(
+                    "GitHub did not list your codespaces: The reply was not readable.".into(),
+                )
+            })?;
+            if let Some(repo) = repo
+                && items.iter().any(|item| {
+                    item["repository"]
+                        .as_str()
+                        .is_some_and(|held| held.eq_ignore_ascii_case(repo))
+                        && item["displayName"].as_str() == Some(&cloud_display_name(repo))
+                        && item["name"]
+                            .as_str()
+                            .is_none_or(|name| self.require_owned(name, Some(repo)).is_err())
+                })
+            {
+                return Err(CloudComputerError::Other(
+                    "GitHub lists an existing Locust cloud computer without a confirmed receipt. No new computer was started.".into()
+                ));
+            }
+        }
         Ok(value
             .as_array()
             .into_iter()
@@ -208,6 +245,14 @@ impl<'a> CloudComputerHost<'a> {
     }
 
     pub fn remove(&self, name: &str) -> Result<(), String> {
+        let mut update = self
+            .receipt_file
+            .as_ref()
+            .map(|file| file.update())
+            .transpose()?;
+        if let Some(held) = &update {
+            *self.receipts.lock().unwrap_or_else(|e| e.into_inner()) = held.owned.clone();
+        }
         self.require_owned(name, None)?;
         checked(
             self.gh(
@@ -217,6 +262,10 @@ impl<'a> CloudComputerHost<'a> {
             ),
             "Your cloud computer was not deleted",
         )?;
+        if let Some(held) = &mut update {
+            held.owned.remove(name);
+            held.save(held.pending)?;
+        }
         self.receipts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -441,6 +490,22 @@ impl CloudComputers for CloudComputerHost<'_> {
             &cloud_display_name(repo),
             "--default-permissions",
         ]));
+        let mut update = self
+            .receipt_file
+            .as_ref()
+            .map(|file| file.update())
+            .transpose()
+            .map_err(CloudComputerError::Other)?;
+        if let Some(held) = &update {
+            *self.receipts.lock().unwrap_or_else(|e| e.into_inner()) = held.owned.clone();
+            if let Some(existing) = self.find(repo)? {
+                return Ok(existing.name);
+            }
+            if held.pending {
+                return Err(CloudComputerError::Other(receipts::PENDING.into()));
+            }
+            held.save(true).map_err(CloudComputerError::Other)?;
+        }
         let answer = self.gh(args, None, 300);
         let out = answer.stdout();
         // gh create prints a machine identifier of its own. Account/provider tokens
@@ -457,6 +522,10 @@ impl CloudComputers for CloudComputerHost<'_> {
             return Err(CloudComputerError::Other(
                 "GitHub did not make the cloud computer: The name is already in use.".into(),
             ));
+        }
+        if let Some(held) = &mut update {
+            held.owned.insert(name.into(), repo.to_ascii_lowercase());
+            held.save(false).map_err(CloudComputerError::Other)?;
         }
         receipts.insert(name.into(), repo.to_ascii_lowercase());
         Ok(name.into())
@@ -1059,3 +1128,5 @@ pub use sign_in::{
 #[cfg(test)]
 #[path = "cloud_computer/sign_in_route_tests.rs"]
 mod sign_in_route_tests;
+
+mod receipts;

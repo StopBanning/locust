@@ -1,0 +1,169 @@
+use super::super::{CloudComputerHost, CommandAnswer, GhRequest, GitRequest};
+use super::*;
+use crate::cloud_turns::{CloudComputerError, CloudComputers};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct Fixture {
+    root: PathBuf,
+    local: PathBuf,
+    electron: PathBuf,
+}
+
+impl Fixture {
+    fn new(contents: Option<&str>) -> Self {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "locust-owned-test-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed),
+        ));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("native")).unwrap();
+        fs::create_dir(root.join("desktop")).unwrap();
+        let local = root.join("native/cloud-ownership.json");
+        let electron = root.join("desktop/cloud-turns.json");
+        if let Some(contents) = contents {
+            fs::write(&electron, contents).unwrap();
+        }
+        Self {
+            root,
+            local,
+            electron,
+        }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+const EMPTY: &str = r#"{"turns":{},"tasks":{}}"#;
+fn answer(code: i32, stdout: &str) -> CommandAnswer {
+    CommandAnswer {
+        code,
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: Vec::new(),
+    }
+}
+fn reason(error: CloudComputerError) -> String {
+    match error {
+        CloudComputerError::Other(message) => message,
+        _ => panic!("wrong error"),
+    }
+}
+fn no_git(_: GitRequest<'_>) -> CommandAnswer {
+    panic!("receipt operations do not call git")
+}
+
+#[test]
+fn find_recognizes_the_electron_machine_for_only_its_recorded_repository() {
+    let contents = r#"{"turns":{"m_123":{"taskId":"t_abc123"}},"tasks":{
+        "t_abc123":{"taskId":"t_abc123","codespace":"owned-space","repo":"Acme/hearth"}
+    }}"#;
+    let f = Fixture::new(Some(contents));
+    let gh = |req: GhRequest<'_>| {
+        assert_eq!(req.args[1], "list");
+        answer(
+            0,
+            r#"[{"name":"owned-space","displayName":"locust-hearth","repository":"acme/hearth","state":"Available"},{"name":"lookalike-space","displayName":"locust-hearth","repository":"other/hearth","state":"Available"}]"#,
+        )
+    };
+    let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    assert_eq!(
+        host.find("ACME/HEARTH").unwrap().unwrap().name,
+        "owned-space"
+    );
+    assert!(host.find("other/hearth").is_err());
+    assert_eq!(fs::read_to_string(&f.electron).unwrap(), contents);
+    assert_eq!(
+        fs::read_dir(f.electron.parent().unwrap()).unwrap().count(),
+        1
+    );
+    drop(host);
+    fs::remove_file(&f.electron).unwrap();
+    let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    assert_eq!(
+        host.find("acme/hearth").unwrap().unwrap().name,
+        "owned-space"
+    );
+}
+
+#[test]
+fn make_persists_ownership_and_does_not_purchase_a_second_computer() {
+    let f = Fixture::new(Some(EMPTY));
+    let makes = AtomicUsize::new(0);
+    let gh = |req: GhRequest<'_>| match req.args[1].as_str() {
+        "list" if makes.load(Ordering::Relaxed) == 0 => answer(0, "[]"),
+        "list" => answer(
+            0,
+            r#"[{"name":"made-space","displayName":"locust-hearth","repository":"acme/hearth"}]"#,
+        ),
+        "create" => {
+            makes.fetch_add(1, Ordering::Relaxed);
+            answer(0, "made-space\n")
+        }
+        other => panic!("unexpected request: {other}"),
+    };
+    let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    assert_eq!(host.make("acme/hearth", None).unwrap(), "made-space");
+    drop(host);
+    let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    assert_eq!(host.make("acme/hearth", None).unwrap(), "made-space");
+    assert_eq!(makes.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn missing_or_broken_ownership_does_not_reach_create() {
+    let gh = |_: GhRequest<'_>| panic!("unreadable receipt contacted GitHub");
+    for contents in [None, Some("{"), Some(r#"{"tasks":{},"turns":null}"#)] {
+        let f = Fixture::new(contents);
+        assert!(CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).is_err());
+        assert!(!f.local.exists());
+    }
+
+    let f = Fixture::new(Some(EMPTY));
+    fs::write(&f.local, "{").unwrap();
+    assert!(CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).is_err());
+    fs::remove_file(&f.local).unwrap();
+    let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    fs::remove_file(&f.local).unwrap();
+    assert!(host.make("acme/hearth", None).is_err());
+}
+
+#[test]
+fn uncertain_create_stays_blocked_after_reopen() {
+    let f = Fixture::new(Some(EMPTY));
+    let makes = AtomicUsize::new(0);
+    let gh = |req: GhRequest<'_>| match req.args[1].as_str() {
+        "list" => answer(0, "[]"),
+        "create" => {
+            makes.fetch_add(1, Ordering::Relaxed);
+            answer(-1, "")
+        }
+        other => panic!("unexpected request: {other}"),
+    };
+    let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    assert!(host.make("acme/hearth", None).is_err());
+    drop(host);
+    let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    assert_eq!(reason(host.make("acme/hearth", None).unwrap_err()), PENDING);
+    assert_eq!(makes.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn unwritable_receipt_blocks_create_before_it_can_cost_anything() {
+    let f = Fixture::new(Some(EMPTY));
+    let gh = |req: GhRequest<'_>| {
+        assert_eq!(req.args[1], "list");
+        fs::remove_file(&f.local).unwrap();
+        fs::create_dir(&f.local).unwrap();
+        answer(0, "[]")
+    };
+    let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    assert_eq!(
+        reason(host.make("acme/hearth", None).unwrap_err()),
+        UNWRITABLE
+    );
+}
