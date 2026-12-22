@@ -1,0 +1,457 @@
+use super::*;
+use crate::cloud_computer::{CommandAnswer, GhRequest, GitRequest, SignInIo};
+use std::fs;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::time::{Duration, Instant};
+
+struct Fixture {
+    root: PathBuf,
+    paths: CloudServicePaths,
+}
+
+impl Fixture {
+    fn paths(&self) -> CloudServicePaths {
+        CloudServicePaths {
+            receipt_file: self.paths.receipt_file.clone(),
+            electron_turns: self.paths.electron_turns.clone(),
+            native_turns: self.paths.native_turns.clone(),
+        }
+    }
+
+    fn new(electron: &str) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "locust-cloud-service-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("native")).unwrap();
+        fs::create_dir(root.join("electron")).unwrap();
+        let paths = CloudServicePaths {
+            receipt_file: root.join("native/receipts.json"),
+            electron_turns: root.join("electron/cloud-turns.json"),
+            native_turns: root.join("native/cloud-turns.json"),
+        };
+        fs::write(&paths.electron_turns, electron).unwrap();
+        Self { root, paths }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+const EMPTY: &str = r#"{"turns":{},"tasks":{}}"#;
+
+fn answer(code: i32, stdout: &str, stderr: &str) -> CommandAnswer {
+    CommandAnswer {
+        code,
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.as_bytes().to_vec(),
+    }
+}
+
+#[derive(Default)]
+struct FakePorts {
+    lookups: AtomicUsize,
+    gh_calls: AtomicUsize,
+    git_calls: AtomicUsize,
+    makes: AtomicUsize,
+    lists: AtomicUsize,
+    blocked_second_list: Option<(SyncSender<()>, Mutex<Receiver<()>>)>,
+    blocked_make: Option<(SyncSender<()>, Mutex<Receiver<()>>)>,
+}
+
+impl Ports for FakePorts {
+    fn gh_path(&self) -> Option<PathBuf> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        Some(PathBuf::from("/fake/gh-that-must-never-execute"))
+    }
+
+    fn gh(&self, _: &Path, req: GhRequest<'_>) -> CommandAnswer {
+        self.gh_calls.fetch_add(1, Ordering::SeqCst);
+        match req.args.get(1).map(String::as_str) {
+            Some("list") => {
+                if self.lists.fetch_add(1, Ordering::SeqCst) == 1
+                    && let Some((entered, release)) = &self.blocked_second_list
+                {
+                    let _ = entered.try_send(());
+                    let _ = release
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(10));
+                }
+                answer(0, "[]", "")
+            }
+            Some("create") => {
+                self.makes.fetch_add(1, Ordering::SeqCst);
+                if let Some((entered, release)) = &self.blocked_make {
+                    let _ = entered.try_send(());
+                    let _ = release
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(10));
+                }
+                answer(
+                    1,
+                    "",
+                    "You have used all of your included Codespaces hours.",
+                )
+            }
+            _ => panic!("unexpected gh operation"),
+        }
+    }
+
+    fn git(&self, req: GitRequest<'_>) -> CommandAnswer {
+        self.git_calls.fetch_add(1, Ordering::SeqCst);
+        match req.args.first().map(String::as_str) {
+            Some("remote") => answer(0, "https://github.com/acme/hearth.git\n", ""),
+            Some("rev-parse") => answer(0, "main\n", ""),
+            Some("rev-list") => answer(0, "0\n", ""),
+            Some("status") => answer(0, "", ""),
+            _ => panic!("unexpected git operation"),
+        }
+    }
+
+    fn sign_in(&self, _: &Path) -> Box<dyn SignInIo> {
+        panic!("test must not start a sign-in process")
+    }
+}
+
+fn wait(ticket: Ticket) -> Result<Reply, String> {
+    let limit = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(result) = ticket.poll() {
+            return result.map_err(|error| match error {
+                CloudComputerError::Other(text) | CloudComputerError::Permission(text) => text,
+            });
+        }
+        assert!(Instant::now() < limit, "cloud reply did not land");
+        std::thread::yield_now();
+    }
+}
+
+fn result(service: &CloudService, request: Request) -> Result<Reply, String> {
+    service.request(request).and_then(wait)
+}
+
+fn request_prepare(folder: &Path, set_up: bool) -> Request {
+    Request::Prepare(crate::cloud_turn_dispatch::CloudPrepareRequest {
+        mission_id: "m_test".into(),
+        folder: folder.to_string_lossy().into_owned(),
+        follows: None,
+        open_code_version: Some("1.18.27".into()),
+        agent: None,
+        set_up,
+    })
+}
+
+fn setup(folder: &Path, consent: SetupConsent) -> Request {
+    Request::Setup {
+        folder: folder.to_owned(),
+        version: Some("1.18.27".into()),
+        agent: None,
+        consent,
+    }
+}
+
+#[test]
+fn disabled_service_rejects_every_entry_before_looking_up_gh_or_touching_disk() {
+    let f = Fixture::new("this is deliberately not a cloud ledger");
+    let ports = Arc::new(FakePorts::default());
+    let service = CloudService::with_ports(
+        false,
+        f.paths(),
+        CloudServiceHooks::default(),
+        ports.clone(),
+    );
+    for request in [
+        Request::Startup,
+        Request::Computers,
+        Request::ForFolder(f.root.clone()),
+        Request::Turns(vec!["m_test".into()]),
+        Request::Of("m_test".into()),
+        Request::Patch("m_test".into()),
+        Request::Apply("m_test".into()),
+        Request::Discard("m_test".into()),
+        Request::PullRequest {
+            mission_id: "m_test".into(),
+            message: "test".into(),
+        },
+        Request::Stop("test-cloud".into()),
+        Request::Remove("test-cloud".into()),
+        Request::Carry {
+            mission_id: "m_test".into(),
+            folder: f.root.clone(),
+            files: vec![],
+        },
+        Request::Settled("m_test".into()),
+        Request::SignIn {
+            name: "test-cloud".into(),
+            agent: CloudAgent::Codex,
+            version: Some("1.18.27".into()),
+        },
+        Request::SignOut {
+            name: "test-cloud".into(),
+            agent: CloudAgent::Codex,
+        },
+        request_prepare(&f.root, true),
+        setup(&f.root, SetupConsent::Confirmed),
+    ] {
+        assert!(matches!(service.request(request), Err(error) if error == OFF_REASON));
+    }
+    assert_eq!(service.active(), 0);
+    assert_eq!(ports.lookups.load(Ordering::SeqCst), 0);
+    assert_eq!(ports.gh_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(ports.git_calls.load(Ordering::SeqCst), 0);
+    assert!(!f.paths.receipt_file.exists());
+    assert!(!f.paths.native_turns.exists());
+    assert_eq!(fs::read_dir(f.root.join("native")).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(f.root.join("electron")).unwrap().count(), 1);
+}
+
+#[test]
+fn prepare_cannot_buy_a_computer_even_with_a_legacy_setup_bit() {
+    let f = Fixture::new(EMPTY);
+    let ports = Arc::new(FakePorts::default());
+    let service =
+        CloudService::with_ports(true, f.paths(), CloudServiceHooks::default(), ports.clone());
+    for legacy_bit in [false, true] {
+        let reported = result(&service, request_prepare(&f.root, legacy_bit));
+        assert!(
+            matches!(
+                reported,
+                Ok(Reply::Prepared(CloudPrepared::Err {
+                    setup: Some(setup), sign_in: None, ..
+                })) if setup.repo == "acme/hearth"
+            ),
+            "prepare must offer explicit setup instead of purchasing"
+        );
+    }
+    let before = ports.lookups.load(Ordering::SeqCst);
+    assert!(
+        matches!(service.request(setup(&f.root, SetupConsent::NotGranted)), Err(error) if error == CONSENT)
+    );
+    assert_eq!(ports.lookups.load(Ordering::SeqCst), before);
+    assert_eq!(service.active(), 0);
+    assert_eq!(ports.makes.load(Ordering::SeqCst), 0);
+    assert!(!f.paths.native_turns.exists());
+}
+
+#[test]
+fn repeated_confirmed_setup_joins_the_same_refusal_and_never_retries_create() {
+    let f = Fixture::new(EMPTY);
+    let (entered, observed) = sync_channel(1);
+    let (proceed, release) = sync_channel(1);
+    let ports = Arc::new(FakePorts {
+        blocked_make: Some((entered, Mutex::new(release))),
+        ..FakePorts::default()
+    });
+    let service =
+        CloudService::with_ports(true, f.paths(), CloudServiceHooks::default(), ports.clone());
+    let first = service
+        .request(setup(&f.root, SetupConsent::Confirmed))
+        .unwrap();
+    observed
+        .recv_timeout(Duration::from_secs(10))
+        .expect("explicit Set Up never reached the fake create");
+    let second = service
+        .request(setup(&f.root, SetupConsent::Confirmed))
+        .unwrap();
+    assert!(first.joins(&second), "the second press started a new job");
+    proceed.send(()).unwrap();
+    let first = wait(first);
+    let second = wait(second);
+    assert_eq!(ports.makes.load(Ordering::SeqCst), 1);
+    // A pending receipt alone would prevent another purchase but report different
+    // words on the second press. Each ticket must instead see the original result.
+    assert!(
+        matches!((&first, &second), (Err(a), Err(b)) if a == b && a.contains("included Codespaces hours"))
+    );
+}
+
+#[test]
+fn closed_service_cannot_admit_new_paid_work() {
+    let f = Fixture::new(EMPTY);
+    let ports = Arc::new(FakePorts::default());
+    let service =
+        CloudService::with_ports(true, f.paths(), CloudServiceHooks::default(), ports.clone());
+    service.close();
+    assert!(
+        service
+            .request(setup(&f.root, SetupConsent::Confirmed))
+            .is_err()
+    );
+    assert_eq!(service.active(), 0);
+    assert_eq!(ports.lookups.load(Ordering::SeqCst), 0);
+    assert_eq!(ports.makes.load(Ordering::SeqCst), 0);
+}
+
+struct NoDispatch;
+
+impl DispatchRuntime for NoDispatch {
+    fn record_mission(&self, _: &str) {
+        panic!("a refused dispatch must not record a mission")
+    }
+    fn brief_hint(&self, _: Option<&str>) {
+        panic!("a refused dispatch must not brief an agent")
+    }
+    fn claude(
+        &self,
+        _: &CloudComputerHost<'_>,
+        _: &CloudTarget,
+        _: CloudSpawnCall,
+        _: &dyn Fn() -> bool,
+    ) -> bool {
+        panic!("a refused dispatch must not spawn Claude")
+    }
+    fn codex(
+        &self,
+        _: &CloudComputerHost<'_>,
+        _: &CloudTarget,
+        _: &str,
+        _: &[String],
+        _: &dyn Fn() -> bool,
+    ) -> bool {
+        panic!("a refused dispatch must not spawn Codex")
+    }
+    fn opencode(
+        &self,
+        _: &CloudComputerHost<'_>,
+        _: &CloudTarget,
+        _: &[String],
+        _: &dyn Fn() -> bool,
+    ) -> bool {
+        panic!("a refused dispatch must not spawn OpenCode")
+    }
+}
+
+#[test]
+fn dispatch_offers_setup_without_launching_or_recording_a_turn() {
+    let f = Fixture::new(EMPTY);
+    let ports = Arc::new(FakePorts::default());
+    let service = CloudService::with_ports(
+        true,
+        f.paths(),
+        CloudServiceHooks {
+            dispatch: Some(Arc::new(NoDispatch)),
+            ..CloudServiceHooks::default()
+        },
+        ports.clone(),
+    );
+    let reported = result(
+        &service,
+        Request::Dispatch(Dispatch {
+            mission_id: "m_test".into(),
+            folder: f.root.clone(),
+            runtime: "opencode".into(),
+            version: Some("1.18.27".into()),
+            model: Some("provider/model".into()),
+            prompt: "Do some work.".into(),
+            follows: None,
+            side: false,
+        }),
+    );
+    assert!(
+        matches!(
+            reported,
+            Ok(Reply::Dispatch(Err(CloudDispatchError::CloudSetupNeeded { setup, .. })))
+                if setup.repo == "acme/hearth"
+        ),
+        "dispatch must show the setup offer, not launch"
+    );
+    assert_eq!(ports.makes.load(Ordering::SeqCst), 0);
+    assert!(!f.paths.native_turns.exists());
+}
+
+#[test]
+fn default_switch_requires_the_literal_one() {
+    const CHILD: &str = "LOCUST_TEST_CLOUD_SWITCH";
+    const SWITCH: &str = "LOCUST_NATIVE_CLOUD";
+    if let Some(expected) = std::env::var_os(CHILD) {
+        let f = Fixture::new("must not be read on construction");
+        let service = CloudService::new(f.paths(), CloudServiceHooks::default());
+        assert_eq!(service.0.is_some(), expected == "enabled");
+        assert_eq!(service.active(), 0);
+        assert_eq!(fs::read_dir(f.root.join("native")).unwrap().count(), 0);
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test = format!("{module}::default_switch_requires_the_literal_one");
+    for (value, expected) in [
+        (None, "disabled"),
+        (Some(""), "disabled"),
+        (Some("true"), "disabled"),
+        (Some("0"), "disabled"),
+        (Some("01"), "disabled"),
+        (Some("1"), "enabled"),
+    ] {
+        let mut process = std::process::Command::new(&exe);
+        process.args(["--exact", &test]);
+        process.env(CHILD, expected).env_remove(SWITCH);
+        if let Some(value) = value {
+            process.env(SWITCH, value);
+        }
+        let run = process.output().unwrap();
+        assert!(run.status.success(), "the isolated opt-in check failed");
+    }
+}
+
+#[test]
+fn closing_cancels_a_paid_setup_queued_behind_an_in_flight_one() {
+    let f = Fixture::new(EMPTY);
+    let (entered, observed) = sync_channel(1);
+    let (proceed, release) = sync_channel(1);
+    let ports = Arc::new(FakePorts {
+        blocked_make: Some((entered, Mutex::new(release))),
+        ..FakePorts::default()
+    });
+    let service =
+        CloudService::with_ports(true, f.paths(), CloudServiceHooks::default(), ports.clone());
+    let first = service
+        .request(setup(&f.root, SetupConsent::Confirmed))
+        .unwrap();
+    observed
+        .recv_timeout(Duration::from_secs(10))
+        .expect("first setup never reached the fake create");
+    let second = service
+        .request(setup(&f.root.join("different"), SetupConsent::Confirmed))
+        .unwrap();
+    assert!(!first.joins(&second));
+    service.close();
+    proceed.send(()).unwrap();
+    let _ = wait(first);
+    assert!(matches!(wait(second), Err(error) if error == CLOSED));
+    assert_eq!(ports.lookups.load(Ordering::SeqCst), 1);
+    assert_eq!(ports.makes.load(Ordering::SeqCst), 1);
+    assert_eq!(service.active(), 0);
+}
+
+#[test]
+fn closing_during_the_last_provider_check_prevents_the_create() {
+    let f = Fixture::new(EMPTY);
+    let (entered, observed) = sync_channel(1);
+    let (proceed, release) = sync_channel(1);
+    let ports = Arc::new(FakePorts {
+        blocked_second_list: Some((entered, Mutex::new(release))),
+        ..FakePorts::default()
+    });
+    let service =
+        CloudService::with_ports(true, f.paths(), CloudServiceHooks::default(), ports.clone());
+    let ticket = service
+        .request(setup(&f.root, SetupConsent::Confirmed))
+        .unwrap();
+    observed
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the host never reached its final ownership check");
+    service.close();
+    proceed.send(()).unwrap();
+    assert!(wait(ticket).is_err());
+    assert_eq!(ports.lists.load(Ordering::SeqCst), 2);
+    assert_eq!(ports.makes.load(Ordering::SeqCst), 0);
+}
