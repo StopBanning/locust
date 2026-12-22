@@ -698,6 +698,13 @@ pub fn changed(v: &Value) -> Vec<String> {
     paths
 }
 pub fn undo(store: &Store, workspace: &Path, id: &str) -> io::Result<Value> {
+    if crate::engine_api::shared() {
+        return crate::engine_api::api().undo_checkpoint(workspace, id).map_err(io::Error::other);
+    }
+    undo_here(store, workspace, id)
+}
+
+pub(crate) fn undo_here(store: &Store, workspace: &Path, id: &str) -> io::Result<Value> {
     let canonical = workspace.canonicalize()?;
     let workspace = canonical.as_path();
     let _lock = UNDO
@@ -914,6 +921,13 @@ fn changed_by(dir: &Path, id: &str, path: &str) -> bool {
 /// The turns whose files went back are then marked undone, as Undo marks one. Never while a turn runs in the folder.
 /// Answers `{"putBack": [...], "leftAlone": [{path, why}], "heldBack": [...]}`.
 pub fn put_back(store: &Store, workspace: &Path, turns: &[String]) -> io::Result<Value> {
+    if crate::engine_api::shared() {
+        return crate::engine_api::api().put_back_checkpoint(workspace, turns).map_err(io::Error::other);
+    }
+    put_back_here(store, workspace, turns)
+}
+
+pub(crate) fn put_back_here(store: &Store, workspace: &Path, turns: &[String]) -> io::Result<Value> {
     let canonical = workspace.canonicalize()?;
     let workspace = canonical.as_path();
     let _lock = UNDO.lock().map_err(|_| io::Error::other("Undo unavailable"))?;

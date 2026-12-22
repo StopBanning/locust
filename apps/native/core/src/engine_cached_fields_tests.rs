@@ -128,3 +128,9 @@ fn the_window_uses_the_engines_carried_and_undecided_missions() {
     assert_eq!(client.may_tell_of_end("turn_a"), Some(true));
 }
 
+#[test]
+fn checkpoint_changes_are_never_retried_after_an_unknown_reply() {
+    for op in ["undo-checkpoint", "put-back-checkpoint"] {
+        assert!(!only_reads(&json!({"op": op})));
+    }
+}

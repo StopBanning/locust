@@ -501,3 +501,25 @@ fn a_window_read_hears_the_engines_memory_change_without_a_second_reader() {
     assert_eq!(next["ok"]["memory_changes"], json!([]));
 }
 
+#[test]
+fn checkpoint_mutations_use_the_engines_running_folder_gate() {
+    let t = Temp::new();
+    let store = t.store();
+    let _guard = native::hooks::install(store.clone(), None);
+    let folder = t.0.join("work");
+    let file = folder.join("note.txt");
+    std::fs::write(&file, "before").unwrap();
+    let saved = crate::checkpoints::Turn::begin(&store, &folder);
+    std::fs::write(&file, "after").unwrap();
+    saved.finish(&store, "mission_old").unwrap();
+    let active = crate::checkpoints::Turn::begin(&store, &folder);
+    for op in ["undo-checkpoint", "put-back-checkpoint"] {
+        let said = answer(&crate::engine_api::InProcess, &json!({"op": op, "folder": folder, "mission": "mission_old", "turns": ["mission_old"]}));
+        assert_eq!(said["error"], "A turn is still running in this folder.", "{said}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "after");
+    }
+    drop(active);
+    let said = answer(&crate::engine_api::InProcess, &json!({"op": "undo-checkpoint", "folder": folder, "mission": "mission_old"}));
+    assert_eq!(said["ok"]["restored"], json!(["note.txt"]), "{said}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "before");
+}

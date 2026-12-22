@@ -130,6 +130,13 @@ pub trait EngineApi: std::marker::Send + Sync {
     fn may_tell_of_end(&self, _mission: &str) -> Option<bool> { Some(true) }
     /// Read bundle's authoritative ending and carried-on mission ids.
     fn end_attention_state(&self) -> (Vec<String>, Vec<String>) { Default::default() }
+    /// File restoration must share its running-folder gate with the turn owner.
+    fn undo_checkpoint(&self, _folder: &std::path::Path, _mission: &str) -> Result<serde_json::Value, String> {
+        Err("This engine cannot undo a checkpoint.".into())
+    }
+    fn put_back_checkpoint(&self, _folder: &std::path::Path, _turns: &[String]) -> Result<serde_json::Value, String> {
+        Err("This engine cannot put back changes.".into())
+    }
     /// Pending room notices (drained room queue wakeups, completion notices, board moves).
     fn room_notices(&self) -> Vec<crate::room_tasks::RoomNotice>;
 }
@@ -227,6 +234,14 @@ impl EngineApi for InProcess {
     fn memory_changes(&self) -> Vec<crate::people::MemoryChanged> { native::take_memory_changes() }
     fn may_tell_of_end(&self, mission: &str) -> Option<bool> { native::may_tell_of_end(mission) }
     fn end_attention_state(&self) -> (Vec<String>, Vec<String>) { native::end_attention_state() }
+    fn undo_checkpoint(&self, folder: &std::path::Path, mission: &str) -> Result<serde_json::Value, String> {
+        let store = native::store().ok_or("Locust's store is not available.")?;
+        crate::checkpoints::undo_here(&store, folder, mission).map_err(|e| e.to_string())
+    }
+    fn put_back_checkpoint(&self, folder: &std::path::Path, turns: &[String]) -> Result<serde_json::Value, String> {
+        let store = native::store().ok_or("Locust's store is not available.")?;
+        crate::checkpoints::put_back_here(&store, folder, turns).map_err(|e| e.to_string())
+    }
     fn room_notices(&self) -> Vec<crate::room_tasks::RoomNotice> {
         native::take_room_notices()
     }

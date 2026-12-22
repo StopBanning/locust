@@ -503,6 +503,8 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             }
             Ok(reads)
         }
+        "undo-checkpoint" => engine.undo_checkpoint(Path::new(&needed(request, "folder")?), &needed(request, "mission")?),
+        "put-back-checkpoint" => engine.put_back_checkpoint(Path::new(&needed(request, "folder")?), &strings(&request["turns"])),
         "ping" => Ok(Value::from("engine")),
         other => Err(format!("The engine does not know the request {other}.")),
     })();
@@ -1366,6 +1368,12 @@ impl EngineApi for Client {
         let (unsaid, carried) = reads.end_attention.as_ref()?;
         if unsaid.iter().any(|id| id == mission) { return None; }
         Some(!carried.iter().any(|id| id == mission))
+    }
+    fn undo_checkpoint(&self, folder: &Path, mission: &str) -> Result<Value, String> {
+        self.call(json!({"op": "undo-checkpoint", "folder": folder, "mission": mission}))
+    }
+    fn put_back_checkpoint(&self, folder: &Path, turns: &[String]) -> Result<Value, String> {
+        self.call(json!({"op": "put-back-checkpoint", "folder": folder, "turns": turns}))
     }
     fn room_notices(&self) -> Vec<crate::room_tasks::RoomNotice> {
         // The first read hands over what the engine holds; after that the reader collects them.
