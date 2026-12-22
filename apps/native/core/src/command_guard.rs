@@ -413,43 +413,46 @@ pub fn ended_ids(command: &str) -> Vec<u32> {
         }
     }
 
-    let mut each = |pattern: &str, group: usize| {
+    // `ahead`: Electron only looks at what follows the group (a lookahead), so the next match may start there:
+    // `kill 1;kill 2` is two kills, and the `;` belongs to the second.
+    let mut each = |pattern: &str, group: usize, ahead: bool| {
         let re = Regex::new(pattern).expect("ended id pattern");
-        for m in re.captures_iter(command) {
-            if let Some(g) = m.get(group) {
-                add(g.as_str());
-            }
+        let mut at = 0;
+        while let Some(m) = re.captures_at(command, at) {
+            let Some(g) = m.get(group) else { break };
+            add(g.as_str());
+            at = if ahead { g.end() } else { m.get(0).map_or(g.end(), |whole| whole.end()) };
         }
     };
 
-    each(r"(?i)\b(?:stop-process|spps)\b[^\n;&|]*?-id\s+([\d,\s]+)", 1);
-    each(r"(?i)\b(?:stop-process|spps)\s+(\d[\d,\s]*)", 1);
-    each(r"(?i)\bkill\s+-id\s+([\d,\s]+)", 1);
+    each(r"(?i)\b(?:stop-process|spps)\b[^\n;&|]*?-id\s+([\d,\s]+)", 1, false);
+    each(r"(?i)\b(?:stop-process|spps)\s+(\d[\d,\s]*)", 1, false);
+    each(r"(?i)\bkill\s+-id\s+([\d,\s]+)", 1, false);
     each(
         r"(?i)\bget-process\s+-id\s+([\d,\s]+)[^\n;&]*?(?:\|\s*(?:stop-process|spps|kill)\b|\.kill\s*\()",
-        1,
+        1, false,
     );
-    each(r"(?i)getprocessbyid\(\s*(\d+)\s*\)\s*\.kill\s*\(", 1);
+    each(r"(?i)getprocessbyid\(\s*(\d+)\s*\)\s*\.kill\s*\(", 1, false);
     each(
         r"(?i)(?:^|[^\w.-])kill((?:\s+-(?:s\s+\S+|\w+))*)((?:\s+\d+)+)(?:\s|$|[;&|)])",
-        2,
+        2, true,
     );
-    each(r"(?i)process\.kill\(\s*(\d+)", 1);
+    each(r"(?i)process\.kill\(\s*(\d+)", 1, false);
     each(
         r#"(?i)\bwmic\b[^\n;&|]*?processid\s*=\s*['"]?(\d+)[^\n;&|]*?\b(?:delete|terminate)\b"#,
-        1,
+        1, false,
     );
     each(
         r"(?i)\bwmic\s+process\s+(\d+)\s+(?:delete|call\s+terminate)\b",
-        1,
+        1, false,
     );
     each(
         r#"(?i)\bwin32_process\b[^\n;&]*?processid\s*=\s*['"]?(\d+)[^\n;&]*?\b(?:terminate|remove-ciminstance)\b"#,
-        1,
+        1, false,
     );
     each(
         r#"(?i)\b(?:echo|printf)\s+['"]?([\d\s]+?)['"]?\s*\|\s*xargs\s+(?:-\S+\s+)*(?:kill|taskkill)\b"#,
-        1,
+        1, false,
     );
 
     // for p in 1 2 3; do taskkill //PID $p; done
@@ -1430,3 +1433,7 @@ mod log_tests;
 #[cfg(test)]
 #[path = "command_guard_browser_tests.rs"]
 mod browser_tests;
+
+#[cfg(test)]
+#[path = "command_guard_by_id_tests.rs"]
+mod by_id_tests;

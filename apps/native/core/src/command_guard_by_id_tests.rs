@@ -1,0 +1,41 @@
+//! Ids a command ends one after another, read as `endedIds` in resources/locust-command-guard.mjs reads them.
+
+use super::*;
+use std::collections::BTreeMap;
+
+fn row(ppid: u32, name: &str, line: &str, created: u64) -> GuardedProcess {
+    GuardedProcess { ppid, name: name.into(), line: line.into(), created }
+}
+
+/// The person's Chrome (50), under launchd; Locust (900), its agent (901) and the hook's shell (902).
+fn look() -> Option<ProcessLook> {
+    let table = BTreeMap::from([
+        (1, row(0, "launchd", "", 0)),
+        (50, row(1, "Google Chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", 10)),
+        (900, row(1, "locust", "", 100)),
+        (901, row(900, "claude", "", 200)),
+        (902, row(901, "bash", "", 300)),
+    ]);
+    Some(ProcessLook { table, root: 900, agent: Some(901), above: vec![902, 901, 900] })
+}
+
+fn ctx() -> GuardContext {
+    GuardContext { fix_copy: false, started_pids: Vec::new() }
+}
+
+// Every id is found, whatever separates one kill from the next.
+#[test]
+fn every_id_of_kills_in_a_row_is_found() {
+    for command in ["kill 100\nkill 200", "kill 100;kill 200", "kill 100 ; kill 200", "kill -9 100&&kill 200"] {
+        assert_eq!(ended_ids(command), vec![100, 200], "{command:?}");
+    }
+}
+
+// The person's Chrome, ended by id after another kill, is refused before it runs.
+#[test]
+fn the_persons_browser_after_another_kill_is_refused() {
+    for command in ["kill 100\nkill 50", "kill 100;kill 50"] {
+        let reason = stopped_because_with(command, &ctx(), Some(&look)).unwrap_or_default();
+        assert!(reason.contains("process 50 is Chrome, which no teammate started"), "{command:?}: {reason:?}");
+    }
+}
