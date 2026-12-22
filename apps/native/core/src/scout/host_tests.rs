@@ -1080,3 +1080,26 @@ fn scout_feed_an_old_window_still_gets_only_the_old_start_messages() {
     assert_eq!(take_feed_line(&temp.store, &mut old).trim_end(), "{\"started\":true}");
     crate::engine_process::close_notice_streams_for_test(temp.store.root());
 }
+
+#[test]
+fn scout_feed_never_settles_from_a_malformed_or_partial_terminal_record() {
+    use std::io::Write;
+    let (temp, host) = scout_feed_fixture("feed-partial");
+    let path = temp.store.ledger_dir().unwrap().join("look_feed.jsonl");
+    let mut ledger = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    // A structurally complete record with no event sequence is not a terminal event the
+    // transcript accepts; a subsequent torn line has not landed on disk at all.
+    writeln!(ledger, "{}", json!({"schemaVersion":27,"recordType":"mission.event","event":{"type":"run.completed","payload":{}}})).unwrap();
+    write!(ledger, "{{\"schemaVersion\":27,\"recordType\":\"mission.event\",\"event\":").unwrap();
+    drop(ledger);
+    host.scout.start(3_600_000);
+    assert!(host.scout.state().cards[0].reading);
+    assert_eq!(host.deps.look_status("look_feed"), super::LookStatus::Running);
+    let mut wire = attach_feed(&temp.store);
+    assert!(host.scout.state().cards[0].reading);
+    feed_ledger(&temp.store, Some("completed"));
+    crate::engine_process::announce_run_ended(temp.store.root(), "look_feed");
+    take_feed_line(&temp.store, &mut wire);
+    assert_eq!(host.scout.state().cards[0].take.as_deref(), Some("The recorded answer."));
+    crate::engine_process::close_notice_streams_for_test(temp.store.root());
+}

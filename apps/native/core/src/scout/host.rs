@@ -156,6 +156,24 @@ pub fn on_diagnostic(store: &Store, mission_id: &str, payload: &Value) {
     }
 }
 
+// The ledger reader keeps a complete prefix but does not decode every event. Apply the same
+// event-shape check as the transcript before treating a terminal record as evidence of an answer.
+fn look_records(path: &Path, mission_id: &str) -> Option<ledger::Recovered> {
+    let recovered = ledger::read_ledger(path).ok()?;
+    (!recovered.unreadable && recovered.records.first().is_some_and(|header| header["metadata"]["missionId"].as_str() == Some(mission_id)))
+        .then_some(recovered)
+}
+
+fn look_events(recovered: &ledger::Recovered) -> impl DoubleEndedIterator<Item = &Value> {
+    recovered.records.iter().filter_map(|record| {
+        if record["recordType"] != "mission.event" { return None; }
+        let event = record.get("event")?;
+        event.get("sequence")?.as_u64()?;
+        event.get("type")?.as_str()?;
+        Some(event)
+    })
+}
+
 fn parsed_acp_route_model(model: &str) -> Option<&str> {
     if !model.starts_with("acp_") {
         return None;
@@ -438,8 +456,8 @@ impl ScoutFixDeps for HostFixDeps {
 
     fn has_ended(&self, mission_id: &str) -> bool {
         self.host.upgrade().and_then(|host| host.mission_path(mission_id))
-            .and_then(|path| ledger::read_ledger(&path).ok())
-            .is_some_and(|recovered| !recovered.unreadable && ledger::RunEnd::latest(recovered.records.iter().filter_map(|r| r.get("event"))).is_some())
+            .and_then(|path| look_records(&path, mission_id))
+            .is_some_and(|recovered| ledger::RunEnd::latest(look_events(&recovered)).is_some())
     }
 
     fn end_of(&self, mission_id: &str) -> FixTurnEnd {
@@ -955,11 +973,8 @@ impl ScoutDeps for ScoutHostDeps {
 
     fn look_status(&self, mission_id: &str) -> super::LookStatus {
         let Some(path) = self.mission_path(mission_id) else { return super::LookStatus::Unknown };
-        let Ok(recovered) = ledger::read_ledger(&path) else { return super::LookStatus::Unknown };
-        if recovered.unreadable {
-            return super::LookStatus::Unknown;
-        }
-        let events = || recovered.records.iter().filter_map(|record| record.get("event"));
+        let Some(recovered) = look_records(&path, mission_id) else { return super::LookStatus::Unknown };
+        let events = || look_events(&recovered);
         if matches!(ledger::RunEnd::latest(events()), Some(ledger::RunEnd::Completed)) {
             return super::LookStatus::Ended;
         }

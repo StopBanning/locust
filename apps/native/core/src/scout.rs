@@ -1581,7 +1581,8 @@ impl Scout {
             .filter(|look| look.expires_handle.is_none()).map(|look| look.deadline_ms) else { return };
         let weak = Arc::downgrade(self);
         let id = mission_id.to_owned();
-        let delay = deadline.saturating_sub(self.deps.now().timestamp_millis()).max(0) as u64;
+        let delay = (deadline.saturating_sub(self.deps.now().timestamp_millis()).max(0) as u64)
+            .min(self.deps.answer_wait_ms());
         let handle = self.scheduler.later(delay, Box::new(move || {
             if let Some(me) = weak.upgrade() && !me.catch_up(&id) {
                 me.gave_up(&id, "Scout’s model took too long to answer.");
@@ -1635,8 +1636,8 @@ impl Scout {
         }
         // Comment answers also have a durable receipt and may have ended while the feed was absent.
         for id in kept.comment_turns.keys() {
-            if self.deps.look_status(id) == LookStatus::Ended {
-                self.answer_comment(id);
+            if matches!(self.deps.look_status(id), LookStatus::Ended | LookStatus::Refused(_)) {
+                self.answer_comment(id); // the answer reader still refuses a running comment
             }
         }
         self.deps.reconcile_fix_ends();
@@ -1677,7 +1678,7 @@ impl Scout {
         for run_id in runs {
             self.deps.stop(&run_id);
         }
-        if !card_ids.is_empty() {
+        if !card_ids.is_empty() || !receipts.is_empty() {
             let _ = self.settle_receipts(&card_ids, None, Some(why), &receipts.iter().map(String::as_str).collect::<Vec<_>>());
         }
         if has_fixing {
