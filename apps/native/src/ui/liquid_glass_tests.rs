@@ -1277,3 +1277,65 @@ fn compares_column_names_are_never_over_bare_answers() {
         }
     }
 }
+
+// shell.css:25494-25501 outweighs `.lc-selectionask:hover`: the frost holds under the pointer. In Standard the chip
+// takes the chosen ground.
+#[test]
+fn the_ask_chip_keeps_its_frost_under_the_pointer() {
+    let chip = alone("selection-ask", raised_2, |s| {
+        s.selection_ask = Some(crate::side_chat::SelectionAskState { scope: "m1/ledger-item-1".into(), text: "A line".into() });
+    }, |s, _| over_page(s, |p| crate::side_chat::selection_ask_chip(s, p)));
+    for dark in [true, false] {
+        for liquid in [true, false] {
+            let mut rt = shown(&chip, dark, liquid);
+            let rest = rt.painted_fill("selection-ask").unwrap();
+            let (x, y) = rt.find("selection-ask").unwrap();
+            rt.pointer_move(x, y);
+            for _ in 0..8 { rt.frame(0.05); }
+            assert_eq!(rt.painted_fill("selection-ask").unwrap() == rest, liquid, "dark {dark}, Liquid {liquid}");
+        }
+    }
+}
+
+// shell.css:10663,13272: `.lc-scrim--top` starts under the title bar and pads to 120 from the window's top, whatever the
+// bar's height, which Liquid glass makes 50 (25396).
+#[test]
+fn the_palette_sits_120_from_the_windows_top_in_every_look() {
+    for liquid in [true, false] {
+        let rt = shown(&float("command-palette", raised, crate::team_scene, |s| s.palette_open = true), true, liquid);
+        let top = info(&rt, "command-palette").expect("the palette is open").rect[1];
+        assert!((top - 120.0).abs() < 0.6, "{top}, Liquid {liquid}");
+    }
+}
+
+// shell.css:25481 `--lc-text-muted: var(--lc-text-secondary)` on `.lc-sidebar`: its captions, drawn from the palette,
+// are the step stronger too.
+#[test]
+fn the_sidebars_captions_are_a_step_stronger_only_in_liquid() {
+    let sidebar = float("sidebar", raised, |s| {
+        crate::team_scene(s);
+        s.recent_total = Some(s.recent.len() + 40);
+    }, nothing);
+    for dark in [true, false] {
+        for liquid in [true, false] {
+            let ink = info(&shown(&sidebar, dark, liquid), "sidebar-listed-of").expect("how much is listed").text_color;
+            assert_eq!(ink, Some(Look::new(dark).c(if liquid { "text-secondary" } else { "text-muted" })), "dark {dark}, Liquid {liquid}");
+        }
+    }
+}
+
+// shell.css:439-452 `.lc-updatebanner { background: var(--lc-bg-raised) }`: a card of the page, so a wash over the glass.
+#[test]
+fn the_update_line_is_a_wash_only_in_liquid() {
+    let banner = alone("update-banner", raised, |s| {
+        s.settings_panel.update.phase = locust_core::updates::AppUpdatePhase::Ready;
+        s.settings_panel.update.available_version = Some("0.900.0".into());
+    }, |s, _| el().w_full().h_full().children(crate::update_banner::view(s, &page_palette(s, s.appearance.unwrap()))));
+    for dark in [true, false] {
+        for liquid in [true, false] {
+            let drawn = info(&shown(&banner, dark, liquid), "update-banner").expect("the update is ready");
+            assert_eq!((drawn.fill, drawn.border), (page_token("bg-raised", dark, liquid), page_token("border-card", dark, liquid)),
+                "dark {dark}, Liquid {liquid}");
+        }
+    }
+}

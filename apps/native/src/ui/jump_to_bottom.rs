@@ -38,17 +38,16 @@ fn thinking_dots(color: Color) -> El {
 /// The button as this window draws it. In Liquid glass it is frosted (shell.css:25495) and its halo, the window's
 /// ground, is gone: `--lc-bg-window: transparent` (shell.css:25404).
 pub(super) fn offered(s: &State, p: &Palette) -> Option<El> {
-    let liquid = crate::window_glass::liquid(s);
-    button(s.thread_away, crate::turn_running(s), s.jump_hover, !liquid, p)
+    button(s.thread_away, crate::turn_running(s), s.jump_hover, p)
         .map(|jump| crate::window_glass::frosted_surface(s, p.dark, jump))
 }
 
 #[cfg(test)]
 pub(super) fn view(shown: bool, working: bool, hovered: bool, p: &Palette) -> Option<El> {
-    button(shown, working, hovered, true, p)
+    button(shown, working, hovered, p)
 }
 
-fn button(shown: bool, working: bool, hovered: bool, halo: bool, p: &Palette) -> Option<El> {
+fn button(shown: bool, working: bool, hovered: bool, p: &Palette) -> Option<El> {
     if !shown {
         return None;
     }
@@ -71,9 +70,7 @@ fn button(shown: bool, working: bool, hovered: bool, halo: bool, p: &Palette) ->
     // 4 halo of the window's ground and the window's shadow, so it reads as above the text.
     let mut jump = el().key("jump-to-bottom")
         .pin(None, None, None, Some(l.t.px("space-4")));
-    if halo {
-        jump = jump.box_shadow(rune::Shadow { spread: 4.0, color: l.c("bg-window"), ..rune::Shadow::default() });
-    }
+    jump = jump.box_shadow(rune::Shadow { spread: 4.0, color: l.c("bg-window"), ..rune::Shadow::default() });
     for shadow in l.t.shadows("shadow-window") {
         jump = jump.box_shadow(shadow);
     }
