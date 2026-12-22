@@ -232,6 +232,108 @@ pub fn run_git(executable: &Path, req: GitRequest<'_>) -> CommandAnswer {
         .env("GIT_TERMINAL_PROMPT", "0");
     once(&mut command, &[], GIT_TIMEOUT, MAX_BUNDLE_BYTES + 1)
 }
+/// Long-running gh bridge (Electron cloud-computer.ts:503–524). No app
+/// constructs it yet. Unlike LocalSignIn, this accepts protocol input.
+pub fn start_gh(executable: &Path, argv: &[String], lifetime: Duration) -> io::Result<GhProcess> {
+    let mut running = Running::spawn(gh_command(executable, argv).stdin(Stdio::piped()))
+        .map_err(|err| err.kind())?;
+    let stdin = running
+        .child
+        .as_mut()
+        .and_then(|child| child.stdin.take())
+        .unwrap();
+    nonblocking(&stdin).map_err(|err| err.kind())?;
+    Ok(GhProcess {
+        running: Some(running),
+        stdin: Some(stdin),
+        started: Instant::now(),
+        lifetime,
+        tail: Vec::new(),
+        exit: None,
+    })
+}
+
+/// Output remains bytes, with no credentials or stderr in process-exit events.
+pub enum GhEvent {
+    Output(Vec<u8>),
+    Pending,
+    Exited(i32),
+}
+
+pub struct GhProcess {
+    running: Option<Running>,
+    stdin: Option<std::process::ChildStdin>,
+    started: Instant,
+    lifetime: Duration,
+    tail: Vec<u8>,
+    exit: Option<i32>,
+}
+impl GhProcess {
+    /// Attempt at most one 8 KiB protocol write. The caller retries the
+    /// unwritten bytes after polling output, including on WouldBlock.
+    pub fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.expire();
+        let stdin = self.stdin.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        stdin
+            .write(&bytes[..bytes.len().min(8192)])
+            .map_err(|err| err.kind().into())
+    }
+    pub fn close_input(&mut self) {
+        self.stdin = None;
+    }
+    pub fn stop(&mut self) {
+        self.close_input();
+        self.running = None;
+        self.exit.get_or_insert(130);
+    }
+    fn expire(&mut self) {
+        if self.running.is_some() && self.started.elapsed() >= self.lifetime {
+            self.stop();
+            self.exit = Some(124);
+        }
+    }
+
+    /// Nonblocking. Drain one chunk from each stream to bound each poll.
+    pub fn poll(&mut self) -> GhEvent {
+        self.expire();
+        let Some(running) = &mut self.running else {
+            return GhEvent::Exited(self.exit.unwrap_or(1));
+        };
+        let (Ok(out), Ok(err)) = (chunk(&mut running.stdout), chunk(&mut running.stderr)) else {
+            self.stop();
+            return GhEvent::Exited(130);
+        };
+        stderr_tail(&mut self.tail, &err);
+        if self.exit.is_none() {
+            match running.status() {
+                Ok(exit) => self.exit = exit,
+                Err(_) => {
+                    self.stop();
+                    return GhEvent::Exited(130);
+                }
+            }
+        }
+        if !out.is_empty() {
+            return GhEvent::Output(out);
+        }
+        if running.stdout.is_none()
+            && running.stderr.is_none()
+            && let Some(code) = self.exit
+        {
+            self.close_input();
+            self.running = None;
+            return GhEvent::Exited(code);
+        }
+        GhEvent::Pending
+    }
+
+    /// Do not return the transcript of stderr: it may contain a sign-in
+    /// address or credential. Return only the known classification.
+    pub fn permission_denied(&self) -> bool {
+        needs_codespace_permission(&String::from_utf8_lossy(&self.tail))
+    }
+}
+
 fn loopback(port: u16) -> SocketAddr {
     SocketAddr::from((Ipv4Addr::LOCALHOST, port))
 }

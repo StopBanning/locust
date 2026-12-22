@@ -172,3 +172,54 @@ fn ended_sign_in_leader_cannot_leave_an_inherited_pipe_open() {
     // A background sleep keeps the parent's stdout and stderr write ends.
     assert!(ended, "the abandoned sign-in pipe never closed");
 }
+
+#[test]
+fn live_gh_accepts_bounded_protocol_input_streams_output_and_classifies_exit() {
+    let mut child = start_gh(
+        Path::new(SH),
+        &args(r#"cat; printf 'HTTP 403 ghp_fixture_do_not_show\n' >&2; exit 7"#),
+        Duration::from_secs(3),
+    )
+    .unwrap();
+    let input = vec![0x80; 16200];
+    let mut offset = 0;
+    let mut output = Vec::new();
+    let started = Instant::now();
+    loop {
+        assert!(started.elapsed() < Duration::from_secs(4));
+        if offset < input.len() {
+            match child.write(&input[offset..]) {
+                Ok(n) => {
+                    assert!(n <= 8192);
+                    offset += n;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
+                Err(_) => panic!("the protocol input was refused"),
+            }
+        } else {
+            child.close_input();
+        }
+        match child.poll() {
+            GhEvent::Output(bytes) => output.extend(bytes),
+            GhEvent::Exited(code) => {
+                assert_eq!(code, 7);
+                break;
+            }
+            GhEvent::Pending => thread::sleep(TICK),
+        }
+    }
+    assert_eq!(output, input);
+    assert!(child.permission_denied());
+}
+
+#[test]
+fn live_gh_cancellation_and_expiry_close_the_protocol() {
+    let code = args("exec sleep 30");
+    let mut cancelled = start_gh(Path::new(SH), &code, Duration::from_secs(3)).unwrap();
+    cancelled.stop();
+    assert!(matches!(cancelled.poll(), GhEvent::Exited(130)));
+    assert!(cancelled.write(b"never sent").is_err());
+    let mut expired = start_gh(Path::new(SH), &code, Duration::ZERO).unwrap();
+    assert!(matches!(expired.poll(), GhEvent::Exited(124)));
+    assert!(expired.write(b"never sent").is_err());
+}
