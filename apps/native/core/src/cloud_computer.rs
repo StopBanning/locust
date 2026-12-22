@@ -265,26 +265,41 @@ impl<'a> CloudComputerHost<'a> {
             *self.receipts.lock().unwrap_or_else(|e| e.into_inner()) = held.owned.clone();
         }
         self.require_owned(name, None)?;
-        let removed = checked(
-            self.gh(
-                words(&["codespace", "delete", "-c", name, "--force"]),
-                None,
-                120,
-            ),
-            "Your cloud computer was not deleted",
-        );
-        if let Err(reason) = removed {
-            let gone = update.as_ref().is_some_and(|held| {
-                held.owned.get(name).is_some_and(|repo| {
-                    matches!(
-                        self.named_status(name, repo, held.accounts.get(name).copied()),
-                        reconcile::Named::Gone
-                    )
-                })
-            });
-            if !gone {
-                return Err(reason);
+        let delete = || {
+            checked(
+                self.gh(
+                    words(&["codespace", "delete", "-c", name, "--force"]),
+                    None,
+                    120,
+                ),
+                "Your cloud computer was not deleted",
+            )
+        };
+        if let Some(held) = &mut update {
+            let repo = held.owned.get(name).expect("ownership checked").clone();
+            let previous = held.accounts.get(name).copied();
+            match self.named_status(name, &repo, previous) {
+                reconcile::Named::Gone => {}
+                reconcile::Named::Present(account) => {
+                    if previous.is_none() {
+                        held.accounts.insert(name.into(), account);
+                        held.save(held.pending)?;
+                    }
+                    if let Err(reason) = delete() {
+                        if !matches!(
+                            self.named_status(name, &repo, Some(account)),
+                            reconcile::Named::Gone
+                        ) {
+                            return Err(reason);
+                        }
+                    } else if self.signed_cloud_account() != Some(account) {
+                        return Err(reconcile::REMOVE_UNCLEAR.into());
+                    }
+                }
+                reconcile::Named::Unclear => return Err(reconcile::REMOVE_UNCLEAR.into()),
             }
+        } else {
+            delete()?;
         }
         if let Some(held) = &mut update {
             held.owned.remove(name);
@@ -499,6 +514,12 @@ impl CloudComputers for CloudComputerHost<'_> {
             return Ok(found);
         };
         if let Some(space) = &found {
+            if let Ok((_, _, accounts)) = file.read()
+                && let Some(owner) = accounts.get(&space.name)
+                && self.signed_cloud_account() != Some(*owner)
+            {
+                return Err(CloudComputerError::Other(reconcile::UNCLEAR.into()));
+            }
             // Old Electron/native receipts do not identify the signed-in account.
             // Bind them only while the exact owned machine is still visible.
             if let Ok((owned, _, accounts)) = file.read()
@@ -602,6 +623,11 @@ impl CloudComputers for CloudComputerHost<'_> {
         if let Some(held) = &update {
             *self.receipts.lock().unwrap_or_else(|e| e.into_inner()) = held.owned.clone();
             if let Some(existing) = self.listed(Some(repo))?.into_iter().next() {
+                if let Some(owner) = held.accounts.get(&existing.name)
+                    && self.signed_cloud_account() != Some(*owner)
+                {
+                    return Err(CloudComputerError::Other(reconcile::UNCLEAR.into()));
+                }
                 return Ok(existing.name);
             }
             if held.pending {

@@ -328,9 +328,11 @@ fn transaction_unlocks_even_if_a_child_inherited_the_description() {
 enum Check {
     Gone,
     Present,
+    PresentThenGone,
     DifferentAccount,
     SignedOut,
     NoScope,
+    ConflictingScope,
     OrgRestriction,
     Timeout,
     Network,
@@ -339,6 +341,8 @@ enum Check {
     Other404,
     NoRepoAccess,
     ListedInRepo,
+    PartialRepoPage,
+    PaginatedRepoPage,
     AccountChanged,
 }
 
@@ -379,7 +383,11 @@ impl Protocol {
                 "delete" => {
                     assert_eq!(&req.args[2..], ["-c", NAMED, "--force"]);
                     self.removes.fetch_add(1, Ordering::Relaxed);
-                    answer(1, "")
+                    if matches!(self.check, Check::DifferentAccount) {
+                        answer(0, "")
+                    } else {
+                        answer(1, "")
+                    }
                 }
                 _ => panic!("reconciliation must not start another computer"),
             };
@@ -409,6 +417,9 @@ impl Protocol {
                 self.detail.fetch_add(1, Ordering::Relaxed);
                 match self.check {
                     Check::Present => account_for(&req, NAMED),
+                    Check::PresentThenGone if self.removes.load(Ordering::Relaxed) == 0 => {
+                        account_for(&req, NAMED)
+                    }
                     Check::Timeout => answer(-1, ""),
                     Check::Network => answer(1, ""),
                     Check::Forbidden => {
@@ -425,6 +436,13 @@ impl Protocol {
                         1,
                         "404 Not Found",
                         "X-Oauth-Scopes: repo\r\n",
+                        r#"{"message":"Not Found"}"#,
+                        NOT_FOUND,
+                    ),
+                    Check::ConflictingScope => from_github(
+                        1,
+                        "404 Not Found",
+                        "X-Oauth-Scopes: codespace\r\nX-OAuth-Scopes: repo\r\n",
                         r#"{"message":"Not Found"}"#,
                         NOT_FOUND,
                     ),
@@ -445,7 +463,7 @@ impl Protocol {
                     _ => from_github(
                         1,
                         "404 Not Found",
-                        SCOPES,
+                        "X-Oauth-Scopes: codespace, repo\r\nVary: Accept\r\nVary: Accept-Encoding\r\n",
                         r#"{"message":"Not Found","status":"404"}"#,
                         NOT_FOUND,
                     ),
@@ -462,6 +480,14 @@ impl Protocol {
                 Check::ListedInRepo => {
                     api_ok(r#"{"total_count":1,"codespaces":[{"name":"owned-space"}]}"#)
                 }
+                Check::PartialRepoPage => api_ok(r#"{"total_count":10,"codespaces":[]}"#),
+                Check::PaginatedRepoPage => from_github(
+                    0,
+                    "200 OK",
+                    "X-Oauth-Scopes: codespace\r\nLink: <https://api.github.com/next>; rel=\"next\"\r\n",
+                    r#"{"total_count":0,"codespaces":[]}"#,
+                    "",
+                ),
                 _ => api_ok(r#"{"total_count":0,"codespaces":[]}"#),
             },
             _ => panic!("wrong endpoint"),
@@ -502,6 +528,7 @@ fn ambiguous_provider_answers_never_clear_a_receipt() {
         Check::DifferentAccount,
         Check::SignedOut,
         Check::NoScope,
+        Check::ConflictingScope,
         Check::OrgRestriction,
         Check::Timeout,
         Check::Network,
@@ -510,6 +537,8 @@ fn ambiguous_provider_answers_never_clear_a_receipt() {
         Check::Other404,
         Check::NoRepoAccess,
         Check::ListedInRepo,
+        Check::PartialRepoPage,
+        Check::PaginatedRepoPage,
         Check::AccountChanged,
     ] {
         let f = Fixture::new(Some(EMPTY));
@@ -527,6 +556,7 @@ fn ambiguous_provider_answers_never_clear_a_receipt() {
 fn already_gone_remove_succeeds_only_for_a_confirmed_owner() {
     for (bound, check, expected) in [
         (true, Check::Gone, true),
+        (true, Check::PresentThenGone, true),
         (false, Check::Gone, false),
         (true, Check::DifferentAccount, false),
         (true, Check::NoScope, false),
@@ -538,7 +568,10 @@ fn already_gone_remove_succeeds_only_for_a_confirmed_owner() {
         let gh = |req: GhRequest<'_>| protocol.reply(req);
         let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
         assert_eq!(host.remove(NAMED).is_ok(), expected);
-        assert_eq!(protocol.removes.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            protocol.removes.load(Ordering::Relaxed),
+            usize::from(matches!(check, Check::PresentThenGone))
+        );
         let reopened =
             CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
         assert_eq!(reopened.creation_receipts().is_empty(), expected);

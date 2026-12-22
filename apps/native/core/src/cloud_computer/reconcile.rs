@@ -9,6 +9,8 @@ pub(super) const UNCLEAR: &str = "Locust has a receipt for this repository’s c
 pub(super) const UNBOUND: &str = "Locust has a cloud computer receipt, but GitHub did not list it. With no confirmed account on this receipt, Locust cannot tell whether it is gone. No new computer was started.";
 pub(super) const CLEARED: &str = "GitHub confirms your previous cloud computer is gone. Locust cleared its receipt. Choose Set up again if you want a new computer.";
 
+pub(super) const REMOVE_UNCLEAR: &str = "Locust could not confirm this cloud computer under its recorded GitHub account. Its receipt was kept.";
+
 pub(super) enum Named {
     Present(u64),
     Gone,
@@ -38,7 +40,11 @@ fn parse(answer: &CommandAnswer) -> Option<Http> {
     for line in lines {
         let (name, value) = line.split_once(':')?;
         let name = name.to_ascii_lowercase();
-        if headers.insert(name, value.trim().to_owned()).is_some() {
+        if matches!(
+            name.as_str(),
+            "x-oauth-scopes" | "x-github-sso" | "retry-after" | "x-ratelimit-remaining" | "link"
+        ) && headers.insert(name, value.trim().to_owned()).is_some()
+        {
             return None;
         }
     }
@@ -130,11 +136,12 @@ impl CloudComputerHost<'_> {
         let visible = parse(&repository).is_some_and(|check| {
             check.okay(&repository)
                 && check.scope()
-                && check.body["total_count"].as_u64().is_some()
+                && !check.headers.contains_key("link")
                 && check.body["codespaces"].as_array().is_some_and(|spaces| {
-                    spaces
-                        .iter()
-                        .all(|space| space["name"].as_str().is_some_and(|held| held != name))
+                    check.body["total_count"].as_u64() == Some(spaces.len() as u64)
+                        && spaces
+                            .iter()
+                            .all(|space| space["name"].as_str().is_some_and(|held| held != name))
                 })
         });
         if visible && self.signed_cloud_account() == Some(account) {
