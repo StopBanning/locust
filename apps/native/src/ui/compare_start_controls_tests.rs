@@ -666,6 +666,8 @@ fn a_bare_spot(rt: &Runtime<State>) -> (f32, f32) {
 
 fn press_outside(rt: &mut Runtime<State>) {
     let (x, y) = a_bare_spot(rt);
+    rt.pointer_move(x, y);
+    rt.frame(0.016);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     settle(rt);
@@ -715,6 +717,9 @@ fn a_press_inside_a_menu_off_its_rows_leaves_it_open() {
         .find(|&(x, y)| !elements.iter().any(|e| !e.exiting && covers(e, x, y)
             && (e.focusable || e.role == "button" || e.role == "slider" || e.role == "switch" || e.role == "checkbox")))
         .expect("a bare spot in the effort panel");
+    // The hand comes to it, and presses.
+    rt.pointer_move(spot.0, spot.1);
+    rt.frame(0.016);
     rt.pointer_down(spot.0, spot.1);
     rt.pointer_up(spot.0, spot.1);
     settle(&mut rt);

@@ -1087,7 +1087,7 @@ fn deliver_run_notice(root: &Path, notice: conversation_starts::RunNotice) {
 // writer/parser/dispatcher over a private loopback stream; the real Server/Client test uses Unix.
 #[cfg(test)]
 pub(crate) fn scout_notice_stream_for_test(root: &Path, run_events: bool) -> std::io::BufReader<std::net::TcpStream> {
-    conversation_starts::test_stream(root, run_events)
+    conversation_starts::tests::test_stream(root, run_events)
 }
 #[cfg(test)]
 pub(crate) fn scout_notice_line_for_test(root: &Path, line: &str) {

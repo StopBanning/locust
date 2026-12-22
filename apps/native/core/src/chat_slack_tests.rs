@@ -487,6 +487,9 @@ impl Harness {
     }
 
     fn end(&self, mission_id: &str, answer: &str, phase: &str) {
+        // `started` is filled inside the start itself. An end before that start is recorded is held and answered later,
+        // on the thread that opens it (chat_link_tests.rs has that case); these cases end a turn already under way.
+        wait_until(|| !self.link.is_opening(), "the start to be recorded");
         self.live.lock().unwrap().remove(mission_id);
         self.missions.lock().unwrap().insert(
             mission_id.to_owned(),

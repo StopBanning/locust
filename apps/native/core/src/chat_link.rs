@@ -1670,6 +1670,12 @@ impl ChatLink {
         self.finish_opening();
     }
 
+    /// A message is still being turned into a turn: an end that arrives now is held until its start is recorded.
+    #[cfg(test)]
+    pub(crate) fn is_opening(&self) -> bool {
+        crate::invariants::lock(&self.state).opening_ends.is_some()
+    }
+
     fn finish_opening(&self) {
         let ends = crate::invariants::lock(&self.state).opening_ends.take().unwrap_or_default();
         for mission_id in ends {

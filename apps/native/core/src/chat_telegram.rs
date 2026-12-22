@@ -678,6 +678,15 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(started.load(Ordering::SeqCst), "turn was not started");
+        // `started` is set inside the start itself; this turn ends once that start is recorded (chat_link_tests.rs has
+        // the end that comes sooner).
+        for _ in 0..100 {
+            if !link.is_opening() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!link.is_opening(), "the start was not recorded");
         missions.lock().unwrap().insert("m_1".into(), ChatMission {
             mission_id: "m_1".into(),
             phase: "completed".into(),

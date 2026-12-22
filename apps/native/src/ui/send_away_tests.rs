@@ -1575,7 +1575,12 @@ fn job189_detached_start_has_a_real_row_before_the_recent_read() {
     let mate = rt.state.flight.as_ref().unwrap().teammate_id.clone();
     rt.update(|s, _| s.sidebar_face_filter = Some(mate));
     rt.frame(0.05);
-    let (x, y) = rt.find("conversation-open-first-start").expect("admitted row stays under its own face filter");
+    let (x, y) = rt.find("conversation-open-first-start").unwrap_or_else(|| panic!(
+        "admitted row stays under its own face filter: {:?}, recent {:?}, drawn {:?}",
+        recent_as_missions(&rt.state).iter().map(|row| (row.mission_id.clone(), row.owner_id.clone())).collect::<Vec<_>>(),
+        rt.state.recent.iter().map(|row| row.id.clone()).collect::<Vec<_>>(),
+        rt.elements().iter().filter_map(|e| e.key.clone()).filter(|key| key.contains("conversation") || key.contains("faces")).collect::<Vec<_>>(),
+    ));
     rt.secondary_down(x, y);
     rt.secondary_up(x, y);
     rt.frame(0.05);
