@@ -179,18 +179,12 @@ pub fn without_queue_of(rows: &[QueuedRow], key: Option<&str>) -> Vec<QueuedRow>
     rows.iter().filter(|r| r.key != key).cloned().collect()
 }
 
+/// `rekey_start_rows` on a copy, for the tests that name Electron's `requeuedTo`.
+#[cfg(test)]
 pub fn requeued_rows(rows: &[QueuedRow], from_key: &str, to_key: &str) -> Vec<QueuedRow> {
-    rows.iter()
-        .map(|row| {
-            if row.key == from_key {
-                let mut r = row.clone();
-                r.key = to_key.to_owned();
-                r
-            } else {
-                row.clone()
-            }
-        })
-        .collect()
+    let mut rows = rows.to_vec();
+    rekey_start_rows(&mut rows, from_key, to_key, false);
+    rows
 }
 
 /// A queue whose start receipt is inconclusive stays held even if a later,
