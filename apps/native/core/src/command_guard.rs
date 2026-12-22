@@ -490,10 +490,8 @@ pub fn ended_ids(command: &str) -> Vec<u32> {
 fn kills_variable(body: &str, name: &str) -> bool {
     let escaped = regex::escape(name);
     let prefix = r#"(?i)(?:\b(?:taskkill|tskill)\b[^\n;&|]*?[/-]{1,2}pid\s+["']?|(?:^|[^\w.-])kill\s+(?:-\S+\s+)*["']?|\b(?:stop-process|spps)\b[^\n;&|]*?(?:-id\s+)?|process\.kill\(\s*)\$"#;
-    let braced = format!("{prefix}\\{{{escaped}\\}}\\b");
-    let plain = format!("{prefix}{escaped}\\b");
-    Regex::new(&braced).ok().is_some_and(|r| r.is_match(body))
-        || Regex::new(&plain).ok().is_some_and(|r| r.is_match(body))
+    // `$p` or `${p}`, as Electron's `\$\{?p\b` reads them.
+    Regex::new(&format!("{prefix}\\{{?{escaped}\\b")).ok().is_some_and(|r| r.is_match(body))
 }
 
 /// Protected process name mentioned near a by-id kill in the same command, if any.
