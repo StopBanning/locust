@@ -382,6 +382,7 @@ pub fn post_to_room(
                 }
                 Ok(Some(outcome))
             },
+            |ended| crate::room_tasks::finish_room_end(&NativeRoomHost { store }, ended),
         )?;
     }
     let final_post = room_store::get(store, room_id)?

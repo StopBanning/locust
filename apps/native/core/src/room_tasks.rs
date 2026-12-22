@@ -2,6 +2,9 @@
 //! drain queued room members as run slots free up, emit completion notices,
 //! and apply `<locust-task>` blocks from finished replies to the room board.
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
 use crate::peer_share::parse_share_blocks;
 use crate::room_store::{
     ApplyTaskOpsResult, PublicRoom, RoomPost, RoomTaskRequest, RosterEntry, TaskActor,
@@ -16,8 +19,21 @@ pub const MAX_DRAIN_PER_RUN: usize = 8;
 /// The waiting members being started, by (scope, post, member). An end that
 /// visits a held claim leaves a wake for its owner instead of starting twice.
 type ClaimKey = (String, String, String);
-static STARTING: std::sync::Mutex<std::collections::BTreeMap<ClaimKey, bool>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
+struct Openings {
+    claims: BTreeMap<ClaimKey, bool>,
+    early_ends: BTreeMap<String, Vec<String>>,
+}
+
+impl Openings {
+    fn has_claims(&self, scope: &str) -> bool {
+        self.claims.keys().any(|(owner, _, _)| owner == scope)
+    }
+}
+
+static STARTING: Mutex<Openings> = Mutex::new(Openings {
+    claims: BTreeMap::new(),
+    early_ends: BTreeMap::new(),
+});
 
 /// One waiting member, claimed until its start is recorded or it is left queued.
 struct QueuedClaim(Option<ClaimKey>);
@@ -28,10 +44,10 @@ impl QueuedClaim {
     fn retry_or_release(&mut self) -> bool {
         let mut starting = crate::invariants::lock(&STARTING);
         let key = self.0.as_ref().expect("active room claim");
-        if std::mem::take(starting.get_mut(key).expect("held room claim")) {
+        if std::mem::take(starting.claims.get_mut(key).expect("held room claim")) {
             return true;
         }
-        starting.remove(key);
+        starting.claims.remove(key);
         self.0 = None;
         false
     }
@@ -40,7 +56,7 @@ impl QueuedClaim {
 impl Drop for QueuedClaim {
     fn drop(&mut self) {
         if let Some(key) = &self.0 {
-            crate::invariants::lock(&STARTING).remove(key);
+            crate::invariants::lock(&STARTING).claims.remove(key);
         }
     }
 }
@@ -53,7 +69,7 @@ fn claim_queued(scope: &str, post_id: &str, teammate_id: &str) -> Option<QueuedC
 fn claim_member(scope: &str, post_id: &str, teammate_id: &str, from_end: bool) -> Option<QueuedClaim> {
     use std::collections::btree_map::Entry;
     let key = (scope.to_owned(), post_id.to_owned(), teammate_id.to_owned());
-    match crate::invariants::lock(&STARTING).entry(key.clone()) {
+    match crate::invariants::lock(&STARTING).claims.entry(key.clone()) {
         Entry::Occupied(mut claim) => {
             if from_end {
                 *claim.get_mut() = true;
@@ -76,18 +92,47 @@ pub(crate) fn start_claimed<E>(
     teammate_id: &str,
     from_end: bool,
     mut start_and_record: impl FnMut() -> Result<Option<StartMemberOutcome>, E>,
+    mut finish_end: impl FnMut(&str),
 ) -> Result<Option<StartMemberOutcome>, E> {
     let Some(mut claim) = claim_member(scope, post_id, teammate_id, from_end) else {
         return Ok(None);
     };
-    loop {
-        let outcome = start_and_record()?;
-        if !matches!(outcome, Some(StartMemberOutcome::Busy | StartMemberOutcome::NoSlot))
+    let result = loop {
+        let result = start_and_record();
+        if !matches!(result, Ok(Some(StartMemberOutcome::Busy | StartMemberOutcome::NoSlot)))
             || !claim.retry_or_release()
         {
-            return Ok(outcome);
+            break result;
         }
+    };
+    drop(claim);
+    let early = {
+        let mut starts = crate::invariants::lock(&STARTING);
+        if starts.has_claims(scope) {
+            Vec::new()
+        } else {
+            starts.early_ends.remove(scope).unwrap_or_default()
+        }
+    };
+    for id in early {
+        finish_end(&id);
     }
+    result
+}
+
+/// A run may end before its start receipt names its room. No durable read
+/// under the claim lock: either hold now, or read afresh after all writers
+/// that could have opened this run have released their claims.
+fn hold_early_end(scope: &str, mission_id: &str) -> bool {
+    let mut starts = crate::invariants::lock(&STARTING);
+    if !starts.has_claims(scope) {
+        return false;
+    }
+    let ends = starts.early_ends.entry(scope.to_owned()).or_default();
+    if !ends.iter().any(|id| id == mission_id) {
+        ends.push(mission_id.to_owned());
+    }
+    true
 }
 
 /// Read again under the claim: a member another path already started (or refused) is not started twice.
@@ -232,7 +277,7 @@ pub fn try_claim_row_at_start<F>(
 }
 
 pub fn on_run_ended<H: RoomTasksHost>(host: &H, ended_mission_id: &str) {
-    let mut rooms = match host.list_rooms() {
+    let rooms = match host.list_rooms() {
         Ok(r) => r,
         Err(_) => return,
     };
@@ -297,7 +342,7 @@ pub fn on_run_ended<H: RoomTasksHost>(host: &H, ended_mission_id: &str) {
                             }
                         }
                         Ok(Some(outcome))
-                    });
+                    }, |ended| finish_room_end(host, ended));
                     match result {
                         Ok(Some(StartMemberOutcome::NoSlot)) => break 'drain,
                         Ok(Some(StartMemberOutcome::Started { .. })) => started += 1,
@@ -306,13 +351,18 @@ pub fn on_run_ended<H: RoomTasksHost>(host: &H, ended_mission_id: &str) {
                 }
             }
         }
-        // Re-read after draining so completion checks reflect newly started members.
-        if let Ok(fresh) = host.list_rooms() {
-            rooms = fresh;
-        }
     }
 
-    // 2. Check if the ended mission belongs to a room post.
+    // 2. Find the room after the admission has been written. A wake for an
+    // active claim still drains other waiting members above; only the work
+    // that needs the receipt waits.
+    if !hold_early_end(&host.claim_scope(), ended_mission_id) {
+        finish_room_end(host, ended_mission_id);
+    }
+}
+
+pub(crate) fn finish_room_end<H: RoomTasksHost>(host: &H, ended_mission_id: &str) {
+    let Ok(rooms) = host.list_rooms() else { return };
     let Some(found) = room_mission_of(&rooms, ended_mission_id) else {
         return;
     };
@@ -431,6 +481,7 @@ mod tests {
         /// A member whose start ends another run at once (its end drains the queue before this start is marked).
         reenter_on: RefCell<Option<String>>,
         busy_as_end_arrives: RefCell<Option<StartMemberOutcome>>,
+        end_before_receipt: RefCell<Option<String>>,
         rooms: RefCell<Vec<PublicRoom>>,
         teammates: Vec<RoomMemberInfo>,
         missions: RefCell<BTreeMap<String, Option<MissionOutcomeRecord>>>,
@@ -449,6 +500,7 @@ mod tests {
                 scope: format!("fake-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
                 reenter_on: RefCell::new(None),
                 busy_as_end_arrives: RefCell::new(None),
+                end_before_receipt: RefCell::new(None),
                 rooms: RefCell::new(rooms),
                 teammates: vec![
                     RoomMemberInfo {
@@ -500,6 +552,10 @@ mod tests {
             if let Some(busy) = busy {
                 on_run_ended(self, "m_released_slot");
                 return busy;
+            }
+            let ended = self.end_before_receipt.borrow_mut().take();
+            if let Some(ended) = ended {
+                on_run_ended(self, &ended);
             }
             let reenter = self.reenter_on.borrow().as_deref() == Some(teammate_id);
             if reenter {
@@ -1026,11 +1082,51 @@ mod tests {
                     assert!(claim_queued(&host.claim_scope(), "post_1", "tm_wren").is_none());
                 }
                 Ok::<_, ()>(Some(StartMemberOutcome::Busy))
-            });
+            }, |ended| finish_room_end(&host, ended));
             assert_eq!(result, Ok(Some(StartMemberOutcome::Busy)));
             assert_eq!(tries, if waking_end { 2 } else { 1 });
             assert!(host.started.borrow().is_empty(), "the end only hands the wake to the owner");
         }
+    }
+
+    #[test]
+    fn a_room_run_ending_inside_start_applies_its_task_after_the_receipt_once() {
+        let room = make_room(&["tm_wren"], vec![make_post("post_1", &[], &["tm_wren"])]);
+        let host = FakeHost::new(vec![room]);
+        host.missions.borrow_mut().insert("m_tm_wren".into(), Some(MissionOutcomeRecord {
+            phase: "completed".into(),
+            final_text: Some("<locust-task>\nclaim :: Release notes\n</locust-task>".into()),
+        }));
+        *host.end_before_receipt.borrow_mut() = Some("m_tm_wren".into());
+        on_run_ended(&host, "m_outside");
+        assert_eq!(*host.start_writes.borrow(), [("tm_wren".into(), "m_tm_wren".into())]);
+        assert_eq!(host.ops_calls.borrow().len(), 1, "the already ended reply gets its task block read once");
+        assert_eq!(host.ops_calls.borrow()[0].2, "tm_wren");
+        assert_eq!(host.notices.borrow().iter().filter(|n| n.message.contains("Wren did claim")).count(), 1);
+    }
+
+    #[test]
+    fn an_initial_room_receipt_replays_its_held_end_without_draining_it_again() {
+        let room = make_room(&["tm_wren"], vec![make_post("post_1", &[], &["tm_wren"])]);
+        let host = FakeHost::new(vec![room]);
+        host.missions.borrow_mut().insert("m_tm_wren".into(), Some(MissionOutcomeRecord {
+            phase: "completed".into(),
+            final_text: Some("<locust-task>\nclaim :: Release notes\n</locust-task>".into()),
+        }));
+        let mut replayed = Vec::new();
+        start_claimed(&host.claim_scope(), "post_1", "tm_wren", false, || {
+            on_run_ended(&host, "m_tm_wren");
+            on_run_ended(&host, "m_tm_wren");
+            assert!(host.ops_calls.borrow().is_empty(), "the room has no start receipt yet");
+            host.mark_start_queued("room_release", "post_1", "tm_wren", "m_tm_wren")?;
+            Ok::<_, String>(Some(StartMemberOutcome::Started { mission_id: "m_tm_wren".into() }))
+        }, |ended| {
+            replayed.push(ended.to_owned());
+            finish_room_end(&host, ended);
+        }).unwrap();
+        assert_eq!(replayed, ["m_tm_wren"]);
+        assert_eq!(host.ops_calls.borrow().len(), 1);
+        assert!(host.started.borrow().is_empty(), "neither the held end nor its replay starts another copy");
     }
 
     /// A claim is held while a start is made and let go after, whatever the start came to; another folder never waits.
