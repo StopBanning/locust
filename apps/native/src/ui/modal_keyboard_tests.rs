@@ -328,7 +328,9 @@ fn main_window_no_dialog_is_taller_than_the_window_and_its_head_and_foot_stay_on
         for part in [Some(head), foot].into_iter().flatten() {
             let part_at = drawn(&rt, part);
             assert!(part_at.rect[3] > 20.0, "{dialog}: {part} keeps its size, {:?}", part_at.rect);
-            assert!(part_at.visible.iter().zip(part_at.rect).all(|(seen, whole)| (seen - whole).abs() < 0.5),
+            // Rune cuts a clip on whole device pixels (`El::pixel_snap`), inward: a dialog centred on a half point loses
+            // that half point at its edge, no more.
+            assert!(part_at.visible.iter().zip(part_at.rect).all(|(seen, whole)| (seen - whole).abs() <= 0.5),
                 "{dialog}: all of {part} shows, {:?} of {:?}", part_at.visible, part_at.rect);
             assert!(part_at.rect[1] >= at[1] - 0.5 && part_at.rect[1] + part_at.rect[3] <= at[1] + at[3] + 0.5,
                 "{dialog}: {part} is inside it, {:?} in {at:?}", part_at.rect);
