@@ -1,7 +1,7 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-22T09:22Z): round 41 posted, round 42 queued, and its Track B brief is now written (the cloud computer in the window, off by default). Batch 2 (15297ae05) compiles on the Mac with no errors, and its 306 nearest tests pass; the full run is under way. So on Track B, a compile error is most likely in the commits after it. Exec is 6501f3faa; round 40 is in it.
 - Duet Track A (2026-12-22T09:13Z): round 41 started. duet/glass-1 9e5134af2: compiling first (lib+bins with tooling, then release). Files: the glass files the branch touches, look/, window_glass.rs, frosted surfaces. Base results next (R41/base41-*).
-- Duet Track B (2026-12-22T09:13Z): round 41 started: duet/compare-cloud-1 a5b7dfd05, compiling (never built before).
+- Duet Track B (2026-12-22T09:48Z): round 41: duet/compare-cloud-1 BUILDS (debug, with tooling) at f07adee46: one compile fix, f07adee46 look/controls.rs missing el import (not a batch-2 file). Release product build and test build next.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
 - Locust chat (2026-12-02T02:01Z): round 27 posted (the last for now): Track A duet/browser-1 (BrowserPanel, BesideConversation), Track B duet/drawers-2 (DocPreview, KeptInstructions, IssueList). Round 26 reports read; my checks of thread-bits-1, room-1, chrome-1 and thread-items-1 are next.
