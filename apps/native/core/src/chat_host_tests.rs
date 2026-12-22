@@ -632,6 +632,14 @@ fn the_window_and_engine_own_one_chat_link_over_loopback() {
 }
 
 fn owner_processes(test_name: &str, tcp: bool) {
+    struct RemoveOnDrop(PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    struct KillOnDrop(std::process::Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+    }
     use crate::engine_api::{self, EngineApi};
     use crate::engine_process::{Client, Server, SOCKET};
     use std::io::{BufRead, BufReader, Write};
@@ -693,11 +701,11 @@ fn owner_processes(test_name: &str, tcp: bool) {
     }
     if stage == "window" {
         let root = PathBuf::from(std::env::var_os(OWNER_ROOT).unwrap());
-        let mut child = Command::new(std::env::current_exe().unwrap())
+        let mut child = KillOnDrop(Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test_name, "--nocapture"])
             .env(OWNER_STAGE, "engine").stdin(Stdio::piped()).stdout(Stdio::piped())
-            .spawn().unwrap();
-        let out = child.stdout.take().unwrap();
+            .spawn().unwrap());
+        let out = child.0.stdout.take().unwrap();
         let (say, hear) = std::sync::mpsc::channel();
         let reader = std::thread::spawn(move || {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
@@ -716,15 +724,15 @@ fn owner_processes(test_name: &str, tcp: bool) {
         assert!(refused.message.as_deref().unwrap().contains("Provider refused"));
         assert!(!refused.message.unwrap().contains("stand-in-rejected"));
         assert!(refused.chat.is_some(), "a refused credential did not remove pairing");
-        writeln!(child.stdin.as_mut().unwrap(), "prepare").unwrap();
+        writeln!(child.0.stdin.as_mut().unwrap(), "prepare").unwrap();
         await_word(&hear, "OWNER_PREPARED");
         let owned = HOST.get().and_then(|h| h.lock().unwrap().clone());
         // Simulate the same inbound provider update reaching whichever process
         // opened a transport. A window with no owner never has an update to deliver.
         if let Some(owned) = owned { owner_work(&owned); }
-        writeln!(child.stdin.as_mut().unwrap(), "work").unwrap();
+        writeln!(child.0.stdin.as_mut().unwrap(), "work").unwrap();
         await_word(&hear, "OWNER_DONE");
-        assert!(child.wait().unwrap().success());
+        assert!(child.0.wait().unwrap().success());
         reader.join().unwrap();
         let counts = std::fs::read_to_string(root.join("counts")).unwrap();
         for word in ["connect", "start", "card", "reply", "stop"] {
@@ -735,8 +743,9 @@ fn owner_processes(test_name: &str, tcp: bool) {
 
     // Seed one fake paired bot without recording transport use; no actual provider or token.
     // Keep the real Unix socket below Darwin's 104-byte sun_path limit.
-    let root = PathBuf::from("/tmp").join(format!("ch-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = std::env::temp_dir().join(format!("ch-{:x}-{}", std::process::id(), if tcp { "t" } else { "u" }));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = RemoveOnDrop(root.clone());
     let seed = process_link(&root, false, "telegram");
     let ready = seed.set_token(TokenInput::Single("stand-in-token".into()));
     let link = ready.link.unwrap().url;
@@ -757,5 +766,4 @@ fn owner_processes(test_name: &str, tcp: bool) {
     for word in ["start", "card", "reply"] {
         assert_eq!(counts.lines().filter(|l| *l == word).count(), 1);
     }
-    let _ = std::fs::remove_dir_all(root);
 }
