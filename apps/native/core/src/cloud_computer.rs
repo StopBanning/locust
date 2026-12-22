@@ -959,7 +959,7 @@ fn explained_refusal(answer: &CommandAnswer, what: &str, text_stdout: bool) -> S
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"shell closed: exit status"))
     });
     if let Some(reason) = last
-        .filter(|line| line.len() <= 300)
+        .filter(|line| line.len() <= 300 * 4)
         .and_then(|line| std::str::from_utf8(line).ok())
         .and_then(safe_provider_reason)
     {
@@ -968,31 +968,90 @@ fn explained_refusal(answer: &CommandAnswer, what: &str, text_stdout: bool) -> S
     generic(what)
 }
 
-/// Unknown lines, token-bearing lines and all URLs stay private.
-pub(crate) fn safe_provider_reason(line: &str) -> Option<&'static str> {
-    const SAFE_REASONS: &[&str] = &[
-        "You have used all of your included Codespaces hours.",
-        "You have exceeded your Codespaces usage limit.",
-        "Codespaces usage limit reached.",
-        "Codespaces spending limit reached.",
-        "Codespaces has been disabled for this repository.",
-        "fatal: not a git repository (or any of the parent directories): .git",
-        "fatal: not a git repository",
-        "fatal: Needed a single revision",
-        "fatal: refusing to create an empty bundle",
-        "fatal: Unable to create temporary file: No space left on device",
-        "No space left on device",
-        "Permission denied",
-        "Connection timed out",
-    ];
-    if line.len() > 300 || line.chars().any(char::is_control) {
+/// Electron shows the last refusal line (cloud-computer.ts:568–571,654–659).
+/// Show unfamiliar prose only if none of the scrubbers would remove anything.
+pub(crate) fn safe_provider_reason(line: &str) -> Option<&str> {
+    if line.trim().is_empty() || line.chars().count() > 300 || line.chars().any(char::is_control) {
         return None;
     }
-    let scrubbed = crate::secrets::redact_secrets(line);
-    SAFE_REASONS
+    if crate::secrets::redact_secrets(line) != line {
+        return None;
+    }
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("://")
+        || lower.contains("www.")
+        || lower.contains('@')
+        || [
+            "mailto:",
+            "data:",
+            "file:",
+            "javascript:",
+            "blob:",
+            "tel:",
+            "urn:",
+        ]
         .iter()
-        .copied()
-        .find(|reason| *reason == scrubbed)
+        .any(|scheme| lower.contains(scheme))
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| {
+                matches!(
+                    word,
+                    "token"
+                        | "password"
+                        | "authorization"
+                        | "bearer"
+                        | "code"
+                        | "secret"
+                        | "credential"
+                        | "credentials"
+                        | "cookie"
+                )
+            })
+    {
+        return None;
+    }
+    for field in lower.split_whitespace() {
+        let field = field.trim_matches(|c: char| matches!(c, '\'' | '"' | '(' | ')' | ','));
+        let path = field.starts_with('/')
+            || field.starts_with("./")
+            || field.starts_with("../")
+            || field.as_bytes().get(1..3) == Some(b":\\");
+        if !path {
+            if field.split('.').count() > 1
+                && field
+                    .trim_end_matches('.')
+                    .rsplit_once('.')
+                    .is_some_and(|(host, suffix)| {
+                        host.chars().any(|c| c.is_ascii_alphabetic())
+                            && suffix.len() >= 2
+                            && suffix.bytes().all(|b| b.is_ascii_alphabetic())
+                    })
+            {
+                return None;
+            }
+            if field
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| word.chars().count() >= 20 && !dictionary_prose(word))
+            {
+                return None;
+            }
+        }
+    }
+    Some(line)
+}
+
+// Keep this tiny and explicit: a long string's spelling is not proof it is public prose.
+fn dictionary_prose(word: &str) -> bool {
+    matches!(
+        word,
+        "internationalization"
+            | "institutionalization"
+            | "mischaracterization"
+            | "uncharacteristically"
+            | "counterrevolutionary"
+            | "electroencephalogram"
+    )
 }
 
 fn error_text(error: CloudComputerError) -> String {

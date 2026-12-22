@@ -754,3 +754,55 @@ fn bring_never_reclaims_a_ref_it_did_not_mark() {
 fn bring_does_not_reclaim_a_ref_while_a_sender_holds_the_repository() {
     interrupted_bundle(true, true)
 }
+
+#[test]
+fn a_clean_unfamiliar_provider_reason_reaches_the_cloud_refusal() {
+    // Electron cloud-computer.ts:568–571, 654–659 keeps an unfamiliar last reason.
+    let reason = "The account is temporarily unavailable. Try again tomorrow.";
+    let gh = |_: GhRequest<'_>| failed(reason);
+    let host = CloudComputerHost::new(&gh, &never_git, receipt());
+    assert_eq!(
+        host.find(REPO),
+        Err(CloudComputerError::Other(format!(
+            "GitHub did not list your codespaces: {reason}"
+        )))
+    );
+    assert_eq!(
+        safe_provider_reason("fatal: could not read /tmp/a-very-long-directory-name/index"),
+        Some("fatal: could not read /tmp/a-very-long-directory-name/index")
+    );
+}
+
+#[test]
+fn unfamiliar_reasons_drop_every_potential_secret_instead_of_a_partial_line() {
+    let short = ["local", "fake", "value"].join("-");
+    let long = ["A1bcdefG3", "hijK45lmn", "opQ678rst"].join("");
+    let alphabetic = ["Qwertyuiop", "Asdfghjklz", "Xcvbnmqwert"].join("");
+    let jwt = ["eyJabcdef012", "eyJabcdef345", "abcdef123456"].join(".");
+    let github = format!("ghp_{long}");
+    let cases = [
+        format!("Refusal: {github}"),
+        format!("Refusal: {jwt}"),
+        format!("Refusal: {long}"),
+        format!("Refusal: {alphabetic}"),
+        format!("failure: token {short}"),
+        format!("failure: password: {short}"),
+        format!("failure: AUTHORIZATION={short}"),
+        format!("failure: bearer {short}"),
+        format!("failure: code {short}"),
+        format!("failure: access_token={short}"),
+        format!("failure: https://example.invalid/sign-in?state={short}"),
+        format!("failure: ssh://user:{short}@example.invalid"),
+        format!("failure: www.example.invalid/{short}"),
+        format!("failure: mailto:{short}@example.invalid"),
+        format!("failure: {short}\nTry again."),
+        format!("failure: \u{1b}[31m{short}"),
+        format!("failure: {}", "a ".repeat(160)),
+    ];
+    for (index, diagnostic) in cases.iter().enumerate() {
+        assert!(
+            safe_provider_reason(diagnostic).is_none(),
+            "unsafe case {index}"
+        );
+    }
+}
