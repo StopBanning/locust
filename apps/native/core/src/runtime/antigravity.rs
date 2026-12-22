@@ -1,5 +1,6 @@
 //! Antigravity CLI (agy) driver. Ports createAgyPrintCommand + agy-json stdin.
 use super::process::Control;
+use super::records::{self, BoundedStderr};
 use super::{Event, Runtime, Turn, agy_events::AgyNormalizer};
 use crate::approval::Mode;
 use serde_json::{Value, json};
@@ -10,6 +11,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc,
+        Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
@@ -36,6 +38,9 @@ pub struct Antigravity {
     stdin_open: bool,
     exited: bool,
     exit_code: Option<i32>,
+    /// agy's stderr, drained as it runs (a pipe nobody drains stalls it) and kept, bounded, for the run's end.
+    stderr: Arc<Mutex<BoundedStderr>>,
+    prompt: String,
 }
 
 /// The run's `result` record (agy-events.ts reads it past a leading byte order mark too).
@@ -211,7 +216,15 @@ pub(crate) fn command_at(
 
 impl Antigravity {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
-        let mut child = super::process::spawn(command, Stdio::piped(), Stdio::null())?;
+        let mut child = super::process::spawn(command, Stdio::piped(), Stdio::piped())?;
+        let stderr = records::capture_stderr(
+            child
+                .stderr
+                .take()
+                // Invariant: spawn configured this pipe and it has not been taken.
+                .expect("spawn configured this pipe and it has not been taken"),
+            records::MAX_STDERR_BYTES,
+        );
         // spawn configured a piped stdin; no prior take occurs.
         let mut stdin = child
             .stdin
@@ -296,6 +309,8 @@ impl Antigravity {
             stdin_open: true,
             exited: false,
             exit_code: None,
+            stderr,
+            prompt: String::new(),
         })
     }
     pub fn with_cancel(mut self, flag: Arc<AtomicBool>) -> Self {
@@ -345,6 +360,13 @@ impl Antigravity {
             self.close_stdin();
         }
     }
+    /// The run's end, with what agy said on stderr: read to the pipe's end, a moment at most.
+    fn finish(&mut self, cancelled: bool) -> Vec<Event> {
+        records::wait_for_stderr(&self.stderr, Duration::from_secs(2));
+        let (said, truncated) = crate::invariants::lock(&self.stderr).text(&self.prompt);
+        self.normal.keep_stderr(said, truncated);
+        self.normal.finish(cancelled, self.exit_code)
+    }
     fn await_exit(&mut self, budget: Duration) {
         let deadline = Instant::now() + budget;
         while !self.exited && Instant::now() < deadline {
@@ -369,6 +391,7 @@ impl Runtime for Antigravity {
             return Err(err("Prompt must be nonempty"));
         }
         self.normal = AgyNormalizer::default().with_sandbox(sandbox_for(turn.mode));
+        self.prompt = turn.prompt.clone();
         self.send(user_line(&turn.prompt))?;
         self.close_stdin();
         Ok(())
@@ -379,10 +402,8 @@ impl Runtime for Antigravity {
         }
         if let Some(message) = self.control.failure() {
             self.queued.clear();
-            self.queued.extend(
-                self.normal
-                    .finish(self.stopping.is_some() || self.cancelled(), self.exit_code),
-            );
+            let ending = self.finish(self.stopping.is_some() || self.cancelled());
+            self.queued.extend(ending);
             return Ok(Some(self.normal.diagnostic(
                 "error",
                 "native.transport",
@@ -395,7 +416,8 @@ impl Runtime for Antigravity {
         {
             self.queued.clear();
             self.control.force(self.child.id());
-            self.queued.extend(self.normal.finish(true, self.exit_code));
+            let ending = self.finish(true);
+            self.queued.extend(ending);
             return Ok(self.queued.pop_front());
         }
         if let Some(e) = self.queued.pop_front() {
@@ -419,10 +441,8 @@ impl Runtime for Antigravity {
                     return Ok(Some(e));
                 }
                 self.await_exit(Duration::from_millis(500));
-                self.queued.extend(
-                    self.normal
-                        .finish(self.stopping.is_some() || self.cancelled(), self.exit_code),
-                );
+                let ending = self.finish(self.stopping.is_some() || self.cancelled());
+                self.queued.extend(ending);
                 Ok(self.queued.pop_front())
             }
         }

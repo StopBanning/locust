@@ -175,6 +175,8 @@ pub struct AgyNormalizer {
     helpers: Vec<Value>,
     rereads: u64,
     reread_tokens: f64,
+    /// What agy said on stderr, kept for the run's end (the process runner's `stderr`), and whether it was cut.
+    stderr: (String, bool),
 }
 
 impl Default for AgyNormalizer {
@@ -203,11 +205,16 @@ impl Default for AgyNormalizer {
             helpers: vec![],
             rereads: 0,
             reread_tokens: 0.0,
+            stderr: (String::new(), false),
         }
     }
 }
 
 impl AgyNormalizer {
+    /// What agy said on stderr, the person's words already taken out, for the run's end to carry.
+    pub fn keep_stderr(&mut self, said: String, truncated: bool) {
+        self.stderr = (said, truncated);
+    }
     pub fn with_sandbox(mut self, sandbox: &str) -> Self {
         self.sandbox = sandbox.into();
         self
@@ -223,7 +230,7 @@ impl AgyNormalizer {
     fn process(&self, _success: bool, cancelled: bool, exit_code: Option<i32>) -> Value {
         json!({
             "exitCode": exit_code.map(Value::from).unwrap_or(Value::Null),
-            "signal": null, "stderr": "", "stderrTruncated": false,
+            "signal": null, "stderr": text(&self.stderr.0, 16384), "stderrTruncated": self.stderr.1,
             "recordCount": self.records, "inputDeliveryFailed": false, "outputLimitExceeded": false,
             "oversizedRecordsDropped": 0, "forcedTerminationAttempted": cancelled,
             // Electron passes the runner's own word, true only when stopping the process could not be confirmed; a run that
