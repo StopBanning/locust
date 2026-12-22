@@ -574,3 +574,23 @@ fn missing_or_stale_turn_requests_answer_from_disk_without_a_provider() {
     assert!(matches!(completed(service.request(Request::Patch("mission_prior".into())).unwrap()), Ok(Reply::Patch(None))));
     assert_eq!(ports.looks.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn pull_request_message_boundary_counts_utf16_units_before_looking_up_gh() {
+    let files = Files::new();
+    files.populate();
+    let ledger = files.paths().native_turns;
+    let mut data: serde_json::Value = serde_json::from_str(&fs::read_to_string(&ledger).unwrap()).unwrap();
+    data["turns"]["mission_prior"]["state"] = json!("there");
+    fs::write(ledger, data.to_string()).unwrap();
+    let ports = Arc::new(Fake { available: false, looks: Default::default(), counts: Default::default() });
+    let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks::default(), ports.clone());
+    let request = |message| Request::PullRequest { mission_id: "mission_prior".into(), message };
+    assert!(matches!(completed(service.request(request("😀".repeat(10_001))).unwrap()),
+        Ok(Reply::PullRequest(CloudPullRequestAction::Err { message }))
+        if message == "That change could not be sent to a pull request."));
+    assert_eq!(ports.looks.load(Ordering::Relaxed), 0);
+    assert!(matches!(completed(service.request(request("😀".repeat(10_000))).unwrap()),
+        Err(CloudComputerError::Other(words)) if words == MISSING_GH));
+    assert_eq!(ports.looks.load(Ordering::Relaxed), 1);
+}

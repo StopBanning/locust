@@ -477,6 +477,14 @@ impl Inner {
         {
             return Ok(Reply::Done);
         }
+        // Match Electron main/index.ts:6200–6205 before opening any provider.
+        if matches!(&request, Request::PullRequest { message, .. }
+            if message.encode_utf16().take(20_001).count() > 20_000)
+        {
+            return Ok(Reply::PullRequest(CloudPullRequestAction::Err {
+                message: "That change could not be sent to a pull request.".into(),
+            }));
+        }
         // Electron cloud-turns.ts:507–516 returns no patch without a task
         // receipt. Inspecting a missing receipt needs neither gh nor migration.
         if let Request::Patch(id) = &request
