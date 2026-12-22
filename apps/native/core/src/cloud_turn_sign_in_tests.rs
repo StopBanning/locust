@@ -94,8 +94,13 @@ fn with_machine(
     };
     let gh = |req: GhRequest<'_>| machine.handle(req);
     let git = |req: GitRequest<'_>| CommandAnswer {
-        code: 0,
+        // Electron cloud-computer.ts:805–812 claims and deletes a temporary
+        // bundle ref. Native's crash-safe claim also asks the common directory
+        // and distinguishes an absent ref from a present one.
+        code: if req.args.get(1).is_some_and(|arg| arg == "--verify") { 1 } else { 0 },
         stdout: match req.args.first().map(String::as_str) {
+            Some("rev-parse") if req.args.get(1).is_some_and(|arg| arg == "--path-format=absolute") =>
+                spot.0.as_os_str().as_encoded_bytes().to_vec(),
             Some("write-tree") => "b".repeat(40).into_bytes(),
             Some("bundle") => b"bundle-fixture".to_vec(),
             _ if req.args.iter().any(|part| part == "commit-tree") => "a".repeat(40).into_bytes(),
