@@ -387,3 +387,96 @@ fn a_stop_during_confirmation_never_saves_success() {
         assert!(recorded_agent_states(file, NAME).is_empty());
     });
 }
+
+// cloud-turns.ts:681–699: a readiness failure keeps permission or the safe reason, never the browser.
+#[test]
+fn sign_in_keeps_permission_and_safe_refusals_from_each_readiness_step() {
+    const PERMISSION: &str = "GitHub has not let Locust make codespaces yet. Allow it once in your browser, then send again.";
+    const HOURS: &str = "You have used all of your included Codespaces hours.";
+    for stage in ["ready", "install", "check"] {
+        for permission in [true, false] {
+            if stage == "ready" && !permission { continue; } // ordinary readiness retries until the separate setup timeout
+            let spot = Spot::new();
+            let file = spot.0.join("cloud-turns.json");
+            let machine = Machine::default();
+            let gh = |request: GhRequest<'_>| {
+                let line = request.args.last().map(String::as_str).unwrap_or_default();
+                let at = if line.contains("creation.log") { "ready" }
+                    else if line.contains("claude-code@") { "install" }
+                    else if line.contains("/bin/claude auth status") { "check" }
+                    else { "" };
+                if at == stage {
+                    let message = if permission { "HTTP 403 codespaces scope required" } else { HOURS };
+                    CommandAnswer { code: 1, stdout: Vec::new(), stderr: message.as_bytes().to_vec() }
+                } else {
+                    machine.handle(request)
+                }
+            };
+            let git = |_: GitRequest<'_>| panic!("sign-in does not use git");
+            let facts = |_: &[&str], _: &Path| panic!("sign-in does not read a repository");
+            let host = CloudComputerHost::new(&gh, &git, [(NAME.into(), REPO.into())]);
+            let turns = CloudTurns::new(&file, &host, &facts, &facts);
+            let failed = turns.sign_in_agent(
+                CloudSignInInput { name: NAME, agent: CloudAgent::Claude, version: Some("2.1.296"),
+                    open: &mut |_| panic!("refused readiness never opens a browser"),
+                    step: &mut |_| {}, cancelled: &|| false },
+                CloudComputerHost::list,
+                |_, _, _, _| panic!("refused readiness never starts sign-in"),
+            );
+            if permission {
+                assert_eq!(failed, Err(CloudComputerError::Permission(PERMISSION.into())), "{stage}");
+            } else {
+                let subject = if stage == "install" { "Claude Code could not be installed on your cloud computer" }
+                    else { "Your cloud computer did not say whether Claude Code is signed in" };
+                assert_eq!(failed, Err(CloudComputerError::Other(format!("{subject}: {HOURS}"))), "{stage}");
+            }
+            assert!(recorded_agent_states(&file, NAME).is_empty());
+        }
+    }
+}
+
+// cloud-turns.ts:316–318,660–668: deletion forgets exactly this computer's ready keys and saved sign-ins.
+#[test]
+fn removing_a_computer_forgets_only_its_sign_ins_and_ready_entries() {
+    let spot = Spot::new();
+    let file = spot.0.join("cloud-turns.json");
+    let machine = Machine::default();
+    let deleted = std::cell::Cell::new(false);
+    let gh = |request: GhRequest<'_>| {
+        if request.args.get(1).is_some_and(|arg| arg == "delete") {
+            assert_eq!(request.args, ["codespace","delete","-c",NAME,"--force"]);
+            // The callback is called from the service while the records still exist.
+            CommandAnswer { code: 0, stdout: Vec::new(), stderr: Vec::new() }
+        } else { machine.handle(request) }
+    };
+    let git = |_: GitRequest<'_>| panic!("delete does not use git");
+    let facts = |_: &[&str], _: &Path| panic!("delete does not read a repository");
+    let other = "locust-other-a9";
+    let host = CloudComputerHost::new(&gh, &git, [(NAME.into(), REPO.into()), (other.into(), "acme/other".into())]);
+    let turns = CloudTurns::new(&file, &host, &facts, &facts);
+    for name in [NAME, other] {
+        for agent in [CloudAgent::Claude, CloudAgent::Codex] {
+            turns.remember_agent(name, agent, CloudAgentState::SignedIn).unwrap();
+            turns.ready.lock().unwrap().insert(format!("{name}/{}", agent.as_str()),
+                ReadyEntry { version: "2.1.296".into(), at: Instant::now(), bin: Some("/bin/agent".into()) });
+        }
+        turns.ready.lock().unwrap().insert(name.into(), ReadyEntry { version: "1.2.3".into(), at: Instant::now(), bin: None });
+    }
+    // Failed deletion keeps the record and ready entries.
+    assert!(turns.remove_computer(NAME, |_, _| Err("not deleted".into())).is_err());
+    assert_eq!(recorded_agent_states(&file, NAME).len(), 2);
+    assert_eq!(turns.ready.lock().unwrap().len(), 6);
+    turns.remove_computer(NAME, |host, name| {
+        assert_eq!(recorded_agent_states(&file, NAME).len(), 2);
+        host.remove(name)?;
+        deleted.set(true);
+        Ok(())
+    }).unwrap();
+    assert!(deleted.get());
+    assert!(recorded_agent_states(&file, NAME).is_empty());
+    assert_eq!(recorded_agent_states(&file, other).len(), 2);
+    let ready = turns.ready.lock().unwrap();
+    assert_eq!(ready.len(), 3);
+    assert!(ready.keys().all(|key| key == other || key.starts_with(&format!("{other}/"))));
+    assert!(!host.creation_receipts().contains_key(NAME));
+}

@@ -859,6 +859,32 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             CloudComputerError::Other("Locust could not save the cloud computer's sign-in status.".into()))
     }
 
+    /// The provider's old readiness seam returns String. Only its exact, fixed
+    /// permission sentence becomes a Permission; no arbitrary diagnostic can do so.
+    /// Electron cloud-turns.ts:272,697–699 preserves the provider's safe reason.
+    fn provider_step_error(subject: &str, fallback: &str, message: String) -> CloudComputerError {
+        use crate::cloud_computer::{MISSING_PERMISSION, safe_provider_reason};
+        if message == MISSING_PERMISSION {
+            return CloudComputerError::Permission(MISSING_PERMISSION.into());
+        }
+        let known = [
+            "Your cloud computer did not finish setting itself up. Try again in a minute.",
+            "That is not a cloud computer Locust made for this repository.",
+        ];
+        if let Some(words) = known.into_iter().find(|words| *words == message) {
+            return CloudComputerError::Other(words.into());
+        }
+        if let Some(tail) = message.strip_prefix(subject).and_then(|text| text.strip_prefix(": ")) {
+            if let Some(reason) = safe_provider_reason(tail) {
+                return CloudComputerError::Other(format!("{subject}: {reason}"));
+            }
+            if tail == "It did not say why." {
+                return CloudComputerError::Other(format!("{subject}: It did not say why."));
+            }
+        }
+        CloudComputerError::Other(fallback.into())
+    }
+
     /// Explicit one-click sign-in. The callable ports are attached to this same provider
     /// by the future host; this service never opens a page by itself.
     pub fn sign_in_agent(
@@ -893,7 +919,8 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
                 return Err(stopped());
             }
         }
-        self.on_computer(name, || self.computers.when_ready(name)).map_err(|_| refused())?;
+        self.on_computer(name, || self.computers.when_ready(name))
+            .map_err(|msg| Self::provider_step_error("GitHub refused", &format!("{who} could not be signed in on your cloud computer."), msg))?;
         if cancelled() {
             return Err(stopped());
         }
@@ -902,7 +929,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             return Err(stopped());
         }
         let installed = self.on_computer(name, || self.computers.ensure_agent(name, agent, version))
-            .map_err(|_| refused())?;
+            .map_err(|msg| Self::provider_step_error(&format!("{who} could not be installed on your cloud computer"), &format!("{who} could not be signed in on your cloud computer."), msg))?;
         if installed.version != version || !whole_agent_path(&installed.bin) {
             return Err(refused());
         }
@@ -910,7 +937,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             return Err(stopped());
         }
         let signed_in = || self.on_computer(name, || self.computers.agent_signed_in(name, agent))
-            .map_err(|_| refused());
+            .map_err(|msg| Self::provider_step_error(&format!("Your cloud computer did not say whether {who} is signed in"), &format!("{who} could not be signed in on your cloud computer."), msg));
         let key = format!("{name}/{}", agent.as_str());
         let already_signed_in = signed_in()?;
         if cancelled() {
@@ -963,6 +990,28 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         let key = format!("{name}/{}", agent.as_str());
         self.ready.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
         self.remember_agent(name, agent, CloudAgentState::SignedOut)
+    }
+
+    /// The same provider's explicit removal callback must succeed first (Electron
+    /// cloud-turns.ts:660–668). Keep historical turns and hours; forget only this
+    /// machine's ready entries and saved sign-ins. No caller in the app yet.
+    pub fn remove_computer(
+        &self,
+        name: &str,
+        remove: impl FnOnce(&C, &str) -> Result<(), String>,
+    ) -> Result<(), CloudComputerError> {
+        if !safe_computer_identity(name) {
+            return Err(CloudComputerError::Other("That cloud computer is not on GitHub any more.".into()));
+        }
+        remove(self.computers, name).map_err(|message|
+            Self::provider_step_error("Your cloud computer was not deleted", "Your cloud computer was not deleted.", message))?;
+        self.ready.lock().unwrap_or_else(|e| e.into_inner())
+            .retain(|key, _| key != name && !key.strip_prefix(name).is_some_and(|rest| rest.starts_with('/')));
+        let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut store = self.read_store();
+        store.agents.remove(name);
+        self.write_store(&store).map_err(|_|
+            CloudComputerError::Other("Locust could not save the cloud computer's sign-in status.".into()))
     }
 
     pub fn prepare(
