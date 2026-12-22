@@ -570,7 +570,7 @@ fn different_folders_for_the_same_repository_do_not_send_two_creates() {
     let first = service.request(setup(&f.root, SetupConsent::Confirmed)).unwrap();
     observed.recv_timeout(Duration::from_secs(5)).expect("first create reached fake");
     assert!(service.0.as_ref().unwrap().scopes.held.lock().unwrap()
-        .contains(&Scope::Repository("acme/hearth".into())));
+        .contains_key(&Scope::Repository("acme/hearth".into())));
     let second = service.request(setup(&f.root.join("linked-worktree"), SetupConsent::Confirmed)).unwrap();
     assert!(!first.joins(&second));
     proceed.send(()).unwrap();

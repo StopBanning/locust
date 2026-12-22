@@ -40,17 +40,24 @@ impl LocalOperation {
         held.insert(path.clone()).then(|| Self(path))
     }
 
-    fn wait(path: PathBuf) -> Self {
+    fn wait(path: PathBuf, cancelled: &dyn Fn() -> bool) -> Result<Self, String> {
         let mut held = LOCAL_OPERATIONS.lock().unwrap_or_else(|e| e.into_inner());
-        while held.contains(&path) {
+        loop {
+            let stopped = cancelled();
+            if stopped || !held.contains(&path) {
+                #[cfg(test)]
+                LOCAL_WAITERS.lock().unwrap().remove(&path);
+                if stopped {
+                    return Err(crate::cloud_service::CLOSED.into());
+                }
+                held.insert(path.clone());
+                return Ok(Self(path));
+            }
             #[cfg(test)]
             LOCAL_WAITERS.lock().unwrap().insert(path.clone());
-            held = LOCAL_CHANGED.wait(held).unwrap_or_else(|e| e.into_inner());
+            held = LOCAL_CHANGED.wait_timeout(held, Duration::from_millis(25))
+                .unwrap_or_else(|e| e.into_inner()).0;
         }
-        #[cfg(test)]
-        LOCAL_WAITERS.lock().unwrap().remove(&path);
-        held.insert(path.clone());
-        Self(path)
     }
 }
 
@@ -140,9 +147,16 @@ impl ReceiptFile {
     /// One provider operation per normalized repository; paid work does not
     /// monopolize the shared receipt writer. Never delete lock files, since a
     /// waiter may already hold an open descriptor for that inode.
+    #[cfg(test)]
     pub(super) fn operation(&self, repo: &str) -> Result<RepoOperation, String> {
+        self.operation_until_cancelled(repo, &|| false)
+    }
+
+    pub(super) fn operation_until_cancelled(
+        &self, repo: &str, cancelled: &dyn Fn() -> bool,
+    ) -> Result<RepoOperation, String> {
         let path = self.operation_path(repo)?;
-        let local = LocalOperation::wait(path.clone());
+        let local = LocalOperation::wait(path.clone(), cancelled)?;
         let file = lock_file(&path).map_err(|why| {
             if why == BUSY {
                 "This repository’s cloud computer is busy. Try again.".into()
@@ -150,10 +164,20 @@ impl ReceiptFile {
                 why
             }
         })?;
+        if cancelled() {
+            return Err(crate::cloud_service::CLOSED.into());
+        }
         Ok(RepoOperation {
             _file: file,
             _local: local,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn operation_waiting(local: &Path, repo: &str) -> bool {
+        let local = fs::canonicalize(local).unwrap();
+        let key = Self(local).operation_path(repo).unwrap();
+        LOCAL_WAITERS.lock().unwrap().contains(&key)
     }
 
     pub(super) fn operation_if_free(&self, repo: &str) -> Option<RepoOperation> {

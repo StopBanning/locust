@@ -66,6 +66,7 @@ pub struct CloudComputerHost<'a> {
     git: &'a GitRun<'a>,
     receipts: Mutex<BTreeMap<String, String>>,
     receipt_file: Option<receipts::ReceiptFile>,
+    receipt_cancelled: &'a (dyn Fn() -> bool + Sync),
 }
 
 impl<'a> CloudComputerHost<'a> {
@@ -80,6 +81,7 @@ impl<'a> CloudComputerHost<'a> {
             gh,
             git,
             receipt_file: None,
+            receipt_cancelled: &|| false,
             receipts: Mutex::new(
                 receipts
                     .into_iter()
@@ -102,6 +104,11 @@ impl<'a> CloudComputerHost<'a> {
         let mut host = Self::new(gh, git, owned);
         host.receipt_file = Some(receipt_file);
         Ok(host)
+    }
+
+    pub(crate) fn with_receipt_cancellation(mut self, cancelled: &'a (dyn Fn() -> bool + Sync)) -> Self {
+        self.receipt_cancelled = cancelled;
+        self
     }
 
     /// Only provider-owned machine names and repository identities, not CLI output.
@@ -288,7 +295,7 @@ impl<'a> CloudComputerHost<'a> {
                 self.require_owned(name, None)?;
                 return Err(reconcile::REMOVE_UNCLEAR.into());
             };
-            let operation = file.operation(&repo)?;
+            let operation = file.operation_until_cancelled(&repo, self.receipt_cancelled)?;
             let (owned, _, accounts) = file.read().map_err(|_| reconcile::REMOVE_UNCLEAR)?;
             if owned.get(name) != Some(&repo) {
                 return Err(reconcile::REMOVE_UNCLEAR.into());
@@ -603,7 +610,7 @@ impl CloudComputers for CloudComputerHost<'_> {
         // This branch may change the receipts. Wait only now, then read
         // the current receipt and prove absence while no matching mutation
         // (paid create or delete) can proceed.
-        let _operation = file.operation(repo).map_err(CloudComputerError::Other)?;
+        let _operation = file.operation_until_cancelled(repo, self.receipt_cancelled).map_err(CloudComputerError::Other)?;
         let (owned, _, accounts) = file
             .read()
             .map_err(|_| CloudComputerError::Other(reconcile::UNCLEAR.into()))?;
@@ -680,7 +687,7 @@ impl CloudComputers for CloudComputerHost<'_> {
             "--default-permissions",
         ]));
         let durable = if let Some(file) = &self.receipt_file {
-            let operation = file.operation(repo).map_err(CloudComputerError::Other)?;
+            let operation = file.operation_until_cancelled(repo, self.receipt_cancelled).map_err(CloudComputerError::Other)?;
             self.reload_receipts().map_err(CloudComputerError::Other)?;
             if let Some(existing) = self.listed(Some(repo))?.into_iter().next() {
                 return Ok(existing.name);
@@ -1446,3 +1453,7 @@ pub use sign_in::{
 mod sign_in_route_tests;
 
 mod receipts;
+#[cfg(test)]
+pub(crate) fn receipt_operation_waiting(local: &Path, repo: &str) -> bool {
+    receipts::ReceiptFile::operation_waiting(local, repo)
+}

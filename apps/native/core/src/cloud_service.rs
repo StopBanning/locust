@@ -30,7 +30,7 @@ use crate::cloud_turns::{
     PublicCloudTurn,
 };
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::sync::{
@@ -39,7 +39,7 @@ use std::sync::{
 };
 
 pub const OFF_REASON: &str = "Cloud computers are not on in this version of Locust.";
-const CLOSED: &str = "Locust is closing. That cloud request was not started.";
+pub(crate) const CLOSED: &str = "Locust is closing. That cloud request was not started.";
 const CONSENT: &str = "Confirm Set up before Locust starts a cloud computer that may cost money.";
 const COPY_BUSY: &str =
     "This cloud copy is busy with another request. Wait for it to finish, then try again.";
@@ -245,8 +245,14 @@ enum Scope {
 
 #[derive(Default)]
 struct Scopes {
-    held: Mutex<BTreeSet<Scope>>,
+    held: Mutex<BTreeMap<Scope, ScopePhase>>,
     changed: Condvar,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ScopePhase {
+    Active,
+    Settling,
 }
 
 struct Scoped<'a> {
@@ -260,11 +266,15 @@ impl Scopes {
         if cancelled() {
             return Err(other(CLOSED));
         }
-        Ok(held.insert(key.clone()).then(|| Scoped { owner: self, key }))
+        if held.contains_key(&key) {
+            return Ok(None);
+        }
+        held.insert(key.clone(), ScopePhase::Active);
+        Ok(Some(Scoped { owner: self, key }))
     }
 
     fn hold(&self, key: Scope, cancelled: &dyn Fn() -> bool) -> Result<Scoped<'_>, CloudComputerError> {
-        self.hold_until(key, cancelled, None)
+        self.hold_until(key, cancelled, None, None)
     }
 
     /// Give already-running work a chance to finish, but never make a click
@@ -272,29 +282,66 @@ impl Scopes {
     fn hold_interactive(
         &self, key: Scope, cancelled: &dyn Fn() -> bool, busy: &'static str,
     ) -> Result<Scoped<'_>, CloudComputerError> {
-        self.hold_until(key, cancelled, Some((std::time::Instant::now() + INTERACTIVE_WAIT, busy)))
+        self.hold_until(key, cancelled, Some((std::time::Instant::now() + INTERACTIVE_WAIT, busy)), None)
+    }
+
+    fn hold_start(
+        &self,
+        key: Scope,
+        cancelled: &dyn Fn() -> bool,
+        settling: &dyn Fn(),
+    ) -> Result<Scoped<'_>, CloudComputerError> {
+        self.hold_until(
+            key,
+            cancelled,
+            Some((std::time::Instant::now() + INTERACTIVE_WAIT, COPY_BUSY)),
+            Some(settling),
+        )
     }
 
     fn hold_until(
         &self, key: Scope, cancelled: &dyn Fn() -> bool,
         deadline: Option<(std::time::Instant, &'static str)>,
+        settling: Option<&dyn Fn()>,
     ) -> Result<Scoped<'_>, CloudComputerError> {
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        let mut announced = false;
         loop {
             if cancelled() {
                 return Err(other(CLOSED));
             }
-            if held.insert(key.clone()) {
-                return Ok(Scoped { owner: self, key });
-            }
-            if let Some((at, busy)) = deadline
-                && std::time::Instant::now() >= at
-            {
-                return Err(other(busy));
+            match held.get(&key) {
+                None => {
+                    held.insert(key.clone(), ScopePhase::Active);
+                    return Ok(Scoped { owner: self, key });
+                }
+                Some(ScopePhase::Settling) if settling.is_some() => {
+                    if !announced {
+                        settling.expect("settling progress")();
+                        announced = true;
+                    }
+                }
+                Some(_) => {
+                    if let Some((at, busy)) = deadline
+                        && std::time::Instant::now() >= at
+                    {
+                        return Err(other(busy));
+                    }
+                }
             }
             held = self.changed.wait_timeout(held, Duration::from_millis(25))
                 .unwrap_or_else(|e| e.into_inner()).0;
         }
+    }
+}
+
+impl Scoped<'_> {
+    /// Keep the copy held through the durable settlement, but distinguish a
+    /// finishing turn from an agent still running on that copy.
+    fn settling(&self) {
+        let mut held = self.owner.held.lock().unwrap_or_else(|e| e.into_inner());
+        held.insert(self.key.clone(), ScopePhase::Settling);
+        self.owner.changed.notify_all();
     }
 }
 
@@ -525,7 +572,9 @@ impl Inner {
             if busy.is_some() {
                 self.scopes.try_hold(key, &cancelled)
             } else if matches!(request, Request::Prepare(_) | Request::Dispatch(_)) {
-                self.scopes.hold_interactive(key, &cancelled, COPY_BUSY).map(Some)
+                self.scopes.hold_start(key, &cancelled, &|| {
+                    progress(Progress::Prepare(CloudStartPhase::CloudBringing))
+                }).map(Some)
             } else {
                 self.scopes.hold(key, &cancelled).map(Some)
             }
@@ -648,7 +697,7 @@ impl Inner {
                 &self.paths.receipt_file,
                 &self.paths.electron_turns,
             ) {
-                Ok(host) => host,
+                Ok(host) => host.with_receipt_cancellation(&cancelled),
                 Err(_) if matches!(request, Request::Patch(_)) => return Ok(Reply::Patch(None)),
                 Err(message) => return Err(other(message)),
             }
@@ -683,6 +732,8 @@ impl Inner {
                 turns.settle_leftover_scoped(&cancelled, |mission, task| {
                     let held = self.scopes.hold(Scope::Mission(mission.into()), &cancelled).ok()?;
                     let task = self.scopes.hold(Scope::Task(task.into()), &cancelled).ok()?;
+                    held.settling();
+                    task.settling();
                     Some((held, task))
                 });
                 Ok(Reply::Done)
@@ -729,6 +780,9 @@ impl Inner {
                 Ok(Reply::Done)
             }
             Request::Settled(id) => {
+                for guard in _mission.iter().chain(_task.iter()) {
+                    guard.settling();
+                }
                 turns.settled(&id);
                 Ok(Reply::Done)
             }
@@ -746,6 +800,8 @@ impl Inner {
                     scopes: &self.scopes,
                     git: &turn_git,
                     held_task: existing.as_ref().map(|(task, _)| task.as_str()),
+                    mission_guard: _mission.as_ref(),
+                    task_guard: _task.as_ref(),
                     new_task: std::cell::RefCell::new(None),
                     ended: std::cell::Cell::new(false),
                 };
@@ -865,6 +921,8 @@ struct ServiceDispatch<'a, 'host> {
     scopes: &'a Scopes,
     git: crate::cloud_tasks::Runner<'a>,
     held_task: Option<&'a str>,
+    mission_guard: Option<&'a Scoped<'a>>,
+    task_guard: Option<&'a Scoped<'a>>,
     new_task: std::cell::RefCell<Option<Scoped<'a>>>,
 }
 
@@ -915,7 +973,14 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
     }
     fn settled(&self, id: &str) {
         if self.ended.get() {
-                self.turns.settled(id)
+            let new_task = self.new_task.borrow();
+            for guard in self.mission_guard.into_iter()
+                .chain(self.task_guard)
+                .chain(new_task.as_ref())
+            {
+                guard.settling();
+            }
+            self.turns.settled(id);
         }
     }
     fn record_mission(&self, prompt: &str) {

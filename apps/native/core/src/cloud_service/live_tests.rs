@@ -452,7 +452,7 @@ fn a_waiting_sign_in_does_not_hold_other_tasks_computers_or_repositories() {
     }).unwrap();
     observed.recv_timeout(Duration::from_secs(5)).expect("sign-in must wait at its injected relay");
     assert!(service.0.as_ref().unwrap().scopes.held.lock().unwrap()
-        .contains(&Scope::Computer("owned-space".into())));
+        .contains_key(&Scope::Computer("owned-space".into())));
     let other_agent = service.request(Request::SignIn {
         name: "owned-space".into(), version: Some("2.0.0".into()), agent: CloudAgent::Claude,
     }).unwrap();
@@ -593,4 +593,273 @@ fn pull_request_message_boundary_counts_utf16_units_before_looking_up_gh() {
     assert!(matches!(completed(service.request(request("😀".repeat(10_000))).unwrap()),
         Err(CloudComputerError::Other(words)) if words == MISSING_GH));
     assert_eq!(ports.looks.load(Ordering::Relaxed), 1);
+}
+
+// Electron codex-mission.ts:3438–3442 detaches counting from agent exit;
+// cloud-turns.ts:450–475 records each result and quiets the previous card.
+struct HeldSettlement {
+    underlying: Fake,
+    settled: std::sync::mpsc::SyncSender<()>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Ports for HeldSettlement {
+    fn gh_path(&self) -> Option<PathBuf> {
+        self.underlying.gh_path()
+    }
+
+    fn gh(&self, exe: &Path, request: GhRequest<'_>) -> CommandAnswer {
+        if request.args[0] == "codespace" && request.args[1] == "ssh"
+            && request.args.last().unwrap().contains("--numstat")
+            && self.underlying.counts.load(Ordering::Acquire) == 0
+        {
+            self.settled.send(()).unwrap();
+            self.release.lock().unwrap().recv_timeout(Duration::from_secs(30))
+                .expect("fixture must release settlement");
+        }
+        self.underlying.gh(exe, request)
+    }
+
+    fn git(&self, request: GitRequest<'_>) -> CommandAnswer {
+        self.underlying.git(request)
+    }
+
+    fn sign_in(&self, exe: &Path) -> Box<dyn SignInIo> {
+        self.underlying.sign_in(exe)
+    }
+}
+
+struct SettlementFixture {
+    files: Files,
+    service: CloudService,
+    runtime: Arc<Runtime>,
+    provider: Arc<HeldSettlement>,
+    first: Ticket,
+    changes: Arc<Mutex<Vec<PublicCloudTurn>>>,
+    release: std::sync::mpsc::SyncSender<()>,
+}
+
+impl SettlementFixture {
+    fn new() -> Self {
+        use std::sync::mpsc::sync_channel;
+        let files = Files::new();
+        files.populate();
+        let (settled, wait) = sync_channel(1);
+        let (release, hold) = sync_channel(1);
+        let provider = Arc::new(HeldSettlement {
+            underlying: Fake {
+                available: true,
+                looks: Default::default(),
+                counts: Default::default(),
+            },
+            settled,
+            release: Mutex::new(hold),
+        });
+        let runtime = Arc::new(Runtime { ended: true, ..Runtime::default() });
+        let changes = Arc::new(Mutex::new(Vec::new()));
+        let publish = changes.clone();
+        let service = CloudService::with_ports(
+            true, files.paths(),
+            CloudServiceHooks {
+                dispatch: Some(runtime.clone()),
+                changed: Some(Arc::new(move |turn| publish.lock().unwrap().push(turn.clone()))),
+                ..Default::default()
+            },
+            provider.clone(),
+        );
+        let first = service.request(dispatch(&files)).unwrap();
+        wait.recv_timeout(Duration::from_secs(30))
+            .expect("agent exited but settlement never reached the held fake");
+        assert_eq!(runtime.notes.lock().unwrap().iter().filter(|n| *n == "served").count(), 1);
+        assert!(first.poll().is_none(), "Dispatch has not answered before recording");
+        Self { files, service, runtime, provider, first, changes, release }
+    }
+
+    fn request(&self, standalone: bool) -> Request {
+        if standalone {
+            Request::Prepare(CloudPrepareRequest {
+                mission_id: "mission_next".into(),
+                folder: self.files.root.to_string_lossy().into_owned(),
+                follows: Some("mission_follow".into()),
+                open_code_version: Some("1.2.3".into()),
+                agent: None,
+                set_up: false,
+            })
+        } else {
+            let Request::Dispatch(mut input) = dispatch(&self.files) else { unreachable!() };
+            input.mission_id = "mission_next".into();
+            input.follows = Some("mission_follow".into());
+            Request::Dispatch(input)
+        }
+    }
+
+    fn wait_for_brief(&self, ticket: &Ticket) {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            assert!(ticket.poll().is_none(), "a follow-up answered before settlement");
+            assert_eq!(self.state("mission_next"), None, "a follow-up was admitted before settlement");
+            if ticket.progress() == Some(Progress::Prepare(CloudStartPhase::CloudBringing)) {
+                break;
+            }
+            assert!(Instant::now() < until, "a waiting follow-up did not report progress");
+            std::thread::yield_now();
+        }
+        assert!(crate::cloud_turns::recorded_of(&self.files.paths().native_turns, "mission_next").is_none());
+        assert_eq!(self.provider.underlying.counts.load(Ordering::Acquire), 0);
+        assert_eq!(self.runtime.notes.lock().unwrap().iter().filter(|n| *n == "served").count(), 1);
+    }
+
+    fn state(&self, mission: &str) -> Option<CloudTurnState> {
+        crate::cloud_turns::recorded_state(&self.files.paths().native_turns, mission)
+    }
+}
+
+#[test]
+fn a_follow_up_waits_past_the_interactive_deadline_until_settlement_is_recorded() {
+    let fixture = SettlementFixture::new();
+    let next = fixture.service.request(fixture.request(false)).unwrap();
+    fixture.wait_for_brief(&next);
+    // A real deadline is the regression. Prove both that it elapsed with the
+    // worker demonstrably waiting and that no admission occurred in that span.
+    let elapsed = Instant::now() + Duration::from_millis(5200);
+    while Instant::now() < elapsed {
+        assert!(next.poll().is_none(), "follow-up timed out behind counting");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(fixture.state("mission_follow"), Some(CloudTurnState::Working));
+    assert_eq!(fixture.state("mission_next"), None);
+    fixture.release.send(()).unwrap();
+    assert!(matches!(completed(fixture.first.clone()), Ok(Reply::Dispatch(Ok(())))));
+    assert!(matches!(completed(next), Ok(Reply::Dispatch(Ok(())))));
+    assert_eq!(fixture.provider.underlying.counts.load(Ordering::Acquire), 2);
+    assert_eq!(fixture.state("mission_follow"), Some(CloudTurnState::Carried));
+    assert_eq!(fixture.state("mission_next"), Some(CloudTurnState::There));
+    assert_eq!(fixture.runtime.notes.lock().unwrap().iter().filter(|n| *n == "served").count(), 2);
+    let changes = fixture.changes.lock().unwrap();
+    assert_eq!(changes.iter().map(|turn| (turn.mission_id.as_str(), turn.state)).collect::<Vec<_>>(), [
+        ("mission_follow", CloudTurnState::Working),
+        ("mission_follow", CloudTurnState::There),
+        ("mission_next", CloudTurnState::Working),
+        ("mission_follow", CloudTurnState::Carried),
+        ("mission_next", CloudTurnState::There),
+    ]);
+    assert_eq!(changes[1].files.as_ref().unwrap()[0].path, "hello.txt");
+    assert_eq!(changes[3].files, changes[1].files, "carry keeps the earlier change");
+    drop(changes);
+    // Explicit duplicate reconciliation cannot count again.
+    assert!(matches!(completed(fixture.service.request(Request::Settled("mission_follow".into())).unwrap()), Ok(Reply::Done)));
+    assert_eq!(fixture.provider.underlying.counts.load(Ordering::Acquire), 2);
+}
+
+#[test]
+fn cancelling_a_follow_up_waiting_for_counting_starts_nothing() {
+    let fixture = SettlementFixture::new();
+    let next = fixture.service.request(fixture.request(false)).unwrap();
+    fixture.wait_for_brief(&next);
+    next.cancel();
+    assert!(matches!(completed_while_running(next), Err(CloudComputerError::Other(words)) if words == CLOSED));
+    assert_eq!(fixture.state("mission_next"), None);
+    fixture.release.send(()).unwrap();
+    assert!(matches!(completed(fixture.first.clone()), Ok(Reply::Dispatch(Ok(())))));
+    assert_eq!(fixture.state("mission_follow"), Some(CloudTurnState::There));
+    assert_eq!(fixture.provider.underlying.counts.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn closing_while_prepare_waits_for_counting_starts_nothing() {
+    let fixture = SettlementFixture::new();
+    let next = fixture.service.request(fixture.request(true)).unwrap();
+    fixture.wait_for_brief(&next);
+    fixture.service.close();
+    assert!(matches!(completed_while_running(next), Err(CloudComputerError::Other(words)) if words == CLOSED));
+    assert_eq!(fixture.state("mission_next"), None);
+    fixture.release.send(()).unwrap();
+    assert!(matches!(completed(fixture.first.clone()), Ok(Reply::Dispatch(Ok(())))));
+    assert_eq!(fixture.state("mission_follow"), Some(CloudTurnState::There));
+    assert_eq!(fixture.provider.underlying.counts.load(Ordering::Acquire), 1);
+}
+
+struct HeldDelete {
+    underlying: Fake,
+    deleting: std::sync::mpsc::SyncSender<()>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+    detail_calls: AtomicUsize,
+}
+
+impl Ports for HeldDelete {
+    fn gh_path(&self) -> Option<PathBuf> {
+        self.underlying.gh_path()
+    }
+
+    fn gh(&self, exe: &Path, request: GhRequest<'_>) -> CommandAnswer {
+        match &request.args[..2] {
+            [command, verb] if command == "codespace" && verb == "delete" => {
+                self.deleting.send(()).unwrap();
+                self.release.lock().unwrap().recv_timeout(Duration::from_secs(60))
+                    .expect("fixture must release delete");
+                output("")
+            }
+            [command, verb] if command == "codespace" && verb == "list" => output("[]"),
+            _ if request.args[0] == "api" => match request.args[4].as_str() {
+                "user" => output("HTTP/2.0 200 OK\nX-Oauth-Scopes: codespace, repo\r\n\r\n{\"id\":42}"),
+                "user/codespaces/owned-space" => {
+                    self.detail_calls.fetch_add(1, Ordering::Relaxed);
+                    output(concat!(
+                        "HTTP/2.0 200 OK\nX-Oauth-Scopes: codespace, repo\r\n\r\n",
+                        r#"{"name":"owned-space","owner":{"id":42},"repository":{"full_name":"acme/hearth"}}"#,
+                    ))
+                }
+                _ => panic!("unexpected API path in fake"),
+            },
+            _ => self.underlying.gh(exe, request),
+        }
+    }
+
+    fn git(&self, request: GitRequest<'_>) -> CommandAnswer {
+        self.underlying.git(request)
+    }
+
+    fn sign_in(&self, exe: &Path) -> Box<dyn SignInIo> {
+        self.underlying.sign_in(exe)
+    }
+}
+
+#[test]
+fn closing_releases_a_receipt_wait_before_the_other_request_returns() {
+    use std::sync::mpsc::sync_channel;
+    let files = Files::new();
+    files.populate();
+    let (deleting, held) = sync_channel(1);
+    let (resume, release) = sync_channel(1);
+    let ports = Arc::new(HeldDelete {
+        underlying: Fake { available: true, looks: Default::default(), counts: Default::default() },
+        deleting, release: Mutex::new(release), detail_calls: Default::default(),
+    });
+    let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks::default(), ports.clone());
+    let remove = service.request(Request::Remove("owned-space".into())).unwrap();
+    held.recv_timeout(Duration::from_secs(30)).expect("Delete did not reach its held provider step");
+    let refresh = service.request(Request::ForFolder(files.root.clone())).unwrap();
+    let receipt = files.paths().receipt_file;
+    let ceiling = Instant::now() + Duration::from_secs(30);
+    while !crate::cloud_computer::receipt_operation_waiting(&receipt, "acme/hearth") {
+        assert!(refresh.poll().is_none(), "refresh did not enter the receipt wait");
+        assert!(Instant::now() < ceiling, "refresh never reached the receipt lock");
+        std::thread::yield_now();
+    }
+    service.close();
+    // Use a bounded channel wait with explicit release on failure so a break
+    // cannot strand the fixture's held provider thread.
+    let ceiling = Instant::now() + Duration::from_secs(30);
+    let answer = loop {
+        if let Some(answer) = refresh.poll() { break Some(answer); }
+        if Instant::now() >= ceiling { break None; }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let removal_still_held = remove.poll().is_none();
+    resume.send(()).unwrap();
+    assert!(matches!(completed(remove), Ok(Reply::Done)));
+    assert!(removal_still_held, "receipt waiter must finish while the owner is still admitted");
+    assert!(matches!(answer, Some(Err(CloudComputerError::Other(words))) if words == CLOSED));
+    assert_eq!(ports.detail_calls.load(Ordering::Acquire), 1, "closed refresh must not probe an account or receipt");
+    assert_eq!(service.active(), 0);
 }
