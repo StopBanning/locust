@@ -545,9 +545,51 @@ fn hours_words(hours: f64) -> String {
     }
 }
 
+/// Cloud Settings and setup use owned provider records, never arbitrary names.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CloudComputerReading {
+    pub computer: Codespace,
+    pub agents: BTreeMap<String, CloudAgentState>,
+    pub hours_this_month: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CloudComputerListing {
+    pub computers: Vec<CloudComputerReading>,
+    pub usage: Option<CloudUsage>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CloudFolder {
+    pub repo: String,
+    pub branch: Option<String>,
+    pub computer: Option<CloudComputerReading>,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum CloudSetupStep {
+    Making,
+    Readying,
+    Installing,
+    SigningIn,
+    Ready,
+}
+
+pub struct CloudComputerSetupInput<'a> {
+    pub folder: &'a Path,
+    pub open_code_version: Option<&'a str>,
+    pub agent: Option<(CloudAgent, Option<&'a str>)>,
+    pub open: &'a mut dyn FnMut(&str) -> Result<(), ()>,
+    pub step: &'a mut dyn FnMut(CloudSetupStep, bool),
+    pub cancelled: &'a dyn Fn() -> bool,
+}
+
 /// Locust's recorded time, not GitHub's bill. Reading it never wakes a provider.
 pub fn recorded_usage(file: &Path, now: DateTime<Utc>) -> Option<CloudUsage> {
-    let store = read_store_at(file);
+    usage_from_store(&read_store_at(file), now)
+}
+
+fn usage_from_store(store: &CloudStore, now: DateTime<Utc>) -> Option<CloudUsage> {
     let month = cloud_month(now);
     let computers = store.usage.get(&month)?;
     if computers.is_empty() {
@@ -561,7 +603,7 @@ pub fn recorded_usage(file: &Path, now: DateTime<Utc>) -> Option<CloudUsage> {
         hours,
         words: hours_words(hours),
         by_computer,
-        since: store.use_since.filter(|s| time(s).is_some_and(|at| cloud_month(at) == month)),
+        since: store.use_since.as_ref().filter(|s| time(s).is_some_and(|at| cloud_month(at) == month)).cloned(),
     })
 }
 
@@ -1348,6 +1390,160 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             self.tell(&current, other_id);
         }
         self.tell(&current, mission_id);
+    }
+
+    fn computer_reading(
+        store: &CloudStore,
+        computer: Codespace,
+        usage: Option<&CloudUsage>,
+    ) -> CloudComputerReading {
+        let agents = store.agents.get(&computer.name).cloned().unwrap_or_default();
+        let hours_this_month = usage.and_then(|u| u.by_computer.get(&computer.name).copied());
+        CloudComputerReading { computer, agents, hours_this_month }
+    }
+
+    /// Electron cloud-turns.ts:626–647. Ask the owned provider once; pair it with a
+    /// single local snapshot of hours and remembered sign-ins.
+    pub fn computers(
+        &self,
+        list_owned: impl FnOnce(&C) -> Result<Vec<Codespace>, CloudComputerError>,
+    ) -> Result<CloudComputerListing, CloudComputerError> {
+        let computers = list_owned(self.computers)?;
+        let store = self.read_store();
+        let usage = time(&(self.now)()).and_then(|now| usage_from_store(&store, now));
+        let computers = computers.into_iter()
+            .map(|computer| Self::computer_reading(&store, computer, usage.as_ref()))
+            .collect();
+        Ok(CloudComputerListing { computers, usage })
+    }
+
+    fn github_folder(&self, folder: &Path) -> Result<(String, Option<String>), CloudComputerError> {
+        let where_gh = folder_on_github(folder, self.git);
+        let name = folder.file_name().and_then(|s| s.to_str()).unwrap_or("This folder");
+        let repo = where_gh.repo.ok_or_else(|| CloudComputerError::Other(format!(
+            "{name} is not on GitHub. Your cloud computer works on a copy of a GitHub repository: push this folder to GitHub first, or open one that is."
+        )))?;
+        Ok((repo, where_gh.branch))
+    }
+
+    /// Electron cloud-turns.ts:323–333. Inspection never provisions or starts a computer.
+    pub fn for_folder(&self, folder: &Path) -> Result<CloudFolder, CloudComputerError> {
+        let (repo, branch) = self.github_folder(folder)?;
+        let computer = self.computers.find(&repo)?
+            .map(|computer| Self::computer_reading(&self.read_store(), computer, None));
+        Ok(CloudFolder { repo, branch, computer })
+    }
+
+    /// Electron cloud-turns.ts:335–367. This is the explicit setup action:
+    /// callers must require confirmation before invoking it, never a refresh or poll.
+    pub fn set_up(
+        &self,
+        input: CloudComputerSetupInput<'_>,
+        open_sign_in: impl FnOnce(&C, &str, CloudAgent, &mut CloudSignInHooks<'_>) -> Result<(), CloudComputerError>,
+    ) -> Result<CloudFolder, CloudComputerError> {
+        let CloudComputerSetupInput { folder, open_code_version, agent, open, step, cancelled } = input;
+        let (runtime, version) = agent.map_or((None, open_code_version), |(rt, v)| (Some(rt), v));
+        let who = runtime.map_or("OpenCode", CloudAgent::display_name);
+        let version = version.filter(|v| version_re().is_match(v)).ok_or_else(|| {
+            CloudComputerError::Other(format!(
+                "Locust could not tell which {who} is installed here, so it cannot put the same one on your cloud computer."
+            ))
+        })?;
+        let check = || {
+            if cancelled() {
+                Err(CloudComputerError::Other("Setting up your cloud computer was stopped.".into()))
+            } else {
+                Ok(())
+            }
+        };
+        check()?;
+        let (repo, branch) = self.github_folder(folder)?;
+        let found = self.computers.find(&repo)?;
+        check()?;
+        let mut computer = match found {
+            Some(computer) => computer,
+            None => {
+                step(CloudSetupStep::Making, false);
+                check()?;
+                let name = self.computers.make(&repo, branch.as_deref())?;
+                Codespace {
+                    name, display_name: String::new(), state: "Starting".into(),
+                    repository: repo.clone(), last_used_at: None,
+                }
+            }
+        };
+        check()?;
+        step(CloudSetupStep::Readying, false);
+        check()?;
+        if let Some(agent) = runtime {
+            let mut report_sign_in = |phase| match phase {
+                CloudSignInStep::Waking => {}
+                CloudSignInStep::Installing => step(CloudSetupStep::Installing, false),
+                CloudSignInStep::Opening => step(CloudSetupStep::SigningIn, false),
+                CloudSignInStep::Waiting => step(CloudSetupStep::SigningIn, true),
+            };
+            let owned = computer.clone();
+            self.sign_in_agent(CloudSignInInput {
+                name: &computer.name, agent, version: Some(version),
+                open, step: &mut report_sign_in, cancelled,
+            }, |_| Ok(vec![owned]), open_sign_in)?;
+        } else {
+            self.on_computer(&computer.name, || self.computers.when_ready(&computer.name))
+                .map_err(|msg| Self::provider_step_error("GitHub refused", "Your cloud computer could not be readied.", msg))?;
+            check()?;
+            step(CloudSetupStep::Installing, false);
+            check()?;
+            let installed = self.on_computer(&computer.name, || self.computers.ensure_open_code(&computer.name, version))
+                .map_err(|msg| Self::provider_step_error("OpenCode could not be installed on your cloud computer",
+                    "OpenCode could not be installed on your cloud computer.", msg))?;
+            check()?;
+            if installed != version {
+                return Err(CloudComputerError::Other("Your cloud computer did not install the same OpenCode version.".into()));
+            }
+            self.ready.lock().unwrap_or_else(|e| e.into_inner()).insert(computer.name.clone(), ReadyEntry {
+                version: version.into(), at: Instant::now(), bin: None,
+            });
+        }
+        check()?;
+        computer.state = "Available".into();
+        step(CloudSetupStep::Ready, false);
+        let computer = Some(Self::computer_reading(&self.read_store(), computer, None));
+        Ok(CloudFolder { repo, branch, computer })
+    }
+
+    /// Electron cloud-turns.ts:478–493. Reconcile only inherited working records;
+    /// an unreachable copy is left for the next start, not charged or marked failed.
+    pub fn settle_leftover(&self) {
+        self.settle_leftover_until(&|| false);
+    }
+
+    pub fn settle_leftover_until(&self, cancelled: &dyn Fn() -> bool) {
+        let stored = self.read_store();
+        for turn in stored.turns.values().filter(|t| t.state == CloudTurnState::Working) {
+            if cancelled() { break; }
+            let Some(task) = stored.tasks.get(&turn.task_id) else { continue };
+            let Ok(files) = self.computers.counts(&task.codespace, &task.task_id, &task.base) else { continue };
+            if cancelled() { break; }
+            let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut current = self.read_store();
+            let Some(latest) = current.turns.get_mut(&turn.mission_id) else { continue };
+            if latest.state != CloudTurnState::Working || latest.task_id != turn.task_id || latest.at != turn.at {
+                continue;
+            }
+            latest.state = if files.is_empty() { CloudTurnState::None } else { CloudTurnState::There };
+            latest.files = Some(files);
+            latest.at = (self.now)();
+            if self.write_store(&current).is_ok() {
+                self.tell(&current, &turn.mission_id);
+            }
+        }
+    }
+
+    /// Electron cloud-turns.ts:507–516. The mission receipt determines the provider target.
+    pub fn patch(&self, mission_id: &str) -> Option<String> {
+        let stored = self.read_store();
+        let task = stored.tasks.get(&stored.turns.get(mission_id)?.task_id)?;
+        self.computers.change(&task.codespace, &task.task_id, &task.base).ok().map(|change| change.patch)
     }
 
     pub fn turns(&self, mission_ids: &[&str]) -> Vec<PublicCloudTurn> {
