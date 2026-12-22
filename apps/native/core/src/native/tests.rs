@@ -4636,6 +4636,7 @@ fn side_slot_waiter(room_waiter: bool) {
         "missionOwners":{}, "settings":{"relay":true,"relayHopCap":2}
     })).unwrap();
     let _guard = hooks::install(store.clone(), fake("room-side-wake"));
+    set_open_folder(&store, &t.0.join("work")).unwrap();
     let parent = send(job(&t, None, "Parent question")).unwrap().conversation_id;
     finished(&parent);
     wait("parent ending", || TURN_THREADS.load(Ordering::SeqCst) == 0);
