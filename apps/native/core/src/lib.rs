@@ -59,6 +59,7 @@ pub mod claude_background;
 mod claude_host_grid_tests;
 pub mod claude_cloud;
 pub mod cloud_computer;
+pub mod cloud_service;
 pub mod cloud_tasks;
 pub mod cloud_task_service;
 pub mod cloud_turns;

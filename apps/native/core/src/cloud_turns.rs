@@ -621,6 +621,10 @@ fn last_word(ran: &Ran) -> String {
         .collect()
 }
 
+pub(crate) fn has_working_turns(file: &Path) -> bool {
+    read_store_at(file).turns.values().any(|turn| turn.state == CloudTurnState::Working)
+}
+
 fn read_store_at(file: &Path) -> CloudStore {
     let Ok(text) = fs::read_to_string(file) else {
         return CloudStore::default();
@@ -707,6 +711,12 @@ pub fn recorded_places(file: &Path) -> BTreeMap<String, CloudPlace> {
     }).collect()
 }
 
+#[derive(Default)]
+pub(crate) struct CloudTurnMemory {
+    ready: Mutex<HashMap<String, ReadyEntry>>,
+    store_lock: Mutex<()>,
+}
+
 pub struct CloudTurns<'a, C: CloudComputers> {
     file: PathBuf,
     computers: &'a C,
@@ -714,8 +724,7 @@ pub struct CloudTurns<'a, C: CloudComputers> {
     git_run: Runner<'a>,
     on_change: Option<Box<dyn Fn(&PublicCloudTurn) + 'a>>,
     now: Box<dyn Fn() -> String + 'a>,
-    ready: Mutex<HashMap<String, ReadyEntry>>,
-    store_lock: Mutex<()>,
+    memory: std::sync::Arc<CloudTurnMemory>,
 }
 
 impl<'a, C: CloudComputers> CloudTurns<'a, C> {
@@ -732,9 +741,13 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             git_run,
             on_change: None,
             now: Box::new(|| Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
-            ready: Mutex::new(HashMap::new()),
-            store_lock: Mutex::new(()),
+            memory: Default::default(),
         }
+    }
+
+    pub(crate) fn with_memory(mut self, memory: std::sync::Arc<CloudTurnMemory>) -> Self {
+        self.memory = memory;
+        self
     }
 
     pub fn with_on_change(mut self, f: impl Fn(&PublicCloudTurn) + 'a) -> Self {
@@ -765,7 +778,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             return;
         }
         let month = cloud_month(begin);
-        let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self.memory.store_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut store = self.read_store();
         let newest = store.usage.keys().next_back().map_or(month.as_str(), |s| s.as_str().max(month.as_str()));
         let newest = newest.to_owned();
@@ -852,7 +865,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         if !safe_computer_identity(name) {
             return Err(CloudComputerError::Other("That cloud computer is not on GitHub any more.".into()));
         }
-        let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self.memory.store_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut stored = self.read_store();
         stored.agents.entry(name.into()).or_default().insert(agent.as_str().into(), state);
         self.write_store(&stored).map_err(|_|
@@ -945,7 +958,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         }
         if !already_signed_in {
             // Do not leave a previously cached ready entry usable during a refused or aborted sign-in.
-            self.ready.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+            self.memory.ready.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
             if cancelled() {
                 return Err(stopped());
             }
@@ -969,7 +982,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             }
         }
         self.remember_agent(name, agent, CloudAgentState::SignedIn)?;
-        self.ready.lock().unwrap_or_else(|e| e.into_inner()).insert(key, ReadyEntry {
+        self.memory.ready.lock().unwrap_or_else(|e| e.into_inner()).insert(key, ReadyEntry {
             version: version.into(), at: Instant::now(), bin: Some(installed.bin),
         });
         Ok(())
@@ -988,7 +1001,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         }
         self.on_computer(name, || sign_out(self.computers, name, agent))?;
         let key = format!("{name}/{}", agent.as_str());
-        self.ready.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+        self.memory.ready.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
         self.remember_agent(name, agent, CloudAgentState::SignedOut)
     }
 
@@ -1005,9 +1018,9 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         }
         remove(self.computers, name).map_err(|message|
             Self::provider_step_error("Your cloud computer was not deleted", "Your cloud computer was not deleted.", message))?;
-        self.ready.lock().unwrap_or_else(|e| e.into_inner())
+        self.memory.ready.lock().unwrap_or_else(|e| e.into_inner())
             .retain(|key, _| key != name && !key.strip_prefix(name).is_some_and(|rest| rest.starts_with('/')));
-        let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self.memory.store_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut store = self.read_store();
         store.agents.remove(name);
         self.write_store(&store).map_err(|_|
@@ -1104,7 +1117,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             Some(rt) => format!("{}/{}", space.name, rt.as_str()),
             None => space.name.clone(),
         };
-        let cached = self
+        let cached = self.memory
             .ready
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1121,7 +1134,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         };
         let bin = if needs_check {
             if let Err(msg) = self.on_computer(&space.name, || self.computers.when_ready(&space.name)) {
-                self.ready.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                self.memory.ready.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 return CloudPrepared::Err {
                     message: msg,
                     setup: None,
@@ -1197,7 +1210,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
                 None
             };
             space.state = "Available".into();
-            self.ready.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            self.memory.ready.lock().unwrap_or_else(|e| e.into_inner()).insert(
                 key,
                 ReadyEntry {
                     version: version.into(),
@@ -1241,7 +1254,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         };
 
         {
-            let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = self.memory.store_lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut current = self.read_store();
             current.tasks.insert(task.task_id.clone(), task.clone());
             current.turns.insert(
@@ -1314,7 +1327,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
                 ..turn
             },
         };
-        let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self.memory.store_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut current = self.read_store();
         let mut carried_ids = Vec::new();
         for other in current.turns.values_mut() {
@@ -1378,7 +1391,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             Err(message) => return CloudTurnAction::Err { message },
         };
 
-        let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self.memory.store_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut current = self.read_store();
         let resolved_ids = resolve_carried(&mut current, &task.task_id, CloudTurnOutcome::Home);
         if let Some(stored_task) = current.tasks.get_mut(&task.task_id) {
@@ -1426,7 +1439,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         }) {
             return CloudTurnAction::Err { message };
         }
-        let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self.memory.store_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut current = self.read_store();
         let resolved_ids =
             resolve_carried(&mut current, &task.task_id, CloudTurnOutcome::Discarded);
@@ -1541,7 +1554,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             Err(message) => return CloudPullRequestAction::Err { message },
         };
 
-        let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self.memory.store_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut current = self.read_store();
         let resolved_ids = resolve_carried(&mut current, &task.task_id, CloudTurnOutcome::Pr);
         if let Some(stored_task) = current.tasks.get_mut(&task.task_id) {
