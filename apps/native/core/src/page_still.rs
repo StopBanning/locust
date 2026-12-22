@@ -31,8 +31,9 @@ pub struct Picture {
 /// 13 to 24 MB for itself, one full of canvases well over 100; the one out of sight the longest is closed.
 pub const MOST_AWAY: usize = 3;
 /// How long a page has been behind its picture before it is hidden there too. WebKit then stops its animation and slows
-/// its timers, and tells the page it is hidden, which a menu that is open for a moment is not worth.
-pub const REST_AFTER: f64 = 1.;
+/// its timers, and tells the page it is hidden. Electron's frame runs on under whatever covers it, so a game or a
+/// countdown must not notice a menu or a look at Settings: only a page nobody has seen for a good while rests.
+pub const REST_AFTER: f64 = 30.;
 
 /// How wide, in points, a page of `size` points is pictured on a screen of `scale` pixels to the point: as it is, unless
 /// that is more than `MOST_PIXELS`.
