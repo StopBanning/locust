@@ -27,7 +27,8 @@ pub struct Antigravity {
     child: Child,
     input: SyncSender<StdinMsg>,
     control: Arc<Control>,
-    lines: Receiver<io::Result<Value>>,
+    /// Each line agy printed, as text: the normalizer reads it, so one that is not JSON is a warning, not the end.
+    lines: Receiver<io::Result<String>>,
     normal: AgyNormalizer,
     queued: VecDeque<Event>,
     stopping: Option<Instant>,
@@ -35,6 +36,11 @@ pub struct Antigravity {
     stdin_open: bool,
     exited: bool,
     exit_code: Option<i32>,
+}
+
+/// The run's `result` record (agy-events.ts reads it past a leading byte order mark too).
+fn is_result(raw: &str) -> bool {
+    serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).is_ok_and(|v| v["event"] == "result")
 }
 
 fn err(message: impl ToString) -> io::Error {
@@ -262,9 +268,7 @@ impl Antigravity {
                         if trimmed.is_empty() {
                             continue;
                         }
-                        let value = serde_json::from_slice::<Value>(trimmed)
-                            .map_err(|_| err("Antigravity sent malformed json"));
-                        match tx.try_send(value) {
+                        match tx.try_send(Ok(String::from_utf8_lossy(trimmed).into_owned())) {
                             Ok(()) => {}
                             Err(mpsc::TrySendError::Full(_)) => {
                                 reader_control.fail("Antigravity notification queue overflow");
@@ -321,7 +325,7 @@ impl Antigravity {
             let _ = self.input.try_send(StdinMsg::Close);
         }
     }
-    fn receive(&self) -> io::Result<Option<Value>> {
+    fn receive(&self) -> io::Result<Option<String>> {
         if let Some(message) = self.control.failure() {
             return Err(err(message));
         }
@@ -399,17 +403,17 @@ impl Runtime for Antigravity {
         }
         self.poll_exit();
         match self.receive() {
-            Ok(Some(v)) => {
-                if v["event"].as_str() == Some("result") {
+            Ok(Some(raw)) => {
+                if is_result(&raw) {
                     self.close_stdin();
                 }
-                self.queued.extend(self.normal.accept(&v));
+                self.queued.extend(self.normal.accept_line(&raw));
                 Ok(self.queued.pop_front())
             }
             Ok(None) => Ok(None),
             Err(_) => {
-                while let Ok(Ok(v)) = self.lines.try_recv() {
-                    self.queued.extend(self.normal.accept(&v));
+                while let Ok(Ok(raw)) = self.lines.try_recv() {
+                    self.queued.extend(self.normal.accept_line(&raw));
                 }
                 if let Some(e) = self.queued.pop_front() {
                     return Ok(Some(e));
