@@ -1503,7 +1503,7 @@ fn pairing_copy_button(s: &State, l: &crate::look::controls::Look, link: String)
 }
 
 pub(crate) fn section(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let default_wifi = PhoneSettings { enabled: false, url: None, addresses: Vec::new(), message: None };
     let phone = s.settings_panel.phone.as_ref().unwrap_or(&default_wifi);
     let anywhere = s.phone_anywhere.as_ref();

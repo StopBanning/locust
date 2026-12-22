@@ -193,7 +193,7 @@ pub(super) fn chips(s: &State, p: &Palette) -> Option<El> {
     if s.page_points.chips.is_empty() {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // shell.css:24910–24921 and tokens.css: the tray is inset, with four points also below it.
     let gap = l.t.px("space-2");
     let radius = l.t.px("radius-control");

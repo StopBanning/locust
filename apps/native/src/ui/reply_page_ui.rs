@@ -64,7 +64,7 @@ pub(super) const RUN_THE_PAGE: &str = "Page";
 /// The Page control for a web page at `path` (relative to the conversation's folder, or absolute): runs it beside the
 /// conversation, or says why not where the person is looking.
 pub(super) fn page_control(key: String, path: String, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     crate::look::controls::button(&l, RUN_THE_PAGE, crate::look::controls::Tone::Neutral, false)
         .key(key)
         .on_press(move |s: &mut State| {

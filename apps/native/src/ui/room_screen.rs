@@ -1055,7 +1055,7 @@ fn room_mention_key(s: &mut State, members: &[MentionMember], event: &KeyEvent) 
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     match &s.rooms.active {
         RoomView::Room(id) => {
             if let Some(room) = s.rooms.rooms.iter().find(|r| &r.room_id == id) {
@@ -1381,7 +1381,7 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         let room_name = room.name.clone();
         let rid_rm = room.room_id.clone();
         // RoomScreen.tsx:942–971 uses an anchored menu, not a new line in the thread.
-        let mut menu = crate::thread_view::menu_card(l, "room-menu", 220.0, "room-menu-btn")
+        let mut menu = crate::window_glass::frosted_surface(s, l.dark, crate::thread_view::menu_card(l, "room-menu", 220.0, "room-menu-btn"))
             .anchored("room-menu-btn", rune::Side::Bottom, rune::Align::End, l.t.px("space-2"))
             .label("This room").focus_group()
             .modal(true, |s: &mut State| {
@@ -1641,7 +1641,7 @@ fn dismiss_task_menu(s: &mut State) {
 
 fn view_task_menu(s: &State, room: &PublicRoom, task: &RoomTask, l: &Look) -> El {
     let anchor = format!("room-task-actions-{}", task.task_id);
-    let mut menu = crate::thread_view::menu_card(l, &format!("room-task-menu-{}", task.task_id), 220.0, &anchor)
+    let mut menu = crate::window_glass::frosted_surface(s, l.dark, crate::thread_view::menu_card(l, &format!("room-task-menu-{}", task.task_id), 220.0, &anchor))
         .anchored(anchor.as_str(), rune::Side::Bottom, rune::Align::End, l.t.px("space-2"))
         .label(task.text.clone())
         .focus_group()
@@ -2562,7 +2562,8 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                     }),
             );
         }
-        box_col = box_col.child(popup);
+        // Composer's own `.lc-slash` (RoomScreen.tsx), listed at shell.css:25494.
+        box_col = box_col.child(crate::window_glass::frosted_surface(s, l.dark, popup));
     }
 
     if !s.rooms.ask_to.is_empty() {

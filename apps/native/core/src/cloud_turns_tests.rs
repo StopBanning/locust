@@ -958,3 +958,95 @@ mod usage;
 
 #[path = "cloud_turn_setup_tests.rs"]
 mod setup;
+
+#[test]
+fn folder_inspection_does_not_create_and_explicit_setup_does_not_start_a_turn() {
+    use super::{CloudComputerSetupInput, CloudSetupStep};
+    with_world(FakeOptions::default_github(), |folder, turns, computers, told, _| {
+        let found = turns.for_folder(folder).unwrap();
+        assert_eq!(found.repo, "acme/hearth");
+        assert_eq!(found.branch.as_deref(), Some("main"));
+        assert!(found.computer.is_none());
+        assert!(computers.calls.borrow().is_empty());
+        let mut steps = Vec::new();
+        let made = turns.set_up(CloudComputerSetupInput {
+            folder, open_code_version: Some("1.18.27"), agent: None,
+            open: &mut |_| panic!("OpenCode must not open a sign-in page"),
+            step: &mut |s, waiting| { assert!(!waiting); steps.push(s); },
+            cancelled: &|| false,
+        }, |_, _, _, _| panic!("OpenCode has no agent sign-in")).unwrap();
+        assert_eq!(made.computer.unwrap().computer.state, "Available");
+        assert_eq!(steps, [CloudSetupStep::Making, CloudSetupStep::Readying, CloudSetupStep::Installing, CloudSetupStep::Ready]);
+        assert_eq!(*computers.calls.borrow(), ["make", "ready", "opencode@1.18.27"]);
+        assert!(told.borrow().is_empty());
+        assert!(turns.of("mission_1").is_none());
+    });
+}
+
+#[test]
+fn cancelling_setup_at_the_making_step_does_not_create() {
+    use super::{CloudComputerSetupInput, CloudSetupStep};
+    with_world(FakeOptions::default_github(), |folder, turns, computers, _, _| {
+        let cancelled = std::cell::Cell::new(false);
+        assert!(turns.set_up(CloudComputerSetupInput {
+            folder, open_code_version: Some("1.18.27"), agent: None,
+            open: &mut |_| panic!("stopped setup does not sign in"),
+            step: &mut |step, _| { assert_eq!(step, CloudSetupStep::Making); cancelled.set(true); },
+            cancelled: &|| cancelled.get(),
+        }, |_, _, _, _| panic!("stopped setup does not sign in")).is_err());
+        assert!(computers.calls.borrow().is_empty());
+    });
+}
+
+#[test]
+fn patch_and_startup_recovery_use_the_saved_mission_receipt() {
+    with_world(FakeOptions::with_existing("Available"), |folder, turns, computers, told, _| {
+        assert!(turns.patch("mission_unknown").is_none());
+        assert!(computers.calls.borrow().is_empty());
+        let ready = turns.prepare(PrepareInput {
+            mission_id: "mission_1", folder, follows: None, open_code_version: Some("1.18.27"),
+            agent: None, set_up: false,
+        }, &mut |_| {});
+        assert!(matches!(ready, CloudPrepared::Ok { .. }));
+        assert_eq!(turns.turns(&["mission_1"])[0].state, CloudTurnState::Working);
+        let before = std::fs::read(&turns.file).unwrap();
+        assert_eq!(turns.patch("mission_1").as_deref(), Some("diff --git a/greeting.txt b/greeting.txt\n"));
+        assert_eq!(std::fs::read(&turns.file).unwrap(), before);
+        turns.settle_leftover_until(&|| true);
+        assert_eq!(turns.turns(&["mission_1"])[0].state, CloudTurnState::Working);
+        turns.settle_leftover();
+        assert_eq!(turns.turns(&["mission_1"])[0].state, CloudTurnState::There);
+        assert_eq!(told.borrow().last().unwrap().state, CloudTurnState::There);
+        let calls = computers.calls.borrow().len();
+        turns.settle_leftover();
+        assert_eq!(computers.calls.borrow().len(), calls);
+        let list = turns.computers(|p| Ok(p.space.borrow().iter().cloned().collect())).unwrap();
+        let computer = &list.computers[0];
+        assert_eq!(computer.computer.repository, "acme/hearth");
+        assert_eq!(computer.hours_this_month, list.usage.as_ref().and_then(|u| u.by_computer.get(&computer.computer.name).copied()));
+    });
+}
+
+#[test]
+fn a_new_cloud_copy_after_restart_never_reuses_the_old_process_first_name() {
+    with_world(FakeOptions::with_existing("Available"), |folder, turns, _, _, _| {
+        let held = "t_000000000001";
+        let room = serde_json::json!({
+            "tasks": {held: {"taskId":held,"codespace":"locust-hearth-x7q9","repo":"acme/hearth","folder":"original-folder","base":BASE,"createdAt":"2026-10-12T18:55:00.000Z"}},
+            "turns": {"mission_old":{"missionId":"mission_old","taskId":held,"state":"none","at":"2026-10-12T19:00:00.000Z"}}
+        });
+        fs::write(folder.join("cloud-turns.json"), room.to_string()).unwrap();
+        let prepared = turns.prepare(PrepareInput {
+            mission_id: "mission_new", folder, follows: None, open_code_version: Some("1.18.27"),
+            agent: None, set_up: false,
+        }, &mut |_| {});
+        assert!(matches!(prepared, CloudPrepared::Ok { .. }));
+        let new_task = turns.of("mission_new").unwrap().0;
+        assert_ne!(held, new_task);
+        assert_eq!(new_task.len(), 14);
+        assert!(new_task.strip_prefix("t_").unwrap().bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(turns.of("mission_old").unwrap().0, held);
+        let ledger: serde_json::Value = serde_json::from_str(&fs::read_to_string(folder.join("cloud-turns.json")).unwrap()).unwrap();
+        assert_eq!(ledger["tasks"][held]["folder"], "original-folder");
+    });
+}

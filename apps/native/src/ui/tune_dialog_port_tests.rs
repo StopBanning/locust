@@ -204,3 +204,24 @@ fn tune_incomplete_skill_keeps_the_run_button_disabled() {
     assert!(says(&rt, "A skill needs a name of lower-case words joined by hyphens, one sentence on when to use it, and what it says."));
     assert!(!item(&rt, "tune-run-all").focusable);
 }
+
+// Electron App.tsx:11709 and shell.css:10661–10717,10785–10794,25050: over the whole window under its title bar, as wide as `min(1040px, calc(100vw - 48px))`, and no taller than the
+// room it is centred in less 32, its body scrolling between a head and a foot that keep their size.
+#[test]
+fn tune_covers_the_window_keeps_its_margins_and_fits_a_short_window() {
+    for (layout, size) in [("wide", (1280.0, 880.0)), ("wide", (1120.0, 720.0)), ("compact", (1120.0, 720.0)), ("compact", (1200.0, 320.0))] {
+        let mut s = State::default();
+        s.layout_pref = layout.into();
+        s.tune_card = Some(sample_card("codex"));
+        let mut rt = Runtime::new(s, crate::view, size, Env::new(true, 1.0));
+        settle(&mut rt);
+        let [bx, by, bw, bh] = item(&rt, "tune-backdrop").rect;
+        assert_eq!([bx, by, bw, bh], [0.0, 38.0, size.0, size.1 - 38.0], "{layout} {size:?}: the dim covers the window under its title bar");
+        let [x, y, w, h] = item(&rt, "tune-modal").rect;
+        assert!((w - (bw - 48.0).min(1040.0)).abs() < 0.5, "{layout} {size:?}: {w} wide in {bw}");
+        assert!((x + w / 2.0 - (bx + bw / 2.0)).abs() < 0.5, "{layout} {size:?}: centred across");
+        assert!(y >= by + 15.5 && y + h <= by + bh - 15.5, "{layout} {size:?}: {y} and {h} in {by} and {bh}");
+        assert_eq!(item(&rt, "tune-head").visible[3], 56.0, "{layout} {size:?}: the head");
+        assert_eq!(item(&rt, "tune-footer").visible[3], 57.0, "{layout} {size:?}: the foot");
+    }
+}

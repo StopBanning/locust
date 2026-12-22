@@ -98,7 +98,7 @@ pub(super) fn carry_on_held_back(s: &State) -> bool {
 /// another agent", and that menu when it is open. Under a limit it sits inside the limit card; after any other stop it
 /// is the card of its own (messages.rs).
 pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, sentence: &str, key: &str, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mut line = row().w_full().gap(12.0).center_y().child(col().grow(1.0).child(text(sentence.to_owned()).font(l.ty.body).color(l.c("text-muted")).wrap()));
     if let Some((runtime, model, account)) = &s.carry_offer {
         let mut label = format!("Carry on with {}", model.clone().unwrap_or_else(|| locust_core::carry_on::display_name(runtime).to_owned()));
@@ -147,7 +147,7 @@ pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, senten
 
 /// Electron's live quota card, including the runtime's usage reading and its reset in local time (Thread.tsx:557-562).
 fn live_limit(kind: &str, reading: &str, now: chrono::DateTime<chrono::Utc>, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let border = l.c("red-border");
     let pad_x = l.t.px("space-5");
     let radius = l.t.px("radius-card");
@@ -179,7 +179,7 @@ fn live_limit(kind: &str, reading: &str, now: chrono::DateTime<chrono::Utc>, p: 
 /// 1888–1907,1934–1947,26142–26175. The badge is a dot and a word,
 /// and the record has no action inside it.
 fn recorded_quota(kind: &str, said: &str, now: chrono::DateTime<chrono::Utc>, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let ink = l.c("red-text");
     let font = type_::STOPPED_STATUS_TAG;
     let control = l.ty.control.lh(l.ty.control.size * type_::LEADING);
@@ -219,7 +219,7 @@ pub(super) fn limit(s: &State, items: &[Item], index: usize, key: &str, p: &Pale
     if live_turn_item(s, items, index) {
         return live_limit(kind, said, now, p);
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mut card = col()
         .key("limit-card")
         .w_full()
@@ -247,7 +247,7 @@ pub(super) fn limit(s: &State, items: &[Item], index: usize, key: &str, p: &Pale
 /// `DiagnosticLine`: the notice's sentence beside the card rule, the shield before it, nothing like "error:" in
 /// front. An error is red, a warning amber, anything else quiet.
 pub(super) fn diagnostic(level: &str, said: &str, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // ThreadItems.tsx:1456 `lc-tone-red` / `lc-tone-amber` / `lc-tone-muted`: the tone colours the words and the shield;
     // the rule is `.lc-diagnostic`'s own `border-left: 2px solid var(--lc-border-card)` (shell.css:10609-10617) at
     // every level.
@@ -358,7 +358,7 @@ pub(super) fn receipt(s: &State, items: &[Item], p: &Palette) -> Option<El> {
     if !routine && !limit {
         return Some(card);
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // ONE open state, as Electron's ReceiptCard has (`open`): "Details" opens the card with its rows already showing, and
     // the card's summary folds it back to "Details" (the dot's job 39: Rust took two presses). The same under a limit,
     // where the receipt folds to Details too (review change 2).
@@ -393,7 +393,7 @@ pub(super) fn receipt(s: &State, items: &[Item], p: &Palette) -> Option<El> {
 /// The durable receipt card (`ReceiptCard`), at rest: its head and its line; the line opens the rest.
 fn receipt_card(s: &State, p: &Palette, r: Receipt) -> Option<El> {
     let snap = &s.ledger.as_ref()?.snapshot;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let (border, tag_ink) = match r.tone {
         "red" => (l.c("red-border"), l.c("red-text")),
         "amber" => (l.c("amber-border"), l.c("amber-text")),

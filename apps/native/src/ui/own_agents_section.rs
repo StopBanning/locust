@@ -294,7 +294,7 @@ fn field(l: &crate::look::controls::Look, edit: &TextEdit, key: &str, label: &st
 
 /// Screens.tsx:2831–2854 and shell.css:25620–25636,25727–25778.
 pub(crate) fn section(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let content = col().w_full()
         .child(section_heading(HEADING, p).px(0.0))
         .child(components::setting_lede(&l, "acp-agents-lede", LEDE).pretty_lines().mb(10.0))

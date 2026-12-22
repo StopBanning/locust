@@ -99,3 +99,15 @@ fn leaves_every_other_block_as_the_code_it_was() {
     // Code, not a diagram it could not draw: no caption under it.
     assert!(!shows(&rt, "Not drawn as a diagram"), "{:?}", drawn(&rt));
 }
+
+#[test]
+fn a_compact_sequence_stays_text_until_closed_and_draws_both_messages() {
+    let open = window("```mermaid\nsequenceDiagram; A->>B: One; B->>A: Two", true);
+    assert!(!has_diagram(&open));
+    assert!(shows(&open, "A->>B: One; B->>A: Two"));
+    let mut closed = window("```mermaid\nsequenceDiagram; A->>B: One; B->>A: Two\n```\n", true);
+    assert!(has_diagram(&closed));
+    assert!(shows(&closed, "One") && shows(&closed, "Two"));
+    press(&mut closed, "diagram-0/tab-code");
+    assert!(shows(&closed, "A->>B: One; B->>A: Two"));
+}

@@ -12,7 +12,8 @@ pub(super) struct Panel {
     pub month_read: Option<std::time::Instant>,
     pub limit: TextEdit,
     pub memory_tab: bool,
-    tidy_menu_open: bool,
+    /// Where "Tidy up…" was last laid out, in window points after scrolling: its menu hangs from it.
+    tidy_at: [f32; 4],
     /// 0 teammates, 1 memory, 2 saved approvals
     pub tab: u8,
     pub entry: Value,
@@ -107,7 +108,6 @@ fn field(value: &str) -> TextEdit {
 pub(super) fn open(s: &mut State) {
     s.people_panel.tried_rule = RuleTrial::default();
     crate::pages::show(s, crate::pages::Page::Team);
-    s.people_panel.tidy_menu_open = false;
     reload(s);
     edit(s, None);
     s.people_panel.form_open = false;
@@ -133,7 +133,6 @@ pub(super) fn open_new(s: &mut State) {
     crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.tab = 0;
     s.people_panel.memory_tab = false;
-    s.people_panel.tidy_menu_open = false;
     reload(s);
     edit(s, None);
     s.people_panel.removing = None;
@@ -176,7 +175,6 @@ pub(super) fn open_edit(s: &mut State, id: &str) {
     crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.tab = 0;
     s.people_panel.memory_tab = false;
-    s.people_panel.tidy_menu_open = false;
     reload(s);
     edit(s, Some(id));
     s.people_panel.removing = None;
@@ -515,7 +513,7 @@ fn teammate_folder_row(s: &State, p: &Palette) -> Option<El> {
     let id = panel.entry["teammateId"].as_str().filter(|id| !id.is_empty())?;
     s.engine.as_ref()?;
     let folder = panel.fields.get(7)?.text.trim();
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // `.lc-folderrow` with its `__path` in mono (`.is-default` when it is the project folder) and `.lc-button`s.
     let mut choices = row().w_full().gap(8.0).center_y()
         .child(text(if folder.is_empty() { "The project folder" } else { folder }.to_owned()).key("team-folder-path").font(l.ty.mono)
@@ -550,7 +548,7 @@ fn teammate_folder_row(s: &State, p: &Palette) -> Option<El> {
 /// line with Change (Cancel while the picker is open) at its right, the chat box's picker opening under it, the effort,
 /// and what the model is used for.
 fn model_row(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let route = shown_route(s);
     let catalog = s.models.get(LEDGER_TARGET);
     let mut row_ = col().key("team-model").w_full().gap(l.t.px("space-2")).child(field_label(&l, "Model"));
@@ -739,15 +737,6 @@ fn memory_done(s: &mut State, result: Result<(), String>) {
         done(s, result);
     }
 }
-/// A button of the team screen: one the keyboard reaches (Tab, then Space), so a dialog it opens can give focus back.
-fn button(label: &str, p: &Palette) -> El {
-    text(label.to_owned())
-        .font(type_::BODY)
-        .color(p.secondary)
-        .padding(6.0)
-        .role("button")
-        .focusable(true)
-}
 /// The same verdict a card gets, with one hypothetical context per command-rule scope.
 fn tried_rule_lines(
     command: &str,
@@ -802,7 +791,7 @@ fn tried_rule_sentence(
 fn try_saved_rule(panel: &Panel, p: &Palette) -> El {
     const LABEL: &str = "What would happen if a teammate asked to run:";
     let command = &panel.tried_rule.0.text;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // .lc-ruletry inherits the pane's transparent settingcard and the input's own border (shell.css:10821,25775).
     let mut body = col().key("try-saved-rule").w_full().mt(4.0).gap(l.t.px("space-3"))
         .child(saved_rule_note(&l, LABEL))
@@ -964,7 +953,7 @@ pub(super) fn saved_approvals(s: &State, p: &Palette) -> El {
     use crate::approval_rule_store as rules;
     use crate::look::controls::{Look, deny_button, ghost_button};
     let panel = &s.people_panel;
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let mut body = col().key("saved-approvals").w_full().max_w(680.0).mb(20.0).px(16.0).py(14.0)
         .radius(crate::look::shape::PEOPLE_PANEL_SAVED_APPROVALS).fill(l.c("text-primary").alpha(0.035))
         .box_shadow(rune::Shadow { inset: true, spread: 0.5, color: l.c("text-primary").alpha(0.07), ..Default::default() })
@@ -1045,7 +1034,7 @@ pub(super) fn saved_approvals(s: &State, p: &Palette) -> El {
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
     let panel = &s.people_panel;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     if panel.memory_tab && panel.tab != 2 {
         // `.lc-screen` (shell.css:11521-11527) holds `.lc-screen__header` (`flex: none`, 11529-11538) above
         // `.lc-screen__scroll` (`flex: 1; overflow-y: auto`, 11666-11671): the band stays put, the sections scroll under it.
@@ -1224,16 +1213,16 @@ fn close_form(s: &mut State) {
 /// shell.css:10661-10671), the dialog centred in it. The dialog holds the keyboard as `useModal` does; pressing the dim
 /// does nothing, as in Electron (its scrim has no handler).
 fn teammate_dialog_layer(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
-    col()
-        .key("team-dialog-scrim")
-        .pin(Some(0.0), Some(l.t.px("titlebar-height")), Some(0.0), Some(0.0))
+    let l = crate::look::controls::Look::of(p);
+    let still = s.reduced_motion.get();
+    crate::look::motion::dims_in(col().key("team-dialog-scrim"), still)
+        .pin(Some(0.0), Some(crate::window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
         .fill(l.c("overlay-scrim"))
         .backdrop_blur(l.t.px("scrim-blur"))
         // `max-width` and `max-height: calc(100% - var(--lc-space-8))` (shell.css:10707-10708): half of it on each side.
         .padding(l.t.px("space-8") / 2.0)
         .center()
-        .child(edit_form(s, p).modal(false, close_form))
+        .child(crate::look::motion::rises_in(edit_form(s, p), still).modal(false, close_form))
         // The Voice select's list (Select.tsx's portal), over the dialog.
         .children(crate::settings_panel::components::select_menu(&l, s, voice_select(s)))
 }
@@ -1332,7 +1321,7 @@ fn teammate_dialog_close(l: &crate::look::controls::Look) -> El {
 
 pub(super) fn edit_form(s: &State, p: &Palette) -> El {
     let panel = &s.people_panel;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::window_glass::dialog_look(s, p.dark);
     let creating = panel.entry["teammateId"].as_str().unwrap_or("").is_empty();
     // NewTeammateDialog.tsx:497-506: the dialog's name, "lives on this machine" beside it, and the × at the right.
     let title = if creating { "New teammate" } else { "Edit teammate" };
@@ -1563,7 +1552,7 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
     for shadow in l.t.shadows("shadow-palette") {
         dialog = dialog.box_shadow(shadow);
     }
-    dialog
+    crate::window_glass::frosted_surface(s, p.dark, dialog)
         .child(head)
         .child(el().key("team-dialog-head-edge").w_full().h(1.0).fill(l.c("border-hairline")))
         .child(col().key("team-dialog-body").w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(body))
@@ -1900,7 +1889,7 @@ fn account_row(s: &State, p: &Palette) -> Option<El> {
     if matches.is_empty() && panel.account.is_none() {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let pick_btn = |title: String, key: String, selected: bool| {
         row()
             .child(text(title).font(type_::LABEL).color(if selected { p.text } else { p.secondary }))
@@ -1926,7 +1915,7 @@ fn account_row(s: &State, p: &Palette) -> Option<El> {
 fn team_grid(s: &State, p: &Palette) -> El {
     use crate::team_board::Section;
     let panel = &s.people_panel;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let team = panel.team["teammates"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let mut missions = s.ledger_summaries.clone();
     // Sidebar loads both profiles. Its rows can arrive before their full summaries have been painted.
@@ -2334,7 +2323,6 @@ fn team_new(l: &crate::look::controls::Look) -> El {
 }
 
 fn set_memory_mode(s: &mut State, mode: &str) {
-    s.people_panel.tidy_menu_open = false;
     let result = s.data.clone().ok_or("No native data folder".to_owned()).and_then(|store| {
         let mut settings = crate::workspace_settings::load(&store)?;
         settings.memory_mode = mode.to_owned();
@@ -2356,14 +2344,13 @@ fn tidy_kept_here(s: &State) -> usize {
         .count()
 }
 
-fn tidy_teammates(s: &State) -> impl Iterator<Item = &Teammate> {
+pub(super) fn tidy_teammates(s: &State) -> impl Iterator<Item = &Teammate> {
     s.teammates.iter().filter(|t| !t.id.is_empty() && t.id != LEDGER_TARGET)
 }
 
 /// App.tsx tidyMemory: a new conversation as the chosen teammate. Use the same
 /// start route as their composer. Tidy blocks are proposals, not edits.
-fn ask_to_tidy(s: &mut State, teammate_id: &str, tx: &mut Tx) {
-    s.people_panel.tidy_menu_open = false;
+pub(super) fn ask_to_tidy(s: &mut State, teammate_id: &str, tx: &mut Tx) {
     if !tidy_available(s, tidy_kept_here(s)) {
         return;
     }
@@ -2418,7 +2405,7 @@ fn memory_screen(s: &State, p: &Palette) -> El {
 /// other.
 fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
     let panel = &s.people_panel;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let ink = l.c("text-primary");
     // `.lc-screen__scroll:has(.lc-memoryform) > .lc-settings__section` (shell.css:26086-26094): a 680 column, 20 under
     // each, padded 14/16, radius 12, a 3.5% wash of the primary ink and a 0.5 ring of 7%.
@@ -2639,22 +2626,15 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
                 .child(
                     crate::look::controls::ghost_button(&l, "Tidy up…")
                         .key("memory-tidy")
-                        .expanded(panel.tidy_menu_open)
-                        .on_press(|s: &mut State| s.people_panel.tidy_menu_open = !s.people_panel.tidy_menu_open),
+                        .expanded(crate::context_menu::is_anchored_to(s, "memory-tidy"))
+                        // Nothing drawn reads it, so a scroll runs no view for it.
+                        .on_layout_tx(|s: &mut State, r, tx| {
+                            s.people_panel.tidy_at = r;
+                            tx.live_only();
+                        })
+                        .on_press(|s: &mut State| crate::context_menu::toggle_tidy_menu(s, "memory-tidy", s.people_panel.tidy_at)),
                 ),
         );
-        if panel.tidy_menu_open {
-            let mut menu = col().key("memory-tidy-menu").gap(4.0).padding(8.0).radius(crate::look::shape::PEOPLE_PANEL_MEMORY_SCREEN_PARTS_MEMORY_TIDY_MENU).border(1.0, l.c("border-hairline")).child(heading("Tidy up with".into()));
-            let mut teammates = tidy_teammates(s).peekable();
-            if teammates.peek().is_none() {
-                menu = menu.child(button("Add a teammate first", p).disabled(true)).child(note("A tidy pass is a teammate reading the memories."));
-            }
-            for teammate in teammates {
-                let id = teammate.id.clone();
-                menu = menu.child(button(&format!("Ask {}", teammate.name), p).key(format!("memory-tidy-with-{id}")).on_press_tx(move |s: &mut State, tx: &mut Tx| ask_to_tidy(s, &id, tx)));
-            }
-            here_card = here_card.child(menu);
-        }
     }
     here_card = if here.is_empty() {
         here_card.child(note("Nothing remembered for this folder yet."))
@@ -3231,7 +3211,8 @@ fn current_workspace_id(s: &State) -> Option<String> {
 /// Share your team (`TeamCard.tsx`): a dialog over the window that holds the keyboard (`useModal(box, onClose)`), drawn by
 /// `view` above everything else as the other dialogs are.
 pub(super) fn share_card_dialog(s: &State, p: &Palette) -> El {
-    el().w_full().max_w(640.0).key("team-card-dialog")
+    // A column that gives way in height, so the `.lc-dialog` inside it is no taller than the window (shell.css:10708).
+    col().w_full().max_w(640.0).shrink().min_h(0.0).key("team-card-dialog")
         .child(share_card_view(s, p)).modal(true, close_share_card)
 }
 
@@ -3292,7 +3273,7 @@ fn share_card_picture(s: &State, payload: &Value, dark: bool) -> ShareCardPictur
 
 fn share_card_view(s: &State, p: &Palette) -> El {
     use crate::look::controls::{Look, Tone, button, dialog, primary_button};
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let payload = &s.people_panel.share_card_payload;
     let picture = share_card_picture(s, payload, p.dark);
     let generation = s.people_panel.share_card_generation;
@@ -3311,8 +3292,8 @@ fn share_card_view(s: &State, p: &Palette) -> El {
     let foot = row().w_full().justify_end().gap(l.t.px("space-3"))
         .child(button(&l, "Close", Tone::Neutral, false).key("team-card-footer-close").on_press(close_share_card))
         .child(save);
-    dialog(&l, "Share your team", None, body, foot, |close| close.key("team-card-close").on_press(close_share_card))
-        .max_w(TEAM_CARD_DIALOG_WIDTH)
+    crate::window_glass::frosted_surface(s, p.dark, dialog(&crate::window_glass::dialog_look(s, p.dark), "Share your team", None, body, foot, |close| close.key("team-card-close").on_press(close_share_card)))
+        .key("team-card-frame").max_w(TEAM_CARD_DIALOG_WIDTH)
 }
 
 fn share_card_art(picture: &ShareCardPicture, l: &crate::look::controls::Look) -> El {
@@ -4453,12 +4434,16 @@ mod memory_proposal_tests {
         assert!(texts(&rt).join("\n").contains("suggests merges and retirements; nothing changes until you keep it"));
         click_memory(&mut rt, "memory-tidy");
         let menu = texts(&rt).join("\n");
-        assert!(menu.contains("Tidy up with") && menu.contains("Ask Wren"), "{menu}");
+        assert!(menu.contains("Ask Wren"), "{menu}");
+        // App.tsx:7966 `title: 'Tidy up with'`, which ContextMenu.tsx:320 says and does not draw:
+        // `aria-label={state.title}`.
+        assert_eq!(rt.elements().into_iter().find(|e| e.key.as_deref() == Some("row-menu")).and_then(|e| e.label).as_deref(), Some("Tidy up with"));
         assert_eq!(rt.state.people_panel.memories, before);
         assert!(rt.state.flight.is_none(), "opening the chooser must not send");
         click_memory(&mut rt, "memory-tidy");
-        assert!(!rt.state.people_panel.tidy_menu_open, "the second press closes the chooser");
-        assert!(rt.find("memory-tidy-menu").is_none(), "the closed chooser is not live");
+        // App.tsx:7957-7958: `if (rowMenu?.anchor === anchor) { setRowMenu(undefined)`.
+        assert!(rt.state.row_menu.is_none(), "the second press closes the chooser");
+        assert!(rt.find("row-menu").is_none(), "the closed chooser is not live");
 
         assert!(tidy_window(vec![a.clone()], "auto", true).find("memory-tidy").is_none());
         assert!(tidy_window(vec![a.clone(), b.clone()], "off", true).find("memory-tidy").is_none());
@@ -4476,6 +4461,27 @@ mod memory_proposal_tests {
         elsewhere.update(|s, _| s.people_panel.memories["memories"][1]["workspaceId"] = json!("ws_other"));
         elsewhere.frame(0.05);
         assert!(elsewhere.find("memory-tidy").is_none());
+    }
+
+    // App.tsx:7961-7964: `x: box.left, y: box.bottom + 4`, the box being getBoundingClientRect's, so where the page is
+    // scrolled to counts. It floats: nothing under the button moves.
+    #[test]
+    fn the_tidy_menu_hangs_from_its_button_wherever_the_page_is_scrolled_to() {
+        let rows = (0..40).map(|i| kept(&format!("mem_{i}"), &format!("Deploy note {i}."))).collect();
+        let mut rt = tidy_window(rows, "auto", true);
+        let place = |rt: &Runtime<State>, key: &str| rt.elements().into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing {key}")).rect;
+        for _ in 0..12 { rt.frame(0.05); }
+        let top = place(&rt, "memory-tidy");
+        rt.wheel(top[0] - 40.0, top[1] + 200.0, -40.0);
+        for _ in 0..12 { rt.frame(0.05); }
+        let button = place(&rt, "memory-tidy");
+        assert!((top[1] - button[1] - 40.0).abs() < 1.0, "the page scrolled: {top:?} {button:?}");
+        let list = place(&rt, "memory-here-list");
+        click_memory(&mut rt, "memory-tidy");
+        let menu = rt.state.row_menu.as_ref().expect("the menu opened");
+        assert!((menu.x - button[0]).abs() < 1.0 && (menu.y - (button[1] + button[3] + 4.0)).abs() < 1.0, "{} {} under {button:?}", menu.x, menu.y);
+        assert_eq!(place(&rt, "memory-here-list"), list, "the memories stay where they were");
     }
 
     // App.tsx tidyMemory and the merge from a-tidy-pass-only-suggests.test.ts.
@@ -4598,7 +4604,8 @@ for line in sys.stdin:
         assert_eq!(rt.state.teammates[rt.state.selected].id, "tm_mira");
         click_memory(&mut rt, "memory-tidy");
         assert_eq!(people::memories(&store).unwrap()["memories"], json!([a,b]));
-        click_memory(&mut rt, "memory-tidy-with-tm_wren");
+        // A row of the window's one menu (App.tsx:7961-7972), which ContextMenu.tsx knows by its words.
+        click_memory(&mut rt, "row-menu-item-ask-wren");
         let flight = rt.state.flight.as_ref().expect("Ask Wren must start a turn");
         assert_eq!(flight.teammate_id, "tm_wren");
         assert_eq!(rt.state.teammates[rt.state.selected].id, "tm_wren");

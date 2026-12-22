@@ -235,7 +235,7 @@ fn explanation(s: &State, l: &Look) -> El {
 
 /// The permission row and existing health list in one Connectors section, Screens.tsx:2647–2689.
 pub(super) fn settings_section(s: &State, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let asking = s.settings_panel.settings.ask_connectors;
     let store_root = s.data.as_ref().map(|store| store.root().to_owned());
     let knob = controls::switch(&l, asking, if asking { STOP_LABEL } else { ASK_LABEL }, false)
@@ -261,7 +261,7 @@ pub(super) fn settings_section(s: &State, p: &Palette) -> El {
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
     let card = &s.connectors;
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     // shell.css:7774–7779, 7837–7840, 13243–13246; this section is mounted in the Settings pane.
     let mut body = col().w_full().mt(l.t.px("space-6")).gap(l.t.px("space-4"))
         .key("connectors-health").label("Connectors on this machine");

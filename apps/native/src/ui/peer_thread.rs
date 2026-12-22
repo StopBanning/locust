@@ -187,7 +187,7 @@ fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msg
     if msgs.is_empty() {
         return Vec::new();
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let received_in = s.ledger_summaries.received_in.get_or_init(|| received_in_map(s));
     let mut groups: Vec<(String, String, Vec<&PeerMsgView>)> = Vec::new();
     for msg in msgs {
@@ -349,7 +349,7 @@ fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msg
 }
 
 pub(super) fn live_relay_rows(s: &State, p: &Palette) -> Vec<El> {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mut rows = Vec::new();
     let chain_ids: Vec<&str> = s
         .ledger

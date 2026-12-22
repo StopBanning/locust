@@ -756,7 +756,9 @@ pub fn text_input(edit: &TextEdit, style: TextStyle) -> El {
     e.a11y.secure = edit.is_secure();
     if let Some(t) = &mut e.text {
         t.wrap = true;
-        t.wrap_anywhere = edit.is_secure();
+        // Locust patch: as a browser's `<textarea>` (`overflow-wrap: break-word` in Chromium's own sheet), a word
+        // too long for any line breaks. It ran past the box, and its end could not be seen.
+        t.wrap_anywhere = true;
         t.redacted = edit.is_secure();
     }
     e.input = Some(Box::new(InputSpec {

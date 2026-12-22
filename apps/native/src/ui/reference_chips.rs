@@ -272,7 +272,7 @@ pub(super) fn folder_menu(s: &State, l: &crate::look::controls::Look) -> Option<
                 crate::restored_folders_card::choose_workspace(s, tx);
             }
         });
-    let mut menu = menu_card(l, "folder-menu", FOLDER_MENU_W, "folder-chip").label("Work in folder").child(add);
+    let mut menu = crate::window_glass::frosted_surface(s, l.dark, menu_card(l, "folder-menu", FOLDER_MENU_W, "folder-chip")).label("Work in folder").child(add);
     for folder in &s.reference_work.recent_folders {
         let chosen = s.home.folder_path.as_deref() == Some(folder.path.as_str());
         // shell.css:13402–13455,20456–20460: the usual row, with a single ellipsized .lc-mono path.

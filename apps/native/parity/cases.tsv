@@ -153,6 +153,41 @@ apps/desktop/src/main/a-cli-session-controls-only-its-own-turn.test.ts	does not 
 apps/desktop/src/main/a-cli-session-controls-only-its-own-turn.test.ts	rechecks the chosen folder before starting a later prompt	yes
 apps/desktop/src/main/a-cli-session-controls-only-its-own-turn.test.ts	stops rather than silently dropping a slow editor’s output	yes
 apps/desktop/src/main/a-cli-session-controls-only-its-own-turn.test.ts	cancels only owned work on app shutdown, including a late start	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	is opened only when it is that agent's own, coming back to a port on localhost	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	is never opened from another host, over plain http, with a name in it, or for another agent	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	is never opened when its answer goes anywhere but a port here: not to a web page, another host or a low port	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	relays the page the agent opens, its last words and its end, and gives it no terminal or input	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	goes as base64 on its command line, so none of it is a word a shell there reads	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	installs the agent at the version here, and says the home it is under	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	opens the page here once its answer can come back, and is done when the agent says so	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	opens nothing that is not its sign-in, and says so	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	says which port is taken here, and opens nothing	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	opens nothing when the way back cannot be reached	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	says the agent's own reason when it ends without signing in -- never a page's address	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	ends when it is stopped, and when the connection ends first	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	reads whether an agent is signed in from its own words, and a failed connection as no answer at all	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	finds the agent by its whole path there, at the version that answers	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	wakes the computer, puts the agent on it, and opens its sign-in: each step said, then kept as signed in	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	does not sign in again an agent that already is, and signs one out	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	readies a turn of an agent that is signed in there, and hands back one that is not	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	starts the agent in its task folder with GitHub's token and its loaders taken away	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	refuses a word with a quote or a control character rather than escaping it	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	runs Locust's own steps as a login shell, and brings the folder into a copy of its own	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	reads a change with the files it added, and its counts with a binary file as changed	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	installs only an exact OpenCode version, into a folder of its own	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	starts OpenCode's server there on a port free here, forwarded by the ssh connection itself	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	finds only the one Locust made for the repository, never one the person made	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	says plainly when GitHub has not let Locust make codespaces	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	makes a small one that stops itself and is deleted after a week, named so it is found again	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	sends this folder as one commit made with a scratch index, so the person's own staging is untouched	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	sends only files under .locust/attachments, never a step back out of it	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	writes each file from base64 between its own markers, its name quoted, and keeps .locust/ out of the change	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	sends them over a plain shell, not a login one: nothing there needs GitHub	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	pushes only the change, onto GitHub's copy of the branch, from a scratch copy beside the task	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	adds to an open one on its own branch	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	refuses a branch name a shell could read as more than a name	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	says a change that leans on this folder's own edits in words, not git's	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	opens the pull request from this computer, each value joined to its flag	yes
 apps/desktop/src/main/a-cloud-send-is-confirmed-by-json.test.ts	A cloud send requests JSON and accepts the final success on %s.	yes
 apps/desktop/src/main/a-cloud-send-is-confirmed-by-json.test.ts	A success receipt is trusted whatever form its session id takes, so a sent message is never offered again.	yes
 apps/desktop/src/main/a-cloud-send-is-confirmed-by-json.test.ts	A failed JSON send displays %s verbatim.	yes
@@ -437,7 +472,10 @@ apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	keeps only the most 
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	draws a burst in one view, one at a time, and closes it once it has had nothing to draw	no
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	draws again in a fresh view when one stalls, and gives up when that one stalls too	no
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	opens a view afresh, once, when its page did not load	no
-apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	passes on Mermaid's reason for text it cannot read, keeping the view	no
+apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	passes on Mermaid's reason for text it cannot read, keeping the view	yes
+apps/desktop/src/main/a-dialog-fits-the-window.test.ts	is capped at the window height, as a column	yes
+apps/desktop/src/main/a-dialog-fits-the-window.test.ts	starts below the title bar, which is a drag region	yes
+apps/desktop/src/main/a-dialog-fits-the-window.test.ts	keeps its name and its buttons on screen, and scrolls what is between	yes
 apps/desktop/src/main/a-driven-copy-never-updates-the-installed-app.test.ts	is never done by a launch a script drives	yes
 apps/desktop/src/main/a-driven-copy-never-updates-the-installed-app.test.ts	is done by a person’s launch, as before (control)	yes
 apps/desktop/src/main/a-driven-copy-never-updates-the-installed-app.test.ts	is still done by the update smokes, which say so, and by a drive that asks	yes
@@ -2282,6 +2320,10 @@ apps/desktop/src/main/judges-see-the-check.test.ts	adds nothing at all where no 
 apps/desktop/src/main/keep-awake.test.ts	holds when the first run goes live, once, and lets go when none is	yes
 apps/desktop/src/main/keep-awake.test.ts	lets go for good when the app quits, whatever is running	yes
 apps/desktop/src/main/keep-awake.test.ts	a machine that will not be held is left as it is, and asked again on the next beat	yes
+apps/desktop/src/main/locust-counts-its-cloud-hours.test.ts	counts each stretch with the idle minutes after it, and an overlap once	yes
+apps/desktop/src/main/locust-counts-its-cloud-hours.test.ts	counts a computer still on only up to now, and takes the stretches in any order	yes
+apps/desktop/src/main/locust-counts-its-cloud-hours.test.ts	reads as a person says it, and keeps a month as GitHub does	yes
+apps/desktop/src/main/locust-counts-its-cloud-hours.test.ts	counts a turn from its readying to its end, and every step on the computer, for Settings' total	yes
 apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	is where the Claude app keeps it, on Windows and on a Mac	yes
 apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	adds one entry beside the person’s own settings, and keeps the original once	yes
 apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	makes the file when Claude has not written one yet	yes
@@ -3586,7 +3628,7 @@ apps/desktop/src/main/voice-typing-refuses-unchecked-files.test.ts	runs a stand-
 apps/desktop/src/main/voice-typing-refuses-unchecked-files.test.ts	stops a hung executable at its time limit and waits for termination	yes
 apps/desktop/src/main/voice-typing-refuses-unchecked-files.test.ts	cancels a running executable without returning text	yes
 apps/desktop/src/main/voice-typing-refuses-unchecked-files.test.ts	accepts only bounded canonical 16-kHz mono PCM	yes
-apps/desktop/src/main/voice-typing-refuses-unchecked-files.test.ts	constructs and disposes without creating a voice directory	no
+apps/desktop/src/main/voice-typing-refuses-unchecked-files.test.ts	constructs and disposes without creating a voice directory	yes
 apps/desktop/src/main/voice-typing-refuses-unchecked-files.test.ts	allows audio only from the owned main frame	yes
 apps/desktop/src/main/voice-typing-refuses-unchecked-files.test.ts	refuses another sender, subframe, camera, unknown media, or permission (%s %s %s %s)	no
 apps/desktop/src/main/what-a-teammate-spent-this-month.test.ts	counts every priced run of the month, not only the newest twenty, and nothing a plan paid for	yes
@@ -3945,6 +3987,12 @@ apps/desktop/src/renderer/src/a-claude-route-names-its-version.test.tsx	takes Cl
 apps/desktop/src/renderer/src/a-claude-route-names-its-version.test.tsx	names the version on the controls that pick a route, and nothing else changes	yes
 apps/desktop/src/renderer/src/a-claude-route-names-its-version.test.tsx	labels the row with the version	yes
 apps/desktop/src/renderer/src/a-claude-route-names-its-version.test.tsx	believes a finished run over the table	yes
+apps/desktop/src/renderer/src/a-cloud-agent-is-signed-in-with-one-click.test.tsx	says it will open its maker's own page, and that there is no code to copy, before anything opens	yes
+apps/desktop/src/renderer/src/a-cloud-agent-is-signed-in-with-one-click.test.tsx	shows each step as it happens, then that the rest is the person's, with Stop	yes
+apps/desktop/src/renderer/src/a-cloud-agent-is-signed-in-with-one-click.test.tsx	says when it is signed in, and what happens next	yes
+apps/desktop/src/renderer/src/a-cloud-agent-is-signed-in-with-one-click.test.tsx	offers it again after a failure, on the same computer	yes
+apps/desktop/src/renderer/src/a-cloud-agent-is-signed-in-with-one-click.test.tsx	says the agent goes on it, signed in with the account, and nothing to copy	yes
+apps/desktop/src/renderer/src/a-cloud-agent-is-signed-in-with-one-click.test.tsx	ends its steps with the sign-in, and waits on the person there with Stop	yes
 apps/desktop/src/renderer/src/a-cloud-environment-is-optional-and-validated.test.tsx	The cloud form names the optional environment and explains when it is saved.	yes
 apps/desktop/src/renderer/src/a-cloud-environment-is-optional-and-validated.test.tsx	The cloud form marks invalid environment ids and explains how to correct them.	yes
 apps/desktop/src/renderer/src/a-cloud-environment-is-optional-and-validated.test.tsx	Only a Claude cloud start form offers the organization environment field.	yes
@@ -3960,9 +4008,9 @@ apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	offers Ope
 apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	offers none of them while the change is on the cloud computer, and says where it is	yes
 apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	says an edit reported without its diff changed on the cloud computer, not that the runtime failed to say	yes
 apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	knows when they are here: a turn that ran here, a change brought home, or one carried into a change that was	yes
-apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	says what it is and what it costs before anything is made	no
-apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	shows each step as it happens, the one under way marked	no
-apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	asks for GitHub's permission in the person's own browser	no
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	says what it is and what it costs before anything is made	yes
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	shows each step as it happens, the one under way marked	yes
+apps/desktop/src/renderer/src/a-cloud-turn-says-where-it-ran.test.tsx	asks for GitHub's permission in the person's own browser	yes
 apps/desktop/src/renderer/src/a-cloud-watch-stops-when-it-should.test.ts	Watch reads every ninety seconds and stops after two unchanged reads despite new timestamps.	yes
 apps/desktop/src/renderer/src/a-cloud-watch-stops-when-it-should.test.ts	Watch resets its unchanged count when a reply or change arrives.	yes
 apps/desktop/src/renderer/src/a-cloud-watch-stops-when-it-should.test.ts	Watch stops after thirty minutes even when every read brings something new.	yes
@@ -6584,6 +6632,8 @@ apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	name
 apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	offers the switch in the agent's accounts list once it has an added account, and not before	yes
 apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	names the added account when the conversation is on it, or when it is set for new conversations, once turned on	yes
 apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	says Removed account for an id that is no longer on the list	yes
+apps/desktop/src/renderer/src/the-cloud-hours-are-shown.test.tsx	says about how many this month against what GitHub includes, with a meter and GitHub a click away	yes
+apps/desktop/src/renderer/src/the-cloud-hours-are-shown.test.tsx	says when the first month is counted from	yes
 apps/desktop/src/renderer/src/the-composer-counts-what-it-is-about.test.tsx	says one in the singular	yes
 apps/desktop/src/renderer/src/the-composer-counts-what-it-is-about.test.tsx	counts five as five, not as one	yes
 apps/desktop/src/renderer/src/the-composer-counts-what-it-is-about.test.tsx	counts only what is installed, not every runtime it knows about	yes

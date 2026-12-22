@@ -1161,7 +1161,7 @@ fn head_note(checking_any: bool, none_answering: bool, on_this_machine: usize) -
 }
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     section_inner(s, p, false, Some(crate::settings_panel::components::section_more(s, &l, "agents")))
 }
 
@@ -1172,7 +1172,7 @@ pub(super) fn home_section(s: &State, p: &Palette) -> El {
 }
 
 fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // Screens.tsx:2337–2338; shell.css:25696–25711: the first Settings
     // section bears the pane title. FirstLaunch keeps its own heading.
     let heading = if for_home {

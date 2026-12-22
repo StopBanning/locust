@@ -516,7 +516,7 @@ pub(crate) fn row_of_pets(s: &State, avatar: &AvatarSpec, l: &crate::look::contr
                 t = t.child(row().key(format!("team-pet-tick-{id}"))
                     .pin(None, Some(-4.0), Some(-4.0), None).size(16.0, 16.0).radius(crate::look::shape::PET_PICKS_ROW_OF_PETS_TEAM_PET_TICK)
                     .center().fill(l.c("red-text")).a11y_hidden()
-                    .child(text("×").font(type_::GROUP_LABEL).color(l.c("bg-window"))));
+                    .child(text("×").font(type_::GROUP_LABEL).color(l.tick_ink())));
             }
             if picks.removing {
                 t = t.disabled(true).focusable(false).opacity(0.55);

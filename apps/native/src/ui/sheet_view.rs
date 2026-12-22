@@ -100,7 +100,7 @@ fn sheet_view(book: &Workbook, shown: usize, key: Option<WorkbookKey>, p: &Palet
     };
     let shown = shown.min(last);
     let sheet = &book.sheets[shown];
-    let theme = crate::look::tokens(p.dark);
+    let theme = crate::look::controls::Look::of(p).t;
     // .lc-sheet is a 6px stack; a short workbook needn't fill the viewer's available height.
     let mut view = col().key(mode.key("")).w_full().gap(theme.px("space-3")).min_h(0.0);
     if matches!(mode, Mode::Viewer { viewport_height: None }) {
@@ -117,7 +117,8 @@ fn sheet_view(book: &Workbook, shown: usize, key: Option<WorkbookKey>, p: &Palet
         // The hover declaration replaces bg-control with a transparent CSS surface. Composite the
         // surface in CSS sRGB on the actual Native viewer's bg-sidebar before setting Rune's hover fill.
         let hover = theme.color("hover-surface");
-        let hover_fill = css_surface_on(hover, p.sidebar);
+        // In Liquid glass there is no solid ground to composite it on, and the hover is the wash itself.
+        let hover_fill = if p.glass { hover } else { css_surface_on(hover, p.sidebar) };
         for (i, one) in book.sheets.iter().enumerate() {
             let key = key.clone();
             // .lc-sheet__tab (shell.css:21374–21399): same ground even when selected.
@@ -198,7 +199,7 @@ fn one_line(value: &str) -> std::borrow::Cow<'_, str> {
 fn sheet_grid(sheet: &SheetTable, p: &Palette, mode: Mode) -> El {
     let rows = if mode.compact() { &sheet.rows[..sheet.rows.len().min(COMPACT_ROWS)] } else { &sheet.rows };
 
-    let theme = crate::look::tokens(p.dark);
+    let theme = crate::look::controls::Look::of(p).t;
     let hairline = theme.color("border-hairline");
     let ruled = |e: El| e.border_sides([0.0, 1.0, 1.0, 0.0], hairline).border_layout();
 

@@ -146,7 +146,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     use crate::look::controls::{Look, Tone, button};
     use crate::settings_panel::components::{note, setting_lede, settings_box};
 
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let state = &s.settings_panel.privacy.trash;
     let drawn_root = store_root(s).map(std::path::Path::to_path_buf);
     // Screens.tsx:3754–3761 and shell.css:25628–25636,25728–25754.

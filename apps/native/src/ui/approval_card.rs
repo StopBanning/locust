@@ -270,7 +270,7 @@ fn render_card(s: &State, card: &approval::Request, p: &Palette) -> El {
     let empty_reason = TextEdit::default();
     let reason = form.map_or(&empty_reason, |form| &form.reason);
     let notice = form.and_then(|form| form.notice.as_ref());
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // `.lc-card__head` (ApprovalCard.tsx): the shield and the title in amber on the left; on the right which program is
     // asking, its mark then its name in the code face (`lc-rail__meta`), so a card says who asks at a glance.
     let amber = l.c("amber-text");

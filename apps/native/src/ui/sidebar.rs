@@ -191,6 +191,15 @@ fn append_open_conversations(
             starts.push((crate::send_away::attempt_on_screen(s), live_row(s, id, flight, prompt)));
         }
     }
+    for admitted in &s.send_admitted_rows {
+        if !is_listed_or_hidden(&admitted.conversation, rows)
+            && !is_listed_or_hidden(&admitted.turn, rows)
+            && !starts.iter().any(|(_, row)| row.mission_id == admitted.conversation)
+        {
+            let prompt = admitted.flight.message.as_deref().unwrap_or("");
+            starts.push((admitted.attempt, live_row(s, admitted.conversation.clone(), &admitted.flight, prompt)));
+        }
+    }
     starts.sort_by_key(|(attempt, _)| std::cmp::Reverse(*attempt));
     rows.extend(starts.into_iter().map(|(_, row)| row));
 }
@@ -618,7 +627,7 @@ pub(crate) fn row_runtime<'a>(s: &'a State, item: &SidebarMission) -> Option<&'a
 }
 
 fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::window_glass::sidebar_look(s, p.dark);
     let compare = undecided_comparison(s, item);
     let blind = compare.is_some_and(|compare| compare.blind);
     let picked = compare.map_or(picked, |compare| s.compare.active_id.as_deref() == Some(&compare.compare_id));
@@ -864,7 +873,7 @@ pub(super) const ROW_DOT: f32 = 6.0;
 
 /// The row's left dot, drawn: hidden from a screen reader as Electron's spans are.
 pub(super) fn row_dot(p: &Palette, id: &str, dot: RowDot) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let spot = |fill: rune::Color, key: String| {
         el().size(ROW_DOT, ROW_DOT).radius(crate::look::shape::disc_radius(ROW_DOT)).fill(fill).a11y_hidden().key(key)
     };
@@ -873,7 +882,8 @@ pub(super) fn row_dot(p: &Palette, id: &str, dot: RowDot) -> El {
         RowDot::Working => el().size(ROW_DOT, ROW_DOT).a11y_hidden().key(format!("conversation-working-{id}")),
         RowDot::Red => spot(l.c("red-text"), format!("conversation-dot-{id}")),
         RowDot::Incomplete => spot(l.c("amber-text"), format!("conversation-dot-{id}")),
-        RowDot::Cancelled => spot(l.c("text-muted"), format!("conversation-dot-{id}")),
+        // `--lc-text-muted`, as the sidebar has it.
+        RowDot::Cancelled => spot(p.muted, format!("conversation-dot-{id}")),
         RowDot::Quiet => spot(rune::Color::TRANSPARENT, format!("conversation-dot-{id}")),
         RowDot::Unseen => spot(l.c("text-primary"), format!("conversation-unseen-dot-{id}")),
     }
@@ -1019,8 +1029,13 @@ fn source_menu(s: &State, l: &crate::look::controls::Look) -> Option<El> {
 pub(super) fn source_menu_layer(s: &State, p: &Palette) -> Vec<El> {
     let mut layer = Vec::new();
     if s.sidebar_source_open && source_menu_shown(s) {
-        let l = crate::look::controls::Look::new(p.dark);
+        let l = crate::look::controls::Look::of(p);
         source_select(s).build(&l.k, &mut layer);
+        // The list itself, the last laid (rune-kit select.rs `build`), and not the clear press target under it: Select.tsx
+        // draws it as `.lc-menu`.
+        if let Some(list) = layer.pop() {
+            layer.push(crate::window_glass::frosted_surface(s, p.dark, list));
+        }
     }
     layer.into_iter().map(|e| e.on_key(source_key)).collect()
 }
@@ -1401,8 +1416,11 @@ pub(super) fn step_from_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> boo
     let accel = if cfg!(target_os = "macos") { event.mods.cmd } else { event.mods.ctrl };
     if !event.mods.alt || accel || !matches!(event.key, Key::Up | Key::Down) { return false; }
     let rows = drawn_missions(s);
-    let shown = selected_conversation(s).and_then(|(_, c)| c.conversation_id.clone())
-        .or_else(|| s.ledger.as_ref().map(|p| p.snapshot.tip.clone()));
+    // App.tsx:4185–4197 steps from the row marked current, including an unnamed flight.
+    let shown = selected_conversation(s).and_then(|(mate, c)| c.conversation_id.clone().or_else(|| {
+        s.flight.as_ref().filter(|flight| flight.teammate_id == mate.id && flight.conversation_id.is_none())
+            .map(|flight| format!("pending:{}", flight.teammate_id))
+    })).or_else(|| s.ledger.as_ref().map(|p| p.snapshot.tip.clone()));
     let shown = rows.iter().find(|r| {
         if let Some(active) = &s.compare.active_id {
             undecided_comparison(s, r).is_some_and(|compare| &compare.compare_id == active)
@@ -1611,7 +1629,8 @@ pub(super) fn open_background(s: &mut State) {
 }
 
 pub(super) fn sidebar(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::window_glass::sidebar_look(s, p.dark);
+    let p = &crate::window_glass::sidebar_palette(s, p.dark);
     // The three regular destinations share one bar; Cloud tasks, In the background and Benchmarks each take a row
     // under it, only while they hold something (App.tsx:9399-9403).
     // The places, like the search above them, stand inside the sidebar's right hairline.
@@ -2179,7 +2198,9 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         .key("sidebar")
         .w(crate::window_glass::sidebar_width(s))
         .h_full()
+        // Inside the panel, not against its edge (shell.css:25484-25486): nothing in any other look.
         .pl(crate::window_glass::sidebar_inset(s))
+        .pb(crate::window_glass::sidebar_inset(s))
         .fill(crate::window_glass::sidebar_ground(s, p))
         .border_sides([0.0, 1.0, 0.0, 0.0], crate::window_glass::edge(s, p.hairline))
         .child(sidebar_head(s, &l))
@@ -2302,7 +2323,7 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
             .border(if filtering { 1.5 } else { FACE_EDGE }, if on || filtering { l.c("focus-edge") } else { Color::TRANSPARENT })
             .fill(if on { selected } else { crate::window_glass::sidebar_row_ground(s, p) })
             // In Electron the selected rule comes after :hover. Pointing at the active face keeps its square.
-            .hover(if on { selected } else { l.c("hover-surface") })
+            .hover(if on { Color::TRANSPARENT } else { l.c("hover-surface") })
             .hover_group_focus()
             .child(roster_face(s, "roster", teammate, view, glances.get(&teammate.id).copied(), STRIP_FACE, l));
         if view.is_some() {

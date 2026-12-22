@@ -151,3 +151,28 @@ fn a18_host_words_and_active_turns_have_the_reference_refusals() {
         rt.key(rune::Key::Escape.into()); frame(&mut rt);
     }
 }
+
+// ContextMenu.tsx:159 keys a list's rows by their whole labels. Two names with no Latin letter in them are two rows, each
+// ticked and pressed as itself.
+#[test]
+fn two_teammates_with_no_latin_letter_in_their_names_are_two_rows_of_the_assign_list() {
+    let (store, home) = temporary_store();
+    let mut s = state();
+    s.data = Some(store.clone());
+    for (id, name) in [("codec", "Юлия"), ("argon", "晓明")] {
+        s.teammates.iter_mut().find(|mate| mate.id == id).unwrap().name = name.into();
+    }
+    let mut rt = mount(s);
+    context(&mut rt, "menu_finished");
+    press(&mut rt, "row-menu-item-assign-to");
+    let row = |rt: &Runtime<State>, name: &str| {
+        let rows: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting && e.role == "menuitemradio" && e.label.as_deref() == Some(name)).collect();
+        assert_eq!(rows.len(), 1, "one row for {name}");
+        rows[0].key.clone().unwrap()
+    };
+    let (owner, other) = (row(&rt, "Юлия"), row(&rt, "晓明"));
+    assert_ne!(owner, other, "each row has a name of its own");
+    press(&mut rt, &other);
+    assert_eq!(rt.state.mission_owners["menu_finished"], "argon", "the second name's row hands it to the second teammate");
+    let _ = std::fs::remove_dir_all(home);
+}

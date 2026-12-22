@@ -184,7 +184,7 @@ pub(super) fn control(s: &State, p: &Palette, narrow: bool) -> El {
     } else {
         "Commit this folder's changes".to_owned()
     };
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let ink = l.c(if s.commit.open { "lime-text" } else { "text-secondary" });
     // CommitChanges.tsx:116–136; the 30px .lc-button includes its border (shell.css:686–698).
     row().h(30.0).px(l.t.px("space-5")).gap(7.0).center_y().radius(l.t.px("radius-control"))
@@ -284,7 +284,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     if !s.commit.open {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // The conversation host places this card below its header; do not change the protected thread host here.
     let place = |card| row().w_full().justify_end().child(crate::window_glass::frosted_surface(s, p.dark, card));
     let gap = l.t.px("space-3"); // shell.css:23488,23501,23535,23573,23619
@@ -311,7 +311,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         } else {
             ("Done", "commit-done", |s: &mut State| s.commit.open = false)
         };
-        let l = crate::look::controls::Look::new(p.dark);
+        let l = crate::look::controls::Look::of(p);
         let button = crate::look::controls::button(&l, word, crate::look::controls::Tone::Neutral, false).key(key).on_press(back);
         return Some(place(card.child(row().gap(gap).child(button.border_layout()))));
     }
@@ -400,7 +400,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             // CommitChanges.tsx `lc-commit__actions`: Commit is the `.lc-primarybutton`, Commit and push and Open a
             // pull request are `.lc-button`s after it, each disabled while one is working, a message is being
             // written, or the message is empty, and saying what it is doing while it does it.
-            let l = crate::look::controls::Look::new(p.dark);
+            let l = crate::look::controls::Look::of(p);
             let action = |word: &str, working: &str, then: Then, primary: bool| -> El {
                 let shown_word = if s.commit.working == Some(then) { working } else { word };
                 let disabled = busy || empty;

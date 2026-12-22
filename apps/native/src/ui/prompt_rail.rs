@@ -263,6 +263,8 @@ fn menu_is_open(s: &State) -> bool {
     s.org_menu_id.is_some()
         || s.model_menu.is_some()
         || s.mode_menu
+        // PromptRail.tsx:42-46 counts every open `role="menu"`: Compare's "Direct or compare" is one (Composer.tsx:2428).
+        || s.compare.mode_menu
         || s.reference_menu
         || s.plus_menu
         || s.palette_open
@@ -333,7 +335,7 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
         return None;
     }
 
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let client_h = s.prompt_rail.viewport_rect[3];
     let scroll_h = s.prompt_rail.column_rect[3];
     // shell.css:728,764–782: the zero-height nav sticks inside the
@@ -382,7 +384,9 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
                 jump(s, index, &key_owned, tx);
             });
         if s.prompt_rail.hovered == Some(index) {
-            mark = mark.child(
+            mark = mark.child(crate::window_glass::frosted_surface(
+                s,
+                p.dark,
                 col()
                     .key("prompt-rail-tip")
                     .anchored_fit(
@@ -409,7 +413,7 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
                             .font(l.ty.body)
                             .color(l.c("text-muted")),
                     ),
-            );
+            ));
         }
         track = track.child(mark);
     }
@@ -435,6 +439,34 @@ mod tests {
             shift,
             key: k,
         }
+    }
+
+    // PromptRail.tsx:42-46: an open menu (role="menu" or "listbox") keeps the rail's keys. Compare's "Direct or compare"
+    // menu is one (Composer.tsx:2428).
+    #[test]
+    fn the_chat_mode_menu_keeps_the_rails_keys() {
+        let mut s = State::default();
+        assert!(!menu_is_open(&s));
+        s.compare.mode_menu = true;
+        assert!(menu_is_open(&s));
+    }
+
+    // PromptRail.tsx:185-187: while a menu is open the rail's keys are the menu's, here the chat mode menu over the box.
+    #[test]
+    fn the_rails_keys_wait_while_the_chat_mode_menu_is_open() {
+        let mut s = State::default();
+        crate::scenes::thread_busy_164_scene::dark(&mut s);
+        let mut rt = Box::new(rune::Runtime::with_text(
+            s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0),
+            rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES),
+        ));
+        for _ in 0..6 { rt.frame(0.016); }
+        assert!(rt.find("prompt-rail").is_some(), "the scene draws the rail");
+        let down = || KeyEvent { key: Key::Down, mods: rune::Mods { ctrl: true, alt: true, ..Default::default() } };
+        rt.update(|s, _| s.compare.mode_menu = true);
+        rt.update(move |s, tx| assert!(!handle_key(s, &down(), tx), "the open menu keeps the keys"));
+        rt.update(|s, _| s.compare.mode_menu = false);
+        rt.update(move |s, tx| assert!(handle_key(s, &down(), tx), "with it closed the rail takes them"));
     }
 
     // apps/desktop/src/renderer/src/a-long-conversation-has-a-rail-of-your-messages.test.tsx:35

@@ -33,7 +33,7 @@ fn shield(colour: rune::Color) -> El {
 }
 
 pub(super) fn running_card(command: &str, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     // EditCheckCard.tsx:56–58: the WorkingSpark leads, and only the command is mono.
     diagnostic(&l, "edit-check-running",
         row().gap(l.t.px("space-4")).items_start().shrink()
@@ -74,7 +74,7 @@ pub(super) fn card(
     p: &Palette,
     s: &State,
 ) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let key = format!("edit-check-card-{mission_id}");
     let amber = l.c("amber-text");
     let muted = l.c("text-muted");
@@ -159,7 +159,7 @@ pub(super) fn check_fix_line(
     s: &State,
     key: &str,
 ) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let to = teammate_name
         .filter(|n| !n.trim().is_empty())
         .map(|n| format!(" to {n}"))

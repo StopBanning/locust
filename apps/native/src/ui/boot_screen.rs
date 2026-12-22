@@ -8,7 +8,7 @@ const SCREEN: [f32; 2] = [724.0, 500.0];
 const INSET: Option<f32> = Some(0.0);
 
 pub(super) fn view(s: &State, p: &Palette, boot: &BootView) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     // SplashApp.tsx:68–70 uses Full for the loading window. The saved
     // preference decides whether to show it, not which splash to draw.
     let tube = if s.home.boot_started.is_some() { "full" } else { s.settings_panel.settings.tube.as_str() };

@@ -95,6 +95,12 @@ mod restored_folders_card;
 mod claude_cloud_panel;
 #[path = "ui/cloud_tasks.rs"]
 mod cloud_tasks;
+#[cfg(test)]
+#[path = "ui/cloud_hours.rs"]
+mod cloud_hours;
+#[cfg(test)]
+#[path = "ui/cloud_setup.rs"]
+mod cloud_setup;
 #[path = "ui/own_copies.rs"]
 mod own_copies;
 #[path = "ui/import_dialog.rs"]
@@ -1581,7 +1587,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         message: Some(message.clone()),
     });
 
-    let window_send_id = (from_page && s.engine == Some(Kind::Native)).then(|| {
+    let window_send_id = (conversation_id.is_none() && s.engine == Some(Kind::Native)).then(|| {
         format!("window_{}_{}", std::process::id(), locust_core::invariants::unique_nanos())
     });
     s.window_send_id = window_send_id.clone();
@@ -1737,6 +1743,8 @@ fn open_models(s: &mut State, id: String) {
     s.older_models_open = false;
     picker_limits::opened(s);
     s.model_query = TextEdit::default();
+    // RoutePicker.tsx:421–430: it opens with its search focused.
+    s.model_query.focused = true;
     model_request()(s, id);
 }
 
@@ -1869,10 +1877,11 @@ fn stop(s: &mut State) {
         return;
     }
     send_away::stop_pressed_again(s);
-    s.stopping_turn = send_away::turn_to_stop(s);
+    let stop_turn = send_away::turn_to_stop(s);
     // A stop seen in this window: its receipt says "You stopped this run".
     s.stopped_by_you = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
     if let Some(key) = native_stop_key(s) {
+        s.stopping_turn = stop_turn.or_else(|| Some(key.clone()));
         s.stopping.request(key, |id| {
             let result = locust_core::engine_api::api().stop(&id);
             (id, result)
@@ -1880,6 +1889,7 @@ fn stop(s: &mut State) {
         return;
     }
     if let Some(own) = &s.own_turn {
+        s.stopping_turn = stop_turn.or_else(|| Some(own.conversation.clone()));
         s.stopping.request(own.conversation.clone(), |id| {
             let result = stop_press_ui::stop_by_id(false, &id);
             (id, result)
@@ -2061,6 +2071,7 @@ fn detach(s: &mut State) {
     s.exchange_stopping = false;
     s.find_show_earlier = false;
     s.find_pieces.clear();
+    send_away::park_stop(s);
     let awaiting_host = send_away::detach(s);
     if !awaiting_host { s.sending.cancel(); }
     s.window_send_id = None;
@@ -2431,11 +2442,8 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         if voice_panel::cancel(s) { return true; }
         // The box's pickers float above everything else, so Escape puts them away first (Big Brother's side-by-side
         // drive, 29 Nov: the model picker stayed open over Home after Escape; Electron's closes).
-        if s.model_menu.is_some() || s.mode_menu || s.plus_menu || s.reference_menu {
-            s.model_menu = None;
-            s.mode_menu = false;
-            s.plus_menu = false;
-            s.reference_menu = false;
+        if s.model_menu.is_some() || s.mode_menu || s.plus_menu || s.reference_menu || compare_view::compare_menu_open(s) {
+            thread_view::close_composer_menus(s);
             return true;
         }
         if s.rail_open.is_some() {
@@ -2601,19 +2609,28 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if event.mods.shift && !event.mods.alt && event.is_command('m') {
         if selected_conversation(s).is_some() {
-            s.model_menu = None;
-            s.reference_menu = false;
-            s.plus_menu = false;
+            thread_view::close_composer_menus(s);
             s.mode_menu = true;
         }
         return true;
     }
     if event.mods.shift && !event.mods.alt && event.is_command('i') {
-        open_route_picker(s);
+        if compare_view::ticks_models(s) {
+            compare_view::open_first_picker(s);
+        } else {
+            open_route_picker(s);
+        }
         return true;
     }
     if event.mods.shift && !event.mods.alt && event.is_command('e') {
-        open_route_picker(s);
+        // Composer.tsx:1140-1144: a comparison's first model has the effort then.
+        if compare_view::slots_shown(s) {
+            compare_view::open_first_effort(s);
+        } else if compare_view::ticks_models(s) {
+            compare_view::open_first_picker(s);
+        } else {
+            open_route_picker(s);
+        }
         return true;
     }
     if event.mods.shift || event.mods.alt {
@@ -3106,6 +3123,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= side_chat::poll(s);
     changed |= review_changes::poll(s, tx);
     changed |= compare_view::poll_file_work(s);
+    changed |= compare_view::poll_in_place(s);
     changed |= compare_view::poll(s);
     changed |= compare_view::poll_kept_sources(s);
     changed |= tune_teammate::poll(s);
@@ -3292,7 +3310,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if !send_covered && let Some(result) = s.sending.take() {
         changed = true;
         let origin = s.send_origin.take();
-        s.window_send_id = None;
+        let window_send_id = s.window_send_id.take();
         // Drop a landed send result if its flight tag no longer matches the active conversation.
         let matches_active = s
             .flight
@@ -3329,7 +3347,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     edit_message::sent(s, &started.conversation_id);
                     s.queue_in_flight = None;
                     s.queue_originals.clear();
-                    // A start that owns no queue leaves what waits under the shared key to the one that does.
+                    // The acknowledged start replaces only its own temporary queue address.
                     let from = match &origin {
                         Some(origin) => origin.queue_key.clone(),
                         None => queue_key_now(s),
@@ -3415,8 +3433,11 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 Err(error) => {
                     // A refused send may be the runner finding the conversation's folder gone: the chip looks again.
                     thread_view::forget_run_folders();
+                    if let Some(origin) = &origin { send_away::queue_refused(s, origin, send_away::unconfirmed(&error)); }
                     s.scout.in_flight_comment_card = None;
+                    let stop_pressed = s.stop_when_named.take().is_some();
                     if origin.is_some() && send_away::unconfirmed(&error) {
+                        send_away::remember_unconfirmed_stop(s, window_send_id, stop_pressed);
                         if let Some(row) = s.queue_in_flight.take() {
                             let originals = std::mem::take(&mut s.queue_originals);
                             composer_wiring::keep_unacknowledged(s, row, originals);
@@ -3469,6 +3490,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
 
     changed |= land_recent(s, tx, now);
+    changed |= send_away::reconcile_unconfirmed_stops(s);
 
     if let Some(result) = s.opening.take() {
         changed = true;
@@ -3758,13 +3780,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.reduced_motion.set(cx.is_reduced_motion());
     s.bot_stage.begin_frame();
     look::faces::set_plush(s.settings_panel.settings.plush);
+    // The lights move for the glass whatever page is open, and move back once no view asks (mac-glass.ts `apply`).
+    if let Some(titlebar) = window_glass::liquid_titlebar(s) {
+        cx.set_titlebar(titlebar);
+    }
     if s.icon_gallery {
         return look::gallery::icons_view(s.appearance.unwrap_or_else(|| cx.system_dark()));
     }
     if s.gallery {
         return look::gallery::view(s.appearance.unwrap_or_else(|| cx.system_dark()));
     }
-    let p = Palette::new(s.appearance.unwrap_or_else(|| cx.system_dark()));
+    let p = window_glass::page_palette(s, s.appearance.unwrap_or_else(|| cx.system_dark()));
     // SplashApp.tsx:66–79 mounts only BootScreen; shell.css:19876–19888
     // centers its own bezel on transparent ground, outside the workroom.
     if pages::is(s, pages::Page::Boot) {
@@ -3889,9 +3915,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else if let Some(inspector) = inspector {
         right = right.child(inspector);
     }
-    if let Some(tune_modal) = tune_teammate::view(s, &p) {
-        right = right.child(tune_modal);
-    }
     if file_viewer_shown {
         // SheetView's scroll frame is capped by the whole viewport, not the remaining pane.
         let height = cx.layout_with("app-window", |r| r[3]);
@@ -3917,11 +3940,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(sidebar)
         .child(right);
     if let Some(top) = flyout_top
-        && let Some(card) = rail::flyout(s, &p, top - rail::TITLEBAR_HEIGHT)
+        && let Some(card) = rail::flyout(s, &p, top - window_glass::titlebar_height(s))
     {
         body = body.child(card);
     }
-    let side_width = if compact { rail::RAIL_WIDTH } else { window_glass::sidebar_width(s) };
+    let side_width = if compact { window_glass::rail_width(s) } else { window_glass::sidebar_width(s) };
     let mut app = window_glass::window_ground(col().key("app-window").w_full().h_full(), s, &p)
         .children(window_glass::liquid_panel(s, &p, side_width))
         .child(rail::title_bar(s, &p, running))
@@ -3943,12 +3966,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if home_panel::splash_shown(s) {
         app = app.child(home_panel::splash_layer(s, &p));
     }
+    // Reduce Motion: a dialog and its dim are simply there (look/motion.rs `rises_in`, `dims_in`).
+    let still = s.reduced_motion.get();
     if s.usage_panel.open {
         app = app.child(usage_panel::layer(s, &p));
     }
     if s.keyboard_sheet.open {
         app = app.child(
-            dialog_scrim("keyboard-sheet").child(
+            // The sheet's own sizing box keeps the 32 points (keyboard_sheet.rs `view_on`), so the scrim keeps none.
+            dialog_scrim("keyboard-sheet", s, &p).padding(0.0).child(
                 keyboard_sheet::view(s, &p)
                     .modal(true, |s: &mut State| s.keyboard_sheet.open = false),
             ),
@@ -3958,30 +3984,32 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     app = app.children(people_panel::teammate_dialog(s, &p));
     if s.people_panel.share_card_open {
         app = app.child(
-            dialog_scrim("team-card").child(people_panel::share_card_dialog(s, &p)),
+            dialog_scrim("team-card", s, &p).child(look::motion::rises_in(people_panel::share_card_dialog(s, &p), still)),
         );
     }
     app = app.children(setup_card::layer(s, &p));
+    // App.tsx:11709 draws it in the shell, not in the pane: its dim covers the sidebar too, from under the title bar.
+    app = app.children(tune_teammate::view(s, &p));
     if s.save_record.open {
         app = app.child(
-            dialog_scrim("save-record").child(
-                save_record::view(s, &p)
+            dialog_scrim("save-record", s, &p).child(
+                look::motion::rises_in(save_record::view(s, &p), still)
                     .modal(true, |s: &mut State| s.save_record.open = false),
             ),
         );
     }
     if s.import_dialog.open {
         app = app.child(
-            dialog_scrim("import").child(
-                import_dialog::view(s, &p)
+            dialog_scrim("import", s, &p).child(
+                look::motion::rises_in(import_dialog::view(s, &p), still)
                     .modal(true, crate::import_dialog::close),
             ),
         );
     }
     if s.scout.invite_open {
         app = app.child(
-            dialog_scrim("scout-invite").child(
-                scout_cards::invite_dialog(s, &p).modal(true, |s: &mut State| {
+            dialog_scrim("scout-invite", s, &p).child(
+                look::motion::rises_in(scout_cards::invite_dialog(s, &p), still).modal(true, |s: &mut State| {
                     s.scout.invite_open = false;
                     s.scout.invite_message = None;
                 }),
@@ -3990,32 +4018,33 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.feedback_dialog.open {
         app = app.child(
-            dialog_scrim("feedback").child(
-                feedback_dialog::view(s, &p)
+            dialog_scrim("feedback", s, &p).child(
+                look::motion::rises_in(feedback_dialog::view(s, &p), still)
                     .modal(true, crate::feedback_dialog::close),
             ),
         );
     }
     if s.group_settings.open {
         app = app.child(
-            dialog_scrim("group-settings").child(
-                group_settings_dialog::view(s, &p)
+            dialog_scrim("group-settings", s, &p).child(
+                look::motion::rises_in(group_settings_dialog::view(s, &p), still)
                     .modal(true, crate::group_settings_dialog::close),
             ),
         );
     }
     if s.quit_guard.open {
         app = app.child(
-            dialog_scrim("quit-guard").child(
-                quit_guard_dialog::view(s, &p)
+            dialog_scrim("quit-guard", s, &p).child(
+                look::motion::rises_in(quit_guard_dialog::view(s, &p), still)
                     .modal(true, |s: &mut State| s.quit_guard.open = false),
             ),
         );
     }
     if s.palette_open {
-        app = app.child(
+        app = app.child(command_palette::palette_scrim_below(
+            s,
             command_palette::palette_scrim_for(&p, s.reduced_motion.get()).child(command_palette(s, &p).modal(true, |s: &mut State| s.palette_open = false)),
-        );
+        ));
     }
     // A folded card, another conversation, a menu: a page's web view goes the moment its card does.
     page_card_ui::built(s, |key| cx.layout(key));
@@ -4032,10 +4061,22 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         })
 }
 
-/// The dim over the whole window that a dialog sits on, keyed `dialog-scrim-<name>` so a test can tell the dialog's
-/// inside from the window behind it. The dialog itself holds the keyboard (`.modal`, Electron's `useModal`).
-fn dialog_scrim(name: &str) -> El {
-    el().key(format!("dialog-scrim-{name}")).absolute(0.0, 0.0).w_full().h_full().fill(Color::BLACK.alpha(0.55)).center()
+/// `.lc-scrim` (shell.css:10661-10672): the dim a dialog sits on, keyed `dialog-scrim-<name>` so a test can tell the
+/// dialog's inside from the window behind it. It lies "below the title bar, not over it" (`inset:
+/// var(--lc-titlebar-height) 0 0 0`), is `--lc-overlay-scrim`, and blurs the page by `--lc-scrim-blur`, in every look.
+/// The dialog itself holds the keyboard (`.modal`, Electron's `useModal`).
+///
+/// "Never taller than the window" (`.lc-dialog`, shell.css:10707-10708): `max-width` and `max-height: calc(100% -
+/// var(--lc-space-8))`, half of it kept on each side. A column, so a dialog that says `.shrink().min_h(0.0)` gives way in
+/// height, and one that says `.w_full()` takes the width there is.
+fn dialog_scrim(name: &str, s: &State, p: &Palette) -> El {
+    let l = look::controls::Look::of(p);
+    look::motion::dims_in(col().key(format!("dialog-scrim-{name}")), s.reduced_motion.get())
+        .pin(Some(0.0), Some(window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
+        .padding(l.t.px("space-8") / 2.0)
+        .fill(l.c("overlay-scrim"))
+        .backdrop_blur(l.t.px("scrim-blur"))
+        .center()
 }
 
 // Only the selected runtime may supply a display name: IDs can overlap across agents.
@@ -5055,9 +5096,11 @@ fn main_window_app(placement: &locust_core::window_bounds::OpeningPlacement, cod
 
 /// The main window's glass options, glyph smoothing and frame: main() and the picture tests' render both take them here.
 fn main_window_look<S: 'static>(app: App<S>) -> App<S> {
-    app.window_options(window_glass::window_options(std::env::consts::OS))
+    let app = app.window_options(window_glass::window_options(std::env::consts::OS))
         .font_smoothing(crate::look::type_::SMOOTHING)
-        .chrome(WINDOW_CHROME)
+        .chrome(WINDOW_CHROME);
+    // A Mac only: on Windows this would replace the native title bar and its controls.
+    if cfg!(target_os = "macos") { app.titlebar(window_glass::standard_titlebar()) } else { app }
 }
 
 /// What `--scene NAME --snap` draws (main, above), rendered in-process for the picture tests (picture_tests.rs), with

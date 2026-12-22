@@ -83,13 +83,57 @@ fn stand_in_cargo(root: &Path, bin: &Path, build: &str) {
 
 const LIBRARY_LICENCE: &str = "Copyright (c) 2026 A Library's Author <author@example.com>\n\nPermission is hereby granted, by the stand-in.\n";
 
+const RECALL: [(&str, &str); 2] = [("model.onnx", "a stand-in model\n"), ("vocab.txt", "a\nstand-in\nvocabulary\n")];
+
+/// A repository in `root` with what a release reads from its own: the real scripts, manifest, icon, notices and list of
+/// changes, a stand-in recall model, and a list of Rust libraries the real `rust-notices.py` wrote from the stand-in
+/// `cargo` in `bin`. A release refuses a list that is out of date, and the repository's own names the real libraries.
+fn stand_in_repo(root: &Path, bin: &Path) -> PathBuf {
+    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let repo = root.join("repo");
+    for file in [
+        "apps/native/scripts/bundle-mac.sh",
+        "apps/native/scripts/check-mac-bundle.py",
+        "apps/native/scripts/rust-notices.py",
+        "apps/native/Cargo.toml",
+        "apps/native/Cargo.lock",
+        "design/locust-desktop/brand/app-icon/icon-1024.png",
+        "THIRD_PARTY_NOTICES.md",
+        "CHANGELOG.md",
+    ] {
+        let to = repo.join(file);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(real.join(file), &to).unwrap_or_else(|e| panic!("{file}: {e}"));
+    }
+    let fonts = "apps/native/assets/fonts";
+    std::fs::create_dir_all(repo.join(fonts).parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(real.join(fonts).canonicalize().unwrap(), repo.join(fonts)).unwrap();
+    let recall = repo.join("apps/desktop/resources/recall");
+    std::fs::create_dir_all(&recall).unwrap();
+    for (name, text) in RECALL {
+        std::fs::write(recall.join(name), text).unwrap();
+    }
+    let listed = Command::new("python3")
+        .arg(repo.join("apps/native/scripts/rust-notices.py"))
+        .env("PATH", path_with(bin))
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{}", String::from_utf8_lossy(&listed.stderr));
+    repo
+}
+
+fn path_with(bin: &Path) -> String {
+    format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display())
+}
+
 struct Bundled {
     out: PathBuf,
     cargo_log: String,
     said: String,
 }
 
-/// Runs the script with `args`, with LOCUST_BUILD_COMMIT set to `commit` or unset, the build standing in.
+/// Runs the script with `args`, with LOCUST_BUILD_COMMIT set to `commit` or unset, the build standing in. A release runs
+/// in a repository of its own ([`stand_in_repo`]).
 fn bundle(root: &Path, args: &[&str], commit: Option<&str>) -> Bundled {
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -103,12 +147,13 @@ fn bundle(root: &Path, args: &[&str], commit: Option<&str>) -> Bundled {
             log.display()
         ),
     );
+    let script = if args.contains(&"--release") { stand_in_repo(root, &bin).join("apps/native/scripts/bundle-mac.sh") } else { script() };
     let out = root.join("out");
     let mut command = Command::new("/bin/sh");
     command
-        .arg(script())
+        .arg(script)
         .args(args)
-        .env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()))
+        .env("PATH", path_with(&bin))
         .env("CARGO_TARGET_DIR", root.join("target"))
         .env_remove("LOCUST_BUILD_COMMIT")
         .env_remove("LOCUST_NATIVE_LINKS");
@@ -199,13 +244,11 @@ fn release_mode_makes_a_locust_app_with_electrons_id_and_this_crates_version_in_
     assert!(app.join("Contents/MacOS").join(&executable).is_file(), "{executable}");
     assert!(app.join("Contents/Resources/icon.icns").is_file());
     holds_the_notices(&app);
-    // Memory recall's model travels with the app; where it has not been staged, the script says the app has none.
-    let staged = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/resources/recall");
-    let staged = ["model.onnx", "vocab.txt"].iter().all(|name| staged.join(name).is_file());
-    for name in ["model.onnx", "vocab.txt"] {
-        assert_eq!(app.join("Contents/Resources/recall").join(name).is_file(), staged, "{name}");
+    holds_the_changes(&app);
+    // Memory recall's model travels with the app; without it no release is made (the test below).
+    for (name, text) in RECALL {
+        assert_eq!(std::fs::read_to_string(app.join("Contents/Resources/recall").join(name)).unwrap_or_default(), text, "{name}");
     }
-    assert_eq!(made.said.contains("has no memory-recall model"), !staged, "{}", made.said);
     // Electron's Locust claims locust:// links; the copy that takes its place does too.
     assert_eq!(plist_value(&plist, "CFBundleURLTypes.0.CFBundleURLSchemes.0"), "locust");
     assert!(!made.out.join("Locust Native.app").exists(), "{:?}", visible_names(&made.out));
@@ -214,6 +257,14 @@ fn release_mode_makes_a_locust_app_with_electrons_id_and_this_crates_version_in_
     let image_name = format!("Locust-{version}-mac-{}.dmg", arch());
     let image = made.out.join(&image_name);
     assert!(image.is_file(), "no {image_name} in {:?}: {}", visible_names(&made.out), made.said);
+    // Beside it, what the publisher marks a Rust image from (_tools/publish-downloads.mjs): the app, the name, the bytes.
+    let receipt = std::fs::read_to_string(made.out.join(format!("{image_name}.locust-app.json"))).unwrap();
+    let sha256 = {
+        use sha2::Digest;
+        sha2::Sha256::digest(std::fs::read(&image).unwrap()).iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    let receipt: serde_json::Value = serde_json::from_str(&receipt).unwrap();
+    assert_eq!(receipt, serde_json::json!({ "locust_app": "rust", "name": image_name, "sha256": sha256 }));
     let mounted = mount(&image, &root.join("mnt"));
     let names = visible_names(&mounted.0);
     assert!(names.contains(&"Locust.app".to_owned()), "{names:?}");
@@ -229,6 +280,52 @@ fn release_mode_makes_a_locust_app_with_electrons_id_and_this_crates_version_in_
     assert!(mounted.0.join("Locust.app/Contents/MacOS").join(&executable).is_file());
     holds_the_notices(&mounted.0.join("Locust.app"));
     drop(mounted);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The list of changes "What's new" reads, whole.
+fn holds_the_changes(app: &Path) {
+    let ours = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../CHANGELOG.md")).unwrap();
+    let packed = app.join("Contents/Resources/CHANGELOG.md");
+    assert!(std::fs::read(&packed).unwrap_or_else(|e| panic!("{}: {e}", packed.display())) == ours, "{} is not the repository's", packed.display());
+}
+
+/// A release whose list of Rust libraries is out of date, or whose recall model was never staged, is refused before
+/// there is an image: it says which, and leaves nothing to publish.
+#[test]
+fn a_release_with_a_stale_list_or_no_recall_model_makes_no_disk_image() {
+    let root = temp_root("refused");
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    stand_in_cargo(&root, &bin, "p=release; [ \"$2\" = --profile ] && p=$3; mkdir -p \"$CARGO_TARGET_DIR/$p\" && cp /usr/bin/true \"$CARGO_TARGET_DIR/$p/locust-native\"\n");
+    let repo = stand_in_repo(&root, &bin);
+    let list = repo.join("THIRD_PARTY_NOTICES_RUST.md");
+    let listed = std::fs::read_to_string(&list).unwrap();
+    let out = root.join("out");
+    let release = || {
+        let done = Command::new("/bin/sh")
+            .arg(repo.join("apps/native/scripts/bundle-mac.sh"))
+            .args(["--release", "--out", out.to_str().unwrap()])
+            .env("PATH", path_with(&bin))
+            .env("CARGO_TARGET_DIR", root.join("target"))
+            .env_remove("LOCUST_BUILD_COMMIT")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&done.stderr).into_owned();
+        assert!(!done.status.success(), "{said}");
+        let left = if out.exists() { visible_names(&out) } else { Vec::new() };
+        assert!(left.iter().all(|name| !name.contains(".dmg")), "{left:?}");
+        said
+    };
+
+    std::fs::write(&list, listed.replace("a-library", "another-library")).unwrap();
+    let said = release();
+    assert!(said.contains("THIRD_PARTY_NOTICES_RUST.md is not what these libraries' own files say now"), "{said}");
+
+    std::fs::write(&list, listed).unwrap();
+    std::fs::remove_file(repo.join("apps/desktop/resources/recall/vocab.txt")).unwrap();
+    let said = release();
+    assert!(said.contains("Missing or empty Contents/Resources/recall/vocab.txt."), "{said}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -248,7 +345,16 @@ fn the_preview_keeps_its_own_name_and_id_takes_the_crate_version_too_and_makes_n
     // Beside Electron's Locust, the preview leaves locust:// links alone unless asked.
     let links = Command::new("/usr/bin/plutil").args(["-extract", "CFBundleURLTypes", "raw", "-o", "-"]).arg(&plist).output().unwrap();
     assert!(!links.status.success());
-    holds_the_notices(&made.out.join("Locust Native.app"));
+    let app = made.out.join("Locust Native.app");
+    holds_the_notices(&app);
+    holds_the_changes(&app);
+    // Memory recall's model travels with the app; where it has not been staged, the script says the app has none.
+    let staged = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/resources/recall");
+    let staged = RECALL.iter().all(|(name, _)| staged.join(name).is_file());
+    for (name, _) in RECALL {
+        assert_eq!(app.join("Contents/Resources/recall").join(name).is_file(), staged, "{name}");
+    }
+    assert_eq!(made.said.contains("has no memory-recall model"), !staged, "{}", made.said);
     assert_eq!(visible_names(&made.out), vec!["Locust Native.app".to_owned()]);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -377,9 +483,10 @@ fn a_disk_image_that_cannot_be_made_stops_it_saying_why_and_leaves_no_image() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&hdiutil, std::fs::Permissions::from_mode(0o755)).unwrap();
     stand_in_cargo(&root, &bin, "p=release; [ \"$2\" = --profile ] && p=$3; mkdir -p \"$CARGO_TARGET_DIR/$p\" && cp /usr/bin/true \"$CARGO_TARGET_DIR/$p/locust-native\"\n");
+    let repo = stand_in_repo(&root, &bin);
     let out = root.join("out");
     let done = Command::new("/bin/sh")
-        .arg(script())
+        .arg(repo.join("apps/native/scripts/bundle-mac.sh"))
         .args(["--release", "--out", out.to_str().unwrap()])
         .env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()))
         .env("CARGO_TARGET_DIR", root.join("target"))

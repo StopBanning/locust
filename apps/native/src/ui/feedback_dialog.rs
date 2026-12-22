@@ -241,7 +241,7 @@ fn log_byte_label(bytes: u64) -> String {
 }
 
 pub(super) fn settings_section(s: &State, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     // Screens.tsx:1512–1526, main/index.ts:6578–6587. The receipt only needs metadata for this profile's own log.
     let (path, size) = match &s.data {
         Some(store) => {
@@ -410,7 +410,7 @@ fn textarea_field(description: El, generation: u64) -> El {
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = crate::window_glass::dialog_look(s, p.dark);
     let can_send = ready(s);
     let generation = s.feedback_dialog.generation;
     let facts = current_facts();
@@ -494,7 +494,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .child(el().grow(1.0)).child(email)
         .child(send);
     // FeedbackDialog.tsx:135–141: the band holds only the title, without a header close button.
-    dialog(&l, "Send feedback", None, body, foot, |_| el()).key("feedback-sheet")
+    crate::window_glass::frosted_surface(s, p.dark, dialog(&l, "Send feedback", None, body, foot, |_| el())).key("feedback-sheet")
 }
 
 #[cfg(test)]

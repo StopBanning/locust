@@ -23,7 +23,7 @@ fn apply_live_reading(s: &mut State, reading: &str) -> bool {
 }
 
 pub(super) fn poll(s: &mut State, now_ms: i64, tx: &mut Tx) -> bool {
-    if s.model_menu.is_none() {
+    if s.model_menu.is_none() && s.compare.model_menu.is_none() {
         return false;
     }
     let mut changed = false;

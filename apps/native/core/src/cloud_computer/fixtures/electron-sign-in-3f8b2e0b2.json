@@ -1,0 +1,53 @@
+{
+  "source": "3f8b2e0b2",
+  "machine": "locust-hearth-x7q9",
+  "scriptLine": "bash -c \"$(printf %s cHJpbnRmIGZpeGVk | base64 -d)\"",
+  "pages": {
+    "claude": "https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A42233%2Fcallback",
+    "codex": "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback"
+  },
+  "commands": {
+    "claude": {
+      "script": "set -u\nO=$(mktemp -d)\nD=\"$HOME/.locust/open\"\nmkdir -p \"$D\"\nprintf '%s\\n' '#!/bin/sh' 'f=\"$LOCUST_OPENED/$(date +%s%N).url\"' 'printf \"%s\\n\" \"$1\" > \"$f.tmp\" && mv \"$f.tmp\" \"$f\"' > \"$D/open\"\nchmod +x \"$D/open\"\nln -sf \"$D/open\" \"$D/xdg-open\"\nLOCUST_OPENED=\"$O\" PATH=\"$D:$PATH\" BROWSER=\"$D/open\" timeout 900 ~/.locust/npm/bin/claude auth login > \"$O/said\" 2>&1 < /dev/null &\npid=$!\nrelay() { for f in \"$O\"/*.url; do [ -e \"$f\" ] || continue; printf 'LOCUST_OPEN %s\\n' \"$(head -c 4000 \"$f\" | tr -d '\\r\\n')\"; rm -f \"$f\"; done; }\nwhile kill -0 \"$pid\" 2>/dev/null; do relay; sleep 0.2; done\nwait \"$pid\"; code=$?\nrelay\ntail -n 5 \"$O/said\" | tr -d '\\r' | sed 's/^/LOCUST_SAID /'\nrm -rf \"$O\"\necho \"LOCUST_DONE $code\"",
+      "relay": [
+        "codespace",
+        "ssh",
+        "-c",
+        "locust-hearth-x7q9",
+        "--",
+        "bash -c \"$(printf %s c2V0IC11Ck89JChta3RlbXAgLWQpCkQ9IiRIT01FLy5sb2N1c3Qvb3BlbiIKbWtkaXIgLXAgIiREIgpwcmludGYgJyVzXG4nICcjIS9iaW4vc2gnICdmPSIkTE9DVVNUX09QRU5FRC8kKGRhdGUgKyVzJU4pLnVybCInICdwcmludGYgIiVzXG4iICIkMSIgPiAiJGYudG1wIiAmJiBtdiAiJGYudG1wIiAiJGYiJyA+ICIkRC9vcGVuIgpjaG1vZCAreCAiJEQvb3BlbiIKbG4gLXNmICIkRC9vcGVuIiAiJEQveGRnLW9wZW4iCkxPQ1VTVF9PUEVORUQ9IiRPIiBQQVRIPSIkRDokUEFUSCIgQlJPV1NFUj0iJEQvb3BlbiIgdGltZW91dCA5MDAgfi8ubG9jdXN0L25wbS9iaW4vY2xhdWRlIGF1dGggbG9naW4gPiAiJE8vc2FpZCIgMj4mMSA8IC9kZXYvbnVsbCAmCnBpZD0kIQpyZWxheSgpIHsgZm9yIGYgaW4gIiRPIi8qLnVybDsgZG8gWyAtZSAiJGYiIF0gfHwgY29udGludWU7IHByaW50ZiAnTE9DVVNUX09QRU4gJXNcbicgIiQoaGVhZCAtYyA0MDAwICIkZiIgfCB0ciAtZCAnXHJcbicpIjsgcm0gLWYgIiRmIjsgZG9uZTsgfQp3aGlsZSBraWxsIC0wICIkcGlkIiAyPi9kZXYvbnVsbDsgZG8gcmVsYXk7IHNsZWVwIDAuMjsgZG9uZQp3YWl0ICIkcGlkIjsgY29kZT0kPwpyZWxheQp0YWlsIC1uIDUgIiRPL3NhaWQiIHwgdHIgLWQgJ1xyJyB8IHNlZCAncy9eL0xPQ1VTVF9TQUlEIC8nCnJtIC1yZiAiJE8iCmVjaG8gIkxPQ1VTVF9ET05FICRjb2RlIg== | base64 -d)\""
+      ],
+      "forward": [
+        "codespace",
+        "ssh",
+        "-c",
+        "locust-hearth-x7q9",
+        "--",
+        "-N",
+        "-L",
+        "42233:127.0.0.1:42233"
+      ]
+    },
+    "codex": {
+      "script": "set -u\nO=$(mktemp -d)\nD=\"$HOME/.locust/open\"\nmkdir -p \"$D\"\nprintf '%s\\n' '#!/bin/sh' 'f=\"$LOCUST_OPENED/$(date +%s%N).url\"' 'printf \"%s\\n\" \"$1\" > \"$f.tmp\" && mv \"$f.tmp\" \"$f\"' > \"$D/open\"\nchmod +x \"$D/open\"\nln -sf \"$D/open\" \"$D/xdg-open\"\nLOCUST_OPENED=\"$O\" PATH=\"$D:$PATH\" BROWSER=\"$D/open\" timeout 900 ~/.locust/npm/bin/codex login > \"$O/said\" 2>&1 < /dev/null &\npid=$!\nrelay() { for f in \"$O\"/*.url; do [ -e \"$f\" ] || continue; printf 'LOCUST_OPEN %s\\n' \"$(head -c 4000 \"$f\" | tr -d '\\r\\n')\"; rm -f \"$f\"; done; }\nwhile kill -0 \"$pid\" 2>/dev/null; do relay; sleep 0.2; done\nwait \"$pid\"; code=$?\nrelay\ntail -n 5 \"$O/said\" | tr -d '\\r' | sed 's/^/LOCUST_SAID /'\nrm -rf \"$O\"\necho \"LOCUST_DONE $code\"",
+      "relay": [
+        "codespace",
+        "ssh",
+        "-c",
+        "locust-hearth-x7q9",
+        "--",
+        "bash -c \"$(printf %s c2V0IC11Ck89JChta3RlbXAgLWQpCkQ9IiRIT01FLy5sb2N1c3Qvb3BlbiIKbWtkaXIgLXAgIiREIgpwcmludGYgJyVzXG4nICcjIS9iaW4vc2gnICdmPSIkTE9DVVNUX09QRU5FRC8kKGRhdGUgKyVzJU4pLnVybCInICdwcmludGYgIiVzXG4iICIkMSIgPiAiJGYudG1wIiAmJiBtdiAiJGYudG1wIiAiJGYiJyA+ICIkRC9vcGVuIgpjaG1vZCAreCAiJEQvb3BlbiIKbG4gLXNmICIkRC9vcGVuIiAiJEQveGRnLW9wZW4iCkxPQ1VTVF9PUEVORUQ9IiRPIiBQQVRIPSIkRDokUEFUSCIgQlJPV1NFUj0iJEQvb3BlbiIgdGltZW91dCA5MDAgfi8ubG9jdXN0L25wbS9iaW4vY29kZXggbG9naW4gPiAiJE8vc2FpZCIgMj4mMSA8IC9kZXYvbnVsbCAmCnBpZD0kIQpyZWxheSgpIHsgZm9yIGYgaW4gIiRPIi8qLnVybDsgZG8gWyAtZSAiJGYiIF0gfHwgY29udGludWU7IHByaW50ZiAnTE9DVVNUX09QRU4gJXNcbicgIiQoaGVhZCAtYyA0MDAwICIkZiIgfCB0ciAtZCAnXHJcbicpIjsgcm0gLWYgIiRmIjsgZG9uZTsgfQp3aGlsZSBraWxsIC0wICIkcGlkIiAyPi9kZXYvbnVsbDsgZG8gcmVsYXk7IHNsZWVwIDAuMjsgZG9uZQp3YWl0ICIkcGlkIjsgY29kZT0kPwpyZWxheQp0YWlsIC1uIDUgIiRPL3NhaWQiIHwgdHIgLWQgJ1xyJyB8IHNlZCAncy9eL0xPQ1VTVF9TQUlEIC8nCnJtIC1yZiAiJE8iCmVjaG8gIkxPQ1VTVF9ET05FICRjb2RlIg== | base64 -d)\""
+      ],
+      "forward": [
+        "codespace",
+        "ssh",
+        "-c",
+        "locust-hearth-x7q9",
+        "--",
+        "-N",
+        "-L",
+        "1455:127.0.0.1:1455"
+      ]
+    }
+  }
+}

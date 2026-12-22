@@ -434,7 +434,7 @@ fn retention_more(s: &State, l: &crate::look::controls::Look) -> El {
 
 pub(super) fn storage_and_retention_section(s: &State, p: &Palette) -> El {
     let priv_state = &s.settings_panel.privacy;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mut section = col().key("privacy-storage-section").w_full().pb(14.0)
         .child(crate::settings_panel::first_section_heading("Privacy & local data", p))
         .child(crate::settings_panel::components::setting_lede(&l, "privacy-record-lede", LOCAL_RECORD_LEDE))

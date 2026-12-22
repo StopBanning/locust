@@ -306,7 +306,7 @@ pub(super) fn chat_status(state: &ChatAppSettings) -> String {
 }
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // ChatAppsSettings.tsx:176–190; shell.css:25722–25754. The label and note remain under a policy.
     let head = text("Chat apps").key("chat-apps-heading").role("heading").level(2)
         .font(rune::TextStyle { weight: 500.0, ..type_::BODY }).color(l.c("text-primary"));
@@ -329,7 +329,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
 
 /// ChatAppsSettings.tsx:193 and Screens.tsx:3526–3538 put this disclosure after the list, in the same box.
 pub(super) fn section_with_more(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     col().w_full().child(section(s, p)).child(chat_more(s, &l))
 }
 

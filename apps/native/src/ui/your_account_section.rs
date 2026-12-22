@@ -243,7 +243,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
 }
 
 pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let acct = &s.settings_panel.account;
     let status = &acct.status;
 

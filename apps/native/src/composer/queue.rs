@@ -179,18 +179,21 @@ pub fn without_queue_of(rows: &[QueuedRow], key: Option<&str>) -> Vec<QueuedRow>
     rows.iter().filter(|r| r.key != key).cloned().collect()
 }
 
+/// `rekey_start_rows` on a copy, for the tests that name Electron's `requeuedTo`.
+#[cfg(test)]
 pub fn requeued_rows(rows: &[QueuedRow], from_key: &str, to_key: &str) -> Vec<QueuedRow> {
-    rows.iter()
-        .map(|row| {
-            if row.key == from_key {
-                let mut r = row.clone();
-                r.key = to_key.to_owned();
-                r
-            } else {
-                row.clone()
-            }
-        })
-        .collect()
+    let mut rows = rows.to_vec();
+    rekey_start_rows(&mut rows, from_key, to_key, false);
+    rows
+}
+
+/// A queue whose start receipt is inconclusive stays held even if a later,
+/// unrelated start consumes its old origin address. Never send it on a guess.
+pub(crate) fn rekey_start_rows(rows: &mut [QueuedRow], from: &str, to: &str, hold: bool) {
+    for row in rows.iter_mut().filter(|row| row.key == from) {
+        row.key = to.to_owned();
+        row.restored |= hold;
+    }
 }
 
 /// Note shown under the queued bubble (Composer.tsx).

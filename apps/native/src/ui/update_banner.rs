@@ -86,7 +86,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     if turn_running(s) {
         return None;
     }
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let installing = s.settings_panel.update_installing;
     let Some(line) = update_banner_line(Some(&s.settings_panel.update), installing) else {
         return s.settings_panel.by_hand.release.as_ref().map(|release| by_hand_view(&l, release));

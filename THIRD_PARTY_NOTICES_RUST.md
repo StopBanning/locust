@@ -4,7 +4,7 @@ Written by `apps/native/scripts/rust-notices.py`; do not edit it by hand. Run th
 `apps/native/Cargo.lock` changes. The copy inside the app holds every licence text in full, after this list,
 under the name in brackets here (`text-...`).
 
-Cargo.lock, without Locust's own entries: `9c24c2ab509f72ec84a377037a191fd751cfe3ac5ea06f35bdb266a5fb34cc80`
+Cargo.lock, without Locust's own entries: `b90f6d2f15e6d7bf633ae743adf0797005d02c3e64b564370c04e6eb185a06e8`
 
 The 396 libraries below are compiled into Locust for the Mac. Each licence is the one the library's
 own manifest names, and each text is the one in its own source folder. Rust's standard library is compiled in

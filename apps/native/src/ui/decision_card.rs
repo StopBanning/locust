@@ -218,7 +218,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let decision = std::sync::Arc::new(current_decision(s)?);
     let refusal = s.decision_refusal.as_ref().filter(|(card, _)| *card == decision.source).map(|(_, line)| line.clone());
     let standing = decision_standing(s);
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // The card grows with the reply (shell.css `.lc-decision__*`): the question and notes at `--lc-text-ask`, the labels
     // at `--lc-text-said`, the foot at `--lc-text-ask-foot`.
     let sizes = locust_core::workspace_settings::ask_sizes(&s.settings_panel.settings.reply_size);

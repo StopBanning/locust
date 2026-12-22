@@ -7450,6 +7450,21 @@ fn the_message_box_keeps_its_buttons_on_the_last_line_as_the_field_grows() {
     assert!((centre(plus) - centre(send)).abs() <= 1.0, "the + shares the last line's centre: {plus:?} {send:?}");
 }
 
+// Not one of Electron's cases: Chromium's own sheet breaks a word too long for a line in every `<textarea>`, and
+// shell.css leaves it so. Here the end of a long address or a pointed-at tag ran past the box (seen 22 Dec 2026).
+#[test]
+fn a_word_too_long_for_a_line_breaks_in_the_message_box() {
+    let (_dirs, _store, mut rt) = window();
+    settle(&mut rt);
+    let one = rect_of(&rt, "composer");
+    let long = "https://example.com/".to_owned() + &"abcdefghij".repeat(30);
+    rt.update(|s, _| s.draft = TextEdit::new(&long));
+    settle(&mut rt);
+    let field = rect_of(&rt, "composer");
+    assert!(field[3] > one[3] + 20.0, "the word takes more lines: {one:?} -> {field:?}");
+    assert!((field[2] - one[2]).abs() <= 0.5, "and the box is no wider: {one:?} -> {field:?}");
+}
+
 // case: makes one line of text as tall as the send, so they share a centre
 #[test]
 fn the_message_box_makes_one_line_as_tall_as_send() {

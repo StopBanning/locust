@@ -67,7 +67,7 @@ pub(super) fn applies(s: &State) -> bool {
 pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
     let target = own_branch_teammate(s)?;
     let (id, name, folder) = &target;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let open = s.review.as_ref().is_some_and(|r| r.teammate_id == *id && r.folder == *folder);
     let mut icon = crate::look::controls::head_icon(
         &crate::look::icons::DIFF,
@@ -587,7 +587,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
         return None;
     }
     let r = s.review.as_ref()?;
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let title = match &r.review {
         None => "Reading the branch…".to_owned(),
         Some(review) => match &review.against {

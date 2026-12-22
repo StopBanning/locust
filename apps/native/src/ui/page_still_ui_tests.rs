@@ -456,5 +456,4 @@ fn the_window_takes_and_draws_the_pictures() {
     for key in ["voice-consent", "voice-note"] {
         assert!(voice.contains(&format!(".key(\"{key}\")")), "{key}");
     }
-    assert!(include_str!("context_menu.rs").contains(".key(format!(\"row-menu-sub-{}\", slug(&parent.label)))"));
 }

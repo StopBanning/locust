@@ -6,8 +6,12 @@
 //! first record; frames without one never touch it.
 use super::*;
 
-/// Backdrop-blurred elements per frame. Elements past this many draw only their fill.
-pub const MAX_BACKDROP_BLURS: usize = 4;
+/// Backdrop-blurred elements per frame. Elements past this many draw only their fill. They are
+/// counted in paint order, so the ones that lose their blur are the topmost.
+///
+/// Locust patch: 24, not 4 (apps/native/RUNE.md counts them). The room costs 2 KB of uniform
+/// buffer a blur, taken with the first one; everything else is paid per blur drawn.
+pub const MAX_BACKDROP_BLURS: usize = 24;
 
 /// Pyramid levels below the backdrop, the first at half resolution.
 const MIPS: u32 = 7;
@@ -387,7 +391,7 @@ impl Renderer {
         blur.ensure_pyramid(device, need, cap);
         let Some(pyramid) = &blur.pyramid else { return };
         let extent = [pyramid.size[0] as f32 * 2.0, pyramid.size[1] as f32 * 2.0];
-        let mut levels_data = vec![0u8; MAX_BACKDROP_BLURS * SLOTS * SLOT as usize];
+        let mut levels_data = vec![0u8; placed.len() * SLOTS * SLOT as usize];
         for (slot, (at, n, share, region, origin)) in placed.into_iter().enumerate() {
             let inside = [(region[0] - origin[0]) / extent[0], (region[1] - origin[1]) / extent[1],
                 (region[2] - origin[0]) / extent[0], (region[3] - origin[1]) / extent[1]];

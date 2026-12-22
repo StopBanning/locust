@@ -53,7 +53,7 @@ fn add(s: &mut State, profile: Profile) {
 }
 /// BrowserToggle.tsx: the globe in the toolbar.
 pub(super) fn toggle(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let refusal = locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "browser");
     let open = crate::invariants::lock(&s.browser.host).open && refusal.is_none();
     let label = match refusal {
@@ -171,7 +171,12 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             )),
         };
         crate::invariants::lock(&s.browser.host).refusal = refusal;
-        crate::browser_tools::install(s.browser.host.clone());
+        // Chosen for the whole process (`browser_tools::install`): a test window that chose itself put the browser's tools
+        // in every other test's Codex turn, which the fake agent refuses outside read-only. On a Mac a test has no
+        // browser view and never gets here (`attached`); elsewhere it would.
+        if cfg!(any(not(test), target_os = "macos")) {
+            crate::browser_tools::install(s.browser.host.clone());
+        }
         s.browser.initialized = true;
         #[cfg(target_os = "macos")]
         {
@@ -541,7 +546,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     if !h.open {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let active = h.tabs.iter().find(|t| Some(t.id) == h.active).or(h.tabs.first());
     let own = active.and_then(|t| t.profile.0.as_ref()).and_then(|id| h.profiles.iter().find(|(p, _)| p == id));
 

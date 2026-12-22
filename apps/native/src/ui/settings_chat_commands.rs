@@ -136,7 +136,7 @@ fn heading(l: &Look, label: &'static str) -> El {
 }
 
 pub(in crate) fn settings_commands(s: &State, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let chat = &s.own_commands.settings;
     let current = scope(s);
     let same_scope = chat.scope == current;
@@ -159,7 +159,7 @@ pub(in crate) fn settings_commands(s: &State, p: &Palette) -> El {
 }
 
 pub(in crate) fn settings_syntax(p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     components::settings_box(&l, "chat-commands-syntax", col().w_full()
         .child(heading(&l, "How to write one").mb(4.0))
         .child(components::note(&l, SYNTAX).pretty_lines().key("chat-commands-help"))).mb(20.0)

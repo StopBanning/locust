@@ -18,7 +18,7 @@ use crate::claude_cloud::CloudSendResult;
 use crate::door_cloud::{CloudChat, CloudRead, CloudStart};
 use crate::engine::Teammate;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -465,12 +465,65 @@ impl VoiceScope {
     }
 }
 
+/// Starts own a conversation through the host call, without holding this lock.
+/// An end that looks while the row is out of the queue must survive that claim.
+#[derive(Default)]
+struct Starting(HashMap<String, Option<String>>);
+
+impl Starting {
+    fn contains(&self, id: &str) -> bool {
+        self.0.contains_key(id)
+    }
+
+    fn insert(&mut self, id: String) -> bool {
+        match self.0.entry(id) {
+            std::collections::hash_map::Entry::Vacant(slot) => { slot.insert(None); true }
+            std::collections::hash_map::Entry::Occupied(_) => false,
+        }
+    }
+
+    fn release(&mut self, id: &str) -> Option<String> {
+        self.0.remove(id).flatten()
+    }
+
+    fn wake_all(&mut self, ended: &str) {
+        for wake in self.0.values_mut() {
+            *wake = Some(ended.to_owned());
+        }
+    }
+
+    fn wake(&mut self, id: &str, ended: &str) {
+        if let Some(wake) = self.0.get_mut(id) {
+            *wake = Some(ended.to_owned());
+        }
+    }
+
+    /// Check for an end and either keep or release the claim in one operation.
+    fn after_drain(&mut self, id: &str) -> Option<String> {
+        let missed = self.0.get_mut(id).and_then(Option::take);
+        if missed.is_none() {
+            self.release(id);
+        }
+        missed
+    }
+
+    #[cfg(test)]
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 /// The door's tools, over a `Locust`.
 pub struct Tools<L: Locust> {
     pub locust: L,
     voice: Option<std::sync::Arc<VoiceScope>>,
     /// Conversations a send_message is starting the next turn of, claimed before the first read.
-    starting: Mutex<HashSet<String>>,
+    starting: Mutex<Starting>,
     /// The routines this server started: their status is readable here; a person's own runs are not.
     routines_started: Mutex<HashSet<String>>,
     /// Turns a message was just queued behind, looked at again when send_message lets its claim go.
@@ -482,7 +535,7 @@ impl<L: Locust> Tools<L> {
         Self {
             locust,
             voice: None,
-            starting: Mutex::new(HashSet::new()),
+            starting: Mutex::new(Starting::default()),
             routines_started: Mutex::new(HashSet::new()),
             drain_after: Mutex::new(Vec::new()),
         }
@@ -1651,7 +1704,10 @@ impl<L: Locust> Tools<L> {
             }
         }
         let result = self.answer_question_claimed(id, args);
-        self.starting.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        let missed = crate::invariants::lock(&self.starting).release(id);
+        if let Some(ended) = missed {
+            self.drain_waiting(&ended);
+        }
         result
     }
 
@@ -1717,12 +1773,15 @@ impl<L: Locust> Tools<L> {
         }
         let result = self.send_or_read_claimed(id, sending, args);
         if sending {
-            self.starting.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+            let missed = crate::invariants::lock(&self.starting).release(id);
             let behind = std::mem::take(&mut *crate::invariants::lock(&self.drain_after));
             for mission in behind {
-                if !self.locust.live(&mission) {
-                    self.drain(&mission);
+                if missed.as_deref() != Some(&mission) && !self.locust.live(&mission) {
+                    self.drain_waiting(&mission);
                 }
+            }
+            if let Some(ended) = missed {
+                self.drain_waiting(&ended);
             }
         }
         result
@@ -1837,11 +1896,13 @@ impl<L: Locust> Tools<L> {
     /// next ones waiting behind the turn it starts. Only after a turn that COMPLETED; after a failed or stopped one they
     /// are held for the person, with the reason.
     pub fn drain(&self, ended: &str) {
-        let Some(queue) = self.locust.app_queue() else { return };
-        let Ok(rows) = queue.list() else { return };
-        if rows.iter().all(|r| r.held.is_some()) {
-            return;
-        }
+        // Publish before looking at disk: the only row may have been taken,
+        // and put_back on Busy has not had a chance to restore it.
+        crate::invariants::lock(&self.starting).wake_all(ended);
+        self.drain_waiting(ended);
+    }
+
+    fn wait_for_slot(&self, ended: &str) {
         // The run's end steps come before its slot is let go: wait for it to be over, briefly.
         for _ in 0..40 {
             if !self.locust.live(ended) {
@@ -1849,6 +1910,15 @@ impl<L: Locust> Tools<L> {
             }
             self.locust.pause(250);
         }
+    }
+
+    fn drain_waiting(&self, ended: &str) {
+        let Some(queue) = self.locust.app_queue() else { return };
+        let Ok(rows) = queue.list() else { return };
+        if rows.iter().all(|r| r.held.is_some()) {
+            return;
+        }
+        self.wait_for_slot(ended);
         let mut conversations: Vec<String> = Vec::new();
         for row in rows.iter().filter(|r| r.held.is_none()) {
             if !conversations.contains(&row.conversation_id) {
@@ -1858,13 +1928,19 @@ impl<L: Locust> Tools<L> {
         for conversation in conversations {
             {
                 let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
-                if starting.contains(&conversation) {
+                if !starting.insert(conversation.clone()) {
+                    // This claim may have been taken after we first published the end.
+                    starting.wake(&conversation, ended);
                     continue;
                 }
-                starting.insert(conversation.clone());
             }
             self.drain_one(&queue, &conversation, ended);
-            self.starting.lock().unwrap_or_else(|e| e.into_inner()).remove(&conversation);
+            loop {
+                let missed = crate::invariants::lock(&self.starting).after_drain(&conversation);
+                let Some(ended) = missed else { break };
+                self.wait_for_slot(&ended);
+                self.drain_one(&queue, &conversation, &ended);
+            }
         }
     }
 

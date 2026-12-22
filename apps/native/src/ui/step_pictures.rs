@@ -204,14 +204,8 @@ fn card(image: &rune::Image, path: &str, caption: Option<&str>, open: bool, focu
 
 /// The shared surface around the zoom controls. Liquid floats over the picture (shell.css:25376-25409,
 /// 25479-25487 at 3f8b2e0b2), so frost the content already painted behind it, not the desktop.
-fn zoom_tools_surface(tools: El, l: &crate::look::controls::Look, liquid: bool, dark: bool) -> El {
-    if liquid {
-        let tint = if dark { color("#1e2122").alpha(0.68) } else { color("#fcfbf9").alpha(0.74) };
-        let rim = Color::WHITE.alpha(if dark { 0.13 } else { 0.55 });
-        tools.fill(tint).border(1.0, rim).backdrop_blur(26.0)
-    } else {
-        tools.fill(l.c("bg-raised")).border(1.0, l.c("border-hairline"))
-    }
+fn zoom_tools_surface(s: &State, tools: El, l: &crate::look::controls::Look) -> El {
+    crate::window_glass::frosted_surface(s, l.dark, tools.fill(l.c("bg-raised")).border(1.0, l.c("border-hairline")))
 }
 
 /// The picture in the file viewer, zoomed and panned in its own pane (ZoomableImage.tsx at 3f8b2e0b2). The pane fills
@@ -250,7 +244,7 @@ pub(super) fn viewer_picture(s: &State, image: &rune::Image, path: &str, p: &Pal
     };
     let fit = |s: &mut State| s.viewer_image_view = None;
 
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let liquid = crate::window_glass::liquid(s);
     // Liquid overrides `--lc-bg-control` in shell.css:25399,25417.
     let control_hover = if liquid { Color::WHITE.alpha(if p.dark { 0.065 } else { 0.45 }) } else { l.c("bg-control") };
@@ -323,7 +317,7 @@ pub(super) fn viewer_picture(s: &State, image: &rune::Image, path: &str, p: &Pal
         .child(fit_btn)
         .child(zoom_in)
         .child(actual_btn);
-    tools = zoom_tools_surface(tools, &l, liquid, p.dark);
+    tools = zoom_tools_surface(s, tools, &l);
     for shadow in l.t.shadows("shadow-dropdown") {
         tools = tools.box_shadow(shadow);
     }
@@ -422,7 +416,7 @@ pub(super) fn activity_file_picture(s: &State, path: &str, after_preview: bool, 
     // AttachedImage.tsx:9 checks the image type before asking the workspace reader.
     if !locust_core::image_files::is_image_path(path) { return None; }
     let image = thread_picture(s, path)?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let card = card(&image, path, None, true, l.c("focus-ring"))?;
     Some(activity_picture_frame(path, after_preview, &l, card))
 }
@@ -430,7 +424,7 @@ pub(super) fn activity_file_picture(s: &State, path: &str, after_preview: bool, 
 pub(super) fn column_activity_picture(s: &State, column: &super::compare_view::ColumnFiles, path: &str, after_preview: bool, p: &Palette) -> Option<El> {
     if !locust_core::image_files::is_image_path(path) { return None; }
     let image = column_picture(s, column, path)?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mut card = card(&image, path, None, false, l.c("focus-ring"))?;
     let (name, file) = (format!("Open {path}"), path.to_owned());
     let column = column.clone();
@@ -473,7 +467,7 @@ pub(super) fn reply_pictures(s: &State, body: &str) -> HashMap<String, rune::Ima
 
 /// A local Markdown picture with the caption (even an explicitly empty one) beneath it.
 pub(super) fn reply_picture_card(image: &rune::Image, src: &str, alt: &str, open: bool, p: &Palette) -> Option<El> {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let picture = card(image, src, Some(alt), open, l.c("focus-ring"))?;
     Some(col().w_full().gap(l.t.px("space-2")).py(l.t.px("space-4"))
         .child(row().w_full().child(picture))

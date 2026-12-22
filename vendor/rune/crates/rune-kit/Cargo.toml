@@ -7,9 +7,8 @@ description = "Generic, themable components for Rune. Components read only seman
 
 [dependencies]
 rune = { path = "../rune", default-features = false }
-# Locust patch: rune-mermaid is not in this copy (vendor/rune), so it comes from git at the same pin; the app's
-# [patch] points its `rune` at the copy.
-rune-mermaid = { git = "https://github.com/anomalyco/rune", rev = "39301f6793266450a057f270da06b048a689be96", optional = true }
+# Locust uses the matching copy of rune-mermaid at the same Rune pin.
+rune-mermaid = { path = "../rune-mermaid", optional = true }
 rune-motion = { path = "../rune-motion" }
 unicode-segmentation = "1.13"
 pulldown-cmark = { version = "0.13", default-features = false, optional = true }

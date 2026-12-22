@@ -54,7 +54,7 @@ pub(crate) fn view(s: &crate::State, mission: Option<&str>, p: &crate::Palette) 
     let mission = mission?;
     let key = format!("turn-memory-{mission}");
     let open = s.activity_open.get(&key).copied().unwrap_or(false);
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let summary = memory_card_summary(&lines);
     let chevron = if open { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
     let toggle = key.clone();

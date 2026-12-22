@@ -310,8 +310,6 @@ pub const CONTROL_TAG_PX: f32 = 11.0;
 pub const DIALOG_FRAME_TITLE_PX: f32 = 15.0;
 /// Github pairing code.
 pub const GITHUB_PAIRING_CODE_PX: f32 = 16.0;
-/// Home shortcut chip label.
-pub const HOME_SHORTCUT_CHIP_LABEL_PX: f32 = 13.0;
 /// Home starter label.
 pub const HOME_STARTER_LABEL: TextStyle = TextStyle::new(13.5, 500.0); // shell.css:24–30,6594–6598; tokens.css text-body.
 /// Keyboard sheet cap. See Electron shell.css:25270–25285 (c39072cb9).

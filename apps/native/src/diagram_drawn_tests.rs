@@ -3,8 +3,8 @@
 //! and the caption under a fence it does not draw. Expected words and sizes are Electron's (shared/diagram.ts's test).
 //!
 //! Electron draws a diagram in a hidden web view that answers with an SVG; the window draws it in-process with
-//! rune-mermaid, so the cases about the page's SVG answer, its view lifecycle and its parser's own diagnostics
-//! have no Rust counterpart. Closed artwork reuse and recency do apply and are checked through the real reply.
+//! rune-mermaid, so the page's SVG answer and view lifecycle have no Rust counterpart. Rune gives its own
+//! parser reason; closed artwork reuse and recency are checked through the real reply.
 use super::*;
 
 /// The reply drawn headless: each element's (key, role, text, label).
@@ -71,6 +71,16 @@ fn says_mermaids_reason_as_one_short_line() {
     let d = drawn(&fence("mermaid", "this is not one Mermaid knows"));
     let caption = texts(&d).into_iter().find(|t| t.starts_with("Not drawn as a diagram")).expect("a caption");
     assert!(!caption.contains('\n'), "{caption}");
+}
+
+// case: passes on Mermaid's reason for text it cannot read, keeping the view
+#[test]
+fn passes_on_runes_reason_for_text_it_cannot_read() {
+    let d = drawn(&fence("mermaid", "graph TD\n  A -->> ??"));
+    assert!(!has_diagram(&d), "{d:?}");
+    let text = texts(&d);
+    assert!(text.iter().any(|t| t.contains("A -->> ??")), "{text:?}");
+    assert!(text.iter().any(|t| t == "Not drawn as a diagram (Line 2: could not read ‘A --›› ??’). Its text is above, as written."), "{text:?}");
 }
 
 #[test]
@@ -146,4 +156,16 @@ fn mounted_reply_keeps_the_most_recently_shown_diagram_artwork() {
     assert_eq!(builds(), before + 65, "the diagram shown again was kept instead of the next-oldest");
     show(1);
     assert_eq!(builds(), before + 66, "the least recently shown diagram was evicted");
+}
+
+#[test]
+fn class_v2_and_header_line_sequences_draw_with_their_kind() {
+    for (src, kind) in [
+        ("classDiagram-v2\nA <|-- B", "Class diagram"),
+        ("sequenceDiagram;A->>B: One; B->>A: Two", "Sequence diagram"),
+    ] {
+        let d = drawn(&fence("mermaid", src));
+        assert!(has_diagram(&d), "{d:?}");
+        assert!(texts(&d).iter().any(|t| t == kind), "{d:?}");
+    }
 }

@@ -80,6 +80,7 @@ impl DraftAtPress {
 }
 
 enum Intent {
+    Rekey { from: String, to: String, hold: bool },
     Add {
         row: composer::QueuedRow,
         draft: Option<(DraftAtPress, String, bool, bool)>,
@@ -123,6 +124,15 @@ fn defer(s: &mut State, intent: Intent) -> bool {
     true
 }
 
+/// A start receipt may beat the disk answer for a queued message. Put its address
+/// change behind those edits so their old write cannot put the message back on pending.
+pub(super) fn rekey(s: &mut State, from: &str, to: &str, hold: bool) {
+    let prior_edit = s.queue_io.writing.is_some() || !s.queue_io.deferred.is_empty();
+    if prior_edit || s.queue_io.reading() || s.queue_rows.iter().any(|row| row.key == from) {
+        defer(s, Intent::Rekey { from: from.to_owned(), to: to.to_owned(), hold });
+    }
+}
+
 /// Toolbar-originated additions (such as Compact) leave the draft alone.
 pub(super) fn add(s: &mut State, text: String, attachments: Vec<String>) -> bool {
     if !crate::send_away::claim_queue(s) { return false; }
@@ -153,6 +163,12 @@ fn start_edit(s: &mut State) {
     if s.queue_io.blocked() || s.queue_in_flight.is_some() { return; }
     while let Some(mut intent) = s.queue_io.deferred.pop_front() {
         let rows = match &mut intent {
+            Intent::Rekey { from, to, hold } => {
+                if !s.queue_rows.iter().any(|row| row.key == *from) { continue; }
+                let mut rows = s.queue_rows.clone();
+                composer::queue::rekey_start_rows(&mut rows, from, to, *hold);
+                rows
+            }
             Intent::Add { row, .. } => {
                 let mut rows = s.queue_rows.clone();
                 rows.push(row.clone());
@@ -207,7 +223,11 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
         Some(Answer::Read(result)) => {
             s.queue_io.readable = Some(result.is_ok());
             match result {
-                Ok(rows) => { s.queue_rows = rows; s.queue_error = None; }
+                Ok(mut rows) => {
+                    composer::queue_store::recover_starting_keys(&mut rows);
+                    s.queue_rows = rows;
+                    s.queue_error = None;
+                }
                 Err(message) => {
                     s.queue_io.deferred.clear();
                     s.queue_error = Some(format!("Saved messages could not be read. Reopen Locust to try again; the saved file has been kept. ({message})"));
@@ -225,6 +245,10 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
                     }
                     Err(message) => {
                         s.queue_error = Some(format!("This queue change was not saved. Your queued messages are still here; try again. ({message})"));
+                        if let Intent::Rekey { from, to, .. } = &intent {
+                            composer::queue::rekey_start_rows(&mut s.queue_rows, from, to, true);
+                            if s.queue_send_now.as_ref() == Some(to) { s.queue_send_now = None; }
+                        }
                         if let Intent::Send { row, .. } = intent
                             && let Some(front) = s.queue_rows.iter_mut().find(|front| front.key == row.key && front.id == row.id)
                         {

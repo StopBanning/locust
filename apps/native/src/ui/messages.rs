@@ -34,7 +34,7 @@ fn thread_face(s: &State, key: &str, size: f32, p: &Palette) -> El {
     let look = owner.and_then(|t| s.looks.get(&t.id)).or_else(|| owner.is_none().then_some(&plain));
     let (shape, _, hue) = crate::look::faces::bot_of(id, look);
     crate::look::faces::face(s.image_cache.as_deref(), id, "", look, size,
-        s.settings_panel.settings.terminal_faces, &crate::look::controls::Look::new(p.dark))
+        s.settings_panel.settings.terminal_faces, &crate::look::controls::Look::of(p))
         .key(format!("thread-face-{key}-{shape}-{hue}"))
 }
 
@@ -54,7 +54,7 @@ fn live_thread_face(s: &State, live: &locust_core::thread_view::LiveLine, p: &Pa
     } else {
         FaceActivity::Working
     };
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let key = format!("thread-face-live-{shape}-{hue}");
     col().size(34.0, 34.0).key(key).child(crate::look::faces::bot_face_with_look(
         s, "thread-live", id, look, 34.0,
@@ -94,7 +94,7 @@ pub(super) fn cold_start_note(s: &State, items: &[ledger::Item], meta: &ledger::
 /// register, left-ruled and left-aligned (border-left 2px `--lc-border-button`, padding 2px 0 2px 10px, at most 640
 /// wide, `--lc-text-description` in muted), never centred like a boundary.
 pub(crate) fn thread_note(words: &str, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     row()
         .max_w(640.0)
         .py(2.0)
@@ -128,7 +128,7 @@ fn other_app_origin(snapshot: &ledger::Snapshot, p: &Palette) -> Option<El> {
 /// The origin and start date share Electron's centered marker. The shell.css
 /// :25928,25961–25966 cascade wins over :940–947 and :54–56's lc-mono.
 fn sentence_case_thread_marker(words: &str, key: &str, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     row().w_full().justify_center().key(key.to_owned()).label(words.to_owned())
         .child(text(words.to_owned()).key(format!("{key}-words"))
             .font(type_::FACT_LABEL.lh(12.0 * type_::LEADING)).color(l.c("text-secondary")))
@@ -194,7 +194,7 @@ pub(super) fn cloud_files_here(s: &State, mission: &str) -> Option<bool> {
 }
 
 fn cloud_marker(place: &locust_core::cloud_turns::CloudPlace, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let which = place.branch.as_ref().map_or_else(
         || format!("{} · 2 CPUs, 8 GB", place.repository),
         |branch| format!("{} · {branch} · 2 CPUs, 8 GB", place.repository),
@@ -223,7 +223,7 @@ fn sent_file_picture(s: &State, path: &str, key: String, l: &crate::look::contro
 /// `.lc-sentfiles` and `.lc-sentfile` (Thread.tsx:1518–1557, shell.css:1126–1168 at 3f8b2e0b2): right-aligned under the
 /// user's bubble, at most 78% wide, wrapping pills with a thumbnail or 12px file icon and mono caption path.
 pub(super) fn sent_files_row(s: &State, files: &[String], scope: &str, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let label = crate::look::type_::SIDEBAR_MONO_CAPTION;
     let name_style = label.lh(label.size * type_::LEADING);
     let primary = l.c("text-primary");
@@ -357,7 +357,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             && crate::compare_view::kept_tune_banner(compare).is_none()
         {
             let id = compare.compare_id.clone();
-            let l = crate::look::controls::Look::new(p.dark);
+            let l = crate::look::controls::Look::of(p);
             column_opened = true;
             messages = messages.child(crate::look::controls::button(
                 &l, "Open the comparison", crate::look::controls::Tone::Neutral, false,
@@ -616,7 +616,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 if crate::failed_turn_cards::carry_on_held_back(s) {
                     continue;
                 }
-                let l = crate::look::controls::Look::new(p.dark);
+                let l = crate::look::controls::Look::of(p);
                 // `.lc-rerun`: the reason in muted words beside one press for the agent Locust suggests, on a green
                 // rule; every other agent is behind "Choose another agent". Indented 36 inside the thread's width: a
                 // row whose first cell is the indent, so nothing runs past.
@@ -734,7 +734,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     // Thread.tsx:1505–1529: the pencil belongs to this bubble, even though
                     // shell.css:972–995 draws it outside the left edge and out of flow.
                     let mut bubble = if let Some(edit) = edit {
-                        let space = crate::look::controls::Look::new(p.dark).t.px("space-3");
+                        let space = crate::look::controls::Look::of(p).t.px("space-3");
                         row().shrink().hover_group_focus()
                             .child(words)
                             .child(row().key("earlier-message-pencil-pocket")
@@ -1110,7 +1110,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         // (lc-livestep__label `min-width: 0; overflow: hidden`, lc-livestep__peek `flex: none`).
         // `.lc-livestep` (shell.css:10052): one row, its parts `--lc-space-4` (8) apart: the face, the orb and word, the
         // clock, the quiet note, the plan's step.
-        let tokens = crate::look::controls::Look::new(p.dark).t;
+        let tokens = crate::look::controls::Look::of(p).t;
         // In ThreadItems.tsx:1143–1171 the orb and word share the register:
         // its space-3 gap (shell.css:10123–10129) plus the orb's 6px margin
         // (:21743–21748). This Rune row already contributes its outer gap.
@@ -1118,7 +1118,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         let mut line = row().w_full().center_y().gap(LIVE_GAP)
             // .lc-livestep (shell.css:10043–10047) pads the face, action
             // and caption together, whether the whole plan is in sight or not.
-            .py(crate::look::controls::Look::new(p.dark).t.px("space-3"))
+            .py(crate::look::controls::Look::of(p).t.px("space-3"))
             .child(live_thread_face(s, &live, p))
             // The same live projection supplies the register, words and orb.
             .children(crate::look::orb::view(
@@ -1127,7 +1127,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             // The headline is the label's hover title too, for a row that ellipsizes (lc-livestep__label's `title`).
             // The word sweeps (`.lc-sweep`): a painted word with a highlight passing over it, so it is never stale text.
             .child(watch_live_paint(
-                crate::working_shimmer::live_word(&words, s.frame_clock, p.muted, crate::look::controls::Look::new(p.dark).c("text-name"), s.reduced_motion.get() || stopping, &s.peaks)
+                crate::working_shimmer::live_word(&words, s.frame_clock, p.muted, crate::look::controls::Look::of(p).c("text-name"), s.reduced_motion.get() || stopping, &s.peaks)
                     .key("live-step-label").shrink().truncate().help(headline),
                 track_live_paint, |s| &mut s.live_word_on_screen,
             ));
@@ -1144,7 +1144,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         // ThreadItems.tsx:1239–1247; shell.css:10167–10180: the quiet caption
         // puts the font-inheriting link exactly one space-2 after its own text.
         if !stopping && let Some(mins) = quiet_minutes(s, &live, now) {
-            let amber = crate::look::controls::Look::new(p.dark).c("amber-text");
+            let amber = crate::look::controls::Look::of(p).c("amber-text");
             line = line.child(
                 row().key("live-step-quiet").center_y().shrink_weight(0.0)
                     .child(live_rail_dot("live-step-quiet-dot", amber))
@@ -1156,7 +1156,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             );
         }
         if let Some(step) = &live.detail {
-            let look = crate::look::controls::Look::new(p.dark);
+            let look = crate::look::controls::Look::of(p);
             // ThreadItems.tsx:1139: "step N of M" with the turn's plan is the plan's control (`peek`, PlanPeek); any other
             // aside is the line's note (`rest`, `.lc-livestep__note .lc-livestep__meta`).
             if !stopping && let Some(steps) = live.plan.as_deref().filter(|steps| !steps.is_empty()) {
@@ -1323,7 +1323,7 @@ fn send_again_source(s: &State) -> Option<(String, Option<String>, Option<String
 
 fn send_again_row(s: &State, words: String, tools_reported_when_done: bool, p: &Palette) -> El {
     let source = send_again_source(s);
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mut line = row().key("send-again").w_full().gap(10.0).center_y();
     if !tools_reported_when_done {
         line = line.child(text(locust_core::sent_again::NOTHING_TO_REPEAT).font(type_::LABEL).color(p.muted).grow(1.0).shrink().wrap());
@@ -1351,7 +1351,7 @@ fn send_again_row(s: &State, words: String, tools_reported_when_done: bool, p: &
 /// Run again with edits allowed: the mode switched to Accept edits on the message box, and the same words sent in it
 /// (App.tsx `onRunWithEdits`: `setMode('accept-edits')`, `startMission(prompt, 'accept-edits')`). What is in the box stays.
 fn run_with_edits_row(prompt: String, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     row().key("run-with-edits").w_full().gap(10.0).center_y()
         .child(text(locust_core::thread_view::MODE_REFUSED_SENTENCE).font(type_::LABEL).color(p.muted).grow(1.0).shrink().wrap())
         .child(
@@ -1368,7 +1368,7 @@ fn run_with_edits_row(prompt: String, p: &Palette) -> El {
 }
 
 fn finished_runtime_notices(notices: &[locust_core::activity_trace::Notice], scope: &str, p: &Palette) -> Vec<El> {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     notices.iter().enumerate().map(|(n, notice)| {
         let runtime = locust_core::engine::runtime_name(&notice.source);
         let level = if notice.level == "info" { "note" } else { notice.level.as_str() };
@@ -1417,7 +1417,7 @@ fn finished_turn_meta(
     copy: Option<El>,
     p: &Palette,
 ) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // Unitless line-height inherits separately for the UI words and the mono
     // time (shell.css:12359–12364,15072–15075).
     let body = type_::BODY.lh(type_::BODY.size * TRACE_LEADING);
@@ -1619,7 +1619,7 @@ fn failed_turn_rows(mut messages: El, items: &[ledger::Item], s: &State, p: &Pal
                 messages = messages.child(text(note).key("run-again-note").font(type_::LABEL).color(p.muted).w_full().wrap());
             }
             Some(RunAgainOffer::RunAgain) => {
-                let l = crate::look::controls::Look::new(p.dark);
+                let l = crate::look::controls::Look::of(p);
                 let prompt = meta.prompt.clone();
                 messages = messages.child(
                     row().key("run-again").w_full().gap(10.0).center_y()
@@ -2839,7 +2839,7 @@ mod messages_sent_files_tests;
 /// 567-576): `.lc-midturn` stacks the bubble over its mark at the column's end, `--lc-space-2` apart (shell.css@3dd0bca:
 /// 26289-26298), and the mark is `--lc-text-description`, muted.
 pub(crate) fn said_mid_turn(said: &str, from: &str, app: Option<&str>, s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let size = locust_core::workspace_settings::ask_sizes(&s.settings_panel.settings.reply_size).said;
     let bubble = pull_request_chip::linked_words(said, type_::said(size), p)
         .py(12.0)

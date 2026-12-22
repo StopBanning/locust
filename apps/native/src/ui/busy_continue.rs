@@ -11,7 +11,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     if !pane.snapshot.busy_continue || turn_running(s) || s.flight.is_some() || s.sending.is_pending() {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // `.lc-rerun`: the sentence in muted words beside one press.
     Some(
         row()

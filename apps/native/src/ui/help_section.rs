@@ -18,7 +18,7 @@ pub(crate) const RECEIPT: &[(&str, &str)] = &[
 ];
 
 pub(crate) fn section(_s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mut receipt = col().w_full().gap(8.0).px(10.0).pb(10.0).key("settings-help-receipt");
     for (term, said) in RECEIPT {
         let face = if *term == "Email" { l.ty.mono } else { l.ty.body };

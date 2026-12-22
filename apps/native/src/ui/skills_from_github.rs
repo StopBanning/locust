@@ -269,7 +269,7 @@ fn open(s: &mut State, url: String) {
 }
 
 fn card_rule(p: &Palette) -> Color {
-    crate::look::tokens(p.dark).color("border-card")
+    crate::look::controls::Look::of(p).c("border-card")
 }
 fn amber_text(p: &Palette) -> Color {
     crate::look::tokens(p.dark).color("amber-text")
@@ -281,7 +281,7 @@ const fn reading(style: TextStyle) -> TextStyle {
 }
 
 fn button(label: &str, key: String, primary: bool, disabled: bool, p: &Palette) -> El {
-    let tokens = crate::look::tokens(p.dark);
+    let tokens = crate::look::controls::Look::of(p).t;
     let (h, px, radius, font, ink, fill, edge, hover, opacity) = if primary {
         (32.0, tokens.px("space-6"), tokens.px("radius-button"), reading(type_::REPLY_HEADING_2),
             tokens.color("primary-fg"), tokens.color("primary-bg"), Color::TRANSPARENT,
@@ -393,7 +393,7 @@ fn skill_row(skill: &PreviewSkill, sha: &str, picked: bool, p: &Palette) -> El {
     let held = skill.held.is_some();
     let mut check = row().w(13.0).h(13.0).radius(crate::look::shape::SKILLS_FROM_GITHUB_SKILL_ROW_CHECK).border(1.0, p.muted).center();
     if picked && !held {
-        check = check.fill(p.text).child(rune::icon(&crate::look::icons::CHECK, 11.0).color(p.bg).a11y_hidden());
+        check = check.fill(p.text).child(rune::icon(&crate::look::icons::CHECK, 11.0).color(crate::look::controls::Look::of(p).tick_ink()).a11y_hidden());
     }
     let mut name = row().gap(4.0).center_y().child(
         text(skill.name.clone()).font(reading(type_::REPLY_HEADING_2)).color(if held { p.muted } else { p.text }).wrap(),

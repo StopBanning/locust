@@ -304,7 +304,7 @@ fn field(
 }
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let card = &s.own_models;
     let mut out = col().w_full().gap(l.t.px("space-4")).key("own-models");
     let mut kept_rows = col().w_full().mt(4.0);

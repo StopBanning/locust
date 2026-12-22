@@ -155,7 +155,7 @@ fn poll_remembered(s: &mut State) -> bool {
 pub(super) fn header_chip(s: &State, p: &Palette) -> Option<El> {
     let (id, issue) = s.issues.remembered_issue.as_ref()?;
     if shown_mission(s) != Some(id.as_str()) { return None; }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let words = format!("#{}", issue.number);
     let url = issue.url.clone();
     let face = rune::TextStyle { weight: 400.0, ..crate::look::locust_type().label };
@@ -360,7 +360,7 @@ fn view_at(s: &State, p: &Palette, now: i64) -> Option<El> {
             .child(text(format!("#{} · {}", issue.number, issue.title)).font(type_::LABEL).color(p.secondary)));
     }
     let list = shown(s);
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let t = l.t;
     // Text that sets no size of its own: the list's search (`font: inherit`), its rows and its notes are the body's
     // 13.5 at its 1.55 leading (shell.css:24-38 at 3f8b2e0b2).

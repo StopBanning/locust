@@ -1,0 +1,330 @@
+{
+  "source": "3f8b2e0b2",
+  "calls": {
+    "find": [
+      {
+        "args": [
+          "codespace",
+          "list",
+          "--repo",
+          "acme/hearth",
+          "--json",
+          "name,displayName,state,repository,lastUsedAt",
+          "--limit",
+          "100"
+        ],
+        "timeoutMs": 30000
+      }
+    ],
+    "list": [
+      {
+        "args": [
+          "codespace",
+          "list",
+          "--json",
+          "name,displayName,state,repository,lastUsedAt",
+          "--limit",
+          "100"
+        ],
+        "timeoutMs": 30000
+      }
+    ],
+    "make": [
+      {
+        "args": [
+          "codespace",
+          "create",
+          "--repo",
+          "acme/hearth",
+          "--branch",
+          "main",
+          "--machine",
+          "basicLinux32gb",
+          "--idle-timeout",
+          "10m",
+          "--retention-period",
+          "168h",
+          "--display-name",
+          "locust-hearth",
+          "--default-permissions"
+        ],
+        "timeoutMs": 300000
+      }
+    ],
+    "when_ready": [
+      {
+        "args": [
+          "codespace",
+          "ssh",
+          "-c",
+          "locust-hearth-abc",
+          "--",
+          "tail -n 1 /workspaces/.codespaces/.persistedshare/creation.log 2>/dev/null || true"
+        ],
+        "timeoutMs": 300000
+      }
+    ],
+    "ensure_opencode": [
+      {
+        "args": [
+          "codespace",
+          "ssh",
+          "-c",
+          "locust-hearth-abc",
+          "--",
+          "test \"$(~/.locust/npm/bin/opencode --version 2>/dev/null)\" = 1.18.27 || { mkdir -p ~/.locust/npm && npm i -g --prefix ~/.locust/npm opencode-ai@1.18.27 > /tmp/locust-opencode-install.log 2>&1; }; ~/.locust/npm/bin/opencode --version"
+        ],
+        "timeoutMs": 300000
+      }
+    ],
+    "ensure_claude": [
+      {
+        "args": [
+          "codespace",
+          "ssh",
+          "-c",
+          "locust-hearth-abc",
+          "--",
+          "test \"$(~/.locust/npm/bin/claude --version 2>/dev/null | grep -oE '[0-9]+[.][0-9]+[.][0-9]+' | head -n 1)\" = 2.1.296 || { mkdir -p ~/.locust/npm && npm i -g --prefix ~/.locust/npm @anthropic-ai/claude-code@2.1.296 > /tmp/locust-claude-install.log 2>&1; }; ~/.locust/npm/bin/claude --version; echo \"LOCUST_HOME=$HOME\""
+        ],
+        "timeoutMs": 480000
+      }
+    ],
+    "ensure_codex": [
+      {
+        "args": [
+          "codespace",
+          "ssh",
+          "-c",
+          "locust-hearth-abc",
+          "--",
+          "test \"$(~/.locust/npm/bin/codex --version 2>/dev/null | grep -oE '[0-9]+[.][0-9]+[.][0-9]+' | head -n 1)\" = 0.162.1 || { mkdir -p ~/.locust/npm && npm i -g --prefix ~/.locust/npm @openai/codex@0.162.1 > /tmp/locust-codex-install.log 2>&1; }; ~/.locust/npm/bin/codex --version; echo \"LOCUST_HOME=$HOME\""
+        ],
+        "timeoutMs": 480000
+      }
+    ],
+    "claude_status": [
+      {
+        "args": [
+          "codespace",
+          "ssh",
+          "-c",
+          "locust-hearth-abc",
+          "--",
+          "~/.locust/npm/bin/claude auth status --json; echo \"LOCUST_STATUS=$?\""
+        ],
+        "timeoutMs": 60000
+      }
+    ],
+    "codex_status": [
+      {
+        "args": [
+          "codespace",
+          "ssh",
+          "-c",
+          "locust-hearth-abc",
+          "--",
+          "~/.locust/npm/bin/codex login status; echo \"LOCUST_STATUS=$?\""
+        ],
+        "timeoutMs": 60000
+      }
+    ],
+    "bring": [
+      {
+        "args": [
+          "codespace",
+          "ssh",
+          "-c",
+          "locust-hearth-abc",
+          "--",
+          "bash -lc 'cd /workspaces/hearth && git fetch -q origin && mkdir -p /workspaces/.locust && cat > /tmp/locust-t_ab12cd34.bundle && git bundle verify -q /tmp/locust-t_ab12cd34.bundle && git fetch -q /tmp/locust-t_ab12cd34.bundle refs/locust/t_ab12cd34:refs/locust/t_ab12cd34 && rm -f /tmp/locust-t_ab12cd34.bundle && git worktree add -q --detach /workspaces/.locust/t_ab12cd34 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'"
+        ],
+        "input": "fixture-bundle",
+        "timeoutMs": 300000
+      }
+    ],
+    "count": [
+      {
+        "args": [
+          "codespace",
+          "ssh",
+          "-c",
+          "locust-hearth-abc",
+          "--",
+          "cd '/workspaces/.locust/t_ab12cd34' && git add -A -N . && git diff --numstat aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "timeoutMs": 120000
+      }
+    ],
+    "diff": [
+      {
+        "args": [
+          "codespace",
+          "ssh",
+          "-c",
+          "locust-hearth-abc",
+          "--",
+          "cd '/workspaces/.locust/t_ab12cd34' && git add -A -N . && git diff --numstat aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "timeoutMs": 120000
+      },
+      {
+        "args": [
+          "codespace",
+          "ssh",
+          "-c",
+          "locust-hearth-abc",
+          "--",
+          "cd '/workspaces/.locust/t_ab12cd34' && git add -A -N . && git diff --binary aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "timeoutMs": 120000
+      }
+    ],
+    "settle_here": [
+      {
+        "args": [
+          "codespace",
+          "ssh",
+          "-c",
+          "locust-hearth-abc",
+          "--",
+          "cd '/workspaces/.locust/t_ab12cd34' && git add -A && git -c user.name=Locust -c user.email=cloud@locust.invalid commit -q --allow-empty -F - && git rev-parse HEAD"
+        ],
+        "input": "The change so far, applied to the folder on your computer by Locust\n",
+        "timeoutMs": 60000
+      }
+    ],
+    "settle_pr": [
+      {
+        "args": [
+          "codespace",
+          "ssh",
+          "-c",
+          "locust-hearth-abc",
+          "--",
+          "cd '/workspaces/.locust/t_ab12cd34' && git add -A && git -c user.name=Locust -c user.email=cloud@locust.invalid commit -q --allow-empty -F - && git rev-parse HEAD"
+        ],
+        "input": "The change so far, sent to a pull request on GitHub by Locust\n",
+        "timeoutMs": 60000
+      }
+    ],
+    "discard": [
+      {
+        "args": [
+          "codespace",
+          "ssh",
+          "-c",
+          "locust-hearth-abc",
+          "--",
+          "cd '/workspaces/.locust/t_ab12cd34' && git reset -q --hard aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa && git clean -q -fd"
+        ],
+        "timeoutMs": 60000
+      }
+    ],
+    "carry": [
+      {
+        "args": [
+          "codespace",
+          "ssh",
+          "-c",
+          "locust-hearth-abc",
+          "--",
+          "cd '/workspaces/.locust/t_ab12cd34' && bash -s"
+        ],
+        "input": "set -e\ncommon=$(git rev-parse --git-common-dir)\nmkdir -p \"$common/info\"\ngrep -qxF .locust/ \"$common/info/exclude\" 2>/dev/null || echo .locust/ >> \"$common/info/exclude\"\nmkdir -p '.locust/attachments'\nbase64 -d > '.locust/attachments/shot.png' <<'LOCUST_FILE'\ncG5n\nLOCUST_FILE\necho LOCUST_CARRIED\n",
+        "timeoutMs": 300000
+      }
+    ],
+    "push_new": [
+      {
+        "args": [
+          "codespace",
+          "ssh",
+          "-c",
+          "locust-hearth-abc",
+          "--",
+          "bash -lc 'cat > /tmp/locust-t_ab12cd34.message && cd /workspaces/.locust/t_ab12cd34 && git add -A -N . && git diff --binary aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > /tmp/locust-t_ab12cd34.patch && test -s /tmp/locust-t_ab12cd34.patch && cd /workspaces/hearth && rm -rf /workspaces/.locust/t_ab12cd34-pr && git worktree prune && into=main && { { test -n \"$into\" && git ls-remote --exit-code -q --heads origin \"$into\" > /dev/null; } || into=$(git symbolic-ref --short refs/remotes/origin/HEAD | sed s@^origin/@@); } && git fetch -q origin \"$into\" && git worktree add -q --detach /workspaces/.locust/t_ab12cd34-pr \"origin/$into\" && b=locust/greeting && n=1 && while git ls-remote --exit-code -q --heads origin \"$b\" > /dev/null; do n=$((n+1)); b=locust/greeting-$n; done && cd /workspaces/.locust/t_ab12cd34-pr && git apply --3way --binary /tmp/locust-t_ab12cd34.patch && git add -A && git commit -q -F /tmp/locust-t_ab12cd34.message && git push -q origin \"HEAD:refs/heads/$b\" && cd /workspaces/hearth && git worktree remove --force /workspaces/.locust/t_ab12cd34-pr && rm -f /tmp/locust-t_ab12cd34.patch /tmp/locust-t_ab12cd34.message && echo \"LOCUST_BRANCH=$b\" && echo \"LOCUST_INTO=$into\"'"
+        ],
+        "input": "Add a greeting\n",
+        "timeoutMs": 300000
+      }
+    ],
+    "push_add": [
+      {
+        "args": [
+          "codespace",
+          "ssh",
+          "-c",
+          "locust-hearth-abc",
+          "--",
+          "bash -lc 'cat > /tmp/locust-t_ab12cd34.message && cd /workspaces/.locust/t_ab12cd34 && git add -A -N . && git diff --binary aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > /tmp/locust-t_ab12cd34.patch && test -s /tmp/locust-t_ab12cd34.patch && cd /workspaces/hearth && rm -rf /workspaces/.locust/t_ab12cd34-pr && git worktree prune && into=locust/greeting && git fetch -q origin \"$into\" && git worktree add -q --detach /workspaces/.locust/t_ab12cd34-pr \"origin/$into\" && b=\"$into\" && cd /workspaces/.locust/t_ab12cd34-pr && git apply --3way --binary /tmp/locust-t_ab12cd34.patch && git add -A && git commit -q -F /tmp/locust-t_ab12cd34.message && git push -q origin \"HEAD:refs/heads/$b\" && cd /workspaces/hearth && git worktree remove --force /workspaces/.locust/t_ab12cd34-pr && rm -f /tmp/locust-t_ab12cd34.patch /tmp/locust-t_ab12cd34.message && echo \"LOCUST_BRANCH=$b\" && echo \"LOCUST_INTO=$into\"'"
+        ],
+        "input": "Add a greeting\n",
+        "timeoutMs": 300000
+      }
+    ],
+    "open_pr": [
+      {
+        "args": [
+          "pr",
+          "create",
+          "--repo",
+          "acme/hearth",
+          "--head=locust/greeting",
+          "--base=main",
+          "--title=--draft",
+          "--body=A fixture"
+        ],
+        "timeoutMs": 60000
+      }
+    ],
+    "pr_open": [
+      {
+        "args": [
+          "pr",
+          "view",
+          "12",
+          "--repo",
+          "acme/hearth",
+          "--json",
+          "state"
+        ],
+        "timeoutMs": 30000
+      }
+    ],
+    "drop_branch": [
+      {
+        "args": [
+          "api",
+          "-X",
+          "DELETE",
+          "repos/acme/hearth/git/refs/heads/locust/greeting"
+        ],
+        "timeoutMs": 30000
+      }
+    ],
+    "stop": [
+      {
+        "args": [
+          "codespace",
+          "stop",
+          "-c",
+          "locust-hearth-abc"
+        ],
+        "timeoutMs": 120000
+      }
+    ],
+    "remove": [
+      {
+        "args": [
+          "codespace",
+          "delete",
+          "-c",
+          "locust-hearth-abc",
+          "--force"
+        ],
+        "timeoutMs": 120000
+      }
+    ]
+  }
+}

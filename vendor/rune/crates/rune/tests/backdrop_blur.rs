@@ -46,10 +46,16 @@ struct Scene {
 }
 
 /// 4 pt black and white stripes under each bar.
-fn stripes(s: &Scene, _: &mut Cx<Scene>) -> El {
-    let stripes = row().size(200.0, 120.0).absolute(0.0, 0.0)
-        .children((0..50).map(|i| el().size(4.0, 120.0).fill(if i % 2 == 0 { Color::BLACK } else { Color::WHITE })));
-    el().size(200.0, 120.0).child(stripes).children(s.bars.iter().map(|b| {
+fn stripes(s: &Scene, _: &mut Cx<Scene>) -> El { striped(s, 200.0) }
+
+/// Wide enough for one 40 pt bar more than a frame blurs.
+const WIDE: f32 = 40.0 * (rune::MAX_BACKDROP_BLURS + 1) as f32;
+fn wide_stripes(s: &Scene, _: &mut Cx<Scene>) -> El { striped(s, WIDE) }
+
+fn striped(s: &Scene, width: f32) -> El {
+    let stripes = row().size(width, 120.0).absolute(0.0, 0.0)
+        .children((0..(width / 4.0) as usize).map(|i| el().size(4.0, 120.0).fill(if i % 2 == 0 { Color::BLACK } else { Color::WHITE })));
+    el().size(width, 120.0).child(stripes).children(s.bars.iter().map(|b| {
         let bar = el().absolute(b.rect[0], b.rect[1]).size(b.rect[2], b.rect[3]).radius(16.0).fill(b.fill).opacity(b.opacity)
             .child(el().size(10.0, 10.0).fill(Color::WHITE));
         if s.blur { bar.backdrop_blur(b.blur) } else { bar }
@@ -126,11 +132,19 @@ fn two_bars_each_blur_their_own_backdrop() {
 #[test]
 fn bars_past_the_cap_draw_only_their_fill() {
     let bars = (0..rune::MAX_BACKDROP_BLURS + 1).map(|i| Bar { rect: [i as f32 * 40.0, 30.0, 36.0, 60.0], ..BAR }).collect();
-    let (rt, px) = render(Scene { bars, blur: true }, 1.0);
+    let gpu = Gpu::headless();
+    let mut rt = Runtime::new(Scene { bars, blur: true }, wide_stripes, (WIDE, 120.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    let width = WIDE as u32;
+    let px = pixels(&gpu, &mut rt, (width, 120));
     assert_eq!(records(&rt), rune::MAX_BACKDROP_BLURS);
     // Near the window edge the clamped taps lean towards the edge stripe.
-    assert!(spread(&px, 200, 60, 8, 28) <= 12, "the first bar blurs: {}", spread(&px, 200, 60, 8, 28));
-    assert!(spread(&px, 200, 60, 168, 188) > 200, "the last bar shows what is under it");
+    assert!(spread(&px, width, 60, 8, 28) <= 12, "the first bar blurs: {}", spread(&px, width, 60, 8, 28));
+    // The last one with room, each record having slots of its own in the uniform buffer.
+    let last = width - 80;
+    assert!(spread(&px, width, 60, last + 8, last + 28) <= 12, "the last bar with room blurs: {}", spread(&px, width, 60, last + 8, last + 28));
+    let past = width - 40;
+    assert!(spread(&px, width, 60, past + 8, past + 28) > 200, "the last bar shows what is under it");
 }
 
 #[test]

@@ -142,6 +142,7 @@ pub(super) fn fill_draft(s: &mut State, target: &composer::DraftTarget, text: St
 }
 
 pub(super) fn queue_key_now(s: &State) -> Option<String> {
+    if let Some(key) = crate::send_away::starting_queue_key(s) { return Some(key.to_owned()); }
     composer_target(s)?
         .conversation_id()
         .map(str::to_owned)
@@ -183,9 +184,9 @@ fn on_an_empty_box(s: &State) -> bool {
 
 fn queued_run(s: &State, row: &composer::QueuedRow) -> (bool, Option<&'static str>) {
     let key = row.wait_for.as_deref().unwrap_or(&row.key);
+    // A detached starting row still owns its queue, even while a different box is on screen.
+    if crate::send_away::holds_queue(s, key) { return (true, Some("running")); }
     if row.wait_for.is_none() && queue_key_now(s).as_deref() == Some(key) {
-        // The start it was queued on is still with the host, though the person has left that row.
-        if crate::send_away::holds_queue(s, key) { return (true, Some("running")); }
         let running = queue_on_screen_running(s);
         // App.tsx:7344 `shownKey === undefined`: with no conversation on screen, nothing goes without a press.
         let phase = Some(queue_phase(s)).filter(|phase| running || *phase != "completed" || !on_an_empty_box(s));
@@ -263,12 +264,18 @@ pub(super) fn load_composer_store(s: &mut State) {
 }
 
 // The app and its first-frame tests enter through the same persisted preference path.
-fn load_startup_appearance(s: &mut State, store: &store::Store, platform: &str) {
+pub(super) fn load_startup_appearance(s: &mut State, store: &store::Store, platform: &str) {
     let prefs = crate::workspace_settings::load_appearance_for_platform(store, platform);
     s.appearance = prefs.theme.to_appearance();
     s.settings_panel.theme = prefs.theme;
     s.settings_panel.look = prefs.look;
     s.settings_panel.glass_ground = prefs.glass_ground;
+    // Put behind the page before the window is first shown (main/index.ts:1606).
+    crate::window_glass::attach_glass(s);
+}
+
+pub(super) fn rekey_queue(s: &mut State, from: &str, to: &str, hold: bool) {
+    queue_io::rekey(s, from, to, hold);
 }
 
 pub(super) fn persist_queue(s: &mut State) -> bool {
@@ -812,7 +819,9 @@ pub(super) fn composer_input_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -
             at_open: !at.is_empty(),
             at_len: at.len(),
             running: turn_running(s),
-            menu_open: s.model_menu.is_some(),
+            // Composer.tsx:1565 `!modeOpen && !pickerOpen`: the mode menu, the comparison's included (Composer.tsx:2507),
+            // and the picker, the comparison's checklist included (Composer.tsx:2884).
+            menu_open: s.model_menu.is_some() || s.mode_menu || crate::compare_view::checklist_open(s),
             value_empty: s.draft.text.is_empty(),
             recalling: s.recall_at >= 0,
             history_len: s.sent_history.len(),

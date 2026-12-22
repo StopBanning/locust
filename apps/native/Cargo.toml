@@ -96,11 +96,12 @@ objc2-user-notifications = { version = "0.3", features = ["UNUserNotificationCen
 [profile.dev.package."*"]
 opt-level = 2
 
-# Rune and rune-kit from the copy in vendor/rune at the repository root: the pinned commit above with small changes
-# (RUNE.md, "The local patch"). rune-mermaid still comes from git; this points its `rune` at the copy too.
+# Rune crates from the copy in vendor/rune at the repository root: the pinned commit above with small changes
+# (RUNE.md, "The local patch").
 [patch."https://github.com/anomalyco/rune"]
 rune = { path = "../../vendor/rune/crates/rune" }
 rune-kit = { path = "../../vendor/rune/crates/rune-kit" }
+rune-mermaid = { path = "../../vendor/rune/crates/rune-mermaid" }
 rune-motion = { path = "../../vendor/rune/crates/rune-motion" }
 rune-staging = { path = "../../vendor/rune/crates/rune-staging" }
 rune-taffy = { path = "../../vendor/rune/crates/rune-taffy" }
@@ -111,6 +112,8 @@ rune-taffy = { path = "../../vendor/rune/crates/rune-taffy" }
 [profile.dev.package.rune]
 incremental = false
 [profile.dev.package.rune-kit]
+incremental = false
+[profile.dev.package.rune-mermaid]
 incremental = false
 [profile.dev.package.rune-taffy]
 incremental = false

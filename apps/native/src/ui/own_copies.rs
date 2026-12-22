@@ -177,7 +177,7 @@ fn own_copies_tag(l: &crate::look::controls::Look) -> El {
 }
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let Some(copies) = &s.settings_panel.own_copies else { return el() };
     let note = match (&copies.reason, copies.list.is_empty()) {
         (Some(reason), _) => format!("{reason} A teammate with Own copy on cannot start until this is fixed."),

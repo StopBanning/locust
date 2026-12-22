@@ -47,6 +47,8 @@ fn the_tools_frost_the_picture_only_in_liquid_with_each_themes_tint_rim_and_hove
     assert!(CSS.contains("backdrop-filter: var(--lc-liquid-blur)"));
     let sigma: f32 = declaration(CSS, scopes[0], "--lc-liquid-blur:").split_once('(').unwrap().1
         .split_once("px").unwrap().0.parse().unwrap();
+    let saturation: f32 = declaration(CSS, scopes[0], "--lc-liquid-blur:").split_once("saturate(").unwrap().1
+        .split_once(')').unwrap().0.parse().unwrap();
     for (dark, skin) in [(true, scopes[0]), (false, scopes[1])] {
         let viewer = |look| {
             let (mut s, dir) = super::tests::state_in_folder();
@@ -76,6 +78,7 @@ fn the_tools_frost_the_picture_only_in_liquid_with_each_themes_tint_rim_and_hove
         let blur = backdrops[0];
         let pixels_per_point = blur.params[3];
         assert!((blur.params[0] / pixels_per_point - sigma).abs() < 0.01);
+        assert!((blur.fill[0] - saturation).abs() < 0.01, "and its `saturate()`");
         // Rune reports layout in points but rounds its paint rectangle to device pixels.
         assert!(blur.rect.iter().zip(tools.rect).all(|(px, pt)| (px / pixels_per_point - pt).abs() <= 1.0),
             "blur paint {:?} is behind toolbar {:?}", blur.rect, tools.rect);

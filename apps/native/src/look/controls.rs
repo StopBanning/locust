@@ -2,8 +2,8 @@
 //! `look::tokens`. Builders return an `El` without handlers; the caller adds `.on_press(…)`. Menus, selects, tooltips,
 //! toasts and segmented controls come from rune-kit, styled by `look::kit`, for their keyboard and overlay behaviour.
 
-use super::{LocustType, Tokens, kit, locust_type, tokens};
-use rune::{Color, Curve, Easing, El, Icon, Shadow, TextStyle, col, row, text};
+use super::{Glass, LocustType, Tokens, glass_sidebar_kit, glass_tokens, kit, locust_type, tokens};
+use rune::{Color, Curve, Easing, El, Icon, Shadow, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 
 /// One appearance's tokens, kit and type, handed to every builder.
@@ -18,8 +18,29 @@ impl Look {
     pub fn new(dark: bool) -> Look {
         Look { dark, t: tokens(dark), k: kit(dark), ty: locust_type() }
     }
+    /// The look of the page `p` is the palette of: what every screen in the main window is drawn in. In Liquid glass
+    /// its cards, fields and controls are washes over the glass (shell.css:25384-25385,25407-25415,25425-25433).
+    pub(crate) fn of(p: &crate::Palette) -> Look {
+        if p.glass { Look::on_glass(p.dark, Glass::Page) } else { Look::new(p.dark) }
+    }
+    /// The same in a window drawn in Liquid glass, for what is drawn at `place` (`window_glass::dialog_look` and
+    /// `sidebar_look` ask for it only there).
+    pub(crate) fn on_glass(dark: bool, place: Glass) -> Look {
+        let k = match place {
+            Glass::Page => kit(dark),
+            Glass::Sidebar => glass_sidebar_kit(dark),
+        };
+        Look { dark, t: glass_tokens(dark, place), k, ty: locust_type() }
+    }
     pub fn c(&self, name: &str) -> Color {
         self.t.color(name)
+    }
+
+    /// The ink of a tick or a cross on a filled mark: the window's own ground, solid in every look. Electron writes
+    /// `color: var(--lc-bg-window)` (shell.css:11053,14377), which Liquid glass makes transparent (25404), so its ticks
+    /// are not drawn there. A KNOWN DIFFERENCE: these are.
+    pub(crate) fn tick_ink(&self) -> Color {
+        Look::new(self.dark).c("bg-window")
     }
 
     /// The standalone window error uses these roles from Electron's window fallback in shell.css.
@@ -91,6 +112,18 @@ pub(crate) fn over_to(under: Color, want: Color) -> Color {
     let a = (want.a - under.a) / (1.0 - under.a);
     let ch = |w: f32, u: f32| ((w * want.a - u * under.a * (1.0 - a)) / a).clamp(0.0, 1.0);
     Color { r: ch(want.r, under.r), g: ch(want.g, under.g), b: ch(want.b, under.b), a }
+}
+
+/// `color-mix(in srgb, ink t, under)`. Over a solid ground it is Rune's own `mix`; over a see-through one the two mix by
+/// how much of each there is, as CSS mixes them (premultiplied), or the ground's white would drown the ink.
+pub(crate) fn mix_in(under: Color, ink: Color, t: f32) -> Color {
+    if under.a >= 1.0 {
+        return under.mix(ink, t);
+    }
+    let (u, i) = (under.premul_srgb(1.0 - t), ink.premul_srgb(t));
+    let a = u[3] + i[3];
+    let ch = |n: usize| if a > 0.0 { rune::color::srgb_decode((u[n] + i[n]) / a) } else { 0.0 };
+    Color { r: ch(0), g: ch(1), b: ch(2), a }
 }
 
 /// `.lc-primarybutton`: the one filled control in a dialog, ivory on dark and ink on light, 32 high, semibold 14.
@@ -417,23 +450,6 @@ pub fn brand_row(l: &Look) -> El {
         )
 }
 
-/// A lightweight chip for the Home shortcuts and comparison slots (not the composer footer).
-pub fn composer_chip(l: &Look, lead: Option<El>, words: &str, chevron: bool) -> El {
-    let mut e = composer_chip_row(l, lead);
-    if !words.is_empty() {
-        e = e.child(text(words.to_owned()).font(TextStyle::new(crate::look::type_::HOME_SHORTCUT_CHIP_LABEL_PX, 400.0)).color(l.c("text-secondary")).truncate().shrink());
-    }
-    if chevron {
-        e = e.child(glyph(l, &super::icons::CHEVRON_DOWN, 13.0, Some(l.c("text-muted"))));
-    }
-    e.role("button").label(words)
-}
-
-fn composer_chip_row(l: &Look, lead: Option<El>) -> El {
-    row().py(4.0).px(6.0).gap(6.0).center_y().radius(l.t.px("radius-control")).hover(l.c("hover-surface"))
-        .children(lead)
-}
-
 // shell.css:25141–25161: the footer overrides the boxed controls; opening a menu does not override
 // this paint. Only hover changes the background and inherited ink.
 pub(crate) fn composer_footer_ink(l: &Look, hovered: bool) -> Color {
@@ -448,10 +464,13 @@ pub(crate) fn composer_footer_ink(l: &Look, hovered: bool) -> Color {
 // Its colours (that press colour, and the ink) land at once, as `.lc-control` changes them with no transition: a press
 // just after the pointer arrives shows its whole wash, and nothing springs on after the hover is in.
 fn composer_footer_row(l: &Look, lead: Option<El>, gap: f32, hovered: bool) -> El {
+    composer_footer_row_cornered(l, lead, gap, hovered, [crate::look::shape::CONTROLS_COMPOSER_FOOTER_ROW_CORNER; 4])
+}
+
+fn composer_footer_row_cornered(l: &Look, lead: Option<El>, gap: f32, hovered: bool, corners: [f32; 4]) -> El {
     let wash = l.c("chip-bg-hover");
-    let corner = crate::look::shape::CONTROLS_COMPOSER_FOOTER_ROW_CORNER;
-    let under = row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(corner).fill(wash).group_opacity(0.0, 1.0).a11y_hidden();
-    let e = row().min_h(26.0).py(2.0).px(6.0).gap(gap).center_y().radius(corner).hover_group().motion(rune::Spring::NONE).child(under).children(lead);
+    let under = row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).corners(corners).fill(wash).group_opacity(0.0, 1.0).a11y_hidden();
+    let e = row().min_h(26.0).py(2.0).px(6.0).gap(gap).center_y().corners(corners).hover_group().motion(rune::Spring::NONE).child(under).children(lead);
     let e = super::press::hover_fade(e, super::press::Fade::COMPOSER_CHIP);
     if hovered { super::press::pressed_wash(l, e, wash) } else { super::press::let_go(e) }
 }
@@ -486,6 +505,38 @@ pub(crate) fn composer_folder_chip(l: &Look, lead: El, words: &str, icon_only: b
             .color(composer_footer_ink(l, hovered)).truncate().min_w(0.0).shrink().max_w(cap));
     }
     e.role("button").label(words)
+}
+
+/// `.lc-control--slot { max-width: 190px }` (shell.css:6682).
+const COMPARE_SLOT_MAX_W: f32 = 190.0;
+
+/// One compared model's chip in the under-box row (Composer.tsx:2843–2859; shell.css:6682–6719, 25141–25162). Its name
+/// gives way, never the chip beside it. With an effort joined on, that half carries the chevron (shell.css:6749).
+pub(crate) fn composer_slot_chip(l: &Look, lead: Option<El>, name: &str, joined: bool, narrow: bool, hovered: bool) -> El {
+    let corners = if joined { crate::look::shape::COMPARE_SLOT_JOINED } else { [crate::look::shape::CONTROLS_COMPOSER_FOOTER_ROW_CORNER; 4] };
+    let writing = super::type_::COMPOSER_CHIP;
+    let cap = rune::text::advance("0", writing) * if narrow { 9.0 } else { 24.0 };
+    let mut e = composer_footer_row_cornered(l, lead, 6.0, hovered, corners).min_w(0.0).shrink().max_w(COMPARE_SLOT_MAX_W)
+        .child(text(name.to_owned()).font(writing).color(composer_footer_ink(l, hovered)).truncate().min_w(0.0).shrink().max_w(cap));
+    if !joined {
+        e = e.child(composer_footer_chevron(l));
+    }
+    e.role("button").label(name)
+}
+
+/// A compared model's effort, joined to its chip: four bars, `filled` of them lit (Composer.tsx:2861–2883,
+/// `EffortMeter`; shell.css:6715–6745). The level's name is the control's label.
+pub(crate) fn composer_effort_chip(l: &Look, filled: usize, fast: bool, hovered: bool) -> El {
+    let mut meter = row().h(12.0).gap(2.0).items_end().a11y_hidden();
+    for bar in 1..=4_usize {
+        let lit = bar <= filled;
+        let ink = if !lit { "text-muted" } else if fast { "amber-text" } else { "text-secondary" };
+        meter = meter.child(el().key(format!("{}-{bar}", if lit { "effort-bar-on" } else { "effort-bar" }))
+            .size(3.0, 4.0 + bar as f32 * 2.0).radius(crate::look::shape::COMPARE_EFFORT_BAR)
+            .fill(l.c(ink)).opacity(if lit { 1.0 } else { 0.35 }));
+    }
+    composer_footer_row_cornered(l, None, 6.0, hovered, crate::look::shape::COMPARE_EFFORT_JOINED)
+        .ml(-1.0).child(meter).role("button")
 }
 
 /// The under-box model chip. Only the model can give way to the other items in this control.

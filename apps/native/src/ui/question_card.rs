@@ -138,7 +138,7 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
     if let Some(place) = &card.answer_in {
         return answered_elsewhere(card, place, p);
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let blank = Answers::default();
     let inputs = target.inputs(s).unwrap_or(&blank);
     let busy = matches!(target, Target::Main { .. }) && s.approval_replies.contains_key(&card.approval_id);

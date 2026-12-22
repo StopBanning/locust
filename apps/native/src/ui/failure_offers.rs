@@ -18,7 +18,7 @@ pub(super) fn view(s: &State, p: &Palette, column_width: f32) -> Option<El> {
         return None;
     }
     let (runtime, model) = route(s)?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // The free-model offer is unchanged; this pass is the Thread sign-in note.
     let line = |key: &'static str, sentence: String, press: El| {
         row()

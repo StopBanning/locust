@@ -164,7 +164,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
 }
 
 fn view_at(s: &State, p: &Palette, now_ms: i64) -> El {
-    let l = Look::new(p.dark);
+    let l: Look = crate::window_glass::dialog_look(s, p.dark);
     let query = s.import_dialog.query.text.trim().to_lowercase();
 
     // ImportDialog.tsx:83–92; shell.css:10821–10829,22521–22523.
@@ -224,9 +224,10 @@ fn view_at(s: &State, p: &Palette, now_ms: i64) -> El {
                 );
             } else {
                 // shell.css:22442: min(420px, 55vh). The app's Import scrim
-                // (main.rs, dialog_scrim("import")) fills the viewport independently of the dialog.
+                // (main.rs, dialog_scrim("import")) runs from under the title bar to the viewport's bottom
+                // independently of the dialog, so its bottom edge is the viewport's height.
                 let list_max = rune::memo::window_layout_with("dialog-scrim-import", |r| {
-                    (r[3] * 0.55).min(420.0)
+                    ((r[1] + r[3]) * 0.55).min(420.0)
                 }).unwrap_or(420.0);
                 let mut list = col()
                     .key("import-dialog-list")
@@ -304,9 +305,9 @@ fn view_at(s: &State, p: &Palette, now_ms: i64) -> El {
         .child(text("Only the words come in; the steps it took stay in the session. Your next message continues it in its own folder.")
             .key("import-dialog-note").font(type_::BODY).color(l.c("text-muted")).grow(1.0).min_w(0.0).wrap())
         .child(controls::button(&l, "Close", Tone::Neutral, false).border_layout().key("import-dialog-close").on_press(close));
-    controls::dialog(&l, "Import a conversation",
+    crate::window_glass::frosted_surface(s, p.dark, controls::dialog(&l, "Import a conversation",
         Some(text("the last 30 days").font(type_::BODY).color(l.c("text-muted")).shrink().truncate()),
-        card, foot, |x| x.key("import-dialog-x").on_press(close))
+        card, foot, |x| x.key("import-dialog-x").on_press(close)))
         // shell.css:22428—Import overrides the shared 560px cap.
         .max_w(640.0).key("import-dialog")
 }

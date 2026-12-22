@@ -64,7 +64,7 @@ pub(super) fn row_extras(
     if !allowed {
         return (None, None, false);
     }
-    let look = crate::look::controls::Look::new(p.dark);
+    let look = crate::look::controls::Look::of(p);
     let active = selected_conversation(s);
     let who = active.map(|(teammate, _)| teammate.name.as_str()).unwrap_or("your teammate");
     let key = diff_notes::diff_note_key(path, line);
@@ -290,7 +290,7 @@ pub(super) fn sent_notes(
     folder: Option<&str>,
     p: &Palette,
 ) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mut list = col()
         .gap(6.0)
         .key("sent-notes")

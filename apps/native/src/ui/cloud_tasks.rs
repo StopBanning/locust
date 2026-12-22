@@ -625,7 +625,7 @@ fn open_folder(s: &mut State, path: &str, tx: &mut Tx) {
 }
 
 pub(super) fn problem_view(s: &State, p: &Palette) -> Option<El> {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     s.cloud.codex.problem.as_ref().map(|problem| super::claude_cloud_panel::cloud_note(&l, problem.clone())
         .key("codex-cloud-problem").role("alert").color(l.c("amber-text")))
 }
@@ -635,7 +635,7 @@ pub(crate) fn view(s: &State, p: &Palette) -> Option<El> {
     if !codex_side(s) {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     use super::claude_cloud_panel::{cloud_note, description, icon_action};
     use crate::look::{controls::{button, Tone}, icons};
     let note = |words: String| cloud_note(&l, words);
