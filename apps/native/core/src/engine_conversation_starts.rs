@@ -133,21 +133,19 @@ pub(super) fn read(mut input: impl BufRead, mut started: impl FnMut(), mut run_n
 }
 
 #[cfg(test)]
-pub(super) fn test_stream(root: &Path, run_events: bool) -> std::io::BufReader<std::net::TcpStream> {
-    use std::net::{TcpListener, TcpStream};
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let window = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    window.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
-    let (engine, _) = listener.accept().unwrap();
-    crate::invariants::lock(&FEEDS).entry(root.to_owned()).or_default()
-        .attach(crate::invariants::unique_nanos() as u64, Box::new(engine), run_events).unwrap();
-    std::io::BufReader::new(window)
-}
-
-#[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::{io::BufReader, net::{TcpListener, TcpStream}, time::Duration};
+
+    pub(in crate::engine_process) fn test_stream(root: &Path, run_events: bool) -> std::io::BufReader<std::net::TcpStream> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let window = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        window.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+        let (engine, _) = listener.accept().unwrap();
+        crate::invariants::lock(&FEEDS).entry(root.to_owned()).or_default()
+            .attach(crate::invariants::unique_nanos() as u64, Box::new(engine), run_events).unwrap();
+        std::io::BufReader::new(window)
+    }
 
     // Use a private loopback stream for the same writer/reader protocol; it is usable in Linux sandboxes that
     // prohibit even private AF_UNIX sockets. Server::serve and Client::watch_conversation_starts use Unix in Locust.
