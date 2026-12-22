@@ -1523,7 +1523,8 @@ pub fn change_memory(
                 }
             }
             "edit" => {
-                let text = bounded(text.unwrap_or(""), 300);
+                // memory-store.ts update: one line, as every memory is (boundedMemoryText).
+                let text = memory_text(text.unwrap_or(""));
                 if text.is_empty() || secret(&text) {
                     return Err("A memory is one line of text, up to 300 characters.".into());
                 }
@@ -4066,3 +4067,7 @@ mod a_person_cannot_lift_the_organizations_spend_limit_tests;
 #[cfg(test)]
 #[path = "people_settings_stick_tests.rs"]
 mod people_settings_stick_tests;
+
+#[cfg(test)]
+#[path = "people_memory_edit_tests.rs"]
+mod people_memory_edit_tests;
