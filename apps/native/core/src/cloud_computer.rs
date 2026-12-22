@@ -256,15 +256,23 @@ impl<'a> CloudComputerHost<'a> {
     }
 
     pub fn remove(&self, name: &str) -> Result<(), String> {
-        let mut update = self
-            .receipt_file
-            .as_ref()
-            .map(|file| file.update())
-            .transpose()?;
-        if let Some(held) = &update {
-            *self.receipts.lock().unwrap_or_else(|e| e.into_inner()) = held.owned.clone();
-        }
-        self.require_owned(name, None)?;
+        let durable = if let Some(file) = &self.receipt_file {
+            let (owned, _, _) = file.read().map_err(|_| reconcile::REMOVE_UNCLEAR)?;
+            let Some(repo) = owned.get(name).cloned() else {
+                self.reload_receipts()?;
+                self.require_owned(name, None)?;
+                return Err(reconcile::REMOVE_UNCLEAR.into());
+            };
+            let operation = file.operation(&repo)?;
+            let (owned, _, accounts) = file.read().map_err(|_| reconcile::REMOVE_UNCLEAR)?;
+            if owned.get(name) != Some(&repo) {
+                return Err(reconcile::REMOVE_UNCLEAR.into());
+            }
+            Some((file, operation, repo, accounts.get(name).copied()))
+        } else {
+            self.require_owned(name, None)?;
+            None
+        };
         let delete = || {
             checked(
                 self.gh(
@@ -275,15 +283,19 @@ impl<'a> CloudComputerHost<'a> {
                 "Your cloud computer was not deleted",
             )
         };
-        if let Some(held) = &mut update {
-            let repo = held.owned.get(name).expect("ownership checked").clone();
-            let previous = held.accounts.get(name).copied();
+        if let Some((file, _operation, repo, previous)) = durable {
+            let mut expected = previous;
             match self.named_status(name, &repo, previous) {
                 reconcile::Named::Gone => {}
                 reconcile::Named::Present(account) => {
                     if previous.is_none() {
+                        let mut held = file.update_to_publish()?;
+                        if held.owned.get(name) != Some(&repo) || held.accounts.contains_key(name) {
+                            return Err(reconcile::REMOVE_UNCLEAR.into());
+                        }
                         held.accounts.insert(name.into(), account);
-                        held.save(held.pending)?;
+                        held.save()?;
+                        expected = Some(account);
                     }
                     if let Err(reason) = delete() {
                         if !matches!(
@@ -298,14 +310,17 @@ impl<'a> CloudComputerHost<'a> {
                 }
                 reconcile::Named::Unclear => return Err(reconcile::REMOVE_UNCLEAR.into()),
             }
-        } else {
-            delete()?;
-        }
-        if let Some(held) = &mut update {
+            let mut held = file.update_to_publish()?;
+            if held.owned.get(name) != Some(&repo) || held.accounts.get(name).copied() != expected {
+                return Err(reconcile::REMOVE_UNCLEAR.into());
+            }
             held.owned.remove(name);
             held.accounts.remove(name);
-            held.save(held.pending)?;
+            held.save()?;
+            *self.receipts.lock().unwrap_or_else(|e| e.into_inner()) = held.owned.clone();
+            return Ok(());
         }
+        delete()?;
         self.receipts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -509,10 +524,12 @@ const READY_LINE: &str =
 
 impl CloudComputers for CloudComputerHost<'_> {
     fn find(&self, repo: &str) -> Result<Option<Codespace>, CloudComputerError> {
-        let found = self.listed(Some(repo))?.into_iter().next();
         let Some(file) = &self.receipt_file else {
-            return Ok(found);
+            return Ok(self.listed(Some(repo))?.into_iter().next());
         };
+        let _operation = file.operation(repo).map_err(CloudComputerError::Other)?;
+        self.reload_receipts().map_err(CloudComputerError::Other)?;
+        let found = self.listed(Some(repo))?.into_iter().next();
         if let Some(space) = &found {
             if let Ok((_, _, accounts)) = file.read()
                 && let Some(owner) = accounts.get(&space.name)
@@ -529,7 +546,7 @@ impl CloudComputers for CloudComputerHost<'_> {
                     .is_some_and(|held| held.eq_ignore_ascii_case(repo))
                 && let reconcile::Named::Present(account) =
                     self.named_status(&space.name, repo, None)
-                && let Ok(mut update) = file.update()
+                && let Ok(mut update) = file.update_wait()
             {
                 if update
                     .owned
@@ -538,9 +555,7 @@ impl CloudComputers for CloudComputerHost<'_> {
                     && !update.accounts.contains_key(&space.name)
                 {
                     update.accounts.insert(space.name.clone(), account);
-                    update
-                        .save(update.pending)
-                        .map_err(CloudComputerError::Other)?;
+                    update.save().map_err(CloudComputerError::Other)?;
                 }
             }
             return Ok(found);
@@ -575,7 +590,7 @@ impl CloudComputers for CloudComputerHost<'_> {
                 }
             }
         }
-        let mut update = file.update().map_err(CloudComputerError::Other)?;
+        let mut update = file.update_wait().map_err(CloudComputerError::Other)?;
         for (name, held, account) in &gone {
             if update.owned.get(*name) != Some(*held)
                 || update.accounts.get(*name).copied() != *account
@@ -587,9 +602,7 @@ impl CloudComputers for CloudComputerHost<'_> {
             update.owned.remove(name);
             update.accounts.remove(name);
         }
-        update
-            .save(update.pending)
-            .map_err(CloudComputerError::Other)?;
+        update.save().map_err(CloudComputerError::Other)?;
         *self.receipts.lock().unwrap_or_else(|e| e.into_inner()) = update.owned.clone();
         // Even a confirmed stale result never buys a replacement as part of
         // this same press. The next paid Set up press is a distinct request.
@@ -614,39 +627,44 @@ impl CloudComputers for CloudComputerHost<'_> {
             &cloud_display_name(repo),
             "--default-permissions",
         ]));
-        let mut update = self
-            .receipt_file
-            .as_ref()
-            .map(|file| file.update())
-            .transpose()
-            .map_err(CloudComputerError::Other)?;
-        if let Some(held) = &update {
-            *self.receipts.lock().unwrap_or_else(|e| e.into_inner()) = held.owned.clone();
+        let durable = if let Some(file) = &self.receipt_file {
+            let operation = file.operation(repo).map_err(CloudComputerError::Other)?;
+            self.reload_receipts().map_err(CloudComputerError::Other)?;
             if let Some(existing) = self.listed(Some(repo))?.into_iter().next() {
-                if let Some(owner) = held.accounts.get(&existing.name)
+                let (_, _, accounts) = file
+                    .read()
+                    .map_err(|_| CloudComputerError::Other(reconcile::UNCLEAR.into()))?;
+                if let Some(owner) = accounts.get(&existing.name)
                     && self.signed_cloud_account() != Some(*owner)
                 {
                     return Err(CloudComputerError::Other(reconcile::UNCLEAR.into()));
                 }
                 return Ok(existing.name);
             }
-            if held.pending {
-                return Err(CloudComputerError::Other(receipts::PENDING.into()));
-            }
-            if held
-                .owned
-                .values()
-                .any(|known| known.eq_ignore_ascii_case(repo))
             {
-                // A delayed or incomplete GitHub listing cannot authorize a second
-                // purchase. Only confirmed removal clears the earlier receipt.
-                return Err(CloudComputerError::Other(
-                    "Locust has a receipt for this repository’s cloud computer, but GitHub did not list it. No new computer was started.".into(),
-                ));
+                let mut held = file
+                    .update_to_publish()
+                    .map_err(CloudComputerError::Other)?;
+                if held.pending(repo) {
+                    return Err(CloudComputerError::Other(receipts::PENDING.into()));
+                }
+                if held
+                    .owned
+                    .values()
+                    .any(|known| known.eq_ignore_ascii_case(repo))
+                {
+                    // A list miss cannot authorize a second purchase.
+                    return Err(CloudComputerError::Other(
+                        "Locust has a receipt for this repository’s cloud computer, but GitHub did not list it. No new computer was started.".into(),
+                    ));
+                }
+                held.claim(repo).map_err(CloudComputerError::Other)?;
             }
-            held.save(true).map_err(CloudComputerError::Other)?;
-        }
-        let account_before = update.as_ref().and_then(|_| self.signed_cloud_account());
+            Some((file, operation))
+        } else {
+            None
+        };
+        let account_before = durable.as_ref().and_then(|_| self.signed_cloud_account());
         let answer = self.gh(args, None, 300);
         let out = answer.stdout();
         // gh create prints a machine identifier of its own. Account/provider tokens
@@ -655,26 +673,39 @@ impl CloudComputers for CloudComputerHost<'_> {
         let Some(name) = name.filter(|_| answer.code == 0) else {
             return Err(refusal(&answer, "GitHub did not make the cloud computer"));
         };
-        let mut receipts = self.receipts.lock().unwrap_or_else(|e| e.into_inner());
-        if receipts
-            .get(name)
-            .is_some_and(|old| !old.eq_ignore_ascii_case(repo))
-        {
-            return Err(CloudComputerError::Other(
-                "GitHub did not make the cloud computer: The name is already in use.".into(),
-            ));
-        }
-        if let Some(held) = &mut update {
-            held.owned.insert(name.into(), repo.to_ascii_lowercase());
-            if let Some(owner) = account_before
-                && let reconcile::Named::Present(confirmed) =
-                    self.named_status(name, repo, Some(owner))
-            {
-                held.accounts.insert(name.into(), confirmed);
+        if let Some((file, _operation)) = durable {
+            let confirmed =
+                account_before.and_then(|owner| match self.named_status(name, repo, Some(owner)) {
+                    reconcile::Named::Present(confirmed) => Some(confirmed),
+                    _ => None,
+                });
+            // Merge only our receipt and marker into the newest snapshot.
+            let mut held = file
+                .update_to_publish()
+                .map_err(CloudComputerError::Other)?;
+            if held.owned.contains_key(name) {
+                return Err(CloudComputerError::Other(
+                    "GitHub did not make the cloud computer: The name is already in use.".into(),
+                ));
             }
-            held.save(false).map_err(CloudComputerError::Other)?;
+            held.owned.insert(name.into(), repo.to_ascii_lowercase());
+            if let Some(account) = confirmed {
+                held.accounts.insert(name.into(), account);
+            }
+            held.complete(repo).map_err(CloudComputerError::Other)?;
+            *self.receipts.lock().unwrap_or_else(|e| e.into_inner()) = held.owned.clone();
+        } else {
+            let mut receipts = self.receipts.lock().unwrap_or_else(|e| e.into_inner());
+            if receipts
+                .get(name)
+                .is_some_and(|old| !old.eq_ignore_ascii_case(repo))
+            {
+                return Err(CloudComputerError::Other(
+                    "GitHub did not make the cloud computer: The name is already in use.".into(),
+                ));
+            }
+            receipts.insert(name.into(), repo.to_ascii_lowercase());
         }
-        receipts.insert(name.into(), repo.to_ascii_lowercase());
         Ok(name.into())
     }
 

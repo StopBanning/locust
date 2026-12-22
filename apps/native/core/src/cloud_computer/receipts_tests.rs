@@ -623,3 +623,162 @@ fn a_read_of_other_receipts_does_not_wait_for_an_in_flight_writer() {
     assert!(held.update().is_err());
     drop(lock);
 }
+
+#[test]
+fn an_uncertain_create_only_holds_its_own_repository_across_hosts() {
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+    const OTHER: &str = "acme/porch";
+    const OTHER_NAME: &str = "porch-space";
+    let f = Fixture::new(Some(EMPTY));
+    let (entered, waiting) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let resume = Mutex::new(resume);
+    let creates = Mutex::new(Vec::new());
+    let gh = |req: GhRequest<'_>| {
+        if req.args[0] == "api" {
+            return match req.args[4].as_str() {
+                "user" => api_ok(r#"{"id":42}"#),
+                "user/codespaces/porch-space" => api_ok(
+                    &json!({"name":OTHER_NAME,"owner":{"id":42},"repository":{"full_name":OTHER}})
+                        .to_string(),
+                ),
+                _ => panic!("wrong detail lookup"),
+            };
+        }
+        match req.args[1].as_str() {
+            "list" => answer(0, "[]"),
+            "create" => {
+                let repo = &req.args[3];
+                creates.lock().unwrap().push(repo.clone());
+                if repo.eq_ignore_ascii_case(REPO) {
+                    entered.send(()).unwrap();
+                    resume
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(30))
+                        .ok();
+                    answer(-1, "")
+                } else {
+                    assert_eq!(repo, OTHER);
+                    answer(0, OTHER_NAME)
+                }
+            }
+            "delete" => {
+                assert_eq!(&req.args[2..], ["-c", OTHER_NAME, "--force"]);
+                answer(0, "")
+            }
+            _ => panic!("unexpected request"),
+        }
+    };
+    let open = || CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    std::thread::scope(|scope| {
+        let release = release; // Also unblocks the worker if a fixture assertion panics.
+        let first = open();
+        let paid = scope.spawn(move || first.make(REPO, None));
+        waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+        let other = open();
+        let same = other.make("Acme/HEARTH", None);
+        let made = other.make(OTHER, None);
+        let snapshot = read_json(&f.local).unwrap();
+        let removed = other.remove(OTHER_NAME);
+        release.send(()).unwrap();
+        assert!(
+            reason(same.unwrap_err()).contains("busy"),
+            "the same repository is still taken across hosts, regardless of case"
+        );
+        assert!(
+            paid.join().unwrap().is_err(),
+            "the first provider reply is uncertain"
+        );
+        assert_eq!(made.unwrap(), OTHER_NAME);
+        removed.unwrap();
+        assert_eq!(snapshot["owned"][OTHER_NAME], OTHER);
+        assert_eq!(snapshot["accounts"][OTHER_NAME], 42);
+        assert_eq!(snapshot["pending"], true, "legacy readers must fail closed");
+        assert_eq!(snapshot["pendingRepos"], json!([REPO]));
+    });
+    let reopened = open();
+    assert_eq!(reason(reopened.make(REPO, None).unwrap_err()), PENDING);
+    assert_eq!(reopened.make(OTHER, None).unwrap(), OTHER_NAME);
+    assert_eq!(*creates.lock().unwrap(), [REPO, OTHER, OTHER]);
+    let snapshot = read_json(&f.local).unwrap();
+    assert_eq!(snapshot["pendingRepos"], json!([REPO]));
+    assert_eq!(snapshot["owned"][OTHER_NAME], OTHER);
+}
+
+#[test]
+fn v1_legacy_uncertain_create_still_blocks_every_repository() {
+    let f = Fixture::new(Some(EMPTY));
+    fs::write(&f.local, r#"{"version":1,"owned":{},"pending":true}"#).unwrap();
+    let gh = |req: GhRequest<'_>| {
+        assert_eq!(&req.args[..2], ["codespace", "list"]);
+        answer(0, "[]")
+    };
+    let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    for repo in [REPO, "different/porch"] {
+        assert_eq!(reason(host.make(repo, None).unwrap_err()), PENDING);
+    }
+    assert!(read_json(&f.local).unwrap().get("pendingRepos").is_none());
+}
+
+#[test]
+fn noncanonical_or_inconsistent_pending_repo_sets_fail_closed() {
+    let f = Fixture::new(Some(EMPTY));
+    for (flag, repos) in [
+        (true, json!([])),
+        (true, json!(["ACME/hearth"])),
+        (true, json!(["acme/hearth", "acme/hearth"])),
+        (true, json!(["not a repository"])),
+        (false, json!([REPO])),
+    ] {
+        fs::write(
+            &f.local,
+            json!({"version":1,"owned":{},"pending":flag,"pendingRepos":repos}).to_string(),
+        )
+        .unwrap();
+        let gh = |_: GhRequest<'_>| panic!("invalid ownership must not reach the provider");
+        assert!(CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).is_err());
+    }
+}
+
+#[test]
+fn an_older_provider_reply_merges_into_the_latest_receipts() {
+    const OTHER: &str = "acme/porch";
+    let f = Fixture::new(Some(EMPTY));
+    let second_gh = |req: GhRequest<'_>| match req.args[1].as_str() {
+        "list" => answer(0, "[]"),
+        "create" => answer(0, "porch-space"),
+        "--hostname" => match req.args[4].as_str() {
+            "user" => api_ok(r#"{"id":42}"#),
+            "user/codespaces/porch-space" => api_ok(
+                &json!({"name":"porch-space","owner":{"id":42},"repository":{"full_name":OTHER}})
+                    .to_string(),
+            ),
+            _ => panic!("unexpected detail request"),
+        },
+        _ => panic!("unexpected provider request"),
+    };
+    let first_gh = |req: GhRequest<'_>| match req.args[1].as_str() {
+        "list" => answer(0, "[]"),
+        "create" => {
+            let other =
+                CloudComputerHost::open_receipts(&second_gh, &no_git, &f.local, &f.electron)
+                    .unwrap();
+            assert_eq!(other.make(OTHER, None).unwrap(), "porch-space");
+            answer(0, "made-space")
+        }
+        "--hostname" => account_for(&req, "made-space"),
+        _ => panic!("unexpected provider request"),
+    };
+    let host = CloudComputerHost::open_receipts(&first_gh, &no_git, &f.local, &f.electron).unwrap();
+    assert_eq!(host.make(REPO, None).unwrap(), "made-space");
+    let saved = read_json(&f.local).unwrap();
+    assert_eq!(
+        saved["owned"],
+        json!({"porch-space":OTHER,"made-space":REPO})
+    );
+    assert_eq!(saved["accounts"], json!({"porch-space":42,"made-space":42}));
+    assert_eq!(saved["pending"], false);
+    assert!(saved.get("pendingRepos").is_none());
+}
