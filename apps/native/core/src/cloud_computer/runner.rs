@@ -204,6 +204,9 @@ fn once(command: &mut Command, mut input: &[u8], timeout: Duration, limit: usize
 fn gh_command(executable: &Path, args: &[String]) -> Command {
     let mut command = Command::new(executable);
     command.args(args).envs([
+        // Keep codespace commands on the same host as the scoped receipt
+        // account/name verification; do not inherit GH_HOST from another GH CLI use.
+        ("GH_HOST", "github.com"),
         ("GH_PROMPT_DISABLED", "1"),
         ("GH_NO_UPDATE_NOTIFIER", "1"),
         ("NO_COLOR", "1"),

@@ -74,6 +74,10 @@ impl Ports for FakePorts {
     }
 
     fn gh(&self, _: &Path, req: GhRequest<'_>) -> CommandAnswer {
+        if req.args[0] == "api" {
+            return CommandAnswer { code: 1, stdout: vec![], stderr: vec![] };
+        }
+
         self.gh_calls.fetch_add(1, Ordering::SeqCst);
         match req.args.get(1).map(String::as_str) {
             Some("list") => {

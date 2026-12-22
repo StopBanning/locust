@@ -3,6 +3,7 @@
 //! shell. Agent launch goes through the guarded plain-shell builders in `lines`.
 
 mod lines;
+mod reconcile;
 #[cfg(unix)]
 pub mod runner;
 
@@ -109,6 +110,14 @@ impl<'a> CloudComputerHost<'a> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    pub(crate) fn reload_receipts(&self) -> Result<(), String> {
+        if let Some(file) = &self.receipt_file {
+            let (owned, _, _) = file.read().map_err(|_| reconcile::UNCLEAR.to_owned())?;
+            *self.receipts.lock().unwrap_or_else(|e| e.into_inner()) = owned;
+        }
+        Ok(())
     }
 
     fn require_owned(&self, name: &str, repo: Option<&str>) -> Result<(), String> {
@@ -256,16 +265,30 @@ impl<'a> CloudComputerHost<'a> {
             *self.receipts.lock().unwrap_or_else(|e| e.into_inner()) = held.owned.clone();
         }
         self.require_owned(name, None)?;
-        checked(
+        let removed = checked(
             self.gh(
                 words(&["codespace", "delete", "-c", name, "--force"]),
                 None,
                 120,
             ),
             "Your cloud computer was not deleted",
-        )?;
+        );
+        if let Err(reason) = removed {
+            let gone = update.as_ref().is_some_and(|held| {
+                held.owned.get(name).is_some_and(|repo| {
+                    matches!(
+                        self.named_status(name, repo, held.accounts.get(name).copied()),
+                        reconcile::Named::Gone
+                    )
+                })
+            });
+            if !gone {
+                return Err(reason);
+            }
+        }
         if let Some(held) = &mut update {
             held.owned.remove(name);
+            held.accounts.remove(name);
             held.save(held.pending)?;
         }
         self.receipts
@@ -471,7 +494,85 @@ const READY_LINE: &str =
 
 impl CloudComputers for CloudComputerHost<'_> {
     fn find(&self, repo: &str) -> Result<Option<Codespace>, CloudComputerError> {
-        Ok(self.listed(Some(repo))?.into_iter().next())
+        let found = self.listed(Some(repo))?.into_iter().next();
+        let Some(file) = &self.receipt_file else {
+            return Ok(found);
+        };
+        if let Some(space) = &found {
+            // Old Electron/native receipts do not identify the signed-in account.
+            // Bind them only while the exact owned machine is still visible.
+            if let Ok((owned, _, accounts)) = file.read()
+                && !accounts.contains_key(&space.name)
+                && owned
+                    .get(&space.name)
+                    .is_some_and(|held| held.eq_ignore_ascii_case(repo))
+                && let reconcile::Named::Present(account) =
+                    self.named_status(&space.name, repo, None)
+                && let Ok(mut update) = file.update()
+            {
+                if update
+                    .owned
+                    .get(&space.name)
+                    .is_some_and(|held| held.eq_ignore_ascii_case(repo))
+                    && !update.accounts.contains_key(&space.name)
+                {
+                    update.accounts.insert(space.name.clone(), account);
+                    update
+                        .save(update.pending)
+                        .map_err(CloudComputerError::Other)?;
+                }
+            }
+            return Ok(found);
+        }
+
+        // A mere list miss is not permission to buy. Clear only a dated,
+        // account-bound finding for the exact recorded name, not the list.
+        let (owned, _, accounts) = file
+            .read()
+            .map_err(|_| CloudComputerError::Other(reconcile::UNCLEAR.into()))?;
+        let stale: Vec<_> = owned
+            .iter()
+            .filter(|(_, held)| held.eq_ignore_ascii_case(repo))
+            .collect();
+        if stale.is_empty() {
+            return Ok(None);
+        }
+        let mut gone = Vec::new();
+        for (name, held) in stale {
+            let account = accounts.get(name).copied();
+            match self.named_status(name, held, account) {
+                reconcile::Named::Gone => gone.push((name, held, account)),
+                reconcile::Named::Present(_) | reconcile::Named::Unclear => {
+                    return Err(CloudComputerError::Other(
+                        if account.is_none() {
+                            reconcile::UNBOUND
+                        } else {
+                            reconcile::UNCLEAR
+                        }
+                        .into(),
+                    ));
+                }
+            }
+        }
+        let mut update = file.update().map_err(CloudComputerError::Other)?;
+        for (name, held, account) in &gone {
+            if update.owned.get(*name) != Some(*held)
+                || update.accounts.get(*name).copied() != *account
+            {
+                return Err(CloudComputerError::Other(reconcile::UNCLEAR.into()));
+            }
+        }
+        for (name, _, _) in gone {
+            update.owned.remove(name);
+            update.accounts.remove(name);
+        }
+        update
+            .save(update.pending)
+            .map_err(CloudComputerError::Other)?;
+        *self.receipts.lock().unwrap_or_else(|e| e.into_inner()) = update.owned.clone();
+        // Even a confirmed stale result never buys a replacement as part of
+        // this same press. The next paid Set up press is a distinct request.
+        Err(CloudComputerError::Other(reconcile::CLEARED.into()))
     }
 
     fn make(&self, repo: &str, branch: Option<&str>) -> Result<String, CloudComputerError> {
@@ -500,7 +601,7 @@ impl CloudComputers for CloudComputerHost<'_> {
             .map_err(CloudComputerError::Other)?;
         if let Some(held) = &update {
             *self.receipts.lock().unwrap_or_else(|e| e.into_inner()) = held.owned.clone();
-            if let Some(existing) = self.find(repo)? {
+            if let Some(existing) = self.listed(Some(repo))?.into_iter().next() {
                 return Ok(existing.name);
             }
             if held.pending {
@@ -519,6 +620,7 @@ impl CloudComputers for CloudComputerHost<'_> {
             }
             held.save(true).map_err(CloudComputerError::Other)?;
         }
+        let account_before = update.as_ref().and_then(|_| self.signed_cloud_account());
         let answer = self.gh(args, None, 300);
         let out = answer.stdout();
         // gh create prints a machine identifier of its own. Account/provider tokens
@@ -538,6 +640,12 @@ impl CloudComputers for CloudComputerHost<'_> {
         }
         if let Some(held) = &mut update {
             held.owned.insert(name.into(), repo.to_ascii_lowercase());
+            if let Some(owner) = account_before
+                && let reconcile::Named::Present(confirmed) =
+                    self.named_status(name, repo, Some(owner))
+            {
+                held.accounts.insert(name.into(), confirmed);
+            }
             held.save(false).map_err(CloudComputerError::Other)?;
         }
         receipts.insert(name.into(), repo.to_ascii_lowercase());

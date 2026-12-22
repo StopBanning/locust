@@ -30,6 +30,7 @@ pub(super) struct ReceiptUpdate<'a> {
     _lock: ReceiptLock,
     pub(super) owned: BTreeMap<String, String>,
     pub(super) pending: bool,
+    pub(super) accounts: BTreeMap<String, u64>,
 }
 
 impl ReceiptFile {
@@ -52,9 +53,16 @@ impl ReceiptFile {
             return Err(UNREADABLE.into());
         }
         let file = Self(local);
+        // Receipt updates publish by atomic rename. Read existing receipts
+        // without waiting for an unrelated in-flight provider operation.
+        match file.read() {
+            Ok((owned, _, _)) => return Ok((file, owned)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(UNREADABLE.into()),
+        }
         let lock = file.lock()?;
         match file.read() {
-            Ok((owned, _)) => Ok((file, owned)),
+            Ok((owned, _, _)) => Ok((file, owned)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 // Electron main/index.ts:6173–6177 uses userData/cloud-turns.json.
                 // Read it only on migration, never replace it or infer from a display name.
@@ -62,7 +70,7 @@ impl ReceiptFile {
                     Some(source) => legacy_receipts(&source)?,
                     None => BTreeMap::new(),
                 };
-                file.write(&owned, false)?;
+                file.write(&owned, false, &BTreeMap::new())?;
                 drop(lock);
                 Ok((file, owned))
             }
@@ -85,16 +93,19 @@ impl ReceiptFile {
 
     pub(super) fn update(&self) -> Result<ReceiptUpdate<'_>, String> {
         let lock = self.lock()?;
-        let (owned, pending) = self.read().map_err(|_| UNREADABLE)?;
+        let (owned, pending, accounts) = self.read().map_err(|_| UNREADABLE)?;
         Ok(ReceiptUpdate {
             file: self,
             _lock: lock,
             owned,
             pending,
+            accounts,
         })
     }
 
-    fn read(&self) -> io::Result<(BTreeMap<String, String>, bool)> {
+    pub(super) fn read(
+        &self,
+    ) -> io::Result<(BTreeMap<String, String>, bool, BTreeMap<String, u64>)> {
         let root = read_json(&self.0)?;
         if root["version"].as_u64() != Some(1) {
             return Err(io::ErrorKind::InvalidData.into());
@@ -114,10 +125,25 @@ impl ReceiptFile {
             )
             .map_err(|_| io::ErrorKind::InvalidData)?;
         }
-        Ok((owned, pending))
+        let mut accounts = BTreeMap::new();
+        if let Some(saved) = root.get("accounts") {
+            for (name, value) in saved.as_object().ok_or(io::ErrorKind::InvalidData)? {
+                let id = value
+                    .as_u64()
+                    .filter(|id| *id > 0 && owned.contains_key(name))
+                    .ok_or(io::ErrorKind::InvalidData)?;
+                accounts.insert(name.clone(), id);
+            }
+        }
+        Ok((owned, pending, accounts))
     }
 
-    fn write(&self, owned: &BTreeMap<String, String>, pending: bool) -> Result<(), String> {
+    fn write(
+        &self,
+        owned: &BTreeMap<String, String>,
+        pending: bool,
+        accounts: &BTreeMap<String, u64>,
+    ) -> Result<(), String> {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let mut tmp = self.0.as_os_str().to_owned();
         tmp.push(format!(
@@ -132,7 +158,9 @@ impl ReceiptFile {
             .open(&tmp)
             .map_err(|_| UNWRITABLE)?;
         let result = (|| -> io::Result<()> {
-            let bytes = json!({ "version": 1, "owned": owned, "pending": pending }).to_string();
+            let bytes =
+                json!({ "version": 1, "owned": owned, "pending": pending, "accounts": accounts })
+                    .to_string();
             if bytes.len() as u64 > MAX {
                 return Err(io::ErrorKind::InvalidData.into());
             }
@@ -153,7 +181,7 @@ impl ReceiptFile {
 
 impl ReceiptUpdate<'_> {
     pub(super) fn save(&self, pending: bool) -> Result<(), String> {
-        self.file.write(&self.owned, pending)
+        self.file.write(&self.owned, pending, &self.accounts)
     }
 }
 

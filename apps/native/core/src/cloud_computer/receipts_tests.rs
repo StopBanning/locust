@@ -53,6 +53,29 @@ fn reason(error: CloudComputerError) -> String {
         _ => panic!("wrong error"),
     }
 }
+fn api_ok(body: &str) -> CommandAnswer {
+    answer(
+        0,
+        &format!("HTTP/2.0 200 OK\nX-Oauth-Scopes: codespace, repo\r\n\r\n{body}"),
+    )
+}
+
+fn account_for(req: &GhRequest<'_>, machine: &str) -> CommandAnswer {
+    assert_eq!(
+        &req.args[..4],
+        ["api", "--hostname", "github.com", "--include"]
+    );
+    if req.args[4] == "user" {
+        api_ok(r#"{"id":42}"#)
+    } else {
+        assert_eq!(&req.args[4], &format!("user/codespaces/{machine}"));
+        api_ok(
+            &json!({"name":machine,"owner":{"id":42},"repository":{"full_name":"acme/hearth"}})
+                .to_string(),
+        )
+    }
+}
+
 fn no_git(_: GitRequest<'_>) -> CommandAnswer {
     panic!("receipt operations do not call git")
 }
@@ -64,6 +87,9 @@ fn find_recognizes_the_electron_machine_for_only_its_recorded_repository() {
     }}"#;
     let f = Fixture::new(Some(contents));
     let gh = |req: GhRequest<'_>| {
+        if req.args[0] == "api" {
+            return account_for(&req, "owned-space");
+        }
         assert_eq!(req.args[1], "list");
         answer(
             0,
@@ -76,6 +102,14 @@ fn find_recognizes_the_electron_machine_for_only_its_recorded_repository() {
         "owned-space"
     );
     assert!(host.find("other/hearth").is_err());
+    assert_eq!(
+        ReceiptFile(f.local.clone())
+            .read()
+            .unwrap()
+            .2
+            .get("owned-space"),
+        Some(&42)
+    );
     assert_eq!(fs::read_to_string(&f.electron).unwrap(), contents);
     assert_eq!(
         fs::read_dir(f.electron.parent().unwrap()).unwrap().count(),
@@ -95,6 +129,7 @@ fn make_persists_ownership_and_does_not_purchase_a_second_computer() {
     let f = Fixture::new(Some(EMPTY));
     let makes = AtomicUsize::new(0);
     let gh = |req: GhRequest<'_>| match req.args[1].as_str() {
+        "--hostname" => account_for(&req, "made-space"),
         "list" if makes.load(Ordering::Relaxed) == 0 => answer(0, "[]"),
         "list" => answer(
             0,
@@ -108,6 +143,14 @@ fn make_persists_ownership_and_does_not_purchase_a_second_computer() {
     };
     let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
     assert_eq!(host.make("acme/hearth", None).unwrap(), "made-space");
+    assert_eq!(
+        ReceiptFile(f.local.clone())
+            .read()
+            .unwrap()
+            .2
+            .get("made-space"),
+        Some(&42)
+    );
     drop(host);
     let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
     assert_eq!(host.make("acme/hearth", None).unwrap(), "made-space");
@@ -137,6 +180,7 @@ fn uncertain_create_stays_blocked_after_reopen() {
     let f = Fixture::new(Some(EMPTY));
     let makes = AtomicUsize::new(0);
     let gh = |req: GhRequest<'_>| match req.args[1].as_str() {
+        "--hostname" => account_for(&req, "made-space"),
         "list" => answer(0, "[]"),
         "create" => {
             makes.fetch_add(1, Ordering::Relaxed);
@@ -173,6 +217,9 @@ fn missing_electron_file_or_directory_seeds_empty_native_receipts() {
     for missing_parent in [false, true] {
         let calls = AtomicUsize::new(0);
         let gh = |req: GhRequest<'_>| {
+            if req.args[0] == "api" {
+                return account_for(&req, "made-space");
+            }
             calls.fetch_add(1, Ordering::Relaxed);
             match req.args[1].as_str() {
                 "list" => answer(0, "[]"),
@@ -275,4 +322,252 @@ fn transaction_unlocks_even_if_a_child_inherited_the_description() {
         "a completed transaction releases its lock"
     );
     drop(inherited);
+}
+
+#[derive(Clone, Copy)]
+enum Check {
+    Gone,
+    Present,
+    DifferentAccount,
+    SignedOut,
+    NoScope,
+    OrgRestriction,
+    Timeout,
+    Network,
+    Forbidden,
+    RateLimited,
+    Other404,
+    NoRepoAccess,
+    ListedInRepo,
+    AccountChanged,
+}
+
+fn from_github(code: i32, status: &str, headers: &str, json: &str, stderr: &str) -> CommandAnswer {
+    CommandAnswer {
+        code,
+        stdout: format!("HTTP/2.0 {status}\n{headers}\r\n{json}").into_bytes(),
+        stderr: stderr.as_bytes().to_vec(),
+    }
+}
+
+const SCOPES: &str = "X-Oauth-Scopes: codespace, repo\r\n";
+const NOT_FOUND: &str = "gh: Not Found (HTTP 404)\n";
+const NAMED: &str = "owned-space";
+const REPO: &str = "acme/hearth";
+
+struct Protocol {
+    check: Check,
+    accounts: AtomicUsize,
+    detail: AtomicUsize,
+    removes: AtomicUsize,
+}
+
+impl Protocol {
+    fn new(check: Check) -> Self {
+        Self {
+            check,
+            accounts: 0.into(),
+            detail: 0.into(),
+            removes: 0.into(),
+        }
+    }
+
+    fn reply(&self, req: GhRequest<'_>) -> CommandAnswer {
+        if req.args[0] == "codespace" {
+            return match req.args[1].as_str() {
+                "list" => answer(0, "[]"),
+                "delete" => {
+                    assert_eq!(&req.args[2..], ["-c", NAMED, "--force"]);
+                    self.removes.fetch_add(1, Ordering::Relaxed);
+                    answer(1, "")
+                }
+                _ => panic!("reconciliation must not start another computer"),
+            };
+        }
+        assert_eq!(
+            &req.args[..4],
+            ["api", "--hostname", "github.com", "--include"]
+        );
+        assert_eq!(req.timeout, std::time::Duration::from_secs(30));
+        match req.args[4].as_str() {
+            "user" => {
+                let prev = self.accounts.fetch_add(1, Ordering::Relaxed);
+                match self.check {
+                    Check::SignedOut => from_github(
+                        1,
+                        "401 Unauthorized",
+                        "",
+                        r#"{"message":"Requires authentication"}"#,
+                        "",
+                    ),
+                    Check::DifferentAccount => api_ok(r#"{"id":99}"#),
+                    Check::AccountChanged if prev > 0 => api_ok(r#"{"id":99}"#),
+                    _ => api_ok(r#"{"id":42}"#),
+                }
+            }
+            "user/codespaces/owned-space" => {
+                self.detail.fetch_add(1, Ordering::Relaxed);
+                match self.check {
+                    Check::Present => account_for(&req, NAMED),
+                    Check::Timeout => answer(-1, ""),
+                    Check::Network => answer(1, ""),
+                    Check::Forbidden => {
+                        from_github(1, "403 Forbidden", SCOPES, r#"{"message":"Forbidden"}"#, "")
+                    }
+                    Check::RateLimited => from_github(
+                        1,
+                        "429 Too Many Requests",
+                        SCOPES,
+                        r#"{"message":"Too Many Requests"}"#,
+                        "",
+                    ),
+                    Check::NoScope => from_github(
+                        1,
+                        "404 Not Found",
+                        "X-Oauth-Scopes: repo\r\n",
+                        r#"{"message":"Not Found"}"#,
+                        NOT_FOUND,
+                    ),
+                    Check::OrgRestriction => from_github(
+                        1,
+                        "404 Not Found",
+                        "X-Oauth-Scopes: codespace\r\nX-Github-Sso: required\r\n",
+                        r#"{"message":"Not Found"}"#,
+                        NOT_FOUND,
+                    ),
+                    Check::Other404 => from_github(
+                        1,
+                        "404 Not Found",
+                        SCOPES,
+                        r#"{"message":"Does not match"}"#,
+                        NOT_FOUND,
+                    ),
+                    _ => from_github(
+                        1,
+                        "404 Not Found",
+                        SCOPES,
+                        r#"{"message":"Not Found","status":"404"}"#,
+                        NOT_FOUND,
+                    ),
+                }
+            }
+            "repos/acme/hearth/codespaces" => match self.check {
+                Check::NoRepoAccess => from_github(
+                    1,
+                    "404 Not Found",
+                    SCOPES,
+                    r#"{"message":"Not Found"}"#,
+                    NOT_FOUND,
+                ),
+                Check::ListedInRepo => {
+                    api_ok(r#"{"total_count":1,"codespaces":[{"name":"owned-space"}]}"#)
+                }
+                _ => api_ok(r#"{"total_count":0,"codespaces":[]}"#),
+            },
+            _ => panic!("wrong endpoint"),
+        }
+    }
+}
+
+fn old_receipt(f: &Fixture, bound: bool) {
+    let mut data = json!({"version":1, "owned":{NAMED: REPO},"pending":false});
+    if bound {
+        data["accounts"] = json!({NAMED:42});
+    }
+    fs::write(&f.local, data.to_string()).unwrap();
+}
+
+#[test]
+fn named_absence_clears_only_that_receipt_without_creating() {
+    let f = Fixture::new(Some(EMPTY));
+    old_receipt(&f, true);
+    let protocol = Protocol::new(Check::Gone);
+    let gh = |req: GhRequest<'_>| protocol.reply(req);
+    let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    assert_eq!(
+        reason(host.find(REPO).unwrap_err()),
+        super::super::reconcile::CLEARED
+    );
+    assert_eq!(protocol.detail.load(Ordering::Relaxed), 1);
+    assert_eq!(protocol.accounts.load(Ordering::Relaxed), 2);
+    let reopened = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    assert!(reopened.creation_receipts().is_empty());
+    assert!(reopened.find(REPO).unwrap().is_none());
+}
+
+#[test]
+fn ambiguous_provider_answers_never_clear_a_receipt() {
+    for check in [
+        Check::Present,
+        Check::DifferentAccount,
+        Check::SignedOut,
+        Check::NoScope,
+        Check::OrgRestriction,
+        Check::Timeout,
+        Check::Network,
+        Check::Forbidden,
+        Check::RateLimited,
+        Check::Other404,
+        Check::NoRepoAccess,
+        Check::ListedInRepo,
+        Check::AccountChanged,
+    ] {
+        let f = Fixture::new(Some(EMPTY));
+        old_receipt(&f, true);
+        let protocol = Protocol::new(check);
+        let gh = |req: GhRequest<'_>| protocol.reply(req);
+        let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+        let before = fs::read(&f.local).unwrap();
+        assert!(host.find(REPO).is_err());
+        assert_eq!(fs::read(&f.local).unwrap(), before);
+    }
+}
+
+#[test]
+fn already_gone_remove_succeeds_only_for_a_confirmed_owner() {
+    for (bound, check, expected) in [
+        (true, Check::Gone, true),
+        (false, Check::Gone, false),
+        (true, Check::DifferentAccount, false),
+        (true, Check::NoScope, false),
+        (true, Check::Timeout, false),
+    ] {
+        let f = Fixture::new(Some(EMPTY));
+        old_receipt(&f, bound);
+        let protocol = Protocol::new(check);
+        let gh = |req: GhRequest<'_>| protocol.reply(req);
+        let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+        assert_eq!(host.remove(NAMED).is_ok(), expected);
+        assert_eq!(protocol.removes.load(Ordering::Relaxed), 1);
+        let reopened =
+            CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+        assert_eq!(reopened.creation_receipts().is_empty(), expected);
+    }
+}
+
+#[test]
+fn unbound_absent_legacy_receipt_is_not_assigned_to_current_login() {
+    let f = Fixture::new(Some(EMPTY));
+    old_receipt(&f, false);
+    let protocol = Protocol::new(Check::Gone);
+    let gh = |req: GhRequest<'_>| protocol.reply(req);
+    let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    assert_eq!(
+        reason(host.find(REPO).unwrap_err()),
+        super::super::reconcile::UNBOUND
+    );
+    assert_eq!(host.creation_receipts()[NAMED], REPO);
+}
+
+#[test]
+fn a_read_of_other_receipts_does_not_wait_for_an_in_flight_writer() {
+    let f = Fixture::new(Some(EMPTY));
+    old_receipt(&f, true);
+    let held = ReceiptFile(f.local.clone());
+    let lock = held.update().unwrap();
+    let gh = |_: GhRequest<'_>| panic!("opening receipts must not reach gh");
+    let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    assert_eq!(host.creation_receipts()[NAMED], REPO);
+    assert!(held.update().is_err());
+    drop(lock);
 }

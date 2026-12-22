@@ -19,7 +19,7 @@ fn gh(code: &str, input: Option<&[u8]>, timeout: Duration) -> CommandAnswer {
 fn gh_passes_the_input_without_a_terminal_or_prompts() {
     let bytes = b"fixture\0\xff";
     let answer = gh(
-        r#"test "$GH_PROMPT_DISABLED:$GH_NO_UPDATE_NOTIFIER:$NO_COLOR" = "1:1:1" || exit 9; cat"#,
+        r#"test "$GH_PROMPT_DISABLED:$GH_NO_UPDATE_NOTIFIER:$NO_COLOR:$GH_HOST" = "1:1:1:github.com" || exit 9; cat"#,
         Some(bytes),
         Duration::from_secs(3),
     );

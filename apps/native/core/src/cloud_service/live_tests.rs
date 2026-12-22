@@ -85,6 +85,10 @@ impl Ports for Fake {
     }
 
     fn gh(&self, _: &Path, req: GhRequest<'_>) -> CommandAnswer {
+        if req.args[0] == "api" {
+            return CommandAnswer { code: 1, stdout: vec![], stderr: vec![] };
+        }
+
         match req.args[1].as_str() {
             "list" => output(
                 r#"[{"name":"owned-space","repository":"acme/hearth","displayName":"locust-hearth","state":"Available"}]"#,
