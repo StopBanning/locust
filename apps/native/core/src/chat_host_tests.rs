@@ -808,12 +808,14 @@ fn owner_processes(test_name: &str, tcp: bool) {
     let child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
         .env(OWNER_STAGE, "window").env(OWNER_ROOT, &root).output().unwrap();
-    assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
+    assert!(child.status.success(), "child status {}\n{}\n{}", child.status,
+        String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
     if actions { return; }
     let restart = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
         .env(OWNER_STAGE, "restart").env(OWNER_ROOT, &root).output().unwrap();
-    assert!(restart.status.success(), "{}", String::from_utf8_lossy(&restart.stdout));
+    assert!(restart.status.success(), "restart status {}\n{}\n{}", restart.status,
+        String::from_utf8_lossy(&restart.stdout), String::from_utf8_lossy(&restart.stderr));
     let counts = std::fs::read_to_string(root.join("counts")).unwrap();
     assert_eq!(counts.lines().filter(|l| matches!(*l, "connect" | "stop")).collect::<Vec<_>>(),
         ["connect", "stop", "connect", "stop"]);
