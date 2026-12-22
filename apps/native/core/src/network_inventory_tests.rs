@@ -12,6 +12,7 @@ const SITES: &[(&str, usize, &str)] = &[
     ("core/src/chat_http.rs", 2, "Native's shared HTTPS transport"),
     ("core/src/chat_slack.rs", 1, "Your teammates in Slack"),
     ("core/src/cli_client.rs", 1, "Native's local CLI bridge"),
+    ("core/src/cloud_computer/runner.rs", 2, "Your cloud computer"),
     ("core/src/door.rs", 2, "Let your other AI apps use Locust"),
     ("core/src/engine.rs", 1, "Native's local engine bridge"),
     ("core/src/github_issues.rs", 1, "Pictures on a GitHub issue"),

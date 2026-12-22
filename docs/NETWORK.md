@@ -191,6 +191,8 @@ itself -- never the agent -- commits just that change on a new branch with the
 codespace's own GitHub sign-in, pushes it to the repository, and opens the pull
 request with your GitHub CLI here (`gh pr create`).
 
+**Native cloud computer (experimental core only).** Native does not mount this service in the window. Its core owner is off unless `LOCUST_NATIVE_CLOUD=1`: off makes no file, process, or GitHub CLI lookup. If explicitly enabled by a future caller, the same GitHub CLI and loopback probes described above are used; creating a computer additionally requires a separate confirmed Set up request. A refresh or turn retry cannot create one. No browser or agent runtime is attached by the core owner itself.
+
 **Claude Code and Codex on your cloud computer (0.768).** Off until you pick
 Cloud computer for a Claude Code or Codex teammate. Locust installs that agent
 on the codespace from npm (`@anthropic-ai/claude-code` or `@openai/codex`, the
