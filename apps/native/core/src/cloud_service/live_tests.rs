@@ -273,3 +273,62 @@ fn empty_startup_and_unwired_dispatch_do_not_look_up_gh() {
     assert_eq!(ports.looks.load(Ordering::Relaxed), 1);
     assert!(!files.paths().receipt_file.exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn opted_in_service_runs_the_discovered_local_program_only_on_request() {
+    use std::os::unix::fs::PermissionsExt;
+    const CHILD: &str = "LOCUST_TEST_SERVICE_LOCAL_GH_ROOT";
+    const SWITCH: &str = "LOCUST_NATIVE_CLOUD";
+    if let Some(root) = std::env::var_os(CHILD) {
+        let root = PathBuf::from(root);
+        let paths = CloudServicePaths {
+            receipt_file: root.join("native/owned.json"),
+            electron_turns: root.join("electron/cloud-turns.json"),
+            native_turns: root.join("native/cloud-turns.json"),
+        };
+        let receipt = paths.receipt_file.clone();
+        let service = CloudService::new(paths, CloudServiceHooks::default());
+        assert!(!root.join("called").exists());
+        assert!(!receipt.exists());
+        if std::env::var_os(SWITCH).is_some() {
+            assert!(
+                matches!(completed(service.request(Request::Computers).unwrap()),
+                Ok(Reply::Computers(listed)) if listed.computers.is_empty())
+            );
+            assert_eq!(
+                fs::read_to_string(root.join("called")).unwrap(),
+                "codespace list\n"
+            );
+            assert!(receipt.is_file());
+        } else {
+            assert!(
+                matches!(service.request(Request::Computers), Err(error) if error == OFF_REASON)
+            );
+            assert!(!root.join("called").exists());
+            assert!(!receipt.exists());
+        }
+        return;
+    }
+    let files = Files::new();
+    let gh = files.root.join("gh");
+    fs::write(&gh, "#!/bin/sh\nprintf '%s %s\\n' \"$1\" \"$2\" > \"$LOCUST_TEST_SERVICE_LOCAL_GH_ROOT/called\"\nprintf '[]\\n'\n").unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test =
+        format!("{module}::opted_in_service_runs_the_discovered_local_program_only_on_request");
+    for enabled in [false, true] {
+        let mut process = std::process::Command::new(std::env::current_exe().unwrap());
+        process
+            .args(["--exact", &test])
+            .env(CHILD, &files.root)
+            .env("PATH", &files.root)
+            .env_remove(SWITCH);
+        if enabled {
+            process.env(SWITCH, "1");
+        }
+        let run = process.output().unwrap();
+        let out = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && out.contains("1 passed"), "{out}");
+    }
+}
