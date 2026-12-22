@@ -63,6 +63,7 @@ struct FakePorts {
     makes: AtomicUsize,
     succeed_create: bool,
     lists: AtomicUsize,
+    blocked_first_list: Option<(SyncSender<()>, Mutex<Receiver<()>>)>,
     blocked_second_list: Option<(SyncSender<()>, Mutex<Receiver<()>>)>,
     blocked_make: Option<(SyncSender<()>, Mutex<Receiver<()>>)>,
 }
@@ -81,14 +82,15 @@ impl Ports for FakePorts {
         self.gh_calls.fetch_add(1, Ordering::SeqCst);
         match req.args.get(1).map(String::as_str) {
             Some("list") => {
-                if self.lists.fetch_add(1, Ordering::SeqCst) == 1
-                    && let Some((entered, release)) = &self.blocked_second_list
-                {
+                let number = self.lists.fetch_add(1, Ordering::SeqCst);
+                let block = match number {
+                    0 => &self.blocked_first_list,
+                    1 => &self.blocked_second_list,
+                    _ => &None,
+                };
+                if let Some((entered, release)) = block {
                     let _ = entered.try_send(());
-                    let _ = release
-                        .lock()
-                        .unwrap()
-                        .recv_timeout(Duration::from_secs(30));
+                    let _ = release.lock().unwrap().recv_timeout(Duration::from_secs(30));
                 }
                 answer(0, "[]", "")
             }
@@ -575,4 +577,50 @@ fn different_folders_for_the_same_repository_do_not_send_two_creates() {
     assert!(wait(first).is_err());
     assert!(matches!(wait(second), Err(words) if words.contains("earlier cloud computer start")));
     assert_eq!(ports.makes.load(Ordering::SeqCst), 1);
+}
+
+fn wait_independently(ticket: Ticket) -> Result<Reply, CloudComputerError> {
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Some(answer) = ticket.poll() { return answer; }
+        assert!(Instant::now() < until, "unrelated read or prepare got stuck");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn prepare_can_finish_while_folder_refresh_is_waiting_on_its_list() {
+    let f = Fixture::new(EMPTY);
+    let (entered, observed) = sync_channel(1);
+    let (proceed, release) = sync_channel(1);
+    let ports = Arc::new(FakePorts { blocked_first_list: Some((entered, Mutex::new(release))), ..Default::default() });
+    let service = CloudService::with_ports(true, f.paths(), CloudServiceHooks::default(), ports.clone());
+    let refresh = service.request(Request::ForFolder(f.root.clone())).unwrap();
+    observed.recv_timeout(Duration::from_secs(5)).expect("folder refresh never reached its fake list");
+    let preparing = service.request(request_prepare(&f.root, false)).unwrap();
+    assert!(matches!(wait_independently(preparing), Ok(Reply::Prepared(CloudPrepared::Err { setup: Some(_), .. }))));
+    assert!(refresh.poll().is_none());
+    proceed.send(()).unwrap();
+    assert!(matches!(wait(refresh), Ok(Reply::Folder(folder)) if folder.computer.is_none()));
+    assert_eq!(ports.makes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn folder_lookup_finishes_during_the_same_repositorys_confirmed_create() {
+    let f = Fixture::new(EMPTY);
+    let (entered, observed) = sync_channel(1);
+    let (proceed, release) = sync_channel(1);
+    let ports = Arc::new(FakePorts {
+        blocked_make: Some((entered, Mutex::new(release))),
+        ..Default::default()
+    });
+    let service = CloudService::with_ports(true, f.paths(), CloudServiceHooks::default(), ports.clone());
+    let paid = service.request(setup(&f.root, SetupConsent::Confirmed)).unwrap();
+    observed.recv_timeout(Duration::from_secs(5)).expect("create never reached the fake process");
+    let refresh = service.request(Request::ForFolder(f.root.clone())).unwrap();
+    assert!(matches!(wait_independently(refresh), Ok(Reply::Folder(folder)) if folder.computer.is_none()));
+    assert!(paid.poll().is_none());
+    assert_eq!(ports.makes.load(Ordering::SeqCst), 1);
+    proceed.send(()).unwrap();
+    assert!(wait(paid).is_err());
 }
