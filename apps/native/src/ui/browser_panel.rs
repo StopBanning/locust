@@ -171,7 +171,12 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             )),
         };
         crate::invariants::lock(&s.browser.host).refusal = refusal;
-        crate::browser_tools::install(s.browser.host.clone());
+        // Chosen for the whole process (`browser_tools::install`): a test window that chose itself put the browser's tools
+        // in every other test's Codex turn, which the fake agent refuses outside read-only. On a Mac a test has no
+        // browser view and never gets here (`attached`); elsewhere it would.
+        if cfg!(any(not(test), target_os = "macos")) {
+            crate::browser_tools::install(s.browser.host.clone());
+        }
         s.browser.initialized = true;
         #[cfg(target_os = "macos")]
         {
