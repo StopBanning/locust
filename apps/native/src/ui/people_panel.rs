@@ -3211,7 +3211,8 @@ fn current_workspace_id(s: &State) -> Option<String> {
 /// Share your team (`TeamCard.tsx`): a dialog over the window that holds the keyboard (`useModal(box, onClose)`), drawn by
 /// `view` above everything else as the other dialogs are.
 pub(super) fn share_card_dialog(s: &State, p: &Palette) -> El {
-    el().w_full().max_w(640.0).key("team-card-dialog")
+    // A column that gives way in height, so the `.lc-dialog` inside it is no taller than the window (shell.css:10708).
+    col().w_full().max_w(640.0).shrink().min_h(0.0).key("team-card-dialog")
         .child(share_card_view(s, p)).modal(true, close_share_card)
 }
 
